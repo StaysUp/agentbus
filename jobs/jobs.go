@@ -685,13 +685,13 @@ type AttemptStarted struct {
 	Cancel bool `json:"cancel"`
 	// Token is the attempt's turn token, minted by control (tokens.go): the
 	// agent's token for control's API, and nothing else. It works while the
-	// attempt is current.
+	// attempt is current and the turn's child runs.
 	Token string `json:"token"`
 	// StandIn is the credential the agent's model calls carry in place of
 	// its sign-in or key (tokens.go): control's relay swaps it for the real
 	// one, and it is good nowhere else. It works while the attempt is
-	// current. A runner that holds no secret gives its agent this, never
-	// Token, as its sign-in.
+	// current and the turn's child runs. A runner that holds no secret gives
+	// its agent this, never Token, as its sign-in.
 	StandIn string `json:"stand_in"`
 	// Signin, when set, is why the turn's agent can get no credential from
 	// control now, such as "connect your claude subscription in Settings"
