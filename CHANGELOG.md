@@ -384,6 +384,11 @@ All notable changes to AgentBus. Full notes for each release are on the
   checkpoint; it never leaves a file out as if it could not be read. A stopped turn reads
   stopped; a runner that stops fails the turn with `runner_stopped`. A copy made in one clonefile
   call on macOS is still quick and is not stopped part way.
+- **A reply with nothing in it no longer stops a session** (#103). When the model ended a turn with
+  an empty reply, as it can right after tool results, the next turn replayed it as an empty
+  message and the vendor refused every turn after that. Claude, Codex and OpenCode sessions now
+  replay it as a short note from AgentBus, and the reasoning that came with it stays. A Codex
+  reply with no items is now kept, where before the session could not go on.
 
 ## 0.6.6 (2026-11-26)
 
