@@ -355,6 +355,11 @@ type exchange struct {
 	// runTurn is the turn its path names, which its plan readings carry.
 	own     bool
 	runTurn string
+	// writeDeadline sets the deadline of each write to the agent's
+	// connection (http.ResponseController), which a hold sets so a ping the
+	// agent does not read cannot keep it past its time (hold.go). nil where
+	// the call has no connection of its own to set.
+	writeDeadline func(time.Time) error
 
 	// unknowns keeps each schema.unexpected shape once per exchange, and at
 	// most adapter.MaxUnexpected, across the request and the reply.
@@ -691,6 +696,8 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		name:    callName(r),
 		model:   call.Model(r.URL.Path),
 		runTurn: runTurn,
+
+		writeDeadline: http.NewResponseController(w).SetWriteDeadline,
 	}
 	g.signinOf(ex, r)
 	if runTurn != "" {
