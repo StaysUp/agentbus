@@ -81,6 +81,13 @@ All notable changes to AgentBus. Full notes for each release are on the
   the srt version, or why it cannot build a wall. `install.sh` installs srt next to agentbus,
   locked by `packaging/srt/package-lock.json`. srt needs Node.js 22.12 or later, and on Linux
   bwrap, socat and ripgrep.
+- **`agentbus doctor` checks a machine before the first run.** It prints one line per check, each
+  failed one with its fix: which of `claude`, `codex`, `agy` and `opencode` are on PATH, which
+  subscriptions are connected and which keys are set, a variable such as `ANTHROPIC_BASE_URL` that
+  would make an agent's turns refuse, how Copy copies a folder here (APFS clone, overlay, or file
+  by file), AppArmor on Ubuntu, the data folder and its disk's free space, and whether the cockpit
+  is packed in. It needs no service running, leaves nothing behind, and exits 1 when a check
+  fails.
 
 ### Changed
 - **Turns at once belongs to each machine.** How many delegated turns (turns agents started) a
