@@ -148,7 +148,7 @@ func (q *Queue) NotesDelivered(team, session, turn string, ids []int64) error {
 func (q *Queue) AttemptNotes(runnerID, attemptID string, number int) ([]Note, error) {
 	var out []Note
 	err := q.tx(func(tx *sql.Tx) error {
-		_, j, err := current(tx, q.now(), runnerID, attemptID, number)
+		_, j, err := current(tx, q.txNow(), runnerID, attemptID, number)
 		if err != nil {
 			return err
 		}

@@ -20,6 +20,7 @@ import (
 // when it starts.
 func watch(t *testing.T, q *Queue) {
 	t.Helper()
+	q.ExtendLeasesWhenAway(lease)
 }
 
 func frozen(c *clock, d time.Duration) { c.add(d) }
