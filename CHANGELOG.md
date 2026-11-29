@@ -52,6 +52,14 @@ All notable changes to AgentBus. Full notes for each release are on the
   lost it gets the fresh process's copy back on its next turn. `history.shortened` carries
   `head_tokens`, the size of what is never shortened. `tools/budgetcheck` shows per turn whether
   the context is still there.
+- **A reply with nothing in it no longer stops a session** (#103). A model can give an empty reply,
+  as it can right after tool results. Claude's went back as an empty message, which the API refuses
+  on every later turn; a Codex reply with no items was not kept, so the session could not go on;
+  OpenCode's went back as an empty message too. All three now replay a new empty reply as a short
+  note from AgentBus. Claude and Codex keep the reasoning that came with it; OpenCode keeps the
+  reasoning fields the reply carries (a streamed reply has none stored). Claude also drops text
+  blocks of only whitespace from a reply that did say something, as the API refuses those too. A
+  session that was refused before this fix stays refused.
 
 ### Removed
 - **The on over one turn, and `delivery` on `POST /api/v0/turns`.** Both answer 410 with a message
@@ -384,14 +392,6 @@ All notable changes to AgentBus. Full notes for each release are on the
   checkpoint; it never leaves a file out as if it could not be read. A stopped turn reads
   stopped; a runner that stops fails the turn with `runner_stopped`. A copy made in one clonefile
   call on macOS is still quick and is not stopped part way.
-- **A reply with nothing in it no longer stops a session** (#103). When the model gave an empty
-  reply, as it can right after tool results, the next turn replayed it as an empty message and the
-  vendor refused every turn after that. Claude, Codex and OpenCode sessions now replay a new empty
-  reply as a short note from AgentBus. Claude and Codex keep the reasoning that came with it;
-  OpenCode keeps the reasoning fields a reply carries (a streamed reply has none stored). Claude
-  also drops text blocks of only whitespace from a reply that did say something, as the API
-  refuses those too. A Codex reply with no items is now kept, where before the session could not
-  go on. A session that was refused before this fix stays refused.
 
 ## 0.6.6 (2026-11-26)
 
