@@ -48,6 +48,11 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"sudo -u root git push", "git push"},
 		{"env -C repo git push", "git push"},
 		{"xargs -I {} git push", "git push"},
+		{"find . -name '*.o' -exec rm -rf {} +", "rm -rf"},
+		{"find . -exec rm -rf {} \\;", "rm -rf"},
+		{"find . -execdir rm -rf {} \\;", "rm -rf"},
+		{"find . -type d -ok rm -rf {} \\; -print", "rm -rf"},
+		{"find . -exec git push \\; -exec echo done \\;", "git push"},
 		{"bash <<'EOF'\ngit push\nEOF", "git push"},
 		{"git -C repo push --dry-run # done", "git push"},
 		// From the second review, 2026-11-08.
@@ -102,6 +107,8 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"bash <<< 'echo git push'", ""},
 		{"git $(echo push)", ""}, // built at run time: the documented limit
 		{"echo 'unclosed git status", ""},
+		{"find . -name '*.o' -exec ls -l {} +", ""},
+		{"find . -exec", ""},
 		{"git status 2>&1", ""},
 		{"", ""},
 	} {

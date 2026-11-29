@@ -249,7 +249,40 @@ func eachCall(st *syntax.Stmt, call *syntax.CallExpr, depth int, fn func(words [
 			return false
 		}
 	}
+	// find runs the command after each -exec, -execdir, -ok or -okdir, up to
+	// the ; or + that ends it: decided as a command of its own, as a script's
+	// are.
+	for _, w := range findExecs(words) {
+		emitted++
+		if !fn(w, false) {
+			return false
+		}
+	}
 	return fn(words, emitted > 0)
+}
+
+// findExecs are the commands a find runs: the words after each -exec,
+// -execdir, -ok or -okdir, up to the ; or + that ends them. Empty for any
+// other command.
+func findExecs(words []string) [][]string {
+	if path.Base(words[0]) != "find" {
+		return nil
+	}
+	var out [][]string
+	for i := 1; i < len(words); i++ {
+		switch words[i] {
+		case "-exec", "-execdir", "-ok", "-okdir":
+			j := i + 1
+			for j < len(words) && words[j] != ";" && words[j] != "+" {
+				j++
+			}
+			if j > i+1 {
+				out = append(out, words[i+1:j])
+			}
+			i = j
+		}
+	}
+	return out
 }
 
 // maxPrefixes bounds how many wrappers (sudo, env, VAR=) are stripped from the
