@@ -196,6 +196,13 @@ All notable changes to AgentBus. Full notes for each release are on the
   by `GET /api/v0/ons`, and the opening turn may remove it. A session the person opens reports
   nowhere new. Because the session now reports back, an on that delivers the opener's own replies
   into it is a circle (409): remove the on it reports through first.
+- **Your command rules now apply to a command Claude Code runs with its Monitor tool.** Claude
+  Code's docs say Monitor runs a shell command in the background under Bash's permission rules, and
+  a Sandbox turn starts with the whole Bash tool allowed, so the gateway was the only gate, and it
+  read only Bash calls. A command in a Monitor call skipped it: Forbid did not refuse it, Ask did
+  not hold it, a command on no list was not held, and Review did not list it. The gateway now reads
+  the command of Bash and Monitor from one table. A Monitor watch of a WebSocket runs no command
+  and is left alone.
 - **A shortened session keeps its standing rules.** When the history budget summarised a Claude
   Code session's first turn, the summary also replaced the context Claude Code puts in that
   message: `~/.claude/CLAUDE.md`, the memory index and the repo's `AGENTS.md`. The session then ran
