@@ -118,6 +118,7 @@ type world struct {
 	folder string // a folder for first jobs
 	log    string // the fake agent's log
 	r      *Runner
+	ended  error // what the runner's Run returned, once done closed
 	// settings the runner reads for each turn's isolation. Empty dir, so it
 	// answers the default (auto) unless a test writes a policy; a test can
 	// SetPolicy to pin a backend (e.g. copy) before it queues turns.
@@ -127,6 +128,10 @@ type world struct {
 // worldSink is the control plane's blob store as newWorld's runner sees it.
 // A test may set it for its own world, and puts it back.
 var worldSink = func(s *blobs.Store) blobs.Sink { return s }
+
+// worldPlane is control as newWorld's runner reaches it. A test may set it
+// for its own world, to stand between the two, and puts it back.
+var worldPlane = func(control http.Handler) http.Handler { return control }
 
 func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	t.Helper()
@@ -179,7 +184,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plane := httptest.NewServer(s)
+	plane := httptest.NewServer(worldPlane(s))
 	ctx, cancel := context.WithCancel(context.Background())
 	// One runner holds the folders and does their jobs, as on every machine.
 	conn := &connector.Connector{Folders: fr, Store: bs, State: filepath.Join(dir, "connector")}
@@ -195,7 +200,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		t.Fatal(err)
 	}
 	w.q, w.st, w.eng, w.plane, w.cancel, w.done, w.folder, w.log, w.r, w.settings = q, st, eng, plane, cancel, make(chan struct{}), t.TempDir(), log, r, set
-	go func() { r.Run(ctx); close(w.done) }()
+	go func() { w.ended = r.Run(ctx); close(w.done) }()
 	t.Cleanup(func() {
 		w.release()
 		cancel()
