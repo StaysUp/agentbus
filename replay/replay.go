@@ -1018,11 +1018,11 @@ func withoutBlankText(m json.RawMessage) (json.RawMessage, bool, error) {
 	return m, false, nil
 }
 
-// withNote is message m with the note for an empty reply after its blocks: a
-// reply of thinking alone keeps its thinking, which the API wants back as it
-// was, and the note is the text it did not have. A message with no block is
-// the note alone.
-func withNote(m json.RawMessage) (json.RawMessage, error) {
+// withEmptyReplyNote is message m with the note for an empty reply after its
+// blocks: a reply of thinking alone keeps its thinking, which the API wants
+// back as it was, and the note is the text it did not have. A message with no
+// block is the note alone.
+func withEmptyReplyNote(m json.RawMessage) (json.RawMessage, error) {
 	fields, err := body.Fields(m)
 	if err != nil {
 		return nil, err
@@ -1621,7 +1621,7 @@ func (claude) reply(rep body.Reply, stop, unanswered string) ([]json.RawMessage,
 		return nil, ending{}, err
 	}
 	if !said {
-		if m, err = withNote(m); err != nil {
+		if m, err = withEmptyReplyNote(m); err != nil {
 			return nil, ending{}, err
 		}
 	}
