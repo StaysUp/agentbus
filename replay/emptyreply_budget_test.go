@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/settings"
 )
 
 // A history that fits the budget carries the notes of empty replies like any
@@ -13,7 +15,9 @@ import (
 // the turn's log once the turn is summarised, never as the model's last words
 // and never as an empty message. The budget measures and shortens what was
 // built, so it must not count, trim or drop the note, and the history it
-// returns must still hold nothing the vendor refuses.
+// returns must still hold nothing the vendor refuses. Claude Code's standing
+// context stays in front, and budgetcheck's rebuild (WhatIf) gives the same
+// histories from the record.
 func TestEmptyRepliesUnderTheBudget(t *testing.T) {
 	const turns = 14
 	empties := map[int]bool{3: true, 6: true, 9: true, 12: true}
@@ -50,13 +54,25 @@ func TestEmptyRepliesUnderTheBudget(t *testing.T) {
 				}
 				summarised, logged := 0, 0
 				for _, budget := range []int{9000, 14000, 20000} {
-					ps := s.run(t, turns, budget)
+					ps, src := s.runSrc(t, turns, budget)
+					rebuilt, err := s.newR(src).WhatIf("s", float64(budget)/float64(settings.ModelWindow(s.model)))
+					if err != nil || len(rebuilt) != turns {
+						t.Fatalf("WhatIf: %d turns, %v", len(rebuilt), err)
+					}
+					for i, w := range rebuilt {
+						if n := i + 1; w.Problem != "" || (n > 1 && (w.Real.Tokens != ps[n].fitted || w.On.Tokens != ps[n].fitted)) {
+							t.Errorf("WhatIf t%d: problem %q, real %d, on %d, the turn carried %d", n, w.Problem, w.Real.Tokens, w.On.Tokens, ps[n].fitted)
+						}
+					}
 					within(t, s, ps, budget)
 					for i := 2; i < len(ps); i++ {
 						for _, msgs := range [][]json.RawMessage{ps[i].first, ps[i].loop} {
 							if why := fm.refused(msgs); why != "" {
 								t.Fatalf("t%d: the vendor refuses this history: %s", i, why)
 							}
+						}
+						if s.name == "claude" && !strings.HasPrefix(string(ps[i].first[0]), `{"role":"user","content":[`+reminder) {
+							t.Errorf("t%d: the standing context is not in front: %.200s", i, ps[i].first[0])
 						}
 						text, whole := "", 0
 						for _, m := range ps[i].first {
