@@ -74,6 +74,10 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"cat <(git push)", "git push"},
 		{"f() { git push; }", "git push"},
 		{"time git push", "git push"},
+		{"timeout 60 git push", "git push"},
+		{"timeout -s KILL 5m git push origin main", "git push"},
+		{"timeout -k 5 --preserve-status 60 git push", "git push"},
+		{"timeout --kill-after=5 60 rm -rf build", "rm -rf"},
 		{"! git push", "git push"},
 		{"for r in a b; do git -C $r push; done", "git push"},
 		{"bash <<EOF\ngit push\nEOF", "git push"},
@@ -103,6 +107,8 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"git $(echo push)", ""}, // built at run time: the documented limit
 		{"echo 'unclosed git status", ""},
 		{"git status 2>&1", ""},
+		{"timeout 60 git status", ""},
+		{"timeout 60", ""},
 		{"", ""},
 	} {
 		got, ok := forbidden(rules, c.line)

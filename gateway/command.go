@@ -390,6 +390,7 @@ var prefixCommands = map[string]map[string]bool{
 	"nohup":   {},
 	"time":    {"-f": true, "-o": true},
 	"nice":    {"-n": true, "--adjustment": true},
+	"timeout": {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
 	"xargs": {"-I": true, "-n": true, "-L": true, "-P": true, "-d": true, "-E": true, "-s": true,
 		"-a": true, "--max-args": true, "--max-procs": true, "--delimiter": true, "--arg-file": true},
 }
@@ -429,6 +430,10 @@ func skipPrefix(words []string) (rest []string, ok bool) {
 		if opts[o] && len(words) > 0 {
 			words = words[1:]
 		}
+	}
+	// timeout takes its duration before the command it runs.
+	if path.Base(w) == "timeout" && len(words) > 0 {
+		words = words[1:]
 	}
 	return words, true
 }
