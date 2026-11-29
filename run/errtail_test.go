@@ -86,3 +86,23 @@ func TestErrorReason(t *testing.T) {
 		t.Fatalf("cut: %q", got)
 	}
 }
+
+// A secret named secret_key or private_key, one given to a --password or
+// --token flag with a space, and the password in a scheme://user:pass@host
+// URL are hidden too; a port after a host and a plain word after "token"
+// are not.
+func TestErrorTailHidesNamedFlagAndURLSecrets(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{"Error: aws_secret_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Error: aws_secret_key = [hidden]"},
+		{"Error: private_key: hunter2hunter2", "Error: private_key: [hidden]"},
+		{"Error: mysql --password S3cretPassw0rd failed", "Error: mysql --password [hidden] failed"},
+		{"Error: login -token tok_0123456789 refused", "Error: login -token [hidden] refused"},
+		{"Error: connect postgres://admin:S3cretPassw0rd@db:5432/app refused", "Error: connect postgres://admin:[hidden]@db:5432/app refused"},
+		{"Error: GET https://api.example.com:8443/v1/models failed", "Error: GET https://api.example.com:8443/v1/models failed"},
+		{"Error: the token expired", "Error: the token expired"},
+	} {
+		if got := errorTail([]byte(c.line), false); got != c.want {
+			t.Errorf("errorTail(%q)\n got %q\nwant %q", c.line, got, c.want)
+		}
+	}
+}

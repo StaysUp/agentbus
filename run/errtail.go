@@ -29,8 +29,11 @@ const hidden = "[hidden]"
 
 var (
 	// A value after a name that says it is a secret: key=..., "token": "...".
-	secretNamed = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?key|secret|token|password|passwd|authorization|cookie|credential)s?["']?\s*[:=]\s*["']?)[^\s"',;&]{4,}`)
-	// The word after Bearer or Basic.
+	secretNamed = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|authorization|cookie|credential)s?["']?\s*[:=]\s*["']?)[^\s"',;&]{4,}`) // The word after Bearer or Basic.
+	// The value after a flag that names a secret: --password x, -token x.
+	secretFlag = regexp.MustCompile(`(?i)(--?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd)\s+)[^\s"',;&]{4,}`)
+	// The password in a URL: scheme://user:password@host.
+	secretURL    = regexp.MustCompile(`(://[^\s/:@]+:)[^\s/@]+@`)
 	secretScheme = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	// A long run of key-shaped characters: API keys, tokens, JWT parts.
 	secretShaped = regexp.MustCompile(`[A-Za-z0-9_+=-]{32,}`)
@@ -107,6 +110,8 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 	}
 	for i, l := range lines {
 		l = secretScheme.ReplaceAllString(l, "$1 "+hidden)
+		l = secretURL.ReplaceAllString(l, "${1}"+hidden+"@")
+		l = secretFlag.ReplaceAllString(l, "${1}"+hidden)
 		l = secretNamed.ReplaceAllString(l, "${1}"+hidden)
 		lines[i] = secretShaped.ReplaceAllStringFunc(l, func(m string) string {
 			if m == hidden || !strings.ContainsAny(m, "0123456789") {
