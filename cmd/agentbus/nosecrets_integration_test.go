@@ -623,18 +623,34 @@ func TestRunnerUsesConnectedAgySubscription(t *testing.T) {
 	if jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
-	waitFor(t, "the agy reply in the server's record", func() bool {
+	// The turn's record holds two replies: the agy call relayed to Code
+	// Assist, and the Anthropic probe above, refused and recorded with why.
+	// The relay records them off the reply's path, in either order, so each
+	// is found by its vendor, not by its position.
+	waitFor(t, "the agy reply and the refused probe in the server's record", func() bool {
 		recs, _ := ns.server.store.After(0, store.Filter{Turn: jj.Turn}, 1000)
+		var agy, probe bool
 		for _, r := range recs {
 			var e event.Event
-			if r.Kind == "model.responded" && json.Unmarshal(r.Data, &e) == nil {
+			if r.Kind != "model.responded" || json.Unmarshal(r.Data, &e) != nil {
+				continue
+			}
+			switch e.Vendor {
+			case "gemini":
 				if e.Error != "" || e.Text != "pong" {
 					t.Fatalf("the agy reply recorded as %s", r.Data)
 				}
-				return true
+				agy = true
+			case "anthropic":
+				if e.Status != http.StatusForbidden || !strings.Contains(e.Error, "runs agy") {
+					t.Fatalf("the refused probe recorded as %s", r.Data)
+				}
+				probe = true
+			default:
+				t.Fatalf("an unexpected reply in the turn's record: %s", r.Data)
 			}
 		}
-		return false
+		return agy && probe
 	})
 	var list struct {
 		Subscriptions []struct {
