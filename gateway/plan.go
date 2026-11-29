@@ -176,8 +176,13 @@ func (g *Gateway) readPlan(ex *exchange, h http.Header) {
 // It restores resp.Body so the caller receives the original reply intact.
 // If reading the upstream response body fails, the error is returned so the proxy
 // fails rather than hiding a broken stream. A body that decodes but does not parse
-// records nothing and never fails the call.
+// records nothing and never fails the call. As readPlan, it reads nothing on
+// a call that carried no subscription of control's: a runner's own gateway,
+// whose credential reads Signin{}, passes the reply on unread (#160).
 func (g *Gateway) readAgyQuota(ex *exchange, resp *http.Response) error {
+	if ex.signin.Subscription == "" {
+		return nil
+	}
 	body, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if err != nil {
@@ -203,22 +208,19 @@ type agyQuotaSummary struct {
 }
 
 // parseAgyQuota maps agy's retrieveUserQuotaSummary body to event.Plan readings:
-// Window = bucketId, UsedPercent = round((1 - remainingFraction) * 100),
-// ResetsAt = resetTime, WindowMinutes 300 for 5h buckets and 10080 for weekly ones
-// (0 for unknown bucket ids), Subscription = agy.
+// Window = bucketId when it has agyBucket's shape (any other bucket is left
+// out), UsedPercent = round((1 - remainingFraction) * 100), ResetsAt =
+// resetTime, WindowMinutes 300 for 5h buckets and 10080 for weekly ones (0 for
+// unknown bucket ids), Subscription and Connection = si's.
 func parseAgyQuota(body []byte, si Signin) []event.Plan {
 	var summary agyQuotaSummary
 	if err := json.Unmarshal(body, &summary); err != nil {
 		return nil
 	}
-	sub := si.Subscription
-	if sub == "" {
-		sub = "agy"
-	}
 	var out []event.Plan
 	for _, group := range summary.Groups {
 		for _, b := range group.Buckets {
-			if b.BucketID == "" || b.RemainingFraction == nil {
+			if !agyBucket.MatchString(b.BucketID) || b.RemainingFraction == nil {
 				continue
 			}
 			rem := *b.RemainingFraction
@@ -228,7 +230,7 @@ func parseAgyQuota(body []byte, si Signin) []event.Plan {
 				rem = 1
 			}
 			p := event.Plan{
-				Subscription:  sub,
+				Subscription:  si.Subscription,
 				Connection:    si.Connection,
 				Window:        b.BucketID,
 				WindowMinutes: agyWindowMinutes(b.BucketID),
@@ -248,6 +250,9 @@ func parseAgyQuota(body []byte, si Signin) []event.Plan {
 	}
 	return out
 }
+
+// agyBucket is the shape a bucket id must have to be kept as a window name.
+var agyBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 func agyWindowMinutes(id string) int {
 	switch {
