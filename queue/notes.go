@@ -430,7 +430,7 @@ func deliverNotes(tx *sql.Tx, team, session, turn string, ids []int64, now int64
 func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bool) ([]Note, error) {
 	var out []Note
 	err := q.tx(func(tx *sql.Tx) error {
-		_, j, err := current(tx, q.now(), runnerID, attemptID, number)
+		_, j, err := current(tx, q.txNow(), runnerID, attemptID, number)
 		if err != nil {
 			return err
 		}

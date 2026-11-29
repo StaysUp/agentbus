@@ -1299,6 +1299,9 @@ func start(c config) (*service, error) {
 			s.stop()
 			return nil, err
 		}
+		// And while it runs: a machine that sleeps, or a control that stalls,
+		// is control away too.
+		q.ExtendLeasesWhenAway(jobs.Lease)
 	}
 	go func() { s.done <- s.srv.Serve(ln) }()
 	if q != nil {
