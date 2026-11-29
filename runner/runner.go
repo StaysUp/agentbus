@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/event"
@@ -166,6 +167,11 @@ type Runner struct {
 	copiesMu sync.Mutex
 	copies   map[ids.WorkspaceID][]*copyHolder
 	down     retry // the take loops' wait while control does not answer
+	// refused closes when control refuses a take (refuse), and every take
+	// loop ends with it. why is control's reason, set before refused closes.
+	refused    chan struct{}
+	refuseOnce sync.Once
+	why        string
 	// probed is the last probe's harnesses, under probeMu: every report
 	// sends it (caps.go).
 	probeMu sync.Mutex
@@ -228,7 +234,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	if cfg.Labels == nil {
 		cfg.Labels = []string{"agentbus"}
 	}
-	r := &Runner{cfg: cfg,
+	r := &Runner{cfg: cfg, refused: make(chan struct{}),
 		// Shorter than a lease, so one slow call cannot outlast it.
 		short: &http.Client{Timeout: 10 * time.Second, Transport: cfg.HTTP.Transport}}
 	// A saved identity is used again when the control plane still knows it.
@@ -259,13 +265,19 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		return nil, ErrNotSignedIn
 	}
 	var e jobs.Enrolled
-	status, err := call(ctx, cfg.HTTP, cfg.Queue+"/api/v0/runner/register", cfg.EnrollToken,
+	var no jobs.JobError
+	status, err := callErr(ctx, cfg.HTTP, cfg.Queue+"/api/v0/runner/register", cfg.EnrollToken,
 		jobs.EnrollRequest{Name: cfg.Name, Labels: cfg.Labels, Capacity: cfg.Capacity, Protocol: jobs.ProtocolVersion,
-			Capabilities: r.caps(nil, nil)}, &e)
+			Capabilities: r.caps(nil, nil)}, &e, &no)
 	if err != nil {
 		return nil, err
 	}
 	if status != http.StatusCreated {
+		// With control's own reason, when it gave one: another runner
+		// protocol, a name or a capacity it does not take.
+		if why := oneLine(no.Error); why != "" {
+			return nil, fmt.Errorf("runner: enroll answered %d: %s", status, why)
+		}
 		return nil, fmt.Errorf("runner: enroll answered %d", status)
 	}
 	// Upgrade control first: a runner refuses a control older than itself,
@@ -434,8 +446,10 @@ func (r *Runner) Token() string { return r.token }
 // jobs besides, so an apply never waits behind running turns. A job still
 // running then has its turn stopped and is finished as failed with reason
 // runner_stopped. A runner that retires (Config.Retire) takes no more jobs and
-// returns once its running jobs end on their own.
-func (r *Runner) Run(ctx context.Context) {
+// returns once its running jobs end on their own. A runner whose take control
+// refused (refuse) takes no more jobs either, and Run returns control's reason
+// once its running jobs have ended; else nil.
+func (r *Runner) Run(ctx context.Context) error {
 	// What a runner here left mounted, if it did not stop cleanly, is
 	// unmounted first; each session mounts its copy again when it next
 	// runs. Every mount goes when this runner stops.
@@ -488,6 +502,43 @@ func (r *Runner) Run(ctx context.Context) {
 		}
 	}
 	wg.Wait()
+	select {
+	case <-r.refused:
+		return fmt.Errorf("control at %s refused this runner: %s", r.cfg.Queue, r.why)
+	default:
+		return nil
+	}
+}
+
+// refuse ends every take loop of the runner, once, with control's reason for
+// refusing a take. Control answers 400 for the take itself (its protocol, its
+// lane, its body: jobs.take), and the runner sends the same take every time,
+// so the next one is refused too until one side is another release. It is no
+// outage, and no retry mends it. The jobs the runner runs are not stopped
+// for it: each goes on to its own end and is finished as any job is, so a
+// turn that started before control was upgraded is not lost.
+func (r *Runner) refuse(why string) {
+	r.refuseOnce.Do(func() {
+		r.why = why
+		r.cfg.Logf("control at %s refused a take: %s; this runner takes no more jobs and stops once the jobs it runs have ended (running=%d)",
+			r.cfg.Queue, why, r.busy.Load())
+		close(r.refused)
+	})
+}
+
+// oneLine is text control sent, fit for one line of a log or an error: no
+// line break or other control character, and at most 300 characters.
+func oneLine(s string) string {
+	s = strings.Join(strings.Fields(strings.Map(func(c rune) rune {
+		if unicode.IsPrint(c) {
+			return c
+		}
+		return ' '
+	}, s)), " ")
+	if c := []rune(s); len(c) > 300 {
+		s = strings.TrimSpace(string(c[:300]))
+	}
+	return s
 }
 
 // unmount unmounts every overlay copy in the runner's workdir. A copy's
@@ -557,30 +608,38 @@ func (r *Runner) Busy() int { return int(r.busy.Load()) }
 // heartbeats or finishes are answered.
 func (r *Runner) Away() time.Duration { return r.down.away(time.Now()) }
 
-// loop takes the jobs of lane, one take at a time, until ctx ends or the
-// runner retires (Config.Retire), and hands each to do: a folder loop runs it
-// before its next take, a turn lane's runs it beside the others.
+// loop takes the jobs of lane, one take at a time, until ctx ends, the
+// runner retires (Config.Retire) or control refuses a take (refuse), and hands
+// each to do: a folder loop runs it before its next take, a turn lane's runs
+// it beside the others.
 // A job taken runs to its end either way; only ctx stops it.
 func (r *Runner) loop(ctx context.Context, lane queue.Lane, do func(queue.Job, queue.Attempt)) {
 	takeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if r.cfg.Retire != nil {
-		go func() {
-			select {
-			case <-r.cfg.Retire:
-				cancel()
-			case <-takeCtx.Done():
-			}
-		}()
-	}
+	go func() {
+		select {
+		case <-r.cfg.Retire: // nil without one: never
+			cancel()
+		case <-r.refused:
+			cancel()
+		case <-takeCtx.Done():
+		}
+	}()
 	for takeCtx.Err() == nil {
 		var t jobs.TakenWork
-		status, err := call(takeCtx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/take", r.token,
-			jobs.TakeRequest{WaitMS: jobs.MaxWait.Milliseconds(), Protocol: jobs.ProtocolVersion, Lane: lane}, &t)
+		var no jobs.JobError
+		status, err := callErr(takeCtx, r.cfg.HTTP, r.cfg.Queue+"/api/v0/runner/take", r.token,
+			jobs.TakeRequest{WaitMS: jobs.MaxWait.Milliseconds(), Protocol: jobs.ProtocolVersion, Lane: lane}, &t, &no)
+		why := oneLine(no.Error)
 		switch {
 		case takeCtx.Err() != nil:
 			// A job control handed out as the take was given up is taken
 			// with no runner: its lease runs out and it is queued again.
+			return
+		case err == nil && status == http.StatusBadRequest && why != "":
+			// Control read the take and refused it, in its own words. A
+			// 400 with no reason is not control's, and is tried again.
+			r.refuse(why)
 			return
 		case err != nil || (status != http.StatusOK && status != http.StatusNoContent):
 			wait, grew := r.down.failed(time.Now())

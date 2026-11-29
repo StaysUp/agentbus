@@ -238,14 +238,22 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
-	// up's built-in runner leaves on its own once it retired (builtin.go).
-	var retired <-chan struct{}
-	if svc.retire != nil {
-		retired = svc.runnerDone
+	// A runner leaves on its own: up's built-in one once it retired
+	// (builtin.go), and any runner once control refused its takes and the
+	// jobs it ran have ended (runner.Run). The second ends with control's
+	// reason and a failure, so whoever started it sees why.
+	var ended <-chan struct{}
+	if c.mode == modeRunner {
+		ended = svc.runnerDone
 	}
 	select {
 	case <-sig:
-	case <-retired:
+	case <-ended:
+		if svc.runnerErr != nil {
+			own.Printf("stopped: %v", svc.runnerErr)
+			svc.stop()
+			return 1
+		}
 		own.Printf("the built-in runner retired")
 	case err := <-svc.done:
 		own.Printf("stopped: %v", err)
@@ -424,6 +432,9 @@ type service struct {
 	// The built-in runner, and the lease sweep: stopped before the API.
 	stopRunner func()
 	runnerDone chan struct{}
+	// runnerErr is why the runner's Run ended, read once runnerDone closed:
+	// control's reason when it refused the runner's takes, else nil.
+	runnerErr error
 	// up's built-in runner (builtin.go): in this process for a test
 	// (inRunner), else watched as a process of its own until up stops
 	// (stopSupervise). retire is the built-in runner's own Config.Retire,
@@ -1406,7 +1417,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		rn.Run(ctx)
+		s.runnerErr = rn.Run(ctx)
 	}()
 	go func() {
 		wg.Wait()
