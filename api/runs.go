@@ -39,7 +39,7 @@ const DefaultTurnWait = 30 * time.Second
 
 var runModel = run.ModelShape
 
-const badRun = "the body must be one JSON object with session, agent and prompt, and optionally model, delivery and idempotency_key, at most 2 MiB"
+const badRun = "the body must be one JSON object with session, agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
 
 // TurnRequest is the body of POST /api/v0/turns. A turn names the session it
 // runs in and its agent, and nothing about where it runs: the folder and the
@@ -47,15 +47,15 @@ const badRun = "the body must be one JSON object with session, agent and prompt,
 // three calls are POST /api/v0/workspaces, POST /api/v0/sessions, then this.
 type TurnRequest struct {
 	Session string `json:"session" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Required."`
-	Agent   string `json:"agent" doc:"A saved agent's id, from GET /api/v0/agents: its harness, access and model run the turn. A removed agent, or a default one (claude, codex, agy), is refused: pick another. Required on every turn (400 without it): a session keeps no agent of its own. The agent is read as it is when the turn is asked for, and its model is the turn's unless model is sent. On the same harness as the latest turn the conversation continues by own replay; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
+	Agent   string `json:"agent" doc:"A saved agent's id, from GET /api/v0/agents: its harness, access and model run the turn. A removed agent, or a default one (claude, codex, agy), is refused: pick another. shell, which is no saved agent, runs the prompt as a shell command line (below). Required on every turn (400 without it): a session keeps no agent of its own. The agent is read as it is when the turn is asked for, and its model is the turn's unless model is sent. On the same harness as the latest turn the conversation continues by own replay; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
 	Prompt  string `json:"prompt" doc:"From 1 byte to 256 KiB, no NUL byte. Always passed after --."`
 	Model   string `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the named agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
+	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: no limit, or 30 for an agent with no model (shell)."`
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key and the same fields answers 202 with the turn the key first started, existing true, and starts nothing. The same key with other fields gets 409. A request refused with 400 used no key."`
-	// Delivery records the on for the turn's reply in the SAME write as the turn
-	// (his call (a), 2026-11-19), so starting and delivering are one atomic step.
-	Delivery string `json:"delivery,omitempty" doc:"A session to deliver this turn's reply to when it completes, recorded as a turn.completed on in the same transaction that starts the turn (the same as POST /api/v0/ons, but atomic with the start, so no separate call can be lost). A turn token may name any session it may read; the main token may name any. Absent: no delivery is registered. The turn's idempotency_key covers the on too, so a retry adds no second."`
+	// delivery was a field here until 0.6.8; a body that sends it is 410
+	// (deliveryGone): an on over the session (POST /api/v0/ons) replaces it.
 }
 
 // Started is the answer to a turn's start, and to a review's.
@@ -63,7 +63,7 @@ type Started struct {
 	Session string `json:"session" doc:"The turn's session: a new one, or the session sent. A review's is a session of its own."`
 	Turn    string `json:"turn" doc:"The turn's id. Every event of the turn carries it in turn; GET /api/v0/turns/{id} follows it from now on."`
 	State   string `json:"state" doc:"running: a runner started it. queued: it waits behind the session's earlier turns (ahead says how many), or for a runner. It runs next, in order. A retry of a turn that has ended says how it ended: finished, failed or stopped."`
-	BaseURL string `json:"base_url,omitempty" doc:"The address the agent uses, <service>/s/<session>/t/<turn>. Present only when this service runs the turn itself (agentbus up). Absent while queued, and on a server, where the turn runs on another machine's runner and that runner serves its gateway."`
+	BaseURL string `json:"base_url,omitempty" doc:"The address the agent uses, <service>/s/<session>/t/<turn>. Present only when this service runs the turn itself. Absent while queued, and since 0.6.7 on agentbus up too: every turn runs on a runner, and that runner serves its gateway (up's built-in runner is a process of its own)."`
 	// Existing marks the answer to a retry: the idempotency key had already
 	// made this turn.
 	Existing bool `json:"existing,omitempty" doc:"True when idempotency_key had already made this turn, so nothing new was made."`
@@ -97,6 +97,10 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	data, err := io.ReadAll(r.Body)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, badRun)
+		return
+	}
+	if sentField(data, "delivery") {
+		writeError(w, http.StatusGone, deliveryGone)
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
@@ -134,6 +138,16 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if m := body.TimeoutMinutes; m != 0 && (m < 1 || m > MaxCommandMinutes) {
+		writeError(w, http.StatusBadRequest, commandBadTimeout)
+		return
+	}
+	timeLimit := int64(body.TimeoutMinutes) * 60
+	if h, ok := harness.Get(ag.Harness); ok && h.Info().NoModel {
+		if timeLimit, ok = a.shellTurn(w, who, &body); !ok {
+			return
+		}
+	}
 	// The turn runs in its session's workspace: the folder, the machine and the
 	// sandbox mode are the workspace's, the one source (his API rules,
 	// 2026-11-21). The session must already exist (POST /api/v0/sessions).
@@ -161,8 +175,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session),
-		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox}
+		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Fork: ForkOf(wsp)}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv = ag.Harness, ag.ID, ag.Access, ag.KeyEnv
+	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
 	}
@@ -192,20 +207,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Atomic delivery (his call (a), 2026-11-19): if delivery is set, record the
-	// on in the SAME write as the turn, under the one authorization that starts
-	// it — the same rules POST /api/v0/ons applies, but no separate call that a
-	// stop or a lost token can drop. A turn token delivers to a session in its
-	// reach; the main token may name any session. The turn's key covers the on.
-	var deliver *queue.Delivery
-	if body.Delivery != "" {
-		if deliver, ok = who.limits.deliver(w, body.Delivery); !ok {
-			return
-		}
-	}
 	// Never refused for a busy session: the job waits behind the session's turns
 	// that have not ended, as a delivered result does.
-	job, created, err := a.cfg.Queue.CreateTurnLinked(queue.DefaultTeam, body.IdempotencyKey, spec, links, queueLimits(who.rules), deliver)
+	job, created, err := a.cfg.Queue.CreateTurnLinked(queue.DefaultTeam, body.IdempotencyKey, spec, links, queueLimits(who.rules), nil)
 	var limit *queue.LimitError
 	var removed *queue.RunnerRemovedError
 	switch {
@@ -231,7 +235,29 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
-	a.answerStarted(w, job.ID, !created)
+	if created {
+		a.answerCreated(w, job)
+		return
+	}
+	a.answerStarted(w, job.ID, true)
+}
+
+// answerCreated answers the call that made the turn's job: queued, as it was
+// recorded, as a new Apply, Discard and Close answer. The job is never read
+// back for it: the queue wakes the runners when it records the job, so by the
+// time it is read back one may have started it, or even ended it, and the
+// answer would say running for a turn the call had only queued. A turn queued
+// behind its session's earlier turns says how many are ahead.
+func (a *API) answerCreated(w http.ResponseWriter, j queue.Job) {
+	st := Started{Session: j.Session, Turn: j.Turn, State: queue.TurnQueued}
+	if j.Session != "" {
+		var err error
+		if st.Ahead, err = a.turnsAhead(j.ID); err != nil {
+			a.internal(w)
+			return
+		}
+	}
+	writeJSON(w, http.StatusAccepted, st)
 }
 
 // turnAgent is the saved agent a turn names, or false once it has answered
@@ -286,9 +312,9 @@ const noTurns = "this service starts no turns: it keeps no queue"
 func (a *API) startedRunning(j queue.Job, turn string, existing bool) Started {
 	st := Started{Session: j.Session, Turn: turn, State: queue.TurnRunning, Existing: existing}
 	// BaseURL is the turn's gateway, which only this service serves, and only
-	// when it runs turns itself. A server runs no turns of its own: the gateway
-	// is on the runner that ran it, a machine this service does not serve, so
-	// BaseURL is left out rather than pointing at control.
+	// when it runs turns itself. Control runs no turns of its own, up included
+	// since 0.6.7: the gateway is on the runner that ran it, which this service
+	// does not serve, so BaseURL is left out rather than pointing at control.
 	if a.cfg.Engine != nil {
 		st.BaseURL = a.cfg.BaseURL + "/s/" + j.Session + "/t/" + turn
 	}

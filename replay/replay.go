@@ -56,6 +56,7 @@ type Source interface {
 	TurnCalls(session, turn string) ([]store.Call, error)
 	TurnIncomplete(session, turn string) (bool, error)
 	TurnClosed(session, turn string) (bool, error)
+	TurnNotes(session, turn string) ([]store.GivenNote, error)
 	TurnEnd(session, turn string) (store.TurnEnd, error)
 	CallContext(exchange string, full bool) (store.CallContext, bool, error)
 	Reply(exchange string) (body.Reply, bool, error)
@@ -79,6 +80,11 @@ type Replayer struct {
 	carried map[[2]string]bool
 	// budget gives the history budget, a share of the model's window.
 	budget func() float64
+	// notes gives a running turn its waiting notes (notes.go); nil gives none.
+	// placed: (session, turn): notes a 2xx gave whose context.added the
+	// store may not hold yet.
+	notes  Notes
+	placed map[[2]string][]event.Added
 }
 
 // New returns a Replayer for Claude Code's requests, reading src.
@@ -93,7 +99,8 @@ func NewChatCompletions(src Source) *Replayer { return newReplayer(src, chatComp
 
 func newReplayer(src Source, f format) *Replayer {
 	return &Replayer{src: src, f: f, turns: map[[2]string]turnInfo{}, hists: map[[2]string]*history{},
-		mains: map[[2]string]string{}, fits: map[[2]string]*history{}, carried: map[[2]string]bool{}}
+		mains: map[[2]string]string{}, fits: map[[2]string]*history{}, carried: map[[2]string]bool{},
+		placed: map[[2]string][]event.Added{}}
 }
 
 // format is what own replay knows of one vendor's request layout. Every
@@ -130,6 +137,12 @@ type format interface {
 	note(text string) json.RawMessage
 	// refusal answers the agent in its vendor's error format.
 	refusal(msg string) *gateway.Refusal
+	// conversation is the request's field that holds its conversation;
+	// userNote is AgentBus's note as a user message, and afterSummary the
+	// place right after a compacted conversation's summary (notes.go).
+	conversation() string
+	userNote(text string) json.RawMessage
+	afterSummary(msgs []json.RawMessage) int
 	// parse reads a request; ok is false for a body that is not this
 	// format's, which passes unchanged.
 	parse(data []byte) (request, bool)
@@ -158,11 +171,23 @@ type format interface {
 	// notes, and its tool calls, one line each (callLine).
 	said(m json.RawMessage) (texts, calls []string)
 	// summaryIn finds AgentBus's summary of earlier turns in m: its text,
-	// and m without it (nil when m held only the summary).
+	// and m without it and without the harness's context (nil when m held
+	// only the summary and that context).
 	summaryIn(m json.RawMessage) (text string, rest json.RawMessage, ok bool)
+	// context is the harness's own standing context inside m, the person's
+	// message, and m without it: Claude Code's system-reminder blocks in a
+	// session's first message. Formats whose harness puts its context in
+	// messages of its own (the head) have none here.
+	context(m json.RawMessage) (ctx []json.RawMessage, rest json.RawMessage)
 	// withSummary lays the summary out in front of first, the person's
-	// message of the oldest turn kept.
-	withSummary(first json.RawMessage, text string) []json.RawMessage
+	// message of the oldest turn kept, with ctx (from context) kept in
+	// front of it, byte for byte.
+	withSummary(ctx []json.RawMessage, first json.RawMessage, text string) []json.RawMessage
+	// withStanding is h with the standing context of req, a fresh request,
+	// put in where h lacks it (Claude Code: a first message whose context a
+	// step before 0.6.8 summarised away), before the budget fits h. h itself
+	// is never changed.
+	withStanding(h *history, req request) *history
 	// passOn is a main request the harness compacted, as it goes on: its
 	// conversation untouched, under the identity the turn's other requests
 	// went out with, so the record keeps the turn one thread; h is the
@@ -652,6 +677,13 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 	note += " Every call of the turn is in AgentBus's record: " + apiGet("/api/v0/turns/"+turn+"/record") +
 		". It may have changed files: check the folder before going on."
 	h.add("", "", -2, r.f.note(note))
+	// The notes given after base, which it does not carry, are said here,
+	// at the next turn's start (notes.go).
+	later, err := r.notesAfter(session, turn, mains, base)
+	if err != nil {
+		return nil, err
+	}
+	h.add("", "", -2, later...)
 	return h, nil
 }
 
@@ -951,13 +983,19 @@ func (r *Replayer) storedIdentity(calls []store.Call, prompt string) (id string,
 	return "", false, unread, nil
 }
 
-// evictClosed drops the identities of turns whose child has exited. An open
+// evictClosed drops the identities, and the notes placed, of turns whose
+// child has exited. An open
 // turn's identity is never dropped: the memo then grows past memoMax, bounded
 // by the turns running at once. Called with r.mu held.
 func (r *Replayer) evictClosed() {
 	for k := range r.mains {
 		if closed, err := r.src.TurnClosed(k[0], k[1]); err == nil && closed {
 			delete(r.mains, k)
+		}
+	}
+	for k := range r.placed {
+		if closed, err := r.src.TurnClosed(k[0], k[1]); err == nil && closed {
+			delete(r.placed, k)
 		}
 	}
 }
@@ -979,7 +1017,26 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 // is refused with replay.failed: sending it on without the history would give
 // the model a turn with no past, which it would answer as if that were the
 // whole conversation.
+//
+// Either way, a main-thread request carries the turn's notes first
+// (withNotes), as if the agent had sent them.
 func (r *Replayer) Rewrite(session, turn string, data []byte) gateway.Rewrite {
+	nc := r.withNotes(session, turn, data)
+	rw := r.rewrite(session, turn, nc.data)
+	if rw.Refuse != nil {
+		if len(nc.taken) > 0 {
+			r.notes.ReturnNotes(session, turn, nc.taken)
+		}
+		return rw
+	}
+	if rw.Body == nil && nc.changed {
+		rw.Body = nc.data
+	}
+	rw.Replied = r.replied(session, turn, nc)
+	return rw
+}
+
+func (r *Replayer) rewrite(session, turn string, data []byte) gateway.Rewrite {
 	ti, err := r.turn(session, turn)
 	if err != nil {
 		return r.refuse("the store could not be read")
@@ -1204,7 +1261,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 		}
 		return nil, nil, 0, false, nil, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
 	}
-	h, evs, err := r.fitted(session, ti, requestModel(req.fields))
+	h, evs, err := r.fitted(session, ti, req)
 	if err != nil {
 		var miss *missing
 		if errors.As(err, &miss) {
@@ -1236,7 +1293,10 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 // request, for model, and every later request of the turn carries the same
 // bytes, so the cache holds inside the turn; the memo drops only closed
 // turns. evs, on that first request only, record the step it took, if any.
-func (r *Replayer) fitted(session string, ti turnInfo, model string) (*history, []event.Event, error) {
+// The harness's standing context the history lacks is put in before the fit
+// (withStanding), so the budget counts it.
+func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, []event.Event, error) {
+	model := requestModel(req.fields)
 	k := [2]string{session, ti.turn}
 	r.mu.Lock()
 	h, ok := r.fits[k]
@@ -1248,6 +1308,7 @@ func (r *Replayer) fitted(session string, ti turnInfo, model string) (*history, 
 	if err != nil {
 		return nil, nil, err
 	}
+	full = r.f.withStanding(full, req)
 	h, step := r.fit(session, ti.from, full, model)
 	r.mu.Lock()
 	if len(r.fits) >= memoMax {
@@ -1491,17 +1552,23 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if hist, err = unreferenced(hist, searchable(tools)); err != nil {
 		return nil, nil, err
 	}
+	// Claude Code's standing context (CLAUDE.md, memory, AGENTS.md: context)
+	// rides in the history's first message (withStanding put it there before
+	// the fit when it was missing), so the fresh process's own copy in
+	// msgs[0] does not go in again.
 	// A history the budget made AgentBus's summary alone ends with that
-	// summary, a user message: its block goes first in the new prompt's
-	// message, where a later step finds it (summaryIn), and the request
-	// alternates as Claude Code's does.
+	// summary, a user message after the context: the context and the
+	// summary's block go first in the new prompt's message, where a later
+	// step finds them (context, summaryIn), and the request alternates as
+	// Claude Code's does.
 	content := promptText
 	if n := len(hist); n > 0 {
 		if text, rest, ok := (claude{}).summaryIn(hist[n-1]); ok && rest == nil {
+			ctx, _ := claude{}.context(hist[n-1])
 			hist = hist[:n-1]
-			content = joinArray([]json.RawMessage{
+			content = joinArray(append(append([]json.RawMessage{}, ctx...),
 				body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: jsonString(text)}}),
-				body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: promptText}})})
+				body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: promptText}})))
 		}
 	}
 	// On the turn's first request only (the person's message and Claude

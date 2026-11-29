@@ -102,6 +102,17 @@ func fakeAgent() {
 	if os.Getenv("AGENTBUS_FAKE_IGNORE_TERM") == "1" {
 		signal.Ignore(syscall.SIGTERM)
 	}
+	// With AGENTBUS_FAKE_TERM_MARK, SIGTERM writes that file, then the agent
+	// exits 143, as a stopped agent does: a test sees when it was stopped.
+	if p := os.Getenv("AGENTBUS_FAKE_TERM_MARK"); p != "" {
+		term := make(chan os.Signal, 1)
+		signal.Notify(term, syscall.SIGTERM)
+		go func() {
+			<-term
+			os.WriteFile(p, []byte("stopped"), 0o600)
+			os.Exit(143)
+		}()
+	}
 	if p := os.Getenv("AGENTBUS_FAKE_MARK"); p != "" {
 		os.WriteFile(p, []byte("ran"), 0o600)
 	}
@@ -116,8 +127,10 @@ func fakeAgent() {
 	n, _ := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_CALL"))
 	calls = calls[:min(n, len(calls))]
 	// With AGENTBUS_FAKE_BODY, that one model call instead.
+	// @PROMPT@ in it, and in AGENTBUS_FAKE_CODEX_BODY and
+	// AGENTBUS_FAKE_OPENCODE_BODY, is the turn's prompt (fakePrompted).
 	if b := os.Getenv("AGENTBUS_FAKE_BODY"); b != "" {
-		calls = []string{b}
+		calls = []string{fakePrompted(b)}
 	}
 	// With AGENTBUS_FAKE_BODIES, a JSON object from a turn's prompt (the
 	// last argument) to the model calls it makes, "*" for any other prompt;
@@ -162,57 +175,14 @@ func fakeAgent() {
 	// its -c arguments set, with the key its env_key names as the bearer, and
 	// AGENTBUS_FAKE_THREAD as its Thread-Id header.
 	if b := os.Getenv("AGENTBUS_FAKE_CODEX_BODY"); b != "" {
-		var base, key string
-		for _, a := range os.Args[1:] {
-			if v, ok := strings.CutPrefix(a, `openai_base_url="`); ok {
-				base = strings.TrimSuffix(v, `"`)
-			}
-			if _, v, ok := strings.Cut(a, `.base_url="`); ok && strings.HasPrefix(a, "model_providers.") {
-				base = strings.TrimSuffix(v, `"`)
-			}
-			if _, v, ok := strings.Cut(a, `.env_key="`); ok && strings.HasPrefix(a, "model_providers.") {
-				key = os.Getenv(strings.TrimSuffix(v, `"`))
-			}
-		}
-		if base != "" {
-			req, _ := http.NewRequest("POST", base+"/responses", strings.NewReader(b))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("Thread-Id", os.Getenv("AGENTBUS_FAKE_THREAD"))
-			if key != "" {
-				req.Header.Set("Authorization", "Bearer "+key)
-			}
-			if resp, err := http.DefaultClient.Do(req); err == nil {
-				io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
-			}
-		}
+		fakeCodexCall(fakePrompted(b))
 	}
 	// With AGENTBUS_FAKE_OPENCODE_BODY, one model call as opencode makes it
 	// through an @ai-sdk/openai-compatible provider: to <baseURL>/chat/completions
 	// of the one provider OPENCODE_CONFIG_CONTENT sets, with the key its
 	// "{env:NAME}" names as the bearer, as opencode reads it.
 	if b := os.Getenv("AGENTBUS_FAKE_OPENCODE_BODY"); b != "" {
-		var cfg struct {
-			Provider map[string]struct {
-				Options struct {
-					BaseURL string `json:"baseURL"`
-					APIKey  string `json:"apiKey"`
-				} `json:"options"`
-			} `json:"provider"`
-		}
-		json.Unmarshal([]byte(os.Getenv("OPENCODE_CONFIG_CONTENT")), &cfg)
-		for _, p := range cfg.Provider {
-			req, _ := http.NewRequest("POST", p.Options.BaseURL+"/chat/completions", strings.NewReader(b))
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("User-Agent", "opencode/1.19.6 ai-sdk/provider-utils/4.0.23 runtime/bun/1.4.4")
-			if name, ok := strings.CutPrefix(p.Options.APIKey, "{env:"); ok {
-				req.Header.Set("Authorization", "Bearer "+os.Getenv(strings.TrimSuffix(name, "}")))
-			}
-			if resp, err := http.DefaultClient.Do(req); err == nil {
-				io.Copy(io.Discard, resp.Body)
-				resp.Body.Close()
-			}
-		}
+		fakeOpencodeCall(fakePrompted(b))
 	}
 	// With AGENTBUS_FAKE_AGY_BODY, one model call as agy makes it: to
 	// CLOUD_CODE_URL, with the access token of the sign-in file in its HOME
@@ -284,10 +254,10 @@ func fakeAgent() {
 	}
 	// With AGENTBUS_FAKE_ASK, a turn whose prompt is "ask someone" asks
 	// another agent through the API, with its own token, as the ask_agent app
-	// does (B15): create a session in this turn's own workspace (POST
-	// /api/v0/sessions; the turn token derives the workspace), start the asked
-	// turn in it (POST /api/v0/turns), then register the on that delivers its
-	// reply to this session (POST /api/v0/ons).
+	// does (0.6.8): create a session in this turn's own workspace (POST
+	// /api/v0/sessions; the turn token derives the workspace), register the on
+	// over it that delivers its turns' replies to this session (POST
+	// /api/v0/ons), then start the asked turn in it (POST /api/v0/turns).
 	if b := os.Getenv("AGENTBUS_FAKE_ASK"); b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
 		url, tok := os.Getenv("AGENTBUS_URL"), os.Getenv("AGENTBUS_TOKEN")
 		sreq, _ := http.NewRequest("POST", url+"/api/v0/sessions", strings.NewReader("{}"))
@@ -301,6 +271,12 @@ func fakeAgent() {
 			sresp.Body.Close()
 			json.Unmarshal(sout, &sess)
 		}
+		on, _ := http.NewRequest("POST", url+"/api/v0/ons", strings.NewReader(`{"event":"turn.completed","filter":{"session":"`+sess.Session+`"}}`))
+		on.Header.Set("Content-Type", "application/json")
+		on.Header.Set("Authorization", "Bearer "+tok)
+		if r2, err := http.DefaultClient.Do(on); err == nil {
+			r2.Body.Close()
+		}
 		var ask map[string]any
 		json.Unmarshal([]byte(b), &ask)
 		ask["session"] = sess.Session
@@ -313,20 +289,20 @@ func fakeAgent() {
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			out, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			var started struct {
-				Turn string `json:"turn"`
-			}
-			if json.Unmarshal(out, &started) == nil && started.Turn != "" {
-				on, _ := http.NewRequest("POST", os.Getenv("AGENTBUS_URL")+"/api/v0/ons", strings.NewReader(`{"turn":"`+started.Turn+`"}`))
-				on.Header.Set("Content-Type", "application/json")
-				on.Header.Set("Authorization", "Bearer "+os.Getenv("AGENTBUS_TOKEN"))
-				if r2, err := http.DefaultClient.Do(on); err == nil {
-					r2.Body.Close()
-				}
-			}
 			if p := os.Getenv("AGENTBUS_FAKE_ASKED"); p != "" {
 				os.WriteFile(p, []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600)
 			}
+		}
+	}
+	// With AGENTBUS_FAKE_WRITE_FIRST, files the turn writes in its folder
+	// before its tool call (AGENTBUS_FAKE_MCP), in AGENTBUS_FAKE_WRITE's
+	// shape; AGENTBUS_FAKE_WRITE's come after it.
+	if w := os.Getenv("AGENTBUS_FAKE_WRITE_FIRST"); w != "" {
+		for _, kv := range strings.Split(w, ";") {
+			rel, c, _ := strings.Cut(kv, "=")
+			p := filepath.FromSlash(rel)
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			os.WriteFile(p, []byte(c), 0o644)
 		}
 	}
 	// With AGENTBUS_FAKE_MCP, one tools/call to control's tool server
@@ -390,6 +366,32 @@ func fakeAgent() {
 		}
 		os.WriteFile(filepath.Join(os.Getenv("HOME"), "left-by-a-turn"), nil, 0o600)
 	}
+	// With AGENTBUS_FAKE_FILES, a line added to that file for each turn: a
+	// JSON object with the turn's folder and every file in it (.git left out)
+	// with its content, as the turn found them before it wrote anything.
+	if p := os.Getenv("AGENTBUS_FAKE_FILES"); p != "" {
+		cwd, _ := os.Getwd()
+		files := map[string]string{}
+		filepath.WalkDir(cwd, func(f string, d os.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() && d.Name() == ".git" {
+				return filepath.SkipDir
+			}
+			if d.Type().IsRegular() {
+				rel, _ := filepath.Rel(cwd, f)
+				b, _ := os.ReadFile(f)
+				files[filepath.ToSlash(rel)] = string(b)
+			}
+			return nil
+		})
+		line, _ := json.Marshal(map[string]any{"cwd": cwd, "files": files})
+		if f, err := os.OpenFile(p, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			f.Write(append(line, '\n'))
+			f.Close()
+		}
+	}
 	// With AGENTBUS_FAKE_WRITE, files the turn writes in its folder: rel=content
 	// pairs, separated by ';'.
 	if w := os.Getenv("AGENTBUS_FAKE_WRITE"); w != "" {
@@ -409,15 +411,154 @@ func fakeAgent() {
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
 	if p := os.Getenv("AGENTBUS_FAKE_WAIT"); p != "" {
-		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); {
+		// AGENTBUS_FAKE_WAIT_S waits that many seconds at most, not 20.
+		wait := 20 * time.Second
+		if n, err := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_WAIT_S")); err == nil && n > 0 {
+			wait = time.Duration(n) * time.Second
+		}
+		for deadline := time.Now().Add(wait); time.Now().Before(deadline); {
 			if _, err := os.Stat(p); err == nil {
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	// With AGENTBUS_FAKE_CALL_AFTER, that one model call, as Claude Code
+	// makes it, after the wait: it writes the reply's status to
+	// AGENTBUS_FAKE_CALL_OUT, when set. AGENTBUS_FAKE_CODEX_AFTER and
+	// AGENTBUS_FAKE_OPENCODE_AFTER are the same for codex and opencode.
+	// AGENTBUS_FAKE_AFTER_PROMPT, when set, makes them only in a turn whose
+	// prompt (the last argument) is that text. A value that starts with [ is
+	// a list of bodies, as an agent's tool loop goes on, each made once. The
+	// first is made again every 100 ms until AGENTBUS_FAKE_AFTER_UNTIL is
+	// there, and the one at index i of AGENTBUS_FAKE_AFTER_HOLD
+	// ("i=file,...") until its file is, each at most 20 s.
+	afterCalls := func(v string, call func(string)) {
+		if p := os.Getenv("AGENTBUS_FAKE_AFTER_PROMPT"); p != "" && os.Args[len(os.Args)-1] != p {
+			return
+		}
+		var list []json.RawMessage
+		if !strings.HasPrefix(v, "[") || json.Unmarshal([]byte(v), &list) != nil || len(list) == 0 {
+			call(v)
+			return
+		}
+		hold := map[int]string{0: os.Getenv("AGENTBUS_FAKE_AFTER_UNTIL")}
+		for _, h := range strings.Split(os.Getenv("AGENTBUS_FAKE_AFTER_HOLD"), ",") {
+			if i, f, ok := strings.Cut(h, "="); ok {
+				if n, err := strconv.Atoi(i); err == nil {
+					hold[n] = f
+				}
+			}
+		}
+		for i, b := range list {
+			until := hold[i]
+			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+				call(string(b))
+				if _, err := os.Stat(until); until == "" || err == nil || time.Now().After(deadline) {
+					break
+				}
+			}
+		}
+	}
+	if b := os.Getenv("AGENTBUS_FAKE_CODEX_AFTER"); b != "" {
+		afterCalls(b, fakeCodexCall)
+	}
+	if b := os.Getenv("AGENTBUS_FAKE_OPENCODE_AFTER"); b != "" {
+		afterCalls(b, fakeOpencodeCall)
+	}
+	if b := os.Getenv("AGENTBUS_FAKE_CALL_AFTER"); b != "" {
+		afterCalls(b, fakeClaudeCallAfter)
+	}
 	code, _ := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_EXIT"))
 	os.Exit(code)
+}
+
+// fakePrompted is b with @PROMPT@ made the turn's prompt, the last
+// argument, as a JSON string's inside.
+func fakePrompted(b string) string {
+	q, _ := json.Marshal(os.Args[len(os.Args)-1])
+	return strings.ReplaceAll(b, "@PROMPT@", string(q[1:len(q)-1]))
+}
+
+// fakeClaudeCallAfter is AGENTBUS_FAKE_CALL_AFTER's call.
+func fakeClaudeCallAfter(b string) {
+	req, _ := http.NewRequest("POST", claudeGatewayEnv("ANTHROPIC_BASE_URL")+"/v1/messages", strings.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	if tok := claudeGatewayEnv("ANTHROPIC_AUTH_TOKEN"); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	} else if tok := claudeGatewayEnv("CLAUDE_CODE_OAUTH_TOKEN"); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("anthropic-beta", "oauth-2025-04-20")
+	}
+	status := 0
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		status = resp.StatusCode
+	}
+	if out := os.Getenv("AGENTBUS_FAKE_CALL_OUT"); out != "" {
+		os.WriteFile(out, []byte(strconv.Itoa(status)), 0o600)
+	}
+}
+
+// fakeCodexCall is one model call as codex makes it: to the
+// openai_base_url its -c argument names, or the base_url of the provider
+// its -c arguments set, with the key its env_key names as the bearer, and
+// AGENTBUS_FAKE_THREAD as its Thread-Id header.
+func fakeCodexCall(b string) {
+	var base, key string
+	for _, a := range os.Args[1:] {
+		if v, ok := strings.CutPrefix(a, `openai_base_url="`); ok {
+			base = strings.TrimSuffix(v, `"`)
+		}
+		if _, v, ok := strings.Cut(a, `.base_url="`); ok && strings.HasPrefix(a, "model_providers.") {
+			base = strings.TrimSuffix(v, `"`)
+		}
+		if _, v, ok := strings.Cut(a, `.env_key="`); ok && strings.HasPrefix(a, "model_providers.") {
+			key = os.Getenv(strings.TrimSuffix(v, `"`))
+		}
+	}
+	if base == "" {
+		return
+	}
+	req, _ := http.NewRequest("POST", base+"/responses", strings.NewReader(b))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Thread-Id", os.Getenv("AGENTBUS_FAKE_THREAD"))
+	if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	if resp, err := http.DefaultClient.Do(req); err == nil {
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+	}
+}
+
+// fakeOpencodeCall is one model call as opencode makes it through an
+// @ai-sdk/openai-compatible provider: to <baseURL>/chat/completions of the
+// one provider OPENCODE_CONFIG_CONTENT sets, with the key its "{env:NAME}"
+// names as the bearer.
+func fakeOpencodeCall(b string) {
+	var cfg struct {
+		Provider map[string]struct {
+			Options struct {
+				BaseURL string `json:"baseURL"`
+				APIKey  string `json:"apiKey"`
+			} `json:"options"`
+		} `json:"provider"`
+	}
+	json.Unmarshal([]byte(os.Getenv("OPENCODE_CONFIG_CONTENT")), &cfg)
+	for _, p := range cfg.Provider {
+		req, _ := http.NewRequest("POST", p.Options.BaseURL+"/chat/completions", strings.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "opencode/1.19.6 ai-sdk/provider-utils/4.0.23 runtime/bun/1.4.4")
+		if name, ok := strings.CutPrefix(p.Options.APIKey, "{env:"); ok {
+			req.Header.Set("Authorization", "Bearer "+os.Getenv(strings.TrimSuffix(name, "}")))
+		}
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			io.Copy(io.Discard, resp.Body)
+			resp.Body.Close()
+		}
+	}
 }
 
 type fakeReport struct {

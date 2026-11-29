@@ -380,9 +380,7 @@ var agentRefusals = map[string]string{
 	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
 	`API.askChecks: turnSessionRefused`:         limWhere,
 	`API.run: limit.Msg`:                        limBrake, // depth, job and cost caps (queue/budget.go)
-	`API.registerOn: limit.Msg`:                 limBrake,
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
-	`agentLimits.watch: turnOnRefused`:          limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
 	`API.writeEvent: turnSessionRefused`:        limWhere,
 	// Sessions and workspaces.
@@ -395,6 +393,14 @@ var agentRefusals = map[string]string{
 	`API.workspaceAuthority: agentNoWorkspace`:                                 limWhere,
 	`API.workspaceAuthority: agentPathRefused`:                                 limWhere,
 	`API.homeFiles: homeRefused`:                                               limWhere,
+	`API.createForkWorkspace: fromOutsideReach`:                                limWhere,
+	`API.createForkWorkspace: fromNowTurns`:                                    limNoAgent, // the main token has no turn whose copy to record
+	// A shell turn (run_command): what POST /api/v0/commands held a command to.
+	`API.shellTurn: commandOnlyTurns`:                       limNoAgent,
+	`API.shellTurn: commandLimitUnknown`:                    limWhere,
+	`API.shellTurn: commandNoStart`:                         limWhere,
+	`API.shellTurn: commandRefusedPrefix + quoteRule(rule)`: limBrake,
+	`API.shellTurn: commandNeedsPerson`:                     limBrake,
 	// Commands an agent hands to AgentBus (H1).
 	`API.within: commandStopRefused`:                         limWhere,
 	`API.runCommand: commandOnlyTurns`:                       limNoAgent, // the main token and the turns token: no turn to run it for

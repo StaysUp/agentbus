@@ -37,6 +37,7 @@ import (
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/workspace"
@@ -233,6 +234,17 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/packs/fetch", s.runner(s.blobFetch))
 	s.mux.HandleFunc("PUT /api/v0/runner/blobs/{id}", s.runner(s.blobPut))
 	s.mux.HandleFunc("GET /api/v0/runner/blobs/{id}", s.runner(s.blobGet))
+	if rec := cfg.Record; rec != nil {
+		// A delivery an on refused, such as one past a cap, is the record's
+		// too, so the person sees why a result never came.
+		cfg.Queue.ReportRefusedWith(func(on, session string, work queue.Job, why string) {
+			e := event.Event{ID: "dr_" + on + "_" + work.Turn, Kind: event.DeliveryRefused, Time: time.Now().UTC(),
+				Session: session, Error: why, Origin: &event.Origin{Kind: event.OriginResult, Session: queue.ResultSession(work), Turn: work.Turn}}
+			if _, err := rec.AppendOnce(e); err != nil && s.Logf != nil {
+				s.Logf("store.error what=%s", event.DeliveryRefused)
+			}
+		})
+	}
 	return s, nil
 }
 
@@ -655,6 +667,9 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 // AttemptCall is the body of start and heartbeat: the attempt's number.
 type AttemptCall struct {
 	Number int `json:"number"`
+	// Checkpoints, on a heartbeat: the runner's answers to the checkpoints
+	// asked of the attempt's turn (AttemptBeat.Checkpoints).
+	Checkpoints []queue.CheckpointTaken `json:"checkpoints,omitempty"`
 }
 
 // AttemptStarted is the answer to start.
@@ -685,6 +700,16 @@ type AttemptStarted struct {
 	// turn is refused with it.
 	Settings     *settings.RunnerSettings `json:"settings,omitempty"`
 	RulesRefused *RulesRefusal            `json:"rules_refused,omitempty"`
+	// AgentNames, on a turn's attempt, are the saved agents' names by their
+	// id: a turn on another harness than its session's latest names the
+	// earlier turns' agents by them (run.Config.AgentName). The saved agents
+	// live on control; a runner keeps none.
+	AgentNames map[string]string `json:"agent_names,omitempty"`
+	// Notes, on a turn's attempt, are the notes of its session no turn has
+	// been given yet (queue/notes.go): an earlier turn's that it never
+	// passed on, or this turn's own while it waited. The runner gives them as
+	// AttemptBeat's.
+	Notes []queue.Note `json:"notes,omitempty"`
 }
 
 // RulesRefusal is a setting control cannot use, so a turn cannot start: where
@@ -731,6 +756,16 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 			default:
 				st.Settings = rules
 			}
+			if st.Notes, err = s.cfg.Queue.AttemptNotes(rn.ID, a.ID, a.Number); err != nil {
+				s.queueError(w, err)
+				return
+			}
+			if s.cfg.Agents != nil {
+				st.AgentNames = map[string]string{}
+				for _, ag := range s.cfg.Agents.List() {
+					st.AgentNames[ag.ID] = ag.Name
+				}
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, st)
@@ -752,6 +787,9 @@ func (s *Server) signin(j queue.Job) string {
 		return ""
 	}
 	access := sp.Access
+	if access == harness.None {
+		return "" // no model, so no credential
+	}
 	if access == "" {
 		access = credentials.AccessSubscription
 	}
@@ -762,6 +800,14 @@ func (s *Server) signin(j queue.Job) string {
 type AttemptBeat struct {
 	LeaseUntil time.Time `json:"lease_until"`
 	Cancel     bool      `json:"cancel"`
+	// Notes are the notes of the turn's session it has not been given yet
+	// (queue/notes.go). The runner gives each one once, at the turn's next
+	// main-thread model call.
+	Notes []queue.Note `json:"notes,omitempty"`
+	// Checkpoints are the checkpoints asked of the turn's copy not answered
+	// yet (queue/checkpoints.go). The runner records each now, and answers
+	// on its next heartbeat, which it sends at once.
+	Checkpoints []queue.CheckpointAsk `json:"checkpoints,omitempty"`
 }
 
 func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
@@ -775,7 +821,21 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		s.queueError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AttemptBeat{until, c})
+	if err := s.cfg.Queue.CheckpointsTaken(rn.ID, r.PathValue("id"), b.Number, b.Checkpoints); err != nil {
+		s.queueError(w, err)
+		return
+	}
+	notes, err := s.cfg.Queue.AttemptNotes(rn.ID, r.PathValue("id"), b.Number)
+	if err != nil {
+		s.queueError(w, err)
+		return
+	}
+	asks, err := s.cfg.Queue.AttemptCheckpoints(rn.ID, r.PathValue("id"), b.Number)
+	if err != nil {
+		s.queueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Checkpoints: asks})
 }
 
 // Events is the body of an events batch: the attempt's number, the sequence

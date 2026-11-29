@@ -18,6 +18,9 @@ func TestVersionToken(t *testing.T) {
 
 func TestProbeWithoutLookPathFindsNothing(t *testing.T) {
 	for _, r := range ProbeAll(t.Context(), nil, nil) {
+		if h, _ := Get(r.Name); h.Info().Program != "" {
+			continue // found at its own path, not on PATH
+		}
 		if r.Found || r.Version != "" || r.SignedIn != nil {
 			t.Fatalf("%+v", r)
 		}

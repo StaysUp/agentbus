@@ -30,6 +30,7 @@ const (
 	Subscription = "subscription" // the harness's own sign-in
 	OpenRouter   = "openrouter"   // an OpenRouter key, set in Settings or from an environment variable
 	API          = "api"          // the vendor's own API key, set in Settings (Info.APIKey)
+	None         = "none"         // no model at all: a harness with Info.NoModel
 )
 
 // History formats own replay knows (package replay).
@@ -53,6 +54,15 @@ type Info struct {
 	// Product is what to install, for the reply when the program is
 	// missing, such as "the Codex CLI".
 	Product string
+	// Program, when set, is the absolute path of the program a turn starts,
+	// in place of Name looked up on PATH.
+	Program string
+	// NoModel: the harness is no agent and makes no model call. Its turn's
+	// prompt is a shell command line, run as it is: it gets no instructions,
+	// no tool server and no turn token, and runs with the runner's own
+	// environment and home. Its turn's result is its exit code and the end of
+	// its output (stdout and stderr together), and its only access is None.
+	NoModel bool
 	// OwnSandbox: it keeps a turn that may not edit from writing with a
 	// sandbox of its own (codex's --sandbox read-only). Inside the runner's
 	// sandbox that one is off (Turn.Walled), so the wall keeps the turn's
@@ -339,8 +349,9 @@ type OpenRouterWire struct {
 type Copy struct {
 	// Dir is the session's copy, the writable root; "" means not Copy mode.
 	Dir string
-	// Write are extra writable paths beyond Dir: the person's cache folders,
-	// so a build keeps its cache. The engine adds its own temp folder.
+	// Write are extra writable paths beyond Dir: the session's own cache
+	// folder, so a build keeps its cache, and the system folders a command
+	// needs (run's copyCache). Never the person's own cache folders.
 	Write []string
 	// DenyRead are the CLI's own login files, hidden so the agent uses Connect's
 	// stand-in rather than the real token. Reads are otherwise open.
@@ -602,7 +613,7 @@ func envValue(env []string, key string) string {
 }
 
 // registry is every harness turns can start, in the order they are listed.
-var registry = []Harness{claude{}, codex{}, agy{}, opencode{}, gemini{}}
+var registry = []Harness{claude{}, codex{}, agy{}, opencode{}, gemini{}, shell{}}
 
 // planned are harnesses listed as coming, which no agent can use yet. None
 // is listed now: opencode, the one that was, can run.

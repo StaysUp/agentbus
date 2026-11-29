@@ -74,20 +74,35 @@ func messageBody(t *testing.T, svc *service, session string, body map[string]any
 }
 
 // postRunning posts the turn body (postTurn) and returns the reply of a turn
-// that runs: 202 running, with session, turn and base_url. Any other reply
-// fails the test with the reply as sent, never a panic on a missing field.
+// that runs: 202 running, with session and turn, and as base_url the turn's
+// gateway, on the built-in runner (turnBase). Any other reply fails the test
+// with the reply as sent, never a panic on a missing field.
 func postRunning(t *testing.T, svc *service, tok string, body map[string]any) (map[string]any, string) {
 	t.Helper()
 	code, out, raw := postTurn(t, svc, tok, body)
 	if code != http.StatusAccepted || out["state"] != "running" {
 		t.Fatalf("turn: %d %s, want 202 running", code, raw)
 	}
-	for _, f := range []string{"session", "turn", "base_url"} {
+	for _, f := range []string{"session", "turn"} {
 		if s, _ := out[f].(string); s == "" {
 			t.Fatalf("turn reply without %s: %s", f, raw)
 		}
 	}
+	if out["base_url"] != nil {
+		t.Fatalf("control's reply names a gateway, which runs on the runner: %s", raw)
+	}
+	out["base_url"] = turnBase(t, svc, out["session"].(string), out["turn"].(string))
 	return out, raw
+}
+
+// turnBase is a turn's gateway address, as its agent is given it: on up's
+// built-in runner, which serves its agents' gateway (builtin.go).
+func turnBase(t *testing.T, svc *service, session, turn string) string {
+	t.Helper()
+	if svc.inRunner == nil {
+		t.Fatal("no built-in runner in this process")
+	}
+	return "http://" + svc.inRunner.addr + "/s/" + session + "/t/" + turn
 }
 
 // postRunRunning is postRun, returning once the turn runs (postRunning).
@@ -150,12 +165,20 @@ func waitClosedN(t *testing.T, svc *service, session string, n int) []runEvent {
 }
 
 // startRun runs agent with the fake printing stdout, waits for it to close,
-// and returns the session id and base URL.
+// and returns the session id and base URL. The fake waits for a release until
+// the reply says running: one that exits at once can end its turn between
+// two of postTurn's polls, and the reply then says finished.
 func startRun(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
 	t.Helper()
 	t.Setenv("AGENTBUS_FAKE_STDOUT", stdout)
 	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	release := filepath.Join(t.TempDir(), "release")
+	t.Setenv("AGENTBUS_FAKE_WAIT", release)
 	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "one"})
+	if err := os.WriteFile(release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AGENTBUS_FAKE_WAIT", "")
 	id := out["session"].(string)
 	waitClosed(t, svc.store, id)
 	return id, out["base_url"].(string)
@@ -202,10 +225,15 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 			} `json:"access"`
 		} `json:"harnesses"`
 	}
-	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got.Harnesses) != 5 {
+	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got.Harnesses) != 6 {
 		t.Fatalf("got %s (%v)", raw, err)
 	}
-	cl, cx, ag, oc, gm := got.Harnesses[0], got.Harnesses[1], got.Harnesses[2], got.Harnesses[3], got.Harnesses[4]
+	cl, cx, ag, oc, gm, sh := got.Harnesses[0], got.Harnesses[1], got.Harnesses[2], got.Harnesses[3], got.Harnesses[4], got.Harnesses[5]
+	// The shell has no model: found at its own program, never on PATH, with
+	// access none only.
+	if sh.Name != "shell" || !sh.Found || sh.SignedIn != nil || len(sh.Access) != 1 || sh.Access[0].Kind != "none" {
+		t.Errorf("shell: %+v", sh)
+	}
 	// agy has no sign-in status command: signed_in is left out.
 	if ag.Name != "agy" || ag.Found || ag.SignedIn != nil || len(ag.Access) != 3 || ag.Access[0].Disabled || !ag.Access[1].Disabled || ag.Access[2].Disabled {
 		t.Errorf("agy: %+v", ag)
@@ -313,6 +341,11 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 			t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"thread.started","thread_id":"`+idB+`"}`+"\n")
 		}
 		t.Setenv("AGENTBUS_FAKE_EXIT", "4")
+		// The agent waits for release, so the turn still runs when the reply is
+		// read: a fake that exits at once can end its turn between two of
+		// postTurn's polls, and the reply then says failed (CI, 2026-11-27).
+		release := filepath.Join(t.TempDir(), "release")
+		t.Setenv("AGENTBUS_FAKE_WAIT", release)
 		body := map[string]any{"prompt": "--next"}
 		// read_only was retired (B12): the turn body no longer carries it, so tc.readOnly
 		// only labels the case; every case gets the same normal args.
@@ -328,10 +361,14 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 			again = `,"existing":true`
 		}
 		if strings.HasSuffix(base, "/t/"+next) ||
-			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"running","base_url":"`+session+`/t/`+next+`"`+again+`}` {
+			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"running"`+again+`}` ||
+			out["base_url"] != session+"/t/"+next {
 			t.Fatalf("%s: %s, want 202 with the same id, a new turn, and the session's base URL with it", name, raw)
 		}
 		base = out["base_url"].(string) // this turn's own
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		closed := waitClosedN(t, svc, id, 2)
 		if c := closed[1]; c.ExitCode == nil || *c.ExitCode != 4 || c.ResumeID != idB || c.Hold == "" || c.Hold == closed[0].Hold {
 			t.Fatalf("%s: second run.ended %+v, want exit 4, resume_id %s, a new hold", name, c, idB)
@@ -362,6 +399,7 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 			t.Fatalf("%s: events %s", name, got)
 		}
 		t.Setenv("AGENTBUS_FAKE_OUT", "")
+		t.Setenv("AGENTBUS_FAKE_WAIT", "")
 	}
 }
 
@@ -377,21 +415,27 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		t.Errorf("unknown session: %d %s, want 404", code, raw)
 	}
 	// A session seen only through the gateway (pointed at it by hand) has no
-	// agent and no resume_id.
+	// agent and no resume_id. The runner judges a continuation from its own
+	// record (builtin.go), so the session is in both, as one the gateway saw
+	// before 0.6.7 is in the runner's copy of control's.
 	const byHand = "byhand"
 	byHandFolder := t.TempDir()
 	sb := false
-	if _, _, err := svc.store.Append(event.Event{ID: "wc_byhand", Kind: event.WorkspaceCreated, Time: time.Now(),
-		Workspace: byHand, Folder: byHandFolder, Sandbox: &sb}); err != nil {
-		t.Fatal(err)
+	for _, st := range []*store.Store{svc.store, svc.inRunner.store} {
+		if _, _, err := st.Append(event.Event{ID: "wc_byhand", Kind: event.WorkspaceCreated, Time: time.Now(),
+			Workspace: byHand, Folder: byHandFolder, Sandbox: &sb}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	// A prior gateway turn with no agent and no resume_id: the session RAN (its
 	// turn.started is the continuation signal), so a next turn continues it and
 	// is refused because it cannot be resumed -- not misread as a new session for
 	// having no agent.
-	if _, _, err := svc.store.Append(event.Event{ID: "evt_byhand", Kind: event.TurnStarted, Time: time.Now(),
-		Session: byHand, Turn: "turn_1", Text: "hi", Folder: byHandFolder}); err != nil {
-		t.Fatal(err)
+	for _, st := range []*store.Store{svc.store, svc.inRunner.store} {
+		if _, _, err := st.Append(event.Event{ID: "evt_byhand", Kind: event.TurnStarted, Time: time.Now(),
+			Session: byHand, Turn: "turn_1", Text: "hi", Folder: byHandFolder}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	before := svc.store.Last()
 	if code, out, raw := postMessage(t, svc, tok, byHand, map[string]any{"agent": "claude", "prompt": "hi"}); code != http.StatusConflict ||
@@ -473,7 +517,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 
 	// Body refusals, as runs.
 	const badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
-	const badBody = "the body must be one JSON object with session, agent and prompt, and optionally model, delivery and idempotency_key, at most 2 MiB"
+	const badBody = "the body must be one JSON object with session, agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
 	for _, tc := range []struct {
 		name string
 		body string

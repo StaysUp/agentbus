@@ -290,3 +290,18 @@ func TestScanFailsOnAStop(t *testing.T) {
 		t.Fatalf("scan under a stop: %v", err)
 	}
 }
+
+// An overlay keeps no private git: frozen at the call (forkFrozenAtTheCall).
+// TestOverlayInUserNamespace runs it again in a user namespace, as a runner
+// that is not root makes its copies.
+func TestForkOfAnOverlayIsFrozenAtTheCall(t *testing.T) {
+	overlayOK(t)
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "a0", "cache/obj": "o0"})
+	age(t, src)
+	_, s := open(t, Overlay, src)
+	if s.Backend != Overlay || !mounted(s.Root) {
+		t.Fatalf("not an overlay: %+v", s)
+	}
+	forkFrozenAtTheCall(t, s)
+}

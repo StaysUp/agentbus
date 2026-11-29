@@ -64,7 +64,7 @@ func TestNative(t *testing.T) {
 // none and keeps its folder under HOME.
 func TestConfigDir(t *testing.T) {
 	for _, h := range All() {
-		if i := h.Info(); i.ConfigDir == "" || filepath.IsAbs(i.ConfigDir) {
+		if i := h.Info(); !i.NoModel && (i.ConfigDir == "" || filepath.IsAbs(i.ConfigDir)) {
 			t.Errorf("%q: config folder %q in %q", i.Name, i.ConfigDir, i.ConfigEnv)
 		}
 	}

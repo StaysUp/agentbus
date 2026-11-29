@@ -236,6 +236,12 @@ const (
 	// reactor trigger and carries no session.
 	CommandEnded Kind = "command.ended"
 
+	// DeliveryRefused: control's record that an on did not deliver a result,
+	// once per on and result, such as a delivery past a cap on asked work.
+	// Session is the session it would have gone to, Origin (kind result) the
+	// work whose result it was, and Error why.
+	DeliveryRefused Kind = "delivery.refused"
+
 	// ChangesPreviewed: what applying a workspace's changes to the person's
 	// folder would do now, the dry run's result, stored so GET
 	// /workspaces/{id}/changes serves it from the record (one source) and pages
@@ -285,7 +291,7 @@ var Kinds = []KindInfo{
 	{ApprovalRequested, "The gateway refused a tool call because its command matched an ask entry of permissions.toml, and recorded it for a person: approval (its id), tool_id, tool_name, rule (the first ask entry), commands (every ask command in the reply) and rules (the ask entries they matched); text lists the commands one per line. The turn ends with the call refused; nothing is held. Control derives the pending list from the record, a requested with no approval.decided for the same approval id, so it works when the gateway that refused runs on a separate runner. GET /api/v0/approvals lists it and POST /api/v0/approvals/{id} answers it: allow moves the entries from ask to allow and continues the session so the agent can run them; refuse records the decision. The call's tool.requested is still stored, and its tool.completed carries the refusal. Show it as a prompt to allow or refuse.", []string{"approval", "tool_id", "commands", "rules"}},
 	{ApprovalDecided, "A recorded ask command was answered, written by control when a person answers: approval ties it to its approval.requested, rule is the first ask entry, and text says how it ended (allowed or refused) and who answered. Show it beside the request.", []string{"approval"}},
 	{ToolsListed, "Control served the turn's tool list: its agent's tool server (POST /api/v0/mcp, [agent_api] tools in permissions.toml) answered tools/list for the turn's token. Stored once per turn, at the first tools/list, however often the agent asks. server is the tool server's name, as tool names carry it (claude calls a tool mcp__agentbus__<name>); tools are the names it served, which the turn's token may call; tools_hidden are the harness's own tools the turn does not get, each with why. A turn with no tools.listed got no tool server, or its agent never asked for the list. Names only: never an input, a value or a token.", []string{"server"}},
-	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (instructions.md, filled in), asked_by (who asked an asked agent for the work), mcp_instructions (the tool server's own instructions, when the turn has it) and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB and instructions.md at 64 KiB.", []string{"added"}},
+	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (instructions.md, filled in), asked_by (who asked an asked agent for the work), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB and instructions.md at 64 KiB.", []string{"added"}},
 	{NetworkRefused, "A turn's agent runs closed off from the network ([network] of permissions.toml), and asked its runner's proxy for a host the policy does not allow: host (host:port as asked) and error (why). The connection was refused. Each refusal is its own event. Show it as a warning.", []string{"host"}},
 	{CallRefused, "A turn's agent sent its vendor a call that control adds no credential to, because it is not a call the vendor's adapter records: call (method and vendor path), status and error (why). " +
 		"Refused before sending (a path, method or query the adapter does not read): status 403, the vendor got nothing and the credential went nowhere. " +
@@ -310,6 +316,7 @@ var Kinds = []KindInfo{
 	{WorkspaceUpdated, "The person's folder as it is now was merged into a sandbox workspace's copy (POST /api/v0/workspaces/{id}/update), so the session's work sits on top of it and the next Apply writes only that work: workspace and session name it, and updated holds the result (updated, merged or conflict), on a clean update or a merge the new baseline changeset (from, the folder now) and the merged changeset (to) with the folded turns, on a merge the files left with conflict markers (unresolved), on a conflict the files that conflicted, and who asked. Nothing is written to the folder; the copy's private git does the three-way merge. Stored once per update.", []string{"workspace", "updated"}},
 	{WorkspaceSnapshot, "The applied state of a workspace whose record was written before 0.6.6, when its outcome events did not yet carry all of it: workspace names it, and snapshot holds its appliable turns with their changesets and checkpoints, how far a successful apply went and what it wrote, the update in force and whether a merge left conflict markers. Written once, when control starts, from what control held then. It stands for every turn.changed, apply, discard and update of the workspace before it; later ones add to it.", []string{"workspace", "snapshot"}},
 	{TurnEnded, "A turn job ended, whatever its outcome: control writes it once per turn job for every ended turn (finished, failed, stopped, cancelled or its runner lost), so a reactor (a delivery) learns a turn ended from the record, not from the scheduler's job table. It is keyed on the turn and carries no session -- a reactor trigger, not part of a session's event stream. state is how it ended and error says why. The changes and the reply are not here: those are turn.changed and the job's result.", []string{"turn", "state"}},
+	{DeliveryRefused, "An on did not deliver a result to session, and never will: error says why, such as a cap on asked work reached (a delivered turn counts as work the on's maker asked for, in its request tree). origin (kind result) names the work whose result it was: its session and turn. Control writes it once per on and result. Show it as a warning.", []string{"session", "error"}},
 	{CommandEnded, "A command an agent handed to AgentBus ended (POST /api/v0/commands, the run_command tool), whatever its outcome: finished, failed (a non-zero exit, its time limit, or its runner lost) or stopped. Control writes it once per command, after the command's job has ended. turn is the command's id (c_...), the key its delivery on watches, and origin the turn that asked for it. command holds the line, exit_code, output (the end of stdout and stderr together, at most 16 KiB), output_bytes (all it wrote), timed_out and duration_ms; state is how it ended and error says why. No session: the asking session gets the result as a later turn.", []string{"turn", "state", "command"}},
 	{ChangesPreviewed, "What applying a workspace's changes to the person's folder would do now, the dry run of POST /api/v0/workspaces/{id}/apply computed on the folder's machine, nothing written: previewed holds the files it would write or remove (with diffs), the conflicts it would refuse, the turn it would apply up to and the turns it would carry. workspace names the workspace it is of (its session field is empty, so it never enters the session namespace). Stored so GET /api/v0/workspaces/{id}/changes serves and pages it from the record, as of this event's time; a new one is stored when a preview runs again (the workspace changed, or a fresh one was asked for). The file list can be cut (truncated) when too many to send; count still counts them all.", []string{"workspace", "previewed"}},
 	{PlanUsage, "How much of a subscription's plan is used in one of its windows, as the vendor said in the headers of a model reply that carried control's credential for that subscription: plan holds the subscription (the harness, such as claude), the connect its credential came from, the window, its length in minutes, the percent used, when it resets and the vendor's status word. " +
@@ -389,6 +396,13 @@ type WorkspaceFolderEntry struct {
 	Name      string `json:"name" doc:"The folder's name: its place under the copy's top, and the group its files are listed under. Set when the workspace is made."`
 	Folder    string `json:"folder,omitempty" doc:"The folder's path, kept only on the machine that owns it."`
 	FolderRef string `json:"folder_ref" doc:"The folder's reference (fld_ and 16 hex digits)."`
+}
+
+// WorkspaceFrom is where a workspace made from another workspace's copy
+// comes from, on its workspace.created.
+type WorkspaceFrom struct {
+	Workspace  string `json:"workspace" doc:"The workspace whose copy this one is made from (ws_ and 16 hex digits)."`
+	Checkpoint string `json:"checkpoint" doc:"The checkpoint of that copy this workspace's copy holds at its start: base, or a turn of that workspace that changed files."`
 }
 
 // Event is one step of an agent's work.
@@ -521,6 +535,9 @@ type Event struct {
 	// empty, so no reader takes one folder for the whole workspace. A
 	// workspace with one folder keeps it in Folder and FolderRef, as before.
 	Folders []WorkspaceFolderEntry `json:"folders,omitempty" doc:"On workspace.created of a workspace with several folders: each folder, in order. Absent for a workspace with one folder, which names it in folder and folder_ref."`
+	// MadeFrom, only on workspace.created of a workspace made from another
+	// workspace's copy: that workspace and the checkpoint of its copy.
+	MadeFrom *WorkspaceFrom `json:"made_from,omitempty" doc:"On workspace.created of a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its folders, machine and mode are the other workspace's."`
 	// AgentID, Access and KeyEnv, on a run's turn.started and run.started:
 	// the saved agent the run started, how it reaches its model, and for an
 	// OpenRouter agent the name of the variable that holds its key. Never
@@ -828,6 +845,7 @@ type HistoryStep struct {
 	BudgetTokens     int    `json:"budget_tokens" doc:"The history budget in tokens: the budget share of window_tokens. Over it, the history is shortened to about half of it."`
 	BeforeTokens     int    `json:"before_tokens" doc:"The history's size before the step: a rough count (bytes / 2.66, an image counted as 1,600), not the vendor's."`
 	AfterTokens      int    `json:"after_tokens" doc:"The history's size after the step, counted the same way."`
+	HeadTokens       int    `json:"head_tokens,omitempty" doc:"The harness's standing context in the history, counted the same way: what the budget never shortens or summarises (Claude Code's context blocks in the first message, codex's context items, OpenCode's system message). Over budget_tokens, the history stays over the budget by it."`
 	ResultsShortened int    `json:"results_shortened,omitempty" doc:"Tool results over 2 KiB made a stub: what it was, how it began, and where the agent fetches it back."`
 	InputsShortened  int    `json:"inputs_shortened,omitempty" doc:"Tool-call inputs over 2 KiB made a stub the same way."`
 	TurnsSummarised  int    `json:"turns_summarised,omitempty" doc:"The oldest turns now in AgentBus's summary: the person's words and the model's last words verbatim, AgentBus's notes, a line per tool call. An earlier summary is kept word for word inside it."`
@@ -839,9 +857,14 @@ type HistoryStep struct {
 // Added is one piece of what AgentBus gave a turn besides the person's
 // words (context.added).
 type Added struct {
-	Kind  string `json:"kind" doc:"agents_md, instructions, asked_by, mcp_instructions, or commands in records from before 0.5."`
+	Kind  string `json:"kind" doc:"agents_md, instructions, asked_by, mcp_instructions, note, or commands in records from before 0.5."`
 	Bytes int    `json:"bytes" doc:"The size of text, in bytes."`
 	Text  string `json:"text" doc:"The text as the agent got it."`
+	Note  int64  `json:"note,omitempty" doc:"For note: the note's id. Each note is given to one turn, once."`
+	// At is a note's place in its turn's conversation: own replay puts it
+	// back there in each later model call the agent did not compact
+	// (replay/notes.go).
+	At int `json:"at,omitempty" doc:"For note: how many messages of the agent's conversation came before it in the model call that first carried it."`
 }
 
 // The kinds of an Added.
@@ -850,11 +873,36 @@ const (
 	AddedInstructions    = "instructions"
 	AddedAskedBy         = "asked_by"
 	AddedMCPInstructions = "mcp_instructions"
+	// AddedNote: a short note AgentBus attached to a running turn, such as
+	// that its folder changed. The gateway adds it to the turn's next
+	// main-thread model call, and once the vendor accepts that call (a 2xx)
+	// records it in a context.added with the call's exchange and its place.
+	AddedNote = "note"
 	// AddedCommands: the shell commands the person ran in the session since
 	// its previous turn (command.ran), with their output. Retired in 0.5:
 	// only in older records.
 	AddedCommands = "commands"
 )
+
+// NotePrefix starts every note as the agent gets it, so the agent never
+// takes it for the person's words, and own replay knows the message the
+// gateway added (replay/notes.go).
+const NotePrefix = "[AgentBus] A note from AgentBus, not from the person: "
+
+// NotesGiven are the ids of the notes e gave its turn: e's note pieces, when
+// e is a context.added.
+func NotesGiven(e Event) []int64 {
+	if e.Kind != ContextAdded {
+		return nil
+	}
+	var ids []int64
+	for _, a := range e.Added {
+		if a.Kind == AddedNote && a.Note > 0 {
+			ids = append(ids, a.Note)
+		}
+	}
+	return ids
+}
 
 // Origin says who started a turn when the person did not.
 type Origin struct {

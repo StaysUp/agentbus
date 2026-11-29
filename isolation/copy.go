@@ -33,6 +33,9 @@ type copyBackend struct{}
 func (copyBackend) Name() string { return Copy }
 
 func (copyBackend) Open(r Request) (*Space, error) {
+	if r.From != nil {
+		return openFork(r)
+	}
 	if len(r.Places) > 0 {
 		return openPlaces(r)
 	}
@@ -62,12 +65,19 @@ func (copyBackend) Open(r Request) (*Space, error) {
 		return nil, err
 	}
 	s.start = time.Now()
+	s.BaseTaken = s.start.UnixNano()
 	method, err := cloneTree(ctxOf(r), source, s.Root)
 	if err != nil {
 		retire(s)
 		return nil, err
 	}
 	s.Method = method
+	// A worktree's or a submodule's repo, read from the person's folder before
+	// its .git file goes (gitwork.go).
+	if err := saveFolderGit(source, s.folderGitDir("")); err != nil {
+		retire(s)
+		return nil, err
+	}
 	if fi, err := os.Lstat(filepath.Join(s.Root, ".git")); err == nil && !fi.IsDir() {
 		if err := os.Remove(filepath.Join(s.Root, ".git")); err != nil {
 			retire(s)
@@ -135,6 +145,7 @@ func openPlaces(r Request) (*Space, error) {
 		return nil, err
 	}
 	s.start = time.Now()
+	s.BaseTaken = s.start.UnixNano()
 	for _, p := range r.Places {
 		dst := filepath.Join(s.Root, p.Name)
 		// The folder's real path, never a link into the person's folder.
@@ -151,6 +162,10 @@ func openPlaces(r Request) (*Space, error) {
 		// The slowest way any folder was copied names the copy's method.
 		if s.Method == "" || method == MethodCopy || (method == MethodReflink && s.Method == MethodClone) {
 			s.Method = method
+		}
+		if err := saveFolderGit(src, s.folderGitDir(p.Name)); err != nil {
+			retire(s)
+			return nil, err
 		}
 		if fi, err := os.Lstat(filepath.Join(dst, ".git")); err == nil && !fi.IsDir() {
 			if err := os.Remove(filepath.Join(dst, ".git")); err != nil {
@@ -436,6 +451,10 @@ func copyTree(ctx context.Context, src, dst string) (string, error) {
 				linked++
 			}
 			_ = os.Chtimes(to, info.ModTime(), info.ModTime())
+			if files == 1 && ctx.Value(holdCopy{}) != nil {
+				<-ctx.Done()
+				return ctx.Err()
+			}
 		}
 		return nil
 	})

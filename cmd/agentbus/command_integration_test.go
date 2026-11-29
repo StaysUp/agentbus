@@ -150,7 +150,7 @@ func commandOf(t *testing.T, out string) string {
 	var res struct {
 		Command, State string
 	}
-	if json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "c_") || res.State != "queued" {
+	if json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "queued" {
 		t.Fatalf("run_command's result: %s", rpc.Result.Content[0].Text)
 	}
 	return res.Command
@@ -160,7 +160,7 @@ func commandOf(t *testing.T, out string) string {
 func waitCommand(t *testing.T, svc *service, id string) queue.Job {
 	t.Helper()
 	for deadline := time.Now().Add(30 * time.Second); ; {
-		j, err := svc.queue.JobByCommand(queue.DefaultTeam, id)
+		j, err := commandJob(svc, id)
 		if err != nil {
 			t.Fatalf("the job of command %s: %v", id, err)
 		}
@@ -175,10 +175,19 @@ func waitCommand(t *testing.T, svc *service, id string) queue.Job {
 }
 
 // waitCommandState waits for command id's job to reach state.
+// commandJob is the job of the command id: run_command's shell turn (t_),
+// or an exec job POST /api/v0/commands made (c_).
+func commandJob(svc *service, id string) (queue.Job, error) {
+	if strings.HasPrefix(id, "t_") {
+		return svc.queue.JobByTurn(queue.DefaultTeam, id)
+	}
+	return svc.queue.JobByCommand(queue.DefaultTeam, id)
+}
+
 func waitCommandState(t *testing.T, svc *service, id, state string) {
 	t.Helper()
 	for deadline := time.Now().Add(20 * time.Second); ; {
-		j, err := svc.queue.JobByCommand(queue.DefaultTeam, id)
+		j, err := commandJob(svc, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -230,10 +239,11 @@ func commandEnded(t *testing.T, svc *service, id string) event.Event {
 	return event.Event{}
 }
 
-// H1, across processes: an agent hands a long command to AgentBus and its turn
-// ends; the command runs on the runner that holds the workspace once that turn
-// has ended; a new turn arrives in the session with its exit code and the end
-// of its output, and the record holds command.ended.
+// run_command: an agent hands a long command to AgentBus and its turn ends; the
+// command runs as a shell turn (harness/shell.go) on the runner that holds the
+// workspace, in a workspace made from the asker's (here a direct one, so the
+// same folder as it is); a new turn arrives in the session with its exit code
+// and the end of its output, as a command's end always did.
 func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo first-line; echo to-stderr >&2; echo made > made-by-command.txt; exit 3`)
@@ -248,52 +258,27 @@ func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 	}
 	id := commandOf(t, out)
 	j := waitCommand(t, e.server, id)
-	// It ran on the runner, after the turn that asked for it ended.
-	if len(j.Attempts) != 1 || j.Attempts[0].Taken.Before(*asking.Ended) {
-		t.Fatalf("the command's attempts %+v, the asking turn ended %s", j.Attempts, asking.Ended)
+	if j.Kind != queue.KindTurn || j.Spec.Harness != "shell" || j.Spec.Prompt == "" || j.Spec.TimeLimit != 30*60 {
+		t.Fatalf("the command's job: %s %+v", j.Kind, j.Spec)
 	}
 	if j.State != queue.Failed || j.Reason != queue.ReasonExit {
 		t.Fatalf("the command: %s %s %s", j.State, j.Reason, j.Result)
 	}
+	r, _ := queue.ReadResult(j.Result)
+	if r.ExitCode == nil || *r.ExitCode != 3 || !strings.Contains(r.Output, "first-line") || !strings.Contains(r.Output, "to-stderr") {
+		t.Fatalf("the command's result: %s", j.Result)
+	}
 	if b, err := os.ReadFile(filepath.Join(e.folder, "made-by-command.txt")); err != nil || string(b) != "made\n" {
 		t.Fatalf("the command did not run in the workspace's folder: %q %v", b, err)
-	}
-	// GET /api/v0/commands/{id} says how it ended.
-	var view struct {
-		State, Reason, Session, Turn, Output string
-		ExitCode                             *int `json:"exit_code"`
-	}
-	if code := callAPI(t, e.server, e.tok, "GET", "/api/v0/commands/"+id, nil, &view); code != 200 || view.State != "failed" ||
-		view.Reason != "exit" || view.ExitCode == nil || *view.ExitCode != 3 || view.Session != sess || view.Turn != asking.Turn ||
-		!strings.Contains(view.Output, "first-line") || !strings.Contains(view.Output, "to-stderr") {
-		t.Fatalf("GET /api/v0/commands/%s: %d %+v", id, code, view)
-	}
-	// The record holds its end.
-	ce := commandEnded(t, e.server, id)
-	if ce.Command == nil || ce.Command.ExitCode != 3 || ce.State != "failed" || ce.Origin == nil || ce.Origin.Turn != asking.Turn ||
-		!strings.Contains(ce.Command.Output, "first-line") || ce.Session != "" {
-		t.Fatalf("command.ended: %+v %+v", ce, ce.Command)
 	}
 	// A new turn in the asking session carries the result.
 	d := deliveredOf(t, e.server, j)
 	if d.Session != sess || d.State != queue.Finished {
 		t.Fatalf("the delivered turn: session %s, %s %s", d.Session, d.State, d.Result)
 	}
-	for _, want := range []string{"[AgentBus]", "Command: echo first-line", "Id: " + id, "Exit code: 3", "first-line", "to-stderr"} {
+	for _, want := range []string{"[AgentBus]", "Command: echo first-line", "Id: " + id, "State: failed (exit)", "Exit code: 3", "first-line", "to-stderr"} {
 		if !strings.Contains(d.Spec.Prompt, want) {
 			t.Errorf("the delivered prompt lacks %q:\n%s", want, d.Spec.Prompt)
-		}
-	}
-	// Its on fired and is no longer listed as waiting.
-	var ons struct {
-		Ons []struct{ Turn string } `json:"ons"`
-	}
-	if code := callAPI(t, e.server, e.tok, "GET", "/api/v0/ons", nil, &ons); code != 200 {
-		t.Fatalf("GET /api/v0/ons: %d", code)
-	}
-	for _, o := range ons.Ons {
-		if o.Turn == id {
-			t.Fatalf("the command's on is still listed after it delivered: %+v", ons)
 		}
 	}
 }
@@ -311,38 +296,35 @@ func TestRunCommandStopped(t *testing.T) {
 	waitJob(t, e.server, e.tok, asking.ID)
 	id := commandOf(t, out)
 	waitCommandState(t, e.server, id, queue.Running)
-	// The waiting on is pending work, listed for the session.
+	// The on that brings its result back is listed for the session.
 	var ons struct {
-		Ons []struct{ Event, Turn, Session string } `json:"ons"`
+		Ons []struct{ Event, Session string } `json:"ons"`
 	}
 	if code := callAPI(t, e.server, e.tok, "GET", "/api/v0/ons?session="+sess, nil, &ons); code != 200 || len(ons.Ons) != 1 ||
-		ons.Ons[0].Turn != id || ons.Ons[0].Event != queue.OnCommandEnded {
+		ons.Ons[0].Event != queue.OnTurnCompleted {
 		t.Fatalf("GET /api/v0/ons?session=: %d %+v", code, ons)
 	}
 	began := time.Now()
-	if code := callAPI(t, e.server, e.tok, "POST", "/api/v0/commands/"+id+"/stop", nil, nil); code != 202 {
-		t.Fatalf("POST /api/v0/commands/%s/stop: %d", id, code)
+	if code := callAPI(t, e.server, e.tok, "POST", "/api/v0/turns/"+id+"/stop", nil, nil); code != 202 {
+		t.Fatalf("POST /api/v0/turns/%s/stop: %d", id, code)
 	}
 	j := waitCommand(t, e.server, id)
 	if j.State != queue.Cancelled || time.Since(began) > 15*time.Second {
 		t.Fatalf("the stopped command: %s %s after %s", j.State, j.Result, time.Since(began))
 	}
-	if code := callAPI(t, e.server, e.tok, "POST", "/api/v0/commands/"+id+"/stop", nil, nil); code != 409 {
+	if code := callAPI(t, e.server, e.tok, "POST", "/api/v0/turns/"+id+"/stop", nil, nil); code != 409 {
 		t.Fatalf("a second stop of an ended command: %d, want 409", code)
 	}
 	d := deliveredOf(t, e.server, j)
 	if !strings.Contains(d.Spec.Prompt, "State: stopped") || !strings.Contains(d.Spec.Prompt, "started") {
 		t.Fatalf("the delivered prompt:\n%s", d.Spec.Prompt)
 	}
-	if ce := commandEnded(t, e.server, id); ce.State != "stopped" {
-		t.Fatalf("command.ended: %+v", ce)
-	}
 }
 
-// A command whose workspace is busy with a turn waits: it starts only once the
-// turn that asked for it, still running, has ended. Once it runs, a turn the
-// person sends to the session does not wait for it.
-func TestRunCommandWaitsForABusyWorkspace(t *testing.T) {
+// A command runs in a workspace of its own, made from the asker's, so it waits
+// for nothing there: it starts while the turn that asked for it still runs,
+// and a turn the person sends to the session runs and ends while it runs.
+func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 	e := newCommandEnv(t)
 	dir := t.TempDir()
 	hold, release := filepath.Join(dir, "hold"), filepath.Join(dir, "release")
@@ -363,22 +345,22 @@ func TestRunCommandWaitsForABusyWorkspace(t *testing.T) {
 		}
 	}
 	id := commandOf(t, out)
-	// The workspace is busy with the asking turn: the command waits.
-	time.Sleep(time.Second)
-	if j, err := e.server.queue.JobByCommand(queue.DefaultTeam, id); err != nil || j.State != queue.Queued {
-		t.Fatalf("while the asking turn runs, the command is %s (%v), want queued", j.State, err)
-	}
-	if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
-		t.Fatal("the command ran while the asking turn was still running")
+	// It starts while the asking turn still runs.
+	waitCommandState(t, e.server, id, queue.Running)
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the command did not start while its asking turn ran")
+		}
 	}
 	if a := waitState(t, e.server, e.tok, asking.ID); a.Ended != nil {
 		t.Fatalf("the asking turn ended early: %s", a.State)
 	}
-	// The turn ends; the command starts.
 	t.Setenv("AGENTBUS_FAKE_WAIT", "")
 	os.WriteFile(hold, nil, 0o600)
 	asking = waitJob(t, e.server, e.tok, asking.ID)
-	waitCommandState(t, e.server, id, queue.Running)
 	// A turn the person sends meanwhile runs, and ends, while the command runs.
 	t.Setenv("AGENTBUS_FAKE_MCP_PROMPT", "")
 	t.Setenv("AGENTBUS_FAKE_MCP", "")
@@ -389,13 +371,13 @@ func TestRunCommandWaitsForABusyWorkspace(t *testing.T) {
 	if next = waitJob(t, e.server, e.tok, next.ID); next.State != queue.Finished {
 		t.Fatalf("the person's turn: %s %s", next.State, next.Result)
 	}
-	if j, _ := e.server.queue.JobByCommand(queue.DefaultTeam, id); j.State != queue.Running {
+	if j, _ := commandJob(e.server, id); j.State != queue.Running {
 		t.Fatalf("the command is %s once the person's turn ended, want running", j.State)
 	}
 	os.WriteFile(release, nil, 0o600)
 	j := waitCommand(t, e.server, id)
-	if j.State != queue.Finished || j.Attempts[0].Taken.Before(*asking.Ended) {
-		t.Fatalf("the command: %s %s, taken %s, asking turn ended %s", j.State, j.Result, j.Attempts[0].Taken, asking.Ended)
+	if j.State != queue.Finished {
+		t.Fatalf("the command: %s %s", j.State, j.Result)
 	}
 	if d := deliveredOf(t, e.server, j); !strings.Contains(d.Spec.Prompt, "Exit code: 0") || !strings.Contains(d.Spec.Prompt, "released") {
 		t.Fatalf("the delivered prompt:\n%s", d.Spec.Prompt)
@@ -546,5 +528,28 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 				t.Fatalf("the session's next turn: %d, want 202 (no run left open on control)", code)
 			}
 		})
+	}
+}
+
+// A shell turn starts a session of its own: an agent asking for one in a
+// session that already has turns is refused with a plain reason, since its
+// engine would hand it their conversation (review P1, 2026-11-28).
+func TestShellTurnNeedsANewSession(t *testing.T) {
+	e := newCommandEnv(t)
+	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+	out := filepath.Join(t.TempDir(), "post-out")
+	t.Setenv("AGENTBUS_FAKE_POST", `/api/v0/turns {"session":"`+sess+`","agent":"shell","prompt":"echo hi"}`)
+	t.Setenv("AGENTBUS_FAKE_POST_OUT", out)
+	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "ask"})
+	if code != 202 {
+		t.Fatalf("POST /api/v0/turns: %d", code)
+	}
+	waitJob(t, e.server, e.tok, asking.ID)
+	b, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatalf("the agent's call left no answer: %v", err)
+	}
+	if status, body, _ := strings.Cut(string(b), " "); status != "409" || !strings.Contains(body, "agent shell runs only in a new session") {
+		t.Fatalf("a shell turn in a session with turns: %s", b)
 	}
 }

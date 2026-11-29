@@ -182,10 +182,19 @@ type Request struct {
 	// (copy backend only): each folder, copied under the copy's top in a
 	// folder of its name.
 	Places []Place
+	// From, in place of Folder, Snapshot, Repo and Places: the copy is made
+	// from another space on this runner, as it was at its checkpoint
+	// FromCheckpoint (fork.go). Copy backend only.
+	From           *Space
+	FromCheckpoint string
 	// Ctx, when not nil, stops the copy while it is made: a folder copied
 	// file by file, a snapshot's blobs fetched, the first checkpoint. Open
 	// then answers Ctx's error, and what it made has no record (remove.go).
 	Ctx context.Context
+	// HoldCopy, for tests only (AGENTBUS_TEST_HOLD_COPY): a folder copied file
+	// by file stops after its first file and waits there until Ctx ends, so a
+	// test always stops a copy that is not whole. Without Ctx it does nothing.
+	HoldCopy bool
 }
 
 // Space is one session's isolated copy.
@@ -226,6 +235,17 @@ type Space struct {
 	// name of the folder under the copy's top that holds it, and its
 	// reference. Empty for a copy of one folder, which is the copy's top.
 	Folders []SpaceFolder `json:"folders,omitempty"`
+	// BaseTaken, for a copy made from the person's folder itself (a clone, a
+	// copy or an overlay's lower layer): when it began reading the folder, in
+	// Unix nanoseconds. Its Base records files by size, time and mode only,
+	// so the folder side trusts those only for a file whose change time is
+	// older than this (workspace.Keeps). 0 for a copy made before 0.6.7, or
+	// one whose Base hashed every file.
+	BaseTaken int64 `json:"base_taken,omitempty"`
+	// From and FromCheckpoint, for a copy made from another copy (fork.go):
+	// the source space's id and the checkpoint the copy's Base holds.
+	From           string `json:"from,omitempty"`
+	FromCheckpoint string `json:"from_checkpoint,omitempty"`
 	// Fallback: why the backend asked for could not be used, and which one
 	// was, as For's choice fell back. Empty when it was used.
 	Fallback string `json:"fallback,omitempty"`
@@ -259,6 +279,14 @@ func (s *Space) stopCtx() context.Context {
 type SpaceFolder struct {
 	Name string `json:"name"`
 	Ref  string `json:"ref"`
+}
+
+// readNow records now as when s began reading the person's folder, and
+// answers it.
+func (s *Space) readNow() time.Time {
+	now := time.Now()
+	s.BaseTaken = now.UnixNano()
+	return now
 }
 
 // Place is one folder of a copy of several: the person's folder (on this
@@ -418,6 +446,15 @@ func stateDir(workdir, id string) string { return filepath.Join(workdir, stateFo
 
 func (s *Space) state() string { return stateDir(s.Workdir, s.ID) }
 
+// cacheFolder is the session's own cache folder in a space's state.
+const cacheFolder = "cache"
+
+// CacheDir is s's own cache folder, in its state: a Copy turn's commands keep
+// their build and package caches there instead of the person's (run's
+// copyCache). Close removes it with the rest of the state. The folder is made
+// by the turn that uses it.
+func CacheDir(s *Space) string { return filepath.Join(s.state(), cacheFolder) }
+
 // Load finds the space whose copy holds dir, a folder at or inside a copy
 // under workdir, as a session's workspace names it. A folder with no space
 // record, such as a worktree made before this package kept one, is
@@ -561,10 +598,17 @@ func holds(folder, workdir string) bool {
 // ctxOf is r's context, or one that never ends.
 func ctxOf(r Request) context.Context {
 	if r.Ctx != nil {
+		if r.HoldCopy {
+			return context.WithValue(r.Ctx, holdCopy{}, true)
+		}
 		return r.Ctx
 	}
 	return context.Background()
 }
+
+// holdCopy marks a context whose copy waits after its first file until the
+// context ends (Request.HoldCopy).
+type holdCopy struct{}
 
 // checkOpen checks what every backend's Open needs.
 func checkOpen(r Request) error {

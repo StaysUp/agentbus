@@ -61,7 +61,7 @@ type Agent struct {
 // Fields are what a person sets on an agent: everything but its id and times.
 type Fields struct {
 	Name    string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case."`
-	Harness string `json:"harness" doc:"claude, codex, agy, opencode or gemini. A harness that is only planned is refused as not available yet."`
+	Harness string `json:"harness" doc:"claude, codex, agy, opencode, gemini or shell. A harness that is only planned is refused as not available yet."`
 	Access  string `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy and gemini: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings). gemini runs on api only."`
 	Model   string `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv  string `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
@@ -429,6 +429,11 @@ func (s *Store) Resolve(id string) (Agent, error) {
 	}
 	if offers(id, Subscription) {
 		return Agent{Harness: id, Access: Subscription}, nil
+	}
+	// A harness with no model (the shell) is no saved agent: a turn names it
+	// by its harness, on its one access.
+	if h, ok := harness.Get(id); ok && h.Info().NoModel {
+		return Agent{Harness: id, Access: harness.None}, nil
 	}
 	return Agent{}, err
 }

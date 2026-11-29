@@ -5,6 +5,7 @@ package main
 
 import (
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/staysup/agentbus/harness"
@@ -36,6 +37,8 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 		var files map[string][]byte
 		prov, isProvider := harness.ProviderOf(acc.Kind)
 		switch {
+		case acc.Kind == harness.None:
+			// No model: nothing points the child anywhere.
 		case isProvider:
 			// A provider's key is only ever control's, set in Settings: the
 			// child gets the placeholder in the variable its config reads,
@@ -93,8 +96,14 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 		default:
 			return engine.Launch{}, engine.Refused(http.StatusBadRequest, "access must be subscription, openrouter, api or a provider (xai)")
 		}
-		bin, err := lookPath(agent)
-		if err != nil {
+		bin, err := "", error(nil)
+		if p := h.Info().Program; p != "" {
+			// A harness with its own program runs it, never a name on PATH.
+			if fi, serr := os.Stat(p); serr != nil || !fi.Mode().IsRegular() {
+				return engine.Launch{}, engine.ErrNotFound
+			}
+			bin = p
+		} else if bin, err = lookPath(agent); err != nil {
 			return engine.Launch{}, engine.ErrNotFound
 		}
 		return engine.Launch{Path: bin, Env: childEnv(environ(), env), Args: pre, HomeFiles: files}, nil

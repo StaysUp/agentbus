@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -47,6 +48,10 @@ func ProbeAll(ctx context.Context, lookPath func(string) (string, error), enviro
 
 // find is where lookPath finds info's program, and whether it does.
 func find(info Info, lookPath func(string) (string, error)) (string, bool) {
+	if info.Program != "" {
+		fi, err := os.Stat(info.Program)
+		return info.Program, err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0
+	}
 	if lookPath == nil {
 		return "", false
 	}

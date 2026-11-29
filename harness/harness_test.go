@@ -14,15 +14,20 @@ func TestRegistry(t *testing.T) {
 	}
 	for _, h := range All() {
 		i := h.Info()
-		// StatusArgs may be empty: agy has no offline status command.
-		if i.Name == "" || i.Label == "" || i.Product == "" || i.OwnEndpointEnv == "" {
+		// StatusArgs may be empty: agy has no offline status command. A
+		// harness with no model has no endpoint to be sent elsewhere.
+		if i.Name == "" || i.Label == "" || i.Product == "" || (i.OwnEndpointEnv == "" && !i.NoModel) {
 			t.Errorf("%q: incomplete info %+v", i.Name, i)
 		}
 		if seen[i.Name] {
 			t.Errorf("%q registered twice", i.Name)
 		}
 		seen[i.Name] = true
-		if len(i.Access) == 0 || i.Access[0].Kind != Subscription {
+		if i.NoModel {
+			if len(i.Access) != 1 || i.Access[0].Kind != None || i.Program == "" {
+				t.Errorf("%q: a harness with no model has access none only, and its program: %+v", i.Name, i)
+			}
+		} else if len(i.Access) == 0 || i.Access[0].Kind != Subscription {
 			t.Errorf("%q: access %+v does not start with its subscription", i.Name, i.Access)
 		}
 		if i.Replay != "" && i.Replay != FormatAnthropic && i.Replay != FormatOpenAI && i.Replay != FormatChatCompletions {
@@ -51,7 +56,7 @@ func TestRegistry(t *testing.T) {
 	if got := PlannedList(); got != "" {
 		t.Errorf("PlannedList = %q", got)
 	}
-	if got := NameList(); got != "claude, codex, agy, opencode or gemini" {
+	if got := NameList(); got != "claude, codex, agy, opencode, gemini or shell" {
 		t.Errorf("NameList = %q", got)
 	}
 }
