@@ -2,8 +2,8 @@ package gateway
 
 // The guard refuses a shell command a run's turn may never run: an entry of
 // forbid in permissions.toml. It works on the model's reply, before the agent
-// sees the call, for Claude Code (Anthropic Messages, its Bash tool) and codex
-// (OpenAI Responses, its exec tool).
+// sees the call, for Claude Code (Anthropic Messages, its Bash and Monitor
+// tools) and codex (OpenAI Responses, its exec tool).
 //
 // The method was measured with real agents (Claude Code 2.1.319 on sonnet,
 // codex-cli 0.164.0, 2026-11-08): the tool call's name is renamed in the
@@ -197,16 +197,29 @@ func isCallItem(t any) bool {
 	return t == "custom_tool_call" || t == "function_call" || t == "local_shell_call"
 }
 
+// claudeShellTools are Claude Code's tools that run a shell command, by exact
+// name, and the input field that holds it. Bash is the shell tool (2.1.319).
+// Monitor runs a command in the background, and the Claude Code docs say it
+// "uses the same permission rules as Bash" (tools reference, read 2026-11-29),
+// so the --allowedTools Bash a Sandbox turn starts with covers it too, and the
+// gateway must read its command as it reads Bash. Monitor's ws input opens a
+// WebSocket and has no command, so it gives none. PowerShell is left out: on
+// Linux, macOS and WSL, where AgentBus runs, it is opt-in and needs pwsh, a
+// Sandbox turn is not allowed it, and the classifier parses POSIX shell, not
+// PowerShell.
+var claudeShellTools = map[string]string{"Bash": "command", "Monitor": "command"}
+
 // commandsOf returns the shell commands of one tool call, by vendor and tool.
 // A tool that runs no shell command gives none.
 func commandsOf(vendor string, item map[string]any) []string {
 	if vendor == "anthropic" {
-		// Claude Code's shell tool (2.1.319).
-		if item["name"] != "Bash" {
+		name, _ := item["name"].(string)
+		field, ok := claudeShellTools[name]
+		if !ok {
 			return nil
 		}
 		in, _ := item["input"].(map[string]any)
-		if c, ok := in["command"].(string); ok {
+		if c, ok := in[field].(string); ok {
 			return []string{c}
 		}
 		return nil
