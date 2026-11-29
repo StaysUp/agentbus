@@ -639,8 +639,13 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 			if items, e, err := r.f.reply(got, n.a.Stop, compactedResult); err == nil && e.finished {
 				finished = true
 				for _, it := range items {
-					if t, _ := r.f.said(it); len(t) > 0 {
-						last = t[len(t)-1]
+					texts, _ := r.f.said(it)
+					for _, t := range texts {
+						// A note, such as the one for an empty reply, is
+						// AgentBus's, as in a turn's log (turnLog).
+						if !strings.HasPrefix(t, notePrefix) {
+							last = t
+						}
 					}
 				}
 			}
