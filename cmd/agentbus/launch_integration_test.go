@@ -35,6 +35,11 @@ var updateLaunch = flag.Bool("update-launch", false, "rewrite testdata/launch.go
 // was started (fakeLaunch).
 const launchDirEnv = "AGENTBUS_LAUNCH_DIR"
 
+// noExitSleep is in each fake agent's environment: the agent is this test
+// binary, and under -race each of its runs would otherwise sleep a second at
+// exit, most of TestLaunchGolden's time. The golden leaves it out.
+const noExitSleep = "GORACE=atexit_sleep_ms=0"
+
 // fakeLaunch writes its arguments, environment and folder to the next free
 // <dir>/<n>.json, prints a resume id in each harness's shape, and exits 0.
 func fakeLaunch(dir string) {
@@ -363,7 +368,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	for _, kv := range c.env {
 		envs = append(envs, strings.ReplaceAll(kv, "<home>", home))
 	}
-	environ := append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch}, envs...)
+	environ := append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch, noExitSleep}, envs...)
 	getenv := func(k string) string {
 		for _, kv := range environ {
 			if n, v, _ := strings.Cut(kv, "="); n == k {
@@ -472,8 +477,16 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			}
 			env := append([]string(nil), rep.Env...)
 			sort.Strings(env)
+			noSleep := false
 			for _, kv := range env {
+				if kv == noExitSleep {
+					noSleep = true
+					continue
+				}
 				fmt.Fprintf(&b, "env %s\n", mask(strconv.Quote(kv)))
+			}
+			if !noSleep {
+				t.Errorf("%s: the agent's environment lacks %s", c.name, noExitSleep)
 			}
 			fmt.Fprintf(&b, "cwd %s\n", mask(rep.Cwd))
 			recs, err := st.After(0, store.Filter{}, 10000)
