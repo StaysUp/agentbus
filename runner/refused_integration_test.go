@@ -14,7 +14,7 @@ import (
 
 // Control is upgraded under a runner that runs a turn, and refuses the
 // runner's next take. The turn is not stopped for it: it goes on to its own
-// end and is finished as any turn is. The runner takes no job queued
+// end and is finished as any turn is. The runner starts no job queued
 // meanwhile, and Run returns control's reason once the turn has ended.
 func TestRefusedRunnerLetsItsTurnEnd(t *testing.T) {
 	var upgraded atomic.Bool
@@ -67,7 +67,15 @@ func TestRefusedRunnerLetsItsTurnEnd(t *testing.T) {
 	if w.ended == nil || !strings.Contains(w.ended.Error(), sameRelease) {
 		t.Fatalf("Run returned %v, want control's reason (%q)", w.ended, sameRelease)
 	}
-	if j := w.job(t, later); len(j.Attempts) != 0 {
-		t.Fatalf("a job queued after the refusal was taken: %+v", j)
+	// The later job never started. Control may have handed it to a take the
+	// runner gave up as it was refused: a job taken with no runner, which
+	// control queues again when its lease runs out (runner.loop).
+	if n := len(w.runs()); n != 1 {
+		t.Fatalf("%d turns started, want 1: a refused runner ran a job", n)
+	}
+	for _, a := range w.job(t, later).Attempts {
+		if a.Started != nil {
+			t.Fatalf("a job queued after the refusal was started: %+v", a)
+		}
 	}
 }
