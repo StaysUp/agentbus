@@ -234,15 +234,19 @@ func (b *streamBlock) done() (json.RawMessage, error) {
 		}
 	}
 	if b.json {
-		in := b.input.String()
-		if in == "" {
-			in = "{}"
+		if in := b.input.String(); in != "" {
+			var c bytes.Buffer
+			if json.Compact(&c, []byte(in)) != nil {
+				return nil, errors.New("anthropic reply: a tool input is not JSON")
+			}
+			b.set("input", c.Bytes())
+		} else if _, ok := b.get("input"); !ok {
+			// Only empty input_json_delta frames came, and content_block_start
+			// carried no input: record an empty object. When the start carried
+			// one, it stays, so the record agrees with the guard, which reads
+			// that input too.
+			b.set("input", json.RawMessage("{}"))
 		}
-		var c bytes.Buffer
-		if json.Compact(&c, []byte(in)) != nil {
-			return nil, errors.New("anthropic reply: a tool input is not JSON")
-		}
-		b.set("input", c.Bytes())
 	}
 	return body.Object(b.fields), nil
 }
