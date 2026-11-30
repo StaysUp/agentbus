@@ -12,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
+	"github.com/staysup/agentbus/wall"
 )
 
 // fakeDoctor is a doctor over home where only the programs in onPath are
@@ -32,6 +33,7 @@ func fakeDoctor(home string, onPath []string, env map[string]string, free uint64
 		now:     time.Now,
 		disk:    func(string) (uint64, error) { return free, nil },
 		copyWay: func(string) finding { return finding{statusOK, "Copy clones"} },
+		wall:    func() wall.Result { return wall.Result{Version: wall.Version, Levels: []string{wall.Copy}} },
 	}
 }
 
@@ -67,6 +69,7 @@ func TestDoctorReady(t *testing.T) {
 		"ok    the claude subscription is connected; it works until ",
 		"ok    no variable sends an agent elsewhere (ANTHROPIC_BASE_URL)",
 		"ok    Copy clones",
+		"ok    srt " + wall.Version + " walls each Copy turn here",
 		"ok    50.0 GiB free on the data folder's disk",
 		"ok    the cockpit is packed in",
 	} {
@@ -100,8 +103,9 @@ func TestDoctorFailsNameTheFix(t *testing.T) {
 	d := fakeDoctor(home, []string{"claude", "codex"}, map[string]string{"ANTHROPIC_BASE_URL": "http://proxy:1"}, 1<<30)
 	d.packed = false
 	d.appArmor = func() *finding { return &finding{statusFail, "AppArmor refuses; add it, once: curl"} }
+	d.wall = func() wall.Result { return wall.Result{Problem: wall.NotInstalled} }
 	out, code := doctorReport(t, d)
-	if code != 1 || !strings.HasSuffix(out, "\n6 checks failed.\n") {
+	if code != 1 || !strings.HasSuffix(out, "\n7 checks failed.\n") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	for _, want := range []string{
@@ -110,6 +114,7 @@ func TestDoctorFailsNameTheFix(t *testing.T) {
 		"ok    keys set: openrouter",
 		"fail  ANTHROPIC_BASE_URL is set, so every claude turn is refused: unset it in the shell that starts agentbus",
 		"fail  AppArmor refuses; add it, once: curl",
+		"fail  a Copy turn (a new session's default) cannot run here: " + wall.NotInstalled,
 		"fail  1.0 GiB free on the data folder's disk, under 2.0 GiB: free some, or set AGENTBUS_HOME to a folder on another disk",
 		"fail  the cockpit is not packed in this build: go install and go build serve the API only. To add the cockpit, install the release: " + installCommand,
 	} {
@@ -267,5 +272,27 @@ func TestExistingDir(t *testing.T) {
 	}
 	if got := existingDir(dir); got != dir {
 		t.Fatalf("%q", got)
+	}
+}
+
+// The wall's other answers: closed sockets are a note, a wall srt cannot
+// build for Copy is a fail.
+func TestDoctorWall(t *testing.T) {
+	home := t.TempDir()
+	connectFake(t, home, "claude")
+	for _, tc := range []struct {
+		r    wall.Result
+		want string
+		code int
+	}{
+		{wall.Result{Version: wall.Version, Levels: []string{wall.Copy}, NoSockets: true}, "note  " + wall.SocketsClosed, 0},
+		{wall.Result{Version: wall.Version}, "fail  srt " + wall.Version + " builds no Copy wall here, so a Copy turn (a new session's default) cannot run", 1},
+		{wall.Result{Problem: wall.Loose}, "fail  a Copy turn (a new session's default) cannot run here: " + wall.Loose, 1},
+	} {
+		d := fakeDoctor(home, []string{"claude"}, nil, 50<<30)
+		d.wall = func() wall.Result { return tc.r }
+		if out, code := doctorReport(t, d); code != tc.code || lineOf(out, tc.want) == "" {
+			t.Errorf("%+v: exit %d, want %d and %q:\n%s", tc.r, code, tc.code, tc.want, out)
+		}
 	}
 }

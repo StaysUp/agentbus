@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/wall"
 )
 
 // The command itself, as a person runs it: on Linux it starts itself again
@@ -45,6 +47,7 @@ func TestDoctorProcess(t *testing.T) {
 		"ok    claude is on PATH: " + filepath.Join(path, "claude"),
 		"fail  ANTHROPIC_BASE_URL is set, so every claude turn is refused",
 		"Copy ",
+		"fail  a Copy turn (a new session's default) cannot run here: " + wall.NotInstalled,
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())

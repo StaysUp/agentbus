@@ -50,7 +50,7 @@ Check the install with `agentbus version`. The script never edits your shell pro
 `AGENTBUS_INSTALL_DIR` for another folder, or `AGENTBUS_VERSION` for another release.
 
 Before the first run, `agentbus doctor` checks the machine: the agents on your PATH, your
-subscriptions and keys, how Copy copies a folder here, free disk, a variable such as
+subscriptions and keys, how Copy copies a folder here and whether srt can build its wall, free disk, a variable such as
 `ANTHROPIC_BASE_URL` that would get in the way, and the cockpit. Each failed check says how to fix
 it. It needs no service running. On a runner's machine (after `agentbus login`) it leaves the
 subscriptions and keys to control, where they are kept.

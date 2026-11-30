@@ -11,18 +11,21 @@ package main
 // runner do (userns_linux.go), so the overlay line says what up would get.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/cockpit"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/wall"
 )
 
 const doctorUsage = "usage: agentbus doctor   (checks this machine before the first run; needs no service running)"
@@ -57,6 +60,9 @@ type doctor struct {
 	copyWay func(home string) finding
 	// appArmor is Linux's AppArmor line; nil where there is none.
 	appArmor func() *finding
+	// wall probes the srt wall every Copy turn runs in, as a runner does
+	// before it takes one (wall.Probe).
+	wall func() wall.Result
 }
 
 func runDoctor(args []string, home string, getenv func(string) string, stdout, stderr io.Writer) int {
@@ -65,7 +71,7 @@ func runDoctor(args []string, home string, getenv func(string) string, stdout, s
 		return 2
 	}
 	d := doctor{home: home, getenv: getenv, lookPath: exec.LookPath, packed: cockpit.Packed(), now: time.Now,
-		disk: freeSpace, copyWay: copyWay, appArmor: appArmorFinding}
+		disk: freeSpace, copyWay: copyWay, appArmor: appArmorFinding, wall: probeThisWall}
 	return d.report(stdout)
 }
 
@@ -121,7 +127,7 @@ func (d doctor) findings() []finding {
 		out = append(out, d.signins(installed)...)
 	}
 	out = append(out, d.endpoints(installed)...)
-	out = append(out, d.copyWay(d.home))
+	out = append(out, d.copyWay(d.home), d.wallLine())
 	if d.appArmor != nil {
 		if f := d.appArmor(); f != nil {
 			out = append(out, *f)
@@ -304,4 +310,32 @@ func orList(n []string) string {
 		return strings.Join(n, "")
 	}
 	return strings.Join(n[:len(n)-1], ", ") + " or " + n[len(n)-1]
+}
+
+// wallProbeTime bounds the whole wall probe; each srt it starts has its own
+// bound (wall.Probe).
+const wallProbeTime = 2 * time.Minute
+
+// probeThisWall probes the wall on this machine with its own PATH and
+// environment, as agentbus up's runner does.
+func probeThisWall() wall.Result {
+	ctx, cancel := context.WithTimeout(context.Background(), wallProbeTime)
+	defer cancel()
+	return probeWall(ctx, exec.LookPath, os.Environ())
+}
+
+// wallLine says whether a Copy turn can run here. Copy is a new session's
+// default, and a runner that cannot build its wall refuses every Copy turn,
+// so a wall that does not hold is a fail.
+func (d doctor) wallLine() finding {
+	r := d.wall()
+	switch {
+	case r.Problem != "":
+		return finding{statusFail, "a Copy turn (a new session's default) cannot run here: " + r.Problem}
+	case !slices.Contains(r.Levels, wall.Copy):
+		return finding{statusFail, "srt " + r.Version + " builds no Copy wall here, so a Copy turn (a new session's default) cannot run"}
+	case r.NoSockets:
+		return finding{statusNote, wall.SocketsClosed}
+	}
+	return finding{statusOK, "srt " + r.Version + " walls each Copy turn here"}
 }
