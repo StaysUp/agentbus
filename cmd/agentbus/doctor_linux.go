@@ -13,11 +13,11 @@ import (
 // copyWay: Copy mounts an overlay for each session where this machine can
 // mount one, else it copies the folder, file by file, each file a reflink
 // where the disk has them (isolation.For). The overlay is tried in a folder
-// of its own beside the data folder, removed after, on the disk a session's
-// copy would be on.
-func copyWay(home string) finding {
-	why := "nothing beside the data folder can be written to try one in"
-	if dir, err := os.MkdirTemp(existingDir(home), ".agentbus-doctor-"); err == nil {
+// of its own in workdir, or the nearest folder above it that exists,
+// removed after: on the disk a session's copy would be on.
+func copyWay(workdir string) finding {
+	why := "nothing where Copy makes its copies can be written to try one in"
+	if dir, err := os.MkdirTemp(existingDir(workdir), ".agentbus-doctor-"); err == nil {
 		why = isolation.OverlayWhy(dir)
 		_ = os.RemoveAll(dir)
 	}
@@ -31,7 +31,7 @@ func copyWay(home string) finding {
 	}
 	var st unix.Statfs_t
 	then := "a plain copy of each file"
-	if unix.Statfs(existingDir(home), &st) == nil {
+	if unix.Statfs(existingDir(workdir), &st) == nil {
 		switch st.Type {
 		case unix.BTRFS_SUPER_MAGIC:
 			then = "a reflink of each file (btrfs)"

@@ -147,6 +147,24 @@ func TestDoctorNothingToSignInWith(t *testing.T) {
 	}
 }
 
+// OPENROUTER_API_KEY, where control runs, signs in an OpenRouter agent
+// with no key in Settings, for an agent that runs on OpenRouter; agy does
+// not, so with agy alone it counts for nothing.
+func TestDoctorOpenRouterKeyFromTheEnvironment(t *testing.T) {
+	env := map[string]string{"OPENROUTER_API_KEY": "sk-or-secret"}
+	out, code := doctorReport(t, fakeDoctor(t.TempDir(), []string{"claude"}, env, 50<<30))
+	if code != 0 || lineOf(out, "ok    OPENROUTER_API_KEY is set here, so an OpenRouter agent with no key_env uses it") == "" {
+		t.Errorf("exit %d:\n%s", code, out)
+	}
+	if strings.Contains(out, "sk-or-secret") {
+		t.Errorf("the key's value is printed:\n%s", out)
+	}
+	out, code = doctorReport(t, fakeDoctor(t.TempDir(), []string{"agy"}, env, 50<<30))
+	if code != 1 || strings.Contains(out, "OPENROUTER_API_KEY") {
+		t.Errorf("agy alone: exit %d:\n%s", code, out)
+	}
+}
+
 // A subscription counts only for an agent installed here: codex's alone,
 // with only claude installed, leaves claude's turns nothing to sign in with.
 func TestDoctorSubscriptionOfAnAgentNotInstalled(t *testing.T) {

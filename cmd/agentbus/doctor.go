@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/cockpit"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/harness"
@@ -55,9 +56,10 @@ type doctor struct {
 	now      func() time.Time
 	// disk is the free space, in bytes, of the disk that holds dir.
 	disk func(dir string) (uint64, error)
-	// copyWay says how Copy makes a session's copy of a folder on the data
+	// copyWay says how Copy makes a session's copy of a folder in workdir,
+	// where a runner with this data folder makes them (copyDirs), on that
 	// folder's disk (doctor_<os>.go).
-	copyWay func(home string) finding
+	copyWay func(workdir string) finding
 	// appArmor is Linux's AppArmor line; nil where there is none.
 	appArmor func() *finding
 	// wall probes the srt wall every Copy turn runs in, as a runner does
@@ -127,7 +129,8 @@ func (d doctor) findings() []finding {
 		out = append(out, d.signins(installed)...)
 	}
 	out = append(out, d.endpoints(installed)...)
-	out = append(out, d.copyWay(d.home), d.wallLine())
+	workdir, _ := copyDirs(d.home)
+	out = append(out, d.copyWay(workdir), d.wallLine())
 	if d.appArmor != nil {
 		if f := d.appArmor(); f != nil {
 			out = append(out, *f)
@@ -207,11 +210,29 @@ func (d doctor) signins(installed map[string]bool) []finding {
 	if len(set) > 0 {
 		out = append(out, finding{statusOK, "keys set: " + strings.Join(set, ", ")})
 	}
+	// With no OpenRouter key in Settings, an OpenRouter agent reads one from
+	// a variable where control runs: OPENROUTER_API_KEY, unless the agent
+	// names another (key_env, kept in control's database, not read here).
+	if !slices.Contains(set, credentials.AccessOpenRouter) && d.getenv(agents.DefaultKeyEnv) != "" &&
+		offersOpenRouter(installed) {
+		usable++
+		out = append(out, finding{statusOK, agents.DefaultKeyEnv + " is set here, so an OpenRouter agent with no key_env uses it"})
+	}
 	if usable == 0 && len(installed) > 0 {
 		out = append(out, finding{statusFail, "no subscription is connected and no key is set, so every turn is refused: " +
 			"start agentbus up, then connect a subscription or set a key " + connectWhere})
 	}
 	return out
+}
+
+// offersOpenRouter says an installed harness can run an agent on OpenRouter.
+func offersOpenRouter(installed map[string]bool) bool {
+	for _, h := range harness.All() {
+		if installed[h.Info().Name] && harness.Offers(h.Info(), harness.OpenRouter) {
+			return true
+		}
+	}
+	return false
 }
 
 // endpoints are the variables, set where agentbus starts, that already send

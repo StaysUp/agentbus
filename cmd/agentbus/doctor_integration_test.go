@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -29,7 +30,11 @@ func TestDoctorProcess(t *testing.T) {
 	}
 	parent := t.TempDir()
 	home := filepath.Join(parent, "agentbus")
-	cmd := exec.Command(bin, "doctor")
+	// The deadline stops a doctor that hangs, and on Linux its namespace
+	// child with it (Pdeathsig), so the bound below is checked at all.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "doctor")
 	cmd.Env = []string{"PATH=" + path, "HOME=" + t.TempDir(), "AGENTBUS_HOME=" + home, "ANTHROPIC_BASE_URL=http://127.0.0.1:1"}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
