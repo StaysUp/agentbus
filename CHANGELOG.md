@@ -105,6 +105,12 @@ All notable changes to AgentBus. Full notes for each release are on the
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
+- **agy's quota is stored only for control's own subscription.** A runner's gateway read agy's
+  startup quota on every call, and stored each window as `plan.usage` under a made-up `agy`
+  subscription with no connect, beside the reading control's relay stored. It now reads the quota
+  only on a call that carried a subscription of control's, as it already did for claude's and
+  codex's headers. A bucket whose id is not a short name (lowercase letters, digits, `-` and `_`)
+  is left out (#160).
 - **A shortened session keeps its standing rules.** When the history budget summarised a Claude
   Code session's first turn, the summary also replaced the context Claude Code puts in that
   message: `~/.claude/CLAUDE.md`, the memory index and the repo's `AGENTS.md`. The session then ran

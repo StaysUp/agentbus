@@ -180,9 +180,11 @@ read code`)}}
 }
 
 // A login that takes the code and prints its token after a moment, under
-// AnswerWait, connects.
+// AnswerWait, connects. The token comes 0.3 s after the code; a 2 s
+// AnswerWait was missed once under the whole gate's load (2026-11-30), so
+// the wait is 10 s, and the test still ends as the token comes.
 func TestConnectAnswerInTime(t *testing.T) {
-	m := &Manager{Store: &Subscriptions{Dir: t.TempDir()}, AnswerWait: 2 * time.Second,
+	m := &Manager{Store: &Subscriptions{Dir: t.TempDir()}, AnswerWait: 10 * time.Second,
 		Logins: map[string]Login{"claude": fakeLogin(t, `echo "Open https://example.test/auth"
 read code
 sleep 0.3

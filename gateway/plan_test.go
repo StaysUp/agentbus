@@ -478,6 +478,42 @@ func TestAgyQuotaMalformedBodyDoesNotFail(t *testing.T) {
 	}
 }
 
+// agy's quota on a call with no subscription of control's (a runner's own
+// gateway, whose credential reads Signin{}) stores no plan usage, as a claude
+// or codex reply's headers do not (TestPlanUsageNeedsASubscription). Before
+// #160 each such call stored every bucket under a made-up subscription agy
+// with no connect.
+func TestAgyQuotaNeedsASubscription(t *testing.T) {
+	for _, how := range []string{"relayed", "up"} {
+		v := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, paradevAgyQuota)
+		}))
+		do, mem, _ := planGateway(t, how, Signin{}, gemini.Adapter{}, v.URL)
+		do("/v1internal:retrieveUserQuotaSummary", "{}")
+		v.Close()
+		if plans := plansIn(mem.Events()); len(plans) != 0 {
+			t.Errorf("%s: %d plan.usage on a call with no subscription: %+v", how, len(plans), plans)
+		}
+	}
+}
+
+// A bucket id not shaped like a window name (agyBucket) is left out, so
+// vendor text never becomes a window; the other buckets are kept.
+func TestAgyQuotaBucketIDShape(t *testing.T) {
+	long := strings.Repeat("a", 65)
+	body := `{"groups":[{"buckets":[
+		{"bucketId":"gemini-5h","remainingFraction":0.5},
+		{"bucketId":"has space","remainingFraction":0.5},
+		{"bucketId":"Upper-5h","remainingFraction":0.5},
+		{"bucketId":"-leading","remainingFraction":0.5},
+		{"bucketId":"` + long + `","remainingFraction":0.5}]}]}`
+	plans := parseAgyQuota([]byte(body), Signin{Subscription: "agy", Connection: "conn-agy-1"})
+	if len(plans) != 1 || plans[0].Window != "gemini-5h" {
+		t.Fatalf("got %+v, want only gemini-5h", plans)
+	}
+}
+
 // An upstream read failure during retrieveUserQuotaSummary propagates 502
 // rather than being hidden as a normal EOF on a partial buffer.
 func TestAgyQuotaUpstreamReadFailure(t *testing.T) {
