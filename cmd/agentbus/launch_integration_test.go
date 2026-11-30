@@ -364,6 +364,12 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		envs = append(envs, strings.ReplaceAll(kv, "<home>", home))
 	}
 	environ := append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch}, envs...)
+	// The gate's GORACE (Makefile) reaches the fake as any child's would, so
+	// a -race child does not sleep a second as it exits. It is the test's,
+	// not the launch's, and stays out of the golden file.
+	if v, ok := os.LookupEnv("GORACE"); ok {
+		environ = append(environ, "GORACE="+v)
+	}
 	getenv := func(k string) string {
 		for _, kv := range environ {
 			if n, v, _ := strings.Cut(kv, "="); n == k {
@@ -473,6 +479,9 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			env := append([]string(nil), rep.Env...)
 			sort.Strings(env)
 			for _, kv := range env {
+				if strings.HasPrefix(kv, "GORACE=") {
+					continue
+				}
 				fmt.Fprintf(&b, "env %s\n", mask(strconv.Quote(kv)))
 			}
 			fmt.Fprintf(&b, "cwd %s\n", mask(rep.Cwd))

@@ -535,6 +535,10 @@ func TestPersonsTurnsAreNotBounded(t *testing.T) {
 	tok := readToken(t, home)
 	release := filepath.Join(t.TempDir(), "release")
 	t.Setenv("AGENTBUS_FAKE_WAIT", release)
+	// postRun waits for each turn to start, about 2.7 s under -race
+	// (2026-11-30), so nine take past the fake's default 20 s hold and the
+	// first turn ended before the ninth was posted. release ends the wait.
+	t.Setenv("AGENTBUS_FAKE_WAIT_S", "120")
 	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
 	body := map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"}
 	var sessions, turns []string
