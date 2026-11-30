@@ -68,7 +68,7 @@ func TestDoctorReady(t *testing.T) {
 		"note  codex is not on PATH: install the Codex CLI to use it",
 		"ok    the claude subscription is connected; it works until ",
 		"ok    Copy clones",
-		"ok    srt " + wall.Version + " walls each Copy turn here",
+		"ok    srt " + wall.Version + " walls each Copy and Sandbox turn here",
 		"ok    50.0 GiB free on the data folder's disk",
 		"ok    the cockpit is packed in",
 	} {
@@ -112,7 +112,7 @@ func TestDoctorFailsNameTheFix(t *testing.T) {
 		"fail  the codex subscription cannot be read (the subscription's file cannot be used; connect again): connect it again in the cockpit's Settings, Subscriptions",
 		"ok    keys set: openrouter",
 		"fail  AppArmor refuses; add it, once: curl",
-		"fail  a Copy turn (a new session's default) cannot run here: " + wall.NotInstalled,
+		"fail  a Copy turn (a new session's default) or a Sandbox turn cannot run here: " + wall.NotInstalled,
 		"fail  1.0 GiB free on the data folder's disk, under 2.0 GiB: free some, or set AGENTBUS_HOME to a folder on another disk",
 		"fail  the cockpit is not packed in this build: go install and go build serve the API only. To add the cockpit, install the release: " + installCommand,
 	} {
@@ -295,8 +295,8 @@ func TestExistingDir(t *testing.T) {
 	}
 }
 
-// The wall's other answers: closed sockets are a note, a wall srt cannot
-// build for Copy is a fail.
+// The wall's other answers: closed sockets are a note, a wall that does not
+// hold is a fail.
 func TestDoctorWall(t *testing.T) {
 	home := t.TempDir()
 	connectFake(t, home, "claude")
@@ -306,8 +306,7 @@ func TestDoctorWall(t *testing.T) {
 		code int
 	}{
 		{wall.Result{Version: wall.Version, Levels: []string{wall.Copy}, NoSockets: true}, "note  " + wall.SocketsClosed, 0},
-		{wall.Result{Version: wall.Version}, "fail  srt " + wall.Version + " builds no Copy wall here, so a Copy turn (a new session's default) cannot run", 1},
-		{wall.Result{Problem: wall.Loose}, "fail  a Copy turn (a new session's default) cannot run here: " + wall.Loose, 1},
+		{wall.Result{Problem: wall.Loose}, "fail  a Copy turn (a new session's default) or a Sandbox turn cannot run here: " + wall.Loose, 1},
 	} {
 		d := fakeDoctor(home, []string{"claude"}, nil, 50<<30)
 		d.wall = func() wall.Result { return tc.r }

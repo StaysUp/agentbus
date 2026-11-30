@@ -85,10 +85,10 @@ All notable changes to AgentBus. Full notes for each release are on the
   failed one with its fix: which of `claude`, `codex`, `agy` and `opencode` are on PATH, which
   subscriptions are connected for an installed agent and which keys are set, in Settings or as
   `OPENROUTER_API_KEY` (on control's data folder, not a runner's), how Copy copies a folder here (APFS
-  clone, overlay, or file by file), whether srt can build the wall every Copy turn runs in (the
-  probe a runner makes), AppArmor on Ubuntu, the data folder and its disk's free space, and whether
-  the cockpit is packed in. It needs no service running, leaves nothing behind, and exits 1 when a
-  check fails.
+  clone, overlay, or file by file), whether srt can build the wall every Copy and Sandbox turn runs
+  in (the probe a runner makes), AppArmor on Ubuntu, the data folder and its disk's free space, and
+  whether the cockpit is packed in. It needs no service running, leaves nothing behind, and exits 1
+  when a check fails.
 
 ### Changed
 - **Turns at once belongs to each machine.** How many delegated turns (turns agents started) a

@@ -316,18 +316,17 @@ func probeThisWall() wall.Result {
 	return probeWall(ctx, exec.LookPath, os.Environ())
 }
 
-// wallLine says whether a Copy turn can run here. Copy is a new session's
-// default, and a runner that cannot build its wall refuses every Copy turn,
-// so a wall that does not hold is a fail.
+// wallLine says whether a Copy or Sandbox turn can run here. Both run in
+// the wall this probe builds, Copy is a new session's default, and a runner
+// that cannot build its wall refuses every such turn, so a wall that does
+// not hold is a fail.
 func (d doctor) wallLine() finding {
 	r := d.wall()
 	switch {
 	case r.Problem != "":
-		return finding{statusFail, "a Copy turn (a new session's default) cannot run here: " + r.Problem}
-	case !slices.Contains(r.Levels, wall.Copy):
-		return finding{statusFail, "srt " + r.Version + " builds no Copy wall here, so a Copy turn (a new session's default) cannot run"}
+		return finding{statusFail, "a Copy turn (a new session's default) or a Sandbox turn cannot run here: " + r.Problem}
 	case r.NoSockets:
 		return finding{statusNote, wall.SocketsClosed}
 	}
-	return finding{statusOK, "srt " + r.Version + " walls each Copy turn here"}
+	return finding{statusOK, "srt " + r.Version + " walls each Copy and Sandbox turn here"}
 }

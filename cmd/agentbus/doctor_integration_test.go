@@ -51,7 +51,7 @@ func TestDoctorProcess(t *testing.T) {
 	for _, want := range []string{
 		"ok    claude is on PATH: " + filepath.Join(path, "claude"),
 		"Copy ",
-		"fail  a Copy turn (a new session's default) cannot run here: " + wall.NotInstalled,
+		"fail  a Copy turn (a new session's default) or a Sandbox turn cannot run here: " + wall.NotInstalled,
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("no %q in:\n%s", want, out.String())
