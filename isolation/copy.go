@@ -341,7 +341,45 @@ func walkAgainst(s *Space, t *trees, prev *treeState, save workspace.Hasher) (tr
 	if err != nil {
 		return treeState{}, 0, err
 	}
+	// The walk leaves out a file it cannot read and a folder it cannot list.
+	// One prev holds is not gone for that: nothing is recorded rather than
+	// the file taken as removed, which an apply would carry out in the
+	// person's folder. A truncated walk is never applied.
+	if !snap.Truncated() {
+		for _, rel := range old.Paths() {
+			if _, ok := snap.File(rel); !ok && stillThere(s.Dir, rel) {
+				return treeState{}, 0, errNotRead
+			}
+		}
+	}
 	return t.fromSnapshot(prev, old, snap)
+}
+
+// stillThere says whether rel, a file a walk of root did not list, may
+// still be there: a regular file or a link at that path, reached through
+// real folders, or a folder above it that cannot be searched. A path with
+// nothing at it, or with a folder, or under what is no longer a folder, is
+// gone.
+func stillThere(root, rel string) bool {
+	p := root
+	parts := strings.Split(rel, "/")
+	for i, c := range parts {
+		p = filepath.Join(p, c)
+		fi, err := os.Lstat(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return false
+		case err != nil:
+			return true
+		case i < len(parts)-1:
+			if !fi.IsDir() {
+				return false
+			}
+		default:
+			return fi.Mode().IsRegular() || fi.Mode()&fs.ModeSymlink != 0
+		}
+	}
+	return false
 }
 
 // learn reads the Base content of rel from the person's folder, through the
