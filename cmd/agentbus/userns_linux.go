@@ -193,7 +193,9 @@ func exitCode(cmd *exec.Cmd) int {
 // usernsInside readies the namespace in the child and tells the parent on
 // fd 3: "ok", or why not, after which the child ends and the parent runs
 // the service outside. doctor makes no workdir: it tries an overlay in a
-// folder of its own (copyWay).
+// folder of its own in the workdir, or the nearest folder above it that
+// exists (copyWay), and leaves the namespace when none mounts there, as up
+// does, so its wall line probes the wall a runner here would build.
 func usernsInside(home string, isDoctor bool, logf func(string, ...any)) (int, bool) {
 	report := os.NewFile(3, "userns-report")
 	refuse := func(why string) (int, bool) {
@@ -216,6 +218,16 @@ func usernsInside(home string, isDoctor bool, logf func(string, ...any)) (int, b
 		return refuse("the capabilities could not be cleared before agents start: " + err.Error())
 	}
 	if isDoctor {
+		workdir, _ := copyDirs(home)
+		dir, err := os.MkdirTemp(existingDir(workdir), ".agentbus-doctor-")
+		if err != nil {
+			return refuse("the workdir could not be made")
+		}
+		why := isolation.OverlayWhy(dir)
+		_ = os.RemoveAll(dir)
+		if why != "" {
+			return refuse("in the namespace, " + why)
+		}
 		fmt.Fprintln(report, "ok")
 		report.Close()
 		return 0, false
