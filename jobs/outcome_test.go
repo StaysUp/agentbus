@@ -359,6 +359,27 @@ func (e *outcomeEnv) ended(t *testing.T, id string) queue.Job {
 	}
 }
 
+// turnEnded waits up to 10 seconds for turn's turn.ended in the record. The
+// finisher writes it just after it ends the job (endAccepted), so a job that
+// reads ended may still have that one write to come.
+func (e *outcomeEnv) turnEnded(t *testing.T, turn string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		recs, err := e.st.After(0, store.Filter{Turn: turn}, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range recs {
+			if r.Kind == event.TurnEnded {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("turn %s has no turn.ended", turn)
+		}
+	}
+}
+
 func turnChanges(to string) *workspace.Changes {
 	return &workspace.Changes{Kind: workspace.KindSnapshot, Count: 1, From: "cp1", To: to,
 		Files: []workspace.Change{{Path: "a.txt", Change: "added", Size: 1, SHA256: "h1"}}}
@@ -439,6 +460,11 @@ func TestOutcomeBeforeFinish(t *testing.T) {
 						if k := e.kinds(t, j.Session); k[event.TurnChanged] != 1 {
 							t.Fatalf("the record holds %v", k)
 						}
+						// Ended at the start alone, the finisher's turn.ended can
+						// come after the job reads ended; once seen below, it was
+						// taken for a write of the finish sent again (CI,
+						// 2026-11-30).
+						e.turnEnded(t, j.Turn)
 					case queue.KindApply:
 						if a, err := Applied(e.st, j); err != nil || a == nil || a.Result != "applied" {
 							t.Fatalf("applied %+v %v", a, err)
