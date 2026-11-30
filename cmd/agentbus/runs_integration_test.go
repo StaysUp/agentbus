@@ -536,7 +536,12 @@ func TestPersonsTurnsAreNotBounded(t *testing.T) {
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	release := filepath.Join(t.TempDir(), "release")
+	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
 	t.Setenv("AGENTBUS_FAKE_WAIT", release)
+	// The first turn must still wait when the ninth starts. Under -race on a
+	// loaded machine sending the nine took 50 s (2026-11-30), past the fake's
+	// own 20 s, after which it exits and its turn ends before the others run.
+	t.Setenv("AGENTBUS_FAKE_WAIT_S", "300")
 	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
 	body := map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"}
 	var sessions, turns []string
