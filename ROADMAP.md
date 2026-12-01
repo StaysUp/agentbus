@@ -6,7 +6,7 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 
 One person, `agentbus up` on one machine: any model, and its work checked.
 
-- **Any model.** Claude Code, Codex and Antigravity, and any model through OpenRouter, from one place.
+- **Any model.** Claude Code, Codex, Antigravity, OpenCode and the Gemini CLI, and any model through OpenRouter, from one place.
 - **Checked.** One click asks another model to check an agent's work, right next to Apply.
 - **See what a turn did.** The files it changed, the commands it ran and their output, and what it cost.
 - **Direct, Copy or Sandbox, per session.** Copy works in its own copy of your folder: the agent's commands write only

@@ -81,6 +81,11 @@ All notable changes to AgentBus. Full notes for each release are on the
   the srt version, or why it cannot build a wall. `install.sh` installs srt next to agentbus,
   locked by `packaging/srt/package-lock.json`. srt needs Node.js 22.12 or later, and on Linux
   bwrap, socat and ripgrep.
+- **The Gemini CLI** (`gemini`) joins as a harness, on a Gemini API key set in Settings (the same
+  key as Antigravity's). Its Google sign-in cannot be connected yet. In Copy and Sandbox it runs in
+  AgentBus's wall like every harness, with its own sandbox off (`GEMINI_SANDBOX=false`); Copy runs
+  it with `--approval-mode yolo`, and Sandbox maps your rules as outside a wall. Shell forbid and
+  ask rules refuse its turn, and it cannot turn its own subagents off.
 
 ### Changed
 - **Direct no longer applies permission rules.** Allow, Ask and Forbid apply only in Sandbox. A

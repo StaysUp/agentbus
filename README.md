@@ -206,15 +206,15 @@ so Connect's sign-in is used.
 ### What each agent gets
 
 <!-- CHECK before release: cells that read "check" need a live run (the coordinator confirms them). -->
-| | Claude Code | Codex | OpenCode | Antigravity (agy) | Shell |
-|---|---|---|---|---|---|
-| Sign-in | Claude subscription, or an Anthropic API key | ChatGPT sign-in, or an OpenAI API key | OpenRouter or xAI key (its own sign-in: not yet) | a Gemini API key; its Google sign-in does not work yet on macOS (kept in the Keychain) | none: it runs no model |
-| Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, but not measured live: agy cannot sign in on macOS yet | yes, in a fork of the asker's copy |
-| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell forbid rules are refused, since the gateway cannot read Gemini's format | command rules |
-| Every model call recorded | yes | yes | yes | check | no model calls |
-| AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | not needed |
-| A note reaches a running turn | yes | yes | yes | at the next turn's start | no |
-| Can ask other agents, review, run_command | yes | yes | yes | yes | no |
+| | Claude Code | Codex | OpenCode | Antigravity (agy) | Gemini CLI | Shell |
+|---|---|---|---|---|---|---|
+| Sign-in | Claude subscription, or an Anthropic API key | ChatGPT sign-in, or an OpenAI API key | OpenRouter or xAI key (its own sign-in: not yet) | a Gemini API key; its Google sign-in does not work yet on macOS (kept in the Keychain) | a Gemini API key, the same as Antigravity's (its Google sign-in: not yet) | none: it runs no model |
+| Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, but not measured live: agy cannot sign in on macOS yet | yes, with its own sandbox off; not measured live yet | yes, in a fork of the asker's copy |
+| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell forbid rules are refused, since the gateway cannot read Gemini's format | tool and API rules, and allow; shell forbid and ask rules are refused, since the gateway cannot read Gemini's format | command rules |
+| Every model call recorded | yes | yes | yes | check | check | no model calls |
+| AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | no: the vendor's own resume | not needed |
+| A note reaches a running turn | yes | yes | yes | at the next turn's start | at the next turn's start | no |
+| Can ask other agents, review, run_command | yes | yes | yes | yes | yes | no |
 
 ### Review, apply, discard
 
@@ -342,9 +342,11 @@ with `agentbus runner -capacity N`.
   root of a git repository it runs without edits, since OpenCode would edit the whole repository.
 - The Gemini CLI runs on a Gemini API key only; its Google sign-in cannot be connected in Settings
   yet. It gets no instructions and no AgentBus tools from AgentBus (it reaches the API through
-  `agentbus-api`), and its sessions continue by its own resume. A turn with forbidden or asked
-  commands set is refused on it, a command on none of the lists is refused rather than held for
-  you, and it cannot turn off its own subagents. AgentBus writes the session home's
+  `agentbus-api`), and its sessions continue by its own resume. In Copy and Sandbox it runs in
+  AgentBus's wall with its own sandbox off; in Copy it approves every tool call
+  (`--approval-mode yolo`). In Sandbox a turn with forbidden or asked commands set is refused on
+  it, and a command on none of the lists is refused rather than held for you. It cannot turn off
+  its own subagents. AgentBus writes the session home's
   `~/.gemini/settings.json` to select the API key, so leave that file out of Home files for it. In
   a folder that holds AgentBus's data folder it runs without edits.
 
