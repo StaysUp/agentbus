@@ -290,11 +290,11 @@ func TestLaneOrderKeepsSessionsAndBarriers(t *testing.T) {
 func TestWaitingPerRunner(t *testing.T) {
 	q, _ := open(t)
 	q.ReadDelegatedWith(func() int { return 1 })
-	a, err := q.RegisterRunner(DefaultTeam, "a", nil, 64, HashToken(NewID("tok_")), &Capabilities{Connector: conA})
+	a, err := q.RegisterRunner(DefaultTeam, "a", nil, 64, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := q.RegisterRunner(DefaultTeam, "b", nil, 64, HashToken(NewID("tok_")), &Capabilities{Connector: conB})
+	b, err := q.RegisterRunner(DefaultTeam, "b", nil, 64, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conB})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,5 +395,72 @@ func TestReplyBetweenPersonsSessionsIsNotDelegated(t *testing.T) {
 	}
 	if !isDelegated(t, q, into) {
 		t.Fatal("a reply into a session an agent started is not delegated")
+	}
+}
+
+// Housekeeping never waits for the turn limit, and a stopped turn frees its
+// workspace once it ends (0.6.10, his call 2026-11-30). Both were seen on
+// 2026-11-26 and 11-27 and checked against the record on 11-30: the five
+// Closes that waited 6 to 8 minutes behind builders ran before the
+// interactive lane (aded873); since it, every Close started within 0.04 s.
+// The "stopped turn" that held a workspace for a minute was a second turn, a
+// reply delivered into that session, still running; the stopped one had
+// ended within seconds. This test keeps both true.
+func TestHousekeepingIsNotCountedAndAStoppedTurnFreesItsLane(t *testing.T) {
+	q, _ := open(t)
+	q.ReadDelegatedWith(func() int { return 1 })
+	r := runner(t, q, 1) // one place in all: the delegated turn takes it
+	delegated(t, q)
+	delegated(t, q)
+	if _, ok := takeLane(t, q, r, LaneDelegated); !ok {
+		t.Fatal("no delegated turn")
+	}
+	if _, ok := takeLane(t, q, r, LaneDelegated); ok {
+		t.Fatal("a second delegated turn passed the limit")
+	}
+	// A Close and a Discard of other workspaces start at once, though every
+	// delegated place is busy and a delegated turn waits.
+	for _, kind := range []string{KindClose, KindDiscard} {
+		ws := ids.WorkspaceID("ws_" + kind)
+		j, _, err := q.create(DefaultTeam, kind, "", Spec{Workspace: ws}, Links{}, nil, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := takeLane(t, q, r, LaneInteractive); !ok || got.ID != j.ID {
+			t.Fatalf("the %s waited for the turn limit: %v %s", kind, ok, got.ID)
+		}
+	}
+
+	// A running turn of the person's, stopped. The close made after it waits
+	// while it runs, the stop's ask too, and goes as soon as the turn ends.
+	p := wsTurn(t, q, "ws_s", "s_s", "", false)
+	_, pa, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take the person's turn: %v %v", ok, err)
+	}
+	if _, _, err := q.Start(r.ID, pa.ID, pa.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	cl, _, err := q.create(DefaultTeam, KindClose, "", Spec{Workspace: "ws_s"}, Links{}, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Cancel(DefaultTeam, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if j, ok := takeLane(t, q, r, LaneInteractive); ok {
+		t.Fatalf("%s passed a turn still running", j.ID)
+	}
+	if busy, err := q.jobsInFlight(DefaultTeam, "ws_s", `'turn'`); err != nil || !busy {
+		t.Fatalf("the running turn: in flight %v %v, want true", busy, err)
+	}
+	if _, err := q.End(r.ID, pa.ID, pa.Number, Finish{Status: Cancelled}); err != nil {
+		t.Fatal(err)
+	}
+	if busy, err := q.jobsInFlight(DefaultTeam, "ws_s", `'turn'`); err != nil || busy {
+		t.Fatalf("the stopped turn: in flight %v %v, want false once it ended", busy, err)
+	}
+	if got, ok := takeLane(t, q, r, LaneInteractive); !ok || got.ID != cl.ID {
+		t.Fatalf("after the stopped turn ended: %v %s, want the close %s", ok, got.ID, cl.ID)
 	}
 }

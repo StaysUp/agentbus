@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 
 	"github.com/staysup/agentbus/workspace"
+
+	"github.com/staysup/agentbus/applied"
 )
 
 // Result is what a finished job's result holds: how its turn ended, and what
@@ -19,7 +21,7 @@ type Result struct {
 	Unsettled  bool     `json:"unsettled,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	ModelCalls int      `json:"model_calls,omitempty"`
-	CostUSD    *float64 `json:"cost_usd,omitempty"`
+	CostUSD    *float64 `json:"cost_usd,omitempty" doc:"The turn's cost, as the turn in the record states it. Absent when it is unknown, never 0 for an unknown cost."`
 	// Output, OutputBytes, TimedOut and DurationMS, for an exec job: the end
 	// of what the command wrote to stdout and stderr together (at most
 	// MaxCommandOutput bytes, the end kept), all the bytes it wrote, whether
@@ -56,6 +58,11 @@ type Result struct {
 	// into the copy (From/To changesets on a clean merge, Conflicts on a
 	// conflict). The runner fills it at the finish.
 	Update *UpdateResult `json:"update,omitempty"`
+	// Updates, for a turn in a copy: each update its agent made while it
+	// ran (queue/turnupdate.go), oldest first, as an update job's Update
+	// says it. Control records each as a workspace.updated before the
+	// turn's changes.
+	Updates []UpdateResult `json:"updates,omitempty"`
 	// Snapshot, for a snapshot job: the snapshot it took.
 	Snapshot *SnapshotTaken `json:"snapshot,omitempty"`
 	// FolderRef, for a folder job: the reference the connector registered
@@ -146,10 +153,14 @@ type ApplyConflict struct {
 	Path string `json:"path"`
 	Why  string `json:"why"`
 	// Markers: the file is refused because it still holds the conflict
-	// markers an update's merge left, not because the folder changed. The
-	// agent combining it clears it; an update does not.
+	// markers an update's merge left, or is as an update left it
+	// (Spec.CheckLeft), not because the folder changed. The agent combining
+	// it clears it; an update does not.
 	Markers bool `json:"markers,omitempty" doc:"The file still holds the conflict markers an update's merge left (<<<<<<< this session ... >>>>>>> your folder), rather than having changed in the folder: the agent combining it in a turn clears it, an update does not."`
 }
+
+// LeftFile is applied.LeftFile, in the queue's words.
+type LeftFile = applied.LeftFile
 
 // UpdateResult is what an update job did: on a clean merge From is the new
 // baseline changeset (the folder as it is now) and To the merged changeset (the
@@ -171,9 +182,17 @@ type UpdateResult struct {
 	// conflict markers for the agent to resolve. The merge is still recorded
 	// (From and To set), so Clean is true.
 	Unresolved []string `json:"unresolved,omitempty"`
+	// Left, on a turn's update: the paths of Unresolved its write left as
+	// they were, each with what it held then (applied.LeftFile). An apply
+	// refuses one that still holds it, as it refuses a file with markers.
+	Left []LeftFile `json:"left,omitempty"`
 	// Unmergeable, on a merge that changed nothing: the conflicting files
 	// conflict markers cannot show (binary, a link, removed on one side).
 	Unmergeable []string `json:"unmergeable,omitempty"`
+	// Folded, on a turn's update, filled by control at the finish: the
+	// workspace's unapplied turns the merge folds in. The running turn's
+	// own changes, from the merge on, are what an apply writes.
+	Folded []string `json:"folded,omitempty"`
 }
 
 // Clean reports whether the update merged the folder in (From and To set), as

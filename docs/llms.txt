@@ -59,8 +59,8 @@ Your token may do what the person may, narrowed by three things only:
    workspace on your machine. Working in a copy, your own workspace and the workspaces your
    session made. You read, list, ask in, continue, stop, rename and archive their sessions, and
    discard, update, close and apply their workspaces. You read a turn of those by its id alone.
-2. **The person's brakes.** Agents may apply (off by default), the command and tool rules, and
-   the limits on depth, jobs and cost.
+2. **The person's brakes.** Agents may apply (off by default), the command and tool rules (in a
+   Sandbox session only; Direct and Copy have none), and the limits on depth, jobs and cost.
 3. **Never your own brakes.** You never change the settings, the saved agents or the tools,
    never see a token or a sign-in, and never answer an approval.
 
@@ -78,8 +78,7 @@ Your token may do what the person may, narrowed by three things only:
 | `POST /api/v0/workspaces/{id}/update` | Bring the person's folder as it is now into a copy, under its unapplied work (after an apply was refused because the folder changed). `/discard` drops the copy's unapplied changes; `/close` removes the copy. Each answers 202 with the outcome's `event` at once. |
 | `POST /api/v0/workspaces/{id}/apply` | Put the workspace's unapplied changes into the person's folder (optional `{"turn"}` in the body applies up to that turn). Answers 202 with the outcome's `event` at once. A refused apply writes nothing; its `last_action` lists each file that changed there. |
 | `POST /api/v0/turns/{id}/stop` | Stop a queued or running turn. It then reads `stopped`. |
-| `POST /api/v0/commands` | Run a long shell command as AgentBus work: `{"command"}`, optional `timeout_minutes` (30 by default, at most 240). It answers at once with the command's id (`c_...`). |
-| `GET /api/v0/commands/{id}` | One command: its state, and once it ended its `exit_code`, the end of its `output` and why it failed. `POST /api/v0/commands/{id}/stop` stops it. |
+| `POST /api/v0/turns` with `"agent":"shell"` | Run a long shell command as AgentBus work: the prompt is the command line, optional `timeout_minutes` (30 by default, at most 240), in a new session of a workspace made from your copy (`POST /api/v0/workspaces` with `{"from":{}}`). The `run_command` tool does these calls for you. `POST /api/v0/commands` is removed (410). |
 | `GET /api/v0/workspaces/{id}/changes` | A page of what applying the workspace's changes would do to the person's folder now: files with diffs against it, and conflicts. Writes nothing. The preview is stored and reused; `?fresh=true` takes a new one, `?before=` and `?event=` page the same one. |
 | `GET /api/v0/turns/{id}/diff` | A turn's summary: its agent and timing, how many files it changed, its model and tool call counts (with cost), and apply state. Each list is on its own paged route below. |
 | `GET /api/v0/turns/{id}/changes` | A page of the turn's changed files, each with its diff. `?before=` of the previous page's `next_before` for the next page. |
@@ -116,11 +115,10 @@ workspace, in the folder itself), on the runner that holds it, under your comman
 writes stays in that copy. Stop it with `POST /api/v0/turns/{id}/stop`, the id it answered. A command your rules would hold for a person is refused, since no one is there to
 answer. When it ends, **its result comes back to your session as a later turn**: the command, how
 it ended, its exit code and the end of its output. While it runs, the person can still talk to
-your session. It does not get your turn's token. It never gets more than your turn may do:
-AgentBus has no wall of its own for a command yet, so it is refused, saying why, when your turn
-is limited in a way the command would escape (your turn may not edit, or your harness runs your
-commands in its own sandbox: Claude Code in a sandbox copy, codex always). Run it in your own
-shell there.
+your session. It does not get your turn's token. In a Copy or Sandbox session it runs in the same
+kind of wall as your turn, and in a Sandbox session under the same permission rules. It never gets more than your turn may do, so it is refused, saying why, when
+your turn is limited in a way the command would escape (your turn may not edit, or your harness
+runs your commands in its own sandbox: codex in a Direct folder). Run it in your own shell there.
 
 ## Refusals
 

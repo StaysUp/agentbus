@@ -93,6 +93,9 @@ func (at *attempt) returnNotes(notes []event.Added) {
 // runner does not run, or one of another session, has none.
 func (r *Runner) TakeNotes(session, turn string) []event.Added {
 	if at := r.sessionAttempt(session, turn); at != nil {
+		// The agent waits for this call: the moment the copy may take in
+		// the folder, when it asked (turnupdate.go).
+		at.updateIfAsked()
 		return at.takeNotes()
 	}
 	return nil

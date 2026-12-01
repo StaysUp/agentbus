@@ -245,7 +245,7 @@ func checkIgnore(ctx context.Context, base []string, workTree string, paths []st
 	if len(paths) == 0 {
 		return out, nil
 	}
-	cmd := exec.CommandContext(ctx, "git", append(base, "check-ignore", "--no-index", "-z", "--stdin")...)
+	cmd := privateGit(ctx, append(base, "check-ignore", "--no-index", "-z", "--stdin")...)
 	cmd.Dir = workTree
 	// check-ignore takes no literal pathspecs, so it gets plain ones, each
 	// behind ./ so a name that begins with pathspec magic (":(top)x") is read
@@ -556,7 +556,7 @@ func (s *Space) guardRepos(ctx context.Context, name string) error {
 // gitStdinIn runs git with stdin fed from in, against workTree and indexFile
 // (the copy's own index when empty), accepting only a clean exit.
 func (s *Space) gitStdinIn(ctx context.Context, workTree, indexFile, in string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", append(s.gitBaseArgsWT(workTree), args...)...)
+	cmd := privateGit(ctx, append(s.gitBaseArgsWT(workTree), args...)...)
 	cmd.Dir = workTree
 	env := sealedGitEnv()
 	if indexFile != "" {
@@ -611,7 +611,7 @@ func commonDir(gitdir string) string {
 // git's default, $XDG_CONFIG_HOME/git/ignore or ~/.config/git/ignore. Read by
 // git from the user's own config, the only part of it the private repo reads.
 func (s *Space) globalExcludes(ctx context.Context) string {
-	cmd := exec.CommandContext(ctx, "git", append(s.gitBaseArgsWT(s.Dir), "config", "--global", "--get", "--path", "core.excludesFile")...)
+	cmd := privateGit(ctx, append(s.gitBaseArgsWT(s.Dir), "config", "--global", "--get", "--path", "core.excludesFile")...)
 	cmd.Dir = s.Dir
 	var env []string
 	for _, kv := range sealedGitEnv() {

@@ -666,8 +666,13 @@ func readRegular(rt *os.Root, name string, max int) ([]byte, bool) {
 	return b, true
 }
 
-// removeState removes s's record.
-func removeState(s *Space) error { return removeAll(s.state()) }
+// removeState removes s's record and its own cache folder.
+func removeState(s *Space) error {
+	if err := removeAll(s.state()); err != nil {
+		return err
+	}
+	return removeAll(CacheDir(s))
+}
 
 // removeAll is os.RemoveAll that also removes what a read-only folder holds,
 // as a copied module cache has, and a file or folder locked on macOS (Finder's

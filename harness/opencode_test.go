@@ -244,3 +244,26 @@ func TestOpencodeContext(t *testing.T) {
 }
 
 func harnessOffers(h Harness, kind string) bool { return Offers(h.Info(), kind) }
+
+// With its checks off (a Copy turn) the whole permission map is allow,
+// catch-all first, so no tool asks (Copy has no permission rules), and
+// subagents stay off where the turn has them off: the last rule that matches
+// wins. In the wall with its checks on (a Sandbox turn) the turn's rules are
+// mapped as outside any wall.
+func TestOpencodePermissionInTheWall(t *testing.T) {
+	for _, c := range []struct {
+		turn Turn
+		want string
+	}{
+		{Turn{InWall: true, NoChecks: true}, `{"*":"allow"}`},
+		{Turn{InWall: true, NoChecks: true, Allow: []string{"git status"}, Writes: Writes{Edit: []string{"/x"}}}, `{"*":"allow"}`},
+		{Turn{InWall: true, NoChecks: true, NoSubagents: true}, `{"*":"allow","task":"deny"}`},
+		{Turn{InWall: true, Allow: []string{"*"}}, `{"bash":{"*":"allow"},"edit":"deny"}`},
+		{Turn{Allow: []string{"*"}}, `{"bash":{"*":"allow"},"edit":"deny"}`},
+	} {
+		b, err := json.Marshal(opencodePermission(c.turn))
+		if err != nil || string(b) != c.want {
+			t.Errorf("%+v: %s %v, want %s", c.turn, b, err, c.want)
+		}
+	}
+}

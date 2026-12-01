@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -57,10 +58,10 @@ func sameSnapshot(t *testing.T, at int64, got, want Snapshot) {
 	}
 	for i := range got.Sessions {
 		g, w := got.Sessions[i], want.Sessions[i]
-		if math.Abs(g.CostUSD-w.CostUSD) > 1e-9 {
-			t.Errorf("at %d, session %s: cost %v, a fold from the start %v", at, g.ID, g.CostUSD, w.CostUSD)
+		if (g.CostUSD == nil) != (w.CostUSD == nil) || g.CostUSD != nil && math.Abs(*g.CostUSD-*w.CostUSD) > 1e-9 {
+			t.Errorf("at %d, session %s: cost %v, a fold from the start %v", at, g.ID, usdOf(g.CostUSD), usdOf(w.CostUSD))
 		}
-		g.CostUSD, w.CostUSD = 0, 0
+		g.CostUSD, w.CostUSD = nil, nil
 		if !reflect.DeepEqual(g, w) {
 			t.Errorf("at %d, session %s:\n got %+v\nwant %+v", at, g.ID, g, w)
 		}
@@ -140,7 +141,15 @@ func TestSnapshotReadsOnlyNewEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := session(t, snap, "a").CostUSD; got != 0.5 {
+	if got := usdOf(session(t, snap, "a").CostUSD); got != "0.5" {
 		t.Errorf("cost %v, want 0.5: the list read the events it had already folded", got)
 	}
+}
+
+// usdOf is a cost as a test prints it: "unknown" for nil.
+func usdOf(p *float64) string {
+	if p == nil {
+		return "unknown"
+	}
+	return strconv.FormatFloat(*p, 'f', -1, 64)
 }

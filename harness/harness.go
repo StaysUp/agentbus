@@ -63,16 +63,11 @@ type Info struct {
 	// environment and home. Its turn's result is its exit code and the end of
 	// its output (stdout and stderr together), and its only access is None.
 	NoModel bool
-	// OwnSandbox: it keeps a turn that may not edit from writing with a
-	// sandbox of its own (codex's --sandbox read-only). Inside the runner's
-	// sandbox that one is off (Turn.Walled), so the wall keeps the turn's
-	// folder read only in its place.
+	// OwnSandbox: outside AgentBus's wall it runs every command of a turn in
+	// a sandbox of its own (codex's --sandbox, read-only or workspace-write),
+	// so a command AgentBus runs for the turn would get more than the turn.
+	// Inside the wall (Turn.InWall) that sandbox is off.
 	OwnSandbox bool
-	// CopySandbox: in Copy mode the harness walls each command itself (its own
-	// per-command sandbox, configured through Turn.Copy), so the runner does not
-	// wrap the whole process. A harness without it falls back to the runner's
-	// whole-process wall for a Copy turn.
-	CopySandbox bool
 	// StatusArgs is its own offline sign-in status command: exit 0 signed
 	// in, 1 not. Its output is never read, since it can name the account.
 	StatusArgs []string
@@ -342,26 +337,6 @@ type OpenRouterWire struct {
 	Provider, Label string
 }
 
-// Copy is a turn's Copy-mode sandbox (DESIGN_contain_mode): the CLI's own
-// per-command sandbox, configured for the session's copy. Dir empty means the
-// turn is not in Copy mode, and the harness adds no sandbox settings. Only a
-// harness with Info.CopySandbox reads it.
-type Copy struct {
-	// Dir is the session's copy, the writable root; "" means not Copy mode.
-	Dir string
-	// Write are extra writable paths beyond Dir: the session's own cache
-	// folder, so a build keeps its cache, and the system folders a command
-	// needs (run's copyCache). Never the person's own cache folders.
-	Write []string
-	// DenyRead are the CLI's own login files, hidden so the agent uses Connect's
-	// stand-in rather than the real token. Reads are otherwise open.
-	DenyRead []string
-	// Hosts are extra allowed network hosts (the gateway) on top of the
-	// harness's default allow-list. srt cannot open the network fully, so Copy's
-	// network is an allow-list (claudeCopyDomains, read 2026-11-27).
-	Hosts []string
-}
-
 // Writes is what one turn may change: the files under each folder of Edit,
 // never the files of Protect.
 type Writes struct {
@@ -402,17 +377,19 @@ type Turn struct {
 	// turn loads them and may call them, reviews included (read-only retired,
 	// B12). Names only: never a server's settings, which may hold a token.
 	OwnServers []string
-	// Copy, when its Dir is set, is the turn's Copy-mode sandbox: a harness with
-	// Info.CopySandbox walls each command itself (its own per-command sandbox),
-	// fenced to the copy, instead of the runner wrapping the whole process.
-	Copy Copy
-	// Walled says the runner's whole-agent wall (retired in 0.6.4) walls the turn in:
-	// the harness's own sandbox stays off, since macOS cannot build one
-	// Seatbelt sandbox inside another ("sandbox_apply: Operation not
-	// permitted", measured 2026-11-11 on macOS 13.0.1). For a harness with
-	// Info.OwnSandbox the wall keeps the turn's folder read only when Writes
-	// allows no edit.
-	Walled bool
+	// InWall says AgentBus's own wall (package wall) holds every process of
+	// the turn, at any level (Copy or Sandbox): the harness's own sandbox is
+	// off, since macOS cannot build one Seatbelt sandbox inside another
+	// ("sandbox_apply: Operation not permitted", measured 2026-11-11 on macOS
+	// 13.0.1) and a nested bwrap weakens the outer one on Linux. It says
+	// nothing of the harness's permission checks: NoChecks does.
+	InWall bool
+	// NoChecks says the harness's own permission checks are off: every tool
+	// call is approved, outside the folder too. Only a Copy turn has it, since
+	// Copy has no permission rules (his call, 2026-11-28) and its wall keeps
+	// its one promise. A Sandbox turn is in the wall and keeps every check:
+	// the harness maps the turn's rules as it does outside any wall.
+	NoChecks bool
 	// Access is how the turn's agent reaches its model: "" or
 	// Subscription, OpenRouter or API. A harness whose flags differ by
 	// access reads it (agy's provider).
@@ -474,46 +451,6 @@ type Harness interface {
 	// in words fit for the person, or "": a setting of permissions.toml it
 	// has no way to keep. Nothing is started or stored for a refused turn.
 	Refuse(t Turn) string
-	// ShellWall says why the shell commands of turn t, as the launch builds
-	// it, run behind a wall of this harness's own (a per-command sandbox), in
-	// words fit for the agent, or "" when they run without one. Read through
-	// CommandLimit only.
-	ShellWall(t Turn) string
-}
-
-// CommandLimit is the one rule for a command AgentBus runs for turn t (POST
-// /api/v0/commands, H1): why it would get more than t itself may do, in words
-// fit for the agent, or "" when it would not. t is the turn as the launch
-// builds it (run/), the same one its harness is started with, so the rule reads
-// the turn's effective limits, never a guess from the workspace's kind. The
-// runner records the answer on the turn's turn.started, and control decides the
-// command by that record. A command has no wall of its own yet, so it runs only
-// for a turn its own shell runs unwalled for:
-//
-//   - the turn may edit its folder (Writes.Edit): a turn kept from writing,
-//     read-only or with edits forbidden, never writes through a command;
-//   - the harness walls none of its shell commands (ShellWall): Claude Code's
-//     per-command sandbox in a copy, codex's own sandbox everywhere;
-//   - no whole-process wall holds it (Walled).
-//
-// The turn's command rules (allow, ask, forbid) are not a reason here: control
-// decides the command line by the very rules the turn took (its token's rules
-// version), as the gateway decides each of its shell commands.
-//
-// A method on every harness, so a new harness cannot leave its wall out
-// (review P1s, 2026-11-27: codex's sandbox was missed in a copy, then
-// read-only in a direct folder).
-func CommandLimit(h Harness, t Turn) string {
-	switch {
-	case len(t.Writes.Edit) == 0:
-		return "your turn may not edit its folder (edits are forbidden, or it runs read-only), and a command could write"
-	case t.Walled:
-		return "your turn runs inside the runner's wall"
-	}
-	if wall := h.ShellWall(t); wall != "" {
-		return wall
-	}
-	return ""
 }
 
 // Unkeeper is a harness that runs some turns without keeping a setting it
@@ -531,7 +468,7 @@ func Unkept(h Harness, t Turn) []string {
 	return nil
 }
 
-// LoginFiler is a harness whose own sign-in files a Copy turn hides (denyRead),
+// LoginFiler is a harness whose own sign-in files a Copy turn's wall hides,
 // so the agent reaches its model through Connect's stand-in rather than the real
 // token on disk. env is the child's environment, which locates the files.
 type LoginFiler interface {
@@ -549,8 +486,9 @@ func LoginFiles(h Harness, env []string) []string {
 
 // SettingsCombiner is a harness whose child takes more than one --settings
 // argument that must be folded into one. Claude Code is the case: the gateway
-// env block (from Wire) and the Copy sandbox block (from Args) arrive as
-// separate --settings, and two --settings flags are not relied on to merge.
+// env block (from Wire) and a walled turn's sandbox-off block (from Args)
+// arrive as separate --settings, and two --settings flags are not relied on to
+// merge.
 type SettingsCombiner interface {
 	CombineSettings(args []string) []string
 }

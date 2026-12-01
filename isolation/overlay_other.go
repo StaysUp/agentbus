@@ -44,6 +44,10 @@ func (overlayBackend) Diff(*Space, string, string) (workspace.Changes, error) {
 	return workspace.Changes{}, errOverlayLinux
 }
 func (overlayBackend) RestoreTo(*Space, string) error { return errOverlayLinux }
+func (overlayBackend) UpdateInTurn(*Space, string, FolderPaths) (UpdateResult, error) {
+	return UpdateResult{}, ErrNoUpdate
+}
+
 func (overlayBackend) UpdateFrom(*Space, string, FolderPaths, bool) (UpdateResult, error) {
 	return UpdateResult{}, errOverlayLinux
 }

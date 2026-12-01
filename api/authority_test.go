@@ -388,13 +388,16 @@ var agentRefusals = map[string]string{
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
 	`API.workspaceAuthority: msg`:                                              limPass,
 	`API.workspaceAuthority: agentDirectRefused`:                               limWhere,
-	`API.workspaceAuthority: agentFolderRefused`:                               limWhere,
-	`API.workspaceAuthority: agentMachineRefused`:                              limWhere,
-	`API.workspaceAuthority: agentNoWorkspace`:                                 limWhere,
-	`API.workspaceAuthority: agentPathRefused`:                                 limWhere,
-	`API.homeFiles: homeRefused`:                                               limWhere,
-	`API.createForkWorkspace: fromOutsideReach`:                                limWhere,
-	`API.createForkWorkspace: fromNowTurns`:                                    limNoAgent, // the main token has no turn whose copy to record
+	// A Sandbox agent that made a Copy workspace would work on without the
+	// person's permission rules: it would take its own brakes off.
+	`API.workspaceAuthority: agentCopyRefused`:    limOwn,
+	`API.workspaceAuthority: agentFolderRefused`:  limWhere,
+	`API.workspaceAuthority: agentMachineRefused`: limWhere,
+	`API.workspaceAuthority: agentNoWorkspace`:    limWhere,
+	`API.workspaceAuthority: agentPathRefused`:    limWhere,
+	`API.homeFiles: homeRefused`:                  limWhere,
+	`API.createForkWorkspace: fromOutsideReach`:   limWhere,
+	`API.createForkWorkspace: fromNowTurns`:       limNoAgent, // the main token has no turn whose copy to record
 	// A shell turn (run_command): what POST /api/v0/commands held a command to.
 	`API.shellTurn: commandOnlyTurns`:                       limNoAgent,
 	`API.shellTurn: commandLimitUnknown`:                    limWhere,
@@ -402,14 +405,8 @@ var agentRefusals = map[string]string{
 	`API.shellTurn: commandRefusedPrefix + quoteRule(rule)`: limBrake,
 	`API.shellTurn: commandNeedsPerson`:                     limBrake,
 	// Commands an agent hands to AgentBus (H1).
-	`API.within: commandStopRefused`:                         limWhere,
-	`API.runCommand: commandOnlyTurns`:                       limNoAgent, // the main token and the turns token: no turn to run it for
-	`refuseLimit: commandBeyondTurn + limit`:                 limWhere,   // the turn's shell wall the command would leave
-	`API.runCommand: commandLimitUnknown`:                    limWhere,   // the runner records no command limit
-	`API.runCommand: commandNoStart`:                         limWhere,   // no start of the turn in the record
-	`API.runCommand: commandRefusedPrefix + quoteRule(rule)`: limBrake,   // the owner's command rules
-	`API.runCommand: commandNeedsPerson`:                     limBrake,
-	`API.runCommand: limit.Msg`:                              limBrake,
+	`refuseLimit: commandBeyondTurn + limit`: limWhere,   // the turn's shell wall the command would leave
+	`API.askUpdate: updateOnlyTurns`:         limNoAgent, // the main token and the turns token: no turn of their own to update
 }
 
 // O2.3: every refusal an agent's turn can get is one of the three limits. A

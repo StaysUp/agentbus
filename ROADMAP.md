@@ -9,8 +9,9 @@ One person, `agentbus up` on one machine: any model, and its work checked.
 - **Any model.** Claude Code, Codex and Antigravity, and any model through OpenRouter, from one place.
 - **Checked.** One click asks another model to check an agent's work, right next to Apply.
 - **See what a turn did.** The files it changed, the commands it ran and their output, and what it cost.
-- **Direct, Copy or Locked, per session.** Copy works in its own copy of your folder: the agent's commands write only
-  there, so several sessions can work on the same code; then review, apply or discard. Locked comes later.
+- **Direct, Copy or Sandbox, per session.** Copy works in its own copy of your folder: the agent's commands write only
+  there, so several sessions can work on the same code; then review, apply or discard. Sandbox is Copy with your
+  permission rules on; it will also protect your machine (hidden secrets, a network allow-list) in later steps.
 - **One sign-in path.** Connect each agent once in Settings; your own setup (plugins, config) comes along.
 - **Clear when something goes wrong.** Every error on the first-run path says what to do.
 
@@ -19,7 +20,7 @@ One person, `agentbus up` on one machine: any model, and its work checked.
 Programs that react to events: something happens (a new pull request, a message), a turn runs, an action goes out
 (a drafted review, a reply). GitHub and Telegram are the first examples; the core stays generic.
 A program acts with its own scoped token: a grant naming which sources it may work from, which levels (Copy or
-Locked, never Direct) and which actions, so each pull request or chat gets its own workspace.
+Sandbox, never Direct) and which actions, so each pull request or chat gets its own workspace.
 
 ## Then
 

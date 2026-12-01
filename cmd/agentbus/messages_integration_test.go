@@ -170,11 +170,23 @@ func waitClosedN(t *testing.T, svc *service, session string, n int) []runEvent {
 // two of postTurn's polls, and the reply then says finished.
 func startRun(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
 	t.Helper()
+	return startRunIn(t, svc, tok, agent, stdout, true)
+}
+
+// startRunDirect is startRun in a Direct session: for a test of how the
+// person's rules reach a harness, which a Copy session has none of.
+func startRunDirect(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
+	t.Helper()
+	return startRunIn(t, svc, tok, agent, stdout, false)
+}
+
+func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate bool) (string, string) {
+	t.Helper()
 	t.Setenv("AGENTBUS_FAKE_STDOUT", stdout)
 	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
 	release := filepath.Join(t.TempDir(), "release")
 	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "one"})
+	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "isolate": isolate, "prompt": "one"})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -314,20 +326,23 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		model                 string
 		want                  string // BASE is the session's base URL, ID the first resume id
 	}{
+		// A Copy session (the default): no permission rules, so the tool
+		// server is on and subagents are allowed, and each harness's own
+		// sandbox is off inside AgentBus's wall.
 		{"claude", claudeResultA, idA, nil, "haiku",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,ListAgents,SendMessage --model haiku -- --next"},
 		// Read-only turns retired (B12): read_only is accepted and ignored, so
 		// true gets the same normal args as the default.
 		{"claude", claudeResultA, idA, true, "haiku",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,ListAgents,SendMessage --model haiku -- --next"},
 		{"claude", claudeResultA, idA, false, "",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,ListAgents,SendMessage -- --next"},
 		{"codex", codexEventsA, codexIDA, nil, "",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json -- ID --next`},
+			codexRelayArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, true, "",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json -- ID --next`},
+			codexRelayArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, false, "gpt-5.5",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json --model gpt-5.5 -- ID --next`},
+			codexRelayArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins resume --json --model gpt-5.5 -- ID --next`},
 	} {
 		name := tc.agent + " read_only " + strings.TrimSpace(strings.ReplaceAll(jsonOf(tc.readOnly), "null", "default"))
 		id, base := startRun(t, svc, tok, tc.agent, tc.first)

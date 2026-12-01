@@ -41,6 +41,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -60,6 +61,7 @@ import (
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/models"
@@ -91,6 +93,11 @@ const (
 )
 
 func main() {
+	// Run as the wall's starter, inside a Copy turn's wall, it becomes the
+	// turn's command (wall.Start): before anything else this program does.
+	if len(os.Args) > 1 && os.Args[1] == wall.StartArg {
+		wall.Start(os.Args[2:])
+	}
 	// Run as agentbus-api (the link apiLink makes), it is the API client.
 	if filepath.Base(os.Args[0]) == engine.APIClient {
 		os.Exit(apiCall(os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
@@ -568,7 +575,8 @@ func start(c config) (*service, error) {
 			st.Close()
 			return nil, err
 		}
-		fr.CopiesIn(filepath.Join(c.home, copiesDir), filepath.Join(c.home, oldCopiesDir))
+		workdir, old := copyDirs(c.home)
+		fr.CopiesIn(append([]string{workdir}, old...)...)
 		if c.mode == modeUp {
 			issuer = fr
 		}
@@ -868,7 +876,22 @@ func start(c config) (*service, error) {
 		// continuation of a session that already has a clean home — still uses
 		// it (run/run.go decides per turn).
 		homes := filepath.Join(c.home, homesDir)
+		// Every Copy turn runs in a wall (package wall) that no process of it
+		// writes through to the person's own folders or to this data folder,
+		// but for the turn's own copy, cache and home in it.
+		// The copies folder is the runner's own too: a turn writes its own
+		// copy and cache there, never another's or a copy's record.
+		wallDeny := func() (deny, own []string, err error) {
+			if fr != nil {
+				if deny, err = fr.Paths(); err != nil {
+					return nil, nil, err
+				}
+			}
+			workdir, _ := copyDirs(c.home)
+			return deny, []string{c.home, workdir}, nil
+		}
 		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, Personal: c.builtin != nil,
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallDeny: wallDeny, WallFiles: filepath.Join(c.home, wallFilesDir),
 			Settings: cfgStore, Protect: protect, APIDir: apiLink(c.home, c.self, svcLog), Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -1302,7 +1325,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					if err != nil || !ok {
 						return queue.DeliverTo{}, false, err
 					}
-					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Fork: api.ForkOf(w)}, true, nil
+					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w)}, true, nil
 				}
 				if n, err := s.queue.FireOns(queue.DefaultTeam, s.store.Ended, deliverTo, name, s.deliveredAgent); err != nil {
 					svcLog.Printf("queue.fire_ons_failed")
@@ -1351,12 +1374,25 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		wg.Wait()
 		return err
 	}
+	workdir, oldWorkdirs := copyDirs(c.home)
+	useOwnGit(c.logf, svcLog.Printf)
+	var saidSocketsClosed atomic.Bool
 	cfg := runner.Config{Queue: self, EnrollToken: enrollToken, Name: name, Capacity: capacity,
 		Version: build(debug.ReadBuildInfo()).Version,
 		Engine:  s.eng, Store: s.store, Logf: svcLog.Printf, Labels: c.labels,
 		LookPath: c.lookPath, Environ: c.environ,
-		Wall:    func(ctx context.Context) wall.Result { return wall.Probe(ctx, exec.LookPath, c.environ()) },
-		Workdir: filepath.Join(c.home, copiesDir), OldWorkdir: filepath.Join(c.home, oldCopiesDir), StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
+		Wall: func(ctx context.Context) wall.Result {
+			w := probeWall(ctx, c.lookPath, c.environ())
+			// Said once: where the person started the runner, and in its
+			// log. The shape of each turn's wall is the runner's to read off
+			// this result (runner, wallReading), never kept here.
+			if w.NoSockets && !saidSocketsClosed.Swap(true) {
+				c.logf("%s", wall.SocketsClosed)
+				svcLog.Printf("runner.wall sockets=closed")
+			}
+			return w
+		},
+		Workdir: workdir, OldWorkdirs: oldWorkdirs, StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartDelay: c.startDelay, HoldCopy: c.holdCopy,
 		Finishes: filepath.Join(c.home, finishesDir)}
 	if c.builtin != nil && c.builtin.process {
@@ -1436,7 +1472,7 @@ func (s *service) workspacePlace(ws string) (queue.DeliverTo, bool, error) {
 	if err != nil || !ok {
 		return queue.DeliverTo{}, false, err
 	}
-	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Fork: api.ForkOf(w)}, true, nil
+	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w)}, true, nil
 }
 
 // jobDelay is how long a job an on over the record queues waits before a
@@ -1568,21 +1604,82 @@ func (c config) cloudCodeOr() *url.URL {
 	return mustParse(cloudCode)
 }
 
+// useOwnGit has isolation's private repo run the git of the tools bundle
+// beside agentbus, before the runner opens a copy. With no bundle there, or
+// one whose git does not run on this system (wall.Git runs it once), it runs
+// the git on PATH, as before. A bundle that is not the locked one is said once: the wall refuses
+// every Copy turn with the same line, so no copy runs on it.
+func useOwnGit(say func(string, ...any), logf func(string, ...any)) {
+	program, env, there, err := wall.Git()
+	switch {
+	case err != nil:
+		say("%s", err.Error())
+		logf("runner.tools git=refused")
+	case there:
+		isolation.UsePrivateGit(program, env)
+		logf("runner.tools git=bundle")
+	}
+}
+
+// probeWall and findWall are the wall's probe and finder. This package's
+// tests swap both for a stand-in (wall_standin_test.go), as the fake agent
+// stands in for a harness; package wall tests the real ones.
+var (
+	probeWall = wall.Probe
+	findWall  = wall.Find
+)
+
+// copyWall builds a Copy or Sandbox turn's wall with srt, found through look on each
+// turn: what the engine runs in place of the harness, in the shape the turn
+// came with (engine.Wall.NoSockets). Its errors are fixed wording.
+func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]string, string, error) {
+	return func(w engine.Wall, argv []string) ([]string, string, error) {
+		found, err := findWall(look)
+		if err != nil {
+			return nil, "", err
+		}
+		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, Deny: w.Deny, Own: w.Own, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
+		if err != nil {
+			return nil, "", errors.New("its settings could not be written")
+		}
+		return args, sum, nil
+	}
+}
+
 // subscriptionsDir is where control keeps connected subscriptions, in its
 // data folder.
 const subscriptionsDir = "subscriptions"
+
+// wallFilesDir is where a runner makes each Copy turn's wall files, in its
+// data folder (engine.Config.WallFiles).
+const wallFilesDir = "walls"
 
 // homesDir is where a runner that holds no secrets keeps each session's own
 // home, in its data folder (engine.Config.Homes).
 const homesDir = "homes"
 
-// copiesDir holds a runner's isolated copies, each named after its session.
-// oldCopiesDir is where builds before 0.4 made them, named after a job: a
-// runner still finds, uses and removes those there.
+// copiesDir is where builds before 0.6.9 made a runner's isolated copies,
+// each named after its workspace, in the data folder; oldCopiesDir is where
+// builds before 0.4 made them, named after a job. A runner still finds, uses
+// and removes those there (copyDirs).
 const (
 	copiesDir    = "sessions"
 	oldCopiesDir = "worktrees"
 )
+
+// copiesSuffix names the folder beside the data folder that new copies and
+// their caches go in: <data>-copies.
+const copiesSuffix = "-copies"
+
+// copyDirs are where a runner with data folder home keeps its copies: new
+// ones in workdir, beside the data folder and never in it, so a Copy turn's
+// wall denies the data folder whole (found in review 2026-11-28); old are
+// the folders earlier builds made them in, where an open copy stays until it
+// is closed, never moved.
+func copyDirs(home string) (workdir string, old []string) {
+	home = filepath.Clean(home)
+	return home + copiesSuffix, []string{filepath.Join(home, copiesDir), filepath.Join(home, oldCopiesDir)}
+}
 
 // getenvOr is c.getenv, or the process's own environment.
 func (c config) getenvOr() func(string) string {

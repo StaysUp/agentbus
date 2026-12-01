@@ -5,7 +5,9 @@ package api
 // (package credentials), so control's gateway adds it to the model calls of
 // agents on those runners, which hold none. Every runner is the person's
 // own: a machine joins only when they approve its code. The main token only: a turn token never
-// sees or starts these. No reply ever holds a token.
+// sees or starts these. No reply ever holds a token. The one exception is plan
+// usage (GET /api/v0/plan-usage), which a turn token reads so an agent
+// can plan around a limit: numbers, times and the vendor's word, nothing else.
 
 import (
 	"errors"
@@ -65,6 +67,19 @@ type PlanReading struct {
 	ReadAt        time.Time  `json:"read_at" doc:"When it was read. A reading is stored when it changes, and again every 10 minutes at most while calls keep it the same, so an older one means no call used the subscription since."`
 }
 
+// PlanUsageList is GET /api/v0/plan-usage: the plan usage of
+// SubscriptionList and nothing else of it, so a turn token may read it.
+type PlanUsageList struct {
+	Subscriptions []SubscriptionUsage `json:"subscriptions" doc:"One per connected subscription. A harness that is not connected is left out."`
+}
+
+// SubscriptionUsage is one connected subscription's plan usage.
+type SubscriptionUsage struct {
+	Harness    string        `json:"harness" doc:"The harness, such as claude."`
+	Usage      []PlanReading `json:"usage" doc:"How much of the plan is used, per window, as in GET /api/v0/subscriptions. Shortest window first. Empty until a model reply on the current connect said it."`
+	UsageKnown bool          `json:"usage_known" doc:"At least one window has been read on the current connect. False means unknown, not unused."`
+}
+
 // ConnectInput is the body of POST /api/v0/subscriptions/{id}/connect/input.
 type ConnectInput struct {
 	Line string `json:"line" doc:"One line for the login, such as the code the browser showed. It is never kept or shown."`
@@ -74,8 +89,19 @@ const noSubscriptions = "this service connects no subscriptions: it is not contr
 
 // The subscriptions are the owner's sign-ins, so every route of them is
 // run.ActAdmin, the reads too: a login in progress shows its link and one-time
-// code, and an agent never follows or finishes a sign-in (O2.3, limit 3).
+// code, and an agent never follows or finishes a sign-in (O2.3, limit 3). Plan
+// usage is a route of its own rather than a filtered copy of the list, so each
+// route has one action and one reply shape, whoever calls it.
 var subscriptionRoutes = []route{
+	{method: "GET", path: "/api/v0/plan-usage", op: "listPlanUsage", action: run.ActRead,
+		tag:     "Settings",
+		summary: "List plan usage",
+		doc: "How much of each connected subscription's plan is used, per window, with when each window resets and the vendor's word for it: the usage of GET /api/v0/subscriptions and nothing else of it. " +
+			"A turn token reads it too, so an agent can see whether a subscription is near its 5-hour or weekly limit before it asks that agent for work. " +
+			"No sign-in, token, key, expiry or connect is in it.",
+		replies: []reply{ok(200, PlanUsageList{}, "The usage."), fail(404, noSubscriptions)},
+		at:      atNothing,
+		serve:   plain((*API).listPlanUsage)},
 	{method: "GET", path: "/api/v0/subscriptions", op: "listSubscriptions", action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "List subscriptions",
@@ -311,6 +337,36 @@ func (a *API) listSubscriptions(w http.ResponseWriter, r *http.Request) {
 				out.EnvKeys[ag.KeyEnv] = a.envSet(ag.KeyEnv)
 			}
 		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// listPlanUsage is the usage of listSubscriptions, of the connected
+// subscriptions only. A status that cannot be read shows as not connected,
+// as in the list.
+func (a *API) listPlanUsage(w http.ResponseWriter, r *http.Request) {
+	m := a.cfg.Subscriptions
+	if m == nil {
+		writeError(w, http.StatusNotFound, noSubscriptions)
+		return
+	}
+	out := PlanUsageList{Subscriptions: []SubscriptionUsage{}}
+	names := make([]string, 0, len(m.Logins))
+	for h := range m.Logins {
+		names = append(names, h)
+	}
+	sort.Strings(names)
+	plans := a.planUsage()
+	for _, h := range names {
+		st, err := m.Store.Status(h)
+		if err != nil || !st.Connected {
+			continue
+		}
+		u := usageOf(plans, h, credentials.ConnectionOf(*st.ConnectedAt))
+		if u == nil {
+			u = []PlanReading{}
+		}
+		out.Subscriptions = append(out.Subscriptions, SubscriptionUsage{Harness: h, Usage: u, UsageKnown: len(u) > 0})
 	}
 	writeJSON(w, http.StatusOK, out)
 }

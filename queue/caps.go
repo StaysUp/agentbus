@@ -57,12 +57,14 @@ type Capabilities struct {
 // WallReport is what a runner's probe of its wall found. Levels are the
 // walls it can build now: the levels its build knows, when the probe held a
 // write outside the wall. Problem says why it can build none, in fixed
-// wording; empty when the probe passed.
+// wording; empty when the probe passed. NoSockets says its walls close Unix
+// sockets (wall.Result.NoSockets).
 type WallReport struct {
-	Engine  string   `json:"engine"`
-	Version string   `json:"version,omitempty"`
-	Levels  []string `json:"levels,omitempty"`
-	Problem string   `json:"problem,omitempty"`
+	Engine    string   `json:"engine"`
+	Version   string   `json:"version,omitempty"`
+	Levels    []string `json:"levels,omitempty"`
+	Problem   string   `json:"problem,omitempty"`
+	NoSockets bool     `json:"no_sockets,omitempty"`
 }
 
 // MachineID is the machine's id, read from the current key or, for a runner
@@ -199,19 +201,31 @@ const FolderCapacity = 4
 // SpaceShape is a copy's id on its runner (isolation): a job id.
 var SpaceShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
-// wallTake: a job whose spec names a wall (spec.wall, the level its turn
-// runs under) goes to a runner whose last wall probe lists that level. When
-// no runner that could take the job (seen within RunnerFresh, on the job's
-// machine, with every label it asks for) lists it, a runner that reported a
-// wall probe at all may take it, and refuses it with the probe's reason, so
-// the turn ends failed with it. A runner that reported no probe (one of a
-// build before 0.6.9, which does not know the field, or one whose first
-// probe has not ended) never takes a walled job: it would run the turn
-// without the wall. Its parameter is the freshness cut, as harnessTake's.
-const wallTake = `COALESCE(json_extract(j.spec, '$.wall'), '') = ''
-	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = json_extract(j.spec, '$.wall'))
+// wallOf is the wall a job's turn runs in, from the job itself: every turn
+// in a copy (an isolated copy, or a worktree) runs in the Sandbox wall when
+// its workspace is a Sandbox one (spec.mode), else in the Copy wall, the
+// same rule create stamps as spec.wall (WallOf). It is read from the
+// workspace fields, never the stamp, so a job queued before the stamp
+// existed (by a build before 0.6.9, then taken again after a lapsed attempt,
+// or found again by an idempotent retry) needs the wall all the same (found
+// in review 2026-11-28).
+const wallOf = `(CASE WHEN j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$.isolate'), 0) != 0
+	OR COALESCE(json_extract(j.spec, '$.repo'), '') != '' OR COALESCE(json_extract(j.spec, '$.repo_ref'), '') != '')
+	THEN (CASE WHEN COALESCE(json_extract(j.spec, '$.mode'), '') = '` + ModeSandbox + `' THEN '` + WallSandbox + `' ELSE '` + WallCopy + `' END) ELSE '' END)`
+
+// wallTake: a job whose turn runs in a wall (wallOf) goes to a runner whose
+// last wall probe lists that level. When no runner that could take the job
+// (seen within RunnerFresh, on the job's machine, with every label it asks
+// for) lists it, a runner that reported a wall probe at all may take it, and
+// refuses it with the probe's reason, so the turn ends failed with it. A
+// runner that reported no probe (one of a build before 0.6.9, which does not
+// know the field, or one whose first probe has not ended) never takes a
+// walled job: it would run the turn without the wall. Its parameter is the
+// freshness cut, as harnessTake's.
+const wallTake = wallOf + ` = ''
+	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
 	OR (json_extract(r.caps, '$.wall') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.wall.levels') l
-		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = json_extract(j.spec, '$.wall')
+		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = ` + wallOf + `
 		AND (COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = '' OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(o.caps, '$.machine'), json_extract(o.caps, '$.connector')))
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels)))))`
 

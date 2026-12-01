@@ -67,9 +67,6 @@ const (
 	atTurn
 	// atJob: {id} is a turn with a job, in the job's session, to stop.
 	atJob
-	// atCommand: {id} is a command an agent handed to AgentBus, read and
-	// stopped as its asking session is.
-	atCommand
 	// atWorkspace: {id} is a workspace.
 	atWorkspace
 	// atBody: the body names the place, and the handler asks the grant:
@@ -566,24 +563,6 @@ func (a *API) within(w http.ResponseWriter, r *http.Request, rt *route, id strin
 		// The same reach as a read, so a child in a narrower copy cannot stop
 		// work in its parent's folders.
 		where, outside = run.InSession(string(j.Spec.Session)), turnStopRefused
-	case atCommand:
-		if a.cfg.Queue == nil {
-			writeError(w, http.StatusNotFound, noTurns)
-			return false
-		}
-		j, err := a.cfg.Queue.JobByCommand(queue.DefaultTeam, id)
-		switch {
-		case errors.Is(err, queue.ErrNotFound):
-			writeError(w, http.StatusNotFound, noCommand)
-			return false
-		case err != nil:
-			a.internal(w)
-			return false
-		}
-		where, outside = run.InSession(string(j.Spec.Session)), commandStopRefused
-		if rt.action == run.ActRead {
-			outside = turnSessionRefused
-		}
 	case atWorkspace:
 		where = run.InWorkspace(ids.WorkspaceID(id))
 	default:

@@ -721,3 +721,21 @@ func checkCommand(c string) error {
 }
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
+
+// NoRules are p as a turn with no permission rules runs under it, and their
+// version: every turn but a Sandbox one. Permission rules apply only in
+// Sandbox (his design, DESIGN_one_wall.md: Direct and Copy have none; his
+// call 2026-11-30 for Direct). Copy's one promise, the person's code changed
+// only through review and Apply, is the wall's to keep; Direct promises
+// nothing. So nothing waits for a person's yes. Every command ("*", which agy
+// and OpenCode read for their own shell) and every tool (tool:*: edits,
+// subagents, the tool server) is allowed. The agent's API rules, the limits
+// and the rest stay. Control pins these on such a turn's attempt and the
+// runner starts the turn with them, so the gateway and control's tool gate
+// decide by the same rules (found in review 2026-11-28: the gate read the
+// person's rules while the runner had dropped them).
+func NoRules(p Policy) (Policy, Version) {
+	// Empty, not nil: a nil list reads back as the default one.
+	p.Allow, p.Ask, p.Forbid = []string{"*", "tool:*"}, []string{}, []string{}
+	return p, policyVersion(p)
+}

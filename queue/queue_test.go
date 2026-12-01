@@ -37,9 +37,13 @@ func open(t *testing.T) (*Queue, *clock) {
 	return q, c
 }
 
+// testWall is the wall report of a current runner: it builds the Copy wall,
+// so it takes a Copy workspace's turns.
+func testWall() *WallReport { return &WallReport{Engine: "srt", Levels: []string{WallCopy}} }
+
 func runner(t *testing.T, q *Queue, capacity int) Runner {
 	t.Helper()
-	r, err := q.RegisterRunner(DefaultTeam, "r", []string{"agent:claude"}, capacity, HashToken(NewID("tok_")), nil)
+	r, err := q.RegisterRunner(DefaultTeam, "r", []string{"agent:claude"}, capacity, HashToken(NewID("tok_")), &Capabilities{Wall: testWall()})
 	if err != nil {
 		t.Fatal(err)
 	}

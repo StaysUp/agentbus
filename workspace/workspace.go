@@ -550,3 +550,95 @@ func (c *Changes) Fit(max int) {
 func isText(b []byte) bool {
 	return bytes.IndexByte(b, 0) < 0 && utf8.Valid(b)
 }
+
+// Join is the changes of several segments of one turn, oldest first, as
+// one: a turn whose agent took in the folder's changes while it ran has its
+// own edits before and after each merge, and only those are its changes.
+// A path in several segments is one change, read from where it stood at its
+// first segment's start and its last one's end, with each segment's diff in
+// order: added when it was not there at the start and is at the end,
+// deleted when it was there at the start and is not at the end, modified
+// when it is there at both. A path there at neither end (added, then
+// removed) is no change. A deleted file's size and hash are the start's:
+// the start's hash is always known, its size only when its first segment
+// removed it, else from startSize (nil: the last size seen).
+//
+// Count is every change: those listed, and those a truncated segment left
+// out, each counted as its own (a path left out of two segments counts
+// twice). Files holds at most MaxChanges of them, and Truncated says when
+// any were left out.
+func Join(parts []Changes, startSize func(path string) (int64, bool)) Changes {
+	out := Changes{Kind: KindSnapshot, Files: []Change{}}
+	type span struct {
+		first, last Change
+		diff        *string
+		diffOut     bool
+	}
+	spans := map[string]*span{}
+	omitted := 0
+	for _, p := range parts {
+		out.Truncated = out.Truncated || p.Truncated
+		out.Partial = out.Partial || p.Partial
+		out.ContentLeftOut = out.ContentLeftOut || p.ContentLeftOut
+		out.DiffsCut = out.DiffsCut || p.DiffsCut
+		if out.Error == "" {
+			out.Error = p.Error
+		}
+		if p.Count > len(p.Files) {
+			omitted += p.Count - len(p.Files)
+		}
+		for _, c := range p.Files {
+			sp, seen := spans[c.Path]
+			if !seen {
+				spans[c.Path] = &span{first: c, last: c, diff: c.Diff, diffOut: c.DiffLeftOut}
+				continue
+			}
+			sp.last = c
+			switch {
+			case sp.diff != nil && c.Diff != nil && !sp.diffOut:
+				d := *sp.diff + *c.Diff
+				sp.diff = &d
+			default:
+				sp.diff, sp.diffOut = nil, true
+			}
+		}
+	}
+	for path, sp := range spans {
+		atStart := sp.first.Change != "added"
+		atEnd := sp.last.Change != "deleted"
+		startHash := sp.first.SHA256Before
+		if sp.first.Change == "deleted" && startHash == "" {
+			startHash = sp.first.SHA256
+		}
+		c := sp.last
+		c.Diff, c.DiffLeftOut = sp.diff, sp.diffOut
+		switch {
+		case !atStart && !atEnd:
+			continue
+		case !atStart:
+			c.Change, c.SHA256Before = "added", ""
+		case atEnd:
+			c.Change, c.SHA256Before = "modified", startHash
+		default:
+			c.Change, c.SHA256, c.SHA256Before, c.Content = "deleted", startHash, startHash, nil
+			switch {
+			case sp.first.Change == "deleted":
+				c.Size = sp.first.Size
+			case startSize != nil:
+				if n, ok := startSize(path); ok {
+					c.Size = n
+				}
+			}
+		}
+		out.Files = append(out.Files, c)
+	}
+	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
+	out.Count = len(out.Files) + omitted
+	if len(out.Files) > MaxChanges {
+		out.Files, out.Truncated = out.Files[:MaxChanges], true
+	}
+	if out.Count > len(out.Files) {
+		out.Truncated = true
+	}
+	return out
+}

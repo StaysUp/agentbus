@@ -278,6 +278,15 @@ func (copyBackend) UpdateFrom(s *Space, base string, folders FolderPaths, merge 
 	return UpdateResult{}, ErrNoUpdate
 }
 
+// UpdateInTurn is a running turn's own update (inturn.go). Only a shadow
+// copy can do it.
+func (copyBackend) UpdateInTurn(s *Space, base string, folders FolderPaths) (UpdateResult, error) {
+	if s.hasShadow() {
+		return s.updateInTurn(context.Background(), base, folders)
+	}
+	return UpdateResult{}, ErrNoUpdate
+}
+
 // Close takes the space's record away before any file of the copy goes
 // (retire). A close that cannot move the copy out of its place puts the
 // record back, so the copy stays whole and loads; once the copy is moved, no

@@ -34,7 +34,7 @@ func (s *Store) TurnStart(session, turn string) (prompt, replayFrom string, tran
 }
 
 // TurnCommands reads what the turn.started of (session, turn) says of a command
-// the turn hands to AgentBus (harness.CommandLimit): run says it may run, why
+// the turn hands to AgentBus (run's commandLimit): run says it may run, why
 // says why not. found is false when the record holds no turn.started of it.
 // The first turn.started is the runner's, as TurnStart reads it.
 func (s *Store) TurnCommands(session, turn string) (run bool, why string, found bool, err error) {
@@ -49,6 +49,21 @@ func (s *Store) TurnCommands(session, turn string) (run bool, why string, found 
 		return false, "", false, fmt.Errorf("store: read a turn: %w", err)
 	}
 	return c.Valid && c.Bool, w.String, true, nil
+}
+
+// TurnWall reads the level of the wall (session, turn) started in, from its
+// turn.started: "" for a turn with no wall (Direct), or with no start here.
+func (s *Store) TurnWall(session, turn string) (string, error) {
+	var l sql.NullString
+	err := s.r.QueryRow(`SELECT json_extract(data, '$.wall.level')
+		FROM events WHERE session = ? AND turn = ? AND kind = 'turn.started' ORDER BY seq LIMIT 1`, session, turn).Scan(&l)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read a turn: %w", err)
+	}
+	return l.String, nil
 }
 
 // TurnText reads the whole prompt and whole reply of (session, turn) from the
@@ -317,7 +332,9 @@ func (s *Store) TurnNotes(session, turn string) ([]GivenNote, error) {
 			continue
 		}
 		for _, a := range e.Added {
-			if a.Kind == event.AddedNote && a.Note > 0 {
+			// A note of control's has an id above zero; one a runner gave
+			// the turn itself, such as an update's answer, below.
+			if a.Kind == event.AddedNote && a.Note != 0 {
 				out = append(out, GivenNote{Exchange: e.Exchange, Added: a})
 			}
 		}

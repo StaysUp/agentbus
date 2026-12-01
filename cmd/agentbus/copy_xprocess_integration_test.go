@@ -82,8 +82,14 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	return rn
 }
 
-// copies is where the runner makes its copies (copiesDir).
-func (rn *copyRunner) copies() string { return filepath.Join(rn.home, copiesDir) }
+// copies is where the runner makes its copies (copyDirs).
+func (rn *copyRunner) copies() string { return newCopies(rn.home) }
+
+// newCopies is where a runner with data folder home makes new copies.
+func newCopies(home string) string {
+	w, _ := copyDirs(home)
+	return w
+}
 
 // turnState is a turn's state on control.
 func (x *xproc) turnState(turn string) string {

@@ -449,7 +449,7 @@ func (s *Server) settingsNow() (settings.RunnerSettings, error) {
 // never from the settings as they are now, and the turn's calls to the API are
 // decided by the same rules as its commands and tools (O2.4). A setting that
 // cannot be used is the *settings.Error the turn is refused with.
-func (s *Server) turnRules(runnerID string, a queue.Attempt) (*settings.RunnerSettings, error) {
+func (s *Server) turnRules(runnerID string, j queue.Job, a queue.Attempt) (*settings.RunnerSettings, error) {
 	rules, snap, err := s.cfg.Queue.Pinned(runnerID, a.ID, a.Number)
 	if err != nil {
 		return nil, err
@@ -458,6 +458,12 @@ func (s *Server) turnRules(runnerID string, a queue.Attempt) (*settings.RunnerSe
 		now, err := s.settingsNow()
 		if err != nil {
 			return nil, err
+		}
+		// Only a Sandbox turn runs under the person's rules. Every other turn
+		// (Copy, Direct) runs under no rules, kept and pinned as their own
+		// version, so its token is decided by what the turn runs under.
+		if !queue.RulesApply(j.Kind, j.Spec) {
+			now.Permissions, now.PermissionsVersion = settings.NoRules(now.Permissions)
 		}
 		if s.cfg.Settings != nil {
 			if err := settings.Keep(s.cfg.Settings, now.Permissions, now.PermissionsVersion); err != nil {
@@ -745,7 +751,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 	if j, err := s.cfg.Queue.Current(rn.ID, a.ID, a.Number); err == nil {
 		st.Signin = s.signin(j)
 		if j.Kind == queue.KindTurn {
-			rules, err := s.turnRules(rn.ID, a)
+			rules, err := s.turnRules(rn.ID, j, a)
 			var se *settings.Error
 			switch {
 			case errors.As(err, &se):
@@ -804,6 +810,10 @@ type AttemptBeat struct {
 	// (queue/notes.go). The runner gives each one once, at the turn's next
 	// main-thread model call.
 	Notes []queue.Note `json:"notes,omitempty"`
+	// Update is the asks the turn's agent made to take in the person's folder
+	// (queue/turnupdate.go), nil when it made none. The runner merges at the
+	// turn's next main-thread model call.
+	Update *queue.UpdateAsk `json:"update,omitempty"`
 	// Checkpoints are the checkpoints asked of the turn's copy not answered
 	// yet (queue/checkpoints.go). The runner records each now, and answers
 	// on its next heartbeat, which it sends at once.
@@ -835,7 +845,12 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		s.queueError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Checkpoints: asks})
+	update, err := s.cfg.Queue.AttemptUpdate(rn.ID, r.PathValue("id"), b.Number)
+	if err != nil {
+		s.queueError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Checkpoints: asks, Update: update})
 }
 
 // Events is the body of an events batch: the attempt's number, the sequence

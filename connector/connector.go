@@ -403,6 +403,10 @@ const (
 	// WhyMarkers: a merge left both sides in the file between conflict
 	// markers, and they are still there.
 	WhyMarkers = "still holds conflict markers from the merge; ask the agent to finish combining it"
+	// WhyLeft: an update could not make the path as its merge has it (a
+	// folder was in the way, it changed while the update wrote), and the
+	// copy still holds what the update left there.
+	WhyLeft = "is as an update of the copy left it, not combined with your folder; ask the agent to finish combining it"
 	// WhyBeside: a session in several folders made a file beside them, at
 	// the top of its copy, which none of the folders holds.
 	WhyBeside = "is beside the folders, in none of them; ask the agent to move it into a folder, or discard it"
@@ -447,29 +451,39 @@ func (c *Connector) Apply(ctx context.Context, ref, from, to string) (Applied, e
 // put in place in one folder, after another was written, is ErrPartial, with
 // the files written. Paths in what it answers are the changesets' own, each
 // starting with its folder's name.
-func (c *Connector) ApplyPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (Applied, error) {
+func (c *Connector) ApplyPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (Applied, error) {
 	applyMu.Lock()
 	defer applyMu.Unlock()
 	csFrom, csTo, err := c.changesets(ctx, from, to)
 	if err != nil {
 		return Applied{}, err
 	}
-	if len(places) > 1 {
+	held, err := stillLeft(csFrom, csTo, left)
+	if err != nil {
+		return Applied{}, err
+	}
+	if len(places) > 1 || len(held) > 0 {
 		// Every folder's conflicts, before any folder is written. One folder needs
 		// no first pass: its own apply checks every file before it writes one.
-		var all Conflict
-		out, err := beside(csFrom, csTo, places)
-		if err != nil {
-			return Applied{}, err
+		// A path an update left refuses the apply as a file with markers
+		// does, and the first pass names every other conflict with it.
+		all := Conflict{Files: held}
+		if len(places) > 1 {
+			out, err := beside(csFrom, csTo, places)
+			if err != nil {
+				return Applied{}, err
+			}
+			all.Files = append(all.Files, out...)
 		}
-		all.Files = append(all.Files, out...)
 		for _, p := range places {
 			_, _, err := c.apply(ctx, p.Ref, csFrom.Under(p), csTo.Under(p), checkOnly, checkMarkers)
 			var cf *Conflict
 			switch {
 			case errors.As(err, &cf):
 				for _, f := range cf.Files {
-					all.Files = append(all.Files, ConflictFile{p.Prefix() + f.Path, f.Why})
+					if !isLeft(held, p.Prefix()+f.Path) {
+						all.Files = append(all.Files, ConflictFile{p.Prefix() + f.Path, f.Why})
+					}
 				}
 			case err != nil:
 				return Applied{}, err
@@ -519,12 +533,19 @@ func (c *Connector) Preview(ctx context.Context, ref, from, to string) (queue.Pr
 
 // PreviewPlaces is ApplyPlaces' dry run: each folder's preview, its paths
 // under the folder's name, as one.
-func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (queue.PreviewResult, error) {
+func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
 	csFrom, csTo, err := c.changesets(ctx, from, to)
 	if err != nil {
 		return queue.PreviewResult{}, err
 	}
+	held, err := stillLeft(csFrom, csTo, left)
+	if err != nil {
+		return queue.PreviewResult{}, err
+	}
 	out := queue.PreviewResult{Files: []queue.PreviewFile{}}
+	for _, f := range held {
+		out.Conflicts = append(out.Conflicts, queue.ApplyConflict{Path: f.Path, Why: f.Why, Markers: true})
+	}
 	if len(places) > 1 {
 		steps, err := workspace.Between(csFrom, csTo)
 		if err != nil {
@@ -557,7 +578,9 @@ func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place,
 		}
 		for _, f := range one.Conflicts {
 			f.Path = p.Prefix() + f.Path
-			out.Conflicts = append(out.Conflicts, f)
+			if !isLeft(held, f.Path) {
+				out.Conflicts = append(out.Conflicts, f)
+			}
 		}
 		out.Count += one.Count
 		out.Truncated = out.Truncated || one.Truncated
@@ -566,6 +589,47 @@ func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place,
 	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
 	sort.Slice(out.Conflicts, func(i, j int) bool { return out.Conflicts[i].Path < out.Conflicts[j].Path })
 	return out, nil
+}
+
+// stillLeft are the paths of left an apply from csFrom to csTo would write
+// or remove while the copy still holds what an update left there: the file
+// with that content, or no file where it held none. Each refuses the apply
+// (WhyLeft), by the check that refuses a file with a merge's markers: the
+// difference at that path is the update's, not the session's own work. A
+// path a turn changed since no longer holds it, and is applied.
+func stillLeft(csFrom, csTo *workspace.Changeset, left []queue.LeftFile) ([]ConflictFile, error) {
+	if len(left) == 0 {
+		return nil, nil
+	}
+	steps, err := workspace.Between(csFrom, csTo)
+	if err != nil {
+		return nil, ErrChangeset
+	}
+	as := map[string]string{}
+	for _, l := range left {
+		as[l.Path] = l.Hash
+	}
+	var out []ConflictFile
+	for _, st := range steps {
+		h, ok := as[st.Path]
+		if !ok {
+			continue
+		}
+		if (st.To == nil && h == "") || (st.To != nil && h != "" && st.To.Hash == h) {
+			out = append(out, ConflictFile{st.Path, WhyLeft})
+		}
+	}
+	return out, nil
+}
+
+// isLeft says path is one of held.
+func isLeft(held []ConflictFile, path string) bool {
+	for _, f := range held {
+		if f.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // beside are the files the changesets change outside every place: files a
@@ -1337,20 +1401,20 @@ func (j Jobs) FolderJob(ctx context.Context, path string) (string, error) {
 }
 
 // PreviewJob is PreviewPlaces, for a preview job: Apply's dry run.
-func (j Jobs) PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (queue.PreviewResult, error) {
-	return j.PreviewPlaces(ctx, places, from, to, checkMarkers)
+func (j Jobs) PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
+	return j.PreviewPlaces(ctx, places, from, to, checkMarkers, left...)
 }
 
 // ApplyJob is Apply, for an apply job: the files written, or the conflicts
 // that refused it; partial when not all files could be put in place.
-func (j Jobs) ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (files []string, conflicts []queue.ApplyConflict, partial bool, err error) {
-	done, err := j.ApplyPlaces(ctx, places, from, to, checkMarkers)
+func (j Jobs) ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error) {
+	done, err := j.ApplyPlaces(ctx, places, from, to, checkMarkers, left...)
 	var cf *Conflict
 	switch {
 	case errors.As(err, &cf):
 		out := make([]queue.ApplyConflict, len(cf.Files))
 		for i, x := range cf.Files {
-			out[i] = queue.ApplyConflict{Path: x.Path, Why: x.Why, Markers: x.Why == WhyMarkers}
+			out[i] = queue.ApplyConflict{Path: x.Path, Why: x.Why, Markers: x.Why == WhyMarkers || x.Why == WhyLeft}
 		}
 		return nil, out, false, nil
 	case errors.Is(err, ErrPartial):

@@ -2,7 +2,7 @@
 
 package main
 
-// H1 across real processes: a sandboxed turn's model reply asks to run an Ask
+// H1 across real processes: a Sandbox turn's model reply asks to run an Ask
 // command, the runner's own gateway HOLDS the streamed reply (it does not
 // refuse it inline), and learns the decision by polling control through the
 // runner protocol (GET /api/v0/runner/attempts/{id}/decision). An answer on
@@ -146,7 +146,7 @@ func TestXProcHoldReleasedByAnswer(t *testing.T) {
 	fs := x.folders()
 
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
@@ -212,7 +212,7 @@ func TestXProcHoldTimesOutReachesControl(t *testing.T) {
 	fs := x.folders()
 
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}

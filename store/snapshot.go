@@ -48,9 +48,10 @@ type Session struct {
 	Usage *event.Usage `json:"usage" doc:"Sums the replies that carried usage. Null when none did: unknown, never zero."`
 	// CostUSD sums the cost_usd of every model.responded. CostComplete is
 	// false when any of them lacks a complete cost, or a drop names the
-	// session; CostUSD is then a lower bound.
-	CostUSD      float64 `json:"cost_usd" doc:"Sums cost_usd over the session's model.responded events."`
-	CostComplete bool    `json:"cost_complete" doc:"False when a reply lacks a complete cost, or a drop names the session."`
+	// session; CostUSD is then a lower bound, or nil when unknown
+	// (event.KnownCost).
+	CostUSD      *float64 `json:"cost_usd" doc:"Sums cost_usd over the session's model.responded events. Null when it is unknown: cost_complete is false and nothing in it has a known cost above $0. Never 0 for an unknown cost."`
+	CostComplete bool     `json:"cost_complete" doc:"False when a reply lacks a complete cost, or a drop names the session."`
 	// Resumable: the session has a resume_id on a run.ended and is not
 	// open, so POST /api/v0/turns with this session can run its next turn.
 	Resumable bool `json:"resumable" doc:"POST /api/v0/turns accepts it as session."`
@@ -69,7 +70,8 @@ type Session struct {
 	// session's own id for a session migrated from before workspaces. The
 	// mode comes from the workspace's workspace.created.
 	Workspace string `json:"workspace,omitempty" doc:"The session's workspace, where its turns run (ws_ and 16 hex digits, or the session's own id for a migrated session)."`
-	Sandbox   bool   `json:"sandbox" doc:"The session's workspace mode: true for a copy behind a wall, false for the person's real folder."`
+	Sandbox   bool   `json:"sandbox" doc:"True when the session's workspace is a copy behind a wall (mode copy or sandbox), false for the person's real folder. Kept for clients from before mode."`
+	Mode      string `json:"mode" doc:"The session's workspace mode: direct (the person's folder as it is), copy (a copy behind the Copy wall, no permission rules) or sandbox (a copy behind the Sandbox wall, under the permission rules)."`
 
 	// LastSeq is the seq of the session's latest activity (the same events that
 	// set last, so not a rename or a stored preview). Sessions are ordered by

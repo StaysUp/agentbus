@@ -117,6 +117,16 @@ type Backend interface {
 	// does, so no side wins silently. A backend that cannot do it returns
 	// ErrNoUpdate.
 	UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error)
+	// UpdateInTurn is a running turn's own update, made while its agent waits
+	// on a model call (inturn.go): the copy as it stands is committed first
+	// (UpdateResult.Ours), under an id fresh for each call, then the folders
+	// are merged in as UpdateFrom with merge does, and the merge is written
+	// into the copy path by path, never over a change made since the copy
+	// was saved (UpdateResult.Left names those files). What it did is kept
+	// in the copy's private git (UpdatesBetween). base is the checkpoint the
+	// folder last matched ("" for Base). A backend that cannot do it returns
+	// ErrNoUpdate.
+	UpdateInTurn(s *Space, base string, folders FolderPaths) (UpdateResult, error)
 	// Close removes the copy and everything the space kept.
 	Close(s *Space) error
 }
@@ -145,6 +155,19 @@ type UpdateResult struct {
 	// fails (publishing the changesets, say) resets the copy to PriorHead to undo
 	// the merge, so the copy matches control's unchanged view.
 	PriorHead string
+	// Ours, on UpdateInTurn: the checkpoint of the copy as it stood before
+	// the merge, the merge's first parent.
+	Ours string
+	// Left, on UpdateInTurn: the files changed after the copy was saved,
+	// which the write did not write over, sorted. They are in Unresolved too.
+	Left []string
+	// Kept, on UpdateInTurn: what paths held when the write replaced them,
+	// where it was not what the update had saved. Each is in the copy's
+	// private git, never a file of the copy (KeptContent reads one).
+	Kept []Kept
+	// Finished, on UpdateInTurn: the records of earlier updates this call
+	// finished before it made its own, oldest first. Set with an error too.
+	Finished []Update
 }
 
 // FolderPaths finds the person's folder of a reference on this machine: the
@@ -433,6 +456,9 @@ func (f fallback) RestoreTo(s *Space, name string) error      { return f.own(s).
 func (f fallback) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
 	return f.own(s).UpdateFrom(s, base, folders, merge)
 }
+func (f fallback) UpdateInTurn(s *Space, base string, folders FolderPaths) (UpdateResult, error) {
+	return f.own(s).UpdateInTurn(s, base, folders)
+}
 func (f fallback) Diff(s *Space, from, to string) (workspace.Changes, error) {
 	return f.own(s).Diff(s, from, to)
 }
@@ -446,14 +472,19 @@ func stateDir(workdir, id string) string { return filepath.Join(workdir, stateFo
 
 func (s *Space) state() string { return stateDir(s.Workdir, s.ID) }
 
-// cacheFolder is the session's own cache folder in a space's state.
-const cacheFolder = "cache"
+// cachesFolder holds each space's own cache folder, under the workdir,
+// beside the copies and never in a space's state. Its name starts with a
+// dot, so it can never be a job id.
+const cachesFolder = ".caches"
 
-// CacheDir is s's own cache folder, in its state: a Copy turn's commands keep
-// their build and package caches there instead of the person's (run's
-// copyCache). Close removes it with the rest of the state. The folder is made
-// by the turn that uses it.
-func CacheDir(s *Space) string { return filepath.Join(s.state(), cacheFolder) }
+// CacheDir is s's own cache folder: a Copy turn's commands keep their build
+// and package caches there by default (run's cacheEnv). Close removes it with
+// the state. The folder is made by the turn that uses it. It is not in the
+// state, which holds the checkpoints a diff and an apply are made from: a
+// Copy turn writes its cache, and its wall denies everything in the data
+// folder but the way to the folders it writes, so no state folder may be on
+// that way (found in review 2026-11-28).
+func CacheDir(s *Space) string { return filepath.Join(s.Workdir, cachesFolder, s.ID) }
 
 // Load finds the space whose copy holds dir, a folder at or inside a copy
 // under workdir, as a session's workspace names it. A folder with no space

@@ -322,6 +322,8 @@ type DeliverTo struct {
 	// Folders, in place of FolderRef, for a workspace with several folders.
 	Folders []workspace.Place
 	Isolate bool
+	// Mode is the workspace's Spec.Mode: ModeSandbox for a Sandbox one.
+	Mode string
 	// Fork: the workspace is made from another workspace's copy (Spec.Fork).
 	Fork *Fork
 }

@@ -480,17 +480,18 @@ func TestCheckpointRootIsTheSnapshotID(t *testing.T) {
 	}
 }
 
-// A Copy session's own cache (CacheDir) is in its space's state, outside the
-// copy: what a build keeps there is never a change of the session, and Close
-// removes it with the rest, read-only folders too (Go's module cache makes
-// them).
+// A Copy session's own cache (CacheDir) is beside the copies, outside the
+// copy and outside the space's state: what a build keeps there is never a
+// change of the session, the state (its checkpoints) is never on the way to a
+// folder a Copy turn writes, and Close removes it with the rest, read-only
+// folders too (Go's module cache makes them).
 func TestCacheDirGoesWithClose(t *testing.T) {
 	src := t.TempDir()
 	fixture(t, src, map[string]string{"a.txt": "a1"})
 	b, s := open(t, Copy, src)
 	c := CacheDir(s)
-	if rel, err := filepath.Rel(s.state(), c); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		t.Fatalf("CacheDir %s is not inside the space's state %s", c, s.state())
+	if rel, err := filepath.Rel(s.state(), c); err == nil && !strings.HasPrefix(rel, "..") {
+		t.Fatalf("CacheDir %s is inside the space's state %s", c, s.state())
 	}
 	if rel, err := filepath.Rel(s.Root, c); err == nil && !strings.HasPrefix(rel, "..") {
 		t.Fatalf("CacheDir %s is inside the copy %s", c, s.Root)

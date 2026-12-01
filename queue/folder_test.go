@@ -13,8 +13,8 @@ import (
 func TestFolderJob(t *testing.T) {
 	q, clk := open(t)
 	plain := capsRunner(t, q, nil, nil)
-	connB := capsRunner(t, q, nil, &Capabilities{Connector: conB})
-	connA := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB})
+	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	capsRunner(t, q, nil, &Capabilities{Role: RoleConnector, Connector: "con_cccccccccccccccc"})
 	if got, err := q.Machines(DefaultTeam); err != nil || strings.Join(got, ",") != conA+","+conB {
 		t.Fatalf("machines %v %v", got, err)
@@ -79,7 +79,7 @@ func TestFolderPathNeverStored(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer q.Close()
-	conn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	const path = "/home/me/very-private-folder-name"
 	lost, _ := q.RegisterFolder(DefaultTeam, conA, path)
 	if j, _, ok, _, _ := q.Take(conn.ID, lease, LaneFolders); !ok || j.Spec.Folder != path {
@@ -117,8 +117,8 @@ func TestFolderPathNeverStored(t *testing.T) {
 // AskHome removes any an earlier caller left.
 func TestHomeJob(t *testing.T) {
 	q, _ := open(t)
-	connB := capsRunner(t, q, nil, &Capabilities{Connector: conB})
-	connA := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB})
+	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	j, err := q.AskHome(DefaultTeam, conA)
 	if err != nil || j.Kind != KindHome || j.Spec.Machine != conA || j.Session != "" {
 		t.Fatalf("home job %+v %v", j, err)
@@ -167,7 +167,7 @@ func TestHomeJob(t *testing.T) {
 // gave up on goes.
 func TestHomeJobConcurrentAsks(t *testing.T) {
 	q, _ := open(t)
-	connA := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first, err := q.AskHome(DefaultTeam, conA)
 	if err != nil {
 		t.Fatal(err)

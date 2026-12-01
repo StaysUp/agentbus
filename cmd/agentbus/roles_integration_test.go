@@ -464,6 +464,14 @@ func standInDir(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(pinStandIn), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The wall's stand-in, so a runner's Copy turns run (wall_standin_test.go).
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStandIn(dir, self); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -530,11 +538,11 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
 	// The copies were made on A, from the folder; B made none and holds no
 	// session's home.
-	if n := countFiles(t, filepath.Join(homeA, copiesDir)); n == 0 {
+	if n := countFiles(t, newCopies(homeA)); n == 0 {
 		t.Errorf("no copy on machine A")
 	}
-	for _, dir := range []string{copiesDir, homesDir, cacheDir} {
-		if n := countFiles(t, filepath.Join(homeB, dir)); n != 0 {
+	for _, dir := range []string{newCopies(homeB), filepath.Join(homeB, homesDir), filepath.Join(homeB, cacheDir)} {
+		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}
 	}

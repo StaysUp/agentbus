@@ -52,14 +52,125 @@ func (s *Space) updateTmpDir() string { return filepath.Join(s.state(), "update-
 func (s *Space) updateFromFolder(ctx context.Context, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
 	unlock := lock(s)
 	defer unlock()
-
-	baseName := base
-	if baseName == "" {
-		baseName = Base
+	// A running turn's update left part way is finished first: no turn runs
+	// now, and this merge starts from the copy holding that one whole.
+	if _, err := s.finishUpdatesLocked(ctx); err != nil {
+		return UpdateResult{}, err
 	}
+	return s.mergeFolder(ctx, base, folders, merge, "")
+}
+
+// mergeBase is the base a merge starts from, by one rule: control's base,
+// unless control has heard of nothing since the copy's newest merge, which
+// then stands for the folder as it read it (its theirs). Each merge keeps
+// the base control gave it (theirsBaseLine), and control's base moves with
+// everything it records about the folder: an apply of any turn, older ones
+// too, and the merge itself once the turn that made it ends. So a base that
+// differs from the one the newest merge was given is the newer, whatever its
+// place in the copy's history (Fable's review, 2026-11-30: an apply of a turn
+// older than the merge, written after the merge read the folder, was taken
+// for older than the merge). A base still equal to it means control never
+// heard of the merge: a running turn's merge is told at the turn's end, and
+// one whose answer was lost (a stopped write finished later, a finish that
+// failed, a conflict that answered before the finish was told) is never
+// told. Merging from that older base would take a change the folder has
+// undone since as the session's own work. list is the copy's checkpoints.
+func (s *Space) mergeBase(ctx context.Context, base string, list []Checkpoint) (string, error) {
+	have := map[string]bool{}
+	for _, c := range list {
+		have[c.Name] = true
+	}
+	merged := ""
+	for _, c := range list {
+		if strings.HasPrefix(c.Name, "update.") && have[c.Name+".theirs"] {
+			merged = c.Name // the list is oldest first: the last one is the newest
+		}
+	}
+	if merged == "" {
+		return base, nil
+	}
+	out, err := s.shadowGit(ctx, "log", "-1", "--format=%B", shadowRef(merged+".theirs"))
+	if err != nil {
+		return "", err
+	}
+	given, ok := theirsBase(string(out))
+	if !ok {
+		return olderMergeBase(ctx, s, base, merged, list)
+	}
+	if given != base {
+		return base, nil // control moved since
+	}
+	return merged + ".theirs", nil
+}
+
+// olderMergeBase is mergeBase for a newest merge made before merges kept
+// their base: its theirs, unless control's base came after the merge (not
+// one of its ancestors), or is the merge itself, which an apply wrote into
+// the folder. Such a merge may never have been told to control, so its
+// theirs stands unless control's base is plainly newer.
+func olderMergeBase(ctx context.Context, s *Space, base, merged string, list []Checkpoint) (string, error) {
+	if _, known := findCheckpoint(list, base); base != "" && !known {
+		return base, nil // no checkpoint of the copy: the merge refuses it
+	}
+	if base == merged {
+		// git counts a commit its own ancestor, so the test below would
+		// take it for an older one.
+		return base, nil
+	}
+	if base != "" && base != merged+".theirs" {
+		_, _, code, err := s.runGit(ctx, "merge-base", "--is-ancestor", shadowRef(base), shadowRef(merged))
+		switch {
+		case code == 1:
+			return base, nil
+		case err != nil:
+			return "", gitErr(ctx)
+		}
+	}
+	return merged + ".theirs", nil
+}
+
+// theirsBaseLine starts the line of a theirs checkpoint's message that keeps
+// the base control gave its merge ("" for the copy's base).
+const theirsBaseLine = "base: "
+
+// theirsMessage is the message of a theirs checkpoint whose merge control
+// gave base.
+func theirsMessage(base string) string {
+	return "checkpoint theirs\n\n" + theirsBaseLine + base
+}
+
+// theirsBase is the base a theirs checkpoint's message kept; ok is false on
+// one made before merges kept it.
+func theirsBase(message string) (base string, ok bool) {
+	for _, l := range strings.Split(message, "\n") {
+		if b, found := strings.CutPrefix(l, theirsBaseLine); found {
+			return strings.TrimSpace(b), true
+		}
+		if l == strings.TrimSpace(theirsBaseLine) {
+			return "", true
+		}
+	}
+	return "", false
+}
+
+// mergeFolder is updateFromFolder's body, with lock(s) held. id, when not
+// empty, is the id of a running turn's own update (inturn.go): the merge's
+// record is written with its refs, and its files are then written path by
+// path, never over a change made since the copy was saved.
+func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPaths, merge bool, id string) (UpdateResult, error) {
+
 	list, err := s.shadowCheckpoints(ctx)
 	if err != nil {
 		return UpdateResult{}, err
+	}
+	given := base
+	base, err = s.mergeBase(ctx, base, list)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	baseName := base
+	if baseName == "" {
+		baseName = Base
 	}
 	if _, ok := findCheckpoint(list, baseName); !ok {
 		// The baseline must be an active checkpoint reachable from HEAD; a
@@ -89,7 +200,7 @@ func (s *Space) updateFromFolder(ctx context.Context, base string, folders Folde
 
 	// theirs: a snapshot of the folder (or folders) as it is now, parented on
 	// base.
-	theirsCommit, theirsModes, err := s.commitTheirs(ctx, folders, baseCommit, baseName, tmp)
+	theirsCommit, theirsModes, err := s.commitTheirs(ctx, folders, baseCommit, baseName, theirsMessage(given), tmp)
 	if err != nil {
 		return UpdateResult{}, err
 	}
@@ -150,6 +261,9 @@ func (s *Space) updateFromFolder(ctx context.Context, base string, folders Folde
 	// merge (the copy's new head). A stamp keyed by the clock, unique under the
 	// per-workspace lane that serialises updates, names them.
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	if id != "" {
+		stamp = id
+	}
 	theirsName := "update." + stamp + ".theirs"
 	mergedName := "update." + stamp
 
@@ -216,8 +330,29 @@ func (s *Space) updateFromFolder(ctx context.Context, base string, folders Folde
 	stdin := "update refs/heads/main " + mergedCommit + "\n" +
 		"update " + shadowRef(mergedName) + " " + mergedCommit + "\n" +
 		"update " + shadowRef(theirsName) + " " + theirsCommit + "\n"
+	rec := Update{ID: id, Ours: headName, Theirs: theirsName, Merged: mergedName, Unresolved: unresolved}
+	if id != "" {
+		// What the merge did, in the same transaction, before any file of
+		// the copy is written: every file of the merge is in git's objects
+		// now, and the record says which checkpoints and which conflicts.
+		line, err := s.saveUpdate(ctx, rec)
+		if err != nil {
+			return UpdateResult{}, err
+		}
+		stdin += line
+	}
 	if err := s.shadowGitStdin(ctx, stdin, "update-ref", "--stdin"); err != nil {
 		return UpdateResult{}, err
+	}
+	done := UpdateResult{Clean: true, Theirs: theirsName, Merged: mergedName, PriorHead: headName, Unresolved: unresolved}
+	if id != "" {
+		// The one write of a running turn's update. If it stops here, the
+		// record says so, and the same write finishes it later.
+		if err := s.writeUpdate(ctx, &rec); err != nil {
+			return UpdateResult{}, err
+		}
+		done.Unresolved, done.Left, done.Kept = rec.Unresolved, rec.Left, rec.Kept
+		return done, nil
 	}
 
 	// From here the copy is being advanced to the merge. Make it all-or-nothing
@@ -253,7 +388,7 @@ func (s *Space) updateFromFolder(ctx context.Context, base string, folders Folde
 		}
 		return UpdateResult{}, err
 	}
-	return UpdateResult{Clean: true, Theirs: theirsName, Merged: mergedName, PriorHead: headName, Unresolved: unresolved}, nil
+	return done, nil
 }
 
 // stageResolved records each conflicting path in the trial index idx at stage
@@ -376,7 +511,7 @@ func gitErr(ctx context.Context) error {
 // folder is written and the folder's own .git is never seen (GIT_DIR is the
 // private repo). The built-in ignores (info/exclude) and the folder's own
 // .gitignore are respected, the same as a checkpoint.
-func (s *Space) commitFolder(ctx context.Context, folder, parent, tmp string) (commit string, modes map[string]string, err error) {
+func (s *Space) commitFolder(ctx context.Context, folder, parent, message, tmp string) (commit string, modes map[string]string, err error) {
 	idx := filepath.Join(tmp, "theirs.idx")
 	// Seed the index from the merge base's tree first, so a file the base tracked
 	// that now matches a .gitignore rule but is still present in the folder stays
@@ -411,7 +546,7 @@ func (s *Space) commitFolder(ctx context.Context, folder, parent, tmp string) (c
 	if err != nil {
 		return "", nil, err
 	}
-	commit, err = s.commitTree(ctx, tree, "checkpoint theirs", parent)
+	commit, err = s.commitTree(ctx, tree, message, parent)
 	if err != nil {
 		return "", nil, err
 	}
@@ -424,7 +559,7 @@ func (s *Space) commitFolder(ctx context.Context, folder, parent, tmp string) (c
 // holds it). A folder that is not where it was (moved, removed, or not a
 // folder) refuses the update with ErrNoFolder: its files are not gone, only
 // out of reach, and must not be merged in as removed.
-func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, baseName, tmp string) (string, map[string]string, error) {
+func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, baseName, message, tmp string) (string, map[string]string, error) {
 	at := func(ref string) (string, error) {
 		p, ok := folders(ref)
 		if !ok {
@@ -440,7 +575,7 @@ func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, b
 		if err != nil {
 			return "", nil, err
 		}
-		return s.commitFolder(ctx, src, parent, tmp)
+		return s.commitFolder(ctx, src, parent, message, tmp)
 	}
 	idx := filepath.Join(tmp, "theirs.idx")
 	if _, err := s.shadowGitIn(ctx, s.Dir, idx, "read-tree", parent); err != nil {
@@ -501,7 +636,7 @@ func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, b
 	if err != nil {
 		return "", nil, err
 	}
-	commit, err := s.commitTree(ctx, strings.TrimSpace(string(treeOut)), "checkpoint theirs", parent)
+	commit, err := s.commitTree(ctx, strings.TrimSpace(string(treeOut)), message, parent)
 	if err != nil {
 		return "", nil, err
 	}

@@ -69,7 +69,7 @@ type Turn struct {
 	// Usage, CostUSD and CostComplete follow Session's rules, over the
 	// turn's own model.responded events.
 	Usage        *event.Usage `json:"usage" doc:"Sums the turn's replies that carried usage. Null when none did: unknown, never zero."`
-	CostUSD      float64      `json:"cost_usd" doc:"Sums cost_usd over the turn's model.responded events."`
+	CostUSD      *float64     `json:"cost_usd" doc:"Sums cost_usd over the turn's model.responded events. Null when it is unknown: cost_complete is false and nothing in it has a known cost above $0. Never 0 for an unknown cost."`
 	CostComplete bool         `json:"cost_complete" doc:"False when a reply lacks a complete cost, or a drop names the turn's session."`
 }
 
@@ -322,8 +322,8 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 			u.OutputIncomplete = outputIncomplete
 			t.Usage = &u
 		}
-		t.CostUSD = cost
 		t.CostComplete = costMissing == 0 && usageMissing == 0 && !outputIncomplete && !all && !named[session]
+		t.CostUSD = event.KnownCost(cost, t.CostComplete)
 		t.Outcome = outcome.String
 		switch {
 		case opened > 0 && closed > 0:

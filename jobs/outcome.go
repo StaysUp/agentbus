@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -39,6 +40,10 @@ func discardID(j queue.Job) string { return "evt_wd_" + j.ID }
 func closedID(j queue.Job) string  { return "evt_wx_" + j.ID }
 func keptID(j queue.Job) string    { return "evt_wk_" + j.ID }
 func updateID(j queue.Job) string  { return "evt_wu_" + j.ID }
+
+// turnUpdateID is the id of the workspace.updated of the i-th update turn
+// job j's agent made while it ran.
+func turnUpdateID(j queue.Job, i int) string { return "evt_wu_" + j.ID + "_" + strconv.Itoa(i) }
 
 // OutcomeID is the id the record gives the outcome of workspace job j (an
 // apply, discard, update, close or put-away), fixed by the job when it is
@@ -190,6 +195,27 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		if session == "" {
 			break
 		}
+		// The updates the turn's agent made while it ran come first: each
+		// moves the folder's baseline to the folder as it read it, so the
+		// turn's changes after are applied against that (turnupdate.go).
+		for i, u := range res.Updates {
+			if !u.Clean() {
+				continue
+			}
+			ws := queue.CopyKey(j.Spec.Workspace, j.Session)
+			up := &event.Updated{Result: "updated", From: u.From, To: u.To, FoldedTurns: u.Folded,
+				TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
+				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn}}
+			if len(u.Unresolved) > 0 {
+				up.Result, up.Unresolved, up.Left = "merged", u.Unresolved, u.Left
+			}
+			e := event.Event{ID: turnUpdateID(j, i), Kind: event.WorkspaceUpdated, Time: now, Workspace: string(ws),
+				Session: session, Turn: j.Turn, Updated: up}
+			if _, err := rec.AppendOnce(e); err != nil {
+				return nil, err
+			}
+		}
+		res.Updates = nil
 		// The changeset and checkpoint go on the event, apart from the file
 		// list: a finish without a list records no list, not an empty one.
 		cp := res.Checkpoint
@@ -342,7 +368,7 @@ func endedAt(j queue.Job) time.Time {
 // AppliedOf is what apply job j did, from its state and its result res as
 // the runner sent it: the turn.applied it is recorded as.
 func AppliedOf(j queue.Job, res queue.Result) *event.Applied {
-	a := &event.Applied{Turns: j.Links.AppliesTurns, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo}
+	a := &event.Applied{Turns: j.Links.AppliesTurns, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo, Against: j.Spec.Against}
 	if b := j.Links.ApplyBy; b != nil {
 		a.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
 	}

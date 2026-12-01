@@ -100,12 +100,17 @@ func TestTurnsStateCostAndOrder(t *testing.T) {
 	m := byID(l)
 	a := m["t_a"]
 	if a.State != TurnFinished || a.Session != "s1" || a.Harness != "claude" || a.Folder != "/f" ||
-		a.CostUSD != 0.75 || !a.CostComplete || a.Usage == nil || a.Usage.InputTokens != 20 || a.Outcome != "finished" ||
+		usdOf(a.CostUSD) != "0.75" || !a.CostComplete || a.Usage == nil || a.Usage.InputTokens != 20 || a.Outcome != "finished" ||
 		a.Ended == nil || a.ExitCode == nil || *a.ExitCode != 0 {
 		t.Errorf("finished run %+v", a)
 	}
 	if b := m["t_b"]; b.State != TurnFailed || b.CostComplete || b.Usage != nil || b.ExitCode == nil || *b.ExitCode != 1 {
 		t.Errorf("failed run %+v", b)
+	}
+	// #94: its one reply had no usage, so no one knows its cost: unknown
+	// (null), never $0.
+	if b := m["t_b"]; b.CostUSD != nil {
+		t.Errorf("failed run's cost %s, want unknown", usdOf(b.CostUSD))
 	}
 	if c := m["t_c"]; c.State != TurnRunning || c.Ended != nil || !c.CostComplete || c.Usage != nil {
 		t.Errorf("running run %+v", c)

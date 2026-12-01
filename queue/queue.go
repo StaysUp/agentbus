@@ -380,8 +380,14 @@ type Spec struct {
 	// A workspace with one folder names it in FolderRef, as always.
 	Folders []workspace.Place `json:"folders,omitempty"`
 	Isolate bool              `json:"isolate,omitempty"`
-	Repo    string            `json:"repo,omitempty"`
-	RepoRef string            `json:"repo_ref,omitempty"`
+	// Mode is ModeSandbox for a turn of a Sandbox workspace, as its
+	// workspace record says (workspace.created's mode), else empty. Control
+	// fills it from that record wherever it makes a job. A Sandbox turn runs
+	// in the Sandbox wall under the person's permission rules; a Copy turn
+	// runs in the Copy wall with none (WallOf).
+	Mode    string `json:"mode,omitempty"`
+	Repo    string `json:"repo,omitempty"`
+	RepoRef string `json:"repo_ref,omitempty"`
 	// Machine is the only machine-id field. compat 0.6: drop connector. The
 	// old key is read and written only inside MarshalJSON/UnmarshalJSON, never
 	// as a struct field, so a caller cannot set the wrong one.
@@ -426,6 +432,16 @@ type Spec struct {
 	// workspace with no such merge, so a file that only shows the markers (a
 	// doc) applies there.
 	CheckMarkers bool `json:"check_markers,omitempty"`
+	// CheckLeft, with CheckMarkers: the paths an update's write left as they
+	// were in the copy since the last finished apply or discard, each with
+	// what it held then. A file to write or remove that the copy still
+	// holds so is refused by the same check, never applied.
+	CheckLeft []LeftFile `json:"check_left,omitempty"`
+	// Against, for an apply job: what it was planned against (the update in
+	// force, the unresolved markers, the left paths), which a successful
+	// apply resolves and nothing more (applied.Against). CheckLeft is its
+	// Left, which the runner reads.
+	Against *applied.Against `json:"against,omitempty"`
 	// Typed and TypedMachine: a new session's folder as the request typed
 	// it, and the machine it named. They are never stored; they only keep
 	// the request's hash what was asked, so a retry with the same key gets
@@ -443,11 +459,11 @@ type Spec struct {
 	// settings. Carried on the job so control's record is the only source.
 	AllowOnce []string `json:"allow_once,omitempty"`
 	// Wall is the level of the wall the turn's processes run under (package
-	// wall on the runner), filled by control from the record, never by a
-	// caller. A job with one goes only to a runner that reports it can build
-	// that level (wallTake), and any other runner refuses it. Empty runs the
-	// turn as before. No route sets it yet: step 1 of
-	// plans/DESIGN_one_wall.md only reports the wall.
+	// wall on the runner), filled by control, never by a caller: WallCopy for
+	// every turn job of a Copy workspace, WallSandbox for every one of a
+	// Sandbox workspace (WallOf). A job with one
+	// goes only to a runner that reports it can build that level (wallTake),
+	// and any other runner refuses it. It is not part of the request's hash.
 	Wall string `json:"wall,omitempty"`
 	// Fork, on a job of a workspace made from another workspace's copy: the
 	// source and the checkpoint its copy is made from. Filled by control from
@@ -542,7 +558,7 @@ func (spec Spec) asked() Spec {
 	if a.AgentID != "" {
 		a.Harness = a.AgentID
 	}
-	a.AgentID, a.Access, a.KeyEnv, a.AgentModel = "", "", "", ""
+	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.Wall = "", "", "", "", ""
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.
 	a.Workspace = ""
@@ -623,6 +639,41 @@ type Job struct {
 	// Workspace, for a job of a known session: where its runner keeps it.
 	Workspace *Workspace `json:"workspace,omitempty"`
 }
+
+// WallOf is the wall a job of kind with spec runs in, the one rule for it
+// (wallOf is the same rule in SQL): none for a job that is no turn, or a
+// turn in the folder as it is (Direct); for a turn in a copy (an isolated
+// copy, or a worktree), WallSandbox when its workspace is a Sandbox one
+// (Spec.Mode), else WallCopy.
+func WallOf(kind string, spec Spec) string {
+	switch {
+	case kind != KindTurn || !(spec.Isolate || spec.Repo != "" || spec.RepoRef != ""):
+		return ""
+	case spec.Mode == ModeSandbox:
+		return WallSandbox
+	}
+	return WallCopy
+}
+
+// RulesApply says a job of kind with spec runs under the person's
+// permission rules: only a turn of a Sandbox workspace does. Every other
+// turn, Copy and Direct, runs under no rules (settings.NoRules). The one
+// owner of that fact on control.
+func RulesApply(kind string, spec Spec) bool {
+	return WallOf(kind, spec) == WallSandbox
+}
+
+// The walls a turn runs in (Spec.Wall); the runner's package wall names
+// them the same. WallCopy: every turn of a Copy workspace. WallSandbox:
+// every turn of a Sandbox workspace.
+const (
+	WallCopy    = "copy"
+	WallSandbox = "sandbox"
+)
+
+// ModeSandbox is Spec.Mode, and a workspace.created's mode, for a Sandbox
+// workspace.
+const ModeSandbox = "sandbox"
 
 // Workspace kinds.
 const (
@@ -899,7 +950,7 @@ func Open(path string, now func() time.Time) (*Queue, error) {
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema); err != nil {
+	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}
@@ -1261,6 +1312,10 @@ func (q *Queue) create(team, kind, key string, spec Spec, links Links, budget *L
 
 // createAt is create for a job no runner takes before notBefore (nil: at once).
 func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery, notBefore *time.Time) (job Job, created bool, err error) {
+	// Every turn in a copy (an isolated copy, or a worktree) runs in its
+	// workspace's wall, Copy or Sandbox, on a runner that can build it;
+	// control decides it, never a caller.
+	spec.Wall = WallOf(kind, spec)
 	specBytes, err := spec.asked().hashBytes()
 	if err != nil {
 		return job, false, err
@@ -1434,6 +1489,13 @@ func scanJob(s scanner) (Job, error) {
 		return j, err
 	}
 	_ = json.Unmarshal([]byte(spec), &j.Spec)
+	// The wall is the job's, by its workspace (WallOf), on every job read,
+	// so every runner is handed it: one queued before control stamped it
+	// (a build before 0.6.9) too, and an older runner then refuses it rather
+	// than run the turn without the wall (found in review 2026-11-28).
+	if w := WallOf(j.Kind, j.Spec); w != "" {
+		j.Spec.Wall = w
+	}
 	_ = json.Unmarshal([]byte(links), &j.Links)
 	if c := j.Links.Chain; c != nil && c.By != "" {
 		c.BySession = bySession // the asking turn's own job's session
@@ -1758,6 +1820,10 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 	})
 	if ok && job.Kind == KindFolder {
 		job.Spec.Folder = q.typedPath(job.ID)
+	}
+	if err == nil && ok && job.Kind == KindUpdate {
+		// Its merge base is read now, when it runs (update.go).
+		job, err = q.updateBaseNow(job)
 	}
 	return job, att, ok, cleanup, err
 }

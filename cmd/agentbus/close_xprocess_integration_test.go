@@ -60,7 +60,10 @@ func TestXProcCloseRebuildPreservesBase(t *testing.T) {
 				if code/100 != 2 {
 					t.Fatalf("turn: %d %+v", code, turn)
 				}
-				waitFor(t, "the turn to finish", func() bool {
+				// A Copy turn waits for the runner's first wall probe, then
+				// starts in the wall's stand-in: more than waitFor's five
+				// seconds under -race.
+				waitForN(t, "the turn to finish", 30*time.Second, func() bool {
 					code, raw := x.get("/api/v0/turns/" + turn.Turn)
 					var state struct {
 						Turn struct {

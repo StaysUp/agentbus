@@ -100,18 +100,19 @@ func TestCodexWalled(t *testing.T) {
 		want    string
 		network bool
 	}{
-		{Turn{Writes: writes, Walled: true, Prompt: "p"}, "danger-full-access", false},
+		{Turn{Writes: writes, InWall: true, NoChecks: true, Prompt: "p"}, "danger-full-access", false},
+		{Turn{Writes: writes, InWall: true, Prompt: "p"}, "danger-full-access", false},
 		// edit = "none" (no Edit rule): read-only sandbox. Read-only turns retired (B12).
-		{Turn{Walled: true, Prompt: "p"}, "danger-full-access", false},
+		{Turn{InWall: true, Prompt: "p"}, "danger-full-access", false},
 		{Turn{Writes: writes, Prompt: "p"}, "workspace-write", true},
 		{Turn{Prompt: "p"}, "read-only", false},
 	} {
 		a := codex{}.Args(c.turn)
 		if got := sandbox(a); got != c.want {
-			t.Errorf("walled %t, edit %v: --sandbox %s, want %s", c.turn.Walled, c.turn.Writes.Edit, got, c.want)
+			t.Errorf("in the wall %t, edit %v: --sandbox %s, want %s", c.turn.InWall, c.turn.Writes.Edit, got, c.want)
 		}
 		if got := slices.Contains(a, "sandbox_workspace_write.network_access=true"); got != c.network {
-			t.Errorf("walled %t: network flag %t, want %t", c.turn.Walled, got, c.network)
+			t.Errorf("in the wall %t: network flag %t, want %t", c.turn.InWall, got, c.network)
 		}
 	}
 }

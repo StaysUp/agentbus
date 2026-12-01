@@ -209,7 +209,9 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	}
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
-	sess := newWorkspaceSession(t, svc, tok, t.TempDir(), true)
+	// Direct: in a Copy workspace the wall's launcher is the child that
+	// starts, and the harness's failure ends the turn when it exits.
+	sess := newWorkspaceSession(t, svc, tok, t.TempDir(), false)
 	code, _, _ := postRun(t, svc, tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hi"})
 	if code < 500 {
 		t.Fatalf("status %d, want a server error for a child that cannot start", code)

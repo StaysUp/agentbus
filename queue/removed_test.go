@@ -13,7 +13,7 @@ import (
 // machine's job, is left as it is (0.5.1).
 func TestRemovedRunnerEndsItsSessionsWork(t *testing.T) {
 	q, c := open(t)
-	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, 4, HashToken(NewID("tok_")), &Capabilities{Connector: conA})
+	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, 4, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 	}
 	setup := func(t *testing.T) (*Queue, *clock, Runner, Job, Attempt) {
 		q, c := open(t)
-		r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, 4, HashToken(NewID("tok_")), &Capabilities{Connector: conA})
+		r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, 4, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 // record is where the caller reads why it never ran.
 func TestRemovedRunnerMarksQueuedDiscardDue(t *testing.T) {
 	q, c := open(t)
-	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, 4, HashToken(NewID("tok_")), &Capabilities{Connector: conA})
+	r, err := q.RegisterRunner(DefaultTeam, "studio mac", nil, 4, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
 	if err != nil {
 		t.Fatal(err)
 	}

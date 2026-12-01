@@ -52,6 +52,9 @@ func TestXProcWorkspaceFromACopy(t *testing.T) {
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)
 	f := x.folders()[0]
+	// Its turns are Copy turns, which go to a runner once it has reported
+	// its wall: each wait below is for a turn, not for the runner's start.
+	waitWallReport(t, x, "far")
 
 	type workspace struct {
 		Workspace string     `json:"workspace"`

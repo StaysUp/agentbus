@@ -68,8 +68,18 @@ Two extension points have their own package docs, and they are the place to star
 
 ## Pick a task
 
-Issues marked `good first issue` are small and self-contained, with a starting point in the code.
-Pick one, say on the issue that you are taking it, and open a pull request when it is ready.
+Open a pull request only for an issue marked `open to contributors`. Issues also marked
+`good first issue` are small and self-contained, with a starting point in the code. Pick one, say
+on the issue that you are taking it, and open a pull request when it is ready.
+
+## Before we look at a pull request
+
+These rules hold from 2026-11-30.
+
+- **At most 2 open pull requests per person.** Open a third when one of yours is merged or closed.
+- **One approving review from another contributor first.** Read someone else's pull request, run
+  it, and say what you checked. We read the reviews as closely as the code.
+- **We still do the final check and the merge.**
 
 ## License
 

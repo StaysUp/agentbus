@@ -55,6 +55,3 @@ func (shell) ResumeID(_ []byte, current string) string { return current }
 // Refuse: a shell turn is decided before it is made (its command rules, at
 // the call that asks for it), never by the gateway, which sees no call of it.
 func (shell) Refuse(Turn) string { return "" }
-
-// ShellWall: its command runs with no wall of its own.
-func (shell) ShellWall(Turn) string { return "" }

@@ -82,6 +82,23 @@ func agentbusBinary(t *testing.T) string {
 // 2026-11-28).
 func fakeAgentDir(t *testing.T, harnesses ...string) string {
 	t.Helper()
+	dir := fakeAgentOnlyDir(t, harnesses...)
+	// The wall's stand-in (wall_standin_test.go), so the runner's probe
+	// passes and its Copy turns run.
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStandIn(dir, self); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// fakeAgentOnlyDir is fakeAgentDir without the wall's stand-in: a runner
+// with it on PATH finds no srt.
+func fakeAgentOnlyDir(t *testing.T, harnesses ...string) string {
+	t.Helper()
 	if len(harnesses) == 0 {
 		harnesses = []string{"claude", "codex", "opencode"}
 	}
@@ -367,7 +384,7 @@ func (x *xproc) startTurnX(body map[string]any) (int, turnStart) {
 		if v, ok := body["isolate"].(bool); ok {
 			wsBody["sandbox"] = v
 		}
-		for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine", "connector": "machine"} {
+		for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine", "connector": "machine", "mode": "mode"} {
 			if v, ok := body[from]; ok {
 				wsBody[to] = v
 			}
@@ -391,7 +408,7 @@ func (x *xproc) startTurnX(body map[string]any) (int, turnStart) {
 		nb := map[string]any{"session": sc.Session}
 		for k, v := range body {
 			switch k {
-			case "folder", "folder_ref", "machine", "connector", "isolate", "read_only":
+			case "folder", "folder_ref", "machine", "connector", "isolate", "read_only", "mode":
 			default:
 				nb[k] = v
 			}
@@ -581,8 +598,9 @@ func TestXProcApprovalFromRunnerReachesControl(t *testing.T) {
 	x.addRunner("far", folder)
 	fs := x.folders()
 
+	// Rules apply only in Sandbox, so the turn is a Sandbox one.
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
@@ -654,9 +672,11 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 
 	folder := t.TempDir()
 	x := startServerTwoUpstreams(t, anth.URL, cg.URL, "codex")
-	// Lists narrowed to named commands: no "*", so a command on no list is held.
+	// Lists narrowed to named commands: no "*", so a command on no list is
+	// held. Rules apply only in Sandbox, so the turn is a Sandbox one, and a
+	// codex Sandbox turn needs tool:edit allowed (harness codexWalledNoEdit).
 	{
-		body, _ := json.Marshal(map[string]any{"allow": []string{"ls"}, "ask": []string{}, "forbid": []string{}})
+		body, _ := json.Marshal(map[string]any{"allow": []string{"ls", "tool:edit"}, "ask": []string{}, "forbid": []string{}})
 		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+x.tok)
 		req.Header.Set("Content-Type", "application/json")
@@ -674,7 +694,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "codex", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "run them", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "run them", "mode": "sandbox"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}

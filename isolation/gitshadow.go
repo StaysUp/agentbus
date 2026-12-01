@@ -105,7 +105,7 @@ func (s *Space) runGit(ctx context.Context, args ...string) (stdout, stderr []by
 // either the person's folder (to read "theirs") or a scratch directory (the
 // trial merge), so it never disturbs the copy's own index or work tree.
 func (s *Space) runGitFull(ctx context.Context, workTree, indexFile string, args ...string) (stdout, stderr []byte, code int, err error) {
-	cmd := exec.CommandContext(ctx, "git", append(s.gitBaseArgsWT(workTree), args...)...)
+	cmd := privateGit(ctx, append(s.gitBaseArgsWT(workTree), args...)...)
 	// Run from the work tree, so a "." pathspec resolves against it, not the
 	// process's own folder. --git-dir is explicit, so git never discovers the
 	// work tree's own .git from here.
@@ -134,7 +134,7 @@ func (s *Space) runGitFull(ctx context.Context, workTree, indexFile string, args
 // It is used for `update-ref --stdin`, which applies several ref updates in one
 // transaction.
 func (s *Space) shadowGitStdin(ctx context.Context, in string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", append(s.gitBaseArgs(), args...)...)
+	cmd := privateGit(ctx, append(s.gitBaseArgs(), args...)...)
 	cmd.Dir = s.Dir
 	cmd.Env = sealedGitEnv()
 	cmd.Stdin = strings.NewReader(in)
@@ -168,7 +168,7 @@ var errGit = errors.New("isolation: private git: command failed")
 // sealedGitEnv is the environment for the private git: every inherited GIT_*
 // variable stripped (an outer GIT_DIR, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY,
 // GIT_AUTHOR_* or GIT_CONFIG_* would otherwise leak in), then the few fixed
-// ones this repo needs.
+// ones this repo needs, and its git program's own (privateGitEnv).
 func sealedGitEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -177,7 +177,7 @@ func sealedGitEnv() []string {
 		}
 		env = append(env, kv)
 	}
-	return append(env,
+	return append(append(env,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ATTR_NOSYSTEM=1",
@@ -186,7 +186,7 @@ func sealedGitEnv() []string {
 		// A real path, never a pathspec: a filename that begins with pathspec
 		// magic (":(top)x") is matched as that path, not interpreted.
 		"GIT_LITERAL_PATHSPECS=1",
-	)
+	), privateGitEnv()...)
 }
 
 // gitBuiltinIgnore are the paths the private repo always leaves out, beside
@@ -1034,6 +1034,8 @@ func (s *Space) pruneUnreachableRefs(ctx context.Context) error {
 	for _, oid := range strings.Fields(string(logOut)) {
 		reachable[oid] = true
 	}
+	var drop []string
+	gone := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(refOut)), "\n") {
 		if line == "" {
 			continue
@@ -1042,6 +1044,15 @@ func (s *Space) pruneUnreachableRefs(ctx context.Context) error {
 		if !ok || reachable[oid] {
 			continue
 		}
+		drop = append(drop, ref)
+		gone[strings.TrimPrefix(ref, "refs/checkpoints/")] = true
+	}
+	// The updates these checkpoints carry go first: a failure there leaves
+	// every checkpoint in place, so a failed discard drops no turn.
+	if err := s.pruneUpdates(ctx, gone); err != nil {
+		return err
+	}
+	for _, ref := range drop {
 		if _, err := s.shadowGit(ctx, "update-ref", "-d", ref); err != nil {
 			return err
 		}

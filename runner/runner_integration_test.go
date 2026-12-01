@@ -30,6 +30,7 @@ import (
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/wall"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -128,6 +129,14 @@ type world struct {
 // A test may set it for its own world, and puts it back.
 var worldSink = func(s *blobs.Store) blobs.Sink { return s }
 
+// worldProbe is the wall probe of newWorld's runner, and worldWalled is told
+// each wall its engine is asked to build. A test may set them for its own
+// world, and puts them back.
+var (
+	worldProbe  = func() wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }
+	worldWalled = func(run.Wall) {}
+)
+
 func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	t.Helper()
 	// With a record, control keeps the turn's events and reads a review's
@@ -147,6 +156,12 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	eng, err := run.New(run.Config{Store: st, BaseURL: "http://127.0.0.1:1", RunGrace: time.Second,
 		Wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 			return run.Launch{Path: self, Env: append(os.Environ(), "RUNNER_FAKE_AGENT=1", "RUNNER_FAKE_LOG="+log)}, nil
+		},
+		// A Copy turn runs in a wall; these tests are about the runner, so the
+		// stand-in runs the agent as it is (run and wall test the wall).
+		Wall: func(w run.Wall, argv []string) ([]string, string, error) {
+			worldWalled(w)
+			return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
 		}})
 	if err != nil {
 		t.Fatal(err)
@@ -190,7 +205,8 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	set := settings.NewFiles(setDir)
 	r, err := Enroll(ctx, Config{Queue: plane.URL, EnrollToken: enrollTok, Name: "test", Capacity: capacity,
 		Engine: eng, Store: st, StopWait: 5 * time.Second, Logf: t.Logf, Workdir: filepath.Join(dir, "worktrees"), Folders: fr,
-		FolderSide: connector.Jobs{Connector: conn}, Lender: conn, Blobs: bs, BlobSink: worldSink(bs), Settings: set})
+		FolderSide: connector.Jobs{Connector: conn}, Lender: conn, Blobs: bs, BlobSink: worldSink(bs), Settings: set,
+		Wall: func(context.Context) wall.Result { return worldProbe() }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1081,5 +1097,80 @@ func TestCommandWaitsForALostAttemptsAgent(t *testing.T) {
 	}
 	if got := w.job(t, cmd.ID); got.State != queue.Finished {
 		t.Fatalf("the command: %s %s %s", got.State, got.Reason, got.Result)
+	}
+}
+
+// A Copy turn's wall is built in the shape the runner's probe named when it
+// allowed the turn: the one reading goes with the turn to the wall's
+// builder, which reads no probe itself (found in review 2026-11-29,
+// t_f7f7177fbdaec80a: the builder read a flag every probe overwrote, so a
+// failed probe during a turn's preparation gave it the open shape).
+func TestCopyTurnsWallIsInTheShapeItsProbeReadingNamed(t *testing.T) {
+	for _, noSockets := range []bool{true, false} {
+		shapes := make(chan bool, 8)
+		defer func(p func() wall.Result, w func(run.Wall)) { worldProbe, worldWalled = p, w }(worldProbe, worldWalled)
+		worldProbe = func() wall.Result {
+			return wall.Result{Version: wall.Version, Levels: wall.Levels, NoSockets: noSockets}
+		}
+		worldWalled = func(w run.Wall) { shapes <- w.NoSockets }
+		w := newWorld(t, 1)
+		src := t.TempDir()
+		write(t, filepath.Join(src, "a.txt"), "v1\n")
+		j := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write b.txt two"})
+		w.release()
+		waitFor(t, "the turn finished", func() bool { return w.job(t, j.ID).Ended != nil })
+		if n := w.job(t, j.ID); n.State != queue.Finished {
+			t.Fatalf("the turn %s: %s", n.State, n.Result)
+		}
+		select {
+		case got := <-shapes:
+			if got != noSockets {
+				t.Errorf("the wall was built with sockets closed %v; the probe that allowed the turn said %v", got, noSockets)
+			}
+		default:
+			t.Error("no wall was built for the Copy turn")
+		}
+	}
+}
+
+// A continuation of a Copy workspace runs in the wall's shape the probe
+// names, even when its spec has no isolate field and control never stamped
+// it for a wall (a job queued by an older build): the runner reads the probe
+// from the workspace answer that makes the turn Copy, never from the stamp
+// alone (found in review 2026-11-29, t_d30bb016c76d34ec).
+func TestUnstampedContinuationRunsInTheClosedWall(t *testing.T) {
+	shapes := make(chan bool, 8)
+	defer func(p func() wall.Result, w func(run.Wall)) { worldProbe, worldWalled = p, w }(worldProbe, worldWalled)
+	worldProbe = func() wall.Result {
+		return wall.Result{Version: wall.Version, Levels: wall.Levels, NoSockets: true}
+	}
+	worldWalled = func(w run.Wall) { shapes <- w.NoSockets }
+	w := newWorld(t, 1)
+	src := t.TempDir()
+	write(t, filepath.Join(src, "a.txt"), "v1\n")
+	first := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write b.txt two"})
+	w.release()
+	waitFor(t, "the first turn finished", func() bool { return w.job(t, first.ID).Ended != nil })
+	if n := w.job(t, first.ID); n.State != queue.Finished {
+		t.Fatalf("the first turn %s: %s", n.State, n.Result)
+	}
+	if got := <-shapes; !got {
+		t.Fatal("the first turn's wall was built with Unix sockets open")
+	}
+	next := w.create(t, queue.Spec{Session: ids.SessionID(first.Session), Harness: "claude", Folder: src, Prompt: "write c.txt three"})
+	if next.Spec.Wall != "" || next.Spec.Isolate {
+		t.Fatalf("the continuation is stamped %q, isolate %v: the test needs one with neither", next.Spec.Wall, next.Spec.Isolate)
+	}
+	waitFor(t, "the continuation finished", func() bool { return w.job(t, next.ID).Ended != nil })
+	if n := w.job(t, next.ID); n.State != queue.Finished {
+		t.Fatalf("the continuation %s: %s", n.State, n.Result)
+	}
+	select {
+	case got := <-shapes:
+		if !got {
+			t.Error("the continuation's wall was built with Unix sockets open; the probe needs them closed")
+		}
+	default:
+		t.Error("the continuation ran with no wall")
 	}
 }

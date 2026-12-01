@@ -35,7 +35,7 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 	}
 	c := &queue.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Isolation: isolation.Available(), Harnesses: harnesses}
 	if walled != nil {
-		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem}
+		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets}
 	}
 	if f := r.cfg.Folders; f != nil {
 		// This machine, and the folders the runner holds on it.
@@ -56,9 +56,32 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 // every harness.ProbeEvery, until ctx ends. Without LookPath it finds no
 // harness; Take still hands it a job on a harness no runner has, whose
 // engine then refuses it with how to install the program.
+//
+// The wall is probed beside the harnesses, on a loop of its own, and each
+// result is sent as it ends. A Copy turn waits for the first wall probe (no
+// runner takes it before one is reported), so neither probe waits for the
+// other: run one after the other, a Copy turn after a runner started waited
+// for every harness's status command too (found 2026-11-30: two
+// cross-process tests timed out under -race).
 func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
-	for {
+	if r.cfg.Wall != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.every(ctx, func() {
+				w := r.cfg.Wall(ctx)
+				if ctx.Err() != nil {
+					return
+				}
+				r.probeMu.Lock()
+				r.walled = &w
+				r.probeMu.Unlock()
+				r.beat(ctx)
+			})
+		}()
+	}
+	r.every(ctx, func() {
 		hs := harness.ProbeAll(ctx, r.cfg.LookPath, r.cfg.Environ)
 		if ctx.Err() != nil {
 			return
@@ -67,18 +90,13 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		r.probed = hs
 		r.probeMu.Unlock()
 		r.beat(ctx)
-		// The wall after the harnesses, so a slow srt never holds back their
-		// report, and sent at once.
-		if r.cfg.Wall != nil {
-			w := r.cfg.Wall(ctx)
-			if ctx.Err() != nil {
-				return
-			}
-			r.probeMu.Lock()
-			r.walled = &w
-			r.probeMu.Unlock()
-			r.beat(ctx)
-		}
+	})
+}
+
+// every runs probe now and every harness.ProbeEvery, until ctx ends.
+func (r *Runner) every(ctx context.Context, probe func()) {
+	for {
+		probe()
 		select {
 		case <-ctx.Done():
 			return
@@ -105,21 +123,28 @@ func (r *Runner) beat(ctx context.Context) {
 	}
 }
 
-// wallRefusal says why this runner cannot run a turn in a wall of the
-// level, or "" when its last wall probe lists the level.
-func (r *Runner) wallRefusal(level string) string {
+// wallReading is one reading of this runner's last wall probe, for one turn
+// that must run in a wall of the level: refusal says why the runner cannot
+// run it, or "" when the probe lists the level, and noSockets is then the
+// shape the turn's wall is built in (wall.Result.NoSockets). The same
+// reading allows the turn and names the shape, and goes with the turn to
+// what builds its wall (run.Request.WallNoSockets): a second reading, taken
+// when the wall was built, could come from a later probe that failed and
+// name the open shape on a machine where only the closed one holds (found
+// in review 2026-11-29, t_f7f7177fbdaec80a).
+func (r *Runner) wallReading(level string) (refusal string, noSockets bool) {
 	r.probeMu.Lock()
 	w := r.walled
 	r.probeMu.Unlock()
 	switch {
 	case w == nil:
-		return "this turn must run in a " + level + " wall, and this runner has not probed for one yet; it probes when it starts"
+		return "this turn must run in a " + level + " wall, and this runner has not probed for one yet; it probes when it starts", false
 	case w.Problem != "":
-		return "this turn must run in a " + level + " wall, and this runner cannot build one: " + w.Problem
+		return "this turn must run in a " + level + " wall, and this runner cannot build one: " + w.Problem, false
 	case !slices.Contains(w.Levels, level):
-		return "this turn must run in a " + level + " wall, and this runner's build cannot put one around a turn: upgrade agentbus on this machine"
+		return "this turn must run in a " + level + " wall, and this runner's build cannot put one around a turn: upgrade agentbus on this machine", false
 	}
-	return ""
+	return "", w.NoSockets
 }
 
 // folderPath is the path of the folder a job names: by reference, from this

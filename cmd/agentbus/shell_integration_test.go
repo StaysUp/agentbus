@@ -34,7 +34,7 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
 		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }),
-		Settings: settings.NewFiles(data), SystemDirs: func() []string { return nil }, Logf: t.Logf})
+		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +83,7 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", RunGrace: time.Second,
 		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, nil),
-		Settings: settings.NewFiles(data), SystemDirs: func() []string { return nil }, Logf: t.Logf})
+		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}

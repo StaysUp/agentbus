@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -147,7 +148,9 @@ func TestTurnAppliedKept(t *testing.T) {
 	e := newOutcomeEnv(t)
 	by := &queue.By{Kind: event.ByAgent, Session: "s_asker", Turn: "t_asker"}
 	links := queue.Links{AppliesTurn: "t_2", AppliesJob: "job_x", AppliesTurns: []string{"t_1", "t_2"}, ApplyBy: by}
-	spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
+	spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2",
+		CheckLeft: []queue.LeftFile{{Path: "b.txt", Hash: "h", Update: "u1"}},
+		Against:   &applied.Against{Update: "u1", Markers: []string{"u1"}, Left: []applied.LeftFile{{Path: "b.txt", Hash: "h", Update: "u1"}}}}
 	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, links); err != nil {
 		t.Fatal(err)
 	}
@@ -165,8 +168,9 @@ func TestTurnAppliedKept(t *testing.T) {
 	}
 	got, err := Applied(e.st, j)
 	// The changesets it went between (0.6.6): the record owns the applied state.
+	// What it was planned against: a successful apply resolves only that.
 	want := &event.Applied{Turns: []string{"t_1", "t_2"}, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo, By: &event.By{Kind: event.ByAgent, Session: "s_asker", Turn: "t_asker"},
-		Result: "refused", Error: "a file in your folder changed", Conflicts: []event.RefusedFile{{Path: "a.txt", Why: "changed since the turn started"}}}
+		Against: j.Spec.Against, Result: "refused", Error: "a file in your folder changed", Conflicts: []event.RefusedFile{{Path: "a.txt", Why: "changed since the turn started"}}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("read back %+v, %v", got, err)
 	}
@@ -255,7 +259,7 @@ func enrollConnector(t *testing.T, srv *httptest.Server) string {
 	t.Helper()
 	var e Enrolled
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "c", Capacity: 2, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Connector: testConnector}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	return e.Token
@@ -607,5 +611,59 @@ func TestSnapshotRouteRetired(t *testing.T) {
 	_, base := e.take(t, queue.KindTurn)
 	if code := send(t, e.srv, e.tok, "POST", base+"/snapshot", AttemptCall{Number: 1}, nil); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
 		t.Fatalf("snapshot: %d, want no route", code)
+	}
+}
+
+// A turn's own update goes into the record with the paths its write left
+// as they were, so the applied state holds them for the next apply (review
+// t_684236f439a9624e P1).
+func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
+	e := newOutcomeEnv(t)
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	j, base := e.take(t, queue.KindTurn)
+	left := []queue.LeftFile{{Path: "a.txt", Hash: "h"}, {Path: "cache"}}
+	res := queue.Result{Session: j.Session, Changeset: "blob1", Changes: &workspace.Changes{Kind: workspace.KindSnapshot, From: "cp1", To: j.Turn},
+		Updates: []queue.UpdateResult{{From: "blobT", To: "blobM", TheirsCheckpoint: "u.theirs", MergedCheckpoint: "u",
+			Unresolved: []string{"a.txt", "cache"}, Left: left}}}
+	// An earlier turn of the workspace, not applied: the update folds it.
+	for _, ev := range []event.Event{{ID: "evt_ts_earlier", Kind: event.TurnStarted, Session: j.Session, Turn: "t_earlier"},
+		{ID: "evt_tc_earlier", Kind: event.TurnChanged, Session: j.Session, Turn: "t_earlier", Changeset: "blob0", Checkpoint: "cp0"}} {
+		if _, err := e.st.AppendOnce(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := json.Marshal(res)
+	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{Number: 1, Status: queue.Finished, Result: b}, nil); code != 200 {
+		t.Fatalf("finish: %d", code)
+	}
+	// The job ended (its first pass is TestTurnUpdateFoldEndsInOnePass).
+	if ended := waitEnded(t, e.q, j.ID); ended.State != queue.Finished {
+		t.Fatalf("the job is %q, want finished", ended.State)
+	}
+	st, err := e.st.Applied(queue.CopyKey(j.Spec.Workspace, j.Session))
+	// Each path the fold keeps names the update that left it.
+	left = []queue.LeftFile{{Path: "a.txt", Hash: "h", Update: "u"}, {Path: "cache", Update: "u"}}
+	if err != nil || !st.Markers || !reflect.DeepEqual(st.Left, left) || st.Update == nil || st.Update.From != "blobT" {
+		t.Fatalf("the applied state: markers %v left %+v update %+v (%v), want %+v", st.Markers, st.Left, st.Update, err, left)
+	}
+	if ev, ok, err := e.st.EventByID(j.Session, j.Turn, turnUpdateID(j, 0)); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
+		t.Fatalf("the update's event: %+v (%v %v), want t_earlier folded", ev.Updated, ok, err)
+	}
+}
+
+// waitEnded waits, up to five seconds, for the finisher to end job id, and
+// answers it as it then is.
+func waitEnded(t *testing.T, q *queue.Queue, id string) queue.Job {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		j, err := q.Get(queue.DefaultTeam, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Ended != nil || time.Now().After(deadline) {
+			return j
+		}
 	}
 }

@@ -19,3 +19,5 @@
 # local, internal-only agent rules (CLAUDE.local.md is a symlink to AGENTS.local.md)
 /AGENTS.local.md
 /CLAUDE.local.md
+# the wall's tools bundles and their downloads, built at release time (tools/pack-tools.sh)
+/build/

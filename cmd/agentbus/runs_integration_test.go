@@ -67,7 +67,8 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 // oldToolDefaults sets, in home's permissions, the two keys whose defaults
 // 0.5.2 changed to what they were before (subagents on, tools off), for a
 // test that pins a child's arguments for something else: the launch golden
-// pins the defaults themselves.
+// pins the defaults themselves. They are rules, so they reach a Sandbox
+// turn only: a Direct or Copy turn runs under no rules.
 func oldToolDefaults(t *testing.T, home string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(home, settings.PolicyFile), []byte("subagents = true\n\n[agent_api]\ntools = false\n"), 0o600); err != nil {
@@ -227,7 +228,7 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 		t.Fatalf("--settings %q, want it to carry the gateway %q", s, base)
 	}
 	// The prompt comes last, after --, so a prompt shaped like a flag stays a prompt.
-	want := "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT --model haiku -- --dangerously-skip-permissions hello"
+	want := "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,ListAgents,SendMessage --model haiku -- --dangerously-skip-permissions hello"
 	if got := argsOf(t, r.Args, id); got != want {
 		t.Fatalf("child args %q, want %q", got, want)
 	}
@@ -363,13 +364,15 @@ func TestRunReadOnlyRetired(t *testing.T) {
 		agent string
 		want  string // with BASE for the session's base URL
 	}{
-		{"claude", "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT -- hi"},
-		{"codex", codexRelayArgs + ` exec --skip-git-repo-check --json --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins -- hi`},
+		{"claude", "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,ListAgents,SendMessage -- hi"},
+		{"codex", codexRelayArgs + ` exec --skip-git-repo-check --json --sandbox workspace-write -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c sandbox_workspace_write.network_access=true --disable apps --disable plugins -- hi`},
 	} {
 		for _, readOnly := range []any{nil, true, false} {
 			report := filepath.Join(t.TempDir(), "report")
 			t.Setenv("AGENTBUS_FAKE_OUT", report)
-			body := map[string]any{"agent": tc.agent, "folder": t.TempDir(), "prompt": "hi"}
+			// Direct: no permission rules reach the harness (rules apply only
+			// in Sandbox), so the tool server is on whatever tool:* says.
+			body := map[string]any{"agent": tc.agent, "folder": t.TempDir(), "isolate": false, "prompt": "hi"}
 			if readOnly != nil {
 				body["read_only"] = readOnly
 			}
@@ -802,7 +805,7 @@ func TestCodexOwnInstructionsLeaveOutTheHint(t *testing.T) {
 // though the workspace's queue row is written only when a turn finishes: the
 // runner reads the prepared kind, not that row. Without that, the first and most
 // important turn would run unsandboxed (agy review evt_3daaa8a056a9d8ec, P1.1).
-func TestFirstCopyTurnIsSandboxed(t *testing.T) {
+func TestFirstCopyTurnIsWalled(t *testing.T) {
 	home := t.TempDir()
 	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
@@ -810,17 +813,18 @@ func TestFirstCopyTurnIsSandboxed(t *testing.T) {
 	report := filepath.Join(t.TempDir(), "report")
 	t.Setenv("AGENTBUS_FAKE_OUT", report)
 	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
-	// No isolate: it defaults true, so this first turn runs in a sandbox copy.
+	// No isolate: it defaults true, so this first turn runs in a copy, inside
+	// AgentBus's wall, with Claude Code's own sandbox off.
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
 	}
 	waitClosed(t, svc.store, out["session"].(string))
 	s := settingsArg(readReport(t, report).Args)
-	if !strings.Contains(s, `"sandbox":`) || !strings.Contains(s, `"allowUnsandboxedCommands":false`) {
-		t.Fatalf("the first Copy turn is not sandboxed: --settings %q", s)
+	if !strings.Contains(s, `"sandbox":{"enabled":false}`) {
+		t.Fatalf("the first Copy turn keeps Claude Code's own sandbox: --settings %q", s)
 	}
-	// A Direct turn (isolate false) is not sandboxed: no sandbox block.
+	// A Direct turn (isolate false) has no wall and no sandbox block.
 	direct := filepath.Join(t.TempDir(), "direct")
 	t.Setenv("AGENTBUS_FAKE_OUT", direct)
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "one"})

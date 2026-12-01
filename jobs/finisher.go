@@ -11,6 +11,7 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
@@ -198,13 +199,37 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 				}
 			}
 		}
+		// A turn's updates fold, at the first, every unapplied turn of the
+		// workspace: its merge holds their work, and the running turn's own
+		// changes from it on are what an apply writes (queue/turnupdate.go).
+		// The folded turns go to the record (keepOutcomes) only: the finish
+		// itself stays the bytes the runner sent, whose hash its Accept
+		// holds, so End takes it as that same finish.
+		toKeep := a.Finish
+		if a.Job.Kind == queue.KindTurn {
+			if res, err := queue.ReadResult(a.Finish.Result); err == nil && len(res.Updates) > 0 && res.Updates[0].Folded == nil {
+				if ws := queue.CopyKey(a.Job.Spec.Workspace, a.Job.Session); ws != "" {
+					head, folded, ferr := q.UpdateFolds(a.Job.Team, ws)
+					if ferr != nil {
+						return errOutcome
+					}
+					if head != "" {
+						folded = append(folded, head)
+					}
+					res.Updates[0].Folded = append([]string{}, folded...)
+					if b, err := json.Marshal(res); err == nil {
+						toKeep.Result = b
+					}
+				}
+			}
+		}
 		// Every run of the turn that control's record saw start ends there
 		// with the attempt, before the job ends, whatever its runner managed
 		// to send (closeOpenRuns).
 		if cerr := closeOpenRuns(rec, a); cerr != nil {
 			return errOutcome
 		}
-		kept, kerr := keepOutcomes(rec, a.Job, a.Finish)
+		kept, kerr := keepOutcomes(rec, a.Job, toKeep)
 		if kerr != nil {
 			return errOutcome
 		}
@@ -226,6 +251,14 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 	// turn.changed above is the job's outcome and still blocks End; turn.ended
 	// is only the reactor trigger.
 	_, _ = recordTurnEnded(rec, a.Job, a.Finish.Result, queue.TurnState(a.Finish.Status), a.Finish.Reason, time.Now().UTC())
+	// An apply that wrote the folder tells the turns running on it in other
+	// workspaces, by a note (queue/turnupdate.go). Best-effort, after End: a
+	// note is news, and a copy left behind still updates between turns.
+	if a.Job.Kind == queue.KindApply && a.Finish.Status == queue.Finished {
+		if res, err := queue.ReadResult(a.Finish.Result); err == nil && res.Apply != nil {
+			_ = q.FolderMoved(a.Job, res.Apply.Files, res.Apply.Count)
+		}
+	}
 	return j, nil
 }
 

@@ -27,8 +27,9 @@ import (
 // A copy that keeps no private git (an overlay on Linux, a git worktree, a
 // copy built from a snapshot) keeps no commit to reset to. A checkpoint taken
 // for a fork (Freeze) also keeps a frozen copy of its files then, in the
-// source's state, and the fork is made from those files, never from the live
-// copy later. A fork of such a copy at a checkpoint no Freeze took holds the
+// source's state, and every fork at that checkpoint is made from those
+// files, never from the live copy later. They stay until the source is closed,
+// and go with the rest of its state. A fork of such a copy at a checkpoint no Freeze took holds the
 // source's files as they are when the fork is made, ignored folders included;
 // the checkpoint must still be one the source holds.
 
@@ -111,7 +112,9 @@ func openFork(r Request) (*Space, error) {
 // with private git takes a checkpoint, which holds its files. A copy without
 // it takes one too, and keeps its files as they are now under name in its
 // state (frozenDir), which the fork is made from: its live files may change
-// before the fork is made. A retry of the same name finds them kept.
+// before the fork is made. A retry of the same name finds them kept. They
+// are a whole copy of the files on a disk with no clonefile or reflinks, kept
+// until s is closed.
 func Freeze(s *Space, name string) (string, error) {
 	if !checkpointName.MatchString(name) || !gitRefSafe(name) {
 		return "", ErrBadName
@@ -156,8 +159,7 @@ func (s *Space) frozenDir(name string) string { return filepath.Join(s.state(), 
 // own.
 func forkAsItIs(r Request, src, s *Space) (*Space, error) {
 	from := src.frozenDir(r.FromCheckpoint)
-	frozen := exists(from)
-	if !frozen {
+	if !exists(from) {
 		b, ok := Get(src.Backend)
 		if !ok {
 			return nil, &Refusal{refusedForkKind}
@@ -195,10 +197,10 @@ func forkAsItIs(r Request, src, s *Space) (*Space, error) {
 		retire(s)
 		return nil, err
 	}
-	// The fork holds them now: the frozen files go (a retry finds the fork).
-	if frozen {
-		os.RemoveAll(from)
-	}
+	// The frozen files stay in src's state while src lives: a second fork
+	// at this checkpoint, or this one made again after a later failure, is
+	// made from them too, never from src's files then (review P2, 2026-11-28).
+	// They go with the rest of src's state when src is closed (retire).
 	return s, nil
 }
 

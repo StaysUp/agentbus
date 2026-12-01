@@ -181,9 +181,9 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		t.Fatalf("first turn text %q: %v", p, err)
 	}
 	// The replies came from an upstream that cannot be reached: no usage, so
-	// the cost is a lower bound.
-	if b := list.Turns[1]; b.CostUSD != 0 || b.CostComplete || b.Usage != nil {
-		t.Errorf("first turn's cost %v complete %v usage %v, want 0, incomplete, null", b.CostUSD, b.CostComplete, b.Usage)
+	// no one knows the cost. It is unknown (null), never $0 (#94).
+	if b := list.Turns[1]; b.CostUSD != nil || b.CostComplete || b.Usage != nil {
+		t.Errorf("first turn's cost known %v complete %v usage %v, want unknown, incomplete, null", b.CostUSD != nil, b.CostComplete, b.Usage)
 	}
 	getJSON(t, svc, tok, turnsPath, &list)
 	if len(list.Turns) != 2 || list.Turns[0].Session != session {

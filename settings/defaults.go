@@ -103,7 +103,7 @@ var upgradeSteps = []upgradeStep{
 	{Key: "edit", Retired: true},
 	// Copy level: the whole-process wall is retired (his call, 2026-11-22), so
 	// [sandbox] mode and [network] contain/allow are retired with it. A Copy
-	// turn is walled per command by the harness's own sandbox; a Direct turn
+	// turn runs in AgentBus's one wall (package wall, 0.6.9); a Direct turn
 	// runs open. An older permissions.toml or stored policy that still holds
 	// these keeps working, with the keys left out.
 	{Key: "sandbox.mode", Retired: true},

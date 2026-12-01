@@ -11,7 +11,7 @@
 [![Latest release](https://img.shields.io/github/v/release/staysup/agentbus)](https://github.com/staysup/agentbus/releases)
 [![CI](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml/badge.svg)](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml)
 
-[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/user-attachments/assets/06bb50b3-1b9a-4656-a2dd-fe836de0a87e) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
+[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/user-attachments/assets/06bb50b3-1b9a-4656-a2dd-fe836de0a87e) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
 
 </div>
 
@@ -25,10 +25,11 @@ every step.
   question, take on a task or check its work. The answer comes back into the same session.
 - **You see every model call**, and what it cost: exactly what each model was sent, piece by piece,
   and what it answered.
-- **Your folder stays as it is.** A Copy session works in its own copy of your folder. The agent's
-  commands write only there. You review the changes, then apply them to your folder or drop them.
-  Several sessions can work on the same code at once. A Direct session works in your folder itself,
-  like your terminal.
+- **Copy protects your code; Sandbox adds your rules.** Sandbox runs in Copy's srt wall with your
+  permission rules on. Copy and Direct apply no rules, so subagents run there. A Copy session works
+  in its own copy of your folder. The agent's own writes reach your folder only when you review the
+  changes and apply them. Several sessions can work on the same code at once. A Direct session
+  works in your folder itself, like your terminal.
 - **Everything stays on your machine.** Your sessions, every model call and reply, and your sign-ins
   and keys are kept in AgentBus's data folder on your machine.
 
@@ -151,39 +152,86 @@ behind it changes. From an empty AgentBus:
 Claude Code's tools are tuned for Claude, so other models may behave differently; give clear steps
 and read what they reply.
 
-## How a session runs: Direct, Copy, Locked
+## How a session runs: Direct, Copy, Sandbox
 
 When you start a session you pick how it runs. The choice is remembered.
 
-- **Copy (default).** The session works in its own copy of your folder. The agent's commands write
-  only inside the copy, plus temporary files. For Claude Code they also write the session's own
-  package and build caches, never your own cache folders, and closing the session removes them.
-  Reads across your disk stay open.
-  The network works as normal. For Claude Code it is a list of hosts, and Docker and other local
-  services need a Direct session; [Limits](#limits) says why. Several sessions can work on the
-  same code without stepping on each other.
-- **Direct.** The session works in your folder itself, like your terminal. Nothing is held back.
-- **Locked.** Copy, plus hidden secrets and no writing to the internet. This comes later; the
-  selector shows it, disabled.
+**Copy protects your code.** Sandbox runs in Copy's srt wall with your permission rules on. Copy
+and Direct apply no rules, so subagents run there. A Codex Sandbox turn whose rules forbid edits is
+refused at its start.
 
-A Copy session brings your setup in read only, leaving out the agents' own login files so Connect's
-sign-in is used.
+| | Direct | Copy (default) | Sandbox |
+|---|---|---|---|
+| Works in | your folder | its own copy | its own copy |
+| Wall around the agent | none | srt | srt |
+| Writes | anywhere | anywhere except your project folders and AgentBus's data folder | as Copy |
+| Network | open | open | open, as Copy |
+| Docker, ssh-agent | open | open | open, as Copy |
+| Home | yours | yours, with your setup | as Copy |
+| Secrets | readable | readable | readable, as Copy |
+| Permission rules | none | none | all of them |
+| The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) | as Copy |
+
+- **Direct.** The session works in your folder itself, like your terminal. There is no wall and
+  there are no rules.
+- **Copy (default).** The session works in its own copy of your folder. Copy protects your code:
+  the agent's own writes reach your folder only through Review and Apply. Docker is open, so a
+  container can still write your folder; [Known limits](#known-limits) says how. The whole agent runs inside one wall that AgentBus
+  builds with srt, the same for every agent: its commands, hooks, MCP servers and file tools. The
+  wall refuses writes to your project folders and to AgentBus's data folder. Anywhere else can be
+  written, so Copy does not protect your machine. Package and build caches go to the session's own
+  folder by default, and closing the session removes them. Reads stay open. The network, Docker
+  and ssh-agent work as normal. Copy has no permission rules, so nothing waits for you. A runner
+  needs srt for Copy. The release tarball and Homebrew bring AgentBus's own tools, pinned, in
+  `libexec/agentbus-tools` beside `agentbus`: srt and the Node.js it runs on, the git a copy keeps
+  its checkpoints with, and on Linux bwrap, socat and ripgrep. You install none of them. On Linux
+  they need glibc; on musl (Alpine) Copy is refused. The shipped git needs glibc 2.34 or later;
+  on an older system (Debian 11, Ubuntu 20.04, RHEL 8) the runner uses the git on PATH. A source build or `go install` still needs
+  srt on PATH, on Node.js 22.12 or later (and on Linux bwrap, socat and ripgrep), until it fetches
+  the tools itself.
+  Several sessions can work on the same code without stepping on each other.
+- **Sandbox.** Copy, with your permission rules on. It runs in the same srt wall as Copy, so it
+  writes, reads and reaches the network as Copy does. Allow, Ask and Forbid in Settings decide every
+  command and tool the agent asks for, so a call can wait for you or be refused (see
+  [Settings](#settings)). The default Forbid on `tool:subagent` applies here only. Each agent's own
+  permission checks stay on. A Codex Sandbox turn whose rules forbid edits is refused at its start,
+  since Codex's only edit check is its own sandbox, which cannot start inside the wall. A runner
+  needs srt for Sandbox, as for Copy. Through the API it is `"mode":"sandbox"` on
+  `POST /api/v0/workspaces`. Still to come in Sandbox: hidden secrets, a home of its own, a
+  network allow-list, Docker and ssh-agent closed, and git push held until Apply.
+
+A Copy or Sandbox session brings your setup in read only, leaving out the agents' own login files
+so Connect's sign-in is used.
+
+### What each agent gets
+
+<!-- CHECK before release: cells that read "check" need a live run (the coordinator confirms them). -->
+| | Claude Code | Codex | OpenCode | Antigravity (agy) | Shell |
+|---|---|---|---|---|---|
+| Sign-in | Claude subscription, or an Anthropic API key | ChatGPT sign-in, or an OpenAI API key | OpenRouter or xAI key (its own sign-in: not yet) | a Gemini API key; its Google sign-in does not work yet on macOS (kept in the Keychain) | none: it runs no model |
+| Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, but not measured live: agy cannot sign in on macOS yet | yes, in a fork of the asker's copy |
+| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell forbid rules are refused, since the gateway cannot read Gemini's format | command rules |
+| Every model call recorded | yes | yes | yes | check | no model calls |
+| AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | not needed |
+| A note reaches a running turn | yes | yes | yes | at the next turn's start | no |
+| Can ask other agents, review, run_command | yes | yes | yes | yes | no |
 
 ### Review, apply, discard
 
-A Copy session's **workspace** holds its copy, and its file changes are held for you. Open the
+A Copy or Sandbox session's **workspace** holds its copy, and its file changes are held for you. Open the
 session, read what each turn changed, and ask another model to check it with **Review**, right next
 to Apply. Then **Apply** writes the changes into your folder, or **Discard** drops the copy. What a
 turn's commands did outside the copy is shown in the turn view; it is not undone.
 
 ## Settings
 
-Settings apply to every session, from the next turn. Change them on the cockpit's Settings page, or
+Settings apply from the next turn: the rules on the Sandbox tab to Sandbox sessions only, the rest to
+every session. Change them on the cockpit's Settings page, or
 through the API (`/api/v0/settings/permissions` and `/api/v0/settings/instructions`; the keys and
 their defaults are in `/docs`, under Settings).
 
-- **Permissions:** whether an agent may apply its own changes (off by default; you always may), then
-  rules by name, over **Commands** and **Tools**. **Allow** runs without asking, **Ask** holds the
+- **Sandbox** (the cockpit's tab; `permissions` in the API): whether an agent may apply its own changes (off by default; you always may), then
+  rules by name, over **Commands** and **Tools**, which apply in Sandbox sessions only. **Allow** runs without asking, **Ask** holds the
   call, and **Forbid** never runs it. By default Allow holds `*` (every command) and `tool:*` (every
   tool) and Forbid holds `tool:subagent`, so everything runs except starting subagents; narrow the
   lists to hold or refuse what you choose. A command or tool on none of the lists is held for a
@@ -191,15 +239,17 @@ their defaults are in `/docs`, under Settings).
   like any other. On **Ask** the call is held for up to 60 seconds while a card above the message box
   waits for you: **Allow once** runs it in the same turn, **Always allow** runs it and allows it from
   then on, and **Refuse** or no answer in time returns a plain refusal. Forbid wins over Ask, Ask over
-  Allow. Agents reach the record, and apply and stop a turn, through `agentbus-api`.
+  Allow. These rules apply in Sandbox sessions; Direct and Copy have none. Agents reach the
+  record, and apply and stop a turn, through `agentbus-api`.
 - **Config:** files from your home copied into each session's home at each turn: your
   settings, skills, MCP servers and logins. **Use my config** fills the list. Sign-ins are never
   copied.
 - **Limits:** how much work one message may cause: how deep agents may ask each other, how many
   turns, and the cost; and how many turns agents start may run at once (see [Limits](#limits)).
 
-Whether a session runs Direct, Copy or Locked is a per-session choice in **New Session**, not a
-global setting; see [How a session runs](#how-a-session-runs-direct-copy-locked). A Copy's folder is
+Whether a session runs Direct, Copy or Sandbox is a per-session choice in **New Session**, not a
+global setting; see [How a session runs](#how-a-session-runs-direct-copy-sandbox). The permission
+rules apply in Sandbox sessions only; Direct and Copy sessions have none. A Copy's folder is
 cloned copy-on-write where the disk supports it, so a big `node_modules` costs nothing to copy.
 
 ## Limits
@@ -222,42 +272,61 @@ with `agentbus runner -capacity N`.
 
 ## Known limits
 
-- Ask works for plain commands such as `git push origin main`. A Claude Code command chained with `;`
+- Ask, in a Sandbox session, works for plain commands such as `git push origin main`. A Claude Code command chained with `;`
   or `&&`, or started with environment variables, is checked by Claude Code's own rules too, which
   can block it even after you allow it. AgentBus runs every command and tool call through one rules
   list, by name; the vendor's own rules still apply on top.
-- A Copy session walls each command, not the whole agent, through the vendor's own per-command
-  sandbox. On Ubuntu 24.04 and later, AppArmor allows user namespaces only to a program with a
-  profile, so that wall needs one. The install script offers it when it installs into a
-  folder only root can change: `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`.
-  The profile is `packaging/apparmor/agentbus`, also in each release archive. AgentBus says what is
-  missing. The fallback is `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which turns
-  the rule off for every program, so the profile is the better choice.
+- On Ubuntu 24.04 and later, AppArmor allows user namespaces only to a program with a profile, so
+  the Copy wall needs one. Without it, Copy makes a full copy of the folder for each session, the
+  slow path, and `agentbus up` says so in one line with the command that lifts it. The install
+  script offers the profile when it installs into a folder only root can change:
+  `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`.
+  The profile is `packaging/apparmor/agentbus`, also in each release archive. The fallback is
+  `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which turns the rule off for every
+  program, so the profile is the better choice.
 - **Copy does not hide your secrets.** Reads across your disk stay open, so `~/.aws`, `~/.ssh` and
   git credentials work as in your terminal, and a `.env` in a folder you read is visible. Only the
-  agents' own login files are hidden, so Connect's sign-in is used. Hiding secrets comes with
-  **Locked**, later.
-- **Claude Code's Copy network is an allow-list, not fully open.** Its sandbox engine has no open
-  setting and refuses `*`. AgentBus allows the gateway, localhost, GitHub (`gh` included), the
-  package registries (npm, Yarn, PyPI, Go, crates). A command that calls any other host is refused.
-  Go tools such as `gh` verify TLS as in your terminal.
-- **Docker does not work in a Claude Code Copy session.** Use a Direct session for it. A Docker bind
-  mount would let a command write outside the copy, so the copy allows no local sockets: Docker's,
-  Lima's and ssh-agent's are closed too. `limactl start` also writes under `~/.lima`, outside the
-  copy.
-- **A Claude Code Copy session's caches start empty.** Go, pip, uv, npm and Homebrew keep their caches in the
-  session's own folder, so its first build or install downloads and compiles again. Go's module
-  cache (`~/go/pkg/mod`) is read as it is and not written. On a Mac the Keychain's own files and
-  the per-user temporary folder under `/var/folders` stay writable: `gh` and `mktemp` need them.
-- Socket grants in your own managed or MDM settings, and socket paths in your user settings, still
-  apply in a Copy session. This closes in 0.6.8.
-- Codex's Copy network is truly open. Antigravity and OpenCode have no command sandbox of their own
-  yet, and the gateway's check on file edits outside the copy reads Claude Code's calls only. So in
-  a Copy session their commands and file edits can write outside the copy.
+  agents' own login files are hidden, so Connect's sign-in is used. Sandbox reads what Copy reads.
+- **Copy can write outside the copy.** The wall keeps your project folders and AgentBus's data
+  folder from being written, and srt keeps `.git/hooks`, `.git/config` and shell rc files in the
+  copy from being written. Your home, your cache folders and `/tmp` can be written, and a program
+  placed there runs later outside any wall. That includes a Node.js and srt found on PATH, which
+  then build every later wall. The ones in `libexec/agentbus-tools` cannot be written from inside
+  the wall. Sandbox's wall is the same as Copy's. A command an agent hands to AgentBus (`run_command`) runs in a copy
+  made from the session's, inside the same kind of wall.
+- **Some turns can still add files to the data folder.** New copies go to a folder beside it
+  (`~/.local/share/agentbus-copies`), so the wall refuses every write to the data folder. Two kinds
+  of turn still write inside it: one in a copy opened before 0.6.9, which stays where it is until it
+  is closed, and one in a session home of its own (on a runner that holds no secrets). Such a turn
+  can make new files next to the folders it writes. Existing files stay protected.
+- **A folder you add is protected from the next turn on.** A Copy turn already running keeps the
+  list of folders it started with, so it can still write a folder added after it started.
+- **Another session's copy made while a turn runs is not protected from that turn.** A Copy turn
+  keeps the list of copies it started with. A copy's changes still reach your folder only through
+  that session's review and Apply. Sandbox's wall is the same as Copy's.
+- **A folder whose path holds `*`, `?`, `[` or `]` stops Copy turns on that machine.** srt reads
+  such a path as a pattern, which would not cover the folder, so the wall refuses to start while
+  the folder is registered.
+- **Docker in Copy and Sandbox can write your folder.** Docker and ssh-agent are open in Copy by
+  design, and Sandbox's wall is the same. A turn can ask Docker to mount your project folder into a
+  container and write to it there. That change reaches your folder without Review or Apply. In
+  Sandbox, a Forbid rule on `docker` refuses the command; use a Direct session for Docker work you
+  watch yourself. On Linux with bubblewrap older than 0.8, the runner closes Docker in Copy (the
+  next entry).
+- **On Linux with bubblewrap older than 0.8, Docker and ssh-agent are closed in Copy.** On Linux the
+  wall is bubblewrap's user namespaces and srt's seccomp filter. With Unix sockets open srt leaves
+  that filter out, and an older or setuid bubblewrap cannot stop a command from making a user
+  namespace of its own and undoing the wall. The runner tests this when it starts. Where a
+  namespace can be made, it closes Unix sockets in its Copy walls, and says so when it starts and
+  in `GET /api/v0/runners`. Where that does not hold either, it runs no Copy turn. macOS is not
+  affected.
+- **Copy reaches services on your machine.** Loopback is open, so a program already running
+  outside the wall (Docker, an OpenCode or other agent service) does what a turn asks of it. An
+  OpenCode turn runs its own server inside the wall and never attaches to one already running.
 - On ext4 a copy is a full copy. A clone (APFS) or a reflink (xfs, btrfs) is used where the disk can
   make one.
 - AgentBus has no file tools of its own: an agent reaches files through its CLI's built-in tools,
-  and the gateway refuses a file edit outside the copy with a plain reason.
+  which in a Copy or Sandbox session run inside the wall.
 - MCP servers in your config load on every turn, reviews included. On a Mac, a server that
   signs in with OAuth keeps its token in the Keychain, and macOS asks to let the session read it;
   deny it to keep that server off. What a server does is outside AgentBus's record.
@@ -278,6 +347,47 @@ with `agentbus runner -capacity N`.
   you, and it cannot turn off its own subagents. AgentBus writes the session home's
   `~/.gemini/settings.json` to select the API key, so leave that file out of Home files for it. In
   a folder that holds AgentBus's data folder it runs without edits.
+
+## Launch check
+
+`tools/launch-check.sh` installs AgentBus as a person would, starts `agentbus up`, and drives a
+first session through the public API: a Copy turn, a Sandbox turn under a rule that forbids
+edits, a review of the Copy turn by a second agent, and an Apply. It prints one PASS or FAIL line
+per step and exits 0 only when every step passed.
+
+```sh
+sh tools/launch-check.sh            # install.sh, from the latest GitHub release
+sh tools/launch-check.sh --brew     # Homebrew (staysup/tap), on macOS
+sh tools/launch-check.sh --vm       # the same, inside the running Lima VM agentbus-dev
+sh tools/launch-check.sh --real     # real agents: claude on your Claude subscription
+```
+
+Set `AGENTBUS_VERSION=0.6.10` (say) and the install step fails unless that build is the one
+installed, by install.sh or by Homebrew.
+
+It works in a scratch folder of its own: the install (install.sh's), its own `AGENTBUS_HOME`, the
+project and the logs. Your data folder is never read. It stops what it started and fails the
+`stop` step if any of it still runs. When every step passed it removes the scratch folder (keep it
+with `--keep`); after a FAIL it keeps it and prints where. Homebrew's install stays installed.
+
+Without `--real`, a fake `claude` stands in. It runs no model and needs no sign-in: it writes the
+file its prompt names only when the flags AgentBus gave it let Claude Code edit. So the Sandbox
+step checks what AgentBus tells the agent, and `--real` checks what Claude Code then does. With
+`--real` the check connects your Claude subscription to its own data folder through the API: it
+prints a link and asks for the code.
+
+A run that ends early stops the turn it was waiting on before it stops `agentbus up`.
+
+To check a local build with install.sh, put a release tarball and its `checksums.txt` in a folder
+and point install.sh at it:
+
+```sh
+AGENTBUS_INSTALL_SH=$PWD/install.sh AGENTBUS_RELEASE_URL=file:///tmp/dist \
+  AGENTBUS_VERSION=0.6.10-local sh tools/launch-check.sh
+```
+
+Copy and Sandbox need srt's wall, which cannot start inside another wall: run the check from your
+own terminal, not from an agent's Copy or Sandbox turn.
 
 ## Docs
 

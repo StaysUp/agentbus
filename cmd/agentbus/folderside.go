@@ -64,8 +64,9 @@ func folderSide(home string, fr *folders.Registry, store *blobs.Store) *connecto
 	// started in another's copy) is mounted again before it is read or
 	// written: after a restart the copy's mount is gone.
 	c.Prepare = func(path string) error {
-		for _, dir := range []string{copiesDir, oldCopiesDir} {
-			if s, err := isolation.Load(filepath.Join(home, dir), path); err == nil {
+		workdir, old := copyDirs(home)
+		for _, dir := range append([]string{workdir}, old...) {
+			if s, err := isolation.Load(dir, path); err == nil {
 				return isolation.Remount(s)
 			}
 		}

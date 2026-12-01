@@ -248,7 +248,7 @@ func (w *gitWork) args(sd, work, excludes string) []string {
 
 // git runs git through the scratch folder sd over work, reading index.
 func (w *gitWork) git(ctx context.Context, sd, work, index string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "git", append(w.args(sd, work, "/dev/null"), args...)...)
+	cmd := privateGit(ctx, append(w.args(sd, work, "/dev/null"), args...)...)
 	cmd.Dir = work
 	cmd.Env = append(sealedGitEnv(), "GIT_INDEX_FILE="+index)
 	return cmd.Output()
@@ -294,7 +294,7 @@ func (w *gitWork) matching(ctx context.Context, sd string, rules, paths []string
 	if err := os.Mkdir(empty, 0o700); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "git", append(w.args(sd, empty, file), "check-ignore", "--no-index", "-v", "-z", "--stdin")...)
+	cmd := privateGit(ctx, append(w.args(sd, empty, file), "check-ignore", "--no-index", "-v", "-z", "--stdin")...)
 	cmd.Dir = empty
 	env := sealedGitEnv()
 	for i, kv := range env {

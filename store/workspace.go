@@ -28,7 +28,11 @@ type Workspace struct {
 	Folder    string `json:"folder,omitempty" doc:"The person's folder the workspace runs in."`
 	FolderRef string `json:"folder_ref,omitempty" doc:"The folder's reference (fld_ and 16 hex digits), as its connector issued it."`
 	Machine   string `json:"machine,omitempty" doc:"The connector that owns the folder (con_ and 16 hex digits). Absent for this service's own machine."`
-	Sandbox   bool   `json:"sandbox" doc:"The mode: true for a copy behind a wall, false for the person's real folder."`
+	Sandbox   bool   `json:"sandbox" doc:"True for a copy behind a wall (mode copy or sandbox), false for the person's real folder (mode direct). Kept for clients from before mode."`
+	// Mode is the workspace's mode, one of ModeDirect, ModeCopy and
+	// ModeSandbox, from its workspace.created: Sandbox false is direct, and
+	// a copy is sandbox when the event's mode says so, else copy.
+	Mode string `json:"mode" doc:"The mode. direct: turns run in the person's folder as it is, with no wall and no permission rules. copy: turns run in a copy behind the Copy wall, with no permission rules; their changes reach the folder only by an apply. sandbox: as copy, and its turns run under the permission rules (allow, ask, forbid, the tool rules), in the Sandbox wall."`
 	// Folders are the workspace's folders, in order: one for a workspace made
 	// with one folder (also in Folder and FolderRef, as before), several for
 	// one made with several (Folder and FolderRef then empty, so nothing reads
@@ -65,6 +69,24 @@ type WorkspaceFolder struct {
 	FolderRef string         `json:"folder_ref,omitempty" doc:"The folder's reference (fld_ and 16 hex digits)."`
 }
 
+// A workspace's modes (Workspace.Mode).
+const (
+	ModeDirect  = "direct"
+	ModeCopy    = "copy"
+	ModeSandbox = "sandbox"
+)
+
+// modeOf is a workspace's mode from its workspace.created's sandbox and mode.
+func modeOf(sandbox bool, mode string) string {
+	switch {
+	case !sandbox:
+		return ModeDirect
+	case mode == ModeSandbox:
+		return ModeSandbox
+	}
+	return ModeCopy
+}
+
 // ErrNoWorkspace means no workspace.created names the id.
 var ErrNoWorkspace = errors.New("store: no such workspace")
 
@@ -78,14 +100,14 @@ const resolvedWorkspace = `COALESCE(NULLIF(json_extract(ts.data, '$.workspace'),
 // workspace.created names it.
 func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err error) {
 	w.ID = string(id)
-	var folder, ref, machine, list, from sql.NullString
+	var folder, ref, machine, list, from, mode sql.NullString
 	var sandbox int
 	var created int64
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.folder'), json_extract(data, '$.folder_ref'),
 			json_extract(data, '$.machine'), COALESCE(json_extract(data, '$.sandbox'), 0), time,
-			json_extract(data, '$.folders'), json_extract(data, '$.made_from')
+			json_extract(data, '$.folders'), json_extract(data, '$.made_from'), json_extract(data, '$.mode')
 		FROM events WHERE kind = ? AND json_extract(data, '$.workspace') = ? ORDER BY seq LIMIT 1`,
-		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from)
+		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from, &mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
@@ -114,6 +136,7 @@ func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err erro
 		w.From = &f
 	}
 	w.Sandbox = sandbox != 0
+	w.Mode = modeOf(w.Sandbox, mode.String)
 	w.Created = time.Unix(0, created).UTC()
 	if err := s.workspaceState(&w); err != nil {
 		return w, false, err

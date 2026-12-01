@@ -7,7 +7,7 @@ import (
 )
 
 // Sink puts the cost on every model.responded, then passes every event on to
-// Next. It is safe for concurrent use when Next is.
+// Next. A cost no one knows (event.KnownCost) is left absent, never $0. It is safe for concurrent use when Next is.
 type Sink struct {
 	Table *Table
 	Next  event.Sink
@@ -19,8 +19,7 @@ func (s Sink) Emit(e event.Event) {
 		complete := false
 		if e.Usage != nil {
 			r := s.Table.Event(e)
-			usd := r.USD
-			e.CostUSD = &usd
+			e.CostUSD = event.KnownCost(r.USD, r.Complete)
 			complete = r.Complete
 		}
 		e.CostComplete = &complete

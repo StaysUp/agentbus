@@ -309,15 +309,15 @@ var Kinds = []KindInfo{
 	{SettingsChanged, "The settings changed, through the API or by the one-time import of the settings files: setting is permissions, instructions or agents; keys names what changed (a policy key such as limits.max_depth, text for the instructions, an agent id or id.field such as a_1234.model); settings_version is the settings version the change made. On an import, file is the file the setting came from. A build that changed a default writes the old value into the person's policy on its first start: a change of permissions with no file, whose keys are those defaults. Names only: never a value, so never a secret. The change and this event are stored together: the settings database keeps the event until the record has it. No session.", []string{"setting", "settings_version"}},
 	{TurnChanged, "What the turn changed in its session's copy, from its start to its end. Stored by control once it accepts the turn's end, at most once per turn: changes holds the changed files (path, change, size, sha256 at the end, sha256_before at the start) and, for small text files, each one's unified diff (at most 1 MiB for the whole turn; diffs_cut says some were left out) and content. A binary file has its path, size and hashes only. The file list can be cut: truncated says it is not complete, because files were left out (past 1,000, or when the whole was too large to send; count still counts them) or because the copy held more files than a checkpoint keeps (then count misses some too). GET /api/v0/turns/{id}/changes lists it, and /diff summarises it. Absent for a turn that ran in no folder; for a turn in a direct workspace (sandbox false), whose changes went straight into the person's folder and AgentBus keeps no record of them; and for turns from before 0.5, whose changes are in their job. A direct turn from before 0.6.5 may still have one. From 0.6.6 changeset and checkpoint name what an apply up to the turn writes; changes is absent when the turn's end sent no file list.", []string{"session", "turn"}},
 	{TurnApplied, "An apply of the session's turns to the person's folder ended (POST /api/v0/turns/{id}/apply): turn is the turn asked for, and applied holds every turn whose changes it carried, who asked (by: the person or an agent, never a token), the result (applied, refused or failed), the files written or removed, and on a refusal the files that refused it, each with why. Stored once per apply. Pre-workspace records only; the workspace reader reads it as an apply of the turn's workspace. Show a refusal as a warning.", []string{"session", "turn", "applied"}},
-	{WorkspaceCreated, "A workspace was created, before any turn of it ran: workspace is its id, folder_ref (and folder on a local agentbus up) the folder it runs in, machine the connector that owns the folder, and sandbox the mode (true for a copy behind a wall, false for the person's real folder; always present). It is the single source of the workspace's folder, machine and mode. Stored once per workspace, keyed on the event id wc_<workspace>.", []string{"workspace", "sandbox"}},
+	{WorkspaceCreated, "A workspace was created, before any turn of it ran: workspace is its id, folder_ref (and folder on a local agentbus up) the folder it runs in, machine the connector that owns the folder, and sandbox whether it works in a copy behind a wall (true) or in the person's real folder (false; always present); mode sandbox marks a Sandbox workspace, a copy whose turns run under the permission rules. It is the single source of the workspace's folder, machine and mode. Stored once per workspace, keyed on the event id wc_<workspace>.", []string{"workspace", "sandbox"}},
 	{WorkspaceApplied, "An apply of a workspace's changes to the person's folder ended (POST /api/v0/workspaces/{id}/apply): workspace and session name it, turn is the turn applied up to, and applied holds every turn whose changes it carried, the from and to changesets, who asked (by: the person or an agent, never a token), the result (applied, refused or failed), the files written or removed, and on a refusal the files that refused it, each with why. Stored once per apply. Show a refusal as a warning.", []string{"workspace", "applied"}},
 	{WorkspaceDiscarded, "The unapplied changes of a sandbox workspace were dropped (POST /api/v0/workspaces/{id}/discard): workspace and session name it, and discarded holds the changeset it was reset to (the last applied one, or base when never applied), the turns whose file changes were dropped, and who asked. The conversation stays in the record. Stored once per discard.", []string{"workspace", "discarded"}},
 	{FolderRegistered, "A folder a person typed was checked and registered on its machine's runner (POST /api/v0/workspaces with folder): folder_ref is the reference its machine issued, and machine the connector that holds it. The path is not carried; it is kept off control's disk. No session. Stored once per folder reference and machine, as the folder is first registered, so a folder becoming known is in the record and not only in the folder listing (GET /api/v0/folders).", []string{"folder_ref", "machine"}},
-	{WorkspaceUpdated, "The person's folder as it is now was merged into a sandbox workspace's copy (POST /api/v0/workspaces/{id}/update), so the session's work sits on top of it and the next Apply writes only that work: workspace and session name it, and updated holds the result (updated, merged or conflict), on a clean update or a merge the new baseline changeset (from, the folder now) and the merged changeset (to) with the folded turns, on a merge the files left with conflict markers (unresolved), on a conflict the files that conflicted, and who asked. Nothing is written to the folder; the copy's private git does the three-way merge. Stored once per update.", []string{"workspace", "updated"}},
+	{WorkspaceUpdated, "The person's folder as it is now was merged into a sandbox workspace's copy (POST /api/v0/workspaces/{id}/update), so the session's work sits on top of it and the next Apply writes only that work: workspace and session name it, and updated holds the result (updated, merged or conflict), on a clean update or a merge the new baseline changeset (from, the folder now) and the merged changeset (to) with the folded turns, on a merge the files left with conflict markers (unresolved), on a conflict the files that conflicted, and who asked. Nothing is written to the folder; the copy's private git does the three-way merge. Stored once per update. A running turn's own update (POST /api/v0/updates, the update_files tool) is stored the same way, once per merge, when its turn ends, before the turn's turn.changed: it names the turn, and by says kind turn.", []string{"workspace", "updated"}},
 	{WorkspaceSnapshot, "The applied state of a workspace whose record was written before 0.6.6, when its outcome events did not yet carry all of it: workspace names it, and snapshot holds its appliable turns with their changesets and checkpoints, how far a successful apply went and what it wrote, the update in force and whether a merge left conflict markers. Written once, when control starts, from what control held then. It stands for every turn.changed, apply, discard and update of the workspace before it; later ones add to it.", []string{"workspace", "snapshot"}},
 	{TurnEnded, "A turn job ended, whatever its outcome: control writes it once per turn job for every ended turn (finished, failed, stopped, cancelled or its runner lost), so a reactor (a delivery) learns a turn ended from the record, not from the scheduler's job table. It is keyed on the turn and carries no session -- a reactor trigger, not part of a session's event stream. state is how it ended and error says why. The changes and the reply are not here: those are turn.changed and the job's result.", []string{"turn", "state"}},
 	{DeliveryRefused, "An on did not deliver a result to session, and never will: error says why, such as a cap on asked work reached (a delivered turn counts as work the on's maker asked for, in its request tree). origin (kind result) names the work whose result it was: its session and turn. Control writes it once per on and result. Show it as a warning.", []string{"session", "error"}},
-	{CommandEnded, "A command an agent handed to AgentBus ended (POST /api/v0/commands, the run_command tool), whatever its outcome: finished, failed (a non-zero exit, its time limit, or its runner lost) or stopped. Control writes it once per command, after the command's job has ended. turn is the command's id (c_...), the key its delivery on watches, and origin the turn that asked for it. command holds the line, exit_code, output (the end of stdout and stderr together, at most 16 KiB), output_bytes (all it wrote), timed_out and duration_ms; state is how it ended and error says why. No session: the asking session gets the result as a later turn.", []string{"turn", "state", "command"}},
+	{CommandEnded, "A command an agent handed to AgentBus through POST /api/v0/commands ended (the route is removed; run_command now runs a turn of the agent shell, whose end is a turn.completed), whatever its outcome: finished, failed (a non-zero exit, its time limit, or its runner lost) or stopped. Control writes it once per command, after the command's job has ended. turn is the command's id (c_...), the key its delivery on watches, and origin the turn that asked for it. command holds the line, exit_code, output (the end of stdout and stderr together, at most 16 KiB), output_bytes (all it wrote), timed_out and duration_ms; state is how it ended and error says why. No session: the asking session gets the result as a later turn.", []string{"turn", "state", "command"}},
 	{ChangesPreviewed, "What applying a workspace's changes to the person's folder would do now, the dry run of POST /api/v0/workspaces/{id}/apply computed on the folder's machine, nothing written: previewed holds the files it would write or remove (with diffs), the conflicts it would refuse, the turn it would apply up to and the turns it would carry. workspace names the workspace it is of (its session field is empty, so it never enters the session namespace). Stored so GET /api/v0/workspaces/{id}/changes serves and pages it from the record, as of this event's time; a new one is stored when a preview runs again (the workspace changed, or a fresh one was asked for). The file list can be cut (truncated) when too many to send; count still counts them all.", []string{"workspace", "previewed"}},
 	{PlanUsage, "How much of a subscription's plan is used in one of its windows, as the vendor said in the headers of a model reply that carried control's credential for that subscription: plan holds the subscription (the harness, such as claude), the connect its credential came from, the window, its length in minutes, the percent used, when it resets and the vendor's status word. " +
 		"exchange names the call it was read from. Stored when the reading changes, and again every 10 minutes at most while calls keep it the same. " +
@@ -439,9 +439,9 @@ type Event struct {
 	// an exchange starts no turn and has no turn id. A cockpit may hide it.
 	Probe bool `json:"probe,omitempty" doc:"The harness's own check, not a person's request. No turn. A cockpit may hide it."`
 	// CostUSD and CostComplete, only on model.responded. CostUSD is nil when
-	// the call had no usage. CostComplete false means CostUSD is a lower
-	// bound, or absent.
-	CostUSD      *float64 `json:"cost_usd,omitempty" doc:"On model.responded: the call's cost from the built-in price table. Absent without usage."`
+	// the cost is unknown (KnownCost): no usage, or nothing in the call had a
+	// price. CostComplete false means CostUSD is a lower bound, or absent.
+	CostUSD      *float64 `json:"cost_usd,omitempty" doc:"On model.responded: the call's cost from the built-in price table. Absent when it is unknown: the reply had no usage, or nothing in it has a price (a model the table does not hold). Never 0 for an unknown cost."`
 	CostComplete *bool    `json:"cost_complete,omitempty" doc:"On model.responded: false means cost_usd is a lower bound, or absent."`
 
 	ToolID     string          `json:"tool_id,omitempty" doc:"Match a tool.completed to its tool.requested by this, never by turn."`
@@ -529,7 +529,13 @@ type Event struct {
 	// kind that carries no mode at all.
 	Workspace string `json:"workspace,omitempty" doc:"On workspace.created, workspace.applied, workspace.discarded, workspace.updated, workspace.closed, workspace.failed and turn.started: the workspace the turn ran in (ws_ and 16 hex digits)."`
 	Machine   string `json:"machine,omitempty" doc:"On workspace.created and folder.registered: the connector that owns the folder (con_ and 16 hex digits). Absent when no connector owns the folder, as for hook or gateway traffic."`
-	Sandbox   *bool  `json:"sandbox,omitempty" doc:"On workspace.created: the workspace's mode, true for a copy behind a wall and false for the person's real folder. Always present on workspace.created; absent on every other kind."`
+	Sandbox   *bool  `json:"sandbox,omitempty" doc:"On workspace.created: true for a workspace that works in a copy behind a wall (Copy mode, or Sandbox mode with mode sandbox) and false for the person's real folder (Direct). Always present on workspace.created; absent on every other kind."`
+	// Mode, only on workspace.created, and only ModeSandbox: the workspace
+	// is a Sandbox one, a copy behind a wall whose turns run under the
+	// person's permission rules. Absent for Copy and Direct, which Sandbox
+	// (true, false) tells apart, so every workspace.created written before
+	// Sandbox mode reads as it always did.
+	Mode string `json:"mode,omitempty" doc:"On workspace.created: sandbox for a Sandbox workspace, a copy behind a wall whose turns run under the permission rules. Absent for a Copy workspace (sandbox true, no rules) and a Direct one (sandbox false)."`
 	// Folders, only on workspace.created of a workspace with several folders:
 	// each folder, in order, with its name. Folder and FolderRef are then
 	// empty, so no reader takes one folder for the whole workspace. A
@@ -621,11 +627,14 @@ type Event struct {
 	Unkept []string `json:"unkept,omitempty" doc:"On a run's turn.started: the settings this turn's agent has no way to keep, so it ran without them, each in one plain sentence, such as agy's subagents. Show it as a quiet warning. Absent when it kept them all."`
 	// CommandsRun and CommandLimit, only on a run's turn.started: whether a
 	// command AgentBus runs for this turn (POST /api/v0/commands) may run, and
-	// why not (harness.CommandLimit), decided at launch from the turn's
+	// why not (run's commandLimit), decided at launch from the turn's
 	// effective limits. A turn.started without CommandsRun (an older runner's)
 	// takes no command.
-	CommandsRun  bool   `json:"commands_run,omitempty" doc:"On a run's turn.started: a command this turn hands to AgentBus (POST /api/v0/commands) may run, since it would get no more than the turn itself may do. Absent: it is refused, with command_limit saying why."`
+	CommandsRun  bool   `json:"commands_run,omitempty" doc:"On a run's turn.started: a command this turn hands to AgentBus (the run_command tool, a turn of the agent shell) may run, since it would get no more than the turn itself may do. Absent: it is refused, with command_limit saying why."`
 	CommandLimit string `json:"command_limit,omitempty" doc:"On a run's turn.started without commands_run: why a command this turn hands to AgentBus would get more than the turn itself may do, such as edits forbidden or the harness's own sandbox."`
+	// Wall, only on a run's turn.started: the wall the turn's processes ran
+	// in, as the runner built it. Nil for a turn with no wall (Direct).
+	Wall *Wall `json:"wall,omitempty" doc:"On a run's turn.started: the wall every process of this turn ran in (a Copy or Sandbox turn's), as its runner built it. Absent for a turn with no wall, such as one in a Direct folder."`
 	// IdempotencyKey and RequestHash, only on the turn.started of a turn
 	// started by POST /api/v0/turns with idempotency_key: the client's key,
 	// and the SHA-256 of the request's fields, so a retry with the same key
@@ -651,7 +660,7 @@ type Event struct {
 // Command is one shell command the person ran in a session's copy
 // (command.ran, retired in 0.5: only in older records).
 type Command struct {
-	ID   string `json:"id" doc:"The command's id: on command.ended c_ and 16 hex digits, as POST /api/v0/commands answered it; on the retired events cmd_ and 16 hex digits."`
+	ID   string `json:"id" doc:"The command's id: on command.ended c_ and 16 hex digits, as POST /api/v0/commands, since removed, answered it; on the retired events cmd_ and 16 hex digits."`
 	Line string `json:"line" doc:"The command line as sent, run by /bin/sh -c."`
 	// The rest only on command.ran.
 	ExitCode    int    `json:"exit_code,omitempty" doc:"On command.ran and command.ended: its exit code, or 128 plus the signal that ended it. Absent means 0 (on command.ended, or that it never ran: see state)."`
@@ -725,6 +734,9 @@ type Applied struct {
 	Pruned    bool          `json:"pruned,omitempty" doc:"The checkpoints before the turn's end were removed."`
 	Conflicts []RefusedFile `json:"conflicts,omitempty" doc:"On a refusal: each file in the folder that is neither as it was at the turn's start nor as the turn left it, with why. Nothing was written."`
 	Error     string        `json:"error,omitempty" doc:"Why it was refused or failed."`
+	// Against is what the apply was planned against (applied.Against): a
+	// successful apply resolves these and nothing recorded after its plan.
+	Against *applied.Against `json:"against,omitempty" doc:"On workspace.applied: what the apply was planned against, the update in force, the updates with unresolved conflict markers and the paths updates left. A successful apply resolves these only; an update recorded after the plan, by a turn that ran meanwhile, still stands. Absent on an apply recorded before 0.6.10, which resolved all."`
 }
 
 // RefusedFile is one file that refused an apply.
@@ -779,13 +791,14 @@ type Updated struct {
 	// TheirsCheckpoint and MergedCheckpoint are the copy's own checkpoints of
 	// from and to: the merge base of the next update, and the reset point of a
 	// discard after the merge is applied.
-	TheirsCheckpoint string   `json:"theirs_checkpoint,omitempty" doc:"On a clean update: the copy's checkpoint of the folder as it was read (from)."`
-	MergedCheckpoint string   `json:"merged_checkpoint,omitempty" doc:"On a clean update: the copy's checkpoint of the merge (to)."`
-	By               *By      `json:"by,omitempty" doc:"Who asked for the update, by the kind of token it came with. Never the token itself."`
-	Conflicts        []string `json:"conflicts,omitempty" doc:"On a conflict: the folder-relative files that conflicted, sorted. Nothing changed; the agent can be asked to resolve them in a turn."`
-	Unresolved       []string `json:"unresolved,omitempty" doc:"On a merge: the folder-relative files that changed on both sides, sorted, now in the copy with both sides between conflict markers."`
-	Unmergeable      []string `json:"unmergeable,omitempty" doc:"On a merge that changed nothing (result conflict): the conflicting files conflict markers cannot show -- not text, a link, or removed on one side -- sorted."`
-	Error            string   `json:"error,omitempty" doc:"Why the update failed."`
+	TheirsCheckpoint string             `json:"theirs_checkpoint,omitempty" doc:"On a clean update: the copy's checkpoint of the folder as it was read (from)."`
+	MergedCheckpoint string             `json:"merged_checkpoint,omitempty" doc:"On a clean update: the copy's checkpoint of the merge (to)."`
+	By               *By                `json:"by,omitempty" doc:"Who asked for the update, by the kind of token it came with. Never the token itself."`
+	Conflicts        []string           `json:"conflicts,omitempty" doc:"On a conflict: the folder-relative files that conflicted, sorted. Nothing changed; the agent can be asked to resolve them in a turn."`
+	Unresolved       []string           `json:"unresolved,omitempty" doc:"On a merge: the folder-relative files that changed on both sides, sorted, now in the copy with both sides between conflict markers."`
+	Left             []applied.LeftFile `json:"left,omitempty" doc:"On an update a running turn's agent asked for: the paths its write left as they were (a folder in the way, a nested repository, a file changed while it wrote, a file whose content was replaced and kept), each with what it held then. They are in unresolved too. An apply refuses one that still holds it; a turn that changes the path resolves it."`
+	Unmergeable      []string           `json:"unmergeable,omitempty" doc:"On a merge that changed nothing (result conflict): the conflicting files conflict markers cannot show -- not text, a link, or removed on one side -- sorted."`
+	Error            string             `json:"error,omitempty" doc:"Why the update failed."`
 }
 
 // Previewed is an apply's dry run (changes.previewed): what applying the
@@ -966,4 +979,25 @@ func (m *Memory) Events() []Event {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return append([]Event(nil), m.events...)
+}
+
+// Wall is the wall a turn's processes ran in (package wall on the runner).
+// It names no path: the record reaches control, which knows a person's
+// folder by its reference only. The paths are in the settings the runner
+// wrote, which Settings hashes.
+type Wall struct {
+	Level    string `json:"level" doc:"The wall's level: copy, which refuses writes to the person's own folders and AgentBus's data folder (the turn's own copy, cache and home excepted), with the network open."`
+	Engine   string `json:"engine" doc:"What built it: srt (sandbox-runtime)."`
+	Settings string `json:"settings" doc:"The SHA-256, in hex, of the settings the engine was given."`
+}
+
+// KnownCost is a cost as the record and the API state it: nil, unknown, when
+// it is incomplete and nothing in it had a price. An incomplete $0 is not a
+// lower bound worth stating: it is a call or a sum whose price no one knows
+// (#94), so it reads unknown, never $0. A complete $0 is a real $0.
+func KnownCost(usd float64, complete bool) *float64 {
+	if !complete && usd == 0 {
+		return nil
+	}
+	return &usd
 }

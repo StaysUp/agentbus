@@ -202,7 +202,7 @@ func (r *Registry) Register(path string) (string, error) {
 	ref := Ref(path)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.refresh()
+	_ = r.refresh()
 	e, ok := r.folders[ref]
 	now := time.Now().UTC()
 	// The time is written at most once a minute per folder: a busy session
@@ -226,7 +226,7 @@ func (r *Registry) Register(path string) (string, error) {
 func (r *Registry) Path(ref string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.refresh()
+	_ = r.refresh()
 	e, ok := r.folders[ref]
 	return e.Path, ok
 }
@@ -283,14 +283,22 @@ func (r *Registry) CopiesIn(dirs ...string) {
 // 0.3.0's migration registered those (a 0.2 asked turn named the asking
 // job's copy), some in a data folder since moved, so its path is not known.
 func isCopy(path string, dirs []string) bool {
-	for _, d := range dirs {
-		if strings.HasPrefix(path, d+string(os.PathSeparator)) {
-			return true
-		}
+	if inside(path, dirs) {
+		return true
 	}
 	parts := strings.Split(path, string(os.PathSeparator))
 	for i := 0; i+1 < len(parts); i++ {
 		if parts[i] == "worktrees" && oldJobID(parts[i+1]) {
+			return true
+		}
+	}
+	return false
+}
+
+// inside says path is inside one of dirs.
+func inside(path string, dirs []string) bool {
+	for _, d := range dirs {
+		if strings.HasPrefix(path, d+string(os.PathSeparator)) {
 			return true
 		}
 	}
@@ -320,7 +328,7 @@ type Folder struct {
 // copies are left out (CopiesIn).
 func (r *Registry) List(max int) []Folder {
 	r.mu.Lock()
-	r.refresh()
+	_ = r.refresh()
 	type kv struct {
 		ref string
 		e   entry
@@ -352,13 +360,67 @@ func (r *Registry) List(max int) []Folder {
 	return out
 }
 
+// ErrUnread is why Paths has no list: the file could not be read, so a
+// folder another process registered may be missing. Fixed wording.
+var ErrUnread = errors.New("folders: the list of folders could not be read")
+
+// Paths are the paths of every folder but those inside this machine's own
+// copy folders (CopiesIn) by its real path: the person's own folders, which
+// no Copy turn writes (package wall). A path is never left out by its name: a project
+// under a folder named like a 0.2 copy (worktrees/job_...) is a project, and
+// an old 0.2 copy still registered elsewhere counts as one too (found in
+// review 2026-11-29, t_e8a630f24993fbbf). It
+// reads the file again when another process changed it, and fails when that
+// read fails, so a wall is never built from a list missing a folder (found
+// in review 2026-11-28).
+func (r *Registry) Paths() ([]string, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.refresh(); err != nil {
+		return nil, err
+	}
+	// By real paths, never by spelling: a registered path spelled inside a
+	// copy folder that is a link to a project elsewhere is that project,
+	// and a wall must deny it (found in review 2026-11-29,
+	// t_8e7ced2f1ed6cddd).
+	copies := make([]string, len(r.copies))
+	for i, d := range r.copies {
+		copies[i] = realPath(d)
+	}
+	var out []string
+	for _, v := range r.folders {
+		if !inside(realPath(v.Path), copies) {
+			out = append(out, v.Path)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// realPath is p with its links resolved. Where p is not there, its deepest
+// folder that is there is resolved, and the missing parts joined to it.
+func realPath(p string) string {
+	p = filepath.Clean(p)
+	rest := ""
+	for d := p; ; {
+		if r, err := filepath.EvalSymlinks(d); err == nil {
+			return filepath.Join(r, rest)
+		}
+		up := filepath.Dir(d)
+		if up == d {
+			return p
+		}
+		d, rest = up, filepath.Join(filepath.Base(d), rest)
+	}
+}
+
 // save writes the file with mode 0600, by rename, under the lock beside it,
 // once what another process wrote since is merged in. The lock is held, or the
 // registry is not shared yet.
 func (r *Registry) save() error {
 	unlock := lockFile(r.path + ".lock")
 	defer unlock()
-	r.merge()
+	_ = r.merge()
 	b, _ := json.Marshal(file{Machine: r.machine, Folders: r.folders})
 	tmp := r.path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
@@ -372,31 +434,40 @@ func (r *Registry) save() error {
 }
 
 // refresh takes in what another process wrote to the file since it was last
-// read. r.mu is held.
-func (r *Registry) refresh() {
+// read. A read that fails leaves the file unseen, so the next refresh reads
+// it again, and says so. r.mu is held.
+func (r *Registry) refresh() error {
 	if st := stampOf(r.path); st != r.seen {
-		r.merge()
+		if err := r.merge(); err != nil {
+			return err
+		}
 		r.seen = st
 	}
+	return nil
 }
 
 // merge adds the file's folders to the registry's: a folder either side holds
 // is kept, with the later of its two registrations. The file's machine id is
-// the registry's (Open). A file that cannot be read adds nothing. r.mu is held.
-func (r *Registry) merge() {
+// the registry's (Open). A file that is not there adds nothing; one that
+// cannot be read or parsed adds nothing and is ErrUnread. r.mu is held.
+func (r *Registry) merge() error {
 	b, err := os.ReadFile(r.path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
-		return
+		return ErrUnread
 	}
 	var f file
 	if json.Unmarshal(b, &f) != nil {
-		return
+		return ErrUnread
 	}
 	for k, v := range f.Folders {
 		if e, ok := r.folders[k]; !ok || v.Used.After(e.Used) {
 			r.folders[k] = v
 		}
 	}
+	return nil
 }
 
 func stampOf(path string) stamp {

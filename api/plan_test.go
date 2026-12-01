@@ -5,12 +5,16 @@ import (
 	"net"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -209,5 +213,111 @@ func TestSubscriptionsUsageKnown(t *testing.T) {
 	}
 	if u, ok := claudeSub["usage"].([]any); !ok || len(u) != 1 {
 		t.Fatalf("claude usage = %v, want 1 reading", claudeSub["usage"])
+	}
+}
+
+// A turn token reads each connected subscription's plan usage on GET
+// /api/v0/plan-usage, and the reply holds the usage and nothing
+// else: no sign-in, key, expiry or connect. Every other subscription route,
+// the list and every write, still refuses it. Before, the usage was only in
+// the list, which a turn token may not read, so an agent could not see a
+// limit coming before it asked for a review.
+func TestTurnTokenReadsPlanUsageOnly(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := settings.OpenDB(filepath.Join(dir, settings.DBFile), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subs := &credentials.Subscriptions{Dir: filepath.Join(dir, "subscriptions")}
+	const signIn, key = "fake-claude-sign-in-9f3a", "sk-ant-fake-key-77c1"
+	if err := subs.Put("claude", signIn, 365*24*time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if err := subs.SetKey(credentials.KeyNames[0], key); err != nil {
+		t.Fatal(err)
+	}
+	c, err := subs.Credential(credentials.Need{Access: credentials.AccessSubscription, Harness: "claude"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(nil)
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	grants := map[string]run.Grant{"abr_turn": {Session: "s1", Turn: "t1", Root: "s1"}}
+	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port, Settings: db,
+		RunnerTokens:  func(tok string) (run.Grant, bool) { g, ok := grants[tok]; return g, ok },
+		Subscriptions: &credentials.Manager{Store: subs, Logins: map[string]credentials.Login{"claude": {}, "codex": {}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Config.Handler = a
+	srv.Start()
+	t.Cleanup(func() { srv.Close(); st.Close(); db.Close() })
+	e := &env{srv: srv, api: a, store: st, port: port}
+
+	reset := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	if _, _, err := st.Append(event.Event{ID: "p-1", Kind: event.PlanUsage, Time: time.Now(), Vendor: "anthropic", Exchange: "x-1",
+		Plan: &event.Plan{Subscription: "claude", Connection: c.Connection, Window: "5h", WindowMinutes: 300, UsedPercent: 42, ResetsAt: &reset, Status: "allowed"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out := callAs(t, e, "abr_turn", "GET", "/api/v0/plan-usage", "")
+	if code != 200 {
+		t.Fatalf("turn token on usage: %d %s", code, out)
+	}
+	for _, secret := range []string{signIn, key, "connected_at", "expires_at", "connect", "api_keys", "env_keys", "renews", "error"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("usage reply holds %q: %s", secret, out)
+		}
+	}
+	var got struct {
+		Subscriptions []map[string]json.RawMessage `json:"subscriptions"`
+	}
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Subscriptions) != 1 {
+		t.Fatalf("want claude only (codex is not connected): %s", out)
+	}
+	for f := range got.Subscriptions[0] {
+		if f != "harness" && f != "usage" && f != "usage_known" {
+			t.Errorf("usage reply has field %s: %s", f, out)
+		}
+	}
+	var l PlanUsageList
+	if err := json.Unmarshal([]byte(out), &l); err != nil {
+		t.Fatal(err)
+	}
+	s := l.Subscriptions[0]
+	if s.Harness != "claude" || !s.UsageKnown || len(s.Usage) != 1 || s.Usage[0].UsedPercent != 42 ||
+		s.Usage[0].Status != "allowed" || s.Usage[0].ResetsAt == nil || !s.Usage[0].ResetsAt.Equal(reset) {
+		t.Fatalf("usage: %+v", l)
+	}
+
+	// Every other subscription route refuses the turn token.
+	n := 0
+	for _, rt := range append(slices.Clone(subscriptionRoutes), keyRoutes()...) {
+		if rt.op == "listPlanUsage" {
+			continue
+		}
+		body := ""
+		if rt.method == "PUT" || rt.method == "POST" {
+			body = "{}"
+		}
+		p := strings.ReplaceAll(rt.path, "{id}", "claude")
+		if code, out := callAs(t, e, "abr_turn", rt.method, p, body); code != 403 {
+			t.Errorf("turn token on %s %s: %d %s", rt.method, p, code, out)
+		}
+		n++
+	}
+	if n < 7 {
+		t.Fatalf("only %d other subscription routes", n)
+	}
+	// The key and the sign-in are still kept: no refused write reached them.
+	if ks, _ := subs.KeyStatus(credentials.KeyNames[0]); !ks.Set {
+		t.Error("a refused write removed the key")
 	}
 }

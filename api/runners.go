@@ -38,10 +38,11 @@ type RunnerInfo struct {
 
 // RunnerWall is a runner's last probe of its wall.
 type RunnerWall struct {
-	Engine  string   `json:"engine" doc:"What builds the wall: srt (sandbox-runtime)."`
-	Version string   `json:"version,omitempty" doc:"The engine's version found there. Absent when it is not installed or did not say."`
-	Levels  []string `json:"levels" doc:"The walls it can put around a turn now. A turn that must run in a level goes to a runner that lists it, and any other runner refuses it with problem, or with why its build cannot. Empty in 0.6.9 step 1: the probe is reported, and no turn runs in the wall yet."`
-	Problem string   `json:"problem,omitempty" doc:"Why it can build no wall, such as srt not installed, or a write outside the probe's wall not refused. Absent when the probe passed."`
+	Engine    string   `json:"engine" doc:"What builds the wall: srt (sandbox-runtime)."`
+	Version   string   `json:"version,omitempty" doc:"The engine's version found there. Absent when it is not installed or did not say."`
+	Levels    []string `json:"levels" doc:"The walls it can put around a turn now. A turn that must run in a level goes to a runner that lists it, and any other runner refuses it with problem, or with why its build cannot. copy: every turn of a Copy session runs in the Copy wall, and goes only to a runner that lists it. sandbox: the same for a Sandbox session and the Sandbox wall."`
+	Problem   string   `json:"problem,omitempty" doc:"Why it can build no wall, such as srt not installed, or a write outside the probe's wall not refused. Absent when the probe passed."`
+	NoSockets bool     `json:"no_sockets,omitempty" doc:"True when its walls close Unix sockets, so Docker and ssh-agent do not work in a Copy turn on this machine. A Linux runner does that where its bubblewrap cannot stop a command in the wall from making a user namespace (it needs bubblewrap 0.8 or later, not setuid). Absent when they are open."`
 }
 
 // PendingMachine is a machine waiting for the person's approval.
@@ -160,7 +161,7 @@ func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 		v.Harnesses = append(v.Harnesses, RunnerProbe{Name: rep.Name, Found: rep.Found, Version: rep.Version, SignedIn: rep.SignedIn})
 	}
 	if w := c.Wall; w != nil {
-		v.Wall = &RunnerWall{Engine: w.Engine, Version: w.Version, Levels: append([]string{}, w.Levels...), Problem: w.Problem}
+		v.Wall = &RunnerWall{Engine: w.Engine, Version: w.Version, Levels: append([]string{}, w.Levels...), Problem: w.Problem, NoSockets: w.NoSockets}
 	}
 	return v
 }

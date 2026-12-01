@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/runner"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/wall"
 )
 
 // stack is what a turn needs behind the API, as agentbus up has it: the job
@@ -36,6 +37,9 @@ type stack struct {
 	settings settings.Store
 	homes    string
 }
+
+// passWall is a stand-in for the wall that runs the harness as it is.
+func passWall(_ run.Wall, argv []string) ([]string, string, error) { return argv, "stand-in", nil }
 
 // stackEnv is an API on loopback with a whole stack behind it.
 func stackEnv(t *testing.T, s stack) *env {
@@ -59,8 +63,11 @@ func stackEnv(t *testing.T, s stack) *env {
 	if s.settings != nil {
 		cfgStore = s.settings
 	}
+	// A Copy turn runs in a wall. These tests are not about the wall, so the
+	// stand-in runs the harness as it is (run/wall_integration_test.go and
+	// package wall test the wall itself).
 	runCfg := run.Config{Store: st, BaseURL: base, Wire: s.wire, Settings: cfgStore,
-		RunGrace: s.grace}
+		RunGrace: s.grace, Wall: passWall}
 	if s.homes != "" {
 		runCfg.Homes = s.homes
 	}
@@ -102,7 +109,8 @@ func stackEnv(t *testing.T, s stack) *env {
 	conn := &connector.Connector{Folders: fr, Store: bs, State: filepath.Join(dir, "connector")}
 	rn, err := runner.Enroll(ctx, runner.Config{Queue: base, EnrollToken: enrollTok, Name: "test", Capacity: s.capacity,
 		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Settings: cfgStore, Logf: t.Logf, Folders: fr,
-		FolderSide: connector.Jobs{Connector: conn}, Lender: conn, Blobs: bs, BlobSink: bs})
+		FolderSide: connector.Jobs{Connector: conn}, Lender: conn, Blobs: bs, BlobSink: bs,
+		Wall: func(context.Context) wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }})
 	if err != nil {
 		t.Fatal(err)
 	}

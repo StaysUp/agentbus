@@ -1303,6 +1303,21 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		if code != 201 || json.Unmarshal([]byte(out), &sc) != nil {
 			t.Fatalf("open a session: %d %s", code, out)
 		}
+		// A session a turn opens reports to it (reportToOpener), so an on
+		// delivering the parent's replies into it would be a circle: remove
+		// that one first, as the 409 says.
+		code, out = as(t, e, ptok, "GET", "/api/v0/ons", "")
+		var ons OnList
+		if code != 200 || json.Unmarshal([]byte(out), &ons) != nil {
+			t.Fatalf("list ons: %d %s", code, out)
+		}
+		for _, o := range ons.Ons {
+			if o.Filter != nil && o.Filter.Session == sc.Session {
+				if code, out := as(t, e, ptok, "DELETE", "/api/v0/ons/"+o.ID, ""); code/100 != 2 {
+					t.Fatalf("remove the on the session reports through: %d %s", code, out)
+				}
+			}
+		}
 		if code, out := as(t, e, ptok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+p.Session+`"},"session":"`+sc.Session+`"}`); code != 201 {
 			t.Fatalf("an on: %d %s", code, out)
 		}

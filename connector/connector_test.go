@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/staysup/agentbus/queue"
 	"os"
 	"path/filepath"
 	"strings"
@@ -429,5 +430,59 @@ func TestApplyWithoutMergeIgnoresMarkers(t *testing.T) {
 	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
 	if err != nil || len(conflicts) != 0 || len(files) != 1 {
 		t.Fatalf("apply of a guide with no merge pending: files %v conflicts %+v err %v", files, conflicts, err)
+	}
+}
+
+// A path an update's write left as it was is refused by Apply's own check,
+// as a file with a merge's markers is (review t_684236f439a9624e P1: the
+// copy at such a path is not the merge's, so the difference was applied as
+// the session's work: an incoming file became a removal in the person's
+// folder). It is refused while the copy still holds what the update left
+// there: a file with that content, or no file where it held none. A path a
+// turn changed since is applied, and so is one the list does not name.
+func TestApplyRefusesWhatAnUpdateLeft(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"a.txt": "one\n", "cache": "the person's\n", "b.txt": "b\n", "gone.txt": "g\n"})
+	c, ref := newConnector(t, folder)
+	j := Jobs{Connector: c}
+	places := []workspace.Place{{Ref: ref}}
+	base := map[string]*workspace.File{"a.txt": fileOf("one\n", 0o644), "cache": fileOf("the person's\n", 0o644),
+		"b.txt": fileOf("b\n", 0o644), "gone.txt": fileOf("g\n", 0o644)}
+	const joined = "one\nfrom a command\n"
+	left := []queue.LeftFile{{Path: "cache"}, {Path: "a.txt", Hash: fileOf(joined, 0o644).Hash}, {Path: "b.txt", Hash: "00"}}
+	// The copy as the update left it: no file at cache, a.txt as joined,
+	// and two edits of the turn's own, one of them a removal.
+	asLeft := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "l", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: base["a.txt"], Now: fileOf(joined, 0o644)},
+		{Path: "cache", Base: base["cache"]},
+		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("B\n", 0o644)},
+		{Path: "gone.txt", Base: base["gone.txt"]},
+	}}, map[string]string{"j": joined, "b": "B\n"})
+	p, err := j.PreviewJob(context.Background(), places, "", asLeft, true, left...)
+	if err != nil || len(p.Conflicts) != 2 || p.Conflicts[0].Path != "a.txt" || p.Conflicts[1].Path != "cache" ||
+		p.Conflicts[0].Why != WhyLeft || p.Conflicts[1].Why != WhyLeft || !p.Conflicts[0].Markers {
+		t.Fatalf("preview: conflicts %+v err %v, want a.txt and cache, %q", p.Conflicts, err, WhyLeft)
+	}
+	_, conflicts, _, err := j.ApplyJob(context.Background(), places, "", asLeft, true, left...)
+	if err != nil || len(conflicts) != 2 || conflicts[0].Path != "a.txt" || conflicts[1].Path != "cache" || !conflicts[1].Markers || conflicts[1].Why != WhyLeft {
+		t.Fatalf("apply: conflicts %+v err %v, want a.txt and cache refused", conflicts, err)
+	}
+	if text(t, filepath.Join(folder, "cache")) != "the person's\n" || text(t, filepath.Join(folder, "a.txt")) != "one\n" ||
+		text(t, filepath.Join(folder, "b.txt")) != "b\n" || text(t, filepath.Join(folder, "gone.txt")) != "g\n" {
+		t.Fatal("an apply refused for what an update left wrote the folder")
+	}
+	// A turn changed both paths: the same apply writes them.
+	resolved := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "r", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: base["a.txt"], Now: fileOf("one\ncombined\n", 0o644)},
+		{Path: "cache", Base: base["cache"], Now: fileOf("the agent's\n", 0o644)},
+		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("B\n", 0o644)},
+		{Path: "gone.txt", Base: base["gone.txt"]},
+	}}, map[string]string{"c": "one\ncombined\n", "a": "the agent's\n", "b": "B\n"})
+	if _, conflicts, _, err := j.ApplyJob(context.Background(), places, "", resolved, true, left...); err != nil || len(conflicts) != 0 {
+		t.Fatalf("apply once the agent changed them: conflicts %+v err %v", conflicts, err)
+	}
+	if text(t, filepath.Join(folder, "cache")) != "the agent's\n" || text(t, filepath.Join(folder, "a.txt")) != "one\ncombined\n" ||
+		text(t, filepath.Join(folder, "b.txt")) != "B\n" || text(t, filepath.Join(folder, "gone.txt")) != "<missing>" {
+		t.Fatal("the resolved apply did not write the folder")
 	}
 }
