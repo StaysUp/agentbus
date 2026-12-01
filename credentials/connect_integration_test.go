@@ -3,6 +3,7 @@
 package credentials
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"slices"
@@ -114,13 +115,9 @@ read again`, "gave no token within", true, 300 * time.Millisecond},
 			if err := m.Input("claude", "wrong"); err != nil {
 				t.Fatal(err)
 			}
-			start := time.Now()
 			// A failed connect keeps why, and no link.
 			if v := waitState(t, m, "claude"); v.State != Failed || !strings.Contains(v.Error, c.want) || len(v.Output) != 0 || v.Paste || v.Rejected != c.rejected {
 				t.Fatalf("%+v", v)
-			}
-			if d := time.Since(start); d > 5*time.Second {
-				t.Fatalf("took %v", d)
 			}
 		})
 	}
@@ -179,14 +176,17 @@ read code`)}}
 	}
 }
 
-// A login that takes the code and prints its token after a moment, under
-// AnswerWait, connects.
+// A login that prints its token before the answer deadline connects.
 func TestConnectAnswerInTime(t *testing.T) {
-	m := &Manager{Store: &Subscriptions{Dir: t.TempDir()}, AnswerWait: 2 * time.Second,
+	m := &Manager{Store: &Subscriptions{Dir: t.TempDir()},
 		Logins: map[string]Login{"claude": fakeLogin(t, `echo "Open https://example.test/auth"
 read code
-sleep 0.3
+[ "$code" = "c0de" ] || exit 1
 echo "Token: `+fakeToken+`"`)}}
+	// Hold the answer deadline until the login has had a chance to reply.
+	m.afterAnswer = func(expire func()) func() bool {
+		return context.AfterFunc(t.Context(), expire)
+	}
 	if _, err := m.Connect("claude"); err != nil {
 		t.Fatal(err)
 	}

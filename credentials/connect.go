@@ -123,7 +123,7 @@ type connecting struct {
 	cancelled  bool        // Cancel stopped it
 	exited     bool        // the login's process ended
 	ending     bool        // its end is being decided: too late to cancel
-	answer     *time.Timer // stops it AnswerWait after the latest code
+	stopAnswer func() bool // cancels the deadline for the latest code
 	// onRefused is called once, when the login prints a Refused line.
 	onRefused func()
 	tty       *os.File // the login's terminal: what is written is its typing
@@ -222,6 +222,9 @@ type Manager struct {
 	// Ended is told how each connect ended: Connected, or Failed and why.
 	// Nil: no one.
 	Ended func(harness, state, why string)
+
+	// Tests can control when the deadline expires after Input.
+	afterAnswer func(func()) func() bool
 
 	mu      sync.Mutex
 	running map[string]*connecting
@@ -324,8 +327,8 @@ func (m *Manager) Connect(harness string) (View, error) {
 		// code, which stops counting now.
 		c.mu.Lock()
 		c.exited = true
-		if c.answer != nil {
-			c.answer.Stop()
+		if c.stopAnswer != nil {
+			c.stopAnswer()
 		}
 		c.mu.Unlock()
 		// What it printed last may still be in the terminal. A child it
@@ -445,10 +448,10 @@ func (m *Manager) Input(harness, line string) error {
 	// A login that took the code ends soon: one still running past
 	// AnswerWait did not take it. A next code starts the wait again.
 	c.mu.Lock()
-	if c.answer != nil {
-		c.answer.Stop()
+	if c.stopAnswer != nil {
+		c.stopAnswer()
 	}
-	c.answer = time.AfterFunc(m.answerWait(), func() {
+	c.stopAnswer = m.startAnswerTimer(func() {
 		c.mu.Lock()
 		running := c.state == Running && !c.exited
 		if running {
@@ -468,6 +471,13 @@ func (m *Manager) answerWait() time.Duration {
 		return m.AnswerWait
 	}
 	return DefaultAnswerWait
+}
+
+func (m *Manager) startAnswerTimer(expire func()) func() bool {
+	if m.afterAnswer != nil {
+		return m.afterAnswer(expire)
+	}
+	return time.AfterFunc(m.answerWait(), expire).Stop
 }
 
 // ErrNotRunning is a cancel or an input with no login running.
