@@ -197,7 +197,11 @@ func fakeAgent() {
 				got = strconv.Itoa(resp.StatusCode) + " " + string(b)
 			}
 		}
-		os.WriteFile(out, []byte(got), 0o600)
+		if err := os.WriteFile(out, []byte(got), 0o600); err != nil {
+			// The turn fails here, not later as an empty catalog.
+			fmt.Fprintln(os.Stderr, "fake agent: AGENTBUS_FAKE_CODEX_CATALOG:", err)
+			os.Exit(1)
+		}
 	}
 	// With AGENTBUS_FAKE_CODEX_BODY, one model call as codex makes it: to the
 	// openai_base_url its -c argument names, or the base_url of the provider

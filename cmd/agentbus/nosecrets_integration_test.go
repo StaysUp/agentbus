@@ -85,6 +85,13 @@ func (v *fakeVendor) seen() []string {
 	return append([]string(nil), v.auths...)
 }
 
+// seenAccounts is each request's ChatGPT-Account-ID, as seen does the paths.
+func (v *fakeVendor) seenAccounts() []string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return append([]string(nil), v.accounts...)
+}
+
 type noSecretsSetup struct {
 	server, runner *service
 	tok            string
@@ -569,8 +576,8 @@ func TestRunnerCodexSubscriptionTurnAsksTheAccountsModels(t *testing.T) {
 		t.Fatalf("codex's arguments %q, want %s", rep.Args, want)
 	}
 	// The vendor saw the sign-in kept on control, never the placeholder.
-	if got := ns.chat.seen(); len(got) != 1 || got[0] != "/backend-api/codex/models Bearer fake-chatgpt-access-for-tests" || ns.chat.accounts[0] != "fake-account-1" {
-		t.Fatalf("the vendor saw %v %v", got, ns.chat.accounts)
+	if got, accounts := ns.chat.seen(), ns.chat.seenAccounts(); len(got) != 1 || got[0] != "/backend-api/codex/models Bearer fake-chatgpt-access-for-tests" || accounts[0] != "fake-account-1" {
+		t.Fatalf("the vendor saw %v %v", got, accounts)
 	}
 	// The call is in control's record, by its status, in the turn.
 	waitFor(t, "the ask in the server's record", func() bool {
