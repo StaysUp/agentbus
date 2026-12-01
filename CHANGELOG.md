@@ -180,6 +180,14 @@ All notable changes to AgentBus. Full notes for each release are on the
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
+- **Your command rules now apply to the command `timeout` runs.** The gateway read
+  `timeout 60 git push` as one command named `timeout`, so Forbid did not refuse the push and Ask
+  did not hold it. `timeout` is now unwrapped like `sudo`, `nice` and `env`, and the command after
+  its duration is decided. Its options are read the way `timeout` reads them: `-vs TERM`, a
+  shortened `--sig KILL`, and options after the duration, which uutils `timeout` (Ubuntu's
+  `/usr/bin/timeout`) accepts. When the word in the duration's place does not read as a duration,
+  every run of words after it is decided too, so a command it hides is still found. The options of
+  `sudo`, `env` and the other wrappers are read the same way, so `sudo -iu root git push` is a push.
 - **A Claude turn whose prompt names a file no longer fails at once.** When a prompt names a file
   in the folder (`@path`, as each CodeRabbit review comment does), Claude Code (seen on 2.1.333)
   puts that file's read in front of the prompt, partly in a user message of its own. Replay did not

@@ -14,6 +14,7 @@ package gateway
 
 import (
 	"path"
+	"regexp"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -214,7 +215,16 @@ func eachCall(st *syntax.Stmt, call *syntax.CallExpr, depth int, fn func(words [
 		if _, isPrefix := prefixCommands[path.Base(words[0])]; !isPrefix {
 			break // words[0] is the final command
 		}
-		next, ok := skipPrefix(words)
+		next, ok, doubt := skipPrefix(words)
+		// A word the wrapper should read one way and does not (timeout's
+		// duration that reads as no duration): the line is not the shape we
+		// know, so each run of words from that word on is decided in full as
+		// well, and a command it hides is still found.
+		for i := range doubt {
+			if !fn(doubt[i:], false) {
+				return false
+			}
+		}
 		for ok && len(next) > 0 && isAssignment(next[0]) {
 			next = next[1:] // assignments the wrapper sets for its inner command
 		}
@@ -397,46 +407,104 @@ var prefixCommands = map[string]map[string]bool{
 
 // skipPrefix drops one leading VAR=value word, or one command that runs the
 // next one, with its options and their values. ok is false when words start
-// with neither.
-func skipPrefix(words []string) (rest []string, ok bool) {
+// with neither. doubt, when not nil, is the words from one the wrapper should
+// have read and could not, for the caller to decide run by run.
+func skipPrefix(words []string) (rest []string, ok bool, doubt []string) {
 	w := words[0]
 	if isAssignment(w) {
-		return words[1:], true
+		return words[1:], true, nil
 	}
-	opts, ok := prefixCommands[path.Base(w)]
+	base := path.Base(w)
+	opts, ok := prefixCommands[base]
 	if !ok {
-		return words, false
+		return words, false, nil
 	}
-	words = words[1:]
+	words, split := skipOptions(base, opts, words[1:])
+	if split || base != "timeout" || len(words) == 0 {
+		return words, true, nil
+	}
+	// timeout takes its duration before the command it runs. uutils timeout,
+	// /usr/bin/timeout on Ubuntu, also reads options after the duration.
+	if !isDuration(words[0]) {
+		doubt = words
+	}
+	words, _ = skipOptions(base, opts, words[1:])
+	return words, true, doubt
+}
+
+// skipOptions drops the options at the front of words, with their values,
+// through one "--", as getopt reads them: a cluster of short options (-vs TERM)
+// gives the next word to its last option when that one takes a value, and a
+// long option may be shortened to any prefix that names one option (--sig).
+// split is true when env -S's value was split into the command line it
+// carries, which then starts rest.
+func skipOptions(base string, opts map[string]bool, words []string) (rest []string, split bool) {
 	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
 		o := words[0]
 		words = words[1:]
 		if o == "--" {
 			break
 		}
+		name, v, attached := readOption(o, opts)
 		// env -S "<command line>" splits its value into the command.
-		if path.Base(w) == "env" {
-			v, ok := strings.CutPrefix(o, "--split-string=")
-			if !ok && strings.HasPrefix(o, "-S") && !strings.HasPrefix(o, "--") && len(o) > 2 {
-				v, ok = o[2:], true
+		if base == "env" && (name == "-S" || name == "--split-string") {
+			if !attached && len(words) > 0 {
+				v, attached, words = words[0], true, words[1:]
 			}
-			if !ok && (o == "-S" || o == "--split-string") && len(words) > 0 {
-				v, ok, words = words[0], true, words[1:]
-			}
-			if ok {
+			if attached {
 				return append(splitWords(v), words...), true
 			}
 		}
-		if opts[o] && len(words) > 0 {
+		if opts[name] && !attached && len(words) > 0 {
 			words = words[1:]
 		}
 	}
-	// timeout takes its duration before the command it runs.
-	if path.Base(w) == "timeout" && len(words) > 0 {
-		words = words[1:]
-	}
-	return words, true
+	return words, false
 }
+
+// readOption reads one option word as getopt does, against opts, the options
+// that take a value. name is the option that ends the word: a short option
+// that takes a value ends a cluster there, and a long option is named in full
+// when the word is a prefix of exactly one of opts. value is the part of the
+// word that is that option's value (-sKILL, --signal=KILL), and attached says
+// there is one; otherwise an option that takes a value takes the next word.
+func readOption(o string, opts map[string]bool) (name, value string, attached bool) {
+	if long, ok := strings.CutPrefix(o, "--"); ok {
+		n, v, eq := strings.Cut(long, "=")
+		name = "--" + n
+		if !opts[name] {
+			match := ""
+			for k := range opts {
+				if strings.HasPrefix(k, "--") && strings.HasPrefix(k, name) {
+					if match != "" {
+						match = ""
+						break
+					}
+					match = k
+				}
+			}
+			if match != "" {
+				name = match
+			}
+		}
+		return name, v, eq
+	}
+	for i := 1; i < len(o); i++ {
+		if c := "-" + o[i:i+1]; opts[c] {
+			return c, o[i+1:], i+1 < len(o)
+		}
+	}
+	return o, "", false
+}
+
+// isDuration says whether w reads as a timeout duration: a number, with an
+// optional fraction and exponent, and an optional s, m, h or d. A word only
+// known at run time ($T) is taken as one.
+func isDuration(w string) bool {
+	return strings.Contains(w, nonLiteral) || durationRe.MatchString(w)
+}
+
+var durationRe = regexp.MustCompile(`^\+?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?[smhd]?$`)
 
 func isShell(w string) bool {
 	switch path.Base(w) {
