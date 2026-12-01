@@ -44,16 +44,21 @@ func (gemini) Info() Info {
 		Replay: "",
 		// The Gemini CLI keeps its settings, sessions and sign-in under
 		// $HOME/.gemini (GEMINI_DIR). GEMINI_CLI_HOME moves the home that
-		// folder is in, not the folder, so it is not a ConfigEnv.
+		// folder is in, not the folder, so it is not a ConfigEnv: TurnEnv
+		// keeps it on the turn's HOME.
 		ConfigDir: ".gemini",
 	}
 }
 
-// geminiBaseURLEnv is where the Gemini CLI sends its Gemini API calls, and
-// geminiSettingsFile its user settings, under its HOME.
+// geminiBaseURLEnv is where the Gemini CLI sends its Gemini API calls,
+// geminiSettingsFile its user settings, under its HOME, geminiHomeEnv the
+// variable that replaces that HOME, and geminiSandboxEnv the variable that
+// picks its own sandbox.
 const (
 	geminiBaseURLEnv   = "GOOGLE_GEMINI_BASE_URL"
 	geminiSettingsFile = ".gemini/settings.json"
+	geminiHomeEnv      = "GEMINI_CLI_HOME"
+	geminiSandboxEnv   = "GEMINI_SANDBOX"
 )
 
 // Wire: on its own Google sign-in the Gemini CLI sends every Code Assist
@@ -163,10 +168,10 @@ func (gemini) Refuse(t Turn) string {
 		return false
 	}
 	if hasShellRules(t.Forbid) {
-		return "forbid in permissions.toml is not enforced for gemini yet; remove it, or use claude or codex"
+		return "forbid in the Sandbox tab (Settings > Sandbox) is not enforced for gemini yet; remove it, or use claude or codex"
 	}
 	if hasShellRules(t.Ask) {
-		return "ask in permissions.toml is not enforced for gemini yet; remove it, or use claude or codex"
+		return "ask in the Sandbox tab (Settings > Sandbox) is not enforced for gemini yet; remove it, or use claude or codex"
 	}
 	return ""
 }
@@ -175,11 +180,36 @@ func (gemini) Refuse(t Turn) string {
 // Gemini CLI.
 const GeminiSubagentsUnkept = "the Gemini CLI cannot turn its own subagents off from its command line, so subagents = false does not apply to this turn"
 
-// ShellWall: the Gemini CLI is started without its own sandbox (no --sandbox,
-// and Info.CopySandbox is false), and the runner's whole-process wall is
-// retired (0.6.4), so its shell runs unwalled in a copy and in a direct folder
-// alike, held by the gateway's command rules only.
-func (gemini) ShellWall(Turn) string { return "" }
+// TurnEnv: two variables of the Gemini CLI that would move a turn off what
+// AgentBus set up for it.
+//
+//   - GEMINI_CLI_HOME replaces the home the Gemini CLI keeps .gemini in
+//     (homedir()), so one inherited from the runner would make the turn read
+//     that home's settings and sign-in, never the session home's (APIHome),
+//     and keep its sessions there. When it is set it is pointed at the
+//     turn's HOME; a runner that does not set it is left as it is.
+//   - In AgentBus's wall (Turn.InWall) the Gemini CLI's own sandbox is off:
+//     GEMINI_SANDBOX=false, which it reads before --sandbox and before any
+//     tools.sandbox setting, the person's or a cloned project's
+//     (getSandboxCommand: "environment variable takes precedence"). So it
+//     neither starts a container nor wraps its commands in a sandbox of its
+//     own (createSandboxManager: none without a sandbox command) inside the
+//     wall. AgentBus never passes --sandbox.
+//
+// Read in the Gemini CLI's bundle at 0.70.0 (config/sandboxConfig.ts,
+// core/utils/paths.ts homedir), 2026-12-01.
+func (gemini) TurnEnv(t Turn, env []string) []string {
+	var set []string
+	if envValue(env, geminiHomeEnv) != "" {
+		if home := envValue(env, "HOME"); home != "" {
+			set = append(set, geminiHomeEnv+"="+home)
+		}
+	}
+	if t.InWall {
+		set = append(set, geminiSandboxEnv+"=false")
+	}
+	return set
+}
 
 // Unkept: the Gemini CLI's default policy allows its invoke_agent tool
 // (policies/agents.toml), and no flag denies a tool. As on agy, the turn runs
@@ -199,15 +229,27 @@ func (gemini) Unkept(t Turn) []string {
 // Its default policy in a headless run refuses the tools that write or run a
 // command (policies/write.toml). --approval-mode auto_edit lets its edit
 // tools change files of its workspace without asking, and only with an edit
-// rule; never yolo. Each command of allow is --allowed-tools
+// rule; yolo only in Copy (below). Each command of allow is --allowed-tools
 // run_shell_command(<cmd>): the command and any arguments after it, every
 // other command still refused (policy-engine's narrowing deny). A rule with a
 // comma, which the flag splits on, or a parenthesis is left out (ruleSafe).
+//
+// Copy has no permission rules (his call, 2026-11-28): with its checks off
+// (Turn.NoChecks) every tool call is approved, a command and an edit outside
+// the copy too, so --approval-mode yolo, and no --allowed-tools (yolo allows
+// every tool). Without it a headless Copy turn could run no command at all,
+// since a Copy turn carries no allow rule. A Sandbox turn keeps the mapping
+// above. Read in the Gemini CLI's bundle at 0.70.0 (approval-mode choices
+// default, auto_edit, yolo, plan), 2026-12-01.
 //
 // The prompt is --prompt's value, joined with "=": -p takes the next flag as
 // its value no more than agy's does, and the prompt is never read as a flag.
 func (gemini) Args(t Turn) []string {
 	a := []string{"--output-format", "stream-json", "--skip-trust"}
+	if t.NoChecks {
+		a = append(a, "--approval-mode", "yolo")
+		return append(geminiResume(a, t), "--prompt="+t.Prompt)
+	}
 	mode := "default"
 	if len(t.Writes.Edit) > 0 {
 		mode = "auto_edit"
@@ -219,11 +261,16 @@ func (gemini) Args(t Turn) []string {
 		}
 		a = append(a, "--allowed-tools", "run_shell_command("+c+")")
 	}
+	return append(geminiResume(a, t), "--prompt="+t.Prompt)
+}
+
+// geminiResume adds the turn's --resume and --model to a.
+func geminiResume(a []string, t Turn) []string {
 	if t.ResumeID != "" {
 		a = append(a, "--resume", t.ResumeID)
 	}
 	if t.Model != "" {
 		a = append(a, "--model", t.Model)
 	}
-	return append(a, "--prompt="+t.Prompt)
+	return a
 }

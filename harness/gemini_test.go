@@ -94,9 +94,57 @@ func TestGeminiArgs(t *testing.T) {
 			t.Errorf("%s: %q, want %q", c.name, got, want)
 		}
 	}
-	for _, a := range h.Args(Turn{Writes: Writes{Edit: []string{"/w"}}, Allow: []string{"make"}}) {
-		if a == "yolo" || a == "--yolo" || a == "-y" {
-			t.Errorf("a turn auto-approves every tool: %q", a)
+	// Outside Copy (Direct, and a Sandbox turn in the wall) no turn
+	// auto-approves every tool.
+	for _, inWall := range []bool{false, true} {
+		for _, a := range h.Args(Turn{InWall: inWall, Writes: Writes{Edit: []string{"/w"}}, Allow: []string{"make"}}) {
+			if a == "yolo" || a == "--yolo" || a == "-y" {
+				t.Errorf("in wall %t: a turn auto-approves every tool: %q", inWall, a)
+			}
+		}
+	}
+	// Copy has no permission rules: its checks are off, so yolo, and no
+	// --allowed-tools, the resume and the model kept.
+	for _, c := range []struct {
+		name string
+		t    Turn
+		want []string
+	}{
+		{"copy", Turn{InWall: true, NoChecks: true, Prompt: "hi"}, []string{"yolo", "--prompt=hi"}},
+		{"copy, edits, allow, resume, model", Turn{InWall: true, NoChecks: true, Writes: Writes{Edit: []string{"/w"}}, Allow: []string{"make"},
+			ResumeID: "4bd2e7a1-0c94-4f18-b670-820084213439", Model: "gemini-2.5-flash", Prompt: "next"},
+			[]string{"yolo", "--resume", "4bd2e7a1-0c94-4f18-b670-820084213439", "--model", "gemini-2.5-flash", "--prompt=next"}},
+	} {
+		if got, want := h.Args(c.t), append(slices.Clone(head), c.want...); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", c.name, got, want)
+		}
+	}
+}
+
+// In AgentBus's wall the Gemini CLI's own sandbox is off by GEMINI_SANDBOX,
+// which wins over --sandbox and every tools.sandbox setting; outside it
+// nothing is set. A GEMINI_CLI_HOME the runner set is pointed at the turn's
+// HOME, so the session home's settings are the ones read; one not set stays
+// unset.
+func TestGeminiTurnEnv(t *testing.T) {
+	h, _ := Get("gemini")
+	home := []string{"HOME=/homes/s_1", "PATH=/bin"}
+	inherited := append(slices.Clone(home), "GEMINI_CLI_HOME=/home/runner")
+	for _, c := range []struct {
+		name string
+		t    Turn
+		env  []string
+		want []string
+	}{
+		{"direct", Turn{}, home, nil},
+		{"copy", Turn{InWall: true, NoChecks: true}, home, []string{"GEMINI_SANDBOX=false"}},
+		{"sandbox", Turn{InWall: true}, home, []string{"GEMINI_SANDBOX=false"}},
+		{"direct, inherited home", Turn{}, inherited, []string{"GEMINI_CLI_HOME=/homes/s_1"}},
+		{"copy, inherited home", Turn{InWall: true, NoChecks: true}, inherited, []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_SANDBOX=false"}},
+		{"empty inherited home", Turn{}, append(slices.Clone(home), "GEMINI_CLI_HOME="), nil},
+	} {
+		if got := TurnEnv(h, c.t, c.env); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
 }

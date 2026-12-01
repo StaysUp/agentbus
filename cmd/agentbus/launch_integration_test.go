@@ -267,6 +267,22 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "gemini tools on", homes: true, perm: toolsOn, turns: []engine.Request{with(first("gemini"), gmAPI)}},
 		launchCase{name: "gemini own endpoint", homes: true, env: []string{"GOOGLE_GEMINI_BASE_URL=http://elsewhere"},
 			turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		// The runner's own GEMINI_CLI_HOME is pointed at the session home.
+		launchCase{name: "gemini runner sets GEMINI_CLI_HOME", homes: true, env: []string{"GEMINI_CLI_HOME=/runner/home"},
+			turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		// Copy: in AgentBus's wall, its own sandbox off, its checks off
+		// (yolo), and no rules, so a forbid list refuses nothing.
+		launchCase{name: "gemini copy", homes: true, turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); r.Copy = true })}},
+		launchCase{name: "gemini copy, with lists", homes: true, perm: lists,
+			turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); r.Copy = true })}},
+		// Sandbox: in the wall, its own sandbox off, the rules mapped as
+		// outside it; shell forbid is refused, as in Direct.
+		launchCase{name: "gemini sandbox, allow list", homes: true, perm: allowOnly,
+			turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); sandboxed(r) })}},
+		launchCase{name: "gemini sandbox, edits forbidden", homes: true, perm: noEdits,
+			turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); sandboxed(r) })}},
+		launchCase{name: "gemini sandbox, forbid", homes: true, perm: lists,
+			turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); sandboxed(r) })}},
 		launchCase{name: "gemini missing", homes: true, missing: true, turns: []engine.Request{with(first("gemini"), gmAPI)}},
 		launchCase{name: "gemini folder holds the data folder", homes: true, dataInside: true, turns: []engine.Request{with(first("gemini"), gmAPI)}},
 		launchCase{name: "gemini folder with AGENTS.md, asked by another agent", homes: true, agentsMD: true,
