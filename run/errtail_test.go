@@ -122,6 +122,8 @@ func TestErrorTailHidesQuotedSecretsAndStopsURLAtQuery(t *testing.T) {
 		{`Error: GET https://host:8443?x=a@b failed`, `Error: GET https://host:8443?x=a@b failed`},
 		{`Error: GET https://host:8443#a@b failed`, `Error: GET https://host:8443#a@b failed`},
 		{`Error: GET https://user:s3cret@host/p?x=a@b failed`, `Error: GET https://user:[hidden]@host/p?x=a@b failed`},
+		// A URL with no user name, as Redis writes its password.
+		{`Error: connect redis://:hunter2@cache:6379 refused`, `Error: connect redis://:[hidden]@cache:6379 refused`},
 		// A flag whose value is a name and its separator.
 		{`Error: login -token password: abcdef1 refused`, `Error: login -token [hidden] [hidden] refused`},
 		// Still unchanged.
@@ -132,4 +134,3 @@ func TestErrorTailHidesQuotedSecretsAndStopsURLAtQuery(t *testing.T) {
 		}
 	}
 }
-

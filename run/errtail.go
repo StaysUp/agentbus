@@ -33,9 +33,10 @@ var (
 	secretNamed = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|authorization|cookie|credential)s?["']?\s*[:=]\s*)(?:"[^"]+"|'[^']+'|["']?[^\s"',;&]{4,})`)
 	// The value after a flag that names a secret: --password x, -token "x y".
 	secretFlag = regexp.MustCompile(`(?i)(--?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd)\s+)(?:"[^"]+"|'[^']+'|["']?[^\s"',;&]{4,})`)
-	// The password in a URL: scheme://user:password@host. A ? or # ends the
-	// part before the host, so an @ in a query or fragment is not taken for it.
-	secretURL = regexp.MustCompile(`(://[^\s/:@?#]+:)[^\s/@?#]+@`)
+	// The password in a URL: scheme://user:password@host, the user name
+	// possibly empty (redis://:password@host). A ? or # ends the part before
+	// the host, so an @ in a query or fragment is not taken for it.
+	secretURL = regexp.MustCompile(`(://[^\s/:@?#]*:)[^\s/@?#]+@`)
 	// The word after Bearer or Basic.
 	secretScheme = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	// A long run of key-shaped characters: API keys, tokens, JWT parts.
