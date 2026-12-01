@@ -21,8 +21,17 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 		if !ok {
 			return engine.Launch{}, engine.ErrNotFound
 		}
-		if v := h.Info().OwnEndpointEnv; v != "" && getenv(v) != "" {
-			return engine.Launch{}, engine.ErrOwnEndpoint
+		// The person's environment may point this harness at an endpoint
+		// (OwnEndpointEnv). AgentBus pins its gateway over that variable
+		// itself, but a foreign endpoint would still take the vendor's
+		// credentials, so refuse it — naming the variable, never its value,
+		// which can carry a key. A value at the vendor's own endpoint
+		// (OwnEndpoint) redirects nothing and is not refused.
+		if v := h.Info().OwnEndpointEnv; v != "" {
+			if set := getenv(v); set != "" && !harness.OwnEndpoint(h.Info(), set) {
+				return engine.Launch{}, engine.Refused(http.StatusBadRequest,
+					v+" sends this agent to another endpoint; unset it in the environment that starts agentbus and restart")
+			}
 		}
 		// A harness runs only on the access it offers: agy has no
 		// OpenRouter way, and its Wire would send it to its own sign-in.

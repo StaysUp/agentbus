@@ -209,7 +209,8 @@ refused 400 this agent reads its OpenRouter key from OPENROUTER_API_KEY, which i
 log run.refused agent=claude access=openrouter reason=wire
 === claude own endpoint
 --- turn t_1 harness="claude" access="" model=""
-refused 400 the service's environment already sends this agent to another endpoint; unset it and restart agentbus
+refused 400 ANTHROPIC_BASE_URL sends this agent to another endpoint; unset it in the environment that starts agentbus and restart
+log run.refused agent=claude access= reason=wire
 === claude missing
 --- turn t_1 harness="claude" access="" model=""
 refused 400 agent claude cannot start: the program claude is not on the service's PATH. Install Claude Code and run claude once to sign in, then try again. If it is installed, start agentbus from a shell where claude runs.
@@ -1080,7 +1081,8 @@ refused 400 this agent reads its OpenRouter key from OPENROUTER_API_KEY, which i
 log run.refused agent=codex access=openrouter reason=wire
 === codex own endpoint
 --- turn t_1 harness="codex" access="" model=""
-refused 400 the service's environment already sends this agent to another endpoint; unset it and restart agentbus
+refused 400 OPENAI_BASE_URL sends this agent to another endpoint; unset it in the environment that starts agentbus and restart
+log run.refused agent=codex access= reason=wire
 === codex missing
 --- turn t_1 harness="codex" access="" model=""
 refused 400 agent codex cannot start: the program codex is not on the service's PATH. Install the Codex CLI and run codex once to sign in, then try again. If it is installed, start agentbus from a shell where codex runs.
@@ -2562,7 +2564,8 @@ refused 400 Antigravity cannot run on access openrouter
 log run.refused agent=agy access=openrouter reason=wire
 === agy own endpoint
 --- turn t_1 harness="agy" access="" model=""
-refused 400 the service's environment already sends this agent to another endpoint; unset it and restart agentbus
+refused 400 CLOUD_CODE_URL sends this agent to another endpoint; unset it in the environment that starts agentbus and restart
+log run.refused agent=agy access= reason=wire
 === agy missing
 --- turn t_1 harness="agy" access="" model=""
 refused 400 agent agy cannot start: the program agy is not on the service's PATH. Install the Antigravity CLI (agy) and run agy once to sign in, then try again. If it is installed, start agentbus from a shell where agy runs.
@@ -3232,7 +3235,8 @@ log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
 log run.refused agent=opencode reason=harness_setting
 === opencode own endpoint
 --- turn t_1 harness="opencode" access="openrouter" model="z-ai/glm-5.3-flash"
-refused 400 the service's environment already sends this agent to another endpoint; unset it and restart agentbus
+refused 400 OPENCODE_CONFIG_CONTENT sends this agent to another endpoint; unset it in the environment that starts agentbus and restart
+log run.refused agent=opencode access=openrouter reason=wire
 === opencode missing
 --- turn t_1 harness="opencode" access="openrouter" model="z-ai/glm-5.3-flash"
 refused 400 agent opencode cannot start: the program opencode is not on the service's PATH. Install OpenCode 2 or later (npm install -g opencode-ai) and run opencode once to sign in, then try again. If it is installed, start agentbus from a shell where opencode runs.

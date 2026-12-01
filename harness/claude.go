@@ -20,8 +20,15 @@ func (claude) Info() Info {
 		Product: "Claude Code",
 		// Answers with network access denied (Claude Code 2.1.318,
 		// 2026-11-05, run under a sandbox profile that denies the network).
-		StatusArgs:         []string{"auth", "status"},
-		OwnEndpointEnv:     "ANTHROPIC_BASE_URL",
+		StatusArgs:     []string{"auth", "status"},
+		OwnEndpointEnv: "ANTHROPIC_BASE_URL",
+		// Claude Code's gateway address is pinned in --settings, which wins
+		// over ANTHROPIC_BASE_URL in the environment (see Wire), so a value
+		// at Anthropic's own API redirects nothing and is where AgentBus
+		// relays anyway. The Claude desktop app and Cursor set it there.
+		// Measured live 2026-12-01: a turn with ANTHROPIC_BASE_URL set runs
+		// through the gateway regardless.
+		OwnEndpointHosts:   []string{"api.anthropic.com"},
 		Access:             standardAccess("Claude subscription", []string{"sonnet", "opus", "haiku"}, "Anthropic API key"),
 		Replay:             FormatAnthropic,
 		ReplayOnOpenRouter: true,

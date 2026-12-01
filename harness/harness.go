@@ -19,8 +19,10 @@ package harness
 import (
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -73,8 +75,18 @@ type Info struct {
 	StatusArgs []string
 	// OwnEndpointEnv names the variable that says the person already sends
 	// this harness to another endpoint. A turn then refuses rather than send
-	// that endpoint's credentials to the vendor.
-	OwnEndpointEnv string
+	// that endpoint's credentials to the vendor, unless the value points at
+	// the vendor's own endpoint (OwnEndpointHosts).
+	//
+	// OwnEndpointHosts are the hosts that are the vendor's own endpoint, so a
+	// value of OwnEndpointEnv at one of them is not "another endpoint": it is
+	// where AgentBus relays anyway, and AgentBus pins its gateway over the
+	// variable regardless (claude through --settings). The Claude desktop app,
+	// Cursor and others set ANTHROPIC_BASE_URL to the vendor's own API, so a
+	// turn there would otherwise be refused for a variable that redirects
+	// nothing. Empty keeps the old behaviour: any set value is refused.
+	OwnEndpointEnv   string
+	OwnEndpointHosts []string
 	// Access is each way it reaches a model, in the order a form shows them.
 	Access []Access
 	// Replay is the history format own replay continues its sessions in,
@@ -269,6 +281,22 @@ func Offers(info Info, kind string) bool {
 		}
 	}
 	return false
+}
+
+// OwnEndpoint says whether value, read from the harness's OwnEndpointEnv,
+// points at the vendor's own endpoint (info.OwnEndpointHosts): then it is not
+// "another endpoint", and a turn is not refused for it. A value that does not
+// parse as a URL with a host, or whose host is none of them, is not the
+// vendor's own.
+func OwnEndpoint(info Info, value string) bool {
+	if len(info.OwnEndpointHosts) == 0 {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(value))
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	return slices.Contains(info.OwnEndpointHosts, u.Hostname())
 }
 
 // OpenRouterModels are offered first for an OpenRouter agent; any OpenRouter

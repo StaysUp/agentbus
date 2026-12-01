@@ -76,7 +76,7 @@ type Launch struct {
 
 // Wire returns the Launch for agent, with baseURL reaching it through the
 // child's environment or arguments, and acc saying how it reaches its model.
-// It returns ErrOwnEndpoint, ErrNotFound or a *Refusal when it cannot.
+// It returns ErrNotFound or a *Refusal when it cannot.
 type Wire func(agent, baseURL string, acc Access) (Launch, error)
 
 // Access is how a turn's agent reaches its model. The zero value is the
@@ -115,9 +115,6 @@ const accessWords = "access must be subscription, openrouter, api or a provider 
 func Refused(status int, msg string) error { return refuse(status, msg) }
 
 var (
-	// ErrOwnEndpoint: the service's environment already sends the agent to
-	// another endpoint, whose credentials would then go to the vendor.
-	ErrOwnEndpoint = errors.New("run: the agent already has its own endpoint")
 	// ErrNotFound: the agent's binary is not on the service's PATH.
 	ErrNotFound = errors.New("run: the agent's binary was not found")
 )
@@ -806,10 +803,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	case errors.As(err, &refusal):
 		e.cfg.Logf("run.refused agent=%s access=%s reason=wire", t.harness, t.access)
 		return nil, refusal
-	case errors.Is(err, ErrOwnEndpoint):
-		return nil, refuse(http.StatusBadRequest, "the service's environment already sends this agent to another endpoint; unset it and restart agentbus")
 	case errors.Is(err, ErrNotFound):
-		// 400, as the endpoint refusal above: both are the service's own
+		// 400, as the wire's endpoint refusal (a *Refusal): both are the
+		// service's own
 		// setup, which the person fixes, and nothing is stored. The reply
 		// never quotes PATH: it names the person's home folder and tools.
 		e.cfg.Logf("run.refused agent=%s program=%s reason=not_on_path", t.harness, t.harness)

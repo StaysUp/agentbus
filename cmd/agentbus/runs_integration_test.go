@@ -518,8 +518,13 @@ func TestRunRefusesWhenServiceSendsAgentElsewhere(t *testing.T) {
 			agent = ag["id"].(string)
 		}
 		code, out, raw := postRun(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "hi"})
-		if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "another endpoint") {
-			t.Fatalf("%s with %s set: %d %s, want 400", agent, v, code, raw)
+		// The refusal names the variable the person must unset, and never
+		// its value (which can carry a key).
+		if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), v+" sends this agent to another endpoint") {
+			t.Fatalf("%s with %s set: %d %s, want 400 naming %s", agent, v, code, raw, v)
+		}
+		if strings.Contains(out["error"].(string), "gateway.example") {
+			t.Fatalf("%s: refusal quotes the variable's value: %s", agent, raw)
 		}
 		// The refused turn stores nothing in its session's record; only the
 		// session.created of the session it names remains.
