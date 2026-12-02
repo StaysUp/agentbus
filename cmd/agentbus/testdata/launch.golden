@@ -3683,7 +3683,28 @@ run.ended resume_id="00000000-0000-4000-8000-000000000000"
 log run.hint session=s1 turn=t_1 left_out=gemini_no_instruction_flag
 === gemini own endpoint
 --- turn t_1 harness="gemini" access="api" model="gemini-2.5-flash"
-refused 400 the service's environment already sends this agent to another endpoint; unset it and restart agentbus
+arg "--output-format"
+arg "stream-json"
+arg "--skip-trust"
+arg "--approval-mode"
+arg "auto_edit"
+arg "--allowed-tools"
+arg "run_shell_command(agentbus-api)"
+arg "--model"
+arg "gemini-2.5-flash"
+arg "--prompt=one"
+env "AGENTBUS_LAUNCH_DIR=<launch>"
+env "AGENTBUS_TOKEN=<token>
+env "AGENTBUS_URL="
+env "GEMINI_API_KEY=abs_test-standin"
+env "GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:8787/s/s1/t/t_1/key/gemini"
+env "HOME=<homes>/s1"
+env "PATH=<data>/bin:/usr/bin:/bin"
+env "PWD=<folder>"
+cwd <folder>
+turn.started agent="gemini" continuity="" replay_from="" model="gemini-2.5-flash" context=""
+run.ended resume_id="00000000-0000-4000-8000-000000000000"
+log run.hint session=s1 turn=t_1 left_out=gemini_no_instruction_flag
 === gemini runner sets GEMINI_CLI_HOME
 --- turn t_1 harness="gemini" access="api" model="gemini-2.5-flash"
 arg "--output-format"

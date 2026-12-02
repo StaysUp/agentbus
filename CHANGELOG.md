@@ -85,7 +85,10 @@ All notable changes to AgentBus. Full notes for each release are on the
   key as Antigravity's). Its Google sign-in cannot be connected yet. In Copy and Sandbox it runs in
   AgentBus's wall like every harness, with its own sandbox off (`GEMINI_SANDBOX=false`); Copy runs
   it with `--approval-mode yolo`, and Sandbox maps your rules as outside a wall. Shell forbid and
-  ask rules refuse its turn, and it cannot turn its own subagents off.
+  ask rules refuse its turn, and it cannot turn its own subagents off. AgentBus writes the
+  session home's `~/.gemini/settings.json` to select the key, so Home files never copies that
+  file, as for a sign-in. Its endpoint variable is `GOOGLE_GEMINI_BASE_URL`; the service's own
+  value of it never reaches the agent.
 
 ### Changed
 - **Direct no longer applies permission rules.** Allow, Ask and Forbid apply only in Sandbox. A
