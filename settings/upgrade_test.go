@@ -53,7 +53,7 @@ func home(t *testing.T) string {
 	return dir
 }
 
-// copyOf is where the upgrade copies dir: beside its real path.
+// copyOf is where the upgrade copies dir: inside its real path.
 func copyOf(t *testing.T, dir string) string {
 	t.Helper()
 	real, err := realPath(dir)
@@ -69,7 +69,7 @@ func upgrade(dir string) Upgrade {
 
 func copies(t *testing.T, dir string) []string {
 	t.Helper()
-	m, err := filepath.Glob(filepath.Join(filepath.Dir(dir), "*"+CopySuffix+"*"))
+	m, err := filepath.Glob(filepath.Join(dir, "*"+CopySuffix+"*"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,8 +347,14 @@ func TestUpgradeRefusedWhileAnotherServiceRuns(t *testing.T) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := upgrade(dir).Run(); err == nil || !strings.Contains(err.Error(), "another agentbus service") {
-		t.Fatalf("got %v", err)
+	_, _, err = upgrade(dir).Run()
+	if err == nil {
+		t.Fatal("a second service took the data folder")
+	}
+	for _, want := range []string{"another agentbus service", dir, "Stop it", "AGENTBUS_HOME"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("message %q does not say %q", err, want)
+		}
 	}
 	if len(copies(t, dir)) != 0 {
 		t.Fatal("a copy was made")
@@ -374,7 +380,7 @@ func TestUpgradeLinkedFolder(t *testing.T) {
 	}
 	defer d.Close()
 	if rep.Copy != copyOf(t, real) {
-		t.Fatalf("copy %q, want beside the real folder", rep.Copy)
+		t.Fatalf("copy %q, want in the real folder", rep.Copy)
 	}
 	if fi, err := os.Lstat(rep.Copy); err != nil || !fi.IsDir() {
 		t.Fatalf("the copy is not a folder: %v %v", fi, err)
@@ -391,7 +397,7 @@ func TestUpgradeLinkedFolder(t *testing.T) {
 	}
 }
 
-// A data folder given as "." is copied beside itself, by its own name.
+// A data folder given as "." is copied into itself, by its own name.
 func TestUpgradeRelativeFolder(t *testing.T) {
 	dir := home(t)
 	write(t, filepath.Join(dir, PolicyFile), "")
@@ -404,7 +410,7 @@ func TestUpgradeRelativeFolder(t *testing.T) {
 	}
 	defer d.Close()
 	if rep.Copy != copyOf(t, dir) || filepath.Base(rep.Copy) != "agentbus-2026-11-12-before-settings-db" {
-		t.Fatalf("copy %q, want beside %q", rep.Copy, dir)
+		t.Fatalf("copy %q, want in %q", rep.Copy, dir)
 	}
 	if _, err := os.Stat(filepath.Join(rep.Copy, PolicyFile)); err != nil {
 		t.Fatal(err)
@@ -412,8 +418,8 @@ func TestUpgradeRelativeFolder(t *testing.T) {
 }
 
 // A data folder named through a link inside itself (alias -> data,
-// data/current -> ., AGENTBUS_HOME=alias/current) is copied beside the real
-// folder, never inside it.
+// data/current -> ., AGENTBUS_HOME=alias/current) is copied into the real
+// folder, and the copy holds no copy of itself.
 func TestUpgradeFolderNamedThroughItself(t *testing.T) {
 	data := home(t)
 	write(t, filepath.Join(data, PolicyFile), "")
@@ -432,13 +438,13 @@ func TestUpgradeFolderNamedThroughItself(t *testing.T) {
 	}
 	defer d.Close()
 	if rep.Copy != copyOf(t, data) {
-		t.Fatalf("copy %q, want beside the real folder", rep.Copy)
+		t.Fatalf("copy %q, want in the real folder", rep.Copy)
 	}
 	if _, err := os.Stat(filepath.Join(rep.Copy, PolicyFile)); err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := filepath.Glob(filepath.Join(data, "*"+CopySuffix+"*")); len(m) != 0 {
-		t.Fatalf("a copy inside the folder: %v", m)
+	if m, _ := filepath.Glob(filepath.Join(rep.Copy, "*"+CopySuffix+"*")); len(m) != 0 {
+		t.Fatalf("a copy inside the copy: %v", m)
 	}
 }
 

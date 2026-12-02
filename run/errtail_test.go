@@ -86,3 +86,51 @@ func TestErrorReason(t *testing.T) {
 		t.Fatalf("cut: %q", got)
 	}
 }
+
+// A secret named secret_key or private_key, one given to a --password or
+// --token flag with a space, and the password in a scheme://user:pass@host
+// URL are hidden too; a port after a host and a plain word after "token"
+// are not.
+func TestErrorTailHidesNamedFlagAndURLSecrets(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{"Error: aws_secret_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Error: aws_secret_key = [hidden]"},
+		{"Error: private_key: hunter2hunter2", "Error: private_key: [hidden]"},
+		{"Error: mysql --password S3cretPassw0rd failed", "Error: mysql --password [hidden] failed"},
+		{"Error: login -token tok_0123456789 refused", "Error: login -token [hidden] refused"},
+		{"Error: connect postgres://admin:S3cretPassw0rd@db:5432/app refused", "Error: connect postgres://admin:[hidden]@db:5432/app refused"},
+		{"Error: GET https://api.example.com:8443/v1/models failed", "Error: GET https://api.example.com:8443/v1/models failed"},
+		{"Error: the token expired", "Error: the token expired"},
+	} {
+		if got := errorTail([]byte(c.line), false); got != c.want {
+			t.Errorf("errorTail(%q)\n got %q\nwant %q", c.line, got, c.want)
+		}
+	}
+}
+
+// A quoted secret is hidden whole, spaces and all, its quotes kept; an @ in a
+// URL's query or fragment is not taken for the end of a password; and a flag
+// whose value is a name and its separator hides both, leaving nothing for no
+// rule to catch.
+func TestErrorTailHidesQuotedSecretsAndStopsURLAtQuery(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		// Quoted values.
+		{`Error: run --password "hunter2" failed`, `Error: run --password "[hidden]" failed`},
+		{`Error: private_key: "correct horse battery" bad`, `Error: private_key: "[hidden]" bad`},
+		{`Error: password='one two' end`, `Error: password='[hidden]' end`},
+		{`Error: password: "abcdef ghi`, `Error: password: "[hidden] ghi`},
+		// An @ after a ? or # is not a password's end.
+		{`Error: GET https://host:8443?x=a@b failed`, `Error: GET https://host:8443?x=a@b failed`},
+		{`Error: GET https://host:8443#a@b failed`, `Error: GET https://host:8443#a@b failed`},
+		{`Error: GET https://user:s3cret@host/p?x=a@b failed`, `Error: GET https://user:[hidden]@host/p?x=a@b failed`},
+		// A URL with no user name, as Redis writes its password.
+		{`Error: connect redis://:hunter2@cache:6379 refused`, `Error: connect redis://:[hidden]@cache:6379 refused`},
+		// A flag whose value is a name and its separator.
+		{`Error: login -token password: abcdef1 refused`, `Error: login -token [hidden] [hidden] refused`},
+		// Still unchanged.
+		{`Error: the token expired`, `Error: the token expired`},
+	} {
+		if got := errorTail([]byte(c.line), false); got != c.want {
+			t.Errorf("errorTail(%q)\n got %q\nwant %q", c.line, got, c.want)
+		}
+	}
+}

@@ -26,13 +26,13 @@ import (
 )
 
 // wallEngine is sandboxEngine with a Copy wall: build, when set, builds it;
-// deny are the person's folders no Copy turn writes; a new folder stands in
-// for the data folder.
+// deny are the person's folders no Copy turn writes; new folders stand in
+// for the data folder, hidden whole, and the copies folder.
 func wallEngine(t *testing.T, script string, deny []string, build func(Wall, []string) ([]string, string, error)) (*Engine, *store.Store) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
-	data := realDir(t)
+	data, copies := realDir(t), realDir(t)
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +41,7 @@ func wallEngine(t *testing.T, script string, deny []string, build func(Wall, []s
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
-		Wall: build, WallDeny: func() ([]string, []string, error) { return deny, []string{data}, nil }, WallFiles: filepath.Join(data, "walls"),
+		Wall: build, WallDeny: func() ([]string, []string, string, error) { return deny, []string{copies}, data, nil }, WallFiles: filepath.Join(data, "walls"),
 		RunLog: func(_ string, b []byte) {
 			runLogMu.Lock()
 			runLog.Write(b)
@@ -140,8 +140,8 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 				!slices.Contains(got.Keep, cache) || !slices.Contains(got.Keep, home) {
 				t.Fatalf("wall %+v, want copy in %s, %s denied, %s and %s kept", got, folder, mine, cache, home)
 			}
-			if !strings.HasPrefix(got.Dir, e.cfg.WallFiles+"/") || len(got.Own) != 1 || !strings.HasPrefix(e.cfg.WallFiles, got.Own[0]+"/") {
-				t.Errorf("the wall's own folder %s is not in the data folder's walls %s (own %q)", got.Dir, e.cfg.WallFiles, got.Own)
+			if !strings.HasPrefix(got.Dir, e.cfg.WallFiles+"/") || got.Data == "" || !strings.HasPrefix(e.cfg.WallFiles, got.Data+"/") {
+				t.Errorf("the wall's own folder %s is not in the data folder's walls %s (data %q)", got.Dir, e.cfg.WallFiles, got.Data)
 			}
 			if _, err := os.Stat(got.Dir); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("the wall's own folder is left after the turn: %v", err)
@@ -236,6 +236,44 @@ func TestCopyTurnHasNoRules(t *testing.T) {
 	}
 }
 
+// A Copy turn's wall hides AgentBus's data folder whole (Wall.Data) and reads,
+// of the copies folder, only its own and the API client's folder on its PATH
+// (Config.APIDir), which lies beside the copies (found 2026-11-30: the owner's
+// token was readable, and in review: a file made later in the data folder).
+func TestCopyWallHidesTheDataFolder(t *testing.T) {
+	t.Setenv("HOME", realDir(t))
+	path := filepath.Join(t.TempDir(), settings.PolicyFile)
+	writePerm(t, path, "")
+	data, copies := realDir(t), realDir(t)
+	api := filepath.Join(copies, ".bin")
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Wall
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)), APIDir: api,
+		Wire: func(string, string, Access) (Launch, error) {
+			return Launch{Path: "/bin/sh", Args: []string{"-c", "true"}}, nil
+		},
+		WallDeny: func() ([]string, []string, string, error) { return nil, []string{copies}, data, nil }, WallFiles: filepath.Join(data, "walls"),
+		Wall: func(w Wall, argv []string) ([]string, string, error) {
+			got = w
+			return argv, "s", os.Mkdir(w.Dir, 0o700)
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { e.StopAll(); st.Close() })
+	turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Copy: true, Prompt: "hi"})
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	<-turn.Done()
+	if got.Data != data || !slices.Equal(got.Read, []string{api}) || !slices.Equal(got.Own, []string{copies}) {
+		t.Fatalf("wall data %q read %q own %q, want data %s hidden and only %s read in %s", got.Data, got.Read, got.Own, data, api, copies)
+	}
+}
+
 // A runner whose engine cannot build a wall refuses a Copy turn, before
 // anything starts: none set, or the wall's own refusal.
 func TestCopyTurnWithoutWallRefused(t *testing.T) {
@@ -274,7 +312,7 @@ func TestCopyTurnRefusedWhenFoldersUnread(t *testing.T) {
 		built = true
 		return argv, "", nil
 	})
-	e.cfg.WallDeny = func() ([]string, []string, error) { return nil, nil, errors.New("unread") }
+	e.cfg.WallDeny = func() ([]string, []string, string, error) { return nil, nil, "", errors.New("unread") }
 	_, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Prompt: "hi"})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Status != http.StatusServiceUnavailable || !strings.Contains(r.Msg, "could not be read") || strings.Contains(r.Msg, "unread") {
@@ -321,7 +359,7 @@ func TestCopyWallRealSrt(t *testing.T) {
 		if !walltest.From(found.Root) {
 			t.Errorf("the wall is from %q, want a bundle in %q", found.Root, walltest.Root())
 		}
-		return found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, Deny: w.Deny, Own: w.Own, Hide: w.Hide}, argv)
+		return found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, Deny: w.Deny, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide}, argv)
 	})
 	turn, err := e.Start(Request{Harness: "opencode", Folder: folder, Copy: true, Prompt: "hi"})
 	if err != nil {
@@ -429,7 +467,7 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 				return argv, strings.Repeat("0", 64), os.Mkdir(w.Dir, 0o700)
 			},
 			WallEnv:  wall.Environ,
-			WallDeny: func() ([]string, []string, error) { return nil, []string{data}, nil }, WallFiles: filepath.Join(data, "walls")})
+			WallDeny: func() ([]string, []string, string, error) { return nil, []string{realDir(t)}, data, nil }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
 		}

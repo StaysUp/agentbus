@@ -126,7 +126,8 @@ type Config struct {
 	// copy: package jobs. Nil answers the runner protocol 404.
 	Jobs *jobs.Server
 	// RunnerTokens says what the turn token of a runner's turn may do,
-	// while its attempt is current: control minted it (jobs.Server.TurnGrant).
+	// while its attempt is current and the turn's child runs: control minted
+	// it (jobs.Server.TurnGrant).
 	// Nil: only this process's own turns have tokens.
 	RunnerTokens func(tok string) (run.Grant, bool)
 	// Subscriptions connects the person's own subscriptions on control, for

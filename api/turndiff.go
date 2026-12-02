@@ -198,7 +198,7 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 		Started: t.Started, Ended: t.Ended, Apply: ApplyState{State: "none"},
 		ModelCalls: CallsSummary{Count: t.ModelCalls, Usage: t.Usage, CostUSD: t.CostUSD, CostComplete: t.CostComplete,
 			Models: []ModelCount{}}}
-	if t.Ended != nil {
+	if t.Ended != nil && !t.Started.IsZero() {
 		ms := t.Ended.Sub(t.Started).Milliseconds()
 		d.DurationMS = &ms
 	}
@@ -216,9 +216,9 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					d.Files = filesSummary(c)
 				}
-				if j.Ended == nil && d.State != queue.TurnStopped {
+				if j.Ended == nil && d.State != queue.TurnStopped && d.State != queue.TurnQueued {
 					// As GET /api/v0/turns/{id}: running until its job has
-					// ended, unless it was stopped.
+					// ended, unless it was stopped or has not started.
 					d.State, d.Ended, d.DurationMS = queue.TurnRunning, nil, nil
 				}
 				if st, err := a.applyState(id); err != nil {
@@ -284,7 +284,7 @@ func (a *API) turnRecord(w http.ResponseWriter, r *http.Request, id string) {
 		res, _ := queue.ReadResult(j.Result)
 		if j.Session == t.Session || res.Session == t.Session {
 			if j.Ended == nil {
-				if rec.State != queue.TurnStopped {
+				if rec.State != queue.TurnStopped && rec.State != queue.TurnQueued {
 					rec.State = queue.TurnRunning
 				}
 			} else if c, err := jobs.Changes(a.cfg.Store, j); err != nil {

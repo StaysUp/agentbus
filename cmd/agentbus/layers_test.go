@@ -184,7 +184,7 @@ var controlAllowed = []string{
 	"credentials/own.go Subscriptions.keepHome os.RemoveAll",
 	"credentials/own.go Subscriptions.removeOwnHome os.RemoveAll",
 	"credentials/own.go Subscriptions.runOwnArgs exec.CommandContext",
-	// The upgrade to settings.db: it copies the data folder beside itself
+	// The upgrade to settings.db: it copies the data folder into itself
 	// and reads its settings files once.
 	"settings/upgrade.go DB.importFiles os.ReadFile",
 	"settings/upgrade.go realPath filepath.EvalSymlinks",

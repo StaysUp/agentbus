@@ -185,6 +185,38 @@ All notable changes to AgentBus. Full notes for each release are on the
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
+- agentbus server no longer serves model calls on control's own address; a model call no longer
+  starts a turn of its own. Your own `claude` or `codex` pointed at agentbus server's address now
+  gets 404: send it as a turn, which a runner runs, instead. Reported privately by Junaid Mehmood.
+- **A turn runs when agentbus starts with ANTHROPIC_BASE_URL set** (#208). The Claude desktop app
+  and Cursor set it, and every Claude turn was refused on turn one. AgentBus always points the
+  agent at its own gateway, so the value redirected nothing. Now no turn is refused for a
+  harness's endpoint variable (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `CLOUD_CODE_URL`,
+  `OPENCODE_CONFIG_CONTENT`), and the service's own value of it never reaches the agent.
+- **Your command rules now apply to the command `timeout` runs.** The gateway read
+  `timeout 60 git push` as one command named `timeout`, so Forbid did not refuse the push and Ask
+  did not hold it. `timeout` is now unwrapped like `sudo`, `nice` and `env`, and the command after
+  its duration is decided. Its options are read the way `timeout` reads them: `-vs TERM`, a
+  shortened `--sig KILL`, and options after the duration, which uutils `timeout` (Ubuntu's
+  `/usr/bin/timeout`) accepts. When the word in the duration's place does not read as a duration,
+  every run of words after it is decided too, so a command it hides is still found. The options of
+  `sudo`, `env` and the other wrappers are read the same way, so `sudo -iu root git push` is a push.
+- **A Claude turn whose prompt names a file no longer fails at once.** When a prompt names a file
+  in the folder (`@path`, as each CodeRabbit review comment does), Claude Code (seen on 2.1.333)
+  puts that file's read in front of the prompt, partly in a user message of its own. Replay did not
+  know that layout. It refused every request of such a turn ("a request came before the turn's main
+  thread's first one"), and Claude Code exited 1 within seconds. Replay now reads every user
+  message before Claude Code's system message as the person's message. The history goes in front
+  of the prompt as before. The file's read is not carried into a replayed request; the model
+  reads the file itself if it needs it. The one exception: a history that has none of Claude
+  Code's context (its first turn never reached the model, or it opens with a `!` line) gets the
+  new request's context, and the read goes in with it.
+- **A Copy session can no longer read AgentBus's data folder.** Its wall hid only the agent's own
+  login file, so a command could read the owner token there and use it to act as you: apply its own
+  work past Review, or read the stored sign-ins. The wall now hides and denies the data folder
+  whole, files made in it later included. Docker still runs outside the wall. Session homes and the
+  API client moved beside the copies, and the settings upgrade's backup into the data folder. A Copy
+  session opened with 0.6.7 or earlier must be closed and started again.
 - **A cost no one knows reads unknown, never $0 (#94).** A call to a model the price table does
   not hold, a reply with no usage, or a partial vendor cost of $0 used to record `cost_usd: 0`
   beside `cost_complete: false`. Now the record leaves `cost_usd` out of that `model.responded`,
@@ -201,6 +233,13 @@ All notable changes to AgentBus. Full notes for each release are on the
   by `GET /api/v0/ons`, and the opening turn may remove it. A session the person opens reports
   nowhere new. Because the session now reports back, an on that delivers the opener's own replies
   into it is a circle (409): remove the on it reports through first.
+- **Your command rules now apply to a command Claude Code runs with its Monitor tool.** Claude
+  Code's docs say Monitor runs a shell command in the background under Bash's permission rules, and
+  a Sandbox turn starts with the whole Bash tool allowed, so the gateway was the only gate, and it
+  read only Bash calls. A command in a Monitor call skipped it: Forbid did not refuse it, Ask did
+  not hold it, a command on no list was not held, and Review did not list it. The gateway now reads
+  the command of Bash and Monitor from one table. A Monitor watch of a WebSocket runs no command
+  and is left alone.
 - **A shortened session keeps its standing rules.** When the history budget summarised a Claude
   Code session's first turn, the summary also replaced the context Claude Code puts in that
   message: `~/.claude/CLAUDE.md`, the memory index and the repo's `AGENTS.md`. The session then ran

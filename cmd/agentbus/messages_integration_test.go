@@ -468,14 +468,21 @@ func TestRunWithSessionRefusals(t *testing.T) {
 			}
 		}
 	}
-	// A run whose output named no session.
+	// A run whose output named no session, with replay off: the vendor's
+	// resume has nothing to carry on from. The session is one AgentBus made,
+	// so it is resumable, and its next turn starts with the earlier turns as
+	// text (0.6.10: resumable once waited for a resume_id).
 	noID, _ := startRun(t, svc, tok, "claude", "plain text\n")
-	if code, out, raw := postMessage(t, svc, tok, noID, map[string]any{"prompt": "hi"}); code != http.StatusConflict ||
-		out["error"] != "this session cannot be continued from here" {
-		t.Errorf("run without resume_id: %d %s, want 409 cannot be continued", code, raw)
+	if !snapSession(t, svc, tok, noID)["resumable"].(bool) {
+		t.Error("a session AgentBus made, with no resume_id, is not resumable")
 	}
-	if snapSession(t, svc, tok, noID)["resumable"].(bool) {
-		t.Error("a session without resume_id is resumable")
+	if code, out, raw := postMessage(t, svc, tok, noID, map[string]any{"prompt": "hi"}); code != http.StatusAccepted {
+		t.Errorf("run without resume_id: %d %s, want 202", code, raw)
+	} else {
+		waitClosedN(t, svc, noID, 2)
+		if s := ranStarted(t, svc.store, out["turn"].(string)); s.Continuity != engine.ByTranscript || !strings.Contains(s.Context, "one") {
+			t.Errorf("the next turn of a session with no resume_id: continuity %q, context %q", s.Continuity, s.Context)
+		}
 	}
 
 	// While a turn runs: 409, and not resumable.

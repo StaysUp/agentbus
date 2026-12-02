@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -707,10 +708,16 @@ func TestIsolatedFolderNotInCommitRefused(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "not in its repo's last commit") {
 		t.Fatalf("%d %s", code, raw)
 	}
-	entries, _ := os.ReadDir(newCopies(home))
-	if len(entries) != 0 {
+	if entries := copiesMade(home); len(entries) != 0 {
 		t.Fatalf("copies left: %v", entries)
 	}
+}
+
+// copiesMade are the entries of home's copies folder but the folders a runner
+// makes there at start: its sessions' homes and the API client's folder.
+func copiesMade(home string) []os.DirEntry {
+	entries, _ := os.ReadDir(newCopies(home))
+	return slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == homesDir || e.Name() == apiDir })
 }
 
 // B15: TestReviewBySavedAgent retired. A reviewer is resolved exactly as any
@@ -741,7 +748,7 @@ func TestIsolatedSymlinkOutRefused(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outside, "ran")); err == nil {
 		t.Fatal("the agent ran outside the worktree")
 	}
-	if entries, _ := os.ReadDir(newCopies(home)); len(entries) != 0 {
+	if entries := copiesMade(home); len(entries) != 0 {
 		t.Fatalf("copies left: %v", entries)
 	}
 }

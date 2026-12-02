@@ -4,7 +4,7 @@ package settings
 // keeps settings in settings.db, control:
 //
 //  1. takes the data folder's lock, so no other service writes it;
-//  2. makes a copy of the data folder beside its real path (links
+//  2. makes a copy of the data folder inside it (its real path, links
 //     followed), named with the date and "before-settings-db" (CopyName),
 //     unless the folder is new;
 //  3. imports permissions.toml, instructions.md and agents.json into the
@@ -75,13 +75,29 @@ type Report struct {
 	Moved    []string // the policy keys it wrote a retired key's value into
 }
 
-// CopyName is the copy of the data folder dir made at t: beside it, its name
-// with the date and CopySuffix, such as ~/.agentbus-2026-11-12-before-settings-db.
-// dir is the folder's real path (realPath): a sibling in its real parent is
-// never inside it.
+// CopyName is the copy of the data folder dir made at t: inside it, its name
+// with the date and CopySuffix, such as
+// ~/.agentbus/.agentbus-2026-11-12-before-settings-db. dir is the folder's
+// real path (realPath).
 func CopyName(dir string, t time.Time) string {
 	dir = filepath.Clean(dir)
-	return filepath.Join(filepath.Dir(dir), filepath.Base(dir)+"-"+t.Format("2006-01-02")+"-"+CopySuffix)
+	return filepath.Join(dir, filepath.Base(dir)+"-"+t.Format("2006-01-02")+"-"+CopySuffix)
+}
+
+// IsCopy says name is a copy that CopyName names for a data folder named
+// base, whole or .partial.
+func IsCopy(base, name string) bool {
+	name = strings.TrimSuffix(name, ".partial")
+	date, ok := strings.CutPrefix(name, base+"-")
+	if !ok {
+		return false
+	}
+	date, ok = strings.CutSuffix(date, "-"+CopySuffix)
+	if !ok {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", date)
+	return err == nil
 }
 
 // realPath is dir absolute, with every link in it followed: the folder
@@ -125,7 +141,7 @@ func (u Upgrade) Run() (*DB, Report, error) {
 		// One rule for where the copy comes from and where it goes: the
 		// data folder's real path, however it was named (relative, or
 		// through links). The walk starts at the folder itself, and the copy
-		// is its sibling in its real parent, which is never inside it.
+		// is in it, left out of the walk with every other copy (IsCopy).
 		src, err := realPath(u.Dir)
 		if err != nil {
 			return nil, rep, fmt.Errorf("settings: the data folder %s could not be found: %w", u.Dir, err)
@@ -294,7 +310,8 @@ func lockDir(path string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errors.New("another agentbus service uses this data folder")
+			return nil, errors.New("another agentbus service uses this data folder, " + filepath.Dir(path) +
+				". Stop it, or start this one on its own data folder by setting AGENTBUS_HOME")
 		}
 		return nil, fmt.Errorf("settings: lock: %w", err)
 	}
@@ -312,7 +329,8 @@ func newFolder(dir string) bool {
 	return true
 }
 
-// copyFolder copies dir to dst, leaving out the names in skip at its top.
+// copyFolder copies dir to dst, leaving out the names in skip at its top
+// and every copy of dir (IsCopy), dst among them.
 // It copies into dst.partial and renames it when whole. A dst there already
 // is a copy an earlier start made whole today: it is kept, and nothing is
 // copied.
@@ -340,7 +358,7 @@ func copyFolder(dir, dst string, skip []string) (string, error) {
 		if err != nil {
 			return err
 		}
-		if rel != "." && !strings.Contains(rel, string(filepath.Separator)) && skipped[rel] {
+		if rel != "." && !strings.Contains(rel, string(filepath.Separator)) && (skipped[rel] || IsCopy(filepath.Base(dir), rel)) {
 			if e.IsDir() {
 				return filepath.SkipDir
 			}

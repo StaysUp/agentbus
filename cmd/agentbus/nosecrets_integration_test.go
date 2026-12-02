@@ -457,7 +457,7 @@ func TestRunnerUsesConnectedCodexSubscription(t *testing.T) {
 	}
 	// codex runs in the session's own home, and no sign-in file is put
 	// there: its key is the placeholder in its environment.
-	if want := filepath.Join(ns.runnerHome, homesDir, j.Session, ".codex"); env["CODEX_HOME"] != want {
+	if want := filepath.Join(homesOf(ns.runnerHome), j.Session, ".codex"); env["CODEX_HOME"] != want {
 		t.Fatalf("CODEX_HOME %q, want %q", env["CODEX_HOME"], want)
 	}
 	if _, err := os.Stat(filepath.Join(env["CODEX_HOME"], "auth.json")); !os.IsNotExist(err) {
@@ -581,7 +581,7 @@ func TestRunnerUsesConnectedAgySubscription(t *testing.T) {
 	}
 	waitFor(t, "the running turn's report", func() bool { _, err := os.Stat(ns.report); return err == nil })
 	env := envOf(t, ns.report)
-	home := filepath.Join(ns.runnerHome, homesDir, j.Session)
+	home := filepath.Join(homesOf(ns.runnerHome), j.Session)
 	if env["HOME"] != home || !strings.HasSuffix(env["CLOUD_CODE_URL"], "/s/"+j.Session+"/t/"+j.Turn) {
 		t.Fatalf("HOME %q, CLOUD_CODE_URL %q", env["HOME"], env["CLOUD_CODE_URL"])
 	}
@@ -773,7 +773,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 	first["prompt"] = "first of A"
 	a, repA := turn(first)
 	homeA := homeOf(repA)
-	if homeA != filepath.Join(ns.runnerHome, homesDir, a.Session) || len(repA.Seen) != 0 {
+	if homeA != filepath.Join(homesOf(ns.runnerHome), a.Session) || len(repA.Seen) != 0 {
 		t.Fatalf("session A's home %q, seen %q", homeA, repA.Seen)
 	}
 	if env := envOf(t, ns.report); env["CLAUDE_CONFIG_DIR"] != filepath.Join(homeA, ".claude") {

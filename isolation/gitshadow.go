@@ -260,7 +260,7 @@ func (s *Space) shadowAdd(ctx context.Context) error {
 			return err
 		}
 		defer w.close()
-		return s.stageTree(ctx, s.Dir, "", w, s.headFiles(ctx))
+		return s.stageTree(ctx, s.Dir, "", w, s.headFiles(ctx), s.leaveIn(""))
 	}
 	_, _, code, err := s.runGit(ctx, "add", "-A", "--ignore-errors")
 	if err != nil && code != 1 {

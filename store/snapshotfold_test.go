@@ -45,6 +45,16 @@ func foldEvents() []event.Event {
 	add(event.Event{Kind: event.TurnStarted, Session: "c", Turn: "t4", Text: "third", Time: t0.Add(-time.Hour)}) // an older moment, sent later
 	add(event.Event{Kind: event.WorkspaceCreated, Workspace: "c", Sandbox: &no})
 	add(event.Event{Kind: event.TurnStarted, Session: "a", Turn: "t5", Harness: "codex", Folder: "/h", Workspace: "ws_a"})
+	// d: AgentBus made it, and its only turn ran no model (a "!" line), so
+	// no run.ended carries a resume_id. e: first seen from a terminal, its
+	// run ended with no resume_id.
+	add(event.Event{Kind: event.WorkspaceCreated, Workspace: "ws_d", Sandbox: &no})
+	add(event.Event{Kind: event.SessionCreated, Session: "d", Workspace: "ws_d"})
+	add(event.Event{Kind: event.RunStarted, Session: "d", Turn: "t6", Hold: "h3", Harness: "shell", Folder: "/d", Continuity: "none"})
+	add(event.Event{Kind: event.TurnStarted, Session: "d", Turn: "t6", Harness: "shell", Folder: "/d", Workspace: "ws_d", Text: "ls", Continuity: "none"})
+	add(event.Event{Kind: event.RunEnded, Session: "d", Turn: "t6", Hold: "h3"})
+	add(event.Event{Kind: event.RunStarted, Session: "e", Hold: "h4", Harness: "claude", Folder: "/e"})
+	add(event.Event{Kind: event.RunEnded, Session: "e", Hold: "h4"})
 	add(event.Event{Kind: event.EventsDropped, AllSessions: true})
 	return out
 }
@@ -115,8 +125,16 @@ func TestSnapshotFoldMatchesAFoldFromTheStart(t *testing.T) {
 	if b.Archived != nil || !b.Open || b.Resumable || b.Title != "real words" || b.Usage == nil || !b.Usage.OutputIncomplete || b.Client != "codex/1" {
 		t.Errorf("session b = %+v", b)
 	}
-	if c := session(t, snap, "c"); c.Workspace != "c" || c.Sandbox || c.Started.After(t0) {
+	if c := session(t, snap, "c"); c.Workspace != "c" || c.Sandbox || c.Started.After(t0) || c.Resumable {
 		t.Errorf("session c = %+v", c)
+	}
+	// Made by AgentBus, its only turn a shell line: it takes the next turn.
+	if d := session(t, snap, "d"); !d.Resumable || d.Open {
+		t.Errorf("session d, whose only turn ran no model = %+v", d)
+	}
+	// From a terminal with no resume id: as before, it does not.
+	if e := session(t, snap, "e"); e.Resumable || e.Open {
+		t.Errorf("session e, from a terminal = %+v", e)
 	}
 }
 

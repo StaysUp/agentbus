@@ -116,7 +116,7 @@ func (gitBackend) take(s *Space, t *trees, prev *treeState, save workspace.Hashe
 			}
 			return workspace.HashContext(s.stopCtx(), rel, p, info)
 		}
-		snap, err := workspace.Walk(s.Dir, nil, keep)
+		snap, err := s.walk(nil, keep)
 		if err != nil {
 			return treeState{}, 0, err
 		}

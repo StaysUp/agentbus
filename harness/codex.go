@@ -18,13 +18,18 @@ func (codex) Info() Info {
 		Name:    "codex",
 		Label:   "Codex",
 		Product: "the Codex CLI",
+		// https://github.com/openai/codex README, install section; read
+		// 2026-12-01. brew install --cask codex is its other line.
+		Install: "npm install -g @openai/codex",
 		// Answers with network access denied (codex-cli 0.164.0,
 		// 2026-11-05, run under a sandbox profile that denies the network).
 		StatusArgs: []string{"login", "status"},
 		OwnSandbox: true,
-		// Known limit: an openai_base_url in codex's own config.toml is not
-		// visible here. The run's -c replaces it, so that endpoint is
-		// bypassed.
+		// codex-cli 0.164.0 reads no OPENAI_BASE_URL: with only it set at a
+		// local listener, codex called api.openai.com, and with -c
+		// openai_base_url too every call went to the -c one (2026-12-01).
+		// Older codex read the variable. An openai_base_url in codex's own
+		// config.toml is replaced by the run's -c.
 		OwnEndpointEnv: "OPENAI_BASE_URL",
 		// No model of our own to offer: which ones a ChatGPT sign-in may
 		// use is the account's (gpt-5.5 was refused on one, 2026-11-12). A

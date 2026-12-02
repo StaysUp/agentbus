@@ -1,0 +1,113 @@
+package workspace
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+// A folder List cannot list is a *NotListed naming it, never a folder taken
+// as empty: a checkpoint that took it so would record its files as removed.
+// The rest is still listed, for a caller that only reads, and Walk and
+// WalkParallel say the same. Once it can be listed, nothing is missing.
+func TestListNamesAFolderItCannotList(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a.txt"), "a")
+	write(t, filepath.Join(dir, "data", "seed.sql"), "s")
+	write(t, filepath.Join(dir, "data", "more", "b.sql"), "b")
+	locked := filepath.Join(dir, "data")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("this process lists every folder")
+	}
+	unlisted := func(err error) []string {
+		var nl *NotListed
+		if !errors.As(err, &nl) || !errors.Is(err, ErrNotListed) {
+			t.Fatalf("%v, want a NotListed", err)
+		}
+		return nl.Folders
+	}
+	list, _, err := List(dir, true, MaxSnapshotFiles, nil)
+	if got := unlisted(err); !reflect.DeepEqual(got, []string{"data"}) {
+		t.Fatalf("NotListed of %v, want data", got)
+	}
+	if got := rels(list); !got["a.txt"] || !got["data"] || len(got) != 2 {
+		t.Fatalf("List: %v, want a.txt and data", got)
+	}
+	for name, walk := range map[string]func() (*Snapshot, error){
+		"Walk":         func() (*Snapshot, error) { return Walk(dir, nil, nil) },
+		"WalkParallel": func() (*Snapshot, error) { return WalkParallel(dir, nil, nil, 0) },
+	} {
+		snap, err := walk()
+		unlisted(err)
+		if _, ok := snap.File("a.txt"); !ok || snap.Len() != 1 {
+			t.Fatalf("%s: %v, want a.txt alone", name, snap.Paths())
+		}
+	}
+	// A folder whose names can be read but not looked at is not known
+	// either: none of what it holds is listed.
+	if err := os.Chmod(locked, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(locked, "seed.sql")); err == nil {
+		t.Skip("this process looks into every folder")
+	}
+	list, _, err = List(dir, true, MaxSnapshotFiles, nil)
+	if got := unlisted(err); !reflect.DeepEqual(got, []string{"data"}) {
+		t.Fatalf("NotListed of a folder it cannot search: %v, want data", got)
+	}
+	if got := rels(list); len(got) != 2 {
+		t.Fatalf("List of a folder it cannot search: %v, want a.txt and data", got)
+	}
+	os.Chmod(locked, 0o755)
+	list, _, err = List(dir, true, MaxSnapshotFiles, nil)
+	if err != nil || !rels(list)["data/more/b.sql"] {
+		t.Fatalf("List once it can be listed: %v %v", rels(list), err)
+	}
+}
+
+// What leave holds is never listed, whether it can be or not, and nothing
+// under it is: a folder, or a file at that path.
+func TestListLeaves(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "a.txt"), "a")
+	write(t, filepath.Join(dir, "data", "pg", "x"), "x")
+	write(t, filepath.Join(dir, "data", "keep"), "k")
+	write(t, filepath.Join(dir, "b", "pg"), "a file where a folder was")
+	locked := filepath.Join(dir, "data", "pg")
+	os.Chmod(locked, 0)
+	defer os.Chmod(locked, 0o755)
+	list, _, err := List(dir, true, MaxSnapshotFiles, LeaveOf([]string{"data/pg", "b/pg"}))
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if got := rels(list); !reflect.DeepEqual(got, map[string]bool{"a.txt": true, "data": true, "data/keep": true, "b": true}) {
+		t.Fatalf("List: %v", got)
+	}
+	snap, err := WalkLeave(dir, nil, nil, LeaveOf([]string{"data/pg", "b/pg"}))
+	if err != nil || snap.Len() != 2 {
+		t.Fatalf("WalkLeave: %v %v", snap.Paths(), err)
+	}
+}
+
+// The root that cannot be listed is still its own error, with nothing
+// listed.
+func TestListRootIsItsOwnError(t *testing.T) {
+	list, _, err := List(filepath.Join(t.TempDir(), "missing"), true, MaxSnapshotFiles, nil)
+	if err == nil || errors.Is(err, ErrNotListed) || list != nil {
+		t.Fatalf("List of a missing root: %v %v", list, err)
+	}
+}
+
+func rels(list []Entry) map[string]bool {
+	out := map[string]bool{}
+	for _, e := range list {
+		out[e.Rel] = true
+	}
+	return out
+}

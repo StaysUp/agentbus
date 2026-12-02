@@ -25,13 +25,17 @@ func (opencode) Info() Info {
 	return Info{
 		Name:    "opencode",
 		Label:   "OpenCode",
-		Product: "OpenCode 2 or later (npm install -g opencode-ai)",
+		Product: "OpenCode 2 or later",
+		// https://opencode.ai/docs/, Install, first tab (curl); read
+		// 2026-12-01. The npm package of 1.x is opencode-ai, which is
+		// not offered here: Args' --standalone refuses it.
+		Install: "curl -fsSL https://opencode.ai/v2/install | bash",
 		// No offline sign-in status: OpenCode signs in per model provider,
 		// and only its OpenRouter access is offered here, which needs none.
 		StatusArgs: nil,
 		// The run's config is OPENCODE_CONFIG_CONTENT (WireOpenRouter): one
-		// already set where the service runs may point OpenCode at an
-		// endpoint of the person's, which the run's would replace.
+		// set where the service runs could point OpenCode at an endpoint of
+		// the person's.
 		OwnEndpointEnv: opencodeConfigEnv,
 		// Only an OpenRouter key: OpenCode sends it Chat Completions through
 		// an @ai-sdk/openai-compatible provider (WireOpenRouter), recorded by

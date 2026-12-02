@@ -232,3 +232,31 @@ func TestUnreachableSettingsRefuseTurn(t *testing.T) {
 		t.Errorf("%d sessions stored, want none", len(snap.Sessions))
 	}
 }
+
+// A folder reached through a symlink has two names; both are listed. A file
+// that does not exist yet gets its folder's real path.
+func TestAppendReal(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := appendReal([]string{"x"}, link); !slices.Equal(got, []string{"x", link, real}) {
+		t.Errorf("symlinked folder: %v, want both names after x", got)
+	}
+	if got := appendReal(nil, real); !slices.Equal(got, []string{real}) {
+		t.Errorf("plain folder: %v, want one name", got)
+	}
+	// Missing file: its folder's real path joins the name.
+	missing := filepath.Join(link, "new.txt")
+	if got := appendReal(nil, missing); !slices.Equal(got, []string{missing, filepath.Join(real, "new.txt")}) {
+		t.Errorf("missing file: %v", got)
+	}
+}

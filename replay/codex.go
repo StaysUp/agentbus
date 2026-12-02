@@ -175,6 +175,10 @@ func (codex) prompt(text string) json.RawMessage { return openai.UserMessage(tex
 // and a developer message is never taken for the model's own words.
 func (codex) note(text string) json.RawMessage { return openai.DeveloperMessage(text) }
 
+// ran: one user message item. The Responses API takes items in any order
+// of roles; only a function call needs its output next to it.
+func (codex) ran(text string) []json.RawMessage { return []json.RawMessage{openai.UserMessage(text)} }
+
 // refusal is an OpenAI error. codex-cli does not retry a 400.
 func (codex) refusal(msg string) *gateway.Refusal {
 	b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": msg,

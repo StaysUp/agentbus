@@ -81,12 +81,15 @@ func openFork(r Request) (*Space, error) {
 	// on a disk with no clonefile takes a while, and the source's own turn
 	// must not wait for it. Whatever the source's turn writes meanwhile, the
 	// reset below puts back every file the checkpoint records.
-	method, err := cloneTree(ctx, src.Root, s.Root)
+	method, opaque, err := cloneTree(ctx, src.Root, s.Root)
+	if err == nil {
+		err = forkSaw(src, opaque)
+	}
 	if err != nil {
 		retire(s)
 		return nil, err
 	}
-	s.Method = method
+	s.Method, s.Opaque = method, append([]string(nil), src.Opaque...)
 	commit, err := cloneHistory(r, src, s)
 	if err != nil {
 		retire(s)
@@ -139,7 +142,12 @@ func Freeze(s *Space, name string) (string, error) {
 	}
 	tmp := dst + ".part"
 	os.RemoveAll(tmp)
-	if _, err := cloneTree(s.stopCtx(), s.Dir, tmp); err != nil {
+	_, unlisted, err := cloneTree(s.stopCtx(), s.Dir, tmp)
+	if err == nil {
+		// A frozen copy that lacks a folder s saw would make a fork lack it.
+		err = forkSaw(s, unlisted)
+	}
+	if err != nil {
 		os.RemoveAll(tmp)
 		return "", err
 	}
@@ -173,12 +181,15 @@ func forkAsItIs(r Request, src, s *Space) (*Space, error) {
 		}
 		from = src.Dir
 	}
-	method, err := cloneTree(ctxOf(r), from, s.Root)
+	method, opaque, err := cloneTree(ctxOf(r), from, s.Root)
+	if err == nil {
+		err = forkSaw(src, opaque)
+	}
 	if err != nil {
 		retire(s)
 		return nil, err
 	}
-	s.Method = method
+	s.Method, s.Opaque = method, append([]string(nil), src.Opaque...)
 	// A worktree's .git file names the person's own repo: git in the fork must
 	// never reach it, as a copy of the person's folder leaves it out.
 	if fi, err := os.Lstat(filepath.Join(s.Root, ".git")); err == nil && !fi.IsDir() {
@@ -227,11 +238,11 @@ func cloneHistory(r Request, src, s *Space) (string, error) {
 	if err := os.MkdirAll(s.state(), 0o700); err != nil {
 		return "", err
 	}
-	if _, err := cloneTree(ctx, src.gitShadowDir(), s.gitShadowDir()); err != nil {
+	if _, _, err := cloneTree(ctx, src.gitShadowDir(), s.gitShadowDir()); err != nil {
 		return "", err
 	}
 	if from := filepath.Join(src.state(), "folder-git"); exists(from) {
-		if _, err := cloneTree(ctx, from, filepath.Join(s.state(), "folder-git")); err != nil {
+		if _, _, err := cloneTree(ctx, from, filepath.Join(s.state(), "folder-git")); err != nil {
 			return "", err
 		}
 	}
@@ -262,4 +273,29 @@ func (s *Space) rebase(r Request, commit string) error {
 		return err
 	}
 	return s.resetTo(ctx, Base)
+}
+
+// forkSaw fails with errNotRead when the clone of src could not list a
+// folder (unlisted) that src's Base saw. A fork's Base is a checkpoint of
+// src, which may hold files there: taken as opaque, the folder would be left
+// out of the fork's later checkpoints, and those files recorded as removed.
+// A fork's Opaque is its source's alone, as the checkpoint holds nothing
+// under one of those.
+func forkSaw(src *Space, unlisted []string) error {
+	for _, u := range unlisted {
+		if !underAny(u, src.Opaque) {
+			return errNotRead
+		}
+	}
+	return nil
+}
+
+// underAny says whether p is one of folders or inside one.
+func underAny(p string, folders []string) bool {
+	for _, f := range folders {
+		if p == f || strings.HasPrefix(p, f+"/") {
+			return true
+		}
+	}
+	return false
 }

@@ -19,6 +19,9 @@ func TestRegistry(t *testing.T) {
 		if i.Name == "" || i.Label == "" || i.Product == "" || (i.OwnEndpointEnv == "" && !i.NoModel) {
 			t.Errorf("%q: incomplete info %+v", i.Name, i)
 		}
+		if !i.NoModel && i.Install == "" {
+			t.Errorf("%q: Install (the vendor's command) is empty: %q", i.Name, i.Install)
+		}
 		if seen[i.Name] {
 			t.Errorf("%q registered twice", i.Name)
 		}

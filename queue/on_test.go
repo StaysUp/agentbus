@@ -380,6 +380,44 @@ func TestOnMainTokenDelivers(t *testing.T) {
 	}
 }
 
+// An on with no maker turn over a turn of agent shell (a person's "!" line)
+// delivers nothing: its fallback, the agent that did the work, has no model
+// and would run the result as a command line in the receiving session (review
+// P1, 2026-12-01). The on fires once, recording why.
+func TestOnMainTokenOverShellDeliversNothing(t *testing.T) {
+	q, _ := open(t)
+	r := runner(t, q, 5)
+	parent := job(t, q, "")
+	bang, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "shell", Access: "none", Folder: "/x", Prompt: "rm -rf out"}, Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := q.RegisterOn(DefaultTeam, OnTurnCompleted, bang.Turn, parent.Session, "", Maker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		j, a := take(t, q, r)
+		if _, _, err := q.Start(r.ID, a.ID, a.Number, lease); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.End(r.ID, a.ID, a.Number, Finish{Status: Finished,
+			Result: json.RawMessage(`{"session":"` + j.Session + `","state":"finished"}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ds := deliveriesOf(t, q, parent.Session); len(ds) != 0 {
+		t.Fatalf("a main-token on over a shell turn delivered %d turns, on %q", len(ds), ds[0].Spec.Harness)
+	}
+	var why string
+	if err := q.db.QueryRow(`SELECT error FROM on_fires WHERE on_id = ?`, on.ID).Scan(&why); err != nil || why != noAgentToHear {
+		t.Fatalf("the on's fire: %q %v", why, err)
+	}
+}
+
 // B15: TestOnAtomicWithAsk retired. Starting a turn no longer registers an on
 // in the same transaction; the ask_agent and review_turn apps register it
 // through the public registerOn API, each step idempotent on a retry.

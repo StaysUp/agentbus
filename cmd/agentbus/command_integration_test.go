@@ -581,9 +581,10 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 	}
 }
 
-// A shell turn starts a session of its own: an agent asking for one in a
-// session that already has turns is refused with a plain reason, since its
-// engine would hand it their conversation (review P1, 2026-11-28).
+// An agent's shell turn starts a session of its own: an agent asking for one
+// in a session that already has turns is refused with a plain reason (review
+// P1, 2026-11-28). The person's own "!" line, with the main token, runs in
+// the session it is sent to: TestXProcPersonsLineRunsInTheSessionsCopy.
 func TestShellTurnNeedsANewSession(t *testing.T) {
 	e := newCommandEnv(t)
 	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
@@ -599,7 +600,7 @@ func TestShellTurnNeedsANewSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the agent's call left no answer: %v", err)
 	}
-	if status, body, _ := strings.Cut(string(b), " "); status != "409" || !strings.Contains(body, "agent shell runs only in a new session") {
+	if status, body, _ := strings.Cut(string(b), " "); status != "409" || !strings.Contains(body, "runs agent shell only in a new session") {
 		t.Fatalf("a shell turn in a session with turns: %s", b)
 	}
 }

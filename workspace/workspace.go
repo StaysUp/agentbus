@@ -82,16 +82,24 @@ func HashContext(ctx context.Context, _, path string, info fs.FileInfo) (string,
 // prev records keeps prev's hash, even an empty one; every other file is
 // passed to hash. A nil hash is Hash. The root's .git, a folder in a repo or
 // a file in a worktree, is skipped. A symbolic link is recorded by its target,
-// never followed.
+// never followed. A folder it could not list is a *NotListed, as List says,
+// with the snapshot of everything else.
 func Walk(root string, prev *Snapshot, hash Hasher) (*Snapshot, error) {
+	return WalkLeave(root, prev, hash, nil)
+}
+
+// WalkLeave is Walk that leaves out each path leave holds, with all it
+// holds, as List does.
+func WalkLeave(root string, prev *Snapshot, hash Hasher, leave Leave) (*Snapshot, error) {
 	if hash == nil {
 		hash = Hash
 	}
 	s := &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()}
-	list, truncated, err := List(root, true, MaxSnapshotFiles)
-	if err != nil {
+	list, truncated, err := List(root, true, MaxSnapshotFiles, leave)
+	if err != nil && !errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
+	unlisted := err
 	// The files past the limit are a matter of which folder was read first:
 	// a truncated snapshot is never applied.
 	s.truncated = truncated
@@ -119,13 +127,14 @@ func Walk(root string, prev *Snapshot, hash Hasher) (*Snapshot, error) {
 		}
 		s.files[it.Rel] = e
 	}
-	return s, nil
+	return s, unlisted
 }
 
 // WalkParallel is Walk with the hashes taken on several goroutines at once,
 // at most workers (0: one per CPU): reading a file costs more than hashing
 // it, and a disk answers several reads at once. hash must be safe to call
-// from several goroutines.
+// from several goroutines. A folder it could not list is a *NotListed, as
+// in Walk.
 func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snapshot, error) {
 	if hash == nil {
 		hash = Hash
@@ -134,10 +143,11 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 		workers = runtime.GOMAXPROCS(0)
 	}
 	s := &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()}
-	list, truncated, err := List(root, true, MaxSnapshotFiles)
-	if err != nil {
+	list, truncated, err := List(root, true, MaxSnapshotFiles, nil)
+	if err != nil && !errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
+	unlisted := err
 	s.truncated = truncated
 	type job struct {
 		rel, path string
@@ -192,7 +202,7 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 			s.files[j.rel] = j.e
 		}
 	}
-	return s, nil
+	return s, unlisted
 }
 
 // Stopped says whether err is a stop (a context ended), which fails a walk,

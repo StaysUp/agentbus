@@ -98,3 +98,34 @@ func TestTranscriptCutsLongText(t *testing.T) {
 		t.Errorf("cut %d bytes, cut %v, reply %q", len(tr[0].Prompt), tr[0].PromptCut, tr[0].Reply)
 	}
 }
+
+// A switch to another harness whose turn had nothing to show as text says no
+// continuity, so no transcript turn marks the resume id from before it. The id
+// still reads as stale: the run that gave it ran the other harness, so a later
+// turn never hands one vendor's id to another (CodeRabbit, 2026-12-01). A
+// session that stays on one harness, as a terminal's does, keeps its id
+// current whatever its turns' continuity.
+func TestResumeIDFromAnotherHarnessIsStale(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	exit0 := 0
+	for _, e := range []event.Event{
+		{ID: "1", Kind: event.RunStarted, Session: "s", Turn: "t1", Hold: "h1", Harness: "claude", Folder: "/w"},
+		{ID: "2", Kind: event.TurnStarted, Session: "s", Turn: "t1", Harness: "claude", Folder: "/w"},
+		{ID: "3", Kind: event.RunEnded, Session: "s", Turn: "t1", Hold: "h1", ExitCode: &exit0, ResumeID: "claude-sess"},
+		{ID: "4", Kind: event.RunStarted, Session: "s", Turn: "t2", Hold: "h2", Harness: "codex", Folder: "/w"},
+		{ID: "5", Kind: event.TurnStarted, Session: "s", Turn: "t2", Harness: "codex", Folder: "/w"},
+		{ID: "6", Kind: event.RunEnded, Session: "s", Turn: "t2", Hold: "h2", ExitCode: &exit0},
+		{ID: "7", Kind: event.RunStarted, Session: "term", Turn: "u1", Hold: "k1", Harness: "claude", Folder: "/w"},
+		{ID: "8", Kind: event.TurnStarted, Session: "term", Turn: "u1", Harness: "claude", Folder: "/w"},
+		{ID: "9", Kind: event.RunEnded, Session: "term", Turn: "u1", Hold: "k1", ExitCode: &exit0, ResumeID: "term-sess"},
+		{ID: "10", Kind: event.TurnStarted, Session: "term", Turn: "u2", Harness: "claude", Folder: "/w"},
+	} {
+		mustAppend(t, s, e)
+	}
+	if c, err := s.Continuation("s"); err != nil || c.Harness != "codex" || c.ResumeID != "claude-sess" || !c.ResumeStale {
+		t.Errorf("after a switch with no text: %+v %v, want claude's id read as stale", c, err)
+	}
+	if c, err := s.Continuation("term"); err != nil || c.ResumeID != "term-sess" || c.ResumeStale {
+		t.Errorf("a terminal session on one harness: %+v %v, want its id current", c, err)
+	}
+}

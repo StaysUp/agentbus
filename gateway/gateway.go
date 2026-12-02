@@ -1000,11 +1000,12 @@ func (g *Gateway) dropped(n int, sessions []string) event.Event {
 
 func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 	for _, e := range evs {
-		// A relayed call's turn has its turn.started from the runner's
-		// engine, with the person's words as sent, written before its agent
-		// started. On the runner the store kept that one and dropped the
-		// gateway's; here the gateway's could arrive first, so it is not made.
-		if ex.relayed && e.Kind == event.TurnStarted {
+		// A model call never starts a turn. A turn's turn.started is its
+		// run's, written by the runner's engine with the person's words as
+		// sent, before its agent started: a turn with a run is one that
+		// ends with its child and that a stop reaches. A call that opened a
+		// turn of its own would have neither, and read running for good.
+		if e.Kind == event.TurnStarted {
 			continue
 		}
 		if e.Kind == event.SchemaUnexpected {

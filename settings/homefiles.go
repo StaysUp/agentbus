@@ -27,8 +27,6 @@ var UsualHomeFiles = []string{
 	"~/.codex/AGENTS.md",
 	"~/.gemini/config/mcp_config.json",
 	"~/.aws/config",
-	"~/.aws/credentials",
-	"~/.config/gh/",
 	"~/.gitconfig",
 	"~/.ssh/config",
 }

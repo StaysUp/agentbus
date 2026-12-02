@@ -26,16 +26,16 @@ type Snapshot struct {
 // Session is one session in a snapshot.
 type Session struct {
 	ID      string    `json:"id"`
-	Harness string    `json:"agent" doc:"From the session's latest turn.started or run that names one. Empty for a session no run started."`
+	Harness string    `json:"agent" doc:"From the session's latest turn.started or run that names one, passing over a turn with no model (agent shell, continuity none). Empty for a session no such run started."`
 	Client  string    `json:"client" doc:"The harness, from its latest event that named one."`
-	Folder  string    `json:"folder" doc:"From the session's latest turn.started or run that names one. Empty for a session no run started."`
+	Folder  string    `json:"folder" doc:"From the session's latest turn.started or run that names one, passing over a turn with no model. Empty for a session no such run started."`
 	Started time.Time `json:"started"`
 	Last    time.Time `json:"last"`
 	Open    bool      `json:"open" doc:"A run's child for this session is running: a run.started without its run.ended."`
 	Turns   int       `json:"turns"`
 	// FirstAgent stays put when a later turn runs on another harness, so a
 	// list grouped by it keeps the session in one place.
-	FirstAgent   string `json:"first_agent,omitempty" doc:"The agent (harness) of the session's first turn.started or run that names one. A later turn may run on another agent; agent is then that one's, and first_agent stays. Absent for a session no run started."`
+	FirstAgent   string `json:"first_agent,omitempty" doc:"The agent (harness) of the session's first turn.started or run that names one, passing over a turn with no model (agent shell). A later turn may run on another agent; agent is then that one's, and first_agent stays. Absent for a session no such run started."`
 	FirstAgentID string `json:"first_agent_id,omitempty" doc:"The saved agent's id from the same event as first_agent: the saved agent the session started on. Absent when that turn named a harness alone, or no run started the session."`
 	// Origin is the origin of the session's first turn: who started the session
 	// when the person did not. kind asked marks a session another agent's turn
@@ -52,9 +52,15 @@ type Session struct {
 	// (event.KnownCost).
 	CostUSD      *float64 `json:"cost_usd" doc:"Sums cost_usd over the session's model.responded events. Null when it is unknown: cost_complete is false and nothing in it has a known cost above $0. Never 0 for an unknown cost."`
 	CostComplete bool     `json:"cost_complete" doc:"False when a reply lacks a complete cost, or a drop names the session."`
-	// Resumable: the session has a resume_id on a run.ended and is not
-	// open, so POST /api/v0/turns with this session can run its next turn.
-	Resumable bool `json:"resumable" doc:"POST /api/v0/turns accepts it as session."`
+	// Resumable: POST /api/v0/turns with this session can run its next turn
+	// now. It comes from AgentBus's own record, never from a vendor's resume
+	// id alone, since AgentBus builds each turn's context itself: a session
+	// AgentBus made (a session.created that names a workspace) is resumable
+	// unless a run holds it open, whatever its turns ran (a shell turn
+	// too). A session AgentBus did not make (first seen from a terminal) is
+	// resumable when a run.ended gave it a resume_id and it is not open.
+	// The API also sets it false for a closed session.
+	Resumable bool `json:"resumable" doc:"True when POST /api/v0/turns can run this session's next turn now. A session AgentBus created (POST /api/v0/sessions) is resumable unless a turn's run holds it open or it is closed, whatever its turns ran, a shell turn included: AgentBus builds each turn's context from its own record. A session first seen from a terminal is resumable only once a run gave it the vendor's resume id, and not while open."`
 	// Title is the title of the session's latest session.renamed, else the
 	// text of its first turn.started that has text, the person's own words,
 	// cut to TitleRunes. Absent with neither.

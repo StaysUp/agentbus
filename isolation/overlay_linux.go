@@ -88,7 +88,7 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 		Workdir: r.Workdir, Method: MethodOverlay, stop: ctxOf(r)}
 	s.Dir = s.Root
 	if r.Snapshot != nil {
-		s.Snapshot = r.Snapshot.ID
+		s.Snapshot, s.Opaque = r.Snapshot.ID, topmost(append([]string(nil), r.Snapshot.Opaque...))
 	}
 	// What a failed attempt or a failed close left, with no record, is this
 	// job's own: it is moved aside, never used (remove.go).
@@ -152,15 +152,21 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 // it out.
 func snapshot(ctx context.Context, s *Space, source string, start time.Time) error {
 	dir := s.lowerDir()
-	if _, err := copyTree(ctx, source, dir); err != nil {
+	_, opaque, err := copyTree(ctx, source, dir)
+	if err != nil {
 		return err
 	}
+	s.Opaque = opaque
 	if fi, err := os.Lstat(filepath.Join(dir, ".git")); err == nil && !fi.IsDir() {
 		if err := os.Remove(filepath.Join(dir, ".git")); err != nil {
 			return err
 		}
 	}
 	files, err := scan(dir, baseHasher(ctx, start, s.objectDir()))
+	if nl := (*workspace.NotListed)(nil); errors.As(err, &nl) {
+		// The Base could not see it: opaque, as what copyTree left out.
+		s.Opaque, err = topmost(append(s.Opaque, nl.Folders...)), nil
+	}
 	if err != nil {
 		return err
 	}
@@ -300,27 +306,38 @@ func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.H
 	taken := time.Now().UnixNano()
 	ed := t.edit(rec.Tree.Root, rec.Files)
 	upper := filepath.Join(s.state(), "u")
+	leave := workspace.LeaveOf(s.Opaque)
 	err = filepath.WalkDir(upper, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p != upper {
+			return nil // gone during the walk
+		}
 		if err != nil {
+			// A folder of the layer that cannot be listed would leave the
+			// snapshot's files, or none, where the turn's are.
 			if p == upper {
 				return err
 			}
-			return nil
+			return errNotRead
 		}
 		rel, _ := filepath.Rel(upper, p)
 		if rel == "." {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		if rel == ".git" || strings.HasPrefix(rel, ".git/") || leave[rel] {
+			// .git is no file of the work; an opaque folder is never
+			// touched, whatever a turn put there (Space.Opaque).
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // gone during the walk
+		}
 		if err != nil {
-			return nil
+			return errNotRead
 		}
 		mode := info.Mode()
 		switch {
@@ -337,11 +354,8 @@ func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.H
 				f.Hash = old.Hash
 			} else {
 				h, err := save(rel, p, info)
-				if workspace.Stopped(err) {
-					return err
-				}
 				if err != nil {
-					return ed.remove(rel)
+					return err // a stop, or a file that could not be read
 				}
 				f.Hash = h
 			}
@@ -591,12 +605,16 @@ func probe(workdir string) string {
 	}
 	err := mountIn(dir, m, "lowerdir=l,upperdir=u,workdir=w,"+overlayOptions)
 	switch {
-	case err == unix.EPERM || err == unix.EACCES:
+	case err == unix.EPERM:
 		why := fmt.Sprintf("mounting an overlay needs root or CAP_SYS_ADMIN, and this runner runs as uid %d", os.Geteuid())
 		if no, _ := noNamespace.Load().(string); no != "" {
 			why += " outside a user namespace of its own: " + no
 		}
 		return why
+	case err == unix.EACCES:
+		// The kernel makes the mount's work folder with mode 0, so a runner
+		// with CAP_SYS_ADMIN but not CAP_DAC_OVERRIDE is refused here.
+		return fmt.Sprintf("mounting an overlay was refused access to its own folders: it needs CAP_DAC_OVERRIDE as well as CAP_SYS_ADMIN, and this runner (uid %d) lacks one", os.Geteuid())
 	case err == unix.ENODEV:
 		return "this kernel has no overlay filesystem"
 	case err == unix.EINVAL:
@@ -634,13 +652,15 @@ func isWhiteout(fi fs.FileInfo) bool {
 
 // scan is a folder's files, by size, modification time, mode and what hash
 // answers, .git's included. A .git file at the top is left out, as the copy
-// backend leaves it out.
+// backend leaves it out. A folder it cannot list is a *workspace.NotListed,
+// with the files of everything else.
 func scan(root string, hash workspace.Hasher) (*workspace.Snapshot, error) {
 	files := workspace.Empty()
-	list, truncated, err := workspace.List(root, false, workspace.MaxSnapshotFiles)
-	if err != nil {
+	list, truncated, err := workspace.List(root, false, workspace.MaxSnapshotFiles, nil)
+	if err != nil && !errors.Is(err, workspace.ErrNotListed) {
 		return nil, err
 	}
+	unlisted := err
 	if truncated {
 		files.SetTruncated()
 	}
@@ -658,7 +678,7 @@ func scan(root string, hash workspace.Hasher) (*workspace.Snapshot, error) {
 		}
 		files.Set(it.Rel, workspace.File{Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime().UnixNano(), Hash: h})
 	}
-	return files, nil
+	return files, unlisted
 }
 
 // unmountLeft unmounts an overlay left at p, so a copy with no record can be

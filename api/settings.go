@@ -96,7 +96,7 @@ var settingsRoutes = []route{
 		doc: "The settings database's state: the settings version, when the settings last changed, " +
 			"and what the one-time import of the settings files read.\n\n" +
 			"Control keeps the settings in settings.db in its data folder, reached only through this API. The defaults are in the code; " +
-			"the database holds only what the person changed. On its first start, a 0.5 control copies its data folder beside it " +
+			"the database holds only what the person changed. On its first start, a 0.5 control copies its data folder into it " +
 			"(its name with the date and before-settings-db), then imports permissions.toml, instructions.md and agents.json once. " +
 			"It never reads those files again. When a build changes a default, its first start usually writes the old value into the person's policy, " +
 			"unless they set that key, so nothing changes for them; to take the new default, change that key. " +
@@ -133,7 +133,7 @@ var settingsRoutes = []route{
 	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Change some policy keys",
-		doc: "Change only the keys the body holds, as nested JSON such as {\"agent_api\":{\"tools\":false}}. A key left out keeps what it holds now. " +
+		doc: "Change only the keys the body holds, as nested JSON such as {\"limits\":{\"max_depth\":1}}. A key left out keeps what it holds now. " +
 			"Each key sent is kept as the person's own, even when its value is the default, so a later build that changes that default keeps it. " +
 			"This is how the cockpit's Settings saves: only what the person changed, never a full copy with the defaults filled in. " +
 			"A key sent as null is no change: a key cannot be returned to the default here; PUT replaces the policy whole.\n\n" +

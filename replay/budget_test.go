@@ -33,6 +33,9 @@ type session struct {
 	add    func(t *testing.T, src *fakeSource, turn, x, req string, n int)
 	key    string // the request's conversation field
 	paired func(t *testing.T, msgs []json.RawMessage)
+	// ranAfter, when set, adds a turn that ran no model (t_sh, addRan)
+	// after that turn, so the next model turn continues from it.
+	ranAfter int
 }
 
 func turnPrompt(n int) string { return fmt.Sprintf("Turn %d: remember the number %d.", n, n*111) }
@@ -94,6 +97,9 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 		}
 		s.add(t, src, id, "x-"+id, loop, i)
 		src.setEnd(id, store.TurnEnd{Closed: true, ExitCode: intp(0)})
+		if i == s.ranAfter {
+			src.addRan("t_sh", "go test ./...", longOutput)
+		}
 	}
 	return out, src
 }

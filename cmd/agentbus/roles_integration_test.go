@@ -541,7 +541,7 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	if n := countFiles(t, newCopies(homeA)); n == 0 {
 		t.Errorf("no copy on machine A")
 	}
-	for _, dir := range []string{newCopies(homeB), filepath.Join(homeB, homesDir), filepath.Join(homeB, cacheDir)} {
+	for _, dir := range []string{newCopies(homeB), homesOf(homeB), filepath.Join(homeB, cacheDir)} {
 		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}

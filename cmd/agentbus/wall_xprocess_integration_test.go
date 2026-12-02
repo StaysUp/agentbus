@@ -113,6 +113,7 @@ type wallLine struct {
 		Filesystem struct {
 			AllowWrite []string `json:"allowWrite"`
 			DenyWrite  []string `json:"denyWrite"`
+			DenyRead   []string `json:"denyRead"`
 		} `json:"filesystem"`
 	} `json:"settings"`
 	Argv []string `json:"argv"`
@@ -236,15 +237,19 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		if !slices.Equal(w.Settings.Filesystem.AllowWrite, []string{"/"}) || !slices.Contains(w.Settings.Filesystem.DenyWrite, walled) {
 			t.Errorf("the Copy wall's writes %+v, want anywhere but the person's folder %s", w.Settings.Filesystem, walled)
 		}
-		inData := false
-		for _, d := range w.Settings.Filesystem.DenyWrite {
+		// The data folder is denied and hidden whole; the copies folder is
+		// denied around the turn's own copy (found in review 2026-11-30: a
+		// file made later in a carved data folder was readable).
+		fs, inCopies := w.Settings.Filesystem, false
+		for _, d := range fs.DenyWrite {
 			if d == w.Dir || strings.HasPrefix(w.Dir, d+"/") {
 				t.Errorf("the wall denies the turn's own copy: %s", d)
 			}
-			inData = inData || strings.HasPrefix(d, walledHome+"/")
+			inCopies = inCopies || strings.HasPrefix(d, walledHome+copiesSuffix+"/")
 		}
-		if !inData || slices.Contains(w.Settings.Filesystem.DenyWrite, walledHome) {
-			t.Errorf("the runner's data folder %s is not denied around the copy: %q", walledHome, w.Settings.Filesystem.DenyWrite)
+		if !inCopies || !slices.Contains(fs.DenyWrite, walledHome) || !slices.Contains(fs.DenyRead, walledHome) {
+			t.Errorf("the runner's data folder %s is not denied and hidden whole, or its copies not denied around the copy: write %q read %q",
+				walledHome, fs.DenyWrite, fs.DenyRead)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(walled, "made.txt")); !os.IsNotExist(err) {

@@ -720,9 +720,27 @@ func accessReplies(rt route) []accessReply {
 
 // runnerIntro opens the runner protocol's description.
 const runnerIntro = "How a runner, the one program of each machine, talks to control: register, take jobs, report their attempts, and move files as blobs. " +
-	"A job is the queue's word for work: a turn, a review, an apply or a folder check. A runner takes a job as an attempt, and every call after take names the attempt and its number. " +
+	"A job is the queue's word for work: a turn, a review, an apply, an apply's preview or a folder check. A runner takes a job as an attempt, and every call after take names the attempt and its number. " +
+	"A turn or review job names its turn id when it is made, and the runner starts the turn with that id, whichever attempt runs it. The client API never shows jobs or attempts. " +
 	"This protocol is our own code's, between our own binaries. It is not a public promise and may change in any release. " +
-	"The client API, for people, programs and agents, is at `/api/v0/openapi.json`."
+	"The client API, for people, programs and agents, is at `/api/v0/openapi.json`.\n\n" +
+	"**Auth.** All of it is under `/api/v0/runner/` and takes a runner's own token, never the main token. A machine joins only by `agentbus login`: it asks, the person approves, and the runner token comes back once. " +
+	"`register` is for the built-in runner of `agentbus up` alone, with an enrollment token that `up` makes at each start, keeps in memory and never writes. " +
+	"A removed runner's token works no more; `agentbus login` on that machine starts a new sign-in. The cockpit never calls these routes. " +
+	"A runner pulls work and is never called, so it works behind NAT.\n\n" +
+	"**Versions.** The protocol version is 6. Register, login and every take carry `protocol`, and a runner of another version is refused with 400, so a runner already running when control is upgraded stops at its next take. " +
+	"A runner also refuses a control older than itself. A route added without a version change is additive: an older runner never calls it (the decision read, 0.6.1). " +
+	"Run the same agentbus release on both sides.\n\n" +
+	"**Attempts and leases.** Every call after take names its attempt id and number. A call for an attempt that is not current gets 409 with `stale: true`, and the runner stops that turn. " +
+	"Control counts the 30 s lease from each start or heartbeat it takes, and gives every running attempt a fresh lease when it starts, before it serves anything; a taken attempt no runner started is queued again then, and that runner's start is answered stale. " +
+	"The runner keeps no clock over an attempt: it runs the turn until control answers that the attempt is no longer current (stale or 404), and only then stops its agent. While control does not answer, the turn goes on and its start, events, record and finish are tried again, a second at first and up to 5 s apart. " +
+	"A runner keeps each turn's end in `finishes/` until control has answered it, and its record goes before its finish. " +
+	"Control alone decides when a turn ended, and how: a finish it took, or an attempt its sweep found lost, is recorded once as the job's state and as the record's `turn.ended`. " +
+	"A runner control does not hear for longer than the lease ends its turn `runner_lost`; the runner stops the agent when it next reaches control and sends nothing more for it. " +
+	"Within a copy every attempt waits for every earlier one, except that a turn passes an earlier command (`run_command`); a discard, update or close waits for everything earlier. " +
+	"A session whose first turn ends without an accepted finish is ended: a turn already queued behind it ends, and a new one gets 409, `the session is ended; start a new session`.\n\n" +
+	"**Errors.** Errors are JSON, `{\"error\": \"...\"}`, in fixed wording that never quotes the request. 400 a bad body or a protocol of another version; 401 a missing or wrong token; 403 a blob that is not of the runner's own jobs; " +
+	"404 no such attempt for this runner; 409 a stale attempt, a second finish with another result, or an events gap (`next`); 429 too many sign-ins waiting; 503 the service could not answer yet (a finish being ended, settings that cannot be used)."
 
 // buildSpec is describe, as the bytes served.
 func buildSpec(runner bool) ([]byte, error) {

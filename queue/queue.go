@@ -476,6 +476,14 @@ type Spec struct {
 	// stops it, as a stop does, and it ends failed with reason timeout. 0 is
 	// no limit.
 	TimeLimit int64 `json:"time_limit,omitempty"`
+	// Made, on a turn job in an existing session: AgentBus made the session
+	// (POST /api/v0/sessions), as control's record says (ReadMadeWith). Only
+	// control's record holds that, so control puts it on every turn job it
+	// makes (createAt), the person's and a delivered result's alike, and the
+	// runner's engine reads it: a session AgentBus did not make continues
+	// only by its vendor's resume id (run.Request.Made). Never a caller's,
+	// and not part of the request's hash.
+	Made bool `json:"made,omitempty"`
 }
 
 // Fork is where a workspace made from another workspace's copy comes from:
@@ -559,6 +567,7 @@ func (spec Spec) asked() Spec {
 		a.Harness = a.AgentID
 	}
 	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.Wall = "", "", "", "", ""
+	a.Made = false
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.
 	a.Workspace = ""
@@ -712,6 +721,12 @@ type Workspace struct {
 	// since, from a turn whose runner was lost or whose finish was refused,
 	// shows in that diff, as an apply would write it.
 	DiffFrom string `json:"diff_from,omitempty"`
+	// CopyClosed: a close or put-away removed the copy after the last turn,
+	// discard or update that touched it, so the next turn makes a fresh copy
+	// from the folder. While it is false, the copy this row names must be on
+	// its runner: a turn whose copy is gone ends failed, and no copy is made
+	// in its place (#197).
+	CopyClosed bool `json:"copy_closed,omitempty"`
 }
 
 // Attempt is one execution of a job.
@@ -839,6 +854,9 @@ type Queue struct {
 	// cost reads what turns cost from the record (ReadCostWith), for the
 	// cost cap (budget.go).
 	cost CostReader
+	// made reads whether AgentBus made a session (ReadMadeWith), for a
+	// turn job's Spec.Made.
+	made MadeReader
 }
 
 // By says who asked for a job, by the kind of token it came with (the
@@ -865,6 +883,16 @@ type ReplyReader func(session, turn string) (string, error)
 // a review prompt's author reply and an asked result's reply, in place of a
 // copy in the job result. Set it before the queue is used.
 func (q *Queue) ReadReplyWith(r ReplyReader) { q.reply = r }
+
+// MadeReader says whether AgentBus made the session (a session.created that
+// names a workspace, in control's record), rather than first seeing it from a
+// terminal.
+type MadeReader func(session string) (bool, error)
+
+// ReadMadeWith sets how the queue reads whether AgentBus made a session, for
+// the Made of every turn job it makes in an existing session (createAt). Set
+// it before the queue is used. A queue without one marks no session made.
+func (q *Queue) ReadMadeWith(r MadeReader) { q.made = r }
 
 // AppliedReader reads a workspace's applied state from the record
 // (applied.State): its appliable turns, how far an apply went, the update that
@@ -1316,6 +1344,15 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	// workspace's wall, Copy or Sandbox, on a runner that can build it;
 	// control decides it, never a caller.
 	spec.Wall = WallOf(kind, spec)
+	// Whether AgentBus made the session is control's record's, so it is read
+	// here, where every turn job in an existing session is made: the
+	// person's (POST /api/v0/turns) and a delivered result's alike.
+	spec.Made = false
+	if kind == KindTurn && session != "" && q.made != nil {
+		if spec.Made, err = q.made(session); err != nil {
+			return job, false, err
+		}
+	}
 	specBytes, err := spec.asked().hashBytes()
 	if err != nil {
 		return job, false, err
@@ -1659,21 +1696,26 @@ func (w *Workspace) setWhere(v string) {
 	}
 }
 
-// workspaceHeadSQL reads the checkpoint a workspace's copy is at (see
-// workspaceOf), from its jobs: each part one read of jobs_workspace. Its
-// arguments are the team and the workspace, three times.
-const workspaceHeadSQL = `SELECT checkpoint FROM (
-		SELECT ended, rowid, COALESCE(json_extract(result, '$.checkpoint'), json_extract(result, '$.changes.to'), '') AS checkpoint
+// workspaceHeadSQL reads the checkpoint a workspace's copy is at, and
+// whether its copy was closed since (see workspaceOf), from its jobs: each
+// part one read of jobs_workspace. Its arguments are the team and the
+// workspace, four times.
+const workspaceHeadSQL = `SELECT checkpoint, closed FROM (
+		SELECT ended, rowid, COALESCE(json_extract(result, '$.checkpoint'), json_extract(result, '$.changes.to'), '') AS checkpoint, 0 AS closed
 			FROM jobs WHERE team = ? AND kind = 'turn' AND ` + jobWorkspace + ` = ?
 			AND ended IS NOT NULL AND attempt IS NOT NULL AND COALESCE(json_extract(result, '$.changeset'), '') != ''
 		UNION ALL
-		SELECT ended, rowid, COALESCE(json_extract(spec, '$.restore'), '') AS checkpoint
+		SELECT ended, rowid, COALESCE(json_extract(spec, '$.restore'), '') AS checkpoint, 0 AS closed
 			FROM jobs WHERE team = ? AND kind = 'discard' AND ` + jobWorkspace + ` = ?
 			AND ended IS NOT NULL AND state = 'finished'
 		UNION ALL
-		SELECT ended, rowid, json_extract(result, '$.update.merged_checkpoint') AS checkpoint
+		SELECT ended, rowid, json_extract(result, '$.update.merged_checkpoint') AS checkpoint, 0 AS closed
 			FROM jobs WHERE team = ? AND kind = 'update' AND ` + jobWorkspace + ` = ?
-			AND ended IS NOT NULL AND state = 'finished' AND COALESCE(json_extract(result, '$.update.merged_checkpoint'), '') != '')
+			AND ended IS NOT NULL AND state = 'finished' AND COALESCE(json_extract(result, '$.update.merged_checkpoint'), '') != ''
+		UNION ALL
+		SELECT ended, rowid, '' AS checkpoint, 1 AS closed
+			FROM jobs WHERE team = ? AND kind IN ('close', 'put_away') AND ` + jobWorkspace + ` = ?
+			AND ended IS NOT NULL AND state = 'finished' AND COALESCE(json_extract(result, '$.kept'), '') = '')
 		ORDER BY ended DESC, rowid DESC LIMIT 1`
 
 // workspaceOf is the workspace of the job's session: the one it continues,
@@ -1702,8 +1744,11 @@ func workspaceOf(db querier, j Job) (*Workspace, error) {
 	// discard after the latest turn moves the copy back, so the dropped turns are
 	// not diffed from again; an update after the latest turn moves it forward to
 	// the merge, so the next turn's diff does not include the folder's own changes
-	// that the update merged in as if the turn had made them.
-	err = db.QueryRow(workspaceHeadSQL, j.Team, key, j.Team, key, j.Team, key).Scan(&w.DiffFrom)
+	// that the update merged in as if the turn had made them. A finished close
+	// or put-away after all of them removed the copy: the next turn makes a
+	// fresh one and diffs from its base. A put-away that kept the copy changed
+	// nothing.
+	err = db.QueryRow(workspaceHeadSQL, j.Team, key, j.Team, key, j.Team, key, j.Team, key).Scan(&w.DiffFrom, &w.CopyClosed)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("queue: read workspace head: %w", err)
 	}

@@ -74,6 +74,10 @@ type Taken struct {
 	// one: carried beside the snapshot so git works in a copy built from
 	// it, and never part of its id, as a checkpoint never holds .git.
 	Git string `json:"git,omitempty"`
+	// Opaque are the folders the snapshot could not list, by slash path:
+	// left out of it, with all they hold. A copy built from it leaves them
+	// out of every checkpoint, as a copy made from the folder itself does.
+	Opaque []string `json:"opaque,omitempty"`
 }
 
 // Errors, in fixed wording for the person: none names a path.
@@ -125,6 +129,14 @@ func (c *Connector) Snapshot(ctx context.Context, ref string) (Taken, error) {
 	if err := ctx.Err(); err != nil {
 		return Taken{}, err
 	}
+	var opaque []string
+	if nl := (*workspace.NotListed)(nil); errors.As(err, &nl) {
+		// The person's folder may hold a folder this process cannot list (a
+		// container's data, another user's). The snapshot leaves it out, as
+		// it leaves out a file it cannot read, and names it, so a copy made
+		// from it leaves it out of every checkpoint too.
+		opaque, err = nl.Folders, nil
+	}
 	if err != nil {
 		return Taken{}, ErrNotFolder
 	}
@@ -164,7 +176,7 @@ func (c *Connector) Snapshot(ctx context.Context, ref string) (Taken, error) {
 		}
 	}
 	c.keepSnapshot(ref, snap)
-	return Taken{ID: root, Times: times, Files: snap.Len(), Git: gitTree}, nil
+	return Taken{ID: root, Times: times, Files: snap.Len(), Git: gitTree, Opaque: opaque}, nil
 }
 
 // keepTree keeps every file under dir, and its content trees, in Store, and
@@ -173,6 +185,9 @@ func (c *Connector) keepTree(ctx context.Context, dir string) (string, []string,
 	snap, err := workspace.WalkParallel(dir, nil, hashUntil(ctx), 0)
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
+	}
+	if errors.Is(err, workspace.ErrNotListed) {
+		err = nil // as in Snapshot
 	}
 	if err != nil || snap.Truncated() {
 		return "", nil, ErrTooMany

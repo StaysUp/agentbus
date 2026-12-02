@@ -6,6 +6,7 @@ package main
 import (
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/staysup/agentbus/harness"
@@ -20,9 +21,6 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 		h, ok := harness.Get(agent)
 		if !ok {
 			return engine.Launch{}, engine.ErrNotFound
-		}
-		if v := h.Info().OwnEndpointEnv; v != "" && getenv(v) != "" {
-			return engine.Launch{}, engine.ErrOwnEndpoint
 		}
 		// A harness runs only on the access it offers: agy has no
 		// OpenRouter way, and its Wire would send it to its own sign-in.
@@ -106,7 +104,15 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 		} else if bin, err = lookPath(agent); err != nil {
 			return engine.Launch{}, engine.ErrNotFound
 		}
-		return engine.Launch{Path: bin, Env: childEnv(environ(), env), Args: pre, HomeFiles: files}, nil
+		// The service's own value of the harness's endpoint variable never
+		// reaches the turn, so a value set where agentbus started (the Claude
+		// desktop app and Cursor set ANTHROPIC_BASE_URL) redirects nothing
+		// and refuses nothing (#208). A key for that endpoint in the same
+		// environment goes nowhere either: every turn carries control's
+		// stand-in, which each harness's Wire sends in place of a key of this
+		// machine's (claude's blanks ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN).
+		parent := withoutEnv(environ(), h.Info().OwnEndpointEnv)
+		return engine.Launch{Path: bin, Env: childEnv(parent, env), Args: pre, HomeFiles: files}, nil
 	}
 }
 
@@ -143,4 +149,15 @@ func childEnv(parent, set []string) []string {
 		}
 	}
 	return append(out, set...)
+}
+
+// withoutEnv is env without the entries named in names.
+func withoutEnv(env []string, names ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); !slices.Contains(names, k) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

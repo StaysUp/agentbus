@@ -329,9 +329,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// with GET /api/v0/workspaces/{id}/outcome, which reads one action's outcome.
 	// 84 with GET /api/v0/plan-usage, plan usage a turn token may read.
 	// 85 with POST /api/v0/updates, a running turn's ask to take in its
-	// folder: the runner merges, and no turn starts.
-	if len(ops) != 85 {
-		t.Errorf("%d endpoints, want 85: %v", len(ops), ops)
+	// folder: the runner merges, and no turn starts. 86 with POST
+	// /api/v0/signin/codes, a new sign-in code for agentbus open.
+	if len(ops) != 86 {
+		t.Errorf("%d endpoints, want 86: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -433,27 +434,30 @@ func jsonFields(typ reflect.Type) []string {
 func TestOpenAPISchemasMatchTypes(t *testing.T) {
 	doc := loadSpec(t)
 	for schema, typ := range map[string]reflect.Type{
-		"EventFields":   reflect.TypeFor[event.Event](),
-		"Usage":         reflect.TypeFor[event.Usage](),
-		"Unexpected":    reflect.TypeFor[event.Unexpected](),
-		"Snapshot":      reflect.TypeFor[Snapshot](),
-		"Session":       reflect.TypeFor[Session](),
-		"Harness":       reflect.TypeFor[Harness](),
-		"AccessOption":  reflect.TypeFor[AccessOption](),
-		"SavedAgent":    reflect.TypeFor[SavedAgent](),
-		"AgentRequest":  reflect.TypeFor[AgentRequest](),
-		"Page":          reflect.TypeFor[Page](),
-		"TurnRequest":   reflect.TypeFor[TurnRequest](),
-		"TurnList":      reflect.TypeFor[TurnList](),
-		"Turn":          reflect.TypeFor[Turn](),
-		"OneTurn":       reflect.TypeFor[OneTurn](),
-		"OneSession":    reflect.TypeFor[OneSession](),
-		"SessionCopy":   reflect.TypeFor[SessionCopy](),
-		"SessionUpdate": reflect.TypeFor[SessionUpdate](),
-		"Started":       reflect.TypeFor[Started](),
-		"EventRequest":  reflect.TypeFor[EventRequest](),
-		"CallContext":   reflect.TypeFor[store.CallContext](),
-		"Piece":         reflect.TypeFor[store.Piece](),
+		"EventFields":    reflect.TypeFor[event.Event](),
+		"Usage":          reflect.TypeFor[event.Usage](),
+		"Unexpected":     reflect.TypeFor[event.Unexpected](),
+		"Snapshot":       reflect.TypeFor[Snapshot](),
+		"Session":        reflect.TypeFor[Session](),
+		"Harness":        reflect.TypeFor[Harness](),
+		"AccessOption":   reflect.TypeFor[AccessOption](),
+		"SavedAgent":     reflect.TypeFor[SavedAgent](),
+		"AgentRequest":   reflect.TypeFor[AgentRequest](),
+		"Page":           reflect.TypeFor[Page](),
+		"TurnRequest":    reflect.TypeFor[TurnRequest](),
+		"TurnList":       reflect.TypeFor[TurnList](),
+		"Turn":           reflect.TypeFor[Turn](),
+		"OneTurn":        reflect.TypeFor[OneTurn](),
+		"OneSession":     reflect.TypeFor[OneSession](),
+		"SessionCopy":    reflect.TypeFor[SessionCopy](),
+		"SessionUpdate":  reflect.TypeFor[SessionUpdate](),
+		"Started":        reflect.TypeFor[Started](),
+		"EventRequest":   reflect.TypeFor[EventRequest](),
+		"CallContext":    reflect.TypeFor[store.CallContext](),
+		"Piece":          reflect.TypeFor[store.Piece](),
+		"TurnRecord":     reflect.TypeFor[TurnRecord](),
+		"CommandRecord":  reflect.TypeFor[CommandRecord](),
+		"NetworkRefusal": reflect.TypeFor[NetworkRefusal](),
 	} {
 		s := doc.Components.Schemas[schema].Value
 		fields := jsonFields(typ)

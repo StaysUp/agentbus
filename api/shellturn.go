@@ -1,11 +1,23 @@
 package api
 
 // A turn of a harness with no model (the shell, harness.Info.NoModel) runs
-// one command line: run_command asks for one in a workspace made from the
-// asking turn's copy (apps.go, workspacefork.go). It is held to its asking
-// turn here, before anything is queued: only an agent's turn may ask for it,
-// it never gets more than that turn may do, and the turn's command rules
-// decide its line.
+// one command line. Two callers may ask for one:
+//
+//   - The person, with the main token: a "!" line in a session's chat. It is
+//     a turn of that session, in its workspace, queued behind its earlier
+//     turns like any turn, so it sees the agent's edits and what it writes is
+//     the session's work to review and apply. The person typed the line, so no
+//     command rule decides it (they are the agent's brakes, as Claude Code's
+//     own "!" passes its permission rules); the session's mode still walls it
+//     in Copy and Sandbox.
+//   - An agent's turn: run_command asks for one in a workspace made from the
+//     asking turn's copy (apps.go, workspacefork.go). It is held to its asking
+//     turn here, before anything is queued: it starts a session of its own,
+//     it never gets more than that turn may do, and the turn's command rules
+//     decide its line.
+//
+// The turns token may start neither: it holds no admin class, so it may not
+// run a line no rule decides.
 
 import (
 	"net/http"
@@ -13,6 +25,7 @@ import (
 
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -27,7 +40,7 @@ const MaxCommandLine = 16 << 10
 
 // Refusals of a shell turn. Fixed wording.
 const (
-	commandOnlyTurns     = "only an agent's turn runs a command through AgentBus: it runs in that turn's workspace and its result comes back to that turn's session"
+	commandOnlyTurns     = "the turns token runs no command line: the person runs one with the main token, and an agent's turn with run_command"
 	commandBeyondTurn    = "AgentBus runs a command with no wall of its own yet, so it runs one only where it would get no more than your turn may do, and here it would: "
 	commandLimitUnknown  = "your turn's runner runs an agentbus from before commands, so its record does not say what a command of your turn may do, and the command does not run; run it in your own shell"
 	commandNoStart       = "control's record holds no start of your turn, so it cannot say what a command of your turn may do, and the command does not run"
@@ -51,8 +64,9 @@ func quoteRule(rule string) string {
 	return `"` + rule + `"`
 }
 
-// shellNotFirst refuses a shell turn in a session that already has turns.
-const shellNotFirst = "agent shell runs only in a new session: this session already has turns. Make a session (POST /api/v0/sessions) and send it there"
+// shellNotFirst refuses an agent's shell turn in a session that already has
+// turns.
+const shellNotFirst = "an agent's turn runs agent shell only in a new session: this session already has turns. Call run_command, which makes one in a copy of your workspace"
 
 // sessionHasTurns says the session has a turn, queued, running or ended, in
 // the queue or in the record.
@@ -76,13 +90,28 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 	if minutes == 0 {
 		minutes = DefaultCommandMinutes
 	}
-	if c.Turn == "" || c.Session == "" {
-		writeError(w, http.StatusForbidden, commandOnlyTurns)
+	if c.Turn == "" {
+		// The person's own line, in any session the grant reaches, after its
+		// earlier turns: a turn with no model reads no conversation (run:
+		// ByNone), so none of it reaches the line. No
+		// command rule decides it, so only a grant that may change those
+		// rules (run.ActAdmin) may send one: the main token, never the turns
+		// token.
+		if !c.Actions.Has(run.ActAdmin) {
+			writeError(w, http.StatusForbidden, commandOnlyTurns)
+			return 0, false
+		}
+		return int64(minutes) * 60, true
+	}
+	if c.Session == "" {
+		writeError(w, http.StatusForbidden, commandNoStart)
 		return 0, false
 	}
-	// A shell turn runs its own line and nothing else, so it starts a session
-	// of its own: in a session with earlier turns, its engine would be handed
-	// their conversation, which no rule checked (review P1, 2026-11-28).
+	// An agent's shell turn starts a session of its own, in a fork of its
+	// copy, so it never writes the copy its asking turn is still writing (one
+	// writer per copy). Earlier its engine was also handed the session's
+	// conversation (review P1, 2026-11-28); a turn with no model now takes
+	// none (run: ByNone).
 	// A retry (its key already made a turn) is not a second turn: the queue
 	// answers it with the first, or 409 when its fields differ (review P2,
 	// 2026-11-28: checked first, a retry was refused by the turn it had made).

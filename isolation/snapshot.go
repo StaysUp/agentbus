@@ -48,6 +48,9 @@ type Snapshot struct {
 	// copy gets it as its .git, so git works there, and no checkpoint
 	// holds it.
 	Git string
+	// Opaque are the folders the snapshot could not list (connector.Taken):
+	// the copy's Opaque.
+	Opaque []string
 }
 
 // Lender reads the person's folder a copy was made from, for the base

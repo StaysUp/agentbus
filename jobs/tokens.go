@@ -9,8 +9,8 @@ package jobs
 //
 // A token is the runner, the attempt and its number, signed with a key
 // derived from the main token, so control keeps none of them: it works while
-// that attempt is current (taken, not ended, its lease not run out), and stops
-// with it, across a restart of control too.
+// that attempt is current (taken, not ended, its lease not run out) and the
+// turn's child runs, across a restart of control too.
 //
 // The agent's model calls carry a stand-in instead (AttemptStarted.StandIn),
 // never the turn token: the stand-in is what sits in the agent's sign-in, its
@@ -25,7 +25,8 @@ package jobs
 // A stand-in is the same runner, attempt and number, sealed with another key
 // derived from the main token, behind a random nonce: it reads as random
 // bytes, names nothing to whoever gets it, and lives exactly as long as the
-// turn token: while the attempt is current, across a restart of control.
+// turn token: while the attempt is current and the turn's child runs, across a
+// restart of control.
 
 import (
 	"crypto/aes"
@@ -90,6 +91,19 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	if session == "" {
 		return queue.Job{}, run.Grant{}, false
 	}
+	// The attempt stays current from the child's exit until the runner reports
+	// it finished, which it does only after uploading the turn's changes (a
+	// large changeset takes seconds). The token and the stand-in must not
+	// outlive the child: the engine stores the turn's run.ended once the child
+	// has exited and its output is in, before the runner finishes the attempt,
+	// so from then on a process the child left behind holds neither. A record
+	// read error keeps the turn working, so a transient error never ends a
+	// live one.
+	if s.cfg.Record != nil {
+		if closed, err := s.cfg.Record.TurnClosed(session, j.Turn); err == nil && closed {
+			return queue.Job{}, run.Grant{}, false
+		}
+	}
 	// Everything the grant says of the turn is read from its job and attempt,
 	// the one copy: its place in the request tree, and the rules it took when
 	// it started (turnRules).
@@ -125,7 +139,7 @@ func standInSealer(mainToken string) cipher.AEAD {
 
 // standIn is the stand-in credential of attempt number of attemptID, taken
 // by runnerID: a fresh one each call, every one good while the attempt is
-// current. Empty when no random nonce could be read.
+// current and the turn's child runs. Empty when no random nonce could be read.
 func (s *Server) standIn(runnerID, attemptID string, number int) string {
 	nonce := make([]byte, s.sealer.NonceSize(), s.sealer.NonceSize()+64)
 	if _, err := rand.Read(nonce); err != nil {
@@ -135,8 +149,9 @@ func (s *Server) standIn(runnerID, attemptID string, number int) string {
 	return StandInPrefix + hex.EncodeToString(s.sealer.Seal(nonce, nonce, []byte(msg), []byte(StandInPrefix)))
 }
 
-// standInJob is the job of a stand-in's attempt while it is current. A turn
-// token, an ended attempt's stand-in, or one control did not seal is not one.
+// standInJob is the job of a stand-in's attempt while it is current and the
+// turn's child runs. A turn token, an ended attempt's stand-in, or one control
+// did not seal is not one.
 func (s *Server) standInJob(tok string) (queue.Job, bool) {
 	rest, ok := strings.CutPrefix(tok, StandInPrefix)
 	if !ok {
@@ -155,8 +170,9 @@ func (s *Server) standInJob(tok string) (queue.Job, bool) {
 	return j, ok
 }
 
-// TurnTokenEnded says tok is a turn token control minted whose attempt is
-// no longer current: its turn ended, or another attempt replaced it.
+// TurnTokenEnded says tok is a turn token control minted that no longer
+// works: its turn's child exited, its turn ended, or another attempt replaced
+// it.
 func (s *Server) TurnTokenEnded(tok string) bool {
 	rest, ok := strings.CutPrefix(tok, TokenPrefix)
 	if !ok {
@@ -171,7 +187,8 @@ func (s *Server) TurnTokenEnded(tok string) bool {
 }
 
 // TurnGrant says what a runner turn's token may do on the API, while its
-// attempt is current. ok is false for any other token.
+// attempt is current and the turn's child runs. ok is false for any other
+// token.
 func (s *Server) TurnGrant(tok string) (run.Grant, bool) {
 	_, g, ok := s.turnJob(tok)
 	return g, ok

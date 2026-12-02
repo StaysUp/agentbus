@@ -486,3 +486,27 @@ func TestApplyRefusesWhatAnUpdateLeft(t *testing.T) {
 		t.Fatal("the resolved apply did not write the folder")
 	}
 }
+
+// The person's folder may hold a folder this process cannot list, such as a
+// container's data. A snapshot only reads, so it leaves that folder out and
+// names it, rather than refuse every session on the folder.
+func TestSnapshotLeavesOutAFolderItCannotList(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"a.txt": "a", "pgdata/base": "b"})
+	locked := filepath.Join(dir, "pgdata")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("this process lists every folder")
+	}
+	c, ref := newConnector(t, dir)
+	taken, err := c.Snapshot(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if taken.Files != 1 || len(taken.Opaque) != 1 || taken.Opaque[0] != "pgdata" {
+		t.Fatalf("snapshot of %d files, opaque %v: want a.txt alone, pgdata opaque", taken.Files, taken.Opaque)
+	}
+}

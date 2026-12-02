@@ -29,7 +29,14 @@ const hidden = "[hidden]"
 
 var (
 	// A value after a name that says it is a secret: key=..., "token": "...".
-	secretNamed = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?key|secret|token|password|passwd|authorization|cookie|credential)s?["']?\s*[:=]\s*["']?)[^\s"',;&]{4,}`)
+	// A value in quotes is the whole quoted run, spaces and all.
+	secretNamed = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|authorization|cookie|credential)s?["']?\s*[:=]\s*)(?:"[^"]+"|'[^']+'|["']?[^\s"',;&]{4,})`)
+	// The value after a flag that names a secret: --password x, -token "x y".
+	secretFlag = regexp.MustCompile(`(?i)(--?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd)\s+)(?:"[^"]+"|'[^']+'|["']?[^\s"',;&]{4,})`)
+	// The password in a URL: scheme://user:password@host, the user name
+	// possibly empty (redis://:password@host). A ? or # ends the part before
+	// the host, so an @ in a query or fragment is not taken for it.
+	secretURL = regexp.MustCompile(`(://[^\s/:@?#]*:)[^\s/@?#]+@`)
 	// The word after Bearer or Basic.
 	secretScheme = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
 	// A long run of key-shaped characters: API keys, tokens, JWT parts.
@@ -107,7 +114,9 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 	}
 	for i, l := range lines {
 		l = secretScheme.ReplaceAllString(l, "$1 "+hidden)
-		l = secretNamed.ReplaceAllString(l, "${1}"+hidden)
+		l = secretURL.ReplaceAllString(l, "${1}"+hidden+"@")
+		l = hideValue(secretNamed, l)
+		l = hideValue(secretFlag, l)
 		lines[i] = secretShaped.ReplaceAllStringFunc(l, func(m string) string {
 			if m == hidden || !strings.ContainsAny(m, "0123456789") {
 				return m // a long word, not a key
@@ -116,6 +125,25 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		})
 	}
 	return lines
+}
+
+// hideValue hides the value each match of re holds, keeping group 1 (the name
+// and its separator, or the flag and its space). A quoted value is hidden
+// whole with its quotes kept; a value whose closing quote is missing keeps its
+// opening one.
+func hideValue(re *regexp.Regexp, s string) string {
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		g := re.FindStringSubmatch(m)
+		rest := m[len(g[1]):]
+		q := ""
+		if rest[0] == '"' || rest[0] == '\'' {
+			q = rest[:1]
+		}
+		if q != "" && len(rest) >= 2 && rest[len(rest)-1] == rest[0] {
+			return g[1] + q + hidden + q
+		}
+		return g[1] + q + hidden
+	})
 }
 
 // secretValues are the values of env's variables whose names say they hold

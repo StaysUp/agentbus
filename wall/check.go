@@ -24,7 +24,7 @@ var ErrUnprotected = errors.New("wall: under its settings a protected folder cou
 //     deny covers each, whole. Never carved: a folder the turn writes inside
 //     one does not open it.
 //
-//   - ours, AgentBus's own folders (the data folder, the copies folder):
+//   - ours, AgentBus's own folders a turn works in (the copies folder):
 //     a deny covers it, or a folder the turn writes (turn) lies strictly
 //     inside it, and then everything in it on disk but the turn's own
 //     folders is not writable, the same way, down the tree. A new entry made
@@ -43,15 +43,26 @@ var ErrUnprotected = errors.New("wall: under its settings a protected folder cou
 //     wall is there, so one the turn could have written would run with no
 //     wall (found in review 2026-11-29, t_d30bb016c76d34ec).
 //
-// turn are the turn's copy, first, and the folders it keeps.
-func Check(settings []byte, whole, ours, turn []string) error {
+//   - Reads the same way, around the turn's folders and read (found
+//     2026-11-30: the owner's token was readable from a Copy turn).
+//
+//   - data, AgentBus's data folder, is denied and hidden whole, so what is
+//     made in it later is covered too (found in review 2026-11-30).
+//
+// turn are the turn's copy, first, and the folders it keeps; read are the
+// folders in ours it reads but never writes (Spec.Read).
+func Check(settings []byte, whole, ours []string, data string, turn, read []string) error {
 	// The settings are the exact shape the builder makes, and nothing else
-	// (exact): allowWrite is "/", so denyWrite alone tells what is writable.
-	denied, _, _, tools, err := exact(settings)
+	// (exact): allowWrite is "/", so denyWrite alone tells what is writable,
+	// and allowRead is empty, so denyRead alone tells what is readable.
+	denied, hidden, _, tools, err := exact(settings)
 	if err != nil {
 		return err
 	}
 	outside := append([]string{}, ours...)
+	if data != "" {
+		outside = append(outside, data)
+	}
 	if len(turn) > 0 {
 		outside = append(outside, turn[0])
 	}
@@ -69,35 +80,66 @@ func Check(settings []byte, whole, ours, turn []string) error {
 		}
 	}
 	writable := func(p string) bool { return !under(p, denied) }
+	readable := func(p string) bool { return !under(p, hidden) }
 	for _, p := range whole {
 		if writable(resolved(p)) {
 			return ErrUnprotected
 		}
 	}
-	protected, own := ours, turn
-	var ownReal []string
-	for _, k := range own {
+	if data != "" {
+		rd := resolved(data)
+		if err := plain(rd); err != nil {
+			return err
+		}
+		if writable(rd) || readable(rd) {
+			return ErrUnprotected
+		}
+	}
+	ownReal, err := spelled(turn, ours)
+	if err != nil {
+		return err
+	}
+	readReal, err := spelled(read, ours)
+	if err != nil {
+		return err
+	}
+	if err := closed(ours, writable, ownReal); err != nil {
+		return err
+	}
+	return closed(ours, readable, append(ownReal, readReal...))
+}
+
+// spelled is each of dirs by its real path, spelled in ours (Check).
+func spelled(dirs, ours []string) ([]string, error) {
+	var out []string
+	for _, k := range dirs {
 		r := resolved(k)
-		for _, p := range protected {
+		for _, p := range ours {
 			if r == resolved(p) || within(r, resolved(p)) {
 				if !spelledIn(k, p, r) {
-					return ErrUnprotected
+					return nil, ErrUnprotected
 				}
 			}
 		}
-		ownReal = append(ownReal, r)
+		out = append(out, r)
 	}
-	isOwn := func(p string) bool {
-		for _, o := range ownReal {
-			if o == p {
+	return out, nil
+}
+
+// closed is Check's walk of ours under open (writable, or readable), with
+// kept the folders left open in it.
+func closed(ours []string, open func(string) bool, kept []string) error {
+	isKept := func(p string) bool {
+		for _, k := range kept {
+			if k == p {
 				return true
 			}
 		}
 		return false
 	}
-	holdsOwn := func(p string) bool {
-		for _, o := range ownReal {
-			if within(o, p) {
+	holdsKept := func(p string) bool {
+		for _, k := range kept {
+			if within(k, p) {
 				return true
 			}
 		}
@@ -105,14 +147,14 @@ func Check(settings []byte, whole, ours, turn []string) error {
 	}
 	var walk func(p string, top bool) error
 	walk = func(p string, top bool) error {
-		if !writable(p) || (!top && isOwn(p)) {
+		if !open(p) || (!top && isKept(p)) {
 			return nil
 		}
 		fi, err := os.Lstat(p)
 		if errors.Is(err, os.ErrNotExist) && !top {
 			return nil // gone since it was listed
 		}
-		if err != nil || !fi.IsDir() || !holdsOwn(p) {
+		if err != nil || !fi.IsDir() || !holdsKept(p) {
 			return ErrUnprotected
 		}
 		entries, err := os.ReadDir(p)
@@ -126,11 +168,11 @@ func Check(settings []byte, whole, ours, turn []string) error {
 		}
 		return nil
 	}
-	for _, p := range protected {
+	for _, p := range ours {
 		rp := resolved(p)
 		if _, err := os.Lstat(rp); errors.Is(err, os.ErrNotExist) {
 			// Not there: only a deny keeps it from being made.
-			if writable(rp) {
+			if open(rp) {
 				return ErrUnprotected
 			}
 			continue

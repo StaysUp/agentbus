@@ -341,8 +341,14 @@ func fakeAgent() {
 	}
 	// With AGENTBUS_FAKE_POST ("<path> <JSON body>"), one POST to control's
 	// API with its own token, as agentbus-api sends it. "<status> <body>"
-	// goes to AGENTBUS_FAKE_POST_OUT.
+	// goes to AGENTBUS_FAKE_POST_OUT. With AGENTBUS_FAKE_POST_SESSION, a file,
+	// its content replaces @session@ in the body: a session the test made
+	// after the runner started.
 	if p, b, ok := strings.Cut(os.Getenv("AGENTBUS_FAKE_POST"), " "); ok {
+		if f := os.Getenv("AGENTBUS_FAKE_POST_SESSION"); f != "" {
+			id, _ := os.ReadFile(f)
+			b = strings.ReplaceAll(b, "@session@", strings.TrimSpace(string(id)))
+		}
 		fakePost(p, b, os.Getenv("AGENTBUS_FAKE_POST_OUT"))
 	}
 	// AGENTBUS_FAKE_STDERR goes to stderr, AGENTBUS_FAKE_STDERR_REPEAT times

@@ -121,9 +121,12 @@ type sessionFold struct {
 	createdOrigin                        atSeq[*event.Origin]
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
-	resume                               bool
-	workspace                            atSeq[string]
-	holds                                map[holdKey]holdCount
+	// continues: AgentBus made the session (a session.created that names
+	// a workspace), or a run.ended gave it a resume_id. Either way its
+	// next turn can run (Session.Resumable).
+	continues bool
+	workspace atSeq[string]
+	holds     map[holdKey]holdCount
 }
 
 func newFold(hi int64) *fold {
@@ -179,7 +182,7 @@ func (f *fold) merge(g *fold) *fold {
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
-		x.resume = x.resume || y.resume
+		x.continues = x.continues || y.continues
 		x.workspace.later(y.workspace)
 		for k, v := range y.holds {
 			c := x.holds[k]
@@ -297,7 +300,7 @@ func (f *fold) snapshot(store string) Snapshot {
 				x.Open = true
 			}
 		}
-		x.Resumable = y.resume && !x.Open
+		x.Resumable = y.continues && !x.Open
 		x.EventsDropped = f.dropAll || f.dropped[id]
 		ws := y.workspace.v
 		if ws == "" {
@@ -447,9 +450,10 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		}
 	}
 	// The latest turn or run that names them gives the agent and the folder
-	// (agentFrom).
+	// (agentFrom), but a turn that ran no model (withModel): it is not the
+	// session's agent.
 	if err := each(`SELECT session, COALESCE(json_extract(data, '$.agent'), ''), COALESCE(json_extract(data, '$.folder'), ''), MAX(seq)
-		FROM events WHERE `+inRange+` AND `+agentFrom+` GROUP BY session`, func(rows *sql.Rows) error {
+		FROM events WHERE `+inRange+` AND `+agentFrom+` AND `+withModel+` GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
 		var v atSeq[[2]string]
 		if err := rows.Scan(&id, &v.v[0], &v.v[1], &v.seq); err != nil {
@@ -463,7 +467,7 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	// The first that names an agent gives first_agent, and its saved agent
 	// first_agent_id, both from one event.
 	if err := each(`SELECT session, json_extract(data, '$.agent'), COALESCE(json_extract(data, '$.agent_id'), ''), MIN(seq)
-		FROM events WHERE `+inRange+` AND `+agentFrom+` GROUP BY session`, func(rows *sql.Rows) error {
+		FROM events WHERE `+inRange+` AND `+agentFrom+` AND `+withModel+` GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
 		var v atSeq[[2]string]
 		if err := rows.Scan(&id, &v.v[0], &v.v[1], &v.seq); err != nil {
@@ -557,14 +561,20 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// A session with a resume_id can be continued.
+	// A session can take its next turn when AgentBus made it (madeHere):
+	// AgentBus builds each turn's context from its own record (own replay,
+	// or the earlier turns as text), so no vendor's resume_id is needed,
+	// and a session whose turns so far ran no model (a shell turn)
+	// continues too. A session AgentBus did not make, one first seen from
+	// a terminal, can when a run.ended gave it a resume_id.
 	if err := each(`SELECT DISTINCT session FROM events
-		WHERE `+inRange+` AND kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL`, func(rows *sql.Rows) error {
+		WHERE `+inRange+` AND ((`+madeHere+`)
+			OR (kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL))`, func(rows *sql.Rows) error {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		f.session(id).resume = true
+		f.session(id).continues = true
 		return nil
 	}); err != nil {
 		return nil, err

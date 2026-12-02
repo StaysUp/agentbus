@@ -19,11 +19,13 @@ func (gemini) Info() Info {
 	return Info{
 		Name:    "gemini",
 		Label:   "Gemini CLI",
-		Product: "the Gemini CLI (npm install -g @google/gemini-cli)",
+		Product: "the Gemini CLI",
+		// https://github.com/google-gemini/gemini-cli, Installation (npm);
+		// the package this file was read in.
+		Install: "npm install -g @google/gemini-cli",
 		// The Gemini CLI has no offline sign-in status command.
 		StatusArgs: nil,
-		// Where the Gemini CLI sends its Gemini API calls when the person
-		// points it elsewhere (WireAPI).
+		// Where the Gemini CLI sends its Gemini API calls (WireAPI sets it).
 		OwnEndpointEnv: geminiBaseURLEnv,
 		// A Gemini API key set in Settings (APIKey), recorded by
 		// adapter/gemini as agy's is. Its own Google sign-in reaches the

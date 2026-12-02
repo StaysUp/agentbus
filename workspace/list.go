@@ -1,10 +1,12 @@
 package workspace
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"sync"
 	"sync/atomic"
 )
@@ -16,14 +18,48 @@ type Entry struct {
 	Info      fs.FileInfo
 }
 
+// ErrNotListed: a folder under the root could not be listed, or an entry in
+// it could not be looked at, so what it holds is not known.
+var ErrNotListed = errors.New("a folder could not be listed, so what it holds is not known")
+
+// NotListed is ErrNotListed with the folders it names, by slash path from
+// the root, sorted. Its text is ErrNotListed's: it names no path.
+type NotListed struct{ Folders []string }
+
+func (e *NotListed) Error() string        { return ErrNotListed.Error() }
+func (e *NotListed) Is(target error) bool { return target == ErrNotListed }
+
+// Leave is a set of paths, slash-separated from a walk's root, that the walk
+// leaves out with all they hold, never listing them: the folders a copy's
+// Base could not list (package isolation). A nil Leave leaves out nothing.
+type Leave map[string]bool
+
+// LeaveOf is the Leave of paths.
+func LeaveOf(paths []string) Leave {
+	if len(paths) == 0 {
+		return nil
+	}
+	l := make(Leave, len(paths))
+	for _, p := range paths {
+		l[p] = true
+	}
+	return l
+}
+
 // List finds every file and folder under root, in no set order, reading
 // several folders at once: a stat of each entry is most of a walk's cost,
 // and a disk answers several at once faster than one after another. A
 // symbolic link is listed, never followed. The root's .git is left out
-// when skipGit. A folder it cannot read is left out with what it holds;
-// root itself is an error. Past limit files (not folders) it stops, and
-// truncated is true.
-func List(root string, skipGit bool, limit int) (out []Entry, truncated bool, err error) {
+// when skipGit, and each path leave holds with all it holds. Past limit
+// files (not folders) it stops, and truncated is true. A folder or an
+// entry gone during the walk is left out.
+//
+// A folder under root it cannot list, or one holding an entry it cannot
+// look at, is a *NotListed naming it, with out holding everything but what
+// such a folder holds (the folder itself is listed): a caller that records
+// what a folder holds decides what the folder is, and a caller that only
+// reads may go on with out. Root itself is any other error, and out is nil.
+func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, truncated bool, err error) {
 	f, err := os.Open(root)
 	if err != nil {
 		return nil, false, err
@@ -37,11 +73,14 @@ func List(root string, skipGit bool, limit int) (out []Entry, truncated bool, er
 	}
 	f.Close()
 	var (
-		mu    sync.Mutex
-		wg    sync.WaitGroup
-		files atomic.Int64
-		stop  atomic.Bool
-		sem   = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)))
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		files    atomic.Int64
+		stop     atomic.Bool
+		unlisted []string // folders it could not list, under mu
+		// rootErr is set by the root's visit, which runs before any other.
+		rootErr error
+		sem     = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)))
 	)
 	var visit func(dir, rel string)
 	visit = func(dir, rel string) {
@@ -52,21 +91,27 @@ func List(root string, skipGit bool, limit int) (out []Entry, truncated bool, er
 		sem <- struct{}{}
 		var mine []Entry
 		var subs []Entry
-		if d, err := os.Open(dir); err == nil {
-			names, _ := d.Readdirnames(-1)
+		d, err := os.Open(dir)
+		if err == nil {
+			var names []string
+			names, err = d.Readdirnames(-1)
 			d.Close()
 			for _, name := range names {
 				r := name
 				if rel != "" {
 					r = rel + "/" + name
 				}
-				if skipGit && rel == "" && name == ".git" {
+				if skipGit && rel == "" && name == ".git" || leave[r] {
 					continue
 				}
 				p := filepath.Join(dir, name)
-				info, err := os.Lstat(p)
-				if err != nil {
-					continue
+				info, lerr := os.Lstat(p)
+				if errors.Is(lerr, fs.ErrNotExist) {
+					continue // gone during the walk
+				}
+				if lerr != nil {
+					err = lerr
+					break
 				}
 				e := Entry{Rel: r, Path: p, Info: info}
 				mine = append(mine, e)
@@ -79,6 +124,19 @@ func List(root string, skipGit bool, limit int) (out []Entry, truncated bool, er
 			}
 		}
 		<-sem
+		switch {
+		case err != nil && rel == "":
+			rootErr = err // the root is its own error, whatever it is
+			return
+		case errors.Is(err, fs.ErrNotExist):
+			return // gone during the walk
+		case err != nil:
+			// What it holds is not known: none of it is listed.
+			mu.Lock()
+			unlisted = append(unlisted, rel)
+			mu.Unlock()
+			return
+		}
 		mu.Lock()
 		out = append(out, mine...)
 		mu.Unlock()
@@ -90,5 +148,12 @@ func List(root string, skipGit bool, limit int) (out []Entry, truncated bool, er
 	wg.Add(1)
 	visit(root, "")
 	wg.Wait()
+	if rootErr != nil {
+		return nil, false, rootErr
+	}
+	if len(unlisted) > 0 {
+		sort.Strings(unlisted)
+		return out, stop.Load(), &NotListed{Folders: unlisted}
+	}
 	return out, stop.Load(), nil
 }

@@ -25,9 +25,10 @@ know when a fix is out.
   rules on. Copy and Direct apply no rules, so subagents run there. A Codex Sandbox turn whose
   rules forbid edits is refused at its start.
   - **Copy.** The whole agent runs inside one srt wall. It may not write your project folders or
-    AgentBus's data folder, and the agent's own writes reach your folder only through review and
-    Apply. A way for those writes to reach your folder without Apply, or to write those folders, is
-    in scope. A write made through Docker is not: see below.
+    AgentBus's data folder, nor read anything in the data folder (its token, sign-ins and record),
+    and the agent's own writes reach your folder only through review and
+    Apply. A way for those writes to reach your folder without Apply, to write those folders, or to
+    read the data folder, is in scope. A read or write made through Docker is not: see below.
   - **Sandbox.** Copy's wall, plus your permission rules. A command or tool call that runs although
     a Forbid rule names it, or runs without waiting although an Ask rule names it, is in scope. So is
     a Codex Sandbox turn that edits when its rules forbid edits.
@@ -42,6 +43,6 @@ know when a fix is out.
 - **Sandbox** has the same wall as Copy, so it can do the same things, except what your rules
   refuse or hold.
 - **Docker in Copy and Sandbox can write your folder.** A turn can ask Docker to mount your project
-  folder into a container and write to it there, without review or Apply. Docker is open in both
-  by design.
+  folder into a container and write to it there, without review or Apply, or mount AgentBus's data
+  folder and read it. Docker is open in both by design.
 - The known limits listed in the [README](README.md#known-limits).

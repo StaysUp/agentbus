@@ -77,7 +77,7 @@ type Launch struct {
 
 // Wire returns the Launch for agent, with baseURL reaching it through the
 // child's environment or arguments, and acc saying how it reaches its model.
-// It returns ErrOwnEndpoint, ErrNotFound or a *Refusal when it cannot.
+// It returns ErrNotFound or a *Refusal when it cannot.
 type Wire func(agent, baseURL string, acc Access) (Launch, error)
 
 // Access is how a turn's agent reaches its model. The zero value is the
@@ -116,9 +116,6 @@ const accessWords = "access must be subscription, openrouter, api or a provider 
 func Refused(status int, msg string) error { return refuse(status, msg) }
 
 var (
-	// ErrOwnEndpoint: the service's environment already sends the agent to
-	// another endpoint, whose credentials would then go to the vendor.
-	ErrOwnEndpoint = errors.New("run: the agent already has its own endpoint")
 	// ErrNotFound: the agent's binary is not on the service's PATH.
 	ErrNotFound = errors.New("run: the agent's binary was not found")
 )
@@ -132,6 +129,10 @@ type ReplayPlan struct {
 	// Failed, with Turn, says how that turn ended without finishing, as the
 	// history's note tells the model. Empty when it finished.
 	Failed string
+	// FailedTurn, with Failed, names the turn that did not finish when it is
+	// not Turn: the last model turn before Turn, when Turn and the turns
+	// between ran no model.
+	FailedTurn string
 	// Refused, without Turn, says why the session cannot be continued by
 	// replay, naming the turn.
 	Refused string
@@ -191,6 +192,13 @@ type Config struct {
 	// elsewhere, as on a runner that holds no secrets. Empty runs every turn
 	// in the service's own HOME, with the harness's own sign-in.
 	Homes string
+	// HomesMade is where the runner records each home it makes in Homes,
+	// one file per session, in a folder no Copy turn can read or write (the
+	// data folder). A home in Homes without its record is never used
+	// (ownHome). The record also lists the home_files the runner copied into
+	// the home (grantsRecord), so nothing the runner reads or writes for a
+	// home sits where a turn can write. Empty uses every home in Homes.
+	HomesMade string
 	// Personal is agentbus up, the personal runner: an ordinary turn runs in
 	// the person's real home (the service's own HOME), so their setup comes
 	// along, and only a turn that needs a clean home — a whole-process wall, a
@@ -208,11 +216,12 @@ type Config struct {
 	// Nil, or an error, refuses every Copy turn: it never runs without it.
 	Wall func(w Wall, argv []string) (args []string, settings string, err error)
 	// WallDeny are the folders no Copy turn writes: deny, the person's own
-	// folders, whole; own, AgentBus's data folder, but for the turn's own
-	// copy, cache and home in it (wall.Spec.Denied). An error (the person's
-	// folders could not be read) refuses the turn: no wall is built from a
-	// list that may miss one.
-	WallDeny func() (deny, own []string, err error)
+	// folders, whole; own, the copies folder, but for the turn's own copy,
+	// cache and home in it (wall.Spec.Denied); data, AgentBus's data folder,
+	// whole, which no Copy turn reads either. An error (the person's folders
+	// could not be read) refuses the turn: no wall is built from a list that
+	// may miss one.
+	WallDeny func() (deny, own []string, data string, err error)
 	// WallFiles is the folder each Copy turn's wall files (the launcher and
 	// its settings) are made in: in the data folder, which WallDeny names, so
 	// no turn's processes write another turn's wall before it starts (found
@@ -309,6 +318,11 @@ type Request struct {
 	// Session continues that session. Empty starts a new one, which needs
 	// Harness and Folder.
 	Session string
+	// Made: AgentBus made Session (POST /api/v0/sessions), as control's
+	// record says (queue.Spec.Made). The engine builds such a session's
+	// context from its own record. One it did not make, first seen from a
+	// terminal, continues only by its vendor's resume id (notMade).
+	Made bool
 	// NewSession is the id of a new session; empty picks one.
 	NewSession string
 	// Turn is the turn's id; empty picks one, t_ and 16 hex characters.
@@ -434,7 +448,7 @@ func (t *Turn) Ended() Ended { <-t.done; return t.end }
 func missingAgent(agent string) string {
 	product := ""
 	if h, ok := harness.Get(agent); ok {
-		product = h.Info().Product
+		product = h.Info().InstallHint()
 	}
 	return "agent " + agent + " cannot start: the program " + agent + " is not on the service's PATH. " +
 		"Install " + product + " and run " + agent + " once to sign in, then try again. " +
@@ -506,7 +520,22 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	if model == "" {
 		model = req.AgentModel
 	}
-	return e.start(turn{harness: req.Harness, folder: req.Folder, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, session: id, id: req.Turn,
+	// A session whose turns so far ran no model (a "!" line before any
+	// agent's turn) has not run, so this turn is its first. It is still shown
+	// those turns, as text in front of its prompt, as every model turn of a
+	// session is shown its earlier turns.
+	continuity, context := "", ""
+	if h, ok := harness.Get(req.Harness); ok && !h.Info().NoModel {
+		var err error
+		if context, err = e.transcript(id, len(req.Prompt), transcriptRanHead); err != nil {
+			e.runs.release(nil, id)
+			return nil, storeFailed
+		}
+		if context != "" {
+			continuity = ByTranscript
+		}
+	}
+	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
 		agentID: req.AgentID, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
@@ -575,9 +604,20 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// transcript says that instead of naming a switch of agent.
 	lost := false
 	continuity := e.Continuity(agent)
-	if agent != c.Harness || (continuity == ByReplay && !(replayLayout(agent, access) && replayLayout(c.Harness, c.Access))) {
-		continuity = ByTranscript
-		if context, err = e.transcript(session, len(req.Prompt), transcriptHead); err != nil {
+	if h, ok := harness.Get(agent); ok && h.Info().NoModel {
+		// A turn with no model runs its own line and reads no conversation
+		// (ByNone).
+		continuity = ByNone
+	} else if !req.Made && c.ResumeID == "" {
+		// A session AgentBus did not make, first seen from a terminal,
+		// holds its conversation in the vendor's resume id alone: with
+		// none, the turn would start with no history and nothing would say
+		// so. It ends failed with the reason instead, whoever sent it (the
+		// person, or a delivered result). This is the one place that
+		// decides it (store.Session.Resumable shows the same rule).
+		return fail(refuse(http.StatusConflict, notMade))
+	} else if agent != c.Harness || (continuity == ByReplay && !(replayLayout(agent, access) && replayLayout(c.Harness, c.Access))) {
+		if continuity, context, err = e.asText(session, len(req.Prompt), transcriptHead); err != nil {
 			return fail(storeFailed)
 		}
 	}
@@ -589,9 +629,13 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		if plan.Turn != "" {
 			from = plan.Turn
 			if plan.Failed != "" {
-				// The newest turn did not finish. The turn continues after it
-				// anyway, and its history ends with a note saying how.
+				// A model turn did not finish (the newest, or the last before
+				// turns that ran no model). The turn continues after it
+				// anyway, and its history says how.
 				recovered, recoveredWhy = plan.Turn, plan.Failed
+				if plan.FailedTurn != "" {
+					recovered = plan.FailedTurn
+				}
 			}
 		} else {
 			// The newest turn's history cannot be rebuilt. A session that
@@ -613,8 +657,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 				// No history will ever be rebuilt for that turn, so waiting
 				// cannot help: the turn gets the earlier turns as text, as on
 				// a switch of agent, and the session goes on.
-				continuity = ByTranscript
-				if context, err = e.transcript(session, len(req.Prompt), transcriptLostHead); err != nil {
+				if continuity, context, err = e.asText(session, len(req.Prompt), transcriptLostHead); err != nil {
 					return fail(storeFailed)
 				}
 			default:
@@ -626,30 +669,39 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// One from before a switch to another harness (the turns since left
 	// none) lacks the turns since, and may be the other vendor's: the turn
 	// gets the earlier turns as text instead.
-	if continuity == ByResume && c.ResumeID != "" && c.ResumeStale {
-		continuity = ByTranscript
+	// Nor does it hold a turn that ran no model since (RanSinceResume): the
+	// turn gets the earlier turns as text too, where that one is shown.
+	if continuity == ByResume && c.ResumeID != "" && (c.ResumeStale || c.RanSinceResume) {
 		head := transcriptHead
-		if lost {
+		switch {
+		case lost:
 			head = transcriptLostHead
+		case !c.ResumeStale:
+			head = transcriptRanHead
 		}
-		if context, err = e.transcript(session, len(req.Prompt), head); err != nil {
+		if continuity, context, err = e.asText(session, len(req.Prompt), head); err != nil {
 			return fail(storeFailed)
 		}
 	}
-	if continuity == ByResume && c.ResumeID == "" {
-		return fail(refuse(http.StatusConflict, "this session cannot be continued from here"))
-	}
-	// A session continued by own replay cannot go back to the vendor's
-	// resume, as after a restart with -replay=false: its resume_id names only
-	// its last turn's own fresh process, so every earlier turn would be lost
-	// without a sign.
+	// The vendor's resume carries the conversation only with a resume_id,
+	// and only for a session that never used own replay: after it, as after
+	// a restart with -replay=false, the resume_id names only the last
+	// turn's own fresh process. When it cannot carry on, the turn gets the
+	// earlier turns as text: AgentBus builds a turn's context from its own
+	// record. Only a session AgentBus made gets here with no resume_id
+	// (notMade, above); one seen only through the gateway names no agent
+	// and is refused above too.
 	if continuity == ByResume {
-		used, err := e.cfg.Store.UsedReplay(session)
-		if err != nil {
-			return fail(storeFailed)
+		used := false
+		if c.ResumeID != "" {
+			if used, err = e.cfg.Store.UsedReplay(session); err != nil {
+				return fail(storeFailed)
+			}
 		}
-		if used {
-			return fail(refuse(http.StatusConflict, replayOnly))
+		if c.ResumeID == "" || used {
+			if continuity, context, err = e.asText(session, len(req.Prompt), transcriptRanHead); err != nil {
+				return fail(storeFailed)
+			}
 		}
 	}
 	// The session decides its folder. One sent that differs is refused,
@@ -658,18 +710,30 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		return fail(refuse(http.StatusBadRequest, "folder is not this session's folder "+strconv.Quote(c.Folder)+
 			"; leave folder out to use the session's"))
 	}
-	t := turn{harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
+	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
 		agentID: agentID, access: access, keyEnv: keyEnv, origin: req.Origin, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError}
-	if from != "" || continuity == ByTranscript {
-		// A fresh child: the history comes from the gateway, or from the
-		// transcript in its prompt.
+	if continuity != ByResume {
+		// A fresh child: the history comes from the gateway (replay), or
+		// from the transcript in its prompt, or it has none.
 		t.resumeID = ""
 	}
 	return e.start(t)
+}
+
+// asText is how a next turn reaches the earlier turns when neither own
+// replay nor the vendor's resume can: as text before its prompt, under head.
+// Its continuity is ByTranscript only when there is text to give; with none
+// it is "", as on a first turn, so the record never says transcript for a
+// turn that was shown nothing.
+func (e *Engine) asText(session string, promptLen int, head string) (continuity, context string, err error) {
+	if context, err = e.transcript(session, promptLen, head); err != nil || context == "" {
+		return "", "", err
+	}
+	return ByTranscript, context, nil
 }
 
 // How a session's next turn reaches its earlier turns.
@@ -682,11 +746,24 @@ const (
 	// ByResume: the vendor's own resume, from the session's resume_id.
 	ByResume = "resume"
 	// ByTranscript: the turn runs on another harness than the session's
-	// latest turn, or that turn's history can never be rebuilt for replay.
+	// latest turn, that turn's history can never be rebuilt for replay, the
+	// vendor's resume would miss a turn that ran no model (RanSinceResume)
+	// or cannot carry on at all (no resume_id, or the session used own
+	// replay), or it is an agent's first turn after turns that ran no model.
 	// The child starts fresh, and its prompt is the earlier turns as plain
 	// text (transcript.go), then the person's words. The turn's turn.started
-	// keeps that text in context.
+	// keeps that text in context. Only a turn that got some text says so
+	// (asText); with none to give, its continuity is "".
 	ByTranscript = "transcript"
+	// ByNone: the turn has no model (harness.Info.NoModel), such as a shell
+	// turn. It runs its own line and gets no earlier turn. It is still one of
+	// the session's turns: the next model turn sees what it ran
+	// (store.RanText), in its replayed history, or as text before its prompt
+	// when it is the agent's first turn or would resume. The
+	// session's agent stays the one its model turns ran on (the store's
+	// Continuation passes over it). Its turn.started and run.started both say
+	// so, so the record alone tells it apart.
+	ByNone = "none"
 )
 
 // Continuity says how agent's next turns continue a session. A harness with a
@@ -716,8 +793,11 @@ func replayLayout(agent, access string) bool {
 // TurnRunning is the refusal of a turn sent to a session whose turn runs.
 const TurnRunning = "a turn is already running in this session"
 
-// replayOnly refuses a vendor resume for a session that used own replay.
-const replayOnly = "this session cannot be continued from here: it was continued by own replay, and its resume_id holds only its last turn; start agentbus with replay on (the default) to continue it"
+// notMade is the reason a turn of a session AgentBus did not make (first seen
+// from a terminal) ends failed when its agent gave it no resume id: nothing
+// can carry its conversation on.
+const notMade = "this session cannot be continued from here: it was started from a terminal, not by AgentBus, " +
+	"and its agent gave it no resume id, so the turn would start with no history. Start a new session to go on"
 
 // turn is one start of an agent: a new session's first, or a session's next.
 type turn struct {
@@ -750,6 +830,12 @@ type turn struct {
 	signin                   string                     // why control has no credential for the agent now
 	allowOnce                []string                   // command lines allowed once for this turn, from an earlier card
 	recorded                 func(session string) error // Request.Recorded
+
+	// next: the turn continues a session that has run (Engine.next), as
+	// against a session's first turn. Its continuity does not say which: a
+	// next turn with nothing to show from earlier turns has none, as a
+	// first turn has.
+	next bool
 }
 
 // start stores run.started and turn.started, starts t's child in a slot
@@ -761,6 +847,18 @@ type turn struct {
 // nothing started, or once the child's run.ended is stored.
 func (e *Engine) start(t turn) (*Turn, error) {
 	h, _ := harness.Get(t.harness) // Start and next checked it (KnownHarness)
+	if h.Info().NoModel {
+		// A first turn too: the record says it ran no model, so the
+		// session's agent is never read from it.
+		t.continuity = ByNone
+	}
+	// run.started names the continuity only for ByNone: the store's
+	// Continuation reads the session's agent from it too, and must pass over
+	// a turn with no model there as well.
+	runContinuity := ""
+	if t.continuity == ByNone {
+		runContinuity = ByNone
+	}
 	started := false
 	var tok string // the turn's own token, once minted
 	defer func() {
@@ -807,12 +905,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	case errors.As(err, &refusal):
 		e.cfg.Logf("run.refused agent=%s access=%s reason=wire", t.harness, t.access)
 		return nil, refusal
-	case errors.Is(err, ErrOwnEndpoint):
-		return nil, refuse(http.StatusBadRequest, "the service's environment already sends this agent to another endpoint; unset it and restart agentbus")
 	case errors.Is(err, ErrNotFound):
-		// 400, as the endpoint refusal above: both are the service's own
-		// setup, which the person fixes, and nothing is stored. The reply
-		// never quotes PATH: it names the person's home folder and tools.
+		// 400: the service's own setup, which the person fixes, and nothing
+		// is stored. The reply never quotes PATH: it names the person's home
+		// folder and tools.
 		e.cfg.Logf("run.refused agent=%s program=%s reason=not_on_path", t.harness, t.harness)
 		return nil, refuse(http.StatusBadRequest, missingAgent(t.harness))
 	case err != nil:
@@ -879,14 +975,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// (it ran in the real home, then a later turn runs a harness whose relay
 	// writes a home file) must make it too — e.home leaves a continuation with no
 	// home in the real home.
-	makeClean := t.continuity == ""
+	makeClean := !t.next
 	if e.cfg.Personal {
 		needNew := len(l.HomeFiles) > 0
 		existingClean := false
-		if e.cfg.Homes != "" && t.continuity != "" {
-			if _, err := os.Stat(filepath.Join(e.cfg.Homes, t.session)); err == nil {
-				existingClean = true
-			}
+		if e.cfg.Homes != "" && t.next {
+			_, existingClean = e.ownHome(t.session)
 		}
 		needsCleanHome = needNew || existingClean
 		makeClean = makeClean || needNew
@@ -1014,9 +1108,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			}
 		}
 		var deny, own []string
+		var data string
 		if e.cfg.WallDeny != nil {
 			var err error
-			if deny, own, err = e.cfg.WallDeny(); err != nil {
+			if deny, own, data, err = e.cfg.WallDeny(); err != nil {
 				e.cfg.Logf("run.refused agent=%s reason=wall_folders", t.harness)
 				return nil, refuse(http.StatusServiceUnavailable, noWall+": the list of your folders could not be read")
 			}
@@ -1031,7 +1126,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if t.sandbox {
 			level = WallSandbox
 		}
-		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Deny: deny, Own: own, Hide: hide, NoSockets: t.wallNoSockets}
+		// The turn runs AgentBus's API client from its folder (APIDir, on its
+		// PATH): the one part of AgentBus's own folders it reads but its own.
+		var read []string
+		if e.cfg.APIDir != "" {
+			read = []string{e.cfg.APIDir}
+		}
+		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Deny: deny, Own: own, Data: data, Read: read, Hide: hide, NoSockets: t.wallNoSockets}
 		// Two facts: the harness's own sandbox is off in any wall; its own
 		// permission checks are off in Copy only, which has no rules.
 		spec.InWall = true
@@ -1131,7 +1232,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// folder, and a store that cannot write starts nothing.
 	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunStarted,
 		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Hold: holdID, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef,
-		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model}); err != nil {
+		AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv, Model: t.model, Continuity: runContinuity}); err != nil {
 		return nil, storeFailed
 	}
 	// run.started is stored, so on any failure below the hold must close,
@@ -1196,7 +1297,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	started = true
 	begun := e.cfg.Now()
 	kind := "run"
-	if t.continuity != "" {
+	if t.next {
 		kind = "message"
 	}
 	e.cfg.Logf("%s.start session=%s agent=%s turn=%s hold=%s pid=%d", kind, t.session, t.harness, t.id, holdID, cmd.Process.Pid)
@@ -1255,22 +1356,29 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			tail = errorTail(b, cut, hide...)
 			why = h.Info().Plain(errorReason(b, cut, code, hide...))
 		}
+		// A harness with no model: its result is the end of its output, kept
+		// on its run.ended so the record holds what it printed (a person's
+		// "!" line reads it there; an asked one's result carries it too).
+		var output string
+		var outputBytes int64
+		if noModel {
+			b, _ := out.Bytes()
+			if len(b) > NoModelOutput {
+				b = b[len(b)-NoModelOutput:]
+			}
+			output, outputBytes = strings.ToValidUTF8(string(b), ""), wrote.n.Load()
+		}
 		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunEnded,
 			Time: ended.UTC(), Session: t.session, Turn: t.id, Hold: holdID, ExitCode: &code, ResumeID: ids.ID(),
-			Unsettled: unsettled, Stopped: stopped, ErrorTail: tail, State: state, Error: why}); err != nil {
+			Unsettled: unsettled, Stopped: stopped, ErrorTail: tail, State: state, Error: why,
+			Output: output, OutputBytes: outputBytes}); err != nil {
 			// The session reads open until the next start.
 			e.cfg.Logf("run.unclosed session=%s turn=%s hold=%s reason=store", t.session, t.id, holdID)
 		}
 		e.readModels(t.session, t.harness)
 		e.runs.release(cmd, t.session)
 		res.end = Ended{ExitCode: code, Stopped: stopped, Unsettled: unsettled}
-		if noModel {
-			b, _ := out.Bytes()
-			if len(b) > NoModelOutput {
-				b = b[len(b)-NoModelOutput:]
-			}
-			res.end.Output, res.end.OutputBytes = strings.ToValidUTF8(string(b), ""), wrote.n.Load()
-		}
+		res.end.Output, res.end.OutputBytes = output, outputBytes
 		close(res.done)
 	}()
 	return res, nil
@@ -1288,24 +1396,34 @@ func (e *Engine) copyHomeFiles(p settings.Policy, session string) string {
 		}
 		return ""
 	}
-	home := filepath.Join(e.cfg.Homes, session)
-	if info, err := os.Lstat(home); err != nil || !info.IsDir() {
+	home, ok := e.ownHome(session)
+	if !ok {
 		if len(p.HomeFiles) > 0 {
 			e.cfg.Logf("run.home_files session=%s left_out=no_home", session)
 		}
 		return ""
 	}
 	userHome, _ := os.UserHomeDir()
-	if err := homefiles.CopyGrants(home, home+grantsRecord, userHome, p.HomeFiles, settings.SignInFile); err != nil {
+	if err := homefiles.CopyGrants(home, e.grantsRecord(session), userHome, p.HomeFiles, settings.SignInFile); err != nil {
 		return err.Error()
 	}
 	return ""
 }
 
-// grantsRecord ends the name of the file beside a session's home that
-// records the home_files copied into it (homefiles.CopyGrants).
-// The session cannot write it: it is not in its home.
-const grantsRecord = ".grants"
+// grantsRecord is the file that records the home_files copied into
+// session's home (homefiles.CopyGrants): the home's record in HomesMade,
+// which says the runner made the home, and holds what it copied in. No turn
+// can reach it. A record beside the home, in Homes, could be a link a Copy
+// turn planted there (it can make new names in Homes), which the runner
+// would read and write through (found in review 2026-12-01). With no
+// HomesMade, every name in Homes is used as the runner's (ownHome), and the
+// record goes beside the home, as before.
+func (e *Engine) grantsRecord(session string) string {
+	if e.cfg.HomesMade != "" {
+		return filepath.Join(e.cfg.HomesMade, session)
+	}
+	return filepath.Join(e.cfg.Homes, session) + ".grants"
+}
 
 // apiProgram is what a turn reads to run agentbus-api: the link and the
 // program it names, one file, never the folder that holds it (which may
@@ -1430,13 +1548,15 @@ func turnSpec(hint, resumeID, model string, w Writes, perm settings.Policy, prom
 // folder of the turn's own for its settings, which the wall denies writes to;
 // Folder is the copy, where the command starts; Keep the turn's own folders
 // besides it (its cache, its home); Deny the folders no process writes; Own
-// AgentBus's folders no process writes but for Folder and Keep in them; Hide
-// the files no process reads; NoSockets the shape, as the runner's probe
-// found it must be when it allowed the turn (Request.WallNoSockets).
+// AgentBus's folders no process writes but for Folder and Keep in them, and
+// no process reads but for those and Read (the API client's folder); Data
+// AgentBus's data folder, which no process reads or writes; Hide the files no
+// process reads; NoSockets the shape, as the runner's probe found it must be
+// when it allowed the turn (Request.WallNoSockets).
 type Wall struct {
-	Level, Dir, Folder    string
-	Keep, Deny, Own, Hide []string
-	NoSockets             bool
+	Level, Dir, Folder, Data    string
+	Keep, Deny, Own, Read, Hide []string
+	NoSockets                   bool
 }
 
 // WallCopy is the level of every Copy turn's wall, WallSandbox of every
@@ -1703,8 +1823,8 @@ func ExitCode(ps *os.ProcessState, err error) int {
 // each turn.started from the session's latest run.started in the store.
 // It keeps no state, so nothing grows with the runs, and a turn whose events
 // arrive after its child exited, or after a restart, is still named. A
-// session no turn started, such as one pointed at the gateway by hand, has no
-// run.started and keeps them empty.
+// session no run started has no run.started and keeps them empty; since
+// 0.6.10 no model call starts a turn, so only an older record holds one.
 func (e *Engine) TurnSink(next event.Sink) event.Sink { return TurnSink(e.cfg.Store, next) }
 
 // TurnSink is the engine's TurnSink for a service that runs no turns itself,
@@ -1737,7 +1857,9 @@ func (s turnSink) Emit(ev event.Event) {
 		// and the turn itself must still be stored.
 		ev.Harness, ev.Folder, _ = s.st.RunOf(ev.Session)
 		// A gateway or hook session (one the gateway records, not one POST
-		// /api/v0/sessions opened) carries no workspace on its turn. It is born
+		// /api/v0/sessions opened) carries no workspace on its turn. Since
+		// 0.6.10 no gateway writes a turn.started, so no such turn reaches
+		// here from a model call. When one did, it was born
 		// here, so its workspace is created here, direct (sandbox false), before
 		// its turn is stored -- the same explicit creation an API session gets,
 		// so the workspace reader never has a missing case. It carries the

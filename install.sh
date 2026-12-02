@@ -376,6 +376,10 @@ say ""
 if [ -n "$profiled" ]; then
   say "Next: $profiled up -open"
 else
-  say "Next: agentbus up -open"
+  # The binary just installed, by its full path, quoted for the shell: a bare
+  # agentbus may be another one earlier on PATH, or none at all.
+  next_dir=$(CDPATH= cd -P "$dir" && pwd -P)
+  quoted_bin=$(printf '%s' "$next_dir/agentbus" | sed "s/'/'\\\\''/g")
+  say "Next: '$quoted_bin' up -open"
 fi
 say "It opens the cockpit in your browser, signed in."

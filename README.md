@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/agentbus-logo-dark.svg">
-  <img alt="AgentBus" src="docs/assets/agentbus-logo-light.svg" width="360">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/agentbus-logo-dark.svg">
+  <img alt="AgentBus" src="assets/agentbus-logo-light.svg" width="360">
 </picture>
 
 **Control every AI agent in a single place.**
@@ -15,7 +15,11 @@
 
 </div>
 
-[![AgentBus 0.6.7: Claude Code builds a change in a copy of your folder, Codex reviews it, and the fix waits in Changes until you Apply. Click to watch the 1-minute demo.](docs/assets/cockpit-067.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.7)
+How it fits together: architecture.png
+
+![How AgentBus fits together](architecture.png)
+
+[![AgentBus 0.6.7: Claude Code builds a change in a copy of your folder, Codex reviews it, and the fix waits in Changes until you Apply. Click to watch the 1-minute demo.](assets/cockpit-067.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.7)
 
 AgentBus sits between your coding agents and every model vendor. It runs the agents you already
 have (Claude Code, Codex, Antigravity, OpenCode, the Gemini CLI or any OpenRouter model) and tracks
@@ -75,10 +79,13 @@ installed, and a Claude and a ChatGPT subscription.
 
    It prints a sign-in link, `http://127.0.0.1:8787/?t=…`, and with `-open` opens it in your
    browser. Without `-open` it only prints the link. The cockpit comes with
-   `agentbus up`: nothing else to install. The link works once, for 10 minutes. The link expired?
-   Stop `agentbus up` (Ctrl-C) and start it again for a new one.
+   `agentbus up`: nothing else to install. The link works once, for 10 minutes. The link expired,
+   or you closed the browser? Run `agentbus open` in another terminal. It prints a new link for
+   the running `agentbus up` and opens it in your browser, with no restart. It finds `up` by the
+   address `up` recorded in the data folder, and sends the token to this machine only (`-print`
+   only prints the link).
 
-   In another tab or browser, paste your token on the connect screen instead. The token is the file
+   Or paste your token on the connect screen instead. The token is the file
    `token` in the data folder that `agentbus up` prints when it starts (`$AGENTBUS_HOME`, by default
    `~/.local/share/agentbus`). Copy it
    without showing it: `pbcopy < ~/.local/share/agentbus/token` on a Mac, or
@@ -92,14 +99,10 @@ installed, and a Claude and a ChatGPT subscription.
    **Subscriptions**. Press **Connect** next to Claude Code and sign in as it asks. Do the same for
    Codex. You do this once.
 
-4. **Bring your setup (optional).** In **Settings**, **Config**, press **Use my config**, look over
-   the list and save. Your settings, skills, MCP servers and logins such as `gh` and `aws` then come
-   into every session.
+4. **Ask Claude something.** Press **+ Session**, pick Claude Code, type the path of a project
+   folder and press **Start**. Then send a first message such as "what does this project do?".
 
-5. **Ask Claude something.** Press **+ Session**, pick Claude Code, type the path of a project
-   folder, write a first message such as "what does this project do?", and press **Start**.
-
-6. **Ask Codex about it.** In the same session, switch the agent beside Send to Codex, and send
+5. **Ask Codex about it.** In the same session, switch the agent beside Send to Codex, and send
    "what do you think about the answer above?". Codex reads Claude's answer and gives its own.
 
 Every turn and every model call is now in the record, with its cost.
@@ -130,8 +133,8 @@ An agent reaches its model in one of three ways, its **access**:
 - `api`: the vendor's own API key set in Settings (Anthropic for Claude Code, OpenAI for Codex, Gemini
   for Antigravity and the Gemini CLI). The model is optional.
 
-OpenCode (`npm install -g opencode-ai`) runs on `openrouter` only. The Gemini CLI
-(`npm install -g @google/gemini-cli`) runs on `api` only, with the same Gemini API key as Antigravity.
+OpenCode 2 or later (`curl -fsSL https://opencode.ai/v2/install | bash`) runs on an OpenRouter key (`openrouter`) or an xAI key; its own sign-in is not used yet.
+The Gemini CLI (`npm install -g @google/gemini-cli`) runs on `api` only, with the same Gemini API key as Antigravity.
 
 ### Use any model
 
@@ -143,8 +146,8 @@ behind it changes. From an empty AgentBus:
 2. **Add a Claude Code agent.** Press **+ Agent**, pick Claude Code, name it, set access to
    `openrouter` and model to an id in OpenRouter's naming, such as `openai/gpt-oss-120b` (GPT) or
    `deepseek/deepseek-v4.1-flash` (DeepSeek), then press **Create agent**. `openrouter` needs a model.
-3. **Start a session.** Press **+ Session**, pick the agent, type your project folder, write a first
-   message such as "what does this project do?", and press **Start**.
+3. **Start a session.** Press **+ Session**, pick the agent, type your project folder and press
+   **Start**. Then send a first message such as "what does this project do?".
 4. **Have another model check it.** Add a second Claude Code agent the same way with a different
    model id. In the same session, switch the agent beside Send to it and send "check the work
    above". Its reply comes back into the session, as Codex's does in the Quickstart.
@@ -180,7 +183,8 @@ refused at its start.
   builds with srt, the same for every agent: its commands, hooks, MCP servers and file tools. The
   wall refuses writes to your project folders and to AgentBus's data folder. Anywhere else can be
   written, so Copy does not protect your machine. Package and build caches go to the session's own
-  folder by default, and closing the session removes them. Reads stay open. The network, Docker
+  folder by default, and closing the session removes them. Reads stay open, but for AgentBus's data
+  folder: its token, sign-ins and record are hidden. The network, Docker
   and ssh-agent work as normal. Copy has no permission rules, so nothing waits for you. A runner
   needs srt for Copy. The release tarball and Homebrew bring AgentBus's own tools, pinned, in
   `libexec/agentbus-tools` beside `agentbus`: srt and the Node.js it runs on, the git a copy keeps
@@ -205,16 +209,17 @@ so Connect's sign-in is used.
 
 ### What each agent gets
 
-<!-- CHECK before release: cells that read "check" need a live run (the coordinator confirms them). -->
 | | Claude Code | Codex | OpenCode | Antigravity (agy) | Gemini CLI | Shell |
 |---|---|---|---|---|---|---|
 | Sign-in | Claude subscription, or an Anthropic API key | ChatGPT sign-in, or an OpenAI API key | OpenRouter or xAI key (its own sign-in: not yet) | a Gemini API key; its Google sign-in does not work yet on macOS (kept in the Keychain) | a Gemini API key, the same as Antigravity's (its Google sign-in: not yet) | none: it runs no model |
-| Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, but not measured live: agy cannot sign in on macOS yet | yes, with its own sandbox off; not measured live yet | yes, in a fork of the asker's copy |
-| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell forbid rules are refused, since the gateway cannot read Gemini's format | tool and API rules, and allow; shell forbid and ask rules are refused, since the gateway cannot read Gemini's format | command rules |
-| Every model call recorded | yes | yes | yes | check | check | no model calls |
+| Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, but not measured live: agy cannot sign in on macOS yet | yes, with its own sandbox off; not measured live yet | yes: run_command's in a fork of the asker's copy, a "!" line in the session's own copy |
+| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell forbid rules are refused, since the gateway cannot read Gemini's format | tool and API rules, and allow; shell forbid and ask rules are refused, since the gateway cannot read Gemini's format | command rules for run_command; none for a "!" line (the mode's wall still holds) |
+| Every model call recorded | yes | yes | yes | yes | yes, as agy's; not measured live yet | no model calls |
 | AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | no: the vendor's own resume | not needed |
 | A note reaches a running turn | yes | yes | yes | at the next turn's start | at the next turn's start | no |
 | Can ask other agents, review, run_command | yes | yes | yes | yes | yes | no |
+| Can be the reviewer (review_turn) | yes | yes | yes | yes | yes | no: it has no model to read a turn |
+| Known limits | chained commands can be blocked by its own rules in Sandbox; its Chrome browser does not run | a Sandbox turn whose rules forbid edits is refused | gets no instructions or AgentBus tools; a turn with forbidden or asked commands is refused | gets no instructions; a turn with forbidden commands is refused | gets no instructions or AgentBus tools; a Sandbox turn with forbidden or asked commands is refused; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ### Review, apply, discard
 
@@ -241,9 +246,6 @@ their defaults are in `/docs`, under Settings).
   then on, and **Refuse** or no answer in time returns a plain refusal. Forbid wins over Ask, Ask over
   Allow. These rules apply in Sandbox sessions; Direct and Copy have none. Agents reach the
   record, and apply and stop a turn, through `agentbus-api`.
-- **Config:** files from your home copied into each session's home at each turn: your
-  settings, skills, MCP servers and logins. **Use my config** fills the list. Sign-ins are never
-  copied.
 - **Limits:** how much work one message may cause: how deep agents may ask each other, how many
   turns, and the cost; and how many turns agents start may run at once (see [Limits](#limits)).
 
@@ -284,9 +286,15 @@ with `agentbus runner -capacity N`.
   The profile is `packaging/apparmor/agentbus`, also in each release archive. The fallback is
   `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which turns the rule off for every
   program, so the profile is the better choice.
+- In a copy of a git worktree (a folder whose `.git` is a file pointing at another repository), git
+  commands see no repository, and so do reviewers that read a git diff, such as CodeRabbit. The copy
+  leaves that link out on purpose, so nothing in it can reach your repository. Use a normal clone of
+  the repository for now.
 - **Copy does not hide your secrets.** Reads across your disk stay open, so `~/.aws`, `~/.ssh` and
   git credentials work as in your terminal, and a `.env` in a folder you read is visible. Only the
-  agents' own login files are hidden, so Connect's sign-in is used. Sandbox reads what Copy reads.
+  agents' own login files and AgentBus's data folder are hidden, so Connect's sign-in is used and
+  nothing in the wall reads AgentBus's own token. Docker runs outside the wall, so a container can
+  read it, as it can write your folder. Sandbox reads what Copy reads.
 - **Copy can write outside the copy.** The wall keeps your project folders and AgentBus's data
   folder from being written, and srt keeps `.git/hooks`, `.git/config` and shell rc files in the
   copy from being written. Your home, your cache folders and `/tmp` can be written, and a program
@@ -294,16 +302,15 @@ with `agentbus runner -capacity N`.
   then build every later wall. The ones in `libexec/agentbus-tools` cannot be written from inside
   the wall. Sandbox's wall is the same as Copy's. A command an agent hands to AgentBus (`run_command`) runs in a copy
   made from the session's, inside the same kind of wall.
-- **Some turns can still add files to the data folder.** New copies go to a folder beside it
-  (`~/.local/share/agentbus-copies`), so the wall refuses every write to the data folder. Two kinds
-  of turn still write inside it: one in a copy opened before 0.6.9, which stays where it is until it
-  is closed, and one in a session home of its own (on a runner that holds no secrets). Such a turn
-  can make new files next to the folders it writes. Existing files stay protected.
+- **A copy made by AgentBus 0.6.7 or earlier takes no more Copy turns.** Copies, session homes and
+  the API client live beside the data folder (`~/.local/share/agentbus-copies`), so the wall hides
+  and denies the data folder whole. An older copy is inside it, so its next turn is refused: close
+  that session and start a new one.
 - **A folder you add is protected from the next turn on.** A Copy turn already running keeps the
   list of folders it started with, so it can still write a folder added after it started.
-- **Another session's copy made while a turn runs is not protected from that turn.** A Copy turn
-  keeps the list of copies it started with. A copy's changes still reach your folder only through
-  that session's review and Apply. Sandbox's wall is the same as Copy's.
+- **Another session's copy or home made while a turn runs is not protected from that turn.** A Copy
+  turn keeps the list of copies and homes it started with. A copy's changes still reach your folder
+  only through that session's review and Apply. Sandbox's wall is the same as Copy's.
 - **A folder whose path holds `*`, `?`, `[` or `]` stops Copy turns on that machine.** srt reads
   such a path as a pattern, which would not cover the folder, so the wall refuses to start while
   the folder is registered.
@@ -335,9 +342,9 @@ with `agentbus runner -capacity N`.
   work through AgentBus yet: before any work it checks your account with Google directly, outside
   AgentBus, and that check fails. It gets no instructions from AgentBus, a turn with forbidden
   commands set is refused on it, and it cannot turn off its own subagents.
-- OpenCode runs on an OpenRouter key only; its own provider sign-ins are not used yet. It gets no
+- OpenCode runs on an OpenRouter or xAI key only; its own provider sign-ins are not used yet. It gets no
   instructions and no AgentBus tools from AgentBus (it reaches the API through `agentbus-api`), and
-  its sessions continue by its own resume. A turn with forbidden or asked commands set is refused on
+  its sessions continue by AgentBus's own replay. A turn with forbidden or asked commands set is refused on
   it, and a command on none of the lists is refused rather than held for you. In a folder below the
   root of a git repository it runs without edits, since OpenCode would edit the whole repository.
 - The Gemini CLI runs on a Gemini API key only; its Google sign-in cannot be connected in Settings
@@ -401,7 +408,7 @@ The running service describes its own API, without the token or the internet:
   Generate a client from it in any language.
 - `http://127.0.0.1:8787/docs/llms.txt`: one short page for coding agents.
 
-Running agents on more than one machine is in [docs/RUNNER_PROTOCOL.md](docs/RUNNER_PROTOCOL.md). Third-party
+Running agents on more than one machine is described at `/api/v0/runner/openapi.json`. Third-party
 code in the binary is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
 To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md), the [ROADMAP.md](ROADMAP.md), and

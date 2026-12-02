@@ -48,7 +48,11 @@ func (e *Engine) readModels(session, agent string) {
 	if i.ModelsCache == "" || i.ReadModelsCache == nil {
 		return
 	}
-	root, err := os.OpenRoot(filepath.Join(e.cfg.Homes, session))
+	dir, ok := e.ownHome(session)
+	if !ok {
+		return
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return
 	}

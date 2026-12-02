@@ -22,6 +22,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 )
 
 // FolderDoc is the file of a turn's folder every turn is given.
@@ -106,15 +107,29 @@ var homeVars = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_H
 // that has no home, one started before homes were on, gets env as it is: its
 // vendor's transcript is in the service's own home, and its resume needs it.
 func (e *Engine) home(session string, first bool, h harness.Harness, env []string) (out []string, made bool, err error) {
-	dir := filepath.Join(e.cfg.Homes, session)
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+	dir, ok := e.ownHome(session)
+	if !ok {
 		if !first {
 			return env, false, nil
 		}
 		made = true
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, made, err
+		// Mkdir, not MkdirAll: a name made there since ownHome looked is
+		// refused, never used.
+		if err := os.MkdirAll(e.cfg.Homes, 0o700); err != nil {
+			return nil, made, err
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return nil, made, err
+		}
+		if e.cfg.HomesMade != "" {
+			if err := os.MkdirAll(e.cfg.HomesMade, 0o700); err != nil {
+				return nil, made, err
+			}
+			// A new home's record lists no home_files yet (grantsRecord).
+			if err := homefiles.StartRecord(filepath.Join(e.cfg.HomesMade, session)); err != nil {
+				return nil, made, err
+			}
+		}
 	}
 	set := []string{"HOME=" + dir}
 	if i := h.Info(); i.ConfigEnv != "" {
@@ -131,6 +146,34 @@ func (e *Engine) home(session string, first bool, h harness.Harness, env []strin
 	return setEnv(out, set), made, nil
 }
 
+// ownHome is session's home in Homes, and whether a turn may use it: it is
+// a folder there that this runner made, by its record in HomesMade. A Copy
+// turn's wall leaves new names in Homes writable (srt cannot allow a folder
+// inside a denied one), so a turn could make another session's home before
+// it is made, with a shell's startup file in it. One there without a record
+// is removed and never used (found in review 2026-12-01), and so is one
+// whose record is a link or anything but a regular file: the runner makes
+// its records as files, so it did not make that one. With no HomesMade,
+// every folder there is used, as before.
+func (e *Engine) ownHome(session string) (string, bool) {
+	dir := filepath.Join(e.cfg.Homes, session)
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return dir, false
+	}
+	if e.cfg.HomesMade != "" {
+		rec, err := os.Lstat(filepath.Join(e.cfg.HomesMade, session))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return dir, false
+		}
+		if err != nil || !rec.Mode().IsRegular() {
+			_ = e.RemoveHome(session)
+			return dir, false
+		}
+	}
+	return dir, fi.IsDir()
+}
+
 // writeHome writes files into session's own home, each by its path there,
 // readable by its owner only. A session with no home of its own gets none,
 // so nothing is written into this user's home: why names the reason for the
@@ -139,7 +182,11 @@ func (e *Engine) writeHome(session string, files map[string][]byte) (why string,
 	if e.cfg.Homes == "" || !SessionShape.MatchString(session) {
 		return "home_files_no_home", errors.New("this agent needs a home of its own on a runner that holds no secrets, and this service gives turns none")
 	}
-	root, err := os.OpenRoot(filepath.Join(e.cfg.Homes, session))
+	dir, ok := e.ownHome(session)
+	if !ok {
+		return "home_files_no_home", errors.New("this session began before turns had homes of their own, so this agent cannot start in it here; start a new conversation")
+	}
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return "home_files_no_home", errors.New("this session began before turns had homes of their own, so this agent cannot start in it here; start a new conversation")
 	}
@@ -163,7 +210,7 @@ func (e *Engine) RemoveHome(session string) error {
 		return nil
 	}
 	dir := filepath.Join(e.cfg.Homes, session)
-	_ = os.Remove(dir + grantsRecord)
+	_ = os.Remove(e.grantsRecord(session))
 	if err := os.RemoveAll(dir); err == nil {
 		return nil
 	}

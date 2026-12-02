@@ -18,9 +18,15 @@ func (claude) Info() Info {
 		Name:    "claude",
 		Label:   "Claude Code",
 		Product: "Claude Code",
+		// https://code.claude.com/docs/en/setup, "Install Claude Code",
+		// Native Install (Recommended), macOS, Linux, WSL; read 2026-12-01.
+		Install: "curl -fsSL https://claude.ai/install.sh | bash",
 		// Answers with network access denied (Claude Code 2.1.318,
 		// 2026-11-05, run under a sandbox profile that denies the network).
-		StatusArgs:         []string{"auth", "status"},
+		StatusArgs: []string{"auth", "status"},
+		// --settings wins over it anyway (Wire): with the variable at one
+		// local listener and --settings at another, every call went to the
+		// --settings one (claude 2.1.333, 2026-12-01).
 		OwnEndpointEnv:     "ANTHROPIC_BASE_URL",
 		Access:             standardAccess("Claude subscription", []string{"sonnet", "opus", "haiku"}, "Anthropic API key"),
 		Replay:             FormatAnthropic,

@@ -54,6 +54,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -265,6 +266,14 @@ type Space struct {
 	// older than this (workspace.Keeps). 0 for a copy made before 0.6.7, or
 	// one whose Base hashed every file.
 	BaseTaken int64 `json:"base_taken,omitempty"`
+	// Opaque are the folders, by slash path from the copy's top, its Base
+	// could not list: in the person's folder (left out of the copy) or in
+	// the copy. What the Base could not see is never touched: every later
+	// checkpoint leaves each one out with all it holds, whatever a turn
+	// puts there, so no apply writes or removes anything in it. Any other
+	// folder a checkpoint cannot list fails it (errNotRead). Fixed when the
+	// copy is made.
+	Opaque []string `json:"opaque,omitempty"`
 	// From and FromCheckpoint, for a copy made from another copy (fork.go):
 	// the source space's id and the checkpoint the copy's Base holds.
 	From           string `json:"from,omitempty"`
@@ -339,7 +348,10 @@ func (r *Refusal) Error() string { return r.Msg }
 
 // Errors of this package. Each is fixed wording: none quotes a path.
 var (
-	ErrNoSpace      = errors.New("isolation: no isolated copy is kept for this folder")
+	ErrNoSpace = errors.New("isolation: no isolated copy is kept for this folder")
+	// ErrSpaceUnread: a copy's record is there but cannot be read or does not
+	// match its id. The copy may still hold work, so it is never taken as gone.
+	ErrSpaceUnread  = errors.New("isolation: the isolated copy's record cannot be read")
 	ErrNoCheckpoint = errors.New("isolation: no checkpoint of that name")
 	ErrBadName      = errors.New("isolation: a checkpoint name is letters, digits, _ . and -")
 	ErrOrder        = errors.New("isolation: from must be an earlier checkpoint than to")
@@ -470,6 +482,10 @@ const stateFolder = ".isolation"
 
 func stateDir(workdir, id string) string { return filepath.Join(workdir, stateFolder, id) }
 
+// RecordPath is where the record of the space id under workdir is, for a
+// runner's own log: a person whose record cannot be read finds it there.
+func RecordPath(workdir, id string) string { return filepath.Join(stateDir(workdir, id), "space.json") }
+
 func (s *Space) state() string { return stateDir(s.Workdir, s.ID) }
 
 // cachesFolder holds each space's own cache folder, under the workdir,
@@ -489,19 +505,23 @@ func CacheDir(s *Space) string { return filepath.Join(s.Workdir, cachesFolder, s
 // Load finds the space whose copy holds dir, a folder at or inside a copy
 // under workdir, as a session's workspace names it. A folder with no space
 // record, such as a worktree made before this package kept one, is
-// ErrNoSpace.
+// ErrNoSpace. A record that is there but cannot be read, or names another
+// space, is ErrSpaceUnread.
 func Load(workdir, dir string) (*Space, error) {
 	id, err := spaceID(workdir, dir)
 	if err != nil {
 		return nil, err
 	}
 	b, err := os.ReadFile(filepath.Join(stateDir(workdir, id), "space.json"))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, ErrNoSpace
+	}
+	if err != nil {
+		return nil, ErrSpaceUnread
 	}
 	var s Space
 	if err := json.Unmarshal(b, &s); err != nil || s.ID != id {
-		return nil, ErrNoSpace
+		return nil, ErrSpaceUnread
 	}
 	s.Workdir = workdir
 	if s.Ref == "" && s.Source != "" {

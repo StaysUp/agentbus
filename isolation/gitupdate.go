@@ -529,7 +529,7 @@ func (s *Space) commitFolder(ctx context.Context, folder, parent, message, tmp s
 			return "", nil, err
 		}
 		defer w.close()
-		if err := s.stageTree(ctx, folder, idx, w, nil); err != nil {
+		if err := s.stageTree(ctx, folder, idx, w, nil, s.leaveIn("")); err != nil {
 			return "", nil, err
 		}
 	} else if _, _, code, aerr := s.runGitIn(ctx, folder, idx, "add", "-A", "--ignore-errors"); aerr != nil && code != 1 {
@@ -603,7 +603,7 @@ func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, b
 		if _, _, code, _ := s.runGitIn(ctx, src, sub, "read-tree", parent+":"+f.Name); code != 0 {
 			os.Remove(sub)
 		}
-		err = s.stageTree(ctx, src, sub, w, nil)
+		err = s.stageTree(ctx, src, sub, w, nil, s.leaveIn(f.Name))
 		w.close()
 		if err != nil {
 			return "", nil, err

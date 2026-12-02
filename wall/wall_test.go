@@ -2,6 +2,7 @@ package wall
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -115,6 +116,108 @@ func TestDataFolderDeniedWholeForANewCopy(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("denied:\n%q\nwant\n%q", got, want)
+	}
+}
+
+// The settings srt gets deny and hide AgentBus's data folder whole: the
+// owner's token in it was readable from a Copy turn, whose network is open,
+// and a file made there after the wall is built, such as open.html's sign-in
+// code, must be covered too (found 2026-11-30, and in review).
+func TestCopySettingsHideTheDataFolderWhole(t *testing.T) {
+	root := realTemp(t)
+	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
+	for _, d := range []string{data, filepath.Join(copies, ".homes", "s_a")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set, err := Spec{Level: Copy, Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".homes", "s_a")},
+		Own: []string{copies}, Data: data, Read: []string{filepath.Join(copies, ".bin")}}.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := set["filesystem"].(map[string]any)
+	if hidden := fs["denyRead"].([]string); !slices.Contains(hidden, data) {
+		t.Fatalf("denyRead %q: the data folder, and its token, can be read", hidden)
+	}
+	if denied := fs["denyWrite"].([]string); !slices.Contains(denied, data) {
+		t.Fatalf("denyWrite %q: the data folder can be written", denied)
+	}
+}
+
+// The copies folder is hidden from a turn's reads, carved like its writes:
+// the other sessions' homes and copies and the copies' records are
+// unreadable, while the turn's own copy, cache and home and the API client's
+// folder (Read) are not. Read opens reads only: the API client's folder stays
+// denied to writes. The data folder is hidden whole.
+func TestHiddenCarvesAroundTheTurnsOwn(t *testing.T) {
+	root := realTemp(t)
+	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
+	for _, p := range []string{"agentbus/subscriptions", "agentbus-copies/.bin", "agentbus-copies/.homes/s_a", "agentbus-copies/.homes/s_b",
+		"agentbus-copies/ws_a", "agentbus-copies/.caches/ws_a", "agentbus-copies/.isolation/ws_a", "agentbus-copies/ws_b"} {
+		if err := os.MkdirAll(filepath.Join(root, p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"agentbus/token", "agentbus/subscriptions/claude.json", "agentbus-copies/.bin/agentbus-api"} {
+		if err := os.WriteFile(filepath.Join(root, f), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	login := filepath.Join(realTemp(t), ".credentials.json")
+	bin := filepath.Join(copies, ".bin")
+	s := Spec{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".caches/ws_a"), filepath.Join(copies, ".homes/s_a")},
+		Own: []string{copies}, Data: data, Read: []string{bin}, Hide: []string{login}}
+	got, err := s.Hidden()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{login, data, filepath.Join(copies, ".homes/s_b"), filepath.Join(copies, ".isolation"), filepath.Join(copies, "ws_b")}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("hidden:\n%q\nwant\n%q", got, want)
+	}
+	denied, err := s.Denied()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(denied, bin) || !slices.Contains(denied, data) {
+		t.Fatalf("the API client's folder or the data folder is writable: denied %q", denied)
+	}
+	// With no Own and no Data, only Hide is hidden.
+	if got, err := (Spec{Dir: filepath.Join(copies, "ws_a"), Hide: []string{login}}).Hidden(); err != nil || !slices.Equal(got, []string{login}) {
+		t.Fatalf("hidden with no own folder: %q %v", got, err)
+	}
+}
+
+// A folder the turn uses in the data folder refuses the wall, by its path or
+// through a link: the data folder is never carved, so a copy made there
+// before 0.6.9, a home or the API client left there cannot be opened in it.
+func TestATurnFolderInTheDataFolderRefusesTheWall(t *testing.T) {
+	root := realTemp(t)
+	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
+	for _, d := range []string{filepath.Join(data, "sessions", "ws_a"), filepath.Join(copies, "ws_a")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "home-link")
+	if err := os.Symlink(data, link); err != nil {
+		t.Fatal(err)
+	}
+	copyDir := filepath.Join(copies, "ws_a")
+	for name, s := range map[string]Spec{
+		"a copy made before 0.6.9": {Dir: filepath.Join(data, "sessions", "ws_a")},
+		"a home":                   {Dir: copyDir, Keep: []string{filepath.Join(data, "homes", "s_a")}},
+		"the API client":           {Dir: copyDir, Read: []string{filepath.Join(data, "bin")}},
+		"a home through a link":    {Dir: copyDir, Keep: []string{filepath.Join(link, "homes", "s_a")}},
+		"the data folder itself":   {Dir: copyDir, Keep: []string{data}},
+	} {
+		s.Level, s.Own, s.Data = Copy, []string{copies}, data
+		if _, err := s.Settings(); !errors.Is(err, ErrInData) {
+			t.Errorf("%s: %v, want ErrInData", name, err)
+		}
 	}
 }
 

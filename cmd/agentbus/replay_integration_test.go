@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -326,19 +327,28 @@ func TestRunEndedWaitsForSettle(t *testing.T) {
 	}
 }
 
-// A session continued by own replay is refused on a service with replay
-// off, never put on the vendor's resume, whose transcript holds only its
-// last turn. A session that never used replay still resumes there.
-func TestReplayedSessionRefusedWithReplayOff(t *testing.T) {
+// A session continued by own replay is never put on the vendor's resume on a
+// service with replay off: its resume_id holds only its last turn. It gets the
+// earlier turns as text instead, and takes the turn (it was refused before
+// 0.6.10, while resumable said so too). A session that never used replay
+// still resumes there.
+func TestReplayedSessionNeverResumesWithReplayOff(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0) // replay off
 	tok := readToken(t, home)
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	appendBoth(t, svc, event.Event{ID: "evt_r", Kind: event.TurnStarted, Time: time.Now(), Session: id,
 		Turn: "t_replayed", Text: "x", ReplayFrom: "t_old", Continuity: "replay"})
-	code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
-	if code != http.StatusConflict || !strings.Contains(raw, "continued by own replay") {
-		t.Errorf("%d %s, want 409 naming own replay", code, raw)
+	if !snapSession(t, svc, tok, id)["resumable"].(bool) {
+		t.Error("a replayed session is not resumable")
+	}
+	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
+	if code != http.StatusAccepted {
+		t.Fatalf("a replayed session, replay off: %d %s, want 202", code, raw)
+	}
+	waitClosedN(t, svc, id, 2)
+	if s := ranStarted(t, svc.store, out["turn"].(string)); s.Continuity != engine.ByTranscript || s.Context == "" {
+		t.Errorf("a replayed session, replay off: continuity %q, context %q", s.Continuity, s.Context)
 	}
 	plain, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	if code, _, raw := postMessage(t, svc, tok, plain, map[string]any{"prompt": "next"}); code != http.StatusAccepted {

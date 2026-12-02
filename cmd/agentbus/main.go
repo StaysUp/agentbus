@@ -7,15 +7,17 @@
 //
 // modes.go says what each mode runs. up starts one service on one address, 127.0.0.1:8787 unless -listen says
 // another, such as 0.0.0.0:8787 in a container. /api and /s/<session>/api go
-// to the client API, which needs the token in the data folder. Vendor paths go
-// to that vendor's gateway, which forwards them and stores their events:
-// /backend-api/codex to chatgpt.com (codex), /v1 to api.anthropic.com (Claude
-// Code), /v1internal: to daily-cloudcode-pa.googleapis.com (agy), each with or
-// without /s/<session> in front. In up and server, any other GET is the
+// to the client API, which needs the token in the data folder. On a runner,
+// vendor paths go to that vendor's gateway, which checks the call is a
+// running turn's, forwards it to control's relay and stores its events:
+// /backend-api/codex (codex), /v1 (Claude Code), /v1internal: (agy), each with
+// or without /s/<session> in front. up and server serve no vendor path: their
+// agents call their runner's, and control takes model calls only at its relay,
+// with a running turn's stand-in. In up and server, any other GET is the
 // cockpit's (package cockpit): its files, and its page at / and its own
 // routes; a runner redirects GET / to /docs. Any other path is answered 404
-// here and sent nowhere. The vendor paths answer only callers on this
-// machine, whatever the address.
+// here and sent nowhere. A runner's vendor paths answer only callers on its
+// own machine, whatever the address.
 package main
 
 import (
@@ -60,6 +62,7 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
@@ -140,6 +143,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	if args[0] == "login" {
 		return runLogin(args[1:], home, stdout, stderr, systemLogin())
 	}
+	if args[0] == "open" {
+		return runOpen(args[1:], home, getenv, stdout, stderr)
+	}
 	c, ok := parse(args, home, stderr)
 	if !ok {
 		return 2
@@ -215,6 +221,14 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		own.Print(err)
 		return 1
 	}
+	// Where agentbus open finds this service (signin.go, addressFile),
+	// recorded before the line that says it listens.
+	var recorded string
+	if c.mode != modeRunner {
+		if recorded, err = writeAddress(home, svc.addr); err != nil {
+			own.Printf("the address file in %s could not be written; agentbus open needs -listen", home)
+		}
+	}
 	switch {
 	case c.mode == modeRunner:
 		// One line: a runner has nothing for the person to do at start. A
@@ -236,8 +250,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	default:
 		// The cockpit's one-time sign-in link: printed, never the token.
 		link := signInLink(svc.addr, svc.api.NewSignInCode())
-		fmt.Fprintf(stdout, "\nOpen the cockpit (the link works once, for %d minutes; start agentbus up again for a new one):\n  %s\n\n",
-			int(api.SignInTTL.Minutes()), link)
+		fmt.Fprint(stdout, signInLines(link))
 		if c.mode == modeUp && !c.noOpen {
 			openBrowser(home, link, getenv)
 		}
@@ -250,6 +263,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	if svc.retire != nil {
 		retired = svc.runnerDone
 	}
+	defer removeAddress(home, recorded)
 	select {
 	case <-sig:
 	case <-retired:
@@ -476,7 +490,7 @@ func start(c config) (*service, error) {
 	// The settings: the policy, the instructions every turn gets and the
 	// saved agents. up and server keep them in settings.db in the data
 	// folder, reached only through the API. The first start of this build
-	// copies the data folder beside it, then imports the settings files of
+	// copies the data folder into it, then imports the settings files of
 	// 0.4 and before once (settings.Upgrade). A runner reads the server's,
 	// through the runner protocol, so every runner follows one policy.
 	var cfgStore settings.Store
@@ -493,6 +507,9 @@ func start(c config) (*service, error) {
 		remote = &settings.Remote{Server: strings.TrimSuffix(c.server, "/"), Local: c.home}
 		cfgStore = remote
 	} else {
+		if err := moveCopiesIn(c.home); err != nil {
+			return nil, err
+		}
 		sdb, upgraded, err = settings.Upgrade{Dir: c.home, Lock: filepath.Join(c.home, "events.db") + ".lock",
 			Skip: []string{copiesDir, oldCopiesDir, "blobs"}, Agents: agents.ImportRows, Starters: agents.Starters}.Run()
 		if err != nil {
@@ -506,6 +523,7 @@ func start(c config) (*service, error) {
 	// The data folder's own files, which no turn may edit: a turn that could
 	// would raise its own limits, or read a token.
 	protect := cfgStore.Protected()
+	protect = append(protect, apiLinkOf(c.home))
 	// Control keeps the person's connected subscriptions there: no turn
 	// edits them either.
 	subs := subscriptionStore(c.home)
@@ -558,9 +576,11 @@ func start(c config) (*service, error) {
 	var blobSweep *jobs.Sweeper   // and what cleans it
 	// Every model.responded is priced, and every turn.started of a run's
 	// session gets the run's agent and folder, before it is stored.
-	// A gateway or hook session's direct workspace is born in the TurnSink; it
-	// carries this service's own machine (the folder registry's), read lazily
-	// because fr opens below. "" on a server with no folders, which is right.
+	// The TurnSink names this service's own machine (the folder registry's),
+	// read lazily because fr opens below. "" on a server with no folders,
+	// which is right. Since 0.6.10 no gateway writes a turn.started, so the
+	// sink's turn.started branch (a gateway or hook session's direct
+	// workspace) is reached by no event this service makes.
 	sink := cost.Sink{Table: cost.Default(), Next: engine.TurnSinkMachine(st, st, func() string {
 		if fr != nil {
 			return fr.Machine()
@@ -875,24 +895,30 @@ func start(c config) (*service, error) {
 		// wall (a legacy toggle), a harness whose relay writes a home file, or a
 		// continuation of a session that already has a clean home — still uses
 		// it (run/run.go decides per turn).
-		homes := filepath.Join(c.home, homesDir)
-		// Every Copy turn runs in a wall (package wall) that no process of it
-		// writes through to the person's own folders or to this data folder,
-		// but for the turn's own copy, cache and home in it.
-		// The copies folder is the runner's own too: a turn writes its own
-		// copy and cache there, never another's or a copy's record.
-		wallDeny := func() (deny, own []string, err error) {
+		homes, err := turnFolders(c.home, svcLog.Printf)
+		if err != nil {
+			ln.Close()
+			svcLog.Close()
+			st.Close()
+			closeQ()
+			return nil, err
+		}
+		// Every Copy turn runs in a wall (package wall) that writes none of the
+		// person's own folders and hides this data folder whole. What a turn
+		// uses (its copy, cache, home, the API client) is in the copies
+		// folder, where it writes only its own.
+		wallDeny := func() (deny, own []string, data string, err error) {
 			if fr != nil {
 				if deny, err = fr.Paths(); err != nil {
-					return nil, nil, err
+					return nil, nil, "", err
 				}
 			}
 			workdir, _ := copyDirs(c.home)
-			return deny, []string{c.home, workdir}, nil
+			return deny, []string{workdir}, c.home, nil
 		}
-		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, Personal: c.builtin != nil,
+		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallDeny: wallDeny, WallFiles: filepath.Join(c.home, wallFilesDir),
-			Settings: cfgStore, Protect: protect, APIDir: apiLink(c.home, c.self, svcLog), Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
+			Settings: cfgStore, Protect: protect, APIDir: apiLink(apiDirOf(c.home), c.self, svcLog), Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -1099,12 +1125,13 @@ func start(c config) (*service, error) {
 		s.subs = subs
 	}
 	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
-	if c.mode == modeUp {
-		// up's agents call the gateway of its built-in runner, a process of
-		// its own (builtin.go), which relays to control. Control's own
-		// address serves no model path: a call pointed at it by hand, which
-		// carries no turn's stand-in, is refused and recorded nowhere, as up
-		// refused it before.
+	if c.hasQueue() {
+		// Control (up and server) serves no model path. Every agent calls
+		// the gateway of its runner (up's built-in one is a process of its
+		// own, builtin.go), which relays to control, and the relay takes a
+		// call only with the stand-in of a turn running now. A call pointed
+		// at control by hand, which carries none, is answered 404 and
+		// recorded nowhere: one gateway path for both modes.
 		routed = vendors{relay: relayHandler}
 	}
 	if q != nil {
@@ -1176,7 +1203,7 @@ func replayPlan(p replay.Plan, err error) (engine.ReplayPlan, error) {
 	if err != nil {
 		return engine.ReplayPlan{}, err
 	}
-	return engine.ReplayPlan{Turn: p.Turn, Failed: p.Failed}, nil
+	return engine.ReplayPlan{Turn: p.Turn, Failed: p.Failed, FailedTurn: p.FailedTurn}, nil
 }
 
 // sweep settles expired leases, and delivers the results of asked work, every
@@ -1638,12 +1665,22 @@ func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]
 		if err != nil {
 			return nil, "", err
 		}
-		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, Deny: w.Deny, Own: w.Own, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
+		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, Deny: w.Deny, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
 		if err != nil {
-			return nil, "", errors.New("its settings could not be written")
+			return nil, "", wallError(err)
 		}
 		return args, sum, nil
 	}
+}
+
+// wallError is why a wall was not built, in fixed words: a copy that
+// AgentBus 0.6.7 or earlier made in the data folder, which the wall hides
+// whole, is told apart.
+func wallError(err error) error {
+	if errors.Is(err, wall.ErrInData) {
+		return errors.New("this session's copy was made by AgentBus 0.6.7 or earlier, in the data folder a Copy turn's wall now hides whole: close the session and start a new one")
+	}
+	return errors.New("its settings could not be written")
 }
 
 // subscriptionsDir is where control keeps connected subscriptions, in its
@@ -1655,8 +1692,248 @@ const subscriptionsDir = "subscriptions"
 const wallFilesDir = "walls"
 
 // homesDir is where a runner that holds no secrets keeps each session's own
-// home, in its data folder (engine.Config.Homes).
-const homesDir = "homes"
+// home, in its copies folder (engine.Config.Homes); oldHomesDir is where
+// earlier builds kept them, in the data folder.
+const (
+	homesDir    = ".homes"
+	oldHomesDir = "homes"
+)
+
+// apiDir holds the link to AgentBus's API client a turn runs (apiLink), in
+// the copies folder, which a Copy turn's wall reads.
+const apiDir = ".bin"
+
+// homesMadeDir is where, in the data folder, the runner records each
+// session's home it made (run.Config.HomesMade). A Copy turn's wall hides
+// the data folder whole, so no turn can record a home it made.
+const homesMadeDir = "homes-made"
+
+// homesOf and apiDirOf are in the copies folder of data folder home.
+func homesOf(home string) string {
+	workdir, _ := copyDirs(home)
+	return filepath.Join(workdir, homesDir)
+}
+
+func apiDirOf(home string) string {
+	workdir, _ := copyDirs(home)
+	return filepath.Join(workdir, apiDir)
+}
+
+// apiLinkOf is the API client's link apiLink makes for data folder home. It
+// is protected as the data folder's own files are: it is on every turn's
+// PATH, and a turn that edited it would write through it into the program it
+// names. It is beside the data folder, not in it, so the settings' list of
+// the data folder's files does not hold it.
+func apiLinkOf(home string) string { return filepath.Join(apiDirOf(home), engine.APIClient) }
+
+// turnFolders makes the folders beside the copies that a turn uses, the
+// sessions' homes and the API client's folder, before any turn runs, moves
+// in the homes an earlier build kept in the data folder (which the wall
+// hides whole), and answers where the homes are. A turn of an earlier build
+// could make names there: a program on every turn's PATH, a home a Direct
+// turn would run in, a link a home is written through, and, in the data
+// folder, a record that says a home is the runner's (homesMadeDir, found in
+// review 2026-12-01). Only this build makes them, so its first start sets
+// aside whatever is at those three names, with a marker in the data folder
+// written before any home moves, so a later start never sets aside a home;
+// from then on they are there before any turn runs, and every turn's wall
+// denies them (found in review 2026-11-30). Homes that
+// cannot move stop the start: their sessions would go on in new, empty homes.
+func turnFolders(home string, logf func(string, ...any)) (string, error) {
+	homes, bin := homesOf(home), apiDirOf(home)
+	old, marker := filepath.Join(home, oldHomesDir), filepath.Join(home, turnFoldersMade)
+	if err := os.MkdirAll(filepath.Dir(homes), 0o700); err != nil {
+		return "", fmt.Errorf("the copies folder %s could not be made", filepath.Dir(homes))
+	}
+	if _, err := os.Lstat(marker); err != nil {
+		for _, dir := range []string{bin, homes, filepath.Join(home, homesMadeDir)} {
+			if err := setAside(dir); err != nil {
+				return "", fmt.Errorf("%s could not be moved aside: move it away, then start again", dir)
+			}
+		}
+		if os.WriteFile(marker, nil, 0o600) != nil {
+			return "", fmt.Errorf("%s could not be written", marker)
+		}
+	}
+	if clearNotDir(homes) != nil {
+		return "", fmt.Errorf("%s could not be made", homes)
+	}
+	if _, err := os.Lstat(old); err == nil {
+		// The homes moved in are this runner's: each is recorded before it
+		// moves, so none is ever used unrecorded.
+		if recordHomes(old, filepath.Join(home, homesMadeDir)) != nil {
+			return "", fmt.Errorf("the sessions' homes in %s could not be recorded in %s", old, filepath.Join(home, homesMadeDir))
+		}
+		if err := moveInto(old, homes); err != nil {
+			return "", fmt.Errorf("the sessions' homes in %s could not be moved to %s: move them there, then start again", old, homes)
+		}
+		logf("homes.moved")
+	}
+	for _, dir := range []string{homes, bin} {
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return "", fmt.Errorf("%s could not be made", dir)
+		}
+	}
+	// Lists of home_files a build kept beside the homes in the copies folder
+	// go too, unread, for the reason recordHomes gives.
+	if removeGrants(homes) != nil {
+		return "", fmt.Errorf("the old lists of home_files in %s could not be removed", homes)
+	}
+	return homes, nil
+}
+
+// recordHomes records each session's home in old, a folder each, in made
+// (run.Config.HomesMade), and removes, unread, the lists of home_files
+// earlier builds kept beside each home (<session>.grants). A turn could
+// write there: a list could be a link to the data folder's token, which the
+// runner would write through, or name another session's files, which the
+// runner would remove (found in review 2026-12-01). So none is taken in:
+// each home's record is made new and empty (homefiles.StartRecord), never
+// kept from what was there, and what was copied into a home before stays
+// there until the session is removed. The first start of this build sets
+// aside whatever was at made (turnFolders), since a turn of a released
+// build could make names in the data folder.
+func recordHomes(old, made string) error {
+	entries, err := os.ReadDir(old)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(made, 0o700); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			if err := homefiles.StartRecord(filepath.Join(made, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	return removeGrants(old)
+}
+
+// oldGrantsSuffix ends the name of the list of home_files earlier builds
+// kept beside each home (recordHomes).
+const oldGrantsSuffix = ".grants"
+
+// removeGrants removes, unread, each name in dir that ends in
+// oldGrantsSuffix and is not a folder: a list of home_files an earlier build
+// kept beside a home, or a name a turn planted there. Remove never follows a
+// link. The runner keeps no list there now (run.Engine.grantsRecord).
+func removeGrants(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasSuffix(e.Name(), oldGrantsSuffix) {
+			if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// turnFoldersMade is the marker, in the data folder, that this build set
+// aside what was at both names on its first start.
+const turnFoldersMade = "turn-folders"
+
+// setAside moves what is at dir, if anything, to a free name beside it that
+// nothing uses, then removes it if it can: a rename takes any tree, and a
+// turn can make one too deep to remove. Only a dir that is not there is
+// nothing to do: one that cannot be looked at (its folder's mode changed)
+// stops the start before the marker is written (found in review 2026-12-01).
+func setAside(dir string) error {
+	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	to := dir + ".old"
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(to); err != nil {
+			break
+		}
+		to = fmt.Sprintf("%s.old%d", dir, n)
+	}
+	if err := os.Rename(dir, to); err != nil {
+		return err
+	}
+	_ = filepath.WalkDir(to, func(p string, d fs.DirEntry, err error) error {
+		if d != nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	_ = os.RemoveAll(to)
+	return nil
+}
+
+// moveInto moves the folder old to to, or, with to there already, each entry
+// of old into it, then old itself. An entry whose name is taken stops it.
+func moveInto(old, to string) error {
+	if _, err := os.Lstat(to); err != nil {
+		return os.Rename(old, to)
+	}
+	entries, err := os.ReadDir(old)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		dst := filepath.Join(to, e.Name())
+		if _, err := os.Lstat(dst); err == nil {
+			return fs.ErrExist
+		}
+		if err := os.Rename(filepath.Join(old, e.Name()), dst); err != nil {
+			return err
+		}
+	}
+	return os.Remove(old)
+}
+
+// moveCopiesIn moves into the data folder home the copies of it that the
+// settings upgrade of an earlier build made beside it: they hold its token,
+// and a Copy turn's wall hides the data folder whole, never what is beside it
+// (found in review 2026-11-30). Folders only, made writable first and moved
+// to a free name, so a turn cannot plant one that stops the start; one that
+// cannot move stops it.
+func moveCopiesIn(home string) error {
+	dir, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return fmt.Errorf("the data folder %s could not be found", home)
+	}
+	parent, base := filepath.Dir(dir), filepath.Base(dir)
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return fmt.Errorf("%s could not be listed, so no copy of the data folder beside it, which would hold its token, could be ruled out", parent)
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !settings.IsCopy(base, e.Name()) {
+			continue
+		}
+		from, to := filepath.Join(parent, e.Name()), filepath.Join(dir, e.Name())
+		for n := 2; ; n++ {
+			if _, err := os.Lstat(to); err != nil {
+				break
+			}
+			to = filepath.Join(dir, fmt.Sprintf("%s.%d", e.Name(), n))
+		}
+		_ = os.Chmod(from, 0o700)
+		if err := os.Rename(from, to); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s holds the data folder's token and could not be moved into it: move it into %s, or delete it", from, dir)
+		}
+	}
+	return nil
+}
+
+// clearNotDir removes what is at dir unless it is a folder: a link or file a
+// turn of an earlier build made there (the link, never what it points to).
+func clearNotDir(dir string) error {
+	if fi, err := os.Lstat(dir); err == nil && !fi.IsDir() {
+		return os.Remove(dir)
+	}
+	return nil
+}
 
 // copiesDir is where builds before 0.6.9 made a runner's isolated copies,
 // each named after its workspace, in the data folder; oldCopiesDir is where
@@ -2151,6 +2428,12 @@ func loadToken(path, prefix string) (string, error) {
 	if !errors.Is(err, fs.ErrExist) {
 		return "", fmt.Errorf("the token file %s could not be made", path)
 	}
+	return readTokenFile(path)
+}
+
+// readTokenFile reads a token file that exists, refusing one others can
+// read.
+func readTokenFile(path string) (string, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", fmt.Errorf("the token file %s could not be read", path)

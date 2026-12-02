@@ -39,6 +39,14 @@ const (
 		"Below is each message the person sent and the final reply the agent gave, oldest first. " +
 		"Tool calls are left out. Any files changed in those turns are in your current folder. " +
 		"The newest of them may not have finished and may have changed files in part: check the folder before going on.]\n\n"
+	// transcriptRanHead opens the earlier turns when some of them ran a
+	// command line and no model: before the session's first agent turn, or
+	// after the turn a vendor's resume would carry on from. It also opens
+	// them when the vendor's resume cannot carry on (no resume_id, or the
+	// session used own replay).
+	transcriptRanHead = "[AgentBus: this conversation's earlier turns follow as text, oldest first: " +
+		"each message the person sent and the final reply the agent gave, and each command line that ran in the folder, " +
+		"with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n"
 	transcriptFoot = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
 )
 
@@ -60,10 +68,16 @@ func (e *Engine) transcript(session string, promptLen int, head string) (string,
 	used := 0
 	for i := len(turns) - 1; i >= 0; i-- {
 		t := turns[i]
-		if strings.TrimSpace(t.Prompt) == "" && strings.TrimSpace(t.Reply) == "" {
+		if !hasWords(t) {
 			continue
 		}
-		part := transcriptTurn(i+1, e.agentLabel(t.AgentID, t.Agent, t.Model), t.Prompt, t.PromptCut, t.Reply, t.ReplyCut)
+		part := ""
+		if t.Ran.NoModel {
+			// A turn that ran no model: what it ran, as every history shows it.
+			part = "--- Turn " + strconv.Itoa(i+1) + ", a command line ran ---\n" + store.RanText(t.Turn, t.Ran) + "\n"
+		} else {
+			part = transcriptTurn(i+1, e.agentLabel(t.AgentID, t.Agent, t.Model), t.Prompt, t.PromptCut, t.Reply, t.ReplyCut)
+		}
 		if used+len(part) > budget {
 			break
 		}
@@ -89,11 +103,20 @@ func (e *Engine) transcript(session string, promptLen int, head string) (string,
 func countWords(turns []store.TranscriptTurn) int {
 	n := 0
 	for _, t := range turns {
-		if strings.TrimSpace(t.Prompt) != "" || strings.TrimSpace(t.Reply) != "" {
+		if hasWords(t) {
 			n++
 		}
 	}
 	return n
+}
+
+// hasWords: the turn has words to show. A turn that ran no model has them
+// when it has something to add (store.RanText).
+func hasWords(t store.TranscriptTurn) bool {
+	if t.Ran.NoModel {
+		return store.RanText(t.Turn, t.Ran) != ""
+	}
+	return strings.TrimSpace(t.Prompt) != "" || strings.TrimSpace(t.Reply) != ""
 }
 
 // transcriptTurn is one turn of a transcript.

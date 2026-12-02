@@ -23,6 +23,7 @@ import (
 type calls map[string][2]string
 
 func (c calls) OpenHoldsOfTurn(string) ([]store.OpenHold, error)        { return nil, nil }
+func (c calls) Made(string) (bool, error)                               { return false, nil }
 func (c calls) AppendOnce(event.Event) (bool, error)                    { return true, nil }
 func (c calls) ApprovalEvents() ([]event.Event, error)                  { return nil, nil }
 func (c calls) Applied(ids.WorkspaceID) (applied.State, error)          { return applied.Empty(), nil }
@@ -40,6 +41,7 @@ func (c calls) TurnText(string, string) (string, string, bool, error) {
 func (c calls) EventByID(string, string, string) (event.Event, bool, error) {
 	return event.Event{}, false, nil
 }
+func (c calls) TurnClosed(string, string) (bool, error) { return false, nil }
 func (c calls) OtherTurns(x, session, turn string) (bool, error) {
 	v, ok := c[x]
 	return ok && v[0] == session && v[1] != turn, nil

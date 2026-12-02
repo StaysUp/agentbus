@@ -53,6 +53,11 @@ type ResultOf struct {
 
 // turnsOrReviews is n turns or reviews, in words: what an agent may ask
 // for. A job is the queue's word, not the API's.
+
+// noAgentToHear is why a result is not delivered when the only agent to hear
+// it is one with no model. Fixed wording.
+const noAgentToHear = "the work ran on agent shell and no turn asked for it, so no agent is there to read its result: register the on from a turn, or read the result at GET /api/v0/turns/{id}"
+
 func turnsOrReviews(n int) string {
 	if n == 1 {
 		return "1 turn or review"
@@ -244,6 +249,13 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 			return "", why, nil
 		}
 		from = as
+	}
+	// A result is delivered to an agent, which reads it. An agent with no
+	// model would run it as a command line instead: a main-token on over a
+	// person's "!" line (or over a run_command session) names no asking turn,
+	// so it falls back to the shell that did the work (review P1, 2026-12-01).
+	if h, ok := harness.Get(from.Harness); ok && h.Info().NoModel {
+		return "", noAgentToHear, nil
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel
 	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec)}

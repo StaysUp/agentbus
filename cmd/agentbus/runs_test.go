@@ -153,8 +153,8 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 	for _, tc := range []struct{ agent, product string }{
-		{"claude", "Install Claude Code and run claude once to sign in"},
-		{"codex", "Install the Codex CLI and run codex once to sign in"},
+		{"claude", "Install Claude Code (curl -fsSL https://claude.ai/install.sh | bash) and run claude once to sign in"},
+		{"codex", "Install the Codex CLI (npm install -g @openai/codex) and run codex once to sign in"},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			home := t.TempDir()

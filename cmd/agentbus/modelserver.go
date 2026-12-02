@@ -55,7 +55,7 @@ func modelServer(c config, js *jobs.Server, baseURL string) func(ctx context.Con
 		info := h.Info()
 		bin, err := c.lookPath(name)
 		if err != nil {
-			return nil, errors.New(info.Label + " is not installed where control runs, so its models cannot be listed; install " + info.Product)
+			return nil, errors.New(info.Label + " is not installed where control runs, so its models cannot be listed; install " + info.InstallHint())
 		}
 		base, token, end, ok := js.ModelsToken(name)
 		if !ok {
@@ -138,7 +138,7 @@ func keyModelLister(c config) func(ctx context.Context, name string) ([]byte, er
 		info := h.Info()
 		bin, err := c.lookPath(name)
 		if err != nil {
-			return nil, errors.New(info.Label + " is not installed where control runs, so its models cannot be listed; install " + info.Product)
+			return nil, errors.New(info.Label + " is not installed where control runs, so its models cannot be listed; install " + info.InstallHint())
 		}
 		dir := filepath.Join(c.home, modelHomesDir)
 		if os.MkdirAll(dir, 0o700) != nil {

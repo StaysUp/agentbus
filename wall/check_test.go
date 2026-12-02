@@ -6,13 +6,15 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
 
-// settingsOf is a Copy wall's settings with these denied writes, in the
-// exact shape the builder makes (exact), as srt gets them: what a test of
-// the walk hands Check, so a refusal is the walk's, not the shape's.
+// settingsOf is a Copy wall's settings with these denied writes, and every
+// read hidden, in the exact shape the builder makes (exact), as srt gets
+// them: what a test of the write walk hands Check, so a refusal is that
+// walk's, not the shape's or the read walk's.
 func settingsOf(t *testing.T, deny ...string) []byte {
 	t.Helper()
 	return shaped(t, func(m map[string]any) {
@@ -20,6 +22,7 @@ func settingsOf(t *testing.T, deny ...string) []byte {
 			deny = []string{}
 		}
 		m["filesystem"].(map[string]any)["denyWrite"] = deny
+		m["filesystem"].(map[string]any)["denyRead"] = []string{"/"}
 	})
 }
 
@@ -64,7 +67,7 @@ func TestCheckPassesWhatSpecBuilds(t *testing.T) {
 			t.Fatal(err)
 		}
 		b, _ := json.Marshal(set)
-		if err := Check(b, s.Deny, s.Own, append([]string{s.Dir}, s.Keep...)); err != nil {
+		if err := Check(b, s.Deny, s.Own, s.Data, append([]string{s.Dir}, s.Keep...), nil); err != nil {
 			t.Fatalf("the settings built for %s were refused: %v", s.Dir, err)
 		}
 	}
@@ -100,7 +103,7 @@ func TestCheckFollowsAProtectedLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	own := []string{filepath.Join(root, "copy")}
-	if err := Check(settingsOf(t, link), []string{link}, nil, own); !errors.Is(err, ErrUnprotected) {
+	if err := Check(settingsOf(t, link), []string{link}, nil, "", own, nil); !errors.Is(err, ErrUnprotected) {
 		t.Fatalf("a deny of the link's spelling only: %v, want refused", err)
 	}
 	set, err := Spec{Dir: own[0], Deny: []string{link}}.Settings()
@@ -108,7 +111,7 @@ func TestCheckFollowsAProtectedLink(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, _ := json.Marshal(set)
-	if err := Check(b, []string{link}, nil, own); err != nil {
+	if err := Check(b, []string{link}, nil, "", own, nil); err != nil {
 		t.Fatalf("the built settings for a linked folder: %v", err)
 	}
 }
@@ -135,7 +138,7 @@ func TestCheckRefusesEachEarlierFinding(t *testing.T) {
 	}
 	for _, c := range cases {
 		// The data folder is AgentBus's own; the rest are the person's.
-		if err := Check(settingsOf(t, c.deny...), c.protected[1:], c.protected[:1], c.own); !errors.Is(err, ErrUnprotected) {
+		if err := Check(settingsOf(t, c.deny...), c.protected[1:], c.protected[:1], "", c.own, nil); !errors.Is(err, ErrUnprotected) {
 			t.Errorf("%s: %v, want refused", c.name, err)
 		}
 	}
@@ -145,7 +148,7 @@ func TestCheckRefusesEachEarlierFinding(t *testing.T) {
 	if err := os.Symlink(j("blobs"), cache); err != nil {
 		t.Fatal(err)
 	}
-	if err := Check(settingsOf(t, j("homes")), nil, []string{data}, []string{copy, cache}); !errors.Is(err, ErrUnprotected) {
+	if err := Check(settingsOf(t, j("homes")), nil, []string{data}, "", []string{copy, cache}, nil); !errors.Is(err, ErrUnprotected) {
 		t.Errorf("a linked cache: %v, want refused", err)
 	}
 	os.Remove(cache)
@@ -156,7 +159,7 @@ func TestCheckRefusesEachEarlierFinding(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer os.Chmod(sessions, 0o700)
-		if err := Check(settingsOf(t, j("blobs"), j("homes")), nil, []string{data}, []string{copy}); !errors.Is(err, ErrUnprotected) {
+		if err := Check(settingsOf(t, j("blobs"), j("homes")), nil, []string{data}, "", []string{copy}, nil); !errors.Is(err, ErrUnprotected) {
 			t.Errorf("an unreadable folder on the way: %v, want refused", err)
 		}
 	}
@@ -171,7 +174,7 @@ func TestCheckAcceptsOnlyTheBuildersShape(t *testing.T) {
 	mkdirs(t, root, "app/src", "copy")
 	app, src, own := filepath.Join(root, "app"), filepath.Join(root, "app/src"), []string{filepath.Join(root, "copy")}
 	fs := func(m map[string]any) map[string]any { return m["filesystem"].(map[string]any) }
-	if err := Check(settingsOf(t, app), []string{app}, nil, own); err != nil {
+	if err := Check(settingsOf(t, app), []string{app}, nil, "", own, nil); err != nil {
 		t.Fatalf("the builder's own shape: %v", err)
 	}
 	cases := []struct {
@@ -208,7 +211,7 @@ func TestCheckAcceptsOnlyTheBuildersShape(t *testing.T) {
 		{"a path with ..", func(m map[string]any) { fs(m)["denyWrite"] = []string{app + "/../app"} }},
 	}
 	for _, c := range cases {
-		if err := Check(shaped(t, c.edit), []string{app}, nil, own); !errors.Is(err, ErrUnprotected) {
+		if err := Check(shaped(t, c.edit), []string{app}, nil, "", own, nil); !errors.Is(err, ErrUnprotected) {
 			t.Errorf("%s: %v, want refused", c.name, err)
 		}
 	}
@@ -235,12 +238,80 @@ func TestCheckRefusesAPathSrtReadsAsAPattern(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), root) {
 			t.Errorf("%s: the refusal %q names a path", name, err)
 		}
-		if err := Check(settingsOf(t, p), []string{p}, nil, own); !errors.Is(err, ErrPattern) {
+		if err := Check(settingsOf(t, p), []string{p}, nil, "", own, nil); !errors.Is(err, ErrPattern) {
 			t.Errorf("%s denied: %v, want refused for a pattern", name, err)
 		}
 		hidden := shaped(t, func(m map[string]any) { m["filesystem"].(map[string]any)["denyRead"] = []string{p} })
-		if err := Check(hidden, nil, nil, own); !errors.Is(err, ErrPattern) {
+		if err := Check(hidden, nil, nil, "", own, nil); !errors.Is(err, ErrPattern) {
 			t.Errorf("%s hidden: %v, want refused for a pattern", name, err)
+		}
+	}
+}
+
+// Reads are checked as writes are, from the bytes srt gets: what the builder
+// makes passes, and settings that leave the data folder readable or writable,
+// or anything of the copies folder readable but the turn's folders and Read,
+// are refused, whoever built them (found 2026-11-30: a Copy turn read the
+// owner's token). Hiding each entry of the data folder is not enough: a file
+// made there later, such as open.html, would be readable (found in review
+// 2026-11-30). Read opens reads only.
+func TestCheckRefusesAReadableSecret(t *testing.T) {
+	root := realTemp(t)
+	mkdirs(t, root, "data/subscriptions", "copies/.bin", "copies/.homes/s_a", "copies/ws_a")
+	data, copies := filepath.Join(root, "data"), filepath.Join(root, "copies")
+	for _, f := range []string{"token", "subscriptions/claude.json"} {
+		if err := os.WriteFile(filepath.Join(data, f), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bin, copyDir, home := filepath.Join(copies, ".bin"), filepath.Join(copies, "ws_a"), filepath.Join(copies, ".homes/s_a")
+	if err := os.Symlink(copies, filepath.Join(root, "copies-link")); err != nil {
+		t.Fatal(err)
+	}
+	s := Spec{Dir: copyDir, Keep: []string{home}, Own: []string{copies}, Data: data, Read: []string{bin}}
+	set, err := s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	built, err := json.Marshal(set)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn := []string{copyDir, home}
+	if err := Check(built, nil, s.Own, s.Data, turn, s.Read); err != nil {
+		t.Fatalf("the settings built were refused: %v", err)
+	}
+	edited := func(list string, edit func([]string) []string) []byte {
+		fs := set["filesystem"].(map[string]any)
+		was := fs[list].([]string)
+		fs[list] = edit(slices.Clone(was))
+		defer func() { fs[list] = was }()
+		b, err := json.Marshal(set)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	without := func(list, p string) []byte {
+		return edited(list, func(l []string) []string { return slices.DeleteFunc(l, func(q string) bool { return q == p }) })
+	}
+	entries := edited("denyRead", func(l []string) []string {
+		l = slices.DeleteFunc(l, func(q string) bool { return q == data })
+		return append(l, filepath.Join(data, "token"), filepath.Join(data, "subscriptions"))
+	})
+	for name, c := range map[string]struct {
+		settings []byte
+		read     []string
+	}{
+		"the data folder readable":              {without("denyRead", data), s.Read},
+		"the data folder written":               {without("denyWrite", data), s.Read},
+		"only the data folder's entries hidden": {entries, s.Read},
+		"the API client's folder written":       {without("denyWrite", bin), s.Read},
+		"a readable folder not named":           {built, nil},
+		"a read folder through a link":          {built, []string{filepath.Join(root, "copies-link", ".bin")}},
+	} {
+		if err := Check(c.settings, nil, s.Own, s.Data, turn, c.read); !errors.Is(err, ErrUnprotected) {
+			t.Errorf("%s: %v, want refused", name, err)
 		}
 	}
 }
@@ -255,13 +326,13 @@ func TestCheckNeverCarvesARegisteredFolder(t *testing.T) {
 	mkdirs(t, root, "project/src", "project/copy")
 	project, src, copy := filepath.Join(root, "project"), filepath.Join(root, "project/src"), filepath.Join(root, "project/copy")
 	carved := settingsOf(t, src)
-	if err := Check(carved, []string{project}, nil, []string{copy}); !errors.Is(err, ErrUnprotected) {
+	if err := Check(carved, []string{project}, nil, "", []string{copy}, nil); !errors.Is(err, ErrUnprotected) {
 		t.Fatalf("a registered folder, carved: %v, want refused", err)
 	}
-	if err := Check(carved, nil, []string{project}, []string{copy}); err != nil {
+	if err := Check(carved, nil, []string{project}, "", []string{copy}, nil); err != nil {
 		t.Fatalf("the same carve of a folder of AgentBus's own: %v", err)
 	}
-	if err := Check(settingsOf(t, project), []string{project}, nil, []string{copy}); err != nil {
+	if err := Check(settingsOf(t, project), []string{project}, nil, "", []string{copy}, nil); err != nil {
 		t.Fatalf("a registered folder denied whole: %v", err)
 	}
 }
@@ -317,7 +388,7 @@ func TestCheckAcceptsTheTwoShapesOnly(t *testing.T) {
 		if got := strings.Contains(string(b), "allowAllUnixSockets"); got == noSockets {
 			t.Fatalf("NoSockets %v: settings %s", noSockets, b)
 		}
-		if err := Check(b, []string{mine}, nil, []string{copy}); err != nil {
+		if err := Check(b, []string{mine}, nil, "", []string{copy}, nil); err != nil {
 			t.Errorf("NoSockets %v: the builder's own settings refused: %v", noSockets, err)
 		}
 		if _, _, sockets, _, err := exact(b); err != nil || sockets == noSockets {
@@ -336,7 +407,7 @@ func TestCheckAcceptsTheTwoShapesOnly(t *testing.T) {
 		if bad == open {
 			t.Fatalf("%s: the case changed nothing", name)
 		}
-		if err := Check([]byte(bad), []string{mine}, nil, []string{copy}); !errors.Is(err, ErrUnprotected) {
+		if err := Check([]byte(bad), []string{mine}, nil, "", []string{copy}, nil); !errors.Is(err, ErrUnprotected) {
 			t.Errorf("%s: %v, want refused", name, err)
 		}
 	}
@@ -365,7 +436,7 @@ func TestCheckNamesSrtsToolsOutsideTheCopy(t *testing.T) {
 		}
 		return b
 	}
-	check := func(b []byte) error { return Check(b, nil, ours, []string{copyDir}) }
+	check := func(b []byte) error { return Check(b, nil, ours, "", []string{copyDir}, nil) }
 	withTools(t)
 	if err := check(build(good)); err != nil {
 		t.Fatalf("tools outside the copy: %v", err)

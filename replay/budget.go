@@ -68,6 +68,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
 )
 
 const (
@@ -527,12 +528,20 @@ func standingTokens(f format, msgs []json.RawMessage, est []int, segs []segment)
 // turnLog is one turn in a summary.
 func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	var texts, calls []string
-	var notes []string
+	var notes, ran []string
 	for _, m := range msgs {
 		t, c := f.said(m)
 		for _, x := range t {
 			switch {
 			case strings.HasPrefix(x, summaryMark):
+			case store.IsRanText(x):
+				// A turn with no model that ran after this one (its segment
+				// holds it, since its line is no person's message): its
+				// line, exit code and output's end stay, as the person's
+				// words do.
+				ran = append(ran, ranLog(x))
+			case x == notePrefix+ranSeen:
+				// Points at the entry above it, which ran keeps.
 			case strings.HasPrefix(x, notePrefix):
 				notes = append(notes, strings.TrimPrefix(x, notePrefix))
 			default:
@@ -559,7 +568,51 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	if len(texts) > 0 {
 		b.WriteString("\nThe model's last words:\n" + clipLong(strings.TrimSpace(texts[len(texts)-1])))
 	}
+	for _, x := range ran {
+		b.WriteString("\nThen " + x)
+	}
 	return b.String()
+}
+
+// ranLog is a store.RanText entry in a turn's log: whole up to logBytes.
+// Longer, its parts are cut apart, so neither the line nor the output can
+// push out the exit code: the opening line and the exit code stay whole,
+// the command line keeps its start (a quarter of logBytes), and the rest
+// (the output and where the whole of it is) keeps its end (half).
+func ranLog(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= logBytes {
+		return text
+	}
+	const cut = " [… cut: the whole text is in the turn's record]"
+	open, rest, _ := strings.Cut(text, "\n")
+	// RanText writes the exit code right after the line. A line that holds
+	// "\nexit code: " itself is read as ending there: what follows is
+	// still kept, from its end.
+	line, after, ok := strings.Cut(rest, "\nexit code: ")
+	if !ok {
+		return clip(text, logBytes/2) + cut + "\n" + tail(text, logBytes/2)
+	}
+	exit, out, _ := strings.Cut(after, "\n")
+	if len(line) > logBytes/4 {
+		line = clip(line, logBytes/4) + cut
+	}
+	if len(out) > logBytes/2 {
+		out = "[… cut]\n" + tail(out, logBytes/2)
+	}
+	return open + "\n" + line + "\nexit code: " + exit + "\n" + out
+}
+
+// tail is the last n bytes of s at most, from a rune boundary.
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 // callLine is one tool call in a summary: its name and how its input began.
