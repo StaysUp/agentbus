@@ -1005,15 +1005,18 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusInternalServerError, "the turn's home folder could not be made, so the turn did not start")
 		}
 	}
+	if why := e.copyHomeFiles(perm, t.session); why != "" {
+		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
+		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
+	}
+	// The harness's own home files go in after the grants: a grant record
+	// written before one of their paths was a sign-in file can still name it,
+	// and its take-back would remove the file this turn needs.
 	if len(l.HomeFiles) > 0 {
 		if why, err := e.writeHome(t.session, l.HomeFiles); err != nil {
 			e.cfg.Logf("run.refused agent=%s reason=%s", t.harness, why)
 			return nil, refuse(http.StatusBadRequest, err.Error())
 		}
-	}
-	if why := e.copyHomeFiles(perm, t.session); why != "" {
-		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
-		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
 	}
 	// The tool server (tool:* rule), for a harness that takes it, unless
 	// the person's own setting for the harness is in the way.
