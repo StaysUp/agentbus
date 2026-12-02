@@ -44,6 +44,47 @@ test with `-race`, and the build. Tests that start a child process or wait on re
 `integration` build tag and run only in the gate. Put a new test of that kind in a
 `*_integration_test.go` file.
 
+## Launch check
+
+`tools/launch-check.sh` installs AgentBus as a person would, starts `agentbus up`, and drives a
+first session through the public API: a Copy turn, a Sandbox turn under a rule that forbids
+edits, a review of the Copy turn by a second agent, and an Apply. It prints one PASS or FAIL line
+per step and exits 0 only when every step passed.
+
+```sh
+sh tools/launch-check.sh            # install.sh, from the latest GitHub release
+sh tools/launch-check.sh --brew     # Homebrew (staysup/tap), on macOS
+sh tools/launch-check.sh --vm       # the same, inside the running Lima VM agentbus-dev
+sh tools/launch-check.sh --real     # real agents: claude on your Claude subscription
+```
+
+Set `AGENTBUS_VERSION=0.6.10` (say) and the install step fails unless that build is the one
+installed, by install.sh or by Homebrew.
+
+It works in a scratch folder of its own: the install (install.sh's), its own `AGENTBUS_HOME`, the
+project and the logs. Your data folder is never read. It stops what it started and fails the
+`stop` step if any of it still runs. When every step passed it removes the scratch folder (keep it
+with `--keep`); after a FAIL it keeps it and prints where. Homebrew's install stays installed.
+
+Without `--real`, a fake `claude` stands in. It runs no model and needs no sign-in: it writes the
+file its prompt names only when the flags AgentBus gave it let Claude Code edit. So the Sandbox
+step checks what AgentBus tells the agent, and `--real` checks what Claude Code then does. With
+`--real` the check connects your Claude subscription to its own data folder through the API: it
+prints a link and asks for the code.
+
+A run that ends early stops the turn it was waiting on before it stops `agentbus up`.
+
+To check a local build with install.sh, put a release tarball and its `checksums.txt` in a folder
+and point install.sh at it:
+
+```sh
+AGENTBUS_INSTALL_SH=$PWD/install.sh AGENTBUS_RELEASE_URL=file:///tmp/dist \
+  AGENTBUS_VERSION=0.6.10-local sh tools/launch-check.sh
+```
+
+Copy and Sandbox need srt's wall, which cannot start inside another wall: run the check from your
+own terminal, not from an agent's Copy or Sandbox turn.
+
 ## House rules
 
 - One change per pull request. Keep it small.
