@@ -142,12 +142,14 @@ func TestGeminiTurnEnv(t *testing.T) {
 		env  []string
 		want []string
 	}{
-		{"direct", Turn{}, home, nil},
-		{"copy", Turn{InWall: true, NoChecks: true}, home, []string{"GEMINI_SANDBOX=false"}},
-		{"sandbox", Turn{InWall: true}, home, []string{"GEMINI_SANDBOX=false"}},
+		{"direct", Turn{}, home, []string{"GEMINI_CLI_HOME=/homes/s_1"}},
+		{"copy", Turn{InWall: true, NoChecks: true}, home, []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_SANDBOX=false"}},
+		{"sandbox", Turn{InWall: true}, home, []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_SANDBOX=false"}},
 		{"direct, inherited home", Turn{}, inherited, []string{"GEMINI_CLI_HOME=/homes/s_1"}},
 		{"copy, inherited home", Turn{InWall: true, NoChecks: true}, inherited, []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_SANDBOX=false"}},
-		{"empty inherited home", Turn{}, append(slices.Clone(home), "GEMINI_CLI_HOME="), nil},
+		{"empty inherited home", Turn{}, append(slices.Clone(home), "GEMINI_CLI_HOME="), []string{"GEMINI_CLI_HOME=/homes/s_1"}},
+		// No HOME to point it at: nothing is set.
+		{"no home", Turn{}, []string{"PATH=/bin"}, nil},
 	} {
 		if got := TurnEnv(h, c.t, c.env); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)

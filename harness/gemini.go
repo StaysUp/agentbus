@@ -187,10 +187,11 @@ const GeminiSubagentsUnkept = "the Gemini CLI cannot turn its own subagents off 
 // AgentBus set up for it.
 //
 //   - GEMINI_CLI_HOME replaces the home the Gemini CLI keeps .gemini in
-//     (homedir()), so one inherited from the runner would make the turn read
-//     that home's settings and sign-in, never the session home's (APIHome),
-//     and keep its sessions there. When it is set it is pointed at the
-//     turn's HOME; a runner that does not set it is left as it is.
+//     (homedir()), so one inherited from the runner, or loaded from a .env
+//     of the trusted folder (a variable the environment leaves unset), would
+//     make the turn read that home's settings and sign-in, never the session
+//     home's (APIHome), and keep its sessions there. It is always the turn's
+//     HOME, so the child's environment holds it.
 //   - In AgentBus's wall (Turn.InWall) the Gemini CLI's own sandbox is off:
 //     GEMINI_SANDBOX=false, which it reads before --sandbox and before any
 //     tools.sandbox setting, the person's or a cloned project's
@@ -203,10 +204,8 @@ const GeminiSubagentsUnkept = "the Gemini CLI cannot turn its own subagents off 
 // core/utils/paths.ts homedir), 2026-12-01.
 func (gemini) TurnEnv(t Turn, env []string) []string {
 	var set []string
-	if envValue(env, geminiHomeEnv) != "" {
-		if home := envValue(env, "HOME"); home != "" {
-			set = append(set, geminiHomeEnv+"="+home)
-		}
+	if home := envValue(env, "HOME"); home != "" {
+		set = append(set, geminiHomeEnv+"="+home)
 	}
 	if t.InWall {
 		set = append(set, geminiSandboxEnv+"=false")
