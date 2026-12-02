@@ -85,6 +85,12 @@ func TestGeminiArgs(t *testing.T) {
 		// A comma would split the flag's value, a parenthesis end the rule
 		// and a glob widen it: such an entry allows nothing.
 		{"unsafe names", Turn{Allow: []string{"a,b", "x) run_shell_command(rm", "rm *"}, Prompt: "hi"}, []string{"default", "--prompt=hi"}},
+		// "*" is every command: the whole shell tool, no narrowing, and no
+		// other tool approved by it.
+		{"every command", Turn{Writes: Writes{Edit: []string{"/w"}}, Allow: []string{"*", "tool:*"}, Prompt: "hi"},
+			[]string{"auto_edit", "--allowed-tools", "run_shell_command", "--prompt=hi"}},
+		{"every command beside narrower ones", Turn{Allow: []string{"go test", " * ", "make"}, Prompt: "hi"},
+			[]string{"default", "--allowed-tools", "run_shell_command", "--prompt=hi"}},
 		{"resume and model", Turn{ResumeID: "4bd2e7a1-0c94-4f18-b670-820084213439", Model: "gemini-2.5-flash", Prompt: "next"},
 			[]string{"default", "--resume", "4bd2e7a1-0c94-4f18-b670-820084213439", "--model", "gemini-2.5-flash", "--prompt=next"}},
 		// The prompt is --prompt's own value, never a flag.

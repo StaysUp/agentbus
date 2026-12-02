@@ -277,6 +277,12 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); r.Copy = true })}},
 		// Sandbox: in the wall, its own sandbox off, the rules mapped as
 		// outside it; shell forbid is refused, as in Direct.
+		// "*" (the default allow list in Sandbox, and Direct's settings.NoRules)
+		// is the whole shell tool, never yolo.
+		launchCase{name: "gemini sandbox, default rules", homes: true,
+			turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); sandboxed(r) })}},
+		launchCase{name: "gemini direct, every command", homes: true, perm: allowOnly,
+			turns: []engine.Request{with(first("gemini"), gmAPI)}},
 		launchCase{name: "gemini sandbox, allow list", homes: true, perm: allowOnly,
 			turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); sandboxed(r) })}},
 		launchCase{name: "gemini sandbox, edits forbidden", homes: true, perm: noEdits,

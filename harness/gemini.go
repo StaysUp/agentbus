@@ -3,6 +3,7 @@ package harness
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -235,6 +236,11 @@ func (gemini) Unkept(t Turn) []string {
 // run_shell_command(<cmd>): the command and any arguments after it, every
 // other command still refused (policy-engine's narrowing deny). A rule with a
 // comma, which the flag splits on, or a parenthesis is left out (ruleSafe).
+// "*", every command (Sandbox's default allow, and settings.NoRules for
+// Direct), is the bare --allowed-tools run_shell_command: a tool name with no
+// arguments is an allow rule with no argsPattern and no narrowing deny
+// (mapToolsToRules), so every command runs and every other tool keeps its
+// default. Narrower rules beside it would add nothing, so only it is passed.
 //
 // Copy has no permission rules (his call, 2026-11-28): with its checks off
 // (Turn.NoChecks) every tool call is approved, a command and an edit outside
@@ -257,6 +263,11 @@ func (gemini) Args(t Turn) []string {
 		mode = "auto_edit"
 	}
 	a = append(a, "--approval-mode", mode)
+	if slices.ContainsFunc(t.Allow, func(c string) bool { return strings.TrimSpace(c) == "*" }) {
+		// Every command; the gateway still gates forbid and ask.
+		a = append(a, "--allowed-tools", "run_shell_command")
+		return append(geminiResume(a, t), "--prompt="+t.Prompt)
+	}
 	for _, c := range t.Allow {
 		if c = strings.TrimSpace(c); c == "" || strings.HasPrefix(c, "tool:") || strings.HasPrefix(c, "api:") || !ruleSafe(c) {
 			continue
