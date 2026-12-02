@@ -14,11 +14,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// overlayRefused starts the skip of a test where this process cannot mount
+// an overlay. TestOverlayInUserNamespace reads it in its child's output, so
+// it never depends on the probe's words for the person, which change.
+const overlayRefused = "this process cannot mount an overlay: "
+
 // overlayOK skips a test where this process cannot mount an overlay.
 func overlayOK(t *testing.T) {
 	t.Helper()
 	if why := overlayWhy(t.TempDir()); why != "" {
-		t.Skip(why)
+		t.Skip(overlayRefused + why)
 	}
 }
 

@@ -11,7 +11,7 @@
 [![Latest release](https://img.shields.io/github/v/release/staysup/agentbus)](https://github.com/staysup/agentbus/releases)
 [![CI](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml/badge.svg)](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml)
 
-[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/user-attachments/assets/06bb50b3-1b9a-4656-a2dd-fe836de0a87e) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
+[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/StaysUp/agentbus/releases/tag/v0.6.10) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
 
 </div>
 
@@ -19,7 +19,7 @@ How it fits together: architecture.png
 
 ![How AgentBus fits together](architecture.png)
 
-[![AgentBus 0.6.7: Claude Code builds a change in a copy of your folder, Codex reviews it, and the fix waits in Changes until you Apply. Click to watch the 1-minute demo.](assets/cockpit-067.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.7)
+[![AgentBus 0.6.10: Claude Code builds a change in a copy of your folder, CodeRabbit reviews it, and the change waits in Changes until you Apply. Click to watch the 1-minute demo.](assets/cockpit-0610.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.10)
 
 AgentBus sits between your coding agents and every model vendor. It runs the agents you already
 have (Claude Code, Codex, Antigravity, OpenCode, the Gemini CLI or any OpenRouter model) and tracks
@@ -65,6 +65,16 @@ A source build serves the API only, with no cockpit; `agentbus up` then prints t
 The install script takes `AGENTBUS_INSTALL_DIR` (another folder) and `AGENTBUS_VERSION` (another
 release). Check the install with `agentbus version`. If `~/.local/bin` is not on your PATH, the
 script prints the exact line to add for your shell (zsh, bash or fish); it never edits a profile.
+
+### Upgrading
+
+Install again the way you installed, then restart `agentbus up`:
+
+- **Install script:** run the same `curl ... | sh` line. It replaces the binary.
+- **Homebrew:** `brew upgrade staysup/tap/agentbus`.
+
+Your data folder, sessions and settings stay as they are. If you run runners on other machines,
+upgrade them too: control refuses a runner on an older protocol.
 
 ## Quickstart
 
