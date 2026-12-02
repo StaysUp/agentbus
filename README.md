@@ -347,7 +347,8 @@ with `agentbus runner -capacity N`.
   (`--approval-mode yolo`). In Sandbox a turn with forbidden or asked commands set is refused on
   it, and a command on none of the lists is refused rather than held for you. It cannot turn off
   its own subagents. AgentBus writes the session home's
-  `~/.gemini/settings.json` to select the API key, so leave that file out of Home files for it. In
+  `~/.gemini/settings.json` to select the API key, so Home files never copies that file, as it
+  never copies a sign-in. In
   a folder that holds AgentBus's data folder it runs without edits.
 
 ## Launch check

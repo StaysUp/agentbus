@@ -38,13 +38,16 @@ var UsualHomeFiles = []string{
 // Linux (the Keychain on macOS), and .claude/.claude.json is its account
 // state under CLAUDE_CONFIG_DIR; codex in auth.json (harness/codex.go); agy
 // in its token file (harness/agy.go, agyTokenFile); the Gemini CLI in
-// oauth_creds.json.
+// oauth_creds.json, and its settings.json selects its sign-in: AgentBus writes
+// that file in the session's home for a turn on the Gemini API key
+// (harness.KeyHome), so a grant never copies it over, nor takes it back.
 var signInFiles = map[string]string{
 	".claude/.credentials.json":                       "Claude Code's sign-in",
 	".claude/.claude.json":                            "Claude Code's account file",
 	".codex/auth.json":                                "codex's sign-in",
 	".gemini/antigravity-cli/antigravity-oauth-token": "agy's sign-in",
 	".gemini/oauth_creds.json":                        "the Gemini CLI's sign-in",
+	".gemini/settings.json":                           "the Gemini CLI's sign-in setting, which AgentBus writes",
 }
 
 // SignInFile says what vendor sign-in path is, when it is one: a path under
