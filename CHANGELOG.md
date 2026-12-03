@@ -81,6 +81,14 @@ All notable changes to AgentBus. Full notes for each release are on the
   the srt version, or why it cannot build a wall. `install.sh` installs srt next to agentbus,
   locked by `packaging/srt/package-lock.json`. srt needs Node.js 22.12 or later, and on Linux
   bwrap, socat and ripgrep.
+- **The Gemini CLI** (`gemini`) joins as a harness, on a Gemini API key set in Settings (the same
+  key as Antigravity's). Its Google sign-in cannot be connected yet. In Copy and Sandbox it runs in
+  AgentBus's wall like every harness, with its own sandbox off (`GEMINI_SANDBOX=false`); Copy runs
+  it with `--approval-mode yolo`, and Sandbox maps your rules as outside a wall. Shell forbid and
+  ask rules refuse its turn, and it cannot turn its own subagents off. AgentBus writes the
+  session home's `~/.gemini/settings.json` to select the key, so Home files never copies that
+  file, as for a sign-in. Its endpoint variable is `GOOGLE_GEMINI_BASE_URL`; the service's own
+  value of it never reaches the agent.
 
 ### Changed
 - **Turns at once belongs to each machine.** How many delegated turns (turns agents started) a

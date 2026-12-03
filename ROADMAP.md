@@ -6,7 +6,7 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 
 One person, `agentbus up` on one machine: any model, and its work checked.
 
-- **Any model.** Claude Code, Codex and Antigravity, and any model through OpenRouter, from one place.
+- **Any model.** Claude Code, Codex, Antigravity, OpenCode and the Gemini CLI, and any model through OpenRouter, from one place.
 - **Checked.** One click asks another model to check an agent's work, right next to Apply.
 - **See what a turn did.** The files it changed, the commands it ran and their output, and what it cost.
 - **Direct, Copy or Sandbox, per session.** Copy works in its own copy of your folder: the agent's commands write only
@@ -34,7 +34,7 @@ code; **design first** means: post a short plan in the issue before writing code
 
 - **More model routes:** local OpenAI-compatible endpoints (Ollama, LM Studio), more OpenRouter models, the OpenAI
   Chat Completions format.
-- **More harnesses:** the Gemini CLI.
+- **More harnesses:** the Gemini CLI on its Google sign-in.
 - **The first-run path:** clearer messages, the install script, the README.
 - **Prices that stay current:** where the built-in price table drifts from a public source.
 - **Testing:** the first ten minutes (UI and UX rough edges), security holes, Windows and WSL2.

@@ -259,10 +259,21 @@ func TestUnlistedKeyRetired(t *testing.T) {
 // however it is written; the usual config list holds none.
 func TestHomeFilesSignInRefused(t *testing.T) {
 	for _, f := range []string{"~/.claude/.credentials.json", "~/.codex/auth.json", "~/.codex//auth.json", "~/.codex/./auth.json",
-		"~/.gemini/antigravity-cli/antigravity-oauth-token", "~/.gemini/oauth_creds.json", "~/.claude/.claude.json"} {
+		"~/.gemini/antigravity-cli/antigravity-oauth-token", "~/.gemini/oauth_creds.json", "~/.gemini/agentbus-system-settings.json", "~/.claude/.claude.json"} {
 		_, err := ParsePolicy([]byte("home_files = [" + strconv.Quote(f) + "]\n"))
 		if err == nil || !strings.Contains(err.Error(), "sign-ins stay with control") {
 			t.Errorf("%s: %v, want a refusal", f, err)
+		}
+	}
+	// A sign-in file a policy could list before it was one is refused when
+	// written new (TestHomeFilesLaterSignInStillLoads has the stored one).
+	for _, f := range []string{"~/.gemini/settings.json", "~/.gemini/agentbus-system-settings.json"} {
+		body := []byte(`{"home_files":[` + strconv.Quote(f) + `]}`)
+		if _, err := DecodePolicy(body); err == nil || !strings.Contains(err.Error(), "sign-ins stay with control") {
+			t.Errorf("PUT %s: %v, want a refusal", f, err)
+		}
+		if _, err := DecodePolicyChange(body); err == nil || !strings.Contains(err.Error(), "sign-ins stay with control") {
+			t.Errorf("PATCH %s: %v, want a refusal", f, err)
 		}
 	}
 	for _, f := range UsualHomeFiles {
@@ -397,6 +408,52 @@ func TestA6IsolationNone(t *testing.T) {
 	}
 	if kept, found, err := d.Rules("v_old"); err != nil || !found || kept.Isolation != IsolationAuto {
 		t.Errorf("kept rules' none: %q %v %v, want auto", kept.Isolation, found, err)
+	}
+}
+
+// A policy stored when ~/.gemini/settings.json was not yet a sign-in file
+// still loads, wherever a stored policy is read (the database, a
+// permissions.toml, a server's reply): the entry is left out and the rest
+// is kept, ~/.gemini/ among it (a folder, whose settings.json is left out
+// when it is copied). A new entry naming it is refused
+// (TestHomeFilesSignInRefused).
+func TestHomeFilesLaterSignInStillLoads(t *testing.T) {
+	stored := []string{"~/.gemini/settings.json", "~/.gemini/", "~/.aws/config"}
+	want := []string{"~/.gemini/", "~/.aws/config"}
+	dir := home(t)
+	d, err := openDB(filepath.Join(dir, DBFile), fixedNow, len(upgradeSteps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"home_files":["~/.gemini/settings.json","~/.gemini/","~/.aws/config"],"forbid":["git push"]}', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := d.Policy()
+	if err != nil || !slices.Equal(p.HomeFiles, want) || !slices.Equal(p.Forbid, []string{"git push"}) {
+		t.Fatalf("stored: home_files %q forbid %q %v, want %q and the stored forbid", p.HomeFiles, p.Forbid, err, want)
+	}
+	if _, _, err := d.ChangePolicy(Policy{Ask: []string{"deploy"}}, Any); err != nil {
+		t.Errorf("a PATCH beside the stored entry: %v", err)
+	}
+	if q, err := ParsePolicy([]byte(`home_files = ["~/.gemini/settings.json", "~/.gemini/", "~/.aws/config"]` + "\n")); err != nil || !slices.Equal(q.HomeFiles, want) {
+		t.Errorf("a file's entry: %q %v, want %q", q.HomeFiles, err, want)
+	}
+	if q, err := ParsePolicy([]byte(`home_files = ["~/.gemini/./settings.json"]` + "\n")); err != nil || len(q.HomeFiles) != 0 {
+		t.Errorf("a file's entry written another way: %q %v, want none", q.HomeFiles, err)
+	}
+	old := DefaultPolicy()
+	old.HomeFiles = slices.Clone(stored)
+	snap, err := FromRunner(RunnerSettings{Permissions: old})
+	if err != nil || !slices.Equal(snap.Policy.HomeFiles, want) {
+		t.Errorf("a server's entry: %q %v, want %q", snap.Policy.HomeFiles, err, want)
+	}
+	if !slices.Equal(old.HomeFiles, stored) {
+		t.Errorf("reading changed the caller's list: %q", old.HomeFiles)
+	}
+	// A sign-in that always was one is refused when stored too.
+	if _, err := ParsePolicy([]byte(`home_files = ["~/.gemini/oauth_creds.json"]` + "\n")); err == nil {
+		t.Error("a stored sign-in that always was one loaded")
 	}
 }
 

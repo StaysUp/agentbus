@@ -243,6 +243,15 @@ type HomeFiles interface {
 	RelayHome(placeholder string) map[string][]byte
 }
 
+// KeyHome is a harness that, on the vendor's API key (access "api"), needs
+// files in the turn's own home to start: a setting that selects the key as
+// its sign-in, for one. Paths are relative to the home. The engine writes
+// them before every turn, and only into a home of the session's own, as it
+// does HomeFiles'.
+type KeyHome interface {
+	APIHome() map[string][]byte
+}
+
 // ModelServer is a harness that lists the models its sign-in may use when
 // run as a model server, JSON-RPC on its standard input and output (codex
 // app-server; models.AppServer reads it). Control runs it unmodified, in a
@@ -531,6 +540,31 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 	return nil
 }
 
+// FolderRefuser is a harness that refuses a turn for what the turn's folder
+// holds: a file of the folder the harness reads that would undo what
+// AgentBus set up for the turn (the Gemini CLI's .gemini/settings.json
+// choosing its sign-in). folder is opened as a root, so a link that leads
+// out of it is never followed. The text says why, as Refuse's does.
+type FolderRefuser interface {
+	RefuseFolder(folder *os.Root, t Turn) string
+}
+
+// RefuseFolder is why h refuses t for what folder holds (FolderRefuser), or
+// "". A folder that cannot be opened is refused by such a harness too, since
+// what it holds is not known.
+func RefuseFolder(h Harness, folder string, t Turn) string {
+	r, ok := h.(FolderRefuser)
+	if !ok {
+		return ""
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return "the turn's folder could not be opened to check its " + h.Info().Product + " settings"
+	}
+	defer root.Close()
+	return r.RefuseFolder(root, t)
+}
+
 // ServerLister is a harness that reads the person's own MCP servers from the
 // home its child runs in, env being the child's environment.
 type ServerLister interface {
@@ -562,7 +596,7 @@ func envValue(env []string, key string) string {
 }
 
 // registry is every harness turns can start, in the order they are listed.
-var registry = []Harness{claude{}, codex{}, agy{}, opencode{}, shell{}}
+var registry = []Harness{claude{}, codex{}, agy{}, opencode{}, gemini{}, shell{}}
 
 // planned are harnesses listed as coming, which no agent can use yet. None
 // is listed now: opencode, the one that was, can run.
@@ -606,7 +640,7 @@ func joinNames(n []string) string {
 func Planned() []Info { return planned }
 
 // PlannedList is Planned's names for a sentence, as NameList does for the
-// registry: "gemini", or "gemini or goose" once a second is planned; "" while
+// registry: "goose", or "goose or aider" once a second is planned; "" while
 // none is.
 func PlannedList() string {
 	n := make([]string, len(planned))

@@ -204,10 +204,16 @@ func (p *Policy) fill() {
 // stored isolation "none" reads as auto, since whether a turn runs in a
 // copy is the session's mode (his rule, 2026-11-21). Every read of a stored
 // policy goes through fill, which calls this; a new "none" is refused by
-// Check, which a write runs before fill.
+// Check, which a write runs before fill. A stored home_files entry that
+// names a file which became a vendor sign-in after it could be listed
+// (laterSignInFiles, ~/.gemini/settings.json) is left out, so the policy
+// loads and the file is never copied; a new one is refused by Check.
 func (p *Policy) readRetiredValues() {
 	if p.Isolation == IsolationNone {
 		p.Isolation = IsolationAuto
+	}
+	if slices.ContainsFunc(p.HomeFiles, laterSignIn) {
+		p.HomeFiles = slices.DeleteFunc(slices.Clone(p.HomeFiles), laterSignIn)
 	}
 }
 

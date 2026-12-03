@@ -237,10 +237,10 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 			} `json:"access"`
 		} `json:"harnesses"`
 	}
-	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got.Harnesses) != 5 {
+	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got.Harnesses) != 6 {
 		t.Fatalf("got %s (%v)", raw, err)
 	}
-	cl, cx, ag, oc, sh := got.Harnesses[0], got.Harnesses[1], got.Harnesses[2], got.Harnesses[3], got.Harnesses[4]
+	cl, cx, ag, oc, gm, sh := got.Harnesses[0], got.Harnesses[1], got.Harnesses[2], got.Harnesses[3], got.Harnesses[4], got.Harnesses[5]
 	// The shell has no model: found at its own program, never on PATH, with
 	// access none only.
 	if sh.Name != "shell" || !sh.Found || sh.SignedIn != nil || len(sh.Access) != 1 || sh.Access[0].Kind != "none" {
@@ -262,6 +262,12 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 		oc.Access[0].Kind != "subscription" || !oc.Access[0].Disabled || oc.Access[1].Kind != "openrouter" || oc.Access[1].Disabled ||
 		oc.Access[2].Kind != "xai" || oc.Access[2].Disabled {
 		t.Errorf("opencode: %+v", oc)
+	}
+	// gemini runs on a Gemini API key only: its Google sign-in and
+	// OpenRouter are listed, disabled.
+	if gm.Name != "gemini" || gm.Disabled || gm.Found || gm.SignedIn != nil || len(gm.Access) != 3 ||
+		!gm.Access[0].Disabled || !gm.Access[1].Disabled || gm.Access[2].Kind != "api" || gm.Access[2].Disabled {
+		t.Errorf("gemini: %+v", gm)
 	}
 	if len(cl.Access) != 3 || cl.Access[0].Kind != "subscription" || cl.Access[1].Kind != "openrouter" ||
 		cl.Access[2].Kind != "api" || cl.Access[2].Disabled || cl.Access[0].Disabled || cl.Access[1].Disabled {

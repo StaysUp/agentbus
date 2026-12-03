@@ -17,8 +17,8 @@
 
 [![AgentBus 0.6.10: Claude Code builds a change in a copy of your folder, CodeRabbit reviews it, and the change waits in Changes until you Apply. Click to watch the 1-minute demo.](assets/cockpit-0610.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.10)
 
-AgentBus runs the coding agents you already have: Claude Code, Codex, Antigravity, OpenCode or any
-OpenRouter model. It sits between them and the model vendors, and it records every step.
+AgentBus runs the coding agents you already have: Claude Code, Codex, Antigravity, OpenCode, the
+Gemini CLI or any OpenRouter model. It sits between them and the model vendors, and it records every step.
 
 - **Your agents work together.** Claude can ask Codex, or any agent from any vendor, to answer a
   question, take on a task or check its work. The answer comes back into the same session.
@@ -31,7 +31,8 @@ OpenRouter model. It sits between them and the model vendors, and it records eve
 
 ## Install
 
-You need macOS or Linux, and `claude`, `codex`, `agy` or `opencode` installed. Use **one** of these.
+You need macOS or Linux, and `claude`, `codex`, `agy`, `opencode` or `gemini` installed. Use **one**
+of these.
 
 **Install script** (puts the binary in `~/.local/bin`):
 
@@ -125,17 +126,17 @@ turn's commands did outside the copy is shown in the turn view; it is not undone
 
 ### What each agent gets
 
-| | Claude Code | Codex | OpenCode | Antigravity (agy) | Shell |
-|---|---|---|---|---|---|
-| Sign-in | Claude subscription, or an Anthropic API key | ChatGPT sign-in, or an OpenAI API key | OpenRouter or xAI key (its own sign-in: not yet) | a Gemini API key; its Google sign-in does not work yet on macOS (kept in the Keychain) | none: it runs no model |
-| Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, but not measured live: agy cannot sign in on macOS yet | yes: run_command's in a fork of the asker's copy, a "!" line in the session's own copy |
-| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell forbid rules are refused, since the gateway cannot read Gemini's format | command rules for run_command; none for a "!" line (the mode's wall still holds) |
-| Every model call recorded | yes | yes | yes | yes | no model calls |
-| AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | not needed |
-| A note reaches a running turn | yes | yes | yes | at the next turn's start | no |
-| Can ask other agents, review, run_command | yes | yes | yes | yes | no |
-| Can be the reviewer (review_turn) | yes | yes | yes | yes | no: it has no model to read a turn |
-| Known limits | chained commands can be blocked by its own rules in Sandbox; its Chrome browser does not run, since it needs the tool's own sign-in | a Sandbox turn whose rules forbid edits is refused | gets no instructions or AgentBus tools (it reaches the API through `agentbus-api`); a turn with forbidden or asked commands is refused; a command on no list is refused, not held; below a git repository's root it runs without edits, since OpenCode would edit the whole repository | gets no instructions; a turn with forbidden commands is refused; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
+| | Claude Code | Codex | OpenCode | Antigravity (agy) | Gemini CLI | Shell |
+|---|---|---|---|---|---|---|
+| Sign-in | Claude subscription, or an Anthropic API key | ChatGPT sign-in, or an OpenAI API key | OpenRouter or xAI key (its own sign-in: not yet) | a Gemini API key; its Google sign-in does not work yet on macOS (kept in the Keychain) | a Gemini API key, the same as Antigravity's (its Google sign-in: not yet) | none: it runs no model |
+| Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, but not measured live: agy cannot sign in on macOS yet | yes, with its own sandbox off; not measured live yet | yes: run_command's in a fork of the asker's copy, a "!" line in the session's own copy |
+| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell forbid rules are refused, since the gateway cannot read Gemini's format | tool and API rules, and allow ("*" is its whole shell tool); shell forbid and ask rules are refused, since the gateway cannot read Gemini's format | command rules for run_command; none for a "!" line (the mode's wall still holds) |
+| Every model call recorded | yes | yes | yes | yes | yes, as agy's; not measured live yet | no model calls |
+| AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | no: the vendor's own resume | not needed |
+| A note reaches a running turn | yes | yes | yes | at the next turn's start | at the next turn's start | no |
+| Can ask other agents, review, run_command | yes | yes | yes | yes | yes | no |
+| Can be the reviewer (review_turn) | yes | yes | yes | yes | yes | no: it has no model to read a turn |
+| Known limits | chained commands can be blocked by its own rules in Sandbox; its Chrome browser does not run, since it needs the tool's own sign-in | a Sandbox turn whose rules forbid edits is refused | gets no instructions or AgentBus tools (it reaches the API through `agentbus-api`); a turn with forbidden or asked commands is refused; a command on no list is refused, not held; below a git repository's root it runs without edits, since OpenCode would edit the whole repository | gets no instructions; a turn with forbidden commands is refused; it cannot turn off its own subagents | gets no instructions or AgentBus tools (it reaches the API through `agentbus-api`); a Sandbox turn with forbidden or asked commands is refused; it cannot turn off its own subagents; AgentBus writes the session home's `~/.gemini/settings.json` (and a system settings file there) to select the API key, so Home files never copies them; a folder whose own `.gemini/settings.json` sets `security.auth` is refused; in a folder that holds AgentBus's data folder it runs without edits | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ## Sign-ins and keys
 
@@ -148,7 +149,7 @@ real token, so recording is never bypassed. A turn whose tool is not connected i
 
 An agent can use an API key instead. Paste it once in Settings, Subscriptions: an OpenRouter key
 for any OpenRouter model, or the vendor's own key (Anthropic for Claude Code, OpenAI for Codex,
-Gemini for Antigravity). AgentBus adds it only to that vendor's model calls. It never shows it again
+Gemini for Antigravity and the Gemini CLI). AgentBus adds it only to that vendor's model calls. It never shows it again
 or gives it to an agent. **Replace** and **Remove** change it. An agent's **access** says which it
 uses:
 
@@ -157,7 +158,8 @@ uses:
 - `api`: the vendor's own API key set in Settings. The model is optional.
 
 OpenCode 2 or later (`curl -fsSL https://opencode.ai/v2/install | bash`) runs on an OpenRouter key
-(`openrouter`) or an xAI key; its own sign-in is not used yet.
+(`openrouter`) or an xAI key; its own sign-in is not used yet. The Gemini CLI
+(`npm install -g @google/gemini-cli`) runs on `api` only, with the same Gemini API key as Antigravity.
 
 ### Use any model
 
@@ -226,8 +228,8 @@ upgrade them too: control refuses a runner on an older protocol.
   `~/.aws`, `~/.ssh`, git credentials, a `.env`.
 - **Docker can write your folder from Copy and Sandbox.** That change skips Review and Apply. Use
   Direct for Docker work.
-- **Antigravity (agy) runs on a Gemini API key, and OpenCode on an OpenRouter or xAI key, for
-  now.** Their own sign-ins do not work through AgentBus yet.
+- **Antigravity (agy) and the Gemini CLI run on a Gemini API key, and OpenCode on an OpenRouter or
+  xAI key, for now.** Their own sign-ins do not work through AgentBus yet.
 
 Every deeper case of the wall is in [SECURITY.md](SECURITY.md#limits-of-the-wall).
 

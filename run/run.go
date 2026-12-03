@@ -69,7 +69,8 @@ type Launch struct {
 	Env  []string
 	Args []string
 	// HomeFiles are files the child needs in the session's own home, by
-	// path in it, such as agy's placeholder sign-in (harness.HomeFiles).
+	// path in it, such as agy's placeholder sign-in (harness.HomeFiles) or
+	// the Gemini CLI's setting that selects its API key (harness.KeyHome).
 	// They are written before every turn, and a turn with them that has no
 	// home of its own does not start: they would land in this user's home.
 	HomeFiles map[string][]byte
@@ -1005,15 +1006,18 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusInternalServerError, "the turn's home folder could not be made, so the turn did not start")
 		}
 	}
+	if why := e.copyHomeFiles(perm, t.session); why != "" {
+		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
+		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
+	}
+	// The harness's own home files go in after the grants: a grant record
+	// written before one of their paths was a sign-in file can still name it,
+	// and its take-back would remove the file this turn needs.
 	if len(l.HomeFiles) > 0 {
 		if why, err := e.writeHome(t.session, l.HomeFiles); err != nil {
 			e.cfg.Logf("run.refused agent=%s reason=%s", t.harness, why)
 			return nil, refuse(http.StatusBadRequest, err.Error())
 		}
-	}
-	if why := e.copyHomeFiles(perm, t.session); why != "" {
-		e.cfg.Logf("run.refused agent=%s reason=home_files", t.harness)
-		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
 	}
 	// The tool server (tool:* rule), for a harness that takes it, unless
 	// the person's own setting for the harness is in the way.
@@ -1152,6 +1156,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// anything is stored (harness.Harness.Refuse).
 	if why := h.Refuse(spec); why != "" {
 		e.cfg.Logf("run.refused agent=%s reason=harness_setting", t.harness)
+		return nil, refuse(http.StatusBadRequest, why)
+	}
+	// A file of the folder that would undo the turn's setup refuses it too
+	// (harness.FolderRefuser).
+	if why := harness.RefuseFolder(h, t.folder, spec); why != "" {
+		e.cfg.Logf("run.refused agent=%s reason=folder_setting", t.harness)
 		return nil, refuse(http.StatusBadRequest, why)
 	}
 	unkept := harness.Unkept(h, spec)
