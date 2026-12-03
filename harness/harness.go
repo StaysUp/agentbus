@@ -540,6 +540,31 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 	return nil
 }
 
+// FolderRefuser is a harness that refuses a turn for what the turn's folder
+// holds: a file of the folder the harness reads that would undo what
+// AgentBus set up for the turn (the Gemini CLI's .gemini/settings.json
+// choosing its sign-in). folder is opened as a root, so a link that leads
+// out of it is never followed. The text says why, as Refuse's does.
+type FolderRefuser interface {
+	RefuseFolder(folder *os.Root, t Turn) string
+}
+
+// RefuseFolder is why h refuses t for what folder holds (FolderRefuser), or
+// "". A folder that cannot be opened is refused by such a harness too, since
+// what it holds is not known.
+func RefuseFolder(h Harness, folder string, t Turn) string {
+	r, ok := h.(FolderRefuser)
+	if !ok {
+		return ""
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return "the turn's folder could not be opened to check its " + h.Info().Product + " settings"
+	}
+	defer root.Close()
+	return r.RefuseFolder(root, t)
+}
+
 // ServerLister is a harness that reads the person's own MCP servers from the
 // home its child runs in, env being the child's environment.
 type ServerLister interface {

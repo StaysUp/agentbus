@@ -2,6 +2,8 @@ package harness
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -23,20 +25,24 @@ func TestGeminiAPIKey(t *testing.T) {
 	if !ok {
 		t.Fatal("gemini writes no settings into the home on an API key")
 	}
+	// The user settings and the system settings (TestGeminiSystemSettings)
+	// both select the key.
 	files := kh.APIHome()
-	b, ok := files[".gemini/settings.json"]
-	if len(files) != 1 || !ok {
+	if len(files) != 2 {
 		t.Fatalf("files %v", files)
 	}
-	var s struct {
-		Security struct {
-			Auth struct {
-				SelectedType string `json:"selectedType"`
-			} `json:"auth"`
-		} `json:"security"`
-	}
-	if err := json.Unmarshal(b, &s); err != nil || s.Security.Auth.SelectedType != "gemini-api-key" {
-		t.Errorf("settings %s: %v", b, err)
+	for _, name := range []string{".gemini/settings.json", ".gemini/agentbus-system-settings.json"} {
+		b, ok := files[name]
+		var s struct {
+			Security struct {
+				Auth struct {
+					SelectedType string `json:"selectedType"`
+				} `json:"auth"`
+			} `json:"security"`
+		}
+		if err := json.Unmarshal(b, &s); !ok || err != nil || s.Security.Auth.SelectedType != "gemini-api-key" {
+			t.Errorf("%s %s: %v", name, b, err)
+		}
 	}
 	// One key serves agy and the Gemini CLI.
 	k, ak := h.Info().APIKey, agy{}.Info().APIKey
@@ -131,23 +137,28 @@ func TestGeminiArgs(t *testing.T) {
 // which wins over --sandbox and every tools.sandbox setting; outside it
 // nothing is set. A GEMINI_CLI_HOME the runner set is pointed at the turn's
 // HOME, so the session home's settings are the ones read; one not set stays
-// unset.
+// unset. GEMINI_CLI_SYSTEM_SETTINGS_PATH always names the system settings
+// AgentBus writes in the turn's home (APIHome), so one the runner set names
+// no other file.
 func TestGeminiTurnEnv(t *testing.T) {
 	h, _ := Get("gemini")
 	home := []string{"HOME=/homes/s_1", "PATH=/bin"}
-	inherited := append(slices.Clone(home), "GEMINI_CLI_HOME=/home/runner")
+	inherited := append(slices.Clone(home), "GEMINI_CLI_HOME=/home/runner", "GEMINI_CLI_SYSTEM_SETTINGS_PATH=/etc/gemini-cli/settings.json")
+	own := []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_CLI_SYSTEM_SETTINGS_PATH=/homes/s_1/.gemini/agentbus-system-settings.json"}
+	walled := append(slices.Clone(own), "GEMINI_SANDBOX=false")
 	for _, c := range []struct {
 		name string
 		t    Turn
 		env  []string
 		want []string
 	}{
-		{"direct", Turn{}, home, []string{"GEMINI_CLI_HOME=/homes/s_1"}},
-		{"copy", Turn{InWall: true, NoChecks: true}, home, []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_SANDBOX=false"}},
-		{"sandbox", Turn{InWall: true}, home, []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_SANDBOX=false"}},
-		{"direct, inherited home", Turn{}, inherited, []string{"GEMINI_CLI_HOME=/homes/s_1"}},
-		{"copy, inherited home", Turn{InWall: true, NoChecks: true}, inherited, []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_SANDBOX=false"}},
-		{"empty inherited home", Turn{}, append(slices.Clone(home), "GEMINI_CLI_HOME="), []string{"GEMINI_CLI_HOME=/homes/s_1"}},
+		{"direct", Turn{}, home, own},
+		{"copy", Turn{InWall: true, NoChecks: true}, home, walled},
+		{"sandbox", Turn{InWall: true}, home, walled},
+		{"direct, inherited home", Turn{}, inherited, own},
+		{"copy, inherited home", Turn{InWall: true, NoChecks: true}, inherited, walled},
+		{"empty inherited home", Turn{}, append(slices.Clone(home), "GEMINI_CLI_HOME="), own},
+		{"home with a slash", Turn{}, []string{"HOME=/homes/s_1/"}, []string{"GEMINI_CLI_HOME=/homes/s_1/", own[1]}},
 		// No HOME to point it at: nothing is set.
 		{"no home", Turn{}, []string{"PATH=/bin"}, nil},
 	} {
@@ -198,6 +209,83 @@ func TestGeminiRefuse(t *testing.T) {
 	}
 	if got := Unkept(h, Turn{}); len(got) != 0 {
 		t.Errorf("a plain turn unkept = %q", got)
+	}
+}
+
+// A folder's .gemini/settings.json is merged over the turn home's user
+// settings (the folder is trusted), so one that sets security.auth, such as
+// vertex-ai, could take the turn's calls off AgentBus's recording: the turn
+// is refused, and so is one the check cannot read. The system settings,
+// which win over the folder's where the Gemini CLI reads them, select the key
+// (TestGeminiAPIKey, TestGeminiTurnEnv).
+func TestGeminiRefuseFolder(t *testing.T) {
+	h, _ := Get("gemini")
+	for _, c := range []struct {
+		name, settings string
+		want           string
+	}{
+		{"none", "", ""},
+		{"no auth", `{"ui":{"theme":"x"},"security":{"folderTrust":{"enabled":true}}}`, ""},
+		{"vertex-ai", `{"security":{"auth":{"selectedType":"vertex-ai"}}}`, "sets security.auth"},
+		{"the key itself", `{"security":{"auth":{"selectedType":"gemini-api-key"}}}`, "sets security.auth"},
+		{"enforced", `{"security":{"auth":{"enforcedType":"oauth-personal"}}}`, "sets security.auth"},
+		{"external", `{"security":{"auth":{"useExternal":true}}}`, "sets security.auth"},
+		{"with comments", "{\n// a comment \"x\"\n\"security\": /* here */ {\"auth\": {\"selectedType\": \"vertex-ai\"}}}\n", "sets security.auth"},
+		{"a comment in a string", `{"ui":{"theme":"a // b /* c"},"security":{"auth":{}}}`, "sets security.auth"},
+		{"auth in a comment only", "{\"ui\":{}} // \"security\":{\"auth\":{}}\n", ""},
+		{"auth in a block comment only", "{\"ui\":{} /* \"security\":{\"auth\":{}} */ }", ""},
+		{"not json", `{"security":`, "could not be read"},
+		{"security not an object", `{"security":"x"}`, "could not be read"},
+	} {
+		dir := t.TempDir()
+		if c.name != "none" {
+			if err := os.MkdirAll(filepath.Join(dir, ".gemini"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, ".gemini", "settings.json"), []byte(c.settings), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got := RefuseFolder(h, dir, Turn{Access: "api"})
+		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	// A settings file that is a link out of the folder is not read, and
+	// refuses the turn; a folder settings file that is a folder does too.
+	dir, out := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(out, "s.json"), []byte(`{}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(out, "s.json"), filepath.Join(dir, ".gemini", "settings.json")); err != nil {
+		t.Fatal(err)
+	}
+	if got := RefuseFolder(h, dir, Turn{}); !strings.Contains(got, "could not be read") {
+		t.Errorf("a link out: %q", got)
+	}
+	dir = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, ".gemini", "settings.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := RefuseFolder(h, dir, Turn{}); !strings.Contains(got, "could not be read") {
+		t.Errorf("a folder: %q", got)
+	}
+	// Other harnesses read no such file.
+	vertex := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(vertex, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vertex, ".gemini", "settings.json"), []byte(`{"security":{"auth":{"selectedType":"vertex-ai"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"claude", "codex", "agy"} {
+		o, _ := Get(name)
+		if got := RefuseFolder(o, vertex, Turn{}); got != "" {
+			t.Errorf("%s: %q", name, got)
+		}
 	}
 }
 

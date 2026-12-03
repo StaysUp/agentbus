@@ -1158,6 +1158,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.refused agent=%s reason=harness_setting", t.harness)
 		return nil, refuse(http.StatusBadRequest, why)
 	}
+	// A file of the folder that would undo the turn's setup refuses it too
+	// (harness.FolderRefuser).
+	if why := harness.RefuseFolder(h, t.folder, spec); why != "" {
+		e.cfg.Logf("run.refused agent=%s reason=folder_setting", t.harness)
+		return nil, refuse(http.StatusBadRequest, why)
+	}
 	unkept := harness.Unkept(h, spec)
 	// What a command this turn hands to AgentBus may do, from the very spec
 	// the harness starts with, kept on turn.started for control to decide
