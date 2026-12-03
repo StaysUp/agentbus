@@ -23,83 +23,33 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
-// PolicyStarter is what the file store writes when permissions.toml is
-// missing. Its lists are empty, and every other value is written out at its
-// default, so a new file changes nothing. A key left out of a file reads as
-// its default too. FormatPolicy writes a policy in this same layout.
-const PolicyStarter = `# What AgentBus turns may do without asking. Read at the start of every turn:
-# everything a turn does is decided by it as it was then, and an edit applies
-# from the next turn.
-# A key left out reads as the default written here. Folders may start with ~.
-#
-# allow: commands and tools agents may run without asking.
-# ask: commands and tools that wait for a person. The gateway holds
-# a matching call and records it; a person answers once (run it this turn only),
-# always (move it to allow and continue the session) or refuse. forbid wins over
-# ask, ask wins over allow.
-# forbid: commands and tools agents may never run. The gateway refuses them.
-# It reads the command text, so it cannot see a command built at run time or
-# run from a script. For a hard rule, also leave out what the command needs.
-# The gateway decides every shell command and tool call this way, for claude
-# and codex alike: forbid, then ask, then allow. A command or tool on none of
-# the lists is held for a person. The default allow list holds "*" (every
-# command) and "tool:*" (every tool), so nothing is held by default; narrow it
-# to hold or refuse what you choose.
+// PolicyStarter is the layout FormatPolicy writes a policy in: every key at
+// its default. A permissions.toml is read once, by the upgrade into
+// settings.db (upgrade.go); nothing writes one for a person since. The
+// comments say only what holds for every build that reads it.
+const PolicyStarter = `# What AgentBus turns may do. A key left out reads as its default.
+# Read once, by the upgrade into the settings database.
 
 allow = ["*", "tool:*"]
 ask = []
 forbid = ["tool:subagent"]
 
-# isolation: where a new session's turns run.
-#   "auto"     the fastest copy this machine can make: on macOS "copy" (one
-#              APFS clone of the folder); on Linux "overlay" where the runner
-#              can mount one, else "copy".
-#   "overlay"  Linux: an overlay mount over a read-only copy of the folder,
-#              shared by every session made from it. Needs root or
-#              CAP_SYS_ADMIN; without it, "copy", and the log says why.
-#   "copy"     a copy of the session's folder, exactly as it is now,
-#              uncommitted edits included. Copy-on-write where the disk has it
-#              (APFS, btrfs, xfs); a plain copy elsewhere, such as ext4, is
-#              slow for a big folder.
-#   "git"      in a git repo, a git worktree at HEAD with the folder's
-#              uncommitted edits carried in (ignored files are not);
-#              elsewhere, a copy.
-#   "none"     the folder itself: turns change your files directly.
-# Your folder is not changed until a change is applied. A session started
-# with isolate false always uses the folder itself.
+# isolation: how a copy is made: "auto", "overlay", "copy" or "git".
 isolation = "auto"
 
-# home_files: files or folders under your home, such as "~/.aws/config",
-# copied into each session's own home at the start of each turn, at the same
-# place. Every session has a home of its own, so it sees nothing else of
-# yours there. A folder's files go at any depth. A file the session has is
-# replaced when the original is newer. ~/.claude.json gives its MCP servers
-# only. Vendor sign-in files never go.
-home_files = []      # e.g. ["~/.aws/config"]
+home_files = []
 
-# Work agents ask other agents for. A request tree is the person's turns in one
-# session and every turn work asked for from them, at any depth, in whatever
-# session it ran. Each turn is in one tree, and the limits count by turn. A
-# limit reached refuses the request, or the reply an on would deliver, and
-# says which limit.
 [limits]
-max_depth = 2                # levels of asking below the person's turn
-max_jobs_per_turn = 10       # turns and reviews one turn may ask for, ons it registers included
-max_jobs_per_tree = 30       # turns and reviews one request tree may ask for in all, ons included
-max_cost_usd_per_tree = 0.0  # USD the turns of one request tree may cost before it gets no more; 0 is off
-max_delegated_at_once = 8    # turns agents started that one runner runs at once, 1 to 64; more wait.
-                             # Turns you send are not counted: they start at once.
+max_cost_usd_per_tree = 0.0  # USD one request tree may cost; 0 is off
 
-# What a turn's own token may call.
 [agent_api]
-apply = false        # apply a turn's changes to the person's folder, for a turn in its tree;
-                     # off by default: only the main token applies
+apply = false
 
-# A sandbox workspace's copy whose work is all applied or discarded is put away
-# by itself once the workspace has been quiet this long. A copy with work not
-# applied is never touched. The next turn makes a fresh copy. 0 is off.
+[context]
+history_budget = 0.4         # the share of the model's window a turn's history is kept within
+
 [workspaces]
-put_away_after_minutes = 30
+put_away_after_minutes = 30  # minutes a settled copy stays quiet before it is put away; 0 is off
 `
 
 // defaultAllow is the allow list of a person who changed nothing: "*" (every
@@ -111,27 +61,25 @@ put_away_after_minutes = 30
 var defaultAllow = []string{"*", "tool:*"}
 var defaultForbid = []string{"tool:subagent"}
 
-// Isolation values: where a new session's turns run.
+// Isolation values: how a runner makes a session's copy.
 const (
 	IsolationAuto    = "auto"
 	IsolationOverlay = "overlay"
 	IsolationCopy    = "copy"
 	IsolationGit     = "git"
-	IsolationNone    = "none"
+	// IsolationNone is retired: whether a turn runs in a copy is the
+	// session's mode, not this key. A stored "none" reads as auto
+	// (readRetiredValues); a new one is refused (Check).
+	IsolationNone = "none"
 )
 
 // The defaults, as the starter file writes them.
 const (
-	DefaultMaxDepth       = 2
-	DefaultMaxJobsPerTurn = 10
-	DefaultMaxJobsPerTree = 30
-	// DefaultMaxDelegatedAtOnce is how many delegated turns (turns agents
-	// started) one runner runs at once (his call, 2026-11-26: measured on a
-	// 10-core, 16 GB Mac, an agent process takes ~60 MB, so CPU and memory are
-	// not the limit). Turns the person sends are not counted.
-	DefaultMaxDelegatedAtOnce = 8
-	// MaxDelegatedAtOnce bounds the setting, as a runner's capacity is bounded.
-	MaxDelegatedAtOnce = 64
+	// DefaultHistoryBudget is AgentBus's own history budget: half of the
+	// lowest compaction point (Gemini CLI's 0.7) would be 0.35, Claude Code's
+	// 0.8 halved 0.4. 0.4 leaves a turn the other half of the window before
+	// any harness compacts (his call, 2026-11-26: start at 40%).
+	DefaultHistoryBudget = 0.40
 	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
 	// before its copy is put away (his call, 2026-11-26).
 	DefaultPutAwayAfterMinutes = 30
@@ -145,19 +93,22 @@ type Policy struct {
 	Allow      []string   `toml:"allow" json:"allow" doc:"Commands and tools agents may run without asking, for claude and codex alike: a command or tool:<name>. Absent in a PUT: default allow rules."`
 	Ask        []string   `toml:"ask" json:"ask" doc:"Commands and tools that wait for a person before an agent runs them, for claude and codex alike. The gateway holds a matching call and records it for a person; an \"always\" moves the entry to allow and continues the session so the agent can run it, \"once\" lets it run that continuation turn only, a refusal records the decision. Forbid wins over ask; ask wins over allow."`
 	Forbid     []string   `toml:"forbid" json:"forbid" doc:"Commands and tools agents may never run. The gateway refuses them."`
-	Isolation  string     `toml:"isolation" json:"isolation,omitempty" doc:"Where a new session's turns run: auto (copy on macOS; overlay on Linux where the runner can mount one, else copy), overlay, copy (a copy of its folder as it is now), git (a git worktree with the folder's uncommitted edits, in a repo) or none (the folder itself). On ext4, copy and the overlay's snapshot copy every byte: use xfs, btrfs, git or none for a big folder. Absent in a PUT: auto."`
+	Isolation  string     `toml:"isolation" json:"isolation,omitempty" doc:"How a runner makes a session's copy, for a session that runs in one: auto (copy on macOS; overlay on Linux where the runner can mount one, else copy), overlay, copy (a copy of its folder as it is now) or git (a git worktree with the folder's uncommitted edits, in a repo). Whether a session runs in a copy is its own mode, not this key. On ext4, copy and the overlay's snapshot copy every byte: use xfs, btrfs or git for a big folder. none is retired: a stored none reads as auto, and a new one is refused. Absent in a PUT: auto."`
 	HomeFiles  []string   `toml:"home_files" json:"home_files" doc:"Files or folders under the home folder, each starting with ~/, copied into each session's own home at the same place at the start of each turn, such as ~/.aws/config."`
 	Limits     Limits     `toml:"limits" json:"limits" doc:"The limits on work agents ask for."`
 	AgentAPI   AgentAPI   `toml:"agent_api" json:"agent_api" doc:"What a turn's own token may call."`
-	Workspaces Workspaces `toml:"workspaces" json:"workspaces" doc:"How AgentBus looks after sandbox workspaces' copies."`
+	Context    Context    `toml:"context" json:"context" doc:"What each turn's context holds."`
+	Workspaces Workspaces `toml:"workspaces" json:"workspaces" doc:"How AgentBus looks after the copies sessions run in."`
 
 	// where and fix say, in a turn's refusal, where the policy came from and
 	// what to do: set by the store that read it (Error).
 	where, fix string
+}
 
-	legacyTools     *bool
-	legacySubagents *bool
-	legacyEdit      *string
+// Context says what each turn's context holds ([context]). A pointer is a key
+// left out; once read from a store each is set.
+type Context struct {
+	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice. Absent in a PUT: 0.4."`
 }
 
 // AgentAPI says what a turn token may call ([agent_api]). A pointer is a key
@@ -168,20 +119,20 @@ type AgentAPI struct {
 	Apply *bool `toml:"apply" json:"apply" doc:"Apply a turn's changes to the person's folder, for a turn token in its own workspace or one its session made. Off by default: only the main token applies. Absent in a PUT: false."`
 }
 
-// Workspaces says how AgentBus looks after sandbox workspaces' copies
+// Workspaces says how AgentBus looks after the copies sessions run in
 // ([workspaces]). A pointer is a key left out; once read from a store each is
 // set.
 type Workspaces struct {
-	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a sandbox workspace whose work is all applied or discarded stays quiet before AgentBus puts its copy away by itself. A copy with work not applied is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
+	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself, in Copy and Sandbox alike. A copy with work not applied is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
 }
 
-// DelegatedAtOnce is how many delegated turns one runner runs at once
-// ([limits] max_delegated_at_once).
-func (p Policy) DelegatedAtOnce() int {
-	if v := p.Limits.MaxDelegatedAtOnce; v != nil {
+// HistoryBudget is the share of the model's window own replay keeps a turn's
+// history within ([context] history_budget).
+func (p Policy) HistoryBudget() float64 {
+	if v := p.Context.HistoryBudget; v != nil {
 		return *v
 	}
-	return DefaultMaxDelegatedAtOnce
+	return DefaultHistoryBudget
 }
 
 // PutAwayAfter is how long a settled workspace stays quiet before its copy is
@@ -195,13 +146,12 @@ func (p Policy) PutAwayAfter() (time.Duration, bool) {
 }
 
 // Limits are the caps on work agents ask for ([limits]). A pointer is a key
-// left out; once read from a store each is set.
+// left out; once read from a store each is set. The three count limits
+// (max_depth, max_jobs_per_turn, max_jobs_per_tree) retired in 0.6.11, and
+// max_delegated_at_once moved to each machine's row on control
+// (upgradeSteps).
 type Limits struct {
-	MaxDepth           *int     `toml:"max_depth" json:"max_depth,omitempty" doc:"Levels of asking below the person's turn. Absent in a PUT: 2."`
-	MaxJobsPerTurn     *int     `toml:"max_jobs_per_turn" json:"max_jobs_per_turn,omitempty" doc:"Turns and reviews one turn may ask for. An on the turn registers with POST /api/v0/ons counts as one. Absent in a PUT: 10."`
-	MaxJobsPerTree     *int     `toml:"max_jobs_per_tree" json:"max_jobs_per_tree,omitempty" doc:"Turns and reviews one request tree may ask for in all. An on a turn of the tree registers with POST /api/v0/ons counts as one. Absent in a PUT: 30."`
-	MaxDelegatedAtOnce *int     `toml:"max_delegated_at_once" json:"max_delegated_at_once,omitempty" doc:"Delegated turns one runner runs at once: turns an agent started, and the replies delivered into sessions agents started. More wait in the queue, oldest first. Turns the person sends, and replies delivered into the person's own sessions, are not counted and start at once. A change holds for the next turn a runner takes, with no restart. 1 to 64. Absent in a PUT: 8."`
-	MaxCostUSDPerTree  *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxCostUSDPerTree *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
 }
 
 // DefaultPolicy is the policy of a missing or empty file.
@@ -217,11 +167,7 @@ func (p *Policy) fill() {
 		p.Allow = append([]string(nil), defaultAllow...)
 	}
 	if p.Forbid == nil {
-		if !slices.Contains(p.Allow, "tool:subagent") {
-			p.Forbid = append([]string(nil), defaultForbid...)
-		} else {
-			p.Forbid = []string{}
-		}
+		p.Forbid = append([]string(nil), defaultForbid...)
 	}
 	if p.Ask == nil {
 		p.Ask = []string{}
@@ -229,6 +175,7 @@ func (p *Policy) fill() {
 	if p.HomeFiles == nil {
 		p.HomeFiles = []string{}
 	}
+	p.readRetiredValues()
 	if p.Isolation == "" {
 		p.Isolation = IsolationAuto
 	}
@@ -237,10 +184,6 @@ func (p *Policy) fill() {
 			*v = &d
 		}
 	}
-	setInt(&p.Limits.MaxDepth, DefaultMaxDepth)
-	setInt(&p.Limits.MaxJobsPerTurn, DefaultMaxJobsPerTurn)
-	setInt(&p.Limits.MaxJobsPerTree, DefaultMaxJobsPerTree)
-	setInt(&p.Limits.MaxDelegatedAtOnce, DefaultMaxDelegatedAtOnce)
 	setInt(&p.Workspaces.PutAwayAfterMinutes, DefaultPutAwayAfterMinutes)
 	if p.Limits.MaxCostUSDPerTree == nil {
 		off := 0.0
@@ -250,6 +193,22 @@ func (p *Policy) fill() {
 		off := false
 		p.AgentAPI.Apply = &off
 	}
+	if p.Context.HistoryBudget == nil {
+		b := DefaultHistoryBudget
+		p.Context.HistoryBudget = &b
+	}
+}
+
+// readRetiredValues reads a retired value of a key that stays as the value
+// that holds now: the one place a stored policy's old values are read. A
+// stored isolation "none" reads as auto, since whether a turn runs in a
+// copy is the session's mode (his rule, 2026-11-21). Every read of a stored
+// policy goes through fill, which calls this; a new "none" is refused by
+// Check, which a write runs before fill.
+func (p *Policy) readRetiredValues() {
+	if p.Isolation == IsolationNone {
+		p.Isolation = IsolationAuto
+	}
 }
 
 // Check refuses a value outside its range, in words that name the key. It
@@ -257,20 +216,14 @@ func (p *Policy) fill() {
 // that runs the turn (Resolve).
 func (p *Policy) Check() error {
 	switch p.Isolation {
-	case "", IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit, IsolationNone:
+	case "", IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit:
+	case IsolationNone:
+		return fmt.Errorf("isolation %q is retired: whether a session runs in a copy is its own mode; isolation must be %q, %q, %q or %q", IsolationNone, IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit)
 	default:
-		return fmt.Errorf("isolation must be %q, %q, %q, %q or %q", IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit, IsolationNone)
+		return fmt.Errorf("isolation must be %q, %q, %q or %q", IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit)
 	}
-	for _, l := range []struct {
-		name string
-		v    *int
-	}{{"max_depth", p.Limits.MaxDepth}, {"max_jobs_per_turn", p.Limits.MaxJobsPerTurn}, {"max_jobs_per_tree", p.Limits.MaxJobsPerTree}} {
-		if l.v != nil && *l.v < 0 {
-			return fmt.Errorf("[limits] %s must be 0 or more", l.name)
-		}
-	}
-	if v := p.Limits.MaxDelegatedAtOnce; v != nil && (*v < 1 || *v > MaxDelegatedAtOnce) {
-		return fmt.Errorf("[limits] max_delegated_at_once must be 1 to %d", MaxDelegatedAtOnce)
+	if b := p.Context.HistoryBudget; b != nil && (*b != *b || *b <= 0 || *b > 1) {
+		return errors.New("[context] history_budget must be above 0 and at most 1 (a share of the window, such as 0.4)")
 	}
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil && *v < 0 {
 		return errors.New("[workspaces] put_away_after_minutes must be 0 (off) or more")
@@ -341,8 +294,10 @@ func parsePolicy(b []byte) (Policy, error) {
 		return false
 	})
 	if len(extra) > 0 {
-		return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, isolation, home_files, [limits], [agent_api] and [workspaces] (see the README)", strconv.Quote(extra[0].String()))
+		return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, isolation, home_files, [limits], [agent_api], [context] and [workspaces]", strconv.Quote(extra[0].String()))
 	}
+	// A file is stored settings: its retired values read as what holds now.
+	p.readRetiredValues()
 	if err := p.Check(); err != nil {
 		return Policy{}, err
 	}
@@ -360,12 +315,7 @@ func (p Policy) over(base Policy) (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
-	res, err := applyOverlay(base, set)
-	if err != nil {
-		return Policy{}, err
-	}
-	res.applyLegacy(p.legacyTools, p.legacySubagents, p.legacyEdit)
-	return res, nil
+	return applyOverlay(base, set)
 }
 
 // setKeys are the keys p sets, by dotted name, read with the keys it leaves
@@ -447,49 +397,7 @@ func DecodePolicy(b []byte) (Policy, error) {
 		return Policy{}, err
 	}
 	p.fill()
-	p.applyLegacy(p.legacyTools, p.legacySubagents, p.legacyEdit)
 	return p, nil
-}
-
-func (p *Policy) applyLegacy(tools *bool, subagents *bool, edit *string) {
-	if tools != nil {
-		if *tools {
-			p.Allow = addRule(p.Allow, "tool:*")
-			p.Forbid = removeRule(p.Forbid, "tool:*")
-		} else {
-			// Tools off preserves whatever edit permission there was: if
-			// editing was allowed (its own rule, or under tool:*), it stays
-			// allowed after tool:* goes, so turning tools off with the legacy
-			// switch does not silently take edit away (the old default allowed
-			// it) nor silently grant it where it was not allowed. An explicit
-			// edit below still wins.
-			editWasAllowed := slices.Contains(p.Allow, "tool:edit") || slices.Contains(p.Allow, "tool:*")
-			p.Forbid = addRule(p.Forbid, "tool:*")
-			p.Allow = removeRule(p.Allow, "tool:*")
-			if edit == nil && editWasAllowed {
-				p.Allow = addRule(p.Allow, "tool:edit")
-			}
-		}
-	}
-	if subagents != nil {
-		if *subagents {
-			p.Allow = addRule(p.Allow, "tool:subagent")
-			p.Forbid = removeRule(p.Forbid, "tool:subagent")
-		} else {
-			p.Forbid = addRule(p.Forbid, "tool:subagent")
-			p.Allow = removeRule(p.Allow, "tool:subagent")
-		}
-	}
-	if edit != nil {
-		if *edit == "session" {
-			p.Allow = addRule(p.Allow, "tool:edit")
-			p.Ask = removeRule(p.Ask, "tool:edit")
-			p.Forbid = removeRule(p.Forbid, "tool:edit")
-		} else if *edit == "none" {
-			p.Ask = addRule(p.Ask, "tool:edit")
-			p.Allow = removeRule(p.Allow, "tool:edit")
-		}
-	}
 }
 
 // DecodePolicyChange reads a change of the policy sent as JSON, as PATCH
@@ -501,11 +409,9 @@ func DecodePolicyChange(b []byte) (Policy, error) {
 	if t := bytes.TrimLeft(b, " \t\r\n"); len(t) == 0 || t[0] != '{' {
 		return Policy{}, errors.New("the body must be one JSON object: the policy")
 	}
+	// A retired key, the old switches agent_api.tools, subagents and edit
+	// among them, is left out: it changes no other key (A15).
 	moved, err := withMoved(b)
-	if err != nil {
-		return Policy{}, err
-	}
-	legTools, legSubagents, legEdit, err := extractLegacySwitches(moved)
 	if err != nil {
 		return Policy{}, err
 	}
@@ -518,11 +424,11 @@ func DecodePolicyChange(b []byte) (Policy, error) {
 		switch {
 		case errors.As(err, &te) && te.Field != "":
 			return Policy{}, fmt.Errorf("%s has the wrong type: allow, ask, forbid and home_files are lists of strings; "+
-				"isolation is a string; the limits are numbers", te.Field)
+				"isolation is a string; the limits and history_budget are numbers", te.Field)
 		case errors.As(err, &se):
 			return Policy{}, errors.New("the body is not valid JSON")
 		case strings.HasPrefix(err.Error(), "json: unknown field "):
-			return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, isolation, home_files, limits, agent_api and workspaces",
+			return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, isolation, home_files, limits, agent_api, context and workspaces",
 				strings.TrimPrefix(err.Error(), "json: unknown field "))
 		}
 		return Policy{}, errors.New("the body must be one JSON object: the policy")
@@ -530,9 +436,6 @@ func DecodePolicyChange(b []byte) (Policy, error) {
 	if d.More() {
 		return Policy{}, errors.New("the body must be one JSON object: the policy")
 	}
-	p.legacyTools = legTools
-	p.legacySubagents = legSubagents
-	p.legacyEdit = legEdit
 	if err := p.Check(); err != nil {
 		return Policy{}, err
 	}
@@ -550,11 +453,10 @@ func FormatPolicy(p Policy) []byte {
 	p.fill()
 	values := map[string]any{
 		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid, "isolation": p.Isolation,
-		"home_files":       p.HomeFiles,
-		"limits.max_depth": *p.Limits.MaxDepth, "limits.max_jobs_per_turn": *p.Limits.MaxJobsPerTurn,
-		"limits.max_jobs_per_tree": *p.Limits.MaxJobsPerTree, "limits.max_cost_usd_per_tree": *p.Limits.MaxCostUSDPerTree,
-		"limits.max_delegated_at_once":      *p.Limits.MaxDelegatedAtOnce,
+		"home_files":                        p.HomeFiles,
+		"limits.max_cost_usd_per_tree":      *p.Limits.MaxCostUSDPerTree,
 		"agent_api.apply":                   *p.AgentAPI.Apply,
+		"context.history_budget":            *p.Context.HistoryBudget,
 		"workspaces.put_away_after_minutes": *p.Workspaces.PutAwayAfterMinutes,
 	}
 	var out bytes.Buffer

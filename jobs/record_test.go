@@ -212,7 +212,7 @@ func TestCloseLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close(); st.Close() })
-	rn, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, 2, queue.HashToken("tok"), nil)
+	rn, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken("tok"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -738,9 +738,10 @@ func TestOnAPIAuth(t *testing.T) {
 }
 
 // An on does not count as work asked for (0.6.8; the coordinator's gap of
-// 2026-11-27, whose ons used its whole tree budget). With max_jobs_per_tree =
-// 2, a turn that asked for one job registers ons freely and may still ask for
-// one more job; the next is refused.
+// 2026-11-27, whose ons used its whole tree budget), and since 0.6.11 no count
+// cap is left: a permissions.toml that still holds max_jobs_per_tree = 2 is
+// read with it left out, so a turn that asked for one job and registered ons
+// asks on, past the old cap.
 func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("[limits]\nmax_jobs_per_tree = 2\n"), 0o600); err != nil {
@@ -763,8 +764,8 @@ func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 	if code, out := askRaw(t, e, ptok, `{"agent":"claude","prompt":"quick"}`); code != 202 {
 		t.Fatalf("the second ask after four ons: %d %s, want it to start", code, out)
 	}
-	if code, out := askRaw(t, e, ptok, `{"agent":"claude","prompt":"quick"}`); code != 403 || !strings.Contains(out, "(Turns per request tree in Settings, Limits)") {
-		t.Fatalf("the third ask: %d %s, want the tree cap", code, out)
+	if code, out := askRaw(t, e, ptok, `{"agent":"claude","prompt":"quick"}`); code != 202 {
+		t.Fatalf("the third ask, past the retired tree cap: %d %s, want it to start", code, out)
 	}
 	release(dir, "parent")
 	release(dir, "child")
@@ -773,10 +774,11 @@ func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 // The coordinator's case (0.6.8, landing gap of 2026-11-27): a coordinator
 // asks a builder with ask_agent, and the builder asks for a review with
 // review_turn. The one on ask_agent registered over the builder's session
-// carries EVERY turn of it that ends to the coordinator: the builder's own
-// turn, then the builder's later turn that carries the review's result. No
-// on is registered by hand. Before, the coordinator heard only the builder's
-// first turn, and the review reached the builder alone.
+// carries the builder's work to the coordinator once, when it is done (0.6.11):
+// not the builder's own turn, which ended with the review out, but the later
+// turn that carries the review's result. No on is registered by hand. Before
+// 0.6.8, the coordinator heard only the builder's first turn, and the review
+// reached the builder alone.
 func TestReviewResultReachesWhoAskedForTheWork(t *testing.T) {
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\", \"review_turn\"]\n"), 0o600); err != nil {
@@ -797,18 +799,16 @@ func TestReviewResultReachesWhoAskedForTheWork(t *testing.T) {
 		t.Fatalf("review_turn from the builder: %d %s", code, out)
 	}
 	release(dir, "builder")
-	// The builder hears the review; then the coordinator hears both turns.
+	// The builder hears the review; then the coordinator hears the builder
+	// once, with the turn that read it.
 	intoBuilder := deliverUntil(t, e, builder, 1)
-	got := deliverUntil(t, e, coord.Session, 2)
-	from := map[string]bool{}
-	for _, tn := range got {
-		if tn.Origin == nil || tn.Origin.Session != builder {
-			t.Fatalf("a result in the coordinator's session not from the builder: %+v", tn.Origin)
-		}
-		from[tn.Origin.Turn] = true
+	got := deliverUntil(t, e, coord.Session, 1)
+	for range 10 {
+		time.Sleep(100 * time.Millisecond)
+		got = deliverUntil(t, e, coord.Session, 1)
 	}
-	if !from[intoBuilder[0].ID] {
-		t.Fatalf("the builder's turn that carries the review (%s) did not reach the coordinator: %v", intoBuilder[0].ID, from)
+	if len(got) != 1 || got[0].Origin == nil || got[0].Origin.Session != builder || got[0].Origin.Turn != intoBuilder[0].ID {
+		t.Fatalf("the coordinator heard %+v, want the builder's turn that carries the review (%s), once", got, intoBuilder[0].ID)
 	}
 	// One on delivers to the coordinator: the one ask_agent registered.
 	if ons := onWatches(t, e, token, coord.Session); !slices.Equal(ons, []string{builder}) {
@@ -940,30 +940,27 @@ func TestAskFanOutAndDeliver(t *testing.T) {
 func TestAskCaps(t *testing.T) {
 	e, dir := askEnv(t)
 	folder := t.TempDir()
-	// Depth: a chain root -> d1 -> d2, and d2's ask of d3 is refused at the depth
-	// cap. The chain shares one workspace and runs one at a time, so release each
-	// asker to let the next run and get its token.
+	// Depth: a chain root -> d1 -> d2, and d2's ask of d3 starts: the depth cap
+	// (2 by default until 0.6.11) is retired. The chain shares one workspace and
+	// runs one at a time, so release each asker to let the next run and get its
+	// token.
 	e.firstTurn(t, folder, "claude", "root", true)
 	ask(t, e, tokenOf(t, dir, "root"), `{"agent":"claude","prompt":"d1"}`)
 	release(dir, "root")
 	ask(t, e, tokenOf(t, dir, "d1"), `{"agent":"claude","prompt":"d2"}`)
 	release(dir, "d1")
 	code, out := askRaw(t, e, tokenOf(t, dir, "d2"), `{"agent":"claude","prompt":"d3"}`)
-	if code != 403 || !strings.Contains(out, "levels") || !strings.Contains(out, "(Depth in Settings, Limits)") {
-		t.Errorf("depth 3: %d %s", code, out)
+	if code != 202 {
+		t.Errorf("depth 3, past the retired depth cap: %d %s, want it to start", code, out)
 	}
 	release(dir, "d2")
-	// Per-turn cap: an asker's asks are counted when recorded, so a parked turn
-	// reaches the cap without any asked turn running. A fresh turn, so the depth
-	// chain's asks do not count against it.
+	// One turn past the old per-turn count of 10: every ask starts.
 	e.firstTurn(t, folder, "claude", "capper", true)
 	ctok := tokenOf(t, dir, "capper")
-	for i := 1; i <= settings.DefaultMaxJobsPerTurn; i++ {
-		ask(t, e, ctok, `{"agent":"claude","prompt":"quick"}`)
-	}
-	code, out = askRaw(t, e, ctok, `{"agent":"claude","prompt":"quick"}`)
-	if code != 403 || !strings.Contains(out, fmt.Sprint(settings.DefaultMaxJobsPerTurn)) {
-		t.Errorf("past the per-turn cap: %d %s", code, out)
+	for i := 1; i <= 11; i++ {
+		if code, out := askRaw(t, e, ctok, `{"agent":"claude","prompt":"quick"}`); code != 202 {
+			t.Fatalf("ask %d by one turn: %d %s, want it to start", i, code, out)
+		}
 	}
 	release(dir, "capper")
 
@@ -978,7 +975,8 @@ func TestAskCaps(t *testing.T) {
 
 // permissions.toml decides what a turn token may do, as the turn took it when
 // it started (O2.4): a cap changed in the file, or a broken file, applies from
-// the next turn and never reaches a running one, and a cost cap stops asking
+// the next turn and never reaches a running one; a count cap a file still
+// holds, retired in 0.6.11, binds nothing; and a cost cap stops asking
 // once the tree has spent it. Within its request tree a turn token always reads, lists
 // agents, starts, reviews, stops and renames: the switches 0.5.2 retired
 // still read, and change nothing. In a copy, a session of another tree in its
@@ -1000,13 +998,8 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 	ask(t, e, tok, `{"agent":"claude","prompt":"quick"}`)
 	ask(t, e, tok, `{"agent":"claude","prompt":"child"}`)
 	code, out := askRaw(t, e, tok, `{"agent":"claude","prompt":"quick"}`)
-	if code != 403 || !strings.Contains(out, "at most 2 turns or reviews") || !strings.Contains(out, "(Turns per request in Settings, Limits)") {
-		t.Fatalf("past max_jobs_per_turn = 2: %d %s", code, out)
-	}
-	// A cap raised while the turn runs reaches the next turn, not this one.
-	write("[limits]\nmax_jobs_per_turn = 3\n")
-	if code, out := askRaw(t, e, tok, `{"agent":"claude","prompt":"quick"}`); code != 403 || !strings.Contains(out, "at most 2 turns or reviews") {
-		t.Fatalf("a cap raised mid-turn reached the running turn: %d %s", code, out)
+	if code != 202 {
+		t.Fatalf("past the retired max_jobs_per_turn = 2: %d %s, want it to start", code, out)
 	}
 	// Phase 1 checks that need the asker's own live token: a broken file does
 	// not reach it either, and the routes that stay closed to a turn token
@@ -1285,12 +1278,13 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 
 // A delivery past a cap is refused, and the record says so (his rule,
 // 2026-11-28; Codex review t_58b5f94f2ace24d3, P1). A delivered turn is a turn
-// its on's maker asked for, so with one job per turn, the parent's two ons
-// over its own session, into two sessions of its own, deliver once: the
-// second is refused, and delivery.refused in that session says why.
+// its on's maker asked for, so it is held to the maker's tree's cap: with the
+// tree past its cost cap, the parent's two ons over its own session, into two
+// sessions of its own, deliver nothing, and delivery.refused in each says why.
+// (The count caps that refused it before 0.6.11 are retired.)
 func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("[limits]\nmax_jobs_per_turn = 1\nmax_jobs_per_tree = 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(perm, []byte("[limits]\nmax_cost_usd_per_tree = 0.25\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e, dir := askEnvWith(t, perm)
@@ -1323,6 +1317,11 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		}
 		into = append(into, sc.Session)
 	}
+	spent := 0.30
+	if _, _, err := e.store.Append(event.Event{ID: "evt_cost_parent", Kind: event.ModelResponded, Time: time.Now().UTC(),
+		Session: p.Session, Turn: p.Turn, Exchange: "x-cost", Status: 200, CostUSD: &spent}); err != nil {
+		t.Fatal(err)
+	}
 	release(dir, "parent")
 	waitEnded(t, e, p.Turn)
 	delivered := func(session string) []queue.Job {
@@ -1350,13 +1349,12 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 			why = out
 		}
 	}
-	if d := delivered(into[0]); len(d) != 1 || d[0].Links.Chain == nil || d[0].Links.Chain.By != p.Turn {
-		t.Fatalf("into the first session: %+v, want one delivery the parent asked for", d)
+	for _, s := range into {
+		if d := delivered(s); len(d) != 0 {
+			t.Fatalf("into %s: %+v, want none past the cost cap", s, d)
+		}
 	}
-	if d := delivered(into[1]); len(d) != 0 {
-		t.Fatalf("into the second session: %+v, want none", d)
-	}
-	if !strings.Contains(why, "(Turns per request in Settings, Limits)") || !strings.Contains(why, `"turn":"`+p.Turn+`"`) {
-		t.Fatalf("the refusal on the record: %q, want the per-turn cap and the parent's turn as the work", why)
+	if !strings.Contains(why, "(Cost per request tree in Settings, Limits)") || !strings.Contains(why, `"turn":"`+p.Turn+`"`) {
+		t.Fatalf("the refusal on the record: %q, want the cost cap and the parent's turn as the work", why)
 	}
 }

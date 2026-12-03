@@ -58,6 +58,24 @@ func (claude) Info() Info {
 		// Anthropic's API takes a key in x-api-key
 		// (docs.anthropic.com/en/api/overview, read 2026-11-13).
 		APIKey: &APIKey{Name: "anthropic", Label: "Anthropic API key", URL: "https://api.anthropic.com", Header: "X-Api-Key", Format: FormatAnthropic},
+		// Plan usage in reply headers: -7d-utilization (a fraction, 0..1),
+		// -7d-reset (Unix seconds) and -7d-status, seen on a stored token
+		// (2026-11-14, measured on live replies) and on claude 2.1.333's own
+		// login through our gateway (2026-12-02, a live check of Copy and
+		// Sandbox turns). The 5h names are read the same
+		// way; no reply has carried them yet. The account is the
+		// organisation and the email `claude auth status` prints as JSON
+		// (orgId, email; claude 2.1.333, 2026-12-03, key names only read):
+		// both, since on a team plan two people share the organisation.
+		Plan: &Plan{
+			Windows: []PlanWindow{
+				{Name: "5h", Used: "Anthropic-Ratelimit-Unified-5h-Utilization", Reset: "Anthropic-Ratelimit-Unified-5h-Reset",
+					Status: "Anthropic-Ratelimit-Unified-5h-Status", Minutes: 5 * 60, Scale: 100},
+				{Name: "7d", Used: "Anthropic-Ratelimit-Unified-7d-Utilization", Reset: "Anthropic-Ratelimit-Unified-7d-Reset",
+					Status: "Anthropic-Ratelimit-Unified-7d-Status", Minutes: 7 * 24 * 60, Scale: 100},
+			},
+			Account: []string{"orgId", "email"},
+		},
 	}
 }
 

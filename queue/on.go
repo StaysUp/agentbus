@@ -99,6 +99,9 @@ type On struct {
 	// Filter, on an on over a session (watchon.go), names the session whose
 	// turns it watches; Subject is then empty. Zero on an on over one turn.
 	Filter OnFilter `json:"filter"`
+	// Report, on an on over a session, is when it delivers: OnReportDone or
+	// OnReportEvery (watchon.go). Empty on an on over one turn.
+	Report string `json:"report,omitempty"`
 }
 
 // RegisterOn stores a one-shot on over one turn (or one command) and returns
@@ -191,27 +194,30 @@ func onByKey(tx *sql.Tx, team, key string) (On, error) {
 	o := On{Team: team}
 	var mk string
 	var act string
-	var filter string
-	switch err := tx.QueryRow(`SELECT id, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, '') FROM ons
+	var filter, report string
+	switch err := tx.QueryRow(`SELECT id, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons
 		WHERE team = ?1 AND (idem_key = ?2 OR id = (SELECT on_id FROM on_keys WHERE team = ?1 AND key = ?2)) ORDER BY idem_key = ?2 DESC LIMIT 1`,
-		team, key).Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter); {
+		team, key).Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); {
 	case errors.Is(err, sql.ErrNoRows):
 		return On{}, ErrNotFound
 	case err != nil:
 		return On{}, fmt.Errorf("queue: read on: %w", err)
 	}
-	if err := readOn(&o, mk, act, filter); err != nil {
+	if err := readOn(&o, mk, act, filter, report); err != nil {
 		return On{}, err
 	}
 	return o, nil
 }
 
-// readOn fills o's maker, action and filter from their stored JSON.
-func readOn(o *On, maker, action, filter string) error {
+// readOn fills o's maker, action, filter and report from their stored
+// columns. An on over a session stored with no report (made before 0.6.11)
+// reports every turn, as it did when it was made (storedReport).
+func readOn(o *On, maker, action, filter, report string) error {
 	if filter != "" {
 		if err := json.Unmarshal([]byte(filter), &o.Filter); err != nil {
 			return fmt.Errorf("queue: read on: %w", err)
 		}
+		o.Report = storedReport(report)
 	}
 	if err := json.Unmarshal([]byte(maker), &o.Maker); err != nil {
 		return fmt.Errorf("queue: read on: %w", err)
@@ -227,15 +233,15 @@ func readOn(o *On, maker, action, filter string) error {
 // GetOn reads an on by id, off or not; ErrNotFound if none.
 func (q *Queue) GetOn(team, id string) (On, error) {
 	o := On{ID: id, Team: team}
-	var mk, act, filter string
-	switch err := q.db.QueryRow(`SELECT event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, '') FROM ons WHERE id = ? AND team = ?`,
-		id, team).Scan(&o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter); {
+	var mk, act, filter, report string
+	switch err := q.db.QueryRow(`SELECT event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons WHERE id = ? AND team = ?`,
+		id, team).Scan(&o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); {
 	case errors.Is(err, sql.ErrNoRows):
 		return On{}, ErrNotFound
 	case err != nil:
 		return On{}, fmt.Errorf("queue: read on: %w", err)
 	}
-	if err := readOn(&o, mk, act, filter); err != nil {
+	if err := readOn(&o, mk, act, filter, report); err != nil {
 		return On{}, err
 	}
 	return o, nil
@@ -274,7 +280,7 @@ func (q *Queue) RemoveOn(team, id string) error {
 
 // ListOns returns the team's live (not off) ons, oldest first.
 func (q *Queue) ListOns(team string) ([]On, error) {
-	rows, err := q.db.Query(`SELECT id, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, '') FROM ons
+	rows, err := q.db.Query(`SELECT id, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons
 		WHERE team = ? AND off IS NULL ORDER BY created, id`, team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ons: %w", err)
@@ -283,11 +289,11 @@ func (q *Queue) ListOns(team string) ([]On, error) {
 	var out []On
 	for rows.Next() {
 		o := On{Team: team}
-		var mk, act, filter string
-		if err := rows.Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter); err != nil {
+		var mk, act, filter, report string
+		if err := rows.Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); err != nil {
 			return nil, fmt.Errorf("queue: list ons: %w", err)
 		}
-		if err := readOn(&o, mk, act, filter); err != nil {
+		if err := readOn(&o, mk, act, filter, report); err != nil {
 			return nil, err
 		}
 		out = append(out, o)
@@ -397,7 +403,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		if err != nil {
 			return n, err
 		}
-		did, why, err := q.deliverResult(team, p.id, p.session, mk.Turn, j, to, name, agent, budget)
+		did, why, err := q.deliverResult(team, p.id, p.session, mk.Turn, j, to, name, agent, budget, nil)
 		if errors.Is(err, ErrFull) {
 			return n, nil // the queue is full: try again later, the on is still live
 		}

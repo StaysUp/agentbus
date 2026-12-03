@@ -11,10 +11,9 @@ import (
 //   - folders: a folder job of the runner's machine (folderKinds), in one of
 //     its FolderCapacity places, so an apply never waits behind turns;
 //   - delegated: a turn an agent started, or a reply delivered into a session
-//     an agent started (delegatedJob). At most the settings' limit run on one
-//     runner at once ([limits] max_delegated_at_once, read at every take, so a
-//     change holds with no restart), and never more than the runner's own
-//     capacity; the rest wait, oldest first;
+//     an agent started (delegatedJob). At most the machine's turns at once run
+//     on its runner (atonce.go, read at every take, so a change holds with no
+//     restart); the rest wait, oldest first;
 //   - interactive: everything else that is not a folder job: the turns the
 //     person sends, replies delivered into the person's own sessions, and the
 //     lane jobs (discard, update, close, put-away). Not counted: they start at
@@ -82,50 +81,25 @@ func (q *Queue) JobDelegated(team, id string) (bool, error) {
 	return d, err
 }
 
-// DelegatedSetting reads how many delegated turns one runner runs at once, as
-// the settings say now.
-type DelegatedSetting func() int
-
-// ReadDelegatedWith sets how the queue reads the delegated limit, at every
-// take. Set it before the queue is used. Without it the limit is
-// DefaultDelegatedAtOnce.
-func (q *Queue) ReadDelegatedWith(r DelegatedSetting) { q.delegatedAtOnce = r }
-
-// DefaultDelegatedAtOnce is the limit of a queue given no settings reader:
-// settings.DefaultMaxDelegatedAtOnce, which the queue does not import (the
-// package rule keeps connector, which uses the queue's types, off settings).
-// TestDefaultDelegatedIsTheSettings holds the two equal.
-const DefaultDelegatedAtOnce = 8
-
-// DelegatedAtOnce is the delegated limit as the settings say now.
-func (q *Queue) DelegatedAtOnce() int {
-	if q.delegatedAtOnce == nil {
-		return DefaultDelegatedAtOnce
-	}
-	return q.delegatedAtOnce()
-}
-
-// laneOf is Take's filter of the jobs of lane l, and how many places the
-// runner has in it: its capacity of folder jobs, of delegated turns (the
-// settings' limit, and never more than the runner's capacity), or -1 for no
-// count.
-func (q *Queue) laneOf(l Lane, capacity int) (kinds string, places int) {
+// laneFilter is Take's filter of the jobs of lane l, and how many places the
+// runner has in it: its capacity of folder jobs, its machine's turns at once
+// for delegated turns (atOnce, atonce.go), or -1 for no count.
+func laneFilter(l Lane, atOnce int) (kinds string, places int) {
 	switch l {
 	case LaneFolders:
 		return `j.kind IN ` + folderKinds, FolderCapacity
 	case LaneDelegated:
-		return `j.kind NOT IN ` + folderKinds + ` AND ` + delegatedJob("j"), min(capacity, q.DelegatedAtOnce())
+		return `j.kind NOT IN ` + folderKinds + ` AND ` + delegatedJob("j"), atOnce
 	default:
 		return `j.kind NOT IN ` + folderKinds + ` AND NOT ` + delegatedJob("j"), -1
 	}
 }
 
 // DelegatedCount is how the delegated lane stands now, for a screen: the
-// limit, the delegated turns each runner has taken or runs, and those waiting
-// for a place.
+// delegated turns each runner has taken or runs, and those waiting for a
+// place. Each machine's limit is its own (Runner.Capacity).
 type DelegatedCount struct {
-	AtOnce int
-	Busy   map[string]int // by runner id
+	Busy map[string]int // by runner id
 	// Waiting: delegated turns queued and due whose workspace's lane is free,
 	// so a place is all they wait for. A turn waiting for an earlier job of
 	// its own workspace is not counted.
@@ -139,7 +113,7 @@ type DelegatedCount struct {
 
 // Delegated reads the delegated lane of team.
 func (q *Queue) Delegated(team string) (DelegatedCount, error) {
-	c := DelegatedCount{AtOnce: q.DelegatedAtOnce(), Busy: map[string]int{}, WaitingFor: map[string]int{}}
+	c := DelegatedCount{Busy: map[string]int{}, WaitingFor: map[string]int{}}
 	rows, err := q.db.Query(`SELECT a.runner, COUNT(*) FROM attempts a JOIN jobs j ON j.id = a.job
 		WHERE j.team = ? AND a.state IN ('taken','running') AND `+delegatedJob("j")+` GROUP BY a.runner`, team)
 	if err != nil {

@@ -28,7 +28,8 @@ type Harness struct {
 	Disabled bool   `json:"disabled,omitempty" doc:"True when no agent can be saved on it yet, as for a planned harness. It is not probed."`
 	Found    bool   `json:"found" doc:"The binary is on the PATH of a runner seen in the last minute."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version, on the first runner that found it (the newest seen). Absent when not found or not shaped like a version."`
-	SignedIn *bool  `json:"signed_in,omitempty" doc:"From the harness's own offline status command, on the same runner. Absent when it gave no clear answer."`
+	SignedIn *bool  `json:"signed_in,omitempty" doc:"Login on the same runner as a yes or no: true for yes, false for no, absent for unknown. Kept beside login through 0.6.x; it goes in 0.7.0."`
+	Login    string `json:"login,omitempty" doc:"yes, no or unknown, on the same runner: runners[] says each runner's, with since and reason. Absent when not found."`
 	// Runners: what each runner reported of it.
 	Runners []RunnerHarness `json:"runners" doc:"What each runner seen in the last minute reported of this harness, newest seen first. Empty when none did."`
 	// Access lists every kind of access, in the order a form shows them.
@@ -52,7 +53,8 @@ type RunnerHarness struct {
 	Name     string `json:"name" doc:"The runner's name."`
 	Found    bool   `json:"found" doc:"The binary is on that runner's PATH."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version there."`
-	SignedIn *bool  `json:"signed_in,omitempty" doc:"From the harness's own offline status command there."`
+	SignedIn *bool  `json:"signed_in,omitempty" doc:"Login as a yes or no: true for yes, false for no, absent for unknown. Kept beside login through 0.6.x; it goes in 0.7.0."`
+	LoginReading
 }
 
 // HarnessList is the answer to GET /api/v0/harnesses.
@@ -73,15 +75,17 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 	for _, h := range harness.All() {
 		info := h.Info()
 		ag := Harness{Name: info.Name, Label: info.Label, Access: accessOptions(info), Runners: []RunnerHarness{}}
+		now := a.cfg.Now()
 		for _, rn := range runners {
-			for _, rep := range rn.Caps.Harnesses {
-				if rep.Name != info.Name {
+			for _, row := range rn.Caps.CLIs {
+				if row.Name != info.Name {
 					continue
 				}
-				ag.Runners = append(ag.Runners, RunnerHarness{Runner: rn.ID, Name: rn.Name, Found: rep.Found,
-					Version: rep.Version, SignedIn: rep.SignedIn})
-				if rep.Found && !ag.Found {
-					ag.Found, ag.Version, ag.SignedIn = true, rep.Version, rep.SignedIn
+				rd, signedIn := loginReading(rn.ReadCLI(row.Name, now))
+				ag.Runners = append(ag.Runners, RunnerHarness{Runner: rn.ID, Name: rn.Name, Found: row.Installed,
+					Version: row.Version, SignedIn: signedIn, LoginReading: rd})
+				if row.Installed && !ag.Found {
+					ag.Found, ag.Version, ag.SignedIn, ag.Login = true, row.Version, signedIn, rd.Login
 				}
 			}
 		}
@@ -98,8 +102,9 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 }
 
 // reportedRunners are the runners seen within queue.RunnerFresh that have
-// reported their harnesses, newest seen first. While a runner so seen has
-// not reported yet, it waits for that report, up to HarnessReportWait.
+// reported their CLIs, newest seen first. While a runner so seen has not
+// reported yet, it waits for that report, up to HarnessReportWait; a runner
+// of an older protocol, which never will, is not waited for.
 func (a *API) reportedRunners(ctx context.Context) ([]queue.Runner, error) {
 	if a.cfg.Queue == nil {
 		return nil, nil
@@ -117,8 +122,8 @@ func (a *API) reportedRunners(ctx context.Context) ([]queue.Runner, error) {
 			if now.Sub(rn.Seen) > queue.RunnerFresh {
 				continue
 			}
-			if rn.Caps == nil || rn.Caps.Harnesses == nil {
-				waiting = true
+			if rn.Reported.IsZero() || rn.Caps == nil {
+				waiting = waiting || rn.Protocol == 0
 				continue
 			}
 			out = append(out, rn)

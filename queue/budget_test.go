@@ -103,7 +103,7 @@ func TestWatchHeldToTheCostCap(t *testing.T) {
 	q.ReadCostWith(costs(map[string]float64{child.Turn: 0.30}))
 	mk := Maker{Session: string(child.Session), Turn: child.Turn}
 	read, last := endedRecord(t, q)
-	on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_cost", "", mk, &lim, last())
+	on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_cost", "", "", mk, &lim, last())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/redact"
 )
 
 const callsSchema = `
@@ -56,7 +57,19 @@ type pieceRef struct {
 
 // KeepCall stores a call's top-level fields and piece list, and each piece
 // not stored yet. A second call with the same exchange is ignored.
+//
+// Every credential this process handled is hidden in what is kept, as in
+// events (redact.Known): in every string of the pieces and the top fields,
+// keys included, and in each piece's label. A request carries the
+// conversation, whose tool output can quote one. A piece is named by its
+// bytes as kept.
 func (s *Store) KeepCall(c body.Call) error {
+	c.Pieces = append([]body.Piece(nil), c.Pieces...)
+	for i := range c.Pieces {
+		c.Pieces[i].JSON, _ = redact.Known.HideJSON(c.Pieces[i].JSON, nil)
+		c.Pieces[i].Label = redact.Known.Hide(c.Pieces[i].Label)
+	}
+	c.Top, _ = redact.Known.HideJSON(c.Top, nil)
 	refs := make([]pieceRef, len(c.Pieces))
 	for i, p := range c.Pieces {
 		refs[i] = pieceRef{Hash: p.Hash(), Kind: p.Kind, Label: p.Label}
@@ -100,7 +113,12 @@ func (s *Store) KeepCall(c body.Call) error {
 
 // KeepReply stores a call's rebuilt reply: the message as one piece, and the
 // row naming it. A second reply for the same exchange is ignored.
+//
+// Every credential this process handled is hidden in it and its stop word, as
+// in KeepCall.
 func (s *Store) KeepReply(r body.Reply) error {
+	r.Message, _ = redact.Known.HideJSON(r.Message, nil)
+	r.Stop = redact.Known.Hide(r.Stop)
 	p := body.Piece{Kind: body.Message, Label: "assistant", JSON: r.Message}
 	h := p.Hash()
 	s.mu.Lock()
@@ -159,7 +177,7 @@ type CallContext struct {
 	// StopReason and Reply: the reply the adapter rebuilt, when one is kept.
 	StopReason string          `json:"stop_reason,omitempty" doc:"The vendor's stop reason of the kept reply."`
 	Reply      *Piece          `json:"reply,omitempty" doc:"The model's reply as the harness sends it back next, rebuilt from the stream. Anthropic: the assistant message, every block in full, thinking signatures included. OpenAI (codex): the list of response.completed's output items, each as the vendor sent it, encrypted reasoning included. Absent when none is kept: a reply that failed, was cut off, or came from an adapter that does not rebuild replies."`
-	Request    json.RawMessage `json:"request" doc:"Every other top-level field of the request, such as model and max_tokens, in the request's order, values unchanged."`
+	Request    json.RawMessage `json:"request" doc:"Every other top-level field of the request, such as model and max_tokens, in the request's order, values unchanged except that each credential AgentBus handled is replaced by [hidden]."`
 	Pieces     []Piece         `json:"pieces" doc:"The pieces in the request's order."`
 }
 
@@ -168,9 +186,9 @@ type Piece struct {
 	Kind         string          `json:"kind" doc:"system, tool, message (Anthropic), instructions, tool, input_item (OpenAI Responses)."`
 	Label        string          `json:"label,omitempty" doc:"A tool's name, a message's role, an input item's role or type, a system block's type."`
 	Hash         string          `json:"hash" doc:"The SHA-256 of the piece's bytes, in hex. The same piece in two calls has one hash and is stored once."`
-	Size         int             `json:"size" doc:"The piece's length in bytes, as the request carried it."`
+	Size         int             `json:"size" doc:"The piece's length in bytes, as kept."`
 	ApproxTokens int             `json:"approx_tokens" doc:"A rough token count: size / 2.66, measured on one Claude Code request; off by up to 15%. Not the vendor's tokenizer."`
-	JSON         json.RawMessage `json:"json,omitempty" doc:"The piece, byte for byte as the request carried it: not re-encoded, not compacted, not escaped, so its SHA-256 is hash and its length is size. Read it as raw text to check that. Absent with full=false."`
+	JSON         json.RawMessage `json:"json,omitempty" doc:"The piece, byte for byte as the request carried it, except that each credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden]: not re-encoded, not compacted, not escaped, so its SHA-256 is hash and its length is size. Read it as raw text to check that. Absent with full=false."`
 }
 
 // CallContext reads a stored call. found is false when no request body is

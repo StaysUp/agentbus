@@ -145,10 +145,10 @@ func RulesOf(s Store, v Version) (p Policy, found bool, err error) {
 // server sent it: a policy or instructions it refuses are an *Error.
 func FromRunner(rs RunnerSettings) (Snapshot, error) {
 	p := rs.Permissions
+	p.fill() // first: a retired value an older server sends reads as the one that holds now
 	if err := p.Check(); err != nil {
 		return Snapshot{}, &Error{Setting: "permissions", Where: remoteWhere, Why: "the server sent a policy this runner refuses: " + err.Error(), Fix: remoteFix}
 	}
-	p.fill()
 	p.where, p.fix = folderWhere, folderFix
 	if err := CheckInstructions([]byte(rs.Instructions)); err != nil {
 		return Snapshot{}, &Error{Setting: "instructions", Where: remoteWhere, Why: "the server sent instructions this runner refuses: " + err.Error(), Fix: remoteFix}

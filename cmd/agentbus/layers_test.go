@@ -104,6 +104,11 @@ func TestPackageLayers(t *testing.T) {
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids"}, jobSide...)},
 		{controlSide, []string{"wall"}},
+		// redact, the one redactor of secrets in text, uses nothing of the
+		// module, so every package may use it.
+		{[]string{"redact"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
+			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools"}, jobSide...)},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)

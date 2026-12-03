@@ -223,12 +223,12 @@ func TestEnrollCapabilities(t *testing.T) {
 		t.Fatalf("bad label at enroll: %d", code)
 	}
 	e := enroll(t, srv, 1)
-	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1, Capabilities: bad}, nil); code != 400 {
+	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Generation: 1, Capacity: 1, Capabilities: bad}, nil); code != 400 {
 		t.Fatalf("bad capabilities on a heartbeat: %d", code)
 	}
 	var rn queue.Runner
 	good := &queue.Capabilities{OS: "linux", Arch: "arm64", Connector: testConnector}
-	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1, Capabilities: good}, &rn); code != 200 ||
+	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Generation: 1, Capacity: 1, Capabilities: good}, &rn); code != 200 ||
 		rn.Caps == nil || rn.Caps.Arch != "arm64" {
 		t.Fatalf("heartbeat: %d %+v", code, rn.Caps)
 	}
@@ -246,14 +246,20 @@ func TestSessionRoutes(t *testing.T) {
 		t.Fatalf("removed as another runner: %d", got)
 	}
 	var rn queue.Runner
-	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 5}, &rn); got != 200 || rn.Capacity != 5 {
+	// A beat's capacity is ignored since 0.6.11: the row's turns at once
+	// stays as it was.
+	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion}, &rn); got != 200 {
 		t.Fatalf("idle heartbeat: %d %+v", got, rn)
 	}
-	if got := send(t, srv, b.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1}, &rn); got != 200 || rn.ID != b.Runner.ID {
+	before := rn.Capacity
+	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 5}, &rn); got != 200 || rn.Capacity != before {
+		t.Fatalf("a heartbeat with capacity 5: %d %+v, want the row's %d", got, rn, before)
+	}
+	if got := send(t, srv, b.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 1}, &rn); got != 200 || rn.ID != b.Runner.ID {
 		t.Fatalf("b's heartbeat: %d %+v", got, rn)
 	}
-	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 0}, nil); got != 400 {
-		t.Fatalf("capacity 0: %d", got)
+	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 65}, nil); got != 400 {
+		t.Fatalf("capacity 65: %d", got)
 	}
 }
 
@@ -316,7 +322,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := 0.25
-	if _, _, err := db.SetCompaction(settings.Compaction{Budget: &b}, settings.Any); err != nil {
+	if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &b}}, settings.Any); err != nil {
 		t.Fatal(err)
 	}
 	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: db})

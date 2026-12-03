@@ -1,0 +1,182 @@
+# Releases agentbus. RELEASING.md says how to make one.
+#
+# One rule: the job that holds a token runs no code, neither the
+# repository's nor anything another job made. It only uploads files.
+#
+# A v* tag push: `tag` checks the tag, `gate` runs the full gate (ci.yml, the
+# same jobs as on main), and `build` builds everything the release publishes,
+# with no secret: the cockpit, the tools bundles, goreleaser with
+# --skip=publish, and tools/release-files.sh, which gathers the files. Then
+# `publish`, with the tokens and no checkout, creates the GitHub release from
+# those files with gh and puts the formula in staysup/homebrew-tap with gh api.
+#
+# Run it by hand (workflow_dispatch) for a dry run: `build` makes a snapshot
+# of the chosen branch and uploads what a release would publish. Nothing is
+# published and no secret is read.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  # goreleaser, fetched as its release asset and checked against this sum
+  # (from its checksums.txt, 2026-12-02), not by an action that trusts a
+  # checksums.txt fetched beside the asset.
+  GORELEASER_VERSION: v2.20.3
+  GORELEASER_SHA256: a36d5d7d07a5e538e052cef2a9f93f1cd4af493cf5a3712b9177c1ebe360f0e7
+
+jobs:
+  tag:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      snapshot: ${{ steps.tag.outputs.snapshot }}
+    steps:
+      # actions/checkout v7.0.1. The full history: the check reads main, a
+      # snapshot reads the last tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A snapshot is versioned after the last tag, and packs that tag's cockpit.
+      - name: Check the tag
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = push ]; then
+            sh tools/release-check-tag.sh "$TAG"
+            printf 'tag=%s\nsnapshot=false\n' "$TAG" >>"$GITHUB_OUTPUT"
+          else
+            printf 'tag=%s\nsnapshot=true\n' "$(git describe --tags --abbrev=0)" >>"$GITHUB_OUTPUT"
+          fi
+
+  gate:
+    if: github.event_name == 'push'
+    needs: tag
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci.yml
+
+  # Everything that runs code runs here, with no secret and read access only:
+  # the cockpit's npm install scripts, the tools' containers, goreleaser.
+  build:
+    name: Build
+    needs: tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      # actions/checkout v7.0.1. The full history and tags: goreleaser reads
+      # the previous tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/release-prep
+        with:
+          tag: ${{ needs.tag.outputs.tag }}
+
+      - name: Get goreleaser
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/goreleaser.tar.gz" \
+            "https://github.com/goreleaser/goreleaser/releases/download/$GORELEASER_VERSION/goreleaser_Linux_x86_64.tar.gz"
+          echo "$GORELEASER_SHA256  $RUNNER_TEMP/goreleaser.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/goreleaser"
+          tar -xzf "$RUNNER_TEMP/goreleaser.tar.gz" -C "$RUNNER_TEMP/goreleaser" goreleaser
+
+      # GORELEASER_CURRENT_TAG names the pushed tag, so another tag on the
+      # same commit is never the version.
+      - name: goreleaser, publishing nothing
+        env:
+          GORELEASER_CURRENT_TAG: ${{ needs.tag.outputs.tag }}
+          SNAPSHOT: ${{ needs.tag.outputs.snapshot }}
+        run: |
+          if [ "$SNAPSHOT" = true ]; then set -- --snapshot; else set --; fi
+          "$RUNNER_TEMP/goreleaser/goreleaser" release "$@" --clean --skip=before,publish
+
+      - name: Gather what the release publishes
+        env:
+          TAG: ${{ needs.tag.outputs.tag }}
+          SNAPSHOT: ${{ needs.tag.outputs.snapshot }}
+        run: |
+          notes="release-notes/$TAG.md"
+          if [ "$SNAPSHOT" = true ]; then
+            notes="$RUNNER_TEMP/snapshot-notes.md"
+            printf 'Snapshot of %s, after %s. Not a release.\n' "$(git rev-parse HEAD)" "$TAG" >"$notes"
+          fi
+          sh tools/release-files.sh dist build/tools-source "$notes" "$RUNNER_TEMP/release"
+          ls -l "$RUNNER_TEMP/release" "$RUNNER_TEMP/release/release"
+
+      # actions/upload-artifact v7.0.2. Kept 7 days, so a failed publish can
+      # be run again (RELEASING.md).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          retention-days: 7
+          if-no-files-found: error
+
+  # Holds the tokens. No checkout and no tool of ours: it reads the build
+  # job's files as data and uploads them with gh, which the runner image has.
+  publish:
+    name: Publish ${{ needs.tag.outputs.tag }}
+    if: github.event_name == 'push'
+    needs: [tag, gate, build]
+    runs-on: ubuntu-24.04
+    # The tap token is a secret of this environment (RELEASING.md).
+    environment: release
+    permissions:
+      # Creates the release and uploads its assets.
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    steps:
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+
+      - name: Check the files
+        working-directory: ${{ runner.temp }}/release/release
+        run: |
+          sha256sum -c --quiet --strict checksums.txt
+          test "$(find . -type f | wc -l)" -eq "$(($(wc -l <checksums.txt) + 1))"
+
+      # gh uploads the assets to a draft and publishes it when all are in.
+      - name: GitHub release
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.tag.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: gh release create "$TAG" --repo "$REPO" --verify-tag --title "$TAG" --notes-file notes.md release/*
+
+      # Writes the tap as it stands: an older tag's run, approved after a newer
+      # release, would put the older formula back (RELEASING.md).
+      - name: Homebrew formula
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+          TAG: ${{ needs.tag.outputs.tag }}
+        run: |
+          path=repos/staysup/homebrew-tap/contents/Formula/agentbus.rb
+          sha=$(gh api "$path" --jq .sha)
+          gh api -X PUT "$path" \
+            -f message="Brew formula update for agentbus version $TAG" \
+            -f content="$(base64 -w0 agentbus.rb)" \
+            -f sha="$sha" \
+            -f 'committer[name]=goreleaserbot' \
+            -f 'committer[email]=bot@goreleaser.com' >/dev/null

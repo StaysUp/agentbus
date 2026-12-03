@@ -22,9 +22,15 @@ type Capabilities struct {
 	Arch string `json:"arch,omitempty"`
 	// Isolation: the isolation backends the runner can use.
 	Isolation []string `json:"isolation,omitempty"`
-	// Harnesses: each harness's program on the runner's machine. Nil until
-	// the runner's first probe has ended.
-	Harnesses []harness.Report `json:"harnesses,omitempty"`
+	// CLIs: one row per registry CLI (and, from 0.7.1, per custom agent,
+	// named CUSTOM_ and its name): installed, its version, and whether it is
+	// logged in. Nil until the runner's first probe has ended. Protocol 9
+	// renamed harnesses to clis; a runner of 8 is refused before its body is
+	// read (jobs.ProtocolVersion), so no old key is kept.
+	CLIs []harness.Report `json:"clis,omitempty"`
+	// Inventory is what the runner can run at once, per class (report.go).
+	// Absent from a runner's enroll, before its first report.
+	Inventory *Inventory `json:"inventory,omitempty"`
 	// Connector: the id of the runner's machine (con_ and 16 hex digits), the
 	// id of the folders it holds. A job that names it goes to this runner
 	// only. Folders are those folders, at most MaxFolders. compat 0.6: drop
@@ -121,7 +127,7 @@ func (c Capabilities) Check() string {
 	if c.Role != "" {
 		return "agentbus connector was retired in 0.5: run agentbus runner on the folder's machine, with the same data folder"
 	}
-	if len(c.Folders) > MaxFolders || len(c.Harnesses) > 64 || len(c.Isolation) > 16 || len(c.OS) > 32 || len(c.Arch) > 32 {
+	if len(c.Folders) > MaxFolders || len(c.CLIs) > 64 || len(c.Isolation) > 16 || len(c.OS) > 32 || len(c.Arch) > 32 {
 		return "capabilities lists too much"
 	}
 	if len(c.Folders) > 0 && mid == "" {
@@ -132,10 +138,11 @@ func (c Capabilities) Check() string {
 			return "each folder needs ref fld_ and 16 hex digits, and a name of at most 255 bytes"
 		}
 	}
-	for _, h := range c.Harnesses {
-		if len(h.Name) > 64 || len(h.Version) > 64 {
-			return "a harness's name and version are at most 64 bytes"
-		}
+	if msg := checkCLIs(c.CLIs); msg != "" {
+		return msg
+	}
+	if msg := c.Inventory.check(); msg != "" {
+		return msg
 	}
 	for _, b := range c.Isolation {
 		if len(b) > 32 {
@@ -168,11 +175,11 @@ const RunnerFresh = time.Minute
 // to the session's runner whatever it reports.
 const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team))
 	OR COALESCE(json_extract(j.spec, '$.agent'), '') = ''
-	OR json_extract(r.caps, '$.harnesses') IS NULL
-	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.harnesses') h
-		WHERE json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.found'))
-	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.harnesses') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL
-		AND json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.found')
+	OR json_extract(r.caps, '$.clis') IS NULL
+	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.clis') h
+		WHERE json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed'))
+	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.clis') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL
+		AND json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed')
 		AND (COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = '' OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(o.caps, '$.machine'), json_extract(o.caps, '$.connector')))
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE l.value NOT IN (SELECT value FROM json_each(o.labels))))`
 
@@ -334,6 +341,18 @@ func addColumns(db *sql.DB) error {
 		{"ons", "action", "TEXT"},
 		{"ons", "cursor", "INTEGER"},
 		{"ons", "filter", "TEXT"},
+		{"ons", "report", "TEXT"},
+		{"ons", "held", "TEXT"},
+		{"runners", "generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "reported", "INTEGER"},
+		{"runners", "probe_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "since", "TEXT"},
+		{"runners", "protocol", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "protocol_at", "INTEGER"},
+		{"attempts", "own_login", "INTEGER"},
+		// 0.6.11: turns at once, set on the machine's row (atonce.go). NULL is
+		// the machine's default.
+		{"runners", "at_once", "INTEGER"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {

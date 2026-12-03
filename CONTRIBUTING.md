@@ -4,6 +4,8 @@ AgentBus runs the coding agents you already have and tracks every step. It sits 
 agents and the model vendors, keeps a record of each turn and its cost, and runs each session in
 its own copy of your folder.
 
+Read `DESIGN_PRINCIPLES.md` before you design a change. Reviews check against it.
+
 ## Build and run it
 
 You need Go 1.27.1 or later, and `claude`, `codex` or `agy` installed to run a real turn.
@@ -84,6 +86,11 @@ AGENTBUS_INSTALL_SH=$PWD/install.sh AGENTBUS_RELEASE_URL=file:///tmp/dist \
 
 Copy and Sandbox need srt's wall, which cannot start inside another wall: run the check from your
 own terminal, not from an agent's Copy or Sandbox turn.
+
+## Releases
+
+A release is made by GitHub Actions when a maintainer pushes a `v*` tag.
+[RELEASING.md](RELEASING.md) has the steps.
 
 ## House rules
 

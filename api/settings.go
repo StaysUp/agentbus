@@ -45,14 +45,6 @@ type settingsDB interface {
 	Info() (settings.Info, error)
 }
 
-// compactionStore is a settings store that keeps the compaction points:
-// control's. A runner's settings are the server's, so it keeps none, and the
-// compaction routes answer 404 there (the context view is served by control).
-type compactionStore interface {
-	Compaction() (settings.Compaction, settings.Version, error)
-	SetCompaction(settings.Compaction, settings.Version) (settings.Compaction, settings.Version, error)
-}
-
 // SettingsEvent is the settings.changed event of a change.
 func SettingsEvent(c settings.Change) event.Event {
 	return event.Event{ID: c.ID, Kind: event.SettingsChanged, Time: c.Time.UTC(), Setting: c.Setting,
@@ -108,7 +100,8 @@ var settingsRoutes = []route{
 		at:      atNothing,
 		tag:     "Settings",
 		summary: "Read the policy",
-		doc: "The policy: what a turn may do without a person to ask, the limits on work agents ask for, and what a turn token may call. " +
+		doc: "The policy: what a turn may do without a person to ask, the limits on work agents ask for, what a turn token may call, " +
+			"and the history budget own replay keeps each turn's history within (context.history_budget). " +
 			"Every value is filled: a key the person never changed reads as its default. Folders are as written, ~ and all: " +
 			"they name folders on the machine that runs the turn.\n\n" +
 			"ETag is the policy's version: send it back in If-Match to change it.",
@@ -123,7 +116,8 @@ var settingsRoutes = []route{
 			"The change and its settings.changed event, which names the keys that changed and never their values, are saved together. " +
 			"A PUT that changes nothing makes no event and no new settings version. " +
 			"A folder is checked for shape here, and for being there when a turn runs. " +
-			"A body from an older client that holds sandbox.read is read with that value as home_files, unless it sets home_files too.",
+			"A body from an older client that holds sandbox.read is read with that value as home_files, unless it sets home_files too. " +
+			"Any other retired key in a body is left out and changes nothing: the old switches agent_api.tools, subagents and edit write no rule.",
 		body: settings.Policy{},
 		replies: []reply{ok(200, settings.Policy{}, "The policy, as stored."),
 			fail(http.StatusBadRequest, "A value is refused; error names the key."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
@@ -133,7 +127,7 @@ var settingsRoutes = []route{
 	{method: "PATCH", path: "/api/v0/settings/permissions", op: "patchPermissions", action: run.ActAdmin,
 		tag:     "Settings",
 		summary: "Change some policy keys",
-		doc: "Change only the keys the body holds, as nested JSON such as {\"limits\":{\"max_depth\":1}}. A key left out keeps what it holds now. " +
+		doc: "Change only the keys the body holds, as nested JSON such as {\"limits\":{\"max_cost_usd_per_tree\":5}}. A key left out keeps what it holds now. " +
 			"Each key sent is kept as the person's own, even when its value is the default, so a later build that changes that default keeps it. " +
 			"This is how the cockpit's Settings saves: only what the person changed, never a full copy with the defaults filled in. " +
 			"A key sent as null is no change: a key cannot be returned to the default here; PUT replaces the policy whole.\n\n" +
@@ -166,32 +160,6 @@ var settingsRoutes = []route{
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
 		versioned: true,
 		serve:     plain((*API).putInstructions)},
-	{method: "GET", path: "/api/v0/settings/compaction", op: "getCompaction", action: run.ActRead,
-		at:      atNothing,
-		tag:     "Settings",
-		summary: "Read the compaction points",
-		doc: "The compaction points: per vendor, the share of a model's context window at which that vendor's harness compacts its context, " +
-			"shown in the context view as \"compacts at ~Y%\". Every field is filled: a vendor the person never changed reads as its built-in default. " +
-			"Only opencode and Gemini CLI publish a real point in their own open source; Claude Code and Codex publish none, so their default here is a " +
-			"stated choice, never a hidden number. Which vendor's number is the vendor's own and which is a stated default is in each field's description; " +
-			"the context view labels it (compaction_source). budget is AgentBus's own history budget: the share of the window that own replay keeps each turn's carried history within " +
-			"(0.4 by default), well below every harness's point, so a long session does not grow until its harness compacts (history.shortened records each step).\n\nETag is the compaction points' version: send it back in If-Match to change them.",
-		replies:   []reply{ok(200, settings.Compaction{}, "The compaction points, every field filled."), settingsBroken, noSettings},
-		versioned: true,
-		serve:     plain((*API).getCompaction)},
-	{method: "PUT", path: "/api/v0/settings/compaction", op: "putCompaction", action: run.ActAdmin,
-		tag:     "Settings",
-		summary: "Change the compaction points",
-		doc: "Change the compaction points. Each field is a share of the window in (0, 1], such as 0.8. A field left out keeps its built-in default. " +
-			"The settings database keeps only the fields whose value differs from the default, so a later build that changes a default reaches a vendor the " +
-			"person never set. The context view's next read shows the new point; own replay reads budget at each turn's start.\n\n" + versionDoc +
-			"The change and its settings.changed event (keys: the vendors whose point changed, and budget, never the numbers) are saved together. A PUT that changes nothing makes no event.",
-		body: settings.Compaction{},
-		replies: []reply{ok(200, settings.Compaction{}, "The compaction points, as stored, every field filled."),
-			fail(http.StatusBadRequest, "A value is refused; error names the vendor."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
-			fail(http.StatusInternalServerError, "The setting could not be written.")},
-		versioned: true,
-		serve:     plain((*API).putCompaction)},
 }
 
 // setVersion sends v as the ETag.
@@ -356,47 +324,6 @@ func (a *API) putInstructions(w http.ResponseWriter, r *http.Request) {
 	}
 	setVersion(w, v)
 	writeJSON(w, http.StatusOK, body)
-}
-
-// GET /api/v0/settings/compaction
-func (a *API) getCompaction(w http.ResponseWriter, _ *http.Request) {
-	store, ok := a.cfg.Settings.(compactionStore)
-	if !ok {
-		writeError(w, http.StatusNotFound, "this service keeps no compaction points: a runner's settings are the server's")
-		return
-	}
-	c, v, err := store.Compaction()
-	if err != nil {
-		a.settingsRead(w, err)
-		return
-	}
-	setVersion(w, v)
-	writeJSON(w, http.StatusOK, c)
-}
-
-// PUT /api/v0/settings/compaction
-func (a *API) putCompaction(w http.ResponseWriter, r *http.Request) {
-	match, ok := a.matched(w, r)
-	if !ok {
-		return
-	}
-	store, ok := a.cfg.Settings.(compactionStore)
-	if !ok {
-		writeError(w, http.StatusConflict, "this service keeps no compaction points: change them on the server")
-		return
-	}
-	var body settings.Compaction
-	if !decodeObject(r, &body) {
-		writeError(w, http.StatusBadRequest, "the body must be one JSON object: the compaction points, each a share such as 0.8")
-		return
-	}
-	c, v, err := store.SetCompaction(body, match)
-	if err != nil {
-		a.settingsWrite(w, err)
-		return
-	}
-	setVersion(w, v)
-	writeJSON(w, http.StatusOK, c)
 }
 
 // settingsInfo is the body of GET /api/v0/settings.

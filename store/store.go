@@ -398,6 +398,12 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 	// sent on from another store (a runner's) gets this record's owner: the
 	// owner is control's fact, never a sender's claim.
 	e.Owner = s.owner
+	// Every event reaches the record through here, so no credential does
+	// (event.Event.Clean). The event handed back is the one stored.
+	e, err = e.Clean()
+	if err != nil {
+		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
+	}
 	data, err := json.Marshal(e)
 	if err != nil {
 		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
@@ -481,6 +487,10 @@ type Filter struct {
 	// events of the turn: the same turn id can be in two sessions.
 	Turn        string
 	TurnSession string
+	// Run, with Turn and TurnSession, keeps also that session's events of
+	// no turn that name Turn as their run (event.Event Run): a probe the
+	// run's agent made. A runner sends a run's calls by it.
+	Run bool
 	// Kinds, with Session and Only and no Turn, keeps only that session's
 	// events of these kinds, and no events.dropped.
 	Kinds []string
@@ -531,7 +541,17 @@ func (s *Store) ApprovalEvents() ([]event.Event, error) {
 // starts after the last seq returned.
 func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record, more bool, err error) {
 	var rows *sql.Rows
-	if f.Turn != "" && f.TurnSession != "" {
+	if f.Turn != "" && f.TurnSession != "" && f.Run {
+		// Two lookups, each on events_turn(session, turn): the turn's own
+		// events, and the session's events of no turn, whose run is read
+		// only there. Neither reads the rest of the session.
+		rows, err = s.r.Query(`SELECT seq, kind, data FROM (
+				SELECT seq, kind, data FROM events WHERE session = ? AND turn = ? AND seq > ?
+				UNION ALL
+				SELECT seq, kind, data FROM events WHERE session = ? AND turn = '' AND seq > ? AND json_extract(data, '$.run') = ?
+			) ORDER BY seq LIMIT ?`,
+			f.TurnSession, f.Turn, after, f.TurnSession, after, f.Turn, limit+1)
+	} else if f.Turn != "" && f.TurnSession != "" {
 		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND session = ? AND seq > ? ORDER BY seq LIMIT ?`,
 			f.Turn, f.TurnSession, after, limit+1)
 	} else if f.Turn != "" {

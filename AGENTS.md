@@ -49,6 +49,9 @@ may hold other projects' Go code. Go's own tools skip folders that start with `_
 
 ## Rules of the code
 
+The principles behind these rules, one line each, are in `DESIGN_PRINCIPLES.md`. Every design
+and every review checks against it. The rules below say how they apply to this code.
+
 - **The record on control is the only source of truth.** Anything one part needs to know about
   another (pending approvals, a turn's state, costs, who decided what) it reads from the events
   recorded on control. A gateway or runner keeps in memory only its own work in progress, and no
@@ -64,8 +67,10 @@ may hold other projects' Go code. Go's own tools skip folders that start with `_
 - **Headers never reach an event, a log or a file.** They carry the user's sign-in. Adapters get
   bodies only, and `gateway/gateway_test.go` asserts it. Two exceptions: the User-Agent's first
   token, when shaped `name/version`, becomes the event's `client`; and a reply's plan usage, read
-  from the fixed list of header names in `gateway/plan.go` into numbers, times and one word, only
-  on a call that carried a subscription of control's. A new name goes on that list, never a prefix.
+  into numbers, times and one word from the header names the call's harness lists in its registry
+  entry (`harness.Plan`), only on a call whose plan is known: one that carried a subscription of
+  control's, or one on the tool's own login. A new name goes on that list, never a prefix. An
+  account the tool names leaves the runner only as a one-way hash (`harness.AccountKey`).
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
   binary that embeds the gateway sends Go's global logger nowhere, since net/http writes to it.
 - **The sign-in never leaves the user's machine.** The service listens on loopback by default.
@@ -78,7 +83,7 @@ may hold other projects' Go code. Go's own tools skip folders that start with `_
 - **A turn is queued first, and a turn that cannot start ends failed.** `POST /api/v0/turns` never
   waits for a runner. Whatever stops a turn (a missing program, a refused start) is recorded on the
   turn as `failed` with its reason, so the record says what was tried and why it ended.
-  (His call, 2026-11-25: it replaced "a turn that cannot start stores nothing", which held only
+  (Decided 2026-11-25: it replaced "a turn that cannot start stores nothing", which held only
   through the old 30-second wait.)
 - **The client API describes itself.** Routes and types in `api/routes.go` generate the OpenAPI
   description, and that description is the contract. A behaviour change edits the route's
@@ -116,30 +121,18 @@ may hold other projects' Go code. Go's own tools skip folders that start with `_
   diffed and closed by its backend, never by git calls or file copies elsewhere. Its changes go
   out as a changeset (`isolation.ChangesetOf`); applying them is the folder side's (`connector/`). A new
   backend (a VM) is one more entry in its registry; nothing above it changes.
-- **Settings go through `settings.Store`.** The policy, the instructions and the data folder's
-  protected files are read and written through the store, never by a path. `settings.Files` is
-  the data folder's files; `settings.Remote` is a runner's, read from its server. A database store
-  is one more implementation.
-- **Fix the root cause.** No defensive backstops on top of a fix.
+- **Settings go through `settings.Store`.** The policy, the instructions and the saved agents are
+  read and written through the store, never by a path. Control's store is `settings.DB`
+  (`settings.db` in the data folder, since 808b51a): every change is one transaction with its
+  `settings.changed` event. A runner's store is `settings.Remote`, read from its server.
+  `settings.Files` is read once, by the upgrade import of older data folders.
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
-- **Async by default.** AgentBus runs across machines. A call returns as soon as its work is
-  recorded and never waits for that work to happen. Results arrive later, as an event (an on) or by
-  reading the record. A wait inside a call is a window for things to break. (His call, 2026-11-19.)
-- **Parts talk only through the event log or the public API.** Control is a few parts: the API, the
-  event log, the scheduler, the runners and the reactors. None reaches into another. A design that
-  makes one part wait on, or read, another's internals is missing a boundary. (His call, 2026-11-19.)
-- **No custom rulings in core.** Every special case in the code (a rule for one kind of thing, one
-  vendor, one route, one flow) drifts and breeds bugs. Keep the core's rules few and the same for
-  everything they touch. A special case that is really wanted goes outside the core, as a program or
-  app that is visible and replaceable. (His call, 2026-11-19.)
+- **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),
+  async by default (#12), parts talk only through the event log or the public API (#13), fix the
+  root cause (#18), experiments change one thing (#22). They are not repeated here.
 - **Deployed is not committed.** After changing anything that is deployed or installed, check that
   the running artefact matches the repo: read the version off the running binary, not the file date.
-- **Live systems.** "Remove", "stop" or "stop watching" X means the in-session view, not the running
-  service. Stopping a service, changing a live setting, or stopping or deleting a VM needs an
-  explicit ask, because other sessions share them.
-- **Experiments.** Compare a baseline with a variant that changes one thing, in the same window.
-  Read the numbers before choosing the next one.
 
 ## Adding a harness
 
@@ -163,17 +156,14 @@ differs per harness lives in `harness/`, one file each, and the rest of the code
 
 - Every change is reviewed by someone other than its author before it lands on `main`.
 - Keep commits small, with a message that says what changed and why.
-- **When one area keeps failing review, replace the mechanism.** If two review rounds in a row find
-  new problems in the same area, and some come from the last fix, stop patching. Ask what single
-  rule would make every one of those cases impossible, build that, and add a test for each earlier
-  finding. (Step 4 of 0.3: six rounds of case fixes to record ownership ended in one round once
-  "control assigns the session to the job" replaced them.) Before proposing the replacement, read how
-  established projects solve the same problem (Temporal, Buildkite, opencode and the like; maintainers keep
-  clones in `_references/`) and say in one line what they do, even if it changes nothing. Findings of the
-  same shape count as the same area even when they land in different files. Prefer a rule the compiler or the
-  schema enforces (distinct types, one owner per fact) over one people must remember. (Workspaces, 2026-11-21:
-  four rounds of "one more place still uses the session" ended with distinct workspace and session id types,
-  turns that never own a copy, and one record for where a turn runs.)
+- **When one area keeps failing review, replace the mechanism** (`DESIGN_PRINCIPLES.md` #17, #19).
+  The signal: two review rounds in a row find new problems in the same area, and some come from the
+  last fix. Findings of the same shape count as the same area, even in different files. Then stop
+  patching: find the one rule that makes every case impossible, and say in one line how
+  established projects solve it. In this repo the rule should be enforced by the compiler or a
+  test (distinct id types, one owner per fact, a layers test), and every earlier finding gets its
+  own test. *Example: four rounds of "one more place still uses the session" ended once workspaces
+  and sessions got distinct id types.*
 - New dependencies need a reason in the commit message. Third-party code shipped in the binary is
   listed in `THIRD_PARTY.md`.
 

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/logfile"
+	"github.com/staysup/agentbus/redact"
 )
 
 // Command is one command to run.
@@ -73,6 +74,9 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	cmd := exec.Command("/bin/sh", "-c", c.Line)
 	cmd.Dir = c.Dir
 	cmd.Env = commandEnv(os.Environ(), c.Dir)
+	// Every key the command's environment carries is this process's known
+	// value before it starts: what it prints is hidden where it is written.
+	redact.Known.Remember(secretValues(cmd.Env)...)
 	cmd.Stdout, cmd.Stderr = out, out
 	// Its own session, and so its own process group, as a turn's child: a stop
 	// reaches what it started (procTree).
@@ -127,8 +131,9 @@ wait:
 	tree.end(c.Grace)
 	end.ExitCode = ExitCode(cmd.ProcessState, err)
 	end.Duration = time.Since(began)
-	b, _ := out.tail.Bytes()
-	end.Output, end.OutputBytes = strings.ToValidUTF8(string(b), ""), out.n.Load()
+	// A start cut inside a line may be the end of a key: its first word goes.
+	b, cut := out.tail.Lines()
+	end.Output, end.OutputBytes = redact.CutStart(strings.ToValidUTF8(string(b), ""), cut), out.n.Load()
 	return end
 }
 

@@ -46,7 +46,7 @@ func TestFinisherPassReadsPastFailedFinishes(t *testing.T) {
 	}
 	t.Cleanup(func() { q.Close(); st.Close() })
 	rec := &blockedRecord{Store: st, bad: map[string]bool{}}
-	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, 10, "hash", nil)
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, "hash", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestTurnUpdateFoldEndsInOnePass(t *testing.T) {
 	}
 	t.Cleanup(func() { q.Close(); st.Close() })
 	q.ReadAppliedWith(st.Applied)
-	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, 10, "hash", nil)
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, "hash", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

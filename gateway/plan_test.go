@@ -110,15 +110,34 @@ func TestPlanReadingsMalformed(t *testing.T) {
 		"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.1"},
 		"Anthropic-Ratelimit-Unified-7d-Status":      {"allowed " + planMarker},
 	}
-	got := planReadings(h, Signin{Subscription: "x"})
-	if len(got) != 2 {
-		t.Fatalf("got %+v", got)
+	got := planReadings(h, Signin{Subscription: "claude"})
+	if len(got) != 1 || got[0].Status != "" {
+		t.Errorf("7d: %+v", got)
 	}
-	if got[0].Status != "" {
-		t.Errorf("7d status kept: %q", got[0].Status)
+	got = planReadings(h, Signin{Subscription: "codex"})
+	if len(got) != 1 || got[0].WindowMinutes != 0 || got[0].ResetsAt != nil {
+		t.Errorf("primary: %+v", got)
 	}
-	if got[1].WindowMinutes != 0 || got[1].ResetsAt != nil {
-		t.Errorf("primary: %+v", got[1])
+}
+
+// The gateway reads only the windows the call's harness's registry entry
+// lists: a reply that carries another vendor's names gives none of them, and
+// a harness whose entry lists none, or no harness, gives no reading at all.
+func TestPlanReadingsOnlyTheEntrysWindows(t *testing.T) {
+	h := claudePlanHeaders("0.5")
+	h.Set("X-Codex-Primary-Used-Percent", "7")
+	h.Set("X-Codex-Secondary-Used-Percent", "9")
+	for sub, want := range map[string][]string{"claude": {"7d"}, "codex": {"primary", "secondary"}, "agy": nil, "opencode": nil, "": nil, "nosuch": nil} {
+		var got []string
+		for _, p := range planReadings(h, Signin{Subscription: sub, Account: "acct"}) {
+			got = append(got, p.Window)
+			if p.Subscription != sub || p.Account != "acct" {
+				t.Errorf("%s: reading %+v", sub, p)
+			}
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s: windows %v, want %v", sub, got, want)
+		}
 	}
 }
 

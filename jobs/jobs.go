@@ -88,6 +88,7 @@
 package jobs
 
 import (
+	"bytes"
 	"crypto/cipher"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -105,6 +106,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/workspace"
 )
@@ -120,7 +122,9 @@ const (
 	MaxWait = 30 * time.Second
 	// MaxBody bounds a request body. A prompt can be 256 KiB.
 	MaxBody = 2 << 20
-	// MaxCapacity bounds what one runner may say it can run at once.
+	// MaxCapacity bounds the capacity an older runner sends, which control
+	// ignores since 0.6.11: turns at once is the machine's row's
+	// (queue/atonce.go).
 	MaxCapacity = 64
 	// MaxBatch bounds one events batch.
 	MaxBatch = 500
@@ -154,8 +158,19 @@ const (
 // session it did not make, with no resume id, failed with its reason. A
 // runner of 7 would run that turn with no history and say nothing, and one
 // of 8 under a control of 7 would read every session as not made, so each is
-// refused.
-const ProtocolVersion = 8
+// refused. 9: a runner's report (queue/report.go). Its heartbeat names a
+// report generation and sends the whole report, each as a new generation,
+// only when it changed, when control asks, or every queue.ReportEvery probe
+// intervals; control takes a report only when it is newer than its own, and
+// stamps
+// when it last heard the generation stands, and reads the report unknown
+// once that is queue.StaleAfter intervals old. Each CLI row says installed
+// and a login of yes, no or unknown (harnesses became clis), named from
+// the registry or CUSTOM_. Control hands out the probe interval. A runner
+// of 8 is refused at register and take; its heartbeat keeps it seen, and
+// control keeps the refusal on its row (queue.RunnerRefused), so a page
+// can say the machine runs an older AgentBus.
+const ProtocolVersion = 9
 
 // Config is what the server needs.
 type Config struct {
@@ -168,6 +183,10 @@ type Config struct {
 	Version string
 	// Lease and Heartbeat override the defaults, for tests. Zero keeps them.
 	Lease, Heartbeat, MaxWait time.Duration
+	// ProbeEvery is the probe interval control gives each runner, which its
+	// report's age is read in (queue.StaleAfter). Zero is
+	// harness.ProbeEvery; a test sets less.
+	ProbeEvery time.Duration
 	// Agents are the saved agents a job's spec.agent names. Nil takes
 	// spec.agent as a harness name, as before saved agents.
 	Agents *agents.Store
@@ -195,6 +214,12 @@ type Config struct {
 	// no relay.
 	Relay       map[string]Upstream
 	Credentials credentials.Source
+	// OwnLogin runs every plan turn (access subscription) on its tool's own
+	// login on its runner's machine, with no stand-in and no credential of
+	// control's (own.go). Off: plan turns use the subscription connected on
+	// control, through the relay. 0.6.11 slice 4 builds the path and leaves
+	// it off; a test and the live check set it (AGENTBUS_TEST_OWN_LOGIN).
+	OwnLogin bool
 }
 
 // Server is the http.Handler.
@@ -230,6 +255,9 @@ func New(cfg Config) (*Server, error) {
 	}
 	if cfg.MaxWait == 0 {
 		cfg.MaxWait = MaxWait
+	}
+	if cfg.ProbeEvery == 0 {
+		cfg.ProbeEvery = harness.ProbeEvery
 	}
 	if cfg.Record != nil {
 		// The queue reads the changes a turn's review and asked result
@@ -275,20 +303,6 @@ func New(cfg Config) (*Server, error) {
 		}
 		_, on := p.PutAwayAfter()
 		return on
-	})
-	// The delegated limit is read at every take, so a change of the settings
-	// holds for the next turn a runner takes, with no restart. A policy that
-	// cannot be read keeps the default: the person's own turns are not
-	// counted, so nothing they send waits on it.
-	cfg.Queue.ReadDelegatedWith(func() int {
-		if putAwaySettings == nil {
-			return settings.DefaultMaxDelegatedAtOnce
-		}
-		p, _, err := putAwaySettings.Policy()
-		if err != nil {
-			return settings.DefaultMaxDelegatedAtOnce
-		}
-		return p.DelegatedAtOnce()
 	})
 	s := &Server{cfg: cfg, token: sha256.Sum256([]byte(cfg.Token)), enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(),
 		tokenKey: sha256.Sum256([]byte("agentbus runner turn tokens\x00" + cfg.Token)), sealer: standInSealer(cfg.Token)}
@@ -394,7 +408,7 @@ func (s *Server) runner(h func(http.ResponseWriter, *http.Request, queue.Runner)
 			fail(w, http.StatusUnauthorized, "a runner token is required")
 			return
 		}
-		rn, err := s.cfg.Queue.RunnerByToken(queue.HashToken(tok))
+		rn, err := s.runnerByToken(tok)
 		if errors.Is(err, queue.ErrNotFound) {
 			fail(w, http.StatusUnauthorized, "a runner token is required")
 			return
@@ -407,19 +421,80 @@ func (s *Server) runner(h func(http.ResponseWriter, *http.Request, queue.Runner)
 	}
 }
 
+// runnerByToken is the runner whose token tok is. A token that names one is
+// a known value of control's from then on (knownToken): after a
+// restart, control learns each runner's token again at its next call.
+func (s *Server) runnerByToken(tok string) (queue.Runner, error) {
+	rn, err := s.cfg.Queue.RunnerByToken(queue.HashToken(tok))
+	if err == nil {
+		knownToken(tok)
+	}
+	return rn, err
+}
+
+// knownToken is the one way a token of control's own becomes a known value,
+// never forgotten (redact.Known): when control mints it -- a runner's token,
+// a turn's token and stand-in, a listing's token -- and whenever it accepts
+// one, so after a restart control learns a token again at its next use.
+// Control keeps only a runner token's hash, and turn tokens and stand-ins it
+// checks by signature.
+func knownToken(tok string) { redact.Known.Pin(tok) }
+
 func (s *Server) internal(w http.ResponseWriter) {
 	fail(w, http.StatusInternalServerError, "the queue could not be read or written")
 }
 
 // decode reads one JSON object with known fields only.
 func decode(r *http.Request, v any) bool {
-	d := json.NewDecoder(r.Body)
+	return decodeFrom(r.Body, v)
+}
+
+func decodeFrom(rd io.Reader, v any) bool {
+	d := json.NewDecoder(rd)
 	d.DisallowUnknownFields()
 	if d.Decode(v) != nil {
 		return false
 	}
 	_, err := d.Token()
 	return errors.Is(err, io.EOF)
+}
+
+// decodeRunner reads a runner's body, which names the runner protocol it
+// speaks, and decodes it strictly only when that is ProtocolVersion: the
+// body of another protocol has that protocol's fields, and its refusal must
+// say the protocol, not the shape. ok is false for a body that is not one
+// JSON object of this protocol's fields.
+func decodeRunner(r *http.Request, v any) (protocol int, ok bool) {
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return 0, false
+	}
+	// A pointer, so null (which decodes into a struct with no error) is
+	// refused, not read as protocol 0.
+	var p *struct {
+		Protocol int `json:"protocol"`
+	}
+	if json.Unmarshal(b, &p) != nil || p == nil {
+		return 0, false
+	}
+	if p.Protocol != ProtocolVersion {
+		return p.Protocol, true
+	}
+	return p.Protocol, decodeFrom(bytes.NewReader(b), v)
+}
+
+// refuseProtocol answers a runner of another protocol, and keeps the
+// refusal on rn's row when its protocol is older, so a page can say so
+// (queue.RunnerRefused). A newer one is refused only: the runner of a
+// release already refuses a control older than itself.
+func (s *Server) refuseProtocol(w http.ResponseWriter, rn queue.Runner, protocol int) {
+	if protocol < ProtocolVersion {
+		if err := s.cfg.Queue.RunnerRefused(rn.ID, protocol); err != nil {
+			s.internal(w)
+			return
+		}
+	}
+	fail(w, http.StatusBadRequest, protocolWhy)
 }
 
 // queueError answers a queue error from a runner's call.
@@ -448,11 +523,28 @@ type RemovedReport struct {
 	Error   string `json:"error,omitempty"`
 }
 
-// RunnerBeat is the body of a runner's idle heartbeat. Labels and
-// capabilities, when sent, replace what the runner had before.
+// RunnerBeat is the body of a runner's heartbeat: the beat, which says the
+// report of generation still stands, and with capabilities the whole report
+// of that generation, which replaces the one control holds. The runner adds
+// 1 to its generation whenever its report changes; it sends the report then,
+// when the reply asks, and every queue.ReportEvery probe intervals. Labels,
+// when sent, replace the runner's.
 type RunnerBeat struct {
-	Capacity     int                 `json:"capacity"`
-	Labels       []string            `json:"labels,omitempty"`
+	// Capacity is ignored since 0.6.11: turns at once is set on the
+	// machine's row on control, never by a beat. A runner before it sends it.
+	Capacity int      `json:"capacity,omitempty"`
+	Labels   []string `json:"labels,omitempty"`
+	// Protocol is the runner protocol the runner speaks: ProtocolVersion.
+	Protocol int `json:"protocol"`
+	// Generation is the report generation the runner holds: 1 or more with
+	// capabilities, and 0 for none (a restarted runner checking the
+	// identity it saved, before its first probe).
+	Generation int64 `json:"generation"`
+	// Probed says the beat follows a probe of the runner's CLIs that just
+	// ended. Only such a beat makes the report fresh (reported_at): a report
+	// the wall loop or a folder job sends replaces the report but leaves its
+	// age, so a stuck CLI probe goes stale whatever else is sent.
+	Probed       bool                `json:"probed,omitempty"`
 	Capabilities *queue.Capabilities `json:"capabilities,omitempty"`
 }
 
@@ -463,12 +555,53 @@ type RunnerBeat struct {
 type RunnerBeatReply struct {
 	queue.Runner
 	ControlVersion string `json:"control_version,omitempty"`
+	// Generation is the report generation control holds, 0 for none. A
+	// restarted runner counts on from it, so its next report is newer.
+	Generation int64 `json:"generation"`
+	// Report asks for the whole report: control does not hold the beat's
+	// generation.
+	Report bool `json:"report,omitempty"`
+	// Probe asks the runner to probe again now and report.
+	Probe bool `json:"probe,omitempty"`
+	// ProbeMS is how often the runner probes and beats, in milliseconds.
+	ProbeMS int64 `json:"probe_ms"`
+}
+
+// StaleReport is the 409 answer to a heartbeat whose generation is older than
+// the one control holds: nothing of it was kept. The runner sends its report
+// again as generation + 1.
+type StaleReport struct {
+	Error      string `json:"error"`
+	Generation int64  `json:"generation"`
 }
 
 func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	var b RunnerBeat
-	if !decode(r, &b) || b.Capacity < 1 || b.Capacity > MaxCapacity {
-		fail(w, http.StatusBadRequest, "the body must be one JSON object with capacity, 1 to 64, and optionally capabilities")
+	protocol, ok := decodeRunner(r, &b)
+	switch {
+	case !ok:
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with protocol, generation and optionally labels and capabilities")
+		return
+	case protocol < ProtocolVersion:
+		// A runner of an older build: its heartbeat still says the machine
+		// is there. Before 9 a heartbeat named no protocol, so this one says
+		// only that: its take, which names it, keeps the refusal on its row
+		// (refuseProtocol), and a heartbeat must not clear it. Nothing of its
+		// body is read.
+		if err := s.cfg.Queue.RunnerSeen(rn.ID); err != nil {
+			s.internal(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
+		return
+	case protocol != ProtocolVersion:
+		fail(w, http.StatusBadRequest, protocolWhy)
+		return
+	case b.Capacity < 0 || b.Capacity > MaxCapacity:
+		fail(w, http.StatusBadRequest, "capacity, when sent, must be 1 to 64; it is ignored")
+		return
+	case b.Generation < 0 || (b.Capabilities != nil && b.Generation < 1):
+		fail(w, http.StatusBadRequest, "generation must be 0 or more, and 1 or more with capabilities")
 		return
 	}
 	if msg := checkLabels(b.Labels); msg != "" {
@@ -481,12 +614,19 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			return
 		}
 	}
-	got, err := s.cfg.Queue.RunnerBeat(rn.ID, b.Capacity, b.Labels, b.Capabilities)
+	got, err := s.cfg.Queue.RunnerBeat(rn.ID, queue.Beat{Labels: b.Labels, Generation: b.Generation,
+		Report: b.Capabilities, Probed: b.Probed, ProbeEvery: s.cfg.ProbeEvery})
 	if err != nil {
 		s.internal(w)
 		return
 	}
-	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got, ControlVersion: s.cfg.Version})
+	if got.Stale {
+		writeJSON(w, http.StatusConflict, StaleReport{Error: "control holds a newer report of this runner: send the report again as a newer generation",
+			Generation: got.Runner.Generation})
+		return
+	}
+	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Generation: got.Runner.Generation,
+		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 }
 
 // runnerSettings sends a runner the policy and the instructions, read fresh,
@@ -584,12 +724,13 @@ func (s *Server) removed(w http.ResponseWriter, r *http.Request, rn queue.Runner
 
 // EnrollRequest is the body of POST /api/v0/runner/register.
 type EnrollRequest struct {
-	Name     string   `json:"name"`
-	Labels   []string `json:"labels,omitempty"`
-	Capacity int      `json:"capacity"`
-	Protocol int      `json:"protocol"`
+	Name   string   `json:"name"`
+	Labels []string `json:"labels,omitempty"`
+	// Capacity is ignored since 0.6.11 (RunnerBeat.Capacity).
+	Capacity int `json:"capacity,omitempty"`
+	Protocol int `json:"protocol"`
 	// Capabilities: what the runner can do (queue.Capabilities). A runner
-	// sends its harnesses later, on a heartbeat, once it has probed them.
+	// sends its report later, on a heartbeat, once it has probed its CLIs.
 	Capabilities *queue.Capabilities `json:"capabilities,omitempty"`
 }
 
@@ -599,6 +740,9 @@ type Enrolled struct {
 	Token     string       `json:"token"`
 	Heartbeat int64        `json:"heartbeat_ms"`
 	Lease     int64        `json:"lease_ms"`
+	// ProbeMS is how often the runner probes and beats, in milliseconds.
+	// Every heartbeat's reply says it again.
+	ProbeMS int64 `json:"probe_ms"`
 	// ControlVersion is control's release, for the runner to refuse a control
 	// older than itself. Absent when control does not know its release.
 	ControlVersion string `json:"control_version,omitempty"`
@@ -614,8 +758,8 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var b EnrollRequest
-	if !decode(r, &b) {
-		fail(w, http.StatusBadRequest, "the body must be one JSON object with name, capacity, protocol and optionally labels")
+	if _, ok := decodeRunner(r, &b); !ok {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with name, protocol and optionally labels")
 		return
 	}
 	if msg := s.checkEnroll(b); msg != "" {
@@ -623,14 +767,15 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rt := newRunnerToken()
-	rn, err := s.cfg.Queue.RegisterRunner(queue.DefaultTeam, b.Name, b.Labels, b.Capacity, queue.HashToken(rt), b.Capabilities)
+	rn, err := s.cfg.Queue.RegisterRunner(queue.DefaultTeam, b.Name, b.Labels, queue.HashToken(rt), b.Capabilities)
 	if err != nil {
 		s.internal(w)
 		return
 	}
+	knownToken(rt)
 	s.enrolled(rn)
 	writeJSON(w, http.StatusCreated, Enrolled{Runner: rn, Token: rt, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
-		Lease: s.cfg.Lease.Milliseconds(), ControlVersion: s.cfg.Version})
+		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version})
 }
 
 // checkEnroll says what is wrong with an enroll or a sign-in's body, or "".
@@ -638,8 +783,8 @@ func (s *Server) checkEnroll(b EnrollRequest) string {
 	if b.Protocol != ProtocolVersion {
 		return protocolWhy
 	}
-	if b.Name == "" || len(b.Name) > 128 || b.Capacity < 1 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
-		return "name must be 1 to 128 bytes, capacity 1 to 64, and at most 64 labels"
+	if b.Name == "" || len(b.Name) > 128 || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
+		return "name must be 1 to 128 bytes, capacity (ignored) 0 to 64, and at most 64 labels"
 	}
 	if msg := checkLabels(b.Labels); msg != "" {
 		return msg
@@ -679,7 +824,7 @@ type TakeRequest struct {
 	// folders, a folder job of the runner's own machine (an apply, a typed
 	// folder's check), in one of its queue.FolderCapacity folder places;
 	// delegated, a turn an agent started, in one of its delegated places
-	// (the settings' limit, at most its capacity); interactive, the person's
+	// (its machine's turns at once); interactive, the person's
 	// own turns and the workspace jobs, which are not counted.
 	Lane queue.Lane `json:"lane"`
 }
@@ -699,12 +844,13 @@ type TakenWork struct {
 
 func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	var b TakeRequest
-	if !decode(r, &b) || b.WaitMS < 0 {
-		fail(w, http.StatusBadRequest, "the body must be one JSON object with wait_ms, 0 or more")
+	protocol, ok := decodeRunner(r, &b)
+	if ok && protocol != ProtocolVersion {
+		s.refuseProtocol(w, rn, protocol)
 		return
 	}
-	if b.Protocol != ProtocolVersion {
-		fail(w, http.StatusBadRequest, protocolWhy)
+	if !ok || b.WaitMS < 0 {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with wait_ms, 0 or more")
 		return
 	}
 	if !b.Lane.Known() {
@@ -822,13 +968,29 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 		s.queueError(w, err)
 		return
 	}
-	st := AttemptStarted{Attempt: a, Cancel: c, Token: s.mint(rn.ID, a.ID, a.Number), StandIn: s.standIn(rn.ID, a.ID, a.Number)}
-	if st.StandIn == "" {
-		fail(w, http.StatusInternalServerError, "control could not make the turn's stand-in credential")
-		return
+	st := AttemptStarted{Attempt: a, Cancel: c, Token: s.mint(rn.ID, a.ID, a.Number)}
+	j, err := s.cfg.Queue.Current(rn.ID, a.ID, a.Number)
+	// A turn on its tool's own login gets no stand-in: its calls go to the
+	// vendor on the tool's own login, never through control's relay, and
+	// control holds no credential for them (own.go). Decided here, once,
+	// and pinned on the attempt (Attempt.OwnLogin): a start sent again gets
+	// the first one's decision, and the record reads it from the attempt.
+	if err == nil {
+		if st.Attempt.OwnLogin, err = s.cfg.Queue.PinLogin(rn.ID, a.ID, a.Number, s.ownLogin(j)); err != nil {
+			s.queueError(w, err)
+			return
+		}
 	}
-	if j, err := s.cfg.Queue.Current(rn.ID, a.ID, a.Number); err == nil {
-		st.Signin = s.signin(j)
+	if !st.Attempt.OwnLogin {
+		if st.StandIn = s.standIn(rn.ID, a.ID, a.Number); st.StandIn == "" {
+			fail(w, http.StatusInternalServerError, "control could not make the turn's stand-in credential")
+			return
+		}
+	}
+	if err == nil {
+		if !st.Attempt.OwnLogin {
+			st.Signin = s.signin(j)
+		}
 		if j.Kind == queue.KindTurn {
 			rules, err := s.turnRules(rn.ID, j, a)
 			var se *settings.Error

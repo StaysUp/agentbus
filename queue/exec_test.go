@@ -13,7 +13,7 @@ func commandIn(t *testing.T, q *Queue, ws ids.WorkspaceID, session, asking, line
 	t.Helper()
 	c, created, err := q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(session), Workspace: ws, Machine: conA, Isolate: true,
 		Command: line, CommandTimeout: 60},
-		Links{Chain: &Chain{Root: session, Depth: 1, By: asking}}, Limits{MaxDepth: 3, MaxPerTurn: 5, MaxPerTree: 10},
+		Links{Chain: &Chain{Root: session, Depth: 1, By: asking}}, Limits{},
 		&Delivery{Session: session, Maker: Maker{Session: session, Turn: asking}})
 	if err != nil || !created {
 		t.Fatalf("CreateCommand: %v", err)
@@ -137,34 +137,25 @@ func TestCommandLane(t *testing.T) {
 	}
 }
 
-// A command counts as work its turn asked for: the per-turn cap holds it.
-func TestCommandCountsAsAskedWork(t *testing.T) {
+// A command is work its turn asked for, and since 0.6.11 no count caps it: a
+// turn's commands past the old per-turn count of 10 each run.
+func TestCommandsPastTheOldPerTurnCountRun(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
-	lim := Limits{MaxDepth: 3, MaxPerTurn: 1, MaxPerTree: 10}
+	lim := Limits{}
 	mk := func() error {
 		_, _, err := q.CreateCommand(DefaultTeam, "", Spec{Session: ids.SessionID(sess), Workspace: ws, Command: "true"},
 			Links{Chain: &Chain{Root: sess, Depth: 1, By: first.Turn}}, lim, &Delivery{Session: sess, Maker: Maker{Session: sess, Turn: first.Turn}})
 		return err
 	}
-	if err := mk(); err != nil {
-		t.Fatal(err)
+	for i := range 12 {
+		if err := mk(); err != nil {
+			t.Fatalf("command %d: %v", i+1, err)
+		}
 	}
-	var limit *LimitError
-	if err := mk(); err == nil || !asLimit(err, &limit) {
-		t.Fatalf("a second command past one per turn: %v, want a LimitError", err)
-	}
-}
-
-func asLimit(err error, out **LimitError) bool {
-	l, ok := err.(*LimitError)
-	if ok {
-		*out = l
-	}
-	return ok
 }
 
 func ptr[T any](v T) *T { return &v }

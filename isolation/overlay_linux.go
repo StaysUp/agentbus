@@ -149,7 +149,7 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 // file where the disk has them, and records it. Its record is read from the
 // copy, so it says what the layer holds, whatever changed in the folder
 // meanwhile. A .git file at the top is left out, as the copy backend leaves
-// it out.
+// it out, and a repo of the copy's own made in its place (standalone.go).
 func snapshot(ctx context.Context, s *Space, source string, start time.Time) error {
 	dir := s.lowerDir()
 	_, opaque, err := copyTree(ctx, source, dir)
@@ -161,6 +161,9 @@ func snapshot(ctx context.Context, s *Space, source string, start time.Time) err
 		if err := os.Remove(filepath.Join(dir, ".git")); err != nil {
 			return err
 		}
+	}
+	if err := standaloneGit(ctx, source, dir, false); err != nil {
+		return err
 	}
 	files, err := scan(dir, baseHasher(ctx, start, s.objectDir()))
 	if nl := (*workspace.NotListed)(nil); errors.As(err, &nl) {

@@ -36,6 +36,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // CopySuffix ends the name of the copy of the data folder.
@@ -266,7 +268,27 @@ func (d *DB) writeSteps() (kept, removed, moved []string, err error) {
 			st := upgradeSteps[idx]
 			_, set := o[st.Key]
 			switch {
+			case st.From != "":
+				// A value from another document: written unless the person
+				// set the key here, or the document holds none it can use.
+				if set {
+					continue
+				}
+				v, ok, err := storedValue(tx, st.From, st.FromKey, st.Key)
+				if err != nil {
+					return fail(err)
+				}
+				if ok {
+					o[st.Key] = v
+					moved = append(moved, st.Key)
+				}
 			case st.Retired && set:
+				if st.Keep {
+					if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING`,
+						retiredPrefix+st.Key, string(o[st.Key])); err != nil {
+						return fail(err)
+					}
+				}
 				if _, taken := o[st.MovedTo]; st.MovedTo != "" && !taken {
 					o[st.MovedTo] = o[st.Key]
 					moved = append(moved, st.MovedTo)
@@ -299,6 +321,53 @@ func (d *DB) writeSteps() (kept, removed, moved []string, err error) {
 		return fail(err)
 	}
 	return kept, removed, moved, nil
+}
+
+// retiredPrefix names, in the meta table, the value a Keep step removed.
+const retiredPrefix = "retired."
+
+// Retired is the value an upgrade step removed from the stored policy and
+// kept (upgradeStep.Keep), and whether there was one: a key the person had
+// set before it retired. A key they never set has none.
+func (d *DB) Retired(key string) (json.RawMessage, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, err := meta(d.db, retiredPrefix+key)
+	if err != nil {
+		return nil, false, fmt.Errorf("settings: %w", err)
+	}
+	if v == "" {
+		return nil, false, nil
+	}
+	return json.RawMessage(v), true, nil
+}
+
+// storedValue is key of the stored settings document name, when the document
+// is there, can be read, and holds a value the policy takes at its key to.
+// ok is false otherwise: a value that cannot be used is not carried over,
+// and the document stays as it is.
+func storedValue(q querier, name, key, to string) (json.RawMessage, bool, error) {
+	var raw string
+	switch err := q.QueryRow(`SELECT value FROM settings WHERE name = ?`, name).Scan(&raw); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &doc) != nil {
+		return nil, false, nil
+	}
+	v, found := doc[key]
+	if !found || string(v) == "null" {
+		return nil, false, nil
+	}
+	// The value must be one the policy takes at its new key, checked as a
+	// stored policy is read.
+	if _, err := applyOverlay(defaultPolicy(), flat{to: v}); err != nil {
+		return nil, false, nil
+	}
+	return v, true, nil
 }
 
 // lockDir takes the lock at path, refusing when another service holds it.
@@ -464,6 +533,12 @@ func (d *DB) importFiles(dir string, readAgents func([]byte) ([]AgentRow, error)
 		if err := putSetting(tx, SettingPermissions, overlayOf(defaultPolicy(), p), now); err != nil {
 			return nil, false, err
 		}
+		// A key the file set that a Keep step retires is kept, as the step
+		// keeps it from a stored policy: the steps are marked done below, so
+		// they never see it.
+		if err := keepRetiredFromFile(tx, filepath.Join(dir, PolicyFile)); err != nil {
+			return fail(PolicyFile, err)
+		}
 		if err := setUpgradesDone(tx); err != nil {
 			return nil, false, err
 		}
@@ -541,4 +616,37 @@ func (d *DB) importFiles(dir string, readAgents func([]byte) ([]AgentRow, error)
 func exists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
+}
+
+// keepRetiredFromFile keeps, in the meta table, the value file sets for each
+// key a Keep step retires (upgradeStep.Keep), as the step keeps it from a
+// stored policy. A key the file leaves out keeps nothing.
+func keepRetiredFromFile(tx *sql.Tx, file string) error {
+	b, _, err := readFile(file)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if _, err := toml.Decode(string(b), &doc); err != nil {
+		return err
+	}
+	for _, st := range upgradeSteps {
+		if !st.Keep {
+			continue
+		}
+		section, key, _ := strings.Cut(st.Key, ".")
+		tbl, _ := doc[section].(map[string]any)
+		v, ok := tbl[key]
+		if !ok {
+			continue
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING`, retiredPrefix+st.Key, string(raw)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

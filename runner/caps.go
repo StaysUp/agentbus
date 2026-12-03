@@ -1,12 +1,22 @@
 package runner
 
 // What this runner reports of itself (queue.Capabilities): its machine, its
-// isolation backends, its harnesses as its own probe finds them, and its
-// machine's id with the folders it holds. Reported at enroll, and on a heartbeat
-// once its first probe ends and every harness.ProbeEvery after.
+// isolation backends, its CLIs as its own probe finds them, its inventory,
+// and its machine's id with the folders it holds.
+//
+// The beat and the report (protocol 9, queue/report.go). The probe loop runs
+// at start, every interval control gave (probe_ms), after a turn that ended
+// failed, and when a reply asks; it beats after each probe. The beat names
+// the report's generation, and carries the whole report only when it
+// changed (the generation goes up by 1), when control asks for it, or once
+// queue.ReportEvery intervals have passed. Only the probe loop sends a beat
+// with nothing new: a stuck probe sends none, so control reads its report
+// stale. The wall loop and a folder job send the report when they changed
+// it, so a Copy turn and a typed folder wait for no probe.
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"runtime"
 	"slices"
@@ -33,7 +43,11 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 			}
 		}
 	}
-	c := &queue.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Isolation: isolation.Available(), Harnesses: harnesses}
+	c := &queue.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, Isolation: isolation.Available(), CLIs: harnesses,
+		// Turns at once is the machine's row's on control, not the runner's:
+		// it reports its CPUs, which the row's default is worked out from
+		// (queue.DefaultTurnsAtOnce), and no turns.
+		Inventory: &queue.Inventory{FolderJobs: queue.Class{Total: queue.FolderCapacity}, CPUs: runtime.NumCPU()}}
 	if walled != nil {
 		c.Wall = &queue.WallReport{Engine: wall.Engine, Version: walled.Version, Levels: walled.Levels, Problem: walled.Problem, NoSockets: walled.NoSockets}
 	}
@@ -52,24 +66,24 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 	return c
 }
 
-// report probes the harnesses and sends what the runner can do, now and
-// every harness.ProbeEvery, until ctx ends. Without LookPath it finds no
-// harness; Take still hands it a job on a harness no runner has, whose
-// engine then refuses it with how to install the program.
+// report probes the harnesses and beats, now and every interval, until ctx
+// ends. Without LookPath it finds no harness; Take still hands it a job on a
+// harness no runner has, whose engine then refuses it with how to install
+// the program.
 //
 // The wall is probed beside the harnesses, on a loop of its own, and each
-// result is sent as it ends. A Copy turn waits for the first wall probe (no
-// runner takes it before one is reported), so neither probe waits for the
-// other: run one after the other, a Copy turn after a runner started waited
-// for every harness's status command too (found 2026-11-30: two
-// cross-process tests timed out under -race).
+// result that changed the report is sent as it ends. A Copy turn waits for
+// the first wall probe (no runner takes it before one is reported), so
+// neither probe waits for the other: run one after the other, a Copy turn
+// after a runner started waited for every harness's status command too
+// (found 2026-11-30: two cross-process tests timed out under -race).
 func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 	defer wg.Done()
 	if r.cfg.Wall != nil {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			r.every(ctx, func() {
+			r.every(ctx, nil, func() {
 				w := r.cfg.Wall(ctx)
 				if ctx.Err() != nil {
 					return
@@ -77,11 +91,11 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 				r.probeMu.Lock()
 				r.walled = &w
 				r.probeMu.Unlock()
-				r.beat(ctx)
+				r.beat(ctx, false)
 			})
 		}()
 	}
-	r.every(ctx, func() {
+	r.every(ctx, r.kick, func() {
 		hs := harness.ProbeAll(ctx, r.cfg.LookPath, r.cfg.Environ)
 		if ctx.Err() != nil {
 			return
@@ -89,38 +103,122 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		r.probeMu.Lock()
 		r.probed = hs
 		r.probeMu.Unlock()
-		r.beat(ctx)
+		r.beat(ctx, true)
 	})
 }
 
-// every runs probe now and every harness.ProbeEvery, until ctx ends.
-func (r *Runner) every(ctx context.Context, probe func()) {
+// every runs probe now and then once each interval control gave, counted
+// from when the last probe began, and at once when kick fires (nil: never),
+// until ctx ends. So the beats come one interval apart, or one probe apart
+// when a probe takes longer, never a probe and an interval apart: control
+// reads a report stale after queue.StaleAfter intervals with no probed beat,
+// and a probe that fits in an interval (harness.ProbeWorst) never comes near
+// that (found 2026-12-02: the wait was counted from the probe's end, so every
+// probe's own time was added to the gap between beats).
+func (r *Runner) every(ctx context.Context, kick <-chan struct{}, probe func()) {
 	for {
+		began := time.Now()
 		probe()
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(harness.ProbeEvery):
+		case <-kick:
+		case <-time.After(r.interval() - time.Since(began)):
 		}
 	}
 }
 
-// beat sends the runner's capabilities now, with its last probe's harnesses:
-// after each probe, and from a folder job that registered a folder, so GET
-// /api/v0/folders lists it before the job ends, without waiting for a probe.
-// One report at a time, each read while it is sent: the folders only grow,
-// so whichever report control handles last holds every folder.
-func (r *Runner) beat(ctx context.Context) {
+// interval is the probe interval control gave, or harness.ProbeEvery before
+// it gave one.
+func (r *Runner) interval() time.Duration {
+	if d := time.Duration(r.probeEvery.Load()); d > 0 {
+		return d
+	}
+	return harness.ProbeEvery
+}
+
+// setInterval keeps the interval a reply of control's gave, in milliseconds.
+func (r *Runner) setInterval(ms int64) {
+	if ms > 0 {
+		r.probeEvery.Store(int64(time.Duration(ms) * time.Millisecond))
+	}
+}
+
+// probeNow asks the probe loop to probe at once: after a turn that ended
+// failed, since that is when a login most often went away, and when
+// control's reply asks. A probe already asked for is not asked twice.
+func (r *Runner) probeNow() {
+	select {
+	case r.kick <- struct{}{}:
+	default:
+	}
+}
+
+// beat sends the runner's heartbeat now, with its last probes: after each
+// probe (probe true), and from the wall loop or a folder job that registered
+// a folder, so GET /api/v0/folders lists it before the job ends without
+// waiting for a probe. Those send only a report that changed: a beat with
+// nothing new says the CLI rows are fresh, which only the probe loop knows,
+// and only its beats are marked probed, so control reads the rows' age from
+// them alone (found in review 2026-12-02: a wall report every 5 intervals
+// made a stuck probe's rows read fresh again).
+// One beat at a time, each read while it is sent: the folders only grow, so
+// whichever report control handles last holds every folder.
+func (r *Runner) beat(ctx context.Context, probe bool) bool {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
 	r.probeMu.Lock()
 	hs, walled := r.probed, r.walled
 	r.probeMu.Unlock()
-	status, err := call(ctx, r.short, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token,
-		jobs.RunnerBeat{Capacity: r.cfg.Capacity, Labels: r.cfg.Labels, Capabilities: r.caps(hs, walled)}, nil)
-	if err != nil || status != http.StatusOK {
-		r.cfg.Logf("runner.report_failed status=%d", status)
+	c := r.caps(hs, walled)
+	key, _ := json.Marshal(c)
+	full := string(key) != r.sentKey || r.ask || time.Since(r.sentAt) >= queue.ReportEvery*r.interval()
+	if !probe && !full {
+		return true
 	}
+	// Every full report is a new generation, and control takes a report only
+	// when it is newer than the one it holds: one number, one body, across a
+	// restart too. A report control asked for is the body of the generation
+	// a beat named, which control does not hold, so it keeps its number.
+	if full && !r.ask {
+		r.gen++
+	}
+	// At most twice: control may ask for the report a beat named, or refuse
+	// a generation older than its own, and the second send answers either.
+	for range 2 {
+		b := jobs.RunnerBeat{Labels: r.cfg.Labels, Protocol: jobs.ProtocolVersion, Generation: r.gen, Probed: probe}
+		if full {
+			b.Capabilities = c
+		}
+		var rep jobs.RunnerBeatReply
+		var stale jobs.StaleReport
+		status, err := callErr(ctx, r.short, r.cfg.Queue+"/api/v0/runner/heartbeat", r.token, b, &rep, &stale)
+		switch {
+		case err == nil && status == http.StatusOK:
+			r.setInterval(rep.ProbeMS)
+			r.ask = false
+			if full {
+				r.sentKey, r.sentAt = string(key), time.Now()
+			}
+			if rep.Probe {
+				r.probeNow()
+			}
+			if !rep.Report || full {
+				return true
+			}
+			r.ask, full = true, true
+		case err == nil && status == http.StatusConflict:
+			// Two reports crossed, or control kept a newer one from before
+			// this runner restarted: count on from control's.
+			r.gen = max(r.gen, stale.Generation) + 1
+			r.ask, full = true, true
+		default:
+			r.ask = full // sent again with the next beat
+			r.cfg.Logf("runner.report_failed status=%d", status)
+			return false
+		}
+	}
+	return false
 }
 
 // wallReading is one reading of this runner's last wall probe, for one turn

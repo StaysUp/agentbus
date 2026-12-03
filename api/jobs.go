@@ -69,6 +69,7 @@ var runnerRoutes = []route{
 		tag:     "Runners",
 		summary: "Take work",
 		doc: "Long poll, up to 30 seconds, for a job (with its new attempt and lease) or a cleanup (a copy to remove). " +
+			"A runner of another runner protocol gets 400 saying so; an older one has the refusal kept on its row. " +
 			"A job of a session goes to the runner that holds its workspace, and a job that names a machine (spec.machine) to that machine's runner only. " +
 			"The body's lane says which of the runner's places the take is for: folders, a folder job of the runner's own machine (an apply, a preview, a typed folder's check), in one of its 4 folder places of their own, so an apply never waits behind running turns; " +
 			"delegated, a turn an agent started, within the settings' limit; interactive, the person's own turns and the workspace jobs. " +
@@ -84,10 +85,17 @@ var runnerRoutes = []route{
 	{method: "POST", path: "/api/v0/runner/heartbeat", op: "runnerHeartbeat",
 		tag:     "Runners",
 		summary: "Send an idle heartbeat",
-		doc:     "Mark the runner seen and set its capacity. A restarted runner sends it to check the identity it saved.",
-		body:    jobs.RunnerBeat{},
-		replies: []reply{ok(200, queue.Runner{}, "The runner."), badRequest, noAttempt, storeFailed},
-		self:    true, serve: jobsRoute},
+		doc: "Mark the runner seen and set its capacity, and say which report generation it holds. A restarted runner sends it with generation 0 to check the identity it saved, and counts on from the generation in the reply. " +
+			"The runner probes its CLIs every probe_ms (from register and from every reply) and beats after each probe. It sends capabilities, its whole report, when the report changed, when the reply asks (report), and at least every 5 probe intervals; each whole report is a new generation, 1 more than the last, and a report the reply asked for is the body of the generation its beat named. " +
+			"A restarted runner sends its first report, with no wall and no CLIs yet, before it takes any work. " +
+			"A report replaces the one control holds; control stamps it reported by its own clock, and moves each row's since only when its login changed. Only a beat marked probed, sent right after the runner probed its CLIs, stamps the report reported; a report the wall loop or a folder job sends replaces it and leaves its age, so a stuck probe goes stale. " +
+			"A report not newer than control's, or a beat of an older generation, gets 409 with the generation control holds, and nothing of it is kept. " +
+			"A row named neither from the harness registry nor CUSTOM_ gets 400, and so does a known login (yes or no) for a harness whose entry has no status command. " +
+			"A runner of an older protocol is answered 200 and kept seen; its take and register are refused, and the take keeps the refusal on its row (GET /api/v0/runners older_protocol).",
+		body: jobs.RunnerBeat{Protocol: jobs.ProtocolVersion},
+		replies: []reply{ok(200, jobs.RunnerBeatReply{}, "The runner, and what control holds of its report."), badRequest,
+			fail(409, "Control holds a newer report generation: send the report again as a newer one."), noAttempt, storeFailed},
+		self: true, serve: jobsRoute},
 	{method: "GET", path: "/api/v0/runner/settings", op: "runnerSettings",
 		tag:     "Runners",
 		summary: "Read a turn's settings",
@@ -112,6 +120,8 @@ var runnerRoutes = []route{
 		doc: "Taken to running. cancel in the reply says the job was asked to stop. " +
 			"token is the attempt's turn token, minted by control: its agent's API token and nothing else. " +
 			"stand_in is the agent's model credential in place of its sign-in or key: a runner that holds no secret gives its agent this, and the relay swaps it for the real credential; it is good nowhere else, and not the turn token. Both work while the attempt is current, until the turn's child exits. " +
+			"attempt.own_login true says the turn runs on its tool's own login on the runner's machine: control sends no stand_in and no signin, the runner's gateway sends the agent's calls to the vendor and records them, and the runner sends them with the turn's record. " +
+			"Control decides it once, at the attempt's first start, and keeps it on the attempt: a start sent again answers the same. " +
 			"signin, when set, is why control can give the agent no credential now, such as connect your claude subscription in Settings: the runner refuses the turn with it before the agent starts. " +
 			"agent_names are the saved agents' names by id, which a runner uses where a turn names the earlier turns' agents.",
 		body:    jobs.AttemptCall{},
@@ -142,10 +152,15 @@ var runnerRoutes = []route{
 			"its session, prompt, model calls and how it ended. Each event keeps its id, and one already held is not stored again. " +
 			"An event's folder (the copy's path on the runner) is dropped; folder_ref stays. " +
 			"Only the kinds a runner writes for a turn are taken: turn.started, model.*, tool.requested, tool.completed, tool.refused, turn.completed, " +
-			"run.started, run.ended, context.added, network.refused, schema.unexpected, replay.failed, call.refused and vendor.called. " +
-			"A batch with any other kind (control's own, such as plan.usage, tools.listed or session.renamed, or a program's x.*) is refused whole with 400; so are turn.changed and turn.applied, which control writes from a finish. " +
-			"At most 500 events a call. A runner that holds no secret leaves out every event of a model call (one with an exchange) except the few only its own gateway makes: tool.refused, replay.failed, history.shortened, history.compacted, call.refused, approval.requested and approval.decided. " +
-			"The relay records the rest, so one rule decides who records a call: control records every call its relay carries, and only those. " +
+			"run.started, run.ended, context.added, network.refused, schema.unexpected, replay.failed, call.refused and vendor.called; " +
+			"and plan.usage, only for an attempt on its tool's own login (attempt.own_login from start), with plan.account absent or 64 hex digits: control sets plan.runner to the sending runner and drops plan.connection. " +
+			"A batch with any other kind (control's own, such as tools.listed or session.renamed, a plan.usage of any other attempt, or a program's x.*) is refused whole with 400; so are turn.changed and turn.applied, which control writes from a finish. " +
+			"Each event names the job's turn as turn, or, only on a probe (the harness's own check, such as Claude Code's quota call), no turn and the job's turn as run. " +
+			"At most 500 events a call. One rule decides who records a call: the gateway that sends it to the vendor. " +
+			"For an attempt on its tool's own login, the runner's gateway sent every call, so the runner sends every event of them, plan readings and probes included. " +
+			"For any other attempt, control's relay carried the calls and recorded them, so a runner that holds no secret leaves out every event of a model call (one with an exchange) except the few only its own gateway makes: tool.refused, replay.failed, history.shortened, history.compacted, call.refused, approval.requested and approval.decided. " +
+			"A runner keeps sending the attempt's record until control holds it all, after the attempt ended too (a call that outlasted the turn's end, or a runner that stopped mid-turn and started again): control takes a batch from the runner that ran the attempt, current or ended; another runner's gets 404, a wrong number 409. " +
+			"Once the attempt ended, control holds the turn's run and its end, so it stores only a call's events (those with an exchange) and leaves the rest of the batch out: a run.ended sent after the end is not stored. " +
 			"An approval.requested or approval.decided is bound to the attempt that raised it: control scopes its id to this attempt, whatever the runner sent, and a runner may record only a refusal, never an allow (a person's allow is control's own). " +
 			"Every event must be of the session control assigned the job: a turn job's session, or for a review the one control named when it made the job. " +
 			"Control stores a turn's run.ended only after the relay has recorded the turn's calls; it waits at most 5 seconds, then stores it with unsettled true. " +

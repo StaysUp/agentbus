@@ -41,13 +41,24 @@ func open(t *testing.T) (*Queue, *clock) {
 // so it takes a Copy workspace's turns.
 func testWall() *WallReport { return &WallReport{Engine: "srt", Levels: []string{WallCopy}} }
 
+// runner enrolls a runner whose machine's turns at once is capacity.
 func runner(t *testing.T, q *Queue, capacity int) Runner {
 	t.Helper()
-	r, err := q.RegisterRunner(DefaultTeam, "r", []string{"agent:claude"}, capacity, HashToken(NewID("tok_")), &Capabilities{Wall: testWall()})
+	r, err := q.RegisterRunner(DefaultTeam, "r", []string{"agent:claude"}, HashToken(NewID("tok_")), &Capabilities{Wall: testWall()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r
+	return setAtOnce(t, q, r, capacity)
+}
+
+// setAtOnce sets r's machine's turns at once to n, as the API's route does.
+func setAtOnce(t *testing.T, q *Queue, r Runner, n int) Runner {
+	t.Helper()
+	got, err := q.SetTurnsAtOnce(DefaultTeam, r.ID, &n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func job(t *testing.T, q *Queue, key string) Job {
@@ -378,8 +389,8 @@ func TestCancel(t *testing.T) {
 	}
 }
 
-// A runner holds at most its capacity of taken and running delegated turns,
-// even when the settings allow more.
+// A runner holds at most its machine's turns at once of taken and running
+// delegated turns.
 func TestCapacity(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 3)

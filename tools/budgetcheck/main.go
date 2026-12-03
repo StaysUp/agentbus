@@ -43,7 +43,7 @@ func run(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("budgetcheck", flag.ContinueOnError)
 	data := fs.String("data", "", "the record: a data folder, its events.db, or its jobs.db (events.db beside it is read)")
 	session := fs.String("session", "", "the session to measure")
-	share := fs.Float64("budget", settings.DefaultCompaction().BudgetShare(), "the budget for the on arm, a share of each model's window")
+	share := fs.Float64("budget", settings.DefaultHistoryBudget, "the budget for the on arm, a share of each model's window")
 	format := fs.String("format", "", "the history format (anthropic, openai, chatcompletions); default: the session's harness's")
 	jsonOut := fs.String("json", "", "also write the whole report to this file, as JSON")
 	if err := fs.Parse(args); err != nil {

@@ -1,6 +1,8 @@
 package harness
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestVersionToken(t *testing.T) {
 	for in, want := range map[string]string{
@@ -21,8 +23,19 @@ func TestProbeWithoutLookPathFindsNothing(t *testing.T) {
 		if h, _ := Get(r.Name); h.Info().Program != "" {
 			continue // found at its own path, not on PATH
 		}
-		if r.Found || r.Version != "" || r.SignedIn != nil {
+		if r.Installed || r.Version != "" || r.Login != "" {
 			t.Fatalf("%+v", r)
 		}
+	}
+}
+
+// A probe of every harness in the registry, each command to its timeout,
+// still ends within one probe interval, so a runner beats at least once per
+// interval while its CLIs hang, and control never reads a healthy runner's
+// report stale (queue.StaleAfter). A harness added past this needs the
+// probe's commands run side by side, or a longer interval.
+func TestProbeWorstFitsTheInterval(t *testing.T) {
+	if w := ProbeWorst(); w >= ProbeEvery {
+		t.Fatalf("the slowest probe takes %v, not less than the interval %v", w, ProbeEvery)
 	}
 }

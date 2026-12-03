@@ -13,11 +13,13 @@ package jobs
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -35,7 +37,8 @@ type RecordBatch struct {
 // a turn. Every other kind is control's own and is refused: events.dropped
 // (the store's, marking other sessions'), turn.changed and turn.applied
 // (control's record of a job's end, outcome.go), plan.usage (control's
-// reading of a subscription it holds, gateway/plan.go), tools.listed
+// reading of a subscription it holds, gateway/plan.go; taken from a runner
+// only for a turn on its tool's own login, own.go), tools.listed
 // (control's tool server), session.renamed (the API), control's operations
 // in no session, the retired kinds, and a program's x.* kinds.
 var RunnerKinds = map[event.Kind]bool{
@@ -104,7 +107,19 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with number and at most 500 events")
 		return
 	}
-	j, err := s.cfg.Queue.Current(rn.ID, r.PathValue("id"), b.Number)
+	// The attempt this runner ran, current or ended: a runner sends its
+	// attempt's record until control has it all, a call that ended after
+	// the attempt did included (runner/outbox.go). Each event is stored
+	// once (AppendOnce), so a batch sent again stores nothing twice.
+	// After the attempt ended, control holds the turn's run and its end
+	// (closeOpenRuns): only a call's events are still the runner's to add
+	// (late), and the rest of a batch is not stored.
+	j, a, err := s.cfg.Queue.CurrentAttempt(rn.ID, r.PathValue("id"), b.Number)
+	late := false
+	if errors.Is(err, queue.ErrStale) {
+		j, a, err = s.cfg.Queue.Ran(rn.ID, r.PathValue("id"), b.Number)
+		late = true
+	}
 	if err != nil {
 		s.queueError(w, err)
 		return
@@ -114,19 +129,40 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	if w, ok, err := s.cfg.Record.Workspace(queue.CopyKey(j.Spec.Workspace, j.Session)); err == nil && ok {
 		folder = w.Folder
 	}
+	// A turn on its tool's own login was recorded by the runner's gateway,
+	// its plan readings too; control's relay never saw it (own.go). Read
+	// from what the attempt's start decided, never decided again.
+	own := a.OwnLogin
 	evs := make([]event.Event, 0, len(b.Events))
 	for _, raw := range b.Events {
 		var e event.Event
-		if json.Unmarshal(raw, &e) != nil || e.ID == "" || e.Kind == "" || len(e.Kind) > 64 || turn == "" || e.Turn != turn || e.Session == "" {
-			fail(w, http.StatusBadRequest, "every event needs an id, a kind, a session, and the job's turn as turn")
+		// A probe of the run has no turn and names the run instead
+		// (event.Event Run): the job's turn either way.
+		if json.Unmarshal(raw, &e) != nil || e.ID == "" || e.Kind == "" || len(e.Kind) > 64 || turn == "" || e.Session == "" ||
+			(e.Turn != turn && (e.Turn != "" || e.Run != turn || !e.Probe)) {
+			fail(w, http.StatusBadRequest, "every event needs an id, a kind, a session, and the job's turn as turn, or as run on a probe")
 			return
 		}
 		// Only a kind a runner writes for its turn is taken: anything else
 		// (control's own record, a program's x.* kinds, a kind added later)
 		// is refused until it is listed in RunnerKinds.
-		if !RunnerKinds[e.Kind] {
+		if !RunnerKinds[e.Kind] && !(own && e.Kind == event.PlanUsage) {
 			fail(w, http.StatusBadRequest, string(e.Kind)+" is not an event a runner sends")
 			return
+		}
+		if e.Kind == event.PlanUsage {
+			// The runner's reading of its own login: control names the
+			// runner, and no connect of its own is the reading's.
+			if e.Plan == nil || !harness.AccountShape(e.Plan.Account) {
+				fail(w, http.StatusBadRequest, "a plan.usage needs plan, and its account is absent or 64 hex digits")
+				return
+			}
+			p := *e.Plan
+			p.Runner, p.Connection = rn.ID, ""
+			e.Plan = &p
+		}
+		if late && e.Exchange == "" {
+			continue
 		}
 		e.Seq, e.Folder = 0, ""
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {

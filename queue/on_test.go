@@ -779,7 +779,7 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 	}
 	// And it watches its own session, delivering into another empty session.
 	read, last := endedRecord(t, q)
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_empty_b", "", mk, &testLimits, last()); err != nil {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_empty_b", "", "", mk, &testLimits, last()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.End(r.ID, ca.ID, ca.Number, Finish{Status: Finished, Result: json.RawMessage(`{"session":"` + child.Session + `","state":"finished"}`)}); err != nil {
@@ -814,19 +814,14 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 		}
 		delivered = append(delivered, ds[0])
 	}
-	// What a delivered turn asks for counts against the asker's tree: two asked
-	// jobs and the two deliveries so far, so a cap of 5 lets one more ask and
-	// refuses the next. Its root and depth are the ones its token gets
+	// What a delivered turn asks for is in the asker's tree, where the cost
+	// cap counts it. Its root and depth are the ones its token gets
 	// (jobs/tokens.go): its chain's.
-	lim := Limits{MaxDepth: 3, MaxPerTurn: 10, MaxPerTree: 5}
-	for i, d := range delivered {
-		_, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
-			asked(string(d.Session), d.Turn, d.Links.Chain.Root, d.Links.Chain.Depth+1), lim, nil)
-		switch {
-		case i == 0 && err != nil:
-			t.Fatalf("the first ask by a delivered turn: %v", err)
-		case i == 1 && !isLimit(err, "in all"):
-			t.Fatalf("the second ask by a delivered turn: %v, want the asker's per-tree cap", err)
+	for _, d := range delivered {
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
+			asked(string(d.Session), d.Turn, d.Links.Chain.Root, d.Links.Chain.Depth+1), testLimits, nil)
+		if err != nil || j.Tree != parent.Session {
+			t.Fatalf("an ask by a delivered turn: tree %q %v, want %s", j.Tree, err, parent.Session)
 		}
 	}
 }

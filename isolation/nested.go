@@ -151,7 +151,7 @@ func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules
 		}
 	}
 	if len(add) > 0 {
-		if err := s.gitStdinIn(ctx, workTree, indexFile, strings.Join(add, "\x00")+"\x00", "update-index", "--add", "--remove", "-z", "--stdin"); err != nil {
+		if err := s.gitStdinIn(ctx, workTree, indexFile, strings.Join(add, "\x00")+"\x00", s.staging(ctx, "update-index", "--add", "--remove", "-z", "--stdin")...); err != nil {
 			return err
 		}
 	}

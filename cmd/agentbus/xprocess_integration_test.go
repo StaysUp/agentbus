@@ -195,6 +195,13 @@ func (x *xproc) addRunner(name string, folders ...string) {
 // addRunnerVia is addRunner with the runner reaching control at server, such
 // as a proxy in front of it. It signs in at control directly.
 func (x *xproc) addRunnerVia(server, name string, folders ...string) {
+	x.t.Helper()
+	x.startRunner(server, name, folders...)
+}
+
+// startRunner is addRunnerVia that answers the runner's process, so a test
+// can stop it.
+func (x *xproc) startRunner(server, name string, folders ...string) *exec.Cmd {
 	t := x.t
 	t.Helper()
 	home := t.TempDir()
@@ -220,10 +227,11 @@ func (x *xproc) addRunnerVia(server, name string, folders ...string) {
 	for _, f := range folders {
 		args = append(args, "-folder", f)
 	}
-	x.spawn(t, "runner:"+name, args, env, reRunnerReady)
+	_, cmd := x.spawnCmd(t, "runner:"+name, args, env, reRunnerReady)
 	if len(folders) > 0 {
 		x.waitFolders(len(folders))
 	}
+	return cmd
 }
 
 // setAgentEnv adds AGENTBUS_FAKE_* knobs that each later runner passes to its
@@ -239,6 +247,13 @@ var reRunnerReady = regexp.MustCompile(`runner ready, taking jobs from (\S+)`)
 // tag, and waits until a line matches ready, returning its first capture. It
 // stops the process on cleanup: SIGTERM, then a wait, then Kill.
 func (x *xproc) spawn(t *testing.T, tag string, args, env []string, ready *regexp.Regexp) string {
+	t.Helper()
+	addr, _ := x.spawnCmd(t, tag, args, env, ready)
+	return addr
+}
+
+// spawnCmd is spawn that answers the process too.
+func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *regexp.Regexp) (string, *exec.Cmd) {
 	t.Helper()
 	cmd := exec.Command(x.bin, args...)
 	cmd.Env = env
@@ -277,13 +292,13 @@ func (x *xproc) spawn(t *testing.T, tag string, args, env []string, ready *regex
 	}()
 	select {
 	case addr := <-got:
-		return addr
+		return addr, cmd
 	case <-done:
 		t.Fatalf("%s exited before it was ready", tag)
 	case <-time.After(30 * time.Second):
 		t.Fatalf("%s was not ready within 30s", tag)
 	}
-	return ""
+	return "", cmd
 }
 
 // get sends GET path with the main token and returns the status and body.

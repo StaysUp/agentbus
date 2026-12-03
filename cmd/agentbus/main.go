@@ -69,6 +69,7 @@ import (
 	"github.com/staysup/agentbus/logfile"
 	"github.com/staysup/agentbus/models"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/replay"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/runner"
@@ -202,10 +203,26 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		c.startDelay = time.Duration(n) * time.Millisecond
 	}
+	// Env only, like the start delay: a cross-process test shortens the probe
+	// interval control gives its runners, so a report goes stale in seconds,
+	// not 3 minutes.
+	if ms := getenv("AGENTBUS_TEST_PROBE_MS"); ms != "" {
+		n, err := strconv.Atoi(ms)
+		if err != nil || n <= 0 {
+			own.Printf("AGENTBUS_TEST_PROBE_MS must be a positive number of milliseconds")
+			return 1
+		}
+		c.probeEvery = time.Duration(n) * time.Millisecond
+	}
 	// Env only, like the start delay: a cross-process test holds a copy part
 	// made until the runner hears the stop, so it always stops a copy that is
 	// not whole.
 	c.holdCopy = getenv("AGENTBUS_TEST_HOLD_COPY") == "1"
+	// Env only, like the hold: control runs plan turns on each tool's own
+	// login on its runner's machine (jobs.Config.OwnLogin). 0.6.11 slice 4
+	// builds that path and leaves it off; a cross-process test and the live
+	// check turn it on.
+	c.ownLogin = getenv("AGENTBUS_TEST_OWN_LOGIN") == "1"
 	if ms := getenv("AGENTBUS_TEST_HOLD_MS"); ms != "" {
 		n, err := strconv.Atoi(ms)
 		if err != nil || n <= 0 {
@@ -295,6 +312,9 @@ type config struct {
 	// holdCopy, test only (AGENTBUS_TEST_HOLD_COPY=1): a runner's copy made
 	// file by file waits after its first file until it is stopped.
 	holdCopy bool
+	// ownLogin, test only (AGENTBUS_TEST_OWN_LOGIN=1): control runs plan
+	// turns on each tool's own login (jobs.Config.OwnLogin).
+	ownLogin bool
 	// cloudCode is agy's Code Assist host; nil means cloudCode above.
 	cloudCode *url.URL
 	// openrouter is OpenRouter's API; nil means openrouter above.
@@ -324,12 +344,12 @@ type config struct {
 	// noReplay turns own replay off: claude's and codex's next turns use the
 	// vendor's resume. The zero value, replay on, is the default.
 	noReplay bool
-	// capacity is a runner's -capacity: the most delegated turns its machine
-	// runs at once. Zero means the settings decide (runner.Config.Capacity).
-	capacity int
 	// For tests: how often a runner heartbeats, and how long POST
 	// /api/v0/turns waits for a turn to start. Zero means the defaults.
 	heartbeat, turnWait time.Duration
+	// probeEvery, test only (AGENTBUS_TEST_PROBE_MS): the probe interval
+	// control gives its runners. Zero is harness.ProbeEvery.
+	probeEvery time.Duration
 
 	// mode is up (the zero value), server or runner (modes.go).
 	mode string
@@ -487,6 +507,9 @@ func start(c config) (*service, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The main token has no prefix to know it by: only its value finds it
+	// in text, so the store hides both wherever they appear.
+	redact.Known.Pin(token, turnsToken)
 	// The settings: the policy, the instructions every turn gets and the
 	// saved agents. up and server keep them in settings.db in the data
 	// folder, reached only through the API. The first start of this build
@@ -541,6 +564,7 @@ func start(c config) (*service, error) {
 		if enrollToken, err = newToken(enrollTokenPrefix); err != nil {
 			return nil, err
 		}
+		redact.Known.Pin(enrollToken)
 	case c.builtin != nil:
 		// up's built-in runner: up's token, handed over at its start
 		// (builtin.go). A runner that enrolled keeps its identity.
@@ -613,6 +637,13 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), nil); err != nil {
+			st.Close()
+			return nil, err
+		}
+		// Turns at once moved from the settings to each machine's row
+		// (0.6.11): the one step that carries a value set before, once.
+		if err := carryTurnsAtOnce(sdb, q, c.logf); err != nil {
+			closeQ()
 			st.Close()
 			return nil, err
 		}
@@ -736,8 +767,8 @@ func start(c config) (*service, error) {
 			creds[p.Name] = credentials.ProviderKey{Kept: subs, Key: p.Key, Label: p.KeyLabel}
 		}
 		js, err := jobs.New(jobs.Config{Queue: q, Token: token, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
-			Heartbeat: c.heartbeat, Agents: saved, Settings: cfgStore,
-			Folders: issuer, Blobs: bs, Sweeper: blobSweep, Record: st, Relay: relay, Credentials: creds})
+			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Settings: cfgStore,
+			Folders: issuer, Blobs: bs, Sweeper: blobSweep, Record: st, Relay: relay, Credentials: creds, OwnLogin: c.ownLogin})
 		if err != nil {
 			closeQ()
 			st.Close()
@@ -827,8 +858,8 @@ func start(c config) (*service, error) {
 	var replayBase func(string, string) (engine.ReplayPlan, error)
 	if !c.noReplay {
 		claudeReplay, codexReplay, chatReplay = replay.New(st), replay.NewCodex(st), replay.NewChatCompletions(st)
-		// The history budget is the person's setting on control (the budget
-		// of GET /api/v0/settings/compaction), read at each turn's start: from
+		// The history budget is the person's setting on control (the policy's
+		// context.history_budget), read at each turn's start: from
 		// control's database, or on a runner from the server (settings.Remote),
 		// so every runner keeps the same budget.
 		budget := settings.BudgetOf(cfgStore)
@@ -984,6 +1015,10 @@ func start(c config) (*service, error) {
 	if c.noSecrets() {
 		relayBase = strings.TrimSuffix(c.server, "/")
 	}
+	// A turn on its tool's own login sends its calls to the vendor itself,
+	// on the tool's own login on this machine, never to control's relay
+	// (gateway/own.go): these are the vendors' own addresses.
+	ownAnth, ownChat, ownCC := anthURL, chatURL, ccURL
 	if relayBase != "" {
 		srv := relayBase + jobs.RelayPrefix
 		anthURL, orURL = mustParse(srv+relayAnthropic), mustParse(srv+relayOpenRouter)
@@ -1055,6 +1090,10 @@ func start(c config) (*service, error) {
 	// path and can land after the child has exited.
 	if eng != nil {
 		eng.SetSettle(func(session, turn string) bool {
+			// The agent has ended: no call of its turn goes to the vendor
+			// on the tool's own login from here, and the settle below waits
+			// for every call that was let through (runner.CloseOwnLogin).
+			gate.closeOwnLogin(session, turn)
 			settled := true
 			for _, g := range gws {
 				if !g.Settle(session, turn, settleTimeout) {
@@ -1076,6 +1115,13 @@ func start(c config) (*service, error) {
 	// the runner that polls control for the decision (H1).
 	holdDecider := &lazyDecider{}
 	var guardedGws []*gateway.Gateway
+	// Only the three gateways a plan turn's agent calls take a turn on its
+	// tool's own login; a key's gateways send every call to control's relay.
+	if relayBase != "" {
+		anth.SetOwnLogin(ownAnth)
+		oai.SetOwnLogin(ownChat)
+		gem.SetOwnLogin(ownCC)
+	}
 	for _, g := range gws {
 		g.KeepBodies(keep)
 		g.SetLog(svcLog.Printf)
@@ -1386,7 +1432,6 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 // builtin.go), keeps its own blob store (blob-cache/), with control's behind
 // it, and sends control only what it lacks, over HTTP.
 func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfile.Log) error {
-	capacity := runnerCapacity(c.capacity)
 	name := c.runnerName
 	if name == "" {
 		name, _ = os.Hostname()
@@ -1404,7 +1449,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	workdir, oldWorkdirs := copyDirs(c.home)
 	useOwnGit(c.logf, svcLog.Printf)
 	var saidSocketsClosed atomic.Bool
-	cfg := runner.Config{Queue: self, EnrollToken: enrollToken, Name: name, Capacity: capacity,
+	cfg := runner.Config{Queue: self, EnrollToken: enrollToken, Name: name,
 		Version: build(debug.ReadBuildInfo()).Version,
 		Engine:  s.eng, Store: s.store, Logf: svcLog.Printf, Labels: c.labels,
 		LookPath: c.lookPath, Environ: c.environ,
@@ -1421,7 +1466,15 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		},
 		Workdir: workdir, OldWorkdirs: oldWorkdirs, StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
 		Forward: true, NoSecrets: c.noSecrets(), StartDelay: c.startDelay, HoldCopy: c.holdCopy,
-		Finishes: filepath.Join(c.home, finishesDir)}
+		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
+		Settled: func(session, turn string) bool {
+			for _, g := range s.gws {
+				if !g.Settle(session, turn, 0) {
+					return false
+				}
+			}
+			return true
+		}}
 	if c.builtin != nil && c.builtin.process {
 		retire := make(chan struct{})
 		cfg.Retire, s.retire = retire, retire
@@ -1453,6 +1506,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	for _, g := range s.guardedGws {
 		g.SetApprovalScope(rn.ScopeApproval)
 	}
+	redact.Known.Pin(rn.Token())
 	client := blobClient(self, rn.Token())
 	fs.Remote = client
 	rn.UseBlobs(blobs.Local{Store: store, From: client}, client)
@@ -1460,7 +1514,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	if s.remote != nil {
 		s.remote.Enrolled(rn.ID(), rn.Token())
 	}
-	svcLog.Printf("runner.start id=%s capacity=%d machine=%s folders=%d", rn.ID(), capacity, s.folders.Machine(), len(s.folders.List(queue.MaxFolders)))
+	svcLog.Printf("runner.start id=%s machine=%s folders=%d", rn.ID(), s.folders.Machine(), len(s.folders.List(queue.MaxFolders)))
 	if s.retire != nil {
 		go s.watchRetire(c, rn.Agents, rn.Busy, rn.Away, s.retire)
 	}
@@ -2562,4 +2616,39 @@ func handler(g *gateway.Gateway) http.Handler {
 		return nil
 	}
 	return g
+}
+
+// carryTurnsAtOnce runs turns at once's one upgrade step on control's queue
+// (queue.CarryTurnsAtOnce), with the limits.max_delegated_at_once the settings
+// upgrade kept when it retired the key. Safe on every start: the queue runs
+// the step once.
+func carryTurnsAtOnce(sdb *settings.DB, q *queue.Queue, logf func(string, ...any)) error {
+	setting, set := 0, false
+	if sdb != nil {
+		raw, ok, err := sdb.Retired("limits.max_delegated_at_once")
+		if err != nil {
+			return err
+		}
+		if ok && settingInt(raw, &setting) && setting >= 1 {
+			set = true
+		}
+	}
+	n, err := q.CarryTurnsAtOnce(setting, set)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		logf("turns at once moved to each machine's row: %d machines keep the number they ran (the smaller of the old setting and their -capacity)", n)
+	}
+	return nil
+}
+
+// settingInt reads raw, a stored JSON number, into n.
+func settingInt(raw []byte, n *int) bool {
+	v, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		return false
+	}
+	*n = v
+	return true
 }

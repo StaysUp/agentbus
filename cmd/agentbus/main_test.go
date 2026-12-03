@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/credentials"
-	"github.com/staysup/agentbus/jobs"
 )
 
 func startService(t *testing.T, home string, upstreamURL string) *service {
@@ -57,8 +56,9 @@ const codexRelayArgs = `-c model_provider=agentbus_chatgpt -c model_providers.ag
 	`-c model_providers.agentbus_chatgpt.base_url="BASE/backend-api/codex" -c model_providers.agentbus_chatgpt.env_key="AGENTBUS_CODEX_TOKEN" ` +
 	`-c model_providers.agentbus_chatgpt.wire_api="responses" -c model_providers.agentbus_chatgpt.supports_websockets=false`
 
-// fakeSubscription is connectFake's token.
-const fakeSubscription = "fake-subscription-token-for-tests"
+// fakeSubscription is connectFake's token. It has digits and capitals, as a
+// real token does, so AgentBus remembers it (redact.Known) as it would one.
+const fakeSubscription = "FAKE-subscription-token-0123456789"
 
 func readToken(t *testing.T, home string) string {
 	t.Helper()
@@ -300,23 +300,27 @@ func TestTurnsTokenMadeAndScoped(t *testing.T) {
 	}
 }
 
-// -max-runs was retired in 0.6.7: a command that still sets it starts, and is
-// told where the limit is now. A runner's -capacity stays, as its machine's
-// own ceiling; without it the settings decide.
+// -max-runs was retired in 0.6.7 and -capacity in 0.6.11: a command that
+// still sets either starts, and is told where the limit is now: each
+// machine's turns at once, on its row on control. "-capacity 4" starts the
+// runner and changes nothing.
 func TestMaxRunsFlag(t *testing.T) {
 	var b bytes.Buffer
-	c, ok := parse([]string{"up", "-max-runs", "4"}, t.TempDir(), &b)
-	if !ok || !strings.Contains(b.String(), "-max-runs was retired in 0.6.7") || !strings.Contains(b.String(), "max_delegated_at_once") {
+	if _, ok := parse([]string{"up", "-max-runs", "4"}, t.TempDir(), &b); !ok || !strings.Contains(b.String(), "-max-runs was retired in 0.6.7") ||
+		!strings.Contains(b.String(), "turns-at-once") || strings.Contains(b.String(), "max_delegated_at_once") {
 		t.Fatalf("up -max-runs 4: ok %v, %q", ok, b.String())
-	}
-	if c.capacity != 0 {
-		t.Fatalf("-max-runs set a capacity: %d", c.capacity)
 	}
 	b.Reset()
 	if _, ok := parse([]string{"up"}, t.TempDir(), &b); !ok || b.Len() != 0 {
 		t.Fatalf("up: ok %v, %q", ok, b.String())
 	}
-	if runnerCapacity(0) != jobs.MaxCapacity || runnerCapacity(3) != 3 {
-		t.Fatalf("runner capacity: %d %d", runnerCapacity(0), runnerCapacity(3))
+	b.Reset()
+	if _, ok := parse([]string{"runner", "-server", "http://127.0.0.1:1", "-capacity", "4"}, t.TempDir(), &b); !ok ||
+		!strings.Contains(b.String(), "-capacity was retired in 0.6.11 and is ignored") {
+		t.Fatalf("runner -capacity 4: ok %v, %q", ok, b.String())
+	}
+	b.Reset()
+	if _, ok := parse([]string{"runner", "-server", "http://127.0.0.1:1"}, t.TempDir(), &b); !ok || b.Len() != 0 {
+		t.Fatalf("runner: ok %v, %q", ok, b.String())
 	}
 }

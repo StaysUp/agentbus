@@ -116,7 +116,9 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	// A value out of range names its key.
 	for _, tc := range []struct{ body, want string }{
 		{`{"isolation":"everywhere"}`, "isolation must be"},
-		{`{"limits":{"max_depth":-1}}`, "max_depth must be 0 or more"},
+		{`{"limits":{"max_cost_usd_per_tree":-1}}`, "max_cost_usd_per_tree must be 0"},
+		{`{"isolation":"none"}`, "retired"},
+		{`{"context":{"history_budget":0}}`, "history_budget must be above 0"},
 		{`{"forbid":"git push"}`, "forbid has the wrong type"},
 		{`{"allow":["go test:*"]}`, `allow entry "go test:*" has a star`},
 		{`{"allowed":[]}`, `unknown key "allowed"`},
@@ -136,9 +138,9 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 
 	// A good write: the reply is the policy as stored, with a new version.
-	resp, out = send(t, e, "PUT", "/api/v0/settings/permissions", v0, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_depth":1}}`)
-	if resp.StatusCode != 200 || !strings.Contains(out, `"forbid":["git push"]`) || !strings.Contains(out, `"max_depth":1`) ||
-		!strings.Contains(out, `"max_jobs_per_turn":10`) || !strings.Contains(out, `"ask":["git pull"]`) {
+	resp, out = send(t, e, "PUT", "/api/v0/settings/permissions", v0, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_cost_usd_per_tree":1}}`)
+	if resp.StatusCode != 200 || !strings.Contains(out, `"forbid":["git push"]`) || !strings.Contains(out, `"max_cost_usd_per_tree":1`) ||
+		!strings.Contains(out, `"ask":["git pull"]`) || strings.Contains(out, "max_depth") || strings.Contains(out, "max_delegated_at_once") {
 		t.Fatalf("PUT: %d %s", resp.StatusCode, out)
 	}
 	v1 := resp.Header.Get("ETag")
@@ -150,7 +152,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 	// The change is in the record when the reply comes: keys, not values.
 	evs := settingsEvents(t, e.store)
-	if len(evs) != 1 || evs[0].Setting != "permissions" || strings.Join(evs[0].Keys, ",") != "ask,forbid,limits.max_depth" ||
+	if len(evs) != 1 || evs[0].Setting != "permissions" || strings.Join(evs[0].Keys, ",") != "ask,forbid,limits.max_cost_usd_per_tree" ||
 		evs[0].SettingsVersion != 1 || evs[0].Session != "" {
 		t.Fatalf("events %+v", evs)
 	}
@@ -166,7 +168,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 		t.Fatalf("PUT with a stale version: %d %s", resp.StatusCode, out)
 	}
 	// The same policy again changes nothing: no event, no new version.
-	if resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", v1, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_depth":1}}`); resp.StatusCode != 200 || resp.Header.Get("ETag") != v1 {
+	if resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", v1, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_cost_usd_per_tree":1}}`); resp.StatusCode != 200 || resp.Header.Get("ETag") != v1 {
 		t.Fatalf("the same PUT: %d %s", resp.StatusCode, resp.Header.Get("ETag"))
 	}
 	if evs := settingsEvents(t, e.store); len(evs) != 1 {
@@ -304,7 +306,7 @@ func TestSettingsPolicyPatch(t *testing.T) {
 	}
 	resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"home_files":["~/.aws/config"]}`)
 	if resp.StatusCode != 200 || !strings.Contains(out, `"forbid":["git push"]`) ||
-		!strings.Contains(out, `"home_files":["~/.aws/config"]`) || !strings.Contains(out, `"max_depth":2`) {
+		!strings.Contains(out, `"home_files":["~/.aws/config"]`) || !strings.Contains(out, `"history_budget":0.4`) {
 		t.Fatalf("PATCH: %d %s", resp.StatusCode, out)
 	}
 	if resp, _ := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"unlisted":"ask"}`); resp.StatusCode != 412 {

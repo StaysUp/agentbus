@@ -187,7 +187,7 @@ func (a *API) reportedModels(ctx context.Context, name string) ([]string, time.T
 	var ids []string
 	var at time.Time
 	for _, rn := range runners {
-		for _, rep := range rn.Caps.Harnesses {
+		for _, rep := range rn.Caps.CLIs {
 			if rep.Name == name && rep.ModelsAt != nil && rep.ModelsAt.After(at) && len(rep.Models) > 0 {
 				ids, at = rep.Models, *rep.ModelsAt
 			}

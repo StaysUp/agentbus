@@ -124,6 +124,7 @@ func (g *Gateway) ServeRelayed(w http.ResponseWriter, r *http.Request, rl Relaye
 		if rl.Prepare != nil {
 			rl.Prepare(&rl)
 		}
+		rememberSet(r, rl.Header)
 	})()
 	if refused != "" {
 		g.refuseCall(w, r, rl.Session, rl.Turn, true, refused)
@@ -219,18 +220,30 @@ type Credential struct {
 	// vendor's place, which is recorded with the call. It may be slow (a
 	// renewal), so it is read with the turn held open (holdThenRead).
 	Read func(r *http.Request) (header func(http.Header), signin Signin, refuse *Refusal)
+	// Own says the session and turn a call's path names are a turn running
+	// now on its tool's own login, and whose plan that is. Such a call is
+	// sent to the vendor SetOwnLogin named, with the agent's own credential,
+	// and recorded by this gateway; Turn and Read are not asked (own.go).
+	// Nil: no call is.
+	Own func(session, turn string) (Signin, bool)
 }
 
-// Signin is the subscription of control's a call's credential is, for its
-// reply's plan usage (plan.go). The zero value is no subscription: a key,
-// or no credential of control's.
+// Signin is whose plan a call is on, for its reply's plan usage (plan.go):
+// a subscription of control's the call's credential is, or the tool's own
+// login of a runner's turn (Credential.Own). The zero value is no plan: a
+// key, or no credential of control's.
 type Signin struct {
 	// Subscription is the harness whose subscription it is, such as claude.
+	// Its registry entry lists the headers and the call read (harness.Plan).
 	Subscription string
 	// Connection names the connect the credential came from
 	// (credentials.Cred.Connection): a reading is shown only while that
-	// connect is the subscription's current one.
+	// connect is the subscription's current one. Empty on the tool's own
+	// login.
 	Connection string
+	// Account is the one-way key of the account of the tool's own login,
+	// from the runner's probe (harness.AccountKey), or "".
+	Account string
 }
 
 // SetCredential makes every call get its credential from c: the agent's
@@ -268,7 +281,7 @@ type waitUp struct {
 }
 
 func (t waitUp) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.g.upWait <= 0 {
+	if _, own := ownOf(req.Context()); t.g.upWait <= 0 || own {
 		return t.next.RoundTrip(req)
 	}
 	// The gateway holds the whole body in memory already (ServeHTTP): each try

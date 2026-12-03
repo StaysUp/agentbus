@@ -24,9 +24,9 @@ func TestFormatPolicyStarter(t *testing.T) {
 // A policy written by FormatPolicy reads back the same, every value set
 // away from its default.
 func TestFormatPolicyRoundTrip(t *testing.T) {
-	two, half := 7, 0.5
+	half := 0.5
 	p := Policy{Allow: []string{"go test", `say "hi"`}, Forbid: []string{"git push"},
-		Limits: Limits{MaxDepth: &two, MaxJobsPerTurn: &two, MaxJobsPerTree: &two, MaxCostUSDPerTree: &half}}
+		Limits: Limits{MaxCostUSDPerTree: &half}, Context: Context{HistoryBudget: &half}}
 	b := FormatPolicy(p)
 	q, err := ParsePolicy(b)
 	if err != nil {
@@ -278,10 +278,10 @@ func writeFile(t *testing.T, path, s string) {
 	}
 }
 
-func TestFilesChangePolicyLegacySwitches(t *testing.T) {
+// A15 on the file store too: the old switches in a PATCH change no list.
+func TestA15FilesOldSwitchChangesNoList(t *testing.T) {
 	dir := home(t)
 	f := NewFiles(dir)
-	// Apply change with legacy switches
 	c1, err := DecodePolicyChange([]byte(`{"edit":"none","subagents":true,"agent_api":{"tools":false}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -290,13 +290,8 @@ func TestFilesChangePolicyLegacySwitches(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(p.Ask, "tool:edit") {
-		t.Fatalf("expected tool:edit in Ask, got %v", p.Ask)
-	}
-	if !slices.Contains(p.Allow, "tool:subagent") {
-		t.Fatalf("expected tool:subagent in Allow, got %v", p.Allow)
-	}
-	if !slices.Contains(p.Forbid, "tool:*") {
-		t.Fatalf("expected tool:* in Forbid, got %v", p.Forbid)
+	def := DefaultPolicy()
+	if !slices.Equal(p.Allow, def.Allow) || !slices.Equal(p.Ask, def.Ask) || !slices.Equal(p.Forbid, def.Forbid) {
+		t.Fatalf("the old switches changed a list: allow %v ask %v forbid %v", p.Allow, p.Ask, p.Forbid)
 	}
 }

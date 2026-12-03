@@ -45,8 +45,72 @@ know when a fix is out.
 - **Docker in Copy and Sandbox can write your folder.** A turn can ask Docker to mount your project
   folder into a container and write to it there, without review or Apply, or mount AgentBus's data
   folder and read it. Docker is open in both by design.
+- **Keys are hidden only in vendor and tool text in the record**, by the rules in
+  [How keys are hidden in the record](#how-keys-are-hidden-in-the-record). Copies outside the
+  record are not changed:
+  - **Your files.** A key a turn writes into a file stays there, and Apply brings it back.
+  - **Prompts.** A prompt or command keeps a key you typed into it, in the job queue too.
+  - **Calls between a runner and control** carry the request as the agent sent it.
+  - **A runner's pending results**, kept on its disk while control is away, are not redacted.
+- **A key only a runner's environment holds** is hidden in what that runner records and sends.
+  Control never learns it, so a relayed call or the turn's own calls to the API can bring it into
+  control's record.
 - The known limits listed in the [README](README.md#known-limits), and the limits of the wall
   below.
+
+## How keys are hidden in the record
+
+The record is the events and the kept request and reply bodies. The code is
+[`redact/redact.go`](redact/redact.go), with its known values in `redact/known.go` and the
+places that remember them named below.
+
+**Keys AgentBus remembers.** Each process remembers the keys it handles, in memory only, and hides
+each one wherever it appears in what that process records:
+
+- **In the gateway:** the value of the `Authorization`, `X-Api-Key` and `X-Goog-Api-Key` headers,
+  and of any header or query parameter whose name's last word (split at `-` and `_`) is `key`,
+  `apikey`, `token`, `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or
+  `signature`. After `Bearer` or `Basic`, the value after it. Each value in a `Cookie`, without its
+  quotes. Both what the agent sent and the credential control puts in its place, before any of the
+  call is kept.
+- **In a turn's or a command's environment:** the value of each variable whose name ends in one of
+  those words, as above.
+- **Tokens AgentBus makes or accepts:** its main token, enroll token and turns token; each listing's
+  token; each sign-in's token; and each turn's token and stand-in and every runner token, both when
+  control makes one and when it accepts one, so a token made before a restart is learned at its
+  next use.
+- **Credentials it stores:** every key and sign-in (token and refresh token) the credentials store
+  reads or writes.
+
+A value is not remembered when it is under 16 characters or over 8 KiB, has a space, is only
+digits, or is only small letters and `.` `_` `:` `/` `-`. Past 1 MB of values, the oldest are
+forgotten. AgentBus's own tokens, runner tokens and stored credentials are kept until the process
+stops. One exception: a sign-in's token is kept that long only once the sign-in is approved. Anyone
+can start a sign-in, so before approval its token can be forgotten like any other value.
+
+A remembered key is found where it is written as it is, or inside a JSON string after JSON's own
+escapes (such as `\u0046` for `F`) are read. It is not found in any other encoding: base64, URL
+escapes, or JSON written as text inside another JSON string.
+
+**Keys found by their look, in error text only.** The error text is an event's `error`,
+`error_tail`, `stop_reason` and `recovered_reason`, and the `error` and `why` fields nested in it.
+There, also hidden:
+
+- **A known prefix:** `sk-ant-`, `sk-or-`, `sk-` (16 or more characters after it), `AIza`, `xai-`,
+  GitHub's `ghp_` `gho_` `ghs_` `ghu_` `ghr_` and `github_pat_`, AWS's `AKIA` and `ASIA`, a JWT, and
+  AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`.
+- **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
+  `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
+  `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
+  quoted. The value is a quoted run, or 4 or more characters up to white space, a quote, a comma or
+  a bracket. After `Authorization:`, a `Bearer` or `Basic` is part of the label.
+- **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
+  `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two.
+- **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
+- **The password in a URL**, as in `scheme://user:password@host`.
+
+Anything else is left as it is, so ids, hashes, commit ids, blockchain addresses and transaction
+signatures pass unchanged, in error text too.
 
 ## Limits of the wall
 
@@ -105,10 +169,17 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
   the API client live beside the data folder (`~/.local/share/agentbus-copies`), so the wall hides
   and denies the data folder whole. An older copy is inside it, so its next turn is refused: close
   that session and start a new one.
-- **A copy of a git worktree** (a folder whose `.git` is a file pointing at another repository) has
-  no repository: git commands see none, and so do reviewers that read a git diff, such as
-  CodeRabbit. The copy leaves that link out on purpose, so nothing in it can reach your repository.
-  Use a normal clone of the repository for now.
+- **A copy of a git worktree or a submodule** (a folder whose `.git` is a file pointing at another
+  repository) gets a repository of its own, and so does each submodule checked out inside it
+  (on Linux's overlay copies, a submodule inside gets none). It
+  has the folder's branch, commit, refs, uncommitted changes, and commit name and email, and its
+  own copy of the objects. That repository has no link back to yours, no hooks, and none of your
+  repository's other config or remotes, so `git push` from it fails and branches show no
+  upstream. Not carried: filters (each runs a program of yours, so a file git-crypt or Git LFS
+  filters shows as changed), stash history, and a merge or rebase in progress. A repository
+  whose objects are linked or borrowed from elsewhere (`objects/info/alternates`, a symbolic link
+  in `.git/objects`), or that git cannot read whole, gets no repository in the copy. On a disk
+  with no copy-on-write clones, each copy holds a full copy of the objects.
 
 ### Permission rules in Sandbox
 

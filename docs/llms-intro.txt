@@ -59,7 +59,7 @@ Your token may do what the person may, narrowed by three things only:
    session made. You read, list, ask in, continue, stop, rename and archive their sessions, and
    discard, update, close and apply their workspaces. You read a turn of those by its id alone.
 2. **The person's brakes.** Agents may apply (off by default), the command and tool rules (in a
-   Sandbox session only; Direct and Copy have none), and the limits on depth, jobs and cost.
+   Sandbox session only; Direct and Copy have none), and the cost limit per request tree.
 3. **Never your own brakes.** You never change the settings, the saved agents or the tools,
    never see a token or a sign-in, and never answer an approval.
 
@@ -97,4 +97,4 @@ runs your commands in its own sandbox: codex in a Direct folder). Run it in your
 
 A 403 says why, and it is one of the three: a session, workspace or folder outside your authority;
 a brake the person set (a call switched off in `[agent_api]` of the settings, a rule, a limit in
-`[limits]`: depth 2, 10 asks per turn, 30 per tree by default); or a route only the person calls. A 404 means no such turn, session or agent. Errors are JSON: `{"error":"..."}`.
+`[limits]`: a cost per request tree, off by default); or a route only the person calls. A 404 means no such turn, session or agent. Errors are JSON: `{"error":"..."}`.

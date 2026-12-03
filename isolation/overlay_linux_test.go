@@ -310,3 +310,27 @@ func TestForkOfAnOverlayIsFrozenAtTheCall(t *testing.T) {
 	}
 	forkFrozenAtTheCall(t, s)
 }
+
+// A copy of a git worktree on the overlay backend has a repo of its own, as
+// on the copy backend, and so does a fork of it (standalone_test.go).
+func TestOverlayWorktreeHasItsOwnRepo(t *testing.T) {
+	overlayOK(t)
+	t.Run("copy", func(t *testing.T) { worktreeOwnRepo(t, Overlay) })
+	t.Run("fork", func(t *testing.T) { forkWorktreeOwnRepo(t, Overlay) })
+}
+
+// Fable review round 2, P1: on the overlay, which leaves out only the top
+// .git, a repo built in a worktree's submodule was recorded as the work, and
+// Apply would write it into the person's folder. The overlay builds none
+// there; the submodule's .git file, a path out, goes all the same.
+func TestOverlayWorktreeSubmoduleGetsNoRepo(t *testing.T) {
+	overlayOK(t)
+	main, wt, lib := worktreeWithSubmodule(t)
+	b, s := open(t, Overlay, wt)
+	if exists(filepath.Join(s.Dir, "sub", ".git")) {
+		t.Fatal("the overlay's submodule keeps a .git")
+	}
+	noPathOut(t, s.Dir, main, wt, lib)
+	fixture(t, filepath.Join(s.Dir, "sub"), map[string]string{"turn.txt": "turn\n"})
+	submoduleApplies(t, b, s, wt)
+}

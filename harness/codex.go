@@ -74,6 +74,19 @@ func (codex) Info() Info {
 		// (platform.openai.com/docs/api-reference/authentication, read
 		// 2026-11-13).
 		APIKey: &APIKey{Name: "openai", Label: "OpenAI API key", URL: "https://api.openai.com", Format: FormatOpenAI},
+		// Plan usage in reply headers: x-codex-primary-used-percent
+		// (0..100), -window-minutes and -reset-at (Unix seconds), and the
+		// same for secondary, from codex-rs/codex-api/src/rate_limits.rs at
+		// 048431dcbecc510f1879c9421a97220016ecac44, and seen on codex-cli
+		// 0.164.0's own login (2026-12-02, research/2026-12-02-slice3-own-
+		// login-live-checks.md). `codex login status` names no account, so
+		// readings are keyed by machine.
+		Plan: &Plan{Windows: []PlanWindow{
+			{Name: "primary", Used: "X-Codex-Primary-Used-Percent", Reset: "X-Codex-Primary-Reset-At",
+				MinutesHeader: "X-Codex-Primary-Window-Minutes", Scale: 1},
+			{Name: "secondary", Used: "X-Codex-Secondary-Used-Percent", Reset: "X-Codex-Secondary-Reset-At",
+				MinutesHeader: "X-Codex-Secondary-Window-Minutes", Scale: 1},
+		}},
 	}
 }
 

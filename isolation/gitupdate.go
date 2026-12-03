@@ -532,7 +532,7 @@ func (s *Space) commitFolder(ctx context.Context, folder, parent, message, tmp s
 		if err := s.stageTree(ctx, folder, idx, w, nil, s.leaveIn("")); err != nil {
 			return "", nil, err
 		}
-	} else if _, _, code, aerr := s.runGitIn(ctx, folder, idx, "add", "-A", "--ignore-errors"); aerr != nil && code != 1 {
+	} else if _, _, code, aerr := s.runGitIn(ctx, folder, idx, s.staging(ctx, "add", "-A", "--ignore-errors")...); aerr != nil && code != 1 {
 		// git add aborts the lot on an unborn nested repo; --ignore-errors adds
 		// the rest and exits 1, the same partial-add shadowAdd tolerates.
 		return "", nil, gitErr(ctx)

@@ -33,6 +33,7 @@ import (
 type OnRequest struct {
 	Event   string    `json:"event" doc:"The event to react to. turn.completed: a turn ended, however it ended. Required."`
 	Filter  *OnFilter `json:"filter" doc:"Which events it reacts to. Required: filter.session."`
+	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): once the watched session's work is done, the reply of its latest turn, held until that session has nothing of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as the turn ends."`
 	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. The main token must set it. A turn token may name any session it may read, and its own is used when it leaves this out. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
 	// IdempotencyKey is the same mechanism POST /api/v0/turns takes: a key
 	// already used returns the on it made, so a retry does not add a second.
@@ -52,6 +53,7 @@ type OnView struct {
 	Turn   string    `json:"turn,omitempty" doc:"For an on over one turn or command, which control registers itself (a command's delivery, or an on made before 0.6.8): the turn it watches, or for command.ended the command (c_...). It goes once it fires."`
 	// Session is where the on delivers, for both shapes.
 	Session string `json:"session" doc:"The session its action delivers to."`
+	Report  string `json:"report,omitempty" doc:"For an on over a session, when it delivers: done (once the watched session's work is done, its latest turn's reply) or every (each turn's reply)."`
 	// By is who registered it, as the queue's Maker names it.
 	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on the main token registered."`
 }
@@ -69,7 +71,7 @@ type OnList struct {
 
 // onView is on as the API shows it.
 func onView(on queue.On) OnView {
-	v := OnView{ID: on.ID, Event: on.Event, Turn: on.Subject, Session: on.Session}
+	v := OnView{ID: on.ID, Event: on.Event, Turn: on.Subject, Session: on.Session, Report: on.Report}
 	if on.Filter.Session != "" {
 		v.Filter = &OnFilter{Session: on.Filter.Session}
 	}
@@ -82,9 +84,10 @@ func onView(on queue.On) OnView {
 const (
 	turnOnRemoveRefused = "a turn token may remove only an on its own turn registered or one that delivers to a session it may read"
 	// onTurnGone and deliveryGone answer the forms removed in 0.6.8.
-	onTurnGone   = "an on over one turn was removed in 0.6.8: register an on over the turn's session instead, {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"}}, which delivers the reply of each of its turns that ends from now on"
-	deliveryGone = "delivery was removed in 0.6.8: first register an on over the session (POST /api/v0/ons {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"}}), then start the turn without delivery"
-	onCircle     = "this on would deliver in a circle: replies to the session it delivers to already reach the session it watches, through other ons (GET /api/v0/ons); remove one of them first"
+	onTurnGone    = "an on over one turn was removed in 0.6.8: register an on over the turn's session instead, {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"},\"report\":\"every\"}, which delivers the reply of each of its turns that ends from now on (leave report out to hear once, when the session's work is done)"
+	deliveryGone  = "delivery was removed in 0.6.8: first register an on over the session (POST /api/v0/ons {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"}}), then start the turn without delivery"
+	onOtherReport = "an on over this session already delivers to that session with another report (GET /api/v0/ons); remove it first"
+	onCircle      = "this on would deliver in a circle: replies to the session it delivers to already reach the session it watches, through other ons (GET /api/v0/ons); remove one of them first"
 )
 
 // sentField says the JSON object data has a top-level field name.
@@ -126,6 +129,10 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "filter.session is required: the session whose turns it watches")
 		return
 	}
+	if body.Report != "" && body.Report != queue.OnReportDone && body.Report != queue.OnReportEvery {
+		writeError(w, http.StatusBadRequest, "report must be done or every")
+		return
+	}
 	if body.Session != "" && !sessionID.MatchString(body.Session) {
 		writeError(w, http.StatusBadRequest, "session must match "+sessionID.String())
 		return
@@ -161,10 +168,13 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		lim := queueLimits(c.rules)
 		budget = &lim
 	}
-	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.IdempotencyKey, maker, budget, a.cfg.Store.Last())
+	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, maker, budget, a.cfg.Store.Last())
 	switch {
 	case errors.Is(err, queue.ErrCycle):
 		writeError(w, http.StatusConflict, onCircle)
+		return
+	case errors.Is(err, queue.ErrOtherReport):
+		writeError(w, http.StatusConflict, onOtherReport)
 		return
 	case errors.Is(err, queue.ErrKeyConflict):
 		writeError(w, http.StatusConflict, "idempotency_key was already used to register an on with other fields; send a new key")
@@ -188,19 +198,28 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 // Its key is the session's, so a retried POST /api/v0/sessions makes no second
 // on, and does not make again one the opener removed.
 //
+// report is the opener's choice of when it hears (SessionRequest.Report):
+// done, the default, once the session's work is done; every, each turn; none,
+// never, so no on is made and the opener reads the record or registers its own.
+//
 // Prior art (_references/): Temporal records a child's parent when the child
 // starts, and its close reports to that parent (service/history,
 // transfer_queue_active_task_executor.go, RecordChildExecutionCompleted).
 // Linux sets a process's parent at fork, and its exit sends SIGCHLD there for
 // wait (kernel/exit.c, do_notify_parent). Kubernetes' Job controller hears its
 // pods end through their ownerReferences, set when it makes them.
-func (a *API) reportToOpener(session string, c *caller, opener *event.Origin) error {
-	if opener == nil || a.cfg.Queue == nil {
+func (a *API) reportToOpener(session, report string, c *caller, opener *event.Origin) error {
+	if opener == nil || a.cfg.Queue == nil || report == ReportNone {
 		return nil
 	}
 	lim := queueLimits(c.rules)
 	_, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, queue.OnTurnCompleted, queue.OnFilter{Session: session}, opener.Session,
-		"session/"+session, queue.Maker{Session: opener.Session, Turn: opener.Turn}, &lim, a.cfg.Store.Last())
+		report, "session/"+session, queue.Maker{Session: opener.Session, Turn: opener.Turn}, &lim, a.cfg.Store.Last())
+	if errors.Is(err, queue.ErrKeyConflict) {
+		// The session's on is already there with another report: one made
+		// before 0.6.11, which reports every turn. A retry keeps it.
+		return nil
+	}
 	if errors.Is(err, queue.ErrCycle) {
 		// A new session has no ons, so this is a retry after ons that make
 		// the opener's results reach this session were registered: an on

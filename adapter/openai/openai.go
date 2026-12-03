@@ -15,6 +15,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/redact"
 )
 
 type Adapter struct{}
@@ -519,12 +520,10 @@ type response struct {
 // maxError bounds a vendor error message kept in an event.
 const maxError = 1024
 
-// shortError keeps at most maxError bytes, cut on a rune boundary, as a copy.
+// shortError keeps at most maxError bytes, cut at a space, as a copy.
 func shortError(msg string) string {
-	if len(msg) > maxError {
-		msg = strings.ToValidUTF8(msg[:maxError], "") + " (cut)"
-	}
-	return strings.Clone(msg)
+	// Cut at a space, never inside a word: no part of a key is kept.
+	return strings.Clone(redact.Cut(msg, maxError))
 }
 
 // isStream decides whether a reply is server-sent events. chatgpt.com sent

@@ -46,7 +46,7 @@ func newMigEnv(t *testing.T) *migEnv {
 	}
 	t.Cleanup(func() { st.Close() })
 	q.ReadAppliedWith(st.Applied)
-	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, 8, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: migCon})
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: migCon})
 	if err != nil {
 		t.Fatal(err)
 	}

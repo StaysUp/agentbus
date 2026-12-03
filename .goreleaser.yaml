@@ -1,4 +1,7 @@
-# Release builds of the agentbus binary. Run by `goreleaser release` on a tag.
+# Release builds of the agentbus binary. Run by `goreleaser release` on a tag,
+# from .github/workflows/release.yml (RELEASING.md). The workflow runs the two
+# before-hooks as steps of their own and goreleaser with --skip=before,publish,
+# with no secret set; a job of its own then uploads dist with gh.
 version: 2
 
 project_name: agentbus
@@ -69,6 +72,11 @@ checksum:
 # socat, bubblewrap), and our scripts that build them, as assets beside the
 # archives. tools/pack-tools.sh gathers them; THIRD_PARTY.md says what each is.
 release:
+  # The formula's download addresses are built from this, not from the
+  # checkout's remote.
+  github:
+    owner: StaysUp
+    name: agentbus
   extra_files:
     - glob: build/tools-source/upstream/*
     - glob: build/tools-source/agentbus-tools-build.tar.gz
@@ -84,7 +92,9 @@ brews:
     repository:
       owner: staysup
       name: homebrew-tap
-      # A token that can push to staysup/homebrew-tap, set in the release job.
+      # A token that can push to staysup/homebrew-tap. The release workflow
+      # does not use it: goreleaser writes the formula to dist, and the
+      # publish job puts it in the tap.
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Formula
     homepage: https://github.com/staysup/agentbus

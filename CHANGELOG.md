@@ -91,6 +91,45 @@ All notable changes to AgentBus. Full notes for each release are on the
   value of it never reaches the agent.
 
 ### Changed
+- **Turns at once belongs to each machine.** How many delegated turns (turns agents started) a
+  machine runs at once is stored once, on its row on control, and set with
+  `PUT /api/v0/runners/{id}/turns-at-once` (null returns it to the default). Nobody has to set it:
+  by default it is half the machine's CPUs, at least 2 and at most 8, from the runner's own report
+  (`inventory.cpus`). A change holds for the next take, with no restart, and a runner's beat no
+  longer changes it. The setting `limits.max_delegated_at_once` and the runner's `-capacity` flag
+  are retired into it: `-capacity` still starts the runner, says it is ignored, and changes
+  nothing. On the first start each machine keeps the number it ran: the smaller of the old setting
+  and its `-capacity`, where either was set; with neither, it takes its default, so a machine on
+  the old default of 8 may now run fewer at once (5 on a 10-core Mac). A machine that joins later
+  takes its default, not the old setting. `GET /api/v0/runners` no longer has a list-wide
+  `delegated.at_once`, and a waiting machine no longer lists a capacity.
+- **The three count limits are retired: Depth, Turns per request and Turns per request tree.** From
+  11-23 to 12-01 every refusal they gave blocked real work, and none stopped a loop. On 12-02 the
+  1000-turn tree limit stopped builders from getting their reviews. Cost per request tree stays. On
+  the first start, a stored `limits.max_depth`, `limits.max_jobs_per_turn` or
+  `limits.max_jobs_per_tree` leaves the stored policy; a body or file that still holds one is read
+  with it left out.
+- **The history budget is a policy key, `context.history_budget`.** The compaction document and
+  its two routes (`GET` and `PUT /api/v0/settings/compaction`) are gone. On the first start, a
+  stored `budget` moves into the policy, unless the policy already sets it; the old document stays
+  on disk, unread. The four compaction points (`claude`, `codex`, `opencode`, `gemini`) are no
+  longer settings: they only labelled the context view, which now shows each harness's built-in
+  point. `gemini` named no harness and is gone.
+- **`isolation = "none"` is retired.** Whether a session runs in a copy is its own mode. A stored
+  `none` reads as `auto`; a new one is refused.
+- **The old switches `agent_api.tools`, `subagents` and `edit` in a PUT or PATCH body write no
+  rule.** They are left out, as every retired key is. The rule lists are written only as lists.
+- **A `forbid` left out of a PUT is the default list,** whatever `allow` holds. Before,
+  `tool:subagent` in `allow` made a left-out `forbid` empty.
+- **Asked work reports back once, when it is done.** A session a turn opens (`ask_agent`,
+  `review_turn`, `run_command`, or `POST /api/v0/sessions` with a turn's token) no longer wakes its
+  opener on every turn. A turn that ends while the session still has something of its own in flight
+  (a turn queued or running, a result delivered into it and not yet read, an ask, review or command
+  it started that has not come back) sends nothing. Once nothing is in flight, the opener gets one
+  message: the latest turn's result, failed and stopped turns too. The opener may choose otherwise
+  per ask: `report` on `POST /api/v0/sessions` and on `ask_agent` is `done` (the default), `every`
+  (each turn, as before) or `none` (read the record). `POST /api/v0/ons` takes `report` `done` or
+  `every`. An on registered before this release keeps reporting every turn, as it did.
 - **Direct no longer applies permission rules.** Allow, Ask and Forbid apply only in Sandbox. A
   Direct session works in your folder like your terminal: nothing is held for you and nothing is
   refused by a rule, from its next turn. Use Sandbox for a session that should ask first. The
@@ -188,6 +227,9 @@ All notable changes to AgentBus. Full notes for each release are on the
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
+- A vendor's refusal can quote the key it was sent. AgentBus now hides known keys in the error
+  text and other vendor and tool text it writes to its record and kept request bodies. SECURITY.md,
+  "How keys are hidden in the record", lists the exact rules. Reported privately by umar418.
 - agentbus server no longer serves model calls on control's own address; a model call no longer
   starts a turn of its own. Your own `claude` or `codex` pointed at agentbus server's address now
   gets 404: send it as a turn, which a runner runs, instead. Reported privately by Junaid Mehmood.

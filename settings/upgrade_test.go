@@ -99,7 +99,7 @@ func TestUpgradeNewFolder(t *testing.T) {
 	}
 	// A fresh install runs on the defaults, which allow every command and
 	// tool, so a first session is not a card for every command.
-	if p, _, err := d.Policy(); err != nil || *p.Limits.MaxDepth != DefaultMaxDepth {
+	if p, _, err := d.Policy(); err != nil || p.HistoryBudget() != DefaultHistoryBudget {
 		t.Fatalf("policy %+v %v", p, err)
 	} else if !slices.Equal(p.Allow, []string{"*", "tool:*"}) {
 		t.Fatalf("fresh install did not take the default allow list: %v", p.Allow)
@@ -178,7 +178,7 @@ func TestUpgradeStarters(t *testing.T) {
 // keys. The files stay, and are never read again.
 func TestUpgradeImportsFiles(t *testing.T) {
 	dir := home(t)
-	write(t, filepath.Join(dir, PolicyFile), "forbid = [\"git push\"]\n[limits]\nmax_depth = 1\n")
+	write(t, filepath.Join(dir, PolicyFile), "forbid = [\"git push\"]\n[limits]\nmax_depth = 1\nmax_cost_usd_per_tree = 1.0\n")
 	write(t, filepath.Join(dir, InstructionsFile), "Be brief.\n")
 	write(t, filepath.Join(dir, AgentsFile), `{"agents":[{"id":"a_1","name":"Mine"}]}`)
 	write(t, filepath.Join(dir, "events.db"), "record")
@@ -219,7 +219,7 @@ func TestUpgradeImportsFiles(t *testing.T) {
 	}
 
 	p, _, err := d.Policy()
-	if err != nil || p.Forbid[0] != "git push" || *p.Limits.MaxDepth != 1 || *p.Limits.MaxJobsPerTurn != 10 {
+	if err != nil || p.Forbid[0] != "git push" || *p.Limits.MaxCostUSDPerTree != 1 {
 		t.Fatalf("policy %+v %v", p, err)
 	}
 	if text, _, _ := d.Instructions(); text != "Be brief.\n" {
@@ -229,7 +229,7 @@ func TestUpgradeImportsFiles(t *testing.T) {
 		t.Fatalf("agents %+v", rows)
 	}
 	cs, pub, _ := d.Changes()
-	if len(cs) != 3 || cs[0].File != PolicyFile || strings.Join(cs[0].Keys, ",") != "agent_api.apply,forbid,limits.max_depth" ||
+	if len(cs) != 3 || cs[0].File != PolicyFile || strings.Join(cs[0].Keys, ",") != "agent_api.apply,forbid,limits.max_cost_usd_per_tree" ||
 		cs[1].File != InstructionsFile || cs[2].File != AgentsFile || cs[2].Keys[0] != "a_1" || cs[2].Version != 3 || pub[0] {
 		t.Fatalf("changes %+v %v", cs, pub)
 	}

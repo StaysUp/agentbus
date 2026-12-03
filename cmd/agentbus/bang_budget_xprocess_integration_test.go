@@ -23,7 +23,7 @@ func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
 	// 0.008 of claude-x's 1M window is 8,000 tokens, set on control only:
 	// small enough that the turn before the line is summarised within a few
 	// turns, large enough that the summary keeps its log.
-	req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/compaction", strings.NewReader(`{"budget":0.008}`))
+	req, _ := http.NewRequest("PATCH", x.base+"/api/v0/settings/permissions", strings.NewReader(`{"context":{"history_budget":0.008}}`))
 	req.Header.Set("Authorization", "Bearer "+x.tok)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("If-Match", "*")

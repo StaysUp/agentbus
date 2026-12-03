@@ -106,7 +106,7 @@ func reviewTurnApp() toolreg.Tool {
 			"With no turn it reviews your workspace's whole unapplied set (every change applying would write to the person's folder, across turns) — this is what you want for \"review my changes\". " +
 			"With a turn (its id) it reviews that one turn's diff instead. " +
 			"The reviewer reads the changes through agentbus-api and replies with its findings. " +
-			"The reply comes back to your session as a later turn, and so reaches whoever watches your session too: do not wait or poll for it. " +
+			"The reply comes back to your session as a later turn: do not wait or poll for it. " +
 			"Review with a different vendor than wrote the work, so a reviewer does not share the author's blind spots.",
 		Inputs: map[string]any{
 			"type": "object",
@@ -179,7 +179,8 @@ func askAgentApp() toolreg.Tool {
 		Name: "ask_agent",
 		Description: "Ask a saved AgentBus agent (from GET /api/v0/agents, any vendor) to do work. " +
 			"It starts a new session on that agent, in your workspace's copy of your folder (the same copy your turn runs in). " +
-			"The reply names the new turn and session at once; its result, and the result of every later turn of that session (a review it asks for, say), comes back to your session as a later turn: do not wait or poll for it. " +
+			"The reply names the new turn and session at once. Its result comes back to your session as a later turn, once, when the asked work is done: if the agent asks for a review or runs a command, you hear its last turn after it has read those, not each step. Do not wait or poll for it. " +
+			"report every sends you each of its turns instead; report none sends nothing, and you read its session through agentbus-api. " +
 			"This is not your harness's own subagent: it is recorded, and can be another vendor. " +
 			"Each ask is a new session: to follow up, ask again with what the result said.",
 		Inputs: map[string]any{
@@ -187,6 +188,8 @@ func askAgentApp() toolreg.Tool {
 			"properties": map[string]any{
 				"agent":  map[string]any{"type": "string", "description": "The saved agent to ask (its id, from GET /api/v0/agents)."},
 				"prompt": map[string]any{"type": "string", "description": "What to ask it to do."},
+				"report": map[string]any{"type": "string", "enum": []any{"done", "every", "none"},
+					"description": "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never."},
 			},
 			"required":             []any{"agent", "prompt"},
 			"additionalProperties": false,
@@ -203,7 +206,7 @@ func askAgentApp() toolreg.Tool {
 				// turn, so no reply can be missed; a failed step stops the app
 				// before the turn starts.
 				{StepID: "session", OperationID: "createSession",
-					RequestBody: map[string]any{},
+					RequestBody: map[string]any{"report": "$inputs.report"},
 					Outputs:     map[string]string{"session": "$response.body#/session"}},
 				{StepID: "start", OperationID: "startTurn",
 					RequestBody: map[string]any{"session": "$steps.session.outputs.session",

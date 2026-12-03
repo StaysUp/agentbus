@@ -175,6 +175,10 @@ CREATE TABLE IF NOT EXISTS teams (
 	id      TEXT PRIMARY KEY,
 	created INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS meta (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS runners (
 	id         TEXT PRIMARY KEY,
 	team       TEXT NOT NULL REFERENCES teams(id),
@@ -243,6 +247,7 @@ CREATE TABLE IF NOT EXISTS attempts (
 	expected_seq INTEGER,
 	rules       TEXT,
 	settings    TEXT,
+	own_login   INTEGER,
 	UNIQUE(job, number)
 );
 CREATE INDEX IF NOT EXISTS attempts_runner ON attempts(runner, state);
@@ -266,7 +271,10 @@ CREATE TABLE IF NOT EXISTS deliveries (
 -- it has read to; it does not go off when it fires. limits are the
 -- caps of the turn that made the on, as its rules said when it registered it:
 -- the turn the on delivers is held to them (budget.go). chain held a copy of
--- the maker's tree before 0.6.x; it is no longer written or read.
+-- the maker's tree before 0.6.x; it is no longer written or read. report,
+-- on an on over a session, is when it delivers: '' or done, once the session
+-- has nothing in flight; every, each turn. held is the turn whose result a done
+-- on keeps until then (watchon.go).
 CREATE TABLE IF NOT EXISTS ons (
 	id       TEXT PRIMARY KEY,
 	team     TEXT NOT NULL REFERENCES teams(id),
@@ -282,7 +290,9 @@ CREATE TABLE IF NOT EXISTS ons (
 	limits   TEXT,
 	action   TEXT,
 	cursor   INTEGER,
-	filter   TEXT
+	filter   TEXT,
+	report   TEXT,
+	held     TEXT
 );
 CREATE INDEX IF NOT EXISTS ons_live ON ons(team, event, off);
 -- B15 (his call, 2026-11-19): an on is deduped by its idempotency_key ONLY, the
@@ -756,19 +766,48 @@ type Attempt struct {
 	// attempt id is then a turn in the record. Read from its events, never
 	// kept.
 	TurnStarted bool `json:"turn_started,omitempty"`
+	// OwnLogin: the attempt's turn runs on its tool's own login on its
+	// runner's machine, so the runner's gateway sends its calls to the vendor
+	// and records them, and control's relay never sees them. Decided once,
+	// when the attempt starts (PinLogin), and read from here by control and
+	// the runner alike: nothing decides it again.
+	OwnLogin bool `json:"own_login,omitempty"`
 }
 
 // Runner is one enrolled runner.
 type Runner struct {
-	ID       string    `json:"id"`
-	Team     string    `json:"team"`
-	Name     string    `json:"name"`
-	Labels   []string  `json:"labels"`
+	ID     string   `json:"id"`
+	Team   string   `json:"team"`
+	Name   string   `json:"name"`
+	Labels []string `json:"labels"`
+	// Capacity is the machine's turns at once (atonce.go): its row's value,
+	// or its default from the CPUs it reported.
 	Capacity int       `json:"capacity"`
 	Created  time.Time `json:"created"`
 	Seen     time.Time `json:"seen"`
 	// Caps: what the runner reported it can do; nil before its first report.
 	Caps *Capabilities `json:"capabilities,omitempty"`
+	// The rest is control's own, stamped by control's clock as reports
+	// arrive (report.go), never sent by a runner and never in a reply.
+	//
+	// Generation is the report generation control holds; 0 for none.
+	Generation int64 `json:"-"`
+	// Reported is when control last heard that Generation still stands: a
+	// report, or a beat naming it. Zero before the first.
+	Reported time.Time `json:"-"`
+	// ProbeEvery is the probe interval control gave the runner, which its
+	// report's age is measured in (Stale).
+	ProbeEvery time.Duration `json:"-"`
+	// Since is when each CLI row's login value last changed, by row name.
+	Since map[string]time.Time `json:"-"`
+	// Protocol is the runner protocol of its last call refused for speaking
+	// another one, and ProtocolAt when control first saw that; 0 when its
+	// last call spoke control's.
+	Protocol int `json:"-"`
+	// CapacitySet: Capacity is a value set on the row, not the machine's
+	// default.
+	CapacitySet bool      `json:"-"`
+	ProtocolAt  time.Time `json:"-"`
 }
 
 // AttemptEvent is one runner event of an attempt.
@@ -847,10 +886,12 @@ type Queue struct {
 	activity ActivityReader
 	// putAwayOn reads whether putting copies away is on now (putaway.go).
 	putAwayOn PutAwaySetting
-	// delegatedAtOnce reads the delegated lane's limit now (lanes.go).
-	delegatedAtOnce DelegatedSetting
 	// refused records a delivery an on refused (ReportRefusedWith).
 	refused RefusedReporter
+	// idleSeen, in tests only, runs once a held result's session is seen
+	// idle and its latest turn read, before the delivery is written
+	// (releaseHeld): where a turn queued concurrently lands.
+	idleSeen func()
 	// cost reads what turns cost from the record (ReadCostWith), for the
 	// cost cap (budget.go).
 	cost CostReader
@@ -1083,21 +1124,24 @@ func (q *Queue) tx(f func(*sql.Tx) error) error {
 }
 
 // RegisterRunner enrolls a runner in team, with the hash of its token and
-// what it can do (nil: not reported yet).
-func (q *Queue) RegisterRunner(team, name string, labels []string, capacity int, tokenHash string, caps *Capabilities) (Runner, error) {
+// what it can do (nil: not reported yet). Its turns at once is its machine's
+// default until someone sets it (atonce.go).
+func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash string, caps *Capabilities) (Runner, error) {
 	if labels == nil {
 		labels = []string{}
 	}
 	now := q.now().UTC()
-	r := Runner{ID: NewID("run_"), Team: team, Name: name, Labels: labels, Capacity: capacity, Created: now, Seen: now, Caps: caps}
+	r := Runner{ID: NewID("run_"), Team: team, Name: name, Labels: labels, Capacity: turnsAtOnce(sql.NullInt64{}, caps), Created: now, Seen: now, Caps: caps}
 	lb, _ := json.Marshal(labels)
 	var cb any
 	if caps != nil {
 		b, _ := json.Marshal(caps)
 		cb = string(b)
 	}
-	_, err := q.db.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,?,?,?,?,?)`,
-		r.ID, team, name, string(lb), capacity, tokenHash, nanos(now), nanos(now), cb)
+	// capacity is the column of the runners before 0.6.11, read only by the
+	// upgrade (CarryTurnsAtOnce): 0 for a row made since.
+	_, err := q.db.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
+		r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb)
 	if err != nil {
 		return r, fmt.Errorf("queue: register runner: %w", err)
 	}
@@ -1130,16 +1174,26 @@ func (q *Queue) runner(where string, arg string) (Runner, error) {
 	return r, nil
 }
 
-const runnerCols = `id, team, name, labels, capacity, created, seen, caps`
+const runnerCols = `id, team, name, labels, at_once, created, seen, caps, generation, reported, probe_ms, since, protocol, protocol_at`
 
 func scanRunner(s scanner) (Runner, error) {
 	var r Runner
 	var labels string
-	var caps sql.NullString
-	var created, seen int64
-	if err := s.Scan(&r.ID, &r.Team, &r.Name, &labels, &r.Capacity, &created, &seen, &caps); err != nil {
+	var caps, since sql.NullString
+	var created, seen, probeMS int64
+	var reported, protocolAt, atOnce sql.NullInt64
+	if err := s.Scan(&r.ID, &r.Team, &r.Name, &labels, &atOnce, &created, &seen, &caps,
+		&r.Generation, &reported, &probeMS, &since, &r.Protocol, &protocolAt); err != nil {
 		return r, err
 	}
+	if reported.Valid {
+		r.Reported = fromNanos(reported.Int64)
+	}
+	if protocolAt.Valid {
+		r.ProtocolAt = fromNanos(protocolAt.Int64)
+	}
+	r.ProbeEvery = time.Duration(probeMS) * time.Millisecond
+	r.Since = sinceOf(since)
 	_ = json.Unmarshal([]byte(labels), &r.Labels)
 	if caps.Valid {
 		var c Capabilities
@@ -1147,6 +1201,7 @@ func scanRunner(s scanner) (Runner, error) {
 			r.Caps = &c
 		}
 	}
+	r.Capacity, r.CapacitySet = turnsAtOnce(atOnce, r.Caps), atOnce.Valid
 	r.Created, r.Seen = fromNanos(created), fromNanos(seen)
 	return r, nil
 }
@@ -1335,11 +1390,15 @@ func (q *Queue) TurnsAhead(team, id string) ([]Job, error) {
 // queue's own jobs), and a job of a request tree that a cap binds is checked
 // in this transaction, whichever path asked for it.
 func (q *Queue) create(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery) (job Job, created bool, err error) {
-	return q.createAt(team, kind, key, spec, links, budget, session, deliver, nil)
+	return q.createAt(team, kind, key, spec, links, budget, session, deliver, nil, nil)
 }
 
 // createAt is create for a job no runner takes before notBefore (nil: at once).
-func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery, notBefore *time.Time) (job Job, created bool, err error) {
+// guard, when set, runs in the job's own transaction once the key names no
+// job yet, before anything is written: an error from it makes nothing and is
+// returned. A delivery that must still be due when it is made says so there
+// (releaseHeld).
+func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget *Limits, session string, deliver *Delivery, notBefore *time.Time, guard func(*sql.Tx) error) (job Job, created bool, err error) {
 	// Every turn in a copy (an isolated copy, or a worktree) runs in its
 	// workspace's wall, Copy or Sandbox, on a runner that can build it;
 	// control decides it, never a caller.
@@ -1384,6 +1443,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			}
 			if !errors.Is(err, sql.ErrNoRows) {
 				return fmt.Errorf("queue: read job: %w", err)
+			}
+		}
+		if guard != nil {
+			if err := guard(tx); err != nil {
+				return err
 			}
 		}
 		// A job runs on the runner that holds its workspace's copy, so its
@@ -1547,7 +1611,7 @@ func scanJob(s scanner) (Job, error) {
 // attemptCols reads an attempt, and whether its runner reported its turn
 // started (the turn.created event).
 const attemptCols = `id, job, number, runner, state, lease_until, taken, started, ended, reason, result, last_seq, expected_seq, COALESCE(rules, ''),
-	EXISTS (SELECT 1 FROM attempt_events e WHERE e.attempt = attempts.id AND e.kind = 'turn.created')`
+	EXISTS (SELECT 1 FROM attempt_events e WHERE e.attempt = attempts.id AND e.kind = 'turn.created'), COALESCE(own_login, 0)`
 
 func scanAttempt(s scanner) (Attempt, error) {
 	var a Attempt
@@ -1556,7 +1620,7 @@ func scanAttempt(s scanner) (Attempt, error) {
 	var result sql.NullString
 	var expected sql.NullInt64
 	if err := s.Scan(&a.ID, &a.Job, &a.Number, &a.Runner, &a.State, &lease, &taken, &started, &ended, &a.Reason, &result, &a.LastSeq, &expected,
-		&a.Rules, &a.TurnStarted); err != nil {
+		&a.Rules, &a.TurnStarted, &a.OwnLogin); err != nil {
 		return a, err
 	}
 	if expected.Valid {
@@ -1781,16 +1845,21 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 			return err
 		}
 		var team string
-		var capacity int
-		// A runner removed since its token was checked takes nothing.
-		err := tx.QueryRow(`SELECT team, capacity FROM runners WHERE id = ? AND removed IS NULL`, runnerID).Scan(&team, &capacity)
+		var atOnce sql.NullInt64
+		var caps sql.NullString
+		// A runner removed since its token was checked takes nothing. Its
+		// turns at once is read here, in the take's own transaction, so a
+		// change holds for this take (atonce.go).
+		err := tx.QueryRow(`SELECT team, at_once, caps FROM runners WHERE id = ? AND removed IS NULL`, runnerID).Scan(&team, &atOnce, &caps)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return fmt.Errorf("queue: read runner: %w", err)
 		}
-		if _, err := tx.Exec(`UPDATE runners SET seen = ? WHERE id = ?`, nanos(now), runnerID); err != nil {
+		// A take that got here spoke control's protocol: any refusal kept on
+		// the runner (RunnerRefused) is over.
+		if _, err := tx.Exec(`UPDATE runners SET seen = ?, protocol = 0, protocol_at = NULL WHERE id = ?`, nanos(now), runnerID); err != nil {
 			return fmt.Errorf("queue: write runner: %w", err)
 		}
 		// Delete-on-close was retired (B14): closing a session no longer
@@ -1800,7 +1869,14 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 		// copy is removed by nothing.
 		// Each lane counts against its own places; interactive work is not
 		// counted (lanes.go).
-		kinds, places := q.laneOf(lane, capacity)
+		var reported *Capabilities
+		if caps.Valid {
+			var c Capabilities
+			if json.Unmarshal([]byte(caps.String), &c) == nil {
+				reported = &c
+			}
+		}
+		kinds, places := laneFilter(lane, turnsAtOnce(atOnce, reported))
 		if places >= 0 {
 			var busy int
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM attempts a JOIN jobs j ON j.id = a.job WHERE a.runner = ? AND a.state IN ('taken','running') AND `+kinds,
@@ -2164,6 +2240,24 @@ func (q *Queue) PinRules(runnerID, attemptID string, number int, rules string, s
 		return nil
 	})
 	return pinned, pinnedSnap, err
+}
+
+// PinLogin records own as whether the attempt's turn runs on its tool's own
+// login (Attempt.OwnLogin), once: an attempt that has it keeps it, so a start
+// sent again, or a control restarted with other settings, gets what the
+// first start decided. It returns the attempt's decision.
+func (q *Queue) PinLogin(runnerID, attemptID string, number int, own bool) (pinned bool, err error) {
+	err = q.tx(func(tx *sql.Tx) error {
+		a, _, err := current(tx, q.now(), runnerID, attemptID, number)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE attempts SET own_login = ? WHERE id = ? AND own_login IS NULL`, own, a.ID); err != nil {
+			return fmt.Errorf("queue: write attempt: %w", err)
+		}
+		return tx.QueryRow(`SELECT COALESCE(own_login, 0) FROM attempts WHERE id = ?`, a.ID).Scan(&pinned)
+	})
+	return pinned, err
 }
 
 // Pinned is the rules and snapshot PinRules recorded on the attempt, or
@@ -2805,29 +2899,6 @@ func (q *Queue) CloseSession(team string, id ids.WorkspaceID) (Workspace, error)
 		q.wake() // its runner has a cleanup to take
 	}
 	return w, err
-}
-
-// RunnerBeat is a runner's idle heartbeat: it marks the runner seen and sets
-// its capacity and, when not nil, its labels and its capabilities, and
-// answers the runner. A runner restarted with other labels keeps its id.
-func (q *Queue) RunnerBeat(runnerID string, capacity int, labels []string, caps *Capabilities) (Runner, error) {
-	if _, err := q.db.Exec(`UPDATE runners SET seen = ?, capacity = ? WHERE id = ?`, nanos(q.now()), capacity, runnerID); err != nil {
-		return Runner{}, fmt.Errorf("queue: write runner: %w", err)
-	}
-	if labels != nil {
-		lb, _ := json.Marshal(labels)
-		if _, err := q.db.Exec(`UPDATE runners SET labels = ? WHERE id = ?`, string(lb), runnerID); err != nil {
-			return Runner{}, fmt.Errorf("queue: write runner: %w", err)
-		}
-	}
-	if caps != nil {
-		cb, _ := json.Marshal(caps)
-		if _, err := q.db.Exec(`UPDATE runners SET caps = ? WHERE id = ?`, string(cb), runnerID); err != nil {
-			return Runner{}, fmt.Errorf("queue: write runner: %w", err)
-		}
-	}
-	q.wake()
-	return q.runner(`id = ?`, runnerID)
 }
 
 // Removed records that the runner dealt with a closed session's workspace:

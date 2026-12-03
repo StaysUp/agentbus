@@ -32,6 +32,7 @@ import (
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -47,12 +48,6 @@ type Config struct {
 	EnrollToken string
 	Name        string
 	Labels      []string
-	// Capacity is the most delegated turns (turns agents started) this
-	// machine runs at once, whatever the settings say; control takes the
-	// smaller of the two. 0 means jobs.MaxCapacity: the settings decide
-	// ([limits] max_delegated_at_once). The person's own turns are never
-	// counted (queue/lanes.go).
-	Capacity int
 	// Version is this runner's release, such as 0.6.0 ("dev" for a build from
 	// a clone). The runner refuses to start against a control whose release is
 	// older, so control is upgraded first. Empty, or either side not a release,
@@ -130,6 +125,13 @@ type Config struct {
 	// Finishes is the folder where a turn's end waits until control has it
 	// (pending.go). Empty keeps none.
 	Finishes string
+	// Outbox is the folder where each attempt's place in its record waits
+	// until control holds it all (outbox.go). Empty keeps none: the record
+	// then goes while the attempt runs, and with its end, only.
+	Outbox string
+	// Settled says no call of a turn is still being recorded on this
+	// runner's gateways (gateway.Settle with no wait). Nil: always.
+	Settled func(session, turn string) bool
 
 	// StartDelay, for tests only, holds a taken job this long before its
 	// start (AGENTBUS_TEST_START_DELAY_MS).
@@ -174,6 +176,17 @@ type Runner struct {
 	probed  []harness.Report
 	// walled is the last wall probe, under probeMu: nil before the first.
 	walled *wall.Result
+	// The report's state, under beatMu (caps.go): gen is the report
+	// generation, sentKey the report control last took and sentAt when, and
+	// ask that control wants the whole report with the next beat.
+	gen     int64
+	sentKey string
+	sentAt  time.Time
+	ask     bool
+	// probeEvery is the probe interval control gave, in nanoseconds; kick
+	// asks the probe loop to probe at once (probeNow).
+	probeEvery atomic.Int64
+	kick       chan struct{}
 	// busy counts the jobs this runner runs now (Busy), and agents the
 	// agents it runs now (Agents): a job's agent ends before its end is sent.
 	busy, agents atomic.Int32
@@ -209,9 +222,6 @@ var ErrNotSignedIn = errors.New("this machine is not signed in to this control, 
 // accepts it, else with the enrollment token. Without one it answers
 // ErrNotSignedIn.
 func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
-	if cfg.Capacity == 0 {
-		cfg.Capacity = jobs.MaxCapacity
-	}
 	if cfg.StopWait == 0 {
 		cfg.StopWait = time.Minute
 	}
@@ -230,14 +240,16 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	if cfg.Labels == nil {
 		cfg.Labels = []string{"agentbus"}
 	}
-	r := &Runner{cfg: cfg,
+	r := &Runner{cfg: cfg, kick: make(chan struct{}, 1),
 		// Shorter than a lease, so one slow call cannot outlast it.
 		short: &http.Client{Timeout: 10 * time.Second, Transport: cfg.HTTP.Transport}}
 	// A saved identity is used again when the control plane still knows it.
 	if st, ok := loadState(cfg.StateFile); ok {
 		var rn jobs.RunnerBeatReply
+		// Generation 0 names no report: the identity check alone. Control
+		// answers the generation it holds, which this process counts on from.
 		status, err := call(ctx, r.short, cfg.Queue+"/api/v0/runner/heartbeat", st.Token,
-			jobs.RunnerBeat{Capacity: cfg.Capacity, Labels: cfg.Labels, Capabilities: r.caps(nil, nil)}, &rn)
+			jobs.RunnerBeat{Labels: cfg.Labels, Protocol: jobs.ProtocolVersion}, &rn)
 		if err != nil {
 			return nil, err
 		}
@@ -249,6 +261,17 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 			}
 			r.id, r.token = st.Runner, st.Token
 			r.heartbeat, r.lease = time.Duration(st.HeartbeatMS)*time.Millisecond, time.Duration(st.LeaseMS)*time.Millisecond
+			r.gen = rn.Generation
+			r.setInterval(rn.ProbeMS)
+			// What control holds is the last process's report. This one has
+			// probed nothing yet, so before it takes any work it replaces it
+			// with what it knows now: no wall, so control hands it no walled
+			// turn before its own wall probe, as a fresh enroll does (found in
+			// review 2026-12-02: a restart kept the old wall report, and a
+			// Copy turn taken at once failed with no probe yet).
+			if !r.beat(ctx, false) {
+				return nil, errors.New("runner: control did not take this runner's first report")
+			}
 			return r, nil
 		}
 		if status != http.StatusUnauthorized && status != http.StatusNotFound {
@@ -262,7 +285,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	}
 	var e jobs.Enrolled
 	status, err := call(ctx, cfg.HTTP, cfg.Queue+"/api/v0/runner/register", cfg.EnrollToken,
-		jobs.EnrollRequest{Name: cfg.Name, Labels: cfg.Labels, Capacity: cfg.Capacity, Protocol: jobs.ProtocolVersion,
+		jobs.EnrollRequest{Name: cfg.Name, Labels: cfg.Labels, Protocol: jobs.ProtocolVersion,
 			Capabilities: r.caps(nil, nil)}, &e)
 	if err != nil {
 		return nil, err
@@ -280,6 +303,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 	}
 	r.id, r.token = e.Runner.ID, e.Token
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
+	r.setInterval(e.ProbeMS)
 	if cfg.StateFile != "" {
 		if err := saveState(cfg.StateFile, state{e.Runner.ID, e.Token, e.Heartbeat, e.Lease}); err != nil {
 			return nil, err
@@ -459,8 +483,10 @@ func (r *Runner) Run(ctx context.Context) {
 	defer reports.Wait()
 	defer stopReports()
 	var wg sync.WaitGroup
-	// The ends a runner before this one could not send (pending.go).
+	// The ends a runner before this one could not send (pending.go), and
+	// what control lacks of every attempt's record (outbox.go).
 	r.sendKept(ctx, &wg)
+	r.sendOutbox(ctx, &wg)
 	for _, lane := range []queue.Lane{queue.LaneInteractive, queue.LaneDelegated} {
 		wg.Add(1)
 		go func() {
@@ -750,8 +776,25 @@ type attempt struct {
 	spaceLost    bool // a kept end's copy is gone (sendOne)
 
 	// token is the attempt's turn token, minted by control (jobs.AttemptStarted),
-	// and standIn its agent's model credential, minted with it.
+	// and standIn its agent's model credential, minted with it. Whether the
+	// turn runs on its tool's own login is a.OwnLogin, as control's start
+	// pinned it: set under mu, as the gateway reads it. ownClosed: the
+	// agent has ended, so no call of the turn goes to the vendor on its own
+	// login any more (CloseOwnLogin).
 	token, standIn string
+	ownClosed      bool
+	// outbox: the attempt's record goes through the outbox (outbox.go), and
+	// forward keeps its cursor on disk; outSession is the session its
+	// record was last sent in.
+	outbox     bool
+	outSession string
+	// refused: control's last answer to a batch of the record refused it;
+	// fived: it answered with a 5xx. fives is how many outbox passes in a
+	// row got a 5xx for the same batch, kept on disk with the entry, and
+	// outOpened when the attempt entered the outbox (outbox.go).
+	refused, fived bool
+	fives          int
+	outOpened      time.Time
 	// sent is what of the turn's record control holds (record.go).
 	fwdMu sync.Mutex
 	sent  sent
@@ -979,6 +1022,11 @@ func (at *attempt) lastSeq() int64 {
 // again. Once the attempt is gone (control said it is not current, or its
 // lease ran out) control ends it, and nothing is kept.
 func (at *attempt) finish(ctx context.Context, f queue.Finish) {
+	// A turn that ended failed is when a login most often went away: the
+	// report says so at once, not at the next interval.
+	if f.Status == queue.Failed {
+		at.r.probeNow()
+	}
 	// Its agent, if any, has ended: a runner may leave while the end is
 	// sent, which waits for control and is kept on disk meanwhile.
 	at.agentEnded()
@@ -1267,7 +1315,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		}
 	}
 	at.mu.Lock()
-	at.token, at.standIn, at.signin = st.Token, st.StandIn, st.Signin
+	at.token, at.standIn, at.signin, at.a.OwnLogin = st.Token, st.StandIn, st.Signin, st.Attempt.OwnLogin
 	at.settings = st.Settings
 	if st.AgentNames != nil {
 		r.namesMu.Lock()
@@ -1293,6 +1341,13 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// turn and poll its decision while it holds an Ask (decide.go).
 	r.registerAttempt(at)
 	defer r.unregisterAttempt(at)
+	// In the outbox before anything of the turn is recorded: a runner
+	// stopped from here on leaves its record to the next one (outbox.go).
+	if why := r.openOutbox(at); why != "" {
+		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: why})
+		return
+	}
+	defer r.endOutbox(context.WithoutCancel(ctx), at)
 
 	at.event("attempt.started", map[string]any{"runner": r.id})
 	// Its place in its copy's line (holdCopy): an attempt control decided
@@ -1536,7 +1591,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	// relay would want the turn token, which the agent never gets.
 	if r.cfg.NoSecrets {
 		req.StandIn, req.Signin = at.standIn, at.signin
-		if at.standIn == "" && at.signin == "" {
+		if at.standIn == "" && at.signin == "" && !at.a.OwnLogin {
 			req.Signin = "control sent this turn no stand-in credential for its agent; update agentbus on control to this runner's version"
 		}
 	}
@@ -1752,15 +1807,9 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 				return &queue.Result{Refused: "the permissions cannot be read, so the turn did not start; fix them and send the turn again"}
 			}
 			// The workspace's sandbox is the one switch for copy-or-folder; the
-			// isolation setting only chooses the backend. "none" is not a backend
-			// but the old way to turn the wall off, which sandbox:false now does,
-			// so a sandbox turn ignores it and isolates the default way (his rule,
-			// 2026-11-21; parked review finding P2.5).
-			setting := p.Isolation
-			if setting == settings.IsolationNone {
-				setting = settings.IsolationAuto
-			}
-			if b, ok := isolation.For(setting, folder); ok {
+			// isolation setting only chooses the backend. A stored "none" reads
+			// as auto in the settings package (Policy.readRetiredValues).
+			if b, ok := isolation.For(p.Isolation, folder); ok {
 				return r.isolate(ctx, at, b, isolation.Request{Folder: folder, Ref: at.ref})
 			}
 		}
@@ -2334,7 +2383,7 @@ wait:
 	// may have just written it: control hears of it now, not at the next
 	// probe (run.Engine.Models).
 	if h, ok := harness.Get(at.job.Spec.Harness); ok && h.Info().ModelsCache != "" {
-		go r.beat(ctx)
+		go r.beat(ctx, false)
 	}
 	end := turn.Ended()
 	res := queue.Result{Session: turn.Session, ExitCode: &end.ExitCode, Stopped: end.Stopped, Unsettled: end.Unsettled, State: "failed"}
@@ -2412,6 +2461,10 @@ func call(ctx context.Context, c *http.Client, u, token string, body, out any) (
 }
 
 // callErr is call that also decodes an error reply into errOut.
+// wireJSON is the rule a message to control is matched by: every string
+// value, no key.
+var wireJSON = &redact.JSONRule{}
+
 func callErr(ctx context.Context, c *http.Client, u, token string, body, out, errOut any) (int, error) {
 	method, rd := http.MethodGet, io.Reader(nil)
 	if body != nil {
@@ -2419,6 +2472,13 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 		if err != nil {
 			return 0, err
 		}
+		// Everything a runner sends control leaves this process here: every
+		// credential this runner handled is hidden in it (redact.Known), as in
+		// its own record. Control never learns the value; only its place.
+		// Every string value is matched, never a key: a message here is the
+		// runner protocol's, not an event, so the event's own fields mean
+		// nothing in it (a finish's result holds a command's output).
+		b, _ = redact.Known.HideJSON(b, wireJSON)
 		method, rd = http.MethodPost, bytes.NewReader(b)
 	} else if out == nil {
 		method = http.MethodPost // a POST with no body, such as a stop

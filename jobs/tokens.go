@@ -55,7 +55,9 @@ func (s *Server) sign(msg string) string {
 // mint is the token of attempt number of attemptID, taken by runnerID.
 func (s *Server) mint(runnerID, attemptID string, number int) string {
 	msg := runnerID + "." + attemptID + "." + strconv.Itoa(number)
-	return TokenPrefix + msg + "." + s.sign(msg)
+	tok := TokenPrefix + msg + "." + s.sign(msg)
+	knownToken(tok)
+	return tok
 }
 
 // turnJob is the job of a token's attempt while it is current, and what the
@@ -69,7 +71,11 @@ func (s *Server) turnJob(tok string) (queue.Job, run.Grant, bool) {
 	if i < 0 || !hmac.Equal([]byte(rest[i+1:]), []byte(s.sign(rest[:i]))) {
 		return queue.Job{}, run.Grant{}, false
 	}
-	return s.attemptJob(rest[:i])
+	j, g, ok := s.attemptJob(rest[:i])
+	if ok {
+		knownToken(tok)
+	}
+	return j, g, ok
 }
 
 // attemptJob is the job of the attempt msg names (runner.attempt.number)
@@ -146,7 +152,9 @@ func (s *Server) standIn(runnerID, attemptID string, number int) string {
 		return ""
 	}
 	msg := runnerID + "." + attemptID + "." + strconv.Itoa(number)
-	return StandInPrefix + hex.EncodeToString(s.sealer.Seal(nonce, nonce, []byte(msg), []byte(StandInPrefix)))
+	tok := StandInPrefix + hex.EncodeToString(s.sealer.Seal(nonce, nonce, []byte(msg), []byte(StandInPrefix)))
+	knownToken(tok)
+	return tok
 }
 
 // standInJob is the job of a stand-in's attempt while it is current and the
@@ -167,6 +175,9 @@ func (s *Server) standInJob(tok string) (queue.Job, bool) {
 		return queue.Job{}, false
 	}
 	j, _, ok := s.attemptJob(string(msg))
+	if ok {
+		knownToken(tok)
+	}
 	return j, ok
 }
 

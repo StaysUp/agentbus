@@ -95,7 +95,9 @@ func fakeAgent() {
 		if err != nil {
 			code = 1
 		}
-		fmt.Println(`{"email":"someone@example.com"}`) // must never reach a reply
+		// Both fields claude's entry names its account by (harness.Plan):
+		// neither may reach a reply or the record, only their one-way key.
+		fmt.Println(`{"email":"someone@example.com","orgId":"org-of-someone"}`)
 		os.Exit(code)
 	}
 	// First, so a test that sees the report knows SIGTERM is already ignored.
@@ -338,6 +340,13 @@ func fakeAgent() {
 		if again := os.Getenv("AGENTBUS_FAKE_MCP_AGAIN_OUT"); again != "" {
 			fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+p+`}`, again)
 		}
+	}
+	// With AGENTBUS_FAKE_MCP2, a second tools/call as AGENTBUS_FAKE_MCP's, made
+	// only by a turn whose prompt contains AGENTBUS_FAKE_MCP2_CONTAINS, such as
+	// a delivered result from a named agent. "<status> <body>" goes to
+	// AGENTBUS_FAKE_MCP2_OUT.
+	if p, has := os.Getenv("AGENTBUS_FAKE_MCP2"), os.Getenv("AGENTBUS_FAKE_MCP2_CONTAINS"); p != "" && has != "" && len(os.Args) > 1 && strings.Contains(os.Args[len(os.Args)-1], has) {
+		fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":`+p+`}`, os.Getenv("AGENTBUS_FAKE_MCP2_OUT"))
 	}
 	// With AGENTBUS_FAKE_POST ("<path> <JSON body>"), one POST to control's
 	// API with its own token, as agentbus-api sends it. "<status> <body>"

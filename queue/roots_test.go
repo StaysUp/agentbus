@@ -13,7 +13,7 @@ import (
 func TestBlobRoots(t *testing.T) {
 	q, _ := open(t)
 	const con, ref = "con_0123456789abcdef", "fld_0123456789abcdef"
-	conn, err := q.RegisterRunner(DefaultTeam, "c", nil, 2, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: con,
+	conn, err := q.RegisterRunner(DefaultTeam, "c", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: con,
 		Folders: []FolderInfo{{Ref: ref, Name: "p"}}})
 	if err != nil {
 		t.Fatal(err)

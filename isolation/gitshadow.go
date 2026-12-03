@@ -94,6 +94,30 @@ func (s *Space) gitBaseArgsWT(workTree string) []string {
 	}
 }
 
+// staging is the git arguments of a call that stages a tree (update-index
+// --add, add -A): with git 2.37 or later, stageInPack before them. The
+// blobs such a call makes then go into one pack, not a file each. A Base
+// stages every file of the folder, so with loose objects a copy of 100,000
+// files wrote 100,000 object files beside the clone, and its close removed
+// them all again: a file event for each, which macOS's fseventsd holds (it
+// grew to 11.8 GB on 2026-12-01). A blob larger than core.bigFileThreshold
+// is streamed into the call's one pack (git's bulk checkin); 1 byte puts
+// every blob there but a link's and an empty or one-byte file's. The object ids, the index
+// and the trees are the same either way. It is set on the staging call only,
+// never on the repo: git also treats a blob over the threshold as binary in
+// a diff or a merge. Before 2.37, update-index closed the pack after each
+// blob, a pack and its index per file, twice the files of loose objects
+// (git's source, v2.36.0 builtin/update-index.c; review 2026-12-02), so an
+// older git keeps them loose, as before.
+func (s *Space) staging(ctx context.Context, args ...string) []string {
+	if !s.privateGitAtLeast(ctx, 2, 37) {
+		return args
+	}
+	return append(append([]string(nil), stageInPack...), args...)
+}
+
+var stageInPack = []string{"-c", "core.bigFileThreshold=1"}
+
 func (s *Space) runGit(ctx context.Context, args ...string) (stdout, stderr []byte, code int, err error) {
 	return s.runGitFull(ctx, s.Dir, "", args...)
 }
@@ -262,7 +286,7 @@ func (s *Space) shadowAdd(ctx context.Context) error {
 		defer w.close()
 		return s.stageTree(ctx, s.Dir, "", w, s.headFiles(ctx), s.leaveIn(""))
 	}
-	_, _, code, err := s.runGit(ctx, "add", "-A", "--ignore-errors")
+	_, _, code, err := s.runGit(ctx, s.staging(ctx, "add", "-A", "--ignore-errors")...)
 	if err != nil && code != 1 {
 		return gitErr(ctx)
 	}

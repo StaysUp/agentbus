@@ -330,9 +330,14 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// 84 with GET /api/v0/plan-usage, plan usage a turn token may read.
 	// 85 with POST /api/v0/updates, a running turn's ask to take in its
 	// folder: the runner merges, and no turn starts. 86 with POST
-	// /api/v0/signin/codes, a new sign-in code for agentbus open.
-	if len(ops) != 86 {
-		t.Errorf("%d endpoints, want 86: %v", len(ops), ops)
+	// /api/v0/signin/codes, a new sign-in code for agentbus open. 84
+	// without GET and PUT /api/v0/settings/compaction (0.6.11): the history
+	// budget is the policy key context.history_budget, and the compaction
+	// points are facts of each harness, not settings. 85 with PUT
+	// /api/v0/runners/{id}/turns-at-once, which sets a machine's turns at
+	// once on its row (0.6.11), and starts no turn.
+	if len(ops) != 85 {
+		t.Errorf("%d endpoints, want 85: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -341,10 +346,12 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 			t.Errorf("%s is not in the description", want)
 		}
 	}
-	// The per-turn apply and per-session changes routes moved to the workspace.
-	for _, gone := range []string{"POST /api/v0/turns/{id}/apply", "GET /api/v0/sessions/{id}/changes"} {
+	// The per-turn apply and per-session changes routes moved to the workspace;
+	// the compaction routes went (0.6.11).
+	for _, gone := range []string{"POST /api/v0/turns/{id}/apply", "GET /api/v0/sessions/{id}/changes",
+		"GET /api/v0/settings/compaction", "PUT /api/v0/settings/compaction"} {
 		if slices.Contains(ops, gone) {
-			t.Errorf("%s should have moved to the workspace", gone)
+			t.Errorf("%s is still in the description", gone)
 		}
 	}
 	for p := range doc.Paths.Map() {

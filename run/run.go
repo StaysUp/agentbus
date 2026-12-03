@@ -42,6 +42,7 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/logfile"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -1216,6 +1217,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// PWD sends its turn to the folder agentbus started in, and an empty one
 	// fails ("Failed to change directory to ", seen live 2026-11-24).
 	cmd.Env = setEnv(cmd.Env, []string{"PWD=" + t.folder})
+	// The turn's tokens and every key its environment carries are this
+	// process's known values from now on (redact.Known): the store hides
+	// them wherever the turn's record or its kept requests would quote them.
+	redact.Known.Remember(append(secretValues(cmd.Env), tok, childTok)...)
 	// Stdin stays nil: the child reads an empty stdin. Stdout is read for the
 	// vendor's session id, the only thing from it that reaches an event; the
 	// work is in the events. Stdout and stderr together, their last
@@ -1366,10 +1371,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		var outputBytes int64
 		if noModel {
 			b, _ := out.Bytes()
+			// A start cut inside a line may be the end of a key: its first
+			// word goes.
+			cut := len(b) > NoModelOutput && b[len(b)-NoModelOutput-1] != '\n'
 			if len(b) > NoModelOutput {
 				b = b[len(b)-NoModelOutput:]
 			}
-			output, outputBytes = strings.ToValidUTF8(string(b), ""), wrote.n.Load()
+			output, outputBytes = redact.CutStart(strings.ToValidUTF8(string(b), ""), cut), wrote.n.Load()
 		}
 		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunEnded,
 			Time: ended.UTC(), Session: t.session, Turn: t.id, Hold: holdID, ExitCode: &code, ResumeID: ids.ID(),
@@ -1719,11 +1727,13 @@ func (e *Engine) keepOutput(t turn, args []string, code int, ended time.Time, ou
 	b, cut := out.Bytes()
 	var buf bytes.Buffer
 	fmt.Fprintf(&buf, "=== %s agent=%s exit=%d args=[%s <prompt>]\n", ended.UTC().Format(time.RFC3339), t.harness, code,
-		strings.Join(quoted, " "))
+		redact.Known.Hide(strings.Join(quoted, " ")))
 	if cut {
 		fmt.Fprintf(&buf, "(only the last %d bytes of this turn's output are kept)\n", RunOutputMax)
 	}
-	buf.Write(b)
+	// Every credential this process handled is hidden: a log is a file. A
+	// cut start loses its first word first, which may be the end of one.
+	buf.WriteString(redact.Known.Hide(redact.CutStart(string(b), cut)))
 	if len(b) > 0 && b[len(b)-1] != '\n' {
 		buf.WriteByte('\n')
 	}

@@ -27,7 +27,6 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/settings"
 )
 
 const specIntro = "agentbus runs on your machine, between your coding agents and their vendors. " +
@@ -144,7 +143,6 @@ var turnTokenDoc = map[string]string{
 	"getSettings":      docReadBrakes,
 	"getPermissions":   docReadBrakes,
 	"getInstructions":  docReadBrakes,
-	"getCompaction":    docReadBrakes,
 	"applyWorkspace":   docApply,
 	"createSession":    docNewSession,
 	"updateSession":    docRename,
@@ -168,10 +166,11 @@ const turnWorkspaces = "A turn token's authority, when its own workspace works i
 	"when its own workspace is a copy, that workspace and each workspace its session made."
 
 // askCaps names the caps on asked work. A request past one gets 403 saying which.
-var askCaps = fmt.Sprintf("[limits] in the settings (PUT /api/v0/settings/permissions): by default at most %d levels below the person's turn, %d jobs asked by one turn, "+
-	"%d in one request tree, and no cost cap (max_cost_usd_per_tree). Each turn is in one request tree, recorded when it is made, and the caps count by turn: "+
-	"a turn that continues another session counts against the asker's tree, never that session's earlier turns. "+
-	"The caps hold every turn the tree gets: asked work, and the reply an on delivers.", settings.DefaultMaxDepth, settings.DefaultMaxJobsPerTurn, settings.DefaultMaxJobsPerTree)
+const askCaps = "[limits] in the settings (PUT /api/v0/settings/permissions): the cost cap max_cost_usd_per_tree, off by default. " +
+	"Each turn is in one request tree, recorded when it is made, and the cap counts by turn: " +
+	"a turn that continues another session counts against the asker's tree, never that session's earlier turns. " +
+	"The cap holds every turn the tree gets: asked work, and the reply an on delivers. " +
+	"There is no cap on depth or on how many turns are asked for: those retired in 0.6.11."
 
 // spec is the description as served, built on first use. New builds it, so a
 // table or type it cannot describe stops the service from starting.

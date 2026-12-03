@@ -83,7 +83,8 @@ type Info struct {
 	// Inside the wall (Turn.InWall) that sandbox is off.
 	OwnSandbox bool
 	// StatusArgs is its own offline sign-in status command: exit 0 signed
-	// in, 1 not. Its output is never read, since it can name the account.
+	// in, 1 not. Its output can name the account: only the fields Plan's
+	// Account lists are read, into a one-way key, and the rest is dropped.
 	StatusArgs []string
 	// OwnEndpointEnv names the variable the harness reads its endpoint
 	// from. A turn never gets the service's own value of it: Wire alone
@@ -136,6 +137,9 @@ type Info struct {
 	// Failures are the failures of this harness whose cause is known and
 	// that its own error line does not explain (Plain).
 	Failures []Failure
+	// Plan is how its vendor says plan usage, and how its status command
+	// names the account (plan.go). Nil: no plan usage is read.
+	Plan *Plan
 }
 
 // Failure is one known failure of a harness: an error line that holds Match

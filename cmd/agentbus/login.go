@@ -35,7 +35,7 @@ import (
 	"github.com/staysup/agentbus/runner"
 )
 
-const loginUsage = "usage: agentbus login URL [agentbus runner's flags: -name NAME -folder DIR -labels a,b -capacity N]\n" +
+const loginUsage = "usage: agentbus login URL [agentbus runner's flags: -name NAME -folder DIR -labels a,b]\n" +
 	"  URL is control's address, such as http://192.168.1.10:8787"
 
 // loginDeps is what agentbus login reaches outside itself, so a test can
@@ -64,7 +64,10 @@ func systemLogin() loginDeps {
 		http: &http.Client{Timeout: 15 * time.Second},
 		self: self,
 		caps: func() *queue.Capabilities {
-			return &queue.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH}
+			// Its CPUs, so the machine's turns at once is its own default
+			// from approval on (queue.DefaultTurnsAtOnce).
+			return &queue.Capabilities{OS: runtime.GOOS, Arch: runtime.GOARCH,
+				Inventory: &queue.Inventory{FolderJobs: queue.Class{Total: queue.FolderCapacity}, CPUs: runtime.NumCPU()}}
 		},
 		signals: func(ctx context.Context) (context.Context, context.CancelFunc) {
 			return signal.NotifyContext(ctx, os.Interrupt)
@@ -139,7 +142,7 @@ func runLogin(args []string, home string, stdout, stderr io.Writer, d loginDeps)
 	defer cancel()
 	var started jobs.LoginStarted
 	status, err := loginCall(ctx, d.http, "POST", target+"/api/v0/runner/login", "",
-		jobs.EnrollRequest{Name: name, Labels: labels, Capacity: runnerCapacity(c.capacity), Protocol: jobs.ProtocolVersion, Capabilities: d.caps()}, &started)
+		jobs.EnrollRequest{Name: name, Labels: labels, Protocol: jobs.ProtocolVersion, Capabilities: d.caps()}, &started)
 	switch {
 	case err != nil:
 		fmt.Fprintf(stderr, "agentbus login: %s could not be reached\n", target)
@@ -313,13 +316,4 @@ func shellQuote(a string) string {
 		return a
 	}
 	return "'" + strings.ReplaceAll(a, "'", `'\''`) + "'"
-}
-
-// runnerCapacity is the capacity a machine's runner reports: its -capacity,
-// or jobs.MaxCapacity when it set none, so the settings decide.
-func runnerCapacity(n int) int {
-	if n == 0 {
-		return jobs.MaxCapacity
-	}
-	return n
 }

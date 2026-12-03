@@ -83,6 +83,12 @@ func (agy) Info() Info {
 			Match: "Eligibility check failed: failed to fetch user info: 401",
 			Say:   "Antigravity's Google sign-in can't run sessions yet. Add a Gemini API key in Settings, Subscriptions.",
 		}},
+		// Plan usage is the body of its startup call
+		// retrieveUserQuotaSummary, buckets of a fraction left (agy 1.5.21,
+		// read on its own login 2026-12-02, research/2026-12-02-slice3-own-
+		// login-live-checks.md). agy has no status command, so readings are
+		// keyed by machine.
+		Plan: &Plan{Quota: &PlanQuota{Path: "/v1internal:retrieveUserQuotaSummary", Format: QuotaBuckets}},
 	}
 }
 

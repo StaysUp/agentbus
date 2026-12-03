@@ -69,6 +69,7 @@ func (s *Server) ModelsToken(harness string) (base, token string, end func(), ok
 		return "", "", nil, false
 	}
 	token = ListingPrefix + hex.EncodeToString(b[:])
+	knownToken(token)
 	s.listings.mu.Lock()
 	if s.listings.m == nil {
 		s.listings.m = map[string]string{}

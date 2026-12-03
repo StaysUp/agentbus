@@ -87,6 +87,7 @@ func (s *Subscriptions) SetKey(access, key string) error {
 	if err != nil {
 		return err
 	}
+	known(key)
 	b, err := json.Marshal(keptKey{Key: key, SetAt: s.now().UTC()})
 	if err != nil {
 		return errors.New("credentials: the key could not be kept")
@@ -130,6 +131,7 @@ func (s *Subscriptions) readKey(access string) (keptKey, error) {
 	if json.Unmarshal(b, &k) != nil || k.Key == "" {
 		return keptKey{}, errors.New("credentials: the key's file cannot be used; set the key again")
 	}
+	known(k.Key)
 	return k, nil
 }
 

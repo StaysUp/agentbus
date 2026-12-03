@@ -514,10 +514,11 @@ func TestApplyDoesNotWaitForRunningTurn(t *testing.T) {
 // delegated place is busy, and at most FolderCapacity folder jobs run at once.
 func TestFolderPlacesBesideTurns(t *testing.T) {
 	q, _ := open(t)
-	r, err := q.RegisterRunner(DefaultTeam, "r", nil, 1, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
+	r, err := q.RegisterRunner(DefaultTeam, "r", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: conA})
 	if err != nil {
 		t.Fatal(err)
 	}
+	r = setAtOnce(t, q, r, 1)
 	for range 2 {
 		if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", FolderRef: refX, Machine: conA, Prompt: "hi"},
 			asked("p", NewID("t_"), "p", 1), testLimits, nil); err != nil {
@@ -596,9 +597,11 @@ func TestApplyAtOnce(t *testing.T) {
 // to install the program.
 func TestTakeIsolatedStaysOnItsMachine(t *testing.T) {
 	q, _ := open(t)
-	found := func(name string) []harness.Report { return []harness.Report{{Name: name, Found: true}} }
-	here := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA, Harnesses: found("claude")})
-	away := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB, Harnesses: found("codex")})
+	found := func(name string) []harness.Report {
+		return []harness.Report{{Name: name, Installed: true, Login: harness.LoginUnknown}}
+	}
+	here := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA, CLIs: found("claude")})
+	away := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB, CLIs: found("codex")})
 	j := makeJob(t, q, Spec{Harness: "codex", FolderRef: refX, Machine: conA, Isolate: true})
 	if got := takes(t, q, away); got != "" {
 		t.Fatalf("the runner of another machine took %s", got)
@@ -634,7 +637,7 @@ func TestApplyNeedsItsMachine(t *testing.T) {
 	if applies, _ := q.sessionApplies(DefaultTeam, ids.WorkspaceID(j.Session)); len(applies) != 0 {
 		t.Fatalf("%d applies made", len(applies))
 	}
-	if _, err := q.RunnerBeat(rn.ID, 1, nil, nil); err != nil {
+	if _, err := q.RunnerBeat(rn.ID, Beat{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, created, err := q.Apply(DefaultTeam, j.Turn); err != nil || !created {

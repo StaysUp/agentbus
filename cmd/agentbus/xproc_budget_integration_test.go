@@ -100,7 +100,7 @@ func TestXProcHistoryBudget(t *testing.T) {
 	// The budget is set on control only: the runner reads it from control.
 	// 0.004 of claude-x's 1M window is 4,000 tokens; the default (0.4) would
 	// never shorten these turns.
-	req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/compaction", strings.NewReader(`{"budget":0.004}`))
+	req, _ := http.NewRequest("PATCH", x.base+"/api/v0/settings/permissions", strings.NewReader(`{"context":{"history_budget":0.004}}`))
 	req.Header.Set("Authorization", "Bearer "+x.tok)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("If-Match", "*")

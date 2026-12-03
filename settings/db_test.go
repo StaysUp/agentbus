@@ -81,7 +81,8 @@ func TestUpgradeSteps(t *testing.T) {
 	}
 	wantRetired := "commands,subscriptions_on_runners,agent_api.continue,sandbox.read," +
 		"agent_api.scope,agent_api.read,agent_api.list_agents,agent_api.start,agent_api.review,agent_api.cancel,agent_api.rename,share_read_only,read_folders," +
-		"agent_api.tools,subagents,edit,sandbox.mode,network.contain,network.allow,unlisted"
+		"agent_api.tools,subagents,edit,sandbox.mode,network.contain,network.allow,unlisted," +
+		"limits.max_depth,limits.max_jobs_per_turn,limits.max_jobs_per_tree,limits.max_delegated_at_once"
 	if strings.Join(retiredKeys, ",") != wantRetired {
 		t.Errorf("retired keys %v, want %s", retiredKeys, wantRetired)
 	}
@@ -118,20 +119,20 @@ func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
 	if got := stored(t, d, SettingPermissions); got != "" {
 		t.Fatalf("a new database holds %s", got)
 	}
-	depth := 1
+	cost := 1.0
 	want := DefaultPolicy()
 	want.Forbid = []string{"git push"}
-	want.Limits.MaxDepth = &depth
+	want.Limits.MaxCostUSDPerTree = &cost
 	if _, _, err := d.SetPolicy(want, "stale"); !errors.Is(err, ErrChanged) {
 		t.Fatalf("stale: %v", err)
 	}
 	got, v1, err := d.SetPolicy(want, v0)
-	if err != nil || got.Forbid[0] != "git push" || *got.Limits.MaxDepth != 1 || *got.Limits.MaxJobsPerTurn != 10 || v1 == v0 {
+	if err != nil || got.Forbid[0] != "git push" || *got.Limits.MaxCostUSDPerTree != 1 || v1 == v0 {
 		t.Fatalf("set: %+v %q %v", got, v1, err)
 	}
 	var overlay map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(stored(t, d, SettingPermissions)), &overlay); err != nil || len(overlay) != 2 ||
-		string(overlay["forbid"]) != `["git push"]` || string(overlay["limits.max_depth"]) != "1" {
+		string(overlay["forbid"]) != `["git push"]` || string(overlay["limits.max_cost_usd_per_tree"]) != "1" {
 		t.Fatalf("stored %s", stored(t, d, SettingPermissions))
 	}
 	// The same policy again: nothing changes.
@@ -139,7 +140,7 @@ func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
 		t.Fatalf("again: %q %v", v, err)
 	}
 	cs, _, _ := d.Changes()
-	if len(cs) != 1 || cs[0].Setting != SettingPermissions || strings.Join(cs[0].Keys, ",") != "forbid,limits.max_depth" || cs[0].Version != 1 {
+	if len(cs) != 1 || cs[0].Setting != SettingPermissions || strings.Join(cs[0].Keys, ",") != "forbid,limits.max_cost_usd_per_tree" || cs[0].Version != 1 {
 		t.Fatalf("changes %+v", cs)
 	}
 	if b, _ := json.Marshal(cs); strings.Contains(string(b), "git push") {
@@ -363,7 +364,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change, err := DecodePolicyChange([]byte(`{"limits":{"max_depth":3}}`))
+	change, err := DecodePolicyChange([]byte(`{"limits":{"max_cost_usd_per_tree":3}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got.Allow, []string{"go test"}) || *got.Limits.MaxDepth != 3 {
+	if !slices.Equal(got.Allow, []string{"go test"}) || *got.Limits.MaxCostUSDPerTree != 3 {
 		t.Fatalf("after the change: %+v", got)
 	}
 	var o map[string]json.RawMessage
@@ -382,7 +383,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := slices.Sorted(maps.Keys(o))
-	if want := []string{"allow", "limits.max_depth"}; !slices.Equal(keys, want) {
+	if want := []string{"allow", "limits.max_cost_usd_per_tree"}; !slices.Equal(keys, want) {
 		t.Errorf("stored keys %v, want %v", keys, want)
 	}
 	// Sending the same keys again changes nothing and makes no change row.
@@ -407,8 +408,8 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 // a PUT is, without reading the server.
 func TestChangePolicyOnRunnerRefused(t *testing.T) {
 	r := &Remote{Server: "http://127.0.0.1:1", Local: t.TempDir()}
-	depth := 3
-	if _, _, err := ChangePolicy(r, Policy{Limits: Limits{MaxDepth: &depth}}, Any); !errors.Is(err, ErrReadOnly) {
+	cost := 3.0
+	if _, _, err := ChangePolicy(r, Policy{Limits: Limits{MaxCostUSDPerTree: &cost}}, Any); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("PATCH on a runner: %v, want ErrReadOnly", err)
 	}
 }

@@ -26,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/staysup/agentbus/redact"
 )
 
 // Subscriptions is the folder that holds them.
@@ -135,7 +137,14 @@ func (s *Subscriptions) Keep(harness string, si Signin) error {
 	return s.write(harness, kept{Token: si.Token, Refresh: si.Refresh, Account: si.Account, ConnectedAt: now, ExpiresAt: si.Expires.UTC()})
 }
 
+// known is the one way a credential the store keeps becomes a known value of
+// this process, never forgotten (redact.Known): every credential it writes or
+// reads, so whatever uses one -- a turn's call, a list of models, a renewal --
+// has it known first. A process that never reads the store never learns them.
+func known(vals ...string) { redact.Known.Pin(vals...) }
+
 func (s *Subscriptions) write(harness string, k kept) error {
+	known(k.Token, k.Refresh)
 	p, err := s.file(harness)
 	if err != nil {
 		return err
@@ -191,8 +200,10 @@ func (s *Subscriptions) read(harness string) (kept, error) {
 		if k.Token, k.ExpiresAt, err = s.ownSignin(o); err != nil {
 			return kept{}, err
 		}
+		known(k.Token)
 		return k, nil
 	}
+	known(k.Token, k.Refresh)
 	if k.Token == "" {
 		return kept{}, errors.New("credentials: the subscription's file cannot be used; connect again")
 	}

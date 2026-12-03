@@ -29,6 +29,7 @@ const (
 // copied with it, so git works in the copy and a commit there stays there.
 // A .git file at the top (a linked worktree's, or a submodule's) is left
 // out: it names the person's own repo, which git in the copy would change.
+// The copy gets a repo of its own in its place (standalone.go).
 type copyBackend struct{}
 
 func (copyBackend) Name() string { return Copy }
@@ -84,6 +85,11 @@ func (copyBackend) Open(r Request) (*Space, error) {
 			retire(s)
 			return nil, err
 		}
+	}
+	// In its place, a repo of the copy's own (standalone.go).
+	if err := standaloneGit(ctxOf(r), source, s.Root, true); err != nil {
+		retire(s)
+		return nil, err
 	}
 	// The copy's private git repo is the one mechanism for its checkpoints: its
 	// first commit (Base) is the copy as opened. space.json is written only
@@ -176,6 +182,10 @@ func openPlaces(r Request) (*Space, error) {
 				retire(s)
 				return nil, err
 			}
+		}
+		if err := standaloneGit(ctxOf(r), src, dst, true); err != nil {
+			retire(s)
+			return nil, err
 		}
 		s.Folders = append(s.Folders, SpaceFolder{Name: p.Name, Ref: p.Ref})
 	}

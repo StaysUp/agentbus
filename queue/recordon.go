@@ -214,7 +214,7 @@ func (q *Queue) fireRecordOn(team, on, kind string, action Action, e RecordEvent
 	// The key is the on and the event, so the job is queued once even when the
 	// fire's own row was not written (a stop between the two). A '/' keeps it
 	// apart from every key a caller can send (checkIdempotencyKey).
-	j, _, err := q.createAt(team, KindPutAway, "on/"+on+"/"+e.ID, spec, links, nil, "", nil, &due)
+	j, _, err := q.createAt(team, KindPutAway, "on/"+on+"/"+e.ID, spec, links, nil, "", nil, &due, nil)
 	var removed *RunnerRemovedError
 	switch {
 	case errors.Is(err, ErrSessionClosed), errors.As(err, &removed):

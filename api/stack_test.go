@@ -24,8 +24,8 @@ import (
 // queue, the jobs API, the engine and a runner that takes jobs over HTTP.
 type stack struct {
 	wire run.Wire
-	// capacity is the runner's own ceiling of delegated turns; 0: the
-	// settings decide.
+	// capacity is the machine's turns at once, set on its row; 0: 8, the
+	// old default, so the machine running the test does not decide.
 	capacity    int
 	permissions string
 	grace       time.Duration
@@ -107,11 +107,18 @@ func stackEnv(t *testing.T, s stack) *env {
 	// As in agentbus up: one runner holds the folders, sharing the blob
 	// store on disk.
 	conn := &connector.Connector{Folders: fr, Store: bs, State: filepath.Join(dir, "connector")}
-	rn, err := runner.Enroll(ctx, runner.Config{Queue: base, EnrollToken: enrollTok, Name: "test", Capacity: s.capacity,
+	rn, err := runner.Enroll(ctx, runner.Config{Queue: base, EnrollToken: enrollTok, Name: "test",
 		Engine: eng, Store: st, Workdir: filepath.Join(dir, "sessions"), Settings: cfgStore, Logf: t.Logf, Folders: fr,
 		FolderSide: connector.Jobs{Connector: conn}, Lender: conn, Blobs: bs, BlobSink: bs,
 		Wall: func(context.Context) wall.Result { return wall.Result{Version: wall.Version, Levels: wall.Levels} }})
 	if err != nil {
+		t.Fatal(err)
+	}
+	atOnce := s.capacity
+	if atOnce == 0 {
+		atOnce = 8
+	}
+	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, rn.ID(), &atOnce); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{}, 1)

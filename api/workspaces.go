@@ -125,7 +125,11 @@ type SessionRequest struct {
 	Workspace      string `json:"workspace" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Required."`
 	Title          string `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
+	Report         string `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). The main token's sessions report to no session whatever it says."`
 }
+
+// ReportNone is SessionRequest.Report's choice to hear nothing: no on is made.
+const ReportNone = "none"
 
 // SessionCreated is the answer to POST /api/v0/sessions.
 type SessionCreated struct {
@@ -822,6 +826,12 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	switch body.Report {
+	case "", queue.OnReportDone, queue.OnReportEvery, ReportNone:
+	default:
+		writeError(w, http.StatusBadRequest, "report must be done, every or none")
+		return
+	}
 	// A turn token creates a session in its own workspace (the ask opens one
 	// beside the asker, in the same copy) or in one its session made; the main
 	// token names any. The
@@ -870,7 +880,13 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	if asker != nil {
 		askerSession = asker.Session
 	}
-	hash := requestHash(string(wsID), title, askerSession)
+	// The report is part of the ask too; the default adds nothing, so a
+	// retry's hash from before 0.6.11 still matches.
+	parts := []string{string(wsID), title, askerSession}
+	if body.Report != "" && body.Report != queue.OnReportDone {
+		parts = append(parts, "report="+body.Report)
+	}
+	hash := requestHash(parts...)
 	id := queue.NewID("")
 	a.idempotentCreate(w, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
 		func() (event.Event, bool) {
@@ -894,7 +910,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 			}
 			// A retry runs this too, so a session recorded by a call that
 			// failed before its on was made gets it now.
-			if err := a.reportToOpener(sID, c, asker); err != nil {
+			if err := a.reportToOpener(sID, body.Report, c, asker); err != nil {
 				a.internal(w)
 				return
 			}

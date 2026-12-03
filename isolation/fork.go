@@ -272,6 +272,18 @@ func (s *Space) rebase(r Request, commit string) error {
 	if err := s.shadowGitStdin(ctx, stdin.String(), "update-ref", "--stdin"); err != nil {
 		return err
 	}
+	// The index came with the clone of the source's private git, and names
+	// each file by the source's inode. The clone gave every file a new one,
+	// so a reset now would take every file as changed and write it again: a
+	// removal and a new file each, two file events per file of the copy, and
+	// the clone's shared blocks lost (measured 2026-12-02: about 196,600
+	// events for 101,000 files). A refresh first reads each file and records
+	// the new inode where its content is still what the index holds, so the
+	// reset writes only the files that differ from the checkpoint. -q goes on
+	// past a file that differs; the reset puts that one back.
+	if _, _, code, err := s.runGit(ctx, "update-index", "-q", "--refresh"); err != nil && code != 1 {
+		return gitErr(ctx)
+	}
 	return s.resetTo(ctx, Base)
 }
 

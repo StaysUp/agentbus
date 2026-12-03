@@ -3,6 +3,8 @@ package run
 import (
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/redact"
 )
 
 // An agent's error tail keeps its last lines, bounded, as text, with what
@@ -132,5 +134,65 @@ func TestErrorTailHidesQuotedSecretsAndStopsURLAtQuery(t *testing.T) {
 		if got := errorTail([]byte(c.line), false); got != c.want {
 			t.Errorf("errorTail(%q)\n got %q\nwant %q", c.line, got, c.want)
 		}
+	}
+}
+
+// r2#11: a credential AgentBus handled is hidden before an error is cut, so
+// no part of it is kept, though it has no shape and no name says it is one.
+// Made up.
+func TestErrorKnownBeforeCut(t *testing.T) {
+	const key = "FAKEopaque0123456789abcdef"
+	redact.Known.Remember(key)
+	b := []byte("Error: " + strings.Repeat("x ", 140) + key + "\n")
+	for _, got := range []string{errorReason(b, false, 1), errorTail(b, false)} {
+		if strings.Contains(got, "FAKEopaque") || strings.Contains(got, "6789abcdef") {
+			t.Fatalf("kept part of the key: %q", got)
+		}
+	}
+}
+
+// Hashes, ids, a blockchain address and a transaction signature in error
+// output stay whole: only credentials are hidden.
+func TestErrorTailKeepsHashesAndSignatures(t *testing.T) {
+	for _, l := range []string{
+		"Error: checkpoint e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 missing",
+		"Error: commit 35840a5f0c3e8b1d2a4f6e7c9b0a1d2e3f4a5b6c not found",
+		"Error: transfer to 0xdAC17F958D2ee523a2206206994597C13D831ec7 failed",
+		"Error: account TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA closed",
+		"Error: signature 5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW not confirmed",
+	} {
+		if got := errorTail([]byte(l), false); got != l {
+			t.Errorf("changed:\n in  %q\n got %q", l, got)
+		}
+	}
+}
+
+// CodeRabbit (round 4): a person's name in GIT_AUTHOR_NAME is not a secret
+// value, so it is never remembered and hidden in the record.
+func TestSecretValuesSkipPlainNames(t *testing.T) {
+	got := secretValues([]string{"GIT_AUTHOR_NAME=Ada Lovelace-Byron", "SSH_AUTH_SOCK=/tmp/agent.sock0123", "OPENAI_API_KEY=FAKEkey0123456789"})
+	if len(got) != 1 || got[0] != "FAKEkey0123456789" {
+		t.Fatalf("secretValues = %q", got)
+	}
+}
+
+// Codex round 4, #4: a label and its value on the next line are seen together
+// before the tail keeps the last lines, which drops the label. Made up.
+func TestErrorTailLabelOnTheLineBefore(t *testing.T) {
+	b := []byte("Error: api_key:\nFAKEmultiline0123456789\n" + strings.Repeat("detail\n", 19))
+	for _, got := range []string{errorTail(b, false), errorReason(b, false, 1)} {
+		if strings.Contains(got, "FAKEmultiline") {
+			t.Fatalf("kept the key: %q", got)
+		}
+	}
+}
+
+// Codex round 5, #2, in error output: a known value that starts a longer key
+// leaves the key's shape whole to find. Made up.
+func TestErrorTailKnownPrefixOfALongerKey(t *testing.T) {
+	redact.Known.Remember("sk-proj-FAKEtailPrefix0123456789")
+	got := errorTail([]byte("Error: refused sk-proj-FAKEtailPrefix0123456789FAKEsuffix0123456789\n"), false)
+	if strings.Contains(got, "FAKEsuffix") {
+		t.Fatalf("kept part of the key: %q", got)
 	}
 }

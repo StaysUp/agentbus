@@ -1,8 +1,8 @@
 package replay
 
 // The history budget: AgentBus keeps the history it puts in front of a turn
-// within a share of the model's window (settings.Compaction.Budget, 0.4 by
-// default), by itself, so a long session never grows to the point where its
+// within a share of the model's window (the policy's context.history_budget,
+// 0.4 by default), by itself, so a long session never grows to the point where its
 // harness compacts. It never depends on how a harness compacts.
 //
 // The rule: what fit returns is within the budget, counted by one count
@@ -115,7 +115,7 @@ func (r *Replayer) SetBudget(share func() float64) { r.budget = share }
 
 func (r *Replayer) budgetShare() float64 {
 	if r.budget == nil {
-		return settings.DefaultCompaction().BudgetShare()
+		return settings.DefaultHistoryBudget
 	}
 	return r.budget()
 }

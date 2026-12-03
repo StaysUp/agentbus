@@ -5,14 +5,22 @@ package runner
 // pieces and replies, so a cockpit on control shows the turn live, and an
 // agent's request tree is known to control when the agent asks another. The
 // same is sent once more when the turn ends; what control holds already is
-// not stored twice.
+// not stored twice. What control has not taken stays in the runner's own
+// store, and the outbox (outbox.go) sends it later: after the turn ended, or
+// from the next runner of the machine.
 //
-// A runner that holds no secret (Config.NoSecrets) sends none of its model
-// calls: each went through control's relay, which recorded it from its own
-// copy (jobs/relay.go). It sends what only it sees: the turn's own events,
-// and of a call's events only those its gateway made itself (relayOnly). A
-// call that never reached control reached no vendor: it stays in the
-// runner's own record and log.
+// Who records a call is the gateway that sends it to the vendor
+// (jobs/own.go). A turn on its tool's own login (queue.Attempt.OwnLogin, as
+// control's start pinned it) sent its calls to the vendor from this runner's
+// gateway, which recorded them: the runner sends all of them, their plan
+// readings and its agent's probes (no turn, the run named as run) too, with
+// the turn. Of any other turn, a runner that holds
+// no secret (Config.NoSecrets) sends none of its model calls: each went
+// through control's relay, which recorded it from its own copy
+// (jobs/relay.go). It sends what only it sees: the turn's own events, and of
+// a call's events only those its gateway made itself (relayOnly). A call that
+// never reached control reached no vendor: it stays in the runner's own
+// record and log.
 
 import (
 	"context"
@@ -100,8 +108,18 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 	at.fwdMu.Lock()
 	defer at.fwdMu.Unlock()
 	s := &at.sent
-	filter := store.Filter{Turn: at.job.Turn, TurnSession: session}
+	// The run's own events, and its probes' (no turn, run set): every
+	// call the run's agent made, as its gateway recorded it.
+	filter := store.Filter{Turn: at.job.Turn, TurnSession: session, Run: true}
 	for range 10000 {
+		if !final && ctx.Err() != nil {
+			// The runner stops or retires: what is not sent stays for the
+			// outbox (outbox.go). A post under way is not cut (post). A
+			// final forward goes on: the finish waits on it (deliver), and
+			// ctx is the runner's, which a shutdown ends (Codex
+			// t_0348f68d5c0c5b80).
+			return false, false
+		}
 		recs, more, err := at.r.cfg.Store.Page(s.after, filter, jobs.MaxBatch, MaxRecordBatch)
 		if err != nil {
 			return false, true // the runner's own record: nothing to ask control
@@ -112,7 +130,7 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 		b := jobs.RecordBatch{Number: at.a.Number}
 		size, last, taken := 0, s.after, 0
 		for _, rec := range recs {
-			if at.r.cfg.NoSecrets && relayedCall(rec.Kind, hasExchange(rec.Data)) {
+			if at.r.cfg.NoSecrets && !at.isOwnLogin() && relayedCall(rec.Kind, hasExchange(rec.Data)) {
 				// The relay recorded it.
 				last, taken = rec.Seq, taken+1
 				continue
@@ -132,12 +150,29 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 			last, taken = rec.Seq, taken+1
 		}
 		if len(b.Events) > 0 {
-			if took, answered := at.send(ctx, "record", b, &jobs.RecordAck{}, final); !took {
+			if took, answered, fived := at.send(ctx, "record", b, &jobs.RecordAck{}, final); !took {
 				at.r.cfg.Logf("job %s: the turn's record could not be sent", at.job.ID)
+				at.mu.Lock()
+				if answered {
+					// Control's answer, not a failure to reach it: the
+					// outbox lets the attempt go on it (outbox.go).
+					at.refused = true
+				} else if fived {
+					// Control is there and failing: the outbox counts
+					// these and gives up after recordTries (outbox.go).
+					at.fived = true
+				}
+				at.mu.Unlock()
 				return false, answered
 			}
 		}
 		s.after = last
+		// Control holds the record up to here: the outbox's cursor moves,
+		// and a count of 5xx answers starts again.
+		at.mu.Lock()
+		at.fives = 0
+		at.mu.Unlock()
+		at.r.saveOutbox(at, session, last)
 		if !more && taken == len(recs) {
 			break
 		}
@@ -155,8 +190,9 @@ func hasExchange(data []byte) bool {
 
 // send posts body to the attempt's op: once, or when final until control
 // answers while the attempt is control's (untilAnswered). It says whether
-// control took it, and whether control answered at all: a refusal is an
-// answer (control decided), no answer is not.
+// control took it, whether control answered at all: a refusal is an
+// answer (control decided), no answer is not; and whether its last answer
+// was a 5xx.
 //
 // A 5xx answer is tried recordTries times, then counted as an answer: the
 // record is given up, the finish goes, and control closes the run whose end
@@ -168,13 +204,14 @@ func hasExchange(data []byte) bool {
 // is given up (send).
 const recordTries = 3
 
-func (at *attempt) send(ctx context.Context, op string, body, out any, final bool) (took, answered bool) {
+func (at *attempt) send(ctx context.Context, op string, body, out any, final bool) (took, answered, fived bool) {
 	fives := 0
 	try := func() bool {
 		status, err := at.post(ctx, op, body, out, nil)
 		took = err == nil && status == http.StatusOK
 		answered = err == nil && status < 500
-		if err == nil && status >= 500 {
+		fived = err == nil && status >= 500
+		if fived {
 			if fives++; fives >= recordTries {
 				answered = true
 			}
@@ -186,7 +223,7 @@ func (at *attempt) send(ctx context.Context, op string, body, out any, final boo
 	} else {
 		try()
 	}
-	return took, answered
+	return took, answered, fived
 }
 
 // sessionOf is the turn's session at its end: the result's, or the one it
@@ -196,4 +233,13 @@ func (at *attempt) sessionOf(f queue.Finish) string {
 		return res.Session
 	}
 	return at.session
+}
+
+// isOwnLogin says the attempt's turn runs on its tool's own login, so its
+// calls are this runner's to send (queue.Attempt.OwnLogin, pinned by
+// control's start).
+func (at *attempt) isOwnLogin() bool {
+	at.mu.Lock()
+	defer at.mu.Unlock()
+	return at.a.OwnLogin
 }

@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,8 +23,8 @@ func load(path, home string) (Policy, error) {
 // samePolicy says p and q have the same limits and isolation.
 func samePolicy(p, q Policy) bool {
 	l, m := p.Limits, q.Limits
-	return p.Isolation == q.Isolation && *l.MaxDepth == *m.MaxDepth && *l.MaxJobsPerTurn == *m.MaxJobsPerTurn &&
-		*l.MaxJobsPerTree == *m.MaxJobsPerTree && *l.MaxCostUSDPerTree == *m.MaxCostUSDPerTree
+	return p.Isolation == q.Isolation && *l.MaxCostUSDPerTree == *m.MaxCostUSDPerTree &&
+		p.HistoryBudget() == q.HistoryBudget()
 }
 
 func writePerm(t *testing.T, path, s string) {
@@ -45,8 +46,7 @@ func TestReadPolicy(t *testing.T) {
 	if p, err := load(path, home); err != nil || !slices.Equal(p.Allow, def.Allow) || !slices.Equal(p.Forbid, def.Forbid) || !samePolicy(p, def) {
 		t.Fatalf("missing file: %+v %v", p, err)
 	}
-	if *def.Limits.MaxDepth != 2 || *def.Limits.MaxJobsPerTurn != 10 || *def.Limits.MaxJobsPerTree != 30 ||
-		*def.Limits.MaxCostUSDPerTree != 0 {
+	if *def.Limits.MaxCostUSDPerTree != 0 || def.HistoryBudget() != 0.4 {
 		t.Fatalf("defaults: %+v", def.Limits)
 	}
 	if !slices.Equal(def.Allow, []string{"*", "tool:*"}) || !slices.Equal(def.Forbid, []string{"tool:subagent"}) {
@@ -63,10 +63,9 @@ func TestReadPolicy(t *testing.T) {
 	if p, err := load(path, home); err != nil || !slices.Equal(p.Allow, []string{"go test"}) || !samePolicy(p, def) {
 		t.Fatalf("older file: %+v %v", p, err)
 	}
-	// Retired switches still read, and are left out.
-	writePerm(t, path, "edit = \"none\"\n[limits]\nmax_depth = 0\nmax_cost_usd_per_tree = 0.25\n[agent_api]\nscope = \"session\"\nstart = false\nrename = false\napply = true\n")
-	if p, err := load(path, home); err != nil || *p.Limits.MaxDepth != 0 || *p.Limits.MaxJobsPerTurn != 10 ||
-		*p.Limits.MaxCostUSDPerTree != 0.25 {
+	// Retired switches and limits still read, and are left out.
+	writePerm(t, path, "edit = \"none\"\n[limits]\nmax_depth = 0\nmax_jobs_per_turn = 1\nmax_jobs_per_tree = 1\nmax_cost_usd_per_tree = 0.25\n[agent_api]\nscope = \"session\"\nstart = false\nrename = false\napply = true\n")
+	if p, err := load(path, home); err != nil || *p.Limits.MaxCostUSDPerTree != 0.25 {
 		t.Fatalf("set values: %+v %v", p, err)
 	}
 	writePerm(t, path, "subagents = false\n")
@@ -105,8 +104,9 @@ func TestReadPolicy(t *testing.T) {
 		{"tab", "allow = [\"go\\ttest\"]\n", "control character"},
 		{"isolation unknown", "isolation = \"everywhere\"\n", `isolation must be`},
 		{"isolation not a string", "isolation = true\n", "wrong type"},
-		{"limit negative", "[limits]\nmax_depth = -1\n", "max_depth must be 0 or more"},
-		{"limit not a number", "[limits]\nmax_jobs_per_turn = \"10\"\n", "wrong type"},
+		{"limit negative", "[limits]\nmax_cost_usd_per_tree = -1.0\n", "max_cost_usd_per_tree must be 0"},
+		{"limit not a number", "[limits]\nmax_cost_usd_per_tree = \"10\"\n", "wrong type"},
+		{"history budget out of range", "[context]\nhistory_budget = 2.0\n", "history_budget must be above 0"},
 		{"cost negative", "[limits]\nmax_cost_usd_per_tree = -0.5\n", "max_cost_usd_per_tree must be 0"},
 		{"unknown limit", "[limits]\nmax_rounds = 2\n", `unknown key "limits.max_rounds"`},
 		{"unknown switch", "[agent_api]\nwrite_permissions = true\n", `unknown key "agent_api.write_permissions"`},
@@ -275,146 +275,155 @@ func TestHomeFilesSignInRefused(t *testing.T) {
 	}
 }
 
-// B16: JSON PATCH / PUT containing legacy switches (edit, subagents, agent_api.tools)
-// converts them into rules rather than silently discarding them.
-func TestDecodePolicyLegacySwitchesConverted(t *testing.T) {
-	// 1. PUT with subagents: true enables subagents without fill restoring it into forbid
-	pPut, err := DecodePolicy([]byte(`{"subagents":true}`))
+// TestA15OldSwitchInBodyChangesNoList: the retired switches agent_api.tools,
+// subagents and edit in a PUT or PATCH body are left out, as every retired key
+// is, and write no rule: there is one way to write the lists.
+func TestA15OldSwitchInBodyChangesNoList(t *testing.T) {
+	bodies := []string{`{"subagents":true}`, `{"subagents":false}`, `{"agent_api":{"tools":false}}`,
+		`{"agent_api":{"tools":true}}`, `{"edit":"none"}`, `{"edit":"session"}`, `{"edit":"no-edits"}`, `{"agent_api":{"tools":null}}`}
+	def := DefaultPolicy()
+	for _, b := range bodies {
+		p, err := DecodePolicy([]byte(b))
+		if err != nil {
+			t.Fatalf("PUT %s: %v", b, err)
+		}
+		if !slices.Equal(p.Allow, def.Allow) || !slices.Equal(p.Ask, def.Ask) || !slices.Equal(p.Forbid, def.Forbid) {
+			t.Errorf("PUT %s changed a list: allow %v ask %v forbid %v", b, p.Allow, p.Ask, p.Forbid)
+		}
+	}
+	d, err := openDB(filepath.Join(home(t), DBFile), fixedNow, len(upgradeSteps))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(pPut.Allow, "tool:subagent") {
-		t.Fatalf("PUT subagents true: want tool:subagent in Allow, got %v", pPut.Allow)
+	defer d.Close()
+	set := Policy{Allow: []string{"git status", "tool:*"}, Forbid: []string{"rm -rf /"}, Ask: []string{"deploy"}}
+	want, v, err := d.SetPolicy(set, Any)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if slices.Contains(pPut.Forbid, "tool:subagent") {
-		t.Fatalf("PUT subagents true: tool:subagent should not be in Forbid, got %v", pPut.Forbid)
+	for _, b := range bodies {
+		change, err := DecodePolicyChange([]byte(b))
+		if err != nil {
+			t.Fatalf("PATCH %s: %v", b, err)
+		}
+		got, gv, err := d.ChangePolicy(change, Any)
+		if err != nil {
+			t.Fatalf("PATCH %s: %v", b, err)
+		}
+		if gv != v || !slices.Equal(got.Allow, want.Allow) || !slices.Equal(got.Ask, want.Ask) || !slices.Equal(got.Forbid, want.Forbid) {
+			t.Errorf("PATCH %s changed the policy: allow %v ask %v forbid %v", b, got.Allow, got.Ask, got.Forbid)
+		}
 	}
+	if cs, _, _ := d.Changes(); len(cs) != 1 {
+		t.Errorf("%d changes, want only the PUT's: the old switches made a change", len(cs))
+	}
+}
 
-	// 2. PATCH preserving existing rules
+// TestA16AbsentForbidIsDefault: a forbid left out is the default list, and an
+// empty one stays empty, whatever allow holds. fill() no longer puts
+// tool:subagent back into a forbid the person sent.
+func TestA16AbsentForbidIsDefault(t *testing.T) {
+	p, err := DecodePolicy([]byte(`{"allow":["*","tool:*","tool:subagent"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(p.Forbid, defaultForbid) {
+		t.Errorf("forbid left out = %v, want the default %v", p.Forbid, defaultForbid)
+	}
+	p, err = DecodePolicy([]byte(`{"forbid":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Forbid == nil || len(p.Forbid) != 0 {
+		t.Errorf("an empty forbid = %v, want it empty", p.Forbid)
+	}
+	d, err := openDB(filepath.Join(home(t), DBFile), fixedNow, len(upgradeSteps))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if _, _, err := d.SetPolicy(p, Any); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, err := d.Policy(); err != nil || len(got.Forbid) != 0 {
+		t.Errorf("an empty forbid read back = %v %v, want it empty", got.Forbid, err)
+	}
+}
+
+// TestA6IsolationNone: a stored isolation "none" reads as auto, wherever a
+// stored policy is read (the database, a permissions.toml, a server's reply,
+// the rules a turn took); a new one is refused, in words that say why.
+func TestA6IsolationNone(t *testing.T) {
+	for _, b := range []string{`{"isolation":"none"}`} {
+		if _, err := DecodePolicy([]byte(b)); err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Errorf("PUT %s: %v, want a refusal", b, err)
+		}
+		if _, err := DecodePolicyChange([]byte(b)); err == nil || !strings.Contains(err.Error(), "retired") {
+			t.Errorf("PATCH %s: %v, want a refusal", b, err)
+		}
+	}
+	// Stored in the database by an older build.
 	dir := home(t)
 	d, err := openDB(filepath.Join(dir, DBFile), fixedNow, len(upgradeSteps))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
-
-	// Initial policy with custom forbid and allow commands
-	initPolicy := Policy{
-		Allow:  []string{"git status", "tool:*", "tool:edit"},
-		Forbid: []string{"rm -rf /", "tool:subagent"},
-		Ask:    []string{"deploy"},
-	}
-	if _, _, err := d.SetPolicy(initPolicy, Any); err != nil {
+	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"isolation":"none","forbid":["git push"]}', 'x')`); err != nil {
 		t.Fatal(err)
 	}
-
-	// PATCH tools: false
-	pToolsOff, err := DecodePolicyChange([]byte(`{"agent_api":{"tools":false}}`))
-	if err != nil {
+	p, _, err := d.Policy()
+	if err != nil || p.Isolation != IsolationAuto || !slices.Equal(p.Forbid, []string{"git push"}) {
+		t.Fatalf("stored none: isolation %q forbid %v %v, want auto and the stored forbid", p.Isolation, p.Forbid, err)
+	}
+	// A PATCH of another key still works on it.
+	if _, _, err := d.ChangePolicy(Policy{Ask: []string{"deploy"}}, Any); err != nil {
+		t.Errorf("a PATCH beside a stored none: %v", err)
+	}
+	// A permissions.toml of an older build.
+	if q, err := ParsePolicy([]byte("isolation = \"none\"\n")); err != nil || q.Isolation != IsolationAuto {
+		t.Errorf("a file's none: %q %v, want auto", q.Isolation, err)
+	}
+	// A server older than this runner.
+	old := DefaultPolicy()
+	old.Isolation = IsolationNone
+	snap, err := FromRunner(RunnerSettings{Permissions: old})
+	if err != nil || snap.Policy.Isolation != IsolationAuto {
+		t.Errorf("a server's none: %q %v, want auto", snap.Policy.Isolation, err)
+	}
+	// The rules a turn took under an older build.
+	if err := d.KeepRules(old, "v_old"); err != nil {
 		t.Fatal(err)
 	}
-	pol, _, err := d.ChangePolicy(pToolsOff, Any)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(pol.Forbid, "rm -rf /") || !slices.Contains(pol.Forbid, "tool:*") {
-		t.Fatalf("tools false: want rm -rf / and tool:* in Forbid, got %v", pol.Forbid)
-	}
-	if slices.Contains(pol.Allow, "tool:*") {
-		t.Fatalf("tools false: tool:* should be removed from Allow, got %v", pol.Allow)
-	}
-	// Editing is not taken away with tools off (the old default allowed it, and
-	// no explicit edit was set), so it stays allowed and out of forbid.
-	if !slices.Contains(pol.Allow, "tool:edit") || slices.Contains(pol.Forbid, "tool:edit") {
-		t.Fatalf("tools false should keep editing allowed: allow %v, forbid %v", pol.Allow, pol.Forbid)
-	}
-
-	// PATCH edit: none
-	pEditNone, err := DecodePolicyChange([]byte(`{"edit":"none"}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol, _, err = d.ChangePolicy(pEditNone, Any)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(pol.Ask, "deploy") || !slices.Contains(pol.Ask, "tool:edit") {
-		t.Fatalf("edit none: want deploy and tool:edit in Ask, got %v", pol.Ask)
-	}
-	if slices.Contains(pol.Allow, "tool:edit") {
-		t.Fatalf("edit none: tool:edit should be removed from Allow, got %v", pol.Allow)
-	}
-
-	// PATCH subagents: true
-	pSubagentsOn, err := DecodePolicyChange([]byte(`{"subagents":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol, _, err = d.ChangePolicy(pSubagentsOn, Any)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(pol.Allow, "git status") || !slices.Contains(pol.Allow, "tool:subagent") {
-		t.Fatalf("subagents true: want git status and tool:subagent in Allow, got %v", pol.Allow)
-	}
-	if slices.Contains(pol.Forbid, "tool:subagent") {
-		t.Fatalf("subagents true: tool:subagent should be removed from Forbid, got %v", pol.Forbid)
-	}
-
-	// 3. PATCH with null tools produces no change
-	pNullTools, err := DecodePolicyChange([]byte(`{"agent_api":{"tools":null}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if pNullTools.legacyTools != nil {
-		t.Fatalf("null tools should be left unset, got %v", *pNullTools.legacyTools)
-	}
-
-	// 4. Mixed PATCH with rules and legacy switch preserves all submitted lists
-	pMixed, err := DecodePolicyChange([]byte(`{"subagents":true,"allow":["go test"],"forbid":["git push"],"ask":["deploy"]}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol, _, err = d.ChangePolicy(pMixed, Any)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(pol.Allow, "go test") || !slices.Contains(pol.Allow, "tool:subagent") {
-		t.Fatalf("mixed patch: want go test and tool:subagent in Allow, got %v", pol.Allow)
-	}
-	if !slices.Contains(pol.Forbid, "git push") || slices.Contains(pol.Forbid, "tool:subagent") {
-		t.Fatalf("mixed patch: want git push in Forbid (no tool:subagent), got %v", pol.Forbid)
-	}
-	if !slices.Contains(pol.Ask, "deploy") {
-		t.Fatalf("mixed patch: want deploy in Ask, got %v", pol.Ask)
+	if kept, found, err := d.Rules("v_old"); err != nil || !found || kept.Isolation != IsolationAuto {
+		t.Errorf("kept rules' none: %q %v %v, want auto", kept.Isolation, found, err)
 	}
 }
 
-// A legacy tools-off PATCH preserves the existing edit permission: it keeps
-// editing allowed where it was (under tool:* or an explicit tool:edit), and
-// does not grant it where the allow list did not have it.
-func TestToolsOffPreservesEditPermission(t *testing.T) {
-	off := func(allow []string) Policy {
-		t.Helper()
-		base := DefaultPolicy()
-		base.Allow = allow
-		patch, err := DecodePolicyChange([]byte(`{"agent_api":{"tools":false}}`))
-		if err != nil {
-			t.Fatal(err)
+// TestA17StarterSaysOnlyWhatHolds: the starter text no longer claims the
+// gateway decides every turn's commands, nor that "none" is the folder
+// itself, and the unknown-key error points at no README.
+func TestA17StarterSaysOnlyWhatHolds(t *testing.T) {
+	for _, stale := range []string{"none", "for claude\nand codex alike", "decides every shell command", "max_depth", "max_jobs_per", "README"} {
+		if strings.Contains(PolicyStarter, stale) {
+			t.Errorf("the starter still says %q", stale)
 		}
-		res, err := patch.over(base)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return res
 	}
-	// Default allow has tool:*, so editing was allowed and stays allowed.
-	if p := off([]string{"*", "tool:*"}); !slices.Contains(p.Allow, "tool:edit") || slices.Contains(p.Allow, "tool:*") {
-		t.Errorf("tools off under tool:*: editing should stay allowed, got allow %v", p.Allow)
+	if _, err := ParsePolicy([]byte("allowed = []\n")); err == nil || strings.Contains(err.Error(), "README") {
+		t.Errorf("the unknown-key error: %v", err)
 	}
-	// An empty allow did not allow editing, so tools off must not grant it.
-	if p := off([]string{}); slices.Contains(p.Allow, "tool:edit") {
-		t.Errorf("tools off with empty allow: editing must not be granted, got allow %v", p.Allow)
+}
+
+// TestA12PutAwaySaysCopy: the put-away doc line says "copy", not the old
+// "sandbox workspace": it covers Copy sessions too.
+func TestA12PutAwaySaysCopy(t *testing.T) {
+	f, ok := reflect.TypeOf(Workspaces{}).FieldByName("PutAwayAfterMinutes")
+	if !ok {
+		t.Fatal("no PutAwayAfterMinutes")
+	}
+	doc := f.Tag.Get("doc")
+	if strings.Contains(doc, "sandbox workspace") || !strings.Contains(doc, "copy") {
+		t.Errorf("put_away_after_minutes doc = %q", doc)
 	}
 }
 
@@ -428,14 +437,5 @@ func TestB16TOMLFalseSubagents(t *testing.T) {
 	}
 	if slices.Contains(p.Allow, "tool:subagent") {
 		t.Errorf("subagents=false did not remove tool:subagent from Allow; allow=%v", p.Allow)
-	}
-}
-
-func TestB16InvalidLegacyEdit(t *testing.T) {
-	for _, decode := range []func([]byte) (Policy, error){DecodePolicy, DecodePolicyChange} {
-		p, err := decode([]byte(`{"edit":"no-edits"}`))
-		if err == nil {
-			t.Errorf("accepted out-of-range legacy edit; allow=%q ask=%q forbid=%q", p.Allow, p.Ask, p.Forbid)
-		}
 	}
 }

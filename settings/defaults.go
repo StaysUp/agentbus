@@ -29,6 +29,7 @@ func defaultPolicy() Policy {
 	num := func(n int) *int { return &n }
 	cost := 0.0
 	off := false
+	budget := DefaultHistoryBudget
 	return Policy{
 		Allow:      append([]string(nil), defaultAllow...),
 		Ask:        []string{},
@@ -36,7 +37,8 @@ func defaultPolicy() Policy {
 		Isolation:  IsolationAuto,
 		HomeFiles:  []string{},
 		AgentAPI:   AgentAPI{Apply: &off},
-		Limits:     Limits{MaxDepth: num(2), MaxJobsPerTurn: num(10), MaxJobsPerTree: num(30), MaxDelegatedAtOnce: num(8), MaxCostUSDPerTree: &cost},
+		Limits:     Limits{MaxCostUSDPerTree: &cost},
+		Context:    Context{HistoryBudget: &budget},
 		Workspaces: Workspaces{PutAwayAfterMinutes: num(30)},
 	}
 }
@@ -46,13 +48,20 @@ func defaultPolicy() Policy {
 // key is gone from the policy: the step removes it from the stored policy,
 // and Old is not used. A retired step with MovedTo names the key that holds
 // its value now: the step writes the stored value there, unless the person
-// set that key, before it removes the old one. Convert transforms a retired
-// key's stored value into other policy keys (such as rules).
+// set that key, before it removes the old one. A step with From moves a value
+// in from another stored settings document: it reads key FromKey of the
+// document From and writes it to Key, unless the person set Key. The other
+// document is left on disk as it is, unread. A retired step with Keep keeps
+// the value it removes in the database's meta table (DB.Retired), in the same
+// transaction, for the store that now holds the fact to carry over.
 type upgradeStep struct {
 	Key     string
 	Old     json.RawMessage
 	Retired bool
 	MovedTo string
+	From    string
+	FromKey string
+	Keep    bool
 }
 
 // upgradeSteps are the changes of a default and the retired keys, oldest
@@ -114,6 +123,23 @@ var upgradeSteps = []upgradeStep{
 	// and "tool:*" by default, decides what runs without asking. A stored
 	// unlisted key is dropped on read, like the other retired keys.
 	{Key: "unlisted", Retired: true},
+	// 0.6.11: the three count limits retire (his call, 2026-12-03). From
+	// 11-23 to 12-01 every refusal they gave blocked real work and none
+	// stopped a loop; on 12-02 the tree limit stopped builders from getting
+	// their reviews. The cost per tree stays until budgets replace it.
+	{Key: "limits.max_depth", Retired: true},
+	{Key: "limits.max_jobs_per_turn", Retired: true},
+	{Key: "limits.max_jobs_per_tree", Retired: true},
+	// 0.6.11: the compaction document goes (his call, 2026-12-02). Its
+	// history budget becomes the policy key context.history_budget; its four
+	// per-vendor points retire, since they changed nothing and are not
+	// carried over. The document stays on disk, unread.
+	{Key: "context.history_budget", From: SettingCompaction, FromKey: "budget"},
+	// 0.6.11: turns at once has one owner, the machine (his call,
+	// 2026-12-03). The setting leaves the policy; its value is kept for the
+	// queue, which writes each machine's row from it once
+	// (queue.CarryTurnsAtOnce).
+	{Key: "limits.max_delegated_at_once", Retired: true, Keep: true},
 }
 
 const stepSwitchesToRules = 14
@@ -373,45 +399,6 @@ func withMoved(b []byte) ([]byte, error) {
 	return out, nil
 }
 
-// extractLegacySwitches extracts legacy switch settings (agent_api.tools,
-// subagents, edit) from JSON object b before they are retired.
-func extractLegacySwitches(b []byte) (tools *bool, subagents *bool, edit *string, err error) {
-	var top map[string]json.RawMessage
-	if json.Unmarshal(b, &top) != nil {
-		return nil, nil, nil, nil
-	}
-	if raw, ok := top["agent_api"]; ok && string(raw) != "null" {
-		var sub map[string]json.RawMessage
-		if json.Unmarshal(raw, &sub) == nil {
-			if tRaw, ok := sub["tools"]; ok && string(tRaw) != "null" {
-				var val bool
-				if err := json.Unmarshal(tRaw, &val); err != nil {
-					return nil, nil, nil, err
-				}
-				tools = &val
-			}
-		}
-	}
-	if raw, ok := top["subagents"]; ok && string(raw) != "null" {
-		var val bool
-		if err := json.Unmarshal(raw, &val); err != nil {
-			return nil, nil, nil, err
-		}
-		subagents = &val
-	}
-	if raw, ok := top["edit"]; ok && string(raw) != "null" {
-		var val string
-		if err := json.Unmarshal(raw, &val); err != nil {
-			return nil, nil, nil, err
-		}
-		if val != "session" && val != "none" {
-			return nil, nil, nil, errors.New("edit must be session or none")
-		}
-		edit = &val
-	}
-	return tools, subagents, edit, nil
-}
-
 // movedOver sets, in p decoded from the permissions.toml text b, each moved
 // key the file holds under its new name, unless the file sets the new name
 // too, and converts retired switch settings into equivalent rules.
@@ -549,7 +536,7 @@ func movedOver(p *Policy, b []byte, md toml.MetaData) error {
 func policyBefore(n int) Policy {
 	f := flatten(defaultPolicy())
 	for i := len(upgradeSteps) - 1; i >= n && i >= 0; i-- {
-		if !upgradeSteps[i].Retired {
+		if !upgradeSteps[i].Retired && upgradeSteps[i].From == "" {
 			f[upgradeSteps[i].Key] = upgradeSteps[i].Old
 		}
 	}

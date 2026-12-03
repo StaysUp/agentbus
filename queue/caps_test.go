@@ -13,7 +13,7 @@ import (
 
 func capsRunner(t *testing.T, q *Queue, labels []string, caps *Capabilities) Runner {
 	t.Helper()
-	r, err := q.RegisterRunner(DefaultTeam, "r", labels, 4, HashToken(NewID("tok_")), caps)
+	r, err := q.RegisterRunner(DefaultTeam, "r", labels, HashToken(NewID("tok_")), caps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func found(names ...string) []harness.Report {
 		r := harness.Report{Name: n}
 		for _, f := range names {
 			if f == n {
-				r.Found = true
+				r.Installed, r.Login = true, harness.LoginUnknown
 			}
 		}
 		out = append(out, r)
@@ -111,8 +111,8 @@ func found(names ...string) []harness.Report {
 // the program; a runner that has not probed yet takes any.
 func TestTakeRoutesByHarness(t *testing.T) {
 	q, c := open(t)
-	noCodex := capsRunner(t, q, nil, &Capabilities{Harnesses: found("claude")})
-	both := capsRunner(t, q, nil, &Capabilities{Harnesses: found("claude", "codex")})
+	noCodex := capsRunner(t, q, nil, &Capabilities{CLIs: found("claude")})
+	both := capsRunner(t, q, nil, &Capabilities{CLIs: found("claude", "codex")})
 	j := makeJob(t, q, Spec{Harness: "codex", Folder: "/x"})
 	if got := takes(t, q, noCodex); got != "" {
 		t.Fatalf("a runner without codex took %s while another has it", got)
@@ -122,7 +122,7 @@ func TestTakeRoutesByHarness(t *testing.T) {
 	}
 
 	// Now no runner has codex: the one that had it reports it gone.
-	if _, err := q.RunnerBeat(both.ID, 4, nil, &Capabilities{Harnesses: found("claude")}); err != nil {
+	if _, err := q.RunnerBeat(both.ID, Beat{Generation: 1, Report: &Capabilities{CLIs: found("claude")}}); err != nil {
 		t.Fatal(err)
 	}
 	j2 := makeJob(t, q, Spec{Harness: "codex", Folder: "/x"})
@@ -132,7 +132,7 @@ func TestTakeRoutesByHarness(t *testing.T) {
 
 	// A runner that reported codex but was not seen within RunnerFresh does
 	// not hold jobs back from the others.
-	stale := capsRunner(t, q, nil, &Capabilities{Harnesses: found("codex")})
+	stale := capsRunner(t, q, nil, &Capabilities{CLIs: found("codex")})
 	if _, err := q.db.Exec(`UPDATE runners SET seen = ? WHERE id = ?`, nanos(c.now().Add(-2*RunnerFresh)), stale.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -320,16 +320,16 @@ func TestFillTurnFromStartedAttempt(t *testing.T) {
 // own runner, whose engine then says how to install it.
 func TestHarnessRuleCountsOnlyEligibleRunners(t *testing.T) {
 	q, _ := open(t)
-	owner := capsRunner(t, q, nil, &Capabilities{Connector: conA, Harnesses: found("claude")})
-	capsRunner(t, q, []string{"gpu"}, &Capabilities{Connector: conB, Harnesses: found("claude", "codex")})
+	owner := capsRunner(t, q, nil, &Capabilities{Connector: conA, CLIs: found("claude")})
+	capsRunner(t, q, []string{"gpu"}, &Capabilities{Connector: conB, CLIs: found("claude", "codex")})
 	j := makeJob(t, q, Spec{Harness: "codex", FolderRef: refX, Machine: conA})
 	if got := takes(t, q, owner); got != j.ID {
 		t.Fatalf("the folder's runner took %q, want %s", got, j.ID)
 	}
 	// Labels count the same way: a runner without the job's label does not
 	// count as having the harness.
-	plain := capsRunner(t, q, []string{"cuda"}, &Capabilities{Harnesses: found("claude")})
-	capsRunner(t, q, nil, &Capabilities{Harnesses: found("codex")})
+	plain := capsRunner(t, q, []string{"cuda"}, &Capabilities{CLIs: found("claude")})
+	capsRunner(t, q, nil, &Capabilities{CLIs: found("codex")})
 	j2 := makeJob(t, q, Spec{Harness: "codex", Folder: "/x", Labels: []string{"cuda"}})
 	if got := takes(t, q, plain); got != j2.ID {
 		t.Fatalf("the only runner with the label took %q, want %s", got, j2.ID)
@@ -350,12 +350,12 @@ func TestFoldersOfTwoConnectors(t *testing.T) {
 func TestHeartbeatReplacesLabels(t *testing.T) {
 	q, _ := open(t)
 	r := capsRunner(t, q, []string{"agentbus"}, nil)
-	got, err := q.RunnerBeat(r.ID, 4, []string{"agentbus", "gpu"}, nil)
-	if err != nil || len(got.Labels) != 2 || got.Labels[1] != "gpu" {
-		t.Fatalf("%+v %v", got.Labels, err)
+	got, err := q.RunnerBeat(r.ID, Beat{Labels: []string{"agentbus", "gpu"}})
+	if err != nil || len(got.Runner.Labels) != 2 || got.Runner.Labels[1] != "gpu" {
+		t.Fatalf("%+v %v", got.Runner.Labels, err)
 	}
-	if got, _ := q.RunnerBeat(r.ID, 4, nil, nil); len(got.Labels) != 2 {
-		t.Fatalf("a heartbeat without labels changed them: %+v", got.Labels)
+	if got, _ := q.RunnerBeat(r.ID, Beat{}); len(got.Runner.Labels) != 2 {
+		t.Fatalf("a heartbeat without labels changed them: %+v", got.Runner.Labels)
 	}
 }
 

@@ -95,7 +95,7 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 		}
 		// Reported before the job ends, so GET /api/v0/folders lists it
 		// by the time the turn that typed it is answered.
-		r.beat(ctx)
+		r.beat(ctx, false)
 		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{FolderRef: ref})}
 	}
 	places := sp.Places()
