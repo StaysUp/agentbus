@@ -155,7 +155,7 @@ func UnifiedCount(path string, a, b []byte, change string) (diff string, added, 
 		last := i
 		for j := i; j < len(ops); j++ {
 			if ops[j].kind != ' ' {
-				if j-last > 2*context3 {
+				if j-last-1 > 2*context3 {
 					break
 				}
 				last = j
