@@ -1,7 +1,8 @@
 // Command gatetest runs the gate's tests and says where their time went
-// (#195):
+// (#195). It has two parts:
 //
 //	go run ./tools/gatetest test [-json FILE] [-top N] -- FLAGS PACKAGES
+//	git diff --name-only BASE HEAD | go run ./tools/gatetest changed
 //
 // test runs `go test -json` with the flags and packages given and prints what
 // plain `go test` prints: a line per package and the output of each failed
@@ -10,6 +11,10 @@
 // run, since a timeout lists whatever was running at that moment, which is
 // often not what was slow. Under GitHub Actions the same report goes to the
 // job summary. -json keeps every event in FILE. It exits with go test's status.
+//
+// changed reads changed paths, one per line, and prints tests=true when the
+// gate's tests read any of them, tests=false when none, in the form
+// $GITHUB_OUTPUT takes.
 package main
 
 import (
@@ -37,6 +42,8 @@ func main() {
 		if err == nil {
 			os.Exit(code)
 		}
+	case "changed":
+		err = runChanged(os.Stdin, os.Stdout, os.Stderr)
 	default:
 		usage()
 	}
@@ -47,7 +54,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: gatetest test [-json FILE] [-top N] -- FLAGS PACKAGES")
+	fmt.Fprintln(os.Stderr, "usage: gatetest test [-json FILE] [-top N] -- FLAGS PACKAGES\n       gatetest changed < PATHS")
 	os.Exit(2)
 }
 
@@ -119,6 +126,44 @@ func modulePath() string {
 		}
 	}
 	return ""
+}
+
+func runChanged(in io.Reader, stdout, stderr io.Writer) error {
+	var paths []string
+	sc := bufio.NewScanner(in)
+	for sc.Scan() {
+		if p := strings.TrimSpace(sc.Text()); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	read, why := testsRead(paths)
+	fmt.Fprintln(stderr, why)
+	fmt.Fprintf(stdout, "tests=%t\n", read)
+	return nil
+}
+
+// testsRead reports whether the gate's tests read any of paths, and why.
+// Only Markdown is left out, and not all of it: a test reads README.md
+// (cmd/agentbus/listen_test.go), docs/ is the guide the binary serves, and a
+// file under testdata/ or cockpit/ is test input or the cockpit. Anything else
+// may be code, built into the binary, or read by a test (install.sh,
+// packaging/, the workflows, the Makefile), so it runs the tests. No paths at
+// all runs them too.
+func testsRead(paths []string) (bool, string) {
+	if len(paths) == 0 {
+		return true, "no changed files listed, so the tests run"
+	}
+	for _, p := range paths {
+		if !strings.HasSuffix(p, ".md") || p == "README.md" ||
+			strings.HasPrefix(p, "docs/") || strings.HasPrefix(p, "cockpit/") ||
+			strings.HasPrefix(p, "testdata/") || strings.Contains(p, "/testdata/") {
+			return true, fmt.Sprintf("%s changed, so the tests run", p)
+		}
+	}
+	return false, fmt.Sprintf("only Markdown no test reads changed (%s), so the tests do not run; main runs them", strings.Join(paths, ", "))
 }
 
 // event is one line of `go test -json` (cmd/test2json). A build-output

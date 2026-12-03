@@ -114,3 +114,44 @@ func TestLinesThatAreNotEventsPassThrough(t *testing.T) {
 		t.Errorf("got %q", out.String())
 	}
 }
+
+func TestOnlyMarkdownNoTestReadsSkipsTheTests(t *testing.T) {
+	for _, c := range []struct {
+		paths []string
+		tests bool
+	}{
+		{[]string{"CHANGELOG.md"}, false},
+		{[]string{"CHANGELOG.md", "SECURITY.md", "tools/budgetcheck/README.md"}, false},
+		{nil, true},
+		// cmd/agentbus/listen_test.go reads README.md.
+		{[]string{"README.md"}, true},
+		{[]string{"CHANGELOG.md", "README.md"}, true},
+		{[]string{"docs/guide.md"}, true},
+		{[]string{"cockpit/README.md"}, true},
+		{[]string{"adapter/openai/testdata/case.md"}, true},
+		{[]string{"CHANGELOG.md", "cmd/agentbus/main.go"}, true},
+		{[]string{"go.sum"}, true},
+		{[]string{"Makefile"}, true},
+		{[]string{"install.sh"}, true},
+		{[]string{"packaging/srt/package.json"}, true},
+		{[]string{".github/workflows/ci.yml"}, true},
+		{[]string{"LICENSE"}, true},
+	} {
+		if got, why := testsRead(c.paths); got != c.tests {
+			t.Errorf("%v: tests=%t (%s), want %t", c.paths, got, why, c.tests)
+		}
+	}
+}
+
+func TestChangedPrintsAStepOutput(t *testing.T) {
+	var out, msg strings.Builder
+	if err := runChanged(strings.NewReader("CHANGELOG.md\n\nRELEASING.md\n"), &out, &msg); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "tests=false\n" {
+		t.Errorf("stdout %q, want tests=false", out.String())
+	}
+	if !strings.Contains(msg.String(), "CHANGELOG.md, RELEASING.md") {
+		t.Errorf("message %q does not name the files", msg.String())
+	}
+}
