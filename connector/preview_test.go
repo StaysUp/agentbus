@@ -93,6 +93,38 @@ func TestPreviewIsTheApply(t *testing.T) {
 	}
 }
 
+// Three full rewrites would exceed the 1 MiB preview budget. Only the first
+// and last lines of each file changed, so all six hunks should fit.
+func TestPreviewKeepsDistantEdits(t *testing.T) {
+	middle := strings.Repeat(strings.Repeat("x", 96)+"\n", 1998)
+	before := "first\n" + middle + "last\n"
+	after := "FIRST\n" + middle + "LAST\n"
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"a.conf": before, "b.conf": before, "c.conf": before})
+	c, ref := newConnector(t, folder)
+	cs := workspace.Changeset{Space: "job_1", Checkpoint: "t1"}
+	for _, path := range []string{"a.conf", "b.conf", "c.conf"} {
+		cs.Files = append(cs.Files, workspace.FileChange{Path: path, Base: fileOf(before, 0o644), Now: fileOf(after, 0o644)})
+	}
+	h := putChangeset(t, c, cs, map[string]string{"after": after})
+	p, err := c.Preview(t.Context(), ref, "", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Files) != 3 || p.DiffsCut {
+		t.Errorf("preview has %d files, diffs_cut=%t; want all three diffs", len(p.Files), p.DiffsCut)
+	}
+	for _, f := range p.Files {
+		if f.Diff == nil || f.DiffLeftOut {
+			t.Errorf("%s: diff missing", f.Path)
+			continue
+		}
+		if hunks := strings.Count(*f.Diff, "\n@@ "); f.Added != 2 || f.Removed != 2 || hunks != 2 {
+			t.Errorf("%s: +%d -%d in %d hunks, want +2 -2 in 2 hunks", f.Path, f.Added, f.Removed, hunks)
+		}
+	}
+}
+
 // A conflict is in the preview as the apply then refuses it, and the file is
 // listed with its diff against the person's edit.
 func TestPreviewConflictIsTheApplysRefusal(t *testing.T) {

@@ -13,8 +13,7 @@ const (
 	// MaxFileDiffs bounds every file's diff together: the 1 MiB of diffs a
 	// turn's turn.changed holds.
 	MaxFileDiffs = 1 << 20
-	// maxCells bounds the table the line matcher fills. Past it, the changed
-	// middle of a file is shown as all removed, then all added.
+	// maxCells bounds the LCS table and the comparisons in the sparse search.
 	maxCells = 1 << 21
 	context3 = 3
 )
@@ -46,7 +45,7 @@ type op struct {
 }
 
 // lineOps matches the lines of a and b: the common start and end are kept,
-// and the middle by its longest common subsequence while that fits maxCells.
+// and the middle is matched within a fixed work budget.
 func lineOps(a, b []string) []op {
 	pre := 0
 	for pre < len(a) && pre < len(b) && a[pre] == b[pre] {
@@ -62,13 +61,16 @@ func lineOps(a, b []string) []op {
 	}
 	ma, mb := a[pre:len(a)-suf], b[pre:len(b)-suf]
 	n, m := len(ma), len(mb)
-	if (n+1)*(m+1) > maxCells {
-		for _, l := range ma {
-			ops = append(ops, op{'-', l})
+	if n+1 > maxCells/(m+1) {
+		i, j := 0, 0
+		for run := sparseMatches(ma, mb); run != nil; run = run.next {
+			ops = appendLines(ops, '-', ma[i:run.a])
+			ops = appendLines(ops, '+', mb[j:run.b])
+			i, j = run.a+run.length, run.b+run.length
+			ops = appendLines(ops, ' ', ma[run.a:i])
 		}
-		for _, l := range mb {
-			ops = append(ops, op{'+', l})
-		}
+		ops = appendLines(ops, '-', ma[i:])
+		ops = appendLines(ops, '+', mb[j:])
 	} else {
 		// lcs[i*(m+1)+j] is the longest common subsequence of ma[i:], mb[j:].
 		w := m + 1
@@ -101,6 +103,13 @@ func lineOps(a, b []string) []op {
 	}
 	for _, l := range a[len(a)-suf:] {
 		ops = append(ops, op{' ', l})
+	}
+	return ops
+}
+
+func appendLines(ops []op, kind byte, lines []string) []op {
+	for _, line := range lines {
+		ops = append(ops, op{kind, line})
 	}
 	return ops
 }
