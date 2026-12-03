@@ -67,7 +67,6 @@ func TestDoctorReady(t *testing.T) {
 		"ok    the data folder can be written",
 		"note  codex is not on PATH: install the Codex CLI to use it",
 		"ok    the claude subscription is connected; it works until ",
-		"ok    no variable sends an agent elsewhere (ANTHROPIC_BASE_URL)",
 		"ok    Copy clones",
 		"ok    srt " + wall.Version + " walls each Copy turn here",
 		"ok    50.0 GiB free on the data folder's disk",
@@ -105,14 +104,13 @@ func TestDoctorFailsNameTheFix(t *testing.T) {
 	d.appArmor = func() *finding { return &finding{statusFail, "AppArmor refuses; add it, once: curl"} }
 	d.wall = func() wall.Result { return wall.Result{Problem: wall.NotInstalled} }
 	out, code := doctorReport(t, d)
-	if code != 1 || !strings.HasSuffix(out, "\n7 checks failed.\n") {
+	if code != 1 || !strings.HasSuffix(out, "\n6 checks failed.\n") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
 	for _, want := range []string{
 		"fail  the claude subscription cannot be used (the token's time is up): connect it again in the cockpit's Settings, Subscriptions",
 		"fail  the codex subscription cannot be read (the subscription's file cannot be used; connect again): connect it again in the cockpit's Settings, Subscriptions",
 		"ok    keys set: openrouter",
-		"fail  ANTHROPIC_BASE_URL is set, so every claude turn is refused: unset it in the shell that starts agentbus",
 		"fail  AppArmor refuses; add it, once: curl",
 		"fail  a Copy turn (a new session's default) cannot run here: " + wall.NotInstalled,
 		"fail  1.0 GiB free on the data folder's disk, under 2.0 GiB: free some, or set AGENTBUS_HOME to a folder on another disk",
@@ -121,6 +119,11 @@ func TestDoctorFailsNameTheFix(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
+	}
+	// up keeps an endpoint variable from every turn (wire.go), so one set
+	// here is nothing to report.
+	if l := lineOf(out, "ANTHROPIC_BASE_URL"); l != "" {
+		t.Errorf("%q", l)
 	}
 	// The key is set, so a turn has something to sign in with.
 	if l := lineOf(out, "no subscription is connected"); l != "" {
@@ -207,14 +210,13 @@ func TestDoctorRunnerFolder(t *testing.T) {
 
 // No agent installed: that one fail, not a second about sign-ins.
 func TestDoctorNoAgent(t *testing.T) {
-	out, code := doctorReport(t, fakeDoctor(t.TempDir(), nil, map[string]string{"ANTHROPIC_BASE_URL": "x"}, 50<<30))
+	out, code := doctorReport(t, fakeDoctor(t.TempDir(), nil, nil, 50<<30))
 	if code != 1 || !strings.HasSuffix(out, "\n1 check failed.\n") ||
 		!strings.Contains(out, "fail  no agent is installed: install claude, codex, agy or opencode") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
-	// A variable for a harness that is not installed changes nothing, and
-	// the shell is no agent to install.
-	if strings.Contains(out, "ANTHROPIC_BASE_URL") || strings.Contains(out, "shell is not on PATH") {
+	// The shell is no agent to install.
+	if strings.Contains(out, "shell is not on PATH") {
 		t.Fatalf("%s", out)
 	}
 }

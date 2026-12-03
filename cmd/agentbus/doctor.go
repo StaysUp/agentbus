@@ -128,7 +128,6 @@ func (d doctor) findings() []finding {
 	} else {
 		out = append(out, d.signins(installed)...)
 	}
-	out = append(out, d.endpoints(installed)...)
 	workdir, _ := copyDirs(d.home)
 	out = append(out, d.copyWay(workdir), d.wallLine())
 	if d.appArmor != nil {
@@ -233,34 +232,6 @@ func offersOpenRouter(installed map[string]bool) bool {
 		}
 	}
 	return false
-}
-
-// endpoints are the variables, set where agentbus starts, that already send
-// an installed harness to an endpoint of its own: a turn of it is refused
-// (wire.go).
-func (d doctor) endpoints(installed map[string]bool) []finding {
-	var out, names []string
-	for _, h := range harness.All() {
-		i := h.Info()
-		if i.OwnEndpointEnv == "" || !installed[i.Name] {
-			continue
-		}
-		names = append(names, i.OwnEndpointEnv)
-		if d.getenv(i.OwnEndpointEnv) != "" {
-			out = append(out, i.OwnEndpointEnv+" is set, so every "+i.Name+" turn is refused: unset it in the shell that starts agentbus")
-		}
-	}
-	if len(names) == 0 {
-		return nil
-	}
-	if len(out) == 0 {
-		return []finding{{statusOK, "no variable sends an agent elsewhere (" + strings.Join(names, ", ") + ")"}}
-	}
-	fs := make([]finding, len(out))
-	for i, l := range out {
-		fs[i] = finding{statusFail, l}
-	}
-	return fs
 }
 
 // folder says whether the data folder can be written, or made where it is

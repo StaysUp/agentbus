@@ -35,7 +35,7 @@ func TestDoctorProcess(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "doctor")
-	cmd.Env = []string{"PATH=" + path, "HOME=" + t.TempDir(), "AGENTBUS_HOME=" + home, "ANTHROPIC_BASE_URL=http://127.0.0.1:1"}
+	cmd.Env = []string{"PATH=" + path, "HOME=" + t.TempDir(), "AGENTBUS_HOME=" + home}
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	start := time.Now()
@@ -50,7 +50,6 @@ func TestDoctorProcess(t *testing.T) {
 	}
 	for _, want := range []string{
 		"ok    claude is on PATH: " + filepath.Join(path, "claude"),
-		"fail  ANTHROPIC_BASE_URL is set, so every claude turn is refused",
 		"Copy ",
 		"fail  a Copy turn (a new session's default) cannot run here: " + wall.NotInstalled,
 	} {
