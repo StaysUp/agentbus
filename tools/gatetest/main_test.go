@@ -114,3 +114,45 @@ func TestLinesThatAreNotEventsPassThrough(t *testing.T) {
 		t.Errorf("got %q", out.String())
 	}
 }
+
+func TestOnlyMarkdownNoTestReadsSkipsTheTests(t *testing.T) {
+	for _, c := range []struct {
+		paths []string
+		tests bool
+	}{
+		{[]string{"CHANGELOG.md"}, false},
+		{[]string{"CHANGELOG.md", "SECURITY.md", "tools/budgetcheck/README.md"}, false},
+		{[]string{"changes/doctor.added.md"}, false},
+		{nil, true},
+		// cmd/agentbus/listen_test.go reads README.md.
+		{[]string{"README.md"}, true},
+		{[]string{"CHANGELOG.md", "README.md"}, true},
+		{[]string{"docs/guide.md"}, true},
+		{[]string{"cockpit/README.md"}, true},
+		{[]string{"adapter/openai/testdata/case.md"}, true},
+		{[]string{"CHANGELOG.md", "cmd/agentbus/main.go"}, true},
+		{[]string{"go.sum"}, true},
+		{[]string{"Makefile"}, true},
+		{[]string{"install.sh"}, true},
+		{[]string{"packaging/srt/package.json"}, true},
+		{[]string{".github/workflows/ci.yml"}, true},
+		{[]string{"LICENSE"}, true},
+	} {
+		if got, why := testsRead(c.paths); got != c.tests {
+			t.Errorf("%v: tests=%t (%s), want %t", c.paths, got, why, c.tests)
+		}
+	}
+}
+
+// git diff -z separates paths with NUL and quotes none, so a path with a
+// space, a quote or a non-ASCII letter comes through as it is.
+func TestChangedPathsSplitsOnNUL(t *testing.T) {
+	got := changedPaths([]byte("CHANGELOG.md\x00docs/caf\u00e9 notes.md\x00a \"b\".md\x00"))
+	want := []string{"CHANGELOG.md", "docs/caf\u00e9 notes.md", `a "b".md`}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("%q, want %q", got, want)
+	}
+	if got := changedPaths(nil); len(got) != 0 {
+		t.Fatalf("%q from no output", got)
+	}
+}

@@ -78,3 +78,74 @@ func TestGatetestRunsGoTest(t *testing.T) {
 		t.Fatalf("a build failure: exit %d\n%s", code, out)
 	}
 }
+
+// changed against a repo of its own: the step output for a Markdown-only
+// change, and a rename read as its delete and add, so a file a test reads
+// cannot be moved out of the way to skip the tests. Two revisions it cannot
+// read fail, which CI reads as "run the tests".
+func TestChangedReadsTheDiff(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "gatetest")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	repo := filepath.Join(dir, "repo")
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"}, args...)...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "docs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{"README.md": "read by a test\n", "CHANGELOG.md": "log\n", "docs/guide.md": "guide\n"} {
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	git("add", ".")
+	git("commit", "-qm", "base")
+	base := git("rev-parse", "HEAD")
+	changed := func(to string) (string, int) {
+		t.Helper()
+		cmd := exec.Command(bin, "changed", base, to)
+		cmd.Dir = repo
+		var stdout strings.Builder
+		cmd.Stdout = &stdout
+		err := cmd.Run()
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return stdout.String(), exit.ExitCode()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return stdout.String(), 0
+	}
+
+	if err := os.WriteFile(filepath.Join(repo, "CHANGELOG.md"), []byte("log 2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git("commit", "-qam", "markdown only")
+	if out, code := changed(git("rev-parse", "HEAD")); code != 0 || out != "tests=false\n" {
+		t.Fatalf("a Markdown-only change: exit %d, %q", code, out)
+	}
+
+	// git diff --name-only alone prints only NOTES.md for this rename.
+	git("mv", "README.md", "NOTES.md")
+	git("commit", "-qm", "rename")
+	if out, code := changed(git("rev-parse", "HEAD")); code != 0 || out != "tests=true\n" {
+		t.Fatalf("README.md renamed away: exit %d, %q", code, out)
+	}
+
+	if out, code := changed("no-such-revision"); code == 0 || out != "" {
+		t.Fatalf("an unknown revision: exit %d, %q", code, out)
+	}
+}

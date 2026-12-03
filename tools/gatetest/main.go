@@ -1,7 +1,8 @@
 // Command gatetest runs the gate's tests and says where their time went
-// (#195):
+// (#195). It has two parts:
 //
 //	go run ./tools/gatetest test [-json FILE] [-top N] -- FLAGS PACKAGES
+//	go run ./tools/gatetest changed BASE HEAD
 //
 // test runs `go test -json` with the flags and packages given and prints what
 // plain `go test` prints: a line per package and the output of each failed
@@ -10,6 +11,13 @@
 // run, since a timeout lists whatever was running at that moment, which is
 // often not what was slow. Under GitHub Actions the same report goes to the
 // job summary. -json keeps every event in FILE. It exits with go test's status.
+//
+// changed lists the paths that differ between the revisions BASE and HEAD
+// and prints tests=true when the gate's tests read any of them, tests=false
+// when none, in the form $GITHUB_OUTPUT takes. A rename is read as the
+// delete and the add (git diff --no-renames), so a file a test reads cannot
+// be moved out of the way unseen. When it cannot tell, it fails, and CI then
+// runs the tests.
 package main
 
 import (
@@ -37,6 +45,8 @@ func main() {
 		if err == nil {
 			os.Exit(code)
 		}
+	case "changed":
+		err = runChanged(os.Args[2:], os.Stdout, os.Stderr)
 	default:
 		usage()
 	}
@@ -47,7 +57,7 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: gatetest test [-json FILE] [-top N] -- FLAGS PACKAGES")
+	fmt.Fprintln(os.Stderr, "usage: gatetest test [-json FILE] [-top N] -- FLAGS PACKAGES\n       gatetest changed BASE HEAD")
 	os.Exit(2)
 }
 
@@ -119,6 +129,53 @@ func modulePath() string {
 		}
 	}
 	return ""
+}
+
+func runChanged(args []string, stdout, stderr io.Writer) error {
+	if len(args) != 2 {
+		return errors.New("changed takes two revisions: BASE HEAD")
+	}
+	out, err := exec.Command("git", "diff", "-z", "--no-renames", "--name-only", args[0], args[1], "--").Output()
+	if err != nil {
+		return fmt.Errorf("git diff %s %s: %w", args[0], args[1], err)
+	}
+	read, why := testsRead(changedPaths(out))
+	fmt.Fprintln(stderr, why)
+	fmt.Fprintf(stdout, "tests=%t\n", read)
+	return nil
+}
+
+// changedPaths splits git diff -z --name-only's output: each path as it is,
+// with no quoting of an unusual name.
+func changedPaths(out []byte) []string {
+	var paths []string
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
+// testsRead reports whether the gate's tests read any of paths, and why.
+// Only Markdown is left out, and not all of it: a test reads README.md
+// (cmd/agentbus/listen_test.go), docs/ is the guide the binary serves, and a
+// file under testdata/ or cockpit/ is test input or the cockpit. Anything else
+// may be code, built into the binary, or read by a test (install.sh,
+// packaging/, the workflows, the Makefile), so it runs the tests. No paths at
+// all runs them too.
+func testsRead(paths []string) (bool, string) {
+	if len(paths) == 0 {
+		return true, "no changed files listed, so the tests run"
+	}
+	for _, p := range paths {
+		if !strings.HasSuffix(p, ".md") || p == "README.md" ||
+			strings.HasPrefix(p, "docs/") || strings.HasPrefix(p, "cockpit/") ||
+			strings.HasPrefix(p, "testdata/") || strings.Contains(p, "/testdata/") {
+			return true, fmt.Sprintf("%s changed, so the tests run", p)
+		}
+	}
+	return false, fmt.Sprintf("only Markdown no test reads changed (%s), so the tests do not run; main runs them", strings.Join(paths, ", "))
 }
 
 // event is one line of `go test -json` (cmd/test2json). A build-output
