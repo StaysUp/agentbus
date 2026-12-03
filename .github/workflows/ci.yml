@@ -40,9 +40,24 @@ jobs:
 
       # The gate from AGENTS.md: gofmt on tracked files only (so a local
       # _references/ folder never counts), go vet with and without the
-      # integration tag, every test with -race, and the build.
+      # integration tag, every test with -race, and the build. It writes the
+      # slowest tests, and any failed or still running at a timeout, to the
+      # job summary.
       - name: make gate
+        env:
+          GATE_JSON: ${{ runner.temp }}/gate-tests.json
         run: make gate
+
+      # Every test event (go test -json), for a closer look at a slow or
+      # failed run. actions/upload-artifact v7.0.2.
+      - name: Keep the test events
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gate-tests-ubuntu-latest
+          path: ${{ runner.temp }}/gate-tests.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   test-macos:
     name: CI (macos-latest)
@@ -62,9 +77,24 @@ jobs:
 
       # The gate from AGENTS.md: gofmt on tracked files only (so a local
       # _references/ folder never counts), go vet with and without the
-      # integration tag, every test with -race, and the build.
+      # integration tag, every test with -race, and the build. It writes the
+      # slowest tests, and any failed or still running at a timeout, to the
+      # job summary.
       - name: make gate
+        env:
+          GATE_JSON: ${{ runner.temp }}/gate-tests.json
         run: make gate
+
+      # Every test event (go test -json), for a closer look at a slow or
+      # failed run. actions/upload-artifact v7.0.2.
+      - name: Keep the test events
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gate-tests-macos-latest
+          path: ${{ runner.temp }}/gate-tests.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Ubuntu 24.04 refuses user namespaces with capabilities to a program
   # without an AppArmor profile, so the gate above skips the network-jail
