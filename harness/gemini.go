@@ -71,8 +71,10 @@ const (
 	geminiSettingsFile = ".gemini/settings.json"
 	geminiSystemFile   = ".gemini/agentbus-system-settings.json"
 	geminiSystemEnv    = "GEMINI_CLI_SYSTEM_SETTINGS_PATH"
-	geminiHomeEnv      = "GEMINI_CLI_HOME"
-	geminiSandboxEnv   = "GEMINI_SANDBOX"
+	// geminiAuthOverrideEnv replaces the selected sign-in (TurnEnv).
+	geminiAuthOverrideEnv = "GEMINI_CLI_AUTH_OVERRIDE"
+	geminiHomeEnv         = "GEMINI_CLI_HOME"
+	geminiSandboxEnv      = "GEMINI_SANDBOX"
 )
 
 // geminiKeySignIn is the settings that select the Gemini API key as the
@@ -121,14 +123,14 @@ func (gemini) WireAPI(w APIWire) (env, args []string) {
 //
 // The selection is in two files. The Gemini CLI merges schema defaults,
 // system defaults, user settings, the folder's settings, then system
-// settings, the last winning (mergeSettings, settings.ts:265-292 at
+// settings, the last winning (mergeSettings, settings.ts:265-291 at
 // v0.70.0), so the user settings (geminiSettingsFile) lose to a folder's
 // .gemini/settings.json, and the system settings (geminiSystemFile, named by
 // GEMINI_CLI_SYSTEM_SETTINGS_PATH in TurnEnv) win over it. The Gemini CLI
 // reads a system settings file only when it and every folder above it are
 // owned by root and not writable by group or others (loadSystemFile,
 // settings.ts:1689-1708; checkPosixStatsSecurity, core/src/utils/
-// security.ts:373-401), and skips it with a warning otherwise. On a runner
+// security.ts:373-402), and skips it with a warning otherwise. On a runner
 // that is not root it skips the file, the user settings keep the selection,
 // and RefuseFolder keeps a folder's settings from choosing another sign-in.
 func (gemini) APIHome() map[string][]byte {
@@ -303,7 +305,7 @@ func (gemini) Refuse(t Turn) string {
 // Gemini CLI.
 const GeminiSubagentsUnkept = "the Gemini CLI cannot turn its own subagents off from its command line, so subagents = false does not apply to this turn"
 
-// TurnEnv: three variables of the Gemini CLI that would move a turn off what
+// TurnEnv: four variables of the Gemini CLI that would move a turn off what
 // AgentBus set up for it.
 //
 //   - GEMINI_CLI_HOME replaces the home the Gemini CLI keeps .gemini in
@@ -324,14 +326,21 @@ const GeminiSubagentsUnkept = "the Gemini CLI cannot turn its own subagents off 
 //     folder's settings where the Gemini CLI reads that file. It is set
 //     whenever HOME is, so one inherited from the runner names no other
 //     file; with no file there the Gemini CLI reads no system settings.
+//   - GEMINI_CLI_AUTH_OVERRIDE replaces the user settings' selected sign-in
+//     when the Gemini CLI loads its settings (settings.ts:1723-1747 at
+//     v0.70.0). It is always set, empty, which the Gemini CLI ignores, so
+//     neither the runner's environment nor a folder's .env (which sets only
+//     a variable the environment leaves unset) chooses the sign-in.
 //
 // Read in the Gemini CLI's bundle at 0.70.0 (config/sandboxConfig.ts,
-// core/utils/paths.ts homedir), 2026-12-01.
+// core/utils/paths.ts homedir), 2026-12-01, and its source at v0.70.0
+// (packages/cli/src/config/settings.ts), 2026-12-03.
 func (gemini) TurnEnv(t Turn, env []string) []string {
 	var set []string
 	if home := envValue(env, "HOME"); home != "" {
 		set = append(set, geminiHomeEnv+"="+home, geminiSystemEnv+"="+strings.TrimSuffix(home, "/")+"/"+geminiSystemFile)
 	}
+	set = append(set, geminiAuthOverrideEnv+"=")
 	if t.InWall {
 		set = append(set, geminiSandboxEnv+"=false")
 	}

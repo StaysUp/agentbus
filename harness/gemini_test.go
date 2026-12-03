@@ -139,12 +139,14 @@ func TestGeminiArgs(t *testing.T) {
 // HOME, so the session home's settings are the ones read; one not set stays
 // unset. GEMINI_CLI_SYSTEM_SETTINGS_PATH always names the system settings
 // AgentBus writes in the turn's home (APIHome), so one the runner set names
-// no other file.
+// no other file. GEMINI_CLI_AUTH_OVERRIDE is always set empty, so the
+// runner's value chooses no sign-in.
 func TestGeminiTurnEnv(t *testing.T) {
 	h, _ := Get("gemini")
 	home := []string{"HOME=/homes/s_1", "PATH=/bin"}
-	inherited := append(slices.Clone(home), "GEMINI_CLI_HOME=/home/runner", "GEMINI_CLI_SYSTEM_SETTINGS_PATH=/etc/gemini-cli/settings.json")
-	own := []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_CLI_SYSTEM_SETTINGS_PATH=/homes/s_1/.gemini/agentbus-system-settings.json"}
+	inherited := append(slices.Clone(home), "GEMINI_CLI_HOME=/home/runner",
+		"GEMINI_CLI_SYSTEM_SETTINGS_PATH=/etc/gemini-cli/settings.json", "GEMINI_CLI_AUTH_OVERRIDE=vertex-ai")
+	own := []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_CLI_SYSTEM_SETTINGS_PATH=/homes/s_1/.gemini/agentbus-system-settings.json", "GEMINI_CLI_AUTH_OVERRIDE="}
 	walled := append(slices.Clone(own), "GEMINI_SANDBOX=false")
 	for _, c := range []struct {
 		name string
@@ -158,9 +160,9 @@ func TestGeminiTurnEnv(t *testing.T) {
 		{"direct, inherited home", Turn{}, inherited, own},
 		{"copy, inherited home", Turn{InWall: true, NoChecks: true}, inherited, walled},
 		{"empty inherited home", Turn{}, append(slices.Clone(home), "GEMINI_CLI_HOME="), own},
-		{"home with a slash", Turn{}, []string{"HOME=/homes/s_1/"}, []string{"GEMINI_CLI_HOME=/homes/s_1/", own[1]}},
-		// No HOME to point it at: nothing is set.
-		{"no home", Turn{}, []string{"PATH=/bin"}, nil},
+		{"home with a slash", Turn{}, []string{"HOME=/homes/s_1/"}, []string{"GEMINI_CLI_HOME=/homes/s_1/", own[1], own[2]}},
+		// No HOME to point them at: only the override is set.
+		{"no home", Turn{}, []string{"PATH=/bin", "GEMINI_CLI_AUTH_OVERRIDE=vertex-ai"}, []string{"GEMINI_CLI_AUTH_OVERRIDE="}},
 	} {
 		if got := TurnEnv(h, c.t, c.env); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)

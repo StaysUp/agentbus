@@ -52,6 +52,29 @@ func TestHomeFilesRefusedBeforeStart(t *testing.T) {
 	}
 }
 
+// A Gemini CLI turn in a folder whose .gemini/settings.json chooses another
+// sign-in (vertex-ai) is refused before anything is stored, in words that
+// name the file.
+func TestFolderSettingsRefusedBeforeStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	folder := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(folder, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, ".gemini", "settings.json"), []byte(`{"security":{"auth":{"selectedType":"vertex-ai"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, st := sandboxEngine(t, "", true, "exit 0")
+	_, err := e.Start(Request{Harness: "gemini", Folder: folder, Prompt: "hi"})
+	var r *Refusal
+	if !errors.As(err, &r) || r.Status != 400 || !strings.Contains(r.Msg, ".gemini/settings.json sets security.auth") {
+		t.Fatalf("Start: %v, want a 400 refusal naming the folder's settings", err)
+	}
+	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
+		t.Errorf("%d sessions stored, want none", len(snap.Sessions))
+	}
+}
+
 // A path outside ~ never reaches a turn: the policy refuses it.
 func TestHomeFilesOutsideHomeRefused(t *testing.T) {
 	for _, policy := range []string{"home_files = [\"/etc/passwd\"]\n", "home_files = [\"~/../x\"]\n"} {
