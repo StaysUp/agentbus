@@ -55,6 +55,15 @@ package replay
 //
 // No model is called: the summary is a work log AgentBus writes from the
 // record, so a step costs no quota and gives the same bytes every time.
+//
+// A step changes messages the model already saw, and a model with preserved
+// thinking checks each signed thinking block against what stood before it
+// when the model made it (2026-11-29, Anthropic's "Prefix checks on thinking
+// blocks"): "A change makes only the thinking that already follows it
+// invalid." So the thinking blocks from the first changed message on are left
+// out (staleThinking). The next turn is built from the request as it was
+// sent, so what is out stays out, and a turn that takes no step changes
+// nothing and keeps the thinking the model made after the last one.
 
 import (
 	"bytes"
@@ -96,6 +105,10 @@ const (
 	// tokenBytes is bytes per token, as store.Piece's approx_tokens counts.
 	tokenBytes = 2.66
 )
+
+// thinkingLeftOut takes the place of a reply that held only reasoning
+// (staleThinking).
+const thinkingLeftOut = notePrefix + "This reply held only the model's reasoning, which AgentBus left out."
 
 // summaryMark starts AgentBus's summary of earlier turns, so a later step
 // finds it and keeps it word for word.
@@ -257,6 +270,7 @@ func (r *Replayer) fit(session, from string, h *history, model string) (*history
 	if step.ResultsShortened+step.InputsShortened+step.TurnsSummarised+step.TurnsLeftOut == 0 {
 		return h, nil
 	}
+	msgs = staleThinking(r.f, h.messages, msgs)
 	total = 0
 	for _, m := range msgs {
 		total += approxTokens(m)
@@ -273,6 +287,45 @@ func (r *Replayer) fit(session, from string, h *history, model string) (*history
 	out.messages = msgs
 	out.src = nil
 	return &out, step
+}
+
+// changedFrom is the index of the first message of now that is not seen's
+// message at that place, or the length of the shorter list when one starts
+// with the other.
+func changedFrom(seen, now []json.RawMessage) int {
+	n := min(len(seen), len(now))
+	for i := 0; i < n; i++ {
+		if !bytes.Equal(seen[i], now[i]) {
+			return i
+		}
+	}
+	return n
+}
+
+// staleThinking is msgs without the signed thinking of every message from the
+// first one that differs from seen, the history as the model last saw it. What
+// stands before that message is as the model saw it, so its thinking is still
+// valid; what comes after it was made on a prefix that is gone. A message left
+// with nothing (a reply of reasoning only) becomes a note that says so: the
+// API refuses empty content, and taking the message out would leave a system
+// message right before a user message, which it refuses too ("A system message
+// with text or tool blocks gets a 400 error right after Claude's turn or right
+// before a user message", change-tools-or-instructions, read 2026-11-29). The
+// messages keep their count and order, and msgs is never changed.
+func staleThinking(f format, seen, msgs []json.RawMessage) []json.RawMessage {
+	from := changedFrom(seen, msgs)
+	if from >= len(msgs) {
+		return msgs
+	}
+	out := append([]json.RawMessage{}, msgs...)
+	for i := from; i < len(out); i++ {
+		m, ok := f.withoutThinking(out[i])
+		if !ok {
+			m = f.note(thinkingLeftOut)
+		}
+		out[i] = m
+	}
+	return out
 }
 
 // segments finds each turn of from's history by its person's message, newest

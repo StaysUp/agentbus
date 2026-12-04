@@ -162,6 +162,13 @@ type format interface {
 	// one that made it, as after the person switched agents: what belongs to
 	// the model or the process that made it goes, the conversation stays.
 	otherModel(msgs []json.RawMessage) ([]json.RawMessage, error)
+	// withoutThinking is m, a message of an earlier turn, without the
+	// reasoning the model signed in it, and false when nothing of m is left.
+	// A signed block is checked against what stood before it when the model
+	// made it, so it goes when a message before it changed (staleThinking).
+	// otherModel drops a message with nothing left; staleThinking puts a note
+	// in its place.
+	withoutThinking(m json.RawMessage) (json.RawMessage, bool)
 
 	// What the history budget needs (budget.go).
 	//
@@ -1623,6 +1630,9 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if hist, err = unreferenced(hist, searchable(tools)); err != nil {
 		return nil, nil, err
 	}
+	// A reference made text changed an earlier message, so the thinking after
+	// it is left out.
+	hist = staleThinking(claude{}, h.messages, hist)
 	// Claude Code's standing context (CLAUDE.md, memory, AGENTS.md: context)
 	// rides in the history's first message (withStanding put it there before
 	// the fit when it was missing), so the fresh process's own copy in the
@@ -1873,7 +1883,10 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 		var drop map[string]bool
 		switch role(m) {
 		case "assistant":
-			drop = map[string]bool{"thinking": true, "redacted_thinking": true}
+			if left, ok := (claude{}).withoutThinking(m); ok {
+				out = append(out, left)
+			}
+			continue
 		case "system":
 			drop = map[string]bool{"tool_addition": true, "tool_removal": true}
 		default:
@@ -1886,7 +1899,7 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 		}
 		fields := all[:0:0]
 		for _, f := range all {
-			if role(m) != "system" || f.Key == "role" || f.Key == "content" {
+			if f.Key == "role" || f.Key == "content" {
 				fields = append(fields, f)
 			}
 		}
@@ -1909,7 +1922,7 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 			case len(left) == len(blocks):
 			case len(left) == 0:
 				keep = false
-			case role(m) == "system" && allText(left):
+			case allText(left):
 				var sb strings.Builder
 				for _, b := range left {
 					var s string
@@ -1927,6 +1940,35 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 		}
 	}
 	return out, nil
+}
+
+// thinkingBlocks are the content blocks that hold the model's signed reasoning.
+var thinkingBlocks = map[string]bool{"thinking": true, "redacted_thinking": true}
+
+// withoutThinking: an assistant message loses its thinking and
+// redacted_thinking blocks; false when it held nothing else.
+func (claude) withoutThinking(m json.RawMessage) (json.RawMessage, bool) {
+	if role(m) != "assistant" {
+		return m, true
+	}
+	blocks, ok := body.Elements(field(m, "content"))
+	if !ok {
+		return m, true
+	}
+	left := make([]json.RawMessage, 0, len(blocks))
+	for _, b := range blocks {
+		if !thinkingBlocks[body.Label(b, "type")] {
+			left = append(left, b)
+		}
+	}
+	switch {
+	case len(left) == len(blocks):
+		return m, true
+	case len(left) == 0:
+		return nil, false
+	}
+	out, _ := setField(m, "content", joinArray(left))
+	return out, true
 }
 
 // systemIdentity names a request's system prompt: its blocks after the first,
