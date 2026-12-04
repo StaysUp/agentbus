@@ -127,3 +127,21 @@ func TestOpenRouterModels(t *testing.T) {
 		seen[id] = true
 	}
 }
+
+// An agent is saved on every harness but one with no model.
+func TestAgentNamesLeaveOutNoModel(t *testing.T) {
+	names := AgentNames()
+	for _, h := range All() {
+		i := h.Info()
+		listed := false
+		for _, n := range names {
+			listed = listed || n == i.Name
+		}
+		if listed == i.NoModel {
+			t.Errorf("%s: listed %v, no model %v", i.Name, listed, i.NoModel)
+		}
+	}
+	if got := AgentNameList(); strings.Contains(got, "shell") || !strings.Contains(got, "claude") {
+		t.Errorf("AgentNameList = %q", got)
+	}
+}

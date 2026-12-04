@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -280,5 +281,17 @@ func TestLookup(t *testing.T) {
 	}
 	if ag, why, err := Lookup("gone", resolve, fails); ag != (Agent{}) || why != nil || err != broken {
 		t.Fatalf("key check fails: %+v %v %v", ag, why, err)
+	}
+}
+
+// A harness with no model (the shell) is named on a turn and never saved:
+// Check refuses it as it refuses a harness it does not know, and names only
+// the harnesses an agent can be saved on.
+func TestCheckRefusesAHarnessWithNoModel(t *testing.T) {
+	for _, h := range []string{"shell", "nope"} {
+		f := Fields{Name: "x", Harness: h, Access: Subscription}
+		if got := Check(&f); got != "harness must be "+harness.AgentNameList() || strings.Contains(got, "shell") {
+			t.Errorf("harness %s: %q", h, got)
+		}
 	}
 }
