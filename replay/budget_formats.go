@@ -215,6 +215,8 @@ func (claude) withStanding(h *history, req request) *history {
 	}
 	out := *h
 	out.messages = append([]json.RawMessage{m}, h.messages[1:]...)
+	// The first message changed, so no thinking after it is still valid.
+	out.messages = staleThinking(claude{}, h.messages, out.messages)
 	return &out
 }
 
@@ -405,6 +407,12 @@ func (codex) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) { r
 // withStanding: codex's context items come with each fresh request (build).
 func (codex) withStanding(h *history, _ request) *history { return h }
 
+// withoutThinking: reasoning items stay as the vendor sent them. OpenAI
+// documents that the API drops a reasoning item that follows a changed
+// prefix, not that the request fails (the reasoning guide, read 2026-11-29),
+// so a step costs no request here.
+func (codex) withoutThinking(m json.RawMessage) (json.RawMessage, bool) { return m, true }
+
 // withSummary: a developer message before the person's, as the note is.
 func (codex) withSummary(_ []json.RawMessage, first json.RawMessage, text string) []json.RawMessage {
 	if first == nil {
@@ -482,6 +490,11 @@ func (chatCompletions) summaryIn(m json.RawMessage) (string, json.RawMessage, bo
 
 // withStanding: OpenCode's system message comes with a fresh request (build).
 func (chatCompletions) withStanding(h *history, _ request) *history { return h }
+
+// withoutThinking: reasoning fields stay as the vendor sent them. The Chat
+// Completions format has no documented rule that a changed prefix fails a
+// reasoning field (read 2026-11-29), and its vendors differ.
+func (chatCompletions) withoutThinking(m json.RawMessage) (json.RawMessage, bool) { return m, true }
 
 // context: OpenCode's system message is a message of its own, in the head.
 func (chatCompletions) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) { return nil, m }
