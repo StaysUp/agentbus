@@ -1,6 +1,10 @@
 // Package netjail closes a turn's agent off from the network, on Linux. The
 // agent runs in a network namespace of its own, with loopback only: no
-// route out and no DNS. It has two ways out, both on 127.0.0.1 inside its
+// route out and no DNS. A Unix socket is no network route, so the host's own
+// resolver (systemd-resolved's, or nscd's) could still answer a lookup from
+// inside the jail; the agent's mount namespace hides those sockets, so a
+// lookup leaves the way a connection does, through the proxy or not at all.
+// It has two ways out, both on 127.0.0.1 inside its
 // namespace and served by the runner outside it:
 //
 //   - the forwarded addresses (Spec.Forward): its runner's gateway and, on

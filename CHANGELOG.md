@@ -287,6 +287,11 @@ Keys work as before. The Settings tab Subscriptions is now Keys. A machine joins
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
+- **A Sandbox agent can no longer resolve names through the host's resolver.** A network
+  namespace has no route, but glibc's NSS `resolve` module asks systemd-resolved over a Unix
+  socket, which the namespace does not close. On a host whose `nsswitch.conf` lists `resolve`, a
+  jailed agent still resolved names, and `make test` failed on `TestAgentClosedOff`. The agent's
+  mount namespace now hides the host's resolver socket (and nscd's), so no lookup leaves the jail.
 - A vendor's refusal can quote the key it was sent. AgentBus now hides known keys in the error
   text and other vendor and tool text it writes to its record and kept request bodies. SECURITY.md,
   "How keys are hidden in the record", lists the exact rules. Reported privately by umar418.

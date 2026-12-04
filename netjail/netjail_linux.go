@@ -12,9 +12,11 @@ package netjail
 // The helper runs in init, before main, so it works in any program that
 // imports this package, tests included. It never returns there.
 //
-// The agent keeps the runner's mount namespace and files. Its user
-// namespace is a child of the runner's, so even an agent that is root
-// inside cannot join the runner's network namespace again.
+// The agent keeps the runner's files and mounts, in a mount namespace of
+// its own: the host's resolver sockets live in the filesystem namespace, and
+// hiding them is what makes the jail's no-DNS rule hold. Its user namespace
+// is a child of the runner's, so even an agent that is root inside cannot
+// join the runner's network namespace again.
 
 import (
 	"errors"
@@ -22,6 +24,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -57,6 +60,9 @@ func init() {
 // helper readies the namespace, reports, and becomes the agent. It never
 // returns.
 func helper(fdText string) {
+	// One thread owns this namespace from here to exec: unshare(CLONE_NEWNS)
+	// changes only the calling thread, and the exec must happen on it.
+	runtime.LockOSThread()
 	listen, path := os.Getenv(envListen), os.Getenv(envExec)
 	for _, k := range []string{envFD, envListen, envExec} {
 		os.Unsetenv(k)
@@ -73,6 +79,13 @@ func helper(fdText string) {
 		// The runner adds what to do: in this namespace a root-owned file
 		// shows no owner, so the advice cannot be made here.
 		why := "loopback could not be brought up in the agent's namespace (" + errnoText(err) + ")"
+		if permission(err) {
+			why = refusedPerm + why
+		}
+		fail(why)
+	}
+	if err := hideHostResolvers(); err != nil {
+		why := "the host's resolver could not be closed off from the agent's namespace (" + errnoText(err) + ")"
 		if permission(err) {
 			why = refusedPerm + why
 		}
@@ -98,9 +111,9 @@ func helper(fdText string) {
 	if path == "" {
 		os.Exit(0)
 	}
-	// The agent gets no capability: the ambient one goes on the thread that
-	// execs, which is the only thread the new program keeps.
-	runtime.LockOSThread()
+	// The agent gets no capability: the ambient ones go on the thread that
+	// execs, which is the only thread the new program keeps. That thread was
+	// locked at the top of helper, before the mount namespace was made.
 	if err := unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0); err != nil {
 		fmt.Fprintln(os.Stderr, "agentbus: the agent's capabilities could not be cleared")
 		os.Exit(126)
@@ -108,6 +121,38 @@ func helper(fdText string) {
 	syscall.Exec(path, os.Args, os.Environ())
 	fmt.Fprintln(os.Stderr, "agentbus: the agent could not be started")
 	os.Exit(127)
+}
+
+// hideHostResolvers hides the ways a host resolver answers outside the
+// network namespace. A network namespace carries no route, but the C
+// library can ask systemd-resolved or nscd over a Unix socket, which lives
+// in the filesystem namespace and stays reachable: on a host whose
+// nsswitch.conf lists resolve, a jailed agent resolves names, and could
+// send a query out through the host's resolver, while the jail reports no
+// DNS. A private mount namespace with an empty tmpfs over each socket's
+// folder closes that way, and nothing of the agent's own files changes.
+func hideHostResolvers() error {
+	if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
+		return err
+	}
+	// A mount made here must never reach the runner or the host.
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		return err
+	}
+	for _, dir := range []string{"/run/systemd/resolve", "/run/nscd", "/var/run/nscd"} {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			continue // this host has no such resolver
+		}
+		fi, err := os.Stat(real)
+		if err != nil || !fi.IsDir() {
+			continue
+		}
+		if err := unix.Mount("tmpfs", real, "tmpfs", 0, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // loopbackUp brings lo up, which gives it 127.0.0.1 and ::1.
@@ -208,9 +253,10 @@ func (j *Jail) Start(cmd *exec.Cmd) error {
 	sys.GidMappings = []syscall.SysProcIDMap{{ContainerID: os.Getgid(), HostID: os.Getgid(), Size: 1}}
 	sys.GidMappingsEnableSetgroups = false
 	// The helper is not root inside when the runner is not: it keeps these
-	// across its exec, to bring loopback up and to listen on a port below
-	// 1024, and clears them before it becomes the agent.
-	sys.AmbientCaps = []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_BIND_SERVICE}
+	// across its exec, to bring loopback up, to listen on a port below 1024,
+	// and to hide the host's resolver sockets, and clears them before it
+	// becomes the agent.
+	sys.AmbientCaps = []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_BIND_SERVICE, unix.CAP_SYS_ADMIN}
 	err = cmd.Start()
 	theirs.Close()
 	if err != nil {
