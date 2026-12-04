@@ -522,6 +522,7 @@ func TestCopyOfACloneHasItsOwnRepo(t *testing.T) { cloneOwnRepo(t, Copy) }
 func cloneOwnRepo(t *testing.T, backend string) {
 	main := t.TempDir()
 	commitIn(t, main, map[string]string{"a.txt": "a\n", ".gitignore": ".worktrees/\n*.log\n"})
+	gitDo(t, main, "branch", "-M", "main")
 	gitDo(t, main, "remote", "add", "origin", main)
 	gitDo(t, main, "fetch", "-q", "origin")
 	fixture(t, main, map[string]string{".git/hooks/post-commit": "#!/bin/sh\ntouch " + filepath.Join(main, "HOOK_RAN") + "\n"})
