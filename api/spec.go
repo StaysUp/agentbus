@@ -246,13 +246,17 @@ var (
 	outcomeType = reflect.TypeFor[event.Outcome]()
 )
 
-// typeName names a type's component. event.Event is EventFields: Event is
-// the schema that adds what each kind always carries.
+// typeName names a type's component. Event and SessionCreated are reserved
+// for the event union and the session.created event, respectively.
 func typeName(t reflect.Type) string {
-	if t == reflect.TypeFor[event.Event]() {
+	switch t {
+	case reflect.TypeFor[event.Event]():
 		return "EventFields"
+	case reflect.TypeFor[SessionCreated]():
+		return "CreateSessionResponse"
+	default:
+		return t.Name()
 	}
-	return t.Name()
 }
 
 // omitempty says the field is left out when empty or zero, so it is not
@@ -430,36 +434,47 @@ func (c *components) checkConstraints() error {
 }
 
 // kindSchemas adds Event: every field, plus what each kind always carries.
-func (c *components) kindSchemas() {
+func (c *components) kindSchemas() error {
+	add := func(name string, schema *openapi3.Schema) error {
+		if _, exists := c.schemas[name]; exists {
+			return fmt.Errorf("api: event schema %s conflicts with an existing component", name)
+		}
+		c.schemas[name] = &openapi3.SchemaRef{Value: schema}
+		return nil
+	}
 	var one openapi3.SchemaRefs
 	for _, k := range event.Kinds {
 		name := ""
 		for _, part := range strings.Split(string(k.Kind), ".") {
 			name += strings.ToUpper(part[:1]) + part[1:]
 		}
-		c.schemas[name] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+		if err := add(name, &openapi3.Schema{
 			Title: string(k.Kind), Description: k.Doc, Type: &openapi3.Types{"object"},
 			Required:   append([]string{"kind"}, k.Needs...),
 			Properties: openapi3.Schemas{"kind": {Value: &openapi3.Schema{Const: string(k.Kind)}}},
-		}}
+		}); err != nil {
+			return err
+		}
 		one = append(one, openapi3.NewSchemaRef("#/components/schemas/"+name, nil))
 	}
-	c.schemas["ProgramEvent"] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+	if err := add("ProgramEvent", &openapi3.Schema{
 		Title: "x.<program>.<name>", Description: "A program's own event, from POST /api/v0/events: text, data, turn.",
 		Type: &openapi3.Types{"object"}, Required: []string{"kind", "vendor", "session"},
 		Properties: openapi3.Schemas{
 			"kind":   {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: customKind.String()}},
 			"vendor": {Value: &openapi3.Schema{Const: "program"}},
 		},
-	}}
+	}); err != nil {
+		return err
+	}
 	one = append(one, openapi3.NewSchemaRef("#/components/schemas/ProgramEvent", nil))
-	c.schemas["Event"] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+	return add("Event", &openapi3.Schema{
 		Description: "One step of an agent's work. Ignore kinds and fields you do not know. " +
 			"A built-in kind has two parts, such as turn.started; a program's has three and starts with x. " +
 			"A runner's reports on its attempts stay in the queue and never reach this API.",
 		AllOf: openapi3.SchemaRefs{openapi3.NewSchemaRef("#/components/schemas/EventFields", nil)},
 		OneOf: one,
-	}}
+	})
 }
 
 // describe builds the description as a document.
@@ -678,7 +693,9 @@ func describe(runner bool) (*openapi3.T, error) {
 		if err := c.checkConstraints(); err != nil {
 			return nil, err
 		}
-		c.kindSchemas()
+		if err := c.kindSchemas(); err != nil {
+			return nil, err
+		}
 	}
 	return doc, nil
 }

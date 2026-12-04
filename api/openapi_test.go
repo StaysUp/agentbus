@@ -513,6 +513,40 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 	}
 }
 
+func TestOpenAPICreateSessionResponse(t *testing.T) {
+	const path = "/api/v0/sessions"
+	doc := loadSpec(t)
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	ws := e.makeWorkspace(t, ref, machine, true)
+	check(t, doc, e, http.MethodPost, path, `{"workspace":"`+ws+`","title":"hello"}`, true, http.StatusCreated)
+	check(t, doc, e, http.MethodPost, path, `{"workspace":"`+ws+`"}`, true, http.StatusCreated)
+
+	reply := doc.Paths.Find(path).Post.Responses.Status(http.StatusCreated).Value
+	schema := reply.Content.Get("application/json").Schema.Value
+	if got, want := slices.Sorted(maps.Keys(schema.Properties)), []string{"session", "title", "workspace"}; !slices.Equal(got, want) {
+		t.Errorf("session response fields = %v, want %v", got, want)
+	}
+	if got, want := slices.Sorted(slices.Values(schema.Required)), []string{"session", "workspace"}; !slices.Equal(got, want) {
+		t.Errorf("session response required fields = %v, want %v", got, want)
+	}
+}
+
+func TestOpenAPIEventSchemaCollision(t *testing.T) {
+	for _, name := range []string{"SessionCreated", "ProgramEvent", "Event"} {
+		t.Run(name, func(t *testing.T) {
+			schema := &openapi3.SchemaRef{Value: openapi3.NewObjectSchema()}
+			c := &components{schemas: openapi3.Schemas{name: schema}}
+			if err := c.kindSchemas(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("kindSchemas() = %v, want a collision for %s", err, name)
+			}
+			if c.schemas[name] != schema {
+				t.Fatalf("kindSchemas replaced %s", name)
+			}
+		})
+	}
+}
+
 // A new field on a struct is described from its tags alone: its doc tag is
 // its description, it is required unless omitempty, and a pointer without
 // omitempty may be null. This is the path event.Event's fields take.
