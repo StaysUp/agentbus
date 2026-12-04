@@ -90,43 +90,64 @@ var (
 	// The word after Bearer or Basic: hidden unless it is an ordinary word
 	// (isWord) shorter than 16 letters, as in "Basic authentication".
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	// A PEM private key (PKCS #1 and #8, EC, DSA, OpenSSH, encrypted, PGP).
-	// Two ways, the first that fits:
-	//
-	// From its BEGIN line: its armor headers (Proc-Type, DEK-Info, PGP's
-	// Version and Comment), each to the end of its line whatever it holds;
-	// then its body, runs of base64 split by white space or by \n written in
-	// quoted text; then its END line, when it is there. A block cut before
-	// its END (an error's bound) is hidden to the end of its body. The body
-	// stops at anything base64 does not hold, so a line of error text after
-	// a cut block, and a later block's END line, are not taken into it
-	// (CodeRabbit on #229).
-	//
-	// The end of a block whose BEGIN was cut (a tail of stderr): from its
-	// body's first whole line before its END line. A body line may end in
-	// spaces or tabs (RFC 7468 allows them).
-	//
-	// A certificate or a public key is no secret and is left alone.
-	// Searched only in a text that holds "PRIVATE KEY" (pemHas): its second
-	// way has no literal to start from.
-	pem = regexp.MustCompile(`-----BEGIN ` + pemLabel +
-		`(?:` + pemSep + `[A-Za-z][A-Za-z0-9-]*:[ \t](?:[^\r\n\\]|\\[^rnt\\])*)*` +
-		`(?:` + pemSep + `[A-Za-z0-9+/=]+)*` +
-		`(?:` + pemSep + `-----END ` + pemLabel + `)?` +
-		`|(?:[A-Za-z0-9+/=]{16,}[ \t]*` + pemLineBreak + `)*(?:[A-Za-z0-9+/=]+[ \t]*` + pemLineBreak + `)?-----END ` + pemLabel)
+	// A PEM block's BEGIN or END line (RFC 7468): five dashes, the word, a
+	// label of capitals and digits split by single spaces or hyphens, five
+	// dashes. pemSpans reads only these lines, never what is between them.
+	pemLine = regexp.MustCompile(`-----(BEGIN|END) ([A-Z0-9]+(?:[ -][A-Z0-9]+)*)-----`)
 )
 
-// pemLabel is a PEM private key's label after BEGIN or END, its closing
-// dashes included: PRIVATE KEY, maybe after the words of its kind (RSA,
-// OPENSSH, ENCRYPTED), and BLOCK for PGP's. pemSep splits its body: white
-// space, or a line break written \n. pemLineBreak breaks its body's lines:
-// a line break, or one written \n. pemHas is in every match of pem.
-const (
-	pemLabel     = `(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`
-	pemSep       = `(?:[ \t\r\n]|\\+[rnt])+`
-	pemLineBreak = `(?:\r?\n|(?:\\+r)?\\+n)`
-	pemHas       = "PRIVATE KEY"
-)
+// pemHas is in the label of every PEM private key (PKCS #1 and #8, EC, DSA,
+// OpenSSH, encrypted, PGP's PRIVATE KEY BLOCK): a text without it holds none,
+// and pemSpans is not run on it.
+const pemHas = "PRIVATE KEY"
+
+// pemSpans calls add with the place of each PEM private key in s: from its
+// BEGIN line through its END line, whatever is between. Only the BEGIN and
+// END lines are read. A key's armor headers, body, escapes and white space
+// are never matched on their look, so none of them can end a key early: a
+// pattern of the body leaked five ways in two rounds of review of #229
+// before this rule replaced it.
+//
+// Where a key's BEGIN or END line is missing, as when a bound cut the text
+// inside the key, the nearest other PEM line takes its place, else the edge
+// of the text: a key cut before its END is hidden to the next BEGIN line or
+// the end of the text, one whose BEGIN was cut (a tail of stderr) from the
+// start of the text or the last PEM line. Text between a cut key and that
+// edge, such as an error line after it, is hidden with the key: hiding too
+// much is the safe way. A certificate or a public key is no secret; its own
+// lines and body are left alone.
+func pemSpans(s string, add func(i, j int)) {
+	open := -1 // where the key being read began, -1 when none is
+	from := 0  // where a key whose BEGIN is missing begins
+	for _, m := range pemLine.FindAllStringSubmatchIndex(s, -1) {
+		begin, private := s[m[2]:m[3]] == "BEGIN", privateLabel(s[m[4]:m[5]])
+		switch {
+		case open >= 0 && private && !begin:
+			add(open, m[1]) // through its END line
+			open = -1
+		case open >= 0:
+			add(open, m[0]) // cut before its END: to this line
+			open = -1
+		case private && !begin:
+			add(from, m[1]) // its BEGIN is missing
+		}
+		if begin && private {
+			open = m[0]
+		}
+		from = m[1]
+	}
+	if open >= 0 {
+		add(open, len(s))
+	}
+}
+
+// privateLabel says a PEM label names a private key: PRIVATE KEY, maybe
+// after the words of its kind (RSA, OPENSSH, ENCRYPTED), maybe with PGP's
+// BLOCK after it.
+func privateLabel(l string) bool {
+	l = strings.TrimSuffix(l, " BLOCK")
+	return l == pemHas || strings.HasSuffix(l, " "+pemHas)
+}
 
 // value is a secret's value after its name or flag: in escaped quotes, in
 // quotes, or bare.
@@ -167,9 +188,7 @@ func String(s string, known ...string) string {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
 	}
 	if strings.Contains(s, pemHas) {
-		for _, m := range pem.FindAllStringIndex(s, -1) {
-			sp.add(m[0], m[1])
-		}
+		pemSpans(s, sp.add)
 	}
 	valueSpans(named, s, sp.add)
 	valueSpans(flag, s, sp.add)

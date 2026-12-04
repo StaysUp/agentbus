@@ -229,3 +229,21 @@ func TestErrorTailCutInsideAPrivateKey(t *testing.T) {
 		t.Errorf("body lines ending in white space:\n%s", got)
 	}
 }
+
+// A child that printed a key cut before its END line, and its reason after
+// it, leaves none of the key: the key runs to the end of the text, so the
+// reason is hidden with it (sushant-me on #229). Made up.
+func TestErrorTailPrivateKeyCutBeforeItsEnd(t *testing.T) {
+	b := []byte("junk\n" +
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\n" +
+		"Version:GnuPG\n" +
+		"\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEbody01234\n" +
+		"could not parse the key\n")
+	if got := errorTail(b, true); got != redact.Marker {
+		t.Errorf("tail %q", got)
+	}
+	if got := errorReason(b, true, 1); got != redact.Marker {
+		t.Errorf("reason %q", got)
+	}
+}
