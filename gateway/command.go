@@ -436,6 +436,10 @@ var prefixCommands = map[string]map[string]bool{
 	"timeout": {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
 	"xargs": {"-I": true, "-n": true, "-L": true, "-P": true, "-d": true, "-E": true, "-s": true,
 		"-a": true, "--max-args": true, "--max-procs": true, "--delimiter": true, "--arg-file": true},
+	// busybox and toybox run the applet named by their first word, as sudo
+	// runs its command: "busybox rm -rf" is rm.
+	"busybox": {},
+	"toybox":  {},
 }
 
 // skipPrefix drops one leading VAR=value word, or one command that runs the

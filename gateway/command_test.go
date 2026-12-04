@@ -41,6 +41,15 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"git -C ${DIR} push", "git push"},
 		{"git \\\n  push", "git push"},
 		{"rm -rf build", "rm -rf"},
+		// A multicall binary runs the applet it names, as sudo runs its
+		// command: busybox and toybox are wrappers too.
+		{"busybox rm -rf build", "rm -rf"},
+		{"busybox -- rm -rf build", "rm -rf"},
+		{"busybox env -i rm -rf build", "rm -rf"},
+		{"busybox sh -c 'rm -rf build'", "rm -rf"},
+		{"toybox rm -rf build", "rm -rf"},
+		{"busybox echo rm -rf build", ""},
+		{"busybox --list", ""},
 		// From review, 2026-11-08.
 		{`echo "$(git push)"`, "git push"},
 		{"echo \"`git push`\"", "git push"},
