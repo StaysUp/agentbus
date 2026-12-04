@@ -287,6 +287,13 @@ Keys work as before. The Settings tab Subscriptions is now Keys. A machine joins
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
+- **A private key in error text is hidden.** An agent that fails on a key it could not parse can
+  print the whole PEM block to its error output, and its turn's `error_tail` kept the block as it
+  was: only a value after a label such as `private_key:` was hidden. Now a block from its
+  `-----BEGIN ... PRIVATE KEY-----` line through its `-----END` line is hidden in error text,
+  whatever it holds, also when written with `\n` in quoted text. A block cut before its END by an
+  error's bound is hidden to the end of the text, one cut before its BEGIN by the tail's bound from
+  its start. Certificates and public keys are left as they are.
 - A vendor's refusal can quote the key it was sent. AgentBus now hides known keys in the error
   text and other vendor and tool text it writes to its record and kept request bodies. SECURITY.md,
   "How keys are hidden in the record", lists the exact rules. Reported privately by umar418.
