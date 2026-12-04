@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -180,15 +179,8 @@ func noDotGitIn(t *testing.T, paths []string) {
 // repo, or one with nothing to commit.
 func gitTry(dir string, args ...string) {
 	base := []string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false"}
-	cmd := exec.Command("git", append(base, args...)...)
-	// Only the fixture's repo: none named by the environment.
-	for _, kv := range os.Environ() {
-		if k, _, _ := strings.Cut(kv, "="); k != "GIT_DIR" && k != "GIT_WORK_TREE" && k != "GIT_INDEX_FILE" && k != "GIT_COMMON_DIR" {
-			cmd.Env = append(cmd.Env, kv)
-		}
-	}
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	_ = cmd.Run()
+	// Only the fixture's repo: testGitEnv drops every GIT_* the environment names.
+	_ = gitCmd(append(base, args...)...).Run()
 }
 
 // oldCopy is a copy of a repo with a worktree made inside it, as a copy made
@@ -726,7 +718,7 @@ func TestOldCopyNestedHistoryIsKept(t *testing.T) {
 		t.Fatal("the nested .git stays in the copy")
 	}
 	kept := filepath.Join(s.oldNestedGit(), "inner", ".git")
-	cmd := exec.Command("git", "--git-dir="+kept, "rev-parse", "wip")
+	cmd := gitCmd("--git-dir="+kept, "rev-parse", "wip")
 	if out, err := cmd.Output(); err != nil || strings.TrimSpace(string(out)) != wip {
 		t.Fatalf("the nested repo's branch was lost: %q %v", out, err)
 	}
@@ -902,7 +894,7 @@ func TestOldCopyTopStashesAreKept(t *testing.T) {
 	if _, err := LoadID(s.Workdir, s.ID); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command("git", "--git-dir="+s.oldTopGit(s.Root), "stash", "list")
+	cmd := gitCmd("--git-dir="+s.oldTopGit(s.Root), "stash", "list")
 	out, err := cmd.Output()
 	if err != nil || len(strings.Split(strings.TrimSpace(string(out)), "\n")) != 2 {
 		t.Fatalf("the old repo's stashes: %q %v, want two", out, err)

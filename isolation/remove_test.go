@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -366,7 +365,7 @@ func TestCloseLeavesTheWorkdirClean(t *testing.T) {
 // assertOnlyMainWorktree says repo lists no worktree but its own.
 func assertOnlyMainWorktree(t *testing.T, repo string) {
 	t.Helper()
-	out, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").Output()
+	out, err := gitCmd("-C", repo, "worktree", "list", "--porcelain").Output()
 	if err != nil {
 		t.Fatal(err)
 	}

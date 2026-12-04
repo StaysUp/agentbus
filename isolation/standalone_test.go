@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,9 +15,8 @@ import (
 // gitIn runs git in dir and answers its output, trimmed.
 func copyGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := gitCmd(append([]string{"-C", dir}, args...)...)
 	// The developer's own git config never changes the answer.
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v in %s: %v %s", args, dir, err, out)
@@ -147,7 +145,7 @@ func gitInCopy(t *testing.T, dir string) {
 	gitDo(t, dir, "config", "turn.key", "v")
 	gitDo(t, dir, "worktree", "prune")
 	gitDo(t, dir, "gc", "-q")
-	if err := exec.Command("git", "-C", dir, "push", "origin", "HEAD").Run(); err == nil {
+	if err := gitCmd("-C", dir, "push", "origin", "HEAD").Run(); err == nil {
 		t.Fatal("a push from the copy worked")
 	}
 }
@@ -389,7 +387,7 @@ func TestWorktreeWithLinkedObjectsGetsNoRepo(t *testing.T) {
 			if exists(filepath.Join(s.Dir, ".git")) {
 				t.Fatal("a repo was made from a store with a link in it")
 			}
-			if err := exec.Command("git", "-C", s.Dir, "-c", "user.name=t", "-c", "user.email=t@t",
+			if err := gitCmd("-C", s.Dir, "-c", "user.name=t", "-c", "user.email=t@t",
 				"commit", "--allow-empty", "-qm", "x").Run(); err == nil {
 				t.Fatal("a commit worked in the copy")
 			}
