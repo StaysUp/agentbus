@@ -86,10 +86,21 @@ var (
 	// host, as Go's url.Parse splits it. A / ? or # ends the part before the
 	// host, so an @ in a path, query or fragment is not taken for it.
 	inURL = regexp.MustCompile(`(://[^\s/:@?#]*:)[^\s/?#]+@`)
-	// The word after Bearer or Basic: hidden unless it is an ordinary word
-	// (isWord) shorter than 16 letters, as in "Basic authentication".
+	// The word after Bearer or Basic: hidden whatever its length or letters,
+	// unless it is one of the scheme's own prose words (schemeWords).
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
 )
+
+// schemeWords are the fixed English words that extend a scheme's name in
+// prose: "Basic authentication failed", "Bearer credentials are invalid".
+// They are the only values left after Bearer/Basic; every other value is a
+// credential, whatever its length or letters. Shorter prose words ("tokens",
+// "auth") are already left alone by the scheme rule's minimum length, so they
+// need no entry. A new word goes here only with a case in redact_test.go.
+var schemeWords = map[string]bool{
+	"authentication": true,
+	"credentials":    true,
+}
 
 // value is a secret's value after its name or flag: in escaped quotes, in
 // quotes, or bare.
@@ -121,8 +132,8 @@ func String(s string, known ...string) string {
 		}
 	}
 	for _, m := range scheme.FindAllStringSubmatchIndex(s, -1) {
-		if w := s[m[4]:m[5]]; isWord(w) && len(w) < 16 {
-			continue // "Basic authentication", "Bearer tokens"
+		if w := s[m[4]:m[5]]; schemeWords[strings.ToLower(w)] {
+			continue // "Basic authentication", "Bearer credentials"
 		}
 		sp.add(m[4], m[5])
 	}
@@ -137,17 +148,6 @@ func String(s string, known ...string) string {
 		}
 	}
 	return sp.apply(s)
-}
-
-// isWord says w is an ordinary word: letters only, the first maybe a capital
-// and the rest small. A credential mixes cases, or holds a digit or a symbol.
-func isWord(w string) bool {
-	for i, r := range w {
-		if !unicode.IsLetter(r) || (i > 0 && unicode.IsUpper(r)) {
-			return false
-		}
-	}
-	return true
 }
 
 // valueSpans calls add with the place of the value each match of re holds,
