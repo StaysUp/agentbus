@@ -182,6 +182,49 @@ func TestCutKeepsNoPartWord(t *testing.T) {
 	}
 }
 
+// A credential after Bearer/Basic is hidden whatever its length or letters;
+// only the scheme's own prose words are left. Regression for the all-lowercase
+// token that the old length/word heuristic (isWord, len < 16) let through.
+func TestSchemeHidesAnyCredential(t *testing.T) {
+	for _, c := range []struct{ in, key, keep string }{
+		{"Bearer abcdefghij", "abcdefghij", ""},             // 10 lowercase
+		{"Bearer abcdefghijklmno", "abcdefghijklmno", ""},   // 15 lowercase
+		{"Bearer abcdefghijklmnop", "abcdefghijklmnop", ""}, // 16 lowercase
+		{"Basic  abcdefghij", "abcdefghij", ""},             // 10 lowercase
+		{"refused Bearer MixedCase0123 and more", "MixedCase0123", " and more"},
+		{"Basic YWJjOmRlZmdo", "YWJjOmRlZmdo", ""},
+	} {
+		got := String(c.in)
+		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) {
+			t.Errorf("%q: key %q survived: %q", c.in, c.key, got)
+		}
+		if c.keep != "" && !strings.Contains(got, c.keep) {
+			t.Errorf("%q: keep %q missing: %q", c.in, c.keep, got)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
+		}
+	}
+}
+
+// The scheme's own prose words stay readable; a short scheme word is left by
+// the match length alone, and a bare or too-short value is not a credential.
+func TestSchemeKeepsProse(t *testing.T) {
+	for _, s := range []string{
+		"Basic authentication failed for this user",
+		"Basic credentials are invalid",
+		"Bearer tokens are disabled",
+		"Basic auth required",
+		"Bearer",
+		"Bearer ",
+		"Bearer abc",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed %q to %q", s, got)
+		}
+	}
+}
+
 // CodeRabbit (round 4): only a name whose last word says it carries a
 // credential does, so a person's name, a socket path or a URL is never
 // remembered and hidden wherever it appears.
