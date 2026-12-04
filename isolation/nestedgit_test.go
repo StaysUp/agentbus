@@ -538,7 +538,8 @@ func cloneOwnRepo(t *testing.T, backend string) {
 	if copyGit(t, s.Dir, "rev-parse", "HEAD") != head || copyGit(t, s.Dir, "symbolic-ref", "HEAD") != branch {
 		t.Fatal("the copy's repo is not at the folder's branch and commit")
 	}
-	if copyGit(t, s.Dir, "rev-parse", "origin/main") != head {
+	// The branch is git's default, not always main: commitIn does not name it.
+	if copyGit(t, s.Dir, "rev-parse", "refs/remotes/origin/"+strings.TrimPrefix(branch, "refs/heads/")) != head {
 		t.Fatal("the copy's repo lost the remote branch refs")
 	}
 	noPathOut(t, s.Dir, main)
