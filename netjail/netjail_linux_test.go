@@ -80,6 +80,8 @@ func agent(v string) {
 	cancel()
 	out("dns", err)
 	out("rejoin", rejoin())
+	mnt, _ := os.Readlink("/proc/self/ns/mnt")
+	fmt.Printf("mnt: %s\n", mnt)
 	fmt.Printf("uid: %d\n", os.Getuid())
 	fmt.Printf("ambient: %s\n", capAmb())
 }
@@ -130,9 +132,13 @@ func TestAgentClosedOff(t *testing.T) {
 	want := map[string]string{"forwarded": "yes", "allowed-via-proxy": "yes", "site-direct": "no",
 		"not-listed": "no", "raw-ip": "no", "dns": "no", "uid": fmt.Sprint(os.Getuid()), "ambient": "0000000000000000", "rejoin": "no"}
 	sc := bufio.NewScanner(&stdout)
-	seen := 0
+	seen, mnt := 0, ""
 	for sc.Scan() {
 		k, v, _ := strings.Cut(sc.Text(), ": ")
+		if k == "mnt" {
+			mnt = v
+			continue
+		}
 		if w, ok := want[k]; ok {
 			seen++
 			if v != w {
@@ -142,6 +148,18 @@ func TestAgentClosedOff(t *testing.T) {
 	}
 	if seen != len(want) {
 		t.Errorf("agent said:\n%s\n%s", stdout.String(), stderr.String())
+	}
+	// The agent's mount namespace is its own: that is where the host's
+	// resolver sockets are hidden (an agent kept the runner's when the
+	// network namespace alone was made, and resolved names through them).
+	own, err := os.Readlink("/proc/self/ns/mnt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mnt == "" {
+		t.Error("the agent did not say its mount namespace")
+	} else if mnt == own {
+		t.Errorf("the agent kept the runner's mount namespace (%s)", mnt)
 	}
 	r := got.all()
 	if len(r) != 1 || r[0] != "blocked.example:80 blocked.example is not in Allow hosts in Settings (Isolation, Network)" {
