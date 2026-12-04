@@ -203,6 +203,35 @@ func carry(ctx context.Context, repo, folder, root string) error {
 			return err
 		}
 	}
+	// git status lists no file whose only difference from the commit is a
+	// permission bit git cannot store (0600, 0700): the worktree has it as
+	// git wrote it (0644, 0755), which the folder's file never was, so an
+	// apply of a turn's change to it would be refused as changed in the
+	// folder. Each tracked file under the folder gets the folder's bits.
+	out, err = gitOut(folder, "ls-files", "-z", "--full-name", "--", ".")
+	if err != nil {
+		return err
+	}
+	for _, e := range strings.Split(string(out), "\x00") {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if e == "" {
+			continue
+		}
+		rel := filepath.FromSlash(e)
+		src, err := os.Lstat(filepath.Join(repo, rel))
+		if err != nil || !src.Mode().IsRegular() {
+			continue
+		}
+		dst, err := rt.Lstat(rel)
+		if err != nil || !dst.Mode().IsRegular() || dst.Mode().Perm() == src.Mode().Perm() {
+			continue
+		}
+		if err := rt.Chmod(rel, src.Mode().Perm()); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
