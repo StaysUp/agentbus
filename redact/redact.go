@@ -15,7 +15,8 @@
 // By its look (String): a table of the prefixes vendors and AgentBus give
 // their keys and tokens (Shapes), and the places a secret sits -- after a name
 // that says it is one (api_key: ..., X-Api-Key: ..., password=...), after a
-// flag that does, after Bearer or Basic, in a URL's password. A guess can
+// flag that does, after Bearer or Basic, in a URL's password, and between a
+// PEM private key's BEGIN and END lines. A guess can
 // change ordinary text, so the store runs it on the fields that say why
 // something ended, never on the conversation. A run of letters and digits with
 // neither a known prefix nor a place is left alone, so ids, hashes, commit
@@ -89,6 +90,28 @@ var (
 	// The word after Bearer or Basic: hidden unless it is an ordinary word
 	// (isWord) shorter than 16 letters, as in "Basic authentication".
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
+	// A PEM private key (PKCS #1 and #8, EC, DSA, OpenSSH, encrypted, PGP):
+	// its BEGIN line, its body and its END line, as one. Its lines may be
+	// broken by line breaks or by \n written in quoted text. Three ways, the
+	// first that fits: the whole block, whatever it holds; a block cut
+	// before its END (an error's bound), to the end of its body; and the end
+	// of a block whose start was cut (a tail of stderr), from its body's
+	// first whole line before the END. A certificate or a public key is no
+	// secret and is left alone. Searched only in a text that holds
+	// "PRIVATE KEY" (pemHas): its last way has no literal to start from.
+	pem = regexp.MustCompile(`(?s)-----BEGIN ` + pemLabel + `.*?-----END ` + pemLabel +
+		`|-----BEGIN ` + pemLabel + `(?:(?:\s|\\+[rnt])+[A-Za-z0-9+/=][A-Za-z0-9+/=,.:_-]*)*` +
+		`|(?:[A-Za-z0-9+/=]{16,}` + pemLineBreak + `)*(?:[A-Za-z0-9+/=]+` + pemLineBreak + `)?-----END ` + pemLabel)
+)
+
+// pemLabel is a PEM private key's label after BEGIN or END, its closing
+// dashes included: PRIVATE KEY, maybe after the words of its kind (RSA,
+// OPENSSH, ENCRYPTED), and BLOCK for PGP's. pemLineBreak breaks its body's
+// lines: a line break, or one written \n. pemHas is in every match of pem.
+const (
+	pemLabel     = `(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`
+	pemLineBreak = `(?:\r?\n|(?:\\+r)?\\+n)`
+	pemHas       = "PRIVATE KEY"
 )
 
 // value is a secret's value after its name or flag: in escaped quotes, in
@@ -128,6 +151,11 @@ func String(s string, known ...string) string {
 	}
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
+	}
+	if strings.Contains(s, pemHas) {
+		for _, m := range pem.FindAllStringIndex(s, -1) {
+			sp.add(m[0], m[1])
+		}
 	}
 	valueSpans(named, s, sp.add)
 	valueSpans(flag, s, sp.add)

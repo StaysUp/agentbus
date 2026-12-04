@@ -66,6 +66,16 @@ func TestHidesEachShape(t *testing.T) {
 		{"a JWT with line breaks in its JSON", "refused ewogICJhbGciOiAibm9uZSIKfQ.ewogICJzdWIiOiAieCIKfQ. now", "ewogICJzdWIiOiAieCIKfQ", " now"},
 		{"a key after x-api-key, a semicolon after it", "invalid x-api-key sk-ant-api03-FAKEfake0123456789; you sent", "FAKEfake0123456789", "invalid x-api-key [hidden]; you sent"},
 		{"api-key header", "api-key=FAKEazure0123 rejected", "FAKEazure0123", " rejected"},
+		{"a private key, whole", "SyntaxError: Unexpected token - in JSON at position 0: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789\nFAKEtail0123==\n-----END PRIVATE KEY-----\n    at JSON.parse",
+			"FAKEtail0123", "SyntaxError: Unexpected token - in JSON at position 0: [hidden]\n    at JSON.parse"},
+		{"a private key in quoted text", `{"error":"cannot parse \"-----BEGIN RSA PRIVATE KEY-----\\nMIIEowIBAAKCAQEAFAKEfake0123456789\\n-----END RSA PRIVATE KEY-----\\n\" here"}`,
+			"FAKEfake0123456789", `{"error":"cannot parse \"[hidden]\\n\" here"}`},
+		{"a private key cut before its end", "load key: -----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAABFAKEfake0123456789 (cut)",
+			"FAKEfake0123456789", "load key: [hidden] (cut)"},
+		{"an encrypted private key cut before its end", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123ABCD\n\nMIIEpAIBAAKCAQEAFAKEfake0123456789 (cut)",
+			"FAKEfake0123456789", "[hidden] (cut)"},
+		{"a private key whose start was cut", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789\nFAKEtail0123==\n-----END EC PRIVATE KEY-----\nError: could not load the key",
+			"FAKEtail0123", "[hidden]\nError: could not load the key"},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
@@ -104,6 +114,9 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"request rejected: max_tokens=4096 is more than this model allows",
 		"usage: input_tokens: 5, output_tokens: 1",
 		"Bearer tokens and Basic authentication are both refused",
+		"-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBaMQswCQYDVQQGEwJJ\n-----END CERTIFICATE-----",
+		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
+		"the key file must hold a PEM private key",
 		"",
 	} {
 		if got := String(s); got != s {

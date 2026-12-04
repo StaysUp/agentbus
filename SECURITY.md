@@ -108,6 +108,10 @@ There, also hidden:
   `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two.
 - **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
 - **The password in a URL**, as in `scheme://user:password@host`.
+- **A PEM private key**, from its `-----BEGIN ... PRIVATE KEY-----` line to its `-----END` line,
+  its lines broken by line breaks or by a written `\n`. A key cut before its END line is hidden to
+  the end of its body; one whose start was cut, from its first whole body line before the END
+  line. A certificate or a public key is left as it is.
 
 Anything else is left as it is, so ids, hashes, commit ids, blockchain addresses and transaction
 signatures pass unchanged, in error text too.

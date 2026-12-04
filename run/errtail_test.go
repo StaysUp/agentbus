@@ -196,3 +196,26 @@ func TestErrorTailKnownPrefixOfALongerKey(t *testing.T) {
 		t.Fatalf("kept part of the key: %q", got)
 	}
 }
+
+// A child that printed a private key (a key file it could not parse) and
+// was cut to its last bytes inside the key leaves its last body lines and
+// its END line: they are hidden, and the reason after them stays. Made up.
+func TestErrorTailCutInsideAPrivateKey(t *testing.T) {
+	b := []byte("lMcy5hbW9udGgFAKEcut\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQFAKEbody01234\n" +
+		"FAKEtail0123==\n" +
+		"-----END RSA PRIVATE KEY-----\n" +
+		"Error: the key could not be read\n")
+	got := errorTail(b, true)
+	for _, s := range []string{"FAKEbody01234", "FAKEtail0123", "FAKEcut"} {
+		if strings.Contains(got, s) {
+			t.Errorf("%q is in the tail:\n%s", s, got)
+		}
+	}
+	if !strings.HasSuffix(got, "\nError: the key could not be read") {
+		t.Errorf("the reason is not kept:\n%s", got)
+	}
+	if got := errorReason(b, true, 1); got != "Error: the key could not be read" {
+		t.Errorf("reason %q", got)
+	}
+}
