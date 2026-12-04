@@ -74,6 +74,14 @@ func TestHidesEachShape(t *testing.T) {
 			"FAKEfake0123456789", "load key: [hidden] (cut)"},
 		{"an encrypted private key cut before its end", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123ABCD\n\nMIIEpAIBAAKCAQEAFAKEfake0123456789 (cut)",
 			"FAKEfake0123456789", "[hidden] (cut)"},
+		// CodeRabbit on #229: a PGP armor header holds any text, so a block
+		// cut before its END is hidden past a Comment with punctuation.
+		{"a PGP private key cut before its end, a Comment with punctuation", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\nComment: <ops@example.com> (laptop)\n\nlQOYBFAKEfake0123456789abcdef (cut)",
+			"FAKEfake0123456789", "[hidden] (cut)"},
+		// CodeRabbit on #229: a cut block does not run into a later block's
+		// END line, so the error line between them stays.
+		{"a cut private key, then a later one's end", "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEfirst0123456789 (cut)\nError: the key could not be read\nMIIEvQIBADANBgkqhkiFAKEsecond0123\n-----END PRIVATE KEY-----",
+			"FAKEsecond0123", "\nError: the key could not be read\n"},
 		{"a private key whose start was cut", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789\nFAKEtail0123==\n-----END EC PRIVATE KEY-----\nError: could not load the key",
 			"FAKEtail0123", "[hidden]\nError: could not load the key"},
 	} {

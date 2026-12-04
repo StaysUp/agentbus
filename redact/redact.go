@@ -90,26 +90,40 @@ var (
 	// The word after Bearer or Basic: hidden unless it is an ordinary word
 	// (isWord) shorter than 16 letters, as in "Basic authentication".
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
-	// A PEM private key (PKCS #1 and #8, EC, DSA, OpenSSH, encrypted, PGP):
-	// its BEGIN line, its body and its END line, as one. Its lines may be
-	// broken by line breaks or by \n written in quoted text. Three ways, the
-	// first that fits: the whole block, whatever it holds; a block cut
-	// before its END (an error's bound), to the end of its body; and the end
-	// of a block whose start was cut (a tail of stderr), from its body's
-	// first whole line before the END. A certificate or a public key is no
-	// secret and is left alone. Searched only in a text that holds
-	// "PRIVATE KEY" (pemHas): its last way has no literal to start from.
-	pem = regexp.MustCompile(`(?s)-----BEGIN ` + pemLabel + `.*?-----END ` + pemLabel +
-		`|-----BEGIN ` + pemLabel + `(?:(?:\s|\\+[rnt])+[A-Za-z0-9+/=][A-Za-z0-9+/=,.:_-]*)*` +
-		`|(?:[A-Za-z0-9+/=]{16,}` + pemLineBreak + `)*(?:[A-Za-z0-9+/=]+` + pemLineBreak + `)?-----END ` + pemLabel)
+	// A PEM private key (PKCS #1 and #8, EC, DSA, OpenSSH, encrypted, PGP).
+	// Two ways, the first that fits:
+	//
+	// From its BEGIN line: its armor headers (Proc-Type, DEK-Info, PGP's
+	// Version and Comment), each to the end of its line whatever it holds;
+	// then its body, runs of base64 split by white space or by \n written in
+	// quoted text; then its END line, when it is there. A block cut before
+	// its END (an error's bound) is hidden to the end of its body. The body
+	// stops at anything base64 does not hold, so a line of error text after
+	// a cut block, and a later block's END line, are not taken into it
+	// (CodeRabbit on #229).
+	//
+	// The end of a block whose BEGIN was cut (a tail of stderr): from its
+	// body's first whole line before its END line. A body line may end in
+	// spaces or tabs (RFC 7468 allows them).
+	//
+	// A certificate or a public key is no secret and is left alone.
+	// Searched only in a text that holds "PRIVATE KEY" (pemHas): its second
+	// way has no literal to start from.
+	pem = regexp.MustCompile(`-----BEGIN ` + pemLabel +
+		`(?:` + pemSep + `[A-Za-z][A-Za-z0-9-]*:[ \t](?:[^\r\n\\]|\\[^rnt\\])*)*` +
+		`(?:` + pemSep + `[A-Za-z0-9+/=]+)*` +
+		`(?:` + pemSep + `-----END ` + pemLabel + `)?` +
+		`|(?:[A-Za-z0-9+/=]{16,}[ \t]*` + pemLineBreak + `)*(?:[A-Za-z0-9+/=]+[ \t]*` + pemLineBreak + `)?-----END ` + pemLabel)
 )
 
 // pemLabel is a PEM private key's label after BEGIN or END, its closing
 // dashes included: PRIVATE KEY, maybe after the words of its kind (RSA,
-// OPENSSH, ENCRYPTED), and BLOCK for PGP's. pemLineBreak breaks its body's
-// lines: a line break, or one written \n. pemHas is in every match of pem.
+// OPENSSH, ENCRYPTED), and BLOCK for PGP's. pemSep splits its body: white
+// space, or a line break written \n. pemLineBreak breaks its body's lines:
+// a line break, or one written \n. pemHas is in every match of pem.
 const (
 	pemLabel     = `(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----`
+	pemSep       = `(?:[ \t\r\n]|\\+[rnt])+`
 	pemLineBreak = `(?:\r?\n|(?:\\+r)?\\+n)`
 	pemHas       = "PRIVATE KEY"
 )

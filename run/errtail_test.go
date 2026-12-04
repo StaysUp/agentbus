@@ -218,4 +218,14 @@ func TestErrorTailCutInsideAPrivateKey(t *testing.T) {
 	if got := errorReason(b, true, 1); got != "Error: the key could not be read" {
 		t.Errorf("reason %q", got)
 	}
+	// CodeRabbit on #229: body lines may end in spaces or tabs (RFC 7468).
+	b = []byte("lMcy5hbW9udGgFAKEcut\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQFAKEbody01234 \t\n" +
+		"FAKEtail0123==  \n" +
+		"-----END RSA PRIVATE KEY-----\n" +
+		"Error: the key could not be read\n")
+	got = errorTail(b, true)
+	if strings.Contains(got, "FAKEbody01234") || strings.Contains(got, "FAKEtail0123") || !strings.HasSuffix(got, "\nError: the key could not be read") {
+		t.Errorf("body lines ending in white space:\n%s", got)
+	}
 }
