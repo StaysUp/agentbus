@@ -5,6 +5,20 @@ All notable changes to AgentBus. Full notes for each release are on the
 
 ## Unreleased
 
+### Upgrading and downgrading
+- **Downgrade boundary (to older builds that do not read `res.Updates`, such as `0.6.11` candidate `ab80ec5` and earlier):**
+  Unfinished Copy and Sandbox workspaces with in-turn updates now keep their update changeset roots
+  in `res.Updates` on turn job results. Starting an older binary against **any** data folder
+  (including a restored pre-upgrade backup) that still has unfinished in-turn updates older than
+  the 1-hour blob cleanup grace period causes its pre-fix sweep to delete those update blobs,
+  breaking Preview (`409`) and Apply even if you upgrade again afterward. Before starting an older
+  build, preview and **Apply** (or **Discard** / close) every unfinished Copy or Sandbox workspace
+  on the newer build first — or start the newer build against an offline `$AGENTBUS_HOME` backup
+  to apply that work before switching to the older binary. Restoring an offline `$AGENTBUS_HOME`
+  backup (`events.db*`, `jobs.db*`, `settings.db*`, and `blobs/` together, with no leftover `-wal`
+  or `-shm` files) restores pre-upgrade history and recently created work only while its blobs are
+  within the 1-hour grace window. See [Downgrading and backups](README.md#downgrading-and-backups).
+
 ## 0.6.11 (2026-12-04)
 
 ### Upgrading: log in to your tools

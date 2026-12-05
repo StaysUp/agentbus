@@ -232,6 +232,37 @@ upgrade them too: control refuses a runner on an older protocol.
 From before 0.6.11: Connect is gone. Log in to your tools on each machine that runs plan turns.
 See [CHANGELOG.md](CHANGELOG.md) for the switch.
 
+### Downgrading and backups
+
+In-place downgrades to older builds that do not read `res.Updates` (such as `0.6.11` candidate
+`ab80ec5` and earlier) are **not** safe while any unfinished Copy or Sandbox workspace holds
+in-turn updates. Those updates store their changeset roots in `res.Updates` on turn job results;
+an older binary ignores `res.Updates`, so once those blobs pass the 1-hour cleanup grace period
+(`SweepGrace`), starting the older binary against **any** data folder — including a restored
+pre-upgrade backup — causes its blob sweep to delete those update blobs, leaving Preview (`409`)
+and Apply broken even if you upgrade again afterward.
+
+**Before starting an older build**, preserve or apply all unfinished in-turn-update work using the
+newer build:
+
+1. **Apply or discard unfinished workspaces on the newer build first.** While the newer build is
+   running (or by starting the **newer** build against an offline backup rather than the older
+   build), open each unfinished Copy or Sandbox session in the cockpit, preview/review its changes,
+   and click **Apply** (or **Discard** / close the session; see
+   [Review, apply, discard](#review-apply-discard)).
+2. **Stop AgentBus** (`agentbus up`, `agentbus server`, and any runners) only after no unfinished
+   in-turn-update work remains.
+3. **If you also need to roll back data/state**, take an **offline** backup of `$AGENTBUS_HOME`
+   (by default `~/.local/share/agentbus`) before upgrading:
+   ```sh
+   cp -a "${AGENTBUS_HOME:-$HOME/.local/share/agentbus}" "${AGENTBUS_HOME:-$HOME/.local/share/agentbus}.bak"
+   ```
+   When restoring, stop AgentBus and replace `$AGENTBUS_HOME` in full (`events.db*`, `jobs.db*`,
+   `settings.db*`, and `blobs/` together, with no newer `-wal` or `-shm` files left behind). A
+   full-home backup only keeps unfinished in-turn-update work safe on the older binary while its
+   blobs are still inside the 1-hour grace window; for aged unfinished work, start the **newer**
+   build against the restored backup to apply or discard it before running the older binary.
+
 ## Known limits
 
 - **Windows** is not supported yet.

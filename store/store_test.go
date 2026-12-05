@@ -858,3 +858,35 @@ func TestOneRunEndedPerHold(t *testing.T) {
 		t.Fatalf("another session's hold of the same name: stored %v, %v", stored, err)
 	}
 }
+
+func TestPageKindsGlobalAndSessionScoped(t *testing.T) {
+	s := newStore(t)
+	now := time.Now().UTC()
+	for _, e := range []event.Event{
+		{ID: "evt_1", Kind: event.TurnStarted, Session: "s1", Turn: "t1", Time: now},
+		{ID: "evt_2", Kind: event.WorkspaceUpdated, Session: "s1", Turn: "t1", Time: now},
+		{ID: "evt_3", Kind: event.ContextAdded, Session: "s2", Turn: "t2", Time: now},
+		{ID: "evt_4", Kind: event.WorkspaceUpdated, Session: "s2", Turn: "t2", Time: now},
+		{ID: "evt_5", Kind: event.EventsDropped, Time: now, AllSessions: true},
+	} {
+		if _, stored, err := s.Append(e); err != nil || !stored {
+			t.Fatalf("append %s: stored=%v err=%v", e.ID, stored, err)
+		}
+	}
+
+	// Global kind filter across all sessions, paginated.
+	p1, more, err := s.Page(0, Filter{Kinds: []string{string(event.WorkspaceUpdated)}}, 1, PageBytes)
+	if err != nil || !more || len(p1) != 1 || p1[0].Kind != event.WorkspaceUpdated || p1[0].Seq != 2 {
+		t.Fatalf("global page 1: recs=%+v more=%v err=%v", p1, more, err)
+	}
+	p2, more, err := s.Page(p1[0].Seq, Filter{Kinds: []string{string(event.WorkspaceUpdated)}}, 10, PageBytes)
+	if err != nil || more || len(p2) != 1 || p2[0].Kind != event.WorkspaceUpdated || p2[0].Seq != 4 {
+		t.Fatalf("global page 2: recs=%+v more=%v err=%v", p2, more, err)
+	}
+
+	// Session-scoped Only + Kinds behavior remains unchanged.
+	scoped, more, err := s.Page(0, Filter{Session: "s1", Only: true, Kinds: []string{string(event.WorkspaceUpdated)}}, 10, PageBytes)
+	if err != nil || more || len(scoped) != 1 || scoped[0].Seq != 2 {
+		t.Fatalf("session-scoped page: recs=%+v more=%v err=%v", scoped, more, err)
+	}
+}

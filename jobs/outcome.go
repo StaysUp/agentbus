@@ -238,6 +238,9 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		// The updates the turn's agent made while it ran come first: each
 		// moves the folder's baseline to the folder as it read it, so the
 		// turn's changes after are applied against that (turnupdate.go).
+		// Only From and To stay on the job result so BlobRoots keeps their
+		// changesets until the workspace closes.
+		var keptUpdates []queue.UpdateResult
 		for i, u := range res.Updates {
 			if !u.Clean() {
 				continue
@@ -254,8 +257,9 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			if _, err := rec.AppendOnce(e); err != nil {
 				return nil, err
 			}
+			keptUpdates = append(keptUpdates, queue.UpdateResult{From: u.From, To: u.To})
 		}
-		res.Updates = nil
+		res.Updates = keptUpdates
 		// The changeset and checkpoint go on the event, apart from the file
 		// list: a finish without a list records no list, not an empty one.
 		cp := res.Checkpoint
