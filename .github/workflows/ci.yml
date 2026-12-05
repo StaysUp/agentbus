@@ -13,8 +13,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Whether the change needs the tests (#195). A pull request that changes only
+  # Markdown no test reads (tools/gatetest says which) skips them; the jobs
+  # below still run, so their checks report. A push to main, and the gate a
+  # release runs (workflow_call from a tag push), always runs everything.
+  scope:
+    name: What the change touches
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.scope.outputs.tests }}
+    steps:
+      # actions/checkout v7.0.1. Two commits: on a pull request HEAD is the
+      # change merged into its base, and HEAD^1 is that base.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      # actions/setup-go v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: The files the tests read
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            git diff --name-only HEAD^1 HEAD | go run ./tools/gatetest changed >>"$GITHUB_OUTPUT"
+          else
+            echo "tests=true" >>"$GITHUB_OUTPUT"
+          fi
+
   test:
     name: CI (${{ matrix.os }})
+    needs: scope
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -34,9 +69,29 @@ jobs:
 
       # The gate from AGENTS.md: gofmt on tracked files only (so a local
       # _references/ folder never counts), go vet with and without the
-      # integration tag, every test with -race, and the build.
+      # integration tag, every test with -race, and the build. It writes the
+      # slowest tests, and any failed or still running at a timeout, to the
+      # job summary.
       - name: make gate
+        if: needs.scope.outputs.tests != 'false'
+        env:
+          GATE_JSON: ${{ runner.temp }}/gate-tests.json
         run: make gate
+
+      - name: No file the tests read changed
+        if: needs.scope.outputs.tests == 'false'
+        run: echo "Only Markdown no test reads changed, so the gate's tests did not run here. main runs them."
+
+      # Every test event (go test -json), for a closer look at a slow or
+      # failed run. actions/upload-artifact v7.0.2.
+      - name: Keep the test events
+        if: ${{ !cancelled() && needs.scope.outputs.tests != 'false' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: gate-tests-${{ matrix.os }}
+          path: ${{ runner.temp }}/gate-tests.json
+          if-no-files-found: ignore
+          retention-days: 14
 
   # Ubuntu 24.04 refuses user namespaces with capabilities to a program
   # without an AppArmor profile, so the gate above skips the network-jail
@@ -46,6 +101,8 @@ jobs:
   # AGENTBUS_TEST_WALL=required, so a skip fails.
   apparmor:
     name: Network jail under AppArmor (ubuntu-24.04)
+    needs: scope
+    if: needs.scope.outputs.tests != 'false'
     runs-on: ubuntu-24.04
     steps:
       # actions/checkout v7.0.1

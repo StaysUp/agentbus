@@ -42,7 +42,10 @@ Tests that start a child process or wait on real time (timeouts, sleeps, streams
 `//go:build integration` and run only in `make gate`. Put a new test of that kind in a
 `*_integration_test.go` file. Helpers both kinds use stay in untagged files.
 
-CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
+CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`. A pull
+request that changes only Markdown no test reads skips the gate's tests (`tools/gatetest`, which
+says which files those are); `main` always runs them. A new test that reads a Markdown file adds it
+there.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.
