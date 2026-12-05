@@ -64,6 +64,12 @@ package replay
 // out (staleThinking). The next turn is built from the request as it was
 // sent, so what is out stays out, and a turn that takes no step changes
 // nothing and keeps the thinking the model made after the last one.
+//
+// The same holds inside a turn. The thinking the model made after a request
+// of the turn follows the history that request sent, so a later request of
+// the turn that sends another history (a tool offered again or no longer, or
+// another model) leaves out the thinking the turn has made, and what it makes
+// after (sentHistory).
 
 import (
 	"bytes"
@@ -72,6 +78,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/body"
@@ -327,6 +334,36 @@ func staleThinking(f format, seen, msgs []json.RawMessage) []json.RawMessage {
 		out[i] = m
 	}
 	return out
+}
+
+// sentHistory is what a turn's requests send of the history, to tell when one
+// sends another than the first. The model made the turn's own replies after the
+// history the first request sent, and its thinking is checked against that: a
+// request with another history has it after a prefix that is gone.
+type sentHistory struct {
+	mu      sync.Mutex
+	first   []json.RawMessage
+	known   bool
+	changed bool
+}
+
+// differs notes hist as the history of a request of the turn and says whether
+// the turn's own thinking must be left out of it: this request or an earlier
+// one sent a history other than the first request's. Once it is out it stays
+// out, since each block is checked against the one before it ("Once a block
+// is out, keep it out", change-tools-or-instructions, read 2026-12-05). A
+// block the model made after the changed history would stay valid; it goes
+// too, the API allows leaving out all of them.
+func (s *sentHistory) differs(hist []json.RawMessage) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case !s.known:
+		s.first, s.known = hist, true
+	case len(hist) != len(s.first) || changedFrom(s.first, hist) < len(hist):
+		s.changed = true
+	}
+	return s.changed
 }
 
 // segments finds each turn of from's history by its person's message, newest
