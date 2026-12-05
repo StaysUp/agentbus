@@ -36,6 +36,7 @@ const (
 	updateNoTurn    = "your turn is not running, so there is nothing to update"
 	updateNoCopy    = "your turn works in the person's own folder, so there is nothing to update"
 	updateNoBase    = "the folder's last applied state cannot be found, so nothing can be updated"
+	updatePending   = "an earlier turn was applied while your last update ran, so the folder can be taken in again only after the person applies this workspace's changes"
 )
 
 func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
@@ -53,6 +54,8 @@ func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, updateNoTurn)
 	case errors.Is(err, queue.ErrNoCopy):
 		writeError(w, http.StatusConflict, updateNoCopy)
+	case errors.Is(err, queue.ErrBaselinePending):
+		writeError(w, http.StatusConflict, updatePending)
 	case errors.Is(err, queue.ErrNotApplicable):
 		writeError(w, http.StatusConflict, updateNoBase)
 	case err != nil:
@@ -78,7 +81,7 @@ var updateRoutes = []route{
 		replies: []reply{ok(202, UpdateAsked{}, "The ask is recorded."),
 			fail(403, "Not an agent's turn token."),
 			fail(404, "This service keeps no queue."),
-			fail(409, "The turn is not running, works in the person's own folder, or its folder's last applied state cannot be found: error says which."),
+			fail(409, "The turn is not running, works in the person's own folder, or its folder's last applied state cannot be found: error says which. The last, with a different error, also holds after an earlier turn was applied while a turn's own update ran, until the next apply."),
 			storeFailed},
 		serve: plain((*API).askUpdate)},
 }

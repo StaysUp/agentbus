@@ -5,9 +5,16 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/ids"
 )
+
+// ErrBaselinePending: no checkpoint of the copy holds the person's folder yet.
+// A turn's own update read it, and an earlier turn was applied while that turn
+// ran, so the folder is what the update read with that apply's files on top
+// (applied.UpdateInForce.Over). It is known, and the next apply makes it a
+// checkpoint again; a merge before then would take the apply for the person's
+// change. Nothing was queued.
+var ErrBaselinePending = errors.New("queue: the folder's state waits for the next apply")
 
 // ErrTurnBusy: a merge was asked for while a turn of the workspace runs or
 // waits. Nothing was queued.
@@ -66,7 +73,10 @@ func (q *Queue) Update(team string, ws ids.WorkspaceID, machine string, by *By, 
 	if rec.ClosedAt != nil {
 		return Job{}, false, ErrSessionClosed
 	}
-	base := folderBaseCheckpoint(rec)
+	base, known := rec.FolderBaseline()
+	if !known {
+		return Job{}, false, ErrBaselinePending
+	}
 	if base == "" && rec.Mark >= 0 {
 		// Something was applied (or a prior update ran) but its checkpoint could
 		// not be found; refuse rather than merge from the copy's base and lose the
@@ -126,8 +136,8 @@ func (q *Queue) updateBaseNow(j Job) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	base := folderBaseCheckpoint(rec)
-	if (base == "" && rec.Mark >= 0) || base == j.Spec.Restore {
+	base, known := rec.FolderBaseline()
+	if !known || (base == "" && rec.Mark >= 0) || base == j.Spec.Restore {
 		return j, nil
 	}
 	j.Spec.Restore = base
@@ -139,21 +149,6 @@ func (q *Queue) updateBaseNow(j Job) (Job, error) {
 		return j, fmt.Errorf("queue: update base: %w", err)
 	}
 	return j, nil
-}
-
-// folderBaseCheckpoint is the copy checkpoint whose content the person's folder
-// currently holds -- the merge base for an update. An unapplied clean update
-// governs it (its theirs, the folder as the update imported it); else the
-// latest successful apply's target; else "" (the copy's base, nothing
-// applied). All of it is the record's (applied.State).
-func folderBaseCheckpoint(rec applied.State) string {
-	if rec.Update != nil {
-		return rec.Update.TheirsCheckpoint
-	}
-	if !rec.Applied {
-		return ""
-	}
-	return rec.CheckpointOf(rec.AppliedTo)
 }
 
 // UpdateFolds are the head turn and the folded turns of an update finishing now:

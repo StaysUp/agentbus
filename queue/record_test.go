@@ -70,11 +70,20 @@ func recordOutcomes(t *testing.T, q *Queue, st *store.Store, ws ids.WorkspaceID)
 				t.Fatal(err)
 			}
 			// The updates its agent made while it ran come first, as
-			// jobs.keepOutcomes writes them.
+			// jobs.keepOutcomes writes them, each with where the record's
+			// baseline stood when the turn first asked, as the finisher fills it.
+			asked, wasAsked, err := q.AskedBase(DefaultTeam, j.Turn)
+			if err != nil {
+				t.Fatal(err)
+			}
 			for i, u := range r.Updates {
+				u.AskedBase = nil
+				if wasAsked {
+					u.AskedBase = &asked
+				}
 				if _, err := st.AppendOnce(event.Event{ID: "evt_wu_" + j.ID + "_" + strconv.Itoa(i), Kind: event.WorkspaceUpdated, Time: now,
 					Workspace: string(ws), Session: j.Session, Turn: j.Turn, Updated: &event.Updated{Result: "updated", From: u.From, To: u.To,
-						FoldedTurns: u.Folded, TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
+						FoldedTurns: u.Folded, AskedBase: u.AskedBase, TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
 						Unresolved: u.Unresolved, Left: u.Left}}); err != nil {
 					t.Fatal(err)
 				}

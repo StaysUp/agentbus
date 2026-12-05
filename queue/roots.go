@@ -97,12 +97,20 @@ func (out *BlobRoots) addJobs(rows *sql.Rows) error {
 		var sp Spec
 		if json.Unmarshal([]byte(spec), &sp) == nil {
 			out.Changesets = appendSet(out.Changesets, sp.ApplyFrom, sp.ApplyTo)
+			for _, w := range sp.ApplyOver {
+				out.Changesets = appendSet(out.Changesets, w.From, w.To)
+			}
 		}
 		if result == nil {
 			continue
 		}
 		res, _ := ReadResult(json.RawMessage(*result))
 		out.Changesets = appendSet(out.Changesets, res.Changeset)
+		for _, u := range res.Updates {
+			// The same for each update a turn's agent made while it ran: the
+			// record holds them, and a later apply names them (jobs.keptUpdates).
+			out.Changesets = appendSet(out.Changesets, u.From, u.To)
+		}
 		if u := res.Update; u != nil {
 			// An update's folder baseline (from) and merge (to) changesets are
 			// named by a later apply, which may come after the retention grace

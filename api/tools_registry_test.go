@@ -370,7 +370,7 @@ func TestUpdateFilesStatesItsLimits(t *testing.T) {
 // never says the word.
 func TestUpdateFilesNeverSaysGit(t *testing.T) {
 	texts := map[string]string{"description": updateFilesApp().Description, "answer": updateAskedText,
-		"refusals": updateOnlyTurns + updateNoTurn + updateNoCopy + updateNoBase}
+		"refusals": updateOnlyTurns + updateNoTurn + updateNoCopy + updateNoBase + updatePending}
 	for _, r := range updateRoutes {
 		texts["route "+r.op] = r.summary + " " + r.doc
 	}

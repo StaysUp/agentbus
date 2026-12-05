@@ -503,7 +503,7 @@ func TestApplyRefusesWhatATurnsUpdateLeft(t *testing.T) {
 			u := res.Updates[0]
 			c := &connector.Connector{Folders: w.reg, Store: w.store}
 			places := []workspace.Place{{Ref: w.spec.FolderRef}}
-			_, err := c.ApplyPlaces(context.Background(), places, u.From, res.Changeset, true, u.Left...)
+			_, err := c.ApplyPlaces(context.Background(), places, u.From, nil, res.Changeset, true, u.Left...)
 			var cf *connector.Conflict
 			if resolved {
 				if err != nil {

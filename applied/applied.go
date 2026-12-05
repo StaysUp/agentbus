@@ -91,11 +91,19 @@ type AppliableTurn struct {
 // apply up to HeadTurn writes To. TheirsCheckpoint and MergedCheckpoint are the
 // copy's checkpoints of From and To.
 type UpdateInForce struct {
-	From             string `json:"from" doc:"The folder as the update read it: the next apply's baseline."`
-	To               string `json:"to" doc:"The merge: what an apply up to head_turn writes."`
-	HeadTurn         string `json:"head_turn,omitempty" doc:"The latest unapplied turn when the update ran."`
-	TheirsCheckpoint string `json:"theirs_checkpoint,omitempty" doc:"The copy's checkpoint of from."`
-	MergedCheckpoint string `json:"merged_checkpoint,omitempty" doc:"The copy's checkpoint of to."`
+	From             string  `json:"from" doc:"The folder as the update read it: the next apply's baseline, with the writes in over on top of it."`
+	To               string  `json:"to" doc:"The merge: what an apply up to head_turn writes."`
+	HeadTurn         string  `json:"head_turn,omitempty" doc:"The latest unapplied turn when the update ran."`
+	TheirsCheckpoint string  `json:"theirs_checkpoint,omitempty" doc:"The copy's checkpoint of from. Absent while over is set: no checkpoint holds the folder as it is."`
+	MergedCheckpoint string  `json:"merged_checkpoint,omitempty" doc:"The copy's checkpoint of to."`
+	Over             []Write `json:"over,omitempty" doc:"The applies that wrote the folder after the update read it, oldest first: a turn's update is recorded when the turn ends, so an apply made while it ran comes before it in the record. The folder holds from with each of these writes on top, which is the baseline of the next apply."`
+}
+
+// Write is one successful apply's write into the folder: it went from the
+// changeset From to the changeset To.
+type Write struct {
+	From string `json:"from,omitempty" doc:"The changeset the apply went from; absent for the copy's base."`
+	To   string `json:"to" doc:"The changeset the apply wrote."`
 }
 
 // ID is the update's own name, one per merge: its merged checkpoint, else,
@@ -165,6 +173,7 @@ type Fold struct {
 	s       State
 	turns   []AppliableTurn
 	applied []string // the turns successful applies went up to
+	writes  []Write  // every successful apply's write, oldest first
 	gone    map[string]bool
 }
 
@@ -205,13 +214,65 @@ func (f *Fold) Closed(when time.Time) {
 	f.s.ClosedAt = &when
 }
 
-// Applied is an apply up to turn that ended: ok when it wrote the folder, up
-// to changeset to. Any apply ends a discard's standing; only a successful one
-// moves the folder. A successful one resolves what it was planned against
+// over is u with the apply write on top of what the folder holds.
+func (u UpdateInForce) over(w Write) *UpdateInForce {
+	u.Over = append(slices.Clone(u.Over), w)
+	u.TheirsCheckpoint = ""
+	return &u
+}
+
+// FolderBaseline is the copy checkpoint whose content the person's folder
+// holds now -- the merge base for an update. An unapplied clean update governs
+// it (its theirs, the folder as the update read it); else the latest successful
+// apply's target; else "" (the copy's base, nothing applied). known is false
+// when no checkpoint holds the folder: an update's folder with the writes of
+// applies made while its turn ran on top (UpdateInForce.Over). A merge from any
+// checkpoint would then take the session's own applied work for the person's
+// change, so a caller that needs a checkpoint refuses until the next apply.
+func (s State) FolderBaseline() (cp string, known bool) {
+	if u := s.Update; u != nil {
+		return u.TheirsCheckpoint, len(u.Over) == 0
+	}
+	if !s.Applied {
+		return "", true
+	}
+	return s.CheckpointOf(s.AppliedTo), true
+}
+
+// writesSince are the writes of the applies made after the update being
+// folded read the folder. A turn's update is recorded when the turn ends, but
+// it merged the folder when its agent asked; asked is the baseline the record
+// held when the turn first asked (queue.UpdateResult.AskedBase), nil on an
+// update that has none. An apply made in between sits before the update in the
+// record, though the folder holds its files on top of what the update read.
+// Layering all of them is safe: a file one wrote that the update read
+// as the apply left it is the same, and one the person changed since is
+// refused or left alone, never written over.
+func (f *Fold) writesSince(asked *string) []Write {
+	if asked == nil {
+		return nil
+	}
+	if cp, known := f.s.FolderBaseline(); known && cp == *asked {
+		return nil // no apply moved the baseline since
+	}
+	// The first apply made from the baseline the turn asked at. None names
+	// it when the record cannot say (a snapshot stands for what came before
+	// it): then every apply the fold has seen may be after the update.
+	for i, w := range f.writes {
+		if f.s.CheckpointOf(w.From) == *asked {
+			return slices.Clone(f.writes[i:])
+		}
+	}
+	return slices.Clone(f.writes)
+}
+
+// Applied is an apply up to turn that ended: ok when it wrote the folder, from
+// the changeset from up to changeset to. Any apply ends a discard's standing;
+// only a successful one moves the folder. A successful one resolves what it was planned against
 // (against) and nothing else: an update recorded after the plan, by a turn
 // that ran meanwhile, stays in force with its markers and the paths it left.
 // A nil against is an apply recorded before 0.6.10, which resolved all.
-func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
+func (f *Fold) Applied(turn, from, to string, ok bool, against *Against) {
 	f.init()
 	f.s.DiscardedAt = nil
 	if !ok {
@@ -219,6 +280,7 @@ func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 	}
 	f.s.AppliedTurn, f.s.AppliedTo, f.s.Applied = turn, to, true
 	f.applied = append(f.applied, turn)
+	f.writes = append(f.writes, Write{From: from, To: to})
 	if against == nil {
 		f.s.Update, f.s.Left = nil, nil
 		f.markers(nil)
@@ -226,6 +288,11 @@ func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 	}
 	if f.s.Update != nil && f.s.Update.ID() == against.Update {
 		f.s.Update = nil
+	} else if f.s.Update != nil {
+		// An update recorded after this apply was planned, by a turn that
+		// ran meanwhile: the apply wrote the folder on top of what the
+		// update read, whichever came first.
+		f.s.Update = f.s.Update.over(Write{From: from, To: to})
 	}
 	var marked []string
 	for _, u := range f.s.markedBy {
@@ -264,15 +331,20 @@ func (f *Fold) markers(by []string) {
 // left conflict markers when markers, and left the paths left as they were
 // (a running turn's update). A path a later update left again holds what
 // that one left. A conflicting update changed nothing and is not given.
-func (f *Fold) Updated(u UpdateInForce, folded []string, markers bool, left []LeftFile) {
+func (f *Fold) Updated(u UpdateInForce, asked *string, folded []string, markers bool, left []LeftFile) {
 	f.init()
 	for _, t := range folded {
 		f.gone[t] = true
 	}
+	u.Over = f.writesSince(asked)
+	theirs := u.TheirsCheckpoint
+	if len(u.Over) > 0 {
+		u.TheirsCheckpoint = ""
+	}
 	f.s.Update = &u
 	f.s.mergeCheckpoint[u.To] = u.MergedCheckpoint
 	if u.From != u.To {
-		f.s.mergeCheckpoint[u.From] = u.TheirsCheckpoint
+		f.s.mergeCheckpoint[u.From] = theirs
 	}
 	if markers {
 		f.markers(append(slices.Clone(f.s.markedBy), u.ID()))
@@ -355,6 +427,13 @@ func (f *Fold) Restore(sn AppliedSnapshot) {
 		f.applied = []string{sn.Turns[sn.Mark].Turn}
 	}
 	f.s.AppliedTurn, f.s.AppliedTo, f.s.Applied = sn.AppliedTurn, sn.AppliedTo, sn.Applied
+	if sn.Applied && sn.AppliedTo != "" {
+		// The snapshot keeps no list of applies. What it stands for is what the
+		// folder holds, which is the latest apply's target, so that is the one
+		// write it gives back: from the copy's base, a superset of every earlier
+		// one (writesSince).
+		f.writes = []Write{{To: sn.AppliedTo}}
+	}
 	f.s.Update, f.s.DiscardedAt = sn.Update, sn.DiscardedAt
 	switch {
 	case len(sn.MarkedBy) > 0:

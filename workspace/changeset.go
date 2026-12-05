@@ -87,6 +87,55 @@ func Between(from, to *Changeset) ([]Step, error) {
 	return out, nil
 }
 
+// Overlay is base with every file that going from from to to changes held as
+// to holds it: the changeset of a folder that base describes, after an apply
+// went from from to to into it. A nil base or from is the copy's base; to is
+// never nil (ErrNotComparable). All of them must be of the same copy. The writes are an apply's steps
+// (Between), so a file the apply left alone stays as base has it. A file
+// that ends as the copy's base had it is not listed, as a checkpoint's
+// changeset never lists one. Only base's Space, Snapshot and BaseTaken
+// carry over (to's when base is nil); Checkpoint is empty, for no
+// checkpoint holds the folder as it is now.
+func Overlay(base, from, to *Changeset) (*Changeset, error) {
+	steps, err := Between(from, to)
+	if err != nil {
+		return nil, err
+	}
+	if base != nil && to != nil && base.Space != to.Space {
+		return nil, ErrNotComparable
+	}
+	// What the copy's base held at each path a changeset names, which every
+	// changeset of the copy agrees on.
+	baseOf := map[string]*File{}
+	for _, cs := range []*Changeset{to, from, base} {
+		if cs == nil {
+			continue
+		}
+		for _, f := range cs.Files {
+			baseOf[f.Path] = f.Base
+		}
+	}
+	held := map[string]FileChange{}
+	out := &Changeset{Space: to.Space, Snapshot: to.Snapshot, BaseTaken: to.BaseTaken,
+		Truncated: to.Truncated || (from != nil && from.Truncated) || (base != nil && base.Truncated)}
+	if base != nil {
+		out.Space, out.Snapshot, out.BaseTaken = base.Space, base.Snapshot, base.BaseTaken
+		for _, f := range base.Files {
+			held[f.Path] = f
+		}
+	}
+	for _, st := range steps {
+		held[st.Path] = FileChange{Path: st.Path, Base: baseOf[st.Path], Now: st.To}
+	}
+	for _, f := range held {
+		if !SameFile(f.Base, f.Now) {
+			out.Files = append(out.Files, f)
+		}
+	}
+	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
+	return out, nil
+}
+
 // SameFile says a and b are the same file state: both absent, or the same
 // content and mode, as a checkpoint diff compares them.
 func SameFile(a, b *File) bool {

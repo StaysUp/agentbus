@@ -643,6 +643,9 @@ func (a *API) updateWorkspace(w http.ResponseWriter, r *http.Request, id string)
 	case errors.Is(err, queue.ErrSessionClosed):
 		writeError(w, http.StatusBadRequest, "this workspace is closed, so its copy cannot be updated")
 		return
+	case errors.Is(err, queue.ErrBaselinePending):
+		writeJSON(w, http.StatusConflict, UpdateState{State: "failed", Error: "an earlier turn was applied while a turn's own update ran: apply this workspace's changes first, then update"})
+		return
 	case errors.Is(err, queue.ErrNotApplicable):
 		writeError(w, http.StatusBadRequest, "this workspace's copy cannot be updated from its folder")
 		return

@@ -427,6 +427,11 @@ type Spec struct {
 	// of it was applied before.
 	ApplyFrom string `json:"apply_from,omitempty"`
 	ApplyTo   string `json:"apply_to,omitempty"`
+	// ApplyOver, for an apply or preview job: the writes of applies made
+	// into the folder after the update ApplyFrom names read it, oldest first
+	// (applied.UpdateInForce.Over). The folder holds ApplyFrom with each on
+	// top, and the folder side compares the changes against that.
+	ApplyOver []Write `json:"apply_over,omitempty"`
 	// Restore, for a discard job: the checkpoint the runner resets the copy to
 	// (the last applied turn's end checkpoint). Empty means the copy's base --
 	// the folder as it was first copied, when no turn was applied.

@@ -313,13 +313,14 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 	// head turn writes the merge (to) rather than that turn's own changeset.
 	from := rec.AppliedTo
 	to := rec.Turns[at].Changeset
+	var over []Write
 	if upd := rec.Update; upd != nil {
-		from = upd.From
+		from, over = upd.From, upd.Over
 		if turn == upd.HeadTurn {
 			to = upd.To
 		}
 	}
-	plan.spec = Spec{Session: ids.SessionID(j.Session), Workspace: j.Spec.Workspace, FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, ApplyFrom: from, ApplyTo: to, CheckMarkers: rec.Markers, CheckLeft: rec.Left}
+	plan.spec = Spec{Session: ids.SessionID(j.Session), Workspace: j.Spec.Workspace, FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, ApplyFrom: from, ApplyOver: over, ApplyTo: to, CheckMarkers: rec.Markers, CheckLeft: rec.Left}
 	against := rec.Against()
 	plan.spec.Against = &against
 	carried := make([]string, 0, at-rec.Mark)

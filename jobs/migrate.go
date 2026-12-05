@@ -199,7 +199,7 @@ func replay(jobs []queue.Job) applied.State {
 			f.Changed(j.Turn, res.Changeset, cp)
 		case queue.KindApply:
 			if j.Attempt != "" && j.Links.AppliesTurn != "" { // one that never ran has no outcome
-				f.Applied(j.Links.AppliesTurn, j.Spec.ApplyTo, j.State == queue.Finished, j.Spec.Against)
+				f.Applied(j.Links.AppliesTurn, j.Spec.ApplyFrom, j.Spec.ApplyTo, j.State == queue.Finished, j.Spec.Against)
 			}
 		case queue.KindDiscard:
 			if j.State == queue.Finished && j.Ended != nil {
@@ -213,7 +213,7 @@ func replay(jobs []queue.Job) applied.State {
 			if j.State == queue.Finished && res.Update.Clean() {
 				f.Updated(applied.UpdateInForce{From: res.Update.From, To: res.Update.To, HeadTurn: j.Links.AppliesTurn,
 					TheirsCheckpoint: res.Update.TheirsCheckpoint, MergedCheckpoint: res.Update.MergedCheckpoint},
-					j.Links.AppliesTurns, len(res.Update.Unresolved) > 0, res.Update.Left)
+					nil, j.Links.AppliesTurns, len(res.Update.Unresolved) > 0, res.Update.Left)
 			}
 		}
 	}

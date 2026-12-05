@@ -31,12 +31,12 @@ func TestApplyPlaces(t *testing.T) {
 
 	// The person changed b.txt: the apply is refused in both folders.
 	write(t, two, map[string]string{"b.txt": "mine\n"})
-	p, err := c.PreviewPlaces(context.Background(), places, "", h, false)
+	p, err := c.PreviewPlaces(context.Background(), places, "", nil, h, false)
 	if err != nil || len(p.Files) != 3 || p.Files[0].Path != "one/a.txt" || p.Files[2].Path != "two/sub/n.txt" ||
 		len(p.Conflicts) != 1 || p.Conflicts[0].Path != "two/b.txt" || p.Count != 3 {
 		t.Fatalf("preview: %+v %v", p, err)
 	}
-	_, err = c.ApplyPlaces(context.Background(), places, "", h, false)
+	_, err = c.ApplyPlaces(context.Background(), places, "", nil, h, false)
 	var cf *Conflict
 	if !errors.As(err, &cf) || len(cf.Files) != 1 || cf.Files[0].Path != "two/b.txt" {
 		t.Fatalf("apply over a change in one folder: %v", err)
@@ -47,7 +47,7 @@ func TestApplyPlaces(t *testing.T) {
 
 	// Undone: both folders get their part.
 	write(t, two, map[string]string{"b.txt": "b\n"})
-	got, err := c.ApplyPlaces(context.Background(), places, "", h, false)
+	got, err := c.ApplyPlaces(context.Background(), places, "", nil, h, false)
 	if err != nil || len(got.Files) != 3 || got.Files[0] != "one/a.txt" || got.Files[1] != "two/b.txt" {
 		t.Fatalf("apply: %+v %v", got, err)
 	}
@@ -76,11 +76,11 @@ func TestApplyPlacesBeside(t *testing.T) {
 		{Path: "notes.md", Now: fileOf("n\n", 0o644)},
 		{Path: "one/a.txt", Base: fileOf("a\n", 0o644), Now: fileOf("A\n", 0o644)},
 	}}, map[string]string{"a": "A\n", "n": "n\n"})
-	p, err := c.PreviewPlaces(context.Background(), places, "", h, false)
+	p, err := c.PreviewPlaces(context.Background(), places, "", nil, h, false)
 	if err != nil || len(p.Conflicts) != 1 || p.Conflicts[0].Path != "notes.md" || p.Conflicts[0].Why != WhyBeside || p.Count != 2 {
 		t.Fatalf("preview: %+v %v", p, err)
 	}
-	_, err = c.ApplyPlaces(context.Background(), places, "", h, false)
+	_, err = c.ApplyPlaces(context.Background(), places, "", nil, h, false)
 	var cf *Conflict
 	if !errors.As(err, &cf) || len(cf.Files) != 1 || cf.Files[0].Path != "notes.md" {
 		t.Fatalf("apply with a file beside the folders: %v", err)
@@ -107,7 +107,7 @@ func TestApplyPlacesMarkers(t *testing.T) {
 		{Path: "one/a.txt", Base: fileOf("a\n", 0o644), Now: fileOf("A\n", 0o644)},
 		{Path: "two/b.txt", Base: fileOf("b\n", 0o644), Now: fileOf(marked, 0o644)},
 	}}, map[string]string{"a": "A\n", "m": marked})
-	_, err = c.ApplyPlaces(context.Background(), places, "", h, true)
+	_, err = c.ApplyPlaces(context.Background(), places, "", nil, h, true)
 	var cf *Conflict
 	if !errors.As(err, &cf) || len(cf.Files) != 1 || cf.Files[0].Path != "two/b.txt" || cf.Files[0].Why != WhyMarkers {
 		t.Fatalf("apply of a marked file: %v", err)

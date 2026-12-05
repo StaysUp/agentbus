@@ -815,6 +815,7 @@ type Updated struct {
 	// from and to: the merge base of the next update, and the reset point of a
 	// discard after the merge is applied.
 	TheirsCheckpoint string             `json:"theirs_checkpoint,omitempty" doc:"On a clean update: the copy's checkpoint of the folder as it was read (from)."`
+	AskedBase        *string            `json:"asked_base,omitempty" doc:"On an update a running turn's agent asked for: the checkpoint the folder's baseline held in the record when the turn first asked (empty: the copy's base). An apply made after that, while the turn ran, wrote the folder on top of what the update read; the record places it from this. Absent on an update recorded without it."`
 	MergedCheckpoint string             `json:"merged_checkpoint,omitempty" doc:"On a clean update: the copy's checkpoint of the merge (to)."`
 	By               *By                `json:"by,omitempty" doc:"Who asked for the update, by the kind of token it came with. Never the token itself."`
 	Conflicts        []string           `json:"conflicts,omitempty" doc:"On a conflict: the folder-relative files that conflicted, sorted. Nothing changed; the agent can be asked to resolve them in a turn."`

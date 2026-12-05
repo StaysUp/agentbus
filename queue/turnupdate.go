@@ -74,7 +74,10 @@ func (q *Queue) AskUpdate(team, turn string) error {
 	if err != nil {
 		return err
 	}
-	base := folderBaseCheckpoint(rec)
+	base, known := rec.FolderBaseline()
+	if !known {
+		return ErrBaselinePending
+	}
 	if base == "" && rec.Mark >= 0 {
 		return ErrNotApplicable
 	}
@@ -99,6 +102,21 @@ func attemptUpdate(tx *sql.Tx, j Job) (*UpdateAsk, error) {
 		return nil, fmt.Errorf("queue: read update asks: %w", err)
 	}
 	return &u, nil
+}
+
+// AskedBase is the baseline checkpoint the record held when turn of team first
+// asked for an update, "" for the copy's base; ok is false when it made no ask.
+// A turn's update is recorded when it ends, and this tells the record which
+// applies came after the update merged the folder (applied.Fold.Updated).
+func (q *Queue) AskedBase(team, turn string) (base string, ok bool, err error) {
+	err = q.db.QueryRow(`SELECT base FROM update_asks WHERE team = ? AND turn = ?`, team, turn).Scan(&base)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("queue: read update ask base: %w", err)
+	}
+	return base, true, nil
 }
 
 // AttemptUpdate is the asks of the current attempt's turn (attemptUpdate),

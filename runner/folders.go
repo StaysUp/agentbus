@@ -29,7 +29,8 @@ import (
 // Its errors are in fixed wording for the person: they name no path.
 type FolderSide interface {
 	// ApplyJob makes each folder of places as its part of the changeset blob
-	// to holds it, from as the changeset from holds it ("": the copy's base).
+	// to holds it, from as the changeset from holds it ("": the copy's base),
+	// with the writes in over on top of it (queue.Spec.ApplyOver).
 	// conflicts, when not empty, refused it in every folder: nothing was
 	// written. partial: not every file could be put in place, and files are
 	// those that were. Paths are the changesets' own. checkMarkers: a merge
@@ -37,11 +38,11 @@ type FolderSide interface {
 	// write that still holds them is a conflict, never written. left: the
 	// paths an update left as they were (queue.Spec.CheckLeft); a file to
 	// write or remove that the copy still holds so is a conflict too.
-	ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error)
+	ApplyJob(ctx context.Context, places []workspace.Place, from string, over []queue.Write, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error)
 	// PreviewJob is ApplyJob's dry run, by the same code: what it would
 	// write, each file's diff against the folder now, and the conflicts
 	// that would refuse it. It writes nothing in the folder.
-	PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error)
+	PreviewJob(ctx context.Context, places []workspace.Place, from string, over []queue.Write, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error)
 	// FolderJob checks the folder at path, a folder a person typed, and
 	// registers it: it answers the folder's reference, or why it cannot
 	// be used, in one sentence.
@@ -126,15 +127,20 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 	if !blobs.Valid(sp.ApplyTo) || (sp.ApplyFrom != "" && !blobs.Valid(sp.ApplyFrom)) {
 		return refuse("this apply was asked for before this build; ask for it again", nil)
 	}
+	for _, w := range sp.ApplyOver {
+		if !blobs.Valid(w.To) || (w.From != "" && !blobs.Valid(w.From)) {
+			return refuse("this apply was asked for before this build; ask for it again", nil)
+		}
+	}
 	if at.job.Kind == queue.KindPreview {
-		p, err := r.cfg.FolderSide.PreviewJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
+		p, err := r.cfg.FolderSide.PreviewJob(ctx, places, sp.ApplyFrom, sp.ApplyOver, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
 		if err != nil {
 			return refuse(err.Error()+"; nothing was written", nil)
 		}
 		p.Fit(jobs.MaxBody - finishMargin - 1024)
 		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Preview: &p})}
 	}
-	files, conflicts, partial, err := r.cfg.FolderSide.ApplyJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
+	files, conflicts, partial, err := r.cfg.FolderSide.ApplyJob(ctx, places, sp.ApplyFrom, sp.ApplyOver, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
 	switch {
 	case len(conflicts) > 0:
 		msg := fmt.Sprintf("apply refused: %d file(s) in your folder changed since the checkpoint", len(conflicts))
