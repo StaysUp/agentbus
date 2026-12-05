@@ -113,6 +113,8 @@ type Store struct {
 
 	// folds are the session list's kept folds of the record (snapshotfold.go).
 	folds folds
+	// holds is the record's open holds, kept for the sweep (openholds.go).
+	holds holdView
 
 	// OnError, if set, hears about an event Emit could not write. Emit has no
 	// way to return the error. Set it before the first Emit.
