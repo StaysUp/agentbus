@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // noWork is a control with no job to hand out, that keeps the record it is
@@ -52,11 +53,7 @@ func TestOutboxDrainedWhenTheNextRunnerStarts(t *testing.T) {
 	done := make(chan struct{})
 	go func() { second.Run(ctx); close(done) }()
 	defer func() { cancel(); <-done }()
-	for deadline := time.Now().Add(5 * time.Second); w.entries(t) != 0; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the next runner's start did not send the stopped runner's record")
-		}
-	}
+	testwait.Until(t, "the next runner's start to send the stopped runner's record", func() bool { return w.entries(t) == 0 })
 	control.mu.Lock()
 	defer control.mu.Unlock()
 	if !control.events["call-1"] {
@@ -77,11 +74,7 @@ func TestOutboxSenderStopsWhenTheRunnerRetires(t *testing.T) {
 	close(retire)
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the outbox sender did not stop when the runner retired")
-	}
+	testwait.Recv(t, "the outbox sender to stop when the runner retired", done)
 }
 
 // A runner that retires stops sending in the middle of a pass, not after
@@ -100,12 +93,19 @@ func TestOutboxSenderStopsMidPassWhenTheRunnerRetires(t *testing.T) {
 		}
 	}
 	w.record(t, "call-1")
-	// Each batch takes control half a second to answer, so a whole pass
-	// takes five.
+	// Control holds the first batch until the runner retires, and answers
+	// every later one at once: a sender that went on with its pass asks
+	// for them.
 	asked := make(chan struct{}, n)
+	first, retired := make(chan struct{}, 1), make(chan struct{})
+	first <- struct{}{}
 	r := w.runner(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		asked <- struct{}{}
-		time.Sleep(500 * time.Millisecond)
+		select {
+		case <-first:
+			<-retired
+		default:
+		}
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}), nil)
 	retire := make(chan struct{})
@@ -114,12 +114,12 @@ func TestOutboxSenderStopsMidPassWhenTheRunnerRetires(t *testing.T) {
 	r.sendOutbox(context.Background(), &wg)
 	<-asked
 	close(retire)
+	close(retired)
 	done := make(chan struct{})
 	go func() { wg.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the outbox sender finished its pass before it stopped for the retiring runner")
+	testwait.Recv(t, "the outbox sender to stop", done)
+	if more := len(asked); more != 0 {
+		t.Fatalf("the outbox sender sent %d more batches after the runner retired", more)
 	}
 	if got := w.entries(t); got != n {
 		t.Fatalf("%d attempts in the outbox after the runner retired, want all %d kept", got, n)

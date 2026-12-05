@@ -3,7 +3,7 @@
 package main
 
 import (
-	"context"
+	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // A vendor that refuses a call and quotes the key it was sent, across
@@ -64,7 +63,7 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	if err := json.Unmarshal([]byte(record), &page); err != nil || page.Store == "" {
 		t.Fatalf("the session's events name no store: %v %s", err, record)
 	}
-	all := x.streamFor("/api/v0/events?store="+page.Store+"&after=0", 3*time.Second)
+	all := x.streamFor("/api/v0/events?store=" + page.Store + "&after=0")
 	mu.Lock()
 	sent := append([]string(nil), got...)
 	mu.Unlock()
@@ -85,24 +84,38 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	}
 }
 
-// streamFor is what a stream of control's API sent in d: the record from its
-// start, as an export reads it. The stream never ends by itself.
-func (x *xproc) streamFor(path string, d time.Duration) string {
+// streamFor is what a stream of control's API sent of the record from its
+// start up to the test's one turn's turn.ended, as an export reads it.
+// turn.ended is control's last word on a turn, and it has no session, so the
+// stream is the place to wait for it. The stream never ends by itself: it
+// is read until that event's message, then closed.
+func (x *xproc) streamFor(path string) string {
 	x.t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), d)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", x.base+path, nil)
+	req, _ := http.NewRequest("GET", x.base+path, nil)
 	req.Header.Set("Authorization", "Bearer "+x.tok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		x.t.Fatalf("GET %s: %v", path, err)
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(resp.Body) // ends at d
-	if resp.StatusCode != 200 || !strings.Contains(string(b), `"kind":"turn.ended"`) {
-		x.t.Fatalf("GET %s: %d, no turn.ended in:\n%s", path, resp.StatusCode, b)
+	var out strings.Builder
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64<<10), 16<<20)
+	if resp.StatusCode != 200 {
+		x.t.Fatalf("GET %s: %d", path, resp.StatusCode)
 	}
-	return string(b)
+	seen, whole := false, false
+	for !whole && sc.Scan() {
+		out.WriteString(sc.Text() + "\n")
+		if strings.HasPrefix(sc.Text(), "data: ") && strings.Contains(sc.Text(), `"kind":"turn.ended"`) {
+			seen = true
+		}
+		whole = seen && sc.Text() == "" // turn.ended's whole message
+	}
+	if !whole {
+		x.t.Fatalf("GET %s: the stream ended before turn.ended (%v) in:\n%s", path, sc.Err(), out.String())
+	}
+	return out.String()
 }
 
 // r2#2: a credential only the runner handled -- a key in its environment,
@@ -123,7 +136,7 @@ func TestXProcRunnerOnlyKeyReachesNoRecord(t *testing.T) {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
 	var record string
-	waitForN(t, "the turn's changes in control's record", 30*time.Second, func() bool {
+	waitFor(t, "the turn's changes in control's record", func() bool {
 		_, b := x.get("/api/v0/sessions/" + st.Session + "/events")
 		record = string(b)
 		return strings.Contains(record, `"kind":"turn.changed"`) && strings.Contains(record, `"kind":"run.ended"`)
@@ -159,7 +172,7 @@ func TestXProcRunnerOnlyKeyReachesNoRecord(t *testing.T) {
 		Store string `json:"store"`
 	}
 	json.Unmarshal([]byte(record), &page)
-	all := x.streamFor("/api/v0/events?store="+page.Store+"&after=0", 3*time.Second)
+	all := x.streamFor("/api/v0/events?store=" + page.Store + "&after=0")
 	_, turn := x.get("/api/v0/turns/" + st.Turn)
 	for name, b := range map[string]string{"the session's events": record, "every event": all, "the turn": string(turn)} {
 		if strings.Contains(drop(b), "FAKErunnerOnly") {

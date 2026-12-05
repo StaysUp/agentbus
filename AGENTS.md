@@ -42,6 +42,13 @@ Tests that start a child process or wait on real time (timeouts, sleeps, streams
 `//go:build integration` and run only in `make gate`. Put a new test of that kind in a
 `*_integration_test.go` file. Helpers both kinds use stay in untagged files.
 
+No test waits on wall-clock time. A test waits for an event (a file, a record event, a channel,
+a condition it can read) with `testwait.Until` or `testwait.Recv`, which have no deadline: a wait
+that never ends is ended by the test binary's `-timeout`. Time the code needs to move comes from a
+clock the test hands it (a `now` func, `AGENTBUS_TEST_CLOCK_SKEW_MS` across processes). A flaky
+test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWaits` holds every
+test file to this; its list of exceptions only shrinks.
+
 CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)

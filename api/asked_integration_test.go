@@ -21,6 +21,7 @@ import (
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // askEnv starts an API whose turns run a shell. Each turn writes its
@@ -37,19 +38,18 @@ func askEnv(t *testing.T) (*env, string) {
 func askEnvWith(t *testing.T, perm string) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
-	// The fake waits for its release, which the test always writes. Its cap
-	// (30000 x 0.02 s, ten minutes) only ends a fake a failed test left
-	// behind: at 30 s it ended a turn the test was still using, on loaded
-	// Ubuntu CI under -race (TestAskCaps, 2026-12-04).
+	// The fake waits for its release, or for the test's end.
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in "[AgentBus]"*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review a change"*|"Review the changes"*) exit 0;; esac; ` +
 		`printf '%s\n' "$@" > "$D/args-$p"; env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
-		`i=0; while [ ! -e "$D/release-$p" ] && [ $i -lt 30000 ]; do sleep 0.02; i=$((i+1)); done`
+		holdUntil(`$D/release-$p`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 	}
-	return stackEnv(t, stack{wire: wire, permissions: perm}), dir
+	e := stackEnv(t, stack{wire: wire, permissions: perm})
+	releaseAllAtEnd(t, dir)
+	return e, dir
 }
 
 // firstTurn runs the three calls a first turn now needs (POST /workspaces, POST
@@ -66,25 +66,22 @@ func (e *env) firstTurn(t *testing.T, folder, agent, prompt string, sandbox bool
 func tokenOf(t *testing.T, dir, prompt string) string {
 	t.Helper()
 	p := filepath.Join(dir, "env-"+prompt)
-	// The limit only ends a test whose turn never starts; under -race on a
-	// loaded CI runner a queued turn took over 10 seconds (2026-12-04).
-	for deadline := time.Now().Add(deliverWait); ; time.Sleep(10 * time.Millisecond) {
-		b, err := os.ReadFile(p)
-		if err == nil {
-			if strings.Contains(string(b), token) {
-				t.Fatal("the main token reached the child")
-			}
-			for _, kv := range strings.Split(string(b), "\n") {
-				if v, ok := strings.CutPrefix(kv, "AGENTBUS_TOKEN="); ok {
-					return v
-				}
-			}
-			t.Fatalf("turn %q has no token", prompt)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("turn %q wrote no environment", prompt)
+	var b []byte
+	testwait.Until(t, "turn "+prompt+" to write its environment", func() bool {
+		var err error
+		b, err = os.ReadFile(p)
+		return err == nil
+	})
+	if strings.Contains(string(b), token) {
+		t.Fatal("the main token reached the child")
+	}
+	for _, kv := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(kv, "AGENTBUS_TOKEN="); ok {
+			return v
 		}
 	}
+	t.Fatalf("turn %q has no token", prompt)
+	return ""
 }
 
 func release(dir, prompt string) { os.WriteFile(filepath.Join(dir, "release-"+prompt), nil, 0o600) }
@@ -96,16 +93,13 @@ func release(dir, prompt string) { os.WriteFile(filepath.Join(dir, "release-"+pr
 func pwdOf(t *testing.T, dir, prompt string) string {
 	t.Helper()
 	p := filepath.Join(dir, "pwd-"+prompt)
-	// Same limit as tokenOf: TestAskFanOutAndDeliver hit 10 seconds on CI.
-	for deadline := time.Now().Add(deliverWait); ; {
-		if b, err := os.ReadFile(p); err == nil {
-			return strings.TrimSpace(string(b))
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("turn %q wrote no working folder", prompt)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	var b []byte
+	testwait.Until(t, "turn "+prompt+" to write its working folder", func() bool {
+		var err error
+		b, err = os.ReadFile(p)
+		return err == nil
+	})
+	return strings.TrimSpace(string(b))
 }
 
 // gitRepo is a folder in a git repo with one commit.
@@ -131,26 +125,20 @@ func gitRepo(t *testing.T) string {
 // (d) happens when a runner starts it, after startTurn returned it queued.
 func waitAskedTurn(t *testing.T, e *env, session string) store.Turn {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	var turn store.Turn
+	testwait.Until(t, "asked session "+session+" to store a turn", func() bool {
 		list, err := e.store.Turns(store.TurnQuery{Session: session, Limit: 5})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(list.Turns) >= 1 {
-			return list.Turns[0]
+			turn = list.Turns[0]
+			return true
 		}
-	}
-	t.Fatalf("asked session %s stored no turn", session)
-	return store.Turn{}
+		return false
+	})
+	return turn
 }
-
-// deliverWait is how long deliverUntil waits for a reply. A delivery follows a
-// chain of turns (the asker ends, the asked turn runs and ends, the on fires,
-// the reply turn starts), and under -race every queue call waits in line for
-// the queue's one database connection behind each runner slot's take. A poll
-// that takes 0.1ms idle took up to 1.9s there, and a loaded macOS CI runner
-// went past 15s (PR #109, 2026-11-27). A reply that never comes still fails.
-const deliverWait = 2 * time.Minute
 
 // recordReader reads the record's events of a kind for an on over a session,
 // as agentbus up's control loop does (cmd/agentbus, recordEvents).
@@ -171,7 +159,11 @@ func recordReader(st *store.Store) queue.RecordReader {
 // deliverUntil waits until session holds want delivered results.
 func deliverUntil(t *testing.T, e *env, session string, want int) []store.Turn {
 	t.Helper()
-	for deadline := time.Now().Add(deliverWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	// A delivery follows a chain of turns (the asker ends, the asked turn
+	// runs and ends, the on fires, the reply turn starts): each pass runs
+	// the sweep once, and the wait has no limit.
+	var got []store.Turn
+	testwait.Until(t, fmt.Sprintf("%d results delivered to %s", want, session), func() bool {
 		// Mirror the sweep: record each ended turn's end, then fire the ons
 		// that read it from the record (C0).
 		if _, _, err := jobs.RecordTurnEnds(e.q, e.store, nil, time.Now().Add(time.Hour), 200); err != nil {
@@ -187,18 +179,15 @@ func deliverUntil(t *testing.T, e *env, session string, want int) []store.Turn {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got []store.Turn
+		got = nil
 		for _, tn := range list.Turns {
 			if tn.Origin != nil && tn.Origin.Kind == event.OriginResult {
 				got = append(got, tn)
 			}
 		}
-		if len(got) >= want {
-			return got
-		}
-	}
-	t.Fatalf("fewer than %d results delivered to %s", want, session)
-	return nil
+		return len(got) >= want
+	})
+	return got
 }
 
 // ask drives the three steps ask_agent runs (his API rules, 2026-11-21 and
@@ -810,9 +799,24 @@ func TestReviewResultReachesWhoAskedForTheWork(t *testing.T) {
 	// once, with the turn that read it.
 	intoBuilder := deliverUntil(t, e, builder, 1)
 	got := deliverUntil(t, e, coord.Session, 1)
+	// Once that turn has ended, more sweeps: an on that fired twice queues a
+	// second job into the coordinator's session as the sweep runs.
+	waitEnded(t, e, got[0].ID)
 	for range 10 {
-		time.Sleep(100 * time.Millisecond)
 		got = deliverUntil(t, e, coord.Session, 1)
+	}
+	all, err := e.q.List(queue.DefaultTeam, queue.Filter{Session: coord.Session}, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results int
+	for _, j := range all {
+		if j.Links.ResultOf != nil {
+			results++
+		}
+	}
+	if results != 1 {
+		t.Fatalf("%d results queued into the coordinator's session, want 1", results)
 	}
 	if len(got) != 1 || got[0].Origin == nil || got[0].Origin.Session != builder || got[0].Origin.Turn != intoBuilder[0].ID {
 		t.Fatalf("the coordinator heard %+v, want the builder's turn that carries the review (%s), once", got, intoBuilder[0].ID)
@@ -1244,7 +1248,7 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	}
 	diffPath := "/api/v0/turns/" + root.Turn + "/diff?session=" + root.Session
 	changesPath := "/api/v0/turns/" + root.Turn + "/changes?session=" + root.Session
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	testwait.Until(t, "the root's diff to list its files", func() bool {
 		code, out := as(t, e, childTok, "GET", diffPath, "")
 		if code != 200 {
 			t.Fatalf("the child reads the root's diff: %d %s", code, out)
@@ -1257,28 +1261,23 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &d); err != nil {
 			t.Fatal(err)
 		}
-		if d.Files != nil {
-			ccode, cout := as(t, e, childTok, "GET", changesPath, "")
-			if ccode != 200 {
-				t.Fatalf("the child reads the root's changes: %d %s", ccode, cout)
-			}
-			var p struct {
-				Changes []struct {
-					Path string  `json:"path"`
-					Diff *string `json:"diff"`
-				} `json:"changes"`
-			}
-			if err := json.Unmarshal([]byte(cout), &p); err != nil {
-				t.Fatal(err)
-			}
-			if len(p.Changes) != 1 || p.Changes[0].Path != "a.txt" || p.Changes[0].Diff == nil || !strings.Contains(*p.Changes[0].Diff, "+two") {
-				t.Fatalf("the root's changes: %s", cout)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the root's diff has no files: %s", out)
-		}
+		return d.Files != nil
+	})
+	ccode, cout := as(t, e, childTok, "GET", changesPath, "")
+	if ccode != 200 {
+		t.Fatalf("the child reads the root's changes: %d %s", ccode, cout)
+	}
+	var p struct {
+		Changes []struct {
+			Path string  `json:"path"`
+			Diff *string `json:"diff"`
+		} `json:"changes"`
+	}
+	if err := json.Unmarshal([]byte(cout), &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Changes) != 1 || p.Changes[0].Path != "a.txt" || p.Changes[0].Diff == nil || !strings.Contains(*p.Changes[0].Diff, "+two") {
+		t.Fatalf("the root's changes: %s", cout)
 	}
 	release(dir, "child")
 }
@@ -1345,7 +1344,7 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		return out
 	}
 	var why string
-	for deadline := time.Now().Add(deliverWait); time.Now().Before(deadline) && why == ""; time.Sleep(50 * time.Millisecond) {
+	testwait.Until(t, "delivery.refused on the record", func() bool {
 		if _, _, err := jobs.RecordTurnEnds(e.q, e.store, nil, time.Now().Add(time.Hour), 200); err != nil {
 			t.Fatal(err)
 		}
@@ -1355,7 +1354,8 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+into[1]+"/events", ""); code == 200 && strings.Contains(out, `"kind":"delivery.refused"`) {
 			why = out
 		}
-	}
+		return why != ""
+	})
 	for _, s := range into {
 		if d := delivered(s); len(d) != 0 {
 			t.Fatalf("into %s: %+v, want none past the cost cap", s, d)

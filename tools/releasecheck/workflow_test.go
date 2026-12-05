@@ -15,6 +15,7 @@ import (
 
 type workflow struct {
 	Permissions map[string]string `yaml:"permissions"`
+	Defaults    map[string]any    `yaml:"defaults"`
 	Env         map[string]string `yaml:"env"`
 	Jobs        map[string]job    `yaml:"jobs"`
 }
@@ -68,19 +69,37 @@ func release(t *testing.T) (workflow, map[string]string) {
 	return w, text
 }
 
-// Only publish may read a secret or write to the repository.
+// Only publish may read a secret or write to the repository. Another job may
+// hold the read-only github.token only when it is listed in tokenReaders: one
+// step, no action, no shell or defaults of its own, actions: read only, and a
+// script equal to the one written here. A pattern of "commands that run code"
+// cannot be complete (curl | /bin/bash, a custom shell: review of 2026-12-05),
+// so the script is pinned, and changing it means changing this test in review.
 func TestOnlyPublishHoldsATokenOrWrites(t *testing.T) {
 	w, text := release(t)
 	if len(w.Permissions) != 0 {
 		t.Errorf("the workflow's permissions are %v, want {}", w.Permissions)
 	}
+	for k := range w.Env {
+		if !workflowEnv[k] {
+			t.Errorf("the workflow's env sets %s; every job inherits it, so only %v may be set", k, workflowEnv)
+		}
+	}
+	if len(w.Defaults) != 0 {
+		t.Errorf("the workflow sets defaults %v; a default shell would run beside a token", w.Defaults)
+	}
 	for name, j := range w.Jobs {
 		if name == "publish" {
 			continue
 		}
-		for _, s := range []string{"secrets.", "github.token", "GITHUB_TOKEN"} {
-			if strings.Contains(text[name], s) {
-				t.Errorf("job %s names %s; only publish may hold a token", name, s)
+		if strings.Contains(text[name], "secrets.") {
+			t.Errorf("job %s names secrets.; only publish may read a secret", name)
+		}
+		if strings.Contains(text[name], "github.token") || strings.Contains(text[name], "GITHUB_TOKEN") {
+			if pinned, ok := tokenReaders[name]; !ok {
+				t.Errorf("job %s names a token and is not in tokenReaders; only publish may hold a token beside code", name)
+			} else if text[name] != pinned {
+				t.Errorf("job %s names a token and differs from its pinned text in tokenReaders:\n%s", name, text[name])
 			}
 		}
 		if j.Environment != "" {
@@ -104,6 +123,44 @@ func TestOnlyPublishHoldsATokenOrWrites(t *testing.T) {
 	}
 }
 
+// runs matches a step that starts a program or a file.
+var runs = regexp.MustCompile(`(^|[\s;|&(])(sh|bash|go|node|npm|npx|tar|unzip|chmod|make|python3?|source)\s|(^|\n|[;|&]\s*)\.\s|\./|\beval\b`)
+
+// tokenReaders are the jobs other than publish that may hold the read-only
+// github.token, each pinned as its whole text: every key of the job, so its
+// env, container, services, shell and script are all fixed here. Pinning
+// fields one by one missed a field each review round (a custom shell, then
+// BASH_ENV and service containers, 2026-12-05); the whole job has no field
+// left over. Changing the job means changing this test in review.
+var tokenReaders = map[string]string{
+	// Reads main's CI result for the tag's commit (2026-12-05).
+	"gate": `if: github.event_name == 'push'
+name: main's CI passed on this commit
+needs: tag
+permissions:
+    actions: read
+runs-on: ubuntu-24.04
+steps:
+    - env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+      name: Read main's CI result for the tag's commit
+      run: |
+        runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$SHA&per_page=100" \
+          --jq '[.workflow_runs[] | "\(.status)/\(.conclusion)"] | join(" ")')
+        echo "main's CI runs on $SHA: ${runs:-none}"
+        case " $runs " in
+        *" completed/success "*) echo "main's CI passed on $SHA" ;;
+        *) echo "::error::main's CI has no finished, successful run on $SHA. Wait for it to pass on main, then re-run this job."; exit 1 ;;
+        esac
+`,
+}
+
+// workflowEnv lists the only names the workflow's own env may set, since
+// every job inherits it: a name such as BASH_ENV would run code beside a token.
+var workflowEnv = map[string]bool{"GORELEASER_VERSION": true, "GORELEASER_SHA256": true}
+
 // The job with the tokens has no checkout and no action of ours or of a
 // toolchain, and runs nothing it downloaded: the review of 2026-12-02 found
 // npm's install scripts beside the tokens, then a handed-over tarball unpacked
@@ -111,7 +168,6 @@ func TestOnlyPublishHoldsATokenOrWrites(t *testing.T) {
 func TestPublishRunsNoCode(t *testing.T) {
 	w, _ := release(t)
 	allowedUses := regexp.MustCompile(`^actions/download-artifact@[0-9a-f]{40}$`)
-	runs := regexp.MustCompile(`(^|[\s;|&(])(sh|bash|go|node|npm|npx|tar|unzip|chmod|make|python3?|source)\s|(^|\n|[;|&]\s*)\.\s|\./|\beval\b`)
 	for i, s := range w.Jobs["publish"].Steps {
 		if s.Uses != "" && !allowedUses.MatchString(s.Uses) {
 			t.Errorf("publish step %d uses %s; it may only download the build's files", i, s.Uses)

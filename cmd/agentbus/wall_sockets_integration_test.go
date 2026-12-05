@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/wall"
@@ -37,15 +36,10 @@ func TestRunnerWallsWithSocketsClosed(t *testing.T) {
 				Wall map[string]any `json:"wall"`
 			} `json:"runners"`
 		}
-		for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		waitFor(t, "the wall report", func() bool {
 			code, raw := getAPI(t, svc, tok, "/api/v0/runners")
-			if code == 200 && json.Unmarshal([]byte(raw), &listed) == nil && len(listed.Runners) == 1 && listed.Runners[0].Wall != nil {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for the wall report: %d %s", code, raw)
-			}
-		}
+			return code == 200 && json.Unmarshal([]byte(raw), &listed) == nil && len(listed.Runners) == 1 && listed.Runners[0].Wall != nil
+		})
 		if got, _ := listed.Runners[0].Wall["no_sockets"].(bool); got != closed {
 			t.Errorf("closed %v: the runner lists wall %v", closed, listed.Runners[0].Wall)
 		}

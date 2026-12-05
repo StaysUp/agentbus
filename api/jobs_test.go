@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -72,13 +71,11 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 // turn, existing true, still queued.
 func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 	e := newJobsEnv(t)
-	e.api.cfg.TurnWait = time.Hour // a wait would hold the reply past the client's timeout
+	e.api.cfg.TurnWait = time.Hour // a route that waited would not answer
 	sess := e.newSession(t, "/tmp", true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi","idempotency_key":"k-at-once"}`
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	var first, again Started
-	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)).WithContext(ctx))
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil ||
 		first.State != "queued" || first.Turn == "" || first.Existing || first.Ahead != 0 {
 		t.Fatalf("POST /turns: %d %s, want 202 queued at once", resp.StatusCode, raw)

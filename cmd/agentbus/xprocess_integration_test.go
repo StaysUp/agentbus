@@ -34,7 +34,6 @@ import (
 	"sync"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 )
@@ -274,11 +273,7 @@ func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *re
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			_ = cmd.Process.Kill()
-		}
+		<-done // a process that does not stop on SIGTERM waits here
 		_ = cmd.Wait()
 	})
 	got := make(chan string, 1)
@@ -302,8 +297,6 @@ func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *re
 		return addr, cmd
 	case <-done:
 		t.Fatalf("%s exited before it was ready", tag)
-	case <-time.After(30 * time.Second):
-		t.Fatalf("%s was not ready within 30s", tag)
 	}
 	return "", cmd
 }
@@ -333,12 +326,13 @@ func (x *xproc) postWorkspace(wsBody map[string]any) (int, []byte) {
 	for k, v := range wsBody {
 		with[k] = v
 	}
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		code, b := x.post("/api/v0/workspaces", with)
-		if (code != http.StatusAccepted && code != http.StatusServiceUnavailable) || time.Now().After(deadline) {
-			return code, b
-		}
-	}
+	var code int
+	var b []byte
+	waitFor(x.t, "the workspace made", func() bool {
+		code, b = x.post("/api/v0/workspaces", with)
+		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
+	})
+	return code, b
 }
 
 func (x *xproc) post(path string, body any) (int, []byte) {

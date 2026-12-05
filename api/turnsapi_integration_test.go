@@ -11,28 +11,27 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // heldEnv starts an API with a whole stack whose turns run a shell that marks
-// <dir>/child-<pid> and waits for <dir>/release. A turn no runner starts
-// within 2 seconds answers queued.
+// <dir>/child-<pid> and waits for <dir>/release.
 func heldEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
 	// It names its session first, as claude does, so a session whose turn was
 	// stopped can still be continued.
-	script := `echo '{"type":"result","session_id":"sid-'$$'"}'; : > "$D/child-$$"; i=0; while [ ! -e "$D/release" ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done`
+	script := `echo '{"type":"result","session_id":"sid-'$$'"}'; : > "$D/child-$$"; ` + holdUntil(`$D/release`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	}
-	e := stackEnv(t, stack{wire: wire, turnsToken: true, turnWait: 2 * time.Second})
-	t.Cleanup(func() { os.WriteFile(filepath.Join(dir, "release"), nil, 0o600) })
+	e := stackEnv(t, stack{wire: wire, turnsToken: true})
+	releaseAllAtEnd(t, dir)
 	return e, dir
 }
 
@@ -43,7 +42,7 @@ func heldEnv(t *testing.T) (*env, string) {
 // had started.
 func TestPersonsTurnsStartAtOnce(t *testing.T) {
 	dir := t.TempDir()
-	script := `: > "$D/child-$$"; i=0; while [ ! -e "$D/release" ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done`
+	script := `: > "$D/child-$$"; ` + holdUntil(`$D/release`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	}
@@ -52,7 +51,7 @@ func TestPersonsTurnsStartAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	e := stackEnv(t, stack{wire: wire, turnsToken: true, capacity: 1, permissions: perm})
-	t.Cleanup(func() { os.WriteFile(filepath.Join(dir, "release"), nil, 0o600) })
+	releaseAllAtEnd(t, dir)
 	folder := t.TempDir()
 	for i := range 3 {
 		body := `{"session":"` + e.newSession(t, folder, true) + `","agent":"claude","prompt":"p` + strconv.Itoa(i) + `"}`
@@ -60,11 +59,8 @@ func TestPersonsTurnsStartAtOnce(t *testing.T) {
 			t.Fatalf("turn %d: %d %s", i, code, out)
 		}
 	}
-	for deadline := time.Now().Add(10 * time.Second); children(t, dir) < 3; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%d of the person's 3 turns run at once, want 3", children(t, dir))
-		}
-	}
+	// They hold until the test ends, so all three run at once or this waits.
+	testwait.Until(t, "the person's 3 turns to run at once", func() bool { return children(t, dir) >= 3 })
 }
 
 func children(t *testing.T, dir string) int {
@@ -108,9 +104,9 @@ func TestIdempotentStartStartsOneChild(t *testing.T) {
 	if fresh != 1 {
 		t.Fatalf("%d requests started a turn, want 1", fresh)
 	}
-	for deadline := time.Now().Add(5 * time.Second); children(t, dir) == 0 && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-	}
-	time.Sleep(100 * time.Millisecond)
+	// One child now; a second one started later is caught after the retry
+	// below, once the turn has ended.
+	testwait.Until(t, "the turn's child", func() bool { return children(t, dir) > 0 })
 	if c := children(t, dir); c != 1 {
 		t.Fatalf("%d children, want 1", c)
 	}
@@ -148,27 +144,32 @@ func TestIdempotentStartStartsOneChild(t *testing.T) {
 // of a turn a runner has started answers running.
 func untilStarted(t *testing.T, post func() (int, string)) (int, Started, string) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		code, out := post()
-		var s Started
+	var code int
+	var s Started
+	var out string
+	testwait.Until(t, "the turn to leave queued", func() bool {
+		code, out = post()
+		s = Started{}
 		_ = json.Unmarshal([]byte(out), &s)
-		if code != 202 || s.State != "queued" || time.Now().After(deadline) {
-			return code, s, out
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return code != 202 || s.State != "queued"
+	})
+	return code, s, out
 }
 
 // An idempotency key is the turn job's key. A retry with the same key and
 // fields answers the same turn, existing true, and starts nothing; other
 // fields under it get 409; a bad key gets 400 and is never queued.
 func TestIdempotencyKey(t *testing.T) {
+	// The agent holds until the test has seen it running: an agent that
+	// ended at once was finished before a retry could see it run (CI,
+	// 2026-11-27).
 	var wired atomic.Int32
+	dir := t.TempDir()
 	e := turnsEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		wired.Add(1)
-		return run.Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0", "sh"}}, nil
+		return run.Launch{Path: "/bin/sh", Args: []string{"-c", holdUntil("$D/release"), "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	})
+	releaseAllAtEnd(t, dir)
 	sess := e.newSession(t, t.TempDir(), true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hello","idempotency_key":"job-7:a1"}`
 	resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
@@ -186,6 +187,7 @@ func TestIdempotencyKey(t *testing.T) {
 		started.BaseURL != e.api.cfg.BaseURL+"/s/"+first.Session+"/t/"+first.Turn {
 		t.Fatalf("retry once started: %d %s", code, out)
 	}
+	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
 	waitRunEnded(t, e.store, first.Session)
 	waitEnded(t, e, first.Turn)
 	resp, out = do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
@@ -241,11 +243,7 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	if code != 202 {
 		t.Fatalf("first: %d %s", code, out)
 	}
-	for deadline := time.Now().Add(10 * time.Second); children(t, dir) < 1; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the first turn did not start")
-		}
-	}
+	testwait.Until(t, "the first turn to start", func() bool { return children(t, dir) >= 1 })
 	second := `{"session":"` + sess1 + `","agent":"claude","prompt":"two","idempotency_key":"k2"}`
 	code, out = asTok(t, e, turnsTok, "POST", "/api/v0/turns", second)
 	var queued Started
@@ -262,11 +260,7 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	// The stop is sent once the agent runs, so it stops a running turn and
 	// the run ends. (A stop while the copy is still being made ends the turn
 	// before any run starts, so no run.ended would come: #95.)
-	for deadline := time.Now().Add(10 * time.Second); children(t, dir) < 2; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("a turn of another session did not start beside the first")
-		}
-	}
+	testwait.Until(t, "a turn of another session to start beside the first", func() bool { return children(t, dir) >= 2 })
 	if code, out := asTok(t, e, turnsTok, "POST", "/api/v0/turns/"+other.Turn+"/stop", ""); code != 202 {
 		t.Fatalf("stop: %d %s", code, out)
 	}

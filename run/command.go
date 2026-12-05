@@ -88,7 +88,7 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	if err := cmd.Start(); err != nil {
 		return CommandEnd{ExitCode: -1}
 	}
-	tree := newProcTree(cmd.Process.Pid)
+	tree := newProcTree(cmd.Process.Pid, nil)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 

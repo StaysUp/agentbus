@@ -96,10 +96,6 @@ func askedSession(t *testing.T, asked string) (session, turn string) {
 	return st.Session, st.Turn
 }
 
-// hearWait is how long a chain of a few fake turns and their deliveries may
-// take.
-var hearWait = waitDeadline(30 * time.Second)
-
 // startAsker starts the person's turn "ask someone" in a direct workspace of
 // folder, on a separate runner, and returns its session.
 func startAsker(t *testing.T, x *xproc, folder string) string {
@@ -128,10 +124,10 @@ func TestXProcHandAskedTurnReachesTheAsker(t *testing.T) {
 		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
-	waitForN(t, "the ask", hearWait, func() bool { _, err := os.Stat(asked); return err == nil })
+	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
 	_, work := askedSession(t, asked)
 
-	waitForN(t, "the asked turn's result in the asking session", hearWait, func() bool {
+	waitFor(t, "the asked turn's result in the asking session", func() bool {
 		return len(x.heard(asker, work)) == 1
 	})
 }
@@ -155,12 +151,12 @@ func TestXProcResultTurnReachesTheOpener(t *testing.T) {
 		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
-	waitForN(t, "the ask", hearWait, func() bool { _, err := os.Stat(asked); return err == nil })
+	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
 	builder, _ := askedSession(t, asked)
 
 	// The review's result, delivered into the builder's session.
 	var result string
-	waitForN(t, "the review's result in the builder's session", hearWait, func() bool {
+	waitFor(t, "the review's result in the builder's session", func() bool {
 		for _, tt := range x.turnsIn(builder) {
 			if tt.Origin != nil && tt.Origin.Kind == "result" && tt.Origin.Session != asker {
 				result = tt.ID
@@ -172,7 +168,7 @@ func TestXProcResultTurnReachesTheOpener(t *testing.T) {
 	if b, _ := os.ReadFile(mcpOut); !strings.HasPrefix(string(b), "200 ") || strings.Contains(string(b), `"isError":true`) {
 		t.Fatalf("the builder's ask_agent call: %s", b)
 	}
-	waitForN(t, "the result turn's end in the opener's session", hearWait, func() bool {
+	waitFor(t, "the result turn's end in the opener's session", func() bool {
 		return len(x.heard(asker, result)) == 1
 	})
 }
@@ -191,16 +187,16 @@ func TestXProcFollowUpReachesTheAskerOnce(t *testing.T) {
 		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
-	waitForN(t, "the ask", hearWait, func() bool { _, err := os.Stat(asked); return err == nil })
+	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
 	session, first := askedSession(t, asked)
-	waitForN(t, "the first result", hearWait, func() bool { return len(x.heard(asker, first)) == 1 })
+	waitFor(t, "the first result", func() bool { return len(x.heard(asker, first)) == 1 })
 
 	// The asker's next turn follows up in the asked session with its own token.
 	if code, st := x.startTurnX(map[string]any{"session": asker, "agent": "claude", "prompt": "follow up"}); code/100 != 2 {
 		t.Fatalf("POST /api/v0/turns follow up: %d %+v", code, st)
 	}
 	var second string
-	waitForN(t, "the follow-up turn", hearWait, func() bool {
+	waitFor(t, "the follow-up turn", func() bool {
 		b, err := os.ReadFile(asked + ".followup")
 		if err != nil {
 			return false
@@ -213,7 +209,7 @@ func TestXProcFollowUpReachesTheAskerOnce(t *testing.T) {
 		second = st.Turn
 		return strings.HasPrefix(string(b), "202 ") && second != ""
 	})
-	waitForN(t, "the follow-up's result", hearWait, func() bool { return len(x.heard(asker, second)) == 1 })
+	waitFor(t, "the follow-up's result", func() bool { return len(x.heard(asker, second)) == 1 })
 
 	// Every turn has ended; give the control loop a few more ticks to make a
 	// second delivery, were there one to make.

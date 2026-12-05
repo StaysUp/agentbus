@@ -7,7 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The folder's AGENTS.md goes to a harness that does not read it by itself,
@@ -203,17 +204,13 @@ func TestFolderDocPipe(t *testing.T) {
 		}
 		done := make(chan string, 1)
 		go func() { got, why := folderDoc(hn("claude"), dir); done <- got + "|" + why }()
-		select {
-		case got := <-done:
-			want := "|not_a_file"
-			if name == "CLAUDE.md" {
-				want = "The AGENTS.md of your working folder:\n\na|"
-			}
-			if got != want {
-				t.Errorf("%s a pipe: %q, want %q", name, got, want)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s a pipe: folderDoc waits", name)
+		got := testwait.Recv(t, "folderDoc to answer for "+name+" a pipe", done)
+		want := "|not_a_file"
+		if name == "CLAUDE.md" {
+			want = "The AGENTS.md of your working folder:\n\na|"
+		}
+		if got != want {
+			t.Errorf("%s a pipe: %q, want %q", name, got, want)
 		}
 	}
 }

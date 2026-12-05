@@ -8,9 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -150,17 +148,11 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	// is not among the session's events above, but it moves the store seq. Wait
 	// for both turns' turn.ended, or the seq read below races the one that is
 	// still being appended.
-	for deadline := time.Now().Add(jobs.TurnEndedGrace + 10*time.Second); ; {
+	waitFor(t, "both turns' turn.ended in the record", func() bool {
 		a, _ := svc.store.TurnEnded(turn)
 		b, _ := svc.store.TurnEnded(second)
-		if a && b {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for both turns' turn.ended in the record")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return a && b
+	})
 
 	// GET /turns: newest first, with state and cost, filtered by session.
 	var list store.TurnList

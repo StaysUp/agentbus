@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // copyRunner is a runner process of a test that needs its process: to stop
@@ -64,19 +65,13 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	}()
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-rn.done:
-		case <-time.After(5 * time.Second):
-			_ = cmd.Process.Kill()
-		}
+		<-rn.done // a runner that does not stop on SIGTERM waits here
 		_ = cmd.Wait()
 	})
 	select {
 	case <-ready:
 	case <-rn.done:
 		t.Fatalf("runner %s exited before it was ready", name)
-	case <-time.After(30 * time.Second):
-		t.Fatalf("runner %s was not ready within 30s", name)
 	}
 	x.waitFolders(1)
 	return rn
@@ -104,16 +99,6 @@ func (x *xproc) turnState(turn string) string {
 		return ""
 	}
 	return st.Turn.State
-}
-
-// waitLong polls cond every 100 ms until it holds, for at most d.
-func waitLong(d time.Duration, cond func() bool) bool {
-	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		if cond() {
-			return true
-		}
-	}
-	return cond()
 }
 
 // #95: a Copy workspace's first turn stops making its copy when the turn is
@@ -165,7 +150,7 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 			// The copy is under way, and held, once it holds its first file:
 			// the copy's top, its first folder and that file.
 			var copyDir string
-			if !waitLong(30*time.Second, func() bool {
+			waitFor(t, "the copy to start", func() bool {
 				entries, _ := os.ReadDir(rn.copies())
 				for _, e := range entries {
 					if !strings.HasPrefix(e.Name(), ".") {
@@ -174,37 +159,26 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 					}
 				}
 				return false
-			}) {
-				t.Fatal("the copy never started")
-			}
+			})
 			// The folder's every entry but the unreadable file, which no copy
 			// holds. A whole copy means the hold did not hold, and the test
 			// did not stop a copy being made.
 			if n, all := entriesIn(copyDir), entriesIn(folder)-1; n >= all {
 				t.Fatalf("the copy was made whole (%d of %d entries) before the stop", n, all)
 			}
-			stopped := time.Now()
 			switch how {
 			case "stop":
 				if code, raw := x.post("/api/v0/turns/"+turn.Turn+"/stop", nil); code != 202 {
 					t.Fatalf("stop: %d %s", code, raw)
 				}
-				// The runner hears the stop at its next heartbeat (2 s).
-				if !waitLong(10*time.Second, func() bool { return x.turnState(turn.Turn) == "stopped" }) {
-					t.Fatalf("the turn still reads %q 10s after the stop; the copy holds %d of %d entries",
-						x.turnState(turn.Turn), entriesIn(copyDir), entriesIn(folder)-1)
-				}
+				// The runner hears the stop at its next heartbeat.
+				waitFor(t, "the turn to read stopped", func() bool { return x.turnState(turn.Turn) == "stopped" })
 			case "runner stops":
 				if err := rn.cmd.Process.Signal(os.Interrupt); err != nil {
 					t.Fatal(err)
 				}
-				select {
-				case <-rn.done:
-				case <-time.After(10 * time.Second):
-					t.Fatalf("the runner still runs 10s after Ctrl-C; the copy holds %d of %d entries", entriesIn(copyDir), entriesIn(folder)-1)
-				}
+				testwait.Recv(t, "the runner to stop on Ctrl-C", rn.done)
 			}
-			t.Logf("%s: ended %v after it was asked", how, time.Since(stopped).Round(time.Millisecond))
 			// What the copy left is never a copy a turn can load: no record,
 			// and nothing in the copy's place.
 			ws := filepath.Base(copyDir)
@@ -247,9 +221,7 @@ func (x *xproc) closeWorkspace(id string) {
 	if e := x.act(id, "close", nil); e.Kind != event.WorkspaceClosed {
 		x.t.Fatalf("close: %+v", e)
 	}
-	if !waitLong(30*time.Second, func() bool { return closed().After(before) }) {
-		x.t.Fatal("the workspace did not read closed within 30s")
-	}
+	waitFor(x.t, "the workspace to read closed", func() bool { return closed().After(before) })
 }
 
 // #96 through control and a separate runner: a lock does not stop a close,
@@ -317,9 +289,7 @@ func closeLocked(t *testing.T, lock string) {
 		if code/100 != 2 {
 			t.Fatalf("turn: %d %+v", code, turn)
 		}
-		if !waitLong(30*time.Second, func() bool { return x.turnState(turn.Turn) == "finished" }) {
-			t.Fatalf("the turn reads %q", x.turnState(turn.Turn))
-		}
+		waitFor(t, "the turn to finish", func() bool { return x.turnState(turn.Turn) == "finished" })
 	}
 	base := "/api/v0/workspaces/" + ws.Workspace
 	run()

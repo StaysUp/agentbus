@@ -26,8 +26,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/agents"
-	"github.com/staysup/agentbus/cockpit"
 	"io"
 	"io/fs"
 	"log"
@@ -45,6 +43,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/cockpit"
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/adapter/anthropic"
@@ -194,17 +195,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	// Env only, like the test upstreams: a two-process test shortens the Ask
 	// hold so its timeout path does not take a real minute.
-	// Env only, like the hold: a cross-process test holds a runner's taken job
-	// before its start, so it can stop control in between.
-	if ms := getenv("AGENTBUS_TEST_START_DELAY_MS"); ms != "" {
-		n, err := strconv.Atoi(ms)
-		if err != nil || n <= 0 {
-			own.Printf("AGENTBUS_TEST_START_DELAY_MS must be a positive number of milliseconds")
-			return 1
-		}
-		c.startDelay = time.Duration(n) * time.Millisecond
-	}
-	// Env only, like the start delay: a cross-process test shortens the probe
+	// Env only, like the hold: a cross-process test holds a runner's taken turn
+	// before its start until a file of its own is there, so it can stop
+	// control in between.
+	c.startHold = getenv("AGENTBUS_TEST_START_HOLD")
+	// Env only, like the start hold: a cross-process test shortens the probe
 	// interval control gives its runners, so a report goes stale in seconds,
 	// not 3 minutes.
 	if ms := getenv("AGENTBUS_TEST_PROBE_MS"); ms != "" {
@@ -225,6 +220,16 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			return 1
 		}
 		c.retryFirst = time.Duration(n) * time.Millisecond
+	}
+	// Env only, like the retry waits: a cross-process test moves the queue's
+	// clock on, as if up had been away that long, instead of waiting.
+	if ms := getenv("AGENTBUS_TEST_CLOCK_SKEW_MS"); ms != "" {
+		n, err := strconv.Atoi(ms)
+		if err != nil || n <= 0 {
+			own.Printf("AGENTBUS_TEST_CLOCK_SKEW_MS must be a positive number of milliseconds")
+			return 1
+		}
+		c.clockSkew = time.Duration(n) * time.Millisecond
 	}
 	// Env only, like the start delay: a cross-process test holds a copy part
 	// made until the runner hears the stop, so it always stops a copy that is
@@ -249,6 +254,13 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		own.Print(err)
 		return 1
 	}
+	// SIGTERM and Ctrl-C are caught before the line that says it listens:
+	// one sent as soon as that line shows stops the service cleanly, its
+	// address file removed. Caught later, such a signal ended the process
+	// by Go's default and left the file (TestServiceRecordsItsAddress on
+	// macOS CI, 2026-12-01 to 2026-12-05).
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	// Where agentbus open finds this service (signin.go, addressFile),
 	// recorded before the line that says it listens.
 	var recorded string
@@ -257,6 +269,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 			own.Printf("the address file in %s could not be written; agentbus open needs -listen", home)
 		}
 	}
+	defer removeAddress(home, recorded)
 	switch {
 	case c.mode == modeRunner:
 		// One line: a runner has nothing for the person to do at start. A
@@ -284,14 +297,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 	}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	// up's built-in runner leaves on its own once it retired (builtin.go).
 	var retired <-chan struct{}
 	if svc.retire != nil {
 		retired = svc.runnerDone
 	}
-	defer removeAddress(home, recorded)
 	select {
 	case <-sig:
 	case <-retired:
@@ -317,9 +327,9 @@ type config struct {
 	// hold's timeout without a real minute. Env only (AGENTBUS_TEST_HOLD_MS),
 	// never a flag or in any help or doc, like the test upstreams above.
 	holdMS int
-	// startDelay, test only (AGENTBUS_TEST_START_DELAY_MS): a runner holds
-	// each taken job this long before its start.
-	startDelay time.Duration
+	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
+	// taken turn before its start until something is at this path.
+	startHold string
 	// holdCopy, test only (AGENTBUS_TEST_HOLD_COPY=1): a runner's copy made
 	// file by file waits after its first file until it is stopped.
 	holdCopy bool
@@ -362,6 +372,10 @@ type config struct {
 	// a turn whose vendor could not be reached is continued, the most being
 	// eight times it. Zero is queue.DefaultRetry.
 	retryFirst time.Duration
+	// clockSkew, test only (AGENTBUS_TEST_CLOCK_SKEW_MS): added to the
+	// queue's clock, so a cross-process test moves control's time (a span
+	// up was away, past a lease) without waiting it out.
+	clockSkew time.Duration
 
 	// mode is up (the zero value), server or runner (modes.go).
 	mode string
@@ -641,7 +655,11 @@ func start(c config) (*service, error) {
 			st.Close()
 			return nil, err
 		}
-		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), nil); err != nil {
+		var now func() time.Time
+		if skew := c.clockSkew; skew > 0 {
+			now = func() time.Time { return time.Now().Add(skew) }
+		}
+		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), now); err != nil {
 			st.Close()
 			return nil, err
 		}
@@ -1418,7 +1436,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			return w
 		},
 		Workdir: workdir, OldWorkdirs: oldWorkdirs, StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
-		Forward: true, NoSecrets: c.noSecrets(), StartDelay: c.startDelay, HoldCopy: c.holdCopy,
+		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, HoldCopy: c.holdCopy,
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
 			for _, g := range s.gws {
@@ -2160,6 +2178,10 @@ func route(a *api.API, v vendors, open bool) http.Handler {
 // Tests shorten it.
 var publicWait = 30 * time.Second
 
+// publicBound hears each public reply's deadline. Tests read it to know when
+// the server gives up on a reader; it does nothing otherwise.
+var publicBound = func(until time.Time) {}
+
 // boundPublic serves every reply that needs no token (the cockpit, the docs,
 // the descriptions, the sign-in trade) with a read and a write deadline of
 // publicWait. Such a reply never shares its connection: it goes out with
@@ -2170,6 +2192,7 @@ var publicWait = 30 * time.Second
 func boundPublic(w http.ResponseWriter, r *http.Request, h http.Handler) {
 	rc := http.NewResponseController(w)
 	until := time.Now().Add(publicWait)
+	publicBound(until)
 	_ = rc.SetReadDeadline(until)
 	_ = rc.SetWriteDeadline(until)
 	w.Header().Set("Connection", "close")

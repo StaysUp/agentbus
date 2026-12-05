@@ -57,14 +57,12 @@ var shownCode = regexp.MustCompile(`\n    ([A-Z]{4}-[A-Z]{4})\n`)
 // waitCode waits for agentbus login to show its code.
 func waitCode(t *testing.T, out *syncBuf) string {
 	t.Helper()
-	for range 200 {
-		if m := shownCode.FindStringSubmatch(out.String()); m != nil {
-			return m[1]
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("no code shown: %q", out.String())
-	return ""
+	var m []string
+	waitFor(t, "agentbus login to show its code", func() bool {
+		m = shownCode.FindStringSubmatch(out.String())
+		return m != nil
+	})
+	return m[1]
 }
 
 // What agentbus login refuses before it asks control anything.

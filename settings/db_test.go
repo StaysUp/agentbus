@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 func fixedNow() time.Time { return time.Date(2026, 11, 12, 1, 2, 3, 0, time.UTC) }
@@ -281,19 +283,11 @@ func TestChangeAndEventSavedTogether(t *testing.T) {
 	mu.Lock()
 	down = false
 	mu.Unlock()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	testwait.Until(t, "the retry to hand the change over", func() bool {
 		mu.Lock()
-		n := len(got)
-		mu.Unlock()
-		if n == 3 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the retry never handed the change over")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		defer mu.Unlock()
+		return len(got) == 3
+	})
 }
 
 // A stored policy that a build cannot use is an *Error with a version, so a

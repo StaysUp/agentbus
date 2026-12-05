@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // childEnv starts an API whose turns run a shell that writes its environment
@@ -24,7 +26,7 @@ func childEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := `n=0; while [ -e "$D/env-$n" ]; do n=$((n+1)); done; env > "$D/env-$n.tmp"; mv "$D/env-$n.tmp" "$D/env-$n"; ` +
-		`i=0; while [ ! -e "$D/release" ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done`
+		holdUntil(`$D/release`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		// The service's own environment, as the real Wire passes it, with
 		// the main token in it as a person might have exported it.
@@ -57,16 +59,11 @@ func childVars(t *testing.T, dir string, n int) map[string]string {
 	t.Helper()
 	p := filepath.Join(dir, "env-"+string(rune('0'+n)))
 	var b []byte
-	for deadline := time.Now().Add(10 * time.Second); ; {
+	testwait.Until(t, fmt.Sprintf("child %d to write its environment", n), func() bool {
 		var err error
-		if b, err = os.ReadFile(p); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("child %d wrote no environment", n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		b, err = os.ReadFile(p)
+		return err == nil
+	})
 	if strings.Contains(string(b), token) {
 		t.Fatal("the main token reached the child")
 	}
@@ -115,18 +112,18 @@ func as(t *testing.T, e *env, tok, method, path, body string) (int, string) {
 
 func waitRunEnded(t *testing.T, st *store.Store, session string) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	testwait.Until(t, "run.ended", func() bool {
 		recs, err := st.After(0, store.Filter{Session: session, Only: true}, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, r := range recs {
 			if r.Kind == event.RunEnded {
-				return
+				return true
 			}
 		}
-	}
-	t.Fatal("no run.ended")
+		return false
+	})
 }
 
 // A turn's child gets its own token and the service's address. The token reads
@@ -283,24 +280,22 @@ func TestTurnToken(t *testing.T) {
 // closing.
 func TestTurnTokenRevokedAtProcessExitNotPipeClose(t *testing.T) {
 	dir := t.TempDir()
-	script := `sleep 3 & env > "$D/env-0.tmp"; mv "$D/env-0.tmp" "$D/env-0"; exit 0`
-	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
+	// The child leaves a process behind that holds its output open until
+	// the test lets it go, and the run waits for the output as long as it
+	// takes: nothing but the process's exit can end the token.
+	script := `(` + holdUntil(`$D/release`) + `) & env > "$D/env-0.tmp"; mv "$D/env-0.tmp" "$D/env-0"; exit 0`
+	e := stackEnv(t, stack{outputGrace: time.Hour, wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
-	})
+	}})
+	releaseAllAtEnd(t, dir)
 	sess := e.newSession(t, t.TempDir(), true)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"x"}`)
 	tok := childVars(t, dir, 0)["AGENTBUS_TOKEN"]
-	revoked := false
-	for deadline := time.Now().Add(1500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if code, _ := as(t, e, tok, "GET", "/api/v0/sessions/"+s.Session+"/events", ""); code == http.StatusUnauthorized {
-			revoked = true
-			break
-		}
-	}
-	if !revoked {
-		t.Fatal("the token still works 1.5s after the child exited")
-	}
-	// The left-behind sleep still holds the output, so the turn is not
+	testwait.Until(t, "the token to end with the child's exit", func() bool {
+		code, _ := as(t, e, tok, "GET", "/api/v0/sessions/"+s.Session+"/events", "")
+		return code == http.StatusUnauthorized
+	})
+	// The left-behind process still holds the output, so the turn is not
 	// closed yet: the token ended with the process, not with the pipes.
 	recs, err := e.store.After(0, store.Filter{Session: s.Session, Only: true}, 100)
 	if err != nil {
@@ -311,5 +306,6 @@ func TestTurnTokenRevokedAtProcessExitNotPipeClose(t *testing.T) {
 			t.Fatal("run.ended already stored; the test no longer holds the pipes open")
 		}
 	}
+	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
 	waitRunEnded(t, e.store, s.Session)
 }

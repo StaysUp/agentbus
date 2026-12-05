@@ -48,7 +48,7 @@ func openRouterServiceOpt(t *testing.T, home, upstream string, noReplay bool) *s
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), openrouter: mustURL(upstream), logf: t.Logf,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: noReplay,
-		heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -3,13 +3,11 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/blobs"
-	"github.com/staysup/agentbus/connector"
-	"github.com/staysup/agentbus/ids"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +20,11 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/connector"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/testwait"
 
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/isolation"
@@ -78,11 +81,7 @@ func fakeAgent() {
 			os.MkdirAll(filepath.Dir(p), 0o755)
 			os.WriteFile(p, []byte(f[2]), 0o644)
 		case "hold":
-			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-				if _, err := os.Stat(log + ".go"); err == nil {
-					break
-				}
-			}
+			testwait.ForFile(log + ".go")
 		case "exit":
 			fmt.Sscan(f[1], &code)
 		case "slowterm":
@@ -108,17 +107,22 @@ const (
 )
 
 type world struct {
-	skew   atomic.Int64 // added to the queue's clock
-	jobsDB string       // the queue's file
-	q      *queue.Queue
-	st     *store.Store
-	eng    *run.Engine
-	plane  *httptest.Server
-	cancel context.CancelFunc
-	done   chan struct{}
-	folder string // a folder for first jobs
-	log    string // the fake agent's log
-	r      *Runner
+	skew  atomic.Int64 // added to the queue's clock
+	beats atomic.Int64 // attempt heartbeats control has been sent
+	// takes counts the takes control has been sent; tookAfter is the
+	// highest count a take had when it began, among those answered; and
+	// cleanups counts the takes answered with a cleanup.
+	takes, tookAfter, cleanups atomic.Int64
+	jobsDB                     string // the queue's file
+	q                          *queue.Queue
+	st                         *store.Store
+	eng                        *run.Engine
+	plane                      *httptest.Server
+	cancel                     context.CancelFunc
+	done                       chan struct{}
+	folder                     string // a folder for first jobs
+	log                        string // the fake agent's log
+	r                          *Runner
 	// settings the runner reads for each turn's isolation. Empty dir, so it
 	// answers the default (auto) unless a test writes a policy; a test can
 	// SetPolicy to pin a backend (e.g. copy) before it queues turns.
@@ -203,7 +207,24 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plane := httptest.NewServer(s)
+	plane := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v0/runner/attempts/") && strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			w.beats.Add(1)
+		case r.URL.Path == "/api/v0/runner/take":
+			n := w.takes.Add(1)
+			tee := &teeWriter{ResponseWriter: rw}
+			s.ServeHTTP(tee, r)
+			var tw jobs.TakenWork
+			if json.Unmarshal(tee.body.Bytes(), &tw) == nil && tw.Cleanup != nil {
+				w.cleanups.Add(1)
+			}
+			for cur := w.tookAfter.Load(); n > cur && !w.tookAfter.CompareAndSwap(cur, n); cur = w.tookAfter.Load() {
+			}
+			return
+		}
+		s.ServeHTTP(rw, r)
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	// One runner holds the folders and does their jobs, as on every machine.
 	conn := &connector.Connector{Folders: fr, Store: bs, State: filepath.Join(dir, "connector")}
@@ -242,6 +263,24 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		t.Cleanup(func() { close(finStop); <-finDone })
 	}
 	return w
+}
+
+// teeWriter keeps a copy of what it writes.
+type teeWriter struct {
+	http.ResponseWriter
+	body bytes.Buffer
+}
+
+func (t *teeWriter) Write(b []byte) (int, error) {
+	t.body.Write(b)
+	return t.ResponseWriter.Write(b)
+}
+
+// tookOnce waits until a take that began after this call has been answered.
+func (w *world) tookOnce(t *testing.T) {
+	t.Helper()
+	from := w.takes.Load()
+	waitFor(t, "a take answered", func() bool { return w.tookAfter.Load() > from })
 }
 
 // release lets every held turn end, and every later one pass its hold.
@@ -299,14 +338,7 @@ func (w *world) job(t *testing.T, id string) queue.Job {
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	// The limit only ends a test whose condition never holds; under -race on a
-	// loaded CI runner a continuation took over 15 seconds (2026-12-04).
-	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if ok() {
-			return
-		}
-	}
-	t.Fatalf("timed out waiting for %s", what)
+	testwait.Until(t, what, ok)
 }
 
 func result(t *testing.T, j queue.Job) queue.Result {
@@ -329,15 +361,16 @@ func TestJobsRunAsTurns(t *testing.T) {
 	for range 3 {
 		ids = append(ids, w.createAsked(t, queue.Spec{Harness: "claude", Prompt: "hold", Model: "haiku"}).ID)
 	}
-	waitFor(t, "two turns", func() bool { return len(w.runs()) == 2 })
-	time.Sleep(200 * time.Millisecond)
-	if n := len(w.runs()); n != 2 {
-		t.Fatalf("%d delegated turns past capacity 2", n)
-	}
+	waitFor(t, "two turns", func() bool { return len(w.runs()) >= 2 })
 	for range 2 {
 		ids = append(ids, w.create(t, queue.Spec{Harness: "claude", Prompt: "hold", Model: "haiku"}).ID)
 	}
-	waitFor(t, "the person's two turns beside them", func() bool { return len(w.runs()) == 4 })
+	waitFor(t, "the person's two turns beside them", func() bool { return len(w.runs()) >= 4 })
+	// The third delegated turn was queued before the person's two, and
+	// still waits once they run: the capacity held it, not the order.
+	if n, third := len(w.runs()), w.job(t, ids[2]); n != 4 || third.State != queue.Queued {
+		t.Fatalf("%d turns run, the third delegated one %s: delegated turns past capacity 2", n, third.State)
+	}
 	w.release()
 	for _, id := range ids {
 		waitFor(t, "job "+id, func() bool { return w.job(t, id).Ended != nil })
@@ -466,8 +499,11 @@ func TestWorktreeSession(t *testing.T) {
 	waitFor(t, "a turn", func() bool { return len(w.runs()) == 1 })
 	// The next job of the session is queued now, and waits for the first.
 	next := w.create(t, queue.Spec{Session: ids.SessionID(first.Session), Harness: "claude", Prompt: "write second.txt two"})
-	time.Sleep(300 * time.Millisecond)
-	if got := w.job(t, next.ID); got.State != queue.Queued || len(w.runs()) != 1 {
+	// A job queued after it, in a folder of its own, runs in the free place:
+	// the next job was there first and still waits.
+	w.create(t, queue.Spec{Harness: "claude", Prompt: "hold"})
+	waitFor(t, "the later job beside the first", func() bool { return len(w.runs()) >= 2 })
+	if got := w.job(t, next.ID); got.State != queue.Queued || len(w.runs()) != 2 {
 		t.Fatalf("the next job did not wait: %s, %d turns", got.State, len(w.runs()))
 	}
 	w.release()
@@ -501,19 +537,28 @@ func TestWorktreeSession(t *testing.T) {
 		Changes workspace.Changes `json:"changes"`
 	}
 	_ = json.Unmarshal(n.Result, &res2)
-	if n.State != queue.Finished || !sameDir(w.runs()[1].Cwd, wantDir) || res2.Changes.Count != 1 || res2.Changes.Files[0].Path != "second.txt" {
-		t.Fatalf("second: %s, ran in %q, changes %+v", n.State, w.runs()[1].Cwd, res2.Changes)
+	if n.State != queue.Finished || !sameDir(w.runs()[2].Cwd, wantDir) || res2.Changes.Count != 1 || res2.Changes.Files[0].Path != "second.txt" {
+		t.Fatalf("second: %s, ran in %q, changes %+v", n.State, w.runs()[2].Cwd, res2.Changes)
 	}
 
 	if _, err := w.q.CloseSession(queue.DefaultTeam, ids.WorkspaceID(first.Session)); err != nil {
 		t.Fatal(err)
 	}
 	// Close is retired (B14): it marks the session closed and wakes the runner,
-	// but hands it no cleanup, so the worktree is kept. Give the runner poll
-	// cycles to act (it must not), then confirm nothing was removed.
-	time.Sleep(500 * time.Millisecond)
+	// but hands it no cleanup, so the worktree is kept. A take that began
+	// after the close is answered with no cleanup, and nothing was removed.
+	w.tookOnce(t)
+	if n := w.cleanups.Load(); n != 0 {
+		t.Fatalf("%d takes answered with a cleanup after the close", n)
+	}
 	list, _ := w.q.Sessions(queue.DefaultTeam, 10)
-	if len(list) != 1 || list[0].Closed == nil || list[0].Removed != nil {
+	var closed []queue.Workspace
+	for _, s := range list {
+		if s.Session == first.Session {
+			closed = append(closed, s)
+		}
+	}
+	if len(closed) != 1 || closed[0].Closed == nil || closed[0].Removed != nil {
 		t.Fatalf("session after close: %+v", list)
 	}
 	if _, err := os.Stat(wantDir); err != nil {
@@ -734,17 +779,9 @@ func TestFoldersTypedAtOnceAllListed(t *testing.T) {
 			ids = append(ids, j.ID)
 		}
 		for _, id := range ids {
-			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-				j, err := w.q.Get(queue.DefaultTeam, id)
-				if err == nil && j.Ended != nil {
-					if j.State != queue.Finished {
-						t.Fatalf("folder job %s ended %s: %s", id, j.State, j.Result)
-					}
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("folder job %s did not end", id)
-				}
+			waitFor(t, "folder job "+id+" to end", func() bool { return w.job(t, id).Ended != nil })
+			if j := w.job(t, id); j.State != queue.Finished {
+				t.Fatalf("folder job %s ended %s: %s", id, j.State, j.Result)
 			}
 			w.q.ForgetFolder(queue.DefaultTeam, id)
 		}
@@ -1023,12 +1060,8 @@ func TestTurnNeverFinishesWithoutItsChangeset(t *testing.T) {
 			j := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write b.txt two"})
 			w.release()
 			// A store that keeps refusing is asked maxRefusedSends times, a
-			// backoff apart: longer than waitFor waits.
-			for end := time.Now().Add(time.Minute); w.job(t, j.ID).Ended == nil; time.Sleep(20 * time.Millisecond) {
-				if time.Now().After(end) {
-					t.Fatal("the turn did not end")
-				}
-			}
+			// backoff apart.
+			waitFor(t, "the turn to end", func() bool { return w.job(t, j.ID).Ended != nil })
 			n := w.job(t, j.ID)
 			var res struct {
 				Changeset string `json:"changeset"`

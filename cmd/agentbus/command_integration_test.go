@@ -66,7 +66,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 	serverHome, runnerHome := t.TempDir(), t.TempDir()
 	loginFake(t)
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
-		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,19 +159,16 @@ func commandOf(t *testing.T, out string) string {
 // waitCommand waits for command id's job to end.
 func waitCommand(t *testing.T, svc *service, id string) queue.Job {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); ; {
-		j, err := commandJob(svc, id)
+	var j queue.Job
+	waitFor(t, "command "+id+" to end", func() bool {
+		var err error
+		j, err = commandJob(svc, id)
 		if err != nil {
 			t.Fatalf("the job of command %s: %v", id, err)
 		}
-		if j.Ended != nil {
-			return j
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("command %s did not end: %s", id, j.State)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return j.Ended != nil
+	})
+	return j
 }
 
 // waitCommandState waits for command id's job to reach state.
@@ -182,38 +179,37 @@ func commandJob(svc *service, id string) (queue.Job, error) {
 
 func waitCommandState(t *testing.T, svc *service, id, state string) {
 	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); ; {
+	waitFor(t, "command "+id+" to be "+state, func() bool {
 		j, err := commandJob(svc, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.State == state {
-			return
-		}
-		if time.Now().After(deadline) || j.Ended != nil {
+		if j.State != state && j.Ended != nil {
 			t.Fatalf("command %s is %s, want %s", id, j.State, state)
 		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return j.State == state
+	})
 }
 
 // deliveredOf waits for the turn job that delivers job j's result, and for it
 // to end.
 func deliveredOf(t *testing.T, svc *service, j queue.Job) queue.Job {
 	t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	var id string
+	waitFor(t, "a turn to deliver the result of "+j.ID, func() bool {
 		list, err := svc.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 200)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, d := range list {
 			if r := d.Links.ResultOf; r != nil && r.Job == j.ID {
-				return waitJob(t, svc, "", d.ID)
+				id = d.ID
+				return true
 			}
 		}
-	}
-	t.Fatalf("no turn delivered the result of %s", j.ID)
-	return queue.Job{}
+		return false
+	})
+	return waitJob(t, svc, "", id)
 }
 
 // run_command: an agent hands a long command to AgentBus and its turn ends; the
@@ -264,7 +260,7 @@ func TestRunCommandEndsTheTurnAndWakesTheSession(t *testing.T) {
 // comes back to the asking session, saying so.
 func TestRunCommandStopped(t *testing.T) {
 	e := newCommandEnv(t)
-	out := askCommand(t, `echo started; sleep 60`)
+	out := askCommand(t, `echo started; sleep 100000`) // only the stop ends it
 	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
@@ -281,13 +277,12 @@ func TestRunCommandStopped(t *testing.T) {
 		ons.Ons[0].Event != queue.OnTurnCompleted {
 		t.Fatalf("GET /api/v0/ons?session=: %d %+v", code, ons)
 	}
-	began := time.Now()
 	if code := callAPI(t, e.server, e.tok, "POST", "/api/v0/turns/"+id+"/stop", nil, nil); code != 202 {
 		t.Fatalf("POST /api/v0/turns/%s/stop: %d", id, code)
 	}
 	j := waitCommand(t, e.server, id)
-	if j.State != queue.Cancelled || time.Since(began) > 15*time.Second {
-		t.Fatalf("the stopped command: %s %s after %s", j.State, j.Result, time.Since(began))
+	if j.State != queue.Cancelled {
+		t.Fatalf("the stopped command: %s %s", j.State, j.Result)
 	}
 	if code := callAPI(t, e.server, e.tok, "POST", "/api/v0/turns/"+id+"/stop", nil, nil); code != 409 {
 		t.Fatalf("a second stop of an ended command: %d, want 409", code)
@@ -313,25 +308,14 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
 	}
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(out); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the asking turn never called run_command")
-		}
-	}
+	waitFor(t, "the asking turn to call run_command", func() bool { _, err := os.Stat(out); return err == nil })
 	id := commandOf(t, out)
 	// It starts while the asking turn still runs.
 	waitCommandState(t, e.server, id, queue.Running)
-	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		if _, err := os.Stat(filepath.Join(dir, "ran")); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the command did not start while its asking turn ran")
-		}
-	}
+	waitFor(t, "the command to start while its asking turn runs", func() bool {
+		_, err := os.Stat(filepath.Join(dir, "ran"))
+		return err == nil
+	})
 	if a := waitState(t, e.server, e.tok, asking.ID); a.Ended != nil {
 		t.Fatalf("the asking turn ended early: %s", a.State)
 	}

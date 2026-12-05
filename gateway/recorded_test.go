@@ -18,6 +18,7 @@ import (
 	"github.com/staysup/agentbus/adapter/gemini"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const ruleCred = "Bearer control-credential-for-tests"
@@ -425,14 +426,13 @@ func TestRefusedUploadHoldsItsTurn(t *testing.T) {
 		if _, err := upload.Write([]byte(strings.Repeat("x", 1024))); err != nil {
 			t.Fatal(err)
 		}
-		held := false
-		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
-			if !g.Settle("s1", "t_1", 50*time.Millisecond) {
-				held = true
-				break
-			}
-		}
-		if !held {
+		// The call holds its turn open from the entrance: a settle gives up.
+		testwait.Until(t, how+": the call to hold its turn open", func() bool {
+			g.openMu.Lock()
+			defer g.openMu.Unlock()
+			return g.open[turnKey{"s1", "t_1"}] > 0
+		})
+		if g.Settle("s1", "t_1", 50*time.Millisecond) {
 			t.Fatalf("%s: the turn settled while the refused call's upload was still coming", how)
 		}
 		upload.Close()

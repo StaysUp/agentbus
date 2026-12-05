@@ -109,12 +109,7 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	go func() { p.cmd.Wait(); logf.Close(); close(p.done) }()
 	t.Cleanup(func() {
 		_ = p.cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-p.done:
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
-			<-p.done
-		}
+		<-p.done // a service that does not stop on SIGTERM waits here
 		if t.Failed() {
 			b, _ := os.ReadFile(p.log)
 			t.Logf("%s:\n%s", strings.Join(args, " "), b)
@@ -137,25 +132,22 @@ type client struct {
 func waitService(t *testing.T, p *proc, addr, home string) *client {
 	t.Helper()
 	c := &client{t: t, base: "http://" + addr}
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	waitFor(t, "the service to answer", func() bool {
 		select {
 		case <-p.done:
 			b, _ := os.ReadFile(p.log)
 			t.Fatalf("the service ended at start:\n%s", b)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the service did not answer within 30 seconds")
-		}
 		b, err := os.ReadFile(filepath.Join(home, "token"))
 		if err != nil {
-			continue
+			return false
 		}
 		c.token = strings.TrimSpace(string(b))
-		if code, _ := c.call("GET", "/api/v0/version", nil, nil); code == 200 {
-			return c
-		}
-	}
+		code, _ := c.call("GET", "/api/v0/version", nil, nil)
+		return code == 200
+	})
+	return c
 }
 
 func (c *client) call(method, path string, body, out any) (int, string) {
@@ -169,7 +161,7 @@ func (c *client) call(method, path string, body, out any) (int, string) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, err.Error()
 	}
@@ -222,19 +214,20 @@ func (c *client) newWorkspaceSession(body map[string]any) string {
 // with it until the answer is not 202: a typed folder is checked on its
 // machine first, and the workspace is made once it is registered (201), or
 // the key's retry answers the check's refusal (400). A machine not online
-// yet (503) is waited for too, up to 30 seconds.
+// yet (503) is waited for too.
 func (c *client) postWorkspace(body map[string]any, out any) (int, string) {
 	c.t.Helper()
 	with := map[string]any{"idempotency_key": testKey(c.t)}
 	for k, v := range body {
 		with[k] = v
 	}
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		code, raw := c.call("POST", "/api/v0/workspaces", with, out)
-		if (code != http.StatusAccepted && code != http.StatusServiceUnavailable) || time.Now().After(deadline) {
-			return code, raw
-		}
-	}
+	var code int
+	var raw string
+	waitFor(c.t, "the workspace made", func() bool {
+		code, raw = c.call("POST", "/api/v0/workspaces", with, out)
+		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
+	})
+	return code, raw
 }
 
 // turn starts a turn and waits for it to end, finished, with its changes
@@ -256,7 +249,7 @@ func (c *client) turn(body map[string]any) started {
 	if code, out := c.call("POST", "/api/v0/turns", body, &s); code/100 != 2 || s.Turn == "" {
 		c.t.Fatalf("POST /api/v0/turns %v: %d %s", body, code, out)
 	}
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+	waitFor(c.t, "turn "+s.Turn+" to end", func() bool {
 		var one struct {
 			Turn struct {
 				State, Error string
@@ -269,16 +262,14 @@ func (c *client) turn(body map[string]any) started {
 			// changes are known once its job has ended too: its diff's
 			// files are null until then, and an apply is refused.
 			var d struct{ Files *struct{} }
-			if c.call("GET", "/api/v0/turns/"+s.Turn+"/diff", nil, &d); d.Files != nil {
-				return s
-			}
+			c.call("GET", "/api/v0/turns/"+s.Turn+"/diff", nil, &d)
+			return d.Files != nil
 		case "failed", "stopped":
 			c.t.Fatalf("turn %s ended %s: %s", s.Turn, one.Turn.State, one.Turn.Error)
 		}
-		if time.Now().After(deadline) {
-			c.t.Fatalf("turn %s did not end", s.Turn)
-		}
-	}
+		return false
+	})
+	return s
 }
 
 // diffFiles is a turn's changes, path to change and the unified diff: its

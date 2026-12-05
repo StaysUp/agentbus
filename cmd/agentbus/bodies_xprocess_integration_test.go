@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 )
 
 // A plan turn's calls go from the runner's gateway to the vendor on the
@@ -40,7 +39,7 @@ func TestXProcPlanTurnBodiesReachControl(t *testing.T) {
 		t.Fatalf("turn: %d %+v", code, st)
 	}
 	var exchange string
-	waitForN(t, "the call's model.requested on control", 20*time.Second, func() bool {
+	waitFor(t, "the call's model.requested on control", func() bool {
 		for _, e := range x.events(st.Session) {
 			if e.Kind == "model.requested" && e.Exchange != "" {
 				exchange = e.Exchange
@@ -50,7 +49,7 @@ func TestXProcPlanTurnBodiesReachControl(t *testing.T) {
 		return false
 	})
 	var body []byte
-	waitForN(t, "the call's body on control", 20*time.Second, func() bool {
+	waitFor(t, "the call's body on control", func() bool {
 		var c int
 		c, body = x.get("/api/v0/turns/" + st.Turn + "/calls/" + exchange)
 		return c == 200
@@ -66,7 +65,7 @@ func TestXProcPlanTurnBodiesReachControl(t *testing.T) {
 			JSON json.RawMessage `json:"json"`
 		} `json:"reply"`
 	}
-	waitForN(t, "the call's reply on control", 20*time.Second, func() bool {
+	waitFor(t, "the call's reply on control", func() bool {
 		_, body = x.get("/api/v0/turns/" + st.Turn + "/calls/" + exchange)
 		return json.Unmarshal(body, &c) == nil && c.Reply != nil && strings.Contains(string(c.Reply.JSON), `"hi"`)
 	})
@@ -97,7 +96,7 @@ func TestXProcLargePlanCallReachesControl(t *testing.T) {
 		t.Fatalf("turn: %d %+v", code, st)
 	}
 	var exchange string
-	waitForN(t, "the call's model.requested on control", 20*time.Second, func() bool {
+	waitFor(t, "the call's model.requested on control", func() bool {
 		for _, e := range x.events(st.Session) {
 			if e.Kind == "model.requested" && e.Exchange != "" {
 				exchange = e.Exchange
@@ -111,7 +110,7 @@ func TestXProcLargePlanCallReachesControl(t *testing.T) {
 			Hash string `json:"hash"`
 		} `json:"pieces"`
 	}
-	waitForN(t, "the large call's body on control", 30*time.Second, func() bool {
+	waitFor(t, "the large call's body on control", func() bool {
 		c, b := x.get("/api/v0/turns/" + st.Turn + "/calls/" + exchange)
 		return c == 200 && json.Unmarshal(b, &call) == nil
 	})
@@ -156,7 +155,7 @@ func TestXProcSingle2MiBPieceReachesControl(t *testing.T) {
 		t.Fatalf("turn: %d %+v", code, st)
 	}
 	var exchange string
-	waitForN(t, "the call's model.requested on control", 20*time.Second, func() bool {
+	waitFor(t, "the call's model.requested on control", func() bool {
 		for _, e := range x.events(st.Session) {
 			if e.Kind == "model.requested" && e.Exchange != "" {
 				exchange = e.Exchange
@@ -170,7 +169,7 @@ func TestXProcSingle2MiBPieceReachesControl(t *testing.T) {
 			Hash string `json:"hash"`
 		} `json:"pieces"`
 	}
-	waitForN(t, "the 2 MiB call's body on control", 30*time.Second, func() bool {
+	waitFor(t, "the 2 MiB call's body on control", func() bool {
 		c, b := x.get("/api/v0/turns/" + st.Turn + "/calls/" + exchange)
 		return c == 200 && json.Unmarshal(b, &call) == nil
 	})
@@ -204,7 +203,7 @@ func TestXProc20000MessageCallReachesControl(t *testing.T) {
 		t.Fatalf("turn: %d %+v", code, st)
 	}
 	var exchange string
-	waitForN(t, "the call's model.requested on control", 20*time.Second, func() bool {
+	waitFor(t, "the call's model.requested on control", func() bool {
 		for _, e := range x.events(st.Session) {
 			if e.Kind == "model.requested" && e.Exchange != "" {
 				exchange = e.Exchange
@@ -218,7 +217,7 @@ func TestXProc20000MessageCallReachesControl(t *testing.T) {
 			Hash string `json:"hash"`
 		} `json:"pieces"`
 	}
-	waitForN(t, "the 20,000-message call's body on control", 60*time.Second, func() bool {
+	waitFor(t, "the 20,000-message call's body on control", func() bool {
 		c, b := x.get("/api/v0/turns/" + st.Turn + "/calls/" + exchange)
 		return c == 200 && json.Unmarshal(b, &call) == nil
 	})

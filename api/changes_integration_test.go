@@ -23,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -315,9 +316,24 @@ func TestSessionChangesFirstTurnRunning(t *testing.T) {
 // changesQueue is an API over a queue the test drives itself, as the
 // runner of machine con would: one isolated session whose first turn
 // ended with changes. later moves the queue's clock on.
+// waitPreview waits until a preview job is queued, and says how many are,
+// reading at most most.
+func waitPreview(t *testing.T, q *queue.Queue, most int) int {
+	t.Helper()
+	var n int
+	testwait.Until(t, "a preview job queued", func() bool {
+		js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, most)
+		n = len(js)
+		return n > 0
+	})
+	return n
+}
+
 func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue, r queue.Runner, session, turn string, later func(time.Duration)) {
 	t.Helper()
-	wait := 5 * time.Second
+	// A GET waits for its preview job, which the test ends: no limit, unless
+	// the test is about the limit.
+	wait := time.Hour
 	if len(waits) > 0 {
 		wait = waits[0]
 	}
@@ -433,12 +449,8 @@ func TestSessionChangesAnswers(t *testing.T) {
 		p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified", DiffLeftOut: true}},
 			Count: 40, Truncated: true, DiffsCut: true, Conflicts: []queue.ApplyConflict{{Path: "a.txt", Why: "changed"}}}
 		res, _ := json.Marshal(queue.Result{Preview: &p})
-		var preview queue.Job
-		for deadline := time.Now().Add(5 * time.Second); preview.ID == "" && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, 1); len(js) == 1 {
-				preview = endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
-			}
-		}
+		waitPreview(t, q, 1)
+		preview := endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
 		a := <-got
 		var c WorkspaceChangesPage
 		if a.code != 200 || json.Unmarshal([]byte(a.out), &c) != nil {
@@ -463,12 +475,8 @@ func TestSessionChangesAnswers(t *testing.T) {
 		}()
 		p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "run.sh", Change: "modified", OldMode: "0644", NewMode: "0755"}}, Count: 1}
 		res, _ := json.Marshal(queue.Result{Preview: &p})
-		for deadline, done := time.Now().Add(5*time.Second), false; !done && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-			if js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, 1); len(js) == 1 {
-				endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
-				done = true
-			}
-		}
+		waitPreview(t, q, 1)
+		endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
 		out := <-got
 		var c WorkspaceChangesPage
 		if json.Unmarshal([]byte(out), &c) != nil || len(c.Files) != 1 || c.Files[0].OldMode != "0644" || c.Files[0].NewMode != "0755" {
@@ -494,16 +502,8 @@ func TestSessionChangesServesCachedWhenOffline(t *testing.T) {
 	}()
 	p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1}
 	res, _ := json.Marshal(queue.Result{Preview: &p})
-	cached := false
-	for deadline := time.Now().Add(5 * time.Second); !cached && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, 1); len(js) == 1 {
-			endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
-			cached = true
-		}
-	}
-	if !cached {
-		t.Fatal("the preview job was never queued")
-	}
+	waitPreview(t, q, 1)
+	endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
 	if code := <-got; code != 200 {
 		t.Fatalf("the caching GET: %d", code)
 	}
@@ -535,16 +535,8 @@ func TestSessionChangesBusyNotReused(t *testing.T) {
 	}()
 	p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1}
 	res, _ := json.Marshal(queue.Result{Preview: &p})
-	cached := false
-	for deadline := time.Now().Add(5 * time.Second); !cached && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, 1); len(js) == 1 {
-			endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
-			cached = true
-		}
-	}
-	if !cached {
-		t.Fatal("the preview job was never queued")
-	}
+	waitPreview(t, q, 1)
+	endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
 	if code := <-got; code != 200 {
 		t.Fatalf("the caching GET: %d", code)
 	}
@@ -606,20 +598,10 @@ func TestSessionChangesConcurrentGetsRunOnePreview(t *testing.T) {
 	// Exactly one preview job is planned while both GETs are in flight; run it.
 	p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1}
 	res, _ := json.Marshal(queue.Result{Preview: &p})
-	ran := false
-	for deadline := time.Now().Add(5 * time.Second); !ran && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, 2)
-		if len(js) > 1 {
-			t.Fatalf("two preview jobs ran for concurrent GETs: %d", len(js))
-		}
-		if len(js) == 1 {
-			endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
-			ran = true
-		}
+	if n := waitPreview(t, q, 2); n > 1 {
+		t.Fatalf("two preview jobs ran for concurrent GETs: %d", n)
 	}
-	if !ran {
-		t.Fatal("no preview job appeared")
-	}
+	endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
 	for i := 0; i < 2; i++ {
 		a := <-got
 		var c WorkspaceChangesPage
@@ -644,21 +626,13 @@ func TestSessionChangesFreshRunStaleIfChangedWhileRunning(t *testing.T) {
 		got <- out
 	}()
 	// While the preview runs, an apply moves the cursor off what it recorded.
-	ran := false
-	for deadline := time.Now().Add(5 * time.Second); !ran && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, 1); len(js) == 1 {
-			if _, _, err := q.Apply(queue.DefaultTeam, turn); err != nil {
-				t.Fatal(err)
-			}
-			p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1}
-			res, _ := json.Marshal(queue.Result{Preview: &p})
-			endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
-			ran = true
-		}
+	waitPreview(t, q, 1)
+	if _, _, err := q.Apply(queue.DefaultTeam, turn); err != nil {
+		t.Fatal(err)
 	}
-	if !ran {
-		t.Fatal("no preview job appeared")
-	}
+	p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1}
+	res, _ := json.Marshal(queue.Result{Preview: &p})
+	endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
 	var c WorkspaceChangesPage
 	if json.Unmarshal([]byte(<-got), &c) != nil {
 		t.Fatal("decode")
@@ -675,21 +649,11 @@ func TestSessionChangesGateWaitBounded(t *testing.T) {
 	e, q, _, session, _, _ := changesQueue(t, 300*time.Millisecond)
 	// The first GET holds the gate on a preview that never finishes.
 	go getRaw(e, token, "/api/v0/workspaces/"+session+"/changes?fresh=true")
-	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, 1); len(js) == 1 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the first preview never started")
-		}
-	}
-	// The second GET waits for the gate and, within the budget, answers 504.
-	start := time.Now()
+	waitPreview(t, q, 1)
+	// The second GET waits for the gate and, at the budget, answers 504: a
+	// gate wait with no bound never answers.
 	code, out := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes?fresh=true", "")
 	if code != 504 || !strings.Contains(out, changesSlow) {
 		t.Fatalf("a bounded gate wait: %d %s", code, out)
-	}
-	if waited := time.Since(start); waited > 3*time.Second {
-		t.Fatalf("the gate wait was not bounded: %s", waited)
 	}
 }

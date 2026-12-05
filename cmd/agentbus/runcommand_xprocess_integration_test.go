@@ -77,9 +77,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 	ended := func(id string) turnView {
 		t.Helper()
 		var v turnView
-		// A Copy turn waits for the runner's first wall probe, then starts
-		// in the wall's stand-in: more than waitFor's five seconds.
-		waitForN(t, "turn "+id+" to end", 30*time.Second, func() bool {
+		waitFor(t, "turn "+id+" to end", func() bool {
 			v = turnOf(id)
 			return v.Turn.State == "finished" || v.Turn.State == "failed" || v.Turn.State == "stopped"
 		})

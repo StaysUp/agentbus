@@ -162,6 +162,9 @@ type Config struct {
 	// RunGrace is how long a stop waits after SIGTERM before SIGKILL. Zero
 	// means 5 seconds.
 	RunGrace time.Duration
+	// OutputGrace is how long a run waits for its child's output after the
+	// child exits. Zero means OutputGrace.
+	OutputGrace time.Duration
 	// Settings hold the policy and the instructions every turn gets, read at
 	// the start of every turn. Nil gives every turn the defaults.
 	Settings settings.Store
@@ -256,6 +259,9 @@ func New(cfg Config) (*Engine, error) {
 	}
 	if cfg.RunGrace == 0 {
 		cfg.RunGrace = 5 * time.Second
+	}
+	if cfg.OutputGrace == 0 {
+		cfg.OutputGrace = OutputGrace
 	}
 	if cfg.Logf == nil {
 		cfg.Logf = func(string, ...any) {}
@@ -1298,7 +1304,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		return nil, storeFailed
 	}
 	cmd.Stdout, cmd.Stderr = pipes.outW, pipes.errW
-	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id)
+	// A process in a session of its own is found only through its parent,
+	// so the log says when the tree took one in: a stop from then on ends it.
+	joined := func(pid int) { e.cfg.Logf("run.tree session=%s turn=%s pid=%d joined", t.session, t.id, pid) }
+	code, msg, lt := e.runs.start(cmd, cmd.Start, t.session, t.id, joined)
 	pipes.closeWriters() // the child holds its own copies
 	if code != 0 {
 		pipes.closeReaders()
@@ -1349,7 +1358,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
-		copied(OutputGrace)
+		copied(e.cfg.OutputGrace)
 		e.keepOutput(t, all[:len(all)-1], code, ended, out)
 		unsettled := e.cfg.Settle != nil && !e.cfg.Settle(t.session, t.id)
 		e.cfg.Logf("%s.exit session=%s agent=%s turn=%s hold=%s exit=%d stopped=%t duration=%s", kind, t.session, t.harness, t.id, holdID,
@@ -1664,7 +1673,8 @@ const ToolPath = "/api/v0/mcp"
 const APIClient = settings.APIClient
 
 // OutputGrace is how long a run waits for its child's output after the child
-// exits, for a process the child left behind that keeps it open.
+// exits, for a process the child left behind that keeps it open, unless
+// Config.OutputGrace says otherwise.
 const OutputGrace = 5 * time.Second
 
 // outputPipes are a child's stdout and stderr.

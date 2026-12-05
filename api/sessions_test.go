@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"strconv"
 	"testing"
@@ -80,10 +79,9 @@ func TestSessionQueryShapeOwner(t *testing.T) {
 		"/api/v0/turns?session=",
 		"/api/v0/turns?session=a&session=b",
 	} {
-		// A stream the door lets through stays open: the deadline fails it
-		// rather than hang the test.
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		resp, err := http.DefaultClient.Do(e.req(t, "GET", path, nil).WithContext(ctx))
+		// A stream the door lets through stays open: its status is read
+		// from its head, and its body is closed unread.
+		resp, err := http.DefaultClient.Do(e.req(t, "GET", path, nil))
 		if err != nil {
 			t.Errorf("GET %s: %v, want 400", path, err)
 		} else {
@@ -92,6 +90,5 @@ func TestSessionQueryShapeOwner(t *testing.T) {
 				t.Errorf("GET %s: %d, want 400", path, resp.StatusCode)
 			}
 		}
-		cancel()
 	}
 }

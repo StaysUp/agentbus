@@ -52,7 +52,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	})
 	ended := func(turn string) (state, why string) {
 		t.Helper()
-		waitForN(t, "turn "+turn+" to end", 60*time.Second, func() bool {
+		waitFor(t, "turn "+turn+" to end", func() bool {
 			state, why = x.turnOf(turn)
 			return state == "finished" || state == "failed" || state == "stopped"
 		})
@@ -127,7 +127,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 
 	const reason = "it was started from a terminal, not by AgentBus"
 	var delivered []hearTurn
-	waitForN(t, "the result delivered into the terminal session", 60*time.Second, func() bool {
+	waitFor(t, "the result delivered into the terminal session", func() bool {
 		delivered = x.heard("term", next.Turn)
 		return len(delivered) > 0
 	})
