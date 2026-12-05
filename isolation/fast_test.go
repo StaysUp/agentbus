@@ -129,10 +129,11 @@ func TestLazyBaseDiffAndApply(t *testing.T) {
 			fixture(t, src, map[string]string{"a.txt": "line1\nline2\n", "big.bin": strings.Repeat("x", MaxFileDiff+10), "gone.txt": "g"})
 			age(t, src)
 			if name == Overlay {
-				// The overlay's Base reads src itself, and age cannot set a
-				// file's change time back: wait until that is past
-				// workspace.Racy too, as a project's files are, or the Base
-				// cannot vouch for big.bin and Apply refuses it (#259).
+				// age cannot set a file's change time back. On the overlay
+				// the changeset holds no Base hash for big.bin (big, and its
+				// size changed), so Apply must see by its stat, change time
+				// too, that it is as the Base saw it (asBase): wait until
+				// that is past workspace.Racy, as a project's files are (#259).
 				time.Sleep(workspace.Racy + 100*time.Millisecond)
 			}
 			b, s := open(t, name, src)
