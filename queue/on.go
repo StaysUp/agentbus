@@ -334,7 +334,8 @@ type DeliverTo struct {
 	Fork *Fork
 }
 
-func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {
+func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (n int, err error) {
+	defer func() { err = errors.Join(err, q.reportRefusals(team)) }()
 	if ended == nil {
 		return 0, nil // nothing can be known to have ended
 	}
@@ -367,7 +368,6 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	n := 0
 	for _, p := range ps {
 		var mk Maker
 		if err := json.Unmarshal([]byte(p.maker), &mk); err != nil {
@@ -412,9 +412,6 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		}
 		if why == "" {
 			n++
-		}
-		if err := q.reportRefused(p.id, p.session, j, why); err != nil {
-			return n, err // the on stays live: the next check reports it again
 		}
 		if _, err := q.db.Exec(`INSERT INTO on_fires(on_id, key, job, error, created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`,
 			p.id, p.subject, did, why, nanos(q.now())); err != nil {

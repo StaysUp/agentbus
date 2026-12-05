@@ -229,12 +229,13 @@ func TestRefusedCommandNoticeSurvivesAFailedReport(t *testing.T) {
 	injected := errors.New("injected: the record is not writable")
 	calls := 0
 	var notices []refusal
-	q.ReportRefusedWith(func(on, session string, work Job, why string) error {
+	q.ReportRefusedWith(func(n Refusal) error {
+		on, session, turn, why := n.On, n.Session, n.Turn, n.Reason
 		calls++
 		if calls == 1 {
 			return injected
 		}
-		notices = append(notices, refusal{on, session, work.Turn, why})
+		notices = append(notices, refusal{on, session, turn, why})
 		return nil
 	})
 	const removed = "agent a_1 was removed, pick another"
@@ -268,8 +269,8 @@ func TestRefusedCommandNoticeSurvivesAFailedReport(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("the reporter was called %d times, want once", calls)
 	}
-	if handled {
-		t.Errorf("after the failed report the on is handled, want it live for the next sweep")
+	if !handled {
+		t.Errorf("after the failed report the refusal is not settled")
 	}
 	n, handled, err = sweep("second")
 	if err != nil || n != 0 {

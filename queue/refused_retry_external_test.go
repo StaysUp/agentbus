@@ -9,11 +9,11 @@ import (
 	"github.com/staysup/agentbus/queue"
 )
 
-// A failed refusal report must not acknowledge the result. Exercise all three
+// A failed refusal report must retain the saved notice. Exercise all three
 // delivery paths through the queue's public interface: one-shot, every turn,
 // and the held result released when a session is done. No runner process or
 // event store is needed; the record reader supplies the ended turn's event.
-func TestRefusedDeliveryRetriesBeforeAcknowledging(t *testing.T) {
+func TestRefusedDeliveryRetriesSavedNotice(t *testing.T) {
 	for _, report := range []string{"once", queue.OnReportEvery, queue.OnReportDone} {
 		t.Run(report, func(t *testing.T) {
 			now := time.Date(2026, 12, 5, 0, 0, 0, 0, time.UTC)
@@ -64,9 +64,10 @@ func TestRefusedDeliveryRetriesBeforeAcknowledging(t *testing.T) {
 			injected := errors.New("injected refusal write failure")
 			calls, notices := 0, 0
 			const why = "agent was removed"
-			reportRefused := func(id, session string, j queue.Job, reason string) error {
-				if id != on.ID || session != target.Session || j.Turn != work.Turn || reason != why {
-					t.Fatalf("wrong refusal: %s %s %s %q", id, session, j.Turn, reason)
+			reportRefused := func(n queue.Refusal) error {
+				id, session, turn, reason := n.On, n.Session, n.Turn, n.Reason
+				if id != on.ID || session != target.Session || turn != work.Turn || reason != why {
+					t.Fatalf("wrong refusal: %s %s %s %q", id, session, turn, reason)
 				}
 				calls++
 				if calls == 1 {

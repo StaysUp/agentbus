@@ -320,6 +320,7 @@ CREATE TABLE IF NOT EXISTS on_fires (
 	key     TEXT NOT NULL,
 	job     TEXT NOT NULL DEFAULT '',
 	error   TEXT NOT NULL DEFAULT '',
+	refusal TEXT,
 	created INTEGER NOT NULL,
 	PRIMARY KEY (on_id, key)
 );

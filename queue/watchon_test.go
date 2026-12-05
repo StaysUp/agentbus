@@ -330,8 +330,9 @@ func TestWatchChainStopsAtTheLimits(t *testing.T) {
 	read, last := endedRecord(t, q)
 	type refusal struct{ on, session, turn, why string }
 	var refused []refusal
-	q.ReportRefusedWith(func(on, session string, work Job, why string) error {
-		refused = append(refused, refusal{on, session, work.Turn, why})
+	q.ReportRefusedWith(func(n Refusal) error {
+		on, session, turn, why := n.On, n.Session, n.Turn, n.Reason
+		refused = append(refused, refusal{on, session, turn, why})
 		return nil
 	})
 	lim := Limits{MaxCostUSD: 1}

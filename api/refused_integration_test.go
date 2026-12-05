@@ -30,11 +30,17 @@ import (
 // as a record that is briefly unwritable. Every other write goes through.
 type failRefused struct {
 	*store.Store
-	failed atomic.Int32
+	failed      atomic.Int32
+	afterAppend bool
 }
 
 func (f *failRefused) AppendOnce(e event.Event) (bool, error) {
 	if e.Kind == event.DeliveryRefused && f.failed.CompareAndSwap(0, 1) {
+		if f.afterAppend {
+			if _, err := f.Store.AppendOnce(e); err != nil {
+				return false, err
+			}
+		}
 		return false, errors.New("injected: the record is not writable")
 	}
 	return f.Store.AppendOnce(e)
@@ -131,34 +137,45 @@ func TestCostCapRefusalReachesTheWatchingSession(t *testing.T) {
 	heldOnce(t, e, p, into)
 }
 
-// The notice's write fails once. Both reporting modes keep the result
-// pending: every leaves its cursor, done retains its held result. Test the
-// observable outcome rather than requiring both to use the same cursor.
+// The notice's write fails once, before or after the event reached the store.
+// Both reporting modes keep the exact
+// notice pending independently of the acknowledged result. Test the
+// observable outcome rather than the cursor or held result.
 func TestRefusedNoticeSurvivesAFailedWrite(t *testing.T) {
 	for _, report := range []string{queue.OnReportEvery, queue.OnReportDone} {
-		t.Run(report, func(t *testing.T) {
-			var rec *failRefused
-			e, p, into := capWatch(t, stack{record: func(st *store.Store) jobs.Recorder {
-				rec = &failRefused{Store: st}
-				return rec
-			}}, report)
-			read := recordReader(e.store)
-			n, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil)
-			if rec.failed.Load() != 1 {
-				t.Fatal("the injected failure did not happen")
+		for _, afterAppend := range []bool{false, true} {
+			name := report + "/before_append"
+			if afterAppend {
+				name = report + "/after_append"
 			}
-			if n != 0 || err == nil || !strings.Contains(err.Error(), "injected") {
-				t.Fatalf("the failed write's sweep: %d, %v; want no delivery and the write error", n, err)
-			}
-			if got, turns := refusedIn(t, e, into); len(got) != 0 || turns != 0 {
-				t.Fatalf("after the failed write: notices %+v, turns %d; want none", got, turns)
-			}
-			for range 2 {
-				if n, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil); n != 0 || err != nil {
-					t.Fatalf("recovery sweep: %d, %v", n, err)
+			t.Run(name, func(t *testing.T) {
+				var rec *failRefused
+				e, p, into := capWatch(t, stack{record: func(st *store.Store) jobs.Recorder {
+					rec = &failRefused{Store: st, afterAppend: afterAppend}
+					return rec
+				}}, report)
+				read := recordReader(e.store)
+				n, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil)
+				if rec.failed.Load() != 1 {
+					t.Fatal("the injected failure did not happen")
 				}
-				heldOnce(t, e, p, into)
-			}
-		})
+				if n != 0 || err == nil || !strings.Contains(err.Error(), "injected") {
+					t.Fatalf("the failed write's sweep: %d, %v; want no delivery and the write error", n, err)
+				}
+				want := 0
+				if afterAppend {
+					want = 1
+				}
+				if got, turns := refusedIn(t, e, into); len(got) != want || turns != 0 {
+					t.Fatalf("after the failed write: notices %+v, turns %d; want %d notices and no turns", got, turns, want)
+				}
+				for range 2 {
+					if n, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil); n != 0 || err != nil {
+						t.Fatalf("recovery sweep: %d, %v", n, err)
+					}
+					heldOnce(t, e, p, into)
+				}
+			})
+		}
 	}
 }

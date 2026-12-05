@@ -391,6 +391,7 @@ func addColumns(db *sql.DB) error {
 		{"ons", "filter", "TEXT"},
 		{"ons", "report", "TEXT"},
 		{"ons", "held", "TEXT"},
+		{"on_fires", "refusal", "TEXT"},
 		{"runners", "generation", "INTEGER NOT NULL DEFAULT 0"},
 		{"runners", "reported", "INTEGER"},
 		{"runners", "probe_ms", "INTEGER NOT NULL DEFAULT 0"},
@@ -442,6 +443,9 @@ func addColumns(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_turn ON jobs(turn) WHERE turn IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index jobs.turn: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS on_fires_refusal ON on_fires(on_id, key) WHERE refusal IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index pending refusals: %w", err)
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_tree ON jobs(team, tree) WHERE tree IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index jobs.tree: %w", err)
