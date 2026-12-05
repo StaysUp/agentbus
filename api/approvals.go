@@ -18,6 +18,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -34,7 +35,8 @@ type HeldCall struct {
 	ToolID    string    `json:"tool_id,omitempty" doc:"The model's id for the tool call."`
 	ToolName  string    `json:"tool_name,omitempty" doc:"The shell tool's name, such as Bash."`
 	Commands  []string  `json:"commands" doc:"Every held command in the reply, in order: a cockpit shows one card with a row per command, joining them for a glance where it wants one line. One answer (once, always or refuse) covers them all."`
-	Rule      string    `json:"rule" doc:"An entry an \"always\" would add to the allow list: the ask entry the first command matched, or one suggested from a command on no list (such as git push). Empty when nothing clean can be suggested (a run-time command, or a line the shell cannot parse)."`
+	Rule      string    `json:"rule" doc:"The first of rules, for a card that shows one line: the ask entry the first command matched, or one suggested from a command on no list (such as git push). Empty when rules is."`
+	Rules     []string  `json:"rules" doc:"Every entry an \"always\" adds to the allow list (and takes off the ask list), in order, each once: the ask entries the held commands matched, and one suggested from each held command on no list. A reply that chains commands has one for each, so a card shows them all before the person answers always. Empty when nothing clean can be suggested (a run-time command, or a line the shell cannot parse)."`
 	Requested time.Time `json:"requested" doc:"When the command was refused and recorded."`
 }
 
@@ -71,15 +73,24 @@ func heldReplyOf(e event.Event) heldReply {
 // heldCall builds the listed approval. agent is the session's harness (such as
 // claude), which the person sees as the agent that asked; it is not the shell
 // tool the command came from (that stays in ToolName).
+//
+// Rules is every entry "always" writes (decideApproval moves h.rules), so
+// the person sees all of them before answering, not only the first.
 func (h heldReply) heldCall(agent string) HeldCall {
+	rules := []string{}
+	for _, r := range h.rules {
+		if r != "" && !slices.Contains(rules, r) {
+			rules = append(rules, r)
+		}
+	}
 	rule := ""
-	if len(h.rules) > 0 {
-		rule = h.rules[0]
+	if len(rules) > 0 {
+		rule = rules[0]
 	}
 	return HeldCall{
 		ID: h.id, Session: h.session, Turn: h.turn, Agent: agent,
 		ToolID: h.toolID, ToolName: h.toolName,
-		Commands: h.commands, Rule: rule, Requested: h.requested.UTC(),
+		Commands: h.commands, Rule: rule, Rules: rules, Requested: h.requested.UTC(),
 	}
 }
 
