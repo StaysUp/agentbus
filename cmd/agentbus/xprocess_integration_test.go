@@ -753,7 +753,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 			return false
 		}
 		for _, a := range page.Approvals {
-			if len(a.Commands) > 0 && a.Commands[0] == `"$cmd"` {
+			if len(a.Commands) > 0 && a.Commands[0] == `$cmd` {
 				if a.Rule != "" {
 					t.Fatalf("a command known only at run time suggested the rule %q", a.Rule)
 				}

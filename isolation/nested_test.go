@@ -24,7 +24,9 @@ func commitRepo(t *testing.T, dir string, files map[string]string) {
 		{"add", "-A"},
 		{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-q", "-m", "c"},
 	} {
-		if out, err := exec.Command(git, append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		cmd := exec.Command(git, append([]string{"-C", dir}, args...)...)
+		cmd.Env = testGitEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v in %s: %v %s", args, dir, err, out)
 		}
 	}

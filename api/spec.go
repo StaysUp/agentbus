@@ -246,17 +246,13 @@ var (
 	outcomeType = reflect.TypeFor[event.Outcome]()
 )
 
-// typeName names a type's component. Event and SessionCreated are reserved
-// for the event union and the session.created event, respectively.
+// typeName names a type's component. event.Event is EventFields: Event is
+// the schema that adds what each kind always carries.
 func typeName(t reflect.Type) string {
-	switch t {
-	case reflect.TypeFor[event.Event]():
+	if t == reflect.TypeFor[event.Event]() {
 		return "EventFields"
-	case reflect.TypeFor[SessionCreated]():
-		return "CreateSessionResponse"
-	default:
-		return t.Name()
 	}
+	return t.Name()
 }
 
 // omitempty says the field is left out when empty or zero, so it is not

@@ -567,7 +567,7 @@ var routes = slices.Concat([]route{
 			"A session a turn token opens reports to that turn, whoever starts its turns (an ask, a follow-up POST /api/v0/turns, a result AgentBus delivers into it): a reply is delivered to the opening turn's session as its next turn. report chooses when. done, the default: once the session's work is done, the reply of its latest turn; a turn that ends while the session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) sends nothing, and a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as it ends. none: nothing; read the record or register an on yourself. An agent that wants to say something midway sends it itself. " +
 			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), held to that turn's caps as POST /api/v0/ons is, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session the main token opens reports to no session.",
 		body: SessionRequest{},
-		replies: createReplies(ok(201, SessionCreated{}, "The session."), fail(404, "No such workspace."),
+		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), fail(404, "No such workspace."),
 			fail(403, "A turn token with no workspace to create a session in.")),
 		// A turns token may open a session in an EXISTING workspace (then run its
 		// turns), the same as an ask: choosing a folder and the Sandbox switch --

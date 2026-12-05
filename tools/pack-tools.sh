@@ -137,6 +137,12 @@ linux_tools() {
 	ssrc=$(fetch "socat-$socat.tar.gz" "http://www.dest-unreach.org/socat/download/socat-$socat.tar.gz")
 	command -v docker >/dev/null 2>&1 || fail "the $1 bundle needs docker, to build bwrap and socat"
 	echo "pack-tools: bwrap $bwrap and socat $socat for $1, in $(lockline builder)"
+	# Docker with the containerd image store refuses to pull one digest for a
+	# second platform ("cannot overwrite digest"; GitHub's ubuntu-24.04 image
+	# 20261129.29.1, 2026-12-04, building linux_amd64 after linux_arm64). The
+	# builder is pinned by digest, so removing the last platform's copy first
+	# changes nothing but the download.
+	docker image rm "$(lockline builder)" >/dev/null 2>&1 || true
 	docker run --rm --platform "linux/$arch" \
 		-v "$root/tools/linux-tools.sh:/linux-tools.sh:ro" -v "$cache:/src:ro" -v "$tmp/$1/built:/out" \
 		"$(lockline builder)" sh /linux-tools.sh "/src/$(basename "$bsrc")" "/src/$(basename "$ssrc")" /out "$(id -u):$(id -g)" >/dev/null ||

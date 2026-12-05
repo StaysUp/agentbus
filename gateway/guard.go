@@ -804,27 +804,29 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 // command that was actually held — not an earlier allowed part or the wrapper.
 //
 // A line the parser cannot read, at any depth (a sh -c script inside it too),
-// suggests nothing. eachCommand still decides it
-// by every run of words, so it is held, but those runs are not commands: a
-// stray quote turns code inside quotes into "import", "if isinstance" and the
-// like (codex-cli 0.171.0, 2026-11-23, a live turn). Its card has no rule, so
-// "always allow" adds nothing for it; "allow once" still runs it.
+// suggests nothing: it is decided as a command that is not known, so it is
+// held, and no words of it are a command a person chose. Cut into runs of
+// words, a stray quote turned code inside quotes into "import", "if
+// isinstance" and the like (codex-cli 0.171.0, 2026-11-23, a live turn). Its
+// card has no rule, so "always allow" adds nothing for it; "allow once"
+// still runs it. Nor does a command whose name, or a word an ask entry
+// compares, is known only at run time: no entry would allow it.
 func (b *guardBody) suggestRules(line string) []string {
 	if !parsedThrough(line) {
 		return nil
 	}
 	var out []string
-	eachCommand(line, 0, func(words []string, soft bool) bool {
-		if soft {
-			return true // a wrapper; its inner command governs
+	eachCommand(line, 0, func(c command, soft bool) bool {
+		if soft || c.probe || !c.nameExact() {
+			return true // a wrapper, whose inner command governs; a probe; or no name to allow
 		}
-		if _, ok := matchAny(b.rules.Allow, words); ok {
+		if _, ok := firstMatch(b.rules.Allow, c, exactMatch); ok {
 			return true
 		}
-		if _, ok := matchAny(b.rules.Ask, words); ok {
+		if _, ok := firstMatch(b.rules.Ask, c, couldMatch); ok {
 			return true // an ask entry, collected by matchedAsk
 		}
-		if r := suggestWords(words); r != "" && !containsRule(out, r) {
+		if r := suggestWords(c.texts()); r != "" && !containsRule(out, r) {
 			out = append(out, r)
 		}
 		return true
@@ -852,9 +854,9 @@ func (b *guardBody) decideLine(line string) (Decision, string) {
 // without repeats: the entries an "always allow" moves from ask to allow.
 func (b *guardBody) matchedAsk(line string) []string {
 	var out []string
-	eachCommand(line, 0, func(words []string, _ bool) bool {
+	eachCommand(line, 0, func(c command, _ bool) bool {
 		for _, r := range b.rules.Ask {
-			if _, ok := matchAny([]string{r}, words); ok && !containsRule(out, r) {
+			if exactMatch(strings.Fields(r), c) && !containsRule(out, r) {
 				out = append(out, r)
 			}
 		}

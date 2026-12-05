@@ -299,7 +299,9 @@ func (w *world) job(t *testing.T, id string) queue.Job {
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	// The limit only ends a test whose condition never holds; under -race on a
+	// loaded CI runner a continuation took over 15 seconds (2026-12-04).
+	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		if ok() {
 			return
 		}

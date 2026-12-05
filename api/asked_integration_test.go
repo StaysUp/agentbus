@@ -37,10 +37,14 @@ func askEnv(t *testing.T) (*env, string) {
 func askEnvWith(t *testing.T, perm string) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
+	// The fake waits for its release, which the test always writes. Its cap
+	// (30000 x 0.02 s, ten minutes) only ends a fake a failed test left
+	// behind: at 30 s it ended a turn the test was still using, on loaded
+	// Ubuntu CI under -race (TestAskCaps, 2026-12-04).
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in "[AgentBus]"*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review a change"*|"Review the changes"*) exit 0;; esac; ` +
 		`printf '%s\n' "$@" > "$D/args-$p"; env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
-		`i=0; while [ ! -e "$D/release-$p" ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done`
+		`i=0; while [ ! -e "$D/release-$p" ] && [ $i -lt 30000 ]; do sleep 0.02; i=$((i+1)); done`
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
@@ -62,7 +66,9 @@ func (e *env) firstTurn(t *testing.T, folder, agent, prompt string, sandbox bool
 func tokenOf(t *testing.T, dir, prompt string) string {
 	t.Helper()
 	p := filepath.Join(dir, "env-"+prompt)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	// The limit only ends a test whose turn never starts; under -race on a
+	// loaded CI runner a queued turn took over 10 seconds (2026-12-04).
+	for deadline := time.Now().Add(deliverWait); ; time.Sleep(10 * time.Millisecond) {
 		b, err := os.ReadFile(p)
 		if err == nil {
 			if strings.Contains(string(b), token) {
@@ -90,7 +96,8 @@ func release(dir, prompt string) { os.WriteFile(filepath.Join(dir, "release-"+pr
 func pwdOf(t *testing.T, dir, prompt string) string {
 	t.Helper()
 	p := filepath.Join(dir, "pwd-"+prompt)
-	for deadline := time.Now().Add(10 * time.Second); ; {
+	// Same limit as tokenOf: TestAskFanOutAndDeliver hit 10 seconds on CI.
+	for deadline := time.Now().Add(deliverWait); ; {
 		if b, err := os.ReadFile(p); err == nil {
 			return strings.TrimSpace(string(b))
 		}

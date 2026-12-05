@@ -3,8 +3,9 @@
 # One rule: the job that holds a token runs no code, neither the
 # repository's nor anything another job made. It only uploads files.
 #
-# A v* tag push: `tag` checks the tag, `gate` runs the full gate (ci.yml, the
-# same jobs as on main), and `build` builds everything the release publishes,
+# A v* tag push: `tag` checks the tag, `gate` checks that main's CI passed on
+# the tag's exact commit (it runs no test again), and `build` builds everything
+# the release publishes,
 # with no secret: the cockpit, the tools bundles, goreleaser with
 # --skip=publish, and tools/release-files.sh, which gathers the files. Then
 # `publish`, with the tokens and no checkout, creates the GitHub release from
@@ -60,12 +61,32 @@ jobs:
             printf 'tag=%s\nsnapshot=true\n' "$(git describe --tags --abbrev=0)" >>"$GITHUB_OUTPUT"
           fi
 
+  # The gate already ran on main for this commit (ci.yml, on push to main), so
+  # the release reads that run's result rather than running every test again:
+  # a second run costs about an hour of runners and is a second chance for a
+  # flaky test to stop a release (his call, 2026-12-05). A commit with no
+  # finished, successful CI run on main is refused with what to do.
   gate:
+    name: main's CI passed on this commit
     if: github.event_name == 'push'
     needs: tag
+    runs-on: ubuntu-24.04
     permissions:
-      contents: read
-    uses: ./.github/workflows/ci.yml
+      actions: read
+    steps:
+      - name: Read main's CI result for the tag's commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=$SHA&per_page=100" \
+            --jq '[.workflow_runs[] | "\(.status)/\(.conclusion)"] | join(" ")')
+          echo "main's CI runs on $SHA: ${runs:-none}"
+          case " $runs " in
+          *" completed/success "*) echo "main's CI passed on $SHA" ;;
+          *) echo "::error::main's CI has no finished, successful run on $SHA. Wait for it to pass on main, then re-run this job."; exit 1 ;;
+          esac
 
   # Everything that runs code runs here, with no secret and read access only:
   # the cockpit's npm install scripts, the tools' containers, goreleaser.

@@ -717,7 +717,16 @@ func TestIsolatedFolderNotInCommitRefused(t *testing.T) {
 // makes there at start: its sessions' homes and the API client's folder.
 func copiesMade(home string) []os.DirEntry {
 	entries, _ := os.ReadDir(newCopies(home))
-	return slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == homesDir || e.Name() == apiDir })
+	// An empty state folder is not a copy: since 0.6.11 a Linux runner makes
+	// it at start, when it checks whether overlay works here. A copy's record
+	// inside it still counts.
+	return slices.DeleteFunc(entries, func(e os.DirEntry) bool {
+		if e.Name() == ".isolation" {
+			in, _ := os.ReadDir(filepath.Join(newCopies(home), e.Name()))
+			return len(in) == 0
+		}
+		return e.Name() == homesDir || e.Name() == apiDir
+	})
 }
 
 // B15: TestReviewBySavedAgent retired. A reviewer is resolved exactly as any

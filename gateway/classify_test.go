@@ -46,8 +46,9 @@ func TestClassify(t *testing.T) {
 		{"sh -c 'git fetch'", Allow, ""},
 		{"sh -c 'rm -rf /'", Refuse, "rm -rf"},
 		{"bash -lc 'git push origin main'", Ask, "git push"},
-		// A shell with an unreadable (run-time) script asks, like an unlisted.
-		{`sh -c "$CMD"`, Ask, ""},
+		// A shell with a script built at run time runs a command that is not
+		// known: a forbid entry could be it, so it is refused.
+		{`sh -c "$CMD"`, Refuse, "git checkout"},
 		// A bare shell, with no script, asks.
 		{"bash", Ask, ""},
 	} {
@@ -86,8 +87,10 @@ func TestClassifyWrapperWithoutCommand(t *testing.T) {
 		{"timeout -vs TERM 60 ls", Allow}, // a cluster whose -s takes TERM
 		{"timeout 60 -s KILL ls", Allow},  // options after the duration
 		{"timeout --sig KILL 60 rm -rf /", Refuse},
-		{"timeout 0x10 ls", Ask},       // a duration it cannot read: held
-		{"timeout -x TERM 60 ls", Ask}, // an option it does not know: held
+		// A duration or an option it cannot read: the command timeout runs
+		// is not known, and the forbid entry could be it.
+		{"timeout 0x10 ls", Refuse},
+		{"timeout -x TERM 60 ls", Refuse},
 	} {
 		if dec, _ := classify(r, tc.line); dec != tc.want {
 			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
