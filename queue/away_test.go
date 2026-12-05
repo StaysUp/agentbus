@@ -580,10 +580,13 @@ func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 	}
 }
 
-// A queue that is watching treats a stall inside a call as a gap: the next
-// transaction adds it to the lease the stalled call wrote, so a heartbeat that
-// began before the stall does not leave a lease that is already past.
-func TestControlStallInsideACallIsAGapForTheNext(t *testing.T) {
+// A queue that is watching counts from the instant a call began: time that
+// passes after it, inside the call or after the call returned, is a gap the next
+// transaction adds to the lease the call wrote, so a heartbeat that began before
+// a stall does not leave a lease that is already past. The 3 h step after the
+// heartbeat stands for that stall; the armed clock fails the heartbeat if it
+// reads the clock a second time.
+func TestControlStallAfterACallBeganIsAGapForTheNext(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
 	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now)
