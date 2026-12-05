@@ -419,13 +419,8 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 	// The one door: resolve the session to its workspace and answer 404 for an id
 	// the record knows no session by, so a workspace id cannot masquerade as a
 	// session and be shown with its copy.
-	ws, found, err := a.workspaceOf(id)
-	if err != nil {
-		a.internal(w)
-		return
-	}
-	if !found {
-		writeError(w, http.StatusNotFound, "no such session")
+	ws, ok := a.requireSession(w, id)
+	if !ok {
 		return
 	}
 	snap, err := a.cfg.Store.Snapshot()

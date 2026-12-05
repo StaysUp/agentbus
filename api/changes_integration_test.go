@@ -188,6 +188,12 @@ func TestWorkspaceIDIsNotASession(t *testing.T) {
 	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws), ""); code != 404 {
 		t.Fatalf("GET /sessions/{workspace id}: %d %s, want 404", code, out)
 	}
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws)+"/context", ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}/context: %d %s, want 404", code, out)
+	}
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws)+"/search?q=one", ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}/search: %d %s, want 404", code, out)
+	}
 	// Its own changes route takes the workspace id and works -- and storing that
 	// preview (keyed by the workspace id) must not add the workspace as a phantom
 	// session to the session list.

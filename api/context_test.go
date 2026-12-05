@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -165,4 +166,31 @@ func TestSessionContextRoute(t *testing.T) {
 	if sc.Growth[0].ContextTokens != 160 {
 		t.Errorf("tb context = %d, want 160", sc.Growth[0].ContextTokens)
 	}
+}
+
+// TestSessionContextUnknownAndWorkspaceID: GET /api/v0/sessions/{id}/context
+// answers 404 no such session for an unknown id or a workspace id, and stays
+// 200 for a known session with no turns yet.
+func TestSessionContextUnknownAndWorkspaceID(t *testing.T) {
+	e := newEnv(t)
+	now := time.Now().UTC()
+	yes := true
+	const wsID = "ws_1234567890abcdef"
+	if _, _, err := e.store.Append(event.Event{ID: "wc-1", Kind: event.WorkspaceCreated,
+		Time: now, Workspace: wsID, Sandbox: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.store.Append(event.Event{ID: "sc-1", Kind: event.SessionCreated,
+		Time: now, Session: "s_empty", Workspace: wsID}); err != nil {
+		t.Fatal(err)
+	}
+	doc := loadSpec(t)
+	for _, id := range []string{"nobody", wsID} {
+		out := check(t, doc, e, "GET", "/api/v0/sessions/"+id+"/context", "", true, 404)
+		if !strings.Contains(string(out), "no such session") {
+			t.Errorf("%s: body = %s, want no such session", id, out)
+		}
+	}
+	check(t, doc, e, "GET", "/api/v0/sessions/nobody/context?before=0", "", true, 400)
+	check(t, doc, e, "GET", "/api/v0/sessions/s_empty/context", "", true, 200)
 }
