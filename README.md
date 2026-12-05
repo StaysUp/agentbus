@@ -43,6 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | 
 **Homebrew** (macOS or Linux): `brew install staysup/tap/agentbus`
 
 **From source** (Go 1.27.1 or later): `go install github.com/staysup/agentbus/cmd/agentbus@latest`.
+After `go install`, add `GOBIN` to your `PATH` if it is set. Otherwise, add the `bin` directory under the first entry in `GOPATH` (`$GOPATH/bin` if it has one entry, or `~/go/bin` by default).
 A source build serves the API only, with no cockpit. `agentbus up` then prints the one command
 that adds it.
 
@@ -58,12 +59,12 @@ and a Claude and a ChatGPT subscription.
 1. **Start AgentBus.** Run `agentbus up -open`. It opens the cockpit in your browser. The cockpit
    comes with `agentbus up`: nothing else to install. If the link has expired, see
    [The sign-in link](#the-sign-in-link).
-2. **Add your agents.** A new AgentBus has no agents. Press **+ Agent** at the top of the Agents
+2. **Add your agents.** A new AgentBus has no agents. Press **+ New** at the top of the Agents
    column, pick Claude Code, and press **Create agent**. Do the same for Codex.
 3. **Log in to your tools.** If you have not yet, run `claude auth login` and `codex login` on
    this machine. AgentBus uses each tool's own login, so you do this once per machine. Settings,
    Keys shows whether each tool is logged in.
-4. **Ask Claude something.** Press **+ Session**, pick Claude Code, type the path of a project
+4. **Ask Claude something.** Press **+ New** in the Sessions column, pick Claude Code, type the path of a project
    folder and press **Start**. Send a first message, such as "what does this project do?".
 5. **Ask Codex about it.** In the same session, switch the agent beside Send to Codex. Send "what
    do you think about the answer above?". Codex reads Claude's answer and gives its own.
