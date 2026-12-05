@@ -2,10 +2,9 @@ package redact
 
 import "testing"
 
-// Azure's storage secrets (#233): an account key after its name AccountKey,
-// in a connection string, in JSON or after the --account-key flag, and a
-// shared access signature's sig in a query string. Each is hidden; the
-// account name and the other query parameters are not secrets and stay.
+// Azure's storage secrets (#233): AccountKey after its name, in a connection
+// string, JSON or --account-key, and a shared access signature's sig in a
+// query string. The account name and the other parameters stay.
 func TestHidesAzureStorageSecrets(t *testing.T) {
 	for _, c := range []struct{ name, in, want string }{
 		{"connection string",
