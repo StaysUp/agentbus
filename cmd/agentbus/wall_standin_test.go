@@ -151,6 +151,10 @@ func fakeNode() {
 	var held []string
 	for _, d := range s.Filesystem.DenyWrite {
 		if filepath.Dir(d) == filepath.Dir(wd) && inProbe(wd) {
+			// A held name left by a killed run makes the rename fail, and
+			// the folder then stays in place, so the probe reads a leak.
+			// The probe's folders are per-run temp folders, so a stale
+			// held name should not occur in practice.
 			if os.Rename(d, d+".held") == nil {
 				held = append(held, d)
 			}
