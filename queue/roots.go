@@ -124,6 +124,66 @@ func (out *BlobRoots) addJobs(rows *sql.Rows) error {
 	return nil
 }
 
+// BackfillTurnUpdates restores minimal {From, To} entries into res.Updates on
+// ended turn jobs whose result had Updates cleared (pre-0.6.12), so BlobRoots
+// and RunnerBlobRoots keep their changesets until the workspace closes.
+// Idempotent: jobs that already have res.Updates are left untouched.
+func (q *Queue) BackfillTurnUpdates(byTurn map[string][]UpdateResult) (int, error) {
+	if len(byTurn) == 0 {
+		return 0, nil
+	}
+	tx, err := q.db.Begin()
+	if err != nil {
+		return 0, fmt.Errorf("queue: backfill turn updates: %w", err)
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(`SELECT id, turn, result FROM jobs WHERE kind = ? AND ended IS NOT NULL AND result IS NOT NULL`, KindTurn)
+	if err != nil {
+		return 0, fmt.Errorf("queue: backfill turn updates: %w", err)
+	}
+	type patch struct {
+		id     string
+		result string
+	}
+	var patches []patch
+	for rows.Next() {
+		var id, turn, raw string
+		if err := rows.Scan(&id, &turn, &raw); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("queue: backfill turn updates: %w", err)
+		}
+		updates := byTurn[turn]
+		if len(updates) == 0 {
+			continue
+		}
+		res, err := ReadResult(json.RawMessage(raw))
+		if err != nil || len(res.Updates) > 0 {
+			continue
+		}
+		res.Updates = updates
+		b, err := json.Marshal(res)
+		if err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("queue: backfill turn updates: %w", err)
+		}
+		patches = append(patches, patch{id: id, result: string(b)})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("queue: backfill turn updates: %w", err)
+	}
+	rows.Close()
+	for _, p := range patches {
+		if _, err := tx.Exec(`UPDATE jobs SET result = ? WHERE id = ?`, p.result, p.id); err != nil {
+			return 0, fmt.Errorf("queue: backfill turn updates: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("queue: backfill turn updates: %w", err)
+	}
+	return len(patches), nil
+}
+
 // addSnapshots adds each session snapshot id rows reads as a tree.
 func (out *BlobRoots) addSnapshots(rows *sql.Rows) error {
 	defer rows.Close()

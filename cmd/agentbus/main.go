@@ -705,6 +705,14 @@ func start(c config) (*service, error) {
 			st.Close()
 			return nil, err
 		}
+		// Turns recorded before 0.6.12 cleared res.Updates after writing
+		// workspace.updated to the record; restore From/To on the job result
+		// before the startup blob sweep runs so aged update blobs stay rooted.
+		if _, err := jobs.MigrateUpdateRoots(st, q); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
 		// Every file of a snapshot or of a turn's changes goes through the
 		// control plane's blob store.
 		if bs, err = blobs.Open(filepath.Join(c.home, "blobs")); err != nil {

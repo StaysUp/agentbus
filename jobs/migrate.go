@@ -12,13 +12,51 @@ package jobs
 // and no case of an older record is bridged one by one.
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 )
+
+// UpdateEventReader reads workspace.updated events from the record.
+type UpdateEventReader interface {
+	Page(after int64, f store.Filter, limit, maxBytes int) ([]store.Record, bool, error)
+}
+
+// MigrateUpdateRoots restores {From, To} entries into res.Updates on ended
+// turn jobs from workspace.updated events in the record, for workspaces
+// recorded before 0.6.12 cleared res.Updates after writing the events. It
+// runs at control's start before the blob sweeper so aged update blobs stay
+// rooted until the workspace closes. Idempotent.
+func MigrateUpdateRoots(rec UpdateEventReader, q *queue.Queue) (int, error) {
+	byTurn := map[string][]queue.UpdateResult{}
+	var after int64
+	for {
+		recs, more, err := rec.Page(after, store.Filter{Kinds: []string{string(event.WorkspaceUpdated)}}, 500, store.PageBytes)
+		if err != nil {
+			return 0, err
+		}
+		for _, r := range recs {
+			var e event.Event
+			if err := json.Unmarshal(r.Data, &e); err != nil {
+				return 0, err
+			}
+			if e.Turn == "" || e.Updated == nil || (e.Updated.From == "" && e.Updated.To == "") {
+				continue
+			}
+			byTurn[e.Turn] = append(byTurn[e.Turn], queue.UpdateResult{From: e.Updated.From, To: e.Updated.To})
+		}
+		if !more || len(recs) == 0 {
+			break
+		}
+		after = recs[len(recs)-1].Seq
+	}
+	return q.BackfillTurnUpdates(byTurn)
+}
 
 // snapshotID is the id of a workspace's one workspace.snapshot.
 func snapshotID(ws ids.WorkspaceID) string { return "evt_ws_" + string(ws) }
