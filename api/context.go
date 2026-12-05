@@ -25,9 +25,9 @@ type TurnContext struct {
 	Turn            string         `json:"turn"`
 	Session         string         `json:"session"`
 	Model           string         `json:"model" doc:"The model of the turn's largest call, the one made_of is of, read from its request. Empty when the turn made no call with usage, or that call's request body is not kept."`
-	Window          *ContextWindow `json:"window" doc:"How full the turn's largest prompt is against the model's window, and where this vendor's harness compacts. The practical number. Null when the turn made no call with usage."`
+	Window          *ContextWindow `json:"window" doc:"How full the turn's largest effective prompt is against the model's window, and where this vendor's harness compacts. Null when no prompt size was reported."`
 	Calls           int            `json:"calls" doc:"The turn's model calls that carried usage."`
-	ContextTokens   int            `json:"context_tokens" doc:"How big the turn's prompt got: the largest over its calls of input + cache_read + cache_write tokens, the whole context one call read. 0 when no call carried usage. The vendor's own counts."`
+	ContextTokens   int            `json:"context_tokens" doc:"The largest effective prompt over the turn's calls, including input and cache tokens. For a call with server-side compaction, this is the prompt after compaction. 0 when no prompt size was reported."`
 	CacheReadTokens int            `json:"cache_read_tokens" doc:"Summed over the turn's calls: tokens read from the prompt cache instead of processed afresh."`
 	FreshTokens     int            `json:"fresh_tokens" doc:"Summed over the turn's calls: input + cache_write tokens, the part processed afresh. The cost driver."`
 	OutputTokens    int            `json:"output_tokens" doc:"Summed over the turn's calls: the tokens the model wrote."`
@@ -59,7 +59,7 @@ type SessionContext struct {
 	Seq               int64                `json:"seq" doc:"The seq the context was read at."`
 	Session           string               `json:"session"`
 	Turns             int                  `json:"turns" doc:"The session's turns that reported usage on a model call; growth holds a page of them."`
-	PeakContextTokens int                  `json:"peak_context_tokens" doc:"The largest context any of the session's turns carried: input + cache_read + cache_write on its biggest call."`
+	PeakContextTokens int                  `json:"peak_context_tokens" doc:"The largest effective prompt any of the session's turns carried, including input and cache tokens."`
 	CacheReadTokens   int                  `json:"cache_read_tokens" doc:"The session's calls summed: tokens read from the prompt cache."`
 	FreshTokens       int                  `json:"fresh_tokens" doc:"The session's calls summed: input + cache_write tokens, the part processed afresh."`
 	OutputTokens      int                  `json:"output_tokens" doc:"The session's calls summed: the tokens the models wrote."`
@@ -72,7 +72,7 @@ type SessionContextTurn struct {
 	Turn            string    `json:"turn"`
 	Started         time.Time `json:"started" doc:"When the turn's first model call was recorded."`
 	Calls           int       `json:"calls" doc:"The turn's model calls that carried usage."`
-	ContextTokens   int       `json:"context_tokens" doc:"How big this turn's prompt got: input + cache_read + cache_write on its biggest call."`
+	ContextTokens   int       `json:"context_tokens" doc:"The largest effective prompt over this turn's calls, including input and cache tokens."`
 	CacheReadTokens int       `json:"cache_read_tokens" doc:"This turn's calls summed: tokens read from the prompt cache."`
 	FreshTokens     int       `json:"fresh_tokens" doc:"This turn's calls summed: input + cache_write tokens."`
 	OutputTokens    int       `json:"output_tokens" doc:"This turn's calls summed."`

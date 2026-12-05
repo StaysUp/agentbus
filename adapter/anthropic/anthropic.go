@@ -54,7 +54,7 @@ type request struct {
 	} `json:"tools"`
 }
 
-type usage struct {
+type tokenCounts struct {
 	InputTokens              int `json:"input_tokens"`
 	OutputTokens             int `json:"output_tokens"`
 	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
@@ -63,6 +63,22 @@ type usage struct {
 	// lifetime has its own price. Claude Code 2.1.318 writes one-hour cache
 	// (seen 2026-11-05). Nil when the vendor sent no split.
 	CacheCreation *cacheCreation `json:"cache_creation"`
+}
+
+func (t tokenCounts) prompt() int {
+	return t.InputTokens + t.CacheReadInputTokens + t.CacheCreationInputTokens
+}
+
+type iteration struct {
+	Type string `json:"type"`
+	tokenCounts
+}
+
+type usage struct {
+	tokenCounts
+	// Iterations includes the separate billed passes of a compacted reply.
+	// Claude Code 2.1.318 also reports a message pass on ordinary replies.
+	Iterations []iteration `json:"iterations"`
 	// ServiceTier and Speed say how the call was served: fast mode reports
 	// speed "fast". Either may be absent.
 	ServiceTier string `json:"service_tier"`
@@ -102,6 +118,31 @@ func (u *usage) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// billed sums the passes Anthropic bills and returns the final message prompt
+// separately. With on-demand compaction alone, the top level reports no prompt.
+func (u *usage) billed() (counts tokenCounts, prompt *int, partial bool) {
+	if len(u.Iterations) == 0 {
+		return u.tokenCounts, nil, false
+	}
+	effective := u.prompt()
+	counts.CacheCreation = &cacheCreation{}
+	for _, pass := range u.Iterations {
+		counts.InputTokens += pass.InputTokens
+		counts.OutputTokens += pass.OutputTokens
+		counts.CacheReadInputTokens += pass.CacheReadInputTokens
+		counts.CacheCreationInputTokens += pass.CacheCreationInputTokens
+		if cc := pass.CacheCreation; cc != nil {
+			counts.CacheCreation.Ephemeral5m += cc.Ephemeral5m
+			counts.CacheCreation.Ephemeral1h += cc.Ephemeral1h
+		}
+		if pass.Type == "message" {
+			effective = pass.prompt()
+		}
+		partial = partial || !knownIterations.Has(pass.Type)
+	}
+	return counts, &effective, partial
+}
+
 type cacheCreation struct {
 	Ephemeral5m int `json:"ephemeral_5m_input_tokens"`
 	Ephemeral1h int `json:"ephemeral_1h_input_tokens"`
@@ -139,13 +180,14 @@ var (
 	// knownReplyRoles: a reply's message role.
 	knownReplyRoles = adapter.Names("assistant")
 	// knownUsage: seen in message_start and message_delta, plus
-	// server_tool_use (read). iterations and output_tokens_details are seen
+	// server_tool_use and iterations (read). output_tokens_details is seen
 	// and not read. cost and cost_details are OpenRouter's (seen), is_byok
 	// too (documented, adapter.OpenRouterCost).
 	knownUsage = adapter.Names("input_tokens", "output_tokens", "cache_creation_input_tokens",
 		"cache_read_input_tokens", "cache_creation", "service_tier", "speed", "inference_geo",
 		"server_tool_use", "iterations", "output_tokens_details", "cost", "cost_details", "is_byok")
 	knownCacheCreation = adapter.Names("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+	knownIterations    = adapter.Names("message", "compaction")
 )
 
 // blockTypes reads only the type of each block in a content field. A string
@@ -180,6 +222,9 @@ func checkUsage(u *adapter.Unknowns, us *usage) {
 	}
 	for _, x := range us.unknown {
 		u.Admit(x)
+	}
+	for _, pass := range us.Iterations {
+		checkName(u, knownIterations, "usage.iterations[].type", pass.Type)
 	}
 }
 
@@ -566,11 +611,13 @@ func fromReply(r reply, status int, problem string) []event.Event {
 	// A reply without usage keeps Usage nil: absent is not the same as zero,
 	// and a cost built on zeros would claim the call was free.
 	if u := r.Usage; u != nil {
+		counts, prompt, partial := u.billed()
 		resp.Usage = &event.Usage{
-			InputTokens:      u.InputTokens,
-			OutputTokens:     u.OutputTokens,
-			CacheReadTokens:  u.CacheReadInputTokens,
-			CacheWriteTokens: u.CacheCreationInputTokens,
+			InputTokens:      counts.InputTokens,
+			OutputTokens:     counts.OutputTokens,
+			CacheReadTokens:  counts.CacheReadInputTokens,
+			CacheWriteTokens: counts.CacheCreationInputTokens,
+			ContextTokens:    prompt,
 			OutputIncomplete: u.outputIncomplete,
 			ServiceTier:      u.ServiceTier,
 			Speed:            u.Speed,
@@ -578,7 +625,8 @@ func fromReply(r reply, status int, problem string) []event.Event {
 			ServerToolUse:    u.ServerToolUse,
 		}
 		resp.Usage.CostUSD, resp.Usage.CostPartial = u.Charge()
-		if cc := u.CacheCreation; cc != nil {
+		resp.Usage.CostPartial = resp.Usage.CostPartial || partial
+		if cc := counts.CacheCreation; cc != nil {
 			resp.Usage.CacheWrite5mTokens = cc.Ephemeral5m
 			resp.Usage.CacheWrite1hTokens = cc.Ephemeral1h
 		}
@@ -757,6 +805,9 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 				// message_start's.
 				if cc := u.CacheCreation; cc != nil && cc.Ephemeral5m+cc.Ephemeral1h != 0 {
 					r.Usage.CacheCreation = cc
+				}
+				if len(u.Iterations) > 0 {
+					r.Usage.Iterations = u.Iterations
 				}
 			}
 		case "message_stop":
