@@ -282,7 +282,6 @@ func reaches(tx *sql.Tx, team, from, target string) (bool, error) {
 // agent are FireOns'. A full queue stops the check with no error and leaves the
 // cursor and the held turn, to try again later.
 func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (n int, err error) {
-	defer func() { err = errors.Join(err, q.reportRefusals(team)) }()
 	if read == nil {
 		return 0, nil
 	}

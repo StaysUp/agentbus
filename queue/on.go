@@ -335,7 +335,6 @@ type DeliverTo struct {
 }
 
 func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (n int, err error) {
-	defer func() { err = errors.Join(err, q.reportRefusals(team)) }()
 	if ended == nil {
 		return 0, nil // nothing can be known to have ended
 	}

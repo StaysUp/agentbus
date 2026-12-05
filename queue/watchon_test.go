@@ -370,6 +370,9 @@ func TestWatchChainStopsAtTheLimits(t *testing.T) {
 	if delivered != 1 {
 		t.Fatalf("the chain delivered %d turns, want 1 (the cost cap reached after it)", delivered)
 	}
+	if err := NewRefusalPublisher(q, DefaultTeam).Publish(nil); err != nil {
+		t.Fatal(err)
+	}
 	if len(refused) != 1 || !strings.Contains(refused[0].why, "(Cost per request tree in Settings, Limits)") || refused[0].session != "s_next2" || refused[0].turn != maker.Turn {
 		t.Fatalf("refusals reported: %+v, want one for the second delivery with the tree cap", refused)
 	}

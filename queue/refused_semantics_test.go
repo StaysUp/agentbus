@@ -60,14 +60,17 @@ func TestRefusalNoticeDoesNotHoldDependentWork(t *testing.T) {
 			}
 			x.q.ReportRefusedWith(report)
 			for i := range 2 {
-				if err := sweep(); !errors.Is(err, injected) {
-					t.Fatalf("failed write %d: %v", i, err)
+				if err := sweep(); err != nil {
+					t.Fatalf("scheduling %d: %v", i, err)
 				}
 				if mode == "once" {
 					_, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil)
-					if !errors.Is(err, injected) {
+					if err != nil {
 						t.Fatal(err)
 					}
+				}
+				if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); !errors.Is(err, injected) {
+					t.Fatalf("failed publication %d: %v", i, err)
 				}
 				if busy, err := done(x.q.db, DefaultTeam, x.on.ID, x.builder.Session); err != nil || busy {
 					t.Fatalf("dependent busy=%v, err=%v; want idle", busy, err)
@@ -80,6 +83,9 @@ func TestRefusalNoticeDoesNotHoldDependentWork(t *testing.T) {
 			}
 			fail = false
 			if err := sweep(); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err != nil {
 				t.Fatal(err)
 			}
 			x.fire()
@@ -121,7 +127,10 @@ func TestRefusalNoticeDoesNotHoldUnrelatedWork(t *testing.T) {
 			injected := errors.New("injected notice write failure")
 			x.q.ReportRefusedWith(func(Refusal) error { return injected })
 			for range 2 {
-				if _, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil); !errors.Is(err, injected) {
+				if _, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); !errors.Is(err, injected) {
 					t.Fatal(err)
 				}
 			}
@@ -131,6 +140,9 @@ func TestRefusalNoticeDoesNotHoldUnrelatedWork(t *testing.T) {
 			}
 			t.Logf("two ticks with notice-write failure: unrelated delivered=%d", len(x.heard()))
 			x.q.ReportRefusedWith(func(Refusal) error { return nil })
+			if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err != nil {
+				t.Fatal(err)
+			}
 			x.fire()
 			if len(x.heard()) != 1 {
 				t.Fatalf("after recovery unrelated delivered=%d, want 1", len(x.heard()))
@@ -167,7 +179,10 @@ func TestRefusalOwedNoticeSurvivesANewerResult(t *testing.T) {
 			reason := "agent was removed"
 			refuse := func(Spec) (Spec, string) { return Spec{}, reason }
 			x.q.ReportRefusedWith(report)
-			if _, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, refuse); !errors.Is(err, injected) {
+			if _, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, refuse); err != nil {
+				t.Fatal(err)
+			}
+			if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); !errors.Is(err, injected) {
 				t.Fatalf("first write: %v", err)
 			}
 			x.reopen()
@@ -181,6 +196,9 @@ func TestRefusalOwedNoticeSurvivesANewerResult(t *testing.T) {
 			runEnd(t, x.q, x.r, next)
 			for range 3 {
 				if _, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, refuse); err != nil {
+					t.Fatal(err)
+				}
+				if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err != nil {
 					t.Fatal(err)
 				}
 			}

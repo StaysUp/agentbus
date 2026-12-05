@@ -77,55 +77,107 @@ func (q *Queue) keepRefusal(on, session string, work Job, why string, guard func
 	return why, err
 }
 
-// reportRefusals publishes saved notices, including those of removed ons.
-// A failed item is left for the next pass; pagination moves past it so later
-// notices are still tried. Scheduling calls this after visiting its ons.
-func (q *Queue) reportRefusals(team string) error {
-	if q.refused == nil {
+// RefusalPublisher publishes saved notices independently of delivery scheduling.
+// One worker owns it for a team. Its cursor is only work in progress: restarting
+// from zero reads the durable pending payloads, with the same stable event IDs.
+type RefusalPublisher struct {
+	q              *Queue
+	team           string
+	after, through int64
+}
+
+func NewRefusalPublisher(q *Queue, team string) *RefusalPublisher {
+	return &RefusalPublisher{q: q, team: team}
+}
+
+const refusalPage = 100
+
+// Publish tries at most one page, including notices of removed ons. A round
+// has a fixed upper bound, so continuous arrivals cannot postpone retry of an
+// earlier failed item forever. Wrapping starts a later call, never this page.
+// It closes the query before calling the reporter. Stop is checked between
+// items; an in-flight reporter must return before its result can be acknowledged.
+func (p *RefusalPublisher) Publish(stop <-chan struct{}) error {
+	select {
+	case <-stop:
+		return nil
+	default:
+	}
+	if p.q.refused == nil {
 		return nil
 	}
-	const page = 100
-	var after int64
+	if p.through == 0 {
+		if err := p.q.db.QueryRow(`SELECT COALESCE(MAX(f.rowid), 0) FROM on_fires f JOIN ons o ON o.id = f.on_id
+			WHERE o.team = ? AND f.refusal IS NOT NULL`, p.team).Scan(&p.through); err != nil {
+			return err
+		}
+		if p.through == 0 {
+			return nil
+		}
+	}
+	rows, err := p.q.db.Query(`SELECT f.rowid, f.refusal FROM on_fires f JOIN ons o ON o.id = f.on_id
+		WHERE o.team = ? AND f.refusal IS NOT NULL AND f.rowid > ? AND f.rowid <= ?
+		ORDER BY f.rowid LIMIT ?`, p.team, p.after, p.through, refusalPage)
+	if err != nil {
+		return err
+	}
+	type item struct {
+		row int64
+		raw string
+	}
+	var pending []item
+	for rows.Next() {
+		var v item
+		if err := rows.Scan(&v.row, &v.raw); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, v)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
 	var first error
-	for {
-		rows, err := q.db.Query(`SELECT f.rowid, f.refusal FROM on_fires f JOIN ons o ON o.id = f.on_id
-			WHERE o.team = ? AND f.refusal IS NOT NULL AND f.rowid > ? ORDER BY f.rowid LIMIT ?`, team, after, page)
-		if err != nil {
-			return errors.Join(first, err)
-		}
-		type item struct {
-			row int64
-			raw string
-		}
-		var pending []item
-		for rows.Next() {
-			var p item
-			if err := rows.Scan(&p.row, &p.raw); err != nil {
-				rows.Close()
-				return errors.Join(first, err)
-			}
-			pending = append(pending, p)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return errors.Join(first, err)
-		}
-		for _, p := range pending {
-			after = p.row
-			var notice Refusal
-			err := json.Unmarshal([]byte(p.raw), &notice)
-			if err == nil {
-				err = q.refused(notice)
-			}
-			if err == nil {
-				_, err = q.db.Exec(`UPDATE on_fires SET refusal = NULL WHERE rowid = ? AND refusal = ?`, p.row, p.raw)
-			}
-			if err != nil && first == nil {
-				first = fmt.Errorf("queue: report refusal: %w", err)
-			}
-		}
-		if len(pending) < page {
+	for _, v := range pending {
+		select {
+		case <-stop:
 			return first
+		default:
+		}
+		p.after = v.row
+		var notice Refusal
+		err := json.Unmarshal([]byte(v.raw), &notice)
+		if err == nil {
+			err = p.q.refused(notice)
+		}
+		if err == nil {
+			_, err = p.q.db.Exec(`UPDATE on_fires SET refusal = NULL WHERE rowid = ? AND refusal = ?`, v.row, v.raw)
+		}
+		if err != nil && first == nil {
+			first = fmt.Errorf("queue: report refusal: %w", err)
+		}
+	}
+	if len(pending) < refusalPage || p.after == p.through {
+		p.after, p.through = 0, 0
+	}
+	return first
+}
+
+// Run publishes one bounded page at startup and once a second until stop.
+// Control runs it beside, never inside, its scheduling sweep and joins it
+// before closing the queue and record. It cannot interrupt a blocked reporter.
+func (p *RefusalPublisher) Run(stop <-chan struct{}, failed func()) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		if err := p.Publish(stop); err != nil && failed != nil {
+			failed()
+		}
+		select {
+		case <-stop:
+			return
+		case <-t.C:
 		}
 	}
 }

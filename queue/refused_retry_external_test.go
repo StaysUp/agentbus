@@ -102,8 +102,11 @@ func TestRefusedDeliveryRetriesSavedNotice(t *testing.T) {
 					return nil, nil
 				}, nil, nil, agent)
 			}
-			if n, err := sweep(); n != 0 || !errors.Is(err, injected) {
-				t.Errorf("failed report: deliveries %d, error %v; want 0 and the write error", n, err)
+			if n, err := sweep(); n != 0 || err != nil {
+				t.Errorf("scheduling: deliveries %d, error %v; want 0 and no error", n, err)
+			}
+			if err := queue.NewRefusalPublisher(q, queue.DefaultTeam).Publish(nil); !errors.Is(err, injected) {
+				t.Fatalf("failed report: %v; want the write error", err)
 			}
 			if calls != 1 || notices != 0 {
 				t.Fatalf("failed report: calls %d, notices %d", calls, notices)
@@ -112,6 +115,9 @@ func TestRefusedDeliveryRetriesSavedNotice(t *testing.T) {
 				restart()
 				if n, err := sweep(); n != 0 || err != nil {
 					t.Fatalf("recovery: deliveries %d, error %v", n, err)
+				}
+				if err := queue.NewRefusalPublisher(q, queue.DefaultTeam).Publish(nil); err != nil {
+					t.Fatal(err)
 				}
 			}
 			if calls != 2 || notices != 1 {

@@ -67,6 +67,9 @@ func TestRefusalSaveFailureDoesNotAcknowledge(t *testing.T) {
 				if n, err := sweep(refuse); n != 0 || err != nil {
 					t.Fatalf("retry: %d %v", n, err)
 				}
+				if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if calls != 1 || len(x.heard()) != 0 {
 				t.Fatalf("recovery published %d notices, delivered %d turns", calls, len(x.heard()))
@@ -112,6 +115,9 @@ func TestRefusalSurvivesSchedulingAcknowledgementFailure(t *testing.T) {
 				if n, err := sweep(nil); n != 0 || err != nil {
 					t.Fatalf("recovered with delivery permitted: %d %v", n, err)
 				}
+				if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if calls != 1 || len(x.heard()) != 0 {
 				t.Fatalf("recovery published %d notices, delivered %d turns", calls, len(x.heard()))
@@ -141,7 +147,10 @@ func TestRefusalSurvivesPublicationAcknowledgementFailureAndRemoval(t *testing.T
 		return nil
 	}
 	x.q.ReportRefusedWith(publish)
-	if _, err := sweep(func(Spec) (Spec, string) { return Spec{}, "the original refusal" }); err == nil {
+	if _, err := sweep(func(Spec) (Spec, string) { return Spec{}, "the original refusal" }); err != nil {
+		t.Fatal(err)
+	}
+	if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err == nil {
 		t.Fatal("acknowledgement failure was not exercised")
 	}
 	if _, err := x.q.db.Exec(`DROP TRIGGER fail_notice_ack`); err != nil {
@@ -155,6 +164,9 @@ func TestRefusalSurvivesPublicationAcknowledgementFailureAndRemoval(t *testing.T
 	for range 2 {
 		if n, err := sweep(nil); n != 0 || err != nil {
 			t.Fatalf("notice of a removed on: %d %v", n, err)
+		}
+		if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if calls != 2 || len(saved) != 1 || len(x.heard()) != 0 {
@@ -194,18 +206,73 @@ func TestRefusalPublicationPassesFailedItemsAndPages(t *testing.T) {
 		notices++
 		return nil
 	})
-	if err := x.q.reportRefusals(DefaultTeam); !errors.Is(err, injected) {
+	publisher := NewRefusalPublisher(x.q, DefaultTeam)
+	if err := publisher.Publish(nil); !errors.Is(err, injected) {
+		t.Fatal(err)
+	}
+	if calls != 100 || notices != 99 {
+		t.Fatalf("first page: calls=%d notices=%d; want 100 and 99", calls, notices)
+	}
+	// New arrivals belong to the next finite round. They must not keep its
+	// failed first notice behind an ever-growing tail.
+	for i := 101; i < 201; i++ {
+		if _, err := x.q.keepRefusal(x.on.ID, x.coord.Session,
+			Job{Turn: fmt.Sprintf("t_notice_%03d", i)}, "refused", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := publisher.Publish(nil); err != nil {
 		t.Fatal(err)
 	}
 	if calls != 101 || notices != 100 {
-		t.Fatalf("first pass: calls=%d notices=%d; want 101 and 100", calls, notices)
+		t.Fatalf("second page: calls=%d notices=%d; want 101 and 100", calls, notices)
 	}
 	fail = false
-	if err := x.q.reportRefusals(DefaultTeam); err != nil {
+	if err := publisher.Publish(nil); err != nil {
 		t.Fatal(err)
 	}
-	if calls != 102 || notices != 101 {
-		t.Fatalf("retry: calls=%d notices=%d; want 102 and 101", calls, notices)
+	if calls != 201 || notices != 200 {
+		t.Fatalf("new round: calls=%d notices=%d; want 201 and 200", calls, notices)
+	}
+	if err := publisher.Publish(nil); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 202 || notices != 201 {
+		t.Fatalf("last page: calls=%d notices=%d; want 202 and 201", calls, notices)
+	}
+}
+
+func TestRefusalPublisherRevisitsAnEarlierHeldRow(t *testing.T) {
+	x := newReportRig(t, OnReportDone)
+	if _, err := x.q.db.Exec(`INSERT INTO on_fires(on_id, key, created) VALUES(?, 't_held', 0)`, x.on.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 101 {
+		if _, err := x.q.keepRefusal(x.on.ID, x.coord.Session,
+			Job{Turn: fmt.Sprintf("t_later_%03d", i)}, "refused", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var turns []string
+	x.q.ReportRefusedWith(func(n Refusal) error { turns = append(turns, n.Turn); return nil })
+	publisher := NewRefusalPublisher(x.q, DefaultTeam)
+	if err := publisher.Publish(nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.q.keepRefusal(x.on.ID, x.coord.Session, Job{Turn: "t_held"}, "now refused", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := publisher.Publish(nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 101 {
+		t.Fatalf("the first round made %d attempts, want 101", len(turns))
+	}
+	if err := publisher.Publish(nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(turns) != 102 || turns[101] != "t_held" {
+		t.Fatalf("next round missed the earlier row: %v", turns)
 	}
 }
 
@@ -235,6 +302,9 @@ func TestRefusalWaitsForWorkQueuedAsDoneReleases(t *testing.T) {
 		if n, err := sweep(refuse); err != nil || n != 0 {
 			t.Fatalf("new work ended: %d %v", n, err)
 		}
+		if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if len(notices) != 1 || notices[0].Turn != next.Turn || len(x.heard()) != 0 {
 		t.Fatalf("want one refusal of the latest result and no delivery, got %+v", notices)
@@ -257,7 +327,7 @@ func TestRefusalColumnUpgradeDoesNotInventHistoricalNotices(t *testing.T) {
 		t.Fatal("migration invented a notice for a historical row")
 		return nil
 	})
-	if err := x.q.reportRefusals(DefaultTeam); err != nil {
+	if err := NewRefusalPublisher(x.q, DefaultTeam).Publish(nil); err != nil {
 		t.Fatal(err)
 	}
 	var count int

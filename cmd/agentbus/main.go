@@ -1251,6 +1251,16 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 			s.jobsSrv.RunFinisher(stop)
 		}()
 	}
+	// Refusal notices are already durable. Their record writes must not run
+	// inside either delivery check or delay this sweep's remaining work.
+	// One worker publishes bounded pages, and stop joins it before the stores.
+	beside.Add(1)
+	go func() {
+		defer beside.Done()
+		queue.NewRefusalPublisher(s.queue, queue.DefaultTeam).Run(stop, func() {
+			svcLog.Printf("queue.report_refusals_failed")
+		})
+	}()
 	if s.blobSwp != nil {
 		beside.Add(1)
 		go func() { defer beside.Done(); s.blobSwp.Run(ctx) }()

@@ -204,9 +204,8 @@ func TestOwnerOnOverACommandDelivers(t *testing.T) {
 }
 
 // A command's result whose delivery is refused (its agent was removed) is
-// reported to the receiving session. A report that fails leaves the one-shot
-// on live, so the next sweep refuses again and reports it once, and no sweep
-// queues a turn (#122).
+// reported to the receiving session. A failed report leaves the saved notice
+// pending; independent publication retries it, and no sweep queues a turn.
 func TestRefusedCommandNoticeSurvivesAFailedReport(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
@@ -248,10 +247,14 @@ func TestRefusedCommandNoticeSurvivesAFailedReport(t *testing.T) {
 		return len(list)
 	}
 	before := turns()
-	// sweep runs one check of the ons, driven here in place of control's tick,
-	// and says whether the on is handled after it: its fire written, or off.
+	publisher := NewRefusalPublisher(q, DefaultTeam)
+	// Run scheduling and publication as explicit separate stages.
 	sweep := func(name string) (int, bool, error) {
 		n, err := q.FireOns(DefaultTeam, func(s string) (bool, error) { return s == c.Turn, nil }, nil, nil, agent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = publisher.Publish(nil)
 		var fired sql.NullString
 		var off sql.NullInt64
 		if err := q.db.QueryRow(`SELECT off, (SELECT error FROM on_fires WHERE on_id = ons.id AND key = ?) FROM ons WHERE id = ?`,

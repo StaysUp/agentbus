@@ -24,7 +24,7 @@ import (
 // (#122): delivery.refused, with the cap. The tree is
 // TestSelfWatchHeldToTheCostCap's: a $0.25 cap and $0.30 spent. The on is the
 // public one (POST /api/v0/ons), made by the person's turn with its own token,
-// and control's sweep is driven by hand.
+// and control's scheduling and publication stages are driven separately.
 
 // failRefused is the record with its first delivery.refused write failing,
 // as a record that is briefly unwritable. Every other write goes through.
@@ -134,6 +134,9 @@ func TestCostCapRefusalReachesTheWatchingSession(t *testing.T) {
 	if _, err := e.q.FireWatchOns(queue.DefaultTeam, recordReader(e.store), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
+	if err := queue.NewRefusalPublisher(e.q, queue.DefaultTeam).Publish(nil); err != nil {
+		t.Fatal(err)
+	}
 	heldOnce(t, e, p, into)
 }
 
@@ -156,11 +159,16 @@ func TestRefusedNoticeSurvivesAFailedWrite(t *testing.T) {
 				}}, report)
 				read := recordReader(e.store)
 				n, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil)
+				if n != 0 || err != nil || rec.failed.Load() != 0 {
+					t.Fatalf("scheduling entered publication: deliveries=%d err=%v attempts=%d", n, err, rec.failed.Load())
+				}
+				publisher := queue.NewRefusalPublisher(e.q, queue.DefaultTeam)
+				err = publisher.Publish(nil)
 				if rec.failed.Load() != 1 {
 					t.Fatal("the injected failure did not happen")
 				}
-				if n != 0 || err == nil || !strings.Contains(err.Error(), "injected") {
-					t.Fatalf("the failed write's sweep: %d, %v; want no delivery and the write error", n, err)
+				if err == nil || !strings.Contains(err.Error(), "injected") {
+					t.Fatalf("publication: %v; want the injected write error", err)
 				}
 				want := 0
 				if afterAppend {
@@ -172,6 +180,9 @@ func TestRefusedNoticeSurvivesAFailedWrite(t *testing.T) {
 				for range 2 {
 					if n, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil); n != 0 || err != nil {
 						t.Fatalf("recovery sweep: %d, %v", n, err)
+					}
+					if err := publisher.Publish(nil); err != nil {
+						t.Fatal(err)
 					}
 					heldOnce(t, e, p, into)
 				}

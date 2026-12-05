@@ -1352,11 +1352,15 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		return out
 	}
 	var why string
+	publisher := queue.NewRefusalPublisher(e.q, queue.DefaultTeam)
 	for deadline := time.Now().Add(deliverWait); time.Now().Before(deadline) && why == ""; time.Sleep(50 * time.Millisecond) {
 		if _, _, err := jobs.RecordTurnEnds(e.q, e.store, nil, time.Now().Add(time.Hour), 200); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.q.FireWatchOns(queue.DefaultTeam, recordReader(e.store), nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := publisher.Publish(nil); err != nil {
 			t.Fatal(err)
 		}
 		if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+into[1]+"/events", ""); code == 200 && strings.Contains(out, `"kind":"delivery.refused"`) {
