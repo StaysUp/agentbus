@@ -872,7 +872,8 @@ var routes = slices.Concat([]route{
 		at:      atSessionQuery,
 		tag:     "Events",
 		summary: "Stream events",
-		doc:     "A live stream of the record's events: every session's, or one session's. A cockpit follows it; an export reads it from the start.\n\n" + streamDoc,
+		doc: "A live stream of the record's events: every session's, or one session's. A cockpit follows it; an export reads it from the start. " +
+			"A stream opened with a turn's token ends when that token does, with its turn: it sends nothing recorded after that.\n\n" + streamDoc,
 		query: []param{qStore, qAfter,
 			{name: "session", doc: "Only this session's events, plus the drops that name it. Sent twice, empty or not a session id, it is refused (400), whoever asks."}},
 		replies: []reply{streamReply("The stream.", eventsExample), badRequest, mismatch, tooMany,
