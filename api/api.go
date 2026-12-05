@@ -814,7 +814,7 @@ func (a *API) sessionEvents(w http.ResponseWriter, r *http.Request, session stri
 	if q := r.URL.Query(); q.Has("kind") {
 		f.Kinds = strings.Split(q.Get("kind"), ",")
 		for _, k := range f.Kinds {
-			if !kindShape.MatchString(k) || len(f.Kinds) > 16 {
+			if !(kindShape.MatchString(k) || customKind.MatchString(k)) || len(f.Kinds) > 16 {
 				writeError(w, http.StatusBadRequest, "kind must be up to 16 event kinds, comma separated, such as turn.started,turn.completed")
 				return
 			}
@@ -823,7 +823,9 @@ func (a *API) sessionEvents(w http.ResponseWriter, r *http.Request, session stri
 	a.eventPage(w, r, f)
 }
 
-// kindShape is an event kind as a filter names it.
+// kindShape is an event kind as a filter names it. A program's kind is
+// whatever POST /api/v0/events stores (customKind), so a filter takes that
+// shape too.
 var kindShape = regexp.MustCompile(`^[a-z0-9_]+(\.[a-z0-9_]+){1,3}$`)
 
 // eventPage answers one page of the events f picks, after the cursor.
