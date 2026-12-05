@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -192,6 +193,24 @@ func TestDataFolder(t *testing.T) {
 	for _, c := range cases {
 		if got, _ := dataFolder(env(c.env)); got != c.want {
 			t.Errorf("%v: %q, want %q", c.env, got, c.want)
+		}
+	}
+}
+
+// A relative AGENTBUS_HOME is refused, saying what to set. Taken as given,
+// "~/agentbus" (a shell leaves ~ as it is inside quotes) was a folder named
+// ~ under the folder agentbus started in, while up said "Data folder:
+// ~/agentbus", and isolation.holds, which cannot compare a relative path,
+// passed a copied folder that held it.
+func TestDataFolderRelativeRefused(t *testing.T) {
+	for _, h := range []string{"~/agentbus", "~", "agentbus", "./agentbus", "../agentbus"} {
+		got, err := dataFolder(func(k string) string {
+			return map[string]string{"AGENTBUS_HOME": h, "HOME": "/h"}[k]
+		})
+		want := "AGENTBUS_HOME must be an absolute path, and " + strconv.Quote(h) +
+			` is not (a shell expands ~ only outside quotes): set it to one, such as "$HOME/agentbus"`
+		if got != "" || err == nil || err.Error() != want {
+			t.Errorf("AGENTBUS_HOME=%s: %q, %v; want the refusal %q", h, got, err, want)
 		}
 	}
 }
