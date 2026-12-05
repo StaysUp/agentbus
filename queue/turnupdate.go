@@ -106,7 +106,7 @@ func attemptUpdate(tx *sql.Tx, j Job) (*UpdateAsk, error) {
 func (q *Queue) AttemptUpdate(runnerID, attemptID string, number int) (*UpdateAsk, error) {
 	var out *UpdateAsk
 	err := q.tx(func(tx *sql.Tx) error {
-		_, j, err := current(tx, q.now(), runnerID, attemptID, number)
+		_, j, err := current(tx, q.txNow(), runnerID, attemptID, number)
 		if err != nil {
 			return err
 		}
