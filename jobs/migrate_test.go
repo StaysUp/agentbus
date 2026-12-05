@@ -294,3 +294,88 @@ func TestReplayKeepsWhatAnUpdateLeft(t *testing.T) {
 		t.Fatalf("left %+v, want a.txt left by merged1", got)
 	}
 }
+
+// MigrateApplied detects pre-fix changes_not_kept turns lacking ChangesNotKept
+// on turn.changed (unresolved or already resolved), writes the snapshot once,
+// stays immune to late RecordTurnEnds backfill, and leaves post-fix records alone.
+func TestMigrateAppliedChangesNotKept(t *testing.T) {
+	// Case 1: pre-fix unresolved changes_not_kept (no turn.changed, and turn.changed without flag).
+	for _, withDiff := range []bool{false, true} {
+		e := newMigEnv(t)
+		j1 := e.oldTurn("", cs('1'), "cp1", false)
+		ws := ids.WorkspaceID(j1.Session)
+		if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", Session: ids.SessionID(j1.Session),
+			Prompt: "two"}, queue.Links{}, queue.Limits{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		j2 := e.oldEnd(false, queue.Finish{Status: queue.Failed, Reason: "changes_not_kept", Session: j1.Session})
+		e.append(event.Event{ID: "ts_" + j2.Turn, Kind: event.TurnStarted, Session: j1.Session, Turn: j2.Turn})
+		if withDiff {
+			e.append(event.Event{ID: changedID(j2), Kind: event.TurnChanged, Session: j1.Session, Turn: j2.Turn,
+				Changes: &event.TurnChanges{Isolated: true, From: "cp1", To: j2.Turn}, Checkpoint: j2.Turn})
+		}
+		n, err := MigrateApplied(e.st, e.q)
+		if err != nil || n != 1 {
+			t.Fatalf("withDiff=%v migrate = %d err=%v, want 1", withDiff, n, err)
+		}
+		st, err := e.st.Applied(ws)
+		if err != nil || !st.Unkept || st.Settled() {
+			t.Fatalf("withDiff=%v after migrate: Unkept=%v Settled()=%v err=%v", withDiff, st.Unkept, st.Settled(), err)
+		}
+	}
+
+	// Case 2: pre-fix changes_not_kept resolved by a later 0.6.6 turn BEFORE restart;
+	// RecordTurnEnds running after MigrateApplied must not flip Unkept back to true.
+	e := newMigEnv(t)
+	if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", FolderRef: migRef, Machine: migCon,
+		Isolate: true, Prompt: "one"}, queue.Links{}, queue.Limits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	j1 := e.oldEnd(false, queue.Finish{Status: queue.Failed, Reason: "changes_not_kept"})
+	ws := ids.WorkspaceID(j1.Session)
+	e.append(event.Event{ID: "ts_" + j1.Turn, Kind: event.TurnStarted, Session: j1.Session, Turn: j1.Turn})
+	if _, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", Session: ids.SessionID(j1.Session),
+		Prompt: "two"}, queue.Links{}, queue.Limits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	j2, a2 := e.take(false)
+	e.append(event.Event{ID: "ts_" + j2.Turn, Kind: event.TurnStarted, Session: j2.Session, Turn: j2.Turn})
+	if _, err := EndAs(e.st, e.q, e.r.ID, a2.ID, a2.Number, j2, queue.Finish{Status: queue.Finished, Session: j2.Session,
+		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j2.ID},
+		Result:    []byte(`{"changeset":"` + cs('2') + `","checkpoint":"cp2"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.q.Apply(queue.DefaultTeam, j2.Turn); err != nil {
+		t.Fatal(err)
+	}
+	aj, aa := e.take(true)
+	if _, err := EndAs(e.st, e.q, e.r.ID, aa.ID, aa.Number, aj, queue.Finish{Status: queue.Finished,
+		Result: []byte(`{"apply":{"files":["a.txt"]}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := MigrateApplied(e.st, e.q); err != nil || n != 1 {
+		t.Fatalf("resolved migrate = %d err=%v, want 1", n, err)
+	}
+	if _, _, err := RecordTurnEnds(e.q, e.st, nil, time.Now().Add(time.Hour), 50); err != nil {
+		t.Fatal(err)
+	}
+	st, err := e.st.Applied(ws)
+	if err != nil || st.Unkept || !st.Settled() {
+		t.Fatalf("resolved after migrate + RecordTurnEnds: Unkept=%v Settled()=%v err=%v", st.Unkept, st.Settled(), err)
+	}
+
+	// Case 3: post-fix changes_not_kept already recorded via EndAs needs no snapshot.
+	e3 := newMigEnv(t)
+	if _, _, err := e3.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", FolderRef: migRef, Machine: migCon,
+		Isolate: true, Prompt: "one"}, queue.Links{}, queue.Limits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	jp, ap := e3.take(false)
+	e3.append(event.Event{ID: "ts_" + jp.Turn, Kind: event.TurnStarted, Session: jp.Session, Turn: jp.Turn})
+	if _, err := EndAs(e3.st, e3.q, e3.r.ID, ap.ID, ap.Number, jp, queue.Finish{Status: queue.Failed, Reason: "changes_not_kept", Session: jp.Session}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := MigrateApplied(e3.st, e3.q); err != nil || n != 0 {
+		t.Fatalf("post-fix migrate = %d err=%v, want 0", n, err)
+	}
+}

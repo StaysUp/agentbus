@@ -485,11 +485,10 @@ func (q *Queue) Discard(team string, ws ids.WorkspaceID, machine string, by *By)
 	if err != nil {
 		return Job{}, false, err
 	}
-	if rec.Mark == len(rec.Turns)-1 {
-		// No ended unapplied turn. But a turn in flight will leave unapplied
-		// changes in the copy, so the discard is not "nothing to do": it queues,
-		// waits for the turn in the lane, and drops it at the finish. Only with no
-		// turn in flight either is there truly nothing to discard.
+	if rec.Mark == len(rec.Turns)-1 && !rec.Unkept {
+		// No ended unapplied turn and no unkept work in the copy. A turn in
+		// flight still leaves work in the copy, so the discard queues and
+		// drops it at the finish. Only with none is there nothing to discard.
 		if inflight, err := q.jobsInFlight(team, ws, `'turn'`); err != nil {
 			return Job{}, false, err
 		} else if !inflight {

@@ -981,3 +981,54 @@ func TestFolderPlacesFromReport(t *testing.T) {
 		t.Fatalf("no report: %d places, want %d", got, FolderCapacity)
 	}
 }
+
+// A turn ending changes_not_kept leaves unrecorded work in the copy: Discard
+// queues a reset to the last applied checkpoint (or base) instead of ErrAllApplied,
+// and only a subsequent discard sees nothing left to drop.
+func TestDiscardAfterChangesNotKeptResetsCopy(t *testing.T) {
+	q, _ := open(t)
+	withRecord(t, q)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	ws := ids.WorkspaceID(first.Session)
+	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+
+	if _, created, err := q.Apply(DefaultTeam, t1.Turn); err != nil || !created {
+		t.Fatalf("apply t1: created=%v err=%v", created, err)
+	}
+	endApply(t, q, rn, Finished, "", Result{Apply: &ApplyResult{Files: []string{"a.txt"}}})
+
+	makeJob(t, q, Spec{Session: ids.SessionID(ws)})
+	_, a2 := take(t, q, rn)
+	if _, _, err := q.Start(rn.ID, a2.ID, a2.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.End(rn.ID, a2.ID, a2.Number, Finish{Status: Failed, Reason: "changes_not_kept"}); err != nil {
+		t.Fatal(err)
+	}
+
+	d, created, err := q.Discard(DefaultTeam, ws, conA, nil)
+	if err != nil || !created || d.Spec.Restore != "cp1" {
+		t.Fatalf("discard after changes_not_kept: restore=%q created=%v err=%v", d.Spec.Restore, created, err)
+	}
+	dj, da := take(t, q, rn)
+	if dj.ID != d.ID {
+		t.Fatalf("took %s, want %s", dj.ID, d.ID)
+	}
+	if _, _, err := q.Start(rn.ID, da.ID, da.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	dropped, err := q.DroppedTurns(DefaultTeam, ws)
+	if err != nil || len(dropped) != 0 {
+		t.Fatalf("dropped = %v err=%v, want empty", dropped, err)
+	}
+	if err := q.MarkDiscarded(DefaultTeam, dj.ID, dropped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.End(rn.ID, da.ID, da.Number, Finish{Status: Finished}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := q.Discard(DefaultTeam, ws, conA, nil); !errors.Is(err, ErrAllApplied) {
+		t.Fatalf("second discard: %v, want ErrAllApplied", err)
+	}
+}

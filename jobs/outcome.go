@@ -226,9 +226,12 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 	moved := false
 	switch j.Kind {
 	case queue.KindTurn:
-		// A turn with a changeset is recorded even when its finish carried no
-		// file list: the record alone says which turns are appliable.
-		if (res.Changes == nil && res.Changeset == "") || res.ChangesEvent != "" || j.Turn == "" {
+		notKept := f.Reason == "changes_not_kept" && res.Changeset == ""
+		// A turn with a changeset (or changes_not_kept, whose unkept work
+		// stays in the copy) is recorded even when its finish carried no
+		// file list: the record alone owns which turns are appliable and
+		// whether the copy holds unrecorded work.
+		if (res.Changes == nil && res.Changeset == "" && !notKept) || res.ChangesEvent != "" || j.Turn == "" {
 			break
 		}
 		session := assignedSession(j)
@@ -263,7 +266,7 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			cp = res.Changes.To
 		}
 		e := event.Event{ID: changedID(j), Kind: event.TurnChanged, Time: now, Session: session, Turn: j.Turn,
-			Changes: EventChanges(res.Changes), Changeset: res.Changeset, Checkpoint: cp}
+			Changes: EventChanges(res.Changes), Changeset: res.Changeset, Checkpoint: cp, ChangesNotKept: notKept}
 		if _, err := rec.AppendOnce(e); err != nil {
 			return nil, err
 		}

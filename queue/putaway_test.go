@@ -168,6 +168,47 @@ func TestUnappliedWorkKeepsTheCopy(t *testing.T) {
 	kept(t, r.q, p.ID, KeptUnapplied)
 }
 
+// A turn that ended changes_not_kept leaves unrecorded work in the copy, so
+// even when an earlier turn is then applied, put-away keeps the copy.
+func TestChangesNotKeptKeepsTheCopy(t *testing.T) {
+	r := newPutAwayRig(t, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	if _, err := r.q.RegisterRecordOn(DefaultTeam, "workspace.applied", Action{Queue: KindPutAway}, "builtin/put_away/workspace.applied", 0); err != nil {
+		t.Fatal(err)
+	}
+	stBefore, err := r.st.Applied(r.ws)
+	if err != nil || len(stBefore.Turns) == 0 {
+		t.Fatalf("turns: %+v err %v", stBefore.Turns, err)
+	}
+
+	// Turn t2 runs in the same workspace and ends failed with changes_not_kept.
+	makeJob(t, r.q, Spec{Session: ids.SessionID(r.ws)})
+	_, a2 := take(t, r.q, r.rn)
+	if _, _, err := r.q.Start(r.rn.ID, a2.ID, a2.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.q.End(r.rn.ID, a2.ID, a2.Number, Finish{Status: Failed, Reason: "changes_not_kept"}); err != nil {
+		t.Fatal(err)
+	}
+	r.record(t)
+
+	// Applying t1 comes after t2: workspace.applied queues a put-away with seq
+	// past t2, so activity alone does not hold it up; Settled must keep it.
+	if _, _, err := r.st.Append(event.Event{ID: NewID("evt_"), Kind: event.WorkspaceApplied, Time: r.c.now(), Workspace: string(r.ws),
+		Turn: stBefore.Turns[0].Turn, Applied: &event.Applied{Turns: []string{stBefore.Turns[0].Turn}, To: hexOf('1'), Result: "applied"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.fire(); err != nil {
+		t.Fatal(err)
+	}
+	var pid string
+	if err := r.q.db.QueryRow(`SELECT id FROM jobs WHERE kind = 'put_away' ORDER BY rowid DESC LIMIT 1`).Scan(&pid); err != nil {
+		t.Fatalf("no put-away queued: %v", err)
+	}
+	r.c.add(quiet)
+	r.takeNone(t)
+	kept(t, r.q, pid, KeptUnapplied)
+}
+
 // A put-away waiting out its quiet time holds no place in the lane: the turn
 // sent meanwhile runs at once. Once due, the put-away reads the record, finds
 // the turn, and does nothing.

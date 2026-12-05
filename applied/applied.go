@@ -44,6 +44,9 @@ type State struct {
 	DiscardedAt *time.Time
 	// ClosedAt is the latest close while no later turn has started.
 	ClosedAt *time.Time
+	// Unkept: a turn ended with changes_not_kept so work stays only in the
+	// copy until a later turn records a changeset, or the copy is discarded or closed.
+	Unkept bool
 
 	markedBy        []string          // the updates (UpdateInForce.ID) whose markers no apply resolved yet
 	changed         map[string]bool   // every turn that recorded a changeset, dropped or folded too
@@ -129,7 +132,7 @@ func (s State) Head() string {
 // after a discard or with no changes), and no update or conflict markers wait
 // for the next apply. A copy is put away only when its state is settled.
 func (s State) Settled() bool {
-	return s.Mark == len(s.Turns)-1 && s.Update == nil && !s.Markers
+	return s.Mark == len(s.Turns)-1 && s.Update == nil && !s.Markers && !s.Unkept
 }
 
 // Index is turn's place in Turns, -1 when it is not appliable.
@@ -180,16 +183,27 @@ func (f *Fold) init() {
 
 // Changed is a turn that ended with changeset (its copy from base, "" when it
 // could not be kept) at checkpoint. A turn without a changeset is not
-// appliable. A turn given again is the same turn.
+// appliable. A non-empty changeset captures what the copy held, clearing Unkept.
+// A turn given again is the same turn.
 func (f *Fold) Changed(turn, changeset, checkpoint string) {
 	f.init()
 	f.Opened()
 	if changeset == "" || f.s.changed[turn] {
 		return
 	}
+	f.s.Unkept = false
 	f.turns = append(f.turns, AppliableTurn{Turn: turn, Changeset: changeset, Checkpoint: checkpoint})
 	f.s.turnCheckpoint[changeset] = checkpoint
 	f.s.changed[turn] = true
+}
+
+// NotKept records that a turn ended without its changes kept in the record
+// (changes_not_kept), so work stays only in the copy until recorded, discarded
+// or closed.
+func (f *Fold) NotKept() {
+	f.init()
+	f.Opened()
+	f.s.Unkept = true
 }
 
 // Opened records a turn starting on the copy, including one with no changes.
@@ -247,6 +261,7 @@ func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 func (f *Fold) Discarded(when time.Time, dropped []string) {
 	f.init()
 	f.s.DiscardedAt = &when
+	f.s.Unkept = false
 	for _, t := range dropped {
 		f.gone[t] = true
 	}
@@ -323,6 +338,7 @@ type AppliedSnapshot struct {
 	Left        []LeftFile      `json:"left,omitempty" doc:"The paths an update left as they were since the latest successful apply or discard: an apply refuses one that still holds what it held then."`
 	DiscardedAt *time.Time      `json:"discarded_at,omitempty" doc:"When the latest apply-or-discard was a discard."`
 	ClosedAt    *time.Time      `json:"closed_at,omitempty" doc:"When the copy was closed, until a later turn starts."`
+	Unkept      bool            `json:"unkept,omitempty" doc:"A turn ended without its changes kept in the record, leaving unrecorded work in the copy until recorded, discarded or closed."`
 	Changed     []string        `json:"changed" doc:"Every turn that recorded a changeset, dropped or folded ones too."`
 	// TurnCheckpoints and MergeCheckpoints map a changeset to the copy
 	// checkpoint holding it, from turns and from updates.
@@ -333,7 +349,7 @@ type AppliedSnapshot struct {
 // Snapshot is s as the record keeps it.
 func (s State) Snapshot() AppliedSnapshot {
 	sn := AppliedSnapshot{Turns: s.Turns, Mark: s.Mark, AppliedTurn: s.AppliedTurn, AppliedTo: s.AppliedTo, Applied: s.Applied,
-		Update: s.Update, Markers: s.Markers, MarkedBy: s.markedBy, Left: s.Left, DiscardedAt: s.DiscardedAt, ClosedAt: s.ClosedAt, Changed: []string{},
+		Update: s.Update, Markers: s.Markers, MarkedBy: s.markedBy, Left: s.Left, DiscardedAt: s.DiscardedAt, ClosedAt: s.ClosedAt, Unkept: s.Unkept, Changed: []string{},
 		TurnCheckpoints: s.turnCheckpoint, MergeCheckpoints: s.mergeCheckpoint}
 	if sn.Turns == nil {
 		sn.Turns = []AppliableTurn{}
@@ -366,6 +382,7 @@ func (f *Fold) Restore(sn AppliedSnapshot) {
 	}
 	f.s.Left = append([]LeftFile(nil), sn.Left...)
 	f.s.ClosedAt = sn.ClosedAt
+	f.s.Unkept = sn.Unkept
 	for _, t := range sn.Changed {
 		f.s.changed[t] = true
 	}

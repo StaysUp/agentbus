@@ -764,3 +764,151 @@ func TestMadeWorkspaceNeedsEveryReference(t *testing.T) {
 		t.Fatal("made with no folder")
 	}
 }
+
+// A turn ending changes_not_kept records its outcome atomically on turn.changed
+// before q.End commits, without waiting for post-End turn.ended (finisher.go:259),
+// and stays immune to out-of-order RecordTurnEnds backfill.
+func TestTurnChangesNotKeptRecordedAtomically(t *testing.T) {
+	dir := t.TempDir()
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	stStore, err := store.Open(filepath.Join(dir, "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stStore.Close()
+	q.ReadAppliedWith(stStore.Applied)
+
+	const (
+		con = "con_test"
+		ref = "fld_0123456789abcdef"
+	)
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")),
+		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: con})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, _, err := q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", FolderRef: ref, Machine: con, Isolate: true, Prompt: "one"}, queue.Links{}, queue.Limits{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := ids.WorkspaceID(first.Session)
+
+	j1, a1, ok, _, err := q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take t1: %v %v", ok, err)
+	}
+	if _, _, err := q.Start(r.ID, a1.ID, a1.Number, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stStore.AppendOnce(event.Event{ID: "ts_" + j1.Turn, Kind: event.TurnStarted, Session: j1.Session, Turn: j1.Turn}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EndAs(stStore, q, r.ID, a1.ID, a1.Number, j1, queue.Finish{Status: queue.Finished, Session: j1.Session,
+		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: j1.ID},
+		Result:    mustJSON(queue.Result{Session: j1.Session, Changeset: "blob1", Checkpoint: "cp1"})}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := q.Apply(queue.DefaultTeam, j1.Turn); err != nil {
+		t.Fatal(err)
+	}
+	aj, aa, ok, _, err := q.Take(r.ID, time.Minute, laneOf(true))
+	if err != nil || !ok {
+		t.Fatalf("take apply: %v %v", ok, err)
+	}
+	if _, _, err := q.Start(r.ID, aa.ID, aa.Number, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EndAs(stStore, q, r.ID, aa.ID, aa.Number, aj, queue.Finish{Status: queue.Finished,
+		Result: mustJSON(queue.Result{Apply: &queue.ApplyResult{Files: []string{"a.txt"}}})}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run keepOutcomes + q.End ONLY (no recordTurnEnded / turn.ended in store).
+	if _, _, err := q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", Session: ids.SessionID(j1.Session), Prompt: "two"}, queue.Links{}, queue.Limits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	j2, a2, ok, _, err := q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take t2: %v %v", ok, err)
+	}
+	if _, _, err := q.Start(r.ID, a2.ID, a2.Number, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stStore.AppendOnce(event.Event{ID: "ts_" + j2.Turn, Kind: event.TurnStarted, Session: j2.Session, Turn: j2.Turn}); err != nil {
+		t.Fatal(err)
+	}
+	fin2 := queue.Finish{Status: queue.Failed, Reason: "changes_not_kept", Session: j2.Session}
+	kept2, err := keepOutcomes(stStore, j2, fin2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fin2.Kept = kept2
+	j2End, err := q.End(r.ID, a2.ID, a2.Number, fin2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev2, ok, err := stStore.EventByID(j2.Session, j2.Turn, changedID(j2))
+	if err != nil || !ok || !ev2.ChangesNotKept {
+		t.Fatalf("turn.changed before turn.ended: ev=%+v ok=%v err=%v", ev2, ok, err)
+	}
+	res2, _ := queue.ReadResult(j2End.Result)
+	if res2.ChangesEvent != changedID(j2) {
+		t.Fatalf("result changes_event = %q, want %q", res2.ChangesEvent, changedID(j2))
+	}
+	st, err := stStore.Applied(ws)
+	if err != nil || !st.Unkept || st.Settled() {
+		t.Fatalf("applied before turn.ended: Unkept=%v Settled()=%v err=%v", st.Unkept, st.Settled(), err)
+	}
+	// Discard sees unkept copy immediately without turn.ended.
+	dj, created, err := q.Discard(queue.DefaultTeam, ws, con, nil)
+	if err != nil || !created || dj.Spec.Restore != "cp1" {
+		t.Fatalf("discard before turn.ended: dj=%+v created=%v err=%v", dj.Spec, created, err)
+	}
+	da1, datt, ok, _, err := q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take discard: %v %v", ok, err)
+	}
+	if _, _, err := q.Start(r.ID, datt.ID, datt.Number, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EndAs(stStore, q, r.ID, datt.ID, datt.Number, da1, queue.Finish{Status: queue.Finished}); err != nil {
+		t.Fatal(err)
+	}
+	// Backfilling j2's turn.ended AFTER workspace.discarded must not poison Unkept.
+	if _, _, err := RecordTurnEnds(q, stStore, nil, time.Now().Add(time.Hour), 50); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := stStore.Applied(ws); err != nil || st.Unkept || !st.Settled() {
+		t.Fatalf("after discard + backfill: Unkept=%v Settled()=%v err=%v", st.Unkept, st.Settled(), err)
+	}
+
+	// Publish failure can also send file changes alongside Reason="changes_not_kept" and no Changeset.
+	if _, _, err := q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", Session: ids.SessionID(j1.Session), Prompt: "three"}, queue.Links{}, queue.Limits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	j3, a3, ok, _, err := q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take t3: %v %v", ok, err)
+	}
+	if _, _, err := q.Start(r.ID, a3.ID, a3.Number, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := stStore.AppendOnce(event.Event{ID: "ts_" + j3.Turn, Kind: event.TurnStarted, Session: j3.Session, Turn: j3.Turn}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EndAs(stStore, q, r.ID, a3.ID, a3.Number, j3, queue.Finish{Status: queue.Failed, Reason: "changes_not_kept", Session: j3.Session,
+		Result: mustJSON(queue.Result{Session: j3.Session, Changes: &workspace.Changes{Kind: workspace.KindSnapshot, From: "cp1", To: j3.Turn}})}); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := stStore.Applied(ws); err != nil || !st.Unkept || st.Settled() {
+		t.Fatalf("after t3 publish failure: Unkept=%v Settled()=%v err=%v", st.Unkept, st.Settled(), err)
+	}
+	ev3, ok, err := stStore.EventByID(j3.Session, j3.Turn, changedID(j3))
+	if err != nil || !ok || !ev3.ChangesNotKept || ev3.Changes == nil || ev3.Changes.To != j3.Turn {
+		t.Fatalf("t3 turn.changed: %+v ok=%v err=%v", ev3, ok, err)
+	}
+}

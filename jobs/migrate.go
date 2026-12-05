@@ -25,8 +25,9 @@ func snapshotID(ws ids.WorkspaceID) string { return "evt_ws_" + string(ws) }
 
 // MigrateApplied writes a workspace.snapshot for each workspace of the queue
 // whose record is short of its applied state: a turn with a changeset whose
-// turn.changed does not name it (or that has none), an apply whose
-// workspace.applied has no to (or none), a clean update whose
+// turn.changed does not name it (or that has none), a changes_not_kept turn
+// whose turn.changed does not mark changes_not_kept (or that has none), an apply
+// whose workspace.applied has no to (or none), a clean update whose
 // workspace.updated has no checkpoints (or none). It runs at control's start,
 // before the finisher. A finish saved but not ended whose outcome an older
 // finisher already wrote is replayed as ended: the record holds it, and the
@@ -152,6 +153,9 @@ func recordShort(rec Recorder, jobs []queue.Job) (bool, error) {
 			if res.Changeset != "" && (!has || e.Changeset == "") {
 				return true, nil
 			}
+			if j.Attempt != "" && j.Turn != "" && res.Changeset == "" && j.State == queue.Failed && j.Reason == "changes_not_kept" && (!has || !e.ChangesNotKept) {
+				return true, nil
+			}
 		case queue.KindApply:
 			// An apply cancelled before it ran has no outcome, then as now.
 			if j.Attempt != "" && j.Links.AppliesTurn != "" && (!has || e.Applied == nil || (e.Applied.To == "" && j.Spec.ApplyTo != "")) {
@@ -197,6 +201,9 @@ func replay(jobs []queue.Job) applied.State {
 				cp = res.Changes.To
 			}
 			f.Changed(j.Turn, res.Changeset, cp)
+			if res.Changeset == "" && j.State == queue.Failed && j.Reason == "changes_not_kept" {
+				f.NotKept()
+			}
 		case queue.KindApply:
 			if j.Attempt != "" && j.Links.AppliesTurn != "" { // one that never ran has no outcome
 				f.Applied(j.Links.AppliesTurn, j.Spec.ApplyTo, j.State == queue.Finished, j.Spec.Against)

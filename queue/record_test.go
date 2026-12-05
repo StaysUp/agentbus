@@ -80,7 +80,8 @@ func recordOutcomes(t *testing.T, q *Queue, st *store.Store, ws ids.WorkspaceID)
 				}
 			}
 			e = event.Event{ID: "evt_tc_" + j.ID, Kind: event.TurnChanged, Time: now, Session: j.Session, Turn: j.Turn,
-				Changes: &event.TurnChanges{Isolated: true, To: r.Checkpoint, Files: []event.ChangedFile{}}, Changeset: r.Changeset, Checkpoint: r.Checkpoint}
+				Changes: &event.TurnChanges{Isolated: true, To: r.Checkpoint, Files: []event.ChangedFile{}}, Changeset: r.Changeset, Checkpoint: r.Checkpoint,
+				ChangesNotKept: r.Changeset == "" && j.State == Failed && j.Reason == "changes_not_kept"}
 		case KindApply:
 			if j.Links.AppliesTurn == "" || j.Attempt == "" { // never ran: no outcome
 				continue
