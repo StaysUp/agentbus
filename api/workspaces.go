@@ -131,12 +131,15 @@ type SessionRequest struct {
 // ReportNone is SessionRequest.Report's choice to hear nothing: no on is made.
 const ReportNone = "none"
 
-// SessionCreated is the answer to POST /api/v0/sessions.
-type SessionCreated struct {
+// CreateSessionResponse is the answer to POST /api/v0/sessions.
+type CreateSessionResponse struct {
 	Session   string `json:"session" doc:"The new session's id. Name it as session on POST /api/v0/turns to run its turns."`
 	Workspace string `json:"workspace" doc:"The workspace the session's turns run in."`
 	Title     string `json:"title,omitempty" doc:"The session's name, when one was given."`
 }
+
+// SessionCreated is the former name of CreateSessionResponse.
+type SessionCreated = CreateSessionResponse
 
 // createWorkspace serves POST /api/v0/workspaces.
 func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -920,7 +923,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				a.internal(w)
 				return
 			}
-			writeJSON(w, http.StatusCreated, SessionCreated{Session: sID, Workspace: sWS, Title: sTitle})
+			writeJSON(w, http.StatusCreated, CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle})
 		})
 }
 

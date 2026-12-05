@@ -5,6 +5,12 @@ All notable changes to AgentBus. Full notes for each release are on the
 
 ## Unreleased
 
+### Fixed
+
+- **Session creation has its own OpenAPI schema** (#238). The `201` response from
+  `POST /api/v0/sessions` now uses `CreateSessionResponse` in `/api/v0/openapi.json`.
+  Regenerated clients may use the new response type name.
+
 ## 0.6.11 (2026-12-04)
 
 ### Upgrading: log in to your tools
