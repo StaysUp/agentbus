@@ -481,10 +481,12 @@ func writeBase(s *Space, files *workspace.Snapshot) error {
 // copyTree copies the folder src to dst, which must not exist: folders,
 // files and symbolic links, with their modes and modification times. A file
 // it cannot read, a socket or a device, is left out, as a Snapshot leaves it
-// out. Each file is a reflink where the disk has them, and a file with
-// several names is copied once: the later names are links to that copy. It
-// stops with ctx's error when ctx ends, within one entry or one chunk of a
-// file, and leaves what it copied for its caller to remove (#95).
+// out. Each file is a reflink where the disk has them. Where it has none, a
+// file with several names is copied once and its later names are links to
+// that copy, so a write in place through one name shows on the others, as in
+// the folder. It stops with ctx's error when ctx ends, within one entry or
+// one chunk of a file, and leaves what it copied for its caller to remove
+// (#95).
 func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 	files, linked := 0, 0
 	// Where a file with several names was first copied, by disk and inode.
@@ -555,8 +557,7 @@ func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 				// A path inside dst, so a turn writing through this name
 				// never reaches the person's folder. A refused link gets the bytes.
 				if err := os.Link(made, to); err == nil {
-					files++
-					linked++
+					files++ // a link, not a reflink
 					return nil
 				}
 			}
@@ -573,7 +574,9 @@ func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 				linked++
 			}
 			_ = os.Chtimes(to, info.ModTime(), info.ModTime())
-			if _, seen := first[id]; shared && !seen {
+			// Only a byte copy is linked to: a reflink per name already
+			// shares the blocks and keeps each name its own file.
+			if _, seen := first[id]; shared && !seen && !ok {
 				first[id] = to
 			}
 			if files == 1 && ctx.Value(holdCopy{}) != nil {

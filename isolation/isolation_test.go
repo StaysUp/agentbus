@@ -410,9 +410,11 @@ func TestCopyTreeByFiles(t *testing.T) {
 	}
 }
 
-// A file with several names is one file in the copy too: the later names
-// are links to the first, not copies of its bytes. They link inside the
-// copy, never at the person's folder, or a turn's write would reach it.
+// A file with several names is one file in the copy too, where the disk has
+// no reflinks: the later names are links to the first, not copies of its
+// bytes. Where it has them, each name is its own reflink, which shares the
+// blocks already. They link inside the copy, never at the person's folder,
+// or a turn's write would reach it.
 func TestCopyTreeKeepsHardLinks(t *testing.T) {
 	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "c")
 	fixture(t, src, map[string]string{"store/blob.bin": "one blob"})
@@ -425,21 +427,27 @@ func TestCopyTreeKeepsHardLinks(t *testing.T) {
 		}
 		names = append(names, name)
 	}
-	if _, _, err := copyTree(context.Background(), src, dst); err != nil {
+	method, _, err := copyTree(context.Background(), src, dst)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("copy method: %s", method)
 	want, err := os.Stat(filepath.Join(dst, "store", "blob.bin"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range names {
+	for _, name := range names[1:] {
 		got, err := os.Stat(filepath.Join(dst, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !os.SameFile(want, got) {
+		if linked := os.SameFile(want, got); method == MethodReflink && linked {
+			t.Errorf("%s is a link to the first in a reflink copy, not a reflink of its own", name)
+		} else if method != MethodReflink && !linked {
 			t.Errorf("%s is its own file in the copy, not a link to the first", name)
 		}
+	}
+	for _, name := range names {
 		if body := read(t, filepath.Join(dst, filepath.FromSlash(name))); body != "one blob" {
 			t.Errorf("%s holds %q", name, body)
 		}
@@ -450,6 +458,62 @@ func TestCopyTreeKeepsHardLinks(t *testing.T) {
 	}
 	if os.SameFile(folder, want) {
 		t.Fatal("the copy shares the folder's file: a turn's write would reach the person's folder")
+	}
+}
+
+// A write in place through one name of a hard-linked file: in a byte copy
+// the names are one file, as in the folder, so the write shows on both and
+// the diff lists both. Where the copy keeps them apart (a clone, a reflink
+// per name), it lists the name written. Either way the diff is what the copy
+// holds (review of #111, 2026-12-04).
+func TestCopyWriteThroughOneName(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "one\n"})
+	if err := os.Link(filepath.Join(src, "a.txt"), filepath.Join(src, "b.txt")); err != nil {
+		t.Skip("no hard links here")
+	}
+	b, s := open(t, Copy, src)
+	t.Logf("copy method: %s", s.Method)
+	f, err := os.OpenFile(filepath.Join(s.Dir, "a.txt"), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("two\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	fa, err := os.Stat(filepath.Join(s.Dir, "a.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fb, err := os.Stat(filepath.Join(s.Dir, "b.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shared := os.SameFile(fa, fb)
+	if s.Method == MethodCopy && !shared {
+		t.Fatal("a byte copy kept the two names apart")
+	}
+	end, err := b.Checkpoint(s, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := b.Diff(s, Base, end.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range c.Files {
+		got[f.Path] = f.Change
+	}
+	want := map[string]string{"a.txt": "modified"}
+	if shared {
+		want["b.txt"] = "modified"
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("names one file: %t; diff %v, want %v", shared, got, want)
 	}
 }
 
