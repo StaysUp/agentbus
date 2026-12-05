@@ -224,6 +224,19 @@ func ruleRows() []ruleRow {
 			want: map[string]string{"app.py": "modified", "vendored/lib.go": "modified", "vendored/new.go": "added"},
 		},
 		{
+			name: "a nested repo under an ignored folder stays reached when the turn untracks the file that led there",
+			setup: func(t *testing.T, d string) {
+				commitIn(t, d, map[string]string{".gitignore": "parent/\n", "app.py": "v1\n"})
+				forceAdd(t, d, map[string]string{"parent/anchor.txt": "a1\n"})
+				commitIn(t, filepath.Join(d, "parent", "inner"), map[string]string{"old.txt": "o1\n"})
+			},
+			turns: []func(*testing.T, string){func(t *testing.T, d string) {
+				gitDo(t, d, "rm", "--cached", "-q", "parent/anchor.txt")
+				fixture(t, d, map[string]string{"parent/inner/new.txt": "n\n"})
+			}},
+			want: map[string]string{"parent/inner/new.txt": "added"},
+		},
+		{
 			name: "a turn that edits .gitignore keeps what an earlier checkpoint recorded",
 			setup: func(t *testing.T, d string) {
 				commitIn(t, d, map[string]string{".gitignore": "*.tmp\n", "app.py": "v1\n"})
