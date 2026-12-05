@@ -154,8 +154,8 @@ func TestTurnUpdatesKeptAcrossSweep(t *testing.T) {
 		t.Fatalf("finish: %d", code)
 	}
 	ended := waitEnded(t, e.q, j.ID)
-	if ended.State != queue.Finished {
-		t.Fatalf("job state %q, want finished", ended.State)
+	if ended.Ended == nil || ended.State != queue.Finished {
+		t.Fatalf("job ended=%v state=%q, want non-nil ended and finished", ended.Ended, ended.State)
 	}
 
 	kept, err := queue.ReadResult(ended.Result)
@@ -284,8 +284,8 @@ func TestMigrateUpdateRootsPreservesV0611Updates(t *testing.T) {
 		t.Fatalf("finish: %d", code)
 	}
 	ended := waitEnded(t, e.q, j.ID)
-	if ended.State != queue.Finished {
-		t.Fatalf("job state %q, want finished", ended.State)
+	if ended.Ended == nil || ended.State != queue.Finished {
+		t.Fatalf("job ended=%v state=%q, want non-nil ended and finished", ended.Ended, ended.State)
 	}
 	if _, err := e.st.AppendOnce(event.Event{
 		ID:        turnUpdateID(ended, 0),
@@ -431,6 +431,9 @@ func TestMigrateUpdateRootsIgnoresNonUpdateKinds(t *testing.T) {
 		t.Fatalf("finish: %d", code)
 	}
 	ended := waitEnded(t, e.q, j.ID)
+	if ended.Ended == nil || ended.State != queue.Finished {
+		t.Fatalf("job ended=%v state=%q, want non-nil ended and finished", ended.Ended, ended.State)
+	}
 
 	// Record an own-turn context.added event carrying an extra Updated payload.
 	spoofed := event.Event{
