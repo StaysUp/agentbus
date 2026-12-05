@@ -3,6 +3,9 @@
 package queue
 
 import (
+	"context"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 )
@@ -10,6 +13,26 @@ import (
 // The reporter is held by a channel, not a timing guess. Its worker must not
 // hold a queue query or the scheduler's goroutine while it waits.
 func TestBlockedRefusalPublisherDoesNotBlockSchedulingAndStopsBetweenItems(t *testing.T) {
+	// A broken worker can also hang the joins in cleanup. Keep its queue and
+	// goroutines in one child: a timeout stops that whole owner, rather than
+	// closing the database while an abandoned goroutine may still use it.
+	if os.Getenv("AGENTBUS_TEST_REFUSAL_PUBLISHER_CHILD") != "1" {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, os.Args[0],
+			"-test.run=^TestBlockedRefusalPublisherDoesNotBlockSchedulingAndStopsBetweenItems$",
+			"-test.timeout=20s", "-test.v")
+		cmd.Env = append(os.Environ(), "AGENTBUS_TEST_REFUSAL_PUBLISHER_CHILD=1", "TMPDIR="+t.TempDir())
+		cmd.WaitDelay = time.Second
+		out, err := cmd.CombinedOutput()
+		if ctx.Err() != nil {
+			t.Fatalf("the publisher test child did not stop:\n%s", out)
+		}
+		if err != nil {
+			t.Fatalf("the publisher test child failed:\n%s", out)
+		}
+		return
+	}
 	x := newReportRig(t, OnReportDone)
 	a := x.start(x.builder)
 	x.end(a, x.builder, Finished)
