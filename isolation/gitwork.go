@@ -94,6 +94,12 @@ func (w *gitWork) close() { os.RemoveAll(w.tmp) }
 
 // copyWork is the rules of the copy itself.
 func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
+	return s.workAt(ctx, s.Dir)
+}
+
+// workAt is the rules of the copy's files as they lie in root: the folder of
+// the copy, or the lower layer of an overlay before it is mounted.
+func (s *Space) workAt(ctx context.Context, root string) (*gitWork, error) {
 	tops := []string{""}
 	if len(s.Folders) > 0 {
 		tops = tops[:0]
@@ -118,7 +124,7 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 	for _, de := range des {
 		kept[de.Name()] = de.IsDir()
 	}
-	return s.newWork(ctx, s.Dir, tops, func(dir string) string {
+	return s.newWork(ctx, root, tops, func(dir string) string {
 		if !isTop[dir] {
 			if d := s.nestedGitDir(dir); kept[filepath.Base(d)] {
 				return d
