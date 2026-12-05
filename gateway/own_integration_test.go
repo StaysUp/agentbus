@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/adapter/gemini"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // An own-login call holds its turn open from the gateway's entrance, before
@@ -45,8 +46,13 @@ func TestOwnLoginCallHoldsItsTurnWhileItsBodyComes(t *testing.T) {
 	if _, err := io.WriteString(pw, anthRequest[:half]); err != nil {
 		t.Fatal(err)
 	}
-	// The gateway has the call's headers, not its whole body.
-	time.Sleep(200 * time.Millisecond)
+	// The gateway has the call's headers, not its whole body: the call holds
+	// its turn open, so a settle gives up.
+	testwait.Until(t, "the call to hold its turn open", func() bool {
+		g.openMu.Lock()
+		defer g.openMu.Unlock()
+		return g.open[turnKey{"s1", "t_own"}] > 0
+	})
 	if g.Settle("s1", "t_own", 300*time.Millisecond) {
 		t.Fatal("the turn settled while its call's body was still coming")
 	}
@@ -55,7 +61,7 @@ func TestOwnLoginCallHoldsItsTurnWhileItsBodyComes(t *testing.T) {
 	if st := <-done; st != 200 {
 		t.Fatalf("status %d", st)
 	}
-	if !g.Settle("s1", "t_own", 3*time.Second) {
+	if !g.Settle("s1", "t_own", time.Hour) {
 		t.Fatal("the turn did not settle once its call ended")
 	}
 }

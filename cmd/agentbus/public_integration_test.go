@@ -7,19 +7,54 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/staysup/agentbus/cockpit"
+	"github.com/staysup/agentbus/testwait"
 )
+
+// publicDeadlines records the deadline of each public reply the server
+// begins, for the test's life, and answers the latest, zero before the
+// first.
+func publicDeadlines(t *testing.T) func() time.Time {
+	var mu sync.Mutex
+	var last time.Time
+	saved := publicBound
+	publicBound = func(until time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		if until.After(last) {
+			last = until
+		}
+	}
+	t.Cleanup(func() { publicBound = saved })
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return last
+	}
+}
+
+// pastPublicDeadline waits until the server has begun a public reply with a
+// deadline later than after, and that deadline has passed: the server has
+// given up on a reader that never read. It returns the deadline, the after of
+// the next connection's wait.
+func pastPublicDeadline(t *testing.T, deadline func() time.Time, after time.Time) time.Time {
+	t.Helper()
+	testwait.Until(t, "a public reply to begin", func() bool { return deadline().After(after) })
+	d := deadline()
+	testwait.Past(t, "the public reply's deadline", d)
+	return d
+}
 
 // A caller that asks for a public reply and never reads it holds the
 // connection publicWait at most: the server stops writing and closes it.
@@ -34,6 +69,8 @@ func TestNeverReadingClientIsLetGo(t *testing.T) {
 	publicWait = time.Second
 	svc := startService(t, t.TempDir(), "http://127.0.0.1:1")
 	t.Cleanup(func() { cockpitFiles, publicWait = saved, savedWait })
+	deadline := publicDeadlines(t)
+	var seen time.Time // the last connection's deadline
 
 	for _, tc := range []struct {
 		path string
@@ -50,18 +87,13 @@ func TestNeverReadingClientIsLetGo(t *testing.T) {
 		for range asks {
 			fmt.Fprintf(c, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", tc.path, svc.addr)
 		}
-		// Read nothing until the server must have given up.
-		time.Sleep(publicWait + 2*time.Second)
-		c.SetReadDeadline(time.Now().Add(10 * time.Second))
-		n, err := io.Copy(io.Discard, c)
+		// Read nothing until the server has given up. A server that waited
+		// for the reader for good never ends this read.
+		seen = pastPublicDeadline(t, deadline, seen)
+		n, _ := io.Copy(io.Discard, c)
 		c.Close()
 		// The server closes it: an end of file, or a reset for the bytes
-		// it never sent. Only a read that times out means it waited.
-		var ne net.Error
-		if errors.As(err, &ne) && ne.Timeout() {
-			t.Errorf("%s: the connection stayed open for a reader that never read (%d bytes)", tc.path, n)
-			continue
-		}
+		// it never sent.
 		if n >= int64(asks*tc.size) {
 			t.Errorf("%s: all %d replies were written (%d bytes); the server waited for the reader", tc.path, asks, n)
 		}
@@ -83,6 +115,7 @@ func TestPipelinedSmallPublicRepliesAreLetGo(t *testing.T) {
 	publicWait = time.Second
 	svc := startService(t, t.TempDir(), "http://127.0.0.1:1")
 	t.Cleanup(func() { cockpitFiles, publicWait = saved, savedWait })
+	deadline := publicDeadlines(t)
 
 	c, err := net.Dial("tcp", svc.addr)
 	if err != nil {
@@ -100,13 +133,9 @@ func TestPipelinedSmallPublicRepliesAreLetGo(t *testing.T) {
 			}
 		}
 	}()
-	time.Sleep(publicWait + 2*time.Second)
-	c.SetReadDeadline(time.Now().Add(5 * time.Second))
-	n, err := io.Copy(io.Discard, c)
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		t.Fatalf("the connection stayed open for a reader that never read (%d bytes read)", n)
-	}
+	// A server that held the connection for good never ends this read.
+	pastPublicDeadline(t, deadline, time.Time{})
+	n, _ := io.Copy(io.Discard, c)
 	// One reply, then the close: well under two replies' worth.
 	if n > 4096 {
 		t.Errorf("%d bytes were written on a connection that should have closed after one reply", n)
@@ -119,6 +148,7 @@ func TestTokenRequestAfterPublicReplyIsUnaffected(t *testing.T) {
 	saved := publicWait
 	publicWait = time.Second
 	t.Cleanup(func() { publicWait = saved })
+	deadline := publicDeadlines(t)
 	home := t.TempDir()
 	svc := startService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
@@ -137,9 +167,7 @@ func TestTokenRequestAfterPublicReplyIsUnaffected(t *testing.T) {
 	}
 
 	reused := true
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }})
+	ctx := httptrace.WithClientTrace(context.Background(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }})
 	r, _ := http.NewRequestWithContext(ctx, "GET", base+"/api/v0/events", nil)
 	r.Header.Set("Authorization", "Bearer "+tok)
 	stream, err := client.Do(r)
@@ -154,8 +182,9 @@ func TestTokenRequestAfterPublicReplyIsUnaffected(t *testing.T) {
 		t.Fatal("the token's stream reused the public reply's connection")
 	}
 
-	// Past publicWait, an event posted now still arrives on the stream.
-	time.Sleep(publicWait + time.Second)
+	// Past the public reply's deadline, an event posted now still arrives
+	// on the stream.
+	pastPublicDeadline(t, deadline, time.Time{})
 	post, _ := http.NewRequest("POST", base+"/api/v0/events", strings.NewReader(`{"kind":"x.public.after","session":"default"}`))
 	post.Header.Set("Authorization", "Bearer "+tok)
 	pr, err := http.DefaultClient.Do(post)

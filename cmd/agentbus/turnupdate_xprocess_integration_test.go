@@ -21,7 +21,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 )
@@ -128,9 +127,9 @@ func TestXProcUpdateDuringATurn(t *testing.T) {
 	}
 
 	one := start("one")
-	waitForN(t, "the running turn's first call", 20*time.Second, func() bool { return len(seen()) >= 1 })
+	waitFor(t, "the running turn's first call", func() bool { return len(seen()) >= 1 })
 	two := start("two")
-	waitForN(t, "the other turn ended", 30*time.Second, func() bool { return x.turnState(two.Turn) == "finished" })
+	waitFor(t, "the other turn ended", func() bool { return x.turnState(two.Turn) == "finished" })
 	apply(workspaceOf(two.Session), two.Turn)
 	if b, err := os.ReadFile(filepath.Join(folder, "theirs.txt")); err != nil || string(b) != "from the other workspace\n" {
 		t.Fatalf("the folder did not move: %q, %v", b, err)
@@ -138,7 +137,7 @@ func TestXProcUpdateDuringATurn(t *testing.T) {
 	if err := os.WriteFile(moved, []byte("go"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitForN(t, "the running turn ended", 40*time.Second, func() bool { return x.turnState(one.Turn) == "finished" })
+	waitFor(t, "the running turn ended", func() bool { return x.turnState(one.Turn) == "finished" })
 
 	// The calls after the folder moved: the note that it changed, then the
 	// update's answer naming the file it took in.

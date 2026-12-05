@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 type guardFunc func(session, turn string) []string
@@ -80,22 +82,20 @@ func post(t *testing.T, url, body string) string {
 
 func refusedEvents(t *testing.T, mem *event.Memory, want int) []event.Event {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		var out []event.Event
+	var out []event.Event
+	testwait.Until(t, fmt.Sprintf("%d tool.refused", want), func() bool {
+		out = nil
 		for _, e := range mem.Events() {
 			if e.Kind == event.ToolRefused {
 				out = append(out, e)
 			}
 		}
-		if len(out) >= want || time.Now().After(deadline) {
-			if len(out) != want {
-				t.Fatalf("got %d tool.refused, want %d", len(out), want)
-			}
-			return out
-		}
-		time.Sleep(5 * time.Millisecond)
+		return len(out) >= want
+	})
+	if len(out) != want {
+		t.Fatalf("got %d tool.refused, want %d", len(out), want)
 	}
+	return out
 }
 
 func sse(events ...string) string {
@@ -199,24 +199,17 @@ func TestGuardFixesClaudeHistory(t *testing.T) {
 	}
 	// The adapter reads the fixed request: the call completes, with the
 	// refusal as its output.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		var done *event.Event
+	var done *event.Event
+	testwait.Until(t, "tool.completed for the refused call", func() bool {
 		for _, e := range mem.Events() {
 			if e.Kind == event.ToolCompleted && e.ToolID == "toolu_push" {
 				done = &e
 			}
 		}
-		if done != nil {
-			if !strings.Contains(done.ToolOutput, "Refused by the AgentBus gateway") {
-				t.Errorf("tool.completed %+v", done)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no tool.completed for the refused call")
-		}
-		time.Sleep(5 * time.Millisecond)
+		return done != nil
+	})
+	if !strings.Contains(done.ToolOutput, "Refused by the AgentBus gateway") {
+		t.Errorf("tool.completed %+v", done)
 	}
 }
 
@@ -288,12 +281,9 @@ func TestGuardHoldsTheCallUntilItEnds(t *testing.T) {
 	if s := <-got; !strings.Contains(s, "response.created") {
 		t.Fatalf("first frame %q", s)
 	}
+	// A pipe's write returns once the guard has read it. Frames it let go
+	// on now would be the next thing read below, without the refusal.
 	io.WriteString(pw, frames[1]+frames[2])
-	select {
-	case s := <-got:
-		t.Fatalf("a call's frame went on before its end: %q", s)
-	case <-time.After(50 * time.Millisecond):
-	}
 	io.WriteString(pw, frames[3])
 	if s := <-got; !strings.Contains(s, "AgentBusRefused_exec") || !strings.Contains(s, "output_item.added") {
 		t.Fatalf("held frames %q", s)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 var t0 = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
@@ -507,11 +508,7 @@ func TestNotifySignalsAfterWrite(t *testing.T) {
 	ch, cancel := s.Notify()
 	defer cancel()
 	mustAppend(t, s, ev(event.ModelRequested, "a"))
-	select {
-	case <-ch:
-	case <-time.After(time.Second):
-		t.Fatal("no signal")
-	}
+	testwait.Recv(t, "the signal of an append", ch)
 }
 
 func TestSecondOpenOnOneFolderFails(t *testing.T) {

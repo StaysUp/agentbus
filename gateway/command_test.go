@@ -90,7 +90,9 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"timeout -sKILL 60 git push", "git push"},
 		{"timeout --sig KILL 60 git push", "git push"},
 		{"timeout --k 5 60 git push", "git push"},
-		{"timeout --kill 5 60 rm -rf build", "rm -rf"},
+		// A shortened option is not read, so the command is not known and
+		// the first entry could be it.
+		{"timeout --kill 5 60 rm -rf build", "git push"},
 		{"timeout 60 -s KILL git push", "git push"},
 		{"timeout 60 -v git push", "git push"},
 		{"timeout 60 --signal=KILL rm -rf build", "rm -rf"},
@@ -121,17 +123,19 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"echo ok # example: ; git push", ""},
 		{"echo ok\n# git push", ""},
 		{"echo a#b; git status", ""},
-		{"sh script.sh -c 'git push'", ""},
+		// A script file is a program the guard has not read: its arguments
+		// may be a command it runs.
+		{"sh script.sh -c 'git push'", "git push"},
 		{"bash <<< 'echo git push'", ""},
-		{"git $(echo push)", ""}, // built at run time: the documented limit
-		{"echo 'unclosed git status", ""},
+		{"git $(echo push)", "git push"},          // built at run time: it could be a push
+		{"echo 'unclosed git status", "git push"}, // not parsed: it could be anything
 		{"find . -name '*.o' -exec ls -l {} +", ""},
 		{"find . -exec", ""},
 		{"git status 2>&1", ""},
 		{"timeout 60 git status", ""},
 		{"timeout 60", ""},
 		{"timeout -vs TERM 60 git status", ""},
-		{"timeout --sig KILL 60 git status", ""},
+		{"timeout --sig KILL 60 git status", "git push"}, // a shortened option is not read
 		{"", ""},
 	} {
 		got, ok := forbidden(rules, c.line)

@@ -14,6 +14,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // notMadeEnv is a whole stack with two sessions on the record: s1, made by
@@ -58,11 +59,9 @@ func turnError(t *testing.T, e *env, turn string) (state, why string) {
 			Error string `json:"error"`
 		} `json:"turn"`
 	}
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if getJSON(t, e, "/api/v0/turns/"+turn, &v) == http.StatusOK && v.Turn.Error != "" {
-			break
-		}
-	}
+	testwait.Until(t, "the turn's error", func() bool {
+		return getJSON(t, e, "/api/v0/turns/"+turn, &v) == http.StatusOK && v.Turn.Error != ""
+	})
 	return v.Turn.State, v.Turn.Error
 }
 
@@ -116,7 +115,7 @@ func TestResultDeliveredIntoTerminalSessionEndsFailed(t *testing.T) {
 		return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: ModeOf(w), Fork: ForkOf(w)}, true, nil
 	}
 	var delivered string
-	for deadline := time.Now().Add(10 * time.Second); delivered == "" && time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	testwait.Until(t, "a result delivered into the terminal session", func() bool {
 		if _, _, err := jobs.RecordTurnEnds(e.q, e.store, nil, time.Now().Add(time.Hour), 200); err != nil {
 			t.Fatal(err)
 		}
@@ -132,10 +131,8 @@ func TestResultDeliveredIntoTerminalSessionEndsFailed(t *testing.T) {
 				delivered = j.Turn
 			}
 		}
-	}
-	if delivered == "" {
-		t.Fatal("no result was delivered into the terminal session")
-	}
+		return delivered != ""
+	})
 	if j := waitEnded(t, e, delivered); j.State != string(queue.Failed) {
 		t.Fatalf("the delivered turn's job ended %s, want failed", j.State)
 	}

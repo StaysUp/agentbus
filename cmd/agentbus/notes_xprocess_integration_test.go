@@ -24,11 +24,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const (
@@ -277,7 +277,7 @@ func TestXProcNoteLife(t *testing.T) {
 
 			after := "[" + c.step1 + "," + c.step2 + "," + c.compacted + "]"
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
-			x.setAgentEnv(c.firstVar+"="+c.first, "AGENTBUS_FAKE_WAIT="+gate, "AGENTBUS_FAKE_WAIT_S=30",
+			x.setAgentEnv(c.firstVar+"="+c.first, "AGENTBUS_FAKE_WAIT="+gate,
 				c.afterVar+"="+after, "AGENTBUS_FAKE_AFTER_UNTIL="+stop, "AGENTBUS_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())
 			fs := x.folders()
@@ -290,7 +290,7 @@ func TestXProcNoteLife(t *testing.T) {
 			if code/100 != 2 || st.Session == "" || st.Turn == "" {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
-			waitForN(t, "the turn's first call", 20*time.Second, func() bool { return len(seen()) >= 1 })
+			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
 
 			// Control attaches the note: internal plumbing, no route.
 			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil)
@@ -305,7 +305,7 @@ func TestXProcNoteLife(t *testing.T) {
 			if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			waitForN(t, "turn 1 ended", 40*time.Second, func() bool { return x.turnState(st.Turn) == "finished" })
+			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "finished" })
 
 			// The calls before the runner heard of the note do not carry it;
 			// every call from the refused one on carries it at its place.
@@ -350,7 +350,7 @@ func TestXProcNoteLife(t *testing.T) {
 			// Control's record: one context.added, of the accepted call, with
 			// its place; the call's kept request holds the note; delivered.
 			var evs []event.Event
-			waitForN(t, "the note's context.added on control", 10*time.Second, func() bool {
+			waitFor(t, "the note's context.added on control", func() bool {
 				evs = x.noteEvents(st.Session)
 				return len(evs) > 0
 			})
@@ -367,7 +367,7 @@ func TestXProcNoteLife(t *testing.T) {
 			if code != 200 || !strings.Contains(string(call), noteXFirst) {
 				t.Fatalf("GET the accepted call: %d, holds the note %v", code, strings.Contains(string(call), noteXFirst))
 			}
-			waitForN(t, "the note marked delivered", 10*time.Second, func() bool {
+			waitFor(t, "the note marked delivered", func() bool {
 				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
 				return err == nil && len(p) == 0
 			})
@@ -382,7 +382,7 @@ func TestXProcNoteLife(t *testing.T) {
 			if code/100 != 2 || st2.Turn == "" {
 				t.Fatalf("turn 2: %d %+v", code, st2)
 			}
-			waitForN(t, "turn 2 ended", 30*time.Second, func() bool { return x.turnState(st2.Turn) == "finished" })
+			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "finished" })
 			two := seen()[before:]
 			if len(two) != 1 || two[0].status != 200 {
 				t.Fatalf("turn 2 made %d calls, want one accepted", len(two))
@@ -392,14 +392,14 @@ func TestXProcNoteLife(t *testing.T) {
 			if strings.Count(hist, noteXFirst) != 1 || !strings.Contains(hist, "a.go") || conv[len(conv)-1] != c.note(noteXSecond) {
 				t.Fatalf("turn 2's call should hold turn 1's history with its note once, then the new note last:\n%s", hist)
 			}
-			waitForN(t, "the second note's context.added on control", 10*time.Second, func() bool {
+			waitFor(t, "the second note's context.added on control", func() bool {
 				evs = x.noteEvents(st.Session)
 				return len(evs) == 2
 			})
 			if evs[1].Turn != st2.Turn || evs[1].Exchange == "" || event.NotesGiven(evs[1])[0] != n2.ID {
 				t.Fatalf("the second note event %+v, want one of turn 2's call", evs[1].Added)
 			}
-			waitForN(t, "the second note marked delivered", 10*time.Second, func() bool {
+			waitFor(t, "the second note marked delivered", func() bool {
 				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
 				return err == nil && len(p) == 0
 			})
@@ -454,7 +454,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 
 			after := "[" + c.step1 + "," + c.compacted + "," + c.again + "]"
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
-			x.setAgentEnv(c.firstVar+"="+c.first, "AGENTBUS_FAKE_WAIT="+gate, "AGENTBUS_FAKE_WAIT_S=30",
+			x.setAgentEnv(c.firstVar+"="+c.first, "AGENTBUS_FAKE_WAIT="+gate,
 				c.afterVar+"="+after, "AGENTBUS_FAKE_AFTER_UNTIL="+stop, "AGENTBUS_FAKE_AFTER_HOLD=1="+mid,
 				"AGENTBUS_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())
@@ -468,7 +468,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 			if code/100 != 2 || st.Turn == "" {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
-			waitForN(t, "the turn's first call", 20*time.Second, func() bool { return len(seen()) >= 1 })
+			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
 			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil)
 			if err != nil {
 				t.Fatal(err)
@@ -480,16 +480,12 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 			if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case <-compacted:
-			case <-time.After(30 * time.Second):
-				t.Fatal("the agent never compacted")
-			}
+			testwait.Recv(t, "the agent to compact", compacted)
 			n2, err := q.AddNote(queue.DefaultTeam, st.Turn, noteXMid)
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitForN(t, "turn 1 ended", 40*time.Second, func() bool { return x.turnState(st.Turn) == "finished" })
+			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "finished" })
 
 			// Every compacted call: the notes right after its summary.
 			first, later := c.note(noteXFirst), c.note(noteXMid)
@@ -522,7 +518,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				t.Fatalf("%d compacted calls carried the later note and %d came after a second compaction, want at least 1 and 1", carried, agains)
 			}
 			var evs []event.Event
-			waitForN(t, "both notes on control", 10*time.Second, func() bool {
+			waitFor(t, "both notes on control", func() bool {
 				evs = x.noteEvents(st.Session)
 				return len(evs) == 2
 			})
@@ -536,7 +532,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 			if code/100 != 2 || st2.Turn == "" {
 				t.Fatalf("turn 2: %d %+v", code, st2)
 			}
-			waitForN(t, "turn 2 ended", 30*time.Second, func() bool { return x.turnState(st2.Turn) == "finished" })
+			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "finished" })
 			two := seen()[before:]
 			if len(two) != 1 {
 				t.Fatalf("turn 2 made %d calls, want 1", len(two))
@@ -553,7 +549,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				!strings.Contains(strings.Join(conv[:at], "\n"), "a.go") || !strings.Contains(conv[len(conv)-1], "two") {
 				t.Fatalf("turn 2's call should hold both notes once, the later one after turn 1's work:\n%s", hist)
 			}
-			waitForN(t, "both notes delivered", 10*time.Second, func() bool {
+			waitFor(t, "both notes delivered", func() bool {
 				p, err := q.PendingNotes(queue.DefaultTeam, st.Session)
 				return err == nil && len(p) == 0
 			})

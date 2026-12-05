@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
@@ -237,7 +236,9 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 			}
 		}
 	}
-	time.Sleep(100 * time.Millisecond) // the logs' last lines
+	// The logs' last lines are written once the services have stopped.
+	ns.runner.stop()
+	ns.server.stop()
 	for _, home := range []string{ns.runnerHome, ns.serverHome, filepath.Dir(ns.report)} {
 		filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {

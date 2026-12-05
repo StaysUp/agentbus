@@ -31,10 +31,11 @@ import (
 	"sync"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/workspace"
-	_ "modernc.org/sqlite"
 )
 
 // Job states.
@@ -1016,6 +1017,13 @@ func Open(path string, now func() time.Time) (*Queue, error) {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "foreign_keys(1)")
+	// A transaction takes the write lock as it begins, waiting for it as the
+	// busy timeout says. One that read first and wrote later met another
+	// process's commit in between and failed at once with "database is
+	// locked" (SQLITE_BUSY_SNAPSHOT), which no busy timeout waits out: a
+	// second process that writes to this file, as a cross-process test does
+	// (TestXProcNoteLife, 2026-11-28 to 2026-12-03).
+	q.Add("_txlock", "immediate")
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -1073,6 +1081,14 @@ func (q *Queue) Notify() (ch <-chan struct{}, cancel func()) {
 		delete(q.subs, c)
 		q.mu.Unlock()
 	}
+}
+
+// Listeners is how many Notify channels are open: each take that waits for
+// work holds one.
+func (q *Queue) Listeners() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.subs)
 }
 
 func (q *Queue) wake() {

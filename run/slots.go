@@ -48,8 +48,9 @@ func (rs *runs) take(session string) (int, string) {
 
 // start starts cmd, the child of turn in session, with startCmd, in a slot
 // already taken, unless the engine began stopping, and starts tracking its
-// process tree.
-func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string) (int, string, *liveTurn) {
+// process tree. joined hears of each process in a session of its own the tree
+// takes in; it may be nil.
+func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int)) (int, string, *liveTurn) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.stopping {
@@ -66,7 +67,7 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
 	}
-	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid), done: make(chan struct{})}
+	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined), done: make(chan struct{})}
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
 	rs.wg.Add(1)

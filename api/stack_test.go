@@ -2,13 +2,15 @@ package api
 
 import (
 	"context"
-	"github.com/staysup/agentbus/blobs"
-	"github.com/staysup/agentbus/connector"
 	"net"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/connector"
 
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
@@ -31,6 +33,7 @@ type stack struct {
 	grace       time.Duration
 	turnsToken  bool
 	turnWait    time.Duration
+	outputGrace time.Duration // run.Config.OutputGrace; zero is its default
 	// before runs on the store before the engine opens it.
 	before func(st *store.Store)
 	// settings, when set, is the settings store, in place of permissions.
@@ -42,6 +45,21 @@ type stack struct {
 func passWall(_ run.Wall, argv []string) ([]string, string, error) { return argv, "stand-in", nil }
 
 // stackEnv is an API on loopback with a whole stack behind it.
+// holdUntil is a shell loop a fake agent holds in until file exists, or
+// until releaseAllAtEnd ends every fake as the test ends. It has no time
+// limit: a fake that ended by itself ended a turn the test was still using
+// (TestAskCaps on loaded CI under -race, 2026-12-04).
+func holdUntil(file string) string {
+	return `while [ ! -e "` + file + `" ] && [ ! -e "$D/release-all" ]; do sleep 0.02; done`
+}
+
+// releaseAllAtEnd lets every fake of dir that still holds end when the test
+// ends. Call it after stackEnv: cleanups run last first, so the fakes end
+// before the runner stops.
+func releaseAllAtEnd(t *testing.T, dir string) {
+	t.Cleanup(func() { os.WriteFile(filepath.Join(dir, "release-all"), nil, 0o600) })
+}
+
 func stackEnv(t *testing.T, s stack) *env {
 	t.Helper()
 	dir := t.TempDir()
@@ -67,7 +85,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	// stand-in runs the harness as it is (run/wall_integration_test.go and
 	// package wall test the wall itself).
 	runCfg := run.Config{Store: st, BaseURL: base, Wire: s.wire, Settings: cfgStore,
-		RunGrace: s.grace, Wall: passWall}
+		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall}
 	if s.homes != "" {
 		runCfg.Homes = s.homes
 	}
@@ -92,7 +110,13 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := Config{Store: st, Token: token, Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: s.turnWait,
+	// A route that waits for work waits for what the test does: no limit,
+	// unless a test is about the limit.
+	turnWait := s.turnWait
+	if turnWait == 0 {
+		turnWait = time.Hour
+	}
+	cfg := Config{Store: st, Token: token, Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
 		Settings: cfgStore}
 	if s.turnsToken {
 		cfg.TurnsToken = turnsTok

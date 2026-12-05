@@ -98,16 +98,21 @@ There, also hidden:
 
 - **A known prefix:** `sk-ant-`, `sk-or-`, `sk-` (16 or more characters after it), `AIza`, `xai-`,
   GitHub's `ghp_` `gho_` `ghs_` `ghu_` `ghr_` and `github_pat_`, AWS's `AKIA` and `ASIA`, a JWT, and
-  AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`.
+  AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`, GitLab's `glpat-` `gldt-` `glrt-` `glptt-`,
+  Hugging Face's `hf_`, npm's `npm_`, Slack's `xox?-`, Stripe's `sk_live_` `sk_test_` `rk_live_`
+  `rk_test_`, and a PEM private key from its `BEGIN` line through its `END` line.
 - **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
   `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
   `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
-  quoted. The value is a quoted run, or 4 or more characters up to white space, a quote, a comma or
-  a bracket. After `Authorization:`, a `Bearer` or `Basic` is part of the label.
+  quoted, and any name of two or more words joined by `-` whose last word is `key`, `token`,
+  `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or `signature` counts
+  too. Everything after it to the end of the text is hidden, whatever its shape.
 - **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
-  `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two.
+  `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two. As after a label,
+  the rest of the text is hidden.
 - **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
-- **The password in a URL**, as in `scheme://user:password@host`.
+- **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
+  user to the last `@` before the host, as Go's `url.Parse` splits it.
 
 Anything else is left as it is, so ids, hashes, commit ids, blockchain addresses and transaction
 signatures pass unchanged, in error text too.

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // A person's "!" line, across processes, control and a separate runner, in
@@ -107,9 +106,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	ended := func(id string) turnView {
 		t.Helper()
 		var v turnView
-		// A Copy turn waits for the runner's first wall probe, then starts
-		// in the wall's stand-in: more than waitFor's five seconds.
-		waitForN(t, "turn "+id+" to end", 30*time.Second, func() bool {
+		waitFor(t, "turn "+id+" to end", func() bool {
 			code, raw := x.get("/api/v0/turns/" + id)
 			v = turnView{}
 			return code == 200 && json.Unmarshal(raw, &v) == nil &&

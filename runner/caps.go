@@ -158,9 +158,16 @@ func (r *Runner) every(ctx context.Context, kick <-chan struct{}, probe func()) 
 		case <-ctx.Done():
 			return
 		case <-kick:
-		case <-time.After(r.interval() - time.Since(began)):
+		case <-time.After(untilNext(began, time.Now(), r.interval())):
 		}
 	}
+}
+
+// untilNext is how long after a probe that began at began and ended at now
+// the next one starts: the interval counts from the start, so a probe that
+// took the whole interval is followed at once.
+func untilNext(began, now time.Time, interval time.Duration) time.Duration {
+	return interval - now.Sub(began)
 }
 
 // interval is the probe interval control gave, or harness.ProbeEvery before

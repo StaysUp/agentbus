@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -226,11 +225,7 @@ func routeLiterals(t *testing.T) (paths, prefixes, words []string) {
 // own: anything but 405 and the 404 for an unknown path.
 func served(t *testing.T, e *env, method, path string) bool {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r := e.req(t, method, path, nil)
-	r = r.WithContext(ctx)
-	resp, err := http.DefaultClient.Do(r)
+	resp, err := http.DefaultClient.Do(e.req(t, method, path, nil))
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -612,25 +607,20 @@ func withServer(doc *openapi3.T, base string) *openapi3.T {
 // next reads one stream message, skipping comments.
 func (s *sse) next(t *testing.T) (id, kind, data string) {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
 	for {
-		select {
-		case line, ok := <-s.lines:
-			if !ok {
-				t.Fatal("the stream ended")
-			}
-			switch {
-			case line == "" && data != "":
-				return id, kind, data
-			case strings.HasPrefix(line, "id: "):
-				id = line[4:]
-			case strings.HasPrefix(line, "event: "):
-				kind = line[7:]
-			case strings.HasPrefix(line, "data: "):
-				data = line[6:]
-			}
-		case <-deadline:
-			t.Fatal("no stream message in 5s")
+		line, ok := <-s.lines
+		if !ok {
+			t.Fatal("the stream ended")
+		}
+		switch {
+		case line == "" && data != "":
+			return id, kind, data
+		case strings.HasPrefix(line, "id: "):
+			id = line[4:]
+		case strings.HasPrefix(line, "event: "):
+			kind = line[7:]
+		case strings.HasPrefix(line, "data: "):
+			data = line[6:]
 		}
 	}
 }
