@@ -1562,6 +1562,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, hash, string(sb), string(lb), turn, sess, now, now, tr, nb); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
+		if kind == KindTurn && session != "" {
+			if err := supersedeContinues(tx, team, session, job.ID, now); err != nil {
+				return err
+			}
+		}
 		// Atomic delivery (his call (a), 2026-11-19): record the on in the SAME
 		// transaction as the turn, so start and deliver are one write under one
 		// authorization — no separate, later step that a stop or a lost token can
@@ -2642,8 +2647,10 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 		// A turn whose vendor could not be reached is continued by a next turn
 		// made in this same write, so no reader ever sees it ended with
 		// nothing after it (retry.go).
+		// A turn the person asked to stop is never continued, even when its
+		// agent ended by itself before the runner heard the stop.
 		reason := f.Reason
-		if f.Unreached && j.Kind == KindTurn && f.Status == Failed {
+		if f.Unreached && j.Kind == KindTurn && f.Status == Failed && !j.CancelRequested {
 			if reason, err = q.continueTurn(tx, j, now); err != nil {
 				return err
 			}
