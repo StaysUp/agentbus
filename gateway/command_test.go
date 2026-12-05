@@ -252,3 +252,31 @@ func TestUnparsedLineErrsTowardRefusing(t *testing.T) {
 		}
 	}
 }
+
+// A program may run the value of an option written in one word with it
+// (--rsh=VALUE, -IVALUE) as a shell line. Before, only a value in a word of
+// its own was probed, so rsync --rsh='git push' ran under a forbid of git push.
+func TestForbiddenSeesAnOptionsValueInItsWord(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	for _, line := range []string{
+		"rsync --rsh='git push' a b",
+		"man --pager='git push' ls",
+		"rg --pre='git push' x",
+		"tar --use-compress-program='git push' -cf a.tar x",
+		"tar -I'git push' -cf a.tar x",
+		"git difftool --extcmd='git push'",
+		"vim --cmd='!git push' x",
+		"vim -c'!git push' x",
+		"sort --compress-program='git push' x",
+		"ssh -oProxyCommand='git push' host",
+	} {
+		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
+			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
+		}
+	}
+	for _, line := range []string{"ls --color=auto", "go test -run=TestPush ./...", "rsync --rsh=ssh a b"} {
+		if d, _ := DecideCommand(r, line); d != Allow {
+			t.Errorf("%s: %v, want allowed", line, d)
+		}
+	}
+}

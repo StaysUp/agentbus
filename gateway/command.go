@@ -398,6 +398,11 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		if !w.probeText(x.text, depth) {
 			return opaque, false
 		}
+		for _, v := range optionValues(x.text) {
+			if !w.probeText(v, depth) {
+				return opaque, false
+			}
+		}
 		if !w.call(nil, words[k:], nil, depth+1, true, words) {
 			return opaque, false
 		}
@@ -422,6 +427,24 @@ func (w *walker) probeText(s string, depth int) bool {
 		return w.emit(unknownCommand, false, true)
 	}
 	return w.file(f, depth+1, true)
+}
+
+// optionValues are the values of an option written in one word with it:
+// --rsh=VALUE, -IVALUE, or -oNAME=VALUE. A program may run such a value as
+// a shell line (rsync --rsh=, tar -I, ssh -oProxyCommand=), so each is
+// probed as an argument is.
+func optionValues(s string) []string {
+	if len(s) < 3 || s[0] != '-' {
+		return nil
+	}
+	var out []string
+	if s[1] != '-' {
+		out = append(out, s[2:])
+	}
+	if _, v, ok := strings.Cut(s, "="); ok && v != "" {
+		out = append(out, v)
+	}
+	return out
 }
 
 // isTail says whether words are the end of covered, the same words.
