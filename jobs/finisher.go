@@ -219,6 +219,18 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 						folded = append(folded, head)
 					}
 					res.Updates[0].Folded = append([]string{}, folded...)
+					// Where the record's baseline stood when the turn first asked: an
+					// apply made while the turn ran is written on top of what its
+					// merge read, and the record cannot tell it from this alone.
+					base, asked, berr := q.AskedBase(a.Job.Team, a.Job.Turn)
+					if berr != nil {
+						return errOutcome
+					}
+					if asked {
+						for i := range res.Updates {
+							res.Updates[i].AskedBase = &base
+						}
+					}
 					if b, err := json.Marshal(res); err == nil {
 						toKeep.Result = b
 					}

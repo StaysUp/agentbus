@@ -45,6 +45,22 @@ func updateID(j queue.Job) string  { return "evt_wu_" + j.ID }
 // job j's agent made while it ran.
 func turnUpdateID(j queue.Job, i int) string { return "evt_wu_" + j.ID + "_" + strconv.Itoa(i) }
 
+// keptUpdates is what the job's result keeps of a turn's updates once the
+// record has them: each one's two changesets, nothing else. A later apply
+// names them by the record, after the sweep's grace, and the sweep reads what
+// to keep from the jobs (queue.BlobRoots), never the record: without them
+// the changesets go with the grace and every apply and preview of the
+// workspace fails (#248).
+func keptUpdates(ups []queue.UpdateResult) []queue.UpdateResult {
+	var out []queue.UpdateResult
+	for _, u := range ups {
+		if u.Clean() {
+			out = append(out, queue.UpdateResult{From: u.From, To: u.To})
+		}
+	}
+	return out
+}
+
 // OutcomeID is the id the record gives the outcome of workspace job j (an
 // apply, discard, update, close or put-away), fixed by the job when it is
 // queued: the route that queued it names it in its 202, and the record holds
@@ -243,7 +259,7 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 				continue
 			}
 			ws := queue.CopyKey(j.Spec.Workspace, j.Session)
-			up := &event.Updated{Result: "updated", From: u.From, To: u.To, FoldedTurns: u.Folded,
+			up := &event.Updated{Result: "updated", From: u.From, To: u.To, FoldedTurns: u.Folded, AskedBase: u.AskedBase,
 				TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
 				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn}}
 			if len(u.Unresolved) > 0 {
@@ -255,7 +271,7 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 				return nil, err
 			}
 		}
-		res.Updates = nil
+		res.Updates = keptUpdates(res.Updates)
 		// The changeset and checkpoint go on the event, apart from the file
 		// list: a finish without a list records no list, not an empty one.
 		cp := res.Checkpoint

@@ -412,3 +412,81 @@ func TestApplyCarriesWhatATurnsUpdateLeft(t *testing.T) {
 		t.Fatalf("after a finished apply: markers %v left %+v %v", rec.Markers, rec.Left, err)
 	}
 }
+
+// A turn's update is recorded when the turn ends, so an apply made while it
+// ran is before it in the record, though the folder holds that apply's files
+// on top of what the update read (#211). The next apply goes from the folder
+// as the update read it, with the earlier apply's write named on top, and no
+// update or ask merges from a checkpoint that does not hold the folder.
+func TestApplyAfterATurnsUpdateCarriesTheEarlierApply(t *testing.T) {
+	q, _ := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	ws := ids.WorkspaceID(first.Session)
+
+	// t2 runs, and its agent asks for the folder while nothing is applied.
+	second := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
+	_, ta := take(t, q, rn)
+	if _, _, err := q.Start(rn.ID, ta.ID, ta.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AskUpdate(DefaultTeam, second.Turn); err != nil {
+		t.Fatal(err)
+	}
+	// While it runs the person applies t1.
+	aj, _, err := q.Apply(DefaultTeam, t1.Turn)
+	if err != nil || aj.Spec.ApplyFrom != "" || aj.Spec.ApplyTo != hexOf('1') || len(aj.Spec.ApplyOver) != 0 {
+		t.Fatalf("the apply of t1: %+v (%v)", aj.Spec, err)
+	}
+	endApply(t, q, rn, Finished, "", Result{Apply: &ApplyResult{Files: []string{"a.txt"}}})
+	// t2 ends having merged the folder once, before that apply.
+	b, _ := json.Marshal(Result{Changeset: hexOf('2'), Checkpoint: "cp2", Updates: []UpdateResult{
+		{From: hexOf('a'), To: hexOf('b'), TheirsCheckpoint: "turn.theirs", MergedCheckpoint: "turn.merged", Folded: []string{}}}})
+	if _, err := q.End(rn.ID, ta.ID, ta.Number, Finish{Status: Finished, Result: b}); err != nil {
+		t.Fatal(err)
+	}
+
+	// No checkpoint holds the folder now: it is what the update read with
+	// t1's apply on top. A merge or an ask would take that apply for the
+	// person's change, so each is refused until the next apply.
+	rec, err := q.appliedState(ws)
+	if err != nil || rec.Update == nil || len(rec.Update.Over) != 1 || rec.Update.Over[0] != (Write{To: hexOf('1')}) {
+		t.Fatalf("the update in force: %+v (%v), want t1's apply on top", rec.Update, err)
+	}
+	if _, _, err := q.Update(DefaultTeam, ws, conA, nil, false); !errors.Is(err, ErrBaselinePending) {
+		t.Fatalf("an update with no checkpoint of the folder: %v, want ErrBaselinePending", err)
+	}
+	third := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
+	_, tc := take(t, q, rn)
+	if _, _, err := q.Start(rn.ID, tc.ID, tc.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AskUpdate(DefaultTeam, third.Turn); !errors.Is(err, ErrBaselinePending) {
+		t.Fatalf("an ask with no checkpoint of the folder: %v, want ErrBaselinePending", err)
+	}
+	b, _ = json.Marshal(Result{Changeset: hexOf('3'), Checkpoint: "cp3"})
+	if _, err := q.End(rn.ID, tc.ID, tc.Number, Finish{Status: Finished, Result: b}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The apply of the turn goes from the folder as the update read it, with
+	// t1's write on top.
+	aj, _, err = q.Apply(DefaultTeam, third.Turn)
+	if err != nil || aj.Spec.ApplyFrom != hexOf('a') || aj.Spec.ApplyTo != hexOf('3') ||
+		len(aj.Spec.ApplyOver) != 1 || aj.Spec.ApplyOver[0] != (Write{To: hexOf('1')}) {
+		t.Fatalf("the apply after the update: from %q over %+v to %q (%v)", aj.Spec.ApplyFrom, aj.Spec.ApplyOver, aj.Spec.ApplyTo, err)
+	}
+	roots, err := q.BlobRoots()
+	if err != nil || !slices.Contains(roots.Changesets, hexOf('a')) || !slices.Contains(roots.Changesets, hexOf('1')) {
+		t.Fatalf("roots %v (%v), want the apply's from and its write", roots.Changesets, err)
+	}
+	endApply(t, q, rn, Finished, "", Result{Apply: &ApplyResult{Files: []string{"c.txt"}}})
+	// The apply made the folder as a changeset holds it: merges work again.
+	if rec, err := q.appliedState(ws); err != nil || rec.Update != nil {
+		t.Fatalf("after the apply: update %+v (%v), want none", rec.Update, err)
+	}
+	if _, _, err := q.Update(DefaultTeam, ws, conA, nil, false); err != nil {
+		t.Fatalf("an update after the apply: %v", err)
+	}
+}

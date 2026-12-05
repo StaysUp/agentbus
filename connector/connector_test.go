@@ -278,7 +278,7 @@ func TestApplyConflictingPermissions(t *testing.T) {
 	if fi, _ := os.Lstat(filepath.Join(folder, "s.sh")); fi.Mode().Perm() != 0o600 {
 		t.Fatalf("a refused apply chmod'ed to %v", fi.Mode().Perm())
 	}
-	p, err := Jobs{Connector: c}.PreviewJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+	p, err := Jobs{Connector: c}.PreviewJob(context.Background(), []workspace.Place{{Ref: ref}}, "", nil, cs, false)
 	if err != nil || len(p.Conflicts) != 1 || p.Conflicts[0].Path != "s.sh" || p.Conflicts[0].Why != WhyChanged {
 		t.Fatalf("preview over a local chmod: conflicts %+v err %v", p.Conflicts, err)
 	}
@@ -376,11 +376,11 @@ func TestApplyRefusesMergeMarkers(t *testing.T) {
 		{Path: "renamed.txt", Now: fileOf(ours, 0o644)},
 		{Path: "doc.md", Base: base["doc.md"], Now: fileOf(gits, 0o644)},
 	}}, map[string]string{"m": ours, "g": gits})
-	p, err := j.PreviewJob(context.Background(), []workspace.Place{{Ref: ref}}, "", marked, true)
+	p, err := j.PreviewJob(context.Background(), []workspace.Place{{Ref: ref}}, "", nil, marked, true)
 	if err != nil || len(p.Conflicts) != 1 || p.Conflicts[0].Path != "renamed.txt" || p.Conflicts[0].Why != WhyMarkers || !p.Conflicts[0].Markers {
 		t.Fatalf("preview with markers: conflicts %+v err %v, want renamed.txt %q", p.Conflicts, err, WhyMarkers)
 	}
-	_, conflicts, _, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", marked, true)
+	_, conflicts, _, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", nil, marked, true)
 	if err != nil || len(conflicts) != 1 || conflicts[0].Path != "renamed.txt" || !conflicts[0].Markers {
 		t.Fatalf("apply with markers: conflicts %+v err %v, want renamed.txt refused", conflicts, err)
 	}
@@ -393,7 +393,7 @@ func TestApplyRefusesMergeMarkers(t *testing.T) {
 		{Path: "renamed.txt", Now: fileOf("OURS\nTHEIRS\n", 0o644)},
 		{Path: "doc.md", Base: base["doc.md"], Now: fileOf(gits, 0o644)},
 	}}, map[string]string{"r": "OURS\nTHEIRS\n", "g": gits})
-	files, conflicts, _, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", resolved, true)
+	files, conflicts, _, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", nil, resolved, true)
 	if err != nil || len(conflicts) != 0 || len(files) != 3 {
 		t.Fatalf("apply once resolved: files %v conflicts %+v err %v", files, conflicts, err)
 	}
@@ -411,7 +411,7 @@ func TestApplyLargeFileReadForMarkers(t *testing.T) {
 	cs := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "b", Files: []workspace.FileChange{
 		{Path: "big.txt", Now: fileOf(big, 0o644)},
 	}}, map[string]string{"b": big})
-	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, true)
+	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", nil, cs, true)
 	if err != nil || len(conflicts) != 0 || len(files) != 1 {
 		t.Fatalf("apply of a 65 MiB file: files %v conflicts %+v err %v", files, conflicts, err)
 	}
@@ -427,7 +427,7 @@ func TestApplyWithoutMergeIgnoresMarkers(t *testing.T) {
 	cs := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "g", Files: []workspace.FileChange{
 		{Path: "guide.md", Now: fileOf(guide, 0o644)},
 	}}, map[string]string{"g": guide})
-	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", nil, cs, false)
 	if err != nil || len(conflicts) != 0 || len(files) != 1 {
 		t.Fatalf("apply of a guide with no merge pending: files %v conflicts %+v err %v", files, conflicts, err)
 	}
@@ -458,12 +458,12 @@ func TestApplyRefusesWhatAnUpdateLeft(t *testing.T) {
 		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("B\n", 0o644)},
 		{Path: "gone.txt", Base: base["gone.txt"]},
 	}}, map[string]string{"j": joined, "b": "B\n"})
-	p, err := j.PreviewJob(context.Background(), places, "", asLeft, true, left...)
+	p, err := j.PreviewJob(context.Background(), places, "", nil, asLeft, true, left...)
 	if err != nil || len(p.Conflicts) != 2 || p.Conflicts[0].Path != "a.txt" || p.Conflicts[1].Path != "cache" ||
 		p.Conflicts[0].Why != WhyLeft || p.Conflicts[1].Why != WhyLeft || !p.Conflicts[0].Markers {
 		t.Fatalf("preview: conflicts %+v err %v, want a.txt and cache, %q", p.Conflicts, err, WhyLeft)
 	}
-	_, conflicts, _, err := j.ApplyJob(context.Background(), places, "", asLeft, true, left...)
+	_, conflicts, _, err := j.ApplyJob(context.Background(), places, "", nil, asLeft, true, left...)
 	if err != nil || len(conflicts) != 2 || conflicts[0].Path != "a.txt" || conflicts[1].Path != "cache" || !conflicts[1].Markers || conflicts[1].Why != WhyLeft {
 		t.Fatalf("apply: conflicts %+v err %v, want a.txt and cache refused", conflicts, err)
 	}
@@ -478,7 +478,7 @@ func TestApplyRefusesWhatAnUpdateLeft(t *testing.T) {
 		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("B\n", 0o644)},
 		{Path: "gone.txt", Base: base["gone.txt"]},
 	}}, map[string]string{"c": "one\ncombined\n", "a": "the agent's\n", "b": "B\n"})
-	if _, conflicts, _, err := j.ApplyJob(context.Background(), places, "", resolved, true, left...); err != nil || len(conflicts) != 0 {
+	if _, conflicts, _, err := j.ApplyJob(context.Background(), places, "", nil, resolved, true, left...); err != nil || len(conflicts) != 0 {
 		t.Fatalf("apply once the agent changed them: conflicts %+v err %v", conflicts, err)
 	}
 	if text(t, filepath.Join(folder, "cache")) != "the agent's\n" || text(t, filepath.Join(folder, "a.txt")) != "one\ncombined\n" ||
@@ -508,5 +508,61 @@ func TestSnapshotLeavesOutAFolderItCannotList(t *testing.T) {
 	}
 	if taken.Files != 1 || len(taken.Opaque) != 1 || taken.Opaque[0] != "pgdata" {
 		t.Fatalf("snapshot of %d files, opaque %v: want a.txt alone, pgdata opaque", taken.Files, taken.Opaque)
+	}
+}
+
+// An update a turn made while it ran read the folder, and an apply of an
+// earlier turn then wrote into it (#211). Applying the turn from the folder as
+// the update read it, with that apply's write on top (queue.Spec.ApplyOver),
+// writes only what the turn adds and leaves the person's undo of the earlier
+// apply alone; from the update alone it would write that file back over it.
+func TestApplyGoesFromTheUpdateWithEarlierAppliesOnTop(t *testing.T) {
+	folder := t.TempDir()
+	// The person put a.txt and b.txt back after the apply of turn 1.
+	write(t, folder, map[string]string{"a.txt": "0\n", "b.txt": "b0\n"})
+	c, ref := newConnector(t, folder)
+	base := map[string]*workspace.File{"a.txt": fileOf("0\n", 0o644), "b.txt": fileOf("b0\n", 0o644)}
+	// The update read the folder with the person's edit to b.txt.
+	read := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "read", Files: []workspace.FileChange{
+		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("b1\n", 0o644)},
+	}}, map[string]string{"b1": "b1\n"})
+	t1 := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "t1", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: base["a.txt"], Now: fileOf("ours\n", 0o644)},
+	}}, map[string]string{"ours": "ours\n"})
+	t2 := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "t2", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: base["a.txt"], Now: fileOf("ours\n", 0o644)},
+		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("b1\n", 0o644)},
+		{Path: "d.txt", Now: fileOf("later\n", 0o644)},
+	}}, map[string]string{"d": "later\n"})
+	places := []workspace.Place{{Ref: ref}}
+	j := Jobs{Connector: c}
+
+	p, err := j.PreviewJob(context.Background(), places, read, []queue.Write{{To: t1}}, t2, false)
+	if err != nil || len(p.Files) != 1 || p.Files[0].Path != "d.txt" || len(p.Conflicts) != 0 {
+		t.Fatalf("preview from the update with the earlier apply on top: %+v (%v), want only d.txt", p, err)
+	}
+	files, conflicts, _, err := j.ApplyJob(context.Background(), places, read, []queue.Write{{To: t1}}, t2, false)
+	if err != nil || len(conflicts) != 0 || len(files) != 1 || files[0] != "d.txt" {
+		t.Fatalf("apply: files %v conflicts %+v err %v, want only d.txt", files, conflicts, err)
+	}
+	if text(t, filepath.Join(folder, "a.txt")) != "0\n" || text(t, filepath.Join(folder, "b.txt")) != "b0\n" || text(t, filepath.Join(folder, "d.txt")) != "later\n" {
+		t.Fatalf("the folder after: a %q b %q d %q", text(t, filepath.Join(folder, "a.txt")), text(t, filepath.Join(folder, "b.txt")), text(t, filepath.Join(folder, "d.txt")))
+	}
+
+	// Without the write on top, a.txt would be written back.
+	if err := os.Remove(filepath.Join(folder, "d.txt")); err != nil {
+		t.Fatal(err)
+	}
+	files, _, _, err = j.ApplyJob(context.Background(), places, read, nil, t2, false)
+	if err != nil || len(files) != 2 || files[0] != "a.txt" {
+		t.Fatalf("apply from the update alone: files %v (%v), want a.txt written back too", files, err)
+	}
+
+	// A write of a changeset that is not there refuses the apply and writes nothing.
+	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := j.ApplyJob(context.Background(), places, read, []queue.Write{{To: strings.Repeat("0", 64)}}, t2, false); !errors.Is(err, ErrChangeset) {
+		t.Fatalf("apply with a write that is not in the store: %v, want ErrChangeset", err)
 	}
 }

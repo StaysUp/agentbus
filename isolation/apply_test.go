@@ -54,7 +54,7 @@ func applyPlacesIn(t testing.TB, s *Space, dirs []string, from, to string) {
 		places = append(places, workspace.Place{Name: ids.FolderName(s.Folders[i].Name), Ref: ref})
 	}
 	c := &connector.Connector{Folders: reg, Store: st, State: filepath.Join(dir, "connector")}
-	if _, err := c.ApplyPlaces(context.Background(), places, fromSet, toSet, false); err != nil {
+	if _, err := c.ApplyPlaces(context.Background(), places, fromSet, nil, toSet, false); err != nil {
 		t.Fatal(err)
 	}
 }

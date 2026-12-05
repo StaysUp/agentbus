@@ -168,6 +168,9 @@ type ApplyConflict struct {
 // LeftFile is applied.LeftFile, in the queue's words.
 type LeftFile = applied.LeftFile
 
+// Write is applied.Write, in the queue's words.
+type Write = applied.Write
+
 // UpdateResult is what an update job did: on a clean merge From is the new
 // baseline changeset (the folder as it is now) and To the merged changeset (the
 // copy's new head), both blobs in the control plane's store; on a real conflict
@@ -199,6 +202,11 @@ type UpdateResult struct {
 	// workspace's unapplied turns the merge folds in. The running turn's
 	// own changes, from the merge on, are what an apply writes.
 	Folded []string `json:"folded,omitempty"`
+	// AskedBase, on a turn's update, filled by control at the finish: the
+	// baseline checkpoint the record held when the turn first asked ("" the
+	// copy's base), nil when it holds no ask. An apply made after that, while
+	// the turn ran, wrote the folder on top of what the merge read.
+	AskedBase *string `json:"asked_base,omitempty"`
 }
 
 // Clean reports whether the update merged the folder in (From and To set), as

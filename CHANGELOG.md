@@ -5,6 +5,19 @@ All notable changes to AgentBus. Full notes for each release are on the
 
 ## Unreleased
 
+### Fixed
+- **Applying a turn no longer writes an earlier applied turn's file back over your edit (#211).**
+  A turn whose agent called `update_files` records that merge when the turn ends. If you applied an
+  earlier turn while it ran, the next Apply went from the folder as it was before that apply, so
+  the earlier turn's files came back over your edits, with no conflict. The record now places the
+  apply after the merge, and Apply and Preview compare against the folder as the merge read it with
+  that apply on top. Until you apply, an update or an `update_files` ask answers that the baseline
+  cannot be found, rather than merge from a stale one.
+  Run this version on control and on every runner: an apply names the writes the folder side lays
+  on an update (`apply_over`), and a runner on an older build leaves them out, as before.
+- **A turn's `update_files` merge keeps its changesets (#248).** They were dropped from what the
+  sweep keeps, so an hour after the turn ended, Preview and Apply of that workspace failed for good.
+
 ## 0.6.11 (2026-12-04)
 
 ### Upgrading: log in to your tools

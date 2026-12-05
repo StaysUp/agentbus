@@ -460,7 +460,7 @@ var applyMu sync.Mutex
 // stop, while files are put in place leaves some written; ErrPartial says
 // so, and Applied lists them.
 func (c *Connector) Apply(ctx context.Context, ref, from, to string) (Applied, error) {
-	return c.ApplyPlaces(ctx, []workspace.Place{{Ref: ref}}, from, to, false)
+	return c.ApplyPlaces(ctx, []workspace.Place{{Ref: ref}}, from, nil, to, false)
 }
 
 // ApplyPlaces is Apply for a workspace's folders: each place's part of the
@@ -471,10 +471,10 @@ func (c *Connector) Apply(ctx context.Context, ref, from, to string) (Applied, e
 // put in place in one folder, after another was written, is ErrPartial, with
 // the files written. Paths in what it answers are the changesets' own, each
 // starting with its folder's name.
-func (c *Connector) ApplyPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (Applied, error) {
+func (c *Connector) ApplyPlaces(ctx context.Context, places []workspace.Place, from string, over []queue.Write, to string, checkMarkers bool, left ...queue.LeftFile) (Applied, error) {
 	applyMu.Lock()
 	defer applyMu.Unlock()
-	csFrom, csTo, err := c.changesets(ctx, from, to)
+	csFrom, csTo, err := c.changesets(ctx, from, over, to)
 	if err != nil {
 		return Applied{}, err
 	}
@@ -548,13 +548,13 @@ func (c *Connector) ApplyPlaces(ctx context.Context, places []workspace.Place, f
 // Conflicts are in the preview, not an error. It writes nothing in the
 // folder; it may fetch the small files it shows into this machine's store.
 func (c *Connector) Preview(ctx context.Context, ref, from, to string) (queue.PreviewResult, error) {
-	return c.PreviewPlaces(ctx, []workspace.Place{{Ref: ref}}, from, to, false)
+	return c.PreviewPlaces(ctx, []workspace.Place{{Ref: ref}}, from, nil, to, false)
 }
 
 // PreviewPlaces is ApplyPlaces' dry run: each folder's preview, its paths
 // under the folder's name, as one.
-func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
-	csFrom, csTo, err := c.changesets(ctx, from, to)
+func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place, from string, over []queue.Write, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
+	csFrom, csTo, err := c.changesets(ctx, from, over, to)
 	if err != nil {
 		return queue.PreviewResult{}, err
 	}
@@ -681,11 +681,29 @@ func inPlace(path string, places []workspace.Place) bool {
 }
 
 // changesets reads the changesets an apply goes from ("" is the copy's base)
-// and to.
-func (c *Connector) changesets(ctx context.Context, from, to string) (csFrom, csTo *workspace.Changeset, err error) {
+// and to. over are the writes of applies made into the folder after from was
+// read (queue.Spec.ApplyOver): the folder holds from with each on top, so the
+// changeset the apply goes from is that (workspace.Overlay), and a file one of
+// them wrote is not written again over what the person did to it since.
+func (c *Connector) changesets(ctx context.Context, from string, over []queue.Write, to string) (csFrom, csTo *workspace.Changeset, err error) {
 	if from != "" {
 		if csFrom, err = c.changeset(ctx, from); err != nil {
 			return nil, nil, err
+		}
+	}
+	for _, w := range over {
+		var wf *workspace.Changeset
+		if w.From != "" {
+			if wf, err = c.changeset(ctx, w.From); err != nil {
+				return nil, nil, err
+			}
+		}
+		wt, err := c.changeset(ctx, w.To)
+		if err != nil {
+			return nil, nil, err
+		}
+		if csFrom, err = workspace.Overlay(csFrom, wf, wt); err != nil {
+			return nil, nil, ErrChangeset
 		}
 	}
 	if csTo, err = c.changeset(ctx, to); err != nil {
@@ -1557,14 +1575,14 @@ func (j Jobs) FolderJob(ctx context.Context, path string) (string, error) {
 }
 
 // PreviewJob is PreviewPlaces, for a preview job: Apply's dry run.
-func (j Jobs) PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
-	return j.PreviewPlaces(ctx, places, from, to, checkMarkers, left...)
+func (j Jobs) PreviewJob(ctx context.Context, places []workspace.Place, from string, over []queue.Write, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
+	return j.PreviewPlaces(ctx, places, from, over, to, checkMarkers, left...)
 }
 
 // ApplyJob is Apply, for an apply job: the files written, or the conflicts
 // that refused it; partial when not all files could be put in place.
-func (j Jobs) ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error) {
-	done, err := j.ApplyPlaces(ctx, places, from, to, checkMarkers, left...)
+func (j Jobs) ApplyJob(ctx context.Context, places []workspace.Place, from string, over []queue.Write, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error) {
+	done, err := j.ApplyPlaces(ctx, places, from, over, to, checkMarkers, left...)
 	var cf *Conflict
 	switch {
 	case errors.As(err, &cf):

@@ -515,7 +515,7 @@ func applyPlacesWhile(t *testing.T, one, two string, cs workspace.Changeset, blo
 	}
 	c.Remote = &slowRemote{Store: remote, on: workspace.TreeHash([]byte(on)), hook: person}
 	places := []workspace.Place{{Name: "one", Ref: r1}, {Name: "two", Ref: r2}}
-	return c.ApplyPlaces(context.Background(), places, "", h, false)
+	return c.ApplyPlaces(context.Background(), places, "", nil, h, false)
 }
 
 // In a workspace of two folders, a write made while the apply fetches refuses
