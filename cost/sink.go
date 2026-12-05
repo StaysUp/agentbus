@@ -97,6 +97,10 @@ func (t *Table) Event(e event.Event) Result {
 		unknown -= int64(split)
 	}
 	r := t.Price(c)
+	if u.CostPartial {
+		r.Complete = false
+		r.Missing = append(r.Missing, "the usage leaves out part of the charge")
+	}
 	if unknownGeo {
 		r.Complete = false
 		r.Missing = append(r.Missing, fmt.Sprintf("no price for inference_geo %q; priced as global", u.InferenceGeo))
