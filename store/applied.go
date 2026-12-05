@@ -77,10 +77,11 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 		case event.WorkspaceApplied, event.TurnApplied:
 			ok := e.Applied != nil && e.Applied.Result == "applied"
 			to := ""
+			var against *applied.Against
 			if e.Applied != nil {
-				to = e.Applied.To
+				to, against = e.Applied.To, e.Applied.Against
 			}
-			f.Applied(e.Turn, to, ok)
+			f.Applied(e.Turn, to, ok, against)
 		case event.WorkspaceDiscarded:
 			var dropped []string
 			if e.Discarded != nil {
@@ -91,7 +92,7 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 			if u := e.Updated; u != nil && u.To != "" { // a conflict changed nothing
 				f.Updated(applied.UpdateInForce{From: u.From, To: u.To, HeadTurn: u.HeadTurn,
 					TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint},
-					u.FoldedTurns, len(u.Unresolved) > 0)
+					u.FoldedTurns, len(u.Unresolved) > 0, u.Left)
 			}
 		}
 	}

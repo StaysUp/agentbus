@@ -78,6 +78,16 @@ func TestClassifyWrapperWithoutCommand(t *testing.T) {
 		{"env FOO=1 ls", Allow},
 		{"A=1 B=2", Allow},             // only assignments: no program runs
 		{"env FOO=1 rm -rf /", Refuse}, // forbid still wins behind the prefix
+
+		// timeout, from the review on #172, 2026-12-01.
+		{"timeout 60", Ask},               // timeout with only its duration
+		{"timeout -k 5 60", Ask},          // and its options
+		{"timeout 60 ls", Allow},          // a real command follows: it governs
+		{"timeout -vs TERM 60 ls", Allow}, // a cluster whose -s takes TERM
+		{"timeout 60 -s KILL ls", Allow},  // options after the duration
+		{"timeout --sig KILL 60 rm -rf /", Refuse},
+		{"timeout 0x10 ls", Ask},       // a duration it cannot read: held
+		{"timeout -x TERM 60 ls", Ask}, // an option it does not know: held
 	} {
 		if dec, _ := classify(r, tc.line); dec != tc.want {
 			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)

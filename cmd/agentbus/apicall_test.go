@@ -81,23 +81,68 @@ func TestAPICall(t *testing.T) {
 	}
 }
 
-// apiLink makes <home>/bin/agentbus-api point at the program, and a later
-// start replaces it.
+// apiLink makes agentbus-api in the copies folder point at the program, and
+// a later start replaces it. It is beside the copies, never in the data
+// folder, which a Copy turn's wall hides whole.
 func TestAPILink(t *testing.T) {
 	home := t.TempDir()
 	quiet := log.New(io.Discard, "", 0)
-	dir := apiLink(home, "/opt/one/agentbus", quiet)
-	if dir != filepath.Join(home, "bin") {
+	dir := apiLink(apiDirOf(home), "/opt/one/agentbus", quiet)
+	if dir != filepath.Join(home+copiesSuffix, ".bin") {
 		t.Fatalf("dir %q", dir)
 	}
 	if got, err := os.Readlink(filepath.Join(dir, "agentbus-api")); err != nil || got != "/opt/one/agentbus" {
 		t.Fatalf("link: %q %v", got, err)
 	}
-	apiLink(home, "/opt/two/agentbus", quiet)
+	// The link is protected where it is (found in review 2026-12-01: the
+	// data folder's list still named bin/agentbus-api there).
+	if apiLinkOf(home) != filepath.Join(dir, "agentbus-api") {
+		t.Fatalf("protected %q, the link is in %q", apiLinkOf(home), dir)
+	}
+	apiLink(dir, "/opt/two/agentbus", quiet)
 	if got, _ := os.Readlink(filepath.Join(dir, "agentbus-api")); got != "/opt/two/agentbus" {
 		t.Fatalf("replaced link: %q", got)
 	}
-	if apiLink(home, "", quiet) != "" {
+	if apiLink(dir, "", quiet) != "" {
 		t.Error("no program, yet a folder")
+	}
+	// A folder that holds anything but the link, or cannot be read, is not
+	// used: it goes first on every turn's PATH (found in review 2026-11-30).
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := apiLink(dir, "/opt/two/agentbus", quiet); got != "" {
+		t.Fatalf("a folder with a program beside the client: %q, want it refused", got)
+	}
+	if err := os.Remove(filepath.Join(dir, "git")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	got := apiLink(dir, "/opt/two/agentbus", quiet)
+	os.Chmod(dir, 0o700)
+	if got != "" {
+		t.Fatalf("a folder that cannot be read: %q, want it refused", got)
+	}
+	if apiLink(dir, "/opt/two/agentbus", quiet) != dir {
+		t.Fatal("the folder with the link alone is refused")
+	}
+	// A link in the folder's place is replaced, never written through.
+	theirs := t.TempDir()
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(theirs, dir); err != nil {
+		t.Fatal(err)
+	}
+	if apiLink(dir, "/opt/one/agentbus", quiet) != dir {
+		t.Fatal("no folder")
+	}
+	if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+		t.Fatalf("the link was not replaced by a folder: %v", err)
+	}
+	if entries, _ := os.ReadDir(theirs); len(entries) != 0 {
+		t.Fatalf("the client was linked through the link: %v", entries)
 	}
 }

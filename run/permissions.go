@@ -21,7 +21,10 @@ package run
 //	edit = "session"  claude: --allowedTools Edit(//<folder>/**), and a deny Edit(//<file>) on each data folder file;
 //	                  codex: --sandbox workspace-write -c sandbox_workspace_write.network_access=true
 //	edit = "none"     claude: --disallowedTools Edit,Write,NotebookEdit; codex: --sandbox read-only (no network)
-//	subagents = false claude: --disallowedTools Task,Agent,Workflow; codex: --disable multi_agent --disable multi_agent_v2
+//
+// No rule turns the harness's own subagents on or off: they are off on every
+// turn, in every mode, through each harness's own deny list
+// (harness.Info.AlwaysOff). A tool:subagent rule is kept and changes nothing.
 //
 // A forbid wins over an allow and over the person's own settings. Each turn's flags are
 // in its header line in logs/runs/<session>.log.

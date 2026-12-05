@@ -3,7 +3,6 @@ package isolation
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -146,7 +145,7 @@ func TestForkOfACopyWithNoHistory(t *testing.T) {
 	repo := t.TempDir()
 	fixture(t, repo, map[string]string{"a.txt": "a0", ".gitignore": "cache/\n"})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
@@ -184,9 +183,11 @@ func TestForkOfACopyWithNoHistory(t *testing.T) {
 
 // A source with no private git, frozen at a call (Freeze) and changed after
 // it: the fork made from that checkpoint holds the files as they were at the
-// call, ignored folders included, never the live copy later, and the frozen
-// files go once the fork holds them (review P1, 2026-11-28: forked live, a
-// command saw edits made after its call).
+// call, ignored folders included, never the live copy later (review P1,
+// 2026-11-28: forked live, a command saw edits made after its call). So does
+// a second fork from the same checkpoint (review P2, 2026-11-28: the first
+// fork removed the frozen files, and the second read the live ones). The
+// frozen files go when the source is closed.
 func forkFrozenAtTheCall(t *testing.T, src *Space) {
 	t.Helper()
 	fixture(t, src.Dir, map[string]string{"a.txt": "at the call", "cache/obj": "o1"})
@@ -213,8 +214,25 @@ func forkFrozenAtTheCall(t *testing.T, src *Space) {
 	if _, err := os.Lstat(filepath.Join(fork.Dir, "late.txt")); err == nil {
 		t.Fatal("the fork holds a file made after the call")
 	}
-	if exists(src.frozenDir(name)) {
-		t.Fatal("the frozen files stayed once the fork held them")
+	fixture(t, src.Dir, map[string]string{"a.txt": "later still"})
+	second, err := cb.Open(Request{ID: "job_3", Workdir: src.Workdir, From: src, FromCheckpoint: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cb.Close(second) })
+	if got := read(t, filepath.Join(second.Dir, "a.txt")); got != "at the call" {
+		t.Fatalf("a second fork holds a.txt %q, want it as it was at the call", got)
+	}
+	if _, err := os.Lstat(filepath.Join(second.Dir, "late.txt")); err == nil {
+		t.Fatal("a second fork holds a file made after the call")
+	}
+	frozen := src.frozenDir(name)
+	sb, _ := Get(src.Backend)
+	if err := sb.Close(src); err != nil {
+		t.Fatal(err)
+	}
+	if exists(frozen) {
+		t.Fatal("the frozen files stayed once the source was closed")
 	}
 }
 
@@ -223,7 +241,7 @@ func TestForkOfAWorktreeIsFrozenAtTheCall(t *testing.T) {
 	repo := t.TempDir()
 	fixture(t, repo, map[string]string{"a.txt": "a0", ".gitignore": "cache/\n"})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}

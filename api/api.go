@@ -113,11 +113,6 @@ type Config struct {
 	// request from there.
 	Hosts []string
 
-	// Folders are this machine's folders, in agentbus up: a folder a
-	// request names by path is kept as its reference (queue.ResolveFolders).
-	// Nil, as in agentbus server, takes references only.
-	Folders queue.FolderIssuer
-
 	// Agents are the saved agents: /api/v0/agents, and the agent a turn
 	// names. Nil lists none, saves none, and lets a turn name a harness only.
 	Agents *agents.Store
@@ -126,12 +121,14 @@ type Config struct {
 	// copy: package jobs. Nil answers the runner protocol 404.
 	Jobs *jobs.Server
 	// RunnerTokens says what the turn token of a runner's turn may do,
-	// while its attempt is current: control minted it (jobs.Server.TurnGrant).
+	// while its attempt is current and the turn's child runs: control minted
+	// it (jobs.Server.TurnGrant).
 	// Nil: only this process's own turns have tokens.
 	RunnerTokens func(tok string) (run.Grant, bool)
-	// Subscriptions connects the person's own subscriptions on control, for
-	// their runners (subscriptions.go). Nil: none here.
-	Subscriptions *credentials.Manager
+	// Subscriptions is control's subscriptions folder: the keys set in
+	// Settings, and the token files a Connect kept before 0.6.11, which are
+	// listed but never read or removed (subscriptions.go). Nil: none here.
+	Subscriptions *credentials.Subscriptions
 	// Models are where GET /api/v0/harnesses/{id}/models reads each list.
 	// Nil: it lists none.
 	Models *ModelSources

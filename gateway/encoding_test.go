@@ -86,7 +86,7 @@ func TestErrorMessageReachesEvent(t *testing.T) {
 	if resp.StatusCode != http.StatusTooManyRequests || string(body) != errBody {
 		t.Errorf("the agent got %d %q, want the vendor's 429 as sent", resp.StatusCode, body)
 	}
-	evs := waitFor(t, mem, 3)
+	evs := waitFor(t, mem, 2)
 	last := evs[len(evs)-1]
 	if last.Kind != event.ModelResponded || last.Status != 429 || last.Error != "Too many requests, slow down" {
 		t.Errorf("model.responded = %+v, want status 429 and the vendor's message", last)
@@ -117,7 +117,7 @@ func TestQuotaCheckIsAProbeNotATurn(t *testing.T) {
 		t.Errorf("model.responded = status %d error %q", evs[1].Status, evs[1].Error)
 	}
 	// A normal request on the same gateway is not marked.
-	normal := postFor(t, gw, mem, "s1", okRequest, 3)
+	normal := postFor(t, gw, mem, "s1", okRequest, 2)
 	for _, e := range normal {
 		if e.Probe {
 			t.Errorf("%s of a normal request marked probe", e.Kind)

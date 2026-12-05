@@ -2,13 +2,11 @@
 // each source's own data: OpenRouter's official list-models call made by
 // control with the OpenRouter key, each vendor's official list-models call
 // made by control with that vendor's API key (Anthropic, OpenAI, Gemini),
-// the output of an unmodified harness run where its sign-in is
-// (agy models), the model/list of an unmodified harness run as its model
-// server in a clean home, its one call through control's relay with the
-// subscription kept on control (codex app-server, AppServer), what an
-// unmodified harness left in a session's home and a runner reported, or a
-// fixed list (claude's aliases). No subscription's own endpoint is ever called from
-// here: a subscription's list comes from its unmodified tool only.
+// the output of an unmodified harness's own listing on an API key with a
+// placeholder key and no call (agy models), what an unmodified harness left
+// in the home its turn ran in and a runner reported, or a fixed list
+// (claude's aliases). No plan's own endpoint is ever called from here, and
+// control runs no CLI on a login: a plan's list comes from the runners.
 //
 // Each list is kept with the time it was fetched and fetched again at most
 // once an hour, or when the person asks (Lister.List with refresh).
@@ -34,6 +32,11 @@ import (
 	"time"
 )
 
+// ErrServer is a harness's own listing that did not list its models: it
+// could not be started, it ended, or it printed no list. In fixed words: what
+// the harness printed is never passed on.
+var ErrServer = errors.New("the harness could not list its models just now")
+
 // Model is one model an access offers.
 type Model struct {
 	ID    string `json:"id" doc:"The model's name, as the agent's model names it."`
@@ -44,9 +47,9 @@ type Model struct {
 type List struct {
 	Models []Model `json:"models" doc:"The models, in the source's order or sorted by id. Empty when the source has none yet or could not be read."`
 	// Source says where the list came from, for a screen.
-	Source    string     `json:"source" doc:"Where the list comes from: api (the official list-models call of OpenRouter or of the vendor, made by control with the key set in Settings), command (the unmodified harness: where its sign-in is, in a clean home of its own with its call through control's relay, or, for agy on an API key, in a clean home of its own with no call), runner (what the harness left in a session's home, reported by a runner), fixed (a list of the harness's own aliases)."`
+	Source    string     `json:"source" doc:"Where the list comes from: api (the official list-models call of OpenRouter or of the vendor, made by control with the key set in Settings), command (the unmodified harness on an API key, agy's: in a clean home of its own on control, with a placeholder key and no call; control runs no CLI on a login), runner (a plan's list: what the harness left in its models cache after a turn, reported by a runner), fixed (the list in the harness's registry entry, such as claude's aliases)."`
 	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the list was fetched or reported. Absent for a fixed list and for one never fetched."`
-	Error     string     `json:"error,omitempty" doc:"Why the list is empty or old, in fixed words, such as connect your agy subscription in Settings. The models kept from before, if any, are still listed."`
+	Error     string     `json:"error,omitempty" doc:"Why the list is empty or old, in fixed words, such as no runner has reported Codex's models yet. The models kept from before, if any, are still listed."`
 }
 
 // Source kinds.
@@ -104,7 +107,7 @@ func keep(ms []Model) []Model {
 
 // Errors, in fixed words.
 var (
-	ErrRefused     = errors.New("the vendor refused the key; set it again in Settings")
+	ErrRefused     = errors.New("the vendor refused the key; set it again in Settings (Keys)")
 	ErrUnreachable = errors.New("the vendor's list of models could not be reached just now")
 	ErrUnreadable  = errors.New("the vendor's list of models could not be read")
 )

@@ -51,14 +51,9 @@ type ResultOf struct {
 	Agent   string `json:"agent,omitempty"`   // the saved agent, or harness, that did it
 }
 
-// turnsOrReviews is n turns or reviews, in words: what an agent may ask
-// for. A job is the queue's word, not the API's.
-func turnsOrReviews(n int) string {
-	if n == 1 {
-		return "1 turn or review"
-	}
-	return fmt.Sprintf("%d turns or reviews", n)
-}
+// noAgentToHear is why a result is not delivered when the only agent to hear
+// it is one with no model. Fixed wording.
+const noAgentToHear = "the work ran on agent shell and no turn asked for it, so no agent is there to read its result: register the on from a turn, or read the result at GET /api/v0/turns/{id}"
 
 // CreateTurnLinked makes a turn job, with links and the caps held to lim,
 // checked in the same transaction. lim binds asked work only (links name the
@@ -159,8 +154,9 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // prompt; nil names it by id. agent nil runs it on the asking turn's agent as
 // that turn was asked. budget is the caps the on recorded from the turn that
 // made it (nil for the main token's): the delivered turn is made under them,
-// so a tree over its cost cap gets no more turns this way either.
-func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits) (string, string, error) {
+// so a tree over its cost cap gets no more turns this way either. guard is
+// createAt's: a delivery it refuses is not made, and its error is returned.
+func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
 	c, err := q.changesOf(j)
 	if err != nil {
 		return "", "", err
@@ -193,7 +189,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		if ferr != nil {
 			return "", "", ferr
 		}
-		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, Isolate: first.Isolate, Fork: first.Fork}
+		dt = DeliverTo{Workspace: string(first.Workspace), FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, Isolate: first.Isolate, Mode: first.Mode, Fork: first.Fork}
 		if dt.Workspace == "" {
 			// The delivery session's first turn named no workspace, so the session
 			// is its own workspace: take that from the resolver (workspaceID), never
@@ -202,7 +198,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Folders: dt.Folders, Machine: dt.Machine,
-		Isolate: dt.Isolate, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, name)}
+		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, name)}
 	// The reply runs on the asking turn's agent. An on registered by the main
 	// token names no asking turn (askingTurn ""); then it runs on the agent
 	// that did the work (the subject's own), so the delivery still has one.
@@ -245,6 +241,13 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		}
 		from = as
 	}
+	// A result is delivered to an agent, which reads it. An agent with no
+	// model would run it as a command line instead: a main-token on over a
+	// person's "!" line (or over a run_command session) names no asking turn,
+	// so it falls back to the shell that did the work (review P1, 2026-12-01).
+	if h, ok := harness.Get(from.Harness); ok && h.Info().NoModel {
+		return "", noAgentToHear, nil
+	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel
 	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec)}
 	links := Links{ResultOf: res}
@@ -285,7 +288,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	} else if root != "" {
 		links.Chain = &Chain{Root: root, Depth: depth}
 	}
-	d, _, err := q.create(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil)
+	d, _, err := q.createAt(team, KindTurn, ResultKey(onID, j.ID, toSession), spec, links, budget, string(spec.Session), nil, nil, guard)
 	var removed *RunnerRemovedError
 	var limit *LimitError
 	switch {
@@ -452,6 +455,7 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string
 	if msg := firstOf(r.Refused, r.Error); msg != "" {
 		fmt.Fprintf(&b, "Error: %s\n", short(msg))
 	}
+	b.WriteString(unreachedLine(j))
 	if c != nil {
 		fmt.Fprintf(&b, "Changed files: %d\n", c.Count)
 		for i, f := range c.Files {

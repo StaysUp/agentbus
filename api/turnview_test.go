@@ -193,7 +193,7 @@ func TestQueuedTurnOrigin(t *testing.T) {
 	}
 	asked, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", Prompt: "asked"},
 		queue.Links{Chain: &queue.Chain{Root: "s_ask", Depth: 1, By: asker.Turn, BySession: "s_ask"}},
-		queue.Limits{MaxDepth: 2, MaxPerTurn: 10, MaxPerTree: 30}, nil)
+		queue.Limits{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

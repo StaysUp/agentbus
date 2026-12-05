@@ -10,12 +10,15 @@ package jobs
 // before a stop is ended when control is back.
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -198,18 +201,46 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 				}
 			}
 		}
+		// A turn's updates fold, at the first, every unapplied turn of the
+		// workspace: its merge holds their work, and the running turn's own
+		// changes from it on are what an apply writes (queue/turnupdate.go).
+		// The folded turns go to the record (keepOutcomes) only: the finish
+		// itself stays the bytes the runner sent, whose hash its Accept
+		// holds, so End takes it as that same finish.
+		toKeep := a.Finish
+		if a.Job.Kind == queue.KindTurn {
+			if res, err := queue.ReadResult(a.Finish.Result); err == nil && len(res.Updates) > 0 && res.Updates[0].Folded == nil {
+				if ws := queue.CopyKey(a.Job.Spec.Workspace, a.Job.Session); ws != "" {
+					head, folded, ferr := q.UpdateFolds(a.Job.Team, ws)
+					if ferr != nil {
+						return errOutcome
+					}
+					if head != "" {
+						folded = append(folded, head)
+					}
+					res.Updates[0].Folded = append([]string{}, folded...)
+					if b, err := json.Marshal(res); err == nil {
+						toKeep.Result = b
+					}
+				}
+			}
+		}
 		// Every run of the turn that control's record saw start ends there
 		// with the attempt, before the job ends, whatever its runner managed
 		// to send (closeOpenRuns).
 		if cerr := closeOpenRuns(rec, a); cerr != nil {
 			return errOutcome
 		}
-		kept, kerr := keepOutcomes(rec, a.Job, a.Finish)
+		kept, kerr := keepOutcomes(rec, a.Job, toKeep)
 		if kerr != nil {
 			return errOutcome
 		}
 		fin := a.Finish
 		fin.Kept = kept
+		var uerr error
+		if fin.Unreached, uerr = unreached(rec, a); uerr != nil {
+			return errOutcome
+		}
 		j, endErr = q.End(a.Runner, a.Attempt, a.Number, fin)
 		return nil
 	}); err != nil {
@@ -225,7 +256,15 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 	// turn.ended the finisher missed, idempotent by job id (his must #1).
 	// turn.changed above is the job's outcome and still blocks End; turn.ended
 	// is only the reactor trigger.
-	_, _ = recordTurnEnded(rec, a.Job, a.Finish.Result, queue.TurnState(a.Finish.Status), a.Finish.Reason, time.Now().UTC())
+	_, _ = recordTurnEnded(rec, a.Job, a.Finish.Result, queue.TurnState(a.Finish.Status), cmp.Or(j.Reason, a.Finish.Reason), time.Now().UTC())
+	// An apply that wrote the folder tells the turns running on it in other
+	// workspaces, by a note (queue/turnupdate.go). Best-effort, after End: a
+	// note is news, and a copy left behind still updates between turns.
+	if a.Job.Kind == queue.KindApply && a.Finish.Status == queue.Finished {
+		if res, err := queue.ReadResult(a.Finish.Result); err == nil && res.Apply != nil {
+			_ = q.FolderMoved(a.Job, res.Apply.Files, res.Apply.Count)
+		}
+	}
 	return j, nil
 }
 
@@ -307,4 +346,38 @@ func (s *Server) RunFinisher(stop <-chan struct{}) {
 		return
 	}
 	s.fin.run(stop)
+}
+
+// turnCalls is the slice of the record unreached reads: a turn's model
+// calls, newest request first (store.TurnCalls).
+type turnCalls interface {
+	TurnCalls(session, turn string) ([]store.Call, error)
+}
+
+// unreached says whether saved finish a ends a turn that failed because its
+// model's vendor could not be reached: its agent failed (queue.ReasonAgent:
+// not stopped, timed out or refused), and the newest model call of its turn in
+// control's record never reached the vendor (gateway.Unreached), so nothing of
+// it was sent. Such a turn is continued (queue/retry.go). The runner's record
+// of the turn reaches control before its finish (runner.deliver), and a call
+// control's relay made is in control's record already.
+func unreached(rec Recorder, a queue.AcceptedFinish) (bool, error) {
+	j, f := a.Job, a.Finish
+	if j.Kind != queue.KindTurn || j.Turn == "" || f.Status != queue.Failed || f.Reason != queue.ReasonAgent {
+		return false, nil
+	}
+	tc, ok := rec.(turnCalls)
+	if !ok {
+		return false, nil
+	}
+	session := cmp.Or(j.Session, f.Session, string(j.Spec.Session))
+	if session == "" {
+		return false, nil
+	}
+	calls, err := tc.TurnCalls(session, j.Turn)
+	if err != nil || len(calls) == 0 {
+		return false, err
+	}
+	c := calls[0]
+	return c.Responded && c.Error == gateway.Unreached, nil
 }

@@ -3,39 +3,164 @@
 package wall
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
+
+	"github.com/staysup/agentbus/wall/walltest"
 	"testing"
 )
 
-// fakeSrt writes an srt stand-in: it answers --version with version and runs
-// the -c command with /bin/sh. holds makes it refuse writes outside the
-// folder the probe allows, by making the probe's out folder read-only first,
-// as a wall would; without it the stand-in walls nothing.
-func fakeSrt(t *testing.T, version string, holds bool) func(string) (string, error) {
+// fakeWall writes stand-ins for srt and node. srt answers --version with
+// version, and its library is an empty index.js beside it. node runs the
+// command after "--" with /bin/sh; holds makes it refuse writes to the
+// folders the settings deny, by making each read-only first, as a wall
+// would. Without it the stand-in walls nothing. It tells the command which
+// of the two shapes its settings are (FAKE_SOCKETS), for fakeUnshare.
+func fakeWall(t *testing.T, version string, holds bool) func(string) (string, error) {
 	t.Helper()
 	dir := t.TempDir()
+	srt := "#!/bin/sh\n" + `if [ "$1" = --version ]; then echo ` + version + "; exit 0; fi\nexit 1\n"
 	hold := ""
 	if holds {
-		hold = `chmod 0500 out; trap 'chmod 0700 out' EXIT; `
+		// One denied path a line, so a path with a space in it stays whole.
+		hold = `S=$3` + "\n" +
+			`each() { sed -e 's/.*"denyWrite":\[\([^]]*\)\].*/\1/' "$S" | tr ',' '\n' | tr -d '"' | while IFS= read -r d; do chmod "$1" "$d"; done; }` + "\n" +
+			"each 0500\ntrap 'each 0700' EXIT\n"
 	}
-	script := "#!/bin/sh\n" +
-		`if [ "$1" = --version ]; then echo ` + version + "; exit 0; fi\n" +
-		`while [ "$1" != -c ]; do shift; done` + "\n" +
-		hold + `/bin/sh -c "$2"` + "\n"
-	bin := filepath.Join(dir, "srt")
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	node := "#!/bin/sh\n" + hold +
+		`if grep -q allowAllUnixSockets "$3"; then FAKE_SOCKETS=open; else FAKE_SOCKETS=closed; fi; export FAKE_SOCKETS` + "\n" +
+		`while [ "$1" != -- ]; do shift; done; shift` + "\n" + `"$@"` + "\n"
+	for name, body := range map[string]string{"srt": srt, "node": node, "index.js": ""} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	return func(name string) (string, error) {
-		if name != Engine {
+		if name != Engine && name != "node" {
 			return "", errors.New("not found")
 		}
-		return bin, nil
+		return filepath.Join(dir, name), nil
+	}
+}
+
+// fakeUnshare is an environment whose PATH starts with a stand-in for
+// unshare(1). Every probe of a stand-in wall (fakeWall) needs it: that wall
+// refuses writes by file modes and is no namespace, so on Linux the real
+// unshare makes a user namespace in it wherever the machine allows one, and
+// the probe rightly answers Loose (seen live 2026-11-29, Ubuntu 22.04:
+// TestProbe and TestProbeInATempFolderWithASpace ran the machine's own
+// unshare and failed). What real srt does on an old bubblewrap is
+// TestProbeRealSrt's to say.
+//
+// The stand-in makes a user namespace always, never, with a command it
+// cannot run (noexec), stopping the probe's shell as it is asked (cut), or
+// only in a wall with Unix sockets open (srt 0.0.83 on a bubblewrap that
+// cannot refuse one), and the probe is made to try, as on Linux.
+func fakeUnshare(t *testing.T, when string) []string {
+	t.Helper()
+	was := namespaces
+	namespaces = true
+	t.Cleanup(func() { namespaces = was })
+	dir := t.TempDir()
+	// As unshare(1): refused, it exits 1; made, it runs the command, or
+	// (noexec) exits 127 when the command cannot be run in the namespace.
+	body := "#!/bin/sh\nshift\ncase " + when + " in always) exec \"$@\";; noexec) exit 127;; cut) kill -9 $PPID; exit 1;; open) if [ \"$FAKE_SOCKETS\" = open ]; then exec \"$@\"; fi;; esac\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "unshare"), []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return append(os.Environ(), "PATH="+dir+":/usr/bin:/bin")
+}
+
+// On Linux the probe tests that a command in the wall cannot make a user
+// namespace, by trying, in the wall as built. Where it can, the wall is
+// built once more with Unix sockets closed and probed again: if that one
+// holds, the runner walls its turns that way; if neither holds it builds no
+// wall. And where unshare is not there to try, it cannot tell, and builds
+// none (found in review 2026-11-29, t_396c77e058feb187).
+func TestProbeTriesAUserNamespace(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only folder, so the stand-in cannot hold a write")
+	}
+	look := fakeWall(t, Version, true)
+	for _, tc := range []struct {
+		when string
+		want Result
+	}{
+		{"never", Result{Version: Version, Levels: Levels}},
+		{"open", Result{Version: Version, Levels: Levels, NoSockets: true}},
+		{"always", Result{Version: Version, Problem: Loose}},
+		// The namespace is made and its command cannot be run: made all
+		// the same (found in review 2026-11-29, t_8e7ced2f1ed6cddd).
+		{"noexec", Result{Version: Version, Problem: Loose}},
+		// The probe's shell is stopped part way, with no sign of a leak or
+		// of a namespace left behind: the check did not finish, so it did
+		// not pass (found in review 2026-11-29, t_f7f7177fbdaec80a).
+		{"cut", Result{Version: Version, Problem: noStart()}},
+	} {
+		got := Probe(context.Background(), look, fakeUnshare(t, tc.when))
+		if got.Problem != tc.want.Problem || got.NoSockets != tc.want.NoSockets || len(got.Levels) != len(tc.want.Levels) {
+			t.Errorf("a namespace made %s: %+v, want %+v", tc.when, got, tc.want)
+		}
+	}
+	// No unshare to try with (this machine's own, on Linux, is on the same
+	// PATH as the shell's tools, so the case runs where there is none).
+	if _, err := os.Stat("/usr/bin/unshare"); errors.Is(err, os.ErrNotExist) {
+		if _, err := os.Stat("/bin/unshare"); errors.Is(err, os.ErrNotExist) {
+			env := fakeUnshare(t, "never")
+			if got := Probe(context.Background(), look, append(env, "PATH=/usr/bin:/bin")); got.Problem != NoCheck || len(got.Levels) != 0 {
+				t.Errorf("no unshare to try: %+v, want %q", got, NoCheck)
+			}
+		}
+	}
+}
+
+// On Linux a probe that cannot name srt's own tools by absolute paths says
+// so in the one fixed line, and lists no level (found in review 2026-11-29,
+// t_d30bb016c76d34ec).
+func TestProbeWithoutSrtsTools(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only folder, so the stand-in cannot hold a write")
+	}
+	withTools(t)
+	look := fakeWall(t, Version, true)
+	got := Probe(context.Background(), func(name string) (string, error) {
+		if name == "bwrap" {
+			return "./bwrap", nil
+		}
+		return look(name)
+	}, fakeUnshare(t, "never"))
+	if got.Problem != noStartLinux || len(got.Levels) != 0 {
+		t.Errorf("Probe with a bwrap found by a relative path: %+v, want %q", got, noStartLinux)
+	}
+}
+
+// The probe's shell takes its paths as arguments: a temp folder with a
+// space in its path is probed as any other (found in review 2026-11-29,
+// t_66355edc2eeaa1c1: the paths were part of the shell's text, so the
+// writes went to other files and every Copy turn was refused).
+func TestProbeInATempFolderWithASpace(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only folder, so the stand-in cannot hold a write")
+	}
+	tmp := filepath.Join(t.TempDir(), "agentbus review")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	// The stand-in wall refuses writes only, so the namespace part of the
+	// probe gets a stand-in too (fakeUnshare says why).
+	env := fakeUnshare(t, "never")
+	if got := Probe(context.Background(), fakeWall(t, Version, true), env); got.Problem != "" || len(got.Levels) == 0 || got.NoSockets {
+		t.Fatalf("Probe in a temp folder with a space: %+v", got)
+	}
+	if got := Probe(context.Background(), fakeWall(t, Version, false), env); got.Problem != Leaky {
+		t.Fatalf("a wall that holds nothing, in a temp folder with a space: %+v, want %q", got, Leaky)
 	}
 }
 
@@ -43,7 +168,9 @@ func TestProbe(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes through a read-only folder, so the stand-in cannot hold a write")
 	}
-	ctx, env := context.Background(), os.Environ()
+	// The stand-in wall refuses writes only, so the namespace part of the
+	// probe gets a stand-in too (fakeUnshare says why).
+	ctx, env := context.Background(), fakeUnshare(t, "never")
 	missing := func(string) (string, error) { return "", exec.ErrNotFound }
 	for _, tc := range []struct {
 		name string
@@ -51,16 +178,16 @@ func TestProbe(t *testing.T) {
 		want Result
 	}{
 		{"not installed", missing, Result{Problem: NotInstalled}},
-		{"holds", fakeSrt(t, Version, true), Result{Version: Version}},
+		{"holds", fakeWall(t, Version, true), Result{Version: Version, Levels: Levels}},
 		// Only the binary: a probe that ran srt and read its version alone
 		// would pass this one.
-		{"walls nothing", fakeSrt(t, Version, false), Result{Version: Version, Problem: Leaky}},
-		{"another version", fakeSrt(t, "0.0.80", true), Result{Version: "0.0.80", Problem: "srt 0.0.80 is installed; AgentBus needs " + Version + ": " + install}},
-		{"no version", fakeSrt(t, "oops", true), Result{Problem: noRun}},
+		{"walls nothing", fakeWall(t, Version, false), Result{Version: Version, Problem: Leaky}},
+		{"another version", fakeWall(t, "0.0.80", true), Result{Version: "0.0.80", Problem: "srt 0.0.80 is installed; AgentBus needs " + Version + ": " + install}},
+		{"no version", fakeWall(t, "oops", true), Result{Problem: noRun}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := Probe(ctx, tc.look, env)
-			if got.Version != tc.want.Version || got.Problem != tc.want.Problem || len(got.Levels) != 0 {
+			if got.Version != tc.want.Version || got.Problem != tc.want.Problem || len(got.Levels) != len(tc.want.Levels) || got.NoSockets {
 				t.Fatalf("Probe: %+v, want %+v", got, tc.want)
 			}
 		})
@@ -70,18 +197,282 @@ func TestProbe(t *testing.T) {
 // The real srt, where it is installed: the probe passes on a machine srt
 // can wall. Set AGENTBUS_WALL_REQUIRED=1 to fail when it is missing.
 func TestProbeRealSrt(t *testing.T) {
-	bin, err := exec.LookPath(Engine)
-	if err != nil {
+	if !walltest.Beside(t) {
+		return
+	}
+	platformTools(t)
+	look := realLook(t)
+	if _, err := exec.LookPath(Engine); err != nil && walltest.Root() == "" {
 		if os.Getenv("AGENTBUS_WALL_REQUIRED") != "" {
 			t.Fatal("srt is not on PATH")
 		}
 		t.Skip("srt is not on PATH")
 	}
-	got := Probe(context.Background(), func(string) (string, error) { return bin, nil }, os.Environ())
+	got := Probe(context.Background(), look, os.Environ())
 	if got.Problem != "" {
 		if os.Getenv("AGENTBUS_WALL_REQUIRED") == "" {
 			t.Skipf("srt on %s: %s (a sandboxed shell refuses a nested one)", runtime.GOOS, got.Problem)
 		}
 		t.Fatalf("srt on %s: %+v", runtime.GOOS, got)
+	}
+	// Which of the two shapes holds here: the open one, or, on a bubblewrap
+	// that cannot refuse a user namespace (older than 0.8, or setuid), the
+	// one with Unix sockets closed, where srt's seccomp helper refuses it.
+	// Never the closed shape on macOS.
+	if len(got.Levels) == 0 || (got.NoSockets && runtime.GOOS != "linux") {
+		t.Fatalf("srt on %s: %+v", runtime.GOOS, got)
+	}
+	t.Logf("srt on %s holds a Copy wall; Unix sockets closed: %v", runtime.GOOS, got.NoSockets)
+}
+
+// realWall is srt as installed here, for a test of the launcher through the
+// real wall: skipped where srt is missing or cannot wall (a sandboxed shell
+// refuses a nested one), unless AGENTBUS_WALL_REQUIRED is set.
+func realWall(t *testing.T) (Wall, bool) {
+	t.Helper()
+	if !walltest.Beside(t) {
+		return Wall{}, false
+	}
+	platformTools(t)
+	required := os.Getenv("AGENTBUS_WALL_REQUIRED") != ""
+	look := realLook(t)
+	if _, err := exec.LookPath(Engine); err != nil && walltest.Root() == "" {
+		if required {
+			t.Fatal("srt is not on PATH")
+		}
+		t.Skip("srt is not on PATH")
+	}
+	if got := Probe(context.Background(), look, os.Environ()); got.Problem != "" {
+		if required {
+			t.Fatalf("srt on %s: %+v", runtime.GOOS, got)
+		}
+		t.Skipf("srt on %s: %s (a sandboxed shell refuses a nested one)", runtime.GOOS, got.Problem)
+	}
+	w, err := Find(look)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !walltest.From(w.Root) {
+		t.Fatalf("the wall is from %q, want a bundle in %q", w.Root, walltest.Root())
+	}
+	return w, true
+}
+
+// realLook is how the real-srt tests find their tools. Run beside a bundle
+// (walltest.Beside), the wall must take every tool from it, srt's own Linux
+// tools too: any look on PATH fails the test.
+func realLook(t *testing.T) func(string) (string, error) {
+	t.Helper()
+	if walltest.Root() == "" {
+		return exec.LookPath
+	}
+	return func(name string) (string, error) {
+		t.Errorf("the wall looked for %s on PATH with a bundle beside it", name)
+		return "", exec.ErrNotFound
+	}
+}
+
+// The bundle alone, checked against the compiled-in lock, runs its srt with
+// srt and node nowhere on PATH: the version the probe asks for comes back.
+func TestBundleRunsItsSrt(t *testing.T) {
+	if os.Getenv(walltest.BundleEnv) == "" {
+		t.Skip(walltest.BundleEnv + " is not set")
+	}
+	if !walltest.Beside(t) {
+		return
+	}
+	look := realLook(t)
+	w, err := Find(look)
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
+	out, ok := run(context.Background(), []string{w.Node, w.cli, "--version"}, t.TempDir(), env)
+	if !ok || strings.TrimSpace(out) != Version {
+		t.Fatalf("the bundle's srt --version: %q ok=%v, want %s", out, ok, Version)
+	}
+	// On Linux srt's own tools are the bundle's, and each runs here.
+	if w.Tools != nil {
+		for _, c := range [][]string{{w.Tools.Bwrap, "--version"}, {w.Tools.Socat, "-V"}, {w.Tools.Rg, "--version"}} {
+			if !strings.HasPrefix(c[0], w.Root+string(filepath.Separator)) {
+				t.Errorf("%s is not the bundle's", c[0])
+			}
+			if out, ok := run(context.Background(), c, t.TempDir(), env); !ok {
+				t.Errorf("%v: %q", c, out)
+			}
+		}
+	}
+}
+
+// The bundle's git, with no git on PATH, makes a repo, commits, adds a
+// worktree (which starts git again, through the bundle's exec path) and
+// applies a diff in it: the commands isolation's private repo runs.
+func TestBundleRunsItsGit(t *testing.T) {
+	if os.Getenv(walltest.BundleEnv) == "" {
+		t.Skip(walltest.BundleEnv + " is not set")
+	}
+	if !walltest.Beside(t) {
+		return
+	}
+	program, genv, there, err := Git()
+	if err == nil && !there {
+		// An older glibc than the build needs: the runner uses the git on
+		// PATH here (TestGitThatDoesNotRunIsNotUsed).
+		t.Skip("the bundle's git does not run on this system")
+	}
+	if err != nil {
+		t.Fatalf("Git: %v", err)
+	}
+	home, repo := t.TempDir(), t.TempDir()
+	env := append([]string{"PATH=/nonexistent", "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@a", "GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@a"}, genv...)
+	git := func(dir string, stdin string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command(program, args...)
+		cmd.Dir, cmd.Env, cmd.Stdin = dir, env, strings.NewReader(stdin)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	if out := git(repo, "", "init", "-q", "-b", "main"); out != "" {
+		t.Fatalf("git init said %q", out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a"), []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(repo, "", "add", "a")
+	git(repo, "", "commit", "-qm", "one")
+	wt := filepath.Join(t.TempDir(), "wt")
+	git(repo, "", "worktree", "add", "-q", "--detach", wt)
+	if err := os.WriteFile(filepath.Join(repo, "a"), []byte("1\n2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(wt, git(repo, "", "diff"), "apply")
+	if b, err := os.ReadFile(filepath.Join(wt, "a")); err != nil || string(b) != "1\n2\n" {
+		t.Fatalf("the applied file: %q %v", b, err)
+	}
+}
+
+// Through the real wall, a command's output reaches the runner whole, when
+// the runner reads it late and slowly: the command writes to the runner's
+// own pipe (the launcher hands it on as a descriptor, and srt, sandbox-exec
+// and bwrap pass it through), so nothing is queued in a process that exits
+// (found in review 2026-11-29, t_f7f7177fbdaec80a).
+func TestRealSrtOutputArrivesWhole(t *testing.T) {
+	w, here := realWall(t)
+	if !here {
+		return
+	}
+	dir := realTemp(t)
+	copyDir := filepath.Join(dir, "copy")
+	if err := os.Mkdir(copyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir, Deny: []string{filepath.Join(dir, "mine")}},
+		[]string{"/bin/sh", "-c", muchOutput})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, err := slowRead(t, args, copyDir, Environ(os.Environ()))
+	if err != nil || len(out) != muchBytes || !bytes.HasSuffix(out, []byte("x\nEND\n")) {
+		t.Errorf("stdout: %v, %d bytes, want %d ending in END; stderr %q", err, len(out), muchBytes, errOut)
+	}
+	if string(errOut) != "own words\n" {
+		t.Errorf("stderr %q, want the command's own words alone", errOut)
+	}
+}
+
+// Through the real wall, a command reads nothing of AgentBus's data folder:
+// the owner's token, the stored sign-ins, and a sign-in page made there after
+// the wall was built (open.html, after a restart of up), are refused, while
+// the API client beside the copies is read (found 2026-11-30, and in review).
+func TestRealSrtHidesTheDataFolder(t *testing.T) {
+	w, here := realWall(t)
+	if !here {
+		return
+	}
+	root := realTemp(t)
+	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
+	copyDir, bin := filepath.Join(copies, "ws_a"), filepath.Join(copies, ".bin")
+	for _, d := range []string{filepath.Join(data, "subscriptions"), bin, copyDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for f, body := range map[string]string{"agentbus/token": "owner-token", "agentbus/subscriptions/claude.json": "sign-in",
+		"agentbus-copies/.bin/agentbus-api": "client"} {
+		if err := os.WriteFile(filepath.Join(root, f), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	script := `for f in token subscriptions/claude.json open.html; do cat ` + data + `/$f; done > secrets 2>/dev/null; ` +
+		`cat ` + bin + `/agentbus-api > client; echo done > done`
+	// The wall's own files in the data folder, as a runner makes them.
+	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data,
+		Read: []string{bin}}, []string{"/bin/sh", "-c", script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Made after the wall's settings, as up writes it when it starts again.
+	if err := os.WriteFile(filepath.Join(data, "open.html"), []byte("sign-in-code"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = copyDir, Environ(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the wall: %v %s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(copyDir, "done")); err != nil || string(b) != "done\n" {
+		t.Fatalf("the command did not run to its end: %v", err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(copyDir, "secrets")); len(b) != 0 {
+		t.Errorf("the command in the wall read the data folder: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(copyDir, "client")); string(b) != "client" {
+		t.Errorf("the API client could not be read in the wall: %q", b)
+	}
+}
+
+// Through the real wall, what the wall itself prints as it starts never
+// reaches the runner, on stdout or on stderr. srt runs its command with
+// bash, which reads a start-up file (BASH_ENV) first: the file prints on
+// both, and none of it arrives; the command's own words do.
+func TestRealSrtStartUpWordsNeverReachTheRunner(t *testing.T) {
+	w, here := realWall(t)
+	if !here {
+		return
+	}
+	dir := realTemp(t)
+	copyDir := filepath.Join(dir, "copy")
+	if err := os.Mkdir(copyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	read := filepath.Join(copyDir, "start-up-read")
+	startUp := filepath.Join(dir, "start-up.sh")
+	if err := os.WriteFile(startUp, []byte("echo start-up words /private/secret\necho start-up words /private/secret >&2\n: >> '"+read+"'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir},
+		[]string{"/bin/sh", "-c", "echo own out; echo own words >&2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = copyDir
+	// Past the wall's own list of variables (Environ), so the wall's shell
+	// reads it.
+	cmd.Env = append(Environ(os.Environ()), "BASH_ENV="+startUp)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("the launcher: %v, stderr %q", err, errOut.String())
+	}
+	if _, err := os.Stat(read); err != nil {
+		t.Fatal("the wall's shell did not read the start-up file, so nothing was tested")
+	}
+	if out.String() != "own out\n" || errOut.String() != "own words\n" {
+		t.Errorf("stdout %q, stderr %q, want the command's own words alone", out.String(), errOut.String())
 	}
 }

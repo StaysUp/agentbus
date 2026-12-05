@@ -158,3 +158,39 @@ func signInRunner(t *testing.T, base, mainToken, home, name string) {
 		t.Fatal(err)
 	}
 }
+
+// agentbus join is the documented name (0.6.11) and agentbus login its name
+// before: both run the same command, with the same answers. Each line here
+// stops before anything is sent: no address, or a control's data folder.
+func TestJoinAndLoginAreOne(t *testing.T) {
+	control := t.TempDir()
+	os.WriteFile(filepath.Join(control, "jobs.db"), nil, 0o600)
+	for _, c := range []struct {
+		args []string
+		home string
+		code int
+		want string
+	}{
+		{nil, t.TempDir(), 2, "agentbus join needs control's address, such as agentbus join http://"},
+		{[]string{"http://127.0.0.1:1"}, control, 1, "agentbus join: " + control + " is a control's data folder"},
+	} {
+		var got []string
+		for _, name := range []string{"join", "login"} {
+			env := func(k string) string {
+				if k == "AGENTBUS_HOME" {
+					return c.home
+				}
+				return ""
+			}
+			var b bytes.Buffer
+			code := run(append([]string{name}, c.args...), env, &b, &b)
+			if code != c.code || !strings.Contains(b.String(), c.want) {
+				t.Errorf("agentbus %s %v: exit %d, %q; want %d and %q", name, c.args, code, b.String(), c.code, c.want)
+			}
+			got = append(got, b.String())
+		}
+		if got[0] != got[1] {
+			t.Errorf("join and login answer differently:\n%s\n%s", got[0], got[1])
+		}
+	}
+}

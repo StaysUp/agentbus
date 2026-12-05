@@ -53,7 +53,7 @@ func home(t *testing.T) string {
 	return dir
 }
 
-// copyOf is where the upgrade copies dir: beside its real path.
+// copyOf is where the upgrade copies dir: inside its real path.
 func copyOf(t *testing.T, dir string) string {
 	t.Helper()
 	real, err := realPath(dir)
@@ -69,7 +69,7 @@ func upgrade(dir string) Upgrade {
 
 func copies(t *testing.T, dir string) []string {
 	t.Helper()
-	m, err := filepath.Glob(filepath.Join(filepath.Dir(dir), "*"+CopySuffix+"*"))
+	m, err := filepath.Glob(filepath.Join(dir, "*"+CopySuffix+"*"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func TestUpgradeNewFolder(t *testing.T) {
 	}
 	// A fresh install runs on the defaults, which allow every command and
 	// tool, so a first session is not a card for every command.
-	if p, _, err := d.Policy(); err != nil || *p.Limits.MaxDepth != DefaultMaxDepth {
+	if p, _, err := d.Policy(); err != nil || p.HistoryBudget() != DefaultHistoryBudget {
 		t.Fatalf("policy %+v %v", p, err)
 	} else if !slices.Equal(p.Allow, []string{"*", "tool:*"}) {
 		t.Fatalf("fresh install did not take the default allow list: %v", p.Allow)
@@ -178,7 +178,7 @@ func TestUpgradeStarters(t *testing.T) {
 // keys. The files stay, and are never read again.
 func TestUpgradeImportsFiles(t *testing.T) {
 	dir := home(t)
-	write(t, filepath.Join(dir, PolicyFile), "forbid = [\"git push\"]\n[limits]\nmax_depth = 1\n")
+	write(t, filepath.Join(dir, PolicyFile), "forbid = [\"git push\"]\n[limits]\nmax_depth = 1\nmax_cost_usd_per_tree = 1.0\n")
 	write(t, filepath.Join(dir, InstructionsFile), "Be brief.\n")
 	write(t, filepath.Join(dir, AgentsFile), `{"agents":[{"id":"a_1","name":"Mine"}]}`)
 	write(t, filepath.Join(dir, "events.db"), "record")
@@ -219,7 +219,7 @@ func TestUpgradeImportsFiles(t *testing.T) {
 	}
 
 	p, _, err := d.Policy()
-	if err != nil || p.Forbid[0] != "git push" || *p.Limits.MaxDepth != 1 || *p.Limits.MaxJobsPerTurn != 10 {
+	if err != nil || p.Forbid[0] != "git push" || *p.Limits.MaxCostUSDPerTree != 1 {
 		t.Fatalf("policy %+v %v", p, err)
 	}
 	if text, _, _ := d.Instructions(); text != "Be brief.\n" {
@@ -229,7 +229,7 @@ func TestUpgradeImportsFiles(t *testing.T) {
 		t.Fatalf("agents %+v", rows)
 	}
 	cs, pub, _ := d.Changes()
-	if len(cs) != 3 || cs[0].File != PolicyFile || strings.Join(cs[0].Keys, ",") != "agent_api.apply,forbid,limits.max_depth" ||
+	if len(cs) != 3 || cs[0].File != PolicyFile || strings.Join(cs[0].Keys, ",") != "agent_api.apply,forbid,limits.max_cost_usd_per_tree" ||
 		cs[1].File != InstructionsFile || cs[2].File != AgentsFile || cs[2].Keys[0] != "a_1" || cs[2].Version != 3 || pub[0] {
 		t.Fatalf("changes %+v %v", cs, pub)
 	}
@@ -347,8 +347,14 @@ func TestUpgradeRefusedWhileAnotherServiceRuns(t *testing.T) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := upgrade(dir).Run(); err == nil || !strings.Contains(err.Error(), "another agentbus service") {
-		t.Fatalf("got %v", err)
+	_, _, err = upgrade(dir).Run()
+	if err == nil {
+		t.Fatal("a second service took the data folder")
+	}
+	for _, want := range []string{"another agentbus service", dir, "Stop it", "AGENTBUS_HOME"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("message %q does not say %q", err, want)
+		}
 	}
 	if len(copies(t, dir)) != 0 {
 		t.Fatal("a copy was made")
@@ -374,7 +380,7 @@ func TestUpgradeLinkedFolder(t *testing.T) {
 	}
 	defer d.Close()
 	if rep.Copy != copyOf(t, real) {
-		t.Fatalf("copy %q, want beside the real folder", rep.Copy)
+		t.Fatalf("copy %q, want in the real folder", rep.Copy)
 	}
 	if fi, err := os.Lstat(rep.Copy); err != nil || !fi.IsDir() {
 		t.Fatalf("the copy is not a folder: %v %v", fi, err)
@@ -391,7 +397,7 @@ func TestUpgradeLinkedFolder(t *testing.T) {
 	}
 }
 
-// A data folder given as "." is copied beside itself, by its own name.
+// A data folder given as "." is copied into itself, by its own name.
 func TestUpgradeRelativeFolder(t *testing.T) {
 	dir := home(t)
 	write(t, filepath.Join(dir, PolicyFile), "")
@@ -404,7 +410,7 @@ func TestUpgradeRelativeFolder(t *testing.T) {
 	}
 	defer d.Close()
 	if rep.Copy != copyOf(t, dir) || filepath.Base(rep.Copy) != "agentbus-2026-11-12-before-settings-db" {
-		t.Fatalf("copy %q, want beside %q", rep.Copy, dir)
+		t.Fatalf("copy %q, want in %q", rep.Copy, dir)
 	}
 	if _, err := os.Stat(filepath.Join(rep.Copy, PolicyFile)); err != nil {
 		t.Fatal(err)
@@ -412,8 +418,8 @@ func TestUpgradeRelativeFolder(t *testing.T) {
 }
 
 // A data folder named through a link inside itself (alias -> data,
-// data/current -> ., AGENTBUS_HOME=alias/current) is copied beside the real
-// folder, never inside it.
+// data/current -> ., AGENTBUS_HOME=alias/current) is copied into the real
+// folder, and the copy holds no copy of itself.
 func TestUpgradeFolderNamedThroughItself(t *testing.T) {
 	data := home(t)
 	write(t, filepath.Join(data, PolicyFile), "")
@@ -432,13 +438,13 @@ func TestUpgradeFolderNamedThroughItself(t *testing.T) {
 	}
 	defer d.Close()
 	if rep.Copy != copyOf(t, data) {
-		t.Fatalf("copy %q, want beside the real folder", rep.Copy)
+		t.Fatalf("copy %q, want in the real folder", rep.Copy)
 	}
 	if _, err := os.Stat(filepath.Join(rep.Copy, PolicyFile)); err != nil {
 		t.Fatal(err)
 	}
-	if m, _ := filepath.Glob(filepath.Join(data, "*"+CopySuffix+"*")); len(m) != 0 {
-		t.Fatalf("a copy inside the folder: %v", m)
+	if m, _ := filepath.Glob(filepath.Join(rep.Copy, "*"+CopySuffix+"*")); len(m) != 0 {
+		t.Fatalf("a copy inside the copy: %v", m)
 	}
 }
 
@@ -1045,7 +1051,8 @@ func TestRetiredAgentAPISwitchesRead(t *testing.T) {
 
 // B16: A settings.db with 0.5 switches (agent_api.tools, subagents, edit)
 // converts them into rules (tool:*, tool:subagent, tool:edit) upon upgrading to 0.6.
-// agent_api.apply stays a platform switch.
+// agent_api.apply stays a platform switch. The tool:subagent a switch wrote
+// leaves the lists by the 0.6.11 step after it (TestUpgradeDropsSubagentRule).
 func TestUpgrade06SwitchesToRules(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1088,7 +1095,7 @@ func TestUpgrade06SwitchesToRules(t *testing.T) {
 				if !slices.Contains(rep.Removed, "subagents") {
 					t.Fatalf("removed %v, want subagents", rep.Removed)
 				}
-				if !slices.Contains(p.Allow, "tool:subagent") || slices.Contains(p.Forbid, "tool:subagent") {
+				if slices.Contains(p.Allow, "tool:subagent") || slices.Contains(p.Forbid, "tool:subagent") {
 					t.Fatalf("subagents true: allow %v, forbid %v", p.Allow, p.Forbid)
 				}
 			},
@@ -1100,7 +1107,7 @@ func TestUpgrade06SwitchesToRules(t *testing.T) {
 				if !slices.Contains(rep.Removed, "subagents") {
 					t.Fatalf("removed %v, want subagents", rep.Removed)
 				}
-				if !slices.Contains(p.Forbid, "tool:subagent") || slices.Contains(p.Allow, "tool:subagent") {
+				if slices.Contains(p.Forbid, "tool:subagent") || slices.Contains(p.Allow, "tool:subagent") {
 					t.Fatalf("subagents false: allow %v, forbid %v", p.Allow, p.Forbid)
 				}
 			},
@@ -1199,5 +1206,80 @@ func TestB16UpgradeImplicitSwitchDefaults(t *testing.T) {
 		if !slices.Contains(p.Allow, rule) {
 			t.Errorf("implicit old default %s was not preserved in Allow: %v", rule, p.Allow)
 		}
+	}
+}
+
+// 0.6.11: a stored tool:subagent leaves allow, ask and forbid on the upgrade,
+// the person's other rules stay, and the change names the lists. The step
+// runs once: a tool:subagent saved after it is kept, and a later start
+// leaves it.
+func TestUpgradeDropsSubagentRule(t *testing.T) {
+	dir := home(t)
+	storedDB(t, dir, `{"allow":["go test","tool:subagent"],"ask":["tool:subagent","rm"],"forbid":["git push","tool:subagent"],"isolation":"copy"}`)
+	d, err := openDB(filepath.Join(dir, DBFile), fixedNow, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.Exec(`UPDATE meta SET value = ? WHERE key = 'upgrades'`, strconv.Itoa(len(upgradeSteps)-1)); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, _, err = upgrade(dir).Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := d.Policy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(p.Allow, []string{"go test"}) || !slices.Equal(p.Ask, []string{"rm"}) ||
+		!slices.Equal(p.Forbid, []string{"git push"}) || p.Isolation != IsolationCopy {
+		t.Fatalf("after the step: allow %v, ask %v, forbid %v, isolation %s", p.Allow, p.Ask, p.Forbid, p.Isolation)
+	}
+	var keys string
+	if err := d.db.QueryRow(`SELECT keys FROM changes ORDER BY seq DESC LIMIT 1`).Scan(&keys); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"allow", "ask", "forbid"} {
+		if !strings.Contains(keys, `"`+k+`"`) {
+			t.Errorf("the change names %s, want %s among them", keys, k)
+		}
+	}
+	// Typed again after the upgrade: kept, and the next start leaves it.
+	p.Forbid = append(p.Forbid, "tool:subagent")
+	if _, _, err := d.SetPolicy(p, Any); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, _, err = upgrade(dir).Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if p, _, err := d.Policy(); err != nil || !slices.Equal(p.Forbid, []string{"git push", "tool:subagent"}) {
+		t.Fatalf("typed after the upgrade: forbid %v, %v", p.Forbid, err)
+	}
+}
+
+// A list the person never set holds the default, which has no
+// tool:subagent: the step writes nothing for it.
+func TestUpgradeDropsSubagentRuleLeavesDefaults(t *testing.T) {
+	dir := home(t)
+	storedDB(t, dir, `{"isolation":"copy"}`)
+	d, err := openDB(filepath.Join(dir, DBFile), fixedNow, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.Exec(`UPDATE meta SET value = ? WHERE key = 'upgrades'`, strconv.Itoa(len(upgradeSteps)-1)); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, _, err = upgrade(dir).Run()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if got := stored(t, d, SettingPermissions); got != `{"isolation":"copy"}` {
+		t.Errorf("stored %s, want only the person's isolation", got)
 	}
 }

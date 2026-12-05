@@ -5,6 +5,7 @@ package run
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -16,7 +17,8 @@ import (
 
 // A turn of control's runs under the rules control took for it when its
 // attempt started (Request.Settings), never the engine's own read, and its
-// turn.started names them (O2.4).
+// turn.started names them (O2.4). Its turns are Sandbox turns: only they
+// run under rules.
 func TestTurnRunsUnderControlsRules(t *testing.T) {
 	newEngine := func(t *testing.T) (*Engine, *store.Store) {
 		st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
@@ -28,7 +30,8 @@ func TestTurnRunsUnderControlsRules(t *testing.T) {
 		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(t.TempDir()),
 			Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
-			}})
+			},
+			Wall: func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +44,7 @@ func TestTurnRunsUnderControlsRules(t *testing.T) {
 	// agy cannot keep a forbid list: under control's rules it is refused,
 	// though the engine's own would let it start.
 	e, _ := newEngine(t)
-	_, err := e.Start(Request{Harness: "agy", Folder: t.TempDir(), Prompt: "hi", Settings: ctl})
+	_, err := e.Start(Request{Harness: "agy", Folder: t.TempDir(), Copy: true, Sandbox: true, Prompt: "hi", Settings: ctl})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Status != 400 {
 		t.Fatalf("agy under control's forbid: %v, want a 400 refusal", err)
@@ -55,7 +58,7 @@ func TestTurnRunsUnderControlsRules(t *testing.T) {
 	}
 	// The turn.started names the rules the turn ran under.
 	e, st := newEngine(t)
-	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Prompt: "hi", Settings: ctl})
+	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Copy: true, Sandbox: true, Prompt: "hi", Settings: ctl})
 	if err != nil {
 		t.Fatal(err)
 	}

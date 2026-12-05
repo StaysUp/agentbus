@@ -38,6 +38,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/store"
 )
 
 // WhatIfTurn is one turn of a session, as WhatIf rebuilt it.
@@ -126,6 +127,39 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 			return nil, err
 		}
 		if !ti.found {
+			continue
+		}
+		// A turn that ran no model makes no call, so it has no row. Its
+		// history is the turn before it and what it ran (ranHistory), and the
+		// next turn goes on from that in each arm.
+		ran, err := r.src.TurnRan(session, t)
+		if err != nil {
+			return nil, err
+		}
+		if ran.NoModel {
+			prev := ""
+			if i+1 < len(newest) {
+				prev = newest[i+1]
+			}
+			var entry []json.RawMessage
+			if text := store.RanText(t, ran); text != "" {
+				entry = r.f.ran(text)
+			}
+			for _, after := range []map[string]arm{offAfter, onAfter} {
+				p, have := after[prev]
+				switch {
+				case prev == "":
+					after[t] = arm{full: &history{messages: entry}}
+				case have && p.full != nil:
+					h := *p.full
+					h.messages = append(append([]json.RawMessage{}, p.full.messages...), entry...)
+					h.src = append(append([]source{}, p.full.src...), make([]source, len(entry))...)
+					after[t] = arm{full: &h, req: p.req}
+				default:
+					after[t] = arm{}
+				}
+			}
+			realReq[t] = realReq[prev]
 			continue
 		}
 		fresh := ti.from == "" || ti.transcript

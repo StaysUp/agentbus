@@ -17,7 +17,7 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// A data folder of 0.4: control's first start copies it beside itself, then
+// A data folder of 0.4: control's first start copies it into itself, then
 // imports its settings files, and the import's changes are in the record.
 // The next start copies and imports nothing, and a hand edit of a file is
 // never read.
@@ -99,7 +99,7 @@ func TestStartUpgradesSettings(t *testing.T) {
 	if code := callAPI(t, s, tok, "GET", "/api/v0/settings", nil, &in); code != 200 || in.Version != 3 {
 		t.Fatalf("settings after the second start: %d %+v", code, in)
 	}
-	m, _ := filepath.Glob(filepath.Join(filepath.Dir(home), "*"+settings.CopySuffix+"*"))
+	m, _ := filepath.Glob(filepath.Join(home, "*"+settings.CopySuffix+"*"))
 	if len(m) != 1 {
 		t.Fatalf("copies %v", m)
 	}

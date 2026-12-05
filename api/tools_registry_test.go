@@ -115,17 +115,17 @@ func TestPersistedFolderToolNotServed(t *testing.T) {
 	if _, ok := e.api.servedByName("read_file"); ok {
 		t.Error("a persisted read_file tool is still served after rebuild")
 	}
-	if got := len(listToolSummaries(t, e)); got != 3 {
-		t.Errorf("%d served tools, want 3 (the persisted folder tool must not show)", got)
+	if got := len(listToolSummaries(t, e)); got != 4 {
+		t.Errorf("%d served tools, want 4 (the persisted folder tool must not show)", got)
 	}
 }
 
 func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	e := mcpEnv(t)
-	// The built-in tools are the three apps, ask_agent, review_turn and
-	// run_command.
-	if got := len(listToolSummaries(t, e)); got != 3 {
-		t.Fatalf("%d built-in tools, want 3", got)
+	// The built-in tools are the four apps, ask_agent, review_turn,
+	// run_command and update_files.
+	if got := len(listToolSummaries(t, e)); got != 4 {
+		t.Fatalf("%d built-in tools, want 4", got)
 	}
 	before := toolEntry(t, e, mcpWriteTok, "ask_agent")
 	if before == nil {
@@ -341,6 +341,42 @@ func TestConcurrentToolChangesAllLand(t *testing.T) {
 	for _, l := range letters {
 		if !slices.Contains(served, "tool_name_"+l) {
 			t.Errorf("tool_name_%s missing from served set %v", l, served)
+		}
+	}
+}
+
+// update_files states its two accepted limits to the agent: no other
+// process of the turn changes files while it runs (review
+// t_b45feab93536ff97, findings 1 to 3), and a process that still holds a
+// file open keeps writing to the old file (review t_7b7c2e9633cc2ce5 P1).
+func TestUpdateFilesStatesItsLimits(t *testing.T) {
+	d := updateFilesApp().Description
+	if strings.Contains(d, "several folders get no note") {
+		t.Errorf("update_files' description still says several folders get no note:\n%s", d)
+	}
+	for _, want := range []string{
+		"This expects that no other process of yours changes files while it runs",
+		"A process you started that still holds a file open can keep writing to the old file",
+		"stop your background processes before you call this",
+	} {
+		if !strings.Contains(d, want) {
+			t.Errorf("update_files' description lacks %q:\n%s", want, d)
+		}
+	}
+}
+
+// Agents get no exposure to git (plans/DESIGN_one_writer.md): what an agent
+// reads of update_files, its description, its answer and its route's text,
+// never says the word.
+func TestUpdateFilesNeverSaysGit(t *testing.T) {
+	texts := map[string]string{"description": updateFilesApp().Description, "answer": updateAskedText,
+		"refusals": updateOnlyTurns + updateNoTurn + updateNoCopy + updateNoBase}
+	for _, r := range updateRoutes {
+		texts["route "+r.op] = r.summary + " " + r.doc
+	}
+	for name, text := range texts {
+		if strings.Contains(strings.ToLower(text), "git") {
+			t.Errorf("update_files' %s says git:\n%s", name, text)
 		}
 	}
 }

@@ -53,8 +53,7 @@ func TestClaudeToolServer(t *testing.T) {
 	if a[len(a)-1] != "hi" || a[len(a)-2] != "--" {
 		t.Errorf("prompt not last: %q", a)
 	}
-	// subagents = false as well: each name is denied once.
-	a = claude{}.Args(Turn{Tools: toolsURL, NoSubagents: true, Prompt: "hi"})
+	// Its own subagents are off too, on every turn: each name is denied once.
 	denied = strings.Split(flagValue(a, "--disallowedTools"), ",")
 	for _, n := range []string{"Task", "Agent", "Workflow", "ListAgents", "SendMessage"} {
 		if c := strings.Count(","+strings.Join(denied, ",")+",", ","+n+","); c != 1 {
@@ -75,7 +74,9 @@ func TestClaudeNoToolServer(t *testing.T) {
 		t.Errorf("--strict-mcp-config: %q", a)
 	}
 	all := strings.Join(a, " ")
-	for _, s := range []string{"--mcp-config", "mcp__agentbus", "ListAgents", "Task"} {
+	// Task stays denied: its own subagents are off on every turn
+	// (TestAlwaysOffEveryMode).
+	for _, s := range []string{"--mcp-config", "mcp__agentbus", "ListAgents", "SendMessage"} {
 		if strings.Contains(all, s) {
 			t.Errorf("%s without the tool server: %q", s, a)
 		}
@@ -276,7 +277,7 @@ func TestAgyMCPRule(t *testing.T) {
 
 // Every harness denies, with the tool server, the tools its Info says it
 // hides (control names them in the turn's tools.listed), and keeps them
-// without it.
+// without it, but for those it turns off on every turn (Info.AlwaysOff).
 func TestToolsHiddenAreDenied(t *testing.T) {
 	for _, h := range All() {
 		info := h.Info()
@@ -288,11 +289,12 @@ func TestToolsHiddenAreDenied(t *testing.T) {
 		}
 		with := strings.Join(h.Args(Turn{Tools: toolsURL, Prompt: "hi"}), " ")
 		without := strings.Join(h.Args(Turn{Prompt: "hi"}), " ")
+		alwaysOff := offSwitches(t, h, Turn{Prompt: "hi"})
 		for _, n := range info.ToolsHidden {
 			if !strings.Contains(with, n) {
 				t.Errorf("%s: %s hidden but not denied: %s", info.Name, n, with)
 			}
-			if strings.Contains(without, n) {
+			if strings.Contains(without, n) && !slices.Contains(alwaysOff, n) {
 				t.Errorf("%s: %s denied without the tool server: %s", info.Name, n, without)
 			}
 		}

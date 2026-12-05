@@ -201,7 +201,7 @@ func TestLoginOneAtATime(t *testing.T) {
 	code1 := waitCode(t, &out1)
 	var b bytes.Buffer
 	if c := runLogin([]string{srv.URL, "-name", "two"}, "data", &b, &b, testDeps(srv, context.Background())); c != 1 ||
-		!strings.Contains(b.String(), "another login is running here") {
+		!strings.Contains(b.String(), "another agentbus join is running here") {
 		t.Fatalf("second: %d %s", c, b.String())
 	}
 	pend, _ := q.PendingLogins(queue.DefaultTeam)
@@ -261,7 +261,7 @@ func TestLoginPutsTheOldIdentityBack(t *testing.T) {
 	failing := testDeps(srv, context.Background())
 	failing.save = func(string, queue.Runner, string, int64, int64) error { return errors.New("disk full") }
 	c, o := login(failing)
-	if c != 1 || !strings.Contains(o, "The sign-in that was there is back in place.") {
+	if c != 1 || !strings.Contains(o, "The identity that was there is back in place.") {
 		t.Fatalf("failed write: %d %s", c, o)
 	}
 	if now, err := os.ReadFile(statePath); err != nil || !bytes.Equal(now, before) {

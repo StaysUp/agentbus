@@ -16,16 +16,16 @@ func TestSettled(t *testing.T) {
 	if f.State().Settled() {
 		t.Fatal("an unapplied turn is not settled")
 	}
-	f.Applied("t1", "cs1", false)
+	f.Applied("t1", "cs1", false, nil)
 	if f.State().Settled() {
 		t.Fatal("a refused apply leaves the turn unapplied")
 	}
-	f.Applied("t1", "cs1", true)
+	f.Applied("t1", "cs1", true, nil)
 	if !f.State().Settled() {
 		t.Fatal("every turn applied is settled")
 	}
 	f.Changed("t2", "cs2", "cp2")
-	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t2"}, []string{"t2"}, false)
+	f.Updated(UpdateInForce{From: "theirs", To: "merged", HeadTurn: "t2"}, []string{"t2"}, false, nil)
 	if f.State().Settled() {
 		t.Fatal("an update in force waits on the next apply")
 	}

@@ -52,7 +52,7 @@ func endTurn(t *testing.T, q *queue.Queue, r queue.Runner, status, reason string
 
 func newRunner(t *testing.T, q *queue.Queue) queue.Runner {
 	t.Helper()
-	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, 8, queue.HashToken(queue.NewID("tok_")), nil)
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

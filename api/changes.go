@@ -48,7 +48,9 @@ type PreviewFile struct {
 	Added       int     `json:"added" doc:"Lines the change adds. 0 when no diff could be made."`
 	Removed     int     `json:"removed" doc:"Lines the change removes. 0 when no diff could be made."`
 	Diff        *string `json:"diff,omitempty" doc:"The unified diff from the file in the person's folder now to what the apply would write, when both are small text (at most 256 KiB)."`
-	DiffLeftOut bool    `json:"diff_left_out,omitempty" doc:"The content changes and no diff is here: a binary file, a link, a file over 256 KiB, a folder in the way, or past the 1 MiB of all diffs."`
+	DiffLeftOut bool    `json:"diff_left_out,omitempty" doc:"No diff is here, and the content may change: a binary file, a link, a file over 256 KiB, a folder in the way, or past the 1 MiB of all diffs. A change of mode only, whose bytes the folder side found the same, is never diff_left_out."`
+	OldMode     string  `json:"old_mode,omitempty" doc:"The file's permission bits in the person's folder now, in octal such as 0644, when the apply changes them; with new_mode. A change of mode only has no diff and is not diff_left_out."`
+	NewMode     string  `json:"new_mode,omitempty" doc:"The permission bits the apply leaves, in octal such as 0755, when they change; with old_mode."`
 }
 
 // Answers of the changes route, in fixed wording.
@@ -339,7 +341,7 @@ func previewedFrom(applies int, turn string, turns []string, p *queue.PreviewRes
 		Files: make([]event.PreviewedFile, 0, len(p.Files))}
 	for _, f := range p.Files {
 		pv.Files = append(pv.Files, event.PreviewedFile{Path: f.Path, Change: f.Change, Added: f.Added, Removed: f.Removed,
-			Diff: f.Diff, DiffLeftOut: f.DiffLeftOut})
+			Diff: f.Diff, DiffLeftOut: f.DiffLeftOut, OldMode: f.OldMode, NewMode: f.NewMode})
 	}
 	for _, c := range p.Conflicts {
 		pv.Conflicts = append(pv.Conflicts, event.RefusedFile{Path: c.Path, Why: c.Why, Markers: c.Markers})
@@ -355,7 +357,7 @@ func (a *API) writePreviewPage(w http.ResponseWriter, key string, e event.Event,
 	files := make([]PreviewFile, 0, len(window))
 	for _, f := range window {
 		files = append(files, PreviewFile{Path: f.Path, Change: f.Change, Added: f.Added, Removed: f.Removed,
-			Diff: f.Diff, DiffLeftOut: f.DiffLeftOut})
+			Diff: f.Diff, DiffLeftOut: f.DiffLeftOut, OldMode: f.OldMode, NewMode: f.NewMode})
 	}
 	conflicts := p.Conflicts
 	if conflicts == nil {

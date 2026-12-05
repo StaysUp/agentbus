@@ -90,11 +90,6 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 			}
 		}
 	}
-	if svc.folders != nil {
-		if msg := queue.ResolveFolders(&sp, svc.folders); msg != "" {
-			t.Fatal(msg)
-		}
-	}
 	// A turn runs in a session's workspace, recorded on control before the job
 	// (the 3-call flow). A continuation names its session; resolve its workspace.
 	// A first turn creates both from the spec's folder and mode, and names them.
@@ -121,6 +116,18 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 			t.Fatalf("POST /api/v0/sessions in %s: %d", ws, code)
 		}
 		sp.Workspace, sp.Session = ids.WorkspaceID(ws), ids.SessionID(sc.Session)
+		// The job names the folder as the workspace keeps it: by reference,
+		// on the machine whose runner registered it.
+		var got struct {
+			FolderRef string `json:"folder_ref"`
+			Machine   string `json:"machine"`
+		}
+		if code := callAPI(t, svc, tok, "GET", "/api/v0/workspaces/"+ws, nil, &got); code != http.StatusOK {
+			t.Fatalf("GET /api/v0/workspaces/%s: %d", ws, code)
+		}
+		if sp.Folder != "" {
+			sp.Folder, sp.FolderRef, sp.Machine = "", got.FolderRef, got.Machine
+		}
 	}
 	j, _, err := svc.queue.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{})
 	if err != nil {
@@ -226,7 +233,7 @@ func TestServerAndRunner(t *testing.T) {
 	t.Setenv("OPENAI_BASE_URL", "")
 	look := func(string) (string, error) { return self, nil }
 	serverHome, runnerHome := t.TempDir(), t.TempDir()
-	connectFake(t, serverHome)
+	loginFake(t)
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
 	if err != nil {

@@ -650,6 +650,11 @@ func TestSnapshotCost(t *testing.T) {
 	mustAppend(t, s, costed("named", 1, true))
 	mustAppend(t, s, dropped([]string{"named"}, false))
 	mustAppend(t, s, ev(event.TurnStarted, "nocalls"))
+	// #94: a call no one has a price for. Its cost is unknown, and so is the
+	// session's: never $0.
+	unpriced := responded("unpriced", &event.Usage{InputTokens: 1})
+	unpriced.CostComplete = &f
+	mustAppend(t, s, unpriced)
 
 	snap, err := s.Snapshot()
 	if err != nil {
@@ -657,19 +662,20 @@ func TestSnapshotCost(t *testing.T) {
 	}
 	for _, c := range []struct {
 		id       string
-		usd      float64
+		usd      string
 		complete bool
 	}{
-		{"full", 0.75, true},
-		{"partial", 0.375, false},
-		{"uncosted", 0.25, false},
-		{"nousage", 1, false},
-		{"named", 1, false},
-		{"nocalls", 0, true},
+		{"full", "0.75", true},
+		{"partial", "0.375", false},
+		{"uncosted", "0.25", false},
+		{"nousage", "1", false},
+		{"named", "1", false},
+		{"nocalls", "0", true},
+		{"unpriced", "unknown", false},
 	} {
 		x := session(t, snap, c.id)
-		if x.CostUSD != c.usd || x.CostComplete != c.complete {
-			t.Errorf("%s: cost_usd %v complete %v, want %v %v", c.id, x.CostUSD, x.CostComplete, c.usd, c.complete)
+		if usdOf(x.CostUSD) != c.usd || x.CostComplete != c.complete {
+			t.Errorf("%s: cost_usd %v complete %v, want %v %v", c.id, usdOf(x.CostUSD), x.CostComplete, c.usd, c.complete)
 		}
 	}
 

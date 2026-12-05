@@ -9,6 +9,7 @@
 package applied
 
 import (
+	"slices"
 	"sort"
 	"time"
 )
@@ -32,16 +33,51 @@ type State struct {
 	Update *UpdateInForce
 	// Markers: a merge left conflict markers in the copy after the latest
 	// successful apply or discard, so an apply checks the files it writes.
+	// It holds while any update in markedBy is unresolved.
 	Markers bool
+	// Left are the paths an update's write left as they were, after the
+	// latest successful apply or discard, each with what it held then: an
+	// apply refuses one that still holds it (LeftFile).
+	Left []LeftFile
 	// DiscardedAt is when the latest apply-or-discard was a discard; nil when
 	// it was an apply (of any result), or there was neither.
 	DiscardedAt *time.Time
 	// ClosedAt is the latest close while no later turn has started.
 	ClosedAt *time.Time
 
+	markedBy        []string          // the updates (UpdateInForce.ID) whose markers no apply resolved yet
 	changed         map[string]bool   // every turn that recorded a changeset, dropped or folded too
 	turnCheckpoint  map[string]string // changeset -> the newest turn's end checkpoint
 	mergeCheckpoint map[string]string // changeset -> the newest update's checkpoint of it
+}
+
+// LeftFile is one path an update's write did not make as its merge has it:
+// a folder was in the way, it is a nested repository, it changed after the
+// update saved the copy, or what it held was replaced and kept. Hash is what
+// the path held when the write left it, as a changeset names a file's
+// content; empty when it held no file. The copy at that path is then not the
+// merge's, so an apply would write the difference into the person's folder as
+// the session's own work. It is unresolved while the copy still holds Hash
+// there: a turn that changes the path resolves it.
+type LeftFile struct {
+	Path string `json:"path" doc:"The path, from the copy's top."`
+	Hash string `json:"sha256,omitempty" doc:"What the path held when the update left it: the SHA-256 of a file's content, as a changeset names it. Absent when it held no file."`
+	// Update is the update that left it (UpdateInForce.ID), set by the fold:
+	// an apply resolves the entry of the update it was planned against, never
+	// a later update's entry for the same path and content.
+	Update string `json:"update,omitempty" doc:"The update that left the path: its merged checkpoint. Absent on a record written before 0.6.10."`
+}
+
+// Against is what an apply was planned against (State.Against): the update
+// in force, the updates whose conflict markers were unresolved, and the
+// paths updates left. The apply job and its workspace.applied carry it, and
+// a successful apply resolves only these. An update recorded after the plan,
+// by a turn that ran meanwhile, still stands after the apply, with its
+// markers and its paths.
+type Against struct {
+	Update  string     `json:"update,omitempty" doc:"The update in force when the apply was planned (its merged checkpoint), absent when none was."`
+	Markers []string   `json:"markers,omitempty" doc:"The updates whose conflict markers were unresolved when the apply was planned."`
+	Left    []LeftFile `json:"left,omitempty" doc:"The paths updates left as they were when the apply was planned, each with what it held then and the update that left it."`
 }
 
 // AppliableTurn is one appliable turn: its changeset and its end checkpoint.
@@ -60,6 +96,24 @@ type UpdateInForce struct {
 	HeadTurn         string `json:"head_turn,omitempty" doc:"The latest unapplied turn when the update ran."`
 	TheirsCheckpoint string `json:"theirs_checkpoint,omitempty" doc:"The copy's checkpoint of from."`
 	MergedCheckpoint string `json:"merged_checkpoint,omitempty" doc:"The copy's checkpoint of to."`
+}
+
+// ID is the update's own name, one per merge: its merged checkpoint, else,
+// on a record that kept none, the merge's changeset.
+func (u UpdateInForce) ID() string {
+	if u.MergedCheckpoint != "" {
+		return u.MergedCheckpoint
+	}
+	return u.To
+}
+
+// Against is what an apply planned now is planned against.
+func (s State) Against() Against {
+	a := Against{Markers: slices.Clone(s.markedBy), Left: slices.Clone(s.Left)}
+	if s.Update != nil {
+		a.Update = s.Update.ID()
+	}
+	return a
 }
 
 // Head is the latest appliable turn, "" when there is none.
@@ -153,8 +207,11 @@ func (f *Fold) Closed(when time.Time) {
 
 // Applied is an apply up to turn that ended: ok when it wrote the folder, up
 // to changeset to. Any apply ends a discard's standing; only a successful one
-// moves the folder.
-func (f *Fold) Applied(turn, to string, ok bool) {
+// moves the folder. A successful one resolves what it was planned against
+// (against) and nothing else: an update recorded after the plan, by a turn
+// that ran meanwhile, stays in force with its markers and the paths it left.
+// A nil against is an apply recorded before 0.6.10, which resolved all.
+func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 	f.init()
 	f.s.DiscardedAt = nil
 	if !ok {
@@ -162,7 +219,28 @@ func (f *Fold) Applied(turn, to string, ok bool) {
 	}
 	f.s.AppliedTurn, f.s.AppliedTo, f.s.Applied = turn, to, true
 	f.applied = append(f.applied, turn)
-	f.s.Update, f.s.Markers = nil, false
+	if against == nil {
+		f.s.Update, f.s.Left = nil, nil
+		f.markers(nil)
+		return
+	}
+	if f.s.Update != nil && f.s.Update.ID() == against.Update {
+		f.s.Update = nil
+	}
+	var marked []string
+	for _, u := range f.s.markedBy {
+		if !slices.Contains(against.Markers, u) {
+			marked = append(marked, u)
+		}
+	}
+	f.markers(marked)
+	var left []LeftFile
+	for _, l := range f.s.Left {
+		if !slices.Contains(against.Left, l) {
+			left = append(left, l)
+		}
+	}
+	f.s.Left = left
 }
 
 // Discarded is a discard at when that dropped the turns dropped.
@@ -172,13 +250,21 @@ func (f *Fold) Discarded(when time.Time, dropped []string) {
 	for _, t := range dropped {
 		f.gone[t] = true
 	}
-	f.s.Update, f.s.Markers = nil, false
+	f.s.Update, f.s.Left = nil, nil
+	f.markers(nil)
 }
 
-// Updated is a clean update u that folded the turns folded into its merge and
-// left conflict markers when markers. A conflicting update changed nothing
-// and is not given.
-func (f *Fold) Updated(u UpdateInForce, folded []string, markers bool) {
+// markers sets the updates whose conflict markers are unresolved.
+func (f *Fold) markers(by []string) {
+	f.s.markedBy = by
+	f.s.Markers = len(by) > 0
+}
+
+// Updated is a clean update u that folded the turns folded into its merge,
+// left conflict markers when markers, and left the paths left as they were
+// (a running turn's update). A path a later update left again holds what
+// that one left. A conflicting update changed nothing and is not given.
+func (f *Fold) Updated(u UpdateInForce, folded []string, markers bool, left []LeftFile) {
 	f.init()
 	for _, t := range folded {
 		f.gone[t] = true
@@ -189,7 +275,17 @@ func (f *Fold) Updated(u UpdateInForce, folded []string, markers bool) {
 		f.s.mergeCheckpoint[u.From] = u.TheirsCheckpoint
 	}
 	if markers {
-		f.s.Markers = true
+		f.markers(append(slices.Clone(f.s.markedBy), u.ID()))
+	}
+	for _, l := range left {
+		l.Update = u.ID()
+		kept := f.s.Left[:0:0]
+		for _, x := range f.s.Left {
+			if x.Path != l.Path {
+				kept = append(kept, x)
+			}
+		}
+		f.s.Left = append(kept, l)
 	}
 }
 
@@ -223,6 +319,8 @@ type AppliedSnapshot struct {
 	Applied     bool            `json:"applied" doc:"An apply succeeded."`
 	Update      *UpdateInForce  `json:"update,omitempty" doc:"The clean update setting the folder's baseline, when no successful apply or discard came after it."`
 	Markers     bool            `json:"markers,omitempty" doc:"A merge left conflict markers in the copy since the latest successful apply or discard."`
+	MarkedBy    []string        `json:"marked_by,omitempty" doc:"The updates (their merged checkpoints) whose conflict markers no apply resolved yet. Absent on a snapshot written before 0.6.10."`
+	Left        []LeftFile      `json:"left,omitempty" doc:"The paths an update left as they were since the latest successful apply or discard: an apply refuses one that still holds what it held then."`
 	DiscardedAt *time.Time      `json:"discarded_at,omitempty" doc:"When the latest apply-or-discard was a discard."`
 	ClosedAt    *time.Time      `json:"closed_at,omitempty" doc:"When the copy was closed, until a later turn starts."`
 	Changed     []string        `json:"changed" doc:"Every turn that recorded a changeset, dropped or folded ones too."`
@@ -235,7 +333,7 @@ type AppliedSnapshot struct {
 // Snapshot is s as the record keeps it.
 func (s State) Snapshot() AppliedSnapshot {
 	sn := AppliedSnapshot{Turns: s.Turns, Mark: s.Mark, AppliedTurn: s.AppliedTurn, AppliedTo: s.AppliedTo, Applied: s.Applied,
-		Update: s.Update, Markers: s.Markers, DiscardedAt: s.DiscardedAt, ClosedAt: s.ClosedAt, Changed: []string{},
+		Update: s.Update, Markers: s.Markers, MarkedBy: s.markedBy, Left: s.Left, DiscardedAt: s.DiscardedAt, ClosedAt: s.ClosedAt, Changed: []string{},
 		TurnCheckpoints: s.turnCheckpoint, MergeCheckpoints: s.mergeCheckpoint}
 	if sn.Turns == nil {
 		sn.Turns = []AppliableTurn{}
@@ -257,7 +355,16 @@ func (f *Fold) Restore(sn AppliedSnapshot) {
 		f.applied = []string{sn.Turns[sn.Mark].Turn}
 	}
 	f.s.AppliedTurn, f.s.AppliedTo, f.s.Applied = sn.AppliedTurn, sn.AppliedTo, sn.Applied
-	f.s.Update, f.s.Markers, f.s.DiscardedAt = sn.Update, sn.Markers, sn.DiscardedAt
+	f.s.Update, f.s.DiscardedAt = sn.Update, sn.DiscardedAt
+	switch {
+	case len(sn.MarkedBy) > 0:
+		f.markers(slices.Clone(sn.MarkedBy))
+	case sn.Markers:
+		// A snapshot before 0.6.10 names no update: the markers stand as
+		// one, which an apply planned from here resolves.
+		f.markers([]string{""})
+	}
+	f.s.Left = append([]LeftFile(nil), sn.Left...)
 	f.s.ClosedAt = sn.ClosedAt
 	for _, t := range sn.Changed {
 		f.s.changed[t] = true

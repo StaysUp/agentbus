@@ -24,7 +24,7 @@ func TestXProcCloseRebuildPreservesBase(t *testing.T) {
 			// This fake only edits files. Disable replay because it has no model
 			// conversation to continue; replay has separate process tests.
 			x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
-			connectFake(t, x.serverHome, "claude")
+			loginFake(t)
 			env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
 			addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 			x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
@@ -60,7 +60,10 @@ func TestXProcCloseRebuildPreservesBase(t *testing.T) {
 				if code/100 != 2 {
 					t.Fatalf("turn: %d %+v", code, turn)
 				}
-				waitFor(t, "the turn to finish", func() bool {
+				// A Copy turn waits for the runner's first wall probe, then
+				// starts in the wall's stand-in: more than waitFor's five
+				// seconds under -race.
+				waitForN(t, "the turn to finish", 30*time.Second, func() bool {
 					code, raw := x.get("/api/v0/turns/" + turn.Turn)
 					var state struct {
 						Turn struct {

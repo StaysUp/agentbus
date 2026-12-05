@@ -110,15 +110,34 @@ func TestPlanReadingsMalformed(t *testing.T) {
 		"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.1"},
 		"Anthropic-Ratelimit-Unified-7d-Status":      {"allowed " + planMarker},
 	}
-	got := planReadings(h, Signin{Subscription: "x"})
-	if len(got) != 2 {
-		t.Fatalf("got %+v", got)
+	got := planReadings(h, Signin{Subscription: "claude"})
+	if len(got) != 1 || got[0].Status != "" {
+		t.Errorf("7d: %+v", got)
 	}
-	if got[0].Status != "" {
-		t.Errorf("7d status kept: %q", got[0].Status)
+	got = planReadings(h, Signin{Subscription: "codex"})
+	if len(got) != 1 || got[0].WindowMinutes != 0 || got[0].ResetsAt != nil {
+		t.Errorf("primary: %+v", got)
 	}
-	if got[1].WindowMinutes != 0 || got[1].ResetsAt != nil {
-		t.Errorf("primary: %+v", got[1])
+}
+
+// The gateway reads only the windows the call's harness's registry entry
+// lists: a reply that carries another vendor's names gives none of them, and
+// a harness whose entry lists none, or no harness, gives no reading at all.
+func TestPlanReadingsOnlyTheEntrysWindows(t *testing.T) {
+	h := claudePlanHeaders("0.5")
+	h.Set("X-Codex-Primary-Used-Percent", "7")
+	h.Set("X-Codex-Secondary-Used-Percent", "9")
+	for sub, want := range map[string][]string{"claude": {"7d"}, "codex": {"primary", "secondary"}, "agy": nil, "opencode": nil, "": nil, "nosuch": nil} {
+		var got []string
+		for _, p := range planReadings(h, Signin{Subscription: sub, Account: "acct"}) {
+			got = append(got, p.Window)
+			if p.Subscription != sub || p.Account != "acct" {
+				t.Errorf("%s: reading %+v", sub, p)
+			}
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Errorf("%s: windows %v, want %v", sub, got, want)
+		}
 	}
 }
 
@@ -211,7 +230,7 @@ func plansIn(evs []event.Event) []event.Event {
 func TestPlanUsageStoredPerSubscription(t *testing.T) {
 	for _, how := range []string{"relayed", "up"} {
 		v := newPlanVendor(t, "application/json", anthReply)
-		do, mem, g := planGateway(t, how, Signin{Subscription: "claude", Connection: "c1"}, anthropic.Adapter{}, v.URL)
+		do, mem, g := planGateway(t, how, Signin{Subscription: "claude", Account: "c1"}, anthropic.Adapter{}, v.URL)
 		clock := time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)
 		g.now = func() time.Time { return clock }
 
@@ -223,7 +242,7 @@ func TestPlanUsageStoredPerSubscription(t *testing.T) {
 		}
 		p := plans[0]
 		if p.Session != "" || p.Turn != "" || p.Exchange == "" || p.Vendor != "anthropic" || p.Plan == nil ||
-			p.Plan.Subscription != "claude" || p.Plan.Connection != "c1" || p.Plan.Window != "7d" || p.Plan.UsedPercent != 69 {
+			p.Plan.Subscription != "claude" || p.Plan.Account != "c1" || p.Plan.Window != "7d" || p.Plan.UsedPercent != 69 {
 			t.Errorf("%s: %+v %+v", how, p, p.Plan)
 		}
 		var exchanged bool
@@ -305,7 +324,7 @@ func TestPlanUsageCodex(t *testing.T) {
 		"X-Codex-Secondary-Window-Minutes": {"10080"},
 		"X-Codex-Secondary-Reset-At":       {"1795000000"},
 	})
-	do, mem, _ := planGateway(t, "up", Signin{Subscription: "codex", Connection: "c1"}, openai.Adapter{}, v.URL)
+	do, mem, _ := planGateway(t, "up", Signin{Subscription: "codex", Account: "c1"}, openai.Adapter{}, v.URL)
 	do("/backend-api/codex/responses", oaiRequest)
 	plans := plansIn(mem.Events())
 	if len(plans) != 2 || plans[0].Plan.Window != "primary" || plans[0].Plan.UsedPercent != 38 ||
@@ -314,12 +333,12 @@ func TestPlanUsageCodex(t *testing.T) {
 	}
 }
 
-// A new connect's first reading is stored even when it is the same as the
-// last one of the connect before: it is that connect's first.
-func TestPlanUsageNewConnectStoredAgain(t *testing.T) {
+// A new account's first reading is stored even when it is the same as the
+// last one of the account before: it is that account's first.
+func TestPlanUsageNewAccountStoredAgain(t *testing.T) {
 	v := newPlanVendor(t, "application/json", anthReply)
 	v.set(claudePlanHeaders("0.69"))
-	si := Signin{Subscription: "claude", Connection: "c1"}
+	si := Signin{Subscription: "claude", Account: "c1"}
 	u, _ := url.Parse(v.URL)
 	mem := &event.Memory{}
 	g := New(u, anthropic.Adapter{}, mem)
@@ -346,10 +365,10 @@ func TestPlanUsageNewConnectStoredAgain(t *testing.T) {
 		}
 	}
 	call()
-	si.Connection = "c2"
+	si.Account = "c2"
 	call()
 	plans := plansIn(mem.Events())
-	if len(plans) != 2 || plans[0].Plan.Connection != "c1" || plans[1].Plan.Connection != "c2" {
+	if len(plans) != 2 || plans[0].Plan.Account != "c1" || plans[1].Plan.Account != "c2" {
 		t.Fatalf("%+v", plans)
 	}
 }
@@ -400,7 +419,7 @@ func TestAgyQuotaRelayedServiceCall(t *testing.T) {
 	}))
 	t.Cleanup(v.Close)
 
-	do, mem, _ := planGateway(t, "relayed", Signin{Subscription: "agy", Connection: "conn-agy-1"}, gemini.Adapter{}, v.URL)
+	do, mem, _ := planGateway(t, "relayed", Signin{Subscription: "agy", Account: "conn-agy-1"}, gemini.Adapter{}, v.URL)
 	do("/v1internal:retrieveUserQuotaSummary", "{}")
 
 	plans := plansIn(mem.Events())
@@ -419,8 +438,8 @@ func TestAgyQuotaRelayedServiceCall(t *testing.T) {
 		if e.Plan.Subscription != "agy" {
 			t.Errorf("subscription = %q, want agy", e.Plan.Subscription)
 		}
-		if e.Plan.Connection != "conn-agy-1" {
-			t.Errorf("connection = %q, want conn-agy-1", e.Plan.Connection)
+		if e.Plan.Account != "conn-agy-1" {
+			t.Errorf("account = %q, want conn-agy-1", e.Plan.Account)
 		}
 		byWindow[e.Plan.Window] = *e.Plan
 	}
@@ -468,7 +487,7 @@ func TestAgyQuotaMalformedBodyDoesNotFail(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, malformed)
 		}))
-		do, mem, _ := planGateway(t, "relayed", Signin{Subscription: "agy", Connection: "conn-agy-1"}, gemini.Adapter{}, v.URL)
+		do, mem, _ := planGateway(t, "relayed", Signin{Subscription: "agy", Account: "conn-agy-1"}, gemini.Adapter{}, v.URL)
 		do("/v1internal:retrieveUserQuotaSummary", "{}")
 		v.Close()
 
@@ -502,7 +521,7 @@ func TestAgyQuotaUpstreamReadFailure(t *testing.T) {
 			Session: "s1", Turn: "t_1", Path: strings.TrimPrefix(r.URL.Path, "/relay/x"),
 			Prepare: func(rl *Relayed) {
 				rl.Header = func(h http.Header) { h.Set("Authorization", ruleCred) }
-				rl.Signin = Signin{Subscription: "agy", Connection: "c1"}
+				rl.Signin = Signin{Subscription: "agy", Account: "c1"}
 			},
 		})
 	}))

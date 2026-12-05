@@ -77,15 +77,12 @@ func TestZstdRequestReadForAdapterOnly(t *testing.T) {
 	}
 	mu.Unlock()
 
-	evs := waitFor(t, mem, 4)
-	if evs[0].Kind != event.TurnStarted || evs[0].Text != "say hi" || evs[0].Turn == "" {
-		t.Errorf("first event = %+v, want turn.started with the prompt and a turn id", evs[0])
+	evs := waitFor(t, mem, 3)
+	if evs[0].Kind != event.ModelRequested || evs[0].Model != "gpt-x" || evs[0].Error != "" || evs[0].Turn == "" {
+		t.Errorf("first event = %+v, want model.requested for gpt-x with a turn id", evs[0])
 	}
-	if evs[1].Kind != event.ModelRequested || evs[1].Model != "gpt-x" || evs[1].Error != "" {
-		t.Errorf("second event = %+v, want model.requested for gpt-x", evs[1])
-	}
-	if evs[2].Kind != event.ModelResponded || evs[2].Turn != evs[0].Turn || evs[0].Session != "abc" {
-		t.Errorf("reply event = %+v", evs[2])
+	if evs[1].Kind != event.ModelResponded || evs[1].Turn != evs[0].Turn || evs[0].Session != "abc" {
+		t.Errorf("reply event = %+v", evs[1])
 	}
 }
 

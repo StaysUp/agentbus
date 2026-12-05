@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,7 +18,7 @@ func TestCopyTreeStopsWithItsContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	dst := filepath.Join(t.TempDir(), "c")
-	if _, err := copyTree(ctx, src, dst); !errors.Is(err, context.Canceled) {
+	if _, _, err := copyTree(ctx, src, dst); !errors.Is(err, context.Canceled) {
 		t.Fatalf("copyTree after a stop: %v", err)
 	}
 	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
@@ -366,7 +365,7 @@ func TestCloseLeavesTheWorkdirClean(t *testing.T) {
 // assertOnlyMainWorktree says repo lists no worktree but its own.
 func assertOnlyMainWorktree(t *testing.T, repo string) {
 	t.Helper()
-	out, err := exec.Command("git", "-C", repo, "worktree", "list", "--porcelain").Output()
+	out, err := gitCmd("-C", repo, "worktree", "list", "--porcelain").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +388,7 @@ func TestHoldCopyWaitsAfterTheFirstFileUntilTheStop(t *testing.T) {
 	ctx, stop := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		_, err := copyTree(ctxOf(Request{Ctx: ctx, HoldCopy: true}), src, dst)
+		_, _, err := copyTree(ctxOf(Request{Ctx: ctx, HoldCopy: true}), src, dst)
 		done <- err
 	}()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
@@ -414,7 +413,7 @@ func TestHoldCopyWaitsAfterTheFirstFileUntilTheStop(t *testing.T) {
 	}
 	// Without the hold, the same copy is made whole.
 	whole := filepath.Join(t.TempDir(), "copy")
-	if _, err := copyTree(ctxOf(Request{Ctx: context.Background()}), src, whole); err != nil {
+	if _, _, err := copyTree(ctxOf(Request{Ctx: context.Background()}), src, whole); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(whole, "c.txt")); err != nil {

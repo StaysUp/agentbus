@@ -98,9 +98,15 @@ func TestLaunchGolden(t *testing.T) {
 	// is for control's API only, and never in a credential's place
 	// (checkStandIn).
 	relayed := func(r *engine.Request) { r.Token, r.StandIn = "abr_test-token", "abs_test-standin" }
+	// A plan turn on a runner (0.6.11): no stand-in, the tool's own login on
+	// the runner's machine, in its real home and never a session's own.
+	ownLogin := func(r *engine.Request) { r.Token, r.OwnLogin = "abr_test-token", true }
 	// access api there: control's relay adds the key set in Settings.
 	apiKey := func(r *engine.Request) { relayed(r); r.Access = "api" }
 	lists := "allow = [\"go test\", \"git commit\"]\nforbid = [\"git push\", \"rm -rf\"]\n"
+	// A Sandbox turn: in a copy, in the Sandbox wall, under the rules.
+	sandboxed := func(r *engine.Request) { r.Copy, r.Sandbox = true, true }
+	noEdits := "forbid = [\"tool:edit\"]\n"
 	var cases []launchCase
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
@@ -126,7 +132,7 @@ func TestLaunchGolden(t *testing.T) {
 			launchCase{name: h + " access unknown", turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Access = "local" })}},
 			launchCase{name: h + " api key, not relayed", turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Access = "api" })}},
 			launchCase{name: h + " api key, relayed, then resume", turns: []engine.Request{with(first(h), apiKey), with(next("t_2"), apiKey)}},
-			launchCase{name: h + " subscription, relayed, then resume", turns: []engine.Request{with(first(h), relayed), with(next("t_2"), relayed)}},
+			launchCase{name: h + " subscription, own login on a runner, then resume", turns: []engine.Request{with(first(h), ownLogin), with(next("t_2"), ownLogin)}},
 			launchCase{name: h + " api key, relayed, with a model", turns: []engine.Request{with(first(h), func(r *engine.Request) { apiKey(r); r.Model = "opus" })}},
 			launchCase{name: h + " subagents off, then resume", perm: "subagents = false\n", turns: []engine.Request{first(h), next("t_2")}},
 			launchCase{name: h + " subagents on, said", perm: "subagents = true\n", turns: []engine.Request{first(h)}},
@@ -152,9 +158,27 @@ func TestLaunchGolden(t *testing.T) {
 	}
 	allowOnly := "allow = [\"go test\", \"git commit\"]\n"
 	cases = append(cases,
-		// Copy mode: Claude Code's own per-command sandbox, folded into the
-		// gateway --settings; no whole-process wall (Info.CopySandbox).
+		// Copy mode: every harness runs in AgentBus's wall (a stand-in here,
+		// which runs the command line as it is), with its own sandbox off and
+		// no permission rules, the person's lists given or not.
 		launchCase{name: "claude copy", turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Copy = true })}},
+		launchCase{name: "claude copy, with lists", perm: lists, turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Copy = true })}},
+		launchCase{name: "codex copy", turns: []engine.Request{with(first("codex"), func(r *engine.Request) { r.Copy = true })}},
+		launchCase{name: "agy copy", turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Copy = true })}},
+		launchCase{name: "agy copy, with lists", perm: lists, turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Copy = true })}},
+		// Sandbox: in the wall, each harness's own sandbox off, its own
+		// permission checks kept, and the person's rules mapped as outside
+		// any wall. Edits forbidden keep the harness's own edit refusal, and
+		// codex, which cannot keep it in the wall, is refused.
+		launchCase{name: "claude sandbox, with lists", perm: lists, turns: []engine.Request{with(first("claude"), sandboxed)}},
+		launchCase{name: "claude sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("claude"), sandboxed)}},
+		launchCase{name: "codex sandbox, with lists", perm: lists, turns: []engine.Request{with(first("codex"), sandboxed)}},
+		launchCase{name: "codex sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("codex"), sandboxed)}},
+		launchCase{name: "codex sandbox, edits allowed", perm: "allow = [\"go test\", \"tool:edit\"]\nforbid = [\"git push\"]\n",
+			turns: []engine.Request{with(first("codex"), sandboxed)}},
+		launchCase{name: "agy sandbox, allow list", perm: allowOnly, turns: []engine.Request{with(first("agy"), sandboxed)}},
+		launchCase{name: "agy sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("agy"), sandboxed)}},
+		launchCase{name: "agy sandbox, forbid", perm: lists, turns: []engine.Request{with(first("agy"), sandboxed)}},
 		launchCase{name: "agy subscription, then resume", turns: []engine.Request{first("agy"), next("t_2")}},
 		launchCase{name: "agy lists, model, own instructions", perm: allowOnly, instr: strp("Be brief in {session}.\n"),
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Model = "gemini-3.8-flash-medium" })}},
@@ -173,8 +197,8 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "agy in a home of its own, then resume", homes: true, turns: []engine.Request{first("agy"), next("t_2")}},
 		launchCase{name: "agy folder with AGENTS.md, asked by another agent", agentsMD: true,
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Origin = asked })}},
-		launchCase{name: "agy subscription, relayed, in a home of its own", homes: true,
-			turns: []engine.Request{with(first("agy"), relayed)}},
+		launchCase{name: "agy subscription, own login on a runner with homes", homes: true,
+			turns: []engine.Request{with(first("agy"), ownLogin)}},
 		launchCase{name: "agy api key, not relayed", turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Access = "api" })}},
 		launchCase{name: "agy api key, relayed, with a model", turns: []engine.Request{with(first("agy"), func(r *engine.Request) {
 			apiKey(r)
@@ -198,6 +222,8 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode api key, relayed", turns: []engine.Request{with(first("opencode"), apiKey)}},
 		launchCase{name: "opencode openrouter, then resume", env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR), next("t_2")}},
+		launchCase{name: "opencode copy", env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); r.Copy = true })}},
 		launchCase{name: "opencode openrouter replay", replay: true, env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR), next("t_2")}},
 		launchCase{name: "opencode openrouter, key not set", turns: []engine.Request{with(first("opencode"), ocOR)}},
@@ -210,6 +236,12 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode subagents on", perm: "subagents = true\n", env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode forbid", perm: lists, env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
+		launchCase{name: "opencode sandbox, allow list", perm: allowOnly, env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
+		launchCase{name: "opencode sandbox, edits forbidden", perm: noEdits, env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
+		launchCase{name: "opencode sandbox, forbid", perm: lists, env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
 		launchCase{name: "opencode own endpoint", env: append([]string{`OPENCODE_CONFIG_CONTENT={"model":"x/y"}`}, orKey...),
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode missing", missing: true, env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
@@ -394,9 +426,11 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath),
 		Settings: settings.NewFiles(data), APIDir: filepath.Join(data, "bin"),
 		Protect: []string{permPath, instrPath, filepath.Join(data, "agents.json")},
-		// The system folders a Copy turn writes differ per system (run/caches.go);
-		// none keeps the golden the same on Linux and macOS.
-		SystemDirs: func() []string { return nil },
+		// The wall's stand-in runs the command line as it is, so the golden
+		// shows what the harness is started with inside the wall.
+		Wall: func(w engine.Wall, argv []string) ([]string, string, error) {
+			return argv, "golden", os.Mkdir(w.Dir, 0o700)
+		},
 		Logf: func(f string, a ...any) {
 			l := fmt.Sprintf(f, a...)
 			if strings.HasPrefix(l, "run.edit") || strings.HasPrefix(l, "run.hint") || strings.HasPrefix(l, "run.refused") || strings.HasPrefix(l, "run.doc") {
@@ -505,6 +539,11 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				case event.TurnStarted:
 					fmt.Fprintf(&b, "turn.started agent=%q continuity=%q replay_from=%q model=%q context=%s\n",
 						ev.Harness, ev.Continuity, ev.ReplayFrom, ev.Model, strconv.Quote(ev.Context))
+					// What the agent cannot turn off of what every turn has off
+					// (harness.Info.AlwaysOff), on its own line.
+					for _, u := range ev.Unkept {
+						fmt.Fprintf(&b, "turn.started unkept %s\n", strconv.Quote(u))
+					}
 				case event.RunEnded:
 					fmt.Fprintf(&b, "run.ended resume_id=%q\n", ev.ResumeID)
 				case event.ContextAdded:

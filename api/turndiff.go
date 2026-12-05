@@ -72,7 +72,7 @@ type FileChange struct {
 type CallsSummary struct {
 	Count        int          `json:"count" doc:"The turn's model.requested events."`
 	Usage        *event.Usage `json:"usage" doc:"Summed over the replies that carried usage. Null when none did."`
-	CostUSD      float64      `json:"cost_usd"`
+	CostUSD      *float64     `json:"cost_usd" doc:"Summed over the turn's replies. Null when it is unknown: cost_complete is false and nothing in it has a known cost above $0. Never 0 for an unknown cost."`
 	CostComplete bool         `json:"cost_complete" doc:"False when a reply lacks a complete cost."`
 	Models       []ModelCount `json:"models" doc:"Calls per model, in the order each model was first asked for."`
 }
@@ -89,7 +89,7 @@ type ModelCall struct {
 	Model     string       `json:"model"`
 	Status    int          `json:"status,omitempty" doc:"The HTTP status of the vendor's reply. Absent until it came."`
 	Usage     *event.Usage `json:"usage,omitempty"`
-	CostUSD   *float64     `json:"cost_usd,omitempty"`
+	CostUSD   *float64     `json:"cost_usd,omitempty" doc:"The call's cost. Absent when it is unknown, as for a call recorded before #94 with cost_usd 0 and cost_complete false. Never 0 for an unknown cost."`
 	LatencyMS *int64       `json:"latency_ms,omitempty"`
 }
 
@@ -198,7 +198,7 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 		Started: t.Started, Ended: t.Ended, Apply: ApplyState{State: "none"},
 		ModelCalls: CallsSummary{Count: t.ModelCalls, Usage: t.Usage, CostUSD: t.CostUSD, CostComplete: t.CostComplete,
 			Models: []ModelCount{}}}
-	if t.Ended != nil {
+	if t.Ended != nil && !t.Started.IsZero() {
 		ms := t.Ended.Sub(t.Started).Milliseconds()
 		d.DurationMS = &ms
 	}
@@ -216,9 +216,9 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					d.Files = filesSummary(c)
 				}
-				if j.Ended == nil && d.State != queue.TurnStopped {
+				if j.Ended == nil && d.State != queue.TurnStopped && d.State != queue.TurnQueued {
 					// As GET /api/v0/turns/{id}: running until its job has
-					// ended, unless it was stopped.
+					// ended, unless it was stopped or has not started.
 					d.State, d.Ended, d.DurationMS = queue.TurnRunning, nil, nil
 				}
 				if st, err := a.applyState(id); err != nil {
@@ -284,7 +284,7 @@ func (a *API) turnRecord(w http.ResponseWriter, r *http.Request, id string) {
 		res, _ := queue.ReadResult(j.Result)
 		if j.Session == t.Session || res.Session == t.Session {
 			if j.Ended == nil {
-				if rec.State != queue.TurnStopped {
+				if rec.State != queue.TurnStopped && rec.State != queue.TurnQueued {
 					rec.State = queue.TurnRunning
 				}
 			} else if c, err := jobs.Changes(a.cfg.Store, j); err != nil {
@@ -430,7 +430,12 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 			case event.ModelResponded:
 				if i, ok := callIdx[e.Exchange]; ok {
 					c := &out.Calls[i]
-					c.Status, c.Usage, c.CostUSD, c.LatencyMS = e.Status, e.Usage, e.CostUSD, e.LatencyMS
+					c.Status, c.Usage, c.LatencyMS = e.Status, e.Usage, e.LatencyMS
+					// A call recorded before #94 may hold cost_usd 0 beside
+					// cost_complete false: it reads unknown, as the turn's sum does.
+					if e.CostUSD != nil {
+						c.CostUSD = event.KnownCost(*e.CostUSD, e.CostComplete != nil && *e.CostComplete)
+					}
 				}
 			case event.ToolRequested:
 				cmds := gateway.ToolCommands(e.Vendor, e.ToolName, e.ToolInput)

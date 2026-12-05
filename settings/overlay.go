@@ -1,7 +1,7 @@
 package settings
 
 // A policy in the settings database is an overlay: only the keys the person
-// changed from the defaults, by dotted name (limits.max_depth). The policy
+// changed from the defaults, by dotted name (limits.max_cost_usd_per_tree). The policy
 // a turn runs under is the defaults of the database's version with the
 // overlay on top.
 
@@ -65,10 +65,12 @@ func (f flat) policy() (Policy, error) {
 	if err := json.Unmarshal(b, &p); err != nil {
 		return Policy{}, errors.New("a stored value has the wrong type")
 	}
+	// Filled first: a stored retired value reads as the one that holds now
+	// (readRetiredValues), and Check then sees only values in use.
+	p.fill()
 	if err := p.Check(); err != nil {
 		return Policy{}, err
 	}
-	p.fill()
 	return p, nil
 }
 

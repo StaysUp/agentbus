@@ -82,8 +82,14 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	return rn
 }
 
-// copies is where the runner makes its copies (copiesDir).
-func (rn *copyRunner) copies() string { return filepath.Join(rn.home, copiesDir) }
+// copies is where the runner makes its copies (copyDirs).
+func (rn *copyRunner) copies() string { return newCopies(rn.home) }
+
+// newCopies is where a runner with data folder home makes new copies.
+func newCopies(home string) string {
+	w, _ := copyDirs(home)
+	return w
+}
 
 // turnState is a turn's state on control.
 func (x *xproc) turnState(turn string) string {
@@ -144,7 +150,7 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 	for _, how := range []string{"stop", "runner stops"} {
 		t.Run(how, func(t *testing.T) {
 			x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
-			connectFake(t, x.serverHome, "claude")
+			loginFake(t)
 			addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
 				append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 			x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
@@ -283,7 +289,7 @@ func closeLocked(t *testing.T, lock string) {
 	}
 
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
-	connectFake(t, x.serverHome, "claude")
+	loginFake(t)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
 		append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)

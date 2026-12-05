@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +44,7 @@ func openRouterServiceOpt(t *testing.T, home, upstream string, noReplay bool) *s
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), openrouter: mustURL(upstream), logf: t.Logf,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: noReplay,
@@ -331,7 +332,7 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	}
 	before := svc.store.Last()
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
-	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "set your OpenRouter key in Settings, or set AB_TEST_OR_KEY where control runs") {
+	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "set your OpenRouter key in Settings (Keys), or set AB_TEST_OR_KEY where control runs") {
 		t.Fatalf("%d %s", code, raw)
 	}
 	// The session and its workspace were created before the turn (the 3-call
@@ -397,10 +398,10 @@ func TestNewSessionIsolated(t *testing.T) {
 		svc := runService(t, home, nil, 0)
 		tok := readToken(t, home)
 		// A copy is named after its workspace.
-		copied := func(ws string) string { return filepath.Join(home, "sessions", ws) }
+		copied := func(ws string) string { return filepath.Join(newCopies(home), ws) }
 		inRepo := copied
 		if setting == "git" {
-			inRepo = func(ws string) string { return filepath.Join(home, "sessions", ws, "sub") }
+			inRepo = func(ws string) string { return filepath.Join(newCopies(home), ws, "sub") }
 		}
 		// isolation="none" is only the backend; it never turns off the sandbox
 		// wall, so a sandbox workspace still runs in a copy under every setting.
@@ -468,7 +469,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	j = waitJob(t, svc, tok, j.ID)
 	// The copy is named after its workspace, not its session.
 	ws := string(j.Spec.Workspace)
-	want := filepath.Join(home, "sessions", ws)
+	want := filepath.Join(newCopies(home), ws)
 	// The control plane knows the copy by its space, never by a path.
 	if j.State != queue.Finished || j.Workspace == nil || j.Workspace.Kind != queue.WorkspaceCopy || j.Workspace.Space != ws ||
 		j.Workspace.Folder != "" {
@@ -503,7 +504,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
 		t.Fatalf("the copy was removed by archive: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(home, "sessions", ".isolation", ws)); err != nil {
+	if _, err := os.Stat(filepath.Join(newCopies(home), ".isolation", ws)); err != nil {
 		t.Fatalf("the isolation record was removed by archive: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(want, "made.txt")); err != nil {
@@ -604,7 +605,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	j = waitJob(t, svc, tok, j.ID)
 	// The worktree is named after its workspace, not its session.
 	ws := string(j.Spec.Workspace)
-	want := filepath.Join(home, "sessions", ws, "sub")
+	want := filepath.Join(newCopies(home), ws, "sub")
 	if j.State != queue.Finished || j.Workspace == nil || j.Workspace.Space != ws || j.Workspace.Folder != "" {
 		t.Fatalf("first job %s, workspace %+v, want space %s", j.State, j.Workspace, ws)
 	}
@@ -639,7 +640,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	}
 	// Close is retired (B14): closed:true archives and removes nothing, so the
 	// worktree survives.
-	if _, err := os.Stat(filepath.Join(home, "sessions", ws)); err != nil {
+	if _, err := os.Stat(filepath.Join(newCopies(home), ws)); err != nil {
 		t.Fatalf("the worktree was removed by archive: %v", err)
 	}
 }
@@ -707,10 +708,25 @@ func TestIsolatedFolderNotInCommitRefused(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(out["error"].(string), "not in its repo's last commit") {
 		t.Fatalf("%d %s", code, raw)
 	}
-	entries, _ := os.ReadDir(filepath.Join(home, "sessions"))
-	if len(entries) != 0 {
+	if entries := copiesMade(home); len(entries) != 0 {
 		t.Fatalf("copies left: %v", entries)
 	}
+}
+
+// copiesMade are the entries of home's copies folder but the folders a runner
+// makes there at start: its sessions' homes and the API client's folder.
+func copiesMade(home string) []os.DirEntry {
+	entries, _ := os.ReadDir(newCopies(home))
+	// An empty state folder is not a copy: since 0.6.11 a Linux runner makes
+	// it at start, when it checks whether overlay works here. A copy's record
+	// inside it still counts.
+	return slices.DeleteFunc(entries, func(e os.DirEntry) bool {
+		if e.Name() == ".isolation" {
+			in, _ := os.ReadDir(filepath.Join(newCopies(home), e.Name()))
+			return len(in) == 0
+		}
+		return e.Name() == homesDir || e.Name() == apiDir
+	})
 }
 
 // B15: TestReviewBySavedAgent retired. A reviewer is resolved exactly as any
@@ -741,7 +757,7 @@ func TestIsolatedSymlinkOutRefused(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(outside, "ran")); err == nil {
 		t.Fatal("the agent ran outside the worktree")
 	}
-	if entries, _ := os.ReadDir(filepath.Join(home, "sessions")); len(entries) != 0 {
+	if entries := copiesMade(home); len(entries) != 0 {
 		t.Fatalf("copies left: %v", entries)
 	}
 }

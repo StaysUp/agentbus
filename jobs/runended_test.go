@@ -79,9 +79,13 @@ func TestEndedTurnClosesItsHold(t *testing.T) {
 			if busy, err := e.q.SessionHasWork(queue.DefaultTeam, j.Session); err != nil || busy {
 				t.Fatalf("the session has work %v (%v), want none", busy, err)
 			}
-			// A run.ended the runner sends now is too late: the fence refuses it.
-			if code := record(end); code != 409 {
-				t.Fatalf("a run.ended after the end: %d, want 409", code)
+			// A run.ended the runner sends now is too late: after the end,
+			// control takes only a call's events (its outbox may still send
+			// a late call), and the run's end is control's.
+			late, _ := json.Marshal(end)
+			var ack RecordAck
+			if code := send(t, e.srv, e.tok, "POST", base+"/record", RecordBatch{Number: 1, Events: []json.RawMessage{late}}, &ack); code != 200 || ack.Stored != 0 {
+				t.Fatalf("a run.ended after the end: %d, stored %d, want none", code, ack.Stored)
 			}
 			// Control's sweep, twice: it may close the hold, once.
 			for range 2 {
