@@ -430,8 +430,9 @@ func isFile(kind fs.FileMode) bool { return kind.IsRegular() || kind&fs.ModeSyml
 // the copy backend's has none. A file the previous checkpoint holds stays
 // held, as walkTree holds it, so it is the work without a question. The rest
 // are put to the repos that own them as a copy backend's checkpoint puts its
-// files (gitwork.go), by the one walk; a turn that wrote nothing new asks git
-// nothing.
+// files (gitwork.go), by the one walk, which holds every path the previous
+// checkpoint holds, as a folder to enter, whether or not the turn wrote it; a
+// turn that wrote nothing new asks git nothing.
 func (s *Space) workIn(t *trees, prev *treeState, files []string) (map[string]bool, error) {
 	if s.Snapshot != "" {
 		return nil, nil
@@ -447,13 +448,17 @@ func (s *Space) workIn(t *trees, prev *treeState, files []string) (map[string]bo
 	if len(asked) == 0 {
 		return work, nil
 	}
+	held := map[string]bool{}
+	if err := t.walk(prev.Root, "", func(rel string, _ workspace.File) { held[rel] = true }); err != nil {
+		return nil, err
+	}
 	ctx := s.stopCtx()
 	w, err := s.copyWork(ctx)
 	if err != nil {
 		return nil, err
 	}
 	defer w.close()
-	listed, _, _, err := walkTree(ctx, s.Dir, w, work, asked, s.leaveIn(""))
+	listed, _, _, err := walkTree(ctx, s.Dir, w, held, asked, s.leaveIn(""))
 	if err != nil {
 		return nil, err
 	}
