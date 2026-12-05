@@ -30,7 +30,7 @@ import (
 // command's write there had been refused.
 // It holds the probe's: the folders beside the probe's own folder in its
 // temp folder that the probe's settings do not let it write (allowWrite is
-// an allow-list) are read-only while its command runs, so a runner's probe
+// an allow-list) are moved aside while its command runs, so a runner's probe
 // passes as it does on a machine srt can wall.
 const fakeWallEnv = "ABTEST_FAKE_WALL"
 
@@ -168,7 +168,7 @@ func fakeNode() {
 			if !e.IsDir() || slices.Contains(s.Filesystem.AllowWrite, d) {
 				continue
 			}
-			if os.Chmod(d, 0o500) == nil {
+			if os.Rename(d, d+".held") == nil {
 				held = append(held, d)
 			}
 		}
@@ -204,7 +204,7 @@ func fakeNode() {
 		os.RemoveAll(tools)
 	}
 	for _, d := range held {
-		os.Chmod(d, 0o700)
+		os.Rename(d+".held", d)
 	}
 	if err != nil {
 		os.Exit(1)
