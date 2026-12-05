@@ -2,7 +2,7 @@ package redact
 
 import "testing"
 
-/// A private key is hidden wherever a bound cuts the text, at its start (a
+// A private key is hidden wherever a bound cuts the text, at its start (a
 // stderr tail) or its end (an error's bound): only the text around it and
 // one Marker are left, and a second pass changes nothing. The keys hold the
 // body shapes the reviews of #229 found leaking.
