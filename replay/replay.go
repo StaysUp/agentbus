@@ -258,6 +258,9 @@ type history struct {
 	// tools are the tool definitions of the turn's last request (Claude
 	// Code): among them each deferred tool ToolSearch loaded (carryLoaded).
 	tools []json.RawMessage
+	// sent is what the turn's requests have sent of the history (Claude
+	// Code), set when the turn's history is fitted.
+	sent *sentHistory
 	// src is where each message's full bytes are in the record, for the
 	// stubs the budget writes; shorter than messages when the last ones
 	// are AgentBus's own (a note, a result that never came).
@@ -1377,6 +1380,9 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	}
 	full = r.f.withStanding(full, req)
 	h, step := r.fit(session, ti.from, full, model)
+	own := *h
+	own.sent = new(sentHistory)
+	h = &own
 	r.mu.Lock()
 	if len(r.fits) >= memoMax {
 		// Only closed turns go: a running turn's requests must keep the
@@ -1633,6 +1639,13 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// A reference made text changed an earlier message, so the thinking after
 	// it is left out.
 	hist = staleThinking(claude{}, h.messages, hist)
+	// What the turn's own replies follow is the history its first request
+	// sent, so a request that sends another leaves their thinking out too
+	// (sentHistory).
+	rest := msgs[sys+1:]
+	if h.sent.differs(hist) {
+		rest = staleThinking(claude{}, nil, rest)
+	}
 	// Claude Code's standing context (CLAUDE.md, memory, AGENTS.md: context)
 	// rides in the history's first message (withStanding put it there before
 	// the fit when it was missing), so the fresh process's own copy in the
@@ -1669,7 +1682,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if m1 != nil {
 		newMsgs = append(newMsgs, m1)
 	}
-	newMsgs = append(newMsgs, msgs[sys+1:]...)
+	newMsgs = append(newMsgs, rest...)
 	if addBP {
 		last := len(hist) - 1
 		withBP, err := breakpointOnLast(hist[last], breakpointValue(fields, newMsgs, last))

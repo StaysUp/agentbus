@@ -17,7 +17,10 @@ All notable changes to AgentBus. Full notes for each release are on the
   on, and a reply that held only reasoning becomes a note. Thinking before that message stays, and so
   does what the model makes after the step. The same holds when the standing context is put back
   into a first message that lacks it, and when a tool you loaded in one turn is not offered in the
-  next. Codex and OpenCode reasoning is not touched.
+  next. If a later request of the same turn offers that tool again, or stops offering one it
+  offered, the request sends another history than the turn's first, so the `thinking` the turn made
+  until then is left out of it and of the turn's later requests. Codex and OpenCode reasoning is
+  not touched.
 
 ## 0.6.11 (2026-12-04)
 
