@@ -9,6 +9,7 @@ import "strings"
 var secretWords = map[string]bool{
 	"key": true, "apikey": true, "token": true, "secret": true, "password": true, "passwd": true,
 	"authorization": true, "credential": true, "cookie": true, "signature": true,
+	"accountkey": true, // Azure's AccountKey, one word (#233)
 }
 
 // SecretName says a name carries a credential: its last word, split at - and
