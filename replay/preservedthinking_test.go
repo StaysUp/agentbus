@@ -582,3 +582,88 @@ func TestReasoningThroughStepsInEachAgent(t *testing.T) {
 		})
 	}
 }
+
+// A turn's own replies were made after the history its earlier requests sent.
+// When a later request of the turn sends another history, because a tool the
+// history's ToolSearch loaded is offered again or no longer, or because the
+// model changed, they follow a prefix that is gone: the turn's own thinking is
+// left out from that request to the end of the turn ("Once a block is out,
+// keep it out", change-tools-or-instructions, read 2026-12-05). The thinking
+// in the history after the reference is judged against the history as the
+// model saw it, as before: valid again once the reference is back.
+func TestThinkingWhenTheHistoryChangesInATurn(t *testing.T) {
+	const (
+		env      = `# Environment\nenv\n\nToday's date is d.`
+		ref      = `{"type":"tool_reference","tool_name":"mcp__example__read"}`
+		bare     = `[{"name":"Bash","input_schema":{}},{"name":"ToolSearch","input_schema":{}}]`
+		loaded   = `[{"name":"Bash","input_schema":{}},{"name":"ToolSearch","input_schema":{}},{"name":"mcp__example__read","input_schema":{},"defer_loading":true}]`
+		oldReply = `{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"OLD"},{"type":"text","text":"I read the earlier tool result."}]}`
+	)
+	type request struct {
+		offered bool   // the tool the history's reference names is among the request's tools
+		model   string // "" is the history's model
+		want    []string
+	}
+	for _, tc := range []struct {
+		name string
+		reqs []request
+	}{
+		{"the tool is offered every time", []request{{true, "", []string{"OLD"}}, {true, "", []string{"OLD", "CUR0"}}, {true, "", []string{"OLD", "CUR0", "CUR1"}}}},
+		{"the tool is missing every time", []request{{false, "", nil}, {false, "", []string{"CUR0"}}, {false, "", []string{"CUR0", "CUR1"}}}},
+		{"the tool comes back", []request{{false, "", nil}, {true, "", []string{"OLD"}}}},
+		{"the tool goes", []request{{true, "", []string{"OLD"}}, {false, "", nil}}},
+		{"the tool comes back and goes again", []request{{false, "", nil}, {true, "", []string{"OLD"}}, {false, "", nil}}},
+		{"the tool goes and comes back", []request{{true, "", []string{"OLD"}}, {false, "", nil}, {true, "", []string{"OLD"}}}},
+		{"the tool comes back and stays", []request{{false, "", nil}, {true, "", []string{"OLD"}}, {true, "", []string{"OLD"}}}},
+		{"the model changes", []request{{true, "", []string{"OLD"}}, {true, "claude-y", nil}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tools := func(offered bool) string {
+				if offered {
+					return loaded
+				}
+				return bare
+			}
+			src := newSource()
+			src.addTurn("t1", "read", "")
+			earlier := `{"model":"claude-x","messages":[` +
+				`{"role":"user","content":[{"type":"text","text":"read"}]},` +
+				`{"role":"system","content":"` + env + `"},` +
+				`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_search","name":"ToolSearch","input":{}}]},` +
+				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_search","content":[` + ref + `]}]}],` +
+				`"tools":` + loaded + `,"stream":true}`
+			src.addCall(t, "t1", "x1", earlier, oldReply, "end_turn")
+			src.addTurn("t2", "continue", "t1")
+			chk := newPrefixCheck(t)
+			chk.learn(append(mustElements(t, field([]byte(earlier), "messages")), json.RawMessage(oldReply)))
+			r := New(src)
+			var own []string // the turn's replies and their results, as Claude Code sends them back
+			for i, q := range tc.reqs {
+				model := "claude-x"
+				if q.model != "" {
+					model = q.model
+				}
+				what := fmt.Sprintf("request %d", i+1)
+				rw := r.Rewrite("s", "t2", []byte(`{"model":"`+model+`","messages":[`+
+					`{"role":"user","content":[{"type":"text","text":"continue"}]},`+
+					`{"role":"system","content":"`+env+`"}`+strings.Join(append([]string{""}, own...), ",")+
+					`],"tools":`+tools(q.offered)+`,"stream":true}`))
+				if rw.Refuse != nil || rw.Body == nil {
+					t.Fatalf("%s: refused or not replayed: %+v", what, rw.Events)
+				}
+				msgs := mustElements(t, field(rw.Body, "messages"))
+				chk.verify(what, msgs)
+				var got []string
+				for _, b := range thinkingIn(t, msgs) {
+					got = append(got, b.key)
+				}
+				if fmt.Sprint(got) != fmt.Sprint(q.want) {
+					t.Errorf("%s: thinking sent %v, want %v", what, got, q.want)
+				}
+				reply := fmt.Sprintf(`{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"CUR%d"},{"type":"text","text":"step %d"},{"type":"tool_use","id":"toolu_%d","name":"Bash","input":{"command":"pwd"}}]}`, i, i, i)
+				chk.learn(append(append([]json.RawMessage{}, msgs...), json.RawMessage(reply)))
+				own = append(own, reply, fmt.Sprintf(`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_%d","content":"folder"}]}`, i))
+			}
+		})
+	}
+}
