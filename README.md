@@ -232,6 +232,28 @@ upgrade them too: control refuses a runner on an older protocol.
 From before 0.6.11: Connect is gone. Log in to your tools on each machine that runs plan turns.
 See [CHANGELOG.md](CHANGELOG.md) for the switch.
 
+### Downgrading and backups
+
+In-place downgrades to older builds that do not read `res.Updates` (such as `0.6.11` candidate
+`ab80ec5` and earlier) are **not** supported once the newer control plane has run with unfinished
+Copy or Sandbox workspaces that made in-turn updates. Those updates store their changeset roots
+in `res.Updates` on turn job results; an older binary ignores `res.Updates`, so its blob sweep
+deletes those update blobs and Preview (`409`) and Apply will stay broken even after upgrading
+again.
+
+If you want a rollback path before upgrading, take an **offline** backup of the entire data folder
+(`$AGENTBUS_HOME`, by default `~/.local/share/agentbus`) so the SQLite databases and the matching
+`blobs/` store come from the same point in time:
+
+1. **Stop AgentBus** (`agentbus up`, `agentbus server`, and any runners).
+2. **Back up the data folder** together (`events.db*`, `jobs.db*`, `settings.db*`, and `blobs/`):
+   ```sh
+   cp -a "${AGENTBUS_HOME:-$HOME/.local/share/agentbus}" "${AGENTBUS_HOME:-$HOME/.local/share/agentbus}.bak"
+   ```
+3. **To roll back:** stop AgentBus, restore the backup directory in full (so `jobs.db`, `events.db`,
+   and `blobs/` match, with no newer `-wal` or `-shm` files left behind), then start the older
+   binary.
+
 ## Known limits
 
 - **Windows** is not supported yet.

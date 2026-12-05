@@ -5,6 +5,16 @@ All notable changes to AgentBus. Full notes for each release are on the
 
 ## Unreleased
 
+### Upgrading and downgrading
+- **Downgrade boundary (to older builds that do not read `res.Updates`, such as `0.6.11` candidate `ab80ec5` and earlier):**
+  Unfinished Copy and Sandbox workspaces with in-turn updates now keep their update changeset roots
+  in `res.Updates` on turn job results. Starting an older binary against an upgraded data folder
+  will cause its blob sweep to delete those update blobs because it does not read `res.Updates`,
+  breaking Preview (`409`) and Apply even if you upgrade again afterward. Back up `$AGENTBUS_HOME`
+  (including `jobs.db`, `events.db`, `settings.db`, and `blobs/` together) offline before upgrading,
+  and restore the matching snapshot in full if you roll back. See
+  [Downgrading and backups](README.md#downgrading-and-backups).
+
 ## 0.6.11 (2026-12-04)
 
 ### Upgrading: log in to your tools
