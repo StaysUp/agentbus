@@ -2,10 +2,12 @@ package runner
 
 import (
 	"context"
+	"strings"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The one rule of a copy's line (copyHolder.waitsFor), with a command control
@@ -27,7 +29,15 @@ func TestOnlyATurnPassesACommandInItsCopy(t *testing.T) {
 		{"a kind added later", false},
 	} {
 		t.Run(c.kind, func(t *testing.T) {
-			r := &Runner{cfg: Config{Logf: t.Logf}}
+			// The runner says when an attempt waits for the ones before it:
+			// the test reads that, not a pause.
+			waiting := make(chan struct{}, 1)
+			r := &Runner{cfg: Config{Logf: func(f string, a ...any) {
+				t.Logf(f, a...)
+				if strings.Contains(f, "waits for") {
+					waiting <- struct{}{}
+				}
+			}}}
 			attempt := func(kind string) *attempt {
 				return &attempt{r: r, job: queue.Job{ID: "job_" + kind, Kind: kind, Spec: queue.Spec{Workspace: "ws_1"}},
 					stale: make(chan struct{})}
@@ -37,32 +47,36 @@ func TestOnlyATurnPassesACommandInItsCopy(t *testing.T) {
 			if !ok {
 				t.Fatal("the command did not get its copy")
 			}
-			got := make(chan func(), 1)
+			// let is set as the command lets go; the attempt reads it the
+			// moment it gets the copy, so an entry before that is seen
+			// however the goroutines are scheduled.
+			var let atomic.Bool
+			type entry struct {
+				release func()
+				early   bool
+			}
+			got := make(chan entry, 1)
 			go func() {
 				release, ok := r.holdCopy(ctx, attempt(c.kind))
 				if ok {
-					got <- release
+					got <- entry{release, !let.Load()}
 				}
 			}()
-			select {
-			case release := <-got:
-				if !c.passes {
-					t.Fatalf("a %s entered the copy while the command before it still ran", c.kind)
-				}
-				release()
-			case <-time.After(300 * time.Millisecond):
-				if c.passes {
+			if c.passes {
+				testwait.Recv(t, "a "+c.kind+" to enter the copy beside the command", got).release()
+				if len(waiting) != 0 {
 					t.Fatalf("a %s waited for a command; a turn runs beside one", c.kind)
 				}
+				stopCommand()
+				return
 			}
+			testwait.Recv(t, "a "+c.kind+" to wait for the command", waiting)
+			let.Store(true)
 			stopCommand()
-			if !c.passes {
-				select {
-				case release := <-got:
-					release()
-				case <-time.After(5 * time.Second):
-					t.Fatalf("a %s still waits after the command let go of the copy", c.kind)
-				}
+			e := testwait.Recv(t, "a "+c.kind+" to enter the copy once the command let go", got)
+			e.release()
+			if e.early {
+				t.Fatalf("a %s entered the copy while the command before it still ran", c.kind)
 			}
 		})
 	}

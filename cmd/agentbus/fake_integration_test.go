@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The test binary doubles as the fake agent. With AGENTBUS_FAKE_AGENT set it
@@ -455,27 +457,18 @@ func fakeAgent() {
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
 	if p := os.Getenv("AGENTBUS_FAKE_WAIT"); p != "" {
-		// AGENTBUS_FAKE_WAIT_S waits that many seconds at most, not 20.
-		wait := 20 * time.Second
-		if n, err := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_WAIT_S")); err == nil && n > 0 {
-			wait = time.Duration(n) * time.Second
-		}
-		for deadline := time.Now().Add(wait); time.Now().Before(deadline); {
-			if _, err := os.Stat(p); err == nil {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		// No limit: the test writes the file, or stops the turn.
+		testwait.ForFile(p)
 	}
 	// With AGENTBUS_FAKE_STEPS, a JSON object of a list of steps for each
 	// turn prompt (the last argument), run in order: {"call": body} is one
 	// model call as Claude Code makes it, @PROMPT@ in it the prompt, made
-	// again every 100 ms until the file "until" names is there, when set (at
-	// most 20 s), as an agent's tool loop goes on;
+	// again every 100 ms until the file "until" names is there, when set, as
+	// an agent's tool loop goes on;
 	// {"post": "<path> <JSON body>", "out": file} one POST to control's API
 	// with the turn's token, its "<status> <body>" written to out; {"write":
 	// "rel=content;..."} files written in the turn's folder; {"wait": file}
-	// a wait until that file is there, at most 30 s; {"files": file} the
+	// a wait until that file is there; {"files": file} the
 	// turn's folder's files and their content written to file, as JSON.
 	if v := os.Getenv("AGENTBUS_FAKE_STEPS"); v != "" {
 		var byPrompt map[string][]struct {
@@ -486,11 +479,11 @@ func fakeAgent() {
 		for _, st := range byPrompt[os.Args[len(os.Args)-1]] {
 			switch {
 			case st.Call != nil:
-				for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-					fakeClaudeCallAfter(fakePrompted(string(st.Call)))
-					if _, err := os.Stat(st.Until); st.Until == "" || err == nil || time.Now().After(deadline) {
-						break
-					}
+				call := func() { fakeClaudeCallAfter(fakePrompted(string(st.Call))) }
+				if st.Until == "" {
+					call()
+				} else {
+					testwait.RepeatUntilFile(st.Until, 100*time.Millisecond, call)
 				}
 			case st.Post != "":
 				p, b, _ := strings.Cut(st.Post, " ")
@@ -502,11 +495,7 @@ func fakeAgent() {
 					os.WriteFile(filepath.FromSlash(rel), []byte(c), 0o644)
 				}
 			case st.Wait != "":
-				for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-					if _, err := os.Stat(st.Wait); err == nil {
-						break
-					}
-				}
+				testwait.ForFile(st.Wait)
 			case st.Files != "":
 				files := map[string]string{}
 				filepath.WalkDir(".", func(f string, d os.DirEntry, err error) error {
@@ -530,7 +519,7 @@ func fakeAgent() {
 	// a list of bodies, as an agent's tool loop goes on, each made once. The
 	// first is made again every 100 ms until AGENTBUS_FAKE_AFTER_UNTIL is
 	// there, and the one at index i of AGENTBUS_FAKE_AFTER_HOLD
-	// ("i=file,...") until its file is, each at most 20 s.
+	// ("i=file,...") until its file is.
 	afterCalls := func(v string, call func(string)) {
 		if p := os.Getenv("AGENTBUS_FAKE_AFTER_PROMPT"); p != "" && os.Args[len(os.Args)-1] != p {
 			return
@@ -549,12 +538,10 @@ func fakeAgent() {
 			}
 		}
 		for i, b := range list {
-			until := hold[i]
-			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			if until := hold[i]; until != "" {
+				testwait.RepeatUntilFile(until, 100*time.Millisecond, func() { call(string(b)) })
+			} else {
 				call(string(b))
-				if _, err := os.Stat(until); until == "" || err == nil || time.Now().After(deadline) {
-					break
-				}
 			}
 		}
 	}

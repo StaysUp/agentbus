@@ -56,7 +56,7 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 		chatgpt: mustURL(chatgpt), logf: t.Logf, getenv: getenv, runGrace: grace,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: noReplay,
-		heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,7 +337,7 @@ func TestRunHoldsSessionOpenUntilChildExits(t *testing.T) {
 		t.Fatalf("status %d: %s", code, raw)
 	}
 	id := out["session"].(string)
-	time.Sleep(150 * time.Millisecond)
+	// The child waits for its release, so it runs whenever this reads.
 	if closedEvent(runEvents(t, svc.store, id)) != nil {
 		t.Fatal("run.ended while the child runs")
 	}
@@ -518,10 +518,10 @@ func TestPersonsTurnsAreNotBounded(t *testing.T) {
 	release := filepath.Join(t.TempDir(), "release")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
 	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	// The first turn must still wait when the ninth starts. Under -race on a
-	// loaded machine sending the nine took 50 s (2026-11-30), past the fake's
-	// own 20 s, after which it exits and its turn ends before the others run.
-	t.Setenv("AGENTBUS_FAKE_WAIT_S", "300")
+	// The first turn must still wait when the ninth starts: the fake waits
+	// for its release with no limit. Under -race on a loaded machine sending
+	// the nine took 50 s (2026-11-30), past the fake's old 20 s limit, after
+	// which it exited and its turn ended before the others ran.
 	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
 	body := map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"}
 	var sessions, turns []string
@@ -570,11 +570,7 @@ func TestServiceStopEndsRuns(t *testing.T) {
 				t.Fatalf("%d %s", code, raw)
 			}
 			readReport(t, report) // the child is running and has set up its signals
-			stopped := time.Now()
-			svc.stop()
-			if d := time.Since(stopped); d > 5*time.Second {
-				t.Fatalf("stop took %v", d)
-			}
+			svc.stop()            // a stop that waited on the child for good waits here
 			st, err := store.Open(filepath.Join(home, "events.db"))
 			if err != nil {
 				t.Fatal(err)

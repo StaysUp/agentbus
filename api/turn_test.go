@@ -13,6 +13,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // resumableEnv is an API with a whole stack, whose engine's Wire calls wire,
@@ -93,22 +94,17 @@ func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 		t.Fatalf("first turn: %+v, want failed (its binary was not found)", got)
 	}
 	// The queued job runs next, and is refused the same way.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		j, err := e.q.JobByTurn(queue.DefaultTeam, out.Turn)
+	var j queue.Job
+	testwait.Until(t, "the queued job to end", func() bool {
+		var err error
+		j, err = e.q.JobByTurn(queue.DefaultTeam, out.Turn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.Ended != nil {
-			if j.State != queue.Failed || j.Reason != queue.ReasonSetup {
-				t.Fatalf("queued job ended %s %s, want failed setup", j.State, j.Reason)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("queued job still %s", j.State)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return j.Ended != nil
+	})
+	if j.State != queue.Failed || j.Reason != queue.ReasonSetup {
+		t.Fatalf("queued job ended %s %s, want failed setup", j.State, j.Reason)
 	}
 	if n := starts.Load(); n != 2 {
 		t.Fatalf("%d starts, want 2", n)

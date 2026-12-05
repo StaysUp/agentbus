@@ -29,6 +29,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // R3-P1.1: a delivered result runs in the asker's workspace (the one copy), so
@@ -75,16 +76,11 @@ func TestWorkspaceAppliedTurnResolvesByWorkspace(t *testing.T) {
 	if code, st := applyAs(t, e, token, turn.Turn); code != 202 || st.State != "applied" {
 		t.Fatalf("apply: %d %+v", code, st)
 	}
-	var wsp store.Workspace
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		if code := getJSON(t, e, "/api/v0/workspaces/"+ws, &wsp); code == 200 && wsp.AppliedTurn == turn.Turn {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("GET /workspaces/%s applied_turn %q, want %q", ws, wsp.AppliedTurn, turn.Turn)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	testwait.Until(t, "the workspace's applied_turn", func() bool {
+		var wsp store.Workspace
+		code := getJSON(t, e, "/api/v0/workspaces/"+ws, &wsp)
+		return code == 200 && wsp.AppliedTurn == turn.Turn
+	})
 }
 
 // R3-P1.5: POST /api/v0/workspaces with a folder_ref and no machine records the
@@ -223,13 +219,15 @@ func reviewEnv(t *testing.T) (*env, string) {
 	dir := t.TempDir()
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
-		`case "$p" in hold*) printf held > marker.txt; i=0; while [ ! -e "$D/release-$p" ] && [ $i -lt 30000 ]; do sleep 0.02; i=$((i+1)); done;; ` +
+		`case "$p" in hold*) printf held > marker.txt; ` + holdUntil(`$D/release-$p`) + `;; ` +
 		`*) printf '%s\n' "$p" > "$p.txt";; esac`
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 	}
-	return stackEnv(t, stack{wire: wire}), dir
+	e := stackEnv(t, stack{wire: wire})
+	releaseAllAtEnd(t, dir)
+	return e, dir
 }
 
 // R1: a turn that LOADED an existing workspace copy and then fails to start must
@@ -241,7 +239,7 @@ func TestFailedAskedTurnKeepsTheAskersCopy(t *testing.T) {
 	// The first turn (the asker) runs a shell that writes a marker and holds;
 	// every later turn (the asked one) gets a missing binary and fails to start.
 	held := `pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; printf held > marker.txt; ` +
-		`i=0; while [ ! -e "$D/release-$p" ] && [ $i -lt 30000 ]; do sleep 0.02; i=$((i+1)); done`
+		holdUntil(`$D/release-$p`)
 	var once sync.Once
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		first := false
@@ -253,6 +251,7 @@ func TestFailedAskedTurnKeepsTheAskersCopy(t *testing.T) {
 		return run.Launch{Path: filepath.Join(t.TempDir(), "missing-binary")}, nil
 	}
 	e := stackEnv(t, stack{wire: wire})
+	releaseAllAtEnd(t, dir)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
 	sess := e.makeSession(t, ws)

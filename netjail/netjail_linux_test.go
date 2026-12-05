@@ -53,14 +53,19 @@ func agent(v string) {
 		}
 		return nil
 	}
+	// A way out that must be open has no time limit: a slow machine only
+	// makes it slow. One that must be closed has one, as a closed way may
+	// drop packets rather than refuse them: running out of time is a no,
+	// the answer wanted, and slowness cannot make it a yes.
+	open := &http.Client{Transport: &http.Transport{Proxy: nil}}
 	direct := &http.Client{Transport: &http.Transport{Proxy: nil}, Timeout: 5 * time.Second}
 	proxied := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}, Timeout: 5 * time.Second}
 	// localhost is left out of the proxy by NO_PROXY; name it by its
 	// proxy URL so the request goes through the proxy.
 	pu, _ := url.Parse(os.Getenv("HTTP_PROXY"))
-	forced := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}, Timeout: 5 * time.Second}
+	forced := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(pu)}}
 
-	out("forwarded", get(direct, "http://"+fwd+"/"))
+	out("forwarded", get(open, "http://"+fwd+"/"))
 	out("allowed-via-proxy", get(forced, "http://localhost:"+sitePort+"/"))
 	out("site-direct", get(direct, "http://127.0.0.1:"+sitePort+"/"))
 	out("not-listed", get(proxied, "http://blocked.example/"))

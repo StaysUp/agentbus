@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -56,14 +55,14 @@ func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int,
 		with[k] = v
 	}
 	b, _ := json.Marshal(with)
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", b)
-		if code != http.StatusAccepted || out["state"] != "queued" || out["ahead"] != nil || time.Now().After(deadline) {
-			return code, out, raw
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	var code int
+	var out map[string]any
+	var raw string
+	waitFor(t, "the turn to leave queued", func() bool {
+		code, out, raw = postAPI(t, svc, tok, "/api/v0/turns", b)
+		return code != http.StatusAccepted || out["state"] != "queued" || out["ahead"] != nil
+	})
+	return code, out, raw
 }
 
 // testKey is a fresh idempotency_key.
@@ -146,12 +145,14 @@ func postWorkspace(t *testing.T, svc *service, tok string, wsBody map[string]any
 		with[k] = v
 	}
 	b, _ := json.Marshal(with)
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		code, out, raw := postAPI(t, svc, tok, "/api/v0/workspaces", b)
-		if (code != http.StatusAccepted && code != http.StatusServiceUnavailable) || time.Now().After(deadline) {
-			return code, out, raw
-		}
-	}
+	var code int
+	var out map[string]any
+	var raw string
+	waitFor(t, "the workspace made", func() bool {
+		code, out, raw = postAPI(t, svc, tok, "/api/v0/workspaces", b)
+		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
+	})
+	return code, out, raw
 }
 
 // newSessionOf creates a workspace from wsBody and a session in it, returning

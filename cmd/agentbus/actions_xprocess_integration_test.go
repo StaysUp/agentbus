@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 )
@@ -52,9 +51,7 @@ func TestXProcWorkspaceActionsAnswerAtOnce(t *testing.T) {
 		if code/100 != 2 {
 			t.Fatalf("turn: %d %+v", code, turn)
 		}
-		if !waitLong(30*time.Second, func() bool { return x.turnState(turn.Turn) == "finished" }) {
-			t.Fatalf("the turn reads %q", x.turnState(turn.Turn))
-		}
+		waitFor(t, "the turn to finish", func() bool { return x.turnState(turn.Turn) == "finished" })
 		return turn.Turn
 	}
 	first := run()

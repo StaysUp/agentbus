@@ -19,6 +19,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const token = "tok-THIS-MUST-NEVER-APPEAR-0123456789"
@@ -543,24 +544,41 @@ func openStream(t *testing.T, e *env, query string) *sse {
 	return s
 }
 
-// ids reads "id:" lines until n are seen or the wait ends, and returns them.
-func (s *sse) ids(n int, wait time.Duration) []string {
+// ids reads "id:" lines until n are seen or the stream ends, and returns
+// them.
+func (s *sse) ids(n int) []string {
 	var out []string
-	deadline := time.After(wait)
 	for len(out) < n {
-		select {
-		case l, ok := <-s.lines:
-			if !ok {
-				return out
-			}
-			if v, ok := strings.CutPrefix(l, "id: "); ok {
-				out = append(out, v)
-			}
-		case <-deadline:
+		l, ok := <-s.lines
+		if !ok {
 			return out
+		}
+		if v, ok := strings.CutPrefix(l, "id: "); ok {
+			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// idsBefore reads "id:" lines until the one that is last, and returns the
+// ones before it: a test emits last after what it checks, so an event that
+// should not be streamed is caught without a wait. A stream that ends before
+// last fails the test.
+func (s *sse) idsBefore(t *testing.T, last string) []string {
+	t.Helper()
+	var out []string
+	for {
+		l, ok := <-s.lines
+		if !ok {
+			t.Fatalf("the stream ended before %s, after %v", last, out)
+		}
+		if v, ok := strings.CutPrefix(l, "id: "); ok {
+			if v == last {
+				return out
+			}
+			out = append(out, v)
+		}
+	}
 }
 
 func emit(t *testing.T, st *store.Store, kind event.Kind, session string) int64 {
@@ -598,17 +616,12 @@ func TestStreamFrameAndPing(t *testing.T) {
 	if l := <-s.lines; !strings.HasPrefix(l, `data: {"seq":1,`) {
 		t.Fatalf("data line %q", l)
 	}
-	deadline := time.After(time.Second)
-	for {
-		select {
-		case l := <-s.lines:
-			if l == ": ping" {
-				return
-			}
-		case <-deadline:
-			t.Fatal("no ping")
+	for l := range s.lines {
+		if l == ": ping" {
+			return
 		}
 	}
+	t.Fatal("the stream ended with no ping")
 }
 
 func TestStreamWithoutCursorStartsWithNew(t *testing.T) {
@@ -616,7 +629,7 @@ func TestStreamWithoutCursorStartsWithNew(t *testing.T) {
 	emit(t, e.store, event.ModelRequested, "a")
 	s := openStream(t, e, "")
 	seq := emit(t, e.store, event.ModelRequested, "a")
-	if got := s.ids(1, time.Second); len(got) != 1 || got[0] != fmt.Sprintf("%s/%d", e.store.ID(), seq) {
+	if got := s.ids(1); len(got) != 1 || got[0] != fmt.Sprintf("%s/%d", e.store.ID(), seq) {
 		t.Fatalf("got %v", got)
 	}
 }
@@ -624,10 +637,20 @@ func TestStreamWithoutCursorStartsWithNew(t *testing.T) {
 func TestWrongStoreGets409(t *testing.T) {
 	e := newEnv(t)
 	for _, p := range []string{"/api/v0/events?store=st_other&after=5", "/api/v0/sessions/abc/events?store=st_other&after=5"} {
-		// Bounded: a stream that wrongly starts would otherwise never end.
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		resp, body := do(t, e.req(t, "GET", p, nil).WithContext(ctx))
+		// A stream that wrongly starts never ends: its status is read from
+		// its head, and its body is closed unread.
+		resp, err := http.DefaultClient.Do(e.req(t, "GET", p, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != 409 {
+			resp.Body.Close()
+			t.Errorf("%s: %d, want 409", p, resp.StatusCode)
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		body := string(b)
 		var m map[string]string
 		_ = json.Unmarshal([]byte(body), &m)
 		if resp.StatusCode != 409 || m["store"] != e.store.ID() {
@@ -767,18 +790,13 @@ func testAdmissionBound(t *testing.T, e *env, path string, bound int) {
 	open[0]()
 	open = open[1:]
 	// The server notices the closed connection a moment later.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	testwait.Until(t, "closing one to admit another", func() bool {
 		code, c := admitted(t, e, path)
 		if code == 200 {
 			open = append(open, c)
-			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("closing one did not admit another: %d", code)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return code == 200
+	})
 }
 
 func TestStreamsBounded(t *testing.T) {
@@ -859,15 +877,13 @@ func TestCustomEventStoredAndStreamed(t *testing.T) {
 		t.Fatalf("reply %s, store last %d", raw, e.store.Last())
 	}
 	var got []string
-	deadline := time.After(2 * time.Second)
 	for len(got) < 3 {
-		select {
-		case l := <-s.lines:
-			if l != "" {
-				got = append(got, l)
-			}
-		case <-deadline:
-			t.Fatalf("stream gave %q", got)
+		l, ok := <-s.lines
+		if !ok {
+			t.Fatalf("stream gave %q and ended", got)
+		}
+		if l != "" {
+			got = append(got, l)
 		}
 	}
 	if got[0] != fmt.Sprintf("id: %s/%d", e.store.ID(), seq) || got[1] != "event: x.review.finding" {

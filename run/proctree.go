@@ -42,8 +42,11 @@ type procTree struct {
 	rootGone  bool  // the child was reaped: its pid may name another process
 	members   map[int]int64
 	read      func(minStart int64) ([]proc, error) // procTable, when the tree began
-	stop      chan struct{}
-	stopOnce  sync.Once
+	// joined, when set, hears of each member in a session of its own: one
+	// only the parent link finds, and only while the poll still sees it.
+	joined   func(pid int)
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 // proc is one process table row. readProcs(minStart) fills sid only for a
@@ -64,9 +67,10 @@ var errNoProcTable = errors.New("run: the process table cannot be read here")
 var procTable = readProcs
 
 // newProcTree starts tracking the tree of root, a child already started and
-// not yet reaped (so it is in the table, as a zombie at worst).
-func newProcTree(root int) *procTree {
-	t := &procTree{root: root, rootStart: -1, members: map[int]int64{}, stop: make(chan struct{}), read: procTable}
+// not yet reaped (so it is in the table, as a zombie at worst). joined may be
+// nil.
+func newProcTree(root int, joined func(pid int)) *procTree {
+	t := &procTree{root: root, rootStart: -1, members: map[int]int64{}, stop: make(chan struct{}), read: procTable, joined: joined}
 	// No session ids yet: only the child's start time is wanted.
 	if ps, err := t.read(math.MaxInt64); err == nil {
 		for _, p := range ps {
@@ -143,6 +147,9 @@ func (t *procTree) update(ps []proc) {
 			if (rootAlive && p.ppid == t.root) || parentIn || (session && p.sid == t.root) {
 				t.members[p.pid] = p.start
 				changed = true
+				if t.joined != nil && p.sid != t.root {
+					t.joined(p.pid)
+				}
 			}
 		}
 	}

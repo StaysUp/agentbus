@@ -18,6 +18,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -410,35 +411,30 @@ func (e *outcomeEnv) up(t *testing.T) (down func()) {
 	return down
 }
 
-// ended waits up to 10 seconds for job id to end, and answers it.
+// ended waits for job id to end, and answers it.
 func (e *outcomeEnv) ended(t *testing.T, id string) queue.Job {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		j, err := e.q.Get(queue.DefaultTeam, id)
-		if err == nil && j.Ended != nil {
-			return j
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("job %s did not end", id)
-		}
-	}
+	var j queue.Job
+	testwait.Until(t, "job "+id+" to end", func() bool {
+		var err error
+		j, err = e.q.Get(queue.DefaultTeam, id)
+		return err == nil && j.Ended != nil
+	})
+	return j
 }
 
-// turnEnded waits up to 10 seconds for the record to hold turn job j's
+// turnEnded waits for the record to hold turn job j's
 // turn.ended, the finisher's last write for it. A turn.ended names no
 // session, so it is read by its turn alone.
 func (e *outcomeEnv) turnEnded(t *testing.T, j queue.Job) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if _, ok, err := e.st.EventByID("", j.Turn, endedID(j.ID)); err != nil {
+	testwait.Until(t, "the record to hold turn.ended for job "+j.ID, func() bool {
+		_, ok, err := e.st.EventByID("", j.Turn, endedID(j.ID))
+		if err != nil {
 			t.Fatal(err)
-		} else if ok {
-			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the record holds no turn.ended for job %s", j.ID)
-		}
-	}
+		return ok
+	})
 }
 
 func turnChanges(to string) *workspace.Changes {
@@ -736,19 +732,20 @@ func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
 	}
 }
 
-// waitEnded waits, up to five seconds, for the finisher to end job id, and
-// answers it as it then is.
+// waitEnded waits for the finisher to end job id, and answers it as it then
+// is.
 func waitEnded(t *testing.T, q *queue.Queue, id string) queue.Job {
 	t.Helper()
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		j, err := q.Get(queue.DefaultTeam, id)
+	var j queue.Job
+	testwait.Until(t, "the finisher to end job "+id, func() bool {
+		var err error
+		j, err = q.Get(queue.DefaultTeam, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.Ended != nil || time.Now().After(deadline) {
-			return j
-		}
-	}
+		return j.Ended != nil
+	})
+	return j
 }
 
 // A workspace of two typed folders whose runner answered one reference is

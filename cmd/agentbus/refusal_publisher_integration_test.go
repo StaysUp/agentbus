@@ -12,6 +12,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // Start real control from a queue with an unpublished terminal refusal. No
@@ -93,15 +94,8 @@ func TestXProcSavedRefusalPublisherStartsAndStops(t *testing.T) {
 		}
 		exited := make(chan error, 1)
 		go func() { exited <- cmd.Wait() }()
-		select {
-		case err := <-exited:
-			if err != nil {
-				t.Fatal("control did not stop cleanly")
-			}
-		case <-time.After(5 * time.Second):
-			_ = cmd.Process.Kill()
-			<-exited
-			t.Fatal("control did not join its workers on stop")
+		if err := testwait.Recv(t, "control joins its workers on stop", exited); err != nil {
+			t.Fatal("control did not stop cleanly")
 		}
 	}
 	// Shutdown must have acknowledged the append before closing its queue.

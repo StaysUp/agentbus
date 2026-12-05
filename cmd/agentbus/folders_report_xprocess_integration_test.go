@@ -57,7 +57,7 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 		t.Fatalf("POST /api/v0/folders: %d %s", code, b)
 	}
 	machine := c.Machine
-	waitForN(t, "the folder check ends", 30*time.Second, func() bool {
+	waitFor(t, "the folder check ends", func() bool {
 		code, b := x.get("/api/v0/folder-checks/" + c.Job)
 		return code == 200 && json.Unmarshal(b, &c) == nil && c.State != "checking"
 	})
@@ -73,7 +73,7 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 		ReportedAt                 *time.Time `json:"reported_at"`
 	}
 	var got row
-	waitForN(t, "the machine's report lists the folder", 45*time.Second, func() bool {
+	waitFor(t, "the machine's report lists the folder", func() bool {
 		code, b := x.get("/api/v0/folders")
 		var list struct{ Folders []row }
 		if code != 200 || json.Unmarshal(b, &list) != nil {
@@ -113,7 +113,7 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 		Workspace, Machine, Folder string
 		FolderRef                  string `json:"folder_ref"`
 	}
-	waitForN(t, "the workspace is made", 30*time.Second, func() bool {
+	waitFor(t, "the workspace is made", func() bool {
 		code, b = x.post("/api/v0/workspaces", map[string]any{"folder": other, "idempotency_key": key})
 		return code == 201 && json.Unmarshal(b, &ws) == nil
 	})

@@ -9,8 +9,11 @@ package gateway
 // matched alone: inside pipelines, && and ||, subshells, $(…), backquotes,
 // here-documents and here-strings fed to a shell, and sh -c scripts.
 //
-// It reads text only. A command built at run time, or run from a script
-// written earlier, is not seen.
+// It decides only what it reads exactly (cmdwords.go). A word known only at
+// run time, a wrapper's option it does not know, a script built at run time
+// or a line it cannot parse is never allowed: it is held, or refused when a
+// forbid entry could be it. A command run from a script written earlier is
+// not seen.
 
 import (
 	"path"
@@ -55,8 +58,8 @@ func (r Rules) guards() bool {
 // when the unlisted default drove it (a command on no list).
 func classify(r Rules, line string) (Decision, string) {
 	dec, rule := Allow, ""
-	eachCommand(line, 0, func(words []string, soft bool) bool {
-		d, ru := decideWords(r, words, soft)
+	eachCommand(line, 0, func(c command, soft bool) bool {
+		d, ru := decideCommand(r, c, soft)
 		if d > dec {
 			dec, rule = d, ru
 		}
@@ -72,19 +75,30 @@ func classify(r Rules, line string) (Decision, string) {
 // /api/v0/commands) is decided by it, by the same rules.
 func DecideCommand(r Rules, line string) (Decision, string) { return classify(r, line) }
 
-// decideWords decides one simple command by its words: forbid wins, then ask,
-// then allow. A command on no list takes the unlisted default, unless soft — a
-// wrapper (env, sudo, sh -c) whose inner command is decided on its own and
-// governs — in which case it is let through so an allowed inner keeps its
-// decision (env FOO=1 git fetch runs when git fetch is allowed).
-func decideWords(r Rules, words []string, soft bool) (Decision, string) {
-	if rule, ok := matchAny(r.Forbid, words); ok {
+// decideCommand decides one simple command: forbid wins, then ask, then
+// allow. A probe, what an unknown program may run, is decided by forbid and
+// ask only. A forbid or ask entry the command could be refuses or holds it. A
+// command whose name is not read exactly is never allowed: it takes the
+// unlisted default, and at least a hold. Only an allow entry the command
+// matches exactly allows it. A command on no list takes the unlisted default,
+// unless soft — a wrapper (env, sudo, sh -c) whose inner command is decided
+// on its own and governs — in which case it is let through so an allowed
+// inner keeps its decision (env FOO=1 git fetch runs when git fetch is
+// allowed).
+func decideCommand(r Rules, c command, soft bool) (Decision, string) {
+	if rule, ok := firstMatch(r.Forbid, c, couldMatch); ok {
 		return Refuse, rule
 	}
-	if rule, ok := matchAny(r.Ask, words); ok {
+	if rule, ok := firstMatch(r.Ask, c, couldMatch); ok {
 		return Ask, rule
 	}
-	if _, ok := matchAny(r.Allow, words); ok {
+	if c.probe {
+		return Allow, "" // a probe only refuses or holds
+	}
+	if !c.nameExact() {
+		return max(Ask, r.Unlisted), ""
+	}
+	if _, ok := firstMatch(r.Allow, c, exactMatch); ok {
 		return Allow, ""
 	}
 	if soft {
@@ -93,25 +107,15 @@ func decideWords(r Rules, words []string, soft bool) (Decision, string) {
 	return r.Unlisted, ""
 }
 
-// matchAny returns the first rule whose words the command's words start with.
-func matchAny(rules, words []string) (string, bool) {
-	for _, r := range rules {
-		if matchWords(strings.Fields(r), words) {
-			return r, true
-		}
-	}
-	return "", false
-}
-
 // forbidden returns the first entry of rules that one of line's simple
-// commands matches, and whether one did.
+// commands could be, and whether one could.
 func forbidden(rules []string, line string) (string, bool) {
 	if len(rules) == 0 {
 		return "", false
 	}
 	rule, found := "", false
-	eachCommand(line, 0, func(words []string, _ bool) bool {
-		if r, ok := matchAny(rules, words); ok {
+	eachCommand(line, 0, func(c command, _ bool) bool {
+		if r, ok := firstMatch(rules, c, couldMatch); ok {
 			rule, found = r, true
 			return false
 		}
@@ -123,57 +127,82 @@ func forbidden(rules []string, line string) (string, bool) {
 // maxNesting bounds sh -c inside sh -c.
 const maxNesting = 4
 
-// nonLiteral stands for a word part only known at run time, such as $DIR. It
-// matches no rule word.
-const nonLiteral = "\x00"
-
 func parse(line string) (*syntax.File, error) {
 	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(line), "")
 }
 
-// eachCommand calls fn for every decidable simple command in line: the command
-// itself, the inner command of each wrapper (sudo, env, nohup, …), and the
-// commands of every sh -c / eval script. soft marks a wrapper stage whose inner
-// command follows and governs: its own unlisted default is let through so that
-// env FOO=1 git fetch keeps git fetch's decision, while the wrapper is still
-// checked against forbid and ask (so "env" or "sudo" can be forbidden). A VAR=
-// assignment is stripped, never decided. fn returns false to stop the walk.
-// depth bounds sh -c inside sh -c.
-func eachCommand(line string, depth int, fn func(words []string, soft bool) bool) {
-	walkCommands(line, depth, fn, nil)
+// eachCommand calls fn for every simple command in line: the command itself,
+// the inner command of each wrapper (sudo, env, nohup, …), the commands of
+// every sh -c / eval script, and the probes of what an unknown program may run
+// (walker.call). soft marks a wrapper stage whose inner command follows and
+// governs: its own unlisted default is let through so that env FOO=1 git
+// fetch keeps git fetch's decision, while the wrapper is still checked
+// against forbid and ask (so "env" or "sudo" can be forbidden). What cannot be
+// read is unknownCommand. fn returns false to stop the walk. depth bounds sh
+// -c inside sh -c.
+func eachCommand(line string, depth int, fn func(c command, soft bool) bool) {
+	w := &walker{fn: fn}
+	w.line(line, depth, false)
 }
 
 // parsedThrough says whether the parser read line and every script it hands
-// to a shell, at every depth: no word of it came from eachToken's fallback.
-// Only such a line suggests rules; a fallback's runs of words are not
-// commands a person chose (2026-11-24: bash -c "echo hi; import sys'"
-// parsed outside, and its inner script suggested "hi import" and "sys").
+// to a shell, at every depth. Only such a line suggests rules (2026-11-24:
+// bash -c "echo hi; import sys'" parsed outside, and its inner script, cut
+// into runs of words, suggested "hi import" and "sys").
 func parsedThrough(line string) bool {
 	ok := true
-	walkCommands(line, 0, func([]string, bool) bool { return ok }, func() { ok = false })
+	w := &walker{fn: func(command, bool) bool { return ok }, unparsed: func() { ok = false }}
+	w.line(line, 0, false)
 	return ok
 }
 
-// walkCommands is eachCommand; unparsed, when set, is called for each line
-// or inner script the parser cannot read, before its fallback runs.
-func walkCommands(line string, depth int, fn func(words []string, soft bool) bool, unparsed func()) {
+// walker walks the simple commands of a line and calls fn for each.
+type walker struct {
+	fn func(c command, soft bool) bool
+	// unparsed, when set, is called for each line or script a shell runs
+	// that the parser cannot read.
+	unparsed func()
+	stopped  bool
+	count    int // commands emitted so far
+}
+
+// emit calls fn with c, a probe when probe is set. It returns false once fn
+// has asked to stop.
+func (w *walker) emit(c command, soft, probe bool) bool {
+	if w.stopped {
+		return false
+	}
+	w.count++
+	c.probe = c.probe || probe
+	if !w.fn(c, soft) {
+		w.stopped = true
+	}
+	return !w.stopped
+}
+
+// line walks a command line, or a script a command hands to a shell.
+func (w *walker) line(line string, depth int, probe bool) bool {
 	if depth > maxNesting {
-		return
+		if w.unparsed != nil {
+			w.unparsed()
+		}
+		return w.emit(unknownCommand, false, probe)
 	}
 	f, err := parse(line)
 	if err != nil {
-		if unparsed != nil {
-			unparsed()
+		if w.unparsed != nil {
+			w.unparsed()
 		}
-		// A line the parser cannot read: the shell may still run part of it,
-		// so err toward refusing. Every run of words is decided (soft false),
-		// so an unlisted word anywhere holds or refuses the line.
-		eachToken(line, func(w []string) bool { return fn(w, false) })
-		return
+		// A line the parser cannot read is not read: the shell may still run
+		// some of it, so it could be any command.
+		return w.emit(unknownCommand, false, probe)
 	}
-	stop := false
+	return w.file(f, depth, probe)
+}
+
+func (w *walker) file(f *syntax.File, depth int, probe bool) bool {
 	syntax.Walk(f, func(n syntax.Node) bool {
-		if stop {
+		if w.stopped {
 			return false
 		}
 		st, ok := n.(*syntax.Stmt)
@@ -184,176 +213,446 @@ func walkCommands(line string, depth int, fn func(words []string, soft bool) boo
 		if !ok {
 			return true
 		}
-		if !eachCall(st, call, depth, fn, unparsed) {
-			stop = true
-		}
-		return !stop
+		w.call(st, readWords(call.Args), readAssigns(call.Assigns), depth, probe, nil)
+		return !w.stopped
 	})
+	return !w.stopped
 }
 
-// eachCall decides one simple command and the scripts it hands to a shell.
-// Returns false when fn asked to stop.
-func eachCall(st *syntax.Stmt, call *syntax.CallExpr, depth int, fn func(words []string, soft bool) bool, unparsed func()) bool {
-	words := make([]string, 0, len(call.Args))
-	for _, w := range call.Args {
-		words = append(words, wordText(w))
-	}
-	// A simple command reads as: leading VAR= assignments, then wrapper commands
-	// (sudo, env, nohup, …) each running the next, then one final command with
-	// its arguments. The one rule that governs the decision: a wrapper is soft —
-	// transparent to the unlisted default, with the command it runs governing —
-	// ONLY when a real command actually follows it; a wrapper with nothing but
-	// assignments after it (env FOO=1, sudo on its own) runs as itself and takes
-	// the full decision (soft false). So an unlisted command can never slip
-	// through as a bare wrapper. forbid and ask still match any wrapper. A VAR=
-	// assignment runs no program and is never decided. maxPrefixes bounds a
-	// pathological wrapper stack; past it the remainder is decided, never dropped.
-	for len(words) > 0 && isAssignment(words[0]) {
-		words = words[1:]
-	}
-	for i := 0; len(words) > 0 && i < maxPrefixes; i++ {
-		if _, isPrefix := prefixCommands[path.Base(words[0])]; !isPrefix {
-			break // words[0] is the final command
+// readAssigns reads the VAR=value words before a command, as NAME=value.
+func readAssigns(as []*syntax.Assign) []word {
+	var out []word
+	for _, a := range as {
+		if a.Name == nil {
+			continue
 		}
-		next, ok, doubt := skipPrefix(words)
-		// A word the wrapper should read one way and does not (timeout's
-		// duration that reads as no duration): the line is not the shape we
-		// know, so each run of words from that word on is decided in full as
-		// well, and a command it hides is still found.
-		for i := range doubt {
-			if !fn(doubt[i:], false) {
-				return false
-			}
-		}
-		for ok && len(next) > 0 && isAssignment(next[0]) {
-			next = next[1:] // assignments the wrapper sets for its inner command
-		}
-		if !ok || len(next) == 0 {
-			// No command follows the wrapper: it runs as itself, decided in full.
-			return fn(words, false)
-		}
-		if !fn(words, true) {
-			return false
-		}
-		words = next
-	}
-	if len(words) == 0 {
-		return true // only assignments: no program runs
-	}
-	// The final command: a plain command, or a shell or eval that runs a script.
-	// Decide its scripts' commands first; the stage is soft (its own unlisted
-	// default waived) only when a script contributed a command that governs —
-	// never for a plain command, or a shell whose script is built at run time
-	// and reads as nothing.
-	emitted := 0
-	for _, s := range innerScripts(st, words) {
-		stop := false
-		walkCommands(s, depth+1, func(w []string, soft bool) bool {
-			emitted++
-			if !fn(w, soft) {
-				stop = true
-			}
-			return !stop
-		}, unparsed)
-		if stop {
-			return false
-		}
-	}
-	// find runs the command after each -exec, -execdir, -ok or -okdir, up to
-	// the ; or + that ends it: decided as a command of its own, as a script's
-	// are.
-	for _, w := range findExecs(words) {
-		emitted++
-		if !fn(w, false) {
-			return false
-		}
-	}
-	return fn(words, emitted > 0)
-}
-
-// findExecs are the commands a find runs: the words after each -exec,
-// -execdir, -ok or -okdir, up to the ; or + that ends them. Empty for any
-// other command.
-func findExecs(words []string) [][]string {
-	if path.Base(words[0]) != "find" {
-		return nil
-	}
-	var out [][]string
-	for i := 1; i < len(words); i++ {
-		switch words[i] {
-		case "-exec", "-execdir", "-ok", "-okdir":
-			j := i + 1
-			for j < len(words) && words[j] != ";" && words[j] != "+" {
-				j++
-			}
-			if j > i+1 {
-				out = append(out, words[i+1:j])
-			}
-			i = j
+		switch {
+		case a.Value != nil:
+			v := readWord(a.Value)
+			out = append(out, word{text: a.Name.Value + "=" + v.text, kind: v.kind, slash: v.slash})
+		case a.Array != nil:
+			out = append(out, word{text: a.Name.Value + "=" + nonLiteral, kind: anyWords, slash: true})
+		default:
+			out = append(out, word{text: a.Name.Value + "="})
 		}
 	}
 	return out
 }
 
-// maxPrefixes bounds how many wrappers (sudo, env, VAR=) are stripped from the
-// front of one command before its final command is decided as it stands.
-const maxPrefixes = 256
+// maxScan bounds the words of one unknown program that are read as what it
+// may run; past it, it may run any command.
+const maxScan = 1024
 
-// innerScripts are the readable scripts a shell or eval command runs: sh -c's
-// script, a shell's here-document or here-string, or eval's arguments. Empty
-// for a plain command, or a shell with no script to read.
-func innerScripts(st *syntax.Stmt, words []string) []string {
-	var scripts []string
-	switch {
-	case isShell(words[0]):
-		if script, ok := shellScript(words); ok {
-			scripts = append(scripts, script)
-		} else {
-			for _, rd := range st.Redirs {
-				switch {
-				case (rd.Op == syntax.Hdoc || rd.Op == syntax.DashHdoc) && rd.Hdoc != nil:
-					scripts = append(scripts, wordText(rd.Hdoc))
-				case rd.Op == syntax.WordHdoc && rd.Word != nil:
-					scripts = append(scripts, wordText(rd.Word))
-				}
+// call decides one simple command and the commands it runs. st, when not nil,
+// is its statement, whose here-documents a shell reads. env are the NAME=value
+// words set for it. probe marks every command it emits a probe. covered, when
+// not nil, is the words of an unknown program whose runs of words are being
+// probed: a command that is one of them is not probed again. Returns false
+// when fn asked to stop.
+func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool, covered []word) bool {
+	// A simple command reads as: wrapper commands (sudo, env, nohup, …) each
+	// running the next, then one final command with its arguments. The one
+	// rule that governs the decision: a wrapper is soft — transparent to the
+	// unlisted default, with the command it runs governing — ONLY when a real
+	// command actually follows it; a wrapper with nothing but assignments
+	// after it (env FOO=1, sudo on its own) runs as itself and takes the full
+	// decision (soft false). So an unlisted command can never slip through as
+	// a bare wrapper. forbid and ask still match any wrapper. A wrapper whose
+	// options are not all read runs a command that is not known. maxPrefixes
+	// bounds a pathological wrapper stack; past it the rest is not read.
+	for i := 0; len(words) > 0; i++ {
+		name, exact := words[0].base()
+		sp, isWrapper := wrappers[name]
+		if !exact || !isWrapper {
+			break // words[0] is the final command
+		}
+		if i == maxPrefixes {
+			return w.emit(unknownCommand, false, probe)
+		}
+		next, set, known := unwrap(name, sp, words[1:])
+		if words[0].kind != exactWord && words[0].kind != oneWord {
+			known = false // a glob may be more words: its next names are the inner words
+		}
+		if known && len(next) == 0 {
+			// No command follows the wrapper: it runs as itself, decided in full.
+			return w.emit(command{words: words}, false, probe)
+		}
+		if !w.emit(command{words: words}, true, probe) {
+			return false
+		}
+		if !known {
+			return w.emit(unknownCommand, false, probe)
+		}
+		env = append(env[:len(env):len(env)], set...)
+		words = next
+	}
+	if len(words) == 0 {
+		return true
+	}
+	// The final command: a plain command, or a shell or eval that runs a script.
+	// Decide its scripts' commands first; the stage is soft (its own unlisted
+	// default waived) only when a script contributed a command that governs —
+	// never for a plain command.
+	before := w.count
+	scripts, known := innerScripts(st, words)
+	if !known && !w.emit(unknownCommand, false, probe) {
+		return false
+	}
+	for _, s := range scripts {
+		if !w.line(s, depth+1, probe) {
+			return false
+		}
+	}
+	// find runs the command after each -exec, -execdir, -ok or -okdir, up to
+	// the ; or + that ends it: decided as a command of its own, wrappers and
+	// all.
+	execs, known := findExecs(words)
+	if !known && !w.emit(unknownCommand, false, probe) {
+		return false
+	}
+	for _, x := range execs {
+		if depth >= maxNesting { // find -exec find -exec …: past the bound, not read
+			if !w.emit(unknownCommand, false, probe) {
+				return false
+			}
+			continue
+		}
+		if !w.call(nil, x, nil, depth+1, probe, nil) {
+			return false
+		}
+	}
+	soft := w.count > before
+	opaque, ok := w.scan(words, env, depth, covered)
+	if !ok {
+		return false
+	}
+	return w.emit(command{words: words, opaque: opaque}, soft, probe)
+}
+
+// scan probes what a program may run that the guard does not read exactly:
+// the rule that makes every unknown program safe to meet. A program not known
+// to run nothing of its arguments (inertPrograms) may run any of them: as a
+// command, from any word on (stdbuf -oL git push, setsid, taskset -c 0,
+// flock FILE, watch, a program never heard of), or as a shell line (su -c,
+// script -c, flock -c, ssh HOST, fish -c). So each run of its words that
+// starts with a word read exactly, each argument that parses as shell, and
+// each value set for it in its environment, are decided as probes: a forbid
+// or ask entry they could be refuses or holds the line, and nothing else
+// about them counts. A probe never allows. For git, the words from its
+// subcommand on are probed, and its configuration is read (readGit). opaque
+// says the program's own words are not what it runs (git -c core.pager=…).
+// ok is false when fn asked to stop.
+func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok bool) {
+	name, exact := words[0].base()
+	if exact && (inertPrograms[name] || name == "find") {
+		return false, true
+	}
+	from, data := 1, map[int]bool(nil)
+	var values []word // values the program may run as a shell line
+	if exact && name == "git" {
+		g := readGit(words, env)
+		opaque, from, data, values = g.opaque, g.from, g.data, g.values
+		env = nil // read by readGit
+	}
+	for _, e := range env {
+		_, v, _ := strings.Cut(e.text, "=")
+		values = append(values, word{text: v, kind: e.kind, slash: e.slash})
+	}
+	for _, v := range values {
+		if v.kind != exactWord {
+			if exact && name == "git" && !w.emit(unknownCommand, false, true) {
+				return opaque, false
+			}
+			continue
+		}
+		if !w.probeText(v.text, depth) {
+			return opaque, false
+		}
+	}
+	if isTail(words, covered) {
+		return opaque, true // its runs of words are probed already
+	}
+	if len(words) > maxScan {
+		return opaque, w.emit(unknownCommand, false, true)
+	}
+	for k := from; k < len(words); k++ {
+		x := words[k]
+		if data[k] || x.kind != exactWord {
+			continue
+		}
+		if !w.probeText(x.text, depth) {
+			return opaque, false
+		}
+		if !w.call(nil, words[k:], nil, depth+1, true, words) {
+			return opaque, false
+		}
+	}
+	return opaque, true
+}
+
+// probeText decides the commands of s, an argument or a value a program may
+// hand to a shell, as probes. A text that is one word is a command name
+// only, which the runs of words already cover; a text the parser cannot read
+// is no shell line, so no shell would run it.
+func (w *walker) probeText(s string, depth int) bool {
+	s = strings.TrimPrefix(s, "!") // a git alias's shell line
+	if !strings.ContainsAny(s, " \t\n;&|") {
+		return true
+	}
+	f, err := parse(s)
+	if err != nil {
+		return true
+	}
+	if depth >= maxNesting {
+		return w.emit(unknownCommand, false, true)
+	}
+	return w.file(f, depth+1, true)
+}
+
+// isTail says whether words are the end of covered, the same words.
+func isTail(words, covered []word) bool {
+	n := len(words)
+	return n > 0 && n <= len(covered) && &words[0] == &covered[len(covered)-n]
+}
+
+// dropAssignments drops the NAME=value words at the front of words, which
+// env and sudo set for the command they run, and returns them as set. Either
+// takes any word with an = for one, a NAME of any shape (env a-b=1). known is
+// false when a word may be one and may not (an = known only at run time), or
+// may be more words than one: then where the command starts is not known.
+func dropAssignments(words []word) (rest, set []word, known bool) {
+	for len(words) > 0 {
+		w := words[0]
+		name, _, ok := strings.Cut(w.text, "=")
+		if w.kind == anyWords || (!ok && strings.Contains(w.text, nonLiteral)) {
+			return nil, nil, false
+		}
+		if !ok {
+			return words, set, true
+		}
+		if w.kind == globWord || strings.Contains(name, nonLiteral) {
+			return nil, nil, false
+		}
+		set = append(set, w)
+		words = words[1:]
+	}
+	return words, set, true
+}
+
+// maxSplits bounds env -S inside env -S.
+const maxSplits = 8
+
+// unwrap is the command a wrapper runs: its words after the wrapper's
+// options, and after the assignments env and sudo take, with what the wrapper
+// fills in at run time unknown, and the NAME=value words env and sudo set.
+// known is false when an option or an assignment is not read exactly.
+func unwrap(name string, sp wrapper, words []word) (inner, set []word, known bool) {
+	type fill struct {
+		s    string
+		kind wordKind
+	}
+	var fills []fill
+	ok := true
+	seen := func(n, v string, has bool) {
+		k, isFill := sp.fills[n]
+		if !isFill {
+			return
+		}
+		if !has {
+			v = "{}"
+		}
+		if v == "" || strings.Contains(v, nonLiteral) {
+			ok = false // a replace string not known: any word may hold it
+		}
+		fills = append(fills, fill{v, k})
+	}
+	rest := words
+	for n := 0; ; n++ {
+		var split []word
+		var known bool
+		rest, split, known = readOptions(sp, rest, seen)
+		if !known || !ok {
+			return nil, nil, false
+		}
+		if split == nil {
+			break
+		}
+		// GNU env reads options again from the words -S made.
+		if n == maxSplits {
+			return nil, nil, false
+		}
+		rest = append(split, rest...)
+	}
+	for n := 0; n < sp.positional && len(rest) > 0; n++ {
+		w := rest[0]
+		if !valueWord(w) {
+			return nil, nil, false
+		}
+		if sp.numericPositional {
+			if w.kind != exactWord {
+				return nil, nil, false // a number or the command: not known
+			}
+			if strings.Trim(w.text, "0123456789") != "" || w.text == "" {
+				break // no priority: this word is the command
 			}
 		}
-	case path.Base(words[0]) == "eval":
-		if s := strings.Join(words[1:], " "); strings.TrimSpace(s) != "" {
+		rest = rest[1:]
+	}
+	if name == "timeout" && len(rest) > 0 {
+		// timeout takes its duration before the command it runs. uutils
+		// timeout, /usr/bin/timeout on Ubuntu, also reads options after the
+		// duration.
+		d := rest[0]
+		if d.kind != oneWord && !(d.kind == exactWord && isDuration(d.text)) {
+			return nil, nil, false
+		}
+		var split []word
+		var known bool
+		rest, split, known = readOptions(sp, rest[1:], nil)
+		if !known || split != nil {
+			return nil, nil, false
+		}
+	}
+	if sp.assigns {
+		var known bool
+		if rest, set, known = dropAssignments(rest); !known {
+			return nil, nil, false
+		}
+	}
+	if len(rest) == 0 {
+		return rest, set, true
+	}
+	// xargs appends what it reads unless a replace string takes it, and a
+	// later option can undo that (-n after -I in GNU xargs): the words are
+	// taken as appended either way, which only reads less as exact.
+	if sp.appends {
+		rest = append(rest[:len(rest):len(rest)], word{text: nonLiteral, kind: anyWords, slash: true})
+	}
+	if len(fills) == 0 {
+		return rest, set, true
+	}
+	out := make([]word, len(rest))
+	for i, w := range rest {
+		for _, f := range fills {
+			if !strings.Contains(w.text, f.s) {
+				continue
+			}
+			if f.kind == anyWords {
+				w = word{text: nonLiteral, kind: anyWords, slash: true}
+			} else {
+				w = word{text: strings.ReplaceAll(w.text, f.s, nonLiteral), kind: max(w.kind, oneWord), slash: true}
+			}
+		}
+		out[i] = w
+	}
+	return out, set, true
+}
+
+// findExecs are the commands a find runs: the words after each -exec,
+// -execdir, -ok or -okdir, up to the ; that ends them, or the + right after
+// a {}. Empty for any other command. find puts a path where {} stands, inside
+// a word too, so a word with {} is known only at run time: sh -c 'echo {}'
+// runs a script no one has read. known is false when a word that is not read
+// exactly could be one of those actions, or could end one: then which words
+// are the commands is not known.
+func findExecs(words []word) (execs [][]word, known bool) {
+	if b, ok := words[0].base(); !ok || b != "find" {
+		return nil, true
+	}
+	for i := 1; i < len(words); i++ {
+		w := words[i]
+		if w.kind != exactWord {
+			if w.kind == anyWords || wildMatch(w.text, "-exec") || wildMatch(w.text, "-execdir") ||
+				wildMatch(w.text, "-ok") || wildMatch(w.text, "-okdir") {
+				return nil, false
+			}
+			continue
+		}
+		switch w.text {
+		case "-exec", "-execdir", "-ok", "-okdir":
+			j := i + 1
+			for ; j < len(words); j++ {
+				t := words[j]
+				if t.kind != exactWord && (t.kind == anyWords || wildMatch(t.text, ";") || wildMatch(t.text, "+")) {
+					return nil, false
+				}
+				if t.kind == exactWord && (t.text == ";" || (t.text == "+" && words[j-1].text == "{}")) {
+					break
+				}
+			}
+			batch := j < len(words) && words[j].text == "+"
+			if j > i+1 {
+				var exec []word
+				for _, t := range words[i+1 : j] {
+					if batch && t.text == "{}" {
+						t = word{text: nonLiteral, kind: anyWords, slash: true} // many paths at once
+					} else if strings.Contains(t.text, "{}") {
+						t = word{text: strings.ReplaceAll(t.text, "{}", nonLiteral), kind: max(t.kind, oneWord), slash: true}
+					}
+					exec = append(exec, t)
+				}
+				execs = append(execs, exec)
+			}
+			i = j
+		}
+	}
+	return execs, true
+}
+
+// maxPrefixes bounds how many wrappers (sudo, env, VAR=) are read from the
+// front of one command; past it the command is not known.
+const maxPrefixes = 256
+
+// innerScripts are the scripts a shell or eval command runs: sh -c's script,
+// a shell's here-document or here-string, or eval's arguments. Empty for a
+// plain command, or a shell with no script to read. known is false when a
+// script, or a word that says where it is, is known only at run time.
+func innerScripts(st *syntax.Stmt, words []word) (scripts []string, known bool) {
+	name, _ := words[0].base()
+	switch {
+	case isShell(name):
+		// A shell's here-document is read as commands even when a script
+		// file is named, where it is the file's data: the guard reads more
+		// than runs, never less (bash - <<< and bash -s read it as commands).
+		script, found, known := shellScript(words)
+		if !known {
+			return nil, false
+		}
+		if found {
+			return []string{script}, true
+		}
+		if st == nil {
+			return nil, true
+		}
+		for _, rd := range st.Redirs {
+			var w *syntax.Word
+			switch {
+			case (rd.Op == syntax.Hdoc || rd.Op == syntax.DashHdoc) && rd.Hdoc != nil:
+				w = rd.Hdoc
+			case rd.Op == syntax.WordHdoc && rd.Word != nil:
+				w = rd.Word
+			default:
+				continue
+			}
+			s, ok := literalText(w)
+			if !ok {
+				return nil, false
+			}
+			scripts = append(scripts, s)
+		}
+	case name == "eval":
+		var parts []string
+		for _, w := range words[1:] {
+			if w.kind != exactWord {
+				return nil, false
+			}
+			parts = append(parts, w.text)
+		}
+		if s := strings.Join(parts, " "); strings.TrimSpace(s) != "" {
 			scripts = append(scripts, s)
 		}
 	}
-	return scripts
-}
-
-// wordText is a word's value when it is literal. A part known only at run
-// time ($VAR, $(…)) becomes nonLiteral. The commands inside $(…) are
-// matched on their own, as the walk reaches them.
-func wordText(w *syntax.Word) string {
-	var b strings.Builder
-	for _, p := range w.Parts {
-		switch x := p.(type) {
-		case *syntax.Lit:
-			b.WriteString(unescape(x.Value, ""))
-		case *syntax.SglQuoted:
-			if x.Dollar {
-				b.WriteString(decodeEscapes(x.Value))
-			} else {
-				b.WriteString(x.Value)
-			}
-		case *syntax.DblQuoted:
-			for _, q := range x.Parts {
-				if l, ok := q.(*syntax.Lit); ok {
-					b.WriteString(unescape(l.Value, "$`\"\\\n"))
-				} else {
-					b.WriteString(nonLiteral)
-				}
-			}
-		default:
-			b.WriteString(nonLiteral)
-		}
-	}
-	return b.String()
+	return scripts, true
 }
 
 // unescape removes the shell's backslashes from a literal: before any
@@ -377,171 +676,17 @@ func unescape(s, only string) string {
 	return b.String()
 }
 
-// decodeEscapes reads the backslash escapes of a $'…' string.
-func decodeEscapes(s string) string {
-	v, _, ok := jsString("'"+strings.ReplaceAll(s, "'", "\\'")+"'", 0)
-	if !ok {
-		return s
-	}
-	return v
-}
-
-// eachToken is the fallback for a line that does not parse: the line cut at
-// white space, quotes and shell operators, and every run of words handed to
-// fn, so any run that reads as a command is decided.
-func eachToken(line string, fn func(words []string) bool) {
-	toks := strings.FieldsFunc(line, func(r rune) bool {
-		return strings.ContainsRune(" \t\r\n;&|()<>`\"'$\\{}", r)
-	})
-	for i := range toks {
-		if !fn(toks[i:]) {
-			return
-		}
-	}
-}
-
-// splitWords is a command line's first simple command as words.
-func splitWords(line string) []string {
-	f, err := parse(line)
-	if err != nil {
-		return strings.Fields(line)
-	}
-	var out []string
-	syntax.Walk(f, func(n syntax.Node) bool {
-		if c, ok := n.(*syntax.CallExpr); ok && out == nil {
-			for _, w := range c.Args {
-				out = append(out, wordText(w))
-			}
-			return false
-		}
-		return out == nil
-	})
-	return out
-}
-
-// prefixCommands run the command after them: "sudo git push" is a push. Each
-// lists its options that take the next word as their value.
-var prefixCommands = map[string]map[string]bool{
-	"sudo": {"-u": true, "-g": true, "-C": true, "-D": true, "-h": true, "-p": true, "-r": true,
-		"-t": true, "-U": true, "-T": true, "-R": true, "--user": true, "--group": true,
-		"--chdir": true, "--prompt": true, "--role": true, "--type": true, "--other-user": true,
-		"--host": true, "--close-from": true, "--command-timeout": true, "--chroot": true},
-	"env":     {"-u": true, "-C": true, "-S": true, "--unset": true, "--chdir": true, "--split-string": true},
-	"command": {},
-	"builtin": {},
-	"exec":    {"-a": true},
-	"nohup":   {},
-	"time":    {"-f": true, "-o": true},
-	"nice":    {"-n": true, "--adjustment": true},
-	"timeout": {"-s": true, "-k": true, "--signal": true, "--kill-after": true},
-	"xargs": {"-I": true, "-n": true, "-L": true, "-P": true, "-d": true, "-E": true, "-s": true,
-		"-a": true, "--max-args": true, "--max-procs": true, "--delimiter": true, "--arg-file": true},
-}
-
-// skipPrefix drops one leading VAR=value word, or one command that runs the
-// next one, with its options and their values. ok is false when words start
-// with neither. doubt, when not nil, is the words from one the wrapper should
-// have read and could not, for the caller to decide run by run.
-func skipPrefix(words []string) (rest []string, ok bool, doubt []string) {
-	w := words[0]
-	if isAssignment(w) {
-		return words[1:], true, nil
-	}
-	base := path.Base(w)
-	opts, ok := prefixCommands[base]
-	if !ok {
-		return words, false, nil
-	}
-	words, split := skipOptions(base, opts, words[1:])
-	if split || base != "timeout" || len(words) == 0 {
-		return words, true, nil
-	}
-	// timeout takes its duration before the command it runs. uutils timeout,
-	// /usr/bin/timeout on Ubuntu, also reads options after the duration.
-	if !isDuration(words[0]) {
-		doubt = words
-	}
-	words, _ = skipOptions(base, opts, words[1:])
-	return words, true, doubt
-}
-
-// skipOptions drops the options at the front of words, with their values,
-// through one "--", as getopt reads them: a cluster of short options (-vs TERM)
-// gives the next word to its last option when that one takes a value, and a
-// long option may be shortened to any prefix that names one option (--sig).
-// split is true when env -S's value was split into the command line it
-// carries, which then starts rest.
-func skipOptions(base string, opts map[string]bool, words []string) (rest []string, split bool) {
-	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
-		o := words[0]
-		words = words[1:]
-		if o == "--" {
-			break
-		}
-		name, v, attached := readOption(o, opts)
-		// env -S "<command line>" splits its value into the command.
-		if base == "env" && (name == "-S" || name == "--split-string") {
-			if !attached && len(words) > 0 {
-				v, attached, words = words[0], true, words[1:]
-			}
-			if attached {
-				return append(splitWords(v), words...), true
-			}
-		}
-		if opts[name] && !attached && len(words) > 0 {
-			words = words[1:]
-		}
-	}
-	return words, false
-}
-
-// readOption reads one option word as getopt does, against opts, the options
-// that take a value. name is the option that ends the word: a short option
-// that takes a value ends a cluster there, and a long option is named in full
-// when the word is a prefix of exactly one of opts. value is the part of the
-// word that is that option's value (-sKILL, --signal=KILL), and attached says
-// there is one; otherwise an option that takes a value takes the next word.
-func readOption(o string, opts map[string]bool) (name, value string, attached bool) {
-	if long, ok := strings.CutPrefix(o, "--"); ok {
-		n, v, eq := strings.Cut(long, "=")
-		name = "--" + n
-		if !opts[name] {
-			match := ""
-			for k := range opts {
-				if strings.HasPrefix(k, "--") && strings.HasPrefix(k, name) {
-					if match != "" {
-						match = ""
-						break
-					}
-					match = k
-				}
-			}
-			if match != "" {
-				name = match
-			}
-		}
-		return name, v, eq
-	}
-	for i := 1; i < len(o); i++ {
-		if c := "-" + o[i:i+1]; opts[c] {
-			return c, o[i+1:], i+1 < len(o)
-		}
-	}
-	return o, "", false
-}
-
 // isDuration says whether w reads as a timeout duration: a number, with an
-// optional fraction and exponent, and an optional s, m, h or d. A word only
-// known at run time ($T) is taken as one.
+// optional fraction and exponent, and an optional s, m, h or d.
 func isDuration(w string) bool {
-	return strings.Contains(w, nonLiteral) || durationRe.MatchString(w)
+	return durationRe.MatchString(w)
 }
 
 var durationRe = regexp.MustCompile(`^\+?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?[smhd]?$`)
 
-func isShell(w string) bool {
-	switch path.Base(w) {
-	case "sh", "bash", "zsh", "dash", "ksh":
+func isShell(name string) bool {
+	switch name {
+	case "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "posh", "fish":
 		return true
 	}
 	return false
@@ -567,79 +712,51 @@ var shellOptionsWithValue = map[string]bool{"-o": true, "+o": true, "-O": true, 
 // shellScript is the script of sh -c, bash -lc, bash --norc -e -c and the
 // like: the first word after the options, when one of them holds c. A first
 // word without -c is a script file, and the words after it its arguments.
-func shellScript(words []string) (string, bool) {
+// known is false when a word it reads (an option, the script) is known only at
+// run time.
+func shellScript(words []word) (script string, found, known bool) {
 	seenC := false
 	for i := 1; i < len(words); i++ {
-		f := words[i]
+		w := words[i]
+		if w.kind != exactWord {
+			if !seenC && notOption(w) {
+				return "", false, true // a script file
+			}
+			return "", false, false
+		}
+		f := w.text
 		switch {
 		case f == "--":
 			if seenC && i+1 < len(words) {
-				return words[i+1], true
+				if words[i+1].kind != exactWord {
+					return "", false, false
+				}
+				return words[i+1].text, true, true
 			}
-			return "", false
+			return "", false, true
 		case shellOptionsWithValue[f]:
+			if i+1 < len(words) && !valueWord(words[i+1]) {
+				return "", false, false
+			}
 			i++
 		case strings.HasPrefix(f, "--"):
 		case len(f) > 1 && (f[0] == '-' || f[0] == '+'):
+			// Each o or O in a cluster takes the next word (bash -euo
+			// pipefail), wherever it sits.
 			if f[0] == '-' && strings.Contains(f, "c") {
 				seenC = true
 			}
+			for n := strings.Count(f, "o") + strings.Count(f, "O"); n > 0; n-- {
+				if i+1 < len(words) && !valueWord(words[i+1]) {
+					return "", false, false
+				}
+				i++
+			}
 		default:
-			return f, seenC
+			return f, seenC, true
 		}
 	}
-	return "", false
-}
-
-// gitOptionsWithValue are git's global options that take the next word as
-// their value when written without =.
-var gitOptionsWithValue = map[string]bool{"-C": true, "-c": true, "--git-dir": true,
-	"--work-tree": true, "--namespace": true, "--super-prefix": true, "--config-env": true}
-
-// matchWords says whether the command words start with the rule's words. The
-// first word of each matches by its base name, so /usr/bin/git is git, both
-// in a command and in a rule. For git, the global options before the
-// subcommand are skipped, so "git -C repo push" matches "git push" and
-// "git log --grep push" does not. A rule's own git options are skipped the
-// same way, so "git -C repo push" as a rule means any git push.
-func matchWords(rule, words []string) bool {
-	if len(rule) == 0 || len(words) == 0 {
-		return false
-	}
-	if len(rule) == 1 && rule[0] == "*" {
-		return true // every command
-	}
-	if strings.HasPrefix(rule[0], "tool:") || strings.HasPrefix(rule[0], "api:") {
-		return false
-	}
-	if path.Base(words[0]) != path.Base(rule[0]) {
-		return false
-	}
-	want, rest := rule[1:], words[1:]
-	if path.Base(rule[0]) == "git" {
-		want, rest = gitSubcommand(want), gitSubcommand(rest)
-	}
-	if len(rest) < len(want) {
-		return false
-	}
-	for i, r := range want {
-		if rest[i] != r {
-			return false
-		}
-	}
-	return true
-}
-
-// gitSubcommand is git's words after its global options.
-func gitSubcommand(words []string) []string {
-	for len(words) > 0 && strings.HasPrefix(words[0], "-") {
-		opt := words[0]
-		words = words[1:]
-		if gitOptionsWithValue[opt] && len(words) > 0 {
-			words = words[1:]
-		}
-	}
-	return words
+	return "", false, true
 }
 
 // execCommands reads each cmd of a codex exec script, the JavaScript its exec
@@ -661,9 +778,9 @@ func gitSubcommand(words []string) []string {
 //	  const result = await tools.exec_command({cmd});
 //
 // (2026-11-23, a live turn). Each such cmd is returned as runTimeCommand, so
-// it is decided as a shell line's $cmd is: held unless "*" allows it, and with
-// no rule to suggest. Before, it gave no command at all, and the call ran
-// under no command rule.
+// it is decided as a shell line's unquoted $cmd is: never allowed, refused
+// when a forbid entry exists, and with no rule to suggest. Before, it gave no
+// command at all, and the call ran under no command rule.
 func execCommands(script string) []string {
 	var out []string
 	key := false // the last token was a cmd key
@@ -751,9 +868,11 @@ func execCommands(script string) []string {
 	return out
 }
 
-// runTimeCommand stands for an exec script's cmd known only at run time. As a
-// shell line it is one word built at run time, which matches no rule but "*".
-const runTimeCommand = `"$cmd"`
+// runTimeCommand stands for an exec script's cmd known only at run time. It is
+// a whole command line, so as a shell line it is an unquoted $cmd: any words,
+// any command. No rule allows it, and every forbid entry could be it, "git
+// push" as well as "rm".
+const runTimeCommand = `$cmd`
 
 func isJSSpace(c byte) bool {
 	return c == ' ' || c == '\t' || c == '\n' || c == '\r'

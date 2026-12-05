@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
@@ -67,7 +66,7 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 		t.Fatalf("start: %d %+v", code, st)
 	}
 	var state, why string
-	waitForN(t, "the turn ends", 60*time.Second, func() bool {
+	waitFor(t, "the turn ends", func() bool {
 		state, why = x.turnOf(st.Turn)
 		return state != "running" && state != "queued" && state != ""
 	})

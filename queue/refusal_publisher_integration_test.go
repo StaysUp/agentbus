@@ -3,36 +3,16 @@
 package queue
 
 import (
-	"context"
-	"os"
-	"os/exec"
 	"testing"
-	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The reporter is held by a channel, not a timing guess. Its worker must not
 // hold a queue query or the scheduler's goroutine while it waits.
 func TestBlockedRefusalPublisherDoesNotBlockSchedulingAndStopsBetweenItems(t *testing.T) {
-	// A broken worker can also hang the joins in cleanup. Keep its queue and
-	// goroutines in one child: a timeout stops that whole owner, rather than
-	// closing the database while an abandoned goroutine may still use it.
-	if os.Getenv("AGENTBUS_TEST_REFUSAL_PUBLISHER_CHILD") != "1" {
-		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, os.Args[0],
-			"-test.run=^TestBlockedRefusalPublisherDoesNotBlockSchedulingAndStopsBetweenItems$",
-			"-test.timeout=20s", "-test.v")
-		cmd.Env = append(os.Environ(), "AGENTBUS_TEST_REFUSAL_PUBLISHER_CHILD=1", "TMPDIR="+t.TempDir())
-		cmd.WaitDelay = time.Second
-		out, err := cmd.CombinedOutput()
-		if ctx.Err() != nil {
-			t.Fatalf("the publisher test child did not stop:\n%s", out)
-		}
-		if err != nil {
-			t.Fatalf("the publisher test child failed:\n%s", out)
-		}
-		return
-	}
+	// The package test timeout owns a stuck worker and its queue together.
+	// Event waits never close the database beneath a goroutine still using it.
 	x := newReportRig(t, OnReportDone)
 	a := x.start(x.builder)
 	x.end(a, x.builder, Finished)
@@ -67,20 +47,16 @@ func TestBlockedRefusalPublisherDoesNotBlockSchedulingAndStopsBetweenItems(t *te
 		if !released {
 			close(release)
 		}
-		<-stopped
+		testwait.Recv(t, "the publisher to stop before queue cleanup", stopped)
 		if schedulingStarted {
-			<-schedulingDone
+			testwait.Recv(t, "scheduling to stop before queue cleanup", schedulingDone)
 		}
 	})
 	go func() {
 		defer close(stopped)
 		NewRefusalPublisher(x.q, DefaultTeam).Run(stop, nil)
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the publisher did not reach the saved notice")
-	}
+	testwait.Recv(t, "the publisher to reach the saved notice", entered)
 	scheduled := make(chan error, 1)
 	schedulingStarted = true
 	go func() {
@@ -97,13 +73,8 @@ func TestBlockedRefusalPublisherDoesNotBlockSchedulingAndStopsBetweenItems(t *te
 		}
 		scheduled <- nil
 	}()
-	select {
-	case err := <-scheduled:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("a blocked reporter held up ordinary scheduling")
+	if err := testwait.Recv(t, "ordinary scheduling while the reporter is held", scheduled); err != nil {
+		t.Fatal(err)
 	}
 	if len(x.heard()) != 1 {
 		t.Fatalf("healthy session heard %d results, want one", len(x.heard()))
@@ -117,11 +88,7 @@ func TestBlockedRefusalPublisherDoesNotBlockSchedulingAndStopsBetweenItems(t *te
 	}
 	close(release)
 	released = true
-	select {
-	case <-stopped:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the worker did not stop after its in-flight callback returned")
-	}
+	testwait.Recv(t, "the publisher to stop after its in-flight callback returned", stopped)
 	if calls != 1 {
 		t.Fatalf("stop allowed %d reporter calls, want only the in-flight item", calls)
 	}

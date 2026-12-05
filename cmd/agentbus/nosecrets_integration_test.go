@@ -125,7 +125,7 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	}
 	ns.server, err = start(config{mode: modeServer, listen: "127.0.0.1:0", home: ns.serverHome, upstream: mustURL(ns.anth.URL),
 		chatgpt: mustURL(ns.chat.URL), openrouter: mustURL(ns.or.URL), cloudCode: mustURL(ns.cc.URL), apiKeys: apiKeys, getenv: serverEnv, logf: t.Logf,
-		heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestRunnerPlanTurnNotLoggedIn(t *testing.T) {
 	if err := os.WriteFile(left, stored, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitForN(t, "the runner's report says codex is not logged in", 20*time.Second, func() bool {
+	waitFor(t, "the runner's report says codex is not logged in", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "codex") == "no"
 	})
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
@@ -451,7 +451,7 @@ func TestRunnerCodexOwnLogin(t *testing.T) {
 	t.Setenv("AGENTBUS_FAKE_CALL", "")
 	t.Setenv("AGENTBUS_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
 	t.Setenv("AGENTBUS_FAKE_THREAD", "fake-thread-1")
-	waitForN(t, "the runner's report says codex is logged in", 20*time.Second, func() bool {
+	waitFor(t, "the runner's report says codex is logged in", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "codex") == "yes"
 	})
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
@@ -517,7 +517,7 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 	t.Setenv("AGENTBUS_FAKE_CALL", "")
 	t.Setenv("AGENTBUS_FAKE_AGY_BODY", `{"model":"gemini-3.8-flash","project":"p","requestId":"q","request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`)
 	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}`+"\n")
-	waitForN(t, "the runner's report of agy", 20*time.Second, func() bool {
+	waitFor(t, "the runner's report of agy", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "unknown"
 	})
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})

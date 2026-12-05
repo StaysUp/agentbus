@@ -317,7 +317,6 @@ func TestRunEndedWaitsForSettle(t *testing.T) {
 	run := svc.inRunner
 	run.eng.SetSettle(func(session, turn string) bool {
 		closedYet := len(closedEvents(runEvents(t, run.store, session))) > 0
-		time.Sleep(50 * time.Millisecond)
 		settled <- closedYet
 		return true
 	})

@@ -15,7 +15,8 @@
 // By its look (String): a table of the prefixes vendors and AgentBus give
 // their keys and tokens (Shapes), and the places a secret sits -- after a name
 // that says it is one (api_key: ..., X-Api-Key: ..., password=...), after a
-// flag that does, after Bearer or Basic, in a URL's password. A guess can
+// flag that does, after Bearer or Basic, in a URL's password. After a name or
+// a flag, the rest of the text is hidden, whatever its shape. A guess can
 // change ordinary text, so the store runs it on the fields that say why
 // something ended, never on the conversation. A run of letters and digits with
 // neither a known prefix nor a place is left alone, so ids, hashes, commit
@@ -65,35 +66,51 @@ var Shapes = []Shape{
 	// listing of models (abm_). The main token has no prefix: 64 hex digits
 	// look like a SHA-256, so only its value finds it (known.go).
 	{"an AgentBus token", regexp.MustCompile(`\bab[eqrstm]_[A-Za-z0-9._-]{16,}`)},
+	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
+	// trigger (glptt-) tokens.
+	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`)},
+	// hf_hub_download and npm_config_cache have an _ inside the run.
+	{"a Hugging Face token", regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`)},
+	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}`)},
+	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}`)},
+	// Secret (sk_) and restricted (rk_) keys, live and test.
+	{"a Stripe key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`)},
+	// A PEM private key, from its BEGIN line through its END line, whatever
+	// lies between. One cut before its END is hidden to the end of the text;
+	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block
+	// is left whole.
+	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`)},
 }
 
 // The rules that know a secret by its place.
 var (
-	// A value after a name that says it is a secret: key=..., "token": "...",
-	// X-Api-Key: ..., api_key:... The value may start on the next line, as
-	// in formatted JSON. A value in quotes is the whole quoted run, spaces
-	// and escaped quotes and all, its quotes escaped or not (a raw JSON body);
-	// one not in quotes runs to white space, a quote, a comma or a bracket.
-	// After Authorization, a Bearer or Basic is part of the name, so the
-	// token after it is hidden whatever its letters. "token" takes no plural:
+	// A name that says its value is a secret, and its separator: key=...,
+	// "token": ..., X-Api-Key: ..., api_key:..., or a header's name of two
+	// or more words joined by - whose last is a secret word
+	// (Ocp-Apim-Subscription-Key:). Names joined by _ are not widened so:
+	// they are code's, as foreign_key is. Each word of the list matches at
+	// the end of a longer name too, so access_token: and GITHUB_TOKEN= are
+	// hidden, and so is unexpected_token:, a cost taken knowingly. The
+	// separator, and the value, may start on the next line, as JSON allows. "token" takes no plural:
 	// max_tokens=4096 is a count.
-	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|authorization|cookies?|credentials?)\\?["']?[ \t]*[:=]\s*(?:(?:bearer|basic)[ \t]+)?)` + value)
-	// The value after a flag that names a secret: --password x, -token "x y".
-	// A flag starts a word: the -api-key of x-api-key is no flag.
-	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd)[ \t]+)` + value)
-	// The password in a URL: scheme://user:password@host, the user name
-	// possibly empty (redis://:password@host), up to the last @ before the
-	// host, as Go's url.Parse splits it. A / ? or # ends the part before the
+	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
+	// A header line whose name says its value is a secret
+	// (SecretName): the value is hidden to the end of the line.
+	headerLine = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*:[ \t]*([^\r\n]*)`)
+	// A flag that names a secret, and the space or line break after it: --password x,
+	// -token "x y". A flag starts a word: the -api-key of x-api-key is no
+	// flag. namedSpans hides what follows it, as it does after a name.
+	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd)\s+)\S`)
+	// The password in a URL: scheme://user:password@host, as Go's url.Parse
+	// splits it: the user runs to the first : and may hold an @ (an e-mail,
+	// user@tenant) or be empty (redis://:password@host); the password runs
+	// to the last @ before the host. A / ? or # ends the part before the
 	// host, so an @ in a path, query or fragment is not taken for it.
-	inURL = regexp.MustCompile(`(://[^\s/:@?#]*:)[^\s/?#]+@`)
+	inURL = regexp.MustCompile(`(://[^\s/:?#]*:)[^\s/?#]+@`)
 	// The word after Bearer or Basic: hidden unless it is an ordinary word
 	// (isWord) shorter than 16 letters, as in "Basic authentication".
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
 )
-
-// value is a secret's value after its name or flag: in escaped quotes, in
-// quotes, or bare.
-const value = `(?:\\"(?:[^\\\n]|\\[^"\n])+\\"|"(?:[^"\\\n]|\\.)+"|'(?:[^'\\\n]|\\.)+'|["']?[^\s"'\\,)\]}]{4,})`
 
 // String is s with every credential this process handled (Known), each of
 // known, and anything that looks like a secret replaced by Marker. Every rule
@@ -129,14 +146,53 @@ func String(s string, known ...string) string {
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
 	}
-	valueSpans(named, s, sp.add)
-	valueSpans(flag, s, sp.add)
 	for _, sh := range Shapes {
 		for _, m := range sh.re.FindAllStringIndex(s, -1) {
 			sp.add(m[0], m[1])
 		}
 	}
+	pemEnds(s, sp.add)
+	// What follows a label, a flag or a header name is hidden to the end of
+	// the text: a value may run on over any number of lines.
+	namedSpans(named, s, sp.add)
+	for _, m := range headerLine.FindAllStringSubmatchIndex(s, -1) {
+		if SecretName(s[m[2]:m[3]]) {
+			sp.add(rest(s, m[4]))
+		}
+	}
+	namedSpans(flag, s, sp.add)
 	return sp.apply(s)
+}
+
+// rest is the place of the text from i to its end, or nothing when that is
+// exactly Marker: hidden already.
+func rest(s string, i int) (int, int) {
+	if i >= len(s) || s[i:] == Marker {
+		return 0, 0
+	}
+	return i, len(s)
+}
+
+var pemLine = regexp.MustCompile(`-----(BEGIN|END) ([A-Z0-9 ]+)-----`)
+
+// pemEnds calls add with each private key whose BEGIN was cut: from the end
+// of the PEM line before its END line, or the start of the text, through its
+// END line. After another private key's END line it starts on that line, so
+// the two are one hidden part. One whose BEGIN is there is the Shapes rule's.
+func pemEnds(s string, add func(i, j int)) {
+	from, private := 0, false // where a cut key would start; was the last PEM line a private BEGIN
+	for _, m := range pemLine.FindAllStringSubmatchIndex(s, -1) {
+		label := s[m[4]:m[5]]
+		isPrivate := strings.HasSuffix(label, "PRIVATE KEY") || strings.HasSuffix(label, "PRIVATE KEY BLOCK")
+		begin := s[m[2]:m[3]] == "BEGIN"
+		if !begin && isPrivate && !private {
+			add(from, m[1])
+		}
+		from, private = m[1], begin && isPrivate
+		if !begin && isPrivate {
+			from = m[0]
+		}
+	}
 }
 
 // isWord says w is an ordinary word: letters only, the first maybe a capital
@@ -150,30 +206,13 @@ func isWord(w string) bool {
 	return true
 }
 
-// valueSpans calls add with the place of the value each match of re holds,
-// after what comes before it (the name and its separator, or the flag and its
-// space). A quoted value is hidden inside its quotes; one whose closing quote
-// is missing, after its opening one. A value that is exactly Marker was
-// hidden already.
-func valueSpans(re *regexp.Regexp, s string, add func(i, j int)) {
+// namedSpans calls add with the place of what follows each match of re, a
+// secret's name and separator or its flag (group 1): everything to the end of
+// the text, whatever its shape. No reading of the value decides where a
+// secret ends: it only hides more, and only in error text.
+func namedSpans(re *regexp.Regexp, s string, add func(i, j int)) {
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
-		i, j := m[3], m[1] // the value: from the end of group 1 to the match's end
-		rest := s[i:j]
-		q := ""
-		switch {
-		case strings.HasPrefix(rest, `\"`):
-			q = `\"`
-		case rest[0] == '"' || rest[0] == '\'':
-			q = rest[:1]
-		}
-		in, out := i+len(q), j
-		if q != "" && len(rest) >= 2*len(q) && strings.HasSuffix(rest, q) {
-			out = j - len(q)
-		}
-		if strings.HasPrefix(s[in:], Marker) && in+len(Marker) >= out {
-			continue // hidden already: a bare value stops before its ]
-		}
-		add(in, out)
+		add(rest(s, m[3]))
 	}
 }
 

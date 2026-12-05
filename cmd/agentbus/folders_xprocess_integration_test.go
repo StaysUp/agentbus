@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-	"time"
 )
 
 // A workspace of several folders across processes: control and a separate
@@ -66,9 +65,7 @@ func TestXProcSeveralFolders(t *testing.T) {
 			t.Logf("the session's record: %s", b)
 		}
 	})
-	// A Copy turn waits for the runner's first wall probe, then starts in
-	// the wall's stand-in: more than waitFor's five seconds under -race.
-	waitForN(t, "the turn's changes in control's record", 30*time.Second, func() bool { return hasKind(x.recordKinds(sc.Session), "turn.changed") })
+	waitFor(t, "the turn's changes in control's record", func() bool { return hasKind(x.recordKinds(sc.Session), "turn.changed") })
 
 	var page struct {
 		Files []struct {

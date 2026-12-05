@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/klauspost/compress/zstd"
+
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
 )
@@ -23,14 +24,22 @@ const (
 
 func newOpenAIGateway(t *testing.T, upstream string) (*httptest.Server, *event.Memory) {
 	t.Helper()
+	srv, mem, _ := newOpenAIGatewayOf(t, upstream)
+	return srv, mem
+}
+
+// newOpenAIGatewayOf is newOpenAIGateway with the gateway too.
+func newOpenAIGatewayOf(t *testing.T, upstream string) (*httptest.Server, *event.Memory, *Gateway) {
+	t.Helper()
 	u, err := url.Parse(upstream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mem := &event.Memory{}
-	srv := httptest.NewServer(New(u, openai.Adapter{}, mem))
+	g := New(u, openai.Adapter{}, mem)
+	srv := httptest.NewServer(g)
 	t.Cleanup(srv.Close)
-	return srv, mem
+	return srv, mem, g
 }
 
 func zstdBytes(t *testing.T, plain []byte) []byte {

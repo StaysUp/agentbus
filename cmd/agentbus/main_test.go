@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func startService(t *testing.T, home string, upstreamURL string) *service {
@@ -92,7 +91,6 @@ func rawGet(t *testing.T, addr, path, auth string) int {
 		req += "Authorization: " + auth + "\r\n"
 	}
 	fmt.Fprint(c, req+"\r\n")
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		t.Fatalf("%s: %v", path, err)

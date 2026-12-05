@@ -13,24 +13,23 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // A turn's token across processes (#150): control and a separate runner,
 // which reaches control through a proxy that holds the attempt's finish, as
 // a large upload does. The test calls control's API with the agent's token
 // once the agent exits, as a process it left behind would. The runner's live
-// forward brings run.ended to control first, so the token gets 401 before
-// the finish arrives. Before the fix it worked until the finish.
+// forward brings run.ended to control first, so the token gets 401 while the
+// finish is still held. Before the fix it worked until the finish.
 
-const finishHold = 6 * time.Second
-
-// finishHoldProxy passes every call on to control, an attempt's finish after
-// finishHold.
+// finishHoldProxy passes every call on to control, and holds an attempt's
+// finish until the test lets it go.
 type finishHoldProxy struct {
-	srv       *httptest.Server
-	mu        sync.Mutex
-	forwarded time.Time // when the first finish went on to control
+	srv  *httptest.Server
+	hold chan struct{} // closed: finishes go on
+	once sync.Once
+	mu   sync.Mutex
+	went bool // a finish went on to control
 }
 
 func newFinishHoldProxy(t *testing.T, base string) *finishHoldProxy {
@@ -39,31 +38,32 @@ func newFinishHoldProxy(t *testing.T, base string) *finishHoldProxy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &finishHoldProxy{}
+	p := &finishHoldProxy{hold: make(chan struct{})}
 	rp := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(u) }, FlushInterval: -1}
 	p.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v0/runner/attempts/") && strings.HasSuffix(r.URL.Path, "/finish") {
 			select {
-			case <-time.After(finishHold):
+			case <-p.hold:
 			case <-r.Context().Done():
 				return
 			}
 			p.mu.Lock()
-			if p.forwarded.IsZero() {
-				p.forwarded = time.Now()
-			}
+			p.went = true
 			p.mu.Unlock()
 		}
 		rp.ServeHTTP(w, r)
 	}))
-	t.Cleanup(func() { p.srv.CloseClientConnections(); p.srv.Close() })
+	t.Cleanup(func() { p.letGo(); p.srv.CloseClientConnections(); p.srv.Close() })
 	return p
 }
 
-func (p *finishHoldProxy) finishAt() time.Time {
+// letGo lets every finish go on to control.
+func (p *finishHoldProxy) letGo() { p.once.Do(func() { close(p.hold) }) }
+
+func (p *finishHoldProxy) finished() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.forwarded
+	return p.went
 }
 
 func TestXProcTurnTokenEndsWhenChildExits(t *testing.T) {
@@ -72,7 +72,7 @@ func TestXProcTurnTokenEndsWhenChildExits(t *testing.T) {
 	p := newFinishHoldProxy(t, x.base)
 	report := filepath.Join(t.TempDir(), "report")
 	release := filepath.Join(t.TempDir(), "go")
-	x.setAgentEnv("AGENTBUS_FAKE_OUT="+report, "AGENTBUS_FAKE_WAIT="+release, "AGENTBUS_FAKE_WAIT_S=120",
+	x.setAgentEnv("AGENTBUS_FAKE_OUT="+report, "AGENTBUS_FAKE_WAIT="+release,
 		"AGENTBUS_FAKE_STDOUT=done", "AGENTBUS_FAKE_WRITE=made.txt=hello")
 	x.addRunnerVia(p.srv.URL, "far", folder)
 	fs := x.folders()
@@ -81,7 +81,7 @@ func TestXProcTurnTokenEndsWhenChildExits(t *testing.T) {
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
-	waitForN(t, "the agent's report", 60*time.Second, func() bool { _, err := os.Stat(report); return err == nil })
+	waitFor(t, "the agent's report", func() bool { _, err := os.Stat(report); return err == nil })
 	b, err := os.ReadFile(report)
 	if err != nil {
 		t.Fatal(err)
@@ -116,21 +116,13 @@ func TestXProcTurnTokenEndsWhenChildExits(t *testing.T) {
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t0 := time.Now()
-	var refused time.Time
-	for deadline := t0.Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		if c := call(); c == http.StatusUnauthorized {
-			refused = time.Now()
-			break
-		}
+	// The finish is held until the token is refused: a token that worked
+	// until the finish would never be refused here, and the wait would not
+	// end.
+	waitFor(t, "the turn token to be refused while the finish is held", func() bool { return call() == http.StatusUnauthorized })
+	if p.finished() {
+		t.Fatal("a finish reached control while it was held")
 	}
-	waitForN(t, "the finish reaches control", 60*time.Second, func() bool { return !p.finishAt().IsZero() })
-	fin := p.finishAt()
-	if refused.IsZero() {
-		t.Fatal("the turn token was never refused")
-	}
-	if !refused.Before(fin) {
-		t.Fatalf("the turn token kept working until the attempt finished: refused +%s, finish +%s",
-			refused.Sub(t0).Round(time.Millisecond), fin.Sub(t0).Round(time.Millisecond))
-	}
+	p.letGo()
+	waitFor(t, "the finish to reach control", p.finished)
 }

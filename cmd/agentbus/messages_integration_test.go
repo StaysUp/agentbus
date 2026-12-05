@@ -644,7 +644,6 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 	}
 	os.WriteFile(release, nil, 0o600)
 	waitClosedN(t, svc, id, 3)
-	time.Sleep(50 * time.Millisecond)
 	if n := len(closedEvents(runEvents(t, svc.store, id))); n != 3 {
 		t.Fatalf("%d run.ended, want 3", n)
 	}

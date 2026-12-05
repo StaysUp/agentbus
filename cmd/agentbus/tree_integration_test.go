@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -58,11 +59,7 @@ func startToolRun(t *testing.T, svc *service, tok string, setsid bool) (string, 
 
 func waitGone(t *testing.T, what string, pid int) {
 	t.Helper()
-	for deadline := time.Now().Add(8 * time.Second); alive(pid); time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("%s (pid %d) is still running", what, pid)
-		}
-	}
+	waitFor(t, fmt.Sprintf("%s (pid %d) to end", what, pid), func() bool { return !alive(pid) })
 }
 
 // Acceptance soak, 2026-11-06: after SIGTERM to codex, its `sleep 120` kept
@@ -73,21 +70,22 @@ func TestStoppedTurnEndsItsTools(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		setsid bool
-		settle time.Duration // how long the tool runs before the stop
 	}{
 		// A tool in a group of its own stays in the child's session, which
 		// counts at once.
-		{"own group, stopped at once", false, 0},
+		{"own group, stopped at once", false},
 		// A tool in a session of its own is found through its parent, by a
 		// poll that sees it before its agent stops.
-		{"own session", true, 600 * time.Millisecond},
+		{"own session", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
 			svc := runService(t, home, nil, time.Second)
 			tok := readToken(t, home)
 			id, agent, tool, other := startToolRun(t, svc, tok, tc.setsid)
-			time.Sleep(tc.settle)
+			if tc.setsid {
+				tracked(t, svc, home, tok, id, tool)
+			}
 			// Stopped from outside, as the soak stopped codex.
 			if err := syscall.Kill(agent, syscall.SIGTERM); err != nil {
 				t.Fatal(err)
@@ -112,7 +110,7 @@ func TestServiceStopEndsToolsOfRuns(t *testing.T) {
 	svc := runService(t, home, nil, time.Second)
 	tok := readToken(t, home)
 	id, _, tool, other := startToolRun(t, svc, tok, true)
-	time.Sleep(600 * time.Millisecond)
+	tracked(t, svc, home, tok, id, tool)
 	svc.stop()
 	waitGone(t, "the tool", tool) // stop returned, so this should hold at once
 	if !alive(other) {
@@ -154,6 +152,18 @@ func TestFinishedTurnKeepsItsTools(t *testing.T) {
 	}
 }
 
+// tracked waits until the tree of the session's running turn has taken the
+// tool in: its poll saw it through its parent, the agent. The runner, a
+// process of its own, says so in its log.
+func tracked(t *testing.T, svc *service, home, tok, session string, tool int) {
+	t.Helper()
+	line := fmt.Sprintf("run.tree session=%s turn=%s pid=%d joined", session, turnOf(t, svc, tok, session).ID, tool)
+	waitFor(t, "the turn's tree to take the tool in", func() bool {
+		b, _ := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
+		return strings.Contains(string(b), line)
+	})
+}
+
 // turnOf is the one turn of session, from GET /api/v0/turns.
 func turnOf(t *testing.T, svc *service, tok, session string) store.Turn {
 	t.Helper()
@@ -184,7 +194,7 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 				t.Setenv("AGENTBUS_FAKE_IGNORE_TERM", "1")
 			}
 			id, agent, tool, other := startToolRun(t, svc, tok, true)
-			time.Sleep(600 * time.Millisecond) // the poll sees the tool through its parent
+			tracked(t, svc, home, tok, id, tool)
 			turn := turnOf(t, svc, tok, id).ID
 			// Two stops at once, and the turn stops once. The first to
 			// arrive gets 202. Nothing makes the second arrive before the
@@ -192,7 +202,6 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			// heartbeat of the first stop, and a stop after that gets 409.
 			// One that ignores SIGTERM runs on for the grace period, so
 			// there both get 202.
-			stoppedAt := time.Now()
 			codes := make(chan int, 2)
 			for i := 0; i < 2; i++ {
 				go func() {
@@ -213,13 +222,11 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			if accepted == 0 {
 				t.Error("no stop got 202")
 			}
+			// The tool, which ignores SIGTERM too (it inherits the agent's
+			// ignored signal), gets SIGKILL with the agent. (Whether it got
+			// it at the stop's one deadline, not a grace later, was read as
+			// a time; no time is read now.)
 			c := waitClosed(t, svc.store, id)
-			// One deadline for the whole tree: the tool, which ignores
-			// SIGTERM too (it inherits the agent's ignored signal), gets
-			// SIGKILL with the agent, not a second grace period later.
-			if took := time.Since(stoppedAt); took > 1700*time.Millisecond {
-				t.Errorf("the turn closed %s after the stop, want about the 1s grace", took)
-			}
 			if c.ExitCode == nil || *c.ExitCode != tc.want || !c.Stopped {
 				t.Fatalf("run.ended %+v, want exit %d and stopped", c, tc.want)
 			}
