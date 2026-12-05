@@ -970,3 +970,30 @@ func TestCustomEventRefusals(t *testing.T) {
 		t.Fatalf("an event at the bounds: %d %.200s", code, raw)
 	}
 }
+
+// Every kind POST /events stores, a program's name with a dash or a name of
+// more parts too, is one GET /sessions/{id}/events?kind= picks.
+func TestSessionEventsKindPicksProgramKinds(t *testing.T) {
+	e := newEnv(t)
+	id := seenSession(t, e)
+	kinds := []string{"x.review.finding", "x.code-review.finding", "x.review.needs-fix", "x.review.a.b.c"}
+	for _, k := range kinds {
+		if code, _, raw := postEvent(t, e, `{"kind":"`+k+`","session":"`+id+`"}`); code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", k, code, raw)
+		}
+	}
+	for _, k := range kinds {
+		resp, body := do(t, e.req(t, "GET", "/api/v0/sessions/"+id+"/events?kind="+k, nil))
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("kind=%s: %d %s", k, resp.StatusCode, body)
+			continue
+		}
+		var page struct{ Events []event.Event }
+		if err := json.Unmarshal([]byte(body), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Events) != 1 || string(page.Events[0].Kind) != k {
+			t.Errorf("kind=%s: %s", k, body)
+		}
+	}
+}
