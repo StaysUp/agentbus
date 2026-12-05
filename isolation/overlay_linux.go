@@ -19,9 +19,12 @@ package isolation
 // A checkpoint walks the upper layer only: every change since the copy was
 // made is there, a removed file as a whiteout. It is the snapshot's tree
 // with those paths edited, so it writes only the trees of the folders on
-// them, and no file of the snapshot is read. Its record is as the copy
-// backend keeps it, so Diff and Apply are the same code. Nothing is unmounted at a checkpoint, so a
-// process the agent left running cannot stop one.
+// them, and no file of the snapshot is read. Only a file the repo rules call
+// the work is laid over it (workIn), and the snapshot's own record holds
+// those files only (scan), as the copy backend's does. Its record is as the
+// copy backend keeps it, so Diff and Apply are the same code. Nothing is
+// unmounted at a checkpoint, so a process the agent left running cannot stop
+// one.
 
 import (
 	"context"
@@ -150,10 +153,10 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 // snapshot copies the person's folder into s's lower layer, a reflink per
 // file where the disk has them, and records it. Its record is read from the
 // copy, so it says what the layer holds, whatever changed in the folder
-// meanwhile. As on the copy backend, the top gets a repo of its own in place
+// meanwhile: the files that are the work (scan), as the copy backend's Base
+// holds them. As on the copy backend, the top gets a repo of its own in place
 // of the person's .git (standalone.go), and below the top no .git is kept
-// (nestedgit.go): the overlay's record is every file, so one there would be
-// the work.
+// (nestedgit.go).
 func snapshot(ctx context.Context, s *Space, source string, start time.Time) error {
 	dir := s.lowerDir()
 	_, opaque, err := copyTree(ctx, source, dir)
@@ -161,17 +164,22 @@ func snapshot(ctx context.Context, s *Space, source string, start time.Time) err
 		return err
 	}
 	s.Opaque = opaque
+	// A worktree's or a submodule's repo, read from the person's folder before
+	// its .git file goes (gitwork.go).
+	if err := saveFolderGit(source, s.folderGitDir("")); err != nil {
+		return err
+	}
 	if err := leaveOutNestedGit(ctx, source, dir, nil, s.nestedGitDir); err != nil {
 		return err
 	}
 	if err := standaloneGit(ctx, source, dir, s.gitScratch()); err != nil {
 		return err
 	}
-	files, err := scan(dir, baseHasher(ctx, start, s.objectDir()))
-	if nl := (*workspace.NotListed)(nil); errors.As(err, &nl) {
-		// The Base could not see it: opaque, as what copyTree left out.
-		s.Opaque, err = topmost(append(s.Opaque, nl.Folders...)), nil
+	// The rules run from the copy's top, which is made when the copy is mounted.
+	if err := os.MkdirAll(s.Root, 0o755); err != nil {
+		return err
 	}
+	files, err := scan(ctx, s, dir, baseHasher(ctx, start, s.objectDir()))
 	if err != nil {
 		return err
 	}
@@ -301,7 +309,9 @@ func removeOldLayers(workdir string) error {
 
 // take is the copy's files: the Base is the snapshot's own tree, and a
 // later checkpoint is that tree with each path the upper layer holds laid
-// over it.
+// over it. Of a copy of the person's folder, a file of the upper layer is laid
+// over it only when it is the work (workIn); one that is not only hides what
+// the snapshot held at its path.
 func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.Hasher) (treeState, int, error) {
 	rec, err := readLower(s)
 	if err != nil {
@@ -311,7 +321,12 @@ func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.H
 		return rec.Tree, rec.Files, nil
 	}
 	taken := time.Now().UnixNano()
-	ed := t.edit(rec.Tree.Root, rec.Files)
+	type upperEntry struct {
+		rel, p string
+		d      fs.DirEntry
+	}
+	var entries []upperEntry
+	var files []string
 	upper := filepath.Join(s.state(), "u")
 	leave := workspace.LeaveOf(s.Opaque)
 	err = filepath.WalkDir(upper, func(p string, d fs.DirEntry, err error) error {
@@ -340,6 +355,27 @@ func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.H
 				return filepath.SkipDir
 			}
 			return nil
+		}
+		entries = append(entries, upperEntry{rel, p, d})
+		if isFile(d.Type()) {
+			files = append(files, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return treeState{}, 0, err
+	}
+	work, err := s.workIn(t, prev, files)
+	if err != nil {
+		return treeState{}, 0, err
+	}
+	ed := t.edit(rec.Tree.Root, rec.Files)
+	lay := func(e upperEntry) error {
+		rel, p, d := e.rel, e.p, e.d
+		if isFile(d.Type()) && work != nil && !work[rel] {
+			// Not the work: it only hides what the snapshot held at its path,
+			// a folder it replaced.
+			return ed.remove(rel)
 		}
 		info, err := d.Info()
 		if errors.Is(err, fs.ErrNotExist) {
@@ -375,12 +411,56 @@ func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.H
 			// there, and neither is a file of the work.
 			return ed.remove(rel)
 		}
-	})
-	if err != nil {
-		return treeState{}, 0, err
+	}
+	for _, e := range entries {
+		if err := lay(e); err != nil {
+			return treeState{}, 0, err
+		}
 	}
 	root, n := ed.finish()
 	return treeState{Root: root, Taken: taken, Truncated: rec.Tree.Truncated}, n, nil
+}
+
+// isFile says whether a directory entry of this type is a file of the work's
+// kind: a regular file or a symbolic link.
+func isFile(kind fs.FileMode) bool { return kind.IsRegular() || kind&fs.ModeSymlink != 0 }
+
+// workIn says which of files, paths of the upper layer, are the work of the
+// copy now, and nil when all are: a copy made from a snapshot has no repo, as
+// the copy backend's has none. A file the previous checkpoint holds stays
+// held, as walkTree holds it, so it is the work without a question. The rest
+// are put to the repos that own them as a copy backend's checkpoint puts its
+// files (gitwork.go), by the one walk; a turn that wrote nothing new asks git
+// nothing.
+func (s *Space) workIn(t *trees, prev *treeState, files []string) (map[string]bool, error) {
+	if s.Snapshot != "" {
+		return nil, nil
+	}
+	work, asked := map[string]bool{}, map[string]bool{}
+	for _, rel := range files {
+		if _, ok := t.lookup(prev.Root, rel); ok {
+			work[rel] = true
+		} else {
+			asked[rel] = true
+		}
+	}
+	if len(asked) == 0 {
+		return work, nil
+	}
+	ctx := s.stopCtx()
+	w, err := s.copyWork(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer w.close()
+	listed, _, _, err := walkTree(ctx, s.Dir, w, work, asked, s.leaveIn(""))
+	if err != nil {
+		return nil, err
+	}
+	for rel := range listed {
+		work[rel] = true
+	}
+	return work, nil
 }
 
 // learn reads rel's Base content from the snapshot: it never changes, so it
@@ -659,35 +739,38 @@ func isWhiteout(fi fs.FileInfo) bool {
 	return ok && fi.Mode()&fs.ModeCharDevice != 0 && st.Rdev == 0
 }
 
-// scan is a folder's files, by size, modification time, mode and what hash
-// answers. Every .git, at any depth, is left out, as the copy backend leaves
-// it out (nestedgit.go). A folder it cannot list is a *workspace.NotListed,
-// with the files of everything else.
-func scan(root string, hash workspace.Hasher) (*workspace.Snapshot, error) {
-	files := workspace.Empty()
-	list, truncated, err := workspace.List(root, true, workspace.MaxSnapshotFiles, nil)
-	if err != nil && !errors.Is(err, workspace.ErrNotListed) {
+// scan is the files of the folder root that are the work, by the one rule the
+// copy backend keeps (gitwork.go, walkTree), each by size, modification time,
+// mode and what hash answers. Every .git, at any depth, is left out, as the
+// copy backend leaves it out (nestedgit.go), and so is each of s's opaque
+// folders.
+func scan(ctx context.Context, s *Space, root string, hash workspace.Hasher) (*workspace.Snapshot, error) {
+	w, err := s.workAt(ctx, root)
+	if err != nil {
 		return nil, err
 	}
-	unlisted := err
-	if truncated {
-		files.SetTruncated()
+	defer w.close()
+	listed, _, _, err := walkTree(ctx, root, w, nil, nil, s.leaveIn(""))
+	if err != nil {
+		return nil, err
 	}
-	for _, it := range list {
-		info := it.Info
-		if info.IsDir() || (info.Mode()&fs.ModeSymlink == 0 && !info.Mode().IsRegular()) {
+	files := workspace.Empty()
+	for rel := range listed {
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		info, err := os.Lstat(p)
+		if err != nil {
 			continue
 		}
-		h, err := hash(it.Rel, it.Path, info)
+		h, err := hash(rel, p, info)
 		if workspace.Stopped(err) {
 			return nil, err // a stop fails the scan: no file is left out for it
 		}
 		if err != nil {
 			continue
 		}
-		files.Set(it.Rel, workspace.File{Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime().UnixNano(), Hash: h})
+		files.Set(rel, workspace.File{Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime().UnixNano(), Hash: h})
 	}
-	return files, unlisted
+	return files, nil
 }
 
 // unmountLeft unmounts an overlay left at p, so a copy with no record can be
