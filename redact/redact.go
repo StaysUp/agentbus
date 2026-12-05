@@ -90,17 +90,18 @@ var (
 	// (Ocp-Apim-Subscription-Key:). Names joined by _ are not widened so:
 	// they are code's, as foreign_key is. Each word of the list matches at
 	// the end of a longer name too, so access_token: and GITHUB_TOKEN= are
-	// hidden, and so is unexpected_token:, a cost taken knowingly. The
+	// hidden, and so is unexpected_token:, a cost taken knowingly. Azure's
+	// AccountKey (a storage account's key, #233) is account_key here. The
 	// separator, and the value, may start on the next line, as JSON allows. "token" takes no plural:
 	// max_tokens=4096 is a count.
-	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
+	named = regexp.MustCompile(`(?i)((?:api[_-]?keys?|access[_-]?keys?|account[_-]?keys?|secret(?:[_-]?key)?s?|private[_-]?keys?|token|passwords?|passwd|authorization|(?:set-)?cookies?|credentials?|\b[a-z0-9]+(?:-[a-z0-9]+)*-(?:key|apikey|token|secret|password|passwd|authorization|credential|cookie|signature))\\?["']?\s*[:=]\s*)`)
 	// A header line whose name says its value is a secret
 	// (SecretName): the value is hidden to the end of the line.
 	headerLine = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*:[ \t]*([^\r\n]*)`)
 	// A flag that names a secret, and the space or line break after it: --password x,
 	// -token "x y". A flag starts a word: the -api-key of x-api-key is no
 	// flag. namedSpans hides what follows it, as it does after a name.
-	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd)\s+)\S`)
+	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:api[_-]?key|access[_-]?key|account[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd)\s+)\S`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs
@@ -110,6 +111,11 @@ var (
 	// The word after Bearer or Basic: hidden unless it is an ordinary word
 	// (isWord) shorter than 16 letters, as in "Basic authentication".
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
+	// A shared access signature in a query string (Azure's sig=, #233):
+	// the value after ?sig= or &sig=, to the next & or the end of the URL.
+	// Only a query parameter named exactly sig counts: ?signal= and
+	// design= are not it, and a sig= outside a query is a word.
+	querySig = regexp.MustCompile(`(?i)[?&]sig=([^&\s"'<>]+)`)
 )
 
 // String is s with every credential this process handled (Known), each of
@@ -145,6 +151,9 @@ func String(s string, known ...string) string {
 	}
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
+	}
+	for _, m := range querySig.FindAllStringSubmatchIndex(s, -1) {
+		sp.add(m[2], m[3]) // the value of sig
 	}
 	for _, sh := range Shapes {
 		for _, m := range sh.re.FindAllStringIndex(s, -1) {

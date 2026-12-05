@@ -5,6 +5,12 @@ All notable changes to AgentBus. Full notes for each release are on the
 
 ## Unreleased
 
+### Fixed
+- **Azure storage secrets are hidden in error text.** A storage account's `AccountKey`, in a
+  connection string, in JSON, on a header line or after `--account-key`, and a shared access
+  signature's `sig` in a query string passed through whole into a turn's `error_tail`. Both are
+  hidden now; the account name and the other query parameters stay. Reported in #233.
+
 ## 0.6.11 (2026-12-04)
 
 ### Upgrading: log in to your tools
