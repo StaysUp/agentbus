@@ -2,16 +2,17 @@ package run
 
 // An agent's last error lines, for its turn's run.ended when it exits
 // with an error: what it wrote to stderr, bounded, with anything shaped
-// like a secret hidden. Without it the record says only "failed", and the
-// reason sits in the runner's own log (logs/runs/<session>.log).
+// like a secret hidden by package redact. Without it the record says only
+// "failed", and the reason sits in the runner's own log
+// (logs/runs/<session>.log).
 
 import (
 	"bytes"
-	"regexp"
 	"strings"
 	"unicode"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/redact"
 )
 
 // Bounds of an error tail.
@@ -22,20 +23,6 @@ const (
 	// ErrorTailLines and ErrorTailMax bound what goes on run.ended.
 	ErrorTailLines = 20
 	ErrorTailMax   = 2 << 10
-)
-
-// hidden replaces what looks like a secret.
-const hidden = "[hidden]"
-
-var (
-	// A value after a name that says it is a secret: key=..., "token": "...".
-	secretNamed = regexp.MustCompile(`(?i)((?:api[_-]?key|access[_-]?key|secret|token|password|passwd|authorization|cookie|credential)s?["']?\s*[:=]\s*["']?)[^\s"',;&]{4,}`)
-	// The word after Bearer or Basic.
-	secretScheme = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
-	// A long run of key-shaped characters: API keys, tokens, JWT parts.
-	secretShaped = regexp.MustCompile(`[A-Za-z0-9_+=-]{32,}`)
-	// The name of an environment variable that holds a secret.
-	secretEnv = regexp.MustCompile(`(?i)(key|token|secret|password|passwd|auth|credential|cookie)`)
 )
 
 // errorTail is the last lines of b, a child's stderr, as run.ended
@@ -85,11 +72,6 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		b = b[i+1:]
 	}
 	s := strings.ToValidUTF8(string(b), "�")
-	for _, h := range hide {
-		if len(h) >= 6 {
-			s = strings.ReplaceAll(s, h, hidden)
-		}
-	}
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
 			return r
@@ -99,21 +81,16 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		}
 		return r
 	}, s)
+	// Before any cut, on the whole text, so a label and its value on the
+	// next line are seen together: every credential this process handled,
+	// then what looks like one. Hashes, ids, addresses and signatures stay
+	// whole.
+	s = redact.String(s, hide...)
 	var lines []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimRight(l, " \t"); l != "" {
 			lines = append(lines, l)
 		}
-	}
-	for i, l := range lines {
-		l = secretScheme.ReplaceAllString(l, "$1 "+hidden)
-		l = secretNamed.ReplaceAllString(l, "${1}"+hidden)
-		lines[i] = secretShaped.ReplaceAllStringFunc(l, func(m string) string {
-			if m == hidden || !strings.ContainsAny(m, "0123456789") {
-				return m // a long word, not a key
-			}
-			return hidden
-		})
 	}
 	return lines
 }
@@ -124,7 +101,7 @@ func secretValues(env []string) []string {
 	var out []string
 	for _, kv := range env {
 		name, val, ok := strings.Cut(kv, "=")
-		if ok && len(val) >= 6 && secretEnv.MatchString(name) {
+		if ok && len(val) >= 6 && redact.SecretName(name) {
 			out = append(out, val)
 		}
 	}

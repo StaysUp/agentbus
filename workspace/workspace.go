@@ -80,18 +80,26 @@ func HashContext(ctx context.Context, _, path string, info fs.FileInfo) (string,
 
 // Walk records every file under root. A file that Keeps says is still the one
 // prev records keeps prev's hash, even an empty one; every other file is
-// passed to hash. A nil hash is Hash. The root's .git, a folder in a repo or
-// a file in a worktree, is skipped. A symbolic link is recorded by its target,
-// never followed.
+// passed to hash. A nil hash is Hash. Every .git, at any depth (a folder in
+// a repo, a file in a worktree or a submodule), is skipped. A symbolic link is recorded by its target,
+// never followed. A folder it could not list is a *NotListed, as List says,
+// with the snapshot of everything else.
 func Walk(root string, prev *Snapshot, hash Hasher) (*Snapshot, error) {
+	return WalkLeave(root, prev, hash, nil)
+}
+
+// WalkLeave is Walk that leaves out each path leave holds, with all it
+// holds, as List does.
+func WalkLeave(root string, prev *Snapshot, hash Hasher, leave Leave) (*Snapshot, error) {
 	if hash == nil {
 		hash = Hash
 	}
 	s := &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()}
-	list, truncated, err := List(root, true, MaxSnapshotFiles)
-	if err != nil {
+	list, truncated, err := List(root, true, MaxSnapshotFiles, leave)
+	if err != nil && !errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
+	unlisted := err
 	// The files past the limit are a matter of which folder was read first:
 	// a truncated snapshot is never applied.
 	s.truncated = truncated
@@ -119,13 +127,14 @@ func Walk(root string, prev *Snapshot, hash Hasher) (*Snapshot, error) {
 		}
 		s.files[it.Rel] = e
 	}
-	return s, nil
+	return s, unlisted
 }
 
 // WalkParallel is Walk with the hashes taken on several goroutines at once,
 // at most workers (0: one per CPU): reading a file costs more than hashing
 // it, and a disk answers several reads at once. hash must be safe to call
-// from several goroutines.
+// from several goroutines. A folder it could not list is a *NotListed, as
+// in Walk.
 func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snapshot, error) {
 	if hash == nil {
 		hash = Hash
@@ -134,10 +143,11 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 		workers = runtime.GOMAXPROCS(0)
 	}
 	s := &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()}
-	list, truncated, err := List(root, true, MaxSnapshotFiles)
-	if err != nil {
+	list, truncated, err := List(root, true, MaxSnapshotFiles, nil)
+	if err != nil && !errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
+	unlisted := err
 	s.truncated = truncated
 	type job struct {
 		rel, path string
@@ -192,7 +202,7 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 			s.files[j.rel] = j.e
 		}
 	}
-	return s, nil
+	return s, unlisted
 }
 
 // Stopped says whether err is a stop (a context ended), which fails a walk,
@@ -549,4 +559,96 @@ func (c *Changes) Fit(max int) {
 // isText: valid UTF-8 with no NUL byte.
 func isText(b []byte) bool {
 	return bytes.IndexByte(b, 0) < 0 && utf8.Valid(b)
+}
+
+// Join is the changes of several segments of one turn, oldest first, as
+// one: a turn whose agent took in the folder's changes while it ran has its
+// own edits before and after each merge, and only those are its changes.
+// A path in several segments is one change, read from where it stood at its
+// first segment's start and its last one's end, with each segment's diff in
+// order: added when it was not there at the start and is at the end,
+// deleted when it was there at the start and is not at the end, modified
+// when it is there at both. A path there at neither end (added, then
+// removed) is no change. A deleted file's size and hash are the start's:
+// the start's hash is always known, its size only when its first segment
+// removed it, else from startSize (nil: the last size seen).
+//
+// Count is every change: those listed, and those a truncated segment left
+// out, each counted as its own (a path left out of two segments counts
+// twice). Files holds at most MaxChanges of them, and Truncated says when
+// any were left out.
+func Join(parts []Changes, startSize func(path string) (int64, bool)) Changes {
+	out := Changes{Kind: KindSnapshot, Files: []Change{}}
+	type span struct {
+		first, last Change
+		diff        *string
+		diffOut     bool
+	}
+	spans := map[string]*span{}
+	omitted := 0
+	for _, p := range parts {
+		out.Truncated = out.Truncated || p.Truncated
+		out.Partial = out.Partial || p.Partial
+		out.ContentLeftOut = out.ContentLeftOut || p.ContentLeftOut
+		out.DiffsCut = out.DiffsCut || p.DiffsCut
+		if out.Error == "" {
+			out.Error = p.Error
+		}
+		if p.Count > len(p.Files) {
+			omitted += p.Count - len(p.Files)
+		}
+		for _, c := range p.Files {
+			sp, seen := spans[c.Path]
+			if !seen {
+				spans[c.Path] = &span{first: c, last: c, diff: c.Diff, diffOut: c.DiffLeftOut}
+				continue
+			}
+			sp.last = c
+			switch {
+			case sp.diff != nil && c.Diff != nil && !sp.diffOut:
+				d := *sp.diff + *c.Diff
+				sp.diff = &d
+			default:
+				sp.diff, sp.diffOut = nil, true
+			}
+		}
+	}
+	for path, sp := range spans {
+		atStart := sp.first.Change != "added"
+		atEnd := sp.last.Change != "deleted"
+		startHash := sp.first.SHA256Before
+		if sp.first.Change == "deleted" && startHash == "" {
+			startHash = sp.first.SHA256
+		}
+		c := sp.last
+		c.Diff, c.DiffLeftOut = sp.diff, sp.diffOut
+		switch {
+		case !atStart && !atEnd:
+			continue
+		case !atStart:
+			c.Change, c.SHA256Before = "added", ""
+		case atEnd:
+			c.Change, c.SHA256Before = "modified", startHash
+		default:
+			c.Change, c.SHA256, c.SHA256Before, c.Content = "deleted", startHash, startHash, nil
+			switch {
+			case sp.first.Change == "deleted":
+				c.Size = sp.first.Size
+			case startSize != nil:
+				if n, ok := startSize(path); ok {
+					c.Size = n
+				}
+			}
+		}
+		out.Files = append(out.Files, c)
+	}
+	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
+	out.Count = len(out.Files) + omitted
+	if len(out.Files) > MaxChanges {
+		out.Files, out.Truncated = out.Files[:MaxChanges], true
+	}
+	if out.Count > len(out.Files) {
+		out.Truncated = true
+	}
+	return out
 }

@@ -50,6 +50,9 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		scan string   // the one whole-index read allowed, if any
 	}{
 		// 74 ms for an event of no session, under the write lock, before.
+		// A runner's call event or body, refused when another turn names
+		// the call (0.6.11 slice 5).
+		{"ExchangeElsewhere", exchangeElsewhereSQL, []any{"x", "s", "t"}, []string{"call_turns USING INDEX sqlite_autoindex_call_turns_1 (exchange=?)"}, ""},
 		{"AppendOnce", countByIDSQL, []any{"", "", "x"}, []string{"COVERING INDEX events_id"}, ""},
 		// restarts' one run.ended per hold, under the write lock.
 		{"run.ended of a hold", runEndedOfHoldSQL, []any{"s", "h"}, []string{"INDEX events_session_kind (session=? AND kind=?)"}, ""},

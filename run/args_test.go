@@ -266,3 +266,21 @@ func quoteTOML(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+// Codex review, P1 (2026-12-04): git's own variables in the runner's
+// environment (GIT_DIR, GIT_WORK_TREE, GIT_CONFIG_*) reached a turn and a
+// command, and git there wrote into the repo they named, the person's,
+// whatever copy it ran in. None passes; a name that only starts like one does.
+func TestNoGitVariablePasses(t *testing.T) {
+	parent := []string{"A=1", "GIT_DIR=/person/.git", "GIT_WORK_TREE=/person", "GIT_COMMON_DIR=/person/.git",
+		"GIT_INDEX_FILE=/person/.git/index", "GIT_OBJECT_DIRECTORY=/person/.git/objects", "GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=core.worktree", "GIT_CONFIG_VALUE_0=/person", "GIT_CONFIG_PARAMETERS='core.hooksPath'='/x'",
+		"GITHUB_TOKEN=keep", "MYGIT_DIR=keep"}
+	want := "A=1 GITHUB_TOKEN=keep MYGIT_DIR=keep"
+	if got := turnEnv(nil, parent, "u", "t", "", nil); strings.Join(got, " ") != want+" AGENTBUS_URL=u AGENTBUS_TOKEN=t" {
+		t.Errorf("turn: %v", got)
+	}
+	if got := commandEnv(parent, "/d"); strings.Join(got, " ") != want+" PWD=/d" {
+		t.Errorf("command: %v", got)
+	}
+}

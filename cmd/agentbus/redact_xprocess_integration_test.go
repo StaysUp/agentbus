@@ -1,0 +1,169 @@
+//go:build integration
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// A vendor that refuses a call and quotes the key it was sent, across
+// processes: the turn runs on a separate runner, its model call goes through
+// the runner's gateway and control's relay, and the record read back over
+// control's API holds the refusal's reason with no part of the key, nor of
+// the credential control's relay sent. Both are made up.
+func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
+	const key = "sk-ant-api03-FAKEfake0123456789FAKEfake0123456789FAKExprocKEY"
+	// It also echoes the credential it got, control's subscription, which
+	// has no prefix a shape would know.
+	var mu sync.Mutex
+	var got []string
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		sent := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") + r.Header.Get("X-Api-Key")
+		mu.Lock()
+		got = append(got, sent)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		io.WriteString(w, `{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key `+key+`; you sent `+sent+`"}}`)
+	}))
+	defer vendor.Close()
+
+	folder := t.TempDir()
+	x := startServerUpstream(t, vendor.URL, "claude")
+	x.setAgentEnv("AGENTBUS_FAKE_CALL=1") // the agent makes one model call
+	x.addRunner("far", folder)
+	fs := x.folders()
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
+		"machine": fs[0].Machine, "prompt": "say hi"})
+	if code/100 != 2 || st.Session == "" || st.Turn == "" {
+		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
+	}
+	waitFor(t, "the turn to end", func() bool {
+		_, b := x.get("/api/v0/turns/" + st.Turn)
+		return strings.Contains(string(b), `"state":"finished"`) || strings.Contains(string(b), `"state":"failed"`)
+	})
+	var record string
+	waitFor(t, "the refused call in control's record", func() bool {
+		_, b := x.get("/api/v0/sessions/" + st.Session + "/events")
+		record = string(b)
+		return strings.Contains(record, `"status":401`)
+	})
+	_, turn := x.get("/api/v0/turns/" + st.Turn)
+	var page struct {
+		Store string `json:"store"`
+	}
+	if err := json.Unmarshal([]byte(record), &page); err != nil || page.Store == "" {
+		t.Fatalf("the session's events name no store: %v %s", err, record)
+	}
+	all := x.streamFor("/api/v0/events?store="+page.Store+"&after=0", 3*time.Second)
+	mu.Lock()
+	sent := append([]string(nil), got...)
+	mu.Unlock()
+	if len(sent) == 0 || sent[0] != fakeSubscription {
+		t.Fatalf("the vendor got %q, want control's subscription", sent)
+	}
+	for _, where := range []struct{ name, body string }{
+		{"the session's events", record}, {"the turn", string(turn)}, {"every event", all},
+	} {
+		for _, part := range []string{key[:8], key[len(key)-8:], "FAKEfake0123456789", fakeSubscription} {
+			if strings.Contains(where.body, part) {
+				t.Errorf("%s holds %q of the key:\n%s", where.name, part, where.body)
+			}
+		}
+	}
+	if !strings.Contains(record, "invalid x-api-key [hidden]; you sent [hidden]") {
+		t.Errorf("the refusal's reason is not kept with the key hidden:\n%s", record)
+	}
+}
+
+// streamFor is what a stream of control's API sent in d: the record from its
+// start, as an export reads it. The stream never ends by itself.
+func (x *xproc) streamFor(path string, d time.Duration) string {
+	x.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", x.base+path, nil)
+	req.Header.Set("Authorization", "Bearer "+x.tok)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		x.t.Fatalf("GET %s: %v", path, err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body) // ends at d
+	if resp.StatusCode != 200 || !strings.Contains(string(b), `"kind":"turn.ended"`) {
+		x.t.Fatalf("GET %s: %d, no turn.ended in:\n%s", path, resp.StatusCode, b)
+	}
+	return string(b)
+}
+
+// r2#2: a credential only the runner handled -- a key in its environment,
+// which its turns get -- never reaches control, which never learns it. A
+// shell turn prints it: its output, tool text, reaches control's record with
+// the key hidden. It also writes it into a file, whose diff (turn.changed) is
+// the person's own file and keeps it, as SECURITY.md says. The key is made up.
+func TestXProcRunnerOnlyKeyReachesNoRecord(t *testing.T) {
+	const key = "FAKErunnerOnly0123456789abcdef"
+	folder := t.TempDir()
+	x := startServerUpstream(t, "http://127.0.0.1:9", "claude")
+	x.setAgentEnv("FAKE_SERVICE_API_KEY=" + key)
+	x.addRunner("far", folder)
+	fs := x.folders()
+	code, st := x.startTurnX(map[string]any{"agent": "shell", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
+		"prompt": `echo "the key is $FAKE_SERVICE_API_KEY" | tee key.txt`})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
+	}
+	var record string
+	waitForN(t, "the turn's changes in control's record", 30*time.Second, func() bool {
+		_, b := x.get("/api/v0/sessions/" + st.Session + "/events")
+		record = string(b)
+		return strings.Contains(record, `"kind":"turn.changed"`) && strings.Contains(record, `"kind":"run.ended"`)
+	})
+	if !strings.Contains(record, "key.txt") || !strings.Contains(record, `"output":"the key is [hidden]`) {
+		t.Errorf("the turn's output is not in the record with the key hidden:\n%s", record)
+	}
+	// Every event but the file's diff: an event list's, or a stream's lines.
+	drop := func(b string) string {
+		var page struct {
+			Events []json.RawMessage `json:"events"`
+		}
+		var out strings.Builder
+		if json.Unmarshal([]byte(b), &page) == nil && page.Events != nil {
+			for _, e := range page.Events {
+				if !strings.Contains(string(e), `"kind":"turn.changed"`) {
+					out.Write(e)
+				}
+			}
+			return out.String()
+		}
+		for _, l := range strings.Split(b, "\n") {
+			if !strings.Contains(l, `"kind":"turn.changed"`) {
+				out.WriteString(l)
+			}
+		}
+		return out.String()
+	}
+	if !strings.Contains(drop(record), "the key is [hidden]") {
+		t.Fatal("drop left out the turn's output: the check below would prove nothing")
+	}
+	var page struct {
+		Store string `json:"store"`
+	}
+	json.Unmarshal([]byte(record), &page)
+	all := x.streamFor("/api/v0/events?store="+page.Store+"&after=0", 3*time.Second)
+	_, turn := x.get("/api/v0/turns/" + st.Turn)
+	for name, b := range map[string]string{"the session's events": record, "every event": all, "the turn": string(turn)} {
+		if strings.Contains(drop(b), "FAKErunnerOnly") {
+			t.Errorf("%s holds the key:\n%s", name, b)
+		}
+	}
+}

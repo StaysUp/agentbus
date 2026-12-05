@@ -114,8 +114,8 @@ func TestPassesThroughAndStreams(t *testing.T) {
 		t.Errorf("upstream got a changed body: %q", gotBody)
 	}
 
-	evs := waitFor(t, mem, 4)
-	want := []event.Kind{event.TurnStarted, event.ModelRequested, event.ModelResponded, event.TurnCompleted}
+	evs := waitFor(t, mem, 3)
+	want := []event.Kind{event.ModelRequested, event.ModelResponded, event.TurnCompleted}
 	for i, k := range want {
 		if evs[i].Kind != k {
 			t.Fatalf("event %d = %s, want %s", i, evs[i].Kind, k)
@@ -129,11 +129,11 @@ func TestPassesThroughAndStreams(t *testing.T) {
 			t.Errorf("one exchange expected, got %q and %q", e.Exchange, evs[0].Exchange)
 		}
 	}
-	if evs[2].Text != "Hello" || evs[2].LatencyMS == nil {
-		t.Errorf("model.responded = %+v", evs[2])
+	if evs[1].Text != "Hello" || evs[1].LatencyMS == nil {
+		t.Errorf("model.responded = %+v", evs[1])
 	}
-	if evs[3].Outcome != event.Finished {
-		t.Errorf("outcome = %q", evs[3].Outcome)
+	if evs[2].Outcome != event.Finished {
+		t.Errorf("outcome = %q", evs[2].Outcome)
 	}
 
 	all, _ := json.Marshal(evs)
@@ -174,8 +174,8 @@ func TestReadsGzipReply(t *testing.T) {
 		t.Errorf("client body = %q", b)
 	}
 
-	evs := waitFor(t, mem, 4)
-	if evs[2].Text != "ok" || evs[3].Outcome != event.Finished {
+	evs := waitFor(t, mem, 3)
+	if evs[1].Text != "ok" || evs[2].Outcome != event.Finished {
 		t.Errorf("events = %+v", evs)
 	}
 	if evs[0].Session != DefaultSession || DefaultSession != "default" {
@@ -219,9 +219,9 @@ func TestUpstreamDown(t *testing.T) {
 	if resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("status = %d", resp.StatusCode)
 	}
-	evs := waitFor(t, mem, 3)
-	if evs[2].Kind != event.ModelResponded || evs[2].Status != http.StatusBadGateway || evs[2].Error == "" {
-		t.Errorf("event = %+v", evs[2])
+	evs := waitFor(t, mem, 2)
+	if evs[1].Kind != event.ModelResponded || evs[1].Status != http.StatusBadGateway || evs[1].Error == "" {
+		t.Errorf("event = %+v", evs[1])
 	}
 }
 
@@ -257,8 +257,8 @@ func TestAgentClosedBeforeReplyHasNoStatus(t *testing.T) {
 	<-arrived
 	cancel()
 	<-done
-	evs := waitFor(t, mem, 3)
-	e := evs[2]
+	evs := waitFor(t, mem, 2)
+	e := evs[1]
 	if e.Kind != event.ModelResponded || e.Status != 0 || e.Error != AgentClosed {
 		t.Errorf("event = %+v, want model.responded with no status and error %q", e, AgentClosed)
 	}
@@ -327,7 +327,7 @@ func TestNoHeaderValuesInEventsOrErrors(t *testing.T) {
 	}
 	body, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	all, _ = json.Marshal(waitFor(t, mem2, 3))
+	all, _ = json.Marshal(waitFor(t, mem2, 2))
 	if bytes.Contains(body, []byte("RESPONSE_HEADER_MARKER")) || bytes.Contains(all, []byte("RESPONSE_HEADER_MARKER")) {
 		t.Errorf("a malformed header's value leaked: body=%q events=%s", body, all)
 	}
@@ -360,7 +360,7 @@ func TestNoTransparentDecompression(t *testing.T) {
 	if !bytes.Equal(body, compressed.Bytes()) || resp.Header.Get("Content-Encoding") != "gzip" {
 		t.Errorf("the client got changed bytes: %d bytes, encoding %q", len(body), resp.Header.Get("Content-Encoding"))
 	}
-	if evs := waitFor(t, mem, 4); evs[2].Text != "ok" {
+	if evs := waitFor(t, mem, 3); evs[1].Text != "ok" {
 		t.Errorf("events = %+v", evs)
 	}
 }
@@ -436,15 +436,15 @@ func TestCutBodyClaimsNoTurnEnd(t *testing.T) {
 		io.ReadAll(resp.Body)
 		resp.Body.Close()
 	}
-	evs := waitFor(t, mem, 3)
+	evs := waitFor(t, mem, 2)
 	time.Sleep(50 * time.Millisecond)
 	for _, e := range mem.Events() {
 		if e.Kind == event.TurnCompleted {
 			t.Fatal("a cut body must not end the turn")
 		}
 	}
-	if evs[2].Kind != event.ModelResponded || evs[2].Error == "" {
-		t.Errorf("model.responded = %+v", evs[2])
+	if evs[1].Kind != event.ModelResponded || evs[1].Error == "" {
+		t.Errorf("model.responded = %+v", evs[1])
 	}
 }
 
@@ -504,8 +504,8 @@ func TestUnreadableReplyStillReachesAgent(t *testing.T) {
 	if err != nil || string(body) != payload {
 		t.Fatalf("body = %q, err = %v", body, err)
 	}
-	if evs := waitFor(t, mem, 3); evs[2].Kind != event.ModelResponded || evs[2].Error == "" {
-		t.Errorf("event = %+v", evs[2])
+	if evs := waitFor(t, mem, 2); evs[1].Kind != event.ModelResponded || evs[1].Error == "" {
+		t.Errorf("event = %+v", evs[1])
 	}
 }
 
@@ -535,7 +535,7 @@ func TestPanickingAdapter(t *testing.T) {
 		}
 	}
 	failed := 0
-	for _, e := range waitFor(t, mem, 6) {
+	for _, e := range waitFor(t, mem, 4) {
 		if e.Kind == event.ModelResponded && e.Error != "" {
 			failed++
 		}
@@ -620,7 +620,7 @@ func TestEventsInOrder(t *testing.T) {
 		resp.Body.Close()
 		time.Sleep(10 * time.Millisecond)
 	}
-	evs := waitFor(t, mem, 20)
+	evs := waitFor(t, mem, 15)
 	for i := 1; i < len(evs); i++ {
 		if evs[i].Time.Before(evs[i-1].Time) {
 			t.Fatalf("event %d is earlier than event %d", i, i-1)
@@ -653,7 +653,7 @@ func TestCloseKeepsEventsOfFinishedReplies(t *testing.T) {
 	for _, e := range mem.Events() {
 		got = append(got, e.Kind)
 	}
-	want := []event.Kind{event.TurnStarted, event.ModelRequested, event.ModelResponded, event.TurnCompleted}
+	want := []event.Kind{event.ModelRequested, event.ModelResponded, event.TurnCompleted}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("after Close: %v, want %v", got, want)
 	}
@@ -824,8 +824,8 @@ func TestDisconnectMidStreamMarksOutputCountIncomplete(t *testing.T) {
 	}
 	resp.Body.Close()
 
-	evs := waitFor(t, mem, 3)
-	r := evs[2]
+	evs := waitFor(t, mem, 2)
+	r := evs[1]
 	if r.Kind != event.ModelResponded || r.Usage == nil {
 		t.Fatalf("model.responded = %+v", r)
 	}
@@ -983,12 +983,12 @@ func TestTurnIDSameWhenCacheControlMoves(t *testing.T) {
 		{"role":"user","content":[{"type":"text","text":"first"}]},
 		{"role":"assistant","content":[{"type":"text","text":"ok","cache_control":{"type":"ephemeral","ttl":"1h"}}]},
 		{"role":"user","content":[{"type":"text","text":"second","cache_control":{"type":"ephemeral"}}]}]}`
-	idA := oneTurn(t, postFor(t, gw, mem, "s1", a, 4))
-	idB := oneTurn(t, postFor(t, gw, mem, "s1", b, 4))
+	idA := oneTurn(t, postFor(t, gw, mem, "s1", a, 3))
+	idB := oneTurn(t, postFor(t, gw, mem, "s1", b, 3))
 	if idA != idB {
 		t.Errorf("moving cache_control changed the turn id: %q then %q", idA, idB)
 	}
-	if other := oneTurn(t, postFor(t, gw, mem, "s2", a, 4)); other == idA {
+	if other := oneTurn(t, postFor(t, gw, mem, "s2", a, 3)); other == idA {
 		t.Errorf("two sessions got the same turn id %q", other)
 	}
 }
@@ -1008,7 +1008,7 @@ func TestTurnIDSameWhenContentIsStringOrBlock(t *testing.T) {
 		{"role":"system","content":"# Environment"},
 		{"role":"assistant","content":[{"type":"text","text":"ok"}]},
 		{"role":"user","content":"second"}]}`
-	if idA, idB := oneTurn(t, postFor(t, gw, mem, "s1", a, 4)), oneTurn(t, postFor(t, gw, mem, "s1", b, 4)); idA != idB {
+	if idA, idB := oneTurn(t, postFor(t, gw, mem, "s1", a, 3)), oneTurn(t, postFor(t, gw, mem, "s1", b, 3)); idA != idB {
 		t.Errorf("string and block content gave different turn ids: %q then %q", idA, idB)
 	}
 }
@@ -1023,7 +1023,7 @@ func TestToolResultRequestKeepsTurnID(t *testing.T) {
 		{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]},
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.go"}]},
 		{"role":"system","content":[{"type":"text","text":"reminder"}]}]}`
-	idStart := oneTurn(t, postFor(t, gw, mem, "s1", start, 4))
+	idStart := oneTurn(t, postFor(t, gw, mem, "s1", start, 3))
 	evs := postFor(t, gw, mem, "s1", result, 4) // tool.completed, model.requested, model.responded, turn.completed
 	if evs[0].Kind != event.ToolCompleted {
 		t.Fatalf("first event = %s", evs[0].Kind)
@@ -1063,11 +1063,12 @@ func TestLateReplyKeepsItsRequestTurnID(t *testing.T) {
 		}
 	}()
 	<-gotSlow
-	// The slow request's 2 events are already out; this waits for fast's 4.
-	postFor(t, gw, mem, "s1", fast, 4)
+	// The slow request's model.requested is already out; this waits for
+	// fast's 3.
+	postFor(t, gw, mem, "s1", fast, 3)
 	free()
 	<-done
-	evs := waitFor(t, mem, 8)
+	evs := waitFor(t, mem, 6)
 
 	byExchange := map[string][]event.Event{}
 	var order []string
@@ -1096,7 +1097,7 @@ func TestRepeatedWordsAreANewTurn(t *testing.T) {
 	gw, mem := newGateway(t, okUpstream(t).URL)
 	first := `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
 	again := `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"ok"},{"role":"user","content":"hi"}]}`
-	if a, b := oneTurn(t, postFor(t, gw, mem, "s1", first, 4)), oneTurn(t, postFor(t, gw, mem, "s1", again, 4)); a == b {
+	if a, b := oneTurn(t, postFor(t, gw, mem, "s1", first, 3)), oneTurn(t, postFor(t, gw, mem, "s1", again, 3)); a == b {
 		t.Errorf("repeating the words kept turn %q", a)
 	}
 }
@@ -1109,7 +1110,7 @@ func TestDifferentImagesAreDifferentTurns(t *testing.T) {
 			{"type":"image","source":{"type":"base64","media_type":"image/png","data":"` + data + `"}},
 			{"type":"text","text":"what is this?"}]}]}`
 	}
-	if a, b := oneTurn(t, postFor(t, gw, mem, "s1", img("AAAA"), 4)), oneTurn(t, postFor(t, gw, mem, "s1", img("BBBB"), 4)); a == b {
+	if a, b := oneTurn(t, postFor(t, gw, mem, "s1", img("AAAA"), 3)), oneTurn(t, postFor(t, gw, mem, "s1", img("BBBB"), 3)); a == b {
 		t.Errorf("different images gave the same turn %q", a)
 	}
 }
@@ -1123,7 +1124,7 @@ func TestTurnIDIgnoresKeyOrderAndSpacing(t *testing.T) {
 		{ "content" : [ { "input" : { "timeout" : 5, "command" : "ls" }, "name" : "Bash", "id" : "t1", "type" : "tool_use" } ], "role" : "assistant" },
 		{ "content" : "go", "role" : "user" } ],
 		"model" : "m" }`
-	if idA, idB := oneTurn(t, postFor(t, gw, mem, "s1", a, 4)), oneTurn(t, postFor(t, gw, mem, "s1", b, 4)); idA != idB {
+	if idA, idB := oneTurn(t, postFor(t, gw, mem, "s1", a, 3)), oneTurn(t, postFor(t, gw, mem, "s1", b, 3)); idA != idB {
 		t.Errorf("key order changed the turn id: %q then %q", idA, idB)
 	}
 }
@@ -1163,9 +1164,9 @@ func TestRunBaseURLNamesTheTurn(t *testing.T) {
 		{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.go"}]}]}`
 	compacted := `{"model":"m","messages":[{"role":"user","content":"summary: ran ls, saw a.go"}]}`
 	var all []event.Event
-	all = append(all, postFor(t, gw, mem, "s1/t/"+turn, start, 4)...)     // turn.started, model.requested, model.responded, tool.requested
+	all = append(all, postFor(t, gw, mem, "s1/t/"+turn, start, 3)...)     // model.requested, model.responded, tool.requested
 	all = append(all, postFor(t, gw, mem, "s1/t/"+turn, result, 4)...)    // tool.completed, model.requested, model.responded, turn.completed
-	all = append(all, postFor(t, gw, mem, "s1/t/"+turn, compacted, 4)...) // a hash would call this a new turn
+	all = append(all, postFor(t, gw, mem, "s1/t/"+turn, compacted, 3)...) // a hash would call this a new turn
 	kinds := map[event.Kind]bool{}
 	for _, e := range all {
 		kinds[e.Kind] = true
@@ -1173,7 +1174,7 @@ func TestRunBaseURLNamesTheTurn(t *testing.T) {
 			t.Errorf("%s has session %q turn %q, want s1 and %s", e.Kind, e.Session, e.Turn, turn)
 		}
 	}
-	for _, k := range []event.Kind{event.TurnStarted, event.ModelRequested, event.ModelResponded,
+	for _, k := range []event.Kind{event.ModelRequested, event.ModelResponded,
 		event.ToolRequested, event.ToolCompleted, event.TurnCompleted} {
 		if !kinds[k] {
 			t.Errorf("no %s seen", k)
@@ -1216,13 +1217,35 @@ func TestPrefixCutBeforeReadAndForward(t *testing.T) {
 	if gotPath != "/api/v1/messages" || gotAuth != "Bearer "+secret {
 		t.Fatalf("upstream got %s %q", gotPath, gotAuth)
 	}
-	evs := waitFor(t, mem, 3)
-	if evs[1].Kind != event.ModelRequested || evs[1].Session != "sess-1" || evs[1].Turn != "t_1" || evs[2].Kind != event.ModelResponded {
+	evs := waitFor(t, mem, 2)
+	if evs[0].Kind != event.ModelRequested || evs[0].Session != "sess-1" || evs[0].Turn != "t_1" || evs[1].Kind != event.ModelResponded {
 		t.Fatalf("events %+v", evs)
 	}
 	for _, e := range mem.Events() {
 		if b, _ := json.Marshal(e); strings.Contains(string(b), secret) {
 			t.Fatalf("an event holds the key: %s", b)
 		}
+	}
+}
+
+// A model call never starts a turn: a turn's turn.started is its run's, so
+// every turn has a run that ends it and that a stop reaches. A call that
+// opened a turn of its own, as one sent to control's model path by a web page
+// did, read running for good and answered 409 to a stop. Neither a call with
+// no run turn nor one under a run's /s/<session>/t/<turn> writes one.
+func TestModelCallStartsNoTurn(t *testing.T) {
+	gw, mem := newGateway(t, okUpstream(t).URL)
+	prompt := `{"model":"m","messages":[{"role":"user","content":"FORGED"}]}`
+	evs := postFor(t, gw, mem, "default", prompt, 3)
+	evs = append(evs, postFor(t, gw, mem, "s1/t/t_0123456789abcdef", prompt, 3)...)
+	// The gateway's queue keeps order, and a turn.started would come before
+	// its call's model.requested: postFor's events already hold it if any.
+	for _, e := range mem.Events() {
+		if e.Kind == event.TurnStarted {
+			t.Fatalf("a model call wrote a turn.started: %+v", e)
+		}
+	}
+	if len(evs) != 6 || evs[0].Kind != event.ModelRequested || evs[3].Kind != event.ModelRequested {
+		t.Fatalf("events %+v, want each call's model.requested, model.responded and turn.completed", evs)
 	}
 }

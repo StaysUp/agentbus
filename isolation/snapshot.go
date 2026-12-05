@@ -48,6 +48,9 @@ type Snapshot struct {
 	// copy gets it as its .git, so git works there, and no checkpoint
 	// holds it.
 	Git string
+	// Opaque are the folders the snapshot could not list (connector.Taken):
+	// the copy's Opaque.
+	Opaque []string
 }
 
 // Lender reads the person's folder a copy was made from, for the base
@@ -134,6 +137,12 @@ func materialise(ctx context.Context, snap *Snapshot, dir string, mode fs.FileMo
 			r := e.Name
 			if rel != "" {
 				r = rel + "/" + e.Name
+			}
+			// A snapshot holds no .git in its files (nestedgit.go); one a
+			// folder side before 0.6.11 took can name the person's repo, so
+			// the copy is not built from it.
+			if workspace.IsDotGit(e.Name) && !workspace.InDotGit(rel) {
+				return ErrSnapshot
 			}
 			p := filepath.Join(dir, filepath.FromSlash(r))
 			if e.Dir {

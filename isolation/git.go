@@ -116,7 +116,7 @@ func (gitBackend) take(s *Space, t *trees, prev *treeState, save workspace.Hashe
 			}
 			return workspace.HashContext(s.stopCtx(), rel, p, info)
 		}
-		snap, err := workspace.Walk(s.Dir, nil, keep)
+		snap, err := s.walk(nil, keep)
 		if err != nil {
 			return treeState{}, 0, err
 		}
@@ -138,6 +138,10 @@ func (gitBackend) RestoreTo(s *Space, name string) error { return ErrNoRestore }
 
 // UpdateFrom is not built for the git worktree backend: it keeps no private
 // shadow repo, so there is no three-way merge to run.
+func (gitBackend) UpdateInTurn(*Space, string, FolderPaths) (UpdateResult, error) {
+	return UpdateResult{}, ErrNoUpdate
+}
+
 func (gitBackend) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
 	return UpdateResult{}, ErrNoUpdate
 }

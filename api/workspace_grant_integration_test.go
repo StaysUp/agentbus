@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -35,7 +37,7 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 
 	mustWS := func(tok, body string) store.Workspace {
 		t.Helper()
-		code, out := as(t, e, tok, "POST", "/api/v0/workspaces", body)
+		code, out := asUntilMade(t, e, tok, body)
 		if code != 201 {
 			t.Fatalf("make workspace %s: %d %s", body, code, out)
 		}
@@ -89,7 +91,7 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 		t.Fatalf("the workspace's maker is not recorded: %q %v", maker, err)
 	}
 	// A Direct workspace of its machine is in its reach too (O2.3).
-	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces", `{"folder":"`+f2+`","sandbox":false}`); code != 201 || !strings.Contains(out, `"sandbox":false`) {
+	if code, out := asUntilMade(t, e, dtok, `{"folder":"`+f2+`","sandbox":false}`); code != 201 || !strings.Contains(out, `"sandbox":false`) {
 		t.Fatalf("a Direct agent's Direct workspace: %d %s", code, out)
 	}
 	refused(dtok, "POST", "/api/v0/workspaces", `{"folder":"`+f2+`","machine":"con_0000000000000000"}`, agentMachineRefused)
@@ -176,4 +178,25 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	ntok := tokenOf(t, dir, "nested")
 	refused(ntok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref1+`"}`, agentFolderRefused)
 	mustWS(ntok, `{"folder_ref":"`+ref2+`"}`)
+}
+
+// asUntilMade posts the workspace body as tok with an idempotency_key (a
+// fresh one unless it names its own), again with it while it answers 202: a typed folder is checked on its
+// machine first, and the workspace is made once it is registered.
+func asUntilMade(t *testing.T, e *env, tok, body string) (int, string) {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["idempotency_key"] == nil {
+		m["idempotency_key"] = "made-" + queue.NewID("")
+	}
+	b, _ := json.Marshal(m)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		code, out := as(t, e, tok, "POST", "/api/v0/workspaces", string(b))
+		if code != 202 || time.Now().After(deadline) {
+			return code, out
+		}
+	}
 }

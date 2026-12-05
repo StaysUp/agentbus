@@ -123,7 +123,7 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	}
 	j4 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
 	if jj := waitJob(t, ns.server, ns.tok, j4.ID); jj.State != queue.Failed || !strings.Contains(string(jj.Result),
-		`"refused":"set your OpenRouter key in Settings, or set AB_TEST_UNSET_KEY where control runs and restart agentbus"`) {
+		`"refused":"set your OpenRouter key in Settings (Keys), or set AB_TEST_UNSET_KEY where control runs and restart agentbus"`) {
 		t.Fatalf("with no key: job %s %s", jj.State, jj.Result)
 	}
 	if len(ns.or.seen()) != 3 {

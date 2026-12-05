@@ -149,9 +149,12 @@ func TestCopyRoundTrip(t *testing.T) {
 func TestCopyRestoreToViaGit(t *testing.T) {
 	src := t.TempDir()
 	fixture(t, src, map[string]string{
-		"a.txt": "a1", "keep.txt": "k", ".git/HEAD": "ref: refs/heads/main",
+		"a.txt": "a1", "keep.txt": "k",
 		"node_modules/pkg/i.js": "n1",
 	})
+	// A real repo with no commit: the copy's top gets a repo of its own
+	// built from it (standalone.go), and a repo git cannot read gets none.
+	gitDo(t, src, "init", "-q", "-b", "main")
 	b, s := open(t, Copy, src)
 
 	// Turn 1 -- the applied point.
@@ -171,12 +174,12 @@ func TestCopyRestoreToViaGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"a.txt":                 "a2",                   // reverted from a3
-		"new/c.txt":             "c1",                   // deleted in t2, back
-		"keep.txt":              "k",                    // a base file, back
-		"extra.txt":             "<missing>",            // added in t2, gone
-		".git/HEAD":             "ref: refs/heads/main", // the copy's git repo is kept
-		"node_modules/pkg/i.js": "n2",                   // ignored: a discard leaves it as it is
+		"a.txt":                 "a2",                     // reverted from a3
+		"new/c.txt":             "c1",                     // deleted in t2, back
+		"keep.txt":              "k",                      // a base file, back
+		"extra.txt":             "<missing>",              // added in t2, gone
+		".git/HEAD":             "ref: refs/heads/main\n", // the copy's git repo is kept
+		"node_modules/pkg/i.js": "n2",                     // ignored: a discard leaves it as it is
 	}
 	for p, w := range want {
 		if got := read(t, filepath.Join(s.Dir, filepath.FromSlash(p))); got != w {
@@ -395,7 +398,7 @@ func TestCopyTreeByFiles(t *testing.T) {
 	fixture(t, src, map[string]string{"x/y.sh": "#!/bin/sh", "z": "z"})
 	os.Chmod(filepath.Join(src, "x", "y.sh"), 0o755)
 	os.Symlink("../z", filepath.Join(src, "x", "l"))
-	method, err := copyTree(context.Background(), src, dst)
+	method, _, err := copyTree(context.Background(), src, dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -480,17 +483,18 @@ func TestCheckpointRootIsTheSnapshotID(t *testing.T) {
 	}
 }
 
-// A Copy session's own cache (CacheDir) is in its space's state, outside the
-// copy: what a build keeps there is never a change of the session, and Close
-// removes it with the rest, read-only folders too (Go's module cache makes
-// them).
+// A Copy session's own cache (CacheDir) is beside the copies, outside the
+// copy and outside the space's state: what a build keeps there is never a
+// change of the session, the state (its checkpoints) is never on the way to a
+// folder a Copy turn writes, and Close removes it with the rest, read-only
+// folders too (Go's module cache makes them).
 func TestCacheDirGoesWithClose(t *testing.T) {
 	src := t.TempDir()
 	fixture(t, src, map[string]string{"a.txt": "a1"})
 	b, s := open(t, Copy, src)
 	c := CacheDir(s)
-	if rel, err := filepath.Rel(s.state(), c); err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		t.Fatalf("CacheDir %s is not inside the space's state %s", c, s.state())
+	if rel, err := filepath.Rel(s.state(), c); err == nil && !strings.HasPrefix(rel, "..") {
+		t.Fatalf("CacheDir %s is inside the space's state %s", c, s.state())
 	}
 	if rel, err := filepath.Rel(s.Root, c); err == nil && !strings.HasPrefix(rel, "..") {
 		t.Fatalf("CacheDir %s is inside the copy %s", c, s.Root)

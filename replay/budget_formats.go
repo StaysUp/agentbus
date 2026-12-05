@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/store"
 )
 
 const (
@@ -113,17 +114,25 @@ func (claude) shorten(m json.RawMessage, inputs bool, over int, stub func(string
 }
 
 func (claude) said(m json.RawMessage) (texts, calls []string) {
-	if role(m) != "assistant" {
+	r := role(m)
+	if r != "assistant" && r != "user" {
 		return nil, nil
 	}
 	blocks, _ := body.Elements(field(m, "content"))
 	for _, b := range blocks {
-		switch body.Label(b, "type") {
-		case "text":
-			if t := textOf(field(b, "text")); strings.TrimSpace(t) != "" {
-				texts = append(texts, t)
+		switch t := body.Label(b, "type"); {
+		case t == "text" && r == "user":
+			// The person's words are the segment's prompt; a user text
+			// block is said only when it is what a turn with no model ran.
+			if x := textOf(field(b, "text")); store.IsRanText(x) {
+				texts = append(texts, x)
 			}
-		case "tool_use", "server_tool_use":
+		case r == "user":
+		case t == "text":
+			if x := textOf(field(b, "text")); strings.TrimSpace(x) != "" {
+				texts = append(texts, x)
+			}
+		case t == "tool_use" || t == "server_tool_use":
 			calls = append(calls, callLine(textOf(field(b, "name")), string(field(b, "input"))))
 		}
 	}
@@ -170,24 +179,72 @@ func (claude) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) {
 // Claude Code's context gets the fresh request's, as the environment does in
 // build; a first turn that never reached the model has none either. The
 // record keeps it there from then on.
+//
+// A person's message can be more than one user message: every user message
+// before the first system message (personsMessage), which Claude Code sends
+// when the prompt names a file (2.1.333, 2026-12-01). Both the history's and
+// the fresh request's are read whole (joinUser), so context the history's
+// first turn has in its second user message is found and not put in again.
+// A file read in front of the fresh prompt is a context block too, and goes
+// in with the rest, with no cache_control, so it takes none of the request's
+// breakpoints. Only a history with none of the context gets it, as after a
+// first turn that never reached the model.
 func (claude) withStanding(h *history, req request) *history {
-	if len(h.messages) == 0 || len(req.msgs) == 0 {
+	sys := personsMessage(req.msgs)
+	if len(h.messages) == 0 || sys < 1 {
 		return h
 	}
-	fresh, _ := claude{}.context(req.msgs[0])
+	fresh, _ := claude{}.context(joinUser(req.msgs[:sys]))
 	if len(fresh) == 0 {
 		return h
 	}
-	if have, _ := (claude{}).context(h.messages[0]); len(have) > 0 {
+	if have, _ := (claude{}).context(joinUser(h.messages[:leadingUser(h.messages)])); len(have) > 0 {
 		return h
 	}
-	m := withContext(h.messages[0], fresh)
+	plain := make([]json.RawMessage, 0, len(fresh))
+	for _, b := range fresh {
+		c, err := stripBlock(b)
+		if err != nil {
+			return h
+		}
+		plain = append(plain, c)
+	}
+	m := withContext(h.messages[0], plain)
 	if bytes.Equal(m, h.messages[0]) {
 		return h
 	}
 	out := *h
 	out.messages = append([]json.RawMessage{m}, h.messages[1:]...)
 	return &out
+}
+
+// leadingUser is how many of msgs, from the first, are user messages; at
+// least 1 when msgs is not empty, so a history that opens with another role
+// is read by its first message, as before.
+func leadingUser(msgs []json.RawMessage) int {
+	n := 0
+	for n < len(msgs) && role(msgs[n]) == "user" {
+		n++
+	}
+	return max(n, min(1, len(msgs)))
+}
+
+// joinUser is msgs, user messages, as one: their content blocks in order, a
+// string content as one text block. One message is returned as it is.
+func joinUser(msgs []json.RawMessage) json.RawMessage {
+	if len(msgs) == 1 {
+		return msgs[0]
+	}
+	var blocks []json.RawMessage
+	for _, m := range msgs {
+		c := field(m, "content")
+		if body.IsString(c) {
+			blocks = append(blocks, body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: c}}))
+		} else if els, ok := body.Elements(c); ok {
+			blocks = append(blocks, els...)
+		}
+	}
+	return body.Object([]body.Field{{Key: "role", Value: json.RawMessage(`"user"`)}, {Key: "content", Value: joinArray(blocks)}})
 }
 
 // withContext is m, a user message, with ctx in front of its content.
@@ -306,13 +363,14 @@ func (codex) said(m json.RawMessage) (texts, calls []string) {
 	switch body.Label(m, "type") {
 	case "message", "":
 		r := role(m)
-		if r != "assistant" && r != "developer" {
+		if r != "assistant" && r != "developer" && r != "user" {
 			return nil, nil
 		}
 		parts, _ := body.Elements(field(m, "content"))
 		for _, p := range parts {
 			t := textOf(field(p, "text"))
-			if strings.TrimSpace(t) == "" || (r == "developer" && !strings.HasPrefix(t, notePrefix)) {
+			if strings.TrimSpace(t) == "" || (r == "developer" && !strings.HasPrefix(t, notePrefix)) ||
+				(r == "user" && !store.IsRanText(t)) {
 				continue
 			}
 			texts = append(texts, t)
@@ -404,7 +462,7 @@ func (chatCompletions) said(m json.RawMessage) (texts, calls []string) {
 			calls = append(calls, callLine(textOf(field(fn, "name")), textOf(field(fn, "arguments"))))
 		}
 	case "user":
-		if t := textOf(field(m, "content")); strings.HasPrefix(t, notePrefix) {
+		if t := textOf(field(m, "content")); strings.HasPrefix(t, notePrefix) || store.IsRanText(t) {
 			texts = append(texts, t)
 		}
 	}

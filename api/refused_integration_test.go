@@ -44,7 +44,7 @@ func (f *failRefused) AppendOnce(e event.Event) (bool, error) {
 // own session into a new session, $0.30 spent by the turn, and the turn ended
 // and in the record. It answers the env, the turn and the session the on
 // delivers to; the on has not fired.
-func capWatch(t *testing.T, s stack) (*env, Started, string) {
+func capWatch(t *testing.T, s stack, report string) (*env, Started, string) {
 	t.Helper()
 	s.permissions = filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(s.permissions, []byte("[limits]\nmax_cost_usd_per_tree = 0.25\n"), 0o600); err != nil {
@@ -53,12 +53,14 @@ func capWatch(t *testing.T, s stack) (*env, Started, string) {
 	e, dir := askEnvOf(t, s)
 	p := e.firstTurn(t, gitRepo(t), "claude", "parent", true)
 	ptok := tokenOf(t, dir, "parent")
-	code, out := as(t, e, ptok, "POST", "/api/v0/sessions", `{}`)
+	// This session receives the parent's result. An automatic report back
+	// to the parent would make the explicit on below a cycle.
+	code, out := as(t, e, ptok, "POST", "/api/v0/sessions", `{"report":"none"}`)
 	var sc SessionCreated
 	if code != 201 || json.Unmarshal([]byte(out), &sc) != nil {
 		t.Fatalf("open a session: %d %s", code, out)
 	}
-	if code, out := as(t, e, ptok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+p.Session+`"},"session":"`+sc.Session+`"}`); code != 201 {
+	if code, out := as(t, e, ptok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+p.Session+`"},"session":"`+sc.Session+`","report":"`+report+`"}`); code != 201 {
 		t.Fatalf("an on: %d %s", code, out)
 	}
 	cost := 0.30
@@ -122,76 +124,41 @@ func heldOnce(t *testing.T, e *env, p Started, session string) {
 }
 
 func TestCostCapRefusalReachesTheWatchingSession(t *testing.T) {
-	e, p, into := capWatch(t, stack{})
+	e, p, into := capWatch(t, stack{}, queue.OnReportDone)
 	if _, err := e.q.FireWatchOns(queue.DefaultTeam, recordReader(e.store), nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	heldOnce(t, e, p, into)
 }
 
-// readFrom is recordReader that keeps where each check reads from: the on's
-// cursor, as FireWatchOns passes it.
-func readFrom(st *store.Store, from *[]int64) queue.RecordReader {
-	read := recordReader(st)
-	return func(kind string, after int64, limit int) ([]queue.RecordEvent, error) {
-		*from = append(*from, after)
-		return read(kind, after, limit)
-	}
-}
-
-// endedSeq is the record seq of turn's turn.ended.
-func endedSeq(t *testing.T, e *env, turn string) int64 {
-	t.Helper()
-	evs, err := recordReader(e.store)("turn.ended", 0, 200)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, ev := range evs {
-		if ev.Turn == turn {
-			return ev.Seq
-		}
-	}
-	t.Fatalf("no turn.ended of %s", turn)
-	return 0
-}
-
-// The notice's write fails once. The on stays before the turn, and the next
-// sweep writes the notice: once, under its id, with no turn.
+// The notice's write fails once. Both reporting modes keep the result
+// pending: every leaves its cursor, done retains its held result. Test the
+// observable outcome rather than requiring both to use the same cursor.
 func TestRefusedNoticeSurvivesAFailedWrite(t *testing.T) {
-	var rec *failRefused
-	e, p, into := capWatch(t, stack{record: func(st *store.Store) jobs.Recorder {
-		rec = &failRefused{Store: st}
-		return rec
-	}})
-	ended := endedSeq(t, e, p.Turn)
-	var from []int64
-	read := readFrom(e.store, &from)
-	_, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil)
-	if rec.failed.Load() != 1 {
-		t.Fatal("the injected failure did not happen")
+	for _, report := range []string{queue.OnReportEvery, queue.OnReportDone} {
+		t.Run(report, func(t *testing.T) {
+			var rec *failRefused
+			e, p, into := capWatch(t, stack{record: func(st *store.Store) jobs.Recorder {
+				rec = &failRefused{Store: st}
+				return rec
+			}}, report)
+			read := recordReader(e.store)
+			n, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil)
+			if rec.failed.Load() != 1 {
+				t.Fatal("the injected failure did not happen")
+			}
+			if n != 0 || err == nil || !strings.Contains(err.Error(), "injected") {
+				t.Fatalf("the failed write's sweep: %d, %v; want no delivery and the write error", n, err)
+			}
+			if got, turns := refusedIn(t, e, into); len(got) != 0 || turns != 0 {
+				t.Fatalf("after the failed write: notices %+v, turns %d; want none", got, turns)
+			}
+			for range 2 {
+				if n, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil); n != 0 || err != nil {
+					t.Fatalf("recovery sweep: %d, %v", n, err)
+				}
+				heldOnce(t, e, p, into)
+			}
+		})
 	}
-	t.Logf("injected delivery.refused write failures: %d; first sweep answered: %v", rec.failed.Load(), err)
-	if err == nil || !strings.Contains(err.Error(), "injected") {
-		t.Fatalf("the sweep whose notice failed answered %v, want the write's error", err)
-	}
-	if got, _ := refusedIn(t, e, into); len(got) != 0 {
-		t.Fatalf("a notice after its write failed: %+v", got)
-	}
-	if _, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("cursor at the failed sweep %d, at the next %d; the turn's turn.ended is seq %d", from[0], from[1], ended)
-	if len(from) != 2 || from[1] >= ended {
-		t.Fatalf("the on read from %v; the turn's turn.ended is seq %d: the cursor moved past the refusal", from, ended)
-	}
-	heldOnce(t, e, p, into)
-	// Once the notice is in, the on reads past the turn, and nothing more is
-	// written.
-	if _, err := e.q.FireWatchOns(queue.DefaultTeam, read, nil, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(from) != 3 || from[2] < ended {
-		t.Fatalf("the on read from %v; the turn's turn.ended is seq %d: the cursor stayed before a written notice", from, ended)
-	}
-	heldOnce(t, e, p, into)
 }

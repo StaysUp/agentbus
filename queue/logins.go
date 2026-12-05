@@ -63,14 +63,13 @@ var (
 
 // Login is one machine's sign-in.
 type Login struct {
-	ID       string
-	Team     string
-	Name     string
-	Labels   []string
-	Capacity int
-	Caps     *Capabilities
-	Created  time.Time
-	Expires  time.Time
+	ID      string
+	Team    string
+	Name    string
+	Labels  []string
+	Caps    *Capabilities
+	Created time.Time
+	Expires time.Time
 	// State is LoginPending, LoginApproved, LoginRefused or LoginExpired.
 	State string
 	// Runner is the runner approval made.
@@ -80,12 +79,12 @@ type Login struct {
 // StartLogin keeps a machine's sign-in until the person decides it. code is
 // what the machine shows, and tokenHash the hash of the runner token the
 // machine holds; neither is read back by a list.
-func (q *Queue) StartLogin(team, name string, labels []string, capacity int, tokenHash, code string, caps *Capabilities) (Login, error) {
+func (q *Queue) StartLogin(team, name string, labels []string, tokenHash, code string, caps *Capabilities) (Login, error) {
 	if labels == nil {
 		labels = []string{}
 	}
 	now := q.now().UTC()
-	l := Login{ID: NewID("lgn_"), Team: team, Name: name, Labels: labels, Capacity: capacity, Caps: caps,
+	l := Login{ID: NewID("lgn_"), Team: team, Name: name, Labels: labels, Caps: caps,
 		Created: now, Expires: now.Add(LoginTTL), State: LoginPending}
 	lb, _ := json.Marshal(labels)
 	var cb any
@@ -103,7 +102,7 @@ func (q *Queue) StartLogin(team, name string, labels []string, capacity int, tok
 			return ErrTooManyLogins
 		}
 		if _, err := tx.Exec(`INSERT INTO logins(id, team, code, token_hash, name, labels, capacity, caps, created, expires, state)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, l.ID, team, code, tokenHash, name, string(lb), capacity, cb,
+			VALUES(?,?,?,?,?,?,0,?,?,?,?)`, l.ID, team, code, tokenHash, name, string(lb), cb,
 			nanos(now), nanos(l.Expires), LoginPending); err != nil {
 			return fmt.Errorf("queue: keep sign-in: %w", err)
 		}
@@ -112,14 +111,14 @@ func (q *Queue) StartLogin(team, name string, labels []string, capacity int, tok
 	return l, err
 }
 
-const loginCols = `id, team, name, labels, capacity, caps, created, expires, state, COALESCE(runner, '')`
+const loginCols = `id, team, name, labels, caps, created, expires, state, COALESCE(runner, '')`
 
 func (q *Queue) scanLogin(s scanner) (Login, error) {
 	var l Login
 	var labels string
 	var caps sql.NullString
 	var created, expires int64
-	if err := s.Scan(&l.ID, &l.Team, &l.Name, &labels, &l.Capacity, &caps, &created, &expires, &l.State, &l.Runner); err != nil {
+	if err := s.Scan(&l.ID, &l.Team, &l.Name, &labels, &caps, &created, &expires, &l.State, &l.Runner); err != nil {
 		return l, err
 	}
 	_ = json.Unmarshal([]byte(labels), &l.Labels)
@@ -181,15 +180,16 @@ func (q *Queue) ApproveLogin(team, id, code string) (Runner, error) {
 			return ErrWrongCode
 		}
 		now := q.now().UTC()
-		rn = Runner{ID: NewID("run_"), Team: team, Name: l.Name, Labels: l.Labels, Capacity: l.Capacity, Created: now, Seen: now, Caps: l.Caps}
+		// Its turns at once is its machine's default until someone sets it.
+		rn = Runner{ID: NewID("run_"), Team: team, Name: l.Name, Labels: l.Labels, Capacity: turnsAtOnce(sql.NullInt64{}, l.Caps), Created: now, Seen: now, Caps: l.Caps}
 		lb, _ := json.Marshal(l.Labels)
 		var cb any
 		if l.Caps != nil {
 			b, _ := json.Marshal(l.Caps)
 			cb = string(b)
 		}
-		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,?,?,?,?,?)`,
-			rn.ID, team, l.Name, string(lb), l.Capacity, hash, nanos(now), nanos(now), cb); err != nil {
+		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
+			rn.ID, team, l.Name, string(lb), hash, nanos(now), nanos(now), cb); err != nil {
 			return fmt.Errorf("queue: register runner: %w", err)
 		}
 		if _, err := tx.Exec(`UPDATE logins SET state = ?, runner = ?, decided = ? WHERE id = ?`, LoginApproved, rn.ID, nanos(now), id); err != nil {
@@ -221,8 +221,8 @@ func (q *Queue) pendingLogin(tx *sql.Tx, team, id string) (Login, string, string
 	var labels string
 	var caps sql.NullString
 	var expires int64
-	err := tx.QueryRow(`SELECT name, labels, capacity, caps, expires, state, code, token_hash FROM logins WHERE id = ? AND team = ?`, id, team).
-		Scan(&l.Name, &labels, &l.Capacity, &caps, &expires, &l.State, &code, &hash)
+	err := tx.QueryRow(`SELECT name, labels, caps, expires, state, code, token_hash FROM logins WHERE id = ? AND team = ?`, id, team).
+		Scan(&l.Name, &labels, &caps, &expires, &l.State, &code, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return l, "", "", ErrNotFound
 	}

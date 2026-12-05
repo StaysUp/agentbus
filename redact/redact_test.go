@@ -1,0 +1,212 @@
+package redact
+
+import (
+	"strings"
+	"testing"
+)
+
+// Every key here is made up, in the shape of a real one.
+
+// Each kind of credential is hidden, whole, in the sentence a vendor or a
+// proxy would quote it in, and the sentence stays readable.
+func TestHidesEachShape(t *testing.T) {
+	for _, c := range []struct {
+		name, in, key, keep string
+	}{
+		{"Anthropic", "invalid x-api-key sk-ant-api03-FAKEfake0123456789FAKEfake0123456789-AbCdEf_xyz given",
+			"sk-ant-api03-FAKEfake0123456789", "invalid x-api-key "},
+		{"Anthropic, cut by an error's bound", "invalid key sk-ant-api03-AbCd",
+			"sk-ant-api03-AbCd", "invalid key "},
+		{"OpenAI project", "Incorrect API key provided: sk-proj-FAKEfake0123456789FAKEfake0123456789abcd. You can find your API key at https://platform.openai.com/account/api-keys.",
+			"sk-proj-FAKEfake0123456789", "You can find your API key at https://platform.openai.com/account/api-keys."},
+		{"OpenAI, no kind", "Incorrect API key provided: sk-FAKEfake0123456789FAKEfake0123.",
+			"sk-FAKEfake0123456789", "Incorrect API key provided: "},
+		{"OpenRouter", "No auth credentials found for sk-or-" + "v1-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			"0123456789abcdef0123456789abcdef", "No auth credentials found for "},
+		{"Google", "Consumer 'api_key:AIzaSyFAKEfake0123456789FAKEfake01234' has been suspended.",
+			"AIzaSyFAKEfake0123456789", "has been suspended."},
+		{"Google, no name", "API key not valid: AIzaSyFAKEfake0123456789FAKEfake01234",
+			"AIzaSyFAKEfake0123456789", "API key not valid: "},
+		{"xAI", "Incorrect API key provided: xai-FAKEfake0123456789FAKEfake0123456789FAKEfake0123456789.",
+			"xai-FAKEfake0123456789", "Incorrect API key provided: "},
+		{"GitHub classic", "Bad credentials ghp_FAKEfake0123456789FAKEfake0123456789",
+			"ghp_FAKEfake0123456789", "Bad credentials "},
+		{"GitHub OAuth", "token gho_FAKEfake0123456789FAKEfake0123456789 revoked",
+			"gho_FAKEfake0123456789", " revoked"},
+		{"GitHub app", "ghs_FAKEfake0123456789FAKEfake0123456789 expired",
+			"ghs_FAKEfake0123456789", " expired"},
+		{"GitHub fine-grained", "github_pat_11FAKEFAKE0123456789_FAKEfake0123456789FAKEfake0123456789 refused",
+			"github_pat_11FAKEFAKE0123456789", " refused"},
+		{"AWS", "The security token included in the request is invalid: AKIAIOSFODNN7EXAMPLE",
+			"AKIAIOSFODNN7EXAMPLE", "The security token included in the request is invalid: "},
+		{"AWS temporary", "key ASIAFAKEFAKEFAKE0123 expired", "ASIAFAKEFAKEFAKE0123", " expired"},
+		{"Bearer", "refused header Authorization: Bearer fakeToken0123456789.abc", "fakeToken0123456789", "refused header Authorization: "},
+		{"Bearer alone", "sent Bearer fake.token.0123456789 and was refused", "fake.token.0123456789", " and was refused"},
+		{"JWT", "jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.FAKEsignature0123456789_-abc is expired",
+			"eyJzdWIiOiJmYWtlIn0", " is expired"},
+		{"AgentBus turn token", "refused abt_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef here",
+			"0123456789abcdef0123456789abcdef", " here"},
+		{"AgentBus stand-in", "unknown stand-in abs_a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4", "a1b2c3d4e5f60718293a4b5c6d7e8f90", "unknown stand-in "},
+		{"AgentBus runner turn", "abr_run_1.att_2.1.0123456789abcdef0123456789abcdef is not current",
+			"0123456789abcdef0123456789abcdef", " is not current"},
+		{"AgentBus turns", "abq_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef refused", "0123456789abcdef0123", " refused"},
+		{"X-Api-Key quoted", `proxy: invalid X-Api-Key: fake-value-0123 for upstream`, "fake-value-0123", "proxy: invalid X-Api-Key: "},
+		{"api_key quoted", `{"error":"bad api_key: \"some value here\""}`, "some value here", `{"error":"bad api_key: `},
+		{"api_key in raw JSON", `{"detail":"refused","api_key\":\"FAKEvalue0123\""}`, "FAKEvalue0123", `{"detail":"refused","api_key`},
+		{"Authorization, a token of letters only", "refused Authorization: Bearer abcdefghijklmnopqrstuvwx here", "abcdefghijklmnopqrstuvwx", " here"},
+		{"a quoted value with an escaped quote", `password="first\"second0123" end`, "second0123", " end"},
+		{"a flag's quoted value with an escaped quote", `run --token "first\"second0123" end`, "second0123", " end"},
+		{"a URL password holding an @", "connect postgres://alice:first@second0123@db.example/app refused", "second0123", "@db.example/app refused"},
+		{"Bearer of letters only, no header name", "refused Bearer ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef", "ABCDEFGHIJKLMNOP", "refused Bearer "},
+		{"Bearer, small letters only", "refused Bearer abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnop", "refused Bearer "},
+		{"Basic of letters only", "refused Basic YWJjOmRlZmdo", "YWJjOmRlZmdo", "refused Basic "},
+		{"a named value on the next line", "{\"detail\":\"refused\",\"api_key\":\n\"FAKEproxy0123456789\"}", "FAKEproxy0123456789", `{"detail":"refused"`},
+		{"a named value with a semicolon", "X-Api-Key: FAKEproxy;secondPart0123456789 refused", "secondPart0123456789", " refused"},
+		{"a JWT with spaces in its JSON", "refused eyAiYWxnIjogIkhTMjU2IiB9.eyAic3ViIjogInNhbXBsZSIgfQ.FAKEsignature0123456789", "eyAic3ViIjogInNhbXBsZSIgfQ", "refused "},
+		{"a JWT with line breaks in its JSON", "refused ewogICJhbGciOiAibm9uZSIKfQ.ewogICJzdWIiOiAieCIKfQ. now", "ewogICJzdWIiOiAieCIKfQ", " now"},
+		{"a key after x-api-key, a semicolon after it", "invalid x-api-key sk-ant-api03-FAKEfake0123456789; you sent", "FAKEfake0123456789", "invalid x-api-key [hidden]; you sent"},
+		{"api-key header", "api-key=FAKEazure0123 rejected", "FAKEazure0123", " rejected"},
+	} {
+		got := String(c.in)
+		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
+			t.Errorf("%s:\n in  %q\n got %q\nwant %q gone and %q kept", c.name, c.in, got, c.key, c.keep)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%s: a second pass changed %q to %q", c.name, got, again)
+		}
+	}
+}
+
+// Ordinary text, ids, hashes, a commit, blockchain addresses and a
+// transaction signature pass unchanged: whole, never cut.
+func TestOrdinaryTextPassesUnchanged(t *testing.T) {
+	for _, s := range []string{
+		"Error: the token expired",
+		"Basic authentication failed for this user",
+		"request failed with status 401: invalid x-api-key",
+		"Your credit balance is too low to access the Anthropic API.",
+		"Rate limit reached for gpt-x in organization org-FAKE on tokens per min.",
+		"the agent exited with code 2 and wrote no reason to its error output",
+		"overloaded_error: Overloaded",
+		"end_turn",
+		"turn t_0123456789abcdef in session s_0123456789abcdef of workspace ws_3bb47fa82f20e47b",
+		"event evt_tn_job_0123456789abcdef, folder fld_0123456789abcdef, machine con_0123456789abcdef",
+		"sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+		"commit 35840a5f0c3e8b1d2a4f6e7c9b0a1d2e3f4a5b6c on main",
+		"changeset 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+		"Ethereum address 0xdAC17F958D2ee523a2206206994597C13D831ec7",
+		"Solana address TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+		"signature 5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW",
+		"the task-runner-0123456789abcdef0123 and disk-image-0123456789abcdef0123 stopped",
+		"abr_copy abr_placeholder",
+		"GET https://api.example.com:8443/v1/models failed",
+		"a long word: Pneumonoultramicroscopicsilicovolcanoconiosis",
+		"request rejected: max_tokens=4096 is more than this model allows",
+		"usage: input_tokens: 5, output_tokens: 1",
+		"Bearer tokens and Basic authentication are both refused",
+		"",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
+// A value the caller knows is secret is hidden wherever it is, but not one
+// too short to tell from a word.
+func TestHidesKnownValues(t *testing.T) {
+	main := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b856"
+	got := String("token "+main+" refused, and abc too", main, "abc")
+	if got != "token "+Marker+" refused, and abc too" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// Every shape in the table has a case above: a new row needs one.
+func TestEveryShapeIsTested(t *testing.T) {
+	names := map[string]bool{}
+	for _, sh := range Shapes {
+		names[sh.Name] = true
+	}
+	samples := map[string]string{
+		"an Anthropic key":     "sk-ant-api03-FAKEfake0123",
+		"an OpenRouter key":    "sk-or-v1-FAKEfake0123",
+		"an OpenAI key":        "sk-proj-FAKEfake0123456789",
+		"a Google API key":     "AIzaSyFAKEfake0123456789FAKEfake01234",
+		"an xAI key":           "xai-FAKEfake0123456789FAKEfake",
+		"a GitHub token":       "ghp_FAKEfake0123456789FAKEfake0123456789",
+		"an AWS access key id": "AKIAIOSFODNN7EXAMPLE",
+		"a JWT":                "eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.",
+		"an AgentBus token":    "abt_0123456789abcdef0123456789abcdef",
+	}
+	for _, sh := range Shapes {
+		s, ok := samples[sh.Name]
+		if !ok {
+			t.Errorf("shape %q has no sample", sh.Name)
+			continue
+		}
+		if !sh.re.MatchString(s) || String("x "+s+" y") != "x "+Marker+" y" {
+			t.Errorf("shape %q: %q gives %q", sh.Name, s, String("x "+s+" y"))
+		}
+	}
+	for n := range samples {
+		if !names[n] {
+			t.Errorf("sample %q names no shape", n)
+		}
+	}
+}
+
+// A cut ends at a space, so no part of a key is kept: the cut-off end of a
+// key is too short for its shape and is no known value.
+func TestCutKeepsNoPartWord(t *testing.T) {
+	key := "AIzaSyFAKEfake0123456789FAKEfake01234"
+	msg := strings.Repeat("x ", 500) + key
+	got := Cut(msg, 1024)
+	if strings.Contains(got, "AIza") || !strings.HasSuffix(got, "x (cut)") || len(got) > 1024+len(" (cut)") {
+		t.Fatalf("cut %q", got[len(got)-40:])
+	}
+	if Cut("short", 1024) != "short" {
+		t.Fatal("a short message changed")
+	}
+	if got := Cut(strings.Repeat("k", 2000), 1024); got != " (cut)" {
+		t.Fatalf("one long word: %q", got)
+	}
+	if got := Cut(strings.Repeat("é", 600), 1023); strings.ContainsRune(got, '\uFFFD') {
+		t.Fatalf("cut inside a character: %q", got)
+	}
+	if got := CutStart("FAKEfake0123 refused\nnext", true); got != " refused\nnext" {
+		t.Fatalf("cut start %q", got)
+	}
+	if got := CutStart("whole text", false); got != "whole text" {
+		t.Fatalf("uncut start %q", got)
+	}
+}
+
+// CodeRabbit (round 4): only a name whose last word says it carries a
+// credential does, so a person's name, a socket path or a URL is never
+// remembered and hidden wherever it appears.
+func TestSecretName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"OPENAI_API_KEY": true, "ANTHROPIC_AUTH_TOKEN": true, "GITHUB_TOKEN": true, "DB_PASSWORD": true,
+		"X-Api-Key": true, "Ocp-Apim-Subscription-Key": true, "Proxy-Authorization": true, "Cookie": true, "key": true,
+		"GIT_AUTHOR_NAME": false, "SSH_AUTH_SOCK": false, "API_KEY_FILE": false, "X-Auth-Request-Redirect": false,
+		"KEYMAP": false, "XKB_DEFAULT_LAYOUT": false, "": false,
+		// Codex round 4, #7: a path to a file of credentials.
+		"GOOGLE_APPLICATION_CREDENTIALS": false, "AWS_SHARED_CREDENTIALS_FILE": false,
+	} {
+		if got := SecretName(name); got != want {
+			t.Errorf("SecretName(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// Codex round 5, #7: a labelled value that starts like the marker but is not
+// it is hidden; one that is exactly the marker is left as it is.
+func TestLabelledValueLikeTheMarker(t *testing.T) {
+	if got := String("api_key=[hiddenFAKE0123456789]"); strings.Contains(got, "FAKE0123") {
+		t.Fatalf("String = %q", got)
+	}
+	if got := String("api_key=[hidden] and token: \"[hidden]\""); got != "api_key=[hidden] and token: \"[hidden]\"" {
+		t.Fatalf("String changed hidden values: %q", got)
+	}
+}

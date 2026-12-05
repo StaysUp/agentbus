@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -17,13 +18,24 @@ func TestNotPackedLine(t *testing.T) {
 	got := notPackedLine("127.0.0.1:8787")
 	for _, want := range []string{
 		"The cockpit is not packed in this build",
-		"brew install staysup/tap/agentbus",
-		"tools/pack-cockpit.sh",
+		"serve the API only",
 		"http://127.0.0.1:8787/docs",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q in %q", want, got)
 		}
+	}
+	// It ends with the one command that adds the cockpit (#147), the same
+	// line the README gives for the install script.
+	if !strings.HasSuffix(got, ": "+installCommand) {
+		t.Errorf("want it to end with the install command, got %q", got)
+	}
+	readme, err := os.ReadFile(filepath.Join(root(t), "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), "\n"+installCommand+"\n") {
+		t.Errorf("the README does not give the install command %q", installCommand)
 	}
 	if strings.Contains(got, "\n") {
 		t.Errorf("want one line, got %q", got)

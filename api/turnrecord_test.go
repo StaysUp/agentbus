@@ -323,3 +323,36 @@ func TestTurnRecordNonShellToolDoesNotPollute(t *testing.T) {
 
 func withID(id string, e event.Event) event.Event     { e.ID = id; return e }
 func withTime(t time.Time, e event.Event) event.Event { e.Time = t; return e }
+
+// A queued turn in a workspace with no copy (Direct) has no changeset to list,
+// whatever a turn.changed on the record says: files stays empty. The turn's
+// job has not ended, so its state reads running.
+func TestTurnRecordQueuedDirectKeepsFilesEmpty(t *testing.T) {
+	e := newJobsEnv(t)
+	sess := e.newSession(t, t.TempDir(), false)
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
+		`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("POST /turns: %d %s", resp.StatusCode, raw)
+	}
+	var s Started
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		t.Fatal(err)
+	}
+	appendAll(t, e.store,
+		event.Event{ID: "evt_s", Kind: event.TurnStarted, Time: time.Now().UTC(), Session: s.Session, Turn: s.Turn, Harness: "claude"},
+		event.Event{ID: "evt_c", Kind: event.TurnChanged, Time: time.Now().UTC().Add(time.Second), Session: s.Session, Turn: s.Turn,
+			Changes: &event.TurnChanges{Isolated: true, From: "a", To: "b", Count: 1,
+				Files: []event.ChangedFile{{Path: "x.txt", Change: "added", Size: 1, SHA256: "00"}}}},
+	)
+	var rec TurnRecord
+	if getJSON(t, e, "/api/v0/turns/"+s.Turn+"/record", &rec) != http.StatusOK {
+		t.Fatal("record not 200")
+	}
+	if rec.State != "running" {
+		t.Errorf("state %q, want running", rec.State)
+	}
+	if len(rec.Files) != 0 || rec.Files == nil {
+		t.Fatalf("files %+v, want an empty list", rec.Files)
+	}
+}

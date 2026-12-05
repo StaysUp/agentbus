@@ -5,10 +5,15 @@ package store
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/staysup/agentbus/event"
 )
 
 // TurnStart reads the turn.started of (session, turn): the prompt its agent
@@ -31,7 +36,7 @@ func (s *Store) TurnStart(session, turn string) (prompt, replayFrom string, tran
 }
 
 // TurnCommands reads what the turn.started of (session, turn) says of a command
-// the turn hands to AgentBus (harness.CommandLimit): run says it may run, why
+// the turn hands to AgentBus (run's commandLimit): run says it may run, why
 // says why not. found is false when the record holds no turn.started of it.
 // The first turn.started is the runner's, as TurnStart reads it.
 func (s *Store) TurnCommands(session, turn string) (run bool, why string, found bool, err error) {
@@ -46,6 +51,21 @@ func (s *Store) TurnCommands(session, turn string) (run bool, why string, found 
 		return false, "", false, fmt.Errorf("store: read a turn: %w", err)
 	}
 	return c.Valid && c.Bool, w.String, true, nil
+}
+
+// TurnWall reads the level of the wall (session, turn) started in, from its
+// turn.started: "" for a turn with no wall (Direct), or with no start here.
+func (s *Store) TurnWall(session, turn string) (string, error) {
+	var l sql.NullString
+	err := s.r.QueryRow(`SELECT json_extract(data, '$.wall.level')
+		FROM events WHERE session = ? AND turn = ? AND kind = 'turn.started' ORDER BY seq LIMIT 1`, session, turn).Scan(&l)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read a turn: %w", err)
+	}
+	return l.String, nil
 }
 
 // TurnText reads the whole prompt and whole reply of (session, turn) from the
@@ -83,6 +103,176 @@ func (s *Store) TurnText(session, turn string) (prompt, reply string, found bool
 		return "", "", false, fmt.Errorf("store: read a turn's text: %w", err)
 	}
 	return p.String, r.String, true, nil
+}
+
+// TurnOutput reads the end of what a turn with no model wrote, from its
+// run.ended (at most 16 KiB): "" for any other turn, and before it ended.
+func (s *Store) TurnOutput(session, turn string) (string, error) {
+	var out sql.NullString
+	err := s.r.QueryRow(`SELECT json_extract(data, '$.output') FROM events
+		WHERE session = ? AND turn = ? AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1`, session, turn).Scan(&out)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("store: read a turn's output: %w", err)
+	}
+	return out.String, nil
+}
+
+// Ran is what the record holds of a turn that ran no model (its turn.started's
+// continuity is none), such as a shell turn: the line it ran, and from its
+// run.ended how that ended and the end of what it wrote. Every turn of a
+// session is part of its history; a turn with no model is there as what its
+// record says it ran (RanText).
+type Ran struct {
+	// NoModel: the turn ran no model. Every other field is empty without it.
+	NoModel bool
+	// Line is the turn's prompt: the line it ran.
+	Line string
+	// Started: its run.started is stored, so its line ran, at least in part.
+	Started bool
+	// ExitCode, from its run.ended; nil when it has none (it never ran, or
+	// has not ended).
+	ExitCode *int
+	Stopped  bool
+	// Output is the end of what it wrote (at most 16 KiB, run.NoModelOutput),
+	// and OutputBytes all it wrote, kept or not.
+	Output      string
+	OutputBytes int64
+}
+
+// TurnRan reads the turn.started and run.ended of (session, turn) as a turn
+// that ran no model. Ran.NoModel is false for any other turn, and for one
+// the record does not hold.
+func (s *Store) TurnRan(session, turn string) (Ran, error) {
+	var r Ran
+	var none, started int
+	var line, out sql.NullString
+	var code, n sql.NullInt64
+	err := s.r.QueryRow(`SELECT
+		COALESCE((SELECT json_extract(data, '$.continuity') = 'none' FROM events
+			WHERE session = ?1 AND turn = ?2 AND kind = 'turn.started' ORDER BY seq LIMIT 1), 0),
+		(SELECT json_extract(data, '$.text') FROM events
+			WHERE session = ?1 AND turn = ?2 AND kind = 'turn.started' ORDER BY seq LIMIT 1),
+		EXISTS(SELECT 1 FROM events WHERE session = ?1 AND turn = ?2 AND kind = 'run.started'),
+		(SELECT json_extract(data, '$.exit_code') FROM events
+			WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1),
+		COALESCE((SELECT json_extract(data, '$.stopped') FROM events
+			WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1), 0),
+		(SELECT json_extract(data, '$.output') FROM events
+			WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1),
+		(SELECT json_extract(data, '$.output_bytes') FROM events
+			WHERE session = ?1 AND turn = ?2 AND kind = 'run.ended' ORDER BY seq DESC LIMIT 1)`,
+		session, turn).Scan(&none, &line, &started, &code, &r.Stopped, &out, &n)
+	if err != nil {
+		return Ran{}, fmt.Errorf("store: read a turn's run: %w", err)
+	}
+	if none == 0 {
+		return Ran{}, nil
+	}
+	r.NoModel, r.Line, r.Started, r.Output, r.OutputBytes = true, line.String, started > 0, out.String, n.Int64
+	if code.Valid {
+		c := int(code.Int64)
+		r.ExitCode = &c
+	}
+	return r, nil
+}
+
+// RanCut bounds the line and the output a turn with no model shows in the
+// history of the session's later turns, in bytes: the line's start and the
+// output's end. 4 KiB is about a thousand tokens, and it is carried in every
+// later request of the session, so it stays small; the end of an output is
+// where a test run's failures, a build's error or a command's summary are,
+// and the rest is one GET away.
+const RanCut = 4 << 10
+
+// RanText is how a turn that ran no model appears in the history of the
+// session's later turns, whatever started it and whoever asked: its line,
+// its exit code, then the end of its output, with a note naming where the
+// rest is when that was cut, then a line that closes it (ranEnd). It is ""
+// for a turn with nothing to add: one whose line never started (no
+// run.started). One that started and has no exit code (AgentBus stopped
+// while it ran) is shown with that said. Every history
+// format writes this text and nothing else for such a turn.
+func RanText(turn string, r Ran) string {
+	if !r.NoModel || !r.Started {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString(ranOpen + turn + ranSaid + "Its line, exit code and output follow. It may have changed files.]\n")
+	line := r.Line
+	if len(line) > RanCut {
+		n := RanCut
+		for n > 0 && !utf8.RuneStart(line[n]) {
+			n--
+		}
+		line = line[:n] + " [… cut]"
+	}
+	b.WriteString("$ " + line + "\n")
+	if r.ExitCode != nil {
+		b.WriteString("exit code: " + strconv.Itoa(*r.ExitCode))
+	} else {
+		b.WriteString("exit code: none (it did not finish: AgentBus stopped while it ran, and it may have changed files in part)")
+	}
+	if r.Stopped {
+		b.WriteString(" (the person stopped it)")
+	}
+	b.WriteString("\n")
+	out := r.Output
+	kept := int64(len(out))
+	if len(out) > RanCut {
+		n := len(out) - RanCut
+		for n < len(out) && !utf8.RuneStart(out[n]) {
+			n++
+		}
+		out = out[n:]
+	}
+	if r.OutputBytes == 0 && out == "" {
+		b.WriteString("output: (none)\n")
+		b.WriteString(ranEnd(turn))
+		return b.String()
+	}
+	b.WriteString("output:\n" + out)
+	if !strings.HasSuffix(out, "\n") {
+		b.WriteString("\n")
+	}
+	if total := max(r.OutputBytes, kept); int64(len(out)) < total {
+		b.WriteString("[AgentBus: the output above is its last " + strconv.Itoa(len(out)) + " of " +
+			strconv.FormatInt(total, 10) + " bytes. GET /api/v0/turns/" + turn + " gives ")
+		if kept < total {
+			b.WriteString("its last " + strconv.FormatInt(kept, 10) + " bytes, all the record keeps.]\n")
+		} else {
+			b.WriteString("the whole of it.]\n")
+		}
+	}
+	b.WriteString(ranEnd(turn))
+	return b.String()
+}
+
+// ranOpen and ranSaid open every RanText entry, around the turn's id.
+const (
+	ranOpen = "[AgentBus: turn "
+	ranSaid = " of this session ran a command line in its folder, with no model. "
+)
+
+// IsRanText says text is an entry RanText wrote: it opens as every one
+// does. A history's later readers (the budget's summary) find a turn that
+// ran no model by it, in any format.
+func IsRanText(text string) bool {
+	head, _, _ := strings.Cut(text, "\n")
+	rest, ok := strings.CutPrefix(head, ranOpen)
+	if !ok {
+		return false
+	}
+	turn, _, ok := strings.Cut(rest, ranSaid)
+	return ok && turn != "" && !strings.ContainsAny(turn, " ]")
+}
+
+// ranEnd closes a RanText entry, so output that holds lines shaped like
+// AgentBus's own is never read as AgentBus's words after it.
+func ranEnd(turn string) string {
+	return "[AgentBus: end of turn " + turn + "'s command line and output.]\n"
 }
 
 // Answer is one answer of a turn: the text of a reply that ended it, and when.
@@ -133,24 +323,34 @@ type TranscriptTurn struct {
 	Prompt, Reply        string
 	// PromptCut and ReplyCut say the text was cut to TranscriptTextMax.
 	PromptCut, ReplyCut bool
+	// Ran is the turn's run when it ran no model (Ran.NoModel), as TurnRan
+	// reads it.
+	Ran Ran
 }
 
 // TranscriptTextMax bounds each prompt and reply Transcript reads, in bytes.
 const TranscriptTextMax = 16 << 10
 
-// TranscriptTurns bounds how many turns Transcript reads: the newest.
+// TranscriptTurns bounds how many turns Transcript reads: the newest turns
+// that ran a model, and apart from them the newest that ran none, so command
+// lines never push the conversation out.
 const TranscriptTurns = 50
 
 // Transcript reads the session's newest turns, oldest first, as plain text.
 // A turn's reply pairs with its last model call as in Turns. The prompt is
-// the person's own words, never an earlier turn's transcript (context).
+// the person's own words, never an earlier turn's transcript (context). A
+// turn that ran no model has Ran, and its prompt is the line it ran.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	rows, err := s.r.Query(`WITH t AS (
 			SELECT e.seq, e.session, e.turn,
 				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
 					AND c.kind = 'model.requested') AS last_call
-			FROM events e WHERE e.session = ? AND e.kind = 'turn.started' AND e.turn <> ''
-			ORDER BY e.seq DESC LIMIT ?
+			FROM events e WHERE e.seq IN (
+				SELECT seq FROM (SELECT seq FROM events WHERE session = ?1 AND kind = 'turn.started' AND turn <> ''
+					AND `+withModel+` ORDER BY seq DESC LIMIT ?2)
+				UNION ALL
+				SELECT seq FROM (SELECT seq FROM events WHERE session = ?1 AND kind = 'turn.started' AND turn <> ''
+					AND NOT (`+withModel+`) ORDER BY seq DESC LIMIT ?2))
 		), u AS (
 			SELECT t.seq, t.last_call,
 				(SELECT p.seq FROM events p
@@ -163,14 +363,14 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 		)
 		SELECT s.turn, COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
 			COALESCE(json_extract(q.data, '$.model'), ''),
-			substr(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB), 1, ?),
+			substr(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB), 1, ?3),
 			length(CAST(COALESCE(json_extract(s.data, '$.text'), '') AS BLOB)),
-			substr(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB), 1, ?),
+			substr(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB), 1, ?3),
 			length(CAST(COALESCE(json_extract(r.data, '$.text'), '') AS BLOB))
 		FROM u JOIN events s ON s.seq = u.seq
 			LEFT JOIN events q ON q.seq = u.last_call
 			LEFT JOIN events r ON r.seq = u.reply
-		ORDER BY s.seq`, session, TranscriptTurns, TranscriptTextMax, TranscriptTextMax)
+		ORDER BY s.seq`, session, TranscriptTurns, TranscriptTextMax)
 	if err != nil {
 		return nil, fmt.Errorf("store: read a transcript: %w", err)
 	}
@@ -190,6 +390,11 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: read a transcript: %w", err)
 	}
+	for i := range out {
+		if out[i].Ran, err = s.TurnRan(session, out[i].Turn); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
@@ -205,7 +410,8 @@ func cutText(head []byte, total int64) (string, bool) {
 	return string(head[:n]), int64(n) < total
 }
 
-// SessionTurns lists the session's turn ids, newest first.
+// SessionTurns lists the session's turn ids, newest first: every turn,
+// whatever ran it.
 func (s *Store) SessionTurns(session string) ([]string, error) {
 	rows, err := s.r.Query(`SELECT turn FROM events WHERE session = ? AND kind = 'turn.started' AND turn <> ''
 		ORDER BY seq DESC`, session)
@@ -284,6 +490,44 @@ func (s *Store) TurnCalls(session, turn string) ([]Call, error) {
 		return nil, fmt.Errorf("store: read a turn's calls: %w", err)
 	}
 	return out, nil
+}
+
+// GivenNote is a note a turn's model call carried first: the call's exchange
+// and the note's piece.
+type GivenNote struct {
+	Exchange string
+	event.Added
+}
+
+// TurnNotes are the notes a turn's model calls carried, in the order they
+// were given: the note pieces of its context.added events that name a call
+// (replay/notes.go).
+func (s *Store) TurnNotes(session, turn string) ([]GivenNote, error) {
+	rows, err := s.r.Query(`SELECT data FROM events WHERE session = ? AND turn = ? AND kind = 'context.added'
+		AND COALESCE(json_extract(data, '$.exchange'), '') <> '' ORDER BY seq`, session, turn)
+	if err != nil {
+		return nil, fmt.Errorf("store: read a turn's notes: %w", err)
+	}
+	defer rows.Close()
+	var out []GivenNote
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, fmt.Errorf("store: read a turn's notes: %w", err)
+		}
+		var e event.Event
+		if json.Unmarshal([]byte(data), &e) != nil {
+			continue
+		}
+		for _, a := range e.Added {
+			// A note of control's has an id above zero; one a runner gave
+			// the turn itself, such as an update's answer, below.
+			if a.Kind == event.AddedNote && a.Note != 0 {
+				out = append(out, GivenNote{Exchange: e.Exchange, Added: a})
+			}
+		}
+	}
+	return out, rows.Err()
 }
 
 // TurnIncomplete reports whether the turn may be missing events: an

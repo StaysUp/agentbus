@@ -68,7 +68,9 @@ func (c config) builtinConfig(server, enroll, build string) config {
 	rc := c
 	rc.mode, rc.server = modeRunner, server
 	rc.listen = "127.0.0.1:0"
-	rc.origin, rc.hosts, rc.folders, rc.spawn = "", nil, nil, false
+	// The runner keeps up's -folder list: it registers them, as control
+	// never opens folders.json.
+	rc.origin, rc.hosts, rc.spawn = "", nil, false
 	rc.builtin = &builtinRunner{enroll: enroll, build: build}
 	return rc
 }
@@ -94,11 +96,21 @@ func (c config) logName() string {
 // as part of its build: an up started again with other options is another
 // build, so the runner it finds retires for one of its own (review
 // t_f1724c4b98986fcb P2: up started again with -replay=false kept replay).
+//
+// Its -folder list is one of them: up hands its folders to its runner, the
+// one owner of this machine's folders.json (DESIGN_0_6_11 3.1a), so an up
+// started with another list is another build. The list is named by a hash,
+// so no path is written in the build.
 func runnerOptions(c config) string {
+	out := ""
 	if c.noReplay {
-		return "+replay=false"
+		out = "+replay=false"
 	}
-	return ""
+	if len(c.folders) > 0 {
+		h := sha256.Sum256([]byte(strings.Join(c.folders, "\x00")))
+		out += "+folders=" + hex.EncodeToString(h[:8])
+	}
+	return out
 }
 
 // buildOf names the program at path by its content, so a rebuild in place
@@ -216,10 +228,13 @@ func held(path string) bool {
 // its own, so the person's Ctrl-C to up and the terminal closing reach up
 // only. Its own lines go to logs/runner.out.
 func (s *service) spawnRunner(rc config) error {
-	// No -capacity: the settings decide, as for any runner ([limits]).
+	// Its turns at once is its machine's row's on control, as for any runner.
 	args := []string{modeRunner, "-server", rc.server}
 	if rc.noReplay {
 		args = append(args, "-replay=false")
+	}
+	for _, f := range rc.folders {
+		args = append(args, "-folder", f)
 	}
 	cmd := exec.Command(rc.self, args...)
 	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+rc.home, builtinEnv+"="+rc.builtin.enroll+" "+rc.builtin.build)
@@ -276,9 +291,14 @@ func (s *service) watchRetire(c config, agents, busy func() int, away func() tim
 // control (runner.Config.Finishes).
 const finishesDir = "finishes"
 
+// outboxDir is where a runner keeps each attempt's place in its record until
+// control holds it all (runner/outbox.go).
+const outboxDir = "outbox"
+
 // turnGate is a runner's gateway entrance check, for every runner, up's
 // built-in one too: a call's path must name a turn the runner runs now, and
-// the call must carry that turn's stand-in. Else it is refused before the
+// the call must carry that turn's stand-in, unless that turn runs on its
+// tool's own login (Own), whose calls carry the tool's own credential. Else it is refused before the
 // gateway holds or records it, and nothing goes to control. It adds no
 // credential: the stand-in goes on to control's relay, which swaps it for the
 // real one. (Before 0.6.7 up made this check in its own process, in
@@ -302,6 +322,17 @@ const (
 	gateOtherTurn = "the call's stand-in is another turn's than its path names; control adds a credential only to a turn's own calls"
 )
 
+// closeOwnLogin closes the vendor to the own-login turn session and turn
+// name, whose agent has ended (runner.CloseOwnLogin).
+func (g *turnGate) closeOwnLogin(session, turn string) {
+	g.mu.RLock()
+	rn := g.rn
+	g.mu.RUnlock()
+	if rn != nil {
+		rn.CloseOwnLogin(session, turn)
+	}
+}
+
 func (g *turnGate) credential() gateway.Credential {
 	return gateway.Credential{
 		Turn: func(r *http.Request, session, turn string) *gateway.Refusal {
@@ -321,6 +352,19 @@ func (g *turnGate) credential() gateway.Credential {
 		},
 		Read: func(*http.Request) (func(http.Header), gateway.Signin, *gateway.Refusal) {
 			return nil, gateway.Signin{}, nil
+		},
+		// A turn on its tool's own login carries no stand-in: its path alone
+		// names it, and its calls go to the vendor (gateway/own.go). Its
+		// plan readings are keyed by the account this runner's probe read.
+		Own: func(session, turn string) (gateway.Signin, bool) {
+			g.mu.RLock()
+			rn := g.rn
+			g.mu.RUnlock()
+			if rn == nil {
+				return gateway.Signin{}, false
+			}
+			h, account, ok := rn.OwnLoginTurn(session, turn)
+			return gateway.Signin{Subscription: h, Account: account}, ok
 		},
 	}
 }

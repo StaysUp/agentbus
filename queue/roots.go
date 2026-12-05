@@ -3,6 +3,7 @@ package queue
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -148,6 +149,34 @@ func appendSet(to []string, hs ...string) []string {
 func (q *Queue) Current(runnerID, attemptID string, number int) (Job, error) {
 	j, _, err := q.CurrentAttempt(runnerID, attemptID, number)
 	return j, err
+}
+
+// Ran is the job and the attempt runnerID ran as attemptID with number,
+// current or ended: what the attempt's record belongs to. A runner sends
+// its attempt's record from its own store, an outbox, until control has it
+// all (runner/outbox.go), and a call can end after its attempt did, so the
+// record outlives the attempt's lease. Only the runner that ran it.
+func (q *Queue) Ran(runnerID, attemptID string, number int) (Job, Attempt, error) {
+	var j Job
+	var a Attempt
+	err := q.tx(func(tx *sql.Tx) error {
+		var err error
+		a, err = scanAttempt(tx.QueryRow(`SELECT `+attemptCols+` FROM attempts WHERE id = ? AND runner = ?`, attemptID, runnerID))
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err == nil && a.Number != number {
+			return ErrStale
+		}
+		if err != nil {
+			return fmt.Errorf("queue: read attempt: %w", err)
+		}
+		if j, err = scanJob(tx.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ?`, a.Job)); err != nil {
+			return fmt.Errorf("queue: read job: %w", err)
+		}
+		return nil
+	})
+	return j, a, err
 }
 
 // CurrentAttempt is Current with the attempt itself.

@@ -49,7 +49,8 @@ type fold struct {
 	hi       int64
 	sessions map[string]*sessionFold
 	// sandbox is each workspace's mode, from its latest workspace.created.
-	sandbox map[string]atSeq[bool]
+	// The value is the mode (modeOf).
+	sandbox map[string]atSeq[string]
 	// dropAll and dropped: an events.dropped said every session, or named
 	// these.
 	dropAll bool
@@ -120,13 +121,16 @@ type sessionFold struct {
 	createdOrigin                        atSeq[*event.Origin]
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
-	resume                               bool
-	workspace                            atSeq[string]
-	holds                                map[holdKey]holdCount
+	// continues: AgentBus made the session (a session.created that names
+	// a workspace), or a run.ended gave it a resume_id. Either way its
+	// next turn can run (Session.Resumable).
+	continues bool
+	workspace atSeq[string]
+	holds     map[holdKey]holdCount
 }
 
 func newFold(hi int64) *fold {
-	return &fold{hi: hi, sessions: map[string]*sessionFold{}, sandbox: map[string]atSeq[bool]{}, dropped: map[string]bool{}}
+	return &fold{hi: hi, sessions: map[string]*sessionFold{}, sandbox: map[string]atSeq[string]{}, dropped: map[string]bool{}}
 }
 
 func (f *fold) session(id string) *sessionFold {
@@ -178,7 +182,7 @@ func (f *fold) merge(g *fold) *fold {
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
-		x.resume = x.resume || y.resume
+		x.continues = x.continues || y.continues
 		x.workspace.later(y.workspace)
 		for k, v := range y.holds {
 			c := x.holds[k]
@@ -246,7 +250,7 @@ func (f *fold) snapshot(store string) Snapshot {
 			continue // named by an event without a session's activity row
 		}
 		x := Session{ID: id, Turns: y.turns, Client: y.client.v,
-			UsageMissing: y.usageMissing, OutputIncomplete: y.outputIncomplete, CostMissing: y.costMissing, CostUSD: y.cost}
+			UsageMissing: y.usageMissing, OutputIncomplete: y.outputIncomplete, CostMissing: y.costMissing}
 		first, last, lastSeq := y.firstAct, y.lastAct, y.lastActSeq
 		if !first.Valid {
 			first = y.firstAll
@@ -296,17 +300,23 @@ func (f *fold) snapshot(store string) Snapshot {
 				x.Open = true
 			}
 		}
-		x.Resumable = y.resume && !x.Open
+		x.Resumable = y.continues && !x.Open
 		x.EventsDropped = f.dropAll || f.dropped[id]
 		ws := y.workspace.v
 		if ws == "" {
 			ws = id // a migrated session's workspace is its own id
 		}
-		x.Workspace, x.Sandbox = ws, f.sandbox[ws].v
+		// A session whose workspace has no workspace.created here is direct.
+		x.Workspace, x.Mode = ws, f.sandbox[ws].v
+		if x.Mode == "" {
+			x.Mode = ModeDirect
+		}
+		x.Sandbox = x.Mode != ModeDirect
 		// A call without a complete cost covers no usage, an incomplete
 		// output count and a model without a price: the cost step marks
 		// each of those incomplete.
 		x.CostComplete = x.CostMissing == 0 && x.UsageMissing == 0 && !x.OutputIncomplete && !x.EventsDropped
+		x.CostUSD = event.KnownCost(y.cost, x.CostComplete)
 		snap.Sessions = append(snap.Sessions, x)
 	}
 	// Newest activity first, by the time of the activity, not the seq it was
@@ -440,9 +450,10 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		}
 	}
 	// The latest turn or run that names them gives the agent and the folder
-	// (agentFrom).
+	// (agentFrom), but a turn that ran no model (withModel): it is not the
+	// session's agent.
 	if err := each(`SELECT session, COALESCE(json_extract(data, '$.agent'), ''), COALESCE(json_extract(data, '$.folder'), ''), MAX(seq)
-		FROM events WHERE `+inRange+` AND `+agentFrom+` GROUP BY session`, func(rows *sql.Rows) error {
+		FROM events WHERE `+inRange+` AND `+agentFrom+` AND `+withModel+` GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
 		var v atSeq[[2]string]
 		if err := rows.Scan(&id, &v.v[0], &v.v[1], &v.seq); err != nil {
@@ -456,7 +467,7 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	// The first that names an agent gives first_agent, and its saved agent
 	// first_agent_id, both from one event.
 	if err := each(`SELECT session, json_extract(data, '$.agent'), COALESCE(json_extract(data, '$.agent_id'), ''), MIN(seq)
-		FROM events WHERE `+inRange+` AND `+agentFrom+` GROUP BY session`, func(rows *sql.Rows) error {
+		FROM events WHERE `+inRange+` AND `+agentFrom+` AND `+withModel+` GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
 		var v atSeq[[2]string]
 		if err := rows.Scan(&id, &v.v[0], &v.v[1], &v.seq); err != nil {
@@ -550,14 +561,20 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// A session with a resume_id can be continued.
+	// A session can take its next turn when AgentBus made it (madeHere):
+	// AgentBus builds each turn's context from its own record (own replay,
+	// or the earlier turns as text), so no vendor's resume_id is needed,
+	// and a session whose turns so far ran no model (a shell turn)
+	// continues too. A session AgentBus did not make, one first seen from
+	// a terminal, can when a run.ended gave it a resume_id.
 	if err := each(`SELECT DISTINCT session FROM events
-		WHERE `+inRange+` AND kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL`, func(rows *sql.Rows) error {
+		WHERE `+inRange+` AND ((`+madeHere+`)
+			OR (kind = 'run.ended' AND json_extract(data, '$.resume_id') IS NOT NULL))`, func(rows *sql.Rows) error {
 		var id string
 		if err := rows.Scan(&id); err != nil {
 			return err
 		}
-		f.session(id).resume = true
+		f.session(id).continues = true
 		return nil
 	}); err != nil {
 		return nil, err
@@ -596,16 +613,16 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// A workspace's mode: its latest workspace.created's sandbox.
-	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq) FROM events
+	// A workspace's mode: its latest workspace.created's sandbox and mode.
+	if err := each(`SELECT json_extract(data, '$.workspace'), COALESCE(json_extract(data, '$.sandbox'), 0), MAX(seq), COALESCE(json_extract(data, '$.mode'), '') FROM events
 		WHERE `+inRange+` AND kind = 'workspace.created' GROUP BY json_extract(data, '$.workspace')`, func(rows *sql.Rows) error {
-		var ws string
+		var ws, mode string
 		var sandbox int
 		var seq int64
-		if err := rows.Scan(&ws, &sandbox, &seq); err != nil {
+		if err := rows.Scan(&ws, &sandbox, &seq, &mode); err != nil {
 			return err
 		}
-		f.sandbox[ws] = atSeq[bool]{seq, sandbox != 0}
+		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0, mode)}
 		return nil
 	}); err != nil {
 		return nil, err

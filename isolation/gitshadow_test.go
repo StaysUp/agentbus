@@ -73,7 +73,9 @@ func TestShadowNestedRepos(t *testing.T) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if out, err := exec.Command(git, "-C", dir, "init", "-q").CombinedOutput(); err != nil {
+		cmd := exec.Command(git, "-C", dir, "init", "-q")
+		cmd.Env = testGitEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git init %s: %v %s", dir, err, out)
 		}
 	}

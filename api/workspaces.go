@@ -95,14 +95,18 @@ const (
 
 // WorkspaceRequest is the body of POST /api/v0/workspaces.
 type WorkspaceRequest struct {
-	Folder    string `json:"folder,omitempty" doc:"An absolute path, or one starting with ~/ for the home of the user that machine's runner runs as, to a directory on the machine named by machine, that the runner can read. Typing it is the grant: that machine's runner checks and registers it, and the workspace keeps only its reference. One of folder or folder_ref is required."`
+	Folder    string `json:"folder,omitempty" doc:"An absolute path, or one starting with ~/ for the home of the user that machine's runner runs as, to a directory on the machine named by machine, that the runner can read. Typing it is the grant: that machine's runner checks and registers it, and the workspace keeps only its reference. The request answers 202 with the check, and the workspace is made once the folder is registered. One of folder or folder_ref is required."`
 	FolderRef string `json:"folder_ref,omitempty" doc:"A folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders, in place of folder."`
-	Machine   string `json:"machine,omitempty" doc:"The machine that holds the folder (con_ and 16 hex digits). With folder: the machine whose runner checks it. Absent: this service's own machine, or the only one online."`
+	Machine   string `json:"machine,omitempty" doc:"The machine that holds the folder (con_ and 16 hex digits). With folder: the machine whose runner checks it; absent, the only machine online. With folder_ref: absent, the one machine whose report lists the folder."`
 	// Folders, in place of folder and folder_ref: a workspace with several
 	// folders, all on one machine. Its copy holds each folder side by side
 	// under one top, named by the folder's last path part.
 	Folders []WorkspaceFolderRequest `json:"folders,omitempty" doc:"In place of folder and folder_ref: the folders of a workspace with several, 1 to 8, all on the machine named by machine. The workspace keeps each folder in order with a name: the last part of its path, in letters, digits, . _ and - (any other character becomes -), at most 64 bytes, and -2, -3 for a second of the same name. Its turns run at the top of one copy that holds each folder side by side under its name, and their changes name each file by its folder's name and its path inside the folder. Needs sandbox true."`
-	Sandbox *bool                    `json:"sandbox,omitempty" doc:"True (the default): turns run in a copy of the folder behind a wall, and their changes are applied on request. False: turns run in the folder as it is."`
+	// From, in place of folder, folder_ref and folders: the workspace is made
+	// from another workspace's copy at one of its checkpoints.
+	From    *WorkspaceFromRequest `json:"from,omitempty" doc:"In place of folder, folder_ref and folders: make the workspace from another workspace's copy, as it was at one of its checkpoints. The new workspace has that workspace's folders, machine and sandbox mode (always true). Its first turn makes its copy on the runner that holds the other workspace's copy: the files the checkpoint recorded, and the ignored folders (node_modules, build caches) as the other copy holds them then. That turn ends failed when the other copy no longer holds the checkpoint, or is gone. Its turns' changes are recorded like any, but never applied or updated: apply and update refuse it. Once a turn of it ends, AgentBus puts its copy away, as [workspaces] put_away_after_minutes allows, without the quiet time."`
+	Sandbox *bool                 `json:"sandbox,omitempty" doc:"The switch from before mode, still read: true is mode copy, false is mode direct. Send mode instead. With mode, it must agree: false only with direct."`
+	Mode    string                `json:"mode,omitempty" doc:"The workspace's mode: direct, copy (the default) or sandbox. direct: turns run in the folder as it is, with no wall and no permission rules. copy: turns run in a copy of the folder behind the Copy wall, with no permission rules, and their changes are applied on request; it protects your code. sandbox: as copy, in the Sandbox wall, and every turn runs under the permission rules (allow, ask, forbid and the tool rules of the settings). A runner that cannot build the mode's wall refuses its turns, saying why. With from, leave it out or send the other workspace's mode."`
 	// IdempotencyKey makes a retry safe: the same key returns the same workspace.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the workspace the key first created and makes nothing new."`
 }
@@ -121,7 +125,11 @@ type SessionRequest struct {
 	Workspace      string `json:"workspace" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Required."`
 	Title          string `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
+	Report         string `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). The main token's sessions report to no session whatever it says."`
 }
+
+// ReportNone is SessionRequest.Report's choice to hear nothing: no on is made.
+const ReportNone = "none"
 
 // SessionCreated is the answer to POST /api/v0/sessions.
 type SessionCreated struct {
@@ -139,6 +147,14 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 	}
 	if msg := checkIdempotencyKey(body.IdempotencyKey); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if msg := body.checkMode(); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if body.From != nil {
+		a.createForkWorkspace(w, r, body)
 		return
 	}
 	// Cheap validation, before the key check: a bad request is refused whether
@@ -178,67 +194,127 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sandbox := body.Sandbox == nil || *body.Sandbox
-	hash := requestHash(withMaker([]string{body.Folder, body.FolderRef, body.Machine, strconv.FormatBool(sandbox)}, maker)...)
+	hash := requestHash(withMaker(withMode([]string{body.Folder, body.FolderRef, body.Machine, strconv.FormatBool(sandbox)}, body), maker)...)
+	if body.Folder != "" {
+		// A typed folder is checked on its machine first, as a job; the
+		// workspace is made once it is registered (typedfolder.go).
+		if a.cfg.Queue == nil {
+			writeError(w, http.StatusNotFound, noTurns)
+			return
+		}
+		if !typedFolderShape(body.Folder) {
+			writeError(w, http.StatusBadRequest, badFolder)
+			return
+		}
+		sb := sandbox
+		a.typedWorkspace(w, body.Machine, []string{body.Folder}, body.IdempotencyKey, hash,
+			event.Event{Sandbox: &sb, Mode: body.eventMode(), Origin: maker})
+		return
+	}
 	id := queue.NewID("ws_")
 	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
 		func() (event.Event, bool) {
 			ref, conn := body.FolderRef, body.Machine
-			if body.Folder != "" {
-				if a.cfg.Queue == nil {
-					writeError(w, http.StatusNotFound, noTurns)
-					return event.Event{}, false
-				}
-				if !typedFolderShape(body.Folder) {
-					writeError(w, http.StatusBadRequest, badFolder)
-					return event.Event{}, false
-				}
-				var status int
+			if conn == "" && a.cfg.Queue != nil {
+				// A folder_ref with no machine is on the machine whose report
+				// holds it, when only one does: control has no machine of its
+				// own, in agentbus up as in agentbus server. A bare service with
+				// no queue (a test) runs no turns and keeps the empty machine.
 				var msg string
-				ref, conn, status, msg = a.typedFolder(r.Context(), body.Folder, body.Machine)
-				switch {
-				case status == 0 && msg != "":
-					return event.Event{}, false // the caller went away
-				case status == http.StatusInternalServerError:
-					a.internal(w)
-					return event.Event{}, false
-				case msg != "":
-					writeError(w, status, msg)
-					return event.Event{}, false
-				}
-			} else if conn == "" {
-				// A folder_ref with no machine runs on this service's own
-				// machine, which the folder registry names. A service that runs
-				// turns (a queue) but owns no folders -- a server -- cannot name
-				// the machine, so it refuses here rather than storing an empty
-				// machine that fails apply and changes later; send machine. A
-				// bare service with no queue (a test) runs no turns and keeps the
-				// empty machine.
-				if own := a.cfg.Folders; own != nil {
-					conn = own.Machine()
-				} else if a.cfg.Queue != nil {
-					writeError(w, http.StatusBadRequest, "a folder_ref needs machine, from GET /api/v0/folders")
+				if conn, msg = a.machineOfRef(ref); msg != "" {
+					if msg == "internal" {
+						a.internal(w)
+					} else {
+						writeError(w, http.StatusBadRequest, msg)
+					}
 					return event.Event{}, false
 				}
 			}
 			sb := sandbox
-			// The folder path is kept only when this machine owns the folder
-			// (DisplayFolder); on a server the reference is the only pointer.
 			return event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
-				Workspace: id, Folder: queue.DisplayFolder(a.cfg.Folders, ref, conn),
-				FolderRef: ref, Machine: conn, Sandbox: &sb, Origin: maker}, true
+				Workspace: id, FolderRef: ref, Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Origin: maker}, true
 		},
-		func(wsID string) {
-			out, ok, err := a.cfg.Store.Workspace(ids.WorkspaceID(wsID))
-			if err != nil || !ok {
-				a.internal(w)
-				return
-			}
-			writeJSON(w, http.StatusCreated, out)
-		})
+		func(wsID string) { a.replyWorkspace(w, wsID) })
+}
+
+// machineOfRef is the machine whose report holds the folder ref, when exactly
+// one does; else msg says why not ("internal" for a read that failed).
+func (a *API) machineOfRef(ref string) (machine, msg string) {
+	all, err := a.cfg.Queue.Folders(queue.DefaultTeam)
+	if err != nil {
+		return "", "internal"
+	}
+	for _, f := range all {
+		if f.Ref != ref || f.Machine == machine {
+			continue
+		}
+		if machine != "" {
+			return "", "folder_ref " + ref + " is on more than one machine; name its machine as machine, from GET /api/v0/folders"
+		}
+		machine = f.Machine
+	}
+	if machine == "" {
+		return "", "a folder_ref needs machine, from GET /api/v0/folders"
+	}
+	return machine, ""
+}
+
+// badMode: a mode that names none, or one sandbox contradicts.
+const badMode = "mode must be direct, copy or sandbox; with sandbox false it is direct, and with sandbox true it is copy or sandbox"
+
+// checkMode checks the body's mode and its older sandbox switch against each
+// other, and sets sandbox from mode, so every later check reads one of them:
+// sandbox says a copy or the folder as it is, and mode() which of the three.
+// It answers why not, or "".
+func (b *WorkspaceRequest) checkMode() string {
+	switch b.Mode {
+	case "", store.ModeDirect, store.ModeCopy, store.ModeSandbox:
+	default:
+		return badMode
+	}
+	if b.Mode != "" && b.Sandbox != nil && *b.Sandbox != (b.Mode != store.ModeDirect) {
+		return badMode
+	}
+	if b.Mode != "" {
+		copied := b.Mode != store.ModeDirect
+		b.Sandbox = &copied
+	}
+	return ""
+}
+
+// mode is the mode the body asks for: its mode, or, without one, direct for
+// sandbox false and copy otherwise.
+func (b WorkspaceRequest) mode() string {
+	switch {
+	case b.Mode != "":
+		return b.Mode
+	case b.Sandbox != nil && !*b.Sandbox:
+		return store.ModeDirect
+	}
+	return store.ModeCopy
+}
+
+// eventMode is the body's mode as workspace.created holds it: sandbox, or
+// nothing for copy and direct, which the event's sandbox tells apart.
+func (b WorkspaceRequest) eventMode() string {
+	if b.mode() == store.ModeSandbox {
+		return store.ModeSandbox
+	}
+	return ""
+}
+
+// withMode adds a Sandbox body's mode to its request hash's parts. Copy and
+// direct hash as they always have.
+func withMode(parts []string, b WorkspaceRequest) []string {
+	if b.mode() == store.ModeSandbox {
+		return append(parts, "mode", store.ModeSandbox)
+	}
+	return parts
 }
 
 // Refusals of a workspace an agent's turn token may not make. Fixed wording.
 const (
+	agentCopyRefused    = "an agent working in a Sandbox workspace may make only a Sandbox workspace: in a Copy one its turns would run without your permission rules"
 	agentDirectRefused  = "an agent working in a copy may make only a workspace with sandbox true, a copy behind a wall: a workspace that works in a folder as it is would reach past its own"
 	agentNoWorkspace    = "a turn token has no workspace, so it has no folders to make a workspace of"
 	agentMachineRefused = "an agent makes workspaces only on its own workspace's machine"
@@ -293,6 +369,16 @@ func (a *API) workspaceAuthority(w http.ResponseWriter, g run.Grant, body *Works
 	}
 	if body.Sandbox != nil && !*body.Sandbox {
 		return refuse(agentDirectRefused)
+	}
+	// A Sandbox workspace's agent makes only Sandbox workspaces, so the
+	// permission rules follow its work: one that names no mode gets it.
+	if own.Mode == store.ModeSandbox {
+		switch body.Mode {
+		case "":
+			body.Mode = store.ModeSandbox
+		case store.ModeCopy:
+			return refuse(agentCopyRefused)
+		}
 	}
 	holds := map[string]bool{}
 	for _, f := range own.Folders {
@@ -533,6 +619,10 @@ func (a *API) updateWorkspace(w http.ResponseWriter, r *http.Request, id string)
 		writeError(w, http.StatusBadRequest, "this session works directly in your folder; there is nothing to update into a copy")
 		return
 	}
+	if ws.From != nil {
+		writeError(w, http.StatusBadRequest, forkNotApplied)
+		return
+	}
 	body, ok := decodeOptional[UpdateRequest](w, r, "the body must be a JSON object with an optional mode (update or merge), or empty")
 	if !ok {
 		return
@@ -603,6 +693,10 @@ func (a *API) applyWorkspace(w http.ResponseWriter, r *http.Request, id string) 
 	}
 	if !ws.Sandbox {
 		writeError(w, http.StatusBadRequest, applyNotSandbox)
+		return
+	}
+	if ws.From != nil {
+		writeError(w, http.StatusBadRequest, forkNotApplied)
 		return
 	}
 	body, ok := decodeApplyBody(w, r)
@@ -738,6 +832,12 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	switch body.Report {
+	case "", queue.OnReportDone, queue.OnReportEvery, ReportNone:
+	default:
+		writeError(w, http.StatusBadRequest, "report must be done, every or none")
+		return
+	}
 	// A turn token creates a session in its own workspace (the ask opens one
 	// beside the asker, in the same copy) or in one its session made; the main
 	// token names any. The
@@ -786,7 +886,13 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	if asker != nil {
 		askerSession = asker.Session
 	}
-	hash := requestHash(string(wsID), title, askerSession)
+	// The report is part of the ask too; the default adds nothing, so a
+	// retry's hash from before 0.6.11 still matches.
+	parts := []string{string(wsID), title, askerSession}
+	if body.Report != "" && body.Report != queue.OnReportDone {
+		parts = append(parts, "report="+body.Report)
+	}
+	hash := requestHash(parts...)
 	id := queue.NewID("")
 	a.idempotentCreate(w, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
 		func() (event.Event, bool) {
@@ -805,6 +911,12 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		func(sID string) {
 			sWS, sTitle, ok, err := a.cfg.Store.SessionWorkspace(sID)
 			if err != nil || !ok {
+				a.internal(w)
+				return
+			}
+			// A retry runs this too, so a session recorded by a call that
+			// failed before its on was made gets it now.
+			if err := a.reportToOpener(sID, body.Report, c, asker); err != nil {
 				a.internal(w)
 				return
 			}

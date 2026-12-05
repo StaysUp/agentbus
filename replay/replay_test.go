@@ -24,6 +24,7 @@ type fakeTurn struct {
 	incomplete   bool
 	closed       bool
 	end          store.TurnEnd
+	ran          store.Ran // a turn that ran no model
 }
 
 type fakeSource struct {
@@ -31,6 +32,7 @@ type fakeSource struct {
 	order   []string            // newest first
 	calls   map[string]store.CallContext
 	replies map[string]body.Reply
+	notes   []store.GivenNote // the notes the turns' calls carried
 }
 
 func newSource() *fakeSource {
@@ -46,8 +48,14 @@ func (f *fakeSource) TurnCalls(_, turn string) ([]store.Call, error) {
 	return f.turns[turn].exchanges, nil
 }
 func (f *fakeSource) TurnClosed(_, turn string) (bool, error) { return f.turns[turn].closed, nil }
+func (f *fakeSource) TurnNotes(string, string) ([]store.GivenNote, error) {
+	return f.notes, nil
+}
 func (f *fakeSource) TurnEnd(_, turn string) (store.TurnEnd, error) {
 	return f.turns[turn].end, nil
+}
+func (f *fakeSource) TurnRan(_, turn string) (store.Ran, error) {
+	return f.turns[turn].ran, nil
 }
 func (f *fakeSource) TurnIncomplete(_, turn string) (bool, error) {
 	return f.turns[turn].incomplete, nil

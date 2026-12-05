@@ -74,6 +74,10 @@ type Taken struct {
 	// one: carried beside the snapshot so git works in a copy built from
 	// it, and never part of its id, as a checkpoint never holds .git.
 	Git string `json:"git,omitempty"`
+	// Opaque are the folders the snapshot could not list, by slash path:
+	// left out of it, with all they hold. A copy built from it leaves them
+	// out of every checkpoint, as a copy made from the folder itself does.
+	Opaque []string `json:"opaque,omitempty"`
 }
 
 // Errors, in fixed wording for the person: none names a path.
@@ -125,6 +129,14 @@ func (c *Connector) Snapshot(ctx context.Context, ref string) (Taken, error) {
 	if err := ctx.Err(); err != nil {
 		return Taken{}, err
 	}
+	var opaque []string
+	if nl := (*workspace.NotListed)(nil); errors.As(err, &nl) {
+		// The person's folder may hold a folder this process cannot list (a
+		// container's data, another user's). The snapshot leaves it out, as
+		// it leaves out a file it cannot read, and names it, so a copy made
+		// from it leaves it out of every checkpoint too.
+		opaque, err = nl.Folders, nil
+	}
 	if err != nil {
 		return Taken{}, ErrNotFolder
 	}
@@ -164,7 +176,7 @@ func (c *Connector) Snapshot(ctx context.Context, ref string) (Taken, error) {
 		}
 	}
 	c.keepSnapshot(ref, snap)
-	return Taken{ID: root, Times: times, Files: snap.Len(), Git: gitTree}, nil
+	return Taken{ID: root, Times: times, Files: snap.Len(), Git: gitTree, Opaque: opaque}, nil
 }
 
 // keepTree keeps every file under dir, and its content trees, in Store, and
@@ -173,6 +185,9 @@ func (c *Connector) keepTree(ctx context.Context, dir string) (string, []string,
 	snap, err := workspace.WalkParallel(dir, nil, hashUntil(ctx), 0)
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
+	}
+	if errors.Is(err, workspace.ErrNotListed) {
+		err = nil // as in Snapshot
 	}
 	if err != nil || snap.Truncated() {
 		return "", nil, ErrTooMany
@@ -403,6 +418,15 @@ const (
 	// WhyMarkers: a merge left both sides in the file between conflict
 	// markers, and they are still there.
 	WhyMarkers = "still holds conflict markers from the merge; ask the agent to finish combining it"
+	// WhyLeft: an update could not make the path as its merge has it (a
+	// folder was in the way, it changed while the update wrote), and the
+	// copy still holds what the update left there.
+	WhyLeft = "is as an update of the copy left it, not combined with your folder; ask the agent to finish combining it"
+	// WhyLinked: only the file's mode changes, and it has other names in the
+	// folder (hard links), so it is replaced at its name; but an extended
+	// attribute of it could not be carried to the new file. A chmod would
+	// change the other names too; the new file would lose the attribute.
+	WhyLinked = "has other names in your folder (hard links) and an extended attribute the apply cannot carry, so its mode cannot change at this name alone; change its mode in your folder"
 	// WhyBeside: a session in several folders made a file beside them, at
 	// the top of its copy, which none of the folders holds.
 	WhyBeside = "is beside the folders, in none of them; ask the agent to move it into a folder, or discard it"
@@ -447,29 +471,39 @@ func (c *Connector) Apply(ctx context.Context, ref, from, to string) (Applied, e
 // put in place in one folder, after another was written, is ErrPartial, with
 // the files written. Paths in what it answers are the changesets' own, each
 // starting with its folder's name.
-func (c *Connector) ApplyPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (Applied, error) {
+func (c *Connector) ApplyPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (Applied, error) {
 	applyMu.Lock()
 	defer applyMu.Unlock()
 	csFrom, csTo, err := c.changesets(ctx, from, to)
 	if err != nil {
 		return Applied{}, err
 	}
-	if len(places) > 1 {
+	held, err := stillLeft(csFrom, csTo, left)
+	if err != nil {
+		return Applied{}, err
+	}
+	if len(places) > 1 || len(held) > 0 {
 		// Every folder's conflicts, before any folder is written. One folder needs
 		// no first pass: its own apply checks every file before it writes one.
-		var all Conflict
-		out, err := beside(csFrom, csTo, places)
-		if err != nil {
-			return Applied{}, err
+		// A path an update left refuses the apply as a file with markers
+		// does, and the first pass names every other conflict with it.
+		all := Conflict{Files: held}
+		if len(places) > 1 {
+			out, err := beside(csFrom, csTo, places)
+			if err != nil {
+				return Applied{}, err
+			}
+			all.Files = append(all.Files, out...)
 		}
-		all.Files = append(all.Files, out...)
 		for _, p := range places {
 			_, _, err := c.apply(ctx, p.Ref, csFrom.Under(p), csTo.Under(p), checkOnly, checkMarkers)
 			var cf *Conflict
 			switch {
 			case errors.As(err, &cf):
 				for _, f := range cf.Files {
-					all.Files = append(all.Files, ConflictFile{p.Prefix() + f.Path, f.Why})
+					if !isLeft(held, p.Prefix()+f.Path) {
+						all.Files = append(all.Files, ConflictFile{p.Prefix() + f.Path, f.Why})
+					}
 				}
 			case err != nil:
 				return Applied{}, err
@@ -519,12 +553,19 @@ func (c *Connector) Preview(ctx context.Context, ref, from, to string) (queue.Pr
 
 // PreviewPlaces is ApplyPlaces' dry run: each folder's preview, its paths
 // under the folder's name, as one.
-func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (queue.PreviewResult, error) {
+func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
 	csFrom, csTo, err := c.changesets(ctx, from, to)
 	if err != nil {
 		return queue.PreviewResult{}, err
 	}
+	held, err := stillLeft(csFrom, csTo, left)
+	if err != nil {
+		return queue.PreviewResult{}, err
+	}
 	out := queue.PreviewResult{Files: []queue.PreviewFile{}}
+	for _, f := range held {
+		out.Conflicts = append(out.Conflicts, queue.ApplyConflict{Path: f.Path, Why: f.Why, Markers: true})
+	}
 	if len(places) > 1 {
 		steps, err := workspace.Between(csFrom, csTo)
 		if err != nil {
@@ -557,7 +598,9 @@ func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place,
 		}
 		for _, f := range one.Conflicts {
 			f.Path = p.Prefix() + f.Path
-			out.Conflicts = append(out.Conflicts, f)
+			if !isLeft(held, f.Path) {
+				out.Conflicts = append(out.Conflicts, f)
+			}
 		}
 		out.Count += one.Count
 		out.Truncated = out.Truncated || one.Truncated
@@ -566,6 +609,47 @@ func (c *Connector) PreviewPlaces(ctx context.Context, places []workspace.Place,
 	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
 	sort.Slice(out.Conflicts, func(i, j int) bool { return out.Conflicts[i].Path < out.Conflicts[j].Path })
 	return out, nil
+}
+
+// stillLeft are the paths of left an apply from csFrom to csTo would write
+// or remove while the copy still holds what an update left there: the file
+// with that content, or no file where it held none. Each refuses the apply
+// (WhyLeft), by the check that refuses a file with a merge's markers: the
+// difference at that path is the update's, not the session's own work. A
+// path a turn changed since no longer holds it, and is applied.
+func stillLeft(csFrom, csTo *workspace.Changeset, left []queue.LeftFile) ([]ConflictFile, error) {
+	if len(left) == 0 {
+		return nil, nil
+	}
+	steps, err := workspace.Between(csFrom, csTo)
+	if err != nil {
+		return nil, ErrChangeset
+	}
+	as := map[string]string{}
+	for _, l := range left {
+		as[l.Path] = l.Hash
+	}
+	var out []ConflictFile
+	for _, st := range steps {
+		h, ok := as[st.Path]
+		if !ok {
+			continue
+		}
+		if (st.To == nil && h == "") || (st.To != nil && h != "" && st.To.Hash == h) {
+			out = append(out, ConflictFile{st.Path, WhyLeft})
+		}
+	}
+	return out, nil
+}
+
+// isLeft says path is one of held.
+func isLeft(held []ConflictFile, path string) bool {
+	for _, f := range held {
+		if f.Path == path {
+			return true
+		}
+	}
+	return false
 }
 
 // beside are the files the changesets change outside every place: files a
@@ -675,8 +759,13 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 	}
 	defer rt.Close()
 	type op struct {
-		rel        string
-		to         *workspace.File
+		rel string
+		to  *workspace.File
+		// chmod: the folder already holds to's bytes at rel, and only the
+		// mode changes. A file with one name is chmod'ed, which keeps all it
+		// holds; one with other names in the folder is replaced at rel by a
+		// copy staged from the folder's own (stageOwn), so they keep their
+		// mode (#215).
 		chmod      bool
 		staged     string
 		removeOnly bool
@@ -721,8 +810,20 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			if !dry && (seen == nil || !workspace.Keeps(*fa, seen, began)) {
 				o.hash, _, _, _ = hashIn(rt, name)
 			}
+			// Only the mode may change: the same size, both regular. The
+			// file is read, and when it holds to's bytes it is a change of
+			// mode only (chmod), never a new file that would lose its
+			// extended attributes; the preview then shows no diff.
+			same := false
+			if fb != nil && fa.Mode.IsRegular() && fb.Mode.IsRegular() && fa.Size == fb.Size && fa.Mode != fb.Mode {
+				if o.hash == "" {
+					o.hash, _, _, _ = hashIn(rt, name)
+				}
+				same = o.hash == fb.Hash
+				o.chmod = same
+			}
 			ops = append(ops, o)
-			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: true, mode: fa.Mode})
+			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: true, mode: fa.Mode, same: same})
 			continue
 		}
 		var cur string
@@ -772,7 +873,8 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			o.step, o.there, o.seen, o.hash = st, there, seen, cur
 		}
 		if len(ops) > nops || len(conflict.Files) > nconf {
-			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: exists || why == WhyNotFile, mode: mode, unread: why == WhyNotFile})
+			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: exists || why == WhyNotFile, mode: mode, unread: why == WhyNotFile,
+				same: why == "" && contentIs(fb)})
 		}
 	}
 	// While a merge's markers may be in the copy, every file to write is read
@@ -836,8 +938,14 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 		if err := ctx.Err(); err != nil {
 			return Applied{}, none, err
 		}
-		if o.to == nil || o.chmod {
+		if o.to == nil {
 			continue
+		}
+		name := filepath.FromSlash(o.rel)
+		if o.chmod {
+			if fi, err := rt.Lstat(name); err != nil || !otherNames(fi) {
+				continue // chmod'ed in place, below
+			}
 		}
 		if !staged {
 			if err := rt.Mkdir(stage, 0o700); err != nil {
@@ -846,9 +954,26 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			staged = true
 		}
 		o.staged = stage + string(filepath.Separator) + strconv.Itoa(i)
+		if o.chmod {
+			// A new file with the folder's bytes and the new mode, never a
+			// chmod of the file there: its other names in the folder, which
+			// the apply does not list, must not change (#215).
+			why, err := stageOwn(rt, name, o.staged, *o.to)
+			if err != nil {
+				return Applied{}, none, err
+			}
+			if why != "" {
+				conflict.Files = append(conflict.Files, ConflictFile{o.rel, why})
+			}
+			continue
+		}
 		if err := c.stageFile(ctx, rt, src, o.staged, *o.to); err != nil {
 			return Applied{}, none, err
 		}
+	}
+	if len(conflict.Files) > 0 {
+		sort.Slice(conflict.Files, func(i, j int) bool { return conflict.Files[i].Path < conflict.Files[j].Path })
+		return Applied{}, none, &conflict
 	}
 	// Put in place: every removal first, deepest first, so a file can take
 	// the name of a folder the changes emptied; then every write, in path
@@ -965,17 +1090,31 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 		if done {
 			continue
 		}
+		// A write puts a new file at its name, by rename, and never writes
+		// through the file there, so the file's other names in the folder
+		// keep it unchanged, as git checkout and rsync leave them. Only a
+		// change of mode of a file with no other name is a chmod.
 		name := filepath.FromSlash(o.rel)
+		if o.chmod && o.staged == "" {
+			why, err := chmodOnly(rt, name, o.to.Mode.Perm())
+			if why != "" {
+				return refuse(o, why)
+			}
+			if err != nil {
+				return fail()
+			}
+			out.Files = append(out.Files, o.rel)
+			if placed != nil {
+				placed(o.rel)
+			}
+			continue
+		}
 		var err error
-		if o.chmod {
-			err = rt.Chmod(name, o.to.Mode.Perm())
-		} else {
-			if d := filepath.Dir(name); d != "." {
-				err = rt.MkdirAll(d, 0o755)
-			}
-			if err == nil {
-				err = placeStaged(rt, o.staged, name)
-			}
+		if d := filepath.Dir(name); d != "." {
+			err = rt.MkdirAll(d, 0o755)
+		}
+		if err == nil {
+			err = placeStaged(rt, o.staged, name)
 		}
 		if err != nil {
 			return fail()
@@ -997,6 +1136,7 @@ type shownFile struct {
 	exists bool        // the folder holds something at rel
 	mode   fs.FileMode // what it holds, when it was read
 	unread bool        // it could not be read: a folder, or unreadable
+	same   bool        // it holds to's bytes already: only the mode changes
 }
 
 // preview is a dry run's answer: each shown file's change against the
@@ -1038,6 +1178,15 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 			pf.Change = "added"
 		case f.to == nil:
 			pf.Change = "deleted"
+		case !f.unread && f.mode.IsRegular() && f.to.Mode.IsRegular() && f.mode.Perm() != f.to.Mode.Perm():
+			// The apply leaves the file's permission bits as to has them
+			// (stageFile, stageOwn), so a change of them is shown.
+			pf.OldMode, pf.NewMode = modeText(f.mode), modeText(f.to.Mode)
+		}
+		if f.same {
+			// Only its mode changes: no diff, and none left out.
+			p.Files = append(p.Files, pf)
+			continue
 		}
 		// Each side: the folder now, and what the apply would leave.
 		var old, cur []byte
@@ -1075,6 +1224,9 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 	}
 	return p, nil
 }
+
+// modeText is a file's permission bits as the preview shows them: "0644".
+func modeText(m fs.FileMode) string { return fmt.Sprintf("%04o", m.Perm()) }
 
 // readRegularIn reads the regular file name of rt, at most max bytes.
 func readRegularIn(rt *os.Root, name string, max int) ([]byte, bool) {
@@ -1143,6 +1295,70 @@ func (c *Connector) hasMergeMarkers(ctx context.Context, h string) (bool, error)
 	return marked, nil
 }
 
+// stageOwn writes a copy of the folder's own file name as tmp of rt, with
+// f's mode, for a change of mode only: the folder already holds f's bytes,
+// so no blob is needed, and every extended attribute of it is carried. It
+// answers why the file cannot be staged, with no tmp left: it no longer
+// holds f's bytes (edited since the check), or an attribute could not be
+// carried.
+func stageOwn(rt *os.Root, name, tmp string, f workspace.File) (string, error) {
+	in, err := rt.Open(name)
+	if err != nil {
+		return WhyChanged, nil
+	}
+	defer in.Close()
+	if fi, err := in.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return WhyChanged, nil
+	}
+	out, err := rt.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", errors.New("connector: the folder cannot be written")
+	}
+	if stagedHook != nil {
+		stagedHook(out.Name())
+	}
+	// Hashed as it is copied, so the check needs no read of tmp: the new
+	// mode may allow none (0000).
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, h), in)
+	carried := err == nil && copyAttrs(in, out)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", errors.New("connector: the folder cannot be written")
+	}
+	if hex.EncodeToString(h.Sum(nil)) != f.Hash {
+		_ = rt.Remove(tmp)
+		return WhyChanged, nil
+	}
+	if !carried {
+		_ = rt.Remove(tmp)
+		return WhyLinked, nil
+	}
+	if err := rt.Chmod(tmp, f.Mode.Perm()); err != nil {
+		return "", errors.New("connector: the folder cannot be written")
+	}
+	return "", nil
+}
+
+// chmodOnly sets the mode of the file name of rt, which had no other name
+// when the apply staged its files, through the file it opens: so the file
+// checked is the file changed. One given another name since is refused
+// (WhyChanged), never chmod'ed.
+func chmodOnly(rt *os.Root, name string, perm fs.FileMode) (why string, err error) {
+	f, err := rt.Open(name)
+	if err != nil {
+		return WhyChanged, nil
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || otherNames(fi) {
+		return WhyChanged, nil
+	}
+	return "", f.Chmod(perm)
+}
+
 // stageFile writes the file f, from its blob, as tmp of rt.
 func (c *Connector) stageFile(ctx context.Context, rt *os.Root, src blobs.Local, tmp string, f workspace.File) error {
 	if f.Mode&fs.ModeSymlink != 0 {
@@ -1175,6 +1391,10 @@ func (c *Connector) stageFile(ctx context.Context, rt *os.Root, src blobs.Local,
 	}
 	return nil
 }
+
+// stagedHook, when set (by a test only), runs as stageOwn makes its new
+// file, with its path: an attribute the folder gives it then.
+var stagedHook func(tmp string)
 
 // lookAgain, when set (by a test only), runs as the look again reaches each
 // file, before it is looked at: a write in the folder, or a stop, then.
@@ -1337,20 +1557,20 @@ func (j Jobs) FolderJob(ctx context.Context, path string) (string, error) {
 }
 
 // PreviewJob is PreviewPlaces, for a preview job: Apply's dry run.
-func (j Jobs) PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (queue.PreviewResult, error) {
-	return j.PreviewPlaces(ctx, places, from, to, checkMarkers)
+func (j Jobs) PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
+	return j.PreviewPlaces(ctx, places, from, to, checkMarkers, left...)
 }
 
 // ApplyJob is Apply, for an apply job: the files written, or the conflicts
 // that refused it; partial when not all files could be put in place.
-func (j Jobs) ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (files []string, conflicts []queue.ApplyConflict, partial bool, err error) {
-	done, err := j.ApplyPlaces(ctx, places, from, to, checkMarkers)
+func (j Jobs) ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error) {
+	done, err := j.ApplyPlaces(ctx, places, from, to, checkMarkers, left...)
 	var cf *Conflict
 	switch {
 	case errors.As(err, &cf):
 		out := make([]queue.ApplyConflict, len(cf.Files))
 		for i, x := range cf.Files {
-			out[i] = queue.ApplyConflict{Path: x.Path, Why: x.Why, Markers: x.Why == WhyMarkers}
+			out[i] = queue.ApplyConflict{Path: x.Path, Why: x.Why, Markers: x.Why == WhyMarkers || x.Why == WhyLeft}
 		}
 		return nil, out, false, nil
 	case errors.Is(err, ErrPartial):

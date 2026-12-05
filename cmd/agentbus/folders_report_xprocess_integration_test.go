@@ -1,0 +1,136 @@
+//go:build integration
+
+package main
+
+// Folders are part of a machine's report (DESIGN_0_6_11 3.1a), across real
+// processes: agentbus up in a process of its own, and a runner of another
+// machine in another. Control never opens folders.json, in up as in server:
+// a typed path is a folder job to the machine, answered 202, and the folder
+// reaches control in that machine's report.
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// up's data folder holds a folders.json no one can read. Before 0.6.11 up's
+// control opened it at start and stopped there. Now control never opens it:
+// its own built-in runner cannot start, and a runner of another machine,
+// the only one online, checks every typed path. Its folders reach control
+// in its report, with when each appeared and the report's age; a workspace
+// typed by path is made once the check registers it. The file is untouched.
+func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
+	bin := agentbusBinary(t)
+	home := t.TempDir()
+	unreadable := []byte("not the folders of any machine")
+	if err := os.WriteFile(filepath.Join(home, "folders.json"), unreadable, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := append(os.Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TEST_PROBE_MS=3000")
+	addr := freeAddr(t)
+	t.Cleanup(func() { waitRunnerGone(t, home) })
+	startUp(t, bin, "up", addr, env)
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, f := range []string{"service.log", "runner.out"} {
+				b, _ := os.ReadFile(filepath.Join(home, "logs", f))
+				t.Logf("%s:\n%s", f, b)
+			}
+		}
+	})
+	x.startRunner(x.base, "far")
+	folder, other := personFolder(t), personFolder(t)
+
+	// A typed path: answered at once with the check, on the only machine online.
+	code, b := x.post("/api/v0/folders", map[string]any{"folder": folder})
+	var c struct {
+		Job, Machine, State, Refused, Workspace string
+		FolderRef                               string `json:"folder_ref"`
+	}
+	if code != 202 || json.Unmarshal(b, &c) != nil || c.State != "checking" || c.Job == "" || c.Machine == "" {
+		t.Fatalf("POST /api/v0/folders: %d %s", code, b)
+	}
+	machine := c.Machine
+	waitForN(t, "the folder check ends", 30*time.Second, func() bool {
+		code, b := x.get("/api/v0/folder-checks/" + c.Job)
+		return code == 200 && json.Unmarshal(b, &c) == nil && c.State != "checking"
+	})
+	if c.State != "registered" || c.FolderRef == "" {
+		t.Fatalf("the check: %+v", c)
+	}
+
+	// The folder is a row of the machine's report, with its age.
+	type row struct {
+		Ref, Name, Machine, Reason string
+		Method, Fallback           string
+		Since                      *time.Time `json:"since"`
+		ReportedAt                 *time.Time `json:"reported_at"`
+	}
+	var got row
+	waitForN(t, "the machine's report lists the folder", 45*time.Second, func() bool {
+		code, b := x.get("/api/v0/folders")
+		var list struct{ Folders []row }
+		if code != 200 || json.Unmarshal(b, &list) != nil {
+			return false
+		}
+		for _, f := range list.Folders {
+			if f.Ref == c.FolderRef {
+				got = f
+				return f.ReportedAt != nil
+			}
+		}
+		return false
+	})
+	if got.Machine != machine || got.Name != filepath.Base(folder) || got.Since == nil || got.Reason != "" {
+		t.Fatalf("the folder's row: %+v", got)
+	}
+	// How a copy of it is made is the machine's own answer (3.1b): a
+	// method, with its reason when it is a plain copy (a reflink on Linux
+	// may carry the overlay's). The folder and the runner's copies share
+	// this Mac's APFS disk, so a clone.
+	if got.Method == "" || (got.Method == "copy" && got.Fallback == "") || (runtime.GOOS == "darwin" && (got.Method != "clone" || got.Fallback != "")) {
+		t.Fatalf("the folder's copy method: %+v", got)
+	}
+	// And whether it can mount an overlay, with why not.
+	far, ok := x.runnerNamed("far")
+	if !ok || far.Copies == nil || far.Copies.Overlay == (far.Copies.OverlayWhy != "") || (runtime.GOOS != "linux" && far.Copies.Overlay) {
+		t.Fatalf("the machine's copies: %+v", far.Copies)
+	}
+
+	// A workspace typed by path: 202 with the check, made once it registers.
+	key := "typed-" + testKey(t)
+	code, b = x.post("/api/v0/workspaces", map[string]any{"folder": other, "idempotency_key": key})
+	if code != 202 || json.Unmarshal(b, &c) != nil || c.Workspace == "" {
+		t.Fatalf("POST /api/v0/workspaces with a typed folder: %d %s", code, b)
+	}
+	var ws struct {
+		Workspace, Machine, Folder string
+		FolderRef                  string `json:"folder_ref"`
+	}
+	waitForN(t, "the workspace is made", 30*time.Second, func() bool {
+		code, b = x.post("/api/v0/workspaces", map[string]any{"folder": other, "idempotency_key": key})
+		return code == 201 && json.Unmarshal(b, &ws) == nil
+	})
+	if ws.Workspace != c.Workspace || ws.Machine != machine || ws.FolderRef == "" || ws.Folder != "" {
+		t.Fatalf("the workspace made: %s, want %s on %s with no path", b, c.Workspace, machine)
+	}
+
+	// Control's process never opened its folders.json, and keeps no path.
+	if b, err := os.ReadFile(filepath.Join(home, "folders.json")); err != nil || string(b) != string(unreadable) {
+		t.Fatalf("control's folders.json: %q %v", b, err)
+	}
+	for _, pat := range []string{"jobs.db*", "events.db*"} {
+		files, _ := filepath.Glob(filepath.Join(home, pat))
+		for _, f := range files {
+			if b, err := os.ReadFile(f); err == nil && (strings.Contains(string(b), folder) || strings.Contains(string(b), other)) {
+				t.Errorf("%s holds a typed path", filepath.Base(f))
+			}
+		}
+	}
+}

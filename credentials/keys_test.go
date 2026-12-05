@@ -30,9 +30,9 @@ func TestKeyKeptOwnerOnly(t *testing.T) {
 	if di, err := os.Stat(s.Dir); err != nil || di.Mode().Perm() != 0o700 {
 		t.Fatalf("the folder: %v %v", di, err)
 	}
-	// Not a subscription: no harness reads it.
-	if st, _ := s.Status("openrouter"); st.Connected {
-		t.Fatal("the key reads as a subscription")
+	// Not a token file: no harness's is listed for it.
+	if _, ok := s.Left("openrouter", ""); ok {
+		t.Fatal("the key reads as a token file")
 	}
 	k := KeyFirst{Kept: s, Env: Env{Getenv: func(string) string { return "" }}}
 	if c, err := k.Credential(Need{Access: AccessOpenRouter, KeyEnv: "OPENROUTER_API_KEY"}); err != nil || c.Token != fakeORKey {
@@ -107,10 +107,10 @@ func TestKeyFirstOverEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	why := p.Ready(Need{Access: AccessOpenRouter, KeyEnv: "AB_UNSET"})
-	if why != "set your OpenRouter key in Settings, or set AB_UNSET where control runs and restart agentbus" {
+	if why != "set your OpenRouter key in Settings (Keys), or set AB_UNSET where control runs and restart agentbus" {
 		t.Fatalf("%q", why)
 	}
-	if why := p.Ready(Need{Access: AccessOpenRouter, KeyEnv: "1X"}); why != "set your OpenRouter key in Settings" {
+	if why := p.Ready(Need{Access: AccessOpenRouter, KeyEnv: "1X"}); why != "set your OpenRouter key in Settings (Keys)" {
 		t.Fatalf("%q", why)
 	}
 	// A key file that cannot be used is refused in fixed words.
@@ -118,7 +118,7 @@ func TestKeyFirstOverEnv(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := p.Credential(n)
-	if err == nil || strings.Contains(err.Error(), fakeORKey) || !strings.Contains(err.Error(), "set it again in Settings") {
+	if err == nil || strings.Contains(err.Error(), fakeORKey) || !strings.Contains(err.Error(), "set it again in Settings (Keys)") {
 		t.Fatalf("%v", err)
 	}
 	if _, err := s.KeyStatus(AccessOpenRouter); err == nil || strings.Contains(err.Error(), fakeORKey) {
@@ -140,7 +140,7 @@ func TestAPIKeysByHarness(t *testing.T) {
 		"claude": {Name: KeyAnthropic, Label: "Anthropic API key", Header: "X-Api-Key"},
 		"codex":  {Name: KeyOpenAI, Label: "OpenAI API key"},
 	}}
-	if why := k.Ready(Need{Access: AccessAPI, Harness: "claude"}); why != "set your Anthropic API key in Settings" {
+	if why := k.Ready(Need{Access: AccessAPI, Harness: "claude"}); why != "set your Anthropic API key in Settings (Keys)" {
 		t.Fatalf("before: %q", why)
 	}
 	if err := s.SetKey(KeyAnthropic, fakeAnth); err != nil {
@@ -179,10 +179,10 @@ func TestProviderKey(t *testing.T) {
 	const fakeXAI = "xai-fake0000111122223333444455556666"
 	s := &Subscriptions{Dir: filepath.Join(t.TempDir(), "subscriptions")}
 	xai := ProviderKey{Kept: s, Key: KeyXAI, Label: "xAI API key"}
-	if _, err := xai.Credential(Need{Access: "xai"}); err == nil || err.Error() != "set your xAI API key in Settings" {
+	if _, err := xai.Credential(Need{Access: "xai"}); err == nil || err.Error() != "set your xAI API key in Settings (Keys)" {
 		t.Fatalf("no key: %v", err)
 	}
-	if why := xai.Ready(Need{Access: "xai"}); why != "set your xAI API key in Settings" {
+	if why := xai.Ready(Need{Access: "xai"}); why != "set your xAI API key in Settings (Keys)" {
 		t.Fatalf("ready: %q", why)
 	}
 	if err := s.SetKey(KeyXAI, fakeXAI); err != nil {

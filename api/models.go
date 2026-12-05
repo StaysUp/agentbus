@@ -39,14 +39,6 @@ type ModelSources struct {
 	APIBase map[string]string
 	// APIKey is the key of that name set in Settings, or "" when none is.
 	APIKey func(name string) string
-	// Own runs the unmodified harness in its home on control so it prints
-	// its models (credentials.Subscriptions.OwnModels).
-	Own func(harness string) ([]byte, error)
-	// Served runs the unmodified harness as its model server in a clean
-	// home of its own, its list-models call through control's relay with
-	// the subscription kept on control, and returns what it listed
-	// (harness.ModelServer, models.AppServer). Errors are fixed wording.
-	Served func(ctx context.Context, harness string) ([]models.Model, error)
 	// KeyListed runs the unmodified harness in a clean home of its own so it
 	// prints the models it takes on an API key, with a placeholder key and
 	// no call (harness.KeyModelLister), and returns what it printed, for
@@ -60,15 +52,15 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 	summary: "List a harness's models",
 	doc: "The models a harness can use now on an access, for a form that saves an agent, from each source's own data. " +
 		"access openrouter: OpenRouter's list-models call, made by control with the OpenRouter key. " +
-		"access subscription: claude's aliases opus, sonnet and haiku (always the newest of each); agy's own agy models, run unmodified where its sign-in is, on control; " +
-		"codex's own model/list, from unmodified codex app-server run on control in a clean home of its own, its one call for the list sent through control's relay, which adds the ChatGPT sign-in kept on control and records the call. " +
+		"access subscription (the tool's own login on the machine that runs the turn): for a tool that keeps a models cache (codex), the newest list a runner read from that cache after a turn and reported (source runner), or none with why until a runner has run one; " +
+		"for the others the entry's fixed list: claude's aliases opus, sonnet and haiku (always the newest of each), agy's Gemini models. Control runs no CLI and holds no login for this list. " +
 		"access api: the vendor's list-models call, made by control with the key set in Settings; for agy, whose --model takes only the models agy knows, not the Gemini API's whole list, " +
 		"agy's own agy models instead, run unmodified on control in a clean home of its own with the Gemini provider and a placeholder key, which makes no call. " +
 		"access xai (a provider): the models AgentBus offers first for it (source fixed), with no call; any other xAI model id is accepted. " +
-		"No subscription's own endpoint is called by AgentBus. A list is kept with the time it was fetched and fetched again at most once an hour, or now with refresh=true. " +
+		"No subscription's own endpoint is called by AgentBus. A fetched list is kept with the time it was fetched and fetched again at most once an hour, or now with refresh=true; refresh changes nothing for a runner's report or a fixed list. " +
 		"An agent may still name a model the list lacks, and one that names none uses the tool's own default.",
 	query: []param{{name: "access", doc: "subscription, openrouter, api or a provider (xai). Required."},
-		{name: "refresh", doc: "true fetches the list again now, rather than the one kept within the hour."}},
+		{name: "refresh", doc: "true fetches the list again now, rather than the one kept within the hour. A plan's list comes from the runners' reports or a fixed list, which refresh does not change."}},
 	replies: []reply{ok(200, ModelList{}, "The models, or none with why."), fail(400, "No access was named."), fail(404, "No such harness, or it offers no such access.")},
 	at:      atNothing,
 	serve:   (*API).listModels}
@@ -129,34 +121,10 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, r
 		}
 		return models.List{Models: list, Source: models.FromFixed}
 	}
-	// A subscription: through the unmodified tool only.
-	_, served := h.(harness.ModelServer)
-	switch {
-	case served:
-		if src.Served == nil {
-			return none(models.FromCommand, "this service runs no harness to list its models")
-		}
-		if st, err := a.subscriptionStatus(info.Name); err != nil || !st.Connected {
-			return none(models.FromCommand, credentials.NotConnected(info.Name))
-		}
-		return src.Cache.Get("own/"+info.Name, models.FromCommand, refresh, func() ([]models.Model, error) {
-			return src.Served(ctx, info.Name)
-		})
-	case info.Login != nil && len(info.Login.ModelsArgs) > 0:
-		if src.Own == nil {
-			return none(models.FromCommand, "this service runs no harness to list its models")
-		}
-		if st, err := a.subscriptionStatus(info.Name); err != nil || !st.Connected {
-			return none(models.FromCommand, credentials.NotConnected(info.Name))
-		}
-		return src.Cache.Get("own/"+info.Name, models.FromCommand, refresh, func() ([]models.Model, error) {
-			out, err := src.Own(info.Name)
-			if err != nil {
-				return nil, err
-			}
-			return models.Lines(out), nil
-		})
-	case info.ModelsCache != "":
+	// A plan (the tool's own login): what a runner's turn found in the
+	// tool's own models cache (Info.ModelsCache), else the entry's fixed
+	// list. Control runs no CLI for it since 0.6.11.
+	if info.ModelsCache != "" {
 		ids, at := a.reportedModels(ctx, info.Name)
 		return models.Reported(ids, at, "no runner has reported "+info.Label+"'s models yet: they come with its first turn")
 	}
@@ -166,14 +134,6 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, r
 		}
 	}
 	return none(models.FromFixed, "")
-}
-
-// subscriptionStatus is harness's subscription on control.
-func (a *API) subscriptionStatus(name string) (credentials.Status, error) {
-	if a.cfg.Subscriptions == nil || a.cfg.Subscriptions.Store == nil {
-		return credentials.Status{}, credentials.ErrNotConnected
-	}
-	return a.cfg.Subscriptions.Store.Status(name)
 }
 
 // reportedModels are the model names the newest report of harness's models
@@ -187,7 +147,7 @@ func (a *API) reportedModels(ctx context.Context, name string) ([]string, time.T
 	var ids []string
 	var at time.Time
 	for _, rn := range runners {
-		for _, rep := range rn.Caps.Harnesses {
+		for _, rep := range rn.Caps.CLIs {
 			if rep.Name == name && rep.ModelsAt != nil && rep.ModelsAt.After(at) && len(rep.Models) > 0 {
 				ids, at = rep.Models, *rep.ModelsAt
 			}
@@ -212,7 +172,7 @@ func (a *API) apiKeyModels(ctx context.Context, client *http.Client, h harness.H
 	}
 	key := src.APIKey(k.Name)
 	if key == "" {
-		return none("set your " + k.Label + " in Settings")
+		return none("set your " + k.Label + " in Settings (Keys)")
 	}
 	if _, own := h.(harness.KeyModelLister); own {
 		if src.KeyListed == nil {

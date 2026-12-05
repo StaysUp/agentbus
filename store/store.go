@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -78,6 +79,16 @@ CREATE INDEX IF NOT EXISTS events_turn_kind ON events(session, turn, kind);
 -- Every column the session list's activity reads (foldRange), so a fold from
 -- the start reads this index, not every event's row.
 CREATE INDEX IF NOT EXISTS events_activity ON events(session, kind, time, client);
+-- A model call is one turn's: its first event claims its exchange here, in
+-- the same step as the event's write (appendIn), and an event of another
+-- turn naming it is never stored (ErrCallOfAnotherTurn). A schema rule, so
+-- two writers at once cannot both claim a call (Codex t_a95d6b80727ee643
+-- P1: a check before the write let two turns' batches both pass).
+CREATE TABLE IF NOT EXISTS call_turns (
+	exchange TEXT PRIMARY KEY,
+	session  TEXT NOT NULL,
+	turn     TEXT NOT NULL
+);
 -- folder_grants was retired with the file routes (his call, 2026-11-25). A
 -- record made before keeps its table; nothing reads or writes it.
 -- The owner of this record: one row, made once. Every event names it (owner).
@@ -258,6 +269,17 @@ func (s *Store) init() error {
 	if err := tx.QueryRow(`SELECT id FROM owner ORDER BY created LIMIT 1`).Scan(&s.owner); err != nil {
 		return fmt.Errorf("store: read owner: %w", err)
 	}
+	// A record from before call_turns: each call is claimed by the turn of
+	// its first event, once.
+	if _, err := tx.Exec(`INSERT INTO call_turns(exchange, session, turn)
+		SELECT json_extract(data, '$.exchange'), session, turn FROM events
+		WHERE kind IN ('model.requested', 'model.responded') AND COALESCE(json_extract(data, '$.exchange'), '') <> ''
+			AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'call_turns')
+		ORDER BY seq
+		ON CONFLICT(exchange) DO NOTHING;
+		INSERT INTO meta(key, value) VALUES('call_turns', '1') ON CONFLICT DO NOTHING;`); err != nil {
+		return fmt.Errorf("store: claim calls: %w", err)
+	}
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&s.last); err != nil {
 		return fmt.Errorf("store: read last seq: %w", err)
 	}
@@ -378,6 +400,108 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 	if s.closed {
 		return e, false, ErrClosed
 	}
+	if !claims(e) {
+		out, stored, err = s.appendIn(s.w, e)
+	} else {
+		// A call's claim and its event are one transaction.
+		tx, terr := s.w.Begin()
+		if terr != nil {
+			return e, false, fmt.Errorf("store: write %s: %w", e.Kind, terr)
+		}
+		last := s.last
+		out, stored, err = s.appendIn(tx, e)
+		if err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			s.last = last
+			return e, false, err
+		}
+	}
+	if err == nil && stored {
+		s.notify()
+	}
+	return out, stored, err
+}
+
+// AppendOnceAll is AppendOnce of each of evs, in one transaction: each
+// stored unless an event of its id is, and none at all when one names a call
+// another turn claimed (ErrCallOfAnotherTurn). A runner's batch goes so.
+func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrClosed
+	}
+	tx, err := s.w.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("store: write events: %w", err)
+	}
+	last := s.last
+	fail := func(err error) ([]bool, error) {
+		_ = tx.Rollback()
+		s.last = last
+		return nil, err
+	}
+	stored = make([]bool, len(evs))
+	for i, e := range evs {
+		if e.ID == "" {
+			return fail(errors.New("store: an event sent on needs its id"))
+		}
+		var n int
+		if err := tx.QueryRow(countByIDSQL, e.Session, e.Turn, e.ID).Scan(&n); err != nil {
+			return fail(fmt.Errorf("store: read %s: %w", e.Kind, err))
+		}
+		if n > 0 {
+			continue
+		}
+		if _, stored[i], err = s.appendIn(tx, e); err != nil {
+			return fail(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fail(fmt.Errorf("store: write events: %w", err))
+	}
+	if slices.Contains(stored, true) {
+		s.notify()
+	}
+	return stored, nil
+}
+
+// ErrCallOfAnotherTurn: an event names a model call another turn's events
+// name. It is not stored.
+var ErrCallOfAnotherTurn = errors.New("store: the event names a model call of another turn")
+
+// claims says e claims its model call for its turn (call_turns).
+func claims(e event.Event) bool {
+	return e.Exchange != "" && (e.Kind == event.ModelRequested || e.Kind == event.ModelResponded)
+}
+
+// execer is the writer or one of its transactions.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// appendIn writes e through x, under the store's lock, and moves s.last.
+func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool, err error) {
+	if s.closed {
+		return e, false, ErrClosed
+	}
+	if claims(e) {
+		if _, err := x.Exec(`INSERT INTO call_turns(exchange, session, turn) VALUES(?, ?, ?) ON CONFLICT(exchange) DO NOTHING`,
+			e.Exchange, e.Session, e.Turn); err != nil {
+			return e, false, fmt.Errorf("store: claim a call: %w", err)
+		}
+		var session, turn string
+		if err := x.QueryRow(`SELECT session, turn FROM call_turns WHERE exchange = ?`, e.Exchange).Scan(&session, &turn); err != nil {
+			return e, false, fmt.Errorf("store: claim a call: %w", err)
+		}
+		if session != e.Session || turn != e.Turn {
+			return e, false, ErrCallOfAnotherTurn
+		}
+	}
 	// One run.ended per hold: a hold is a run, and it ends once. Whoever
 	// writes it first (the engine, a runner's forwarded record, control's
 	// sweep for a turn whose job ended without it) closes the hold; a later
@@ -385,7 +509,7 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 	// and the write are one step under the store's lock.
 	if e.Kind == event.RunEnded && e.Hold != "" {
 		var n int
-		if err := s.w.QueryRow(runEndedOfHoldSQL, e.Session, e.Hold).Scan(&n); err != nil {
+		if err := x.QueryRow(runEndedOfHoldSQL, e.Session, e.Hold).Scan(&n); err != nil {
 			return e, false, fmt.Errorf("store: read %s: %w", e.Kind, err)
 		}
 		if n > 0 {
@@ -398,11 +522,17 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 	// sent on from another store (a runner's) gets this record's owner: the
 	// owner is control's fact, never a sender's claim.
 	e.Owner = s.owner
+	// Every event reaches the record through here, so no credential does
+	// (event.Event.Clean). The event handed back is the one stored.
+	e, err = e.Clean()
+	if err != nil {
+		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
+	}
 	data, err := json.Marshal(e)
 	if err != nil {
 		return e, false, fmt.Errorf("store: encode %s: %w", e.Kind, err)
 	}
-	res, err := s.w.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
+	res, err := x.Exec(`INSERT INTO events(seq, session, turn, kind, time, client, data)
 		VALUES(?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(session, turn) WHERE kind = 'turn.started' AND turn <> '' DO NOTHING`,
 		e.Seq, e.Session, e.Turn, string(e.Kind), e.Time.UnixNano(), e.Client, string(data))
@@ -416,13 +546,17 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 		return e, false, nil
 	}
 	s.last = e.Seq
+	return e, true, nil
+}
+
+// notify signals each reader after a write.
+func (s *Store) notify() {
 	for ch := range s.subs {
 		select {
 		case ch <- struct{}{}:
 		default: // already signalled
 		}
 	}
-	return e, true, nil
 }
 
 // Emit implements event.Sink.
@@ -481,6 +615,10 @@ type Filter struct {
 	// events of the turn: the same turn id can be in two sessions.
 	Turn        string
 	TurnSession string
+	// Run, with Turn and TurnSession, keeps also that session's events of
+	// no turn that name Turn as their run (event.Event Run): a probe the
+	// run's agent made. A runner sends a run's calls by it.
+	Run bool
 	// Kinds, with Session and Only and no Turn, keeps only that session's
 	// events of these kinds, and no events.dropped.
 	Kinds []string
@@ -531,7 +669,17 @@ func (s *Store) ApprovalEvents() ([]event.Event, error) {
 // starts after the last seq returned.
 func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record, more bool, err error) {
 	var rows *sql.Rows
-	if f.Turn != "" && f.TurnSession != "" {
+	if f.Turn != "" && f.TurnSession != "" && f.Run {
+		// Two lookups, each on events_turn(session, turn): the turn's own
+		// events, and the session's events of no turn, whose run is read
+		// only there. Neither reads the rest of the session.
+		rows, err = s.r.Query(`SELECT seq, kind, data FROM (
+				SELECT seq, kind, data FROM events WHERE session = ? AND turn = ? AND seq > ?
+				UNION ALL
+				SELECT seq, kind, data FROM events WHERE session = ? AND turn = '' AND seq > ? AND json_extract(data, '$.run') = ?
+			) ORDER BY seq LIMIT ?`,
+			f.TurnSession, f.Turn, after, f.TurnSession, after, f.Turn, limit+1)
+	} else if f.Turn != "" && f.TurnSession != "" {
 		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND session = ? AND seq > ? ORDER BY seq LIMIT ?`,
 			f.Turn, f.TurnSession, after, limit+1)
 	} else if f.Turn != "" {
@@ -589,11 +737,11 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 // still running.
 type Continuation struct {
 	Known bool // the store has events of the session (session.created included)
-	// Ran is true when the session has a prior run (a turn.started or
-	// run.started), so a next turn continues it. A session with only a
-	// session.created and no run has not run: its next turn is its first. It
-	// tells a continuation from a first turn without reading the agent, which a
-	// gateway session leaves empty.
+	// Ran is true when the session has a prior run of a model (a turn.started
+	// or run.started, withModel), so a next turn continues it. A session with
+	// only a session.created, or only turns that ran no model, has not run:
+	// its next turn is its first. It tells a continuation from a first turn
+	// without reading the agent, which a gateway session leaves empty.
 	Ran     bool
 	Harness string // the harness, such as claude
 	Folder  string
@@ -611,21 +759,42 @@ type Continuation struct {
 	// it.
 	Model string
 	// ResumeStale: a turn that got the earlier turns as text (continuity
-	// transcript) started after the run.ended that gave ResumeID. That
-	// id names a conversation from before the switch, without the turns
-	// since, and maybe another vendor's.
+	// transcript) started after the run.ended that gave ResumeID, or the
+	// run that gave it ran another harness than Harness. That id names a
+	// conversation from before the switch, without the turns since, and
+	// maybe another vendor's. The second test holds when the switch's turn
+	// had nothing to show as text, so it says no continuity (run.asText).
 	ResumeStale bool
+	// ResumeOwnLogin: the run that gave ResumeID ran on its tool's own login
+	// (its run.started's own_login), so the resume is in the real home of
+	// the runner's user, not in a clean home of the session's.
+	ResumeOwnLogin bool
+	// RanSinceResume: a turn that ran no model (continuity none) started
+	// after the run.ended that gave ResumeID. The vendor's conversation
+	// does not hold it, so a turn that would resume gets the earlier turns
+	// as text instead, where it is shown.
+	RanSinceResume bool
 }
+
+// withModel passes over the events of a turn that ran no model (continuity
+// none, run.ByNone), such as a shell turn: it has no agent of its own, so
+// every reader of "the session's agent" uses it (Continuation,
+// SessionHarness, the snapshot's agent and first_agent), and the session's
+// agent stays the one its model turns ran on. Such a turn is still part of
+// the session's history: SessionTurns and Transcript list it, and own
+// replay shows what it ran (RanText). The folder (sessionFolder) needs none:
+// a turn's folder is its session's.
+const withModel = `COALESCE(json_extract(data, '$.continuity'), '') <> 'none'`
 
 // Continuation reads what the session's next turn needs, as of now.
 func (s *Store) Continuation(id string) (Continuation, error) {
 	var c Continuation
 	var agent, folder, folderRef, resume, agentID, access, keyEnv, model sql.NullString
 	err := s.r.QueryRow(`WITH latest AS (SELECT data FROM events
-				WHERE session = ?1 AND `+agentFrom+` ORDER BY seq DESC LIMIT 1)
+				WHERE session = ?1 AND `+agentFrom+` AND `+withModel+` ORDER BY seq DESC LIMIT 1)
 		SELECT
 			EXISTS(SELECT 1 FROM events WHERE session = ?1),
-			EXISTS(SELECT 1 FROM events WHERE session = ?1 AND kind IN ('turn.started', 'run.started')),
+			EXISTS(SELECT 1 FROM events WHERE session = ?1 AND kind IN ('turn.started', 'run.started') AND `+withModel+`),
 			(SELECT json_extract(data, '$.agent') FROM latest),
 			(SELECT json_extract(data, '$.folder') FROM latest),
 			(SELECT json_extract(data, '$.folder_ref') FROM latest),
@@ -639,8 +808,20 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 			EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started'
 				AND json_extract(t.data, '$.continuity') = 'transcript'
 				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
-					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1))`,
-		id).Scan(&c.Known, &c.Ran, &agent, &folder, &folderRef, &agentID, &access, &keyEnv, &model, &resume, &c.ResumeStale)
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1))
+			OR COALESCE(COALESCE((SELECT json_extract(r.data, '$.agent') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
+				AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
+				ORDER BY r.seq LIMIT 1), (SELECT json_extract(data, '$.agent') FROM latest)) <> (SELECT json_extract(data, '$.agent') FROM latest), 0),
+			EXISTS(SELECT 1 FROM events t WHERE t.session = ?1 AND t.kind = 'turn.started'
+				AND json_extract(t.data, '$.continuity') = 'none'
+				AND t.seq > (SELECT seq FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)),
+			COALESCE((SELECT json_extract(r.data, '$.own_login') FROM events r WHERE r.session = ?1 AND r.kind = 'run.started'
+				AND json_extract(r.data, '$.hold') = (SELECT json_extract(data, '$.hold') FROM events WHERE session = ?1 AND kind = 'run.ended'
+					AND json_extract(data, '$.resume_id') IS NOT NULL ORDER BY seq DESC LIMIT 1)
+				ORDER BY r.seq LIMIT 1), 0)`,
+		id).Scan(&c.Known, &c.Ran, &agent, &folder, &folderRef, &agentID, &access, &keyEnv, &model, &resume, &c.ResumeStale, &c.RanSinceResume, &c.ResumeOwnLogin)
 	if err != nil {
 		return c, fmt.Errorf("store: read session: %w", err)
 	}
@@ -658,14 +839,33 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 	return c, nil
 }
 
+// madeHere is a session.created that names a workspace: AgentBus made the
+// session (POST /api/v0/sessions), so it builds every turn's context from its
+// own record and the session takes its next turn whatever its turns ran. A
+// session first seen from a terminal has none. The session list's resumable
+// and the queue (Made, for every turn job's queue.Spec.Made, which the
+// runner's engine reads) both read this one test. Only control's record holds
+// session.created; a runner's never does.
+const madeHere = `kind = 'session.created' AND COALESCE(json_extract(data, '$.workspace'), '') <> ''`
+
+// Made says AgentBus made the session (madeHere). Read it on control only.
+func (s *Store) Made(session string) (bool, error) {
+	var made bool
+	if err := s.r.QueryRow(`SELECT EXISTS(SELECT 1 FROM events WHERE session = ?1 AND `+madeHere+`)`, session).Scan(&made); err != nil {
+		return false, fmt.Errorf("store: session made: %w", err)
+	}
+	return made, nil
+}
+
 // SessionHarness returns the harness of the session's latest run turn, such as
 // claude, read from the record. It is "" when no run started the session (one
-// pointed at the gateway by hand). Control shows it as the agent that asked for
+// pointed at the gateway by hand, which only a record from before 0.6.10
+// holds). Control shows it as the agent that asked for
 // an approval, in place of the shell tool the command came from.
 func (s *Store) SessionHarness(session string) (string, error) {
 	var agent sql.NullString
 	err := s.r.QueryRow(`SELECT json_extract(data, '$.agent') FROM events
-		WHERE session = ?1 AND `+agentFrom+` ORDER BY seq DESC LIMIT 1`, session).Scan(&agent)
+		WHERE session = ?1 AND `+agentFrom+` AND `+withModel+` ORDER BY seq DESC LIMIT 1`, session).Scan(&agent)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

@@ -42,7 +42,7 @@ func TestWindowFor(t *testing.T) {
 // full and, for a known harness, where it compacts with the point's source. No
 // usage is no window.
 func TestContextWindow(t *testing.T) {
-	a := &API{} // nil Settings: the built-in compaction defaults
+	a := &API{} // the points are facts, read from no store
 
 	if w := a.contextWindow("claude-opus-5-5", "claude", 0); w != nil {
 		t.Errorf("used 0 should give no window, got %+v", w)
@@ -71,7 +71,13 @@ func TestContextWindow(t *testing.T) {
 		t.Errorf("opencode compaction = %v/%s, want 0.85/vendor", w.CompactionPoint, w.CompactionSource)
 	}
 
-	// An unknown harness has no compaction mark, but still a window.
+	// An unknown harness has no compaction mark, but still a window. So has
+	// one with no known point (A4: the old gemini point named no harness).
+	for _, h := range []string{"agy", "gemini"} {
+		if w := a.contextWindow("claude-opus-5-5", h, 10000); w.CompactionPoint != 0 || w.CompactionSource != "" || w.CompactionIsDefault {
+			t.Errorf("%s carried a compaction mark: %+v", h, w)
+		}
+	}
 	w = a.contextWindow("claude-opus-5-5", "", 10000)
 	if w.CompactionPoint != 0 || w.CompactionSource != "" {
 		t.Errorf("unknown harness carried a compaction mark: %+v", w)
@@ -139,44 +145,21 @@ func TestTurnContextWindowRoute(t *testing.T) {
 	}
 }
 
-// TestCompactionSettingsRoute: read the points, change one with If-Match, read
-// it back changed, and a share out of range is refused.
-func TestCompactionSettingsRoute(t *testing.T) {
+// TestCompactionRoutesGone: the compaction document went in 0.6.11, with its
+// two routes. The history budget is read and saved through the policy's
+// routes, like any key.
+func TestCompactionRoutesGone(t *testing.T) {
 	e, _ := settingsEnv(t)
-
-	resp, out := send(t, e, "GET", "/api/v0/settings/compaction", "", "")
-	if resp.StatusCode != 200 {
-		t.Fatalf("GET %d %s", resp.StatusCode, out)
+	for _, m := range []string{"GET", "PUT"} {
+		if resp, out := send(t, e, m, "/api/v0/settings/compaction", "*", `{"budget":0.3}`); resp.StatusCode != 404 {
+			t.Errorf("%s /api/v0/settings/compaction: %d %s, want 404", m, resp.StatusCode, out)
+		}
 	}
-	etag := resp.Header.Get("ETag")
-	if etag == "" {
-		t.Fatal("no ETag on the compaction points")
+	resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"context":{"history_budget":0.3}}`)
+	if resp.StatusCode != 200 || !strings.Contains(out, `"history_budget":0.3`) {
+		t.Fatalf("PATCH the history budget: %d %s", resp.StatusCode, out)
 	}
-	var c map[string]float64
-	if err := json.Unmarshal([]byte(out), &c); err != nil {
-		t.Fatal(err)
-	}
-	if c["opencode"] != 0.85 || c["claude"] != 0.80 {
-		t.Errorf("defaults = %+v, want opencode 0.85 claude 0.8", c)
-	}
-
-	// Out of range is refused.
-	if resp, _ := send(t, e, "PUT", "/api/v0/settings/compaction", etag, `{"claude":2}`); resp.StatusCode != 400 {
-		t.Errorf("out-of-range share: %d, want 400", resp.StatusCode)
-	}
-
-	// A valid change with the current ETag.
-	resp, out = send(t, e, "PUT", "/api/v0/settings/compaction", etag, `{"claude":0.6}`)
-	if resp.StatusCode != 200 {
-		t.Fatalf("PUT %d %s", resp.StatusCode, out)
-	}
-	if err := json.Unmarshal([]byte(out), &c); err != nil {
-		t.Fatal(err)
-	}
-	if c["claude"] != 0.6 || c["opencode"] != 0.85 {
-		t.Errorf("after change = %+v, want claude 0.6 opencode 0.85", c)
-	}
-	if !strings.Contains(out, "codex") {
-		t.Error("the reply should carry every vendor filled")
+	if resp, out := send(t, e, "GET", "/api/v0/settings/permissions", "", ""); resp.StatusCode != 200 || !strings.Contains(out, `"history_budget":0.3`) {
+		t.Fatalf("GET after: %d %s", resp.StatusCode, out)
 	}
 }

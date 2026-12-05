@@ -170,11 +170,23 @@ func waitClosedN(t *testing.T, svc *service, session string, n int) []runEvent {
 // two of postTurn's polls, and the reply then says finished.
 func startRun(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
 	t.Helper()
+	return startRunIn(t, svc, tok, agent, stdout, true)
+}
+
+// startRunDirect is startRun in a Direct session: for a test of how the
+// person's rules reach a harness, which a Copy session has none of.
+func startRunDirect(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
+	t.Helper()
+	return startRunIn(t, svc, tok, agent, stdout, false)
+}
+
+func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate bool) (string, string) {
+	t.Helper()
 	t.Setenv("AGENTBUS_FAKE_STDOUT", stdout)
 	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
 	release := filepath.Join(t.TempDir(), "release")
 	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "one"})
+	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "isolate": isolate, "prompt": "one"})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +205,7 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 	t.Setenv("AGENTBUS_FAKE_VERSION", "2.1.318 (Claude Code)")
 	t.Setenv("AGENTBUS_FAKE_AUTH_EXIT", "0")
 	home := t.TempDir()
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf,
 		lookPath: func(name string) (string, error) {
@@ -225,10 +237,15 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 			} `json:"access"`
 		} `json:"harnesses"`
 	}
-	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got.Harnesses) != 4 {
+	if err := json.Unmarshal([]byte(raw), &got); err != nil || len(got.Harnesses) != 5 {
 		t.Fatalf("got %s (%v)", raw, err)
 	}
-	cl, cx, ag, oc := got.Harnesses[0], got.Harnesses[1], got.Harnesses[2], got.Harnesses[3]
+	cl, cx, ag, oc, sh := got.Harnesses[0], got.Harnesses[1], got.Harnesses[2], got.Harnesses[3], got.Harnesses[4]
+	// The shell has no model: found at its own program, never on PATH, with
+	// access none only.
+	if sh.Name != "shell" || !sh.Found || sh.SignedIn != nil || len(sh.Access) != 1 || sh.Access[0].Kind != "none" {
+		t.Errorf("shell: %+v", sh)
+	}
 	// agy has no sign-in status command: signed_in is left out.
 	if ag.Name != "agy" || ag.Found || ag.SignedIn != nil || len(ag.Access) != 3 || ag.Access[0].Disabled || !ag.Access[1].Disabled || ag.Access[2].Disabled {
 		t.Errorf("agy: %+v", ag)
@@ -303,20 +320,23 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		model                 string
 		want                  string // BASE is the session's base URL, ID the first resume id
 	}{
+		// A Copy session (the default): no permission rules, so the tool
+		// server is on and subagents are allowed, and each harness's own
+		// sandbox is off inside AgentBus's wall.
 		{"claude", claudeResultA, idA, nil, "haiku",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
 		// Read-only turns retired (B12): read_only is accepted and ignored, so
 		// true gets the same normal args as the default.
 		{"claude", claudeResultA, idA, true, "haiku",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
 		{"claude", claudeResultA, idA, false, "",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- --next"},
 		{"codex", codexEventsA, codexIDA, nil, "",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, true, "",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, false, "gpt-5.5",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json --model gpt-5.5 -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json --model gpt-5.5 -- ID --next`},
 	} {
 		name := tc.agent + " read_only " + strings.TrimSpace(strings.ReplaceAll(jsonOf(tc.readOnly), "null", "default"))
 		id, base := startRun(t, svc, tok, tc.agent, tc.first)
@@ -442,14 +462,21 @@ func TestRunWithSessionRefusals(t *testing.T) {
 			}
 		}
 	}
-	// A run whose output named no session.
+	// A run whose output named no session, with replay off: the vendor's
+	// resume has nothing to carry on from. The session is one AgentBus made,
+	// so it is resumable, and its next turn starts with the earlier turns as
+	// text (0.6.10: resumable once waited for a resume_id).
 	noID, _ := startRun(t, svc, tok, "claude", "plain text\n")
-	if code, out, raw := postMessage(t, svc, tok, noID, map[string]any{"prompt": "hi"}); code != http.StatusConflict ||
-		out["error"] != "this session cannot be continued from here" {
-		t.Errorf("run without resume_id: %d %s, want 409 cannot be continued", code, raw)
+	if !snapSession(t, svc, tok, noID)["resumable"].(bool) {
+		t.Error("a session AgentBus made, with no resume_id, is not resumable")
 	}
-	if snapSession(t, svc, tok, noID)["resumable"].(bool) {
-		t.Error("a session without resume_id is resumable")
+	if code, out, raw := postMessage(t, svc, tok, noID, map[string]any{"prompt": "hi"}); code != http.StatusAccepted {
+		t.Errorf("run without resume_id: %d %s, want 202", code, raw)
+	} else {
+		waitClosedN(t, svc, noID, 2)
+		if s := ranStarted(t, svc.store, out["turn"].(string)); s.Continuity != engine.ByTranscript || !strings.Contains(s.Context, "one") {
+			t.Errorf("the next turn of a session with no resume_id: continuity %q, context %q", s.Continuity, s.Context)
+		}
 	}
 
 	// While a turn runs: 409, and not resumable.

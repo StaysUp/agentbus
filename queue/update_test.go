@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/staysup/agentbus/ids"
@@ -43,7 +44,7 @@ func finishUpdate(t *testing.T, q *Queue, r Runner, ws ids.WorkspaceID, from, to
 // update extends it. One apply, discard or update runs per workspace.
 func TestUpdateMovesApplyBaseline(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	theirs, merged := hexOf('a'), hexOf('b')
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
@@ -91,7 +92,7 @@ func TestUpdateMovesApplyBaseline(t *testing.T) {
 // so the delta is the session's work including the new turn.
 func TestUpdateThenNewTurnExtends(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	theirs, merged := hexOf('a'), hexOf('b')
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
@@ -120,7 +121,7 @@ func TestUpdateThenNewTurnExtends(t *testing.T) {
 // workspace's turns stay appliable as they were, from the copy's base.
 func TestUpdateConflictLeavesBaseline(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
@@ -154,7 +155,7 @@ func TestUpdateConflictLeavesBaseline(t *testing.T) {
 // lane (it is queued, not rejected). An apply, by contrast, leaves the lane.
 func TestUpdateWaitsBehindRunningTurn(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
@@ -183,7 +184,7 @@ func TestUpdateWaitsBehindRunningTurn(t *testing.T) {
 // the earlier folder state over a change the person made since the first update.
 func TestSecondUpdateMergesFromPriorFolder(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
@@ -213,7 +214,7 @@ func TestSecondUpdateMergesFromPriorFolder(t *testing.T) {
 // content.
 func TestDiscardAfterAppliedMergeResetsToMerge(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	conn := rn
 	theirs, merged := hexOf('a'), hexOf('b')
 
@@ -254,7 +255,7 @@ func TestDiscardAfterAppliedMergeResetsToMerge(t *testing.T) {
 // update merged in would show in the next turn's turn.changed as the agent's.
 func TestUpdateMovesNextTurnDiffFrom(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
@@ -281,7 +282,7 @@ func TestUpdateMovesNextTurnDiffFrom(t *testing.T) {
 // Merge set, and the baseline moves as on a clean update.
 func TestMergeRefusedDuringTurn(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	theirs, merged := hexOf('a'), hexOf('b')
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
@@ -311,7 +312,7 @@ func TestMergeRefusedDuringTurn(t *testing.T) {
 // off again once an apply finished (review finding, 2026-11-24).
 func TestCheckMarkersOnlyAfterAMerge(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	ws := ids.WorkspaceID(first.Session)
 	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
@@ -335,5 +336,79 @@ func TestCheckMarkersOnlyAfterAMerge(t *testing.T) {
 	endApply(t, q, rn, Finished, "", Result{Apply: &ApplyResult{Files: []string{"a.txt"}}})
 	if rec, err := q.appliedState(ws); err != nil || rec.Markers {
 		t.Fatalf("after a finished apply: %v %v, want no check", rec.Markers, err)
+	}
+}
+
+// An update queued behind a running turn merges from the folder's baseline as
+// the record has it when the update runs, not as it was when queued (review
+// t_01925b554b2df94b P2). The turn takes the folder in itself (update_files)
+// while the update waits, which moves the baseline to the folder as that merge
+// read it. Merging from the queued base would bring the folder's earlier
+// content back as the session's own work, over a change the person made since.
+func TestUpdateReadsItsBaseWhenItRuns(t *testing.T) {
+	q, _ := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	ws := ids.WorkspaceID(first.Session)
+
+	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	_, ta := take(t, q, rn)
+	if _, _, err := q.Start(rn.ID, ta.ID, ta.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	// Queued while the turn runs: nothing is applied, so its base is the copy's.
+	u, _, err := q.Update(DefaultTeam, ws, conA, nil, false)
+	if err != nil || u.Spec.Restore != "" {
+		t.Fatalf("the queued update: restore=%q err=%v, want the copy's base", u.Spec.Restore, err)
+	}
+	// The turn ends having taken the folder in once.
+	b, _ := json.Marshal(Result{Changeset: hexOf('2'), Checkpoint: "cp2", Updates: []UpdateResult{
+		{From: hexOf('a'), To: hexOf('b'), TheirsCheckpoint: "turn.theirs", MergedCheckpoint: "turn.merged", Folded: []string{first.Turn}}}})
+	if _, err := q.End(rn.ID, ta.ID, ta.Number, Finish{Status: Finished, Result: b}); err != nil {
+		t.Fatal(err)
+	}
+	uj, _ := take(t, q, rn)
+	if uj.ID != u.ID {
+		t.Fatalf("took %s (%s), not the update", uj.ID, uj.Kind)
+	}
+	if uj.Spec.Restore != "turn.theirs" {
+		t.Fatalf("the update merges from %q, want turn.theirs, the folder as the turn's own update read it", uj.Spec.Restore)
+	}
+	if stored, err := q.Get(DefaultTeam, u.ID); err != nil || stored.Spec.Restore != "turn.theirs" {
+		t.Fatalf("the stored job: restore=%q err=%v", stored.Spec.Restore, err)
+	}
+}
+
+// The paths a turn's own update left as they were reach the next apply: its
+// job carries them with the marker check on, the way it carries that check
+// after a merge with conflicts (review t_684236f439a9624e P1). Once an apply
+// finished they are behind it.
+func TestApplyCarriesWhatATurnsUpdateLeft(t *testing.T) {
+	q, _ := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	ws := ids.WorkspaceID(first.Session)
+	left := []LeftFile{{Path: "a.txt", Hash: "h"}, {Path: "cache"}}
+	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1", Updates: []UpdateResult{
+		{From: hexOf('a'), To: hexOf('b'), TheirsCheckpoint: "turn.theirs", MergedCheckpoint: "turn.merged",
+			Unresolved: []string{"a.txt", "cache"}, Left: left}}})
+	aj, _, err := q.Apply(DefaultTeam, t1.Turn)
+	// Each path names the update that left it, and the apply carries what
+	// it was planned against.
+	left = []LeftFile{{Path: "a.txt", Hash: "h", Update: "turn.merged"}, {Path: "cache", Update: "turn.merged"}}
+	if a := aj.Spec.Against; a == nil || a.Update != "turn.merged" || !slices.Equal(a.Markers, []string{"turn.merged"}) || !slices.Equal(a.Left, left) {
+		t.Fatalf("the apply was planned against %+v", a)
+	}
+	if err != nil || !aj.Spec.CheckMarkers || len(aj.Spec.CheckLeft) != 2 || aj.Spec.CheckLeft[0] != left[0] || aj.Spec.CheckLeft[1] != left[1] {
+		t.Fatalf("the apply after the turn: check=%v left=%+v err=%v, want %+v", aj.Spec.CheckMarkers, aj.Spec.CheckLeft, err, left)
+	}
+	if aj.Spec.ApplyFrom != hexOf('a') {
+		t.Fatalf("the apply's baseline %q, want the folder as the turn's update read it", aj.Spec.ApplyFrom)
+	}
+	endApply(t, q, rn, Finished, "", Result{Apply: &ApplyResult{Files: []string{"a.txt"}}})
+	if rec, err := q.appliedState(ws); err != nil || rec.Markers || rec.Left != nil {
+		t.Fatalf("after a finished apply: markers %v left %+v %v", rec.Markers, rec.Left, err)
 	}
 }

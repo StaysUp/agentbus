@@ -1,8 +1,9 @@
 package run
 
 // What a harness's own models cache held after a turn: the names of the
-// models its sign-in may use, which the unmodified harness wrote in the
-// session's home (harness.Info.ModelsCache, such as codex's
+// models its login may use, which the unmodified harness wrote in the home
+// the turn ran in: the session's own, or the real home of a turn on its
+// tool's own login (harness.Info.ModelsCache, such as codex's
 // models_cache.json). The runner reports them to control with its harnesses
 // (Report.Models), so the agent form can offer them. Only the names are
 // read; nothing else of the file or the home leaves it.
@@ -36,24 +37,25 @@ const maxModelsCache = 4 << 20
 // maxSeen bounds how many names are kept of one cache.
 const maxSeen = 500
 
-// readModels reads agent's models cache from session's home, if the harness
-// keeps one and the session has a home of its own. A cache that is missing,
-// too big or not readable changes nothing.
-func (e *Engine) readModels(session, agent string) {
+// readModels reads agent's models cache from dir, the harness's config
+// folder of the home its turn ran in (configDir), if the harness keeps one. A
+// cache that is missing, too big or not readable changes nothing. Empty dir
+// reads none.
+func (e *Engine) readModels(agent, dir string) {
 	h, ok := harness.Get(agent)
-	if !ok || e.cfg.Homes == "" || !SessionShape.MatchString(session) {
+	if !ok || dir == "" {
 		return
 	}
 	i := h.Info()
 	if i.ModelsCache == "" || i.ReadModelsCache == nil {
 		return
 	}
-	root, err := os.OpenRoot(filepath.Join(e.cfg.Homes, session))
+	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return
 	}
 	defer root.Close()
-	f, err := harness.OpenFile(root, filepath.Join(i.ConfigDir, i.ModelsCache))
+	f, err := harness.OpenFile(root, i.ModelsCache)
 	if err != nil {
 		return
 	}
@@ -87,4 +89,24 @@ func (e *Engine) Models() map[string]SeenModels {
 		out[k] = SeenModels{Names: slices.Clone(v.Names), At: v.At}
 	}
 	return out
+}
+
+// configDir is the harness's config folder in the home env names: its own
+// variable's value (Info.ConfigEnv) when set, else ConfigDir under HOME. ""
+// when env names no home. A relative value is the tool's, resolved against
+// its working folder dir (review of 0.6.11 slice 5: a relative CODEX_HOME).
+func configDir(i harness.Info, env []string, dir string) string {
+	if i.ConfigEnv != "" {
+		if v := envValue(env, i.ConfigEnv); v != "" {
+			if !filepath.IsAbs(v) && dir != "" {
+				v = filepath.Join(dir, v)
+			}
+			return v
+		}
+	}
+	home := envValue(env, "HOME")
+	if home == "" || i.ConfigDir == "" {
+		return ""
+	}
+	return filepath.Join(home, i.ConfigDir)
 }

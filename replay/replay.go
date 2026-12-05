@@ -35,6 +35,7 @@ package replay
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,7 +57,9 @@ type Source interface {
 	TurnCalls(session, turn string) ([]store.Call, error)
 	TurnIncomplete(session, turn string) (bool, error)
 	TurnClosed(session, turn string) (bool, error)
+	TurnNotes(session, turn string) ([]store.GivenNote, error)
 	TurnEnd(session, turn string) (store.TurnEnd, error)
+	TurnRan(session, turn string) (store.Ran, error)
 	CallContext(exchange string, full bool) (store.CallContext, bool, error)
 	Reply(exchange string) (body.Reply, bool, error)
 }
@@ -79,6 +82,11 @@ type Replayer struct {
 	carried map[[2]string]bool
 	// budget gives the history budget, a share of the model's window.
 	budget func() float64
+	// notes gives a running turn its waiting notes (notes.go); nil gives none.
+	// placed: (session, turn): notes a 2xx gave whose context.added the
+	// store may not hold yet.
+	notes  Notes
+	placed map[[2]string][]event.Added
 }
 
 // New returns a Replayer for Claude Code's requests, reading src.
@@ -93,7 +101,8 @@ func NewChatCompletions(src Source) *Replayer { return newReplayer(src, chatComp
 
 func newReplayer(src Source, f format) *Replayer {
 	return &Replayer{src: src, f: f, turns: map[[2]string]turnInfo{}, hists: map[[2]string]*history{},
-		mains: map[[2]string]string{}, fits: map[[2]string]*history{}, carried: map[[2]string]bool{}}
+		mains: map[[2]string]string{}, fits: map[[2]string]*history{}, carried: map[[2]string]bool{},
+		placed: map[[2]string][]event.Added{}}
 }
 
 // format is what own replay knows of one vendor's request layout. Every
@@ -128,8 +137,17 @@ type format interface {
 	// prompt is the person's message; note is AgentBus's note.
 	prompt(text string) json.RawMessage
 	note(text string) json.RawMessage
+	// ran lays out what a turn that ran no model ran (store.RanText) as
+	// history: messages with no tool call, so no pairing rule applies.
+	ran(text string) []json.RawMessage
 	// refusal answers the agent in its vendor's error format.
 	refusal(msg string) *gateway.Refusal
+	// conversation is the request's field that holds its conversation;
+	// userNote is AgentBus's note as a user message, and afterSummary the
+	// place right after a compacted conversation's summary (notes.go).
+	conversation() string
+	userNote(text string) json.RawMessage
+	afterSummary(msgs []json.RawMessage) int
 	// parse reads a request; ok is false for a body that is not this
 	// format's, which passes unchanged.
 	parse(data []byte) (request, bool)
@@ -225,6 +243,9 @@ type history struct {
 	// failed, when set, says how the turn ended without finishing: the
 	// history then ends with a note saying so (endUnfinished).
 	failed string
+	// failedTurn: in the history of a turn that ran no model, the model
+	// turn before it that did not finish; failed then says how it ended.
+	failedTurn string
 	// model is the model the turn's last request asked for, or "".
 	model string
 	// tools are the tool definitions of the turn's last request (Claude
@@ -271,6 +292,9 @@ func (e *NoBase) Unwrap() error { return e.err }
 type Plan struct {
 	Turn   string
 	Failed string
+	// FailedTurn names the turn that did not finish when it is not Turn:
+	// the last model turn before turns that ran no model (ranHistory).
+	FailedTurn string
 }
 
 // Base names the turn a new turn of session continues: always the session's
@@ -305,7 +329,7 @@ func (r *Replayer) Base(session string) (Plan, error) {
 		}
 		return Plan{}, &NoBase{Why: miss.why, err: sentinel}
 	}
-	return Plan{Turn: turns[0], Failed: h.failed}, nil
+	return Plan{Turn: turns[0], Failed: h.failed, FailedTurn: h.failedTurn}, nil
 }
 
 // missing is a turn without a usable history: not a store failure.
@@ -393,6 +417,19 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 	}
 	if !ti.found {
 		return nil, &missing{why: "turn " + turn + " has no turn.started"}
+	}
+	// A turn that ran no model has no call of its own: its history is the
+	// turn before it and what it ran.
+	ran, err := r.src.TurnRan(session, turn)
+	if err != nil {
+		return nil, err
+	}
+	if ran.NoModel {
+		h, err = r.ranHistory(session, turn, ran, keep)
+		if err != nil {
+			return nil, err
+		}
+		return r.keep(k, h, keep), nil
 	}
 	// A turn that may be missing events cannot say which call was its last.
 	incomplete, err := r.src.TurnIncomplete(session, turn)
@@ -664,6 +701,13 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 	note += " Every call of the turn is in AgentBus's record: " + apiGet("/api/v0/turns/"+turn+"/record") +
 		". It may have changed files: check the folder before going on."
 	h.add("", "", -2, r.f.note(note))
+	// The notes given after base, which it does not carry, are said here,
+	// at the next turn's start (notes.go).
+	later, err := r.notesAfter(session, turn, mains, base)
+	if err != nil {
+		return nil, err
+	}
+	h.add("", "", -2, later...)
 	return h, nil
 }
 
@@ -771,6 +815,42 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool) (*hi
 	h.failed = "it was not acted on: " + why
 	h.messages = append(h.messages, r.f.prompt(ti.prompt),
 		r.f.note(notePrefix+"The message above was not acted on: "+why+"."))
+	return h, nil
+}
+
+// ranHistory is the history of a turn that ran no model, such as a shell
+// turn, whoever asked for it: the previous turn's history, then what the
+// turn ran, as store.RanText writes it and the format lays it out
+// (format.ran). So the session's next turn sees it as the person would have
+// told it. A turn with nothing to add (RanText is "") leaves the previous
+// turn's history as it is; a session's first turn has no previous one.
+// A previous model turn that did not finish stays so (failed, failedTurn):
+// its note is in its own messages, and the next model turn is still told it
+// recovers from that turn.
+func (r *Replayer) ranHistory(session, turn string, ran store.Ran, keep bool) (*history, error) {
+	turns, err := r.src.SessionTurns(session)
+	if err != nil {
+		return nil, err
+	}
+	h := &history{}
+	for i, t := range turns {
+		if t != turn || i+1 >= len(turns) {
+			continue
+		}
+		ph, err := r.history(session, turns[i+1], keep)
+		if err != nil {
+			return nil, err
+		}
+		h.messages = append(h.messages, ph.messages...)
+		h.src = append(h.src, ph.src...)
+		h.prior, h.thread, h.model, h.tools = ph.prior, ph.thread, ph.model, ph.tools
+		if h.failed = ph.failed; h.failed != "" {
+			h.failedTurn = cmp.Or(ph.failedTurn, turns[i+1])
+		}
+	}
+	if text := store.RanText(turn, ran); text != "" {
+		h.add("", "", -2, r.f.ran(text)...)
+	}
 	return h, nil
 }
 
@@ -963,13 +1043,19 @@ func (r *Replayer) storedIdentity(calls []store.Call, prompt string) (id string,
 	return "", false, unread, nil
 }
 
-// evictClosed drops the identities of turns whose child has exited. An open
+// evictClosed drops the identities, and the notes placed, of turns whose
+// child has exited. An open
 // turn's identity is never dropped: the memo then grows past memoMax, bounded
 // by the turns running at once. Called with r.mu held.
 func (r *Replayer) evictClosed() {
 	for k := range r.mains {
 		if closed, err := r.src.TurnClosed(k[0], k[1]); err == nil && closed {
 			delete(r.mains, k)
+		}
+	}
+	for k := range r.placed {
+		if closed, err := r.src.TurnClosed(k[0], k[1]); err == nil && closed {
+			delete(r.placed, k)
 		}
 	}
 }
@@ -991,7 +1077,26 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 // is refused with replay.failed: sending it on without the history would give
 // the model a turn with no past, which it would answer as if that were the
 // whole conversation.
+//
+// Either way, a main-thread request carries the turn's notes first
+// (withNotes), as if the agent had sent them.
 func (r *Replayer) Rewrite(session, turn string, data []byte) gateway.Rewrite {
+	nc := r.withNotes(session, turn, data)
+	rw := r.rewrite(session, turn, nc.data)
+	if rw.Refuse != nil {
+		if len(nc.taken) > 0 {
+			r.notes.ReturnNotes(session, turn, nc.taken)
+		}
+		return rw
+	}
+	if rw.Body == nil && nc.changed {
+		rw.Body = nc.data
+	}
+	rw.Replied = r.replied(session, turn, nc)
+	return rw
+}
+
+func (r *Replayer) rewrite(session, turn string, data []byte) gateway.Rewrite {
 	ti, err := r.turn(session, turn)
 	if err != nil {
 		return r.refuse("the store could not be read")
@@ -1427,6 +1532,17 @@ func (claude) prompt(text string) json.RawMessage {
 
 func (claude) note(text string) json.RawMessage { return noteMessage(text) }
 
+// ran: a user message, then AgentBus's note as an assistant message, so the
+// history alternates as Claude Code's own does and the next turn's message
+// follows an assistant one (as after notReached).
+func (claude) ran(text string) []json.RawMessage {
+	return []json.RawMessage{claude{}.userNote(text), noteMessage(notePrefix + ranSeen)}
+}
+
+// ranSeen is the note that follows what a turn with no model ran, where a
+// format needs an assistant message after it.
+const ranSeen = "The command line above ran in this session's folder, and its output is shown above."
+
 func (claude) refusal(msg string) *gateway.Refusal {
 	b, _ := json.Marshal(map[string]any{"type": "error",
 		"error": map[string]string{"type": "invalid_request_error", "message": msg}})
@@ -1457,12 +1573,12 @@ func (claude) parse(data []byte) (request, bool) {
 }
 
 func (claude) fresh(req request, prompt string) bool {
-	_, ok := freshLayout(req.msgs, prompt)
+	_, _, ok := freshLayout(req.msgs, prompt)
 	return ok
 }
 
 func (claude) freshRule() string {
-	return "(its system prompt) does not carry the turn's prompt as the last text block of its first message followed by a system message"
+	return "(its system prompt) does not carry the turn's prompt as the last text block of its user messages before its first system message"
 }
 
 // build puts the history in front of a fresh Claude Code request.
@@ -1474,7 +1590,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 			safeguards = f.Value
 		}
 	}
-	promptText, _ := freshLayout(msgs, prompt)
+	promptText, sys, _ := freshLayout(msgs, prompt)
 	var err error
 
 	// The fresh process's first system message, cut to its hook texts and
@@ -1483,9 +1599,9 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// the model, as when a session's first turn failed before its first
 	// call, or the turn that had it went into AgentBus's summary), so the
 	// message is kept whole, as a fresh process sends it.
-	m1 := msgs[1]
+	m1 := msgs[sys]
 	if prior := systemText(h.messages); strings.Contains(prior, envMark[2:]) {
-		if m1, err = cutMessage(msgs[1], prior); err != nil {
+		if m1, err = cutMessage(msgs[sys], prior); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -1500,7 +1616,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	var tools json.RawMessage
 	for i, f := range fields {
 		if f.Key == "tools" {
-			fields[i].Value = carryLoaded(f.Value, h, systemText(msgs[1:2]))
+			fields[i].Value = carryLoaded(f.Value, h, systemText(msgs[sys:sys+1]))
 			tools = fields[i].Value
 		}
 	}
@@ -1509,8 +1625,12 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	}
 	// Claude Code's standing context (CLAUDE.md, memory, AGENTS.md: context)
 	// rides in the history's first message (withStanding put it there before
-	// the fit when it was missing), so the fresh process's own copy in
-	// msgs[0] does not go in again.
+	// the fit when it was missing), so the fresh process's own copy in the
+	// person's message (msgs[:sys]) does not go in again. Nor does a file
+	// read Claude Code put there for an "@path" in the prompt: only the
+	// prompt goes in, and the model reads the file if it needs it. Claude
+	// Code 2.1.333 answers that Read with the whole file, not a stub for a
+	// file it already read (checked 2026-12-01 against a local listener).
 	// A history the budget made AgentBus's summary alone ends with that
 	// summary, a user message after the context: the context and the
 	// summary's block go first in the new prompt's message, where a later
@@ -1531,7 +1651,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// last message, the earlier turn's reply. That is where a resumed
 	// process puts one, so the whole history is read from cache from then on.
 	// Its cache_control is copied from Claude Code's own (breakpointValue).
-	addBP := len(msgs) == 2 && len(hist) > 0
+	addBP := len(msgs) == sys+1 && len(hist) > 0
 	var newMsgs []json.RawMessage
 	newMsgs = append(newMsgs, hist...)
 	newMsgs = append(newMsgs, body.Object([]body.Field{{Key: "role", Value: json.RawMessage(`"user"`)},
@@ -1539,7 +1659,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if m1 != nil {
 		newMsgs = append(newMsgs, m1)
 	}
-	newMsgs = append(newMsgs, msgs[2:]...)
+	newMsgs = append(newMsgs, msgs[sys+1:]...)
 	if addBP {
 		last := len(hist) - 1
 		withBP, err := breakpointOnLast(hist[last], breakpointValue(fields, newMsgs, last))
@@ -1848,27 +1968,55 @@ func identityOf(blocks []json.RawMessage) string {
 	return b.String()
 }
 
-// freshLayout checks a fresh Claude Code request's layout: message 0 is the
-// person's, a list whose last block is the text of the turn's prompt, and
-// message 1 is a system message. It returns that text block's text value.
-func freshLayout(msgs []json.RawMessage, prompt string) (json.RawMessage, bool) {
-	if len(msgs) < 2 || role(msgs[0]) != "user" || role(msgs[1]) != "system" {
-		return nil, false
+// freshLayout checks a fresh Claude Code request's layout: the person's
+// message, then a system message. The person's message is every user
+// message before that system message (personsMessage), and the last of
+// them is a list whose last block is the text of the turn's prompt. It
+// returns that text block's text value and the system message's index.
+func freshLayout(msgs []json.RawMessage, prompt string) (json.RawMessage, int, bool) {
+	sys := personsMessage(msgs)
+	if sys < 1 {
+		return nil, 0, false
 	}
-	blocks, ok := body.Elements(field(msgs[0], "content"))
+	blocks, ok := body.Elements(field(msgs[sys-1], "content"))
 	if !ok || len(blocks) == 0 {
-		return nil, false
+		return nil, 0, false
 	}
 	last := blocks[len(blocks)-1]
 	if body.Label(last, "type") != "text" {
-		return nil, false
+		return nil, 0, false
 	}
 	text := field(last, "text")
 	var s string
 	if json.Unmarshal(text, &s) != nil || !samePrompt(s, prompt) {
-		return nil, false
+		return nil, 0, false
 	}
-	return text, true
+	return text, sys, true
+}
+
+// personsMessage is the index of a fresh request's first system message
+// when only user messages come before it, which are then the person's
+// message; -1 otherwise. Claude Code sends the person's message as one user
+// message, unless the prompt names a file that exists in the folder ("@path",
+// as CodeRabbit's review comments do): then it puts that file's read in
+// front of the prompt, and its first block, the Read call, in a user
+// message of its own (2.1.333, seen 2026-12-01 against a local listener:
+// [user: Read call] [user: Read result, the context blocks, the prompt]
+// [system]). Read as a single message, such a request was not fresh, and
+// every replayed turn whose prompt named a file was refused six times and
+// ended with exit 1 (12 turns on 2.1.332 and 2.1.333, 2026-11-30 to
+// 2026-12-01).
+func personsMessage(msgs []json.RawMessage) int {
+	for i, m := range msgs {
+		switch role(m) {
+		case "user":
+		case "system":
+			return i
+		default:
+			return -1
+		}
+	}
+	return -1
 }
 
 // mainLayout reports whether a stored request has the main thread's layout: a

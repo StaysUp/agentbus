@@ -29,16 +29,19 @@ func TestTypedFolderOnServer(t *testing.T) {
 	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
 	c := waitService(t, sp, addr, serverHome)
 	folder := personFolder(t)
-	// The folder is checked when its workspace is created, before any turn.
+	// The folder is checked when its workspace is created, before any turn:
+	// the request answers 202 with the check, and its retry under the same
+	// key the outcome.
 	post := func(path string) (int, string) {
 		var e struct{ Error string }
-		code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": path, "sandbox": true}, &e)
+		code, _ := c.postWorkspace(map[string]any{"folder": path, "sandbox": true}, &e)
 		return code, e.Error
 	}
 
 	// No machine yet: nothing can check the folder.
-	if code, msg := post(folder); code != http.StatusServiceUnavailable || !strings.HasPrefix(msg, "no machine is online") {
-		t.Fatalf("with no machine: %d %q", code, msg)
+	var e struct{ Error string }
+	if code, _ := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "sandbox": true}, &e); code != http.StatusServiceUnavailable || !strings.HasPrefix(e.Error, "no machine is online") {
+		t.Fatalf("with no machine: %d %q", code, e.Error)
 	}
 
 	connHome := t.TempDir()
@@ -128,7 +131,10 @@ func TestTypedFolderOnServer(t *testing.T) {
 	startProc(t, bin, run2, bins, "runner", "-server", c.base, "-name", "run2", "-replay=false")
 	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
 		code, msg := post(missing)
-		if code == http.StatusBadRequest && msg == "2 machines are online; name the folder's machine as machine, from GET /api/v0/runners" {
+		// The refusal names each machine online, by name and id, and says
+		// to pass machine.
+		if code == http.StatusBadRequest && strings.HasPrefix(msg, "2 machines are online: ") && strings.Contains(msg, "run2 (con_") &&
+			strings.HasSuffix(msg, "; pass machine to say which one holds the folder") {
 			break
 		}
 		if time.Now().After(deadline) {

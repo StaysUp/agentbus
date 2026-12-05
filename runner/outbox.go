@@ -1,0 +1,320 @@
+package runner
+
+// The runner's own store is an outbox for each attempt's record. The store
+// is the log: every event of the turn is written there first, in seq order.
+// What control has of it is a cursor per attempt, kept on disk in Outbox and
+// moved only when control took a batch (forward). Every runner start, and
+// every OutboxEvery after, sends what is past each cursor, whether or not
+// the attempt's end was kept (pending.go): a runner stopped mid-turn, before
+// its finish was saved, still sends the calls it recorded. An entry goes
+// only when control has the attempt's end, the turn's calls have settled on
+// this runner's gateways (Config.Settled), and control holds every event of
+// the turn: so a call that outlasted the settle's time limit, which only
+// marks the turn unsettled, still reaches control. Control stores each
+// event id once (store.AppendOnce), so a batch sent again stores nothing
+// twice.
+//
+// This is the persistent queue of the OpenTelemetry collector
+// (exporterhelper/internal/queue/persistent_queue.go): an item is deleted
+// only when its consumer confirms it, and what was not confirmed is sent
+// again after a restart. Our store is its write side already; the cursor
+// is its read index.
+//
+// The outbox is bounded as the collector's queue is. By size: it holds at
+// most OutboxMaxEntries attempts, and past that a new turn does not start
+// (OutboxFull), as the collector refuses what it cannot queue
+// (ErrQueueIsFull) rather than drop what it holds. By age: an attempt the
+// drain still has OutboxMaxAge after it entered is given up, as the
+// collector's retry gives up after its max elapsed time. And a batch control
+// answers with a 5xx recordTries passes in a row is given up, as a turn's
+// final send gives one up (send).
+//
+// Giving an attempt up drops its place only: its events stay in the
+// runner's own store, and the runner logs it. Control's record never reads
+// such a turn as whole. The drain only reaches an attempt whose finish
+// control has (an end not yet sent is kept and left alone) or whose lease
+// ran out, and control closes every run of such a turn whose run.ended it
+// did not get, unsettled, with plain words (jobs.closeOpenRuns,
+// RunNotEndedText; jobs.CloseLost, RunnerLostText). A run.ended the runner
+// did send is stored after every event before it, and says unsettled
+// itself when a call of the turn outlasted the settle.
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/staysup/agentbus/queue"
+)
+
+// OutboxEvery is how often the outbox is read for what control lacks.
+const OutboxEvery = 2 * time.Second
+
+// OutboxMaxAge is how long after it entered the outbox an attempt is given
+// up when control still lacks part of its record. A week covers a control
+// away over a long weekend or a holiday.
+const OutboxMaxAge = 7 * 24 * time.Hour
+
+// OutboxMaxEntries is how many attempts the outbox holds at most. Turns that
+// start at the same moment each count what is on disk, so it may hold a few
+// more: at most the runner's slots (CodeRabbit, 2026-12-03). The cap bounds
+// a backlog control never took, so a few more change nothing.
+const OutboxMaxEntries = 1000
+
+// outboxEntry is an attempt's place in the outbox: what forward needs to
+// send its record, and the cursor. Nothing of the turn's work is in it.
+type outboxEntry struct {
+	Job      string `json:"job"`
+	Turn     string `json:"turn"`
+	Session  string `json:"session"`
+	Attempt  string `json:"attempt"`
+	Number   int    `json:"number"`
+	OwnLogin bool   `json:"own_login,omitempty"`
+	// After is the runner's seq of the last event control holds.
+	After int64 `json:"after"`
+	// Opened is when the attempt entered the outbox (OutboxMaxAge).
+	Opened time.Time `json:"opened"`
+	// Fives is how many passes in a row control answered the batch after
+	// After with a 5xx.
+	Fives int `json:"fives,omitempty"`
+	// Owed are the calls of a turn on its tool's own login whose bodies
+	// control does not hold yet (bodies.go): exchanges, nothing of a body.
+	Owed []string `json:"owed,omitempty"`
+}
+
+func (r *Runner) outboxPath(attemptID string) string {
+	return filepath.Join(r.cfg.Outbox, attemptID+".json")
+}
+
+// outboxOn says the attempt's record goes through the outbox.
+func (r *Runner) outboxOn(at *attempt) bool {
+	return r.cfg.Outbox != "" && r.cfg.Forward && r.cfg.Store != nil && at.job.Turn != ""
+}
+
+// openOutbox puts the attempt in the outbox, before its agent starts, and
+// says why it could not ("" when it is there, or needs no place). A turn
+// that has none does not start (work): its record could not outlive this
+// runner.
+func (r *Runner) openOutbox(at *attempt) string {
+	if !r.outboxOn(at) {
+		return ""
+	}
+	if d, err := os.ReadDir(r.cfg.Outbox); err == nil && len(d) >= OutboxMaxEntries {
+		r.cfg.Logf("job %s: the outbox holds %d attempts, so the turn did not start", at.job.ID, len(d))
+		return OutboxFull
+	}
+	at.mu.Lock()
+	at.outbox = true
+	at.outOpened = time.Now().UTC()
+	at.mu.Unlock()
+	if !r.saveOutbox(at, at.session, 0) {
+		return NoOutbox
+	}
+	return ""
+}
+
+// NoOutbox is why a turn did not start when its place in the outbox could
+// not be kept on disk.
+const NoOutbox = "the runner could not keep this turn's place in its outbox on disk, so the turn did not start; check the runner's disk and send it again"
+
+// OutboxFull is why a turn did not start when the outbox was full.
+const OutboxFull = "the runner holds too many turns whose records control has not taken yet, so the turn did not start; check that the runner reaches control, then send it again"
+
+// saveOutbox writes the attempt's entry, whole or not at all: control holds
+// the record of session up to after, and lacks the bodies of the owed calls.
+// forward calls it holding fwdMu. It says whether the entry is on disk.
+func (r *Runner) saveOutbox(at *attempt, session string, after int64) bool {
+	at.mu.Lock()
+	on := at.outbox
+	if session != "" {
+		at.outSession = session
+	}
+	e := outboxEntry{Job: at.job.ID, Turn: at.job.Turn, Session: at.outSession, Attempt: at.a.ID, Number: at.a.Number,
+		OwnLogin: at.a.OwnLogin, After: after, Opened: at.outOpened, Fives: at.fives}
+	at.mu.Unlock()
+	e.Owed = at.owedList()
+	if !on || e.Session == "" {
+		return true
+	}
+	b, err := json.Marshal(e)
+	if err == nil {
+		err = os.MkdirAll(r.cfg.Outbox, 0o700)
+	}
+	if err == nil {
+		tmp := r.outboxPath(e.Attempt) + ".tmp"
+		if err = os.WriteFile(tmp, b, 0o600); err == nil {
+			err = os.Rename(tmp, r.outboxPath(e.Attempt))
+		}
+	}
+	if err != nil {
+		r.cfg.Logf("job %s: the turn's outbox place could not be kept on disk", e.Job)
+	}
+	return err == nil
+}
+
+// endOutbox is called when the attempt's work here is done: its end is
+// control's, or kept for the next runner (pending.go). The entry goes when
+// the turn's calls have settled and control holds them all; else the drain
+// (sendOutbox) sends the rest as it is recorded.
+func (r *Runner) endOutbox(ctx context.Context, at *attempt) {
+	at.mu.Lock()
+	on, session := at.outbox, at.outSession
+	at.mu.Unlock()
+	if !on {
+		return
+	}
+	r.drainOne(ctx, at, session, false)
+}
+
+// drainOne sends what control lacks of the attempt's record, and takes the
+// attempt out of the outbox once nothing more can come and control holds
+// it all, or control refused it (its answer), or answered its batch with a
+// 5xx recordTries passes in a row, or, when aged is set, it is older than
+// OutboxMaxAge. Anything else, control away or the runner's own store
+// unreadable, keeps it for the next pass.
+func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged bool) {
+	// Settled first: what was recorded before is then all in the store, and
+	// the forward below sends it. A runner before this one that stopped
+	// took its gateways' calls with it, so its turns read as settled here.
+	settled := r.cfg.Settled == nil || r.cfg.Settled(session, at.job.Turn)
+	at.mu.Lock()
+	at.refused, at.fived = false, false
+	at.mu.Unlock()
+	took, _ := at.forward(ctx, session, false)
+	at.mu.Lock()
+	refused, fived := at.refused, at.fived
+	if fived {
+		at.fives++
+	}
+	fives := at.fives
+	at.mu.Unlock()
+	switch {
+	case refused:
+		r.cfg.Logf("job %s: control refused the turn's record; it leaves the outbox", at.job.ID)
+		r.dropOutbox(at.a.ID)
+	case took && settled:
+		r.dropOutbox(at.a.ID)
+	case fives >= recordTries:
+		r.cfg.Logf("job %s: control failed the turn's record %d times; it leaves the outbox, and its events stay in this runner's store", at.job.ID, fives)
+		r.dropOutbox(at.a.ID)
+	case ctx.Err() != nil:
+		// A runner that leaves decides nothing about what it did not send.
+	case aged:
+		r.cfg.Logf("job %s: control still lacks the turn's record %s after it entered the outbox; it leaves the outbox, and its events stay in this runner's store",
+			at.job.ID, OutboxMaxAge)
+		r.dropOutbox(at.a.ID)
+	case fived:
+		// The count is kept, so a runner that starts next goes on from it.
+		at.fwdMu.Lock()
+		r.saveOutbox(at, session, at.sent.after)
+		at.fwdMu.Unlock()
+	}
+}
+
+func (r *Runner) dropOutbox(attemptID string) {
+	if r.cfg.Outbox != "" {
+		_ = os.Remove(r.outboxPath(attemptID))
+	}
+}
+
+// sendOutbox sends, until ctx ends, what control lacks of every attempt in
+// the outbox that no work of this runner holds: one a runner before this
+// one left (stopped mid-turn, or before the turn's calls settled), or one
+// whose end control has while a call of it is still being recorded.
+func (r *Runner) sendOutbox(ctx context.Context, wg *sync.WaitGroup) {
+	if r.cfg.Outbox == "" {
+		return
+	}
+	// A retiring runner stops sending with its take loops, in the middle of
+	// a pass too: what it did not send stays on disk for the runner that
+	// starts next.
+	ctx, stop := context.WithCancel(ctx)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		defer stop()
+		for {
+			r.drainOutbox(ctx)
+			select {
+			case <-ctx.Done():
+				return
+			case <-r.cfg.Retire:
+				return
+			case <-time.After(OutboxEvery):
+			}
+		}
+	}()
+	go func() {
+		select {
+		case <-ctx.Done():
+		case <-r.cfg.Retire:
+			stop()
+		}
+	}()
+}
+
+// drainOutbox is one pass of sendOutbox. An entry no work of this runner
+// holds and no kept end covers is done here: a runner before this one
+// stopped (mid-turn, or before the turn's calls settled), or this one's
+// work ended while a call of it was still being recorded.
+func (r *Runner) drainOutbox(ctx context.Context) {
+	entries, _ := os.ReadDir(r.cfg.Outbox)
+	for _, d := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		id, ok := strings.CutSuffix(d.Name(), ".json")
+		if !ok {
+			continue
+		}
+		// An attempt this runner works on sends its own record; a kept end
+		// sends it with the end (pending.go).
+		if r.working(id) {
+			continue
+		}
+		if _, err := os.Stat(r.keptPath(id)); r.cfg.Finishes != "" && err == nil {
+			continue
+		}
+		b, err := os.ReadFile(r.outboxPath(id))
+		var e outboxEntry
+		if err != nil || json.Unmarshal(b, &e) != nil || e.Attempt != id {
+			r.cfg.Logf("outbox.unreadable file=%s", d.Name())
+			continue
+		}
+		if e.Opened.IsZero() {
+			// An entry of 0.6.11 slice 4 has no time: its file's is the
+			// latest the attempt can have entered.
+			if fi, err := d.Info(); err == nil {
+				e.Opened = fi.ModTime()
+			}
+		}
+		at := &attempt{r: r, job: queue.Job{ID: e.Job, Kind: queue.KindTurn, Turn: e.Turn, Session: e.Session},
+			session: e.Session, outbox: true, outSession: e.Session, outOpened: e.Opened, fives: e.Fives,
+			cancel: make(chan struct{}), stale: make(chan struct{})}
+		at.a.ID, at.a.Number, at.a.OwnLogin = e.Attempt, e.Number, e.OwnLogin
+		at.sent.after = e.After
+		for _, x := range e.Owed {
+			if at.sent.owed == nil {
+				at.sent.owed = map[string]owe{}
+			}
+			at.sent.owed[x] = owe{Call: true, Reply: true}
+		}
+		r.drainOne(ctx, at, e.Session, time.Since(e.Opened) > OutboxMaxAge)
+	}
+}
+
+// working says this runner holds the attempt id now.
+func (r *Runner) working(attemptID string) bool {
+	r.attemptsMu.Lock()
+	defer r.attemptsMu.Unlock()
+	for _, at := range r.attempts {
+		if at.a.ID == attemptID {
+			return true
+		}
+	}
+	return false
+}

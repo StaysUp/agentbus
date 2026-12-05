@@ -241,3 +241,76 @@ func TestTurnRefusalsComeFromTheJob(t *testing.T) {
 		t.Errorf("%d turn jobs after requests refused before the queue, want 2", len(jobs))
 	}
 }
+
+// A turn that failed before it started (#206) is a turn: GET /api/v0/turns/{id}
+// answers it, so every route under it does too, with empty lists, never 404.
+func TestAFailedTurnThatNeverStartedHasEmptyLists(t *testing.T) {
+	e := turnsEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
+	s := e.newSession(t, t.TempDir(), true)
+	resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+s+`","agent":"claude","prompt":"x"}`)))
+	var st Started
+	if resp.StatusCode != 202 || json.Unmarshal([]byte(out), &st) != nil || st.Turn == "" {
+		t.Fatalf("start: %d %s", resp.StatusCode, out)
+	}
+	if got := endedTurn(t, e, st.Turn); got.State != "failed" || got.StartedSeq != 0 {
+		t.Fatalf("want a turn that failed before it started: %+v", got)
+	}
+	base := "/api/v0/turns/" + st.Turn
+	for _, tc := range []struct {
+		path  string
+		check func(map[string]any) string
+	}{
+		{"/diff", func(m map[string]any) string {
+			mc, _ := m["model_calls"].(map[string]any)
+			tools, _ := m["tools"].(map[string]any)
+			if m["state"] != "failed" || m["files"] != nil || m["duration_ms"] != nil || mc["count"] != 0.0 || tools["count"] != 0.0 {
+				return "want failed, null files and duration, no calls"
+			}
+			return ""
+		}},
+		{"/changes", emptyPage("changes")},
+		{"/calls", emptyPage("calls")},
+		{"/tools", emptyPage("calls")},
+		{"/record", func(m map[string]any) string {
+			files, _ := m["files"].([]any)
+			cmds, _ := m["commands"].([]any)
+			if m["state"] != "failed" || files == nil || len(files) != 0 || cmds == nil || len(cmds) != 0 {
+				return "want failed, no files, no commands"
+			}
+			return ""
+		}},
+		{"/context", func(m map[string]any) string {
+			if m["turn"] != st.Turn || m["calls"] != 0.0 || m["made_of"] != nil {
+				return "want the turn with no calls"
+			}
+			return ""
+		}},
+	} {
+		for _, q := range []string{"", "?session=" + s} {
+			resp, out := do(t, e.req(t, "GET", base+tc.path+q, nil))
+			var m map[string]any
+			if resp.StatusCode != 200 || json.Unmarshal([]byte(out), &m) != nil {
+				t.Errorf("%s%s: %d %s, want 200", tc.path, q, resp.StatusCode, out)
+				continue
+			}
+			if why := tc.check(m); why != "" {
+				t.Errorf("%s%s: %s: %s", tc.path, q, why, out)
+			}
+		}
+		// Another session's turn of the same id is still no such turn.
+		if resp, out := do(t, e.req(t, "GET", base+tc.path+"?session=s_other", nil)); resp.StatusCode != 404 {
+			t.Errorf("%s in another session: %d %s, want 404", tc.path, resp.StatusCode, out)
+		}
+	}
+}
+
+// emptyPage checks a turn list page with no entries under key.
+func emptyPage(key string) func(map[string]any) string {
+	return func(m map[string]any) string {
+		list, ok := m[key].([]any)
+		if !ok || len(list) != 0 || m["count"] != 0.0 || m["next_before"] != nil {
+			return "want an empty page"
+		}
+		return ""
+	}
+}

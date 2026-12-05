@@ -93,25 +93,19 @@ func TestAgyRefuse(t *testing.T) {
 	if h.Refuse(Turn{Forbid: []string{"git push"}}) == "" {
 		t.Error("forbid, which agy cannot keep, was not refused")
 	}
-	// Subagents off is the default: agy runs, and the turn records that it
-	// was not kept.
-	if h.Refuse(Turn{NoSubagents: true}) != "" {
-		t.Error("subagents off refused an agy turn")
-	}
-	if got := Unkept(h, Turn{NoSubagents: true}); len(got) != 1 || got[0] != AgySubagentsUnkept {
+	// Subagents are off on every turn: agy cannot keep it, so it runs, and
+	// each turn records that it was not kept.
+	if got := Unkept(h); len(got) != 1 || got[0] != AgySubagentsUnkept {
 		t.Errorf("unkept = %q", got)
 	}
-	if got := Unkept(h, Turn{}); len(got) != 0 {
-		t.Errorf("a plain turn unkept = %q", got)
-	}
 	for _, o := range All() {
-		if o.Info().Name != "agy" && len(Unkept(o, Turn{NoSubagents: true})) != 0 {
-			t.Errorf("%s records subagents as unkept", o.Info().Name)
+		if o.Info().Name != "agy" && len(Unkept(o)) != 0 {
+			t.Errorf("%s records %q as unkept", o.Info().Name, Unkept(o))
 		}
 	}
 	// opencode refuses forbid too, for the same reason (TestOpencodeRefuse).
 	for _, o := range All() {
-		if n := o.Info().Name; n != "agy" && n != "opencode" && o.Refuse(Turn{NoSubagents: true, Forbid: []string{"git push"}}) != "" {
+		if n := o.Info().Name; n != "agy" && n != "opencode" && o.Refuse(Turn{Forbid: []string{"git push"}}) != "" {
 			t.Errorf("%s refused", o.Info().Name)
 		}
 	}
@@ -160,32 +154,17 @@ func TestAgyAPIKey(t *testing.T) {
 	}
 }
 
-// On a runner that holds no secret, agy is pointed at the service as on its
-// own sign-in, and its home gets a placeholder sign-in: the placeholder as
-// its access token, no refresh token, so it never renews it, and agy's own
-// sign-in method.
-func TestAgyRelay(t *testing.T) {
+// On its own login agy is pointed at the service by CLOUD_CODE_URL alone,
+// and reads its own login where agy keeps it: the entry names its macOS
+// Keychain item, as data, and nothing of agy's login is ever written by
+// AgentBus (0.6.11).
+func TestAgyOwnLogin(t *testing.T) {
 	h := agy{}
-	env, args := h.WireRelay("http://127.0.0.1:9/s/x/t/t_1", "abr_placeholder")
+	env, args := h.Wire("http://127.0.0.1:9/s/x/t/t_1")
 	if !slices.Equal(env, []string{"CLOUD_CODE_URL=http://127.0.0.1:9/s/x/t/t_1"}) || len(args) != 0 {
 		t.Fatalf("%q %q", env, args)
 	}
-	files := h.RelayHome("abr_placeholder")
-	b, ok := files[".gemini/antigravity-cli/antigravity-oauth-token"]
-	if len(files) != 1 || !ok {
-		t.Fatalf("%v", files)
-	}
-	var f struct {
-		Token  map[string]string `json:"token"`
-		Method string            `json:"auth_method"`
-	}
-	if err := json.Unmarshal(b, &f); err != nil || f.Token["access_token"] != "abr_placeholder" || f.Token["token_type"] != "Bearer" ||
-		f.Token["refresh_token"] != "" || f.Token["expiry"] != "2099-01-01T00:00:00Z" || f.Method != "consumer" {
-		t.Fatalf("%s", b)
-	}
-	l := h.Info().Login
-	if l == nil || l.Keep == "" || l.File != ".gemini/antigravity-cli/antigravity-oauth-token" || l.RefreshKey != "" ||
-		!slices.Equal(l.RenewArgs, []string{"models"}) || l.RenewWithinMinutes >= 5 || !slices.Equal(l.Set, []string{"DBUS_SESSION_BUS_ADDRESS=disabled:"}) {
-		t.Fatalf("%+v", l)
+	if i := h.Info(); !slices.Equal(i.Keychain, []string{"gemini"}) || i.Leftover != "agy-home" || !Offers(i, Subscription) {
+		t.Fatalf("%+v", i)
 	}
 }
