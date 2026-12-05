@@ -37,10 +37,8 @@ func TestRunCommandLimitsAndTree(t *testing.T) {
 	if pid <= 0 {
 		t.Fatalf("no child pid: %q", b)
 	}
-	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the background child %d still runs after its command ended", pid)
-		}
+	if err := waitCommandChild(pid, 5*time.Second); err != nil {
+		t.Fatal(err)
 	}
 
 	end = RunCommand(context.Background(), Command{Line: "yes line | head -n 5000; echo last", Dir: dir, Grace: time.Second, OutputMax: 100}, nil)
