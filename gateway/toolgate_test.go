@@ -134,3 +134,33 @@ func TestToolRules(t *testing.T) {
 		t.Errorf("shell command ./tool:edit under tool:edit rule: %v, want Ask", d)
 	}
 }
+
+// "Always allow this tool" moves the ask entries that name the tool, never
+// the tool:* catch-all: an allow entry naming the tool already wins over ask
+// tool:*, and moving the catch-all would stop holding every other tool.
+func TestMatchingRulesLeavesTheCatchAll(t *testing.T) {
+	ask := []string{"tool:ask_agent", "tool:*", "/usr/bin/ask_agent", "review_turn"}
+	moved := MatchingRules(ask, "ask_agent")
+	if len(moved) != 2 || moved[0] != "tool:ask_agent" || moved[1] != "/usr/bin/ask_agent" {
+		t.Fatalf("MatchingRules(%v, ask_agent) = %v, want [tool:ask_agent /usr/bin/ask_agent]", ask, moved)
+	}
+	var left []string
+	for _, r := range ask {
+		if r != moved[0] && r != moved[1] {
+			left = append(left, r)
+		}
+	}
+	// The default policy allows tool:*; ask tool:* is what holds the tools.
+	after := Rules{Allow: append([]string{"tool:*"}, moved...), Ask: left}
+	if d, _ := DecideTool(after, "ask_agent"); d != Allow {
+		t.Errorf("ask_agent after always: %v, want Allow", d)
+	}
+	for _, other := range []string{"review_turn", "apply_turn"} {
+		if d, rule := DecideTool(after, other); d != Ask {
+			t.Errorf("%s after always on ask_agent: %v (rule %q), want Ask", other, d, rule)
+		}
+	}
+	if got := MatchingRules([]string{"tool:*"}, "tool:*"); len(got) != 1 {
+		t.Errorf("the catch-all itself: MatchingRules = %v, want [tool:*]", got)
+	}
+}

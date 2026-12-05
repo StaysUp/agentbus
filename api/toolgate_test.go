@@ -229,6 +229,38 @@ func TestToolCallAlwaysClearsEveryMatchingAskEntry(t *testing.T) {
 	}
 }
 
+// A person who holds every tool (ask tool:*, over the default allow tool:*)
+// answers "always" to one held tool. That tool is allowed from then on; every
+// other tool is still held. The card names the tool, which is what "always"
+// adds: the catch-all stays on ask.
+func TestToolCallAlwaysKeepsAskToolStar(t *testing.T) {
+	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
+		p.Ask = []string{"ask_agent", "tool:*"}
+	})
+	done := make(chan map[string]any, 1)
+	go func() { _, v := rpc(t, e, mcpWriteTok, askCall); done <- v }()
+	id := waitForApproval(t, e)
+	if rule := approvalRule(t, e, id); rule != "ask_agent" {
+		t.Errorf("the card's rule: %q, want ask_agent", rule)
+	}
+	answerApproval(t, e, id, "always")
+	<-done
+	p, _, err := e.api.cfg.Settings.Policy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(p.Ask, "tool:*") || contains(p.Ask, "ask_agent") {
+		t.Errorf("ask after always: %v, want tool:* kept and ask_agent gone", p.Ask)
+	}
+	r := gateway.Rules{Allow: p.Allow, Ask: p.Ask, Forbid: p.Forbid}
+	if d, _ := gateway.DecideTool(r, "ask_agent"); d != gateway.Allow {
+		t.Errorf("ask_agent after always: %v, want Allow", d)
+	}
+	if d, _ := gateway.DecideTool(r, "review_turn"); d != gateway.Ask {
+		t.Errorf("review_turn after always on ask_agent: %v, want Ask (allow %v, ask %v)", d, p.Allow, p.Ask)
+	}
+}
+
 // A built-in tool and a custom tool are gated by the same code: both are held
 // at the one dispatch point, then time out for want of an answer.
 func TestToolCallGatesBuiltinAndCustomAlike(t *testing.T) {

@@ -76,18 +76,20 @@ func DecideTool(r Rules, name string) (Decision, string) {
 	return Ask, ""
 }
 
-// MatchingRules are every entry of list the tool name matches, by the SAME
+// MatchingRules are every entry of list that names the tool, by the SAME
 // matcher the gate decides with (matchWords on the one-word name). "Always
 // allow this tool" moves all of them from ask to allow, so an ask entry in any
 // form — a bare name, a full path, several equivalents — is cleared, not just
 // the first; otherwise one left behind keeps matching and the next call asks
-// again. The order is list's.
+// again. The tool:* catch-all is never one of them: it holds every other tool
+// too, and an allow entry naming the tool already wins over it (DecideTool), so
+// moving it would stop holding every tool to allow one. The order is list's.
 func MatchingRules(list []string, name string) []string {
 	var out []string
 	bare := strings.TrimPrefix(name, "tool:")
 	target := "tool:" + bare
 	for _, r := range list {
-		if matchExactTool(r, target, bare) || (target != "tool:*" && r == "tool:*") {
+		if matchExactTool(r, target, bare) {
 			out = append(out, r)
 		}
 	}
