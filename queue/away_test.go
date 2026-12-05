@@ -552,3 +552,61 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 		})
 	}
 }
+
+// A queue nobody asked to notice a gap judges a lease by the clock when the call
+// judges it, not by when the transaction began: a stall inside the call, after
+// the lease would have run out, still ends it.
+func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
+	j := &jumping{c: c}
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	withRecord(t, q)
+	r := runner(t, q, 1)
+	job, a := running(t, q, r, "")
+	j.arm(1)
+	_, _, err = q.Heartbeat(r.ID, a.ID, 1, lease)
+	j.mu.Lock()
+	j.armed = false
+	j.mu.Unlock()
+	if !errors.Is(err, ErrStale) {
+		t.Fatalf("heartbeat after the stall: %v, want ErrStale", err)
+	}
+	if got := state(t, q, job.ID); got.State != Failed || got.Reason != ReasonRunnerLost {
+		t.Fatalf("the job: %+v", got)
+	}
+}
+
+// A queue that is watching treats a stall inside a call as a gap: the next
+// transaction adds it to the lease the stalled call wrote, so a heartbeat that
+// began before the stall does not leave a lease that is already past.
+func TestControlStallInsideACallIsAGapForTheNext(t *testing.T) {
+	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
+	j := &jumping{c: c}
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	withRecord(t, q)
+	watch(t, q)
+	r := runner(t, q, 1)
+	job, a := running(t, q, r, "")
+	beating(t, q, c, r, a, 4*time.Second)
+	j.arm(1)
+	if _, _, err := q.Heartbeat(r.ID, a.ID, 1, lease); err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	j.mu.Lock()
+	j.armed = false
+	j.mu.Unlock()
+	c.add(3 * time.Hour)
+	wantSweep(t, q, 0, "after the stall")
+	if _, _, err := q.Heartbeat(r.ID, a.ID, 1, lease); err != nil {
+		t.Fatalf("heartbeat after the stall: %v", err)
+	}
+	wantRunning(t, q, job.ID, "after the stall")
+}

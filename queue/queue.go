@@ -1403,12 +1403,13 @@ func (q *Queue) ExtendLeasesWhenAway(lease time.Duration) {
 // txNow is the time a transaction judges a lease by: the instant it checked
 // control's gap at (extendIfAway), not a later reading of the clock, so a sleep
 // between the two cannot run out a lease the check left alive. Outside a
-// transaction it is the clock.
+// transaction, and on a queue nobody asked (ExtendLeasesWhenAway), which has no
+// check, it is the clock.
 func (q *Queue) txNow() time.Time {
 	q.mu.Lock()
-	began := q.began
+	began, watching := q.began, q.awayLease != 0
 	q.mu.Unlock()
-	if began != nil {
+	if began != nil && watching {
 		return *began
 	}
 	return q.now()
