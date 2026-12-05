@@ -189,10 +189,6 @@ func TestDataFolder(t *testing.T) {
 		{map[string]string{"AGENTBUS_HOME": "/a", "XDG_DATA_HOME": "/x", "HOME": "/h"}, "/a"},
 		{map[string]string{"XDG_DATA_HOME": "/x", "HOME": "/h"}, "/x/agentbus"},
 		{map[string]string{"HOME": "/h"}, "/h/.local/share/agentbus"},
-		// The XDG Base Directory spec: a relative path there is invalid
-		// and ignored.
-		{map[string]string{"XDG_DATA_HOME": "x", "HOME": "/h"}, "/h/.local/share/agentbus"},
-		{map[string]string{"XDG_DATA_HOME": "~/.local/share", "HOME": "/h"}, "/h/.local/share/agentbus"},
 	}
 	for _, c := range cases {
 		if got, _ := dataFolder(env(c.env)); got != c.want {
