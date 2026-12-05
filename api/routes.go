@@ -633,7 +633,7 @@ var routes = slices.Concat([]route{
 			{name: "q", doc: "The text to find: 1 to 256 bytes of UTF-8, no NUL byte. Case is ignored."},
 			{name: "before", doc: "The next_before of the previous page. Absent: start from the newest."},
 			{name: "limit", doc: "Hits per page. 20 when absent.", integer: true, min: 1, max: maxSearchLimit}},
-		replies:   []reply{ok(200, store.SearchResult{}, "A page of hits."), badRequest, storeFailed},
+		replies:   []reply{ok(200, store.SearchResult{}, "A page of hits."), badRequest, noSession, storeFailed},
 		at:        atSession,
 		wrappable: true,
 		serve:     (*API).search},
@@ -645,7 +645,7 @@ var routes = slices.Concat([]route{
 		query: []param{
 			{name: "before", doc: "Only turns before this position: the next_before of the previous page.", integer: true, min: 1},
 			{name: "limit", doc: "Turns per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
-		replies:   []reply{ok(200, SessionContext{}, "The session's context."), badRequest, storeFailed},
+		replies:   []reply{ok(200, SessionContext{}, "The session's context."), badRequest, noSession, storeFailed},
 		at:        atSession,
 		wrappable: true,
 		serve:     (*API).sessionContext},
