@@ -13,6 +13,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -357,5 +358,135 @@ func TestMigrateUpdateRootsPreservesV0611Updates(t *testing.T) {
 		if bs.Has(h) {
 			t.Fatalf("closed-workspace blob %s was not swept", h)
 		}
+	}
+}
+
+type stubUpdateEventReader struct {
+	recs []store.Record
+}
+
+func (r stubUpdateEventReader) Page(after int64, _ store.Filter, _ int, _ int) ([]store.Record, bool, error) {
+	if after > 0 {
+		return nil, false, nil
+	}
+	return r.recs, false, nil
+}
+
+// Regression test: an own-turn non-workspace.updated event (such as
+// context.added) carrying an extra Updated field must never be selected by
+// store.Page(Kinds: [workspace.updated]) or consumed by MigrateUpdateRoots.
+func TestMigrateUpdateRootsIgnoresNonUpdateKinds(t *testing.T) {
+	ctx := context.Background()
+	e := newOutcomeEnv(t)
+	bs, err := blobs.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	putBytes := func(b []byte) string {
+		t.Helper()
+		h, err := bs.PutBytes(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	putChangeset := func(space, cp, path, body string) string {
+		t.Helper()
+		fh := putBytes([]byte(body))
+		raw, err := json.Marshal(workspace.Changeset{
+			Space:      space,
+			Checkpoint: cp,
+			Files: []workspace.FileChange{{
+				Path: path,
+				Now:  &workspace.File{Hash: fh, Size: int64(len(body)), Mode: 0o644},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return putBytes(raw)
+	}
+
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	j, base := e.take(t, queue.KindTurn)
+
+	fakeFrom := putChangeset(j.Session, "fake.from", "a.txt", "fake from\n")
+	fakeTo := putChangeset(j.Session, "fake.to", "b.txt", "fake to\n")
+	csTurn := putChangeset(j.Session, j.Turn, "c.txt", "turn\n")
+
+	resBytes, _ := json.Marshal(queue.Result{
+		Session:   j.Session,
+		Changeset: csTurn,
+		Changes:   &workspace.Changes{Kind: workspace.KindSnapshot, From: "cp1", To: j.Turn},
+	})
+	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{
+		Number:    1,
+		Status:    queue.Finished,
+		Session:   j.Session,
+		Result:    resBytes,
+		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Folder: "s"},
+	}, nil); code != 200 {
+		t.Fatalf("finish: %d", code)
+	}
+	ended := waitEnded(t, e.q, j.ID)
+
+	// Record an own-turn context.added event carrying an extra Updated payload.
+	spoofed := event.Event{
+		ID:      "evt_ctx_spoofed",
+		Kind:    event.ContextAdded,
+		Time:    time.Now().UTC(),
+		Session: ended.Session,
+		Turn:    ended.Turn,
+		Text:    "context",
+		Updated: &event.Updated{
+			Result: "updated",
+			From:   fakeFrom,
+			To:     fakeTo,
+		},
+	}
+	if _, err := e.st.AppendOnce(spoofed); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even if a reader ignores Filter.Kinds and returns the context.added record,
+	// MigrateUpdateRoots must reject it by kind before consuming Updated.
+	spoofedRaw, err := json.Marshal(spoofed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := MigrateUpdateRoots(stubUpdateEventReader{recs: []store.Record{{
+		Seq:  1,
+		Kind: event.ContextAdded,
+		Data: spoofedRaw,
+	}}}, e.q); err != nil || n != 0 {
+		t.Fatalf("MigrateUpdateRoots(stub) = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Against the real store, global kind filtering also excludes context.added.
+	if n, err := MigrateUpdateRoots(e.st, e.q); err != nil || n != 0 {
+		t.Fatalf("MigrateUpdateRoots(store) = (%d, %v), want (0, nil)", n, err)
+	}
+
+	// Age blobs past SweepGrace: fakeFrom/fakeTo must NOT be rooted and must be swept.
+	then := time.Now().Add(-2 * time.Hour)
+	if err := filepath.Walk(bs.Dir(), func(p string, fi os.FileInfo, err error) error {
+		if err == nil && fi.Mode().IsRegular() {
+			return os.Chtimes(p, then, then)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	sw := NewSweeper(e.q, bs, nil)
+	if _, _, err := sw.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if bs.Has(fakeFrom) || bs.Has(fakeTo) {
+		t.Fatalf("non-workspace.updated event rooted blobs: fakeFrom=%v fakeTo=%v", bs.Has(fakeFrom), bs.Has(fakeTo))
+	}
+	if !bs.Has(csTurn) {
+		t.Fatalf("turn changeset %s was swept", csTurn)
 	}
 }

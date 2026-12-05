@@ -41,11 +41,14 @@ func MigrateUpdateRoots(rec UpdateEventReader, q *queue.Queue) (int, error) {
 			return 0, err
 		}
 		for _, r := range recs {
+			if r.Kind != event.WorkspaceUpdated {
+				continue
+			}
 			var e event.Event
 			if err := json.Unmarshal(r.Data, &e); err != nil {
 				return 0, err
 			}
-			if e.Turn == "" || e.Updated == nil || (e.Updated.From == "" && e.Updated.To == "") {
+			if e.Kind != event.WorkspaceUpdated || e.Turn == "" || e.Updated == nil || (e.Updated.From == "" && e.Updated.To == "") {
 				continue
 			}
 			byTurn[e.Turn] = append(byTurn[e.Turn], queue.UpdateResult{From: e.Updated.From, To: e.Updated.To})

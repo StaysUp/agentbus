@@ -619,8 +619,9 @@ type Filter struct {
 	// no turn that name Turn as their run (event.Event Run): a probe the
 	// run's agent made. A runner sends a run's calls by it.
 	Run bool
-	// Kinds, with Session and Only and no Turn, keeps only that session's
-	// events of these kinds, and no events.dropped.
+	// Kinds, with no Turn, keeps only events of these kinds and no
+	// events.dropped (unless events.dropped is in Kinds). With Session and
+	// Only, keeps only that session's events of these kinds.
 	Kinds []string
 }
 
@@ -701,6 +702,14 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 					json_extract(data, '$.all_sessions') = 1
 					OR EXISTS (SELECT 1 FROM json_each(data, '$.sessions') WHERE value = ?))))
 			ORDER BY seq LIMIT ?`, after, f.Session, f.Session, limit+1)
+	} else if len(f.Kinds) > 0 {
+		args := make([]any, 0, len(f.Kinds)+2)
+		for _, k := range f.Kinds {
+			args = append(args, k)
+		}
+		args = append(args, after, limit+1)
+		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE kind IN (?`+strings.Repeat(",?", len(f.Kinds)-1)+
+			`) AND seq > ? ORDER BY seq LIMIT ?`, args...)
 	} else {
 		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE seq > ? ORDER BY seq LIMIT ?`, after, limit+1)
 	}
