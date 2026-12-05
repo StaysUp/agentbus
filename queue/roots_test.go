@@ -132,3 +132,54 @@ func TestAcceptedFinishKeepsItsBlobs(t *testing.T) {
 		t.Fatalf("after the end: %+v", roots.Changesets)
 	}
 }
+
+// In-turn updates on Result.Updates keep their From and To changesets in
+// BlobRoots and RunnerBlobRoots until the session closes.
+func TestBlobRootsKeepsInTurnUpdates(t *testing.T) {
+	q, _ := open(t)
+	r := runner(t, q, 2)
+	j := job(t, q, "")
+	_, a := take(t, q, r)
+	if _, _, err := q.Start(r.ID, a.ID, 1, lease); err != nil {
+		t.Fatal(err)
+	}
+	res := Result{
+		Changeset: "cs_turn",
+		Updates: []UpdateResult{
+			{From: "cs_from_1", To: "cs_to_1"},
+			{From: "cs_from_2", To: "cs_to_2"},
+		},
+	}
+	if _, err := q.End(r.ID, a.ID, 1, Finish{Status: Finished, Session: j.Session, Result: mustResult(res),
+		Workspace: &Workspace{Kind: WorkspaceCopy, Folder: "s"}}); err != nil {
+		t.Fatal(err)
+	}
+	roots, err := q.BlobRoots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, err := q.RunnerBlobRoots(r.ID, 10*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cs := range []string{"cs_turn", "cs_from_1", "cs_to_1", "cs_from_2", "cs_to_2"} {
+		if !slices.Contains(roots.Changesets, cs) {
+			t.Fatalf("%s missing from BlobRoots: %+v", cs, roots.Changesets)
+		}
+		if !slices.Contains(mine.Changesets, cs) {
+			t.Fatalf("%s missing from RunnerBlobRoots: %+v", cs, mine.Changesets)
+		}
+	}
+	if _, err := q.CloseSession(DefaultTeam, ids.WorkspaceID(j.Session)); err != nil {
+		t.Fatal(err)
+	}
+	roots, err = q.BlobRoots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cs := range []string{"cs_turn", "cs_from_1", "cs_to_1", "cs_from_2", "cs_to_2"} {
+		if slices.Contains(roots.Changesets, cs) {
+			t.Fatalf("%s still in BlobRoots after close: %+v", cs, roots.Changesets)
+		}
+	}
+}

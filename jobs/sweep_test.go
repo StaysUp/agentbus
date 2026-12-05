@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
@@ -78,5 +80,139 @@ func TestLiveTreeThatIsAlsoAFile(t *testing.T) {
 	live, err := Live(ctx, st, queue.BlobRoots{Trees: []string{other, top}})
 	if err != nil || !live[leaf] {
 		t.Fatalf("the leaf under a tree that is also a file is not live: %v", err)
+	}
+}
+
+// Regression test for #248: in-turn update_files changesets (From, To) and
+// their referenced file blobs must remain in BlobRoots after keepOutcomes and
+// survive Sweeper.Once past SweepGrace until the workspace closes.
+func TestTurnUpdatesKeptAcrossSweep(t *testing.T) {
+	ctx := context.Background()
+	e := newOutcomeEnv(t)
+	bs, err := blobs.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	putBytes := func(b []byte) string {
+		t.Helper()
+		h, err := bs.PutBytes(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	putChangeset := func(space, cp, path, body string) (csHash, fileHash string) {
+		t.Helper()
+		fileHash = putBytes([]byte(body))
+		raw, err := json.Marshal(workspace.Changeset{
+			Space:      space,
+			Checkpoint: cp,
+			Files: []workspace.FileChange{{
+				Path: path,
+				Now:  &workspace.File{Hash: fileHash, Size: int64(len(body)), Mode: 0o644},
+			}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return putBytes(raw), fileHash
+	}
+
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	j, base := e.take(t, queue.KindTurn)
+
+	csFrom, fFrom := putChangeset(j.Session, "update.1.theirs", "from.txt", "from-body")
+	csTo, fTo := putChangeset(j.Session, "update.1", "to.txt", "to-body")
+	csTurn, fTurn := putChangeset(j.Session, j.Turn, "turn.txt", "turn-body")
+	orphan := putBytes([]byte("orphan-blob"))
+
+	res := queue.Result{
+		Session:   j.Session,
+		Changeset: csTurn,
+		Changes:   &workspace.Changes{Kind: workspace.KindSnapshot, From: "cp1", To: j.Turn},
+		Updates: []queue.UpdateResult{{
+			From:             csFrom,
+			To:               csTo,
+			TheirsCheckpoint: "update.1.theirs",
+			MergedCheckpoint: "update.1",
+			Unresolved:       []string{"a.txt"},
+			Left:             []queue.LeftFile{{Path: "a.txt", Hash: "h"}},
+		}},
+	}
+	resBytes, _ := json.Marshal(res)
+	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{
+		Number:    1,
+		Status:    queue.Finished,
+		Session:   j.Session,
+		Result:    resBytes,
+		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Folder: "s"},
+	}, nil); code != 200 {
+		t.Fatalf("finish: %d", code)
+	}
+	ended := waitEnded(t, e.q, j.ID)
+	if ended.State != queue.Finished {
+		t.Fatalf("job state %q, want finished", ended.State)
+	}
+
+	kept, err := queue.ReadResult(ended.Result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUpdates := []queue.UpdateResult{{From: csFrom, To: csTo}}
+	if !slices.EqualFunc(kept.Updates, wantUpdates, func(a, b queue.UpdateResult) bool {
+		return a.From == b.From && a.To == b.To &&
+			a.TheirsCheckpoint == "" && a.MergedCheckpoint == "" &&
+			len(a.Unresolved) == 0 && len(a.Left) == 0 && len(a.Folded) == 0
+	}) {
+		t.Fatalf("kept Updates = %+v, want %+v (trimmed)", kept.Updates, wantUpdates)
+	}
+
+	roots, err := e.q.BlobRoots()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{csFrom, csTo, csTurn} {
+		if !slices.Contains(roots.Changesets, want) {
+			t.Fatalf("%s missing from BlobRoots: %+v", want, roots.Changesets)
+		}
+	}
+
+	// Age all blobs past SweepGrace (1h) and run Sweeper.Once.
+	then := time.Now().Add(-2 * time.Hour)
+	if err := filepath.Walk(bs.Dir(), func(p string, fi os.FileInfo, err error) error {
+		if err == nil && fi.Mode().IsRegular() {
+			return os.Chtimes(p, then, then)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	sw := NewSweeper(e.q, bs, nil)
+	if _, removed, err := sw.Once(ctx); err != nil || removed != 1 {
+		t.Fatalf("Sweeper.Once removed=%d err=%v, want removed=1", removed, err)
+	}
+	for _, h := range []string{csFrom, csTo, csTurn, fFrom, fTo, fTurn} {
+		if !bs.Has(h) {
+			t.Fatalf("live blob %s was swept", h)
+		}
+	}
+	if bs.Has(orphan) {
+		t.Fatalf("orphan blob %s was not swept", orphan)
+	}
+
+	// Once the workspace closes, the roots are dropped and Sweeper.Once removes them.
+	if _, err := e.q.CloseSession(queue.DefaultTeam, ids.WorkspaceID(j.Session)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sw.Once(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []string{csFrom, csTo, csTurn, fFrom, fTo, fTurn} {
+		if bs.Has(h) {
+			t.Fatalf("closed-workspace blob %s was not swept", h)
+		}
 	}
 }

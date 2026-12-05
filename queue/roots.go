@@ -110,6 +110,9 @@ func (out *BlobRoots) addJobs(rows *sql.Rows) error {
 			// and the apply fails.
 			out.Changesets = appendSet(out.Changesets, u.From, u.To)
 		}
+		for _, u := range res.Updates {
+			out.Changesets = appendSet(out.Changesets, u.From, u.To)
+		}
 		if s := res.Snapshot; s != nil {
 			out.Trees = appendSet(out.Trees, s.ID, s.Git)
 			out.Blobs = appendSet(out.Blobs, s.Times)
