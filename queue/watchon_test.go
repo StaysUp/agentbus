@@ -330,8 +330,10 @@ func TestWatchChainStopsAtTheLimits(t *testing.T) {
 	read, last := endedRecord(t, q)
 	type refusal struct{ on, session, turn, why string }
 	var refused []refusal
-	q.ReportRefusedWith(func(on, session string, work Job, why string) {
-		refused = append(refused, refusal{on, session, work.Turn, why})
+	q.ReportRefusedWith(func(n Refusal) error {
+		on, session, turn, why := n.On, n.Session, n.Turn, n.Reason
+		refused = append(refused, refusal{on, session, turn, why})
+		return nil
 	})
 	lim := Limits{MaxCostUSD: 1}
 	root := job(t, q, "")
@@ -367,6 +369,9 @@ func TestWatchChainStopsAtTheLimits(t *testing.T) {
 	}
 	if delivered != 1 {
 		t.Fatalf("the chain delivered %d turns, want 1 (the cost cap reached after it)", delivered)
+	}
+	if err := NewRefusalPublisher(q, DefaultTeam).Publish(nil); err != nil {
+		t.Fatal(err)
 	}
 	if len(refused) != 1 || !strings.Contains(refused[0].why, "(Cost per request tree in Settings, Limits)") || refused[0].session != "s_next2" || refused[0].turn != maker.Turn {
 		t.Fatalf("refusals reported: %+v, want one for the second delivery with the tree cap", refused)

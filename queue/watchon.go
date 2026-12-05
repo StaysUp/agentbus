@@ -234,21 +234,6 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 	return o, nil
 }
 
-// RefusedReporter records that on did not deliver work's result to session,
-// and why. Control writes it to the record (delivery.refused).
-type RefusedReporter func(on, session string, work Job, why string)
-
-// ReportRefusedWith sets how the queue records a delivery it refused. Set it
-// before the queue is used; without it a refusal is kept in on_fires only.
-func (q *Queue) ReportRefusedWith(r RefusedReporter) { q.refused = r }
-
-// reportRefused records why on did not deliver work's result, when set.
-func (q *Queue) reportRefused(on, session string, work Job, why string) {
-	if why != "" && q.refused != nil {
-		q.refused(on, session, work, why)
-	}
-}
-
 // errFound ends RegisterWatchOn's transaction when a live on already does
 // what was asked.
 var errFound = errors.New("queue: on found")
@@ -296,7 +281,7 @@ func reaches(tx *sql.Tx, team, from, target string) (bool, error) {
 // has nothing in flight (waits). It says how many turns it queued. to, name and
 // agent are FireOns'. A full queue stops the check with no error and leaves the
 // cursor and the held turn, to try again later.
-func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {
+func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (n int, err error) {
 	if read == nil {
 		return 0, nil
 	}
@@ -329,7 +314,6 @@ func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session str
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	n := 0
 	for _, o := range ons {
 		budget, err := limitsOf(o.limits)
 		if err != nil {
@@ -379,7 +363,6 @@ func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session str
 				if why == "" {
 					n++
 				}
-				q.reportRefused(o.id, o.session, j, why)
 			}
 			if err := q.tx(func(tx *sql.Tx) error {
 				if fired {
@@ -524,7 +507,6 @@ func (q *Queue) releaseHeld(team string, o watchOn, to func(session string) (Del
 	case err != nil:
 		return false, false, err
 	}
-	q.reportRefused(o.id, o.session, j, why)
 	err = q.tx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`INSERT INTO on_fires(on_id, key, job, error, created) VALUES(?,?,?,?,?)
 			ON CONFLICT(on_id, key) DO UPDATE SET job = excluded.job, error = excluded.error`,

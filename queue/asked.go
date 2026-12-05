@@ -147,8 +147,9 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // or by agent), after any turn running in toSession. It says the queued
 // turn's id, or why none could be made (a plain reason, not an error) — and
 // returns ErrFull, and no id, when the queue is full so the caller can try
-// again later. It writes no dedupe row: the caller (FireOns, on.go) records
-// the fire in on_fires so a result is carried exactly once. The turn runs on
+// again later. It saves a refusal and its notice in on_fires before returning;
+// callers acknowledge scheduling, never decide whether to save a notice.
+// The turn runs on
 // the agent of the asking turn, as agent reads it now: every turn names its
 // agent, and control names this one. name gives a saved agent's name for the
 // prompt; nil names it by id. agent nil runs it on the asking turn's agent as
@@ -156,7 +157,18 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // made it (nil for the main token's): the delivered turn is made under them,
 // so a tree over its cost cap gets no more turns this way either. guard is
 // createAt's: a delivery it refuses is not made, and its error is returned.
-func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
+func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (id, why string, err error) {
+	// All refusal exits, including future ones, save their notice here. A
+	// failed save prevents acknowledgement; a saved refusal is never retried
+	// as a delivery, even if policy changes before the next check.
+	if why, err = refusedResult(q.db, onID, j.Turn); err != nil || why != "" {
+		return "", why, err
+	}
+	defer func() {
+		if err == nil && why != "" {
+			why, err = q.keepRefusal(onID, toSession, j, why, guard)
+		}
+	}()
 	c, err := q.changesOf(j)
 	if err != nil {
 		return "", "", err

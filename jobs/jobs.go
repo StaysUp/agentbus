@@ -349,12 +349,14 @@ func New(cfg Config) (*Server, error) {
 	if rec := cfg.Record; rec != nil {
 		// A delivery an on refused, such as one past a cap, is the record's
 		// too, so the person sees why a result never came.
-		cfg.Queue.ReportRefusedWith(func(on, session string, work queue.Job, why string) {
-			e := event.Event{ID: "dr_" + on + "_" + work.Turn, Kind: event.DeliveryRefused, Time: time.Now().UTC(),
-				Session: session, Error: why, Origin: &event.Origin{Kind: event.OriginResult, Session: queue.ResultSession(work), Turn: work.Turn}}
-			if _, err := rec.AppendOnce(e); err != nil && s.Logf != nil {
+		cfg.Queue.ReportRefusedWith(func(n queue.Refusal) error {
+			e := event.Event{ID: "dr_" + n.On + "_" + n.Turn, Kind: event.DeliveryRefused, Time: n.Time,
+				Session: n.Session, Error: n.Reason, Origin: &event.Origin{Kind: event.OriginResult, Session: n.OriginSession, Turn: n.Turn}}
+			_, err := rec.AppendOnce(e)
+			if err != nil && s.Logf != nil {
 				s.Logf("store.error what=%s", event.DeliveryRefused)
 			}
+			return err
 		})
 	}
 	return s, nil

@@ -37,6 +37,12 @@ func askEnv(t *testing.T) (*env, string) {
 // askEnvWith is askEnv with permissions.toml at perm ("" for none).
 func askEnvWith(t *testing.T, perm string) (*env, string) {
 	t.Helper()
+	return askEnvOf(t, stack{permissions: perm})
+}
+
+// askEnvOf is askEnvWith on stack s, with the fake agent wired in.
+func askEnvOf(t *testing.T, s stack) (*env, string) {
+	t.Helper()
 	dir := t.TempDir()
 	// The fake waits for its release, or for the test's end.
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
@@ -47,7 +53,8 @@ func askEnvWith(t *testing.T, perm string) (*env, string) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 	}
-	e := stackEnv(t, stack{wire: wire, permissions: perm})
+	s.wire = wire
+	e := stackEnv(t, s)
 	releaseAllAtEnd(t, dir)
 	return e, dir
 }
@@ -1344,11 +1351,15 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		return out
 	}
 	var why string
+	publisher := queue.NewRefusalPublisher(e.q, queue.DefaultTeam)
 	testwait.Until(t, "delivery.refused on the record", func() bool {
 		if _, _, err := jobs.RecordTurnEnds(e.q, e.store, nil, time.Now().Add(time.Hour), 200); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := e.q.FireWatchOns(queue.DefaultTeam, recordReader(e.store), nil, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := publisher.Publish(nil); err != nil {
 			t.Fatal(err)
 		}
 		if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+into[1]+"/events", ""); code == 200 && strings.Contains(out, `"kind":"delivery.refused"`) {
