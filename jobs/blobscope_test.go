@@ -28,9 +28,8 @@ func TestRunnerReadsOnlyItsOwnBlobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, _ := testFolders(t)
 	st, _ := blobs.Open(t.TempDir())
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Folders: fr, Blobs: st})
+	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Blobs: st})
 	if err != nil {
 		t.Fatal(err)
 	}

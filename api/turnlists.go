@@ -48,27 +48,20 @@ type TurnToolsPage struct {
 	NextBefore *int64     `json:"next_before" doc:"The before for the next, earlier page, or null when the page reaches the first tool call."`
 }
 
-// turnByID resolves the turn id (and an optional ?session=) to the recorded
-// turn, writing the 404 or 400 when it cannot.
+// turnByID finds the turn id (and an optional ?session=) as
+// GET /api/v0/turns/{id} does, writing the 404 or 400 when it cannot. A turn
+// that has not started (queued, or ended before it started) is the turn its
+// job describes: it has no started time, no calls and no changes, so the
+// routes under it answer it with empty lists.
 func (a *API) turnByID(w http.ResponseWriter, r *http.Request, id string) (store.Turn, bool) {
-	tq := store.TurnQuery{Turn: id, Limit: 1}
-	if q := r.URL.Query(); q.Has("session") {
-		tq.Session = q.Get("session")
-		if !sessionID.MatchString(tq.Session) {
-			writeError(w, http.StatusBadRequest, "session must match "+sessionID.String())
-			return store.Turn{}, false
-		}
-	}
-	list, err := a.cfg.Store.Turns(tq)
-	if err != nil {
-		a.internal(w)
+	rec, j, ok := a.findTurn(w, r, id)
+	switch {
+	case !ok:
 		return store.Turn{}, false
+	case rec == nil:
+		return a.waiting(*j).Turn, true
 	}
-	if len(list.Turns) == 0 {
-		writeError(w, http.StatusNotFound, noTurn)
-		return store.Turn{}, false
-	}
-	return list.Turns[0], true
+	return *rec, true
 }
 
 // turnRecordChanges reads a turn's file changes from the record, or nil when

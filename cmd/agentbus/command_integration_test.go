@@ -64,7 +64,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 	// turn (the delivered result, the person's own) continues it.
 	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"command-test"}`+"\n")
 	serverHome, runnerHome := t.TempDir(), t.TempDir()
-	connectFake(t, serverHome)
+	loginFake(t)
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
 	if err != nil {
@@ -394,12 +394,14 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	// try runs a turn of agent that hands line to AgentBus, over HTTP (as
 	// agentbus-api: a turn of the agent shell in a new session of its
 	// workspace) or over MCP (the run_command tool), and returns the answer.
+	// mode is its workspace's: direct, copy or sandbox.
+	mode := "direct"
 	try := func(agent string, mcp bool) string {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "out")
 		t.Setenv("AGENTBUS_FAKE_MCP", "")
 		t.Setenv("AGENTBUS_FAKE_POST", "")
-		ws := newWorkspaceOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
+		ws := newWorkspaceOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": mode})
 		inWS := func() string {
 			t.Helper()
 			b, _ := json.Marshal(map[string]any{"workspace": ws})
@@ -438,13 +440,16 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 			t.Errorf("%s: %s, want a refusal saying %q", name, got, want)
 		}
 	}
+	// Rules apply only in Sandbox, so a turn kept from editing is a Sandbox
+	// one. (Codex refuses such a turn at its start: in the wall it cannot
+	// keep edits off, harness.codexWalledNoEdit.)
 	setEdit(false)
-	for _, agent := range []string{"codex", "claude"} {
-		refused(agent+" read-only over HTTP", try(agent, false), "may not edit")
-		refused(agent+" read-only over MCP", try(agent, true), "may not edit")
-	}
-	// Edits allowed: codex still runs its shell in its own sandbox, and the
-	// command would leave it.
+	mode = "sandbox"
+	refused("claude read-only over HTTP", try("claude", false), "may not edit")
+	refused("claude read-only over MCP", try("claude", true), "may not edit")
+	mode = "direct"
+	// Edits allowed: codex in a Direct folder still runs its shell in its
+	// own sandbox, and the command would leave it.
 	setEdit(true)
 	refused("codex over HTTP", try("codex", false), "own sandbox")
 	refused("codex over MCP", try("codex", true), "own sandbox")
@@ -463,6 +468,56 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	// A turn its own shell runs unwalled for, which may edit, may hand one over.
 	if got := try("claude", false); !strings.HasPrefix(got, "202 ") {
 		t.Fatalf("claude in a direct folder that may edit: %s, want 202", got)
+	}
+	// A Copy turn runs in the wall, with the vendor's own sandbox off and no
+	// command rules. Its run_command is a shell turn in a copy, walled too, so
+	// codex's is taken, and a forbid rule on its line does not refuse it. A
+	// Sandbox turn's line is still decided by the rule.
+	p, _, err := e.server.sdb.Policy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Forbid = append(p.Forbid, "echo")
+	if _, _, err := e.server.sdb.SetPolicy(p, settings.Any); err != nil {
+		t.Fatal(err)
+	}
+	mode = "sandbox"
+	refused("claude sandbox, a forbidden line", try("claude", true), "refused by the rule")
+	// The shell turns so far (the Direct turn's, over HTTP) are not walled;
+	// only those the Copy turns make below are counted.
+	direct := map[string]bool{}
+	if before, err := e.server.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 100); err == nil {
+		for _, j := range before {
+			direct[j.ID] = true
+		}
+	} else {
+		t.Fatal(err)
+	}
+	mode = "copy"
+	for _, agent := range []string{"codex", "claude"} {
+		if got := try(agent, true); strings.Contains(got, `"isError":true`) || !strings.Contains(got, `\"state\":\"queued\"`) {
+			t.Errorf("%s in a copy, run_command: %s, want its shell turn queued", agent, got)
+		}
+	}
+	// Each shell turn those calls made ran in the wall: its start records it.
+	shells, err := e.server.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	walled := 0
+	for _, j := range shells {
+		if j.Spec.Harness != "shell" || direct[j.ID] {
+			continue
+		}
+		waitJob(t, e.server, e.tok, j.ID)
+		level, err := e.server.store.TurnWall(j.Session, j.Turn)
+		if err != nil || level != "copy" || j.Spec.Wall != queue.WallCopy {
+			t.Errorf("the shell turn %s of a Copy turn: wall %q (%v), job wall %q, want copy", j.Turn, level, err, j.Spec.Wall)
+		}
+		walled++
+	}
+	if walled != 2 {
+		t.Errorf("%d shell turns ran for the two Copy turns' commands, want 2", walled)
 	}
 }
 
@@ -526,9 +581,10 @@ func TestARunControlSawStartEndsThere(t *testing.T) {
 	}
 }
 
-// A shell turn starts a session of its own: an agent asking for one in a
-// session that already has turns is refused with a plain reason, since its
-// engine would hand it their conversation (review P1, 2026-11-28).
+// An agent's shell turn starts a session of its own: an agent asking for one
+// in a session that already has turns is refused with a plain reason (review
+// P1, 2026-11-28). The person's own "!" line, with the main token, runs in
+// the session it is sent to: TestXProcPersonsLineRunsInTheSessionsCopy.
 func TestShellTurnNeedsANewSession(t *testing.T) {
 	e := newCommandEnv(t)
 	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
@@ -544,7 +600,7 @@ func TestShellTurnNeedsANewSession(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the agent's call left no answer: %v", err)
 	}
-	if status, body, _ := strings.Cut(string(b), " "); status != "409" || !strings.Contains(body, "agent shell runs only in a new session") {
+	if status, body, _ := strings.Cut(string(b), " "); status != "409" || !strings.Contains(body, "runs agent shell only in a new session") {
 		t.Fatalf("a shell turn in a session with turns: %s", b)
 	}
 }

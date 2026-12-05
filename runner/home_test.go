@@ -39,7 +39,6 @@ func TestListHome(t *testing.T) {
 	want := []queue.HomeFile{
 		{Path: "~/.claude/settings.json", Kind: "file", Size: 2},
 		{Path: "~/.claude/agents/", Kind: "folder", Size: 6, Files: 2},
-		{Path: "~/.config/gh/", Kind: "folder", Size: 4, Files: 1},
 		{Path: "~/.codex/", Kind: "folder", Size: 0, Files: 0},
 	}
 	if !slices.Equal(got, want) {

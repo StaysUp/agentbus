@@ -91,8 +91,11 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 	if v, ok := body["isolate"].(bool); ok {
 		sandbox = v
 	}
-	sess := newWorkspaceSession(t, svc, tok, folder, sandbox)
-	nb := map[string]any{"session": sess}
+	ws := map[string]any{"folder": folder, "sandbox": sandbox}
+	if m, ok := body["machine"]; ok {
+		ws["machine"] = m // the folder's machine, where several are online
+	}
+	nb := map[string]any{"session": newSessionOf(t, svc, tok, ws)}
 	for k, v := range body {
 		switch k {
 		case "folder", "folder_ref", "machine", "connector", "isolate", "read_only":
@@ -117,15 +120,38 @@ func newWorkspaceSession(t *testing.T, svc *service, tok, folder string, sandbox
 // newWorkspaceOf creates a workspace from wsBody (folder, or folder_ref +
 // connector, plus sandbox) and returns its id, for a test whose workspace is
 // not a plain local folder.
+//
+// A typed folder is checked on its machine first: the request answers 202
+// with the check, and the workspace is made once the folder is registered.
+// So the body carries an idempotency_key, and the request is sent again
+// with it until it answers the workspace (201), as a client does; a machine
+// not online yet (503, the built-in runner starting) is waited for too.
 func newWorkspaceOf(t *testing.T, svc *service, tok string, wsBody map[string]any) string {
 	t.Helper()
-	b, _ := json.Marshal(wsBody)
-	code, out, raw := postAPI(t, svc, tok, "/api/v0/workspaces", b)
+	code, out, raw := postWorkspace(t, svc, tok, wsBody)
 	ws, _ := out["workspace"].(string)
 	if code != http.StatusCreated || ws == "" {
 		t.Fatalf("POST /api/v0/workspaces %v: %d %s", wsBody, code, raw)
 	}
 	return ws
+}
+
+// postWorkspace posts a workspace body with an idempotency_key (a fresh one
+// unless it names its own), again until the answer is not 202 (the check
+// of a typed folder) or 503 (no machine online yet), and answers the last.
+func postWorkspace(t *testing.T, svc *service, tok string, wsBody map[string]any) (int, map[string]any, string) {
+	t.Helper()
+	with := map[string]any{"idempotency_key": testKey(t)}
+	for k, v := range wsBody {
+		with[k] = v
+	}
+	b, _ := json.Marshal(with)
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		code, out, raw := postAPI(t, svc, tok, "/api/v0/workspaces", b)
+		if (code != http.StatusAccepted && code != http.StatusServiceUnavailable) || time.Now().After(deadline) {
+			return code, out, raw
+		}
+	}
 }
 
 // newSessionOf creates a workspace from wsBody and a session in it, returning
@@ -153,12 +179,12 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 	for _, tc := range []struct{ agent, product string }{
-		{"claude", "Install Claude Code and run claude once to sign in"},
-		{"codex", "Install the Codex CLI and run codex once to sign in"},
+		{"claude", "Install Claude Code (curl -fsSL https://claude.ai/install.sh | bash) and run claude once to sign in"},
+		{"codex", "Install the Codex CLI (npm install -g @openai/codex) and run codex once to sign in"},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			home := t.TempDir()
-			connectFake(t, home)
+			loginFake(t)
 			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 				chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
 				lookPath: func(string) (string, error) { return "", exec.ErrNotFound }})
@@ -200,7 +226,7 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	}
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
 		lookPath: func(string) (string, error) { return bad, nil }})
@@ -209,7 +235,9 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	}
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
-	sess := newWorkspaceSession(t, svc, tok, t.TempDir(), true)
+	// Direct: in a Copy workspace the wall's launcher is the child that
+	// starts, and the harness's failure ends the turn when it exits.
+	sess := newWorkspaceSession(t, svc, tok, t.TempDir(), false)
 	code, _, _ := postRun(t, svc, tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hi"})
 	if code < 500 {
 		t.Fatalf("status %d, want a server error for a child that cannot start", code)

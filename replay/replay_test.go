@@ -24,6 +24,7 @@ type fakeTurn struct {
 	incomplete   bool
 	closed       bool
 	end          store.TurnEnd
+	ran          store.Ran // a turn that ran no model
 }
 
 type fakeSource struct {
@@ -52,6 +53,9 @@ func (f *fakeSource) TurnNotes(string, string) ([]store.GivenNote, error) {
 }
 func (f *fakeSource) TurnEnd(_, turn string) (store.TurnEnd, error) {
 	return f.turns[turn].end, nil
+}
+func (f *fakeSource) TurnRan(_, turn string) (store.Ran, error) {
+	return f.turns[turn].ran, nil
 }
 func (f *fakeSource) TurnIncomplete(_, turn string) (bool, error) {
 	return f.turns[turn].incomplete, nil

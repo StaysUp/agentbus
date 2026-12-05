@@ -3,10 +3,12 @@ package replay
 import (
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -203,5 +205,37 @@ func TestOpenCodeSummaryBeforeThePromptIsACompaction(t *testing.T) {
 		if strings.Contains(all, "OPENCODE SUMMARY") || !strings.Contains(all, "compacted its context") || !strings.Contains(all, "kiwi") {
 			t.Errorf("replayed %v: the next turn carries the harness's summary or lost the turn:\n%s", replayed, all)
 		}
+	}
+}
+
+// Replay keeps history within the policy's value (0.6.11): the budget is the
+// policy key context.history_budget, read through the settings store as
+// cmd/agentbus wires it (settings.BudgetOf), for each of the three formats. A
+// budget set in the policy shortens history the default (0.4) would leave
+// whole.
+func TestHistoryWithinThePolicysBudget(t *testing.T) {
+	const budget = 9000
+	for _, s := range formats() {
+		db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		share := float64(budget) / float64(settings.ModelWindow(s.model))
+		if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &share}}, settings.Any); err != nil {
+			t.Fatal(err)
+		}
+		s.budgetOf = settings.BudgetOf(db)
+		ps := s.run(t, 12, settings.ModelWindow(s.model)) // run's own budget is the whole window: only the policy's binds
+		within(t, s, ps, budget)
+		shortened := false
+		for _, p := range ps {
+			for _, e := range p.events {
+				shortened = shortened || e.Kind == event.HistoryShortened
+			}
+		}
+		if !shortened {
+			t.Errorf("%s: the policy's budget shortened nothing", s.name)
+		}
+		db.Close()
 	}
 }

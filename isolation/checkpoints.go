@@ -311,17 +311,26 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 		return Checkpoint{}, err
 	}
 	var saved []string
+	unread := false
 	save := func(_, p string, _ fs.FileInfo) (string, error) {
 		if err := s.stopCtx().Err(); err != nil {
 			return "", err
 		}
 		h, err := saveObject(p, s.objectDir())
-		if err == nil {
-			saved = append(saved, h)
+		if workspace.Stopped(err) {
+			return "", err
 		}
-		return h, err
+		if err != nil {
+			unread = true
+			return "", errNotRead
+		}
+		saved = append(saved, h)
+		return h, nil
 	}
 	cur, files, err := k.take(s, t, prev, save)
+	if err == nil && unread && prev != nil {
+		err = errNotRead
+	}
 	if err != nil {
 		return Checkpoint{}, err
 	}
@@ -329,6 +338,21 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 		changed, err := t.diff(prev.Root, cur.Root, nil)
 		if err != nil {
 			return Checkpoint{}, err
+		}
+		if err := removedOnly(s.Dir, cur, changed); err != nil {
+			return Checkpoint{}, err
+		}
+		// A truncated prev may lack a file it could not read, which no
+		// check above then sees: hold cur to the latest whole checkpoint
+		// too, as an apply may start there.
+		if whole := lastWhole(list); prev.Truncated && whole != nil {
+			since, err := t.diff(whole.Root, cur.Root, nil)
+			if err != nil {
+				return Checkpoint{}, err
+			}
+			if err := removedOnly(s.Dir, cur, since); err != nil {
+				return Checkpoint{}, err
+			}
 		}
 		learned, err := learnBase(s, k, changed)
 		if err != nil {
@@ -375,6 +399,55 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 		return Checkpoint{}, err
 	}
 	return h.Checkpoint, nil
+}
+
+// One rule holds every backend's later checkpoint to what it could read,
+// so a backend cannot get it wrong on its own. A file is recorded as
+// removed only when it is gone from the copy; one that could not be read is
+// never taken as removed, as an apply would carry that out in the person's
+// folder. Two checks hold it, here rather than in each take:
+//
+//   - every file a take passes to save is read here. One that cannot be
+//     read (save's error is errNotRead) fails the checkpoint, whatever the
+//     backend made of the error;
+//   - a take may not visit a file at all, such as one in a folder it could
+//     not list. What the Base could not list is opaque (Space.Opaque):
+//     left out of the Base and every later checkpoint, whatever is put
+//     there, so no apply touches it. Any other folder a later walk cannot
+//     list was seen before, and fails the checkpoint (Space.walk): a file
+//     in it that no checkpoint saw since is a removal from the Base's side,
+//     which removedOnly cannot catch, as it compares with the previous
+//     checkpoint only. removedOnly checks each file the checkpoint would
+//     record as removed against the copy itself.
+//
+// A Base (no prev) removes nothing, so neither applies there. After a
+// truncated checkpoint, removals are checked against the latest whole one
+// as well, since the truncated one may lack a file it could not read.
+
+// removedOnly fails with errNotRead when a file changed records as removed
+// may still be in the copy at dir (stillThere). A truncated tree is never
+// applied, so it is not checked.
+func removedOnly(dir string, cur treeState, changed []fileDiff) error {
+	if cur.Truncated {
+		return nil
+	}
+	for _, d := range changed {
+		if d.inA && !d.inB && stillThere(dir, d.rel) {
+			return errNotRead
+		}
+	}
+	return nil
+}
+
+// lastWhole is the tree of the latest checkpoint in list whose walk was
+// not truncated, or nil.
+func lastWhole(list []header) *treeState {
+	for i := len(list) - 1; i >= 0; i-- {
+		if tr := list[i].Tree; tr != nil && !tr.Truncated {
+			return tr
+		}
+	}
+	return nil
 }
 
 // learnBase hashes the Base content of each file in changed that the
@@ -666,8 +739,13 @@ func readRegular(rt *os.Root, name string, max int) ([]byte, bool) {
 	return b, true
 }
 
-// removeState removes s's record.
-func removeState(s *Space) error { return removeAll(s.state()) }
+// removeState removes s's record and its own cache folder.
+func removeState(s *Space) error {
+	if err := removeAll(s.state()); err != nil {
+		return err
+	}
+	return removeAll(CacheDir(s))
+}
 
 // removeAll is os.RemoveAll that also removes what a read-only folder holds,
 // as a copied module cache has, and a file or folder locked on macOS (Finder's

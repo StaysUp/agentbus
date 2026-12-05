@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/workspace"
@@ -147,7 +149,9 @@ func TestTurnAppliedKept(t *testing.T) {
 	e := newOutcomeEnv(t)
 	by := &queue.By{Kind: event.ByAgent, Session: "s_asker", Turn: "t_asker"}
 	links := queue.Links{AppliesTurn: "t_2", AppliesJob: "job_x", AppliesTurns: []string{"t_1", "t_2"}, ApplyBy: by}
-	spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2"}
+	spec := queue.Spec{Session: "s_1", Machine: testConnector, FolderRef: "fld_0123456789abcdef", ApplyTo: "blob2",
+		CheckLeft: []queue.LeftFile{{Path: "b.txt", Hash: "h", Update: "u1"}},
+		Against:   &applied.Against{Update: "u1", Markers: []string{"u1"}, Left: []applied.LeftFile{{Path: "b.txt", Hash: "h", Update: "u1"}}}}
 	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindApply, "a1", spec, links); err != nil {
 		t.Fatal(err)
 	}
@@ -165,8 +169,9 @@ func TestTurnAppliedKept(t *testing.T) {
 	}
 	got, err := Applied(e.st, j)
 	// The changesets it went between (0.6.6): the record owns the applied state.
+	// What it was planned against: a successful apply resolves only that.
 	want := &event.Applied{Turns: []string{"t_1", "t_2"}, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo, By: &event.By{Kind: event.ByAgent, Session: "s_asker", Turn: "t_asker"},
-		Result: "refused", Error: "a file in your folder changed", Conflicts: []event.RefusedFile{{Path: "a.txt", Why: "changed since the turn started"}}}
+		Against: j.Spec.Against, Result: "refused", Error: "a file in your folder changed", Conflicts: []event.RefusedFile{{Path: "a.txt", Why: "changed since the turn started"}}}
 	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("read back %+v, %v", got, err)
 	}
@@ -201,7 +206,7 @@ func TestTurnAppliedKept(t *testing.T) {
 // machine, not the job, so the many folder jobs of one folder record it once.
 func TestFolderRegisteredKept(t *testing.T) {
 	e := newOutcomeEnv(t)
-	if _, err := e.q.RegisterFolder(queue.DefaultTeam, testConnector, "/home/user/proj"); err != nil {
+	if _, _, err := e.q.RegisterFolder(queue.DefaultTeam, queue.FolderRequest{Machine: testConnector, Paths: []string{"/home/user/proj"}}); err != nil {
 		t.Fatal(err)
 	}
 	e.tok = enrollConnector(t, e.srv)
@@ -211,7 +216,7 @@ func TestFolderRegisteredKept(t *testing.T) {
 		t.Fatalf("finish: %d", code)
 	}
 	// A second workspace types the same folder: another job, the same reference.
-	if _, err := e.q.RegisterFolder(queue.DefaultTeam, testConnector, "/home/user/proj"); err != nil {
+	if _, _, err := e.q.RegisterFolder(queue.DefaultTeam, queue.FolderRequest{Machine: testConnector, Paths: []string{"/home/user/proj"}}); err != nil {
 		t.Fatal(err)
 	}
 	_, base2 := e.take(t, queue.KindFolder)
@@ -241,6 +246,66 @@ func TestFolderRegisteredKept(t *testing.T) {
 	}
 }
 
+// A folder job that carries a workspace (a POST /api/v0/workspaces on typed
+// folders) makes it once its runner registered them: workspace.created under
+// the job's own workspace id, each typed folder's reference filled in, in
+// order, beside the folder_ref the request named. Its result names the
+// workspace. One whose folders turn out to be one folder makes none, and
+// its result says why.
+func TestFolderJobMakesWorkspace(t *testing.T) {
+	e := newOutcomeEnv(t)
+	sb := true
+	made := event.Event{Sandbox: &sb, IdempotencyKey: "k1", RequestHash: "h1", Folders: []event.WorkspaceFolderEntry{
+		{Name: "a"}, {Name: "known", FolderRef: "fld_1111111111111111"}, {Name: "b"}}}
+	j, _, err := e.q.RegisterFolder(queue.DefaultTeam, queue.FolderRequest{Machine: testConnector, Paths: []string{"/p/a", "/p/b"}, Make: mustJSON(made)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.tok = enrollConnector(t, e.srv)
+	_, base := e.take(t, queue.KindFolder)
+	// The runner also names a workspace, which is control's to name: it is
+	// ignored, and the workspace the check promised is still made.
+	res := queue.Result{FolderRefs: []string{"fld_aaaaaaaaaaaaaaaa", "fld_bbbbbbbbbbbbbbbb"}, Workspace: "ws_0000000000000000"}
+	if code := e.finish(t, base, queue.Finished, "", res); code != 200 {
+		t.Fatalf("finish: %d", code)
+	}
+	ws := queue.WorkspaceOfJob(j.ID)
+	got, found, err := e.st.Workspace(ids.WorkspaceID(ws))
+	if err != nil || !found {
+		t.Fatalf("workspace %s: %v %v", ws, found, err)
+	}
+	if got.Machine != testConnector || len(got.Folders) != 3 || got.Folders[0].FolderRef != "fld_aaaaaaaaaaaaaaaa" ||
+		got.Folders[1].FolderRef != "fld_1111111111111111" || got.Folders[2].FolderRef != "fld_bbbbbbbbbbbbbbbb" || got.Folders[0].Folder != "" {
+		t.Fatalf("the workspace made: %+v", got)
+	}
+	if id, hash, found, err := e.st.CreatedByKey(event.WorkspaceCreated, "$.workspace", "k1"); err != nil || !found || id != ws || hash != "h1" {
+		t.Fatalf("by its key: %s %s %v %v", id, hash, found, err)
+	}
+	ended := waitEnded(t, e.q, j.ID)
+	if r, _ := queue.ReadResult(ended.Result); r.Workspace != ws || r.Refused != "" {
+		t.Fatalf("result: %s", ended.Result)
+	}
+
+	// The two typed folders are one folder on their machine.
+	one := event.Event{Sandbox: &sb, Folders: []event.WorkspaceFolderEntry{{Name: "a"}, {Name: "b"}}}
+	j2, _, err := e.q.RegisterFolder(queue.DefaultTeam, queue.FolderRequest{Machine: testConnector, Paths: []string{"/p/a", "/p/a/"}, Make: mustJSON(one)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, base = e.take(t, queue.KindFolder)
+	res = queue.Result{FolderRefs: []string{"fld_aaaaaaaaaaaaaaaa", "fld_aaaaaaaaaaaaaaaa"}}
+	if code := e.finish(t, base, queue.Finished, "", res); code != 200 {
+		t.Fatalf("finish: %d", code)
+	}
+	ended = waitEnded(t, e.q, j2.ID)
+	if r, _ := queue.ReadResult(ended.Result); r.Workspace != "" || r.Refused != "folders names the same folder twice" {
+		t.Fatalf("result: %s", ended.Result)
+	}
+	if _, found, _ := e.st.Workspace(ids.WorkspaceID(queue.WorkspaceOfJob(j2.ID))); found {
+		t.Fatal("a workspace of one folder twice was made")
+	}
+}
+
 func mustJSON(v any) json.RawMessage {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -255,7 +320,7 @@ func enrollConnector(t *testing.T, srv *httptest.Server) string {
 	t.Helper()
 	var e Enrolled
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "c", Capacity: 2, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Connector: testConnector}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	return e.Token
@@ -359,6 +424,23 @@ func (e *outcomeEnv) ended(t *testing.T, id string) queue.Job {
 	}
 }
 
+// turnEnded waits up to 10 seconds for the record to hold turn job j's
+// turn.ended, the finisher's last write for it. A turn.ended names no
+// session, so it is read by its turn alone.
+func (e *outcomeEnv) turnEnded(t *testing.T, j queue.Job) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, ok, err := e.st.EventByID("", j.Turn, endedID(j.ID)); err != nil {
+			t.Fatal(err)
+		} else if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the record holds no turn.ended for job %s", j.ID)
+		}
+	}
+}
+
 func turnChanges(to string) *workspace.Changes {
 	return &workspace.Changes{Kind: workspace.KindSnapshot, Count: 1, From: "cp1", To: to,
 		Files: []workspace.Change{{Path: "a.txt", Change: "added", Size: 1, SHA256: "h1"}}}
@@ -433,6 +515,11 @@ func TestOutcomeBeforeFinish(t *testing.T) {
 					}
 					switch kind {
 					case queue.KindTurn:
+						// The finisher writes turn.ended after the job's end
+						// (endAccepted), so the job can read as ended before
+						// it. Wait for it: a failure armed below is for the
+						// finish sent after, not for the finisher's last write.
+						e.turnEnded(t, j)
 						if c, err := Changes(e.st, j); err != nil || c == nil || c.Count != 1 {
 							t.Fatalf("changes %+v %v", c, err)
 						}
@@ -607,5 +694,76 @@ func TestSnapshotRouteRetired(t *testing.T) {
 	_, base := e.take(t, queue.KindTurn)
 	if code := send(t, e.srv, e.tok, "POST", base+"/snapshot", AttemptCall{Number: 1}, nil); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
 		t.Fatalf("snapshot: %d, want no route", code)
+	}
+}
+
+// A turn's own update goes into the record with the paths its write left
+// as they were, so the applied state holds them for the next apply (review
+// t_684236f439a9624e P1).
+func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
+	e := newOutcomeEnv(t)
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	j, base := e.take(t, queue.KindTurn)
+	left := []queue.LeftFile{{Path: "a.txt", Hash: "h"}, {Path: "cache"}}
+	res := queue.Result{Session: j.Session, Changeset: "blob1", Changes: &workspace.Changes{Kind: workspace.KindSnapshot, From: "cp1", To: j.Turn},
+		Updates: []queue.UpdateResult{{From: "blobT", To: "blobM", TheirsCheckpoint: "u.theirs", MergedCheckpoint: "u",
+			Unresolved: []string{"a.txt", "cache"}, Left: left}}}
+	// An earlier turn of the workspace, not applied: the update folds it.
+	for _, ev := range []event.Event{{ID: "evt_ts_earlier", Kind: event.TurnStarted, Session: j.Session, Turn: "t_earlier"},
+		{ID: "evt_tc_earlier", Kind: event.TurnChanged, Session: j.Session, Turn: "t_earlier", Changeset: "blob0", Checkpoint: "cp0"}} {
+		if _, err := e.st.AppendOnce(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := json.Marshal(res)
+	if code := send(t, e.srv, e.tok, "POST", base+"/finish", FinishCall{Number: 1, Status: queue.Finished, Result: b}, nil); code != 200 {
+		t.Fatalf("finish: %d", code)
+	}
+	// The job ended (its first pass is TestTurnUpdateFoldEndsInOnePass).
+	if ended := waitEnded(t, e.q, j.ID); ended.State != queue.Finished {
+		t.Fatalf("the job is %q, want finished", ended.State)
+	}
+	st, err := e.st.Applied(queue.CopyKey(j.Spec.Workspace, j.Session))
+	// Each path the fold keeps names the update that left it.
+	left = []queue.LeftFile{{Path: "a.txt", Hash: "h", Update: "u"}, {Path: "cache", Update: "u"}}
+	if err != nil || !st.Markers || !reflect.DeepEqual(st.Left, left) || st.Update == nil || st.Update.From != "blobT" {
+		t.Fatalf("the applied state: markers %v left %+v update %+v (%v), want %+v", st.Markers, st.Left, st.Update, err, left)
+	}
+	if ev, ok, err := e.st.EventByID(j.Session, j.Turn, turnUpdateID(j, 0)); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
+		t.Fatalf("the update's event: %+v (%v %v), want t_earlier folded", ev.Updated, ok, err)
+	}
+}
+
+// waitEnded waits, up to five seconds, for the finisher to end job id, and
+// answers it as it then is.
+func waitEnded(t *testing.T, q *queue.Queue, id string) queue.Job {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		j, err := q.Get(queue.DefaultTeam, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if j.Ended != nil || time.Now().After(deadline) {
+			return j
+		}
+	}
+}
+
+// A workspace of two typed folders whose runner answered one reference is
+// refused, never made with a folder that has no reference (CodeRabbit,
+// 2026-12-03): every typed folder needs its own.
+func TestMadeWorkspaceNeedsEveryReference(t *testing.T) {
+	two := event.Event{Folders: []event.WorkspaceFolderEntry{{Name: "a"}, {Name: "b"}}}
+	j := queue.Job{ID: "job_0123456789abcdef", Spec: queue.Spec{Machine: "con_0123456789abcdef"}}
+	if e, refused := madeWorkspace(two, []string{"fld_0123456789abcdef"}, j, time.Now()); refused == "" {
+		t.Fatalf("made with too few references: %+v", e.Folders)
+	}
+	if _, refused := madeWorkspace(two, []string{"fld_0123456789abcdef", "fld_fedcba9876543210"}, j, time.Now()); refused != "" {
+		t.Fatalf("refused with every reference: %s", refused)
+	}
+	if _, refused := madeWorkspace(event.Event{}, nil, j, time.Now()); refused == "" {
+		t.Fatal("made with no folder")
 	}
 }

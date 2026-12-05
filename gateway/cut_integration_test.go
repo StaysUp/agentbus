@@ -49,7 +49,7 @@ func closeAfter(t *testing.T, newGW func(*testing.T, string) (*httptest.Server, 
 		}
 	}
 	resp.Body.Close()
-	waitFor(t, mem, 3)
+	waitFor(t, mem, 2)
 	time.Sleep(100 * time.Millisecond) // let any later event arrive
 	return mem.Events()
 }
@@ -173,7 +173,7 @@ func compressedCut(t *testing.T, encoding, body string) []event.Event {
 		t.Fatalf("read before close: %v", err)
 	}
 	resp.Body.Close()
-	waitFor(t, mem, 3)
+	waitFor(t, mem, 2)
 	time.Sleep(100 * time.Millisecond)
 	return mem.Events()
 }

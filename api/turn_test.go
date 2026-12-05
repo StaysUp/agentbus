@@ -224,3 +224,62 @@ func TestSingleTurnWholePromptAndReply(t *testing.T) {
 			len(one.Turn.Prompt), len(one.Turn.Reply), len(prompt), len(reply))
 	}
 }
+
+// A session AgentBus created whose only turn ran no model (a person's "!"
+// line) is resumable, and POST /api/v0/turns takes its next turn: AgentBus
+// builds each turn's context from its own record, so no vendor resume id is
+// needed (0.6.10: every session started with "!" was stuck). A session first
+// seen from a terminal, with no session.created and no resume id, is not
+// resumable, and its turn is still queued.
+func TestSessionWhoseOnlyTurnIsAShellLineTakesTheNext(t *testing.T) {
+	folder := t.TempDir()
+	e := stackEnv(t, stack{wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound },
+		before: func(st *store.Store) {
+			code, no := 0, false
+			now := time.Now().UTC()
+			seedWorkspace(t, st, "s1", folder, false)
+			for _, ev := range []event.Event{
+				{ID: "evt_1", Kind: event.RunStarted, Time: now, Session: "s1", Turn: "t_1", Hold: "hold_1", Harness: "shell", Folder: folder, Continuity: run.ByNone},
+				{ID: "evt_2", Kind: event.TurnStarted, Time: now, Session: "s1", Turn: "t_1", Harness: "shell", Folder: folder, Workspace: "s1", Text: "ls", Continuity: run.ByNone},
+				{ID: "evt_3", Kind: event.RunEnded, Time: now, Session: "s1", Turn: "t_1", Hold: "hold_1", ExitCode: &code},
+				// From a terminal: a run with no resume id, no session.created
+				// (its workspace is its own id, as a migrated session's).
+				{ID: "wc_term", Kind: event.WorkspaceCreated, Time: now, Workspace: "term", Folder: folder, Sandbox: &no},
+				{ID: "evt_4", Kind: event.RunStarted, Time: now, Session: "term", Hold: "hold_2", Harness: "claude", Folder: folder},
+				{ID: "evt_5", Kind: event.RunEnded, Time: now, Session: "term", Hold: "hold_2", ExitCode: &code},
+			} {
+				if _, _, err := st.Append(ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}})
+	resumable := func(id string) bool {
+		t.Helper()
+		resp, body := do(t, e.req(t, "GET", "/api/v0/sessions/"+id, nil))
+		var v struct {
+			Session struct {
+				Resumable bool `json:"resumable"`
+			} `json:"session"`
+		}
+		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &v) != nil {
+			t.Fatalf("GET session %s: %d %s", id, resp.StatusCode, body)
+		}
+		return v.Session.Resumable
+	}
+	if !resumable("s1") {
+		t.Fatal("a session AgentBus created, whose only turn was a shell line, is not resumable")
+	}
+	if resumable("term") {
+		t.Fatal("a terminal session with no resume id is resumable")
+	}
+	if code, body := postNext(t, e); code != http.StatusAccepted {
+		t.Fatalf("the next turn after a shell line: %d %s", code, body)
+	}
+	// POST /api/v0/turns queues the terminal session's turn too: a turn that
+	// cannot start ends failed with its reason, on the record
+	// (notmade_integration_test.go), never refused before it is queued.
+	resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"agent":"claude","session":"term","prompt":"next"}`)))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("a terminal session with no resume id: %d %s, want 202", resp.StatusCode, body)
+	}
+}

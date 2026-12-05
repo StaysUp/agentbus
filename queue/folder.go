@@ -1,51 +1,133 @@
 package queue
 
-// A folder a person typed, on a control plane with no folders of its own
-// (agentbus server): a folder job asks the runner of the machine named to
-// check the path and register it, and its result is the folder's reference.
+// A folder a person typed: a folder job asks the runner of the machine named
+// to check the path and register it, and its result is the folder's
+// reference. Control has no folders of its own, in agentbus up as in
+// agentbus server: the machine's runner owns them (package folders, on that
+// machine) and control knows them from its report (Folders).
 //
 // One rule keeps the path off control's disk: it is never written. The job
-// is stored without it; the path is held in memory, by job id, while the
-// API waits for the answer, and Take hands it to that runner from there.
-// ForgetFolder drops it. A control plane that restarts has forgotten it, so
-// the runner is handed no path and refuses the job.
+// is stored without it; the path is held in memory, by job id, until Take
+// hands it to that runner, or until FolderWait has passed and the sweep
+// ends the job. A control plane that restarts has forgotten it, so the
+// runner is handed no path and refuses the job.
+//
+// The request that typed the path does not wait for the runner: it answers
+// 202 with the job (api/typedfolder.go), and the job's result carries the
+// reference, or the plain reason it was refused. A workspace asked for on a
+// typed path rides the job (Spec.MakeWorkspace), and control's finisher
+// makes it when the job succeeds (jobs.keepOutcomes).
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
-// FolderWait bounds how long a folder job waits for its machine's runner: the API
-// waits this long for the answer, and a job still queued after it ends.
+// FolderWait bounds how long a folder job waits for its machine's runner to
+// take it: a job still queued after it ends, and its path is forgotten.
 const FolderWait = 15 * time.Second
 
+// MaxTyped bounds the paths one folder job checks: a workspace's folders.
+const MaxTyped = 8
+
+// FolderKeyPrefix is put before the idempotency key of the request that
+// made a folder job, so a key the person also used for a turn names two
+// jobs, not one. '/' is not allowed in a request's key.
+const FolderKeyPrefix = "folder/"
+
+// typedPaths is what control holds in memory of one folder job: the paths
+// it checks, and when it was made.
+type typedPaths struct {
+	paths []string
+	made  time.Time
+}
+
+// FolderRequest is one request that typed folders: the paths, the machine
+// whose runner checks them, the request's idempotency key ("" for none),
+// and the workspace to make of them once they are registered (nil to only
+// register them).
+type FolderRequest struct {
+	Machine string
+	Paths   []string
+	Key     string
+	// Make is the workspace.created to write once the job succeeds, as
+	// JSON, with each typed folder's reference empty, in the order of
+	// Paths; control fills them in and names the workspace by the job
+	// (WorkspaceOfJob).
+	Make json.RawMessage
+}
+
+// ErrTypedCount: a folder job checks 1 to MaxTyped paths.
+var ErrTypedCount = errors.New("queue: a folder job checks 1 to 8 paths")
+
 // RegisterFolder makes a folder job: the runner of the machine checks the
-// folder at path and registers it. The path is kept in memory only, until ForgetFolder.
-func (q *Queue) RegisterFolder(team, machine, path string) (Job, error) {
+// folders at the request's paths and registers them. The paths are kept in
+// memory only, until Take hands them out. created is false when the
+// request's key already made a job, which is answered as it is; a key that
+// made a job of other fields is ErrKeyConflict.
+func (q *Queue) RegisterFolder(team string, r FolderRequest) (Job, bool, error) {
+	if len(r.Paths) == 0 || len(r.Paths) > MaxTyped {
+		return Job{}, false, ErrTypedCount
+	}
 	// Held while the job is made, so Take, which waits for this lock, never
-	// hands the job out before its path is here.
+	// hands the job out before its paths are here.
 	q.typedMu.Lock()
 	defer q.typedMu.Unlock()
-	job, _, err := q.create(team, KindFolder, "", Spec{Machine: machine}, Links{}, nil, "", nil)
-	if err != nil {
-		return Job{}, err
+	key := ""
+	if r.Key != "" {
+		key = FolderKeyPrefix + r.Key
+	}
+	// The paths are in the request's hash (Typed is never stored), so a retry
+	// that types other folders under the same key is a conflict.
+	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine}
+	job, created, err := q.create(team, KindFolder, key, spec, Links{}, nil, "", nil)
+	if err != nil || !created {
+		return job, created, err
 	}
 	if q.typed == nil {
-		q.typed = map[string]string{}
+		q.typed = map[string]typedPaths{}
 	}
-	q.typed[job.ID] = path
-	return job, nil
+	q.typed[job.ID] = typedPaths{paths: append([]string(nil), r.Paths...), made: q.now()}
+	return job, true, nil
 }
 
-// typedPath is the path of the folder job id, while it waits; "" after.
-func (q *Queue) typedPath(id string) string {
+// takeTyped is the paths of the folder job id, and forgets them: they go to
+// the one runner that took it. nil when control no longer holds them.
+func (q *Queue) takeTyped(id string) []string {
 	q.typedMu.Lock()
 	defer q.typedMu.Unlock()
-	return q.typed[id]
+	t, ok := q.typed[id]
+	if !ok {
+		return nil
+	}
+	delete(q.typed, id)
+	return t.paths
 }
 
-// ForgetFolder drops the path of the folder job id, and stops the job if it
+// forgetTyped drops every path held longer than FolderWait: its job was
+// ended by the sweep (endFoldersTx), or taken and lost.
+func (q *Queue) forgetTyped(now time.Time) {
+	q.typedMu.Lock()
+	defer q.typedMu.Unlock()
+	for id, t := range q.typed {
+		if now.Sub(t.made) > FolderWait {
+			delete(q.typed, id)
+		}
+	}
+}
+
+// WorkspaceOfJob is the id of the workspace folder job id makes, when its
+// spec asks for one: ws_ and the job's own 16 hex digits, so a retry of the
+// request names the same workspace before it is made.
+func WorkspaceOfJob(id string) string {
+	return "ws_" + strings.TrimPrefix(id, "job_")
+}
+
+// ForgetFolder drops the paths of the folder job id, and stops the job if it
 // has not ended.
 func (q *Queue) ForgetFolder(team, id string) error {
 	q.typedMu.Lock()
@@ -76,7 +158,8 @@ func (q *Queue) DropHome(team, id string) error {
 }
 
 // endFoldersTx ends every folder or home job still queued FolderWait after
-// it was made: no API waits for it any more.
+// it was made: its runner did not come for it in time, and a home job's
+// caller no longer waits.
 func endFoldersTx(tx *sql.Tx, now time.Time) error {
 	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, updated = ?, ended = ? WHERE kind IN (?, ?) AND state = ? AND created <= ?`,
 		Cancelled, nanos(now), nanos(now), KindFolder, KindHome, Queued, nanos(now.Add(-FolderWait))); err != nil {
@@ -85,25 +168,29 @@ func endFoldersTx(tx *sql.Tx, now time.Time) error {
 	return nil
 }
 
-// Machines is the id of every machine of the team whose runner was seen
-// within RunnerFresh, sorted.
-func (q *Queue) Machines(team string) ([]string, error) {
+// Machines is every machine of the team whose runner was seen within
+// RunnerFresh, sorted by id.
+func (q *Queue) Machines(team string) ([]OnlineMachine, error) {
 	// compat 0.6: drop connector. A runner of a build before 0.6 reports the
 	// id under the old key, so read machine then connector.
-	rows, err := q.db.Query(`SELECT DISTINCT COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector')) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
-		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector'), '') != '' ORDER BY 1`,
+	rows, err := q.db.Query(`SELECT COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector')) AS m, MIN(name) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
+		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector'), '') != '' GROUP BY m ORDER BY m`,
 		team, nanos(q.now().Add(-RunnerFresh)))
 	if err != nil {
 		return nil, fmt.Errorf("queue: read runners: %w", err)
 	}
 	defer rows.Close()
-	var out []string
+	var out []OnlineMachine
 	for rows.Next() {
-		var c string
-		if err := rows.Scan(&c); err != nil {
+		var m OnlineMachine
+		if err := rows.Scan(&m.ID, &m.Name); err != nil {
 			return nil, fmt.Errorf("queue: read runners: %w", err)
 		}
-		out = append(out, c)
+		out = append(out, m)
 	}
 	return out, rows.Err()
 }
+
+// OnlineMachine is a machine online now: its id, and the name its runner
+// enrolled with (the first by name, where two runners share a machine).
+type OnlineMachine struct{ ID, Name string }

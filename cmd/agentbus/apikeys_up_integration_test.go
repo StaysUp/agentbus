@@ -91,7 +91,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			t.Setenv("CODEX_HOME", t.TempDir())
 			t.Setenv("ANTHROPIC_BASE_URL", "")
 			t.Setenv("OPENAI_BASE_URL", "")
-			connectFake(t, home)
+			loginFake(t)
 			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 				chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{tc.harness: mustURL(vendor.URL)}, logf: t.Logf,
 				lookPath: func(string) (string, error) { return self, nil }, noReplay: true,

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -56,7 +57,7 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	tok := readToken(t, home)
 
 	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
-	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
+	id, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
 	var first string
 	for _, e := range turnEvents(t, svc.store, id) {
 		if e.Kind == "turn.started" {
@@ -73,7 +74,7 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}
 	waitClosedN(t, svc, id, 2)
 	r := readReport(t, report)
-	if got := argsOf(t, r.Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT -- which word?" {
+	if got := argsOf(t, r.Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- which word?" {
 		t.Errorf("args %q, want a fresh claude with no --resume", got)
 	}
 	recs, err := svc.store.After(0, store.Filter{Session: id, Only: true}, 1000)
@@ -126,7 +127,7 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	// back to its own resume.
 	t.Setenv("AGENTBUS_FAKE_BODY", "")
 	t.Setenv("AGENTBUS_FAKE_OUT", "")
-	cid, _ := startRun(t, svc, tok, "codex", codexEventsA)
+	cid, _ := startRunDirect(t, svc, tok, "codex", codexEventsA)
 	report2 := t.TempDir() + "/report"
 	t.Setenv("AGENTBUS_FAKE_OUT", report2)
 	if code, _, raw := postMessage(t, svc, tok, cid, map[string]any{"prompt": "next"}); code != http.StatusAccepted {
@@ -243,7 +244,7 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, "http://127.0.0.1:1", false)
 	tok := readToken(t, home)
-	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
+	id, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
 	report := t.TempDir() + "/report"
 	t.Setenv("AGENTBUS_FAKE_OUT", report)
 	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
@@ -251,7 +252,7 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 		t.Fatalf("%d %s, want 202 by resume", code, raw)
 	}
 	waitClosedN(t, svc, id, 2)
-	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume "+idA+" --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT -- next" {
+	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume "+idA+" --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- next" {
 		t.Errorf("args %q, want --resume", got)
 	}
 	if c, from := continuityOf(t, svc, id, out["turn"].(string)); c != "resume" || from != "" {
@@ -260,7 +261,7 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 
 	// A session that used replay, now with nothing to replay: the earlier
 	// turns as text.
-	id2, _ := startRun(t, svc, tok, "claude", claudeResultA)
+	id2, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
 	appendBoth(t, svc, event.Event{ID: "evt_r", Kind: event.TurnStarted, Time: time.Now(), Session: id2,
 		Turn: "t_replayed", Text: "x", ReplayFrom: "t_old", Continuity: "replay"})
 	code, out, raw = postMessage(t, svc, tok, id2, map[string]any{"prompt": "next"})
@@ -326,19 +327,28 @@ func TestRunEndedWaitsForSettle(t *testing.T) {
 	}
 }
 
-// A session continued by own replay is refused on a service with replay
-// off, never put on the vendor's resume, whose transcript holds only its
-// last turn. A session that never used replay still resumes there.
-func TestReplayedSessionRefusedWithReplayOff(t *testing.T) {
+// A session continued by own replay is never put on the vendor's resume on a
+// service with replay off: its resume_id holds only its last turn. It gets the
+// earlier turns as text instead, and takes the turn (it was refused before
+// 0.6.10, while resumable said so too). A session that never used replay
+// still resumes there.
+func TestReplayedSessionNeverResumesWithReplayOff(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0) // replay off
 	tok := readToken(t, home)
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	appendBoth(t, svc, event.Event{ID: "evt_r", Kind: event.TurnStarted, Time: time.Now(), Session: id,
 		Turn: "t_replayed", Text: "x", ReplayFrom: "t_old", Continuity: "replay"})
-	code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
-	if code != http.StatusConflict || !strings.Contains(raw, "continued by own replay") {
-		t.Errorf("%d %s, want 409 naming own replay", code, raw)
+	if !snapSession(t, svc, tok, id)["resumable"].(bool) {
+		t.Error("a replayed session is not resumable")
+	}
+	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
+	if code != http.StatusAccepted {
+		t.Fatalf("a replayed session, replay off: %d %s, want 202", code, raw)
+	}
+	waitClosedN(t, svc, id, 2)
+	if s := ranStarted(t, svc.store, out["turn"].(string)); s.Continuity != engine.ByTranscript || s.Context == "" {
+		t.Errorf("a replayed session, replay off: continuity %q, context %q", s.Continuity, s.Context)
 	}
 	plain, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	if code, _, raw := postMessage(t, svc, tok, plain, map[string]any{"prompt": "next"}); code != http.StatusAccepted {

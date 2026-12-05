@@ -24,7 +24,7 @@ func TestXProcWorkspaceActionsAnswerAtOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
-	connectFake(t, x.serverHome, "claude")
+	loginFake(t)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
 		append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)

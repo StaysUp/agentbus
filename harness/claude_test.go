@@ -49,7 +49,6 @@ func TestClaudeWireAllPathsPinGatewayInSettings(t *testing.T) {
 		secret string // an env key that must stay in env, never argv
 	}{
 		{"Wire", func() ([]string, []string) { return claude{}.Wire(base) }, ""},
-		{"WireRelay", func() ([]string, []string) { return claude{}.WireRelay(base, "abs_standin") }, ""},
 		{"WireAPI", func() ([]string, []string) { return claude{}.WireAPI(APIWire{Base: base, Placeholder: "abs_standin"}) }, ""},
 		{"WireOpenRouter", func() ([]string, []string) {
 			return claude{}.WireOpenRouter(OpenRouterWire{Base: base, Key: "sk-real-key"})
@@ -190,124 +189,55 @@ func TestClaudeSettingsPinBypassVectors(t *testing.T) {
 	}
 }
 
-// The Copy sandbox block fences writes to the copy plus the extra writable
-// paths, keeps reads open except the CLI's login file, and gives a broad
-// network allow-list (hosts plus the defaults) with localhost via
-// allowLocalBinding. srt cannot be truly open (it refuses "*"), so this is the
-// documented honest limit (DESIGN_contain_mode, measured 2026-11-23).
-func TestClaudeSandboxBlock(t *testing.T) {
-	b := claudeSandboxBlock("/copy", []string{"/tmp/t", "/caches/go"}, []string{"/home/.claude/.credentials.json"},
-		[]string{"gw.local:8787"})
-	if b["enabled"] != true {
-		t.Errorf("enabled = %v, want true", b["enabled"])
+// In AgentBus's wall (a Copy turn) Claude Code's own sandbox is off, by a
+// --settings that the person's settings.json and a project's cannot undo, and
+// folds into the gateway's one. Outside the wall Claude Code gets no sandbox
+// setting of AgentBus's at all.
+func TestClaudeWalledSandboxOff(t *testing.T) {
+	var c claude
+	args := c.Args(Turn{InWall: true, Prompt: "hi"})
+	i := slices.Index(args, "--settings")
+	if i < 0 || args[i+1] != `{"sandbox":{"enabled":false}}` {
+		t.Fatalf("a walled turn's args %q do not turn Claude Code's sandbox off", args)
 	}
-	// A cloned project's settings.json must not extend allowWrite or run
-	// unsandboxed; a sandbox backend that cannot start must fail the turn, not
-	// run it unconfined (both verified live, claude 2.1.330).
-	if b["allowUnsandboxedCommands"] != false {
-		t.Errorf("allowUnsandboxedCommands = %v, want false", b["allowUnsandboxedCommands"])
+	_, wire := c.Wire("http://127.0.0.1:1/s/s/t/t")
+	all := c.CombineSettings(append(wire, args...))
+	if n := strings.Count(strings.Join(all, "\x00"), "--settings"); n != 1 {
+		t.Fatalf("%d --settings after folding, want 1: %q", n, all)
 	}
-	if b["failIfUnavailable"] != true {
-		t.Errorf("failIfUnavailable = %v, want true", b["failIfUnavailable"])
+	var merged map[string]any
+	if err := json.Unmarshal([]byte(all[slices.Index(all, "--settings")+1]), &merged); err != nil {
+		t.Fatal(err)
 	}
-	// A nil denyRead must become [], not JSON null (claude 2.1.330 exits on null).
-	if d := claudeSandboxBlock("/copy", nil, nil, nil)["filesystem"].(map[string]any)["denyRead"].([]string); d == nil {
-		t.Error("denyRead is nil; marshals as null and claude rejects it")
+	if sb, _ := merged["sandbox"].(map[string]any); sb["enabled"] != false || merged["env"] == nil {
+		t.Fatalf("folded settings %v, want the gateway env and the sandbox off", merged)
 	}
-	fs := b["filesystem"].(map[string]any)
-	if w := fs["allowWrite"].([]string); !slices.Equal(w, []string{"/copy", "/tmp/t", "/caches/go"}) {
-		t.Errorf("allowWrite = %v, want copy + extras", w)
-	}
-	if d := fs["denyRead"].([]string); !slices.Equal(d, []string{"/home/.claude/.credentials.json"}) {
-		t.Errorf("denyRead = %v, want the login file", d)
-	}
-	net := b["network"].(map[string]any)
-	if net["allowLocalBinding"] != true {
-		t.Errorf("allowLocalBinding = %v, want true (localhost)", net["allowLocalBinding"])
-	}
-	dom := net["allowedDomains"].([]string)
-	if dom[0] != "gw.local:8787" {
-		t.Errorf("allowedDomains[0] = %q, want the gateway first", dom[0])
-	}
-	// *.github.com is api.github.com, which gh pr checks needs (2026-11-27).
-	for _, want := range []string{"registry.npmjs.org", "pypi.org", "proxy.golang.org", "crates.io", "github.com",
-		"*.github.com"} {
-		if !slices.Contains(dom, want) {
-			t.Errorf("allowedDomains missing a registry/GitHub host %q: %v", want, dom)
-		}
-	}
-	// No Unix socket: Docker's would let a command ask the daemon, outside the
-	// sandbox, for a writable bind mount of any folder (Codex review
-	// t_1e9aabae3fae66cc; his call 2026-11-27). allowAllUnixSockets is false,
-	// said outright so a user's settings.json true loses to it (Codex review
-	// t_8f781ddd36b18f56), and no socket path is listed.
-	if v, ok := net["allowAllUnixSockets"]; !ok || v != false {
-		t.Errorf("network.allowAllUnixSockets = %v (set %v), want false: Copy allows no Unix socket", v, ok)
-	}
-	if v, ok := net["allowUnixSockets"]; ok {
-		t.Errorf("network.allowUnixSockets = %v, want it unset: Copy allows no Unix socket", v)
-	}
-	if raw, _ := json.Marshal(b); strings.Count(string(raw), "UnixSocket") != 1 {
-		t.Errorf("sandbox block names a Unix socket key other than allowAllUnixSockets: %s", raw)
-	}
-	// Go's TLS verifies through trustd on macOS: gh failed every HTTPS call
-	// without it.
-	if b["enableWeakerNetworkIsolation"] != true {
-		t.Errorf("enableWeakerNetworkIsolation = %v, want true (Go TLS: gh)", b["enableWeakerNetworkIsolation"])
+	if slices.Contains(c.Args(Turn{Prompt: "hi"}), "--settings") {
+		t.Fatal("a turn outside the wall got a --settings of its own")
 	}
 }
 
-// Every default Copy domain passes srt's own domain check, so Claude Code
-// takes the block: a "*" or a one-label wildcard ("*.com") is refused as
-// overly broad, and with failIfUnavailable the turn would not start. The rule
-// is srt's as bundled in Claude Code 2.1.332 (2026-11-27): a plain name with a
-// dot, "localhost", or "*." and a name of two labels or more.
-func TestClaudeCopyDomainsPassSrt(t *testing.T) {
-	ok := func(d string) bool {
-		if strings.ContainsAny(d, ":/") {
-			return false
-		}
-		if rest, wild := strings.CutPrefix(d, "*."); wild {
-			labels := strings.Split(rest, ".")
-			if len(labels) < 2 || slices.Contains(labels, "") {
-				return false
-			}
-			return true
-		}
-		return !strings.Contains(d, "*") && strings.Contains(d, ".") && !strings.HasPrefix(d, ".") && !strings.HasSuffix(d, ".")
-	}
-	for _, bad := range []string{"*", "*.com", "*.", "a*.b.com"} {
-		if ok(bad) {
-			t.Fatalf("the check takes %q, which srt refuses", bad)
-		}
-	}
-	for _, d := range claudeCopyDomains {
-		if !ok(d) {
-			t.Errorf("claudeCopyDomains has %q, which srt refuses as overly broad or malformed", d)
-		}
-	}
-}
-
-// The relay path pins the Connect stand-in and clears ANTHROPIC_API_KEY /
-// ANTHROPIC_AUTH_TOKEN in --settings, so a settings.json key cannot preempt the
-// stand-in; and it clears a host CLAUDE_CODE_OAUTH_TOKEN from the process env so
-// none lingers in cmd.Env past the --settings one.
-func TestClaudeWireRelayPinsStandInAndClears(t *testing.T) {
+// The own-login path clears ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, in
+// --settings and in the process env, so neither a settings.json key nor one
+// set where agentbus started (#208: the Claude desktop app sets
+// ANTHROPIC_AUTH_TOKEN for its own gateway) is sent in place of the tool's own
+// login. CLAUDE_CODE_OAUTH_TOKEN, one form of that login, is left as it is.
+func TestClaudeWireOwnLoginClearsKeys(t *testing.T) {
 	const base = "http://127.0.0.1:8787/s/s1/t/t_1"
-	const standin = "abs_test-standin"
-	env, args := claude{}.WireRelay(base, standin)
+	env, args := claude{}.Wire(base)
 	s := settingsEnv(t, args)
-	if s["CLAUDE_CODE_OAUTH_TOKEN"] != standin {
-		t.Errorf("--settings stand-in %q, want %q", s["CLAUDE_CODE_OAUTH_TOKEN"], standin)
-	}
 	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
 		if v, ok := s[k]; !ok || v != "" {
-			t.Errorf("--settings %s = %q (set %v), want cleared to \"\" so a settings.json key cannot preempt the stand-in", k, v, ok)
+			t.Errorf("--settings %s = %q (set %v), want cleared", k, v, ok)
+		}
+		if v, ok := envVal(env, k); !ok || v != "" {
+			t.Errorf("env %s = %q (set %v), want cleared", k, v, ok)
 		}
 	}
-	// The host token is scrubbed from cmd.Env (empty), and the real stand-in is
-	// not exposed in the process env — it is authoritative only in --settings.
-	if v, ok := envVal(env, "CLAUDE_CODE_OAUTH_TOKEN"); !ok || v != "" {
-		t.Errorf("env CLAUDE_CODE_OAUTH_TOKEN = %q (set %v), want cleared to \"\" to scrub any host token", v, ok)
+	if _, ok := s["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
+		t.Error("--settings sets CLAUDE_CODE_OAUTH_TOKEN, the tool's own login")
+	}
+	if _, ok := envVal(env, "CLAUDE_CODE_OAUTH_TOKEN"); ok {
+		t.Error("env sets CLAUDE_CODE_OAUTH_TOKEN, the tool's own login")
 	}
 }

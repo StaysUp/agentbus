@@ -3,7 +3,6 @@ package isolation
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 )
@@ -146,7 +145,7 @@ func TestForkOfACopyWithNoHistory(t *testing.T) {
 	repo := t.TempDir()
 	fixture(t, repo, map[string]string{"a.txt": "a0", ".gitignore": "cache/\n"})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
@@ -242,7 +241,7 @@ func TestForkOfAWorktreeIsFrozenAtTheCall(t *testing.T) {
 	repo := t.TempDir()
 	fixture(t, repo, map[string]string{"a.txt": "a0", ".gitignore": "cache/\n"})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}

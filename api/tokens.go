@@ -105,11 +105,10 @@ func (a *API) rulesOf(g run.Grant) (settings.Policy, error) {
 	return p.Resolve(home)
 }
 
-// queueLimits are [limits] as the queue takes them. The queue checks every
-// one of them where it makes a job (queue/budget.go), whichever path asks.
+// queueLimits are [limits] as the queue takes them. The queue checks them
+// where it makes a job (queue/budget.go), whichever path asks.
 func queueLimits(p settings.Policy) queue.Limits {
-	return queue.Limits{MaxDepth: *p.Limits.MaxDepth, MaxPerTurn: *p.Limits.MaxJobsPerTurn, MaxPerTree: *p.Limits.MaxJobsPerTree,
-		MaxCostUSD: *p.Limits.MaxCostUSDPerTree}
+	return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}
 }
 
 // mayReadTurn is the one check of whether g may read turn id: the turn's
@@ -224,12 +223,10 @@ func (a *API) readsWorkspace(g run.Grant, ws ids.WorkspaceID) (bool, error) {
 	return a.machineOf(other) == a.machineOf(own), nil
 }
 
-// machineOf is the machine a workspace's folders are on: its connector, or this
-// service's own machine when the record names none.
+// machineOf is the machine a workspace's folders are on, as its record names
+// it. Control has no machine of its own, so a workspace recorded with none
+// (one made before machines were named) is on no machine a reach holds.
 func (a *API) machineOf(ws store.Workspace) string {
-	if ws.Machine == "" && a.cfg.Folders != nil {
-		return a.cfg.Folders.Machine()
-	}
 	return ws.Machine
 }
 

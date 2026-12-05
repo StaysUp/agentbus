@@ -80,11 +80,13 @@ func mustURL(s string) *url.URL {
 	return u
 }
 
-// codex's wire is the measured codex wiring (codex-cli 0.164.0).
+// codex's wire is the measured codex wiring (codex-cli 0.164.0), with its
+// built-in provider pinned: the real home's config.toml may name another
+// (review of 0.6.11 slice 5, 2026-12-03).
 func TestCodexWire(t *testing.T) {
 	h, _ := harness.Get("codex")
 	env, args := h.Wire("http://127.0.0.1:8787/s/abc")
-	if env != nil || strings.Join(args, " ") != `-c openai_base_url="http://127.0.0.1:8787/s/abc/backend-api/codex"` {
+	if env != nil || strings.Join(args, " ") != `-c model_provider="openai" -c openai_base_url="http://127.0.0.1:8787/s/abc/backend-api/codex"` {
 		t.Fatalf("env %v, args %v", env, args)
 	}
 }

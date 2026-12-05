@@ -82,9 +82,30 @@ func TestSinkUsageNilIsUnknown(t *testing.T) {
 	}
 }
 
-func TestSinkUnknownModelIsIncomplete(t *testing.T) {
+// wantUnknown: the record says the cost is unknown, never $0 (#94): no
+// cost_usd, and cost_complete false.
+func wantUnknown(t *testing.T, e event.Event) {
+	t.Helper()
+	if e.CostUSD != nil {
+		t.Errorf("cost_usd = %v, want absent: the cost is unknown", *e.CostUSD)
+	}
+	if e.CostComplete == nil || *e.CostComplete {
+		t.Errorf("cost_complete = %v, want false", ptrBool(e.CostComplete))
+	}
+}
+
+func ptrBool(b *bool) any {
+	if b == nil {
+		return "nil"
+	}
+	return *b
+}
+
+// A model the table has no price for (claude-fable-5-2 before #133): its
+// cost is unknown, not $0.
+func TestSinkUnknownModelIsUnknown(t *testing.T) {
 	e := priced(t, responded("anthropic", "claude-x", &event.Usage{InputTokens: 10, OutputTokens: 1}))
-	wantCost(t, e, 0, false)
+	wantUnknown(t, e)
 }
 
 func TestSinkOutputIncomplete(t *testing.T) {
@@ -154,9 +175,9 @@ func TestSinkAbsentTierIsIncomplete(t *testing.T) {
 // A tier with no public price is incomplete, never priced as standard.
 func TestSinkUnpricedTier(t *testing.T) {
 	e := priced(t, responded("anthropic", "claude-opus-5-5", &event.Usage{InputTokens: 1_000_000, ServiceTier: "priority"}))
-	wantCost(t, e, 0, false)
+	wantUnknown(t, e)
 	e = priced(t, responded("openai", "gpt-6.1-sol", &event.Usage{OutputTokens: 1_000_000, ServiceTier: "auto"}))
-	wantCost(t, e, 0, false)
+	wantUnknown(t, e)
 }
 
 // $0.044 of tokens on Opus 5.5 plus one web search at
@@ -216,4 +237,11 @@ func TestSinkVendorCost(t *testing.T) {
 	// provider's charge (issue #94), is a lower bound.
 	e = priced(t, responded("openai", "openai/gpt-x", &event.Usage{OutputTokens: 1, CostUSD: &usd, CostPartial: true}))
 	wantCost(t, e, 0.0012, false)
+	// A partial cost of $0 says nothing of the charge: unknown. A whole
+	// one is a real $0, such as a free model's.
+	zero := 0.0
+	e = priced(t, responded("openai", "openai/gpt-x", &event.Usage{OutputTokens: 1, CostUSD: &zero, CostPartial: true}))
+	wantUnknown(t, e)
+	e = priced(t, responded("openai", "openai/gpt-x", &event.Usage{OutputTokens: 1, CostUSD: &zero}))
+	wantCost(t, e, 0, true)
 }

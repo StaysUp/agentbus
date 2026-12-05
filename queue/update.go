@@ -23,8 +23,10 @@ var ErrTurnBusy = errors.New("queue: a turn of this workspace is running or wait
 // queue time with ErrApplyBusy (a plain 409). A running TURN is NOT refused --
 // the update waits behind it in the lane, and WHAT it folds (the unapplied turns)
 // is computed when it runs, so a turn that ran while it waited is folded too.
-// The merge base is read here under applyMu (no apply runs beside the update, so
-// the applied point is stable). ErrNotApplicable when the applied turn has no
+// The merge base is read here to check there is one, and read again when the job
+// is taken (updateBaseNow), which is the one the runner merges from: a turn that
+// ran while the update waited may have taken the folder in itself (update_files,
+// turnupdate.go), and that moves the folder's baseline. ErrNotApplicable when the applied turn has no
 // checkpoint or the workspace names no folder, ErrMachineOffline when the copy's
 // runner is not seen. The caller (the API) checked the workspace is a sandbox.
 //
@@ -105,6 +107,38 @@ func (q *Queue) Update(team string, ws ids.WorkspaceID, machine string, by *By, 
 	// not here (a turn may run while it waits in the lane).
 	spec := Spec{Workspace: ws, Machine: first.Machine, FolderRef: first.FolderRef, Folders: first.Folders, Restore: base, Merge: merge}
 	return q.create(team, KindUpdate, "", spec, Links{ApplyBy: by}, nil, "", nil)
+}
+
+// updateBaseNow gives update job j, just taken, the merge base as the record
+// has it now, in the job as stored and as answered. The base read when the
+// update was queued is stale once a turn it waited behind took the folder in
+// itself: merging from it would bring back, as the session's own work, content
+// the person has since removed from the folder (review t_01925b554b2df94b P2).
+// No apply, discard or other update runs beside an update, and its lane holds
+// no turn once it is taken, so the base cannot move again before it merges. A
+// record with no baseline to read (which Update refuses to queue on) leaves
+// the job as it was queued.
+func (q *Queue) updateBaseNow(j Job) (Job, error) {
+	rec, err := q.appliedState(CopyKey(j.Spec.Workspace, j.Session))
+	if errors.Is(err, ErrNoRecord) {
+		return j, nil
+	}
+	if err != nil {
+		return j, err
+	}
+	base := folderBaseCheckpoint(rec)
+	if (base == "" && rec.Mark >= 0) || base == j.Spec.Restore {
+		return j, nil
+	}
+	j.Spec.Restore = base
+	b, err := json.Marshal(j.Spec)
+	if err != nil {
+		return j, fmt.Errorf("queue: update base: %w", err)
+	}
+	if _, err := q.db.Exec(`UPDATE jobs SET spec = ? WHERE team = ? AND id = ? AND kind = 'update'`, string(b), j.Team, j.ID); err != nil {
+		return j, fmt.Errorf("queue: update base: %w", err)
+	}
+	return j, nil
 }
 
 // folderBaseCheckpoint is the copy checkpoint whose content the person's folder

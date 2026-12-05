@@ -1,6 +1,7 @@
 package isolation
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -60,10 +61,12 @@ func openFork(r Request) (*Space, error) {
 	}
 	if s, err := Load(r.Workdir, filepath.Join(r.Workdir, r.ID)); err == nil {
 		return s, nil // a retry of the job that made it
+	} else if errors.Is(err, ErrOldGit) {
+		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	ctx := ctxOf(r)
 	s := &Space{ID: r.ID, Backend: Copy, Ref: src.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir,
-		Folders: append([]SpaceFolder(nil), src.Folders...), Nested: src.Nested,
+		Folders: append([]SpaceFolder(nil), src.Folders...), Nested: src.Nested, NoGitBelow: true,
 		From: src.ID, FromCheckpoint: r.FromCheckpoint, stop: ctx}
 	s.Dir = s.Root
 	// What a failed attempt or a failed close left, with no record, is this
@@ -81,14 +84,24 @@ func openFork(r Request) (*Space, error) {
 	// on a disk with no clonefile takes a while, and the source's own turn
 	// must not wait for it. Whatever the source's turn writes meanwhile, the
 	// reset below puts back every file the checkpoint records.
-	method, err := cloneTree(ctx, src.Root, s.Root)
+	method, opaque, err := cloneTree(ctx, src.Root, s.Root)
+	if err == nil {
+		err = forkSaw(src, opaque)
+	}
 	if err != nil {
 		retire(s)
 		return nil, err
 	}
-	s.Method = method
+	s.Method, s.Opaque = method, append([]string(nil), src.Opaque...)
 	commit, err := cloneHistory(r, src, s)
 	if err != nil {
+		retire(s)
+		return nil, err
+	}
+	// No .git below the top, as a copy of the person's folder holds none: one
+	// a turn of the source made, or one a copy made before 0.6.11 kept
+	// (nestedgit.go). Its rules are kept, as a copy keeps the person's.
+	if err := leaveOutNestedGit(ctx, src.Root, s.Root, s.placeNames(), s.nestedGitDir); err != nil {
 		retire(s)
 		return nil, err
 	}
@@ -139,7 +152,12 @@ func Freeze(s *Space, name string) (string, error) {
 	}
 	tmp := dst + ".part"
 	os.RemoveAll(tmp)
-	if _, err := cloneTree(s.stopCtx(), s.Dir, tmp); err != nil {
+	_, unlisted, err := cloneTree(s.stopCtx(), s.Dir, tmp)
+	if err == nil {
+		// A frozen copy that lacks a folder s saw would make a fork lack it.
+		err = forkSaw(s, unlisted)
+	}
+	if err != nil {
 		os.RemoveAll(tmp)
 		return "", err
 	}
@@ -173,19 +191,41 @@ func forkAsItIs(r Request, src, s *Space) (*Space, error) {
 		}
 		from = src.Dir
 	}
-	method, err := cloneTree(ctxOf(r), from, s.Root)
+	method, opaque, err := cloneTree(ctxOf(r), from, s.Root)
+	if err == nil {
+		err = forkSaw(src, opaque)
+	}
 	if err != nil {
 		retire(s)
 		return nil, err
 	}
-	s.Method = method
-	// A worktree's .git file names the person's own repo: git in the fork must
-	// never reach it, as a copy of the person's folder leaves it out.
-	if fi, err := os.Lstat(filepath.Join(s.Root, ".git")); err == nil && !fi.IsDir() {
-		if err := os.Remove(filepath.Join(s.Root, ".git")); err != nil {
+	s.Method, s.Opaque = method, append([]string(nil), src.Opaque...)
+	// Each top gets a repo of its own, built from what the files hold there:
+	// frozen files of a copy made before 0.6.11 can hold the person's .git
+	// (a clone's, with its worktree records and remotes, or a worktree's .git
+	// file), and the fork holds none of it (standalone.go).
+	for _, top := range s.tops() {
+		if err := standaloneGit(ctxOf(r), top, top, s.gitScratch()); err != nil {
 			retire(s)
 			return nil, err
 		}
+	}
+	// Nor any .git below the top (nestedgit.go). The rules src kept for the
+	// repos below its top come with it, as a fork of a copy with private git
+	// clones them (cloneHistory), so those repos' files are the work here too.
+	if kept := filepath.Join(src.state(), "folder-git"); exists(kept) {
+		if err := os.MkdirAll(s.state(), 0o700); err != nil {
+			retire(s)
+			return nil, err
+		}
+		if _, _, err := cloneTree(ctxOf(r), kept, filepath.Join(s.state(), "folder-git")); err != nil {
+			retire(s)
+			return nil, err
+		}
+	}
+	if err := leaveOutNestedGit(ctxOf(r), from, s.Root, s.placeNames(), s.nestedGitDir); err != nil {
+		retire(s)
+		return nil, err
 	}
 	s.Nested = true
 	if err := s.initShadow(ctxOf(r)); err != nil {
@@ -227,11 +267,11 @@ func cloneHistory(r Request, src, s *Space) (string, error) {
 	if err := os.MkdirAll(s.state(), 0o700); err != nil {
 		return "", err
 	}
-	if _, err := cloneTree(ctx, src.gitShadowDir(), s.gitShadowDir()); err != nil {
+	if _, _, err := cloneTree(ctx, src.gitShadowDir(), s.gitShadowDir()); err != nil {
 		return "", err
 	}
 	if from := filepath.Join(src.state(), "folder-git"); exists(from) {
-		if _, err := cloneTree(ctx, from, filepath.Join(s.state(), "folder-git")); err != nil {
+		if _, _, err := cloneTree(ctx, from, filepath.Join(s.state(), "folder-git")); err != nil {
 			return "", err
 		}
 	}
@@ -261,5 +301,42 @@ func (s *Space) rebase(r Request, commit string) error {
 	if err := s.shadowGitStdin(ctx, stdin.String(), "update-ref", "--stdin"); err != nil {
 		return err
 	}
+	// The index came with the clone of the source's private git, and names
+	// each file by the source's inode. The clone gave every file a new one,
+	// so a reset now would take every file as changed and write it again: a
+	// removal and a new file each, two file events per file of the copy, and
+	// the clone's shared blocks lost (measured 2026-12-02: about 196,600
+	// events for 101,000 files). A refresh first reads each file and records
+	// the new inode where its content is still what the index holds, so the
+	// reset writes only the files that differ from the checkpoint. -q goes on
+	// past a file that differs; the reset puts that one back.
+	if _, _, code, err := s.runGit(ctx, "update-index", "-q", "--refresh"); err != nil && code != 1 {
+		return gitErr(ctx)
+	}
 	return s.resetTo(ctx, Base)
+}
+
+// forkSaw fails with errNotRead when the clone of src could not list a
+// folder (unlisted) that src's Base saw. A fork's Base is a checkpoint of
+// src, which may hold files there: taken as opaque, the folder would be left
+// out of the fork's later checkpoints, and those files recorded as removed.
+// A fork's Opaque is its source's alone, as the checkpoint holds nothing
+// under one of those.
+func forkSaw(src *Space, unlisted []string) error {
+	for _, u := range unlisted {
+		if !underAny(u, src.Opaque) {
+			return errNotRead
+		}
+	}
+	return nil
+}
+
+// underAny says whether p is one of folders or inside one.
+func underAny(p string, folders []string) bool {
+	for _, f := range folders {
+		if p == f || strings.HasPrefix(p, f+"/") {
+			return true
+		}
+	}
+	return false
 }

@@ -319,7 +319,9 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 			to = upd.To
 		}
 	}
-	plan.spec = Spec{Session: ids.SessionID(j.Session), Workspace: j.Spec.Workspace, FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, ApplyFrom: from, ApplyTo: to, CheckMarkers: rec.Markers}
+	plan.spec = Spec{Session: ids.SessionID(j.Session), Workspace: j.Spec.Workspace, FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, ApplyFrom: from, ApplyTo: to, CheckMarkers: rec.Markers, CheckLeft: rec.Left}
+	against := rec.Against()
+	plan.spec.Against = &against
 	carried := make([]string, 0, at-rec.Mark)
 	for _, t := range rec.Turns[rec.Mark+1 : at+1] {
 		carried = append(carried, t.Turn)

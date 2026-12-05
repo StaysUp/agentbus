@@ -117,6 +117,28 @@ func TestCopyGrantsRevokes(t *testing.T) {
 	if err := CopyGrants(home, record, user, nil, signIns); err == nil {
 		t.Error("a record naming a path out of the home was used")
 	}
+	// A record that is a link is refused, never read or written through,
+	// and a link at its place is replaced when the record is written.
+	other := filepath.Join(dir, "other")
+	write(t, other, ".gitconfig")
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyGrants(home, record, user, nil, signIns); err == nil {
+		t.Error("a record that is a link was read")
+	}
+	if err := StartRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(record); err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
+		t.Errorf("StartRecord kept the link: %v %v", fi, err)
+	}
+	if b, _ := os.ReadFile(other); string(b) != ".gitconfig" {
+		t.Errorf("written through the link: %q", b)
+	}
 }
 
 // A grant writes files beside what the session has, and replaces one of

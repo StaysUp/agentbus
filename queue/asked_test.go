@@ -1,8 +1,10 @@
 package queue
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -23,34 +25,32 @@ func onFor(t *testing.T, q *Queue, child Job, l Links) {
 	}
 }
 
-// The default caps, as permissions.toml writes them.
-const MaxDepth, MaxAskedPerTurn, MaxAskedPerRoot = 2, 10, 30
-
-var testLimits = Limits{MaxDepth: MaxDepth, MaxPerTurn: MaxAskedPerTurn, MaxPerTree: MaxAskedPerRoot}
+// testLimits are the caps as a person who changed nothing has them: no
+// cost cap, and since 0.6.11 no count caps.
+var testLimits = Limits{}
 
 func askTurn(q *Queue, l Links, key string) (Job, error) {
 	j, _, err := q.CreateTurnLinked(DefaultTeam, key, Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"}, l, testLimits, nil)
 	return j, err
 }
 
-// The caps on asked work refuse past each limit, with a reason, and count
-// asked work only: the person's own jobs and delivered results never count.
-func TestAskedCaps(t *testing.T) {
+// The three count caps retired in 0.6.11 (his call, 2026-12-03): work deeper
+// than the old depth of 8, a turn past the old per-turn count, and a tree past
+// 1000 turns each run. Only the cost cap refuses (budget_test.go). An on's
+// limits as an older build stored them, with the counts, bind nothing either.
+func TestRetiredCountLimitsRun(t *testing.T) {
 	q, _ := open(t)
-	if _, err := askTurn(q, asked("p", "t_1", "p", MaxDepth+1), ""); !isLimit(err, "levels") {
-		t.Fatalf("too deep: %v", err)
+	if _, err := askTurn(q, asked("p", "t_1", "p", 9), ""); err != nil {
+		t.Fatalf("depth 9, past the old 8: %v", err)
 	}
 	if _, err := askTurn(q, Links{Chain: &Chain{By: "t_1", BySession: "p"}}, ""); !errors.Is(err, ErrBadState) {
 		t.Fatalf("asked without a depth: %v", err)
 	}
-	for i := range MaxAskedPerTurn {
+	// One turn past its old per-turn count of 10.
+	for i := range 12 {
 		if _, err := askTurn(q, asked("p", "t_1", "p", 1), ""); err != nil {
-			t.Fatalf("child %d: %v", i, err)
+			t.Fatalf("ask %d by one turn: %v", i+1, err)
 		}
-		job(t, q, "") // the person's own work is not counted
-	}
-	if _, err := askTurn(q, asked("p", "t_1", "p", 1), ""); !isLimit(err, "one turn") {
-		t.Fatalf("child past the per-turn cap: %v", err)
 	}
 	// A retry of a job already made is not a new one.
 	first, err := askTurn(q, asked("p", "t_2", "p", 1), "k1")
@@ -60,22 +60,32 @@ func TestAskedCaps(t *testing.T) {
 	if again, err := askTurn(q, asked("p", "t_2", "p", 1), "k1"); err != nil || again.ID != first.ID {
 		t.Fatalf("retry: %v %v", again.ID, err)
 	}
-	// The whole tree: other turns, deeper levels, all count against the root.
-	n := MaxAskedPerTurn + 1
-	for i := 0; n < MaxAskedPerRoot; i++ {
-		turn := "t_x" + string(rune('a'+i/5))
-		if _, err := askTurn(q, asked("c", turn, "p", 2), ""); err != nil {
-			t.Fatalf("tree job %d: %v", n, err)
+	// One tree past 1000 turns, the limit that stopped builders' reviews on
+	// 12-02. Its earlier turns have ended, as a long tree's do, so the queue's
+	// own bound on waiting jobs (MaxQueued) is not what is tested.
+	for i := 0; i < 1001; i++ {
+		if i%500 == 0 {
+			if _, err := q.db.Exec(`UPDATE jobs SET state = 'finished', ended = 1 WHERE tree = 'p'`); err != nil {
+				t.Fatal(err)
+			}
 		}
-		n++
+		if _, err := askTurn(q, asked("c", fmt.Sprintf("t_%d", i), "p", 2), ""); err != nil {
+			t.Fatalf("tree turn %d: %v", i+1, err)
+		}
 	}
-	if _, err := askTurn(q, asked("c", "t_new", "p", 2), ""); !isLimit(err, "in all") {
-		t.Fatalf("job past the tree cap: %v", err)
+	var n int
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE tree = 'p'`).Scan(&n); err != nil || n < 1001 {
+		t.Fatalf("the tree holds %d turns %v, want past 1000", n, err)
 	}
-	// Another tree is not affected. Its asking turn is another turn: a turn id
-	// names one turn (NewID), so the per-turn cap keys on it alone.
-	if _, err := askTurn(q, asked("q", "t_q1", "q", 1), ""); err != nil {
-		t.Fatalf("another tree: %v", err)
+	// An on's limits column written before 0.6.11, with the old counts at
+	// their tightest, is read with them left out.
+	old, err := limitsOf(sql.NullString{String: `{"max_depth":0,"max_per_turn":0,"max_per_tree":0}`, Valid: true})
+	if err != nil || old == nil || *old != (Limits{}) {
+		t.Fatalf("an older on's limits: %+v %v", old, err)
+	}
+	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
+		asked("p", "t_1", "p", 3), *old, nil); err != nil {
+		t.Fatalf("an ask under an older on's limits: %v", err)
 	}
 }
 
@@ -423,16 +433,5 @@ func TestDeliverToALostSession(t *testing.T) {
 		if n, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, nil); err != nil || n != 0 {
 			t.Fatalf("deliver: %d %v", n, err)
 		}
-	}
-}
-
-// A limit counts turns and reviews in words, singular for one; a job is the
-// queue's word, not the API's (API test 2026-11-11).
-func TestTurnsOrReviews(t *testing.T) {
-	if got := turnsOrReviews(1); got != "1 turn or review" {
-		t.Errorf("one: %q", got)
-	}
-	if got := turnsOrReviews(10); got != "10 turns or reviews" {
-		t.Errorf("ten: %q", got)
 	}
 }

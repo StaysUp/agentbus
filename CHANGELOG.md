@@ -5,17 +5,246 @@ All notable changes to AgentBus. Full notes for each release are on the
 
 ## Unreleased
 
+## 0.6.11 (2026-12-04)
+
+### Upgrading: log in to your tools
+
+Plan turns now use each tool's own login. Before, you pressed Connect once and AgentBus kept a
+token for every machine. Now each machine uses its tools' own logins, as your terminal does.
+
+1. **Log in on each machine that runs plan turns.** Run `claude auth login`, `codex login`, or
+   `agy` and log in. Do it on this machine, and on every machine that joined this one. The
+   Machines page shows each tool on each machine: Logged in, Not logged in, or Unknown.
+2. **Connect is gone.** Its button and its routes are removed. A plan turn on a machine where its
+   tool is not logged in ends failed, with one sentence that says what to run there. On a machine you
+   cannot log in on, such as a server, give the agent a key in Settings, Keys instead.
+3. **Old token files are left for you.** Tokens connected before are never read again. Nothing
+   removes them on its own. Settings, Keys lists each one with its date. Press Remove to delete it,
+   or `DELETE /api/v0/subscriptions/{harness}`.
+
+Keys work as before. The Settings tab Subscriptions is now Keys. A machine joins a control with
+`agentbus join URL`; `agentbus login URL` does the same.
+4. **Upgrade every runner with control.** Runners now report what their machine has, on runner
+   protocol 11. A runner on another machine still on 0.6.10 is refused work, and its row on the
+   Machines page says why, until it runs 0.6.11 too.
+
 ### Added
+- **Remove a token file Connect left.** `DELETE /api/v0/subscriptions/{id}` removes the token
+  file a Connect kept on control for that tool, and agy's home kept beside it. It is the only thing
+  that removes one: the Keys tab's Remove calls it. Nothing else is touched, and turns are not
+  affected.
+- **`agentbus join URL`** is the name of the command that makes a machine a runner of a control.
+  `agentbus login URL` does the same. Its messages, the usage and the API docs say `join`.
+- **A turn whose model's vendor could not be reached goes on once it can be.** When a turn fails
+  and its last model call made no connection to the vendor (a DNS outage, no route), AgentBus starts
+  a turn in the same session that goes on with the work, after 1 minute, then 2, 4 and 8, then every
+  8 minutes, up to 8 tries. Its model reads what the failed turn was asked and did, so a delivered
+  result it never read is read then. Its origin is `retry`. An agent that asked for the work hears
+  once: the result once the vendor is back, or, after the last try, that the tries stopped. Before,
+  the 2026-12-03 outage stopped every agent's work until a person noticed.
+- **The Machines page.** The cockpit's foot navigation has a Machines page (`/machines`): each
+  machine, what it reports, its turns at once, and the queue. `/runners` opens it.
+
+### Changed
+- **The tool's own subagents are off in Copy and Direct too.** They were already off in Sandbox.
+  Now Claude Code, Codex and OpenCode start no subagents of their own in any mode. To have an agent
+  ask another, use `ask_agent`. Antigravity has no way to turn its subagents off: each of its turns
+  says so on its `turn.started`. No setting changes this. A `tool:subagent` rule saved before is
+  taken out of the lists on upgrade; one typed later is kept and does nothing. Codex's ChatGPT apps
+  and plugins stay off, as before. `GET /api/v0/harnesses` lists what each tool has off
+  (`always_off`).
+- **Plan turns now use each tool's own login.** A turn on a plan (access `subscription`) uses the
+  login of Claude Code, Codex or Antigravity on the machine that runs it, as the tool does in a
+  terminal. Log in there the tool's way (`claude auth login`, `codex login`, or run `agy`), on each
+  machine that runs plan turns, or give the agent a key. Control holds no personal login: it adds no
+  token to a plan call, renews none, and runs no CLI to list a plan's models (those come from the
+  runners' reports, or the tool's fixed list). An own-login turn runs in the real home of the
+  runner's user on every runner, and its Copy or Sandbox wall leaves that tool's login files
+  readable. AgentBus's data folder stays hidden from every turn. A turn on a key works as before.
+  A plan turn on a machine whose report says the tool is not logged in there ends failed with one
+  sentence that names the machine and the login command, such as "Codex isn't logged in on
+  build-box. Run `codex login` there, or give this agent a key." A report that cannot tell lets
+  the turn start. OpenCode's own login stays unusable: give it a key. A session whose earlier turns
+  ran in a clean home of its own continues in the real home, and gets its earlier turns from
+  AgentBus's record rather than the vendor's resume. On its own login a Claude Code turn ignores
+  `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` set where AgentBus started, so a key meant for
+  another gateway never goes to Anthropic. On its own login a Codex turn uses Codex's built-in
+  OpenAI provider, whatever its `config.toml` selects, so its calls go through AgentBus. Plan usage
+  is read from those turns' replies, per account (or per machine for a tool that names none), and
+  shows each reading's runner. The runner sends the request and reply bodies of those calls to
+  control with the turn's events, every credential it handled hidden, so `GET
+  /api/v0/turns/{id}/calls/{exchange}` on control shows them. **The runner protocol is now 10**:
+  run the same release on control and every runner.
+  **Token files connected before are left for you to remove.** AgentBus never reads them, and
+  never removes them on its own. `GET /api/v0/subscriptions` lists each one as `left_at`, its
+  file's date, and `DELETE /api/v0/subscriptions/{id}` removes it when you ask. They are in the
+  `subscriptions` folder of control's data folder, with agy's home beside agy's.
+- **The words for access.** An agent's access to its own login is labelled by the tool: "Claude
+  Code's own login", "Codex's own login", "Antigravity's own login" (the access value stays
+  `subscription`). A message about a key says where to set it: "in Settings (Keys)".
+  `GET /api/v0/harnesses` says "logged in" for a tool's own login.
+- **Turns at once belongs to each machine.** How many delegated turns (turns agents started) a
+  machine runs at once is stored once, on its row on control, and set with
+  `PUT /api/v0/runners/{id}/turns-at-once` (null returns it to the default). Nobody has to set it:
+  by default it is half the machine's CPUs, at least 2 and at most 8, from the runner's own report
+  (`inventory.cpus`). A change holds for the next take, with no restart, and a runner's beat no
+  longer changes it. The setting `limits.max_delegated_at_once` and the runner's `-capacity` flag
+  are retired into it: `-capacity` still starts the runner, says it is ignored, and changes
+  nothing. On the first start each machine keeps the number it ran: the smaller of the old setting
+  and its `-capacity`, where either was set; with neither, it takes its default, so a machine on
+  the old default of 8 may now run fewer at once (5 on a 10-core Mac). A machine that joins later
+  takes its default, not the old setting. `GET /api/v0/runners` no longer has a list-wide
+  `delegated.at_once`, and a waiting machine no longer lists a capacity.
+- **The three count limits are retired: Depth, Turns per request and Turns per request tree.** From
+  11-23 to 12-01 every refusal they gave blocked real work, and none stopped a loop. On 12-02 the
+  1000-turn tree limit stopped builders from getting their reviews. Cost per request tree stays. On
+  the first start, a stored `limits.max_depth`, `limits.max_jobs_per_turn` or
+  `limits.max_jobs_per_tree` leaves the stored policy; a body or file that still holds one is read
+  with it left out.
+- **The history budget is a policy key, `context.history_budget`.** The compaction document and
+  its two routes (`GET` and `PUT /api/v0/settings/compaction`) are gone. On the first start, a
+  stored `budget` moves into the policy, unless the policy already sets it; the old document stays
+  on disk, unread. The four compaction points (`claude`, `codex`, `opencode`, `gemini`) are no
+  longer settings: they only labelled the context view, which now shows each harness's built-in
+  point. `gemini` named no harness and is gone.
+- **`isolation = "none"` is retired.** Whether a session runs in a copy is its own mode. A stored
+  `none` reads as `auto`; a new one is refused.
+- **The old switches `agent_api.tools`, `subagents` and `edit` in a PUT or PATCH body write no
+  rule.** They are left out, as every retired key is. The rule lists are written only as lists.
+- **A `forbid` left out of a PUT is the default list,** whatever `allow` holds. Before,
+  `tool:subagent` in `allow` made a left-out `forbid` empty.
+- **Asked work reports back once, when it is done.** A session a turn opens (`ask_agent`,
+  `review_turn`, `run_command`, or `POST /api/v0/sessions` with a turn's token) no longer wakes its
+  opener on every turn. A turn that ends while the session still has something of its own in flight
+  (a turn queued or running, a result delivered into it and not yet read, an ask, review or command
+  it started that has not come back) sends nothing. Once nothing is in flight, the opener gets one
+  message: the latest turn's result, failed and stopped turns too. The opener may choose otherwise
+  per ask: `report` on `POST /api/v0/sessions` and on `ask_agent` is `done` (the default), `every`
+  (each turn, as before) or `none` (read the record). `POST /api/v0/ons` takes `report` `done` or
+  `every`. An on registered before this release keeps reporting every turn, as it did.
+- **Each machine reports what it has, and control reads only that.** A runner reports its tools
+  (installed, version, logged in), its folders, how it makes copies and why when it falls back,
+  and its own default for turns at once. Control keeps no list of its own. A path you type for a
+  new workspace is checked by the machine that holds it, so `POST /api/v0/workspaces` on a path
+  answers 202 and the workspace appears once the check is done. With more than one machine online,
+  name the machine.
+- **Settings holds only what you set.** Its tabs are Sandbox, Agents, Limits, Context, Keys and
+  Advanced, each at its own address (`/settings#keys`). Machines moved to its own page. Each
+  setting shows its default.
+- **Copies cost less.** Opening a copy and each run_command's fork write far fewer files: on a
+  folder of 100,000 files, a fork went from 51 s to 24 s and from about 200,000 file events to
+  under 100.
+
+### Fixed
+- A vendor's refusal can quote the key it was sent. AgentBus now hides known keys in the error
+  text and other vendor and tool text it writes to its record and kept request bodies. SECURITY.md,
+  "How keys are hidden in the record", lists the exact rules. Reported privately by umar418.
+- **No copy holds a `.git` from your folder, at any depth.** A git worktree or submodule inside
+  your folder kept its `.git` link in a copy, so a commit there could move your real branch, and an
+  overlay copy could carry a nested `.git` into your folder through Apply. Every copy's top now
+  gets a repository of its own, nothing below it carries one, and turns and commands get no `GIT_*`
+  variable from the runner. A copy made by an older version is cleaned when next used, or nothing
+  runs in it.
+- **Apply changes only the paths it lists (#215).** A permission change on a file with other
+  hard-linked names changed them all. Apply now replaces just the listed name.
+- **The Apply preview shows a mode change (#214),** such as `0644` to `0755`, so two changes that
+  differ only in mode no longer look the same.
+- **Two distant edits in one file show as two hunks (#209)** in the Apply preview, not as the whole
+  file rewritten. Thanks to jay23606.
+
+### Removed
+- **Connect.** Its routes are removed: `POST`, `GET` and `DELETE
+  /api/v0/subscriptions/{id}/connect`, and `POST .../connect/input`. So are the fields
+  `connected`, `renews` and `expired` of `GET /api/v0/subscriptions`. Each CLI's own login is used
+  instead. Old token files are left for you to remove. `DELETE /api/v0/subscriptions/{id}` stays,
+  and now only removes the token file a Connect left.
+
+## 0.6.10 (2026-12-02)
+
+### Added
+- **A running turn can take in its folder's changes.** When another workspace applies into the
+  same folder, each turn running in a copy of it gets a note at its next model call: "Your folder
+  changed: N files (...). Call update_files when you are ready." Nothing is written into the copy
+  until the agent calls `update_files`, a new tool with no inputs (`POST /api/v0/updates`). At the
+  agent's next model call, while it waits for the model, its runner saves the agent's files as they
+  stand, merges the folder's changes in, and writes the result. A line both sides changed gets
+  conflict markers. A note in that call says which files came in and which have markers. The
+  turn's own changes never include the folder's: they are its edits before and after the merge, and
+  a conflict it resolves counts as its edit. The merge is written file by file, and never over a
+  change made since the agent's files were saved, such as one by a command the agent left running.
+  No file is written over in place: each new file is put in place by an atomic swap (`renamex_np`
+  with `RENAME_SWAP` on macOS, `renameat2` with `RENAME_EXCHANGE` on Linux), and the file it
+  displaced is then looked at, its exact mode too. A file found changed, in content or in mode, is
+  joined with the folder's where both are text, under the conflict markers Apply refuses. What a
+  file held when it was replaced at the very last moment is saved in the copy's private git, never
+  as a file, so Apply cannot carry it into the folder. The note gives that text itself, up to
+  64 KiB; the next `update_files` answer gives a longer text in full and other content in base64, up
+  to 1 MiB. Nothing the agent reads names git or the private git's place.
+  New files are staged outside the copy, and displaced files land there, so nothing of AgentBus's
+  own is ever a file of the copy and a long file name gets no longer. A finish of an update that
+  stopped never goes on from where it stopped: it drives every path of the merge to the merge's
+  state again, and its answer is the merge's full result, whichever call or start finishes it.
+  Every path a write leaves as it was (a folder in the way, a nested repository, a file changed
+  while it wrote, a file whose content was replaced and kept) goes on the turn's end with what it
+  held, and Apply refuses it by its marker check until a turn changes it, so what an update could
+  not combine is never applied as the session's own work. A path the copy refuses to change (a
+  folder the agent made read-only, say) is left and named the same way, and its mode is never
+  widened. A turn whose updates name more files than its end can carry (about ten thousand) ends
+  failed and says so, rather than leave one out. The runner asks control for an
+  `update_files` ask at every model call of a turn in a copy, and makes one still open when the
+  agent ends, before the end checkpoint.
+  A workspace with several folders gets one note per folder that moved, naming the folder and its
+  files as its copy holds them, and `update_files` takes in every folder that moved.
+  Two limits: `update_files`
+  expects no other process of the turn to change files while it runs, so a change made at the very
+  moment of a swap can be undone or left out of the note; and, as with `git checkout` and editors,
+  a process the agent started that still holds a file open keeps writing to the old file, and such
+  a write is lost. The tool's description tells the agent to stop its background processes first.
+  A copy on a disk without the swap (NFS, say), or whose staging folder is on another disk, gets
+  no update during a turn, and the note says so; Update between turns still works there.
+  The merge is recorded as a `workspace.updated` when the turn ends, so the next Apply writes only
+  the turn's work; a turn whose merge cannot reach control ends failed and says why. What a merge
+  did is kept in the copy's own record, so a runner that restarts still reports it. A merge that
+  stops part way is finished forward at the next update, the turn's end or the next turn's start.
+  Between turns, Update works as before, except that an Update queued behind a running turn now
+  reads its merge base when it runs, so it merges from the folder as that turn last took it in.
+  Every update, in a turn or between turns, merges from the folder as the newest merge recorded in
+  the copy read it, so a merge whose answer was lost (a stopped write finished later, a conflict
+  that answered first) never brings back a change the person undid; after an Apply of a merge,
+  the next update starts from that merge. An Apply resolves only what it was planned against (the
+  update in force, its conflict markers, the paths updates left), and `workspace.applied` records
+  it as `against`: an update a running turn recorded meanwhile still stands, so its markers and
+  paths still block the next Apply. In-turn updates run AgentBus's own git, as the rest of the copy
+  does. A copy that can never take an update (an overlay, a git worktree) says so in plain words,
+  and no longer asks the agent to call again.
+- **Sandbox, the third way a session runs (it was named Locked).** A Sandbox session works in its
+  own copy, inside the wall, as a Copy session does, and its turns run under your permission rules:
+  Allow, Ask and Forbid for commands and tools. A Copy session has no rules. Make one with
+  `"mode":"sandbox"` on `POST /api/v0/workspaces`; `mode` is `direct`, `copy` (the default) or
+  `sandbox`, and the older `sandbox` true or false is still read. A workspace and a session now
+  show `mode`. A Sandbox turn records the wall level `sandbox` and goes only to a runner that lists
+  that level; any other runner refuses it and says why. An agent working in a Sandbox workspace
+  can make only Sandbox workspaces, so the rules follow its work. Not in yet: hidden secrets, a
+  home of its own, a network allow-list, Docker and ssh-agent closed, and git push held until
+  Apply. Until then the Sandbox wall is the same as Copy's. In the wall each agent's own sandbox
+  is off, as in Copy, but its own permission checks stay on: Claude Code gets no
+  `bypassPermissions`, OpenCode and agy map your rules as they do outside a wall. Codex keeps
+  edits forbidden only with its own read-only sandbox, which cannot start in the wall, so a codex
+  Sandbox turn whose rules forbid `tool:edit` is refused and says why.
 - **Each runner checks for the wall and says what it found.** The wall is srt (sandbox-runtime)
   0.0.83. A runner tests it for real: it lets a shell inside the wall write one folder, then
   checks that a write next to it was refused. `GET /api/v0/runners` shows each runner's `wall`:
   the srt version, or why it cannot build a wall. `install.sh` installs srt next to agentbus,
   locked by `packaging/srt/package-lock.json`. srt needs Node.js 22.12 or later, and on Linux
-  bwrap, socat and ripgrep. Nothing runs inside the wall yet. A turn that must run in a wall goes
-  only to a runner that can build it. Any other runner refuses it and says why, and the turn ends
-  failed with that reason.
+  bwrap, socat and ripgrep.
 
 ### Changed
+- **Direct no longer applies permission rules.** Allow, Ask and Forbid apply only in Sandbox. A
+  Direct session works in your folder like your terminal: nothing is held for you and nothing is
+  refused by a rule, from its next turn. Use Sandbox for a session that should ask first. The
+  agent API rules (`agent_api`) and the limits still apply everywhere.
+- **In Direct, the default `tool:subagent` forbid no longer applies, so subagents run there.** Nor
+  does a `tool:*` forbid, so AgentBus tools are on in Direct. Use Sandbox to keep either off.
 - **run_command runs on a copy of your files as they are when you call.** The tool, its inputs
   and its answer are the same, and the result comes back as before: the command, how it ended, its
   exit code and the end of its output. It now runs at once, as a turn of the new `shell` agent (no
@@ -26,6 +255,64 @@ All notable changes to AgentBus. Full notes for each release are on the
   gets more than that turn may do, and your command rules decide its line.
   `POST /api/v0/workspaces` takes `from` with no checkpoint, from a turn token, to record that
   turn's copy as it is now, inside the call. `POST /api/v0/turns` takes `timeout_minutes`.
+- **Every Copy turn runs inside one wall, for every harness.** AgentBus builds it with srt and puts
+  it around the whole agent: its shell commands, hooks, MCP servers and file tools are all inside.
+  Claude Code, Codex, agy and OpenCode get the same wall. Before, agy and OpenCode had none. Copy
+  protects your code. Processes in the wall can write anywhere except your own folders and
+  AgentBus's data folder. The turn's own copy, cache and home are the exception. srt's own rules
+  still apply in the copy: no writes to `.git/hooks`, `.git/config` or shell rc files. The network
+  is open, and so are Docker and ssh-agent. Your setup is there as usual. Writing to your own cache
+  folders is the accepted trade-off. Sandbox will protect them. Each tool's cache
+  still goes to the session's own cache by default, so Close removes it.
+- **Copy has no permission rules.** Inside the wall, nothing waits for a person. The agent API
+  rules (`agent_api`) still apply.
+- **The vendor sandboxes are off in Copy.** Claude Code gets `sandbox.enabled: false` and Codex gets
+  `--sandbox danger-full-access`, since one sandbox cannot run inside another. The Claude Code
+  sandbox block, its network allow-list and the gateway's copy guard are gone. Direct turns are
+  unchanged.
+- **A Copy turn needs a runner with the wall.** Control sends it only to a runner that reports
+  `copy` in its `wall.levels`. A runner without srt refuses it, and the turn ends failed with the
+  reason. Each turn's `turn.started` records its `wall`: the level, srt, and the SHA-256 of its
+  settings. A Copy job queued by an older build needs the wall too.
+- **run_command from a Copy turn runs in the wall.** Its shell turn runs in a copy made from yours,
+  so it is a Copy turn itself, inside the same kind of wall.
+- **The wall checks its own settings before it starts.** It reads the settings it is about to hand
+  srt, and refuses to start unless your folders and AgentBus's are not writable under them, by
+  their real paths. A home that is the data folder (`AGENTBUS_HOME=$HOME`) is refused that way.
+  It accepts only the exact settings AgentBus builds: any other field or value refuses the wall,
+  and so does a path holding `*`, `?`, `[` or `]`, which srt reads as a pattern.
+  A start-up message of the wall itself, which can name paths, is replaced by one fixed line, and
+  srt's own output (its `SRT_DEBUG` lines too) goes nowhere.
+  Your registered folders are always refused whole. A folder that is not there yet is refused by
+  its real path, however many of its parents are missing. A registered folder is never left out by
+  its name: a copy made by 0.2 that is still registered outside this machine's copy folders counts
+  as a project. A command that cannot be started inside the wall is one fixed line too:
+  inside the wall `agentbus` itself starts it, by a plain execve, so a file that is not a program
+  is never handed to a shell.
+  On Linux a runner now tests, in the wall as built, that a command cannot make a user namespace
+  (with one it could undo the wall). Where it can (bubblewrap older than 0.8, or setuid), the
+  runner closes Unix sockets in its Copy walls, so Docker and ssh-agent do not work in Copy on
+  that machine; it says so when it starts, and `GET /api/v0/runners` lists `wall.no_sockets`.
+  Where that does not hold either, it runs no Copy turn. The probe needs `unshare` (util-linux).
+  The agent's output goes straight to the runner and never through the wall's launcher, so none
+  of it is lost when it is read slowly, and nothing the wall prints as it starts can reach the
+  record. A runner's probe passes only when its check ran to its end, and each Copy turn's wall
+  is built in the shape the probe named when the runner took the turn. Node.js starts the wall
+  with a short fixed list of variables (the agent still gets its whole environment), and the
+  probe works in a temp folder with a space in its path. On Linux the runner hands srt bwrap, socat
+  and ripgrep by absolute paths found outside every copy, so a relative entry in its `PATH` never
+  runs a program a turn wrote into its copy; a runner that cannot find them that way runs no Copy
+  turn. A continuation of a Copy workspace runs in the wall whatever build queued it. A registered folder is left out of the wall's list only
+  when its real path is inside a copy folder.
+- **Inside the wall the agents ask nothing.** Claude Code runs with
+  `--permission-mode bypassPermissions`, agy with `--dangerously-skip-permissions`, and OpenCode
+  allows every tool. The wall still refuses writes to your folders.
+- **New copies go beside the data folder.** A runner makes new copies and their caches in
+  `<data folder>-copies` (`~/.local/share/agentbus-copies`), so a Copy turn's wall refuses every
+  write to the data folder. A copy opened before stays where it is until it is closed.
+- **Codex runs in the Copy wall on macOS.** The wall lets processes reach
+  `com.apple.trustd.agent`, which macOS uses to check TLS certificates. Codex, gh and Go programs
+  need it.
 - **`POST /api/v0/commands` is removed.** It, `GET /api/v0/commands/{id}` and
   `POST /api/v0/commands/{id}/stop` answer 410 with one line saying what to use: the `run_command`
   tool, or a turn of the agent `shell`, read and stopped as a turn. A command queued before the
@@ -49,6 +336,61 @@ All notable changes to AgentBus. Full notes for each release are on the
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
+- agentbus server no longer serves model calls on control's own address; a model call no longer
+  starts a turn of its own. Your own `claude` or `codex` pointed at agentbus server's address now
+  gets 404: send it as a turn, which a runner runs, instead. Reported privately by Junaid Mehmood.
+- **A turn runs when agentbus starts with ANTHROPIC_BASE_URL set** (#208). The Claude desktop app
+  and Cursor set it, and every Claude turn was refused on turn one. AgentBus always points the
+  agent at its own gateway, so the value redirected nothing. Now no turn is refused for a
+  harness's endpoint variable (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `CLOUD_CODE_URL`,
+  `OPENCODE_CONFIG_CONTENT`), and the service's own value of it never reaches the agent.
+- **Your command rules now apply to the command `timeout` runs.** The gateway read
+  `timeout 60 git push` as one command named `timeout`, so Forbid did not refuse the push and Ask
+  did not hold it. `timeout` is now unwrapped like `sudo`, `nice` and `env`, and the command after
+  its duration is decided. Its options are read the way `timeout` reads them: `-vs TERM`, a
+  shortened `--sig KILL`, and options after the duration, which uutils `timeout` (Ubuntu's
+  `/usr/bin/timeout`) accepts. When the word in the duration's place does not read as a duration,
+  every run of words after it is decided too, so a command it hides is still found. The options of
+  `sudo`, `env` and the other wrappers are read the same way, so `sudo -iu root git push` is a push.
+- **A Claude turn whose prompt names a file no longer fails at once.** When a prompt names a file
+  in the folder (`@path`, as each CodeRabbit review comment does), Claude Code (seen on 2.1.333)
+  puts that file's read in front of the prompt, partly in a user message of its own. Replay did not
+  know that layout. It refused every request of such a turn ("a request came before the turn's main
+  thread's first one"), and Claude Code exited 1 within seconds. Replay now reads every user
+  message before Claude Code's system message as the person's message. The history goes in front
+  of the prompt as before. The file's read is not carried into a replayed request; the model
+  reads the file itself if it needs it. The one exception: a history that has none of Claude
+  Code's context (its first turn never reached the model, or it opens with a `!` line) gets the
+  new request's context, and the read goes in with it.
+- **A Copy session can no longer read AgentBus's data folder.** Its wall hid only the agent's own
+  login file, so a command could read the owner token there and use it to act as you: apply its own
+  work past Review, or read the stored sign-ins. The wall now hides and denies the data folder
+  whole, files made in it later included. Docker still runs outside the wall. Session homes and the
+  API client moved beside the copies, and the settings upgrade's backup into the data folder. A Copy
+  session opened with 0.6.7 or earlier must be closed and started again.
+- **A cost no one knows reads unknown, never $0 (#94).** A call to a model the price table does
+  not hold, a reply with no usage, or a partial vendor cost of $0 used to record `cost_usd: 0`
+  beside `cost_complete: false`. Now the record leaves `cost_usd` out of that `model.responded`,
+  and a turn's, a session's and a turn summary's `cost_usd` is `null` when it is incomplete and
+  nothing in it has a known cost above $0. A complete $0 still reads 0, and an incomplete cost
+  above $0 is still a lower bound. `GET /api/v0/turns/{id}/calls` leaves a call's `cost_usd` out
+  by the same rule, also for calls recorded before this change. **Clients must accept `null` for
+  `cost_usd`** on a turn, a session and a turn summary: it was always a number before.
+- **A finished turn always reaches the session that asked for it.** A session an agent's turn
+  opens with `POST /api/v0/sessions` now reports to that turn's session: each of its turns that
+  ends is delivered there, however it was started. Before, only `ask_agent`, `review_turn` and
+  `run_command` set that up. A turn started by hand with `POST /api/v0/turns`, or a review's result
+  delivered into a builder's session, ended and nobody heard. It is an on over the session, listed
+  by `GET /api/v0/ons`, and the opening turn may remove it. A session the person opens reports
+  nowhere new. Because the session now reports back, an on that delivers the opener's own replies
+  into it is a circle (409): remove the on it reports through first.
+- **Your command rules now apply to a command Claude Code runs with its Monitor tool.** Claude
+  Code's docs say Monitor runs a shell command in the background under Bash's permission rules, and
+  a Sandbox turn starts with the whole Bash tool allowed, so the gateway was the only gate, and it
+  read only Bash calls. A command in a Monitor call skipped it: Forbid did not refuse it, Ask did
+  not hold it, a command on no list was not held, and Review did not list it. The gateway now reads
+  the command of Bash and Monitor from one table. A Monitor watch of a WebSocket runs no command
+  and is left alone.
 - **A shortened session keeps its standing rules.** When the history budget summarised a Claude
   Code session's first turn, the summary also replaced the context Claude Code puts in that
   message: `~/.claude/CLAUDE.md`, the memory index and the repo's `AGENTS.md`. The session then ran

@@ -187,6 +187,13 @@ func (chatCompletions) prompt(text string) json.RawMessage { return chatUserMess
 
 func (chatCompletions) note(text string) json.RawMessage { return chatUserMessage(text) }
 
+// ran: one user message, as AgentBus's notes are in this format. Only an
+// assistant's tool_calls need their tool messages next to them; a user
+// message may follow a user message.
+func (chatCompletions) ran(text string) []json.RawMessage {
+	return []json.RawMessage{chatUserMessage(text)}
+}
+
 func chatUserMessage(text string) json.RawMessage {
 	return body.Object([]body.Field{
 		{Key: "role", Value: json.RawMessage(`"user"`)},

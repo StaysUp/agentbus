@@ -7,7 +7,8 @@ package gateway
 // reply passes on only in a format the adapter reads. Anything else is
 // refused, gets no credential, and is recorded as call.refused with why, so
 // no call carries a credential of control's that the record does not hold.
-// A gateway that passes the agent's own sign-in on is not held to it.
+// A gateway that passes the agent's own sign-in on is not held to it; a
+// runner's turn on its tool's own login is (own.go).
 
 import (
 	"context"
@@ -25,6 +26,9 @@ import (
 const (
 	notRecorded = "control adds a credential only to the calls the vendor's adapter records, and this method and path is not one"
 	queryUnread = "control adds a credential only to the calls the vendor's adapter records, and this call's query is not one it reads"
+	// ownUnrecorded: a call of a turn on its tool's own login that the
+	// adapter does not record (own.go).
+	ownUnrecorded = "AgentBus passes the tool's own login only on the calls the vendor's adapter records, and this call is not one"
 	// unreadable: the reply, sent with the credential, is not passed on.
 	unreadable = "the vendor's reply is in a format the adapter does not read, so control did not pass it on"
 )
@@ -90,7 +94,7 @@ func writeError(w http.ResponseWriter, status int, why string) {
 }
 
 // serveService forwards a service call (adapter.Call Service) with its
-// credential, and records it by status when the reply comes
+// credential, control's or, on the tool's own login, the agent's, and records it by status when the reply comes
 // (serviceReplied), or by why it failed (errorHandler).
 func (g *Gateway) serveService(w http.ResponseWriter, r *http.Request, session, turn string, call adapter.Call) {
 	rl := relayedOf(r.Context())
@@ -99,12 +103,8 @@ func (g *Gateway) serveService(w http.ResponseWriter, r *http.Request, session, 
 		id = rl.Exchange
 	}
 	ex := &exchange{id: id, session: session, client: clientName(r.UserAgent()), turn: turn, start: g.now(),
-		relayed: rl != nil, checked: true, call: call, name: callName(r)}
-	if rl != nil {
-		ex.signin = rl.Signin
-	} else if c := credOf(r.Context()); c != nil {
-		ex.signin = c.signin
-	}
+		relayed: rl != nil, checked: rl != nil || credOf(r.Context()) != nil, call: call, name: callName(r), runTurn: turn}
+	g.signinOf(ex, r)
 	if turn != "" {
 		g.track(ex, session, turn)
 	}

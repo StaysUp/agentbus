@@ -46,7 +46,7 @@ func newMigEnv(t *testing.T) *migEnv {
 	}
 	t.Cleanup(func() { st.Close() })
 	q.ReadAppliedWith(st.Applied)
-	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, 8, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Connector: migCon})
+	r, err := q.RegisterRunner(queue.DefaultTeam, "r", []string{"agent:claude"}, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: migCon})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,5 +276,21 @@ func TestChangesetOnlyTurnAndCancelledApply(t *testing.T) {
 	}
 	if n, err := MigrateApplied(e.st, e.q); err != nil || n != 0 {
 		t.Fatalf("migrate: %d %v, want none for a complete record", n, err)
+	}
+}
+
+// The replay keeps the paths an update left, as the record's own reader does
+// (review round 2026-11-30, P2): a snapshot without them let a later apply
+// write those paths unchecked.
+func TestReplayKeepsWhatAnUpdateLeft(t *testing.T) {
+	left := []queue.LeftFile{{Path: "a.txt", Hash: cs('h')}}
+	res, err := json.Marshal(queue.Result{Update: &queue.UpdateResult{From: cs('a'), To: cs('b'),
+		TheirsCheckpoint: "theirs1", MergedCheckpoint: "merged1", Unresolved: []string{"a.txt"}, Left: left}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := replay([]queue.Job{{Kind: queue.KindUpdate, State: queue.Finished, Result: res}}).Left
+	if len(got) != 1 || got[0].Path != "a.txt" || got[0].Hash != cs('h') || got[0].Update != "merged1" {
+		t.Fatalf("left %+v, want a.txt left by merged1", got)
 	}
 }

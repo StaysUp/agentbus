@@ -129,13 +129,13 @@ type restartCase struct {
 func runRestart(t *testing.T, rc restartCase) {
 	bin := agentbusBinary(t)
 	home := t.TempDir()
-	connectFake(t, home, "claude")
 	v, vendorURL := newVendor(t)
 	scratch := t.TempDir()
 	release := filepath.Join(scratch, "go")
 	callOut := filepath.Join(scratch, "call")
 	env := append(os.Environ(),
 		"AGENTBUS_HOME="+home,
+		"AGENTBUS_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"AGENTBUS_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
@@ -296,11 +296,11 @@ type upFixture struct {
 func newUpFixture(t *testing.T, extra ...string) *upFixture {
 	t.Helper()
 	f := &upFixture{bin: agentbusBinary(t), home: t.TempDir(), addr: freeAddr(t)}
-	connectFake(t, f.home, "claude")
 	_, vendorURL := newVendor(t)
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.env = append(append(os.Environ(),
 		"AGENTBUS_HOME="+f.home,
+		"AGENTBUS_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"AGENTBUS_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",

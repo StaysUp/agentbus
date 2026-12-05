@@ -39,10 +39,6 @@ type Call struct {
 	// and dots), any one, such as codex's client_version. A key listed
 	// here is admitted as a key of Query is.
 	Versions []string
-	// Models: the harness's own list-models call, a service call. Control
-	// adds a subscription to it for a listing of models with no turn
-	// (jobs.Server.ModelsToken), and to no other call of that listing.
-	Models bool
 }
 
 // version is a query value Call.Versions admits.

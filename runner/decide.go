@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 )
@@ -127,4 +128,56 @@ func (r *Runner) CallOwner(session, turn, token string) (own, known bool) {
 		return at.job.Kind == queue.KindTurn && at.job.Turn == turn && at.job.Session == session && turn != "", true
 	}
 	return false, false
+}
+
+// OwnLoginTurn says session and turn name a turn this runner runs now on its
+// tool's own login (queue.Attempt.OwnLogin) whose agent has not ended
+// (CloseOwnLogin), the harness it runs, and the account key this runner's
+// latest probe read for that harness (harness.Report.Account), or "". The
+// path alone ties such a turn's call to it: the call carries the tool's own
+// credential, not a stand-in.
+func (r *Runner) OwnLoginTurn(session, turn string) (harnessName, account string, ok bool) {
+	if turn == "" {
+		return "", "", false
+	}
+	r.attemptsMu.Lock()
+	for _, at := range r.attempts {
+		at.mu.Lock()
+		own := at.a.OwnLogin && !at.ownClosed
+		at.mu.Unlock()
+		if own && at.job.Kind == queue.KindTurn && at.job.Turn == turn && at.job.Session == session {
+			harnessName, ok = at.job.Spec.Harness, true
+			break
+		}
+	}
+	r.attemptsMu.Unlock()
+	if !ok {
+		return "", "", false
+	}
+	r.probeMu.Lock()
+	for _, h := range r.probed {
+		if h.Name == harnessName && h.Login == harness.LoginYes {
+			account = h.Account
+		}
+	}
+	r.probeMu.Unlock()
+	return harnessName, account, true
+}
+
+// CloseOwnLogin closes the vendor to the own-login turn session and turn
+// names: its agent has ended. Call it before the turn's calls are settled
+// (gateway.Settle): a call the gateway let through was held open before it
+// asked (OwnLoginTurn), so the settle waits for it, and any call after this
+// gets no own login, so it is refused and goes nowhere. No call of the turn
+// can then reach the vendor after its record was sent.
+func (r *Runner) CloseOwnLogin(session, turn string) {
+	r.attemptsMu.Lock()
+	defer r.attemptsMu.Unlock()
+	for _, at := range r.attempts {
+		at.mu.Lock()
+		if at.job.Kind == queue.KindTurn && at.job.Turn == turn && at.job.Session == session {
+			at.ownClosed = true
+		}
+		at.mu.Unlock()
+	}
 }

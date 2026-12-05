@@ -13,11 +13,15 @@ package jobs
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/staysup/agentbus/applied"
+	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -28,6 +32,83 @@ import (
 type RecordBatch struct {
 	Number int               `json:"number" doc:"The attempt's number."`
 	Events []json.RawMessage `json:"events" doc:"The turn's events, at most 500, each with its id and the job's turn id as turn."`
+	// Parts and Bodies are the kept bodies of the turn's model calls, of a
+	// turn on its tool's own login only: its runner's gateway sent them to
+	// the vendor and kept them, and control's relay never saw them
+	// (protocol 10). They go with the events, through the one outbox path.
+	// Every body travels one way, whatever its size: as pieces, each in
+	// parts of PartSize bytes tagged with the whole piece's hash, which
+	// control joins in order and holds only when they match that hash. A
+	// call's request and a reply are pieces too (CallManifest,
+	// ReplyManifest), naming their other pieces by hash; a Body names one by
+	// its hash alone, so no entry of a batch grows with a body (Codex
+	// t_a95d6b80727ee643 P2: a call of 20,000 messages listed its pieces in
+	// one entry past a batch). It is the chunked upload of OCI's
+	// distribution spec: chunks in order, the next one the server needs said
+	// back, the digest checked on the whole, and a manifest naming blobs by
+	// digest last.
+	Parts  []RecordPart `json:"parts,omitempty" doc:"Of a turn on its tool's own login: parts of the pieces of its model calls' bodies. Parts and bodies together at most 500."`
+	Bodies []RecordBody `json:"bodies,omitempty" doc:"Of a turn on its tool's own login: its model calls' kept requests and replies, each by the hash of its manifest piece."`
+}
+
+// PartSize is the size of every part of a piece but its last. Its base64
+// fits a batch with room to spare, so a part always goes.
+const PartSize = 256 << 10
+
+// MaxParts bounds a piece's parts: 64 MiB, the most a runner's gateway keeps
+// of bodies waiting at once (gateway/bodies.go), so no kept piece is bigger.
+const MaxParts = 256
+
+// RecordPart is part Index of Count of the piece whose bytes hash to Hash.
+// Bytes go base64, never as raw JSON: encoding/json would escape <, > and &
+// in a raw message, which changes the bytes and can grow them six times
+// (Codex t_640640cb3ee6ed63 P2). Every part but the last is PartSize bytes.
+type RecordPart struct {
+	Hash  string `json:"hash" doc:"The SHA-256 of the whole piece's bytes, in hex."`
+	Index int    `json:"index" doc:"The part's place, from 0. Control takes parts in order: one it does not need yet is left, and its answer says the part it needs next."`
+	Count int    `json:"count" doc:"How many parts the piece has, 1 to 256."`
+	Bytes []byte `json:"bytes" doc:"The part's bytes, in base64. Every part but the last holds 262144 bytes."`
+}
+
+// Body kinds.
+const (
+	BodyCall  = "call"
+	BodyReply = "reply"
+)
+
+// RecordBody is a model call's kept request or reply, by the hash of the
+// piece that is its manifest: a CallManifest or a ReplyManifest, as JSON.
+type RecordBody struct {
+	Exchange string `json:"exchange" doc:"The call: an exchange of one of the turn's events."`
+	Kind     string `json:"kind" enum:"call,reply" doc:"call: the request; reply: the reply."`
+	Hash     string `json:"hash" doc:"The SHA-256 of its manifest piece."`
+}
+
+// CallManifest is a model call's kept request (store.CallContext), as the
+// runner's store holds it, every credential the runner handled hidden: its
+// top-level fields and its pieces, each a piece named by hash.
+type CallManifest struct {
+	Vendor string        `json:"vendor"`
+	Time   time.Time     `json:"time"`
+	Size   int           `json:"size"`
+	Top    string        `json:"top"`
+	Pieces []RecordPiece `json:"pieces"`
+}
+
+// RecordPiece is one piece of a CallManifest, by its hash.
+type RecordPiece struct {
+	Kind  string `json:"kind"`
+	Label string `json:"label,omitempty"`
+	Hash  string `json:"hash"`
+}
+
+// ReplyManifest is a model call's kept reply (store.Reply), its rebuilt
+// message a piece named by hash.
+type ReplyManifest struct {
+	Status  int       `json:"status"`
+	Stop    string    `json:"stop,omitempty"`
+	Time    time.Time `json:"time"`
+	Message string    `json:"message"`
 }
 
 // RunnerKinds are the event kinds a runner may send in a RecordBatch: those
@@ -35,7 +116,8 @@ type RecordBatch struct {
 // a turn. Every other kind is control's own and is refused: events.dropped
 // (the store's, marking other sessions'), turn.changed and turn.applied
 // (control's record of a job's end, outcome.go), plan.usage (control's
-// reading of a subscription it holds, gateway/plan.go), tools.listed
+// reading of a subscription it holds, gateway/plan.go; taken from a runner
+// only for a turn on its tool's own login, own.go), tools.listed
 // (control's tool server), session.renamed (the API), control's operations
 // in no session, the retired kinds, and a program's x.* kinds.
 var RunnerKinds = map[event.Kind]bool{
@@ -53,14 +135,32 @@ var RunnerKinds = map[event.Kind]bool{
 	event.ApprovalRequested: true, event.ApprovalDecided: true,
 }
 
-// RecordAck answers a RecordBatch: how many events were new.
+// RecordAck answers a RecordBatch: how many events were new, and where each
+// piece its parts named stands.
 type RecordAck struct {
 	Stored int `json:"stored"`
+	// Held are the pieces control holds now, joined or held before: a call
+	// naming them can go.
+	Held []string `json:"held,omitempty" doc:"Pieces control holds, of those the batch's parts named."`
+	// Next is, for each piece control is still joining, the part it needs
+	// next: the runner goes on from there, after a part out of order too.
+	Next map[string]int `json:"next,omitempty" doc:"For each piece still being joined, the index of the part control needs next."`
+	// Refused are pieces whose joined parts are not JSON or do not hash to
+	// their hash: control never holds them, and the runner gives up the
+	// bodies that name them.
+	Refused []string `json:"refused,omitempty" doc:"Pieces control will not hold: their parts did not join into JSON matching their hash."`
+	// Missing are pieces a body of the batch named, or its manifest named,
+	// that control does not hold: that body is not kept, and the runner
+	// sends the piece's parts again.
+	Missing []string `json:"missing,omitempty" doc:"Pieces a body named that control does not hold; that body was not kept."`
 }
 
 // Recorder is the control plane's record, for a runner's turn.
 type Recorder interface {
 	AppendOnce(e event.Event) (bool, error)
+	// AppendOnceAll stores a batch in one transaction, none of it when an
+	// event names a call another turn claimed (store.ErrCallOfAnotherTurn).
+	AppendOnceAll(evs []event.Event) ([]bool, error)
 	CallSession(exchange string) (session string, found bool, err error)
 	OtherTurns(exchange, session, turn string) (bool, error)
 	Continuation(session string) (store.Continuation, error)
@@ -84,6 +184,27 @@ type Recorder interface {
 	// OpenHoldsOfTurn are the runs of a turn the record saw start and not end
 	// (closeOpenRuns).
 	OpenHoldsOfTurn(turn string) ([]store.OpenHold, error)
+	// Made says AgentBus made the session (queue.MadeReader): control puts
+	// it on every turn job in an existing session.
+	Made(session string) (bool, error)
+	// TurnClosed says the turn's run has a run.ended: its child has exited, so
+	// its token and stand-in no longer work (tokens.go), even while the runner
+	// is still finishing the attempt.
+	TurnClosed(session, turn string) (bool, error)
+	// InTurn says a call is one of the turn's, in session, KeepCall and
+	// KeepReply keep a call's bodies, and PieceBytes reads a kept piece by
+	// its hash: for the bodies a runner sends of a turn on its tool's own
+	// login (RecordBatch.Calls).
+	InTurn(exchange, session, turn string) (bool, error)
+	// ExchangeElsewhere says another turn, in any session, names the call.
+	ExchangeElsewhere(exchange, session, turn string) (bool, error)
+	KeepCall(c body.Call) error
+	KeepReply(r body.Reply) error
+	PieceBytes(hash string) ([]byte, bool, error)
+	// KeepPiece keeps a joined piece when its bytes, as sent, hash to hash:
+	// with control's credentials hidden, under their own hash, and hash
+	// reads them (PieceBytes).
+	KeepPiece(hash string, b []byte) (bool, error)
 	Finder
 }
 
@@ -93,11 +214,23 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		return
 	}
 	var b RecordBatch
-	if !decode(r, &b) || len(b.Events) > MaxBatch {
-		fail(w, http.StatusBadRequest, "the body must be one JSON object with number and at most 500 events")
+	if !decode(r, &b) || len(b.Events) > MaxBatch || len(b.Parts)+len(b.Bodies) > MaxBatch || !validParts(b.Parts) || !validBodies(b.Bodies) {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with number, at most 500 events and at most 500 parts and bodies, each part whole and each body a call or reply by hash")
 		return
 	}
-	j, err := s.cfg.Queue.Current(rn.ID, r.PathValue("id"), b.Number)
+	// The attempt this runner ran, current or ended: a runner sends its
+	// attempt's record until control has it all, a call that ended after
+	// the attempt did included (runner/outbox.go). Each event is stored
+	// once (AppendOnce), so a batch sent again stores nothing twice.
+	// After the attempt ended, control holds the turn's run and its end
+	// (closeOpenRuns): only a call's events are still the runner's to add
+	// (late), and the rest of a batch is not stored.
+	j, a, err := s.cfg.Queue.CurrentAttempt(rn.ID, r.PathValue("id"), b.Number)
+	late := false
+	if errors.Is(err, queue.ErrStale) {
+		j, a, err = s.cfg.Queue.Ran(rn.ID, r.PathValue("id"), b.Number)
+		late = true
+	}
 	if err != nil {
 		s.queueError(w, err)
 		return
@@ -107,19 +240,54 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	if w, ok, err := s.cfg.Record.Workspace(queue.CopyKey(j.Spec.Workspace, j.Session)); err == nil && ok {
 		folder = w.Folder
 	}
+	// A turn on its tool's own login was recorded by the runner's gateway,
+	// its plan readings too; control's relay never saw it (own.go). Read
+	// from what the attempt's start decided, never decided again.
+	own := a.OwnLogin
+	// Only such a turn's calls are the runner's to keep on control: every
+	// other call went through control's relay, which kept it itself.
+	if !own && len(b.Parts)+len(b.Bodies) > 0 {
+		fail(w, http.StatusBadRequest, "only a turn on its tool's own login sends its calls' bodies")
+		return
+	}
+	// A plan reading is of the turn's own tool only: a runner names no other
+	// tool's plan on this turn (TestRunnerPlanUsageRefused).
+	ownTool := ""
+	if own {
+		if sp, why := s.agentOf(j); why == "" {
+			ownTool = sp.Harness
+		}
+	}
 	evs := make([]event.Event, 0, len(b.Events))
 	for _, raw := range b.Events {
 		var e event.Event
-		if json.Unmarshal(raw, &e) != nil || e.ID == "" || e.Kind == "" || len(e.Kind) > 64 || turn == "" || e.Turn != turn || e.Session == "" {
-			fail(w, http.StatusBadRequest, "every event needs an id, a kind, a session, and the job's turn as turn")
+		// A probe of the run has no turn and names the run instead
+		// (event.Event Run): the job's turn either way.
+		if json.Unmarshal(raw, &e) != nil || e.ID == "" || e.Kind == "" || len(e.Kind) > 64 || turn == "" || e.Session == "" ||
+			(e.Turn != turn && (e.Turn != "" || e.Run != turn || !e.Probe)) {
+			fail(w, http.StatusBadRequest, "every event needs an id, a kind, a session, and the job's turn as turn, or as run on a probe")
 			return
 		}
 		// Only a kind a runner writes for its turn is taken: anything else
 		// (control's own record, a program's x.* kinds, a kind added later)
 		// is refused until it is listed in RunnerKinds.
-		if !RunnerKinds[e.Kind] {
+		if !RunnerKinds[e.Kind] && !(own && e.Kind == event.PlanUsage) {
 			fail(w, http.StatusBadRequest, string(e.Kind)+" is not an event a runner sends")
 			return
+		}
+		if e.Kind == event.PlanUsage {
+			// The runner's reading of its own login: control names the
+			// runner, and no connect of its own is the reading's.
+			if e.Plan == nil || !harness.AccountShape(e.Plan.Account) || e.Plan.Subscription == "" || e.Plan.Subscription != ownTool {
+				fail(w, http.StatusBadRequest, "a plan.usage needs plan, of the turn's own tool, and its account is absent or 64 hex digits")
+				return
+			}
+			p := *e.Plan
+			p.Runner, p.Connection = rn.ID, ""
+			e.Plan = &p
+		}
+		if late && e.Exchange == "" {
+			continue
 		}
 		e.Seq, e.Folder = 0, ""
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {
@@ -136,6 +304,28 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	for _, e := range evs {
 		if assigned == "" || e.Session != assigned {
 			fail(w, http.StatusBadRequest, "every event must be of the session control assigned the attempt's job")
+			return
+		}
+	}
+	// A call is one turn's: a runner's model call event never names a call
+	// another turn's events name, in any session, so it cannot make another
+	// turn's call read as its own and keep a body under it (Codex
+	// t_640640cb3ee6ed63 P1). The relay refuses such a call the same way
+	// (OtherTurns). A probe of the run names no turn: it is checked as such.
+	// This read answers early; the rule itself is the store's, kept in the
+	// same transaction as the batch's events (store.AppendOnceAll), so two
+	// batches at once cannot both claim a call (Codex t_a95d6b80727ee643 P1).
+	for _, e := range evs {
+		if e.Exchange == "" || (e.Kind != event.ModelRequested && e.Kind != event.ModelResponded) {
+			continue
+		}
+		other, err := s.cfg.Record.ExchangeElsewhere(e.Exchange, e.Session, e.Turn)
+		if err != nil {
+			s.internal(w)
+			return
+		}
+		if other {
+			fail(w, http.StatusBadRequest, "a model call's event names a call of another turn")
 			return
 		}
 	}
@@ -162,21 +352,27 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		}
 		e.Approval = scopeToAttempt(attemptID, e.Approval)
 	}
-	n := 0
-	for _, e := range evs {
+	for i := range evs {
 		// The turn's end is stored after the calls the relay carried for it
 		// are: a reader that sees the end sees all of them. One the relay
 		// could not confirm leaves the turn marked unsettled, as the runner
 		// marks one its own gateway could not.
-		if e.Kind == event.RunEnded && e.Turn != "" && !s.settle(e.Session, e.Turn) {
+		if e := &evs[i]; e.Kind == event.RunEnded && e.Turn != "" && !s.settle(e.Session, e.Turn) {
 			e.Unsettled = true
 		}
-		stored, err := s.cfg.Record.AppendOnce(e)
-		if err != nil {
-			s.internal(w)
-			return
-		}
-		if stored {
+	}
+	stored, err := s.cfg.Record.AppendOnceAll(evs)
+	if errors.Is(err, store.ErrCallOfAnotherTurn) {
+		fail(w, http.StatusBadRequest, "a model call's event names a call of another turn")
+		return
+	}
+	if err != nil {
+		s.internal(w)
+		return
+	}
+	n := 0
+	for i, e := range evs {
+		if stored[i] {
 			n++
 		}
 		// A note the turn was given is delivered once its context.added is
@@ -189,7 +385,157 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, RecordAck{Stored: n})
+	ack, err := s.keepBodies(a.ID, b, assigned, turn)
+	if err != nil {
+		s.internal(w)
+		return
+	}
+	ack.Stored = n
+	writeJSON(w, http.StatusOK, ack)
+}
+
+// validParts says each part is one of its piece: a hash, a place within
+// 1 to MaxParts parts, and PartSize bytes, or 1 to PartSize for the last.
+func validParts(ps []RecordPart) bool {
+	for _, p := range ps {
+		if !validHash(p.Hash) || p.Count < 1 || p.Count > MaxParts || p.Index < 0 || p.Index >= p.Count {
+			return false
+		}
+		if n := len(p.Bytes); n > PartSize || (p.Index < p.Count-1 && n != PartSize) || n == 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// validBodies says each body is a call or a reply named by a hash.
+func validBodies(bs []RecordBody) bool {
+	for _, b := range bs {
+		if (b.Kind != BodyCall && b.Kind != BodyReply) || !validHash(b.Hash) || b.Exchange == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func validHash(h string) bool {
+	if len(h) != 64 {
+		return false
+	}
+	for _, c := range h {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// keepBodies keeps the bodies of a batch, after its events. Its parts first:
+// each piece is joined in order (parts.go) and held under its hash only when
+// the joined bytes are JSON that hash to it (store.KeepPiece hides control's
+// own credentials in what it keeps). Then its bodies, each kept only when
+// control holds its manifest and every piece that names; one it lacks is
+// named in the answer's missing. A body is kept only for a call the record
+// names as the turn's (InTurn) and no other turn's (ExchangeElsewhere), so a
+// runner keeps nothing under another turn's call.
+func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string) (ack RecordAck, err error) {
+	if err := s.joinParts(attempt, b.Parts, &ack); err != nil {
+		return ack, err
+	}
+	ours := func(exchange string) (bool, error) {
+		if session == "" {
+			return false, nil
+		}
+		if other, err := s.cfg.Record.ExchangeElsewhere(exchange, session, turn); err != nil || other {
+			return false, err
+		}
+		return s.cfg.Record.InTurn(exchange, session, turn)
+	}
+	// held reads the pieces hs names; one control lacks goes in Missing.
+	held := func(hs ...string) (got [][]byte, all bool, err error) {
+		all = true
+		for _, h := range hs {
+			b, found, err := s.cfg.Record.PieceBytes(h)
+			if err != nil {
+				return nil, false, err
+			}
+			if !found {
+				all = false
+				if !slices.Contains(ack.Missing, h) {
+					ack.Missing = append(ack.Missing, h)
+				}
+			}
+			got = append(got, b)
+		}
+		return got, all, nil
+	}
+	for _, bd := range b.Bodies {
+		in, err := ours(bd.Exchange)
+		if err != nil {
+			return ack, err
+		}
+		if !in {
+			continue
+		}
+		m, found, err := held(bd.Hash)
+		if err != nil {
+			return ack, err
+		}
+		if !found {
+			continue
+		}
+		// A manifest that is not one, or names a piece by no hash, is
+		// refused for good: the runner gives up the body (CodeRabbit).
+		bad := func() { ack.refuse(bd.Hash) }
+		switch bd.Kind {
+		case BodyCall:
+			var cm CallManifest
+			if json.Unmarshal(m[0], &cm) != nil || !validHash(cm.Top) {
+				bad()
+				continue
+			}
+			hs := []string{cm.Top}
+			for _, p := range cm.Pieces {
+				hs = append(hs, p.Hash)
+			}
+			if slices.ContainsFunc(hs, func(h string) bool { return !validHash(h) }) {
+				bad()
+				continue
+			}
+			got, all, err := held(hs...)
+			if err != nil {
+				return ack, err
+			}
+			if !all {
+				continue
+			}
+			pieces := make([]body.Piece, len(cm.Pieces))
+			for i, p := range cm.Pieces {
+				pieces[i] = body.Piece{Kind: p.Kind, Label: p.Label, JSON: got[i+1]}
+			}
+			if err := s.cfg.Record.KeepCall(body.Call{Exchange: bd.Exchange, Session: session, Vendor: cm.Vendor, Time: cm.Time, Size: cm.Size,
+				Request: body.Request{Top: got[0], Pieces: pieces}}); err != nil {
+				return ack, err
+			}
+		case BodyReply:
+			var rm ReplyManifest
+			if json.Unmarshal(m[0], &rm) != nil || !validHash(rm.Message) {
+				bad()
+				continue
+			}
+			got, all, err := held(rm.Message)
+			if err != nil {
+				return ack, err
+			}
+			if !all {
+				continue
+			}
+			if err := s.cfg.Record.KeepReply(body.Reply{Exchange: bd.Exchange, Status: rm.Status, Stop: rm.Stop, Time: rm.Time, Message: got[0]}); err != nil {
+				return ack, err
+			}
+		}
+	}
+	return ack, nil
 }
 
 // RunnerLostText is what the person reads when a turn's runner stopped

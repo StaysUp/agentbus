@@ -16,7 +16,7 @@ import (
 // for every planning read: a read waits until the job has ended.
 func TestOutcomeIsOneStepForPlanning(t *testing.T) {
 	q, _ := open(t)
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	ws := ids.WorkspaceID(first.Session)
 	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})

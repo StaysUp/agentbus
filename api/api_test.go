@@ -38,17 +38,46 @@ type env struct {
 	fr *folders.Registry
 	// workdir is the runner's folder for copies.
 	workdir string
+	// reporter is a runner row that reports fr's folders at once
+	// (folderRef), and gen its report's generation: control knows a
+	// machine's folders from its report only.
+	reporter string
+	gen      int64
 }
 
 // folderRef registers path in the env's folder registry and answers its
-// reference and the machine's connector, for a turn sent by folder_ref.
+// reference and the machine's connector, for a turn sent by folder_ref. The
+// machine's report then lists it, as its runner's next report would.
 func (e *env) folderRef(t *testing.T, path string) (ref, connector string) {
 	t.Helper()
 	ref, err := e.fr.Register(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if e.q != nil {
+		e.reportFolders(t)
+	}
 	return ref, e.fr.Machine()
+}
+
+// reportFolders sends a report of fr's folders from the env's reporter row.
+func (e *env) reportFolders(t *testing.T) {
+	t.Helper()
+	c := &queue.Capabilities{Connector: e.fr.Machine()}
+	for _, f := range e.fr.List(queue.MaxFolders) {
+		c.Folders = append(c.Folders, queue.FolderInfo{Ref: f.Ref, Name: f.Name})
+	}
+	if e.reporter == "" {
+		r, err := e.q.RegisterRunner(queue.DefaultTeam, "reporter", nil, queue.HashToken(queue.NewID("tok_")), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.reporter = r.ID
+	}
+	e.gen++
+	if _, err := e.q.RunnerBeat(e.reporter, queue.Beat{Generation: e.gen, Report: c, Probed: true}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // makeWorkspace, makeSession and startFlow run the three calls a turn needs now

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"reflect"
+	"strconv"
 	"testing"
 	"time"
 
@@ -44,6 +45,16 @@ func foldEvents() []event.Event {
 	add(event.Event{Kind: event.TurnStarted, Session: "c", Turn: "t4", Text: "third", Time: t0.Add(-time.Hour)}) // an older moment, sent later
 	add(event.Event{Kind: event.WorkspaceCreated, Workspace: "c", Sandbox: &no})
 	add(event.Event{Kind: event.TurnStarted, Session: "a", Turn: "t5", Harness: "codex", Folder: "/h", Workspace: "ws_a"})
+	// d: AgentBus made it, and its only turn ran no model (a "!" line), so
+	// no run.ended carries a resume_id. e: first seen from a terminal, its
+	// run ended with no resume_id.
+	add(event.Event{Kind: event.WorkspaceCreated, Workspace: "ws_d", Sandbox: &no})
+	add(event.Event{Kind: event.SessionCreated, Session: "d", Workspace: "ws_d"})
+	add(event.Event{Kind: event.RunStarted, Session: "d", Turn: "t6", Hold: "h3", Harness: "shell", Folder: "/d", Continuity: "none"})
+	add(event.Event{Kind: event.TurnStarted, Session: "d", Turn: "t6", Harness: "shell", Folder: "/d", Workspace: "ws_d", Text: "ls", Continuity: "none"})
+	add(event.Event{Kind: event.RunEnded, Session: "d", Turn: "t6", Hold: "h3"})
+	add(event.Event{Kind: event.RunStarted, Session: "e", Hold: "h4", Harness: "claude", Folder: "/e"})
+	add(event.Event{Kind: event.RunEnded, Session: "e", Hold: "h4"})
 	add(event.Event{Kind: event.EventsDropped, AllSessions: true})
 	return out
 }
@@ -57,10 +68,10 @@ func sameSnapshot(t *testing.T, at int64, got, want Snapshot) {
 	}
 	for i := range got.Sessions {
 		g, w := got.Sessions[i], want.Sessions[i]
-		if math.Abs(g.CostUSD-w.CostUSD) > 1e-9 {
-			t.Errorf("at %d, session %s: cost %v, a fold from the start %v", at, g.ID, g.CostUSD, w.CostUSD)
+		if (g.CostUSD == nil) != (w.CostUSD == nil) || g.CostUSD != nil && math.Abs(*g.CostUSD-*w.CostUSD) > 1e-9 {
+			t.Errorf("at %d, session %s: cost %v, a fold from the start %v", at, g.ID, usdOf(g.CostUSD), usdOf(w.CostUSD))
 		}
-		g.CostUSD, w.CostUSD = 0, 0
+		g.CostUSD, w.CostUSD = nil, nil
 		if !reflect.DeepEqual(g, w) {
 			t.Errorf("at %d, session %s:\n got %+v\nwant %+v", at, g.ID, g, w)
 		}
@@ -114,8 +125,16 @@ func TestSnapshotFoldMatchesAFoldFromTheStart(t *testing.T) {
 	if b.Archived != nil || !b.Open || b.Resumable || b.Title != "real words" || b.Usage == nil || !b.Usage.OutputIncomplete || b.Client != "codex/1" {
 		t.Errorf("session b = %+v", b)
 	}
-	if c := session(t, snap, "c"); c.Workspace != "c" || c.Sandbox || c.Started.After(t0) {
+	if c := session(t, snap, "c"); c.Workspace != "c" || c.Sandbox || c.Started.After(t0) || c.Resumable {
 		t.Errorf("session c = %+v", c)
+	}
+	// Made by AgentBus, its only turn a shell line: it takes the next turn.
+	if d := session(t, snap, "d"); !d.Resumable || d.Open {
+		t.Errorf("session d, whose only turn ran no model = %+v", d)
+	}
+	// From a terminal with no resume id: as before, it does not.
+	if e := session(t, snap, "e"); e.Resumable || e.Open {
+		t.Errorf("session e, from a terminal = %+v", e)
 	}
 }
 
@@ -140,7 +159,15 @@ func TestSnapshotReadsOnlyNewEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := session(t, snap, "a").CostUSD; got != 0.5 {
+	if got := usdOf(session(t, snap, "a").CostUSD); got != "0.5" {
 		t.Errorf("cost %v, want 0.5: the list read the events it had already folded", got)
 	}
+}
+
+// usdOf is a cost as a test prints it: "unknown" for nil.
+func usdOf(p *float64) string {
+	if p == nil {
+		return "unknown"
+	}
+	return strconv.FormatFloat(*p, 'f', -1, 64)
 }

@@ -83,7 +83,7 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	t.Helper()
 	// Control holds the sign-in every turn uses (0.5.1).
 	if args[0] == "up" || args[0] == "server" {
-		connectFake(t, home)
+		loginFake(t)
 	}
 	p := &proc{log: filepath.Join(t.TempDir(), "out.log"), done: make(chan struct{})}
 	logf, err := os.Create(p.log)
@@ -202,7 +202,7 @@ func (c *client) newWorkspaceSession(body map[string]any) string {
 	var ws struct {
 		Workspace string `json:"workspace"`
 	}
-	if code, out := c.call("POST", "/api/v0/workspaces", wsBody, &ws); code/100 != 2 || ws.Workspace == "" {
+	if code, out := c.postWorkspace(wsBody, &ws); code != http.StatusCreated || ws.Workspace == "" {
 		c.t.Fatalf("POST /api/v0/workspaces %v: %d %s", wsBody, code, out)
 	}
 	var sc struct {
@@ -216,6 +216,25 @@ func (c *client) newWorkspaceSession(body map[string]any) string {
 	}
 	c.ws[sc.Session] = ws.Workspace
 	return sc.Session
+}
+
+// postWorkspace posts a workspace body with a fresh idempotency_key, again
+// with it until the answer is not 202: a typed folder is checked on its
+// machine first, and the workspace is made once it is registered (201), or
+// the key's retry answers the check's refusal (400). A machine not online
+// yet (503) is waited for too, up to 30 seconds.
+func (c *client) postWorkspace(body map[string]any, out any) (int, string) {
+	c.t.Helper()
+	with := map[string]any{"idempotency_key": testKey(c.t)}
+	for k, v := range body {
+		with[k] = v
+	}
+	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		code, raw := c.call("POST", "/api/v0/workspaces", with, out)
+		if (code != http.StatusAccepted && code != http.StatusServiceUnavailable) || time.Now().After(deadline) {
+			return code, raw
+		}
+	}
 }
 
 // turn starts a turn and waits for it to end, finished, with its changes
@@ -464,6 +483,14 @@ func standInDir(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(pinStandIn), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The wall's stand-in, so a runner's Copy turns run (wall_standin_test.go).
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStandIn(dir, self); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -530,11 +557,11 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
 	// The copies were made on A, from the folder; B made none and holds no
 	// session's home.
-	if n := countFiles(t, filepath.Join(homeA, copiesDir)); n == 0 {
+	if n := countFiles(t, newCopies(homeA)); n == 0 {
 		t.Errorf("no copy on machine A")
 	}
-	for _, dir := range []string{copiesDir, homesDir, cacheDir} {
-		if n := countFiles(t, filepath.Join(homeB, dir)); n != 0 {
+	for _, dir := range []string{newCopies(homeB), homesOf(homeB), filepath.Join(homeB, cacheDir)} {
+		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}
 	}

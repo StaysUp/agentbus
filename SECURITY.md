@@ -19,10 +19,188 @@ know when a fix is out.
 ## In scope
 
 - **The gateway.** It sits between the agents and the model vendors and carries the user's sign-in.
-- **Sign-ins and keys.** How AgentBus stores subscription sign-ins and API keys, and keeps them
-  out of events, logs and files.
-- **The Copy wall.** A Copy session's commands write only inside its copy, plus temporary files and
-  the session's own cache folder, which Close removes. They never write the person's own cache
-  folders. Its network is held to an allow-list for the sandbox-engine CLIs. What keeps those
-  boundaries, and any way around them.
+- **Keys.** How AgentBus stores API keys, and keeps keys and the agents' own logins out of events,
+  logs and files.
+- **The walls.** Copy protects your code. Sandbox runs in Copy's srt wall with your permission
+  rules on. Copy and Direct apply no rules. The own subagents of Claude Code, Codex and OpenCode are off in
+  every mode; Antigravity cannot turn its own off, and each of its turns says so. A Codex Sandbox turn whose
+  rules forbid edits is refused at its start.
+  - **Copy.** The whole agent runs inside one srt wall. It may not write your project folders or
+    AgentBus's data folder, nor read anything in the data folder (its token, keys and record),
+    and the agent's own writes reach your folder only through review and
+    Apply. A way for those writes to reach your folder without Apply, to write those folders, or to
+    read the data folder, is in scope. A read or write made through Docker is not: see below.
+  - **Sandbox.** Copy's wall, plus your permission rules. A command or tool call that runs although
+    a Forbid rule names it, or runs without waiting although an Ask rule names it, is in scope. So is
+    a Codex Sandbox turn that edits when its rules forbid edits.
 - **The API token.** The token that guards the API, and anything that would let a caller skip it.
+
+## By design, not a vulnerability
+
+- **Direct** has no wall and no rules. It works like your terminal.
+- **Copy** can write outside the copy (your home, your cache folders, `/tmp`), read your secrets,
+  use the network, Docker and ssh-agent, and reach services on your machine. It has no permission
+  rules. Copy's promise is about your code only.
+- **Sandbox** has the same wall as Copy, so it can do the same things, except what your rules
+  refuse or hold.
+- **Docker in Copy and Sandbox can write your folder.** A turn can ask Docker to mount your project
+  folder into a container and write to it there, without review or Apply, or mount AgentBus's data
+  folder and read it. Docker is open in both by design.
+- **Keys are hidden only in vendor and tool text in the record**, by the rules in
+  [How keys are hidden in the record](#how-keys-are-hidden-in-the-record). Copies outside the
+  record are not changed:
+  - **Your files.** A key a turn writes into a file stays there, and Apply brings it back.
+  - **Prompts.** A prompt or command keeps a key you typed into it, in the job queue too.
+  - **Calls between a runner and control** carry the request as the agent sent it.
+  - **A runner's pending results**, kept on its disk while control is away, are not redacted.
+- **A key only a runner's environment holds** is hidden in what that runner records and sends.
+  Control never learns it, so a relayed call or the turn's own calls to the API can bring it into
+  control's record.
+- The known limits listed in the [README](README.md#known-limits), and the limits of the wall
+  below.
+
+## How keys are hidden in the record
+
+The record is the events and the kept request and reply bodies. The code is
+[`redact/redact.go`](redact/redact.go), with its known values in `redact/known.go` and the
+places that remember them named below.
+
+**Keys AgentBus remembers.** Each process remembers the keys it handles, in memory only, and hides
+each one wherever it appears in what that process records:
+
+- **In the gateway:** the value of the `Authorization`, `X-Api-Key` and `X-Goog-Api-Key` headers,
+  and of any header or query parameter whose name's last word (split at `-` and `_`) is `key`,
+  `apikey`, `token`, `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or
+  `signature`. After `Bearer` or `Basic`, the value after it. Each value in a `Cookie`, without its
+  quotes. Both what the agent sent and the credential control puts in its place, before any of the
+  call is kept.
+- **In a turn's or a command's environment:** the value of each variable whose name ends in one of
+  those words, as above.
+- **Tokens AgentBus makes or accepts:** its main token, enroll token and turns token; each
+  sign-in's token; and each turn's token and stand-in and every runner token, both when
+  control makes one and when it accepts one, so a token made before a restart is learned at its
+  next use.
+- **Keys it stores:** every key the credentials store reads or writes.
+
+A value is not remembered when it is under 16 characters or over 8 KiB, has a space, is only
+digits, or is only small letters and `.` `_` `:` `/` `-`. Past 1 MB of values, the oldest are
+forgotten. AgentBus's own tokens, runner tokens and stored keys are kept until the process
+stops. One exception: a sign-in's token is kept that long only once the sign-in is approved. Anyone
+can start a sign-in, so before approval its token can be forgotten like any other value.
+
+A remembered key is found where it is written as it is, or inside a JSON string after JSON's own
+escapes (such as `\u0046` for `F`) are read. It is not found in any other encoding: base64, URL
+escapes, or JSON written as text inside another JSON string.
+
+**Keys found by their look, in error text only.** The error text is an event's `error`,
+`error_tail`, `stop_reason` and `recovered_reason`, and the `error` and `why` fields nested in it.
+There, also hidden:
+
+- **A known prefix:** `sk-ant-`, `sk-or-`, `sk-` (16 or more characters after it), `AIza`, `xai-`,
+  GitHub's `ghp_` `gho_` `ghs_` `ghu_` `ghr_` and `github_pat_`, AWS's `AKIA` and `ASIA`, a JWT, and
+  AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`.
+- **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
+  `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
+  `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
+  quoted. The value is a quoted run, or 4 or more characters up to white space, a quote, a comma or
+  a bracket. After `Authorization:`, a `Bearer` or `Basic` is part of the label.
+- **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
+  `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two.
+- **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
+- **The password in a URL**, as in `scheme://user:password@host`.
+
+Anything else is left as it is, so ids, hashes, commit ids, blockchain addresses and transaction
+signatures pass unchanged, in error text too.
+
+## Limits of the wall
+
+These are the deeper cases of the Copy and Sandbox wall. Each is known, and none is a
+vulnerability. Sandbox's wall is the same as Copy's throughout.
+
+### What a turn can read and reach
+
+- **Copy does not hide your secrets.** Reads across your disk stay open, so `~/.aws`, `~/.ssh` and
+  git credentials work as in your terminal, and a `.env` in a folder you read is visible. Only
+  AgentBus's data folder is hidden. Docker runs outside the wall, so a container can read it, as
+  it can write your folder. Sandbox reads what Copy reads.
+- **Copy reaches services on your machine.** Loopback is open, so a program already running
+  outside the wall (Docker, an OpenCode or other agent service) does what a turn asks of it. An
+  OpenCode turn runs its own server inside the wall and never attaches to one already running.
+- **MCP servers in your config load on every turn**, reviews included. On a Mac, a server that
+  signs in with OAuth keeps its token in the Keychain, and macOS asks to let the session read it;
+  deny it to keep that server off. What a server does is outside AgentBus's record.
+- AgentBus has no file tools of its own: an agent reaches files through its CLI's built-in tools,
+  which in a Copy or Sandbox session run inside the wall.
+
+### What a turn can write
+
+- **Copy can write outside the copy.** The wall keeps your project folders and AgentBus's data
+  folder from being written, and srt keeps `.git/hooks`, `.git/config` and shell rc files in the
+  copy from being written. Your home, your cache folders and `/tmp` can be written, and a program
+  placed there runs later outside any wall. That includes a Node.js and srt found on PATH, which
+  then build every later wall. The ones in `libexec/agentbus-tools` cannot be written from inside
+  the wall. A command an agent hands to AgentBus (`run_command`) runs in a copy made from the
+  session's, inside the same kind of wall.
+- **Docker in Copy and Sandbox can write your folder.** Docker and ssh-agent are open in Copy by
+  design. A turn can ask Docker to mount your project folder into a container and write to it
+  there. That change reaches your folder without Review or Apply. In Sandbox, a Forbid rule on
+  `docker` refuses the command; use a Direct session for Docker work you watch yourself. On Linux
+  with bubblewrap older than 0.8, the runner closes Docker in Copy (the next entry).
+- **On Linux with bubblewrap older than 0.8, Docker and ssh-agent are closed in Copy.** On Linux the
+  wall is bubblewrap's user namespaces and srt's seccomp filter. With Unix sockets open srt leaves
+  that filter out, and an older or setuid bubblewrap cannot stop a command from making a user
+  namespace of its own and undoing the wall. The runner tests this when it starts. Where a
+  namespace can be made, it closes Unix sockets in its Copy walls, and says so when it starts and
+  in `GET /api/v0/runners`. Where that does not hold either, it runs no Copy turn. macOS is not
+  affected.
+
+### Which folders are protected
+
+- **A folder you add is protected from the next turn on.** A Copy turn already running keeps the
+  list of folders it started with, so it can still write a folder added after it started.
+- **Another session's copy or home made while a turn runs is not protected from that turn.** A Copy
+  turn keeps the list of copies and homes it started with. A copy's changes still reach your folder
+  only through that session's review and Apply.
+- **A folder whose path holds `*`, `?`, `[` or `]` stops Copy turns on that machine.** srt reads
+  such a path as a pattern, which would not cover the folder, so the wall refuses to start while
+  the folder is registered.
+- **A copy made by AgentBus 0.6.7 or earlier takes no more Copy turns.** Copies, session homes and
+  the API client live beside the data folder (`~/.local/share/agentbus-copies`), so the wall hides
+  and denies the data folder whole. An older copy is inside it, so its next turn is refused: close
+  that session and start a new one.
+- **A copy holds no `.git` of yours.** Below the top, no folder keeps a `.git`, on any backend: a
+  nested repository, a submodule and a worktree made inside your folder keep their files but have
+  no repository in the copy, and no `.git` a turn makes there reaches a changeset or Apply. A copy
+  made by an older version is cleaned the same way when it is next used, or nothing runs in it.
+  Turns and commands get none of git's own variables (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_CONFIG_*`
+  and the rest) from the runner's environment.
+- **The copy's top gets a repository of its own**, whether your folder is a clone, a git worktree
+  or a submodule. It has the folder's branch, commit, refs, uncommitted changes, and commit name
+  and email, and its own copy of the objects. That repository has no link back to yours, no
+  hooks, no worktree records, and none of your repository's other config or remotes, so `git push`
+  from it fails and branches show no upstream. Not carried: filters (each runs a program of yours,
+  so a file git-crypt or Git LFS filters shows as changed), reflogs, stash history, and a merge or
+  rebase in progress. A repository whose objects are linked or borrowed from elsewhere
+  (`objects/info/alternates`, a symbolic link in `.git/objects`), or that git cannot read whole,
+  gets no repository in the copy. On a disk with no copy-on-write clones, each copy holds a full
+  copy of the objects.
+
+### Permission rules in Sandbox
+
+- **Ask works for plain commands** such as `git push origin main`. A Claude Code command chained
+  with `;` or `&&`, or started with environment variables, is checked by Claude Code's own rules
+  too, which can block it even after you allow it. AgentBus runs every command and tool call through
+  one rules list, by name; the vendor's own rules still apply on top.
+
+### How a copy is made
+
+- A Copy's folder is cloned copy-on-write where the disk supports it, so a big `node_modules`
+  costs nothing to copy: a clone on APFS, a reflink on xfs or btrfs. On ext4 a copy is a full copy.
+- **On Ubuntu 24.04 and later, AppArmor allows user namespaces only to a program with a profile**,
+  so the Copy wall needs one. Without it, Copy makes a full copy of the folder for each session,
+  the slow path, and `agentbus up` says so in one line with the command that lifts it. The install
+  script offers the profile when it installs into a folder only root can change:
+  `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`.
+  The profile is `packaging/apparmor/agentbus`, also in each release archive. The fallback is
+  `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which turns the rule off for every
+  program, so the profile is the better choice.

@@ -21,6 +21,8 @@ import (
 )
 
 // kept is one attempt's end as kept on disk: what finish needs to send it.
+// Attempt is the attempt as control started it, so what control decided at
+// the start (Attempt.OwnLogin: who recorded the turn's calls) goes with it.
 type kept struct {
 	Job     queue.Job            `json:"job"`
 	Attempt queue.Attempt        `json:"attempt"`

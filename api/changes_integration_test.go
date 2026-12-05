@@ -343,7 +343,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	srv.Start()
 	t.Cleanup(srv.Close)
 	const con = "con_aaaaaaaaaaaaaaaa"
-	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, 4, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Connector: con})
+	r, err = q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: con})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -450,6 +450,33 @@ func TestSessionChangesAnswers(t *testing.T) {
 		}
 		if _, err := q.Get(queue.DefaultTeam, preview.ID); !errors.Is(err, queue.ErrNotFound) {
 			t.Fatalf("the read preview's job: %v", err)
+		}
+	})
+	// A change of mode the folder side found reaches the page, old and new
+	// (#214), through the stored changes.previewed event.
+	t.Run("mode", func(t *testing.T) {
+		e, q, r, session, _, _ := changesQueue(t)
+		got := make(chan string, 1)
+		go func() {
+			_, out := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes", "")
+			got <- out
+		}()
+		p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "run.sh", Change: "modified", OldMode: "0644", NewMode: "0755"}}, Count: 1}
+		res, _ := json.Marshal(queue.Result{Preview: &p})
+		for deadline, done := time.Now().Add(5*time.Second), false; !done && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if js, _ := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview}, 1); len(js) == 1 {
+				endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
+				done = true
+			}
+		}
+		out := <-got
+		var c WorkspaceChangesPage
+		if json.Unmarshal([]byte(out), &c) != nil || len(c.Files) != 1 || c.Files[0].OldMode != "0644" || c.Files[0].NewMode != "0755" {
+			t.Fatalf("a mode change: %s", out)
+		}
+		_, again := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes?event="+c.Event, "")
+		if !strings.Contains(again, `"old_mode":"0644","new_mode":"0755"`) {
+			t.Fatalf("the stored preview lost the mode: %s", again)
 		}
 	})
 }

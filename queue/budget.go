@@ -2,13 +2,18 @@ package queue
 
 // The budget of a request tree. A turn belongs to one request tree, recorded
 // on its job when the job is made (treeOf, jobs.tree) and never changed. The
-// caps on work agents ask for, [limits] in the settings, are counted by turn
-// per tree from that record, never by session: a session may hold turns of
-// several trees (a person's own, and a turn an agent of another tree asked for
-// there), and only a tree's own turns count against it. They are checked in
-// one place, create (checkBudget), which every job goes through: work a turn
-// asks for, a reply delivered to it, a reply an on it registered delivers, a
-// turn continuing another session. So no path can make a job and skip them.
+// cap on work agents ask for, [limits] max_cost_usd_per_tree in the settings,
+// is counted by turn per tree from that record, never by session: a session
+// may hold turns of several trees (a person's own, and a turn an agent of
+// another tree asked for there), and only a tree's own turns count against
+// it. It is checked in one place, create (checkBudget), which every job goes
+// through: work a turn asks for, a reply delivered to it, a reply an on it
+// registered delivers, a turn continuing another session. So no path can make
+// a job and skip it.
+//
+// The three count caps (depth, turns per turn, turns per tree) retired in
+// 0.6.11 (his call, 2026-12-03): from 11-23 to 12-01 every refusal they gave
+// blocked real work and none stopped a loop.
 //
 // Prior art, for the shape: LiteLLM records each request's spend against the
 // entities it belongs to and checks every budget in one door (common_checks,
@@ -27,19 +32,10 @@ import (
 )
 
 // Limits are the caps on asked work: [limits] as the asking turn's rules say,
-// the rules it took at its start, read by the API, which passes them here. A
-// negative value is never sent; 0 refuses all asked work of that kind, but for
-// MaxCostUSD, where 0 is off.
+// the rules it took at its start, read by the API, which passes them here. An
+// on's limits column written before 0.6.11 also holds max_depth, max_per_turn
+// and max_per_tree: they are read past, so they bind nothing.
 type Limits struct {
-	// MaxDepth: work may be asked for at most this many levels below the
-	// person's turn.
-	MaxDepth int `json:"max_depth"`
-	// MaxPerTurn: jobs one turn may ask for. The ons it registers are not
-	// counted: they deliver results, they are not work.
-	MaxPerTurn int `json:"max_per_turn"`
-	// MaxPerTree: jobs a whole request tree may ask for, over every level:
-	// everything that started from one person's session.
-	MaxPerTree int `json:"max_per_tree"`
 	// MaxCostUSD: what the turns of one request tree may cost in all before
 	// it gets no more turns. 0 is off.
 	MaxCostUSD float64 `json:"max_cost_usd,omitempty"`
@@ -78,10 +74,8 @@ func treeOf(kind string, links Links, session string) string {
 }
 
 // checkBudget refuses a new job of tree that would pass a cap of budget. nil
-// budget is work no cap binds. Asked work (links name the asking turn) is held
-// to the depth cap and counted under the per-turn and per-tree caps; every job
-// a cap binds, asked or delivered, is held to the cost cap. It runs in the
-// job's own transaction, so requests at once cannot all pass the job caps.
+// budget is work no cap binds. Every job a cap binds, asked or delivered, is
+// held to the cost cap. It runs in the job's own transaction.
 func (q *Queue) checkBudget(tx *sql.Tx, team, tree string, links Links, budget *Limits) error {
 	if budget == nil {
 		return nil
@@ -89,16 +83,8 @@ func (q *Queue) checkBudget(tx *sql.Tx, team, tree string, links Links, budget *
 	if tree == "" {
 		return ErrBadState // a cap binds only a turn, and every turn has a tree
 	}
-	if c := links.Chain; c != nil && c.By != "" {
-		if c.Depth < 1 {
-			return ErrBadState
-		}
-		if c.Depth > budget.MaxDepth {
-			return &LimitError{fmt.Sprintf("work may be asked for at most %d levels below the person's turn, and this would be level %d (Depth in Settings, Limits)", budget.MaxDepth, c.Depth)}
-		}
-		if err := countAsked(tx, team, *c, *budget); err != nil {
-			return err
-		}
+	if c := links.Chain; c != nil && c.By != "" && c.Depth < 1 {
+		return ErrBadState // asked work is at least one level below the person's turn
 	}
 	return q.checkCost(tx, team, tree, budget.MaxCostUSD)
 }
@@ -135,31 +121,6 @@ func (q *Queue) checkCost(tx *sql.Tx, team, tree string, max float64) error {
 	}
 	if cost >= max {
 		return &LimitError{fmt.Sprintf("work started from one session may cost at most $%.2f in all, and it has cost $%.2f (Cost per request tree in Settings, Limits)", max, cost)}
-	}
-	return nil
-}
-
-// countAsked refuses one more asked job by c.By when the per-turn or per-tree
-// cap is reached. Asked jobs are the turns and commands a turn asks for, and
-// the turns its ons deliver, which deliverResult makes as asked by the on's
-// maker. Until 0.6.8 registering an on counted instead (found 2026-11-25).
-func countAsked(tx *sql.Tx, team string, c Chain, lim Limits) error {
-	// Who asked is stored once: a job's chain names the asking turn (by). The
-	// tree is each job's own record (jobs.tree). Registering an on is not
-	// counted (0.6.8, framework TODO 2026-11-27); each turn it delivers is,
-	// as a turn its maker asked for (deliverResult, his rule 2026-11-28).
-	var n int
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ?1 AND json_extract(links, '$.chain.by') = ?2`, team, c.By).Scan(&n); err != nil {
-		return fmt.Errorf("queue: count asked: %w", err)
-	}
-	if n >= lim.MaxPerTurn {
-		return &LimitError{fmt.Sprintf("one turn may ask for at most %s, and this turn has asked for %d (Turns per request in Settings, Limits)", turnsOrReviews(lim.MaxPerTurn), n)}
-	}
-	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ?1 AND tree = ?2 AND json_extract(links, '$.chain.by') IS NOT NULL`, team, c.Root).Scan(&n); err != nil {
-		return fmt.Errorf("queue: count asked: %w", err)
-	}
-	if n >= lim.MaxPerTree {
-		return &LimitError{fmt.Sprintf("work started from one session may ask for at most %s in all, and %d have been asked for (Turns per request tree in Settings, Limits)", turnsOrReviews(lim.MaxPerTree), n)}
 	}
 	return nil
 }

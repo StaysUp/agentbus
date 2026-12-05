@@ -71,7 +71,7 @@ var removingMu sync.Mutex
 // record. What is left once both are moved is removed as far as it can be,
 // and the rest waits for SweepRemoved. With nothing on disk it makes nothing.
 func retire(s *Space) error {
-	if !exists(s.state()) && !exists(s.Root) {
+	if !exists(s.state()) && !exists(s.Root) && !exists(CacheDir(s)) {
 		return nil
 	}
 	aside, err := newAside(s)
@@ -101,6 +101,12 @@ func retire(s *Space) error {
 				return err
 			}
 		}
+		doneAside(s.Workdir, aside)
+		return err
+	}
+	// Last, its own cache, which sits beside the copies (CacheDir). One left
+	// in place is moved by the next close, which finds it.
+	if err := moveAside(CacheDir(s), aside, "cache"); err != nil {
 		doneAside(s.Workdir, aside)
 		return err
 	}
