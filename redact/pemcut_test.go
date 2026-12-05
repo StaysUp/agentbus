@@ -2,15 +2,10 @@ package redact
 
 import "testing"
 
-// Wherever a bound cuts a text that holds a private key, at its start (a
-// tail of stderr) or at its end (an error's bound), nothing of the key is
-// left: what remains is the text around the key and one Marker. This holds
-// the rule stated in SECURITY.md, that a key cut before its END is hidden to
-// the end of the text and one whose BEGIN was cut from the start, for every
-// cut, not only the listed cases. The two keys hold every body shape earlier
-// reviews found leaking (#229): armor headers with and without a value, a
-// Comment with punctuation, lines ending in white space, an error line
-// inside the body, short lines, JSON escapes with \/ and \\n.
+/// A private key is hidden wherever a bound cuts the text, at its start (a
+// stderr tail) or its end (an error's bound): only the text around it and
+// one Marker are left, and a second pass changes nothing. The keys hold the
+// body shapes the reviews of #229 found leaking.
 func TestPrivateKeyHiddenWhereverCut(t *testing.T) {
 	for _, c := range []struct{ before, begin, body, end, after string }{
 		{"gpg: cannot import: ", "-----BEGIN PGP PRIVATE KEY BLOCK-----",
