@@ -109,7 +109,7 @@ func (s *Store) TurnContextTokens(session, turn string) (TurnContextTokens, erro
 		out.CacheRead += r
 		out.Fresh += i + w
 		out.Output += o
-		if p > out.Peak {
+		if out.Exchange == "" || p > out.Peak {
 			out.Peak, out.Exchange = p, ex
 		}
 	}

@@ -193,3 +193,30 @@ func TestContextTokensOverrideSummedUsage(t *testing.T) {
 		}
 	}
 }
+
+// TestTurnContextTokensZeroContextExchange: a turn whose only call reported no
+// context (an on-demand compaction) still retains its exchange, and a later,
+// larger call replaces it.
+func TestTurnContextTokensZeroContextExchange(t *testing.T) {
+	s := newStore(t)
+	z := respondedIn("s", "t", event.Usage{OutputTokens: 7})
+	z.Exchange = "x-zero"
+	mustAppend(t, s, z)
+	got, err := s.TurnContextTokens("s", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Exchange != "x-zero" || got.Peak != 0 {
+		t.Errorf("exchange = %q peak = %d, want x-zero 0", got.Exchange, got.Peak)
+	}
+	big := respondedIn("s", "t", event.Usage{InputTokens: 40, OutputTokens: 1})
+	big.Exchange = "x-big"
+	mustAppend(t, s, big)
+	got, err = s.TurnContextTokens("s", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Exchange != "x-big" || got.Peak != 40 {
+		t.Errorf("exchange = %q peak = %d, want x-big 40", got.Exchange, got.Peak)
+	}
+}
