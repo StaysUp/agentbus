@@ -432,6 +432,7 @@ func TestProbeShellSyntaxWithoutSpaces(t *testing.T) {
 		{"sed 's/a/b/' file.txt", Allow},
 		{"FOO='$X' frobnicate", Allow},
 		{"git -c core.pager=less log", Allow},
+		{"git -c alias.x='!echo /tmp/rm' x", Allow},
 	} {
 		if dec, _ := classify(r, tc.line); dec != tc.want {
 			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)

@@ -365,10 +365,7 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 			}
 			continue
 		}
-		if !w.probeText(v.text, depth) {
-			return opaque, false
-		}
-		if s := strings.TrimPrefix(v.text, "!"); s != "" && !w.call(nil, []word{{text: s}}, nil, depth+1, true, nil) {
+		if !w.probeText(v.text, depth, true) {
 			return opaque, false
 		}
 	}
@@ -383,7 +380,7 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		if data[k] || x.kind != exactWord {
 			continue
 		}
-		if !w.probeText(x.text, depth) {
+		if !w.probeText(x.text, depth, false) {
 			return opaque, false
 		}
 		if !w.call(nil, words[k:], nil, depth+1, true, words) {
@@ -394,12 +391,16 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 }
 
 // probeText decides the commands of s, an argument or a value a program may
-// hand to a shell, as probes. A plain word with no shell syntax is a command
-// name only, which the runs of words and values already cover; a text the
-// parser cannot read is no shell line, so no shell would run it.
-func (w *walker) probeText(s string, depth int) bool {
+// hand to a shell, as probes. When singleWord is false, a plain word with no
+// shell syntax is skipped because the runs of words already cover it; setting
+// values are not in those runs, so they probe a plain word as a command name.
+// A text the parser cannot read is no shell line, so no shell would run it.
+func (w *walker) probeText(s string, depth int, singleWord bool) bool {
 	s = strings.TrimPrefix(s, "!") // a git alias's shell line
 	if !strings.ContainsAny(s, " \t\n;&|<>(){}`'\"\\") && !strings.Contains(s, "$IFS") {
+		if singleWord && s != "" {
+			return w.call(nil, []word{{text: s}}, nil, depth+1, true, nil)
+		}
 		return true
 	}
 	f, err := parse(s)
