@@ -25,7 +25,7 @@ import (
 // command and its folder as one JSON line to AGENTBUS_FAKE_WALL_LOG when that
 // is set, and runs the command in its place. It holds no wall around a turn.
 // It holds the probe's: the folders the probe's settings deny, beside the
-// probe's own folder in its temp folder, are read-only while its command
+// probe's own folder in its temp folder, are moved aside while its command
 // runs, so a runner's probe passes as it does on a machine srt can wall.
 const fakeWallEnv = "AGENTBUS_FAKE_WALL"
 
@@ -151,7 +151,11 @@ func fakeNode() {
 	var held []string
 	for _, d := range s.Filesystem.DenyWrite {
 		if filepath.Dir(d) == filepath.Dir(wd) && inProbe(wd) {
-			if os.Chmod(d, 0o500) == nil {
+			// A held name left by a killed run makes the rename fail, and
+			// the folder then stays in place, so the probe reads a leak.
+			// The probe's folders are per-run temp folders, so a stale
+			// held name should not occur in practice.
+			if os.Rename(d, d+".held") == nil {
 				held = append(held, d)
 			}
 		}
@@ -187,7 +191,7 @@ func fakeNode() {
 		os.RemoveAll(tools)
 	}
 	for _, d := range held {
-		os.Chmod(d, 0o700)
+		os.Rename(d+".held", d)
 	}
 	if err != nil {
 		os.Exit(1)
