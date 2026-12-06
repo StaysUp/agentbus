@@ -362,6 +362,12 @@ type Usage struct {
 	OutputTokens     int `json:"output_tokens"`
 	CacheReadTokens  int `json:"cache_read_tokens"`
 	CacheWriteTokens int `json:"cache_write_tokens"`
+	// ContextTokens is the size of the prompt the call ended with: input plus
+	// cache reads and writes of the final pass. It differs from the sum of the
+	// token fields when one call spans several passes, as with server-side
+	// compaction, where the counts above are summed for billing. Nil means the
+	// counts above are the prompt. Zero means the call ended with no prompt.
+	ContextTokens *int `json:"context_tokens,omitempty" doc:"The size of the prompt the call ended with (input plus cache reads and writes of the final pass), when it differs from the summed token counts, as with server-side compaction. Zero means the call ended with no prompt. Absent when the token counts are the prompt."`
 	// CacheWrite5mTokens and CacheWrite1hTokens split CacheWriteTokens by
 	// cache lifetime, when the vendor said which. Each lifetime has its own
 	// price. When they do not add up to CacheWriteTokens, the rest has an
@@ -391,10 +397,12 @@ type Usage struct {
 	// CostUSD is what the vendor says it charged for the call, in US
 	// dollars: OpenRouter's usage.cost. Nil when it said nothing.
 	CostUSD *float64 `json:"cost_usd,omitempty" doc:"What the vendor says it charged for the call, in US dollars, such as OpenRouter's usage.cost. Absent when it said nothing; then the cost comes from the price table."`
-	// CostPartial means CostUSD leaves out part of the charge: an OpenRouter
-	// call on the person's own provider key (BYOK) whose reply gave
-	// OpenRouter's fee but not the provider's charge.
-	CostPartial bool `json:"cost_partial,omitempty" doc:"cost_usd leaves out part of the charge, such as the provider's charge on an OpenRouter call with your own key (BYOK) that OpenRouter did not report. The call's cost is then incomplete."`
+	// CostPartial means the usage or CostUSD leaves out part of the charge:
+	// an OpenRouter call on the person's own provider key (BYOK) whose reply
+	// gave OpenRouter's fee but not the provider's charge, or a reply whose
+	// usage carries a pass this adapter does not know how to count (such as
+	// an unknown compaction iteration type).
+	CostPartial bool `json:"cost_partial,omitempty" doc:"The usage or cost_usd leaves out part of the charge, such as the provider's charge on an OpenRouter call with your own key (BYOK) that OpenRouter did not report, or a usage pass the adapter could not count. The call's cost is then incomplete."`
 }
 
 // WorkspaceFolderEntry is one folder of a workspace with several, on its
