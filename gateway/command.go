@@ -368,6 +368,9 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		if !w.probeText(v.text, depth) {
 			return opaque, false
 		}
+		if s := strings.TrimPrefix(v.text, "!"); s != "" && !w.call(nil, []word{{text: s}}, nil, depth+1, true, nil) {
+			return opaque, false
+		}
 	}
 	if isTail(words, covered) {
 		return opaque, true // its runs of words are probed already
@@ -391,12 +394,12 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 }
 
 // probeText decides the commands of s, an argument or a value a program may
-// hand to a shell, as probes. A text that is one word is a command name
-// only, which the runs of words already cover; a text the parser cannot read
-// is no shell line, so no shell would run it.
+// hand to a shell, as probes. A plain word with no shell syntax is a command
+// name only, which the runs of words and values already cover; a text the
+// parser cannot read is no shell line, so no shell would run it.
 func (w *walker) probeText(s string, depth int) bool {
 	s = strings.TrimPrefix(s, "!") // a git alias's shell line
-	if !strings.ContainsAny(s, " \t\n;&|") {
+	if !strings.ContainsAny(s, " \t\n;&|<>(){}`'\"\\") && !strings.Contains(s, "$IFS") {
 		return true
 	}
 	f, err := parse(s)
@@ -726,7 +729,7 @@ func shellScript(words []word) (script string, found, known bool) {
 		}
 		f := w.text
 		switch {
-		case f == "--":
+		case f == "--" || f == "-":
 			if seenC && i+1 < len(words) {
 				if words[i+1].kind != exactWord {
 					return "", false, false
