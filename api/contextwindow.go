@@ -21,7 +21,7 @@ type ContextWindow struct {
 	Harness      string `json:"harness" doc:"The harness that ran the turn, such as claude, codex or opencode. The compaction point is per harness. Empty when no run started the turn."`
 	WindowTokens int    `json:"window_tokens" doc:"The model's context window in tokens, the whole prompt it can hold: an assumed default, not a confirmed figure. Current Claude models and Gemini are 1M; Haiku 4.5 and older Claude, and anything unrecognised, take the 200k fallback (Claude API model table, cached 2026-11-03)."`
 	WindowKnown  bool   `json:"window_known" doc:"Whether window_tokens is confirmed from the harness's own report rather than an assumed default. Always false until 0.7, when a harness reports its own window; until then every window here is an assumed default and the view says so. Never claims certainty AgentBus does not have."`
-	UsedTokens   int    `json:"used_tokens" doc:"How much of the window the prompt used: input + cache_read + cache_write, the vendor's own count. Same as context_tokens."`
+	UsedTokens   int    `json:"used_tokens" doc:"How much of the window the effective prompt used, including input and cache tokens. Same as context_tokens."`
 	PercentFull  int    `json:"percent_full" doc:"used_tokens as a percent of window_tokens, rounded. The number a person watches: how full the context is."`
 	// Compaction, when the harness has a point.
 	CompactionPoint     float64 `json:"compaction_point,omitempty" doc:"The share of the window (0 to 1) at which this harness compacts. Absent when the harness has no known point."`

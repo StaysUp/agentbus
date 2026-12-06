@@ -2,10 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/event"
 )
 
@@ -42,6 +45,71 @@ func call(t *testing.T, e *env, session, turn, exchange, model string, u event.U
 
 func piece(kind, label, text string) body.Piece {
 	return body.Piece{Kind: kind, Label: label, JSON: json.RawMessage(text)}
+}
+
+func TestCompactionContextAndBilling(t *testing.T) {
+	const model = "claude-opus-5-5"
+	const streamed = "event: message_start\n" +
+		`data: {"type":"message_start","message":{"model":"claude-opus-5-5","usage":{"input_tokens":23000,"output_tokens":1,"service_tier":"standard"}}}` + "\n\n" +
+		"event: message_delta\n" +
+		`data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":23000,"output_tokens":1000,"iterations":[{"type":"compaction","input_tokens":180000,"output_tokens":3500},{"type":"message","input_tokens":23000,"output_tokens":1000}]}}` + "\n\n" +
+		"event: message_stop\n" + `data: {"type":"message_stop"}` + "\n\n"
+	const onDemand = `{"model":"claude-opus-5-5","content":[{"type":"compaction","content":"Summary"}],"stop_reason":"compaction","usage":{"input_tokens":0,"output_tokens":0,"service_tier":"standard","iterations":[{"type":"compaction","input_tokens":180000,"output_tokens":3500}]}}`
+	for _, tc := range []struct {
+		name, contentType, reply string
+		billed                   float64
+		context                  int
+	}{
+		{"streamed", "text/event-stream", streamed, 0.902, 23000},
+		{"on-demand", "application/json", onDemand, 0.79, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			evs, err := (anthropic.Adapter{}).ResponseEvents(200, tc.contentType, []byte(tc.reply))
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply := evs[0]
+			reply.Vendor = "anthropic"
+			price := cost.Default().Event(reply)
+			if !price.Complete || math.Abs(price.USD-tc.billed) > 1e-9 {
+				t.Errorf("cost = $%.3f, complete = %v, want $%.3f and complete", price.USD, price.Complete, tc.billed)
+			}
+			call(t, e, "s1", "t1", "x1", model, *reply.Usage,
+				piece(body.System, "", `{"type":"text","text":"test"}`))
+
+			resp, raw := do(t, e.req(t, "GET", "/api/v0/turns/t1/context", nil))
+			if resp.StatusCode != 200 {
+				t.Fatalf("turn context: %d %s", resp.StatusCode, raw)
+			}
+			var turn TurnContext
+			if err := json.Unmarshal([]byte(raw), &turn); err != nil {
+				t.Fatal(err)
+			}
+			if turn.ContextTokens != tc.context {
+				t.Errorf("turn context = %d tokens, want %d", turn.ContextTokens, tc.context)
+			}
+			if tc.context == 0 {
+				if turn.Window != nil {
+					t.Errorf("window = %+v, want no reported prompt", turn.Window)
+				}
+			} else if turn.Window == nil || turn.Window.UsedTokens != tc.context || turn.Window.PercentFull != 2 {
+				t.Errorf("window = %+v, want %d tokens (2%%)", turn.Window, tc.context)
+			}
+
+			resp, raw = do(t, e.req(t, "GET", "/api/v0/sessions/s1/context", nil))
+			if resp.StatusCode != 200 {
+				t.Fatalf("session context: %d %s", resp.StatusCode, raw)
+			}
+			var session SessionContext
+			if err := json.Unmarshal([]byte(raw), &session); err != nil {
+				t.Fatal(err)
+			}
+			if session.PeakContextTokens != tc.context || len(session.Growth) != 1 || session.Growth[0].ContextTokens != tc.context {
+				t.Errorf("session peak = %d, growth = %+v, want context %d", session.PeakContextTokens, session.Growth, tc.context)
+			}
+		})
+	}
 }
 
 // TestTurnContextRoute: the turn's context size is its biggest call, the cache
