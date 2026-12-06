@@ -243,6 +243,23 @@ func (u *usage) totals() (in, out, cacheRead, cacheWrite, write5m, write1h int, 
 	return in, out, cacheRead, cacheWrite, write5m, write1h, unknownIter
 }
 
+// contextTokens is the effective prompt of the call: input plus cache reads
+// and writes of the final message pass. Nil when there are no iterations, so
+// readers fall back to the top-level counts. Without a message pass (on-demand
+// compaction that produced no reply) it is zero, not the pre-compaction history.
+func (u *usage) contextTokens() *int {
+	if len(u.Iterations) == 0 {
+		return nil
+	}
+	n := 0
+	for _, it := range u.Iterations {
+		if it.Type == "message" {
+			n = it.InputTokens + it.CacheReadInputTokens + it.CacheCreationInputTokens
+		}
+	}
+	return &n
+}
+
 type reply struct {
 	Model      string          `json:"model"`
 	Role       json.RawMessage `json:"role"` // read only to report an unknown role, so kept raw
@@ -632,6 +649,7 @@ func fromReply(r reply, status int, problem string) []event.Event {
 			OutputTokens:       out,
 			CacheReadTokens:    cacheRead,
 			CacheWriteTokens:   cacheWrite,
+			ContextTokens:      u.contextTokens(),
 			CacheWrite5mTokens: write5m,
 			CacheWrite1hTokens: write1h,
 			OutputIncomplete:   u.outputIncomplete,

@@ -32,6 +32,48 @@ func TestCompactionIterationIsCounted(t *testing.T) {
 	if !r.Complete || math.Abs(r.USD-billed) > 1e-9 {
 		t.Errorf("cost = $%.4f complete=%v missing=%v, want $%.4f complete=true", r.USD, r.Complete, r.Missing, billed)
 	}
+	// No message pass: the call ended with no prompt, not the 180,000 it read.
+	wantContext(t, e.Usage, 0)
+}
+
+func wantContext(t *testing.T, u *event.Usage, want int) {
+	t.Helper()
+	if u.ContextTokens == nil || *u.ContextTokens != want {
+		t.Errorf("context_tokens = %v, want %d", u.ContextTokens, want)
+	}
+}
+
+// Threshold compaction without streaming: billing sums the passes, context is
+// the final message pass.
+func TestCompactionThresholdContextIsFinalMessage(t *testing.T) {
+	body := `{"id":"msg_02","type":"message","role":"assistant","model":"claude-opus-5-5",` +
+		`"content":[{"type":"text","text":"done"}],"stop_reason":"end_turn",` +
+		`"usage":{"input_tokens":23000,"output_tokens":1000,` +
+		`"iterations":[{"type":"compaction","input_tokens":180000,"output_tokens":3500},` +
+		`{"type":"message","input_tokens":3000,"cache_read_input_tokens":15000,"cache_creation_input_tokens":5000,"output_tokens":1000}]}}`
+	evs, err := Adapter{}.ResponseEvents(200, "application/json", []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := evs[0].Usage
+	if u.InputTokens != 183000 || u.CacheReadTokens != 15000 || u.CacheWriteTokens != 5000 || u.OutputTokens != 4500 {
+		t.Errorf("usage = %+v, want summed 183000/15000/5000/4500", u)
+	}
+	wantContext(t, u, 23000)
+}
+
+// An ordinary reply has no iterations: context_tokens stays nil.
+func TestNoIterationsLeavesContextNil(t *testing.T) {
+	body := `{"id":"m","type":"message","role":"assistant","model":"claude-opus-5-5",` +
+		`"content":[{"type":"text","text":"hi"}],"stop_reason":"end_turn",` +
+		`"usage":{"input_tokens":10,"output_tokens":2}}`
+	evs, err := Adapter{}.ResponseEvents(200, "application/json", []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evs[0].Usage.ContextTokens != nil {
+		t.Errorf("context_tokens = %d, want nil", *evs[0].Usage.ContextTokens)
+	}
 }
 
 // Threshold compaction (compact_20260112) in a stream: the top-level counts
@@ -63,6 +105,7 @@ func TestStreamedCompactionIterationIsCounted(t *testing.T) {
 	if !r.Complete || math.Abs(r.USD-billed) > 1e-9 {
 		t.Errorf("cost = $%.4f complete=%v missing=%v, want $%.4f complete=true", r.USD, r.Complete, r.Missing, billed)
 	}
+	wantContext(t, e.Usage, 23000)
 }
 
 func TestIterationsCacheTokensAndNoDoubleCount(t *testing.T) {
