@@ -39,6 +39,10 @@ func TestMain(m *testing.M) {
 	if os.Getenv("AGENTBUS_FAKE_AGENT") == "1" {
 		fakeAgent()
 	}
+	// The fakes act as agy on a Gemini API key whenever GEMINI_API_KEY is
+	// set, so a key in the shell that runs the tests would reach every fake
+	// turn, claude's and codex's too. A test that wants a key sets its own.
+	os.Unsetenv("GEMINI_API_KEY")
 	os.Exit(m.Run())
 }
 
