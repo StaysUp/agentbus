@@ -84,7 +84,7 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 				KeyEnv  string `json:"key_env"`
 			}
 			json.Unmarshal([]byte(raw), &ag)
-			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ag.ID, ag.Access, ag.KeyEnv
+			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ids.AgentID(ag.ID), ag.Access, ag.KeyEnv
 			if sp.Model == "" {
 				sp.Model = ag.Model
 			}
@@ -170,7 +170,7 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	folder := t.TempDir()
-	t.Setenv("AGENTBUS_FAKE_MARK", filepath.Join(folder, "made.txt"))
+	t.Setenv("ABTEST_FAKE_MARK", filepath.Join(folder, "made.txt"))
 
 	code, j := startTurn(t, svc, tok, map[string]any{"idempotency_key": "one", "isolate": false,
 		"agent": "claude", "folder": folder, "prompt": "hello", "model": "haiku"})
@@ -197,7 +197,11 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 	}
 	var kinds []string
 	for _, e := range runEvents(t, svc.store, res.Session) {
-		kinds = append(kinds, e.Kind)
+		// The session's status is recorded after the queue commits it, in its
+		// own order beside the turn's events, so it may come after run.ended.
+		if e.Kind != "session.status_changed" {
+			kinds = append(kinds, e.Kind)
+		}
 	}
 	if len(kinds) < 4 || kinds[len(kinds)-1] != "run.ended" {
 		t.Fatalf("record of the job's session: %v", kinds)
@@ -224,7 +228,7 @@ func TestServerAndRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
@@ -243,7 +247,7 @@ func TestServerAndRunner(t *testing.T) {
 	tok := readToken(t, serverHome)
 	folder := t.TempDir()
 	// Relative: the fake agent writes it in its own folder, the session's copy.
-	t.Setenv("AGENTBUS_FAKE_MARK", "made.txt")
+	t.Setenv("ABTEST_FAKE_MARK", "made.txt")
 
 	// The server has no folders of its own, and no connector is connected
 	// yet to check a path: creating the workspace is refused. The runner owns

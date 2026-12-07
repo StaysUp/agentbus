@@ -99,7 +99,7 @@ func FailedOf(j queue.Job, refused string) (e event.Event, ok bool) {
 	}
 	f := &event.Failed{Action: action, Error: failedWhy(j, refused)}
 	if b := j.Links.ApplyBy; b != nil {
-		f.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		f.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	ws := queue.CopyKey(j.Spec.Workspace, j.Session)
 	return event.Event{ID: OutcomeID(j), Kind: event.WorkspaceFailed, Time: endedAt(j), Workspace: string(ws),
@@ -163,7 +163,7 @@ func DiscardedOf(j queue.Job) *event.Discarded {
 		d.ResetTo = "base"
 	}
 	if b := j.Links.ApplyBy; b != nil {
-		d.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		d.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	return d
 }
@@ -175,7 +175,7 @@ func DiscardedOf(j queue.Job) *event.Discarded {
 func UpdatedOf(j queue.Job, res queue.Result) *event.Updated {
 	u := &event.Updated{}
 	if b := j.Links.ApplyBy; b != nil {
-		u.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		u.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	if res.Update.Clean() {
 		u.Result = "updated"
@@ -253,7 +253,7 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			ws := queue.CopyKey(j.Spec.Workspace, j.Session)
 			up := &event.Updated{Result: "updated", From: u.From, To: u.To, FoldedTurns: u.Folded,
 				TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
-				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn}}
+				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn, Agent: j.Spec.AgentID}}
 			if len(u.Unresolved) > 0 {
 				up.Result, up.Unresolved, up.Left = "merged", u.Unresolved, u.Left
 			}
@@ -459,7 +459,7 @@ func endedAt(j queue.Job) time.Time {
 func AppliedOf(j queue.Job, res queue.Result) *event.Applied {
 	a := &event.Applied{Turns: j.Links.AppliesTurns, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo, Against: j.Spec.Against}
 	if b := j.Links.ApplyBy; b != nil {
-		a.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		a.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	if len(a.Turns) == 0 {
 		a.Turns = []string{j.Links.AppliesTurn}

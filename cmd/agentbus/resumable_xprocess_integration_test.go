@@ -42,7 +42,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil || ag.ID == "" {
 		t.Fatalf("create the opencode agent: %d %s", code, raw)
 	}
-	x.setAgentEnv("AGENTBUS_FAKE_OPENCODE_BODY=" + freshOpencodeBody("@PROMPT@"))
+	x.setAgentEnv("ABTEST_FAKE_OPENCODE_BODY=" + freshOpencodeBody("@PROMPT@"))
 	x.addRunner("far", folder)
 	x.waitFolders(1)
 	var f xFolder

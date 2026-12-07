@@ -34,9 +34,6 @@ allow = ["*", "tool:*"]
 ask = []
 forbid = []
 
-# isolation: how a copy is made: "auto", "overlay", "copy" or "git".
-isolation = "auto"
-
 home_files = []
 
 [limits]
@@ -62,18 +59,6 @@ put_away_after_minutes = 30  # minutes a settled copy stays quiet before it is p
 var defaultAllow = []string{"*", "tool:*"}
 var defaultForbid = []string{}
 
-// Isolation values: how a runner makes a session's copy.
-const (
-	IsolationAuto    = "auto"
-	IsolationOverlay = "overlay"
-	IsolationCopy    = "copy"
-	IsolationGit     = "git"
-	// IsolationNone is retired: whether a turn runs in a copy is the
-	// session's mode, not this key. A stored "none" reads as auto
-	// (readRetiredValues); a new one is refused (Check).
-	IsolationNone = "none"
-)
-
 // The defaults, as the starter file writes them.
 const (
 	// DefaultHistoryBudget is AgentBus's own history budget: half of the
@@ -92,9 +77,8 @@ const (
 // default, and a list is empty, never null.
 type Policy struct {
 	Allow      []string   `toml:"allow" json:"allow" doc:"Commands and tools agents may run without asking, for claude and codex alike: a command or tool:<name>. Absent in a PUT: default allow rules. The agent's own subagents are off in every mode whatever the lists say: a tool:subagent rule is kept and changes nothing."`
-	Ask        []string   `toml:"ask" json:"ask" doc:"Commands and tools that wait for a person before an agent runs them, for claude and codex alike. The gateway holds a matching call and records it for a person; an \"always\" moves the entry to allow and continues the session so the agent can run it, \"once\" lets it run that continuation turn only, a refusal records the decision. Forbid wins over ask; ask wins over allow."`
-	Forbid     []string   `toml:"forbid" json:"forbid" doc:"Commands and tools agents may never run. The gateway refuses them."`
-	Isolation  string     `toml:"isolation" json:"isolation,omitempty" doc:"How a runner makes a session's copy, for a session that runs in one: auto (copy on macOS; overlay on Linux where the runner can mount one, else copy), overlay, copy (a copy of its folder as it is now) or git (a git worktree with the folder's uncommitted edits, in a repo). Whether a session runs in a copy is its own mode, not this key. On ext4, copy and the overlay's snapshot copy every byte: use xfs, btrfs or git for a big folder. none is retired: a stored none reads as auto, and a new one is refused. Absent in a PUT: auto."`
+	Ask        []string   `toml:"ask" json:"ask" doc:"Commands and tools that wait for a person before an agent runs them, for claude and codex alike. The gateway holds a matching call and records it for a person. \"once\" lets the held call run; \"always\" also adds an allow entry for what was approved (tool:<name> for a tool) and takes the same entry out of ask, never a wildcard such as * or tool:*, and never a bare name for a tool, since it also names a shell command; a refusal records the decision. Forbid wins over ask; ask wins over allow, except that a named allow entry wins over a wildcard ask (* or tool:*), and a tool:<name> allow wins over a bare-name ask, which still holds the shell command. A guard against mistakes, not a security boundary: a program that runs other code can get past it."`
+	Forbid     []string   `toml:"forbid" json:"forbid" doc:"Commands and tools agents may never run. The gateway refuses a call it reads as one. A guard against mistakes, not a security boundary: a program that runs other code (an interpreter with inline code, a shell reading a file, an option that names a command) can get past it. The wall and Apply are the boundary."`
 	HomeFiles  []string   `toml:"home_files" json:"home_files" doc:"Files or folders under the home folder, each starting with ~/, copied into each session's own home at the same place at the start of each turn, such as ~/.aws/config."`
 	Limits     Limits     `toml:"limits" json:"limits" doc:"The limits on work agents ask for."`
 	AgentAPI   AgentAPI   `toml:"agent_api" json:"agent_api" doc:"What a turn's own token may call."`
@@ -176,10 +160,6 @@ func (p *Policy) fill() {
 	if p.HomeFiles == nil {
 		p.HomeFiles = []string{}
 	}
-	p.readRetiredValues()
-	if p.Isolation == "" {
-		p.Isolation = IsolationAuto
-	}
 	setInt := func(v **int, d int) {
 		if *v == nil {
 			*v = &d
@@ -200,29 +180,10 @@ func (p *Policy) fill() {
 	}
 }
 
-// readRetiredValues reads a retired value of a key that stays as the value
-// that holds now: the one place a stored policy's old values are read. A
-// stored isolation "none" reads as auto, since whether a turn runs in a
-// copy is the session's mode (his rule, 2026-11-21). Every read of a stored
-// policy goes through fill, which calls this; a new "none" is refused by
-// Check, which a write runs before fill.
-func (p *Policy) readRetiredValues() {
-	if p.Isolation == IsolationNone {
-		p.Isolation = IsolationAuto
-	}
-}
-
 // Check refuses a value outside its range, in words that name the key. It
 // checks the folders' shape only: whether each exists is for the machine
 // that runs the turn (Resolve).
 func (p *Policy) Check() error {
-	switch p.Isolation {
-	case "", IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit:
-	case IsolationNone:
-		return fmt.Errorf("isolation %q is retired: whether a session runs in a copy is its own mode; isolation must be %q, %q, %q or %q", IsolationNone, IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit)
-	default:
-		return fmt.Errorf("isolation must be %q, %q, %q or %q", IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit)
-	}
 	if b := p.Context.HistoryBudget; b != nil && (*b != *b || *b <= 0 || *b > 1) {
 		return errors.New("[context] history_budget must be above 0 and at most 1 (a share of the window, such as 0.4)")
 	}
@@ -295,10 +256,8 @@ func parsePolicy(b []byte) (Policy, error) {
 		return false
 	})
 	if len(extra) > 0 {
-		return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, isolation, home_files, [limits], [agent_api], [context] and [workspaces]", strconv.Quote(extra[0].String()))
+		return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, home_files, [limits], [agent_api], [context] and [workspaces]", strconv.Quote(extra[0].String()))
 	}
-	// A file is stored settings: its retired values read as what holds now.
-	p.readRetiredValues()
 	if err := p.Check(); err != nil {
 		return Policy{}, err
 	}
@@ -307,7 +266,7 @@ func parsePolicy(b []byte) (Policy, error) {
 
 // wrongTypeTOML is a permissions.toml's error for a value of the wrong type.
 const wrongTypeTOML = "a value has the wrong type: allow, ask, forbid and home_files are lists of strings, such as [\"go test\"]; " +
-	"isolation is a string; the [limits] are numbers; the [agent_api] switches are true or false"
+	"the [limits] are numbers; the [agent_api] switches are true or false"
 
 // over is p, read with the keys it leaves out unset, on top of base: each key
 // p leaves out takes base's value, and the result is filled.
@@ -425,11 +384,11 @@ func DecodePolicyChange(b []byte) (Policy, error) {
 		switch {
 		case errors.As(err, &te) && te.Field != "":
 			return Policy{}, fmt.Errorf("%s has the wrong type: allow, ask, forbid and home_files are lists of strings; "+
-				"isolation is a string; the limits and history_budget are numbers", te.Field)
+				"the limits and history_budget are numbers", te.Field)
 		case errors.As(err, &se):
 			return Policy{}, errors.New("the body is not valid JSON")
 		case strings.HasPrefix(err.Error(), "json: unknown field "):
-			return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, isolation, home_files, limits, agent_api, context and workspaces",
+			return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, home_files, limits, agent_api, context and workspaces",
 				strings.TrimPrefix(err.Error(), "json: unknown field "))
 		}
 		return Policy{}, errors.New("the body must be one JSON object: the policy")
@@ -453,7 +412,7 @@ var starterLine = regexp.MustCompile(`^([a-z_]+) = (.*?)((?: {2,}|\t+)#.*)?$`)
 func FormatPolicy(p Policy) []byte {
 	p.fill()
 	values := map[string]any{
-		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid, "isolation": p.Isolation,
+		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid,
 		"home_files":                        p.HomeFiles,
 		"limits.max_cost_usd_per_tree":      *p.Limits.MaxCostUSDPerTree,
 		"agent_api.apply":                   *p.AgentAPI.Apply,

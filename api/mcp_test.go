@@ -125,7 +125,7 @@ func TestMCPInitialize(t *testing.T) {
 
 // B15 (his call, 2026-11-19): apps are for agents only. A turn token sees the
 // apps (ask_agent, review_turn); the MAIN token does not — it reaches the API
-// directly. The read-tool copies are gone (read via agentbus-api), so none of
+// directly. The read-tool copies are gone (read via call_api), so none of
 // those is listed, nor continue_session.
 func TestMCPToolListFollowsTheToken(t *testing.T) {
 	e := mcpEnv(t)
@@ -215,7 +215,7 @@ func TestMCPToolListFollowsAgentAPI(t *testing.T) {
 }
 
 // The read-tool copies retired in 0.6 (B12): reading the record is done through
-// agentbus-api, not tools. A tools/call for one of them is "no such tool"; the
+// call_api, not a tool per route. A tools/call for one of them is "no such tool"; the
 // tool list names only the apps.
 func TestReadToolsAreNotTools(t *testing.T) {
 	e := mcpEnv(t)

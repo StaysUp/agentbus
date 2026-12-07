@@ -33,7 +33,7 @@ func TestXProcSeveralFolders(t *testing.T) {
 		}
 	}
 	x := startServer(t, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_WRITE=one/a.txt=A2\n;two/inner/b.txt=B2\n")
+	x.setAgentEnv("ABTEST_FAKE_WRITE=one/a.txt=A2\n;two/inner/b.txt=B2\n")
 	x.addRunner("far", one, two)
 	fs := x.folders()
 	refs := map[string]string{}

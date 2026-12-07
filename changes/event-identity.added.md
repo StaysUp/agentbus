@@ -1,0 +1,1 @@
+- **Every event says from whom, to which agent and for whom.**

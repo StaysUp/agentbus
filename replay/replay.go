@@ -53,6 +53,7 @@ import (
 // Source is what a Replayer reads: the store.
 type Source interface {
 	TurnStart(session, turn string) (prompt, replayFrom string, transcript, found bool, err error)
+	TurnBudget(session, turn string) (share float64, found bool, err error)
 	SessionTurns(session string) ([]string, error)
 	TurnCalls(session, turn string) ([]store.Call, error)
 	TurnIncomplete(session, turn string) (bool, error)
@@ -227,6 +228,9 @@ type turnInfo struct {
 	// no earlier history stands behind it (another harness's, perhaps).
 	transcript bool
 	found      bool
+	// budget is the history budget the turn's turn.started records, or 0
+	// when it records none (budgetShare then applies).
+	budget float64
 }
 
 // history is a finished turn's conversation, laid out as an earlier part of a
@@ -360,6 +364,15 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 		return ti, err
 	}
 	ti = turnInfo{turn: turn, prompt: p, from: from, transcript: transcript, found: found}
+	if found {
+		b, ok, err := r.src.TurnBudget(session, turn)
+		if err != nil {
+			return turnInfo{}, err
+		}
+		if ok {
+			ti.budget = b
+		}
+	}
 	// A turn's turn.started is stored before its child starts and never
 	// changes, so a turn not found yet is not kept: a later read may find it.
 	if found {
@@ -1369,7 +1382,13 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 		return nil, nil, err
 	}
 	full = r.f.withStanding(full, req)
-	h, step := r.fit(session, ti.from, full, model)
+	// The budget the turn recorded at its start; a turn that recorded none
+	// (one the gateway saw start, or from before 0.6.14) takes the setting.
+	share := ti.budget
+	if share <= 0 {
+		share = r.budgetShare()
+	}
+	h, step := r.fit(session, ti.from, full, model, share)
 	r.mu.Lock()
 	if len(r.fits) >= memoMax {
 		// Only closed turns go: a running turn's requests must keep the

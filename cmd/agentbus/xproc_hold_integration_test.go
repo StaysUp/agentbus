@@ -142,7 +142,7 @@ func TestXProcHoldReleasedByAnswer(t *testing.T) {
 
 	x := startServerUpstream(t, upstream.URL, "claude")
 	setAskRule(t, x)
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1")
 	x.addRunner("far", folder)
 	fs := x.folders()
 
@@ -208,7 +208,7 @@ func TestXProcHoldTimesOutReachesControl(t *testing.T) {
 	x := startServerUpstream(t, upstream.URL, "claude")
 	setAskRule(t, x)
 	// Shorten the hold on the runner, and make one model call.
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1", "AGENTBUS_TEST_HOLD_MS=600")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1", "AGENTBUS_TEST_HOLD_MS=600")
 	x.addRunner("far", folder)
 	fs := x.folders()
 

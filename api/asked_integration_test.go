@@ -41,7 +41,7 @@ func askEnvWith(t *testing.T, perm string) (*env, string) {
 	// The fake waits for its release, or for the test's end.
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in "[AgentBus]"*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review a change"*|"Review the changes"*) exit 0;; esac; ` +
-		`printf '%s\n' "$@" > "$D/args-$p"; env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
+		`printf '%s\n' "$@" > "$D/args-$p"; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
 		holdUntil(`$D/release-$p`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
@@ -62,7 +62,8 @@ func (e *env) firstTurn(t *testing.T, folder, agent, prompt string, sandbox bool
 	return startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":%q,"prompt":%q}`, sess, agent, prompt))
 }
 
-// tokenOf waits for the turn with this prompt and returns its token.
+// tokenOf waits for the turn with this prompt and returns its token, from
+// the tool server config the fake agent copied: its environment holds none.
 func tokenOf(t *testing.T, dir, prompt string) string {
 	t.Helper()
 	p := filepath.Join(dir, "env-"+prompt)
@@ -75,10 +76,14 @@ func tokenOf(t *testing.T, dir, prompt string) string {
 	if strings.Contains(string(b), token) {
 		t.Fatal("the main token reached the child")
 	}
-	for _, kv := range strings.Split(string(b), "\n") {
-		if v, ok := strings.CutPrefix(kv, "AGENTBUS_TOKEN="); ok {
-			return v
-		}
+	vars := map[string]string{}
+	for _, kv := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		k, v, _ := strings.Cut(kv, "=")
+		vars[k] = v
+	}
+	noTurnVars(t, vars)
+	if tok, _ := toolsOf(t, filepath.Join(dir, "tools-"+prompt)); tok != "" {
+		return tok
 	}
 	t.Fatalf("turn %q has no token", prompt)
 	return ""
@@ -150,7 +155,7 @@ func recordReader(st *store.Store) queue.RecordReader {
 		}
 		out := make([]queue.RecordEvent, len(evs))
 		for i, e := range evs {
-			out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn}
+			out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn, Session: e.Session}
 		}
 		return out, nil
 	}
@@ -341,6 +346,62 @@ func TestAskAgentAppDelivers(t *testing.T) {
 	// session comes back too.
 	if got := onWatches(t, e, token, root.Session); !slices.Equal(got, []string{session, session3}) {
 		t.Fatalf("ons after delivery: %v, want both still listed", got)
+	}
+}
+
+// Status notices must remain AgentBus messages. The receiving agent reads
+// and ends each result turn before the shared workspace can run the next.
+// The asker itself has no done subscription.
+func TestStatusOutboxRepliesReleaseWorkspaceLane(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("explicit=%t", explicit), func(t *testing.T) {
+			perm := filepath.Join(t.TempDir(), settings.PolicyFile)
+			if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			e, dir := askEnvWith(t, perm)
+			root := e.firstTurn(t, gitRepo(t), "claude", "root", true)
+			tok := tokenOf(t, dir, "root")
+			var turns, sessions []string
+			for id := 1; id <= 2; id++ {
+				call := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"ask_agent","arguments":{"agent":"claude","prompt":"quick"}}}`, id)
+				turn, session := callAskAgent(t, e, tok, call)
+				turns, sessions = append(turns, turn), append(sessions, session)
+			}
+			ons, err := e.q.ListOns(queue.DefaultTeam)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, on := range ons {
+				if on.Filter.Session == root.Session {
+					t.Fatal("asker unexpectedly has a subscription")
+				}
+			}
+			release(dir, "root")
+			for i, turn := range turns {
+				waitEnded(t, e, turn)
+				if explicit {
+					code, _, raw := setStatus(t, e, token, sessions[i], "answered")
+					if code != 200 {
+						t.Fatalf("answered: %d %s", code, raw)
+					}
+				}
+			}
+			got := deliverUntil(t, e, root.Session, 2)
+			for _, turn := range got {
+				waitEnded(t, e, turn.ID)
+			}
+			files, err := filepath.Glob(filepath.Join(dir, "delivered-*"))
+			if err != nil || len(files) != 2 {
+				t.Fatalf("received result files: %d, %v", len(files), err)
+			}
+			for _, file := range files {
+				body, err := os.ReadFile(file)
+				if err != nil || !strings.HasPrefix(string(body), "[AgentBus]") || !strings.Contains(string(body), "Status: ") {
+					t.Fatalf("received notice: %q, %v", body, err)
+				}
+			}
+		})
 	}
 }
 
@@ -1168,36 +1229,32 @@ func TestAskAnswersAtOnce(t *testing.T) {
 	release(dir, "root")
 }
 
-// A session in a git repo with the git backend runs in a worktree, not the
-// repo. An asked agent shares the asker's worktree (the one copy), so it works
-// on the worktree as it is, not on the repo.
-func TestAskFromAWorktree(t *testing.T) {
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("isolation = \""+settings.IsolationGit+"\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+// A session in a git repo runs in a copy, not the repo. An asked agent
+// shares the asker's copy (the one copy), so it works on the copy as it is,
+// not on the repo.
+func TestAskFromACopyOfARepo(t *testing.T) {
+	e, dir := askEnv(t)
 	repo := gitRepo(t)
 	e.firstTurn(t, repo, "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
-	worktree := pwdOf(t, dir, "root")
-	if worktree == repo {
+	cp := pwdOf(t, dir, "root")
+	if cp == repo {
 		t.Fatalf("the root turn ran in the repo itself")
 	}
 	ask(t, e, tok, `{"agent":"claude","prompt":"child"}`)
 	// The asked turn waits in the workspace lane for the asker's turn, so release
-	// root first; the worktree outlives the turn.
+	// root first; the copy outlives the turn.
 	release(dir, "root")
-	if got := pwdOf(t, dir, "child"); got != worktree {
-		t.Errorf("the asked turn ran in %q, want the asker's worktree %q", got, worktree)
+	if got := pwdOf(t, dir, "child"); got != cp {
+		t.Errorf("the asked turn ran in %q, want the asker's copy %q", got, cp)
 	}
 	release(dir, "child")
 }
 
-// An asked agent is told where it was asked from: the asking session and
-// turn in its environment, and a line in its instructions. With its own
-// token it reads what the asking turn changed, once that turn has ended,
-// although its own copy does not hold the change.
+// An asked agent is told where it was asked from, in a line of its
+// instructions and in its own turn's origin; its environment holds nothing
+// of it (0.6.12). With its own token it reads what the asking turn changed,
+// once that turn has ended, although its own copy does not hold the change.
 func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	e, dir := askEnv(t)
 	folder := t.TempDir()
@@ -1211,17 +1268,17 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	// the child reads both once it runs.
 	release(dir, "root")
 	childTok := tokenOf(t, dir, "child")
-	b, _ := os.ReadFile(filepath.Join(dir, "env-child"))
-	for _, want := range []string{"AGENTBUS_ASKED_BY_SESSION=" + root.Session + "\n", "AGENTBUS_ASKED_BY_TURN=" + root.Turn + "\n"} {
-		if !strings.Contains(string(b), want) {
-			t.Errorf("the child's environment lacks %q", want)
-		}
+	if b, _ := os.ReadFile(filepath.Join(dir, "env-child")); strings.Contains(string(b), "AGENTBUS_ASKED_BY") {
+		t.Error("the child's environment names who asked")
 	}
 	args, _ := os.ReadFile(filepath.Join(dir, "args-child"))
-	// The line points the agent at the changes route through agentbus-api (curl
-	// form here, no API client on PATH in the test), not at a turn_changes tool.
-	if want := "/api/v0/turns/" + root.Turn + "/changes?session=" + root.Session; !strings.Contains(string(args), want) {
-		t.Errorf("the child's instructions do not name %s: %s", want, args)
+	// The line names who asked and points the agent at the changes route
+	// through call_api.
+	for _, want := range []string{"from session " + root.Session + ", turn " + root.Turn,
+		`call_api GET "/api/v0/turns/` + root.Turn + "/changes?session=" + root.Session} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("the child's instructions do not name %s: %s", want, args)
+		}
 	}
 	// The asked agent shares the asker's copy (his decision, 2026-11-21), so it
 	// reads the asker's uncommitted edit directly, in the same folder.
@@ -1363,5 +1420,22 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 	}
 	if !strings.Contains(why, "(Cost per request tree in Settings, Limits)") || !strings.Contains(why, `"turn":"`+p.Turn+`"`) {
 		t.Fatalf("the refusal on the record: %q, want the cost cap and the parent's turn as the work", why)
+	}
+}
+
+// A workspace sent empty is refused for every token, never read as left out
+// (gap 12-07: "workspace":"" made a session with no workspace, and a turn was
+// queued in it). A turn token that leaves it out still opens beside itself.
+func TestSessionWithAnEmptyWorkspaceIsRefused(t *testing.T) {
+	e, dir := askEnv(t)
+	e.firstTurn(t, t.TempDir(), "claude", "root", true)
+	tok := tokenOf(t, dir, "root")
+	for _, who := range []struct{ name, tok string }{{"the main token", token}, {"a turn token", tok}} {
+		if code, out := as(t, e, who.tok, "POST", "/api/v0/sessions", `{"workspace":""}`); code != 400 {
+			t.Errorf("%s with an empty workspace: %d %s, want 400", who.name, code, out)
+		}
+	}
+	if code, out := as(t, e, tok, "POST", "/api/v0/sessions", `{}`); code != 201 {
+		t.Errorf("a turn token leaving workspace out: %d %s, want 201", code, out)
 	}
 }

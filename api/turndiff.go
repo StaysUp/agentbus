@@ -19,6 +19,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -33,7 +34,7 @@ type TurnDiff struct {
 	Turn       string        `json:"turn"`
 	Session    string        `json:"session"`
 	Agent      string        `json:"agent" doc:"The harness that ran the turn, from its turn.started."`
-	AgentID    string        `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
+	AgentID    ids.AgentID   `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
 	Model      string        `json:"model" doc:"The model the turn's last call asked for. Empty when it made no calls."`
 	State      string        `json:"state" doc:"running, finished, failed or stopped, as GET /api/v0/turns/{id} says."`
 	Started    time.Time     `json:"started"`
@@ -621,7 +622,7 @@ func (a *API) applyStateOf(j queue.Job) (ApplyState, error) {
 func applyHead(j queue.Job) ApplyState {
 	st := ApplyState{Turn: j.Links.AppliesTurn, Session: j.Session, Turns: j.Links.AppliesTurns, Event: jobs.OutcomeID(j)}
 	if b := j.Links.ApplyBy; b != nil {
-		st.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		st.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	return st
 }

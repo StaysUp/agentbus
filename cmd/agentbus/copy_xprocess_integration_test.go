@@ -37,7 +37,7 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	signInRunner(t, x.base, x.tok, home, name)
 	env := append(os.Environ(), "AGENTBUS_HOME="+home,
 		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
+		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	env = append(env, x.agentEnv...)
 	cmd := exec.Command(x.bin, "runner", "-server", x.base, "-name", name, "-folder", folder, "-replay=false")
 	cmd.Env = env
@@ -139,7 +139,7 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 			addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
 				append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 			x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-			x.setAgentEnv(`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"copy-stop","result":"done"}`,
+			x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","session_id":"copy-stop","result":"done"}`,
 				"AGENTBUS_TEST_HOLD_COPY=1")
 			rn := x.startCopyRunner(t, "far", folder)
 			f := x.folders()[0]
@@ -265,8 +265,8 @@ func closeLocked(t *testing.T, lock string) {
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
 		append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-	x.setAgentEnv("AGENTBUS_FAKE_WRITE=hello.txt=hello\n",
-		`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"close-locked","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_WRITE=hello.txt=hello\n",
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"close-locked","result":"done"}`)
 	rn := x.startCopyRunner(t, "far", folder)
 	f := x.folders()[0]
 	code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref})

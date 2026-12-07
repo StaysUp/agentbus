@@ -85,7 +85,7 @@ func TestXProcUpdateDuringATurn(t *testing.T) {
 	}
 	raw, _ := json.Marshal(steps)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + upstream.URL}, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_STEPS=" + string(raw))
+	x.setAgentEnv("ABTEST_FAKE_STEPS=" + string(raw))
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("line1\n"), 0o644); err != nil {
 		t.Fatal(err)

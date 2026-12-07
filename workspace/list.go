@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 )
 
 // Entry is one file or folder List found: Rel is slash-separated from the
@@ -30,12 +31,38 @@ type NotListed struct{ Folders []string }
 func (e *NotListed) Error() string        { return ErrNotListed.Error() }
 func (e *NotListed) Is(target error) bool { return target == ErrNotListed }
 
-// IsDotGit says whether name is .git in any case. git never records a path
-// through such a name, at any depth and on every disk (its verify_path), so
-// none is ever a file of the work: a snapshot never holds one, and an apply
-// never writes or removes one (Between).
+// IsDotGit says whether name is .git as a disk may read it: in any case, and
+// with any of the characters HFS+ ignores in a name (zero-width joiners,
+// direction marks, a byte order mark) left out, as git's own is_hfs_dotgit
+// reads it. git never records a path through such a name, at any depth and on
+// every disk (its verify_path), so none is ever a file of the work: a snapshot
+// never holds one, and an apply never writes or removes one (Between).
 func IsDotGit(name string) bool {
-	return strings.EqualFold(name, ".git")
+	const want = ".git"
+	i := 0
+	for _, r := range name {
+		if hfsIgnored(r) {
+			continue
+		}
+		if i == len(want) || r > unicode.MaxASCII || unicode.ToLower(r) != rune(want[i]) {
+			return false
+		}
+		i++
+	}
+	return i == len(want)
+}
+
+// hfsIgnored says whether HFS+ leaves r out when it compares names: the list
+// git checks (utf8.c, next_hfs_char).
+func hfsIgnored(r rune) bool {
+	switch {
+	case r >= 0x200c && r <= 0x200f, // zero-width non-joiner and joiner, direction marks
+		r >= 0x202a && r <= 0x202e, // direction embeddings and overrides
+		r >= 0x206a && r <= 0x206f, // shaping and digit controls
+		r == 0xfeff:                // zero-width no-break space
+		return true
+	}
+	return false
 }
 
 // InDotGit says whether the slash path rel is a .git or under one, at any

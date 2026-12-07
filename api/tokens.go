@@ -1,7 +1,8 @@
 package api
 
-// Turn tokens. POST /api/v0/turns gives each turn's child its own token in
-// AGENTBUS_TOKEN, with the service's address in AGENTBUS_URL. With it the
+// Turn tokens. POST /api/v0/turns gives each turn its own token, in its agent
+// CLI's environment (harness.ToolsKeyEnv), the same for every agent: its tool
+// server client sends it, and the agent calls AgentBus through tools. With it the
 // agent does what its owner may, narrowed by three things only (O2.3, his
 // call 2026-11-25; authority.go): where it works, the owner's brakes, and
 // never changing its own brakes. Each result it asks for comes back to a

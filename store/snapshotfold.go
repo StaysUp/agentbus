@@ -105,7 +105,7 @@ type holdCount struct{ started, ended int }
 // sessionFold is what one range of events says about one session.
 type sessionFold struct {
 	// The activity bounds: activity is every event but a rename, a stored
-	// preview and an archive; all is every event. A session with no activity
+	// preview, an archive and the session's agent; all is every event. A session with no activity
 	// takes all's.
 	firstAct, firstAll, lastAct, lastAll sql.NullInt64 // times
 	lastActSeq, lastAllSeq               sql.NullInt64
@@ -121,6 +121,7 @@ type sessionFold struct {
 	createdOrigin                        atSeq[*event.Origin]
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
+	status                               atSeq[string]   // the latest session.status_changed's
 	// continues: AgentBus made the session (a session.created that names
 	// a workspace), or a run.ended gave it a resume_id. Either way its
 	// next turn can run (Session.Resumable).
@@ -182,6 +183,7 @@ func (f *fold) merge(g *fold) *fold {
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
+		x.status.later(y.status)
 		x.continues = x.continues || y.continues
 		x.workspace.later(y.workspace)
 		for k, v := range y.holds {
@@ -291,6 +293,7 @@ func (f *fold) snapshot(store string) Snapshot {
 		case y.firstText.seq != 0:
 			x.Title = titleOf(true, y.firstText.v)
 		}
+		x.Status = event.SessionStatus(y.status.v)
 		if y.archived.seq != 0 && y.archived.v[0] != 0 {
 			t := time.Unix(0, y.archived.v[1]).UTC()
 			x.Archived = &t
@@ -345,9 +348,9 @@ const (
 // activitySQL is each session's activity in a range: its bounds, turns and
 // latest client's seq. Every column it reads is in events_activity.
 const activitySQL = `SELECT session,
-			MIN(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived') THEN time END), MIN(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived') THEN time END), MAX(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived') THEN seq END), MAX(seq),
+			MIN(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN time END), MIN(time),
+			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN time END), MAX(time),
+			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN seq END), MAX(seq),
 			SUM(kind = 'turn.started'),
 			MAX(CASE WHEN client <> '' THEN seq END)
 		FROM events
@@ -398,8 +401,8 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		}
 		return nil
 	}
-	// A rename, a stored preview or an archive is not activity: each leaves
-	// started and last as they were.
+	// A rename, a stored preview, an archive or the session's agent is not
+	// activity: each leaves started and last as they were.
 	err := each(activitySQL, func(rows *sql.Rows) error {
 		var id string
 		var y sessionFold
@@ -557,6 +560,18 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 			return err
 		}
 		f.session(id).archived = v
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	// The latest session.status_changed is the session's status.
+	if err := each(latestStatus+` AND `+inRange+` GROUP BY session`, func(rows *sql.Rows) error {
+		var id string
+		var v atSeq[string]
+		if err := rows.Scan(&id, &v.v, &v.seq); err != nil {
+			return err
+		}
+		f.session(id).status = v
 		return nil
 	}); err != nil {
 		return nil, err

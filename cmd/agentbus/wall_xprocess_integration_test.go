@@ -37,8 +37,8 @@ func spawnWallRunner(t *testing.T, x *xproc, name, folder string, walled bool, l
 	if walled {
 		dir = fakeAgentDir(t)
 	}
-	env := append(os.Environ(), "AGENTBUS_HOME="+home, "PATH="+dir+string(os.PathListSeparator)+"/usr/bin:/bin", "AGENTBUS_FAKE_AGENT=1",
-		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir(), "AGENTBUS_FAKE_MARK=made.txt", "AGENTBUS_FAKE_WALL_LOG="+log)
+	env := append(os.Environ(), "AGENTBUS_HOME="+home, "PATH="+dir+string(os.PathListSeparator)+"/usr/bin:/bin", "ABTEST_FAKE_AGENT=1",
+		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir(), "ABTEST_FAKE_MARK=made.txt", "ABTEST_FAKE_WALL_LOG="+log)
 	env = append(env, extra...)
 	x.spawn(t, "runner:"+name, []string{"runner", "-server", x.base, "-name", name, "-folder", folder, "-replay=false"}, env, reRunnerReady)
 	fr, err := folders.Open(filepath.Join(home, "folders.json"))
@@ -280,7 +280,7 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: serverHome, base: "http://" + server.addr, tok: tok}
 	folder := realTemp(t)
 	log := filepath.Join(t.TempDir(), "walls.jsonl")
-	machine, home := spawnWallRunner(t, x, "closed", folder, true, log, "AGENTBUS_FAKE_WALL_USERNS=open")
+	machine, home := spawnWallRunner(t, x, "closed", folder, true, log, "ABTEST_FAKE_WALL_USERNS=open")
 	waitFor(t, "the wall report", func() bool { return wallOf(t, x, "closed") != nil })
 	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy sandbox]" {
 		t.Fatalf("the runner reports %v, want the Copy and Sandbox levels with no_sockets", w)

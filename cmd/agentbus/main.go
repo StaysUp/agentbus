@@ -102,10 +102,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == wall.StartArg {
 		wall.Start(os.Args[2:])
 	}
-	// Run as agentbus-api (the link apiLink makes), it is the API client.
-	if filepath.Base(os.Args[0]) == engine.APIClient {
-		os.Exit(apiCall(os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
-	}
 	// Not root on Linux, up and runner run in a namespace of their own
 	// (userns_linux.go).
 	if code, done := userns(os.Args[1:], os.Getenv, os.Stderr); done {
@@ -124,7 +120,8 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return 2
 	}
 	if args[0] == "api" {
-		return apiCall(args[1:], getenv, os.Stdin, stdout, stderr)
+		fmt.Fprintln(stderr, apiRetired)
+		return 2
 	}
 	if args[0] == "connect" {
 		fmt.Fprintln(stderr, connectRemoved)
@@ -344,8 +341,7 @@ type config struct {
 	// its own (harness.Providers). Tests point them at fakes.
 	providers map[string]*url.URL
 	logf      func(string, ...any)
-	// self is this program's path, which agentbus-api links to
-	// (apiLink). Empty tells turns to use curl.
+	// self is this program's path, which up starts its built-in runner as.
 	self string
 
 	// For runs. Nil means the process's own: os.Getenv, os.Environ and
@@ -570,7 +566,6 @@ func start(c config) (*service, error) {
 	// The data folder's own files, which no turn may edit: a turn that could
 	// would raise its own limits, or read a token.
 	protect := cfgStore.Protected()
-	protect = append(protect, apiLinkOf(c.home))
 	// Control keeps the keys set in Settings there, and the token files a
 	// Connect kept before 0.6.11: no turn edits them either.
 	subs := subscriptionStore(c.home)
@@ -641,6 +636,9 @@ func start(c config) (*service, error) {
 			st.Close()
 			return nil, err
 		}
+		if skew := c.clockSkew; skew > 0 {
+			fr.SetClock(func() time.Time { return time.Now().Add(skew) })
+		}
 		workdir, old := copyDirs(c.home)
 		fr.CopiesIn(append([]string{workdir}, old...)...)
 		for _, f := range c.folders {
@@ -651,7 +649,7 @@ func start(c config) (*service, error) {
 		}
 	}
 	if c.hasQueue() {
-		if saved, err = agents.Open(sdb, nil); err != nil {
+		if saved, err = agents.Open(sdb, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil); err != nil {
 			st.Close()
 			return nil, err
 		}
@@ -663,6 +661,9 @@ func start(c config) (*service, error) {
 			st.Close()
 			return nil, err
 		}
+		// A turn that continues one whose vendor could not be reached runs
+		// on its session's agent as it is then (queue/retry.go).
+		q.ReadRetryAgentWith(sessionAgentOf(st, saved))
 		if c.retryFirst > 0 {
 			q.SetRetry(queue.RetryPolicy{First: c.retryFirst, Most: 8 * c.retryFirst, Tries: queue.DefaultRetry.Tries})
 		}
@@ -714,6 +715,15 @@ func start(c config) (*service, error) {
 				st.Close()
 				return nil, err
 			}
+		}
+		// Every session from before 0.6.14 gets its agent: the agent of its
+		// latest turn on one (store.MigrateSessionAgents). It writes one
+		// session.agent per such session and nothing else; a second start
+		// writes nothing.
+		if _, err := st.MigrateSessionAgents(time.Now()); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
 		}
 		// A workspace recorded before 0.6.6 has part of its applied state in the
 		// queue's job rows only: snapshot it into the record, once, before the
@@ -869,9 +879,10 @@ func start(c config) (*service, error) {
 	if !c.noReplay {
 		claudeReplay, codexReplay, chatReplay = replay.New(st), replay.NewCodex(st), replay.NewChatCompletions(st)
 		// The history budget is the person's setting on control (the policy's
-		// context.history_budget), read at each turn's start: from
-		// control's database, or on a runner from the server (settings.Remote),
-		// so every runner keeps the same budget.
+		// context.history_budget). A run's turn records the one it starts
+		// under on its turn.started, and own replay keeps to that record;
+		// this read, from control's database or on a runner from the server
+		// (settings.Remote), is only for a turn that recorded none.
 		budget := settings.BudgetOf(cfgStore)
 		// A running turn's notes come from the runner that runs it
 		// (runner/notes.go), and own replay adds them to its next
@@ -920,7 +931,7 @@ func start(c config) (*service, error) {
 		}
 		if saved != nil {
 			agentName = func(id string) string {
-				a, err := saved.Get(id)
+				a, err := saved.Get(ids.AgentID(id))
 				if err != nil {
 					return ""
 				}
@@ -959,7 +970,7 @@ func start(c config) (*service, error) {
 		}
 		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallDeny: wallDeny, WallFiles: filepath.Join(c.home, wallFilesDir),
-			Settings: cfgStore, Protect: protect, APIDir: apiLink(apiDirOf(c.home), c.self, svcLog), Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
+			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -1218,7 +1229,7 @@ func start(c config) (*service, error) {
 			if saved == nil {
 				return ""
 			}
-			a, err := saved.Get(id)
+			a, err := saved.Get(ids.AgentID(id))
 			if err != nil {
 				return ""
 			}
@@ -1280,6 +1291,26 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 	if s.blobSwp != nil {
 		beside.Add(1)
 		go func() { defer beside.Done(); s.blobSwp.Run(ctx) }()
+	}
+	// The status outbox: each change of a session's status the queue
+	// committed goes to the record, in order, as soon as it is committed
+	// (queue/watchstatus.go). The watch tick drains too, so a change whose
+	// signal was missed waits one tick at most.
+	if s.store != nil {
+		beside.Add(1)
+		go func() {
+			defer beside.Done()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-s.queue.StatusWritten():
+					if err := s.queue.DrainStatuses(); err != nil {
+						svcLog.Printf("queue.status_drain_failed")
+					}
+				}
+			}
+		}()
 	}
 	// The built-in ons: a sandbox workspace whose work was applied or discarded
 	// gets a put-away, queued to run once it has been quiet ([workspaces]
@@ -1520,7 +1551,7 @@ func (s *service) recordEvents(kind string, after int64, limit int) ([]queue.Rec
 	}
 	out := make([]queue.RecordEvent, len(evs))
 	for i, e := range evs {
-		out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn}
+		out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn, Session: e.Session}
 	}
 	return out, nil
 }
@@ -1549,26 +1580,55 @@ func (s *service) jobDelay(kind string) (time.Duration, bool) {
 	return p.PutAwayAfter()
 }
 
-// deliveredAgent is the agent a delivered result's turn runs on: the asking
-// turn's saved agent as it is now (or its harness, for a turn that named one
-// by harness), so every turn names its agent and reads it once. A removed one
-// says so.
-func (s *service) deliveredAgent(asking queue.Spec) (queue.Spec, string) {
-	id := asking.AgentID
-	if id == "" {
-		id = asking.Harness
+// deliveredAgent is the agent a delivered result's turn runs on
+// (sessionAgentOf).
+func (s *service) deliveredAgent(session ids.SessionID, asking queue.Spec) (queue.Spec, string, error) {
+	return sessionAgentOf(s.store, s.saved)(session, asking)
+}
+
+// sessionAgentOf reads the agent a turn control makes in a session runs on
+// (a delivered result, a turn that continues one whose vendor could not be
+// reached): the session's agent, as it is now, as every turn of a session
+// runs on it. A session with none takes the asking turn's saved agent (or
+// its harness, for a turn that named one by harness), and it becomes the
+// session's, as a person's first turn names it. A removed one says so; a
+// record that cannot be read is an error.
+func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
+	return func(session ids.SessionID, asking queue.Spec) (queue.Spec, string, error) {
+		if saved == nil {
+			return asking, "", nil
+		}
+		id := asking.AgentID
+		if id == "" {
+			id = ids.AgentID(asking.Harness)
+		}
+		bound, found, err := st.SessionAgent(session)
+		if err != nil {
+			return queue.Spec{}, "", err
+		}
+		if found {
+			id = bound
+		}
+		ag, err := saved.Resolve(id)
+		switch {
+		case errors.Is(err, agents.ErrRemoved):
+			return queue.Spec{}, "the session's agent " + strconv.Quote(string(id)) + " was removed, so the result was not delivered", nil
+		case err != nil:
+			return queue.Spec{}, "the session's agent " + strconv.Quote(string(id)) + " is not a saved agent, so the result was not delivered", nil
+		}
+		// A command line is no agent's and gives the session none; deliver
+		// refuses it (noAgentToHear).
+		if h, ok := harness.Get(ag.Harness); !found && ok && !h.Info().NoModel {
+			if bound, err = st.SetSessionAgent(session, id, time.Now()); err != nil {
+				return queue.Spec{}, "", err
+			}
+			if bound != id {
+				// Another turn named the session's agent first: run on it.
+				return sessionAgentOf(st, saved)(session, asking)
+			}
+		}
+		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model}, "", nil
 	}
-	if s.saved == nil {
-		return asking, ""
-	}
-	ag, err := s.saved.Resolve(id)
-	switch {
-	case errors.Is(err, agents.ErrRemoved):
-		return queue.Spec{}, "the asking turn's agent " + strconv.Quote(id) + " was removed, so its result was not delivered"
-	case err != nil:
-		return queue.Spec{}, "the asking turn's agent " + strconv.Quote(id) + " is not a saved agent, so its result was not delivered"
-	}
-	return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model}, ""
 }
 
 // The relay's names for the vendors it adds credentials for: under
@@ -1732,8 +1792,10 @@ const (
 	oldHomesDir = "homes"
 )
 
-// apiDir holds the link to AgentBus's API client a turn runs (apiLink), in
-// the copies folder, which a Copy turn's wall reads.
+// apiDir held the link to AgentBus's API client a turn ran, agentbus-api, in
+// the copies folder, until 0.6.12, when agents came to reach AgentBus through
+// tools only. Nothing reads it now; turnFolders still makes it, so a start
+// never takes the name for something else.
 const apiDir = ".bin"
 
 // homesMadeDir is where, in the data folder, the runner records each
@@ -1751,13 +1813,6 @@ func apiDirOf(home string) string {
 	workdir, _ := copyDirs(home)
 	return filepath.Join(workdir, apiDir)
 }
-
-// apiLinkOf is the API client's link apiLink makes for data folder home. It
-// is protected as the data folder's own files are: it is on every turn's
-// PATH, and a turn that edited it would write through it into the program it
-// names. It is beside the data folder, not in it, so the settings' list of
-// the data folder's files does not hold it.
-func apiLinkOf(home string) string { return filepath.Join(apiDirOf(home), engine.APIClient) }
 
 // turnFolders makes the folders beside the copies that a turn uses, the
 // sessions' homes and the API client's folder, before any turn runs, moves
@@ -2350,9 +2405,16 @@ func counted(n int, thing string) string {
 }
 
 // dataFolder is $AGENTBUS_HOME, else $XDG_DATA_HOME/agentbus, else
-// ~/.local/share/agentbus. Never v1's ~/.agentbus.
+// ~/.local/share/agentbus. Never v1's ~/.agentbus. A relative AGENTBUS_HOME,
+// often ~/... that a shell left as it is inside quotes, is refused, as Go
+// refuses a relative GOPATH: it names another folder from each folder
+// agentbus starts in, and the check that a copied folder does not hold it
+// (isolation.holds) cannot compare one.
 func dataFolder(getenv func(string) string) (string, error) {
 	if h := getenv("AGENTBUS_HOME"); h != "" {
+		if !filepath.IsAbs(h) {
+			return "", fmt.Errorf("AGENTBUS_HOME must be an absolute path, and %q is not (a shell expands ~ only outside quotes): set it to the absolute path of the folder you used before, or for a new install one such as \"$HOME/agentbus\"", h)
+		}
 		return h, nil
 	}
 	if x := getenv("XDG_DATA_HOME"); x != "" {

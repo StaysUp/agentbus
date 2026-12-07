@@ -60,16 +60,15 @@ func TestModeFlags(t *testing.T) {
 	}
 }
 
-// The usage text lists the commands a person runs, then agentbus api in a
-// group of its own, and no agentbus connect.
+// The usage text lists the commands a person runs, and nothing for agents:
+// no agentbus api (retired in 0.6.12) and no agentbus connect.
 func TestUsageGroups(t *testing.T) {
 	var b bytes.Buffer
 	if code := run(nil, os.Getenv, &b, &b); code != 2 || b.String() != usage+"\n" {
 		t.Fatalf("exit %d, %q", code, b.String())
 	}
-	main, agents, ok := strings.Cut(usage, "\n\nFor agents and scripts:\n")
-	if !ok || strings.Contains(main, "agentbus api") || !strings.Contains(agents, "agentbus api METHOD PATH [BODY]") {
-		t.Fatalf("groups: %q", usage)
+	if strings.Contains(usage, "agentbus api") || strings.Contains(usage, "For agents") {
+		t.Fatalf("usage names agentbus api: %q", usage)
 	}
 	if strings.Contains(usage, "connect") {
 		t.Fatalf("usage names connect: %q", usage)
@@ -112,26 +111,26 @@ func TestRemovedCommandsSayLogIn(t *testing.T) {
 	}
 }
 
-// agentbus api works from the top-level command as before: the call goes to
-// AGENTBUS_URL with the turn's token, and a bad line prints its own usage.
-func TestAPICommandUnchanged(t *testing.T) {
-	var got string
+// agentbus api is retired (0.6.12): an agent calls the API through its
+// call_api tool. One line saying so, exit 2, and no call goes anywhere, with
+// or without the variables a turn had before.
+func TestAPICommandRetired(t *testing.T) {
+	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.Method + " " + r.URL.RequestURI() + " " + r.Header.Get("Authorization")
+		called = true
 		io.WriteString(w, `{"ok":true}`)
 	}))
 	defer srv.Close()
 	env := func(k string) string {
 		return map[string]string{"AGENTBUS_URL": srv.URL, "AGENTBUS_TOKEN": "abt_test"}[k]
 	}
-	var out, errb bytes.Buffer
-	if code := run([]string{"api", "GET", "/api/v0/turns"}, env, &out, &errb); code != 0 ||
-		got != "GET /api/v0/turns Bearer abt_test" || !strings.Contains(out.String(), `"ok":true`) {
-		t.Fatalf("exit %d, %q, %q %q", code, got, out.String(), errb.String())
+	for _, args := range [][]string{{"api", "GET", "/api/v0/turns"}, {"api"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, env, &out, &errb); code != 2 || out.Len() != 0 || errb.String() != apiRetired+"\n" || called {
+			t.Fatalf("%v: exit %d, %q %q, called %v", args, code, out.String(), errb.String(), called)
+		}
 	}
-	out.Reset()
-	errb.Reset()
-	if code := run([]string{"api", "GET"}, env, &out, &errb); code != 2 || errb.String() != apiUsage+"\n" {
-		t.Fatalf("exit %d, %q", code, errb.String())
+	if !strings.Contains(apiRetired, "call_api") {
+		t.Errorf("the retirement does not name call_api: %q", apiRetired)
 	}
 }

@@ -29,24 +29,26 @@ and `failed.error` says why).
 
 ## Calling the API from a turn
 
-A claude or codex turn may have the apps as tools of its own (when `[agent_api] tools = true`),
-from the MCP server `agentbus` at `POST /api/v0/mcp`: `ask_agent`, `review_turn`, `run_command`, and any other app. Each does what
-its route below does, with your turn's token. Reading the record (turns, diffs, sessions, saved
-agents), applying and stopping a turn are the API's own routes, reached with
-`agentbus-api` (below), not tools.
+A turn reaches AgentBus through tools only: the MCP server at `POST /api/v0/mcp`, which a claude,
+codex or opencode turn has as tools of its own, named `agentbus_` and 8 hex digits only that
+turn uses (so its tools read like `mcp__agentbus_1a2b3c4d__call_api` in claude). Its apps are `ask_agent`,
+`review_turn`, `run_command` and any other app. `call_api` makes one call on this API with your
+turn's own token: give it `method`, `path` (starting `/api/v0/`; the one path outside it is this guide,
+`GET /docs/llms.txt`) and, for a write, `body`. A GET runs at once; any other method may be held
+for the person or refused by their rules. A call the route refuses answers a tool error that starts
+with its status, such as `HTTP 403 Forbidden`, then the route's JSON error. Its reply is otherwise
+the route's JSON, cut at 64 KiB with a note: for a GET, call again with the `from` it names for the next
+part. Your shell has no AgentBus program and no address of this API: call the tools.
 
-Your environment has `AGENTBUS_URL` and `AGENTBUS_TOKEN` (your turn's own token; never print it).
-Without the tools, use `agentbus-api METHOD PATH [JSON]`: it is on your PATH and sends the token for you.
-
-```sh
-agentbus-api GET /api/v0/turns                      # this session's turns, newest first
-agentbus-api GET /api/v0/turns/T                    # one turn: state, cost, prompt and reply
-agentbus-api POST /api/v0/workspaces/W/apply        # put the workspace's changes in the person's folder
-agentbus-api POST /api/v0/turns/T/stop              # stop a queued or running turn
-agentbus-api GET /api/v0/turns/T/diff               # a turn's summary: counts, cost, apply state
-agentbus-api GET /api/v0/turns/T/changes            # a page of the turn's changed files
-agentbus-api GET "/api/v0/sessions/S/search?q=cache" # search a session's history
-agentbus-api POST /api/v0/turns '{"agent":"<agent id>","prompt":"..."}'  # ask another agent
+```
+call_api GET /api/v0/turns                      # this session's turns, newest first
+call_api GET /api/v0/turns/T                    # one turn: state, cost, prompt and reply
+call_api POST /api/v0/workspaces/W/apply        # put the workspace's changes in the person's folder
+call_api POST /api/v0/turns/T/stop              # stop a queued or running turn
+call_api GET /api/v0/turns/T/diff               # a turn's summary: counts, cost, apply state
+call_api GET /api/v0/turns/T/changes            # a page of the turn's changed files
+call_api GET /api/v0/sessions/S/search?q=cache  # search a session's history
+ask_agent agent=<agent id> prompt=...           # ask another agent
 ```
 
 `T` is a turn id (`t_` and 16 hex digits). `S` is a session id. `W` is a workspace id (`ws_` and 16

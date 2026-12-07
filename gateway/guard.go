@@ -21,8 +21,9 @@ package gateway
 // stream has been idle 300 seconds.
 //
 // The guard reads text. A command built at run time, or run from a script
-// written earlier, is not seen; for a hard boundary, also leave out what the
-// command needs, such as push credentials.
+// written earlier, is not seen. It guards against mistakes and is no security
+// boundary (SECURITY.md); for one, also leave out what the command needs, such
+// as push credentials.
 
 import (
 	"bufio"
@@ -892,8 +893,8 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 }
 
 // suggestRules proposes an allow entry for each part of line that is held only
-// because it is on no list (an unlisted final command): its program and, when
-// it has one, its subcommand. A wrapper (sudo, env), an allowed or asked part,
+// because it is on no list (an unlisted final command) or held only by a
+// wildcard ask entry: its program and, when it has one, its subcommand. A wrapper (sudo, env), an allowed or asked part,
 // and a part with no clean rule are skipped, so an "always allow" adds the
 // command that was actually held — not an earlier allowed part or the wrapper.
 //
@@ -917,7 +918,7 @@ func (b *guardBody) suggestRules(line string) []string {
 		if _, ok := firstMatch(b.rules.Allow, c, exactMatch); ok {
 			return true
 		}
-		if _, ok := firstMatch(b.rules.Ask, c, couldMatch); ok {
+		if _, ok := firstMatch(named(b.rules.Ask), c, couldMatch); ok {
 			return true // an ask entry, collected by matchedAsk
 		}
 		if r := suggestWords(c.texts()); r != "" && !containsRule(out, r) {
@@ -931,7 +932,7 @@ func (b *guardBody) suggestRules(line string) []string {
 // decideLine decides one command line. The turn's rules decide it; then, if it
 // would be held and it exactly matches a command allowed once for this turn, it
 // runs instead. Allow once softens a hold, never a refusal: a forbidden command
-// is refused even if it was allowed once, so the hard boundary always wins.
+// is refused even if it was allowed once, so a forbid always wins.
 func (b *guardBody) decideLine(line string) (Decision, string) {
 	dec, rule := classify(b.rules, line)
 	if dec == Ask {
@@ -945,17 +946,30 @@ func (b *guardBody) decideLine(line string) (Decision, string) {
 }
 
 // matchedAsk is every ask entry a simple command of line matches, in order,
-// without repeats: the entries an "always allow" moves from ask to allow.
+// without repeats: the entries an "always allow" moves from ask to allow. A
+// wildcard is never one of them: a command it holds gets an entry of its own
+// (suggestRules), and the wildcard stays in ask.
 func (b *guardBody) matchedAsk(line string) []string {
 	var out []string
 	eachCommand(line, 0, func(c command, _ bool) bool {
-		for _, r := range b.rules.Ask {
+		for _, r := range named(b.rules.Ask) {
 			if exactMatch(strings.Fields(r), c) && !containsRule(out, r) {
 				out = append(out, r)
 			}
 		}
 		return true
 	})
+	return out
+}
+
+// named is a rules list without its wildcards.
+func named(list []string) []string {
+	var out []string
+	for _, r := range list {
+		if !WildcardRule(r) {
+			out = append(out, r)
+		}
+	}
 	return out
 }
 

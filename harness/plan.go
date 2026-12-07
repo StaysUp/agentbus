@@ -22,6 +22,11 @@ type Plan struct {
 	Windows []PlanWindow
 	// Quota, when set, is a service call whose reply body says the usage.
 	Quota *PlanQuota
+	// Vendor is the vendor the gateway records the harness's model calls
+	// under (its adapter's Vendor). A reading its status command printed
+	// (Info.ReadStatus) is recorded under it too, so one window is one row
+	// whichever way it was read. Empty: the status command prints no usage.
+	Vendor string
 	// Account are the top-level fields of StatusArgs' JSON output that
 	// together name the account, each a non-empty string. The probe hashes
 	// them (AccountKey) and drops the output. Empty: the status command

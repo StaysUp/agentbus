@@ -656,12 +656,12 @@ func TestOldCopySubmoduleInANestedRepoKeepsItsRules(t *testing.T) {
 // cloned .git, its worktree records and remote naming the person's repo. The
 // load cleans the live copy, not its frozen files, and a fork from them kept
 // that .git. A fork rebuilds each top's repo from whatever its files hold.
-func forkRebuildsAFrozenTop(t *testing.T, backend string) {
+func forkRebuildsAFrozenTop(t *testing.T, opener func(t *testing.T, folder string) (Backend, *Space)) {
 	main := t.TempDir()
 	commitIn(t, main, map[string]string{"a.txt": "a\n", ".gitignore": ".worktrees/\n"})
 	gitDo(t, main, "remote", "add", "origin", main)
 	gitDo(t, main, "worktree", "add", "-q", "-b", "side", filepath.Join(main, ".worktrees", "x"))
-	_, s := open(t, backend, main)
+	_, s := opener(t, main)
 	if s.hasShadow() {
 		t.Skip("this backend keeps a private git: a fork is made from it, never from frozen files")
 	}
@@ -696,7 +696,10 @@ func forkRebuildsAFrozenTop(t *testing.T, backend string) {
 	}
 }
 
-func TestForkOfAWorktreeRebuildsAFrozenTop(t *testing.T) { forkRebuildsAFrozenTop(t, Git) }
+// A copy built from a snapshot keeps no private git either: the same holds.
+func TestForkOfASnapshotCopyRebuildsAFrozenTop(t *testing.T) {
+	forkRebuildsAFrozenTop(t, openFromSnapshot)
+}
 
 // Codex review round 5, P1 2 (2026-12-04): the clean of a copy made before
 // 0.6.11 removed a nested repo's .git, and with it a turn's commits on a

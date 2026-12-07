@@ -30,7 +30,7 @@ func TestXProcPlanTurnBodiesReachControl(t *testing.T) {
 	defer vendor.Close()
 	folder := t.TempDir()
 	x := startServerUpstream(t, vendor.URL, "claude")
-	x.setAgentEnv(`AGENTBUS_FAKE_BODY={"model":"claude-x","messages":[{"role":"user","content":"the login is ` + fakeSubscription + ` here"}]}`)
+	x.setAgentEnv(`ABTEST_FAKE_BODY={"model":"claude-x","messages":[{"role":"user","content":"the login is ` + fakeSubscription + ` here"}]}`)
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
@@ -86,8 +86,8 @@ func TestXProcLargePlanCallReachesControl(t *testing.T) {
 	const fill = 700 << 10 // each message; together past MaxRecordBatch in base64
 	folder := t.TempDir()
 	x := startServerUpstream(t, vendor.URL, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_FILL="+strconv.Itoa(fill),
-		`AGENTBUS_FAKE_BODY={"model":"claude-x","messages":[{"role":"user","content":"one @FILL@"},{"role":"assistant","content":"two @FILL@"},{"role":"user","content":"three"}]}`)
+	x.setAgentEnv("ABTEST_FAKE_FILL="+strconv.Itoa(fill),
+		`ABTEST_FAKE_BODY={"model":"claude-x","messages":[{"role":"user","content":"one @FILL@"},{"role":"assistant","content":"two @FILL@"},{"role":"user","content":"three"}]}`)
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
@@ -145,8 +145,8 @@ func TestXProcSingle2MiBPieceReachesControl(t *testing.T) {
 	const fill = 2 << 20
 	folder := t.TempDir()
 	x := startServerUpstream(t, vendor.URL, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_FILL="+strconv.Itoa(fill),
-		`AGENTBUS_FAKE_BODY={"model":"claude-x","messages":[{"role":"user","content":"one @FILL@"}]}`)
+	x.setAgentEnv("ABTEST_FAKE_FILL="+strconv.Itoa(fill),
+		`ABTEST_FAKE_BODY={"model":"claude-x","messages":[{"role":"user","content":"one @FILL@"}]}`)
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
@@ -193,8 +193,8 @@ func TestXProc20000MessageCallReachesControl(t *testing.T) {
 	const many = 20000
 	folder := t.TempDir()
 	x := startServerUpstream(t, vendor.URL, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_MANY="+strconv.Itoa(many),
-		`AGENTBUS_FAKE_BODY={"model":"claude-x","messages":[@MANY@]}`)
+	x.setAgentEnv("ABTEST_FAKE_MANY="+strconv.Itoa(many),
+		`ABTEST_FAKE_BODY={"model":"claude-x","messages":[@MANY@]}`)
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,

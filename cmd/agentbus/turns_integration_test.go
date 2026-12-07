@@ -58,9 +58,10 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_CALL", "2")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultA)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	waitFirstReport(t, svc)
+	t.Setenv("ABTEST_FAKE_CALL", "2")
+	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "first words"})
 	if code != http.StatusAccepted {
 		t.Fatalf("start %d %s", code, raw)
@@ -77,7 +78,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		t.Errorf("the reply %s has no turn id", raw)
 	}
 	for _, e := range evs {
-		if e.Kind == "session.created" {
+		if e.Kind == "session.created" || e.Kind == "session.agent" {
 			continue // a session-level event, not a turn's: it carries no turn id
 		}
 		if e.Turn == "" || e.Turn != turn {
@@ -94,7 +95,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	}
 
 	// The session's next turn gets a new id of its own.
-	t.Setenv("AGENTBUS_FAKE_CALL", "1")
+	t.Setenv("ABTEST_FAKE_CALL", "1")
 	b, _ := json.Marshal(map[string]any{"session": session, "agent": "claude", "prompt": "second words"})
 	code, out, raw = postAPI(t, svc, tok, turnsPath, b)
 	if code != http.StatusAccepted || out["session"] != session {
@@ -153,6 +154,14 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		b, _ := svc.store.TurnEnded(second)
 		return a && b
 	})
+	// The queue's settled status of the second turn reaches the record after
+	// the turn ends, drained from its outbox (queue/watchstatus.go), and it
+	// moves the store seq too (TestRunTurnIDOnEveryEvent, seq one behind under
+	// -race, 2026-12-07). Wait for it as well.
+	waitFor(t, "the second turn's settled status in the record", func() bool {
+		st, on, _, _ := svc.store.SessionStatus(session)
+		return on == second && st != "" && st != "working"
+	})
 
 	// GET /turns: newest first, with state and cost, filtered by session.
 	var list store.TurnList
@@ -188,8 +197,17 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		Events []json.RawMessage `json:"events"`
 	}
 	getJSON(t, svc, tok, "/api/v0/sessions/"+session+"/events?turn="+turn, &page)
+	// A session.status_changed is the session's, tied to a turn only to say
+	// which request it is of: a turn's own events leave it out
+	// (store.Filter.Turn). Every status names its turn.
 	want := 0
 	for _, e := range evs {
+		if e.Kind == "session.status_changed" {
+			if e.Turn == "" {
+				t.Errorf("a status of the session names no turn: %+v", e)
+			}
+			continue
+		}
 		if e.Turn == turn {
 			want++
 		}

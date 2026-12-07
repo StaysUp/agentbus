@@ -83,7 +83,7 @@ func (e *env) reportFolders(t *testing.T) {
 
 // makeWorkspace, makeSession and startFlow run the three calls a turn needs now
 // (POST /workspaces, POST /sessions, POST /turns), the shape the cockpit and
-// agentbus-api make. A test that used one-call POST /turns with a folder calls
+// call_api make. A test that used one-call POST /turns with a folder calls
 // startFlow instead.
 func (e *env) makeWorkspace(t *testing.T, ref, machine string, sandbox bool) string {
 	t.Helper()

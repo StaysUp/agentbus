@@ -347,9 +347,7 @@ var ErrNotIsolated = errors.New("queue: the session does not run in an isolated 
 var ErrAllApplied = errors.New("queue: the session has no changes that are not applied")
 
 // ErrNoCopyYet: the session's first turn asked for an isolated copy and has
-// not ended, or ended without a workspace, so there is nothing to apply. The
-// isolation setting says whether the copy is isolated: none runs it in the
-// folder as it is.
+// not ended, or ended without a workspace, so there is nothing to apply.
 var ErrNoCopyYet = errors.New("queue: the session has no copy yet")
 
 // Preview makes the dry run (KindPreview) of the apply that an Apply of

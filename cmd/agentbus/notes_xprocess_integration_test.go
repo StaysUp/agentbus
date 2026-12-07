@@ -92,7 +92,7 @@ func noteXCases() []noteXCase {
 	}
 	return []noteXCase{
 		{name: "anthropic", harness: "claude", upstreamVar: "AGENTBUS_TEST_UPSTREAM",
-			firstVar: "AGENTBUS_FAKE_BODY", afterVar: "AGENTBUS_FAKE_CALL_AFTER",
+			firstVar: "ABTEST_FAKE_BODY", afterVar: "ABTEST_FAKE_CALL_AFTER",
 			first: claudeHead("@PROMPT@") + claudeTail, step1: claudeHead("one") + claudeStep("t1") + claudeTail,
 			step2: claudeHead("one") + claudeStep("t1") + claudeStep("t2") + claudeTail,
 			compacted: `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation. Summary: listed files."}]},` +
@@ -106,7 +106,7 @@ func noteXCases() []noteXCase {
 				return `{"role":"user","content":[{"type":"text","text":` + quoteJSON(event.NotePrefix+s) + `}]}`
 			}},
 		{name: "openai-responses", harness: "codex", upstreamVar: "AGENTBUS_TEST_CHATGPT_UPSTREAM",
-			firstVar: "AGENTBUS_FAKE_CODEX_BODY", afterVar: "AGENTBUS_FAKE_CODEX_AFTER",
+			firstVar: "ABTEST_FAKE_CODEX_BODY", afterVar: "ABTEST_FAKE_CODEX_AFTER",
 			first: codexHead("@PROMPT@") + "]}", step1: codexHead("one") + codexStep("c1") + "]}",
 			step2: codexHead("one") + codexStep("c1") + codexStep("c2") + "]}",
 			compacted: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th-one","input":[` +
@@ -121,7 +121,7 @@ func noteXCases() []noteXCase {
 				return `{"type":"message","role":"user","content":[{"type":"input_text","text":` + quoteJSON(event.NotePrefix+s) + `}]}`
 			}},
 		{name: "chat-completions", harness: "opencode", upstreamVar: "AGENTBUS_TEST_OPENROUTER_UPSTREAM",
-			firstVar: "AGENTBUS_FAKE_OPENCODE_BODY", afterVar: "AGENTBUS_FAKE_OPENCODE_AFTER",
+			firstVar: "ABTEST_FAKE_OPENCODE_BODY", afterVar: "ABTEST_FAKE_OPENCODE_AFTER",
 			first: chatHead("@PROMPT@") + chatTail, step1: chatHead("one") + chatStep("k1") + chatTail,
 			step2: chatHead("one") + chatStep("k1") + chatStep("k2") + chatTail,
 			compacted: `{"model":"z-ai/glm-5.3-flash","messages":[{"role":"system","content":"You are opencode."},{"role":"user","content":"Summary: listed files."}` +
@@ -277,8 +277,8 @@ func TestXProcNoteLife(t *testing.T) {
 
 			after := "[" + c.step1 + "," + c.step2 + "," + c.compacted + "]"
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
-			x.setAgentEnv(c.firstVar+"="+c.first, "AGENTBUS_FAKE_WAIT="+gate,
-				c.afterVar+"="+after, "AGENTBUS_FAKE_AFTER_UNTIL="+stop, "AGENTBUS_FAKE_AFTER_PROMPT=one")
+			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
+				c.afterVar+"="+after, "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())
 			fs := x.folders()
 			agent := c.harness
@@ -454,9 +454,9 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 
 			after := "[" + c.step1 + "," + c.compacted + "," + c.again + "]"
 			x := startServerEnv(t, []string{c.upstreamVar + "=" + upstream.URL}, c.harness)
-			x.setAgentEnv(c.firstVar+"="+c.first, "AGENTBUS_FAKE_WAIT="+gate,
-				c.afterVar+"="+after, "AGENTBUS_FAKE_AFTER_UNTIL="+stop, "AGENTBUS_FAKE_AFTER_HOLD=1="+mid,
-				"AGENTBUS_FAKE_AFTER_PROMPT=one")
+			x.setAgentEnv(c.firstVar+"="+c.first, "ABTEST_FAKE_WAIT="+gate,
+				c.afterVar+"="+after, "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_HOLD=1="+mid,
+				"ABTEST_FAKE_AFTER_PROMPT=one")
 			x.addRunner("far", t.TempDir())
 			fs := x.folders()
 			agent := c.harness

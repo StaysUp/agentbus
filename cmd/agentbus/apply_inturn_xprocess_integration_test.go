@@ -68,7 +68,7 @@ func applyDuringATurn(t *testing.T, update bool) {
 	}
 	raw, _ := json.Marshal(steps)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + upstream.URL}, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_STEPS=" + string(raw))
+	x.setAgentEnv("ABTEST_FAKE_STEPS=" + string(raw))
 	folder := t.TempDir()
 	for p, c := range map[string]string{"a.txt": "0\n", "b.txt": "b0\n"} {
 		if err := os.WriteFile(filepath.Join(folder, p), []byte(c), 0o644); err != nil {

@@ -146,11 +146,11 @@ func startRetryServer(t *testing.T, v *awayVendor, ms, asked string) *xproc {
 		}
 	})
 	x.setAgentEnv(
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
-		"AGENTBUS_FAKE_ASKED="+asked,
-		"AGENTBUS_FAKE_BODY="+retryBody,
-		"AGENTBUS_FAKE_FAIL_5XX=1",
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
+		"ABTEST_FAKE_ASKED="+asked,
+		"ABTEST_FAKE_BODY="+retryBody,
+		"ABTEST_FAKE_FAIL_5XX=1",
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	return x
 }
@@ -273,7 +273,9 @@ func TestXProcDeliveredResultFailingOnDialIsDeliveredAgain(t *testing.T) {
 		}
 		return false
 	})
-	if !v.heldSince(seen, "the turn you asked for has ended") {
+	// The work set no status of its own, so its asker hears the quiet
+	// notice (report done, 0.6.14); it carries the work's latest result.
+	if !v.heldSince(seen, "The latest turn's result follows") {
 		t.Fatal("no model call after the vendor came back held the delivered result")
 	}
 	if got := x.resultsFrom(asker, work); len(got) != 1 {

@@ -98,6 +98,9 @@ A release is made by GitHub Actions when a maintainer pushes a `v*` tag.
 - `make gate` passes, which includes gofmt and `go vet`. Format with `gofmt -w` before you commit.
 - The pull request says what you changed, why, what you ran to check it, and which coding agents
   you used and what you checked yourself. The pull request template asks for each.
+- A change users will notice adds one file in `changes/`, one line per change
+  ([changes/README.md](changes/README.md) says how). Never edit `CHANGELOG.md`: the release
+  joins the files into it.
 - A new dependency needs a reason in the commit message. Code shipped in the binary is listed in
   [THIRD_PARTY.md](THIRD_PARTY.md).
 - Read the code rules in [AGENTS.md](AGENTS.md) before a change that touches the gateway, a runner,
@@ -115,9 +118,9 @@ Two extension points have their own package docs, and they are the place to star
 
 ## Pick a task
 
-Open a pull request only for an issue marked `open to contributors`. Issues also marked
-`good first issue` are small and self-contained, with a starting point in the code. Pick one, say
-on the issue that you are taking it, and open a pull request when it is ready.
+Open an issue for what you found, then a pull request that fixes it. Issues marked
+`good first issue` are small and self-contained, with a starting point in the code. Say on the
+issue that you are taking it, so two people don't fix the same thing.
 
 ## Before we look at a pull request
 

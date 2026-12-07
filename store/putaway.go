@@ -29,19 +29,22 @@ func (s *Store) WorkspaceUsedAfter(ws ids.WorkspaceID, after int64) (bool, error
 }
 
 // KindEvent is one event of a kind, as an on over the record reads it: its id,
-// seq, time, and the workspace and turn it names.
+// seq, time, the workspace, turn and session it names, and on a
+// session.status_changed its status.
 type KindEvent struct {
 	ID        string
 	Seq       int64
 	Time      time.Time
 	Workspace string
 	Turn      string
+	Session   string
+	Status    event.SessionStatus
 }
 
 // EventsOfKind reads the events of kind with seq after after, oldest first, at
 // most limit.
 func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, error) {
-	rows, err := s.r.Query(`SELECT seq, time, data FROM events WHERE kind = ? AND seq > ? ORDER BY seq LIMIT ?`, kind, after, limit)
+	rows, err := s.r.Query(`SELECT seq, time, session, data FROM events WHERE kind = ? AND seq > ? ORDER BY seq LIMIT ?`, kind, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: read events: %w", err)
 	}
@@ -51,18 +54,19 @@ func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, 
 		var e KindEvent
 		var when int64
 		var data string
-		if err := rows.Scan(&e.Seq, &when, &data); err != nil {
+		if err := rows.Scan(&e.Seq, &when, &e.Session, &data); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		var head struct {
-			ID        string `json:"id"`
-			Workspace string `json:"workspace"`
-			Turn      string `json:"turn"`
+			ID        string              `json:"id"`
+			Workspace string              `json:"workspace"`
+			Turn      string              `json:"turn"`
+			Status    event.SessionStatus `json:"session_status"`
 		}
 		if err := json.Unmarshal([]byte(data), &head); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
-		e.ID, e.Workspace, e.Turn, e.Time = head.ID, head.Workspace, head.Turn, time.Unix(0, when).UTC()
+		e.ID, e.Workspace, e.Turn, e.Status, e.Time = head.ID, head.Workspace, head.Turn, head.Status, time.Unix(0, when).UTC()
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {

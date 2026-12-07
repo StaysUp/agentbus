@@ -34,8 +34,8 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 	}
 	raw, _ := json.Marshal(steps)
 	x := startServerEnv(t, nil, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_STEPS="+string(raw),
-		`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"copy-gone","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(raw),
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"copy-gone","result":"done"}`)
 	rn := x.startCopyRunner(t, "far", folder)
 	f := x.folders()[0]
 

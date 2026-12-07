@@ -3,10 +3,13 @@ package queue
 import (
 	"database/sql"
 	"encoding/json"
+	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 )
 
@@ -190,8 +193,11 @@ func TestEveryReportsEachTurn(t *testing.T) {
 	b1 := x.start(x.builder)
 	review := x.ask(x.builder, 2)
 	x.end(b1, x.builder, Finished)
-	if n := x.fire(); n != 1 {
-		t.Fatalf("the builder's first turn: %d queued, want 1", n)
+	x.fire()
+	// The turn's reply and its working status. It ended with its review
+	// out, so it settled nothing.
+	if replies, statuses := x.noticesOf(); !sameSet(replies, x.builder.Turn) || !sameSet(statuses, "working@"+x.builder.Turn) {
+		t.Fatalf("the builder's first turn: replies %v, statuses %v", replies, statuses)
 	}
 	ra := x.start(review)
 	x.end(ra, review, Finished)
@@ -200,10 +206,30 @@ func TestEveryReportsEachTurn(t *testing.T) {
 	a := x.start(read1)
 	x.end(a, read1, Finished)
 	x.fire()
-	got := x.heard()
-	if len(got) != 2 || got[0].Links.ResultOf.Turn == got[1].Links.ResultOf.Turn {
-		t.Fatalf("the coordinator heard %d, want 2, one per builder turn: %+v", len(got), got)
+	// One reply per builder turn, and each status change once: the turn
+	// that read the review went quiet.
+	replies, statuses := x.noticesOf()
+	if !sameSet(replies, x.builder.Turn, read1.Turn) ||
+		!sameSet(statuses, "working@"+x.builder.Turn, "working@"+read1.Turn, "input-required@"+read1.Turn) {
+		t.Fatalf("every: replies %v, statuses %v", replies, statuses)
 	}
+}
+
+// sameSet says got holds want's items, each as often, in any order.
+func sameSet(got []string, want ...string) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	n := map[string]int{}
+	for _, g := range got {
+		n[g]++
+	}
+	for _, w := range want {
+		if n[w]--; n[w] < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // A command still out when the builder's turn ends holds the result; the
@@ -363,16 +389,31 @@ func TestOtherReportIsAConflict(t *testing.T) {
 
 // manualRecord is a record of turn.ended events in the order a test appends
 // them, as the finisher and the reconciler may write them out of turn order.
-type manualRecord struct{ order []string }
+type manualRecord struct {
+	t *testing.T
+	q *Queue
+}
 
-func (m *manualRecord) add(turns ...string) { m.order = append(m.order, turns...) }
-func (m *manualRecord) last() int64         { return int64(len(m.order)) }
-func (m *manualRecord) read(kind string, after int64, limit int) ([]RecordEvent, error) {
-	var out []RecordEvent
-	for i := after; kind == "turn.ended" && i < int64(len(m.order)) && len(out) < limit; i++ {
-		out = append(out, RecordEvent{ID: "te_" + m.order[i], Seq: i + 1, Turn: m.order[i]})
+func (m *manualRecord) add(turns ...string) {
+	m.t.Helper()
+	for _, turn := range turns {
+		j, err := m.q.JobByTurn(DefaultTeam, turn)
+		if err != nil {
+			m.t.Fatal(err)
+		}
+		if _, err := recordOf(m.q).AppendOnce(turnEnded(m.t, m.q, j, "te_"+turn)); err != nil {
+			m.t.Fatal(err)
+		}
 	}
-	return out, nil
+}
+func (m *manualRecord) last() int64 { return recordOf(m.q).Last() }
+func (m *manualRecord) read(kind string, after int64, limit int) ([]RecordEvent, error) {
+	evs, err := recordOf(m.q).EventsOfKind(kind, after, limit)
+	var out []RecordEvent
+	for _, e := range evs {
+		out = append(out, RecordEvent{ID: e.ID, Seq: e.Seq, Turn: e.Turn, Session: e.Session})
+	}
+	return out, err
 }
 
 // manualRig is a reportRig whose record is a manualRecord. The builder's turn
@@ -380,7 +421,7 @@ func (m *manualRecord) read(kind string, after int64, limit int) ([]RecordEvent,
 func manualRig(t *testing.T) (*reportRig, *manualRecord) {
 	t.Helper()
 	q, c := open(t)
-	m := &manualRecord{}
+	m := &manualRecord{t: t, q: q}
 	x := &reportRig{t: t, q: q, r: runner(t, q, 5), read: m.read, last: m.last, clock: c}
 	q.ReadReplyWith(func(session, turn string) (string, error) { return "reply of " + turn, nil })
 	x.coord = job(t, q, "")
@@ -391,6 +432,11 @@ func manualRig(t *testing.T) (*reportRig, *manualRecord) {
 	}
 	x.builder = b
 	x.keep(string(b.Session))
+	// The record holds the builder's session, as control's does from the
+	// moment it makes it (session.created).
+	if _, err := recordOf(q).AppendOnce(event.Event{ID: "sc_" + b.Session, Kind: event.SessionCreated, Session: b.Session}); err != nil {
+		t.Fatal(err)
+	}
 	return x, m
 }
 
@@ -408,7 +454,9 @@ func (x *reportRig) watch() {
 // Codex review t_924bacbfe6696a82, P1 (Fable's P2 too): the reconciler may
 // write an older turn's end after a newer one's. The builder's first turn is
 // stopped while queued, its next turn runs and finishes, and the record holds
-// the second turn's end first. The coordinator hears the latest turn, once.
+// the second turn's end first. The coordinator hears each in the queue's
+// order, once: the stop (its end number counts like any other), then the
+// latest turn.
 func TestDoneDeliversTheLatestTurnWhateverTheRecordOrder(t *testing.T) {
 	x, m := manualRig(t)
 	x.watch()
@@ -422,14 +470,33 @@ func TestDoneDeliversTheLatestTurnWhateverTheRecordOrder(t *testing.T) {
 	}
 	x.clock.add(time.Millisecond)
 	a := x.start(next)
+	m.started(next.Turn) // control records the start of the turn that runs
 	x.end(a, next, Finished)
 	m.add(next.Turn)
 	x.fire()
 	m.add(x.builder.Turn) // the stopped turn's end, written late
 	x.fire()
-	if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != next.Turn {
-		t.Fatalf("the coordinator heard %d results (first %+v), want once, the latest turn %s", len(got), got, next.Turn)
+	// In the queue's order: the status change number in each key.
+	got := x.heard()
+	sort.Slice(got, func(i, k int) bool { return statusNumberOf(t, got[i]) < statusNumberOf(t, got[k]) })
+	if len(got) != 2 || got[0].Links.ResultOf.Turn != x.builder.Turn || got[1].Links.ResultOf.Turn != next.Turn {
+		t.Fatalf("the coordinator heard %d results (%+v), want the stop of %s, then the latest turn %s", len(got), got, x.builder.Turn, next.Turn)
 	}
+}
+
+// statusNumberOf is the status change a delivery's key names
+// (result/<on>/status/<n>/<session>).
+func statusNumberOf(t *testing.T, j Job) int64 {
+	t.Helper()
+	parts := strings.Split(j.IdempotencyKey, "/")
+	if len(parts) != 5 || parts[2] != "status" {
+		t.Fatalf("a delivery's key %q is not a status change's", j.IdempotencyKey)
+	}
+	n, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 // Codex review t_924bacbfe6696a82, P1: an on over one command into the
@@ -470,34 +537,35 @@ func TestDoneSkipsATurnEndedBeforeTheOnRecordedAfter(t *testing.T) {
 }
 
 // Codex review t_55ddc97f98739a77, P1: a turn queued in the watched session
-// after the session was seen idle, before its latest turn is read, is not
-// sent before it runs. The result stays held, and the asker hears that turn,
-// once, when it has ended.
-func TestDoneWaitsForATurnQueuedAsItReleases(t *testing.T) {
+// after the session went quiet is not told before it runs. Since 0.6.14 the
+// quiet turn is settled at its end, so the asker hears it, then the queued
+// turn once it has ended, each once.
+func TestDoneTellsAQuietTurnThenATurnQueuedAfter(t *testing.T) {
 	x := newReportRig(t, "")
 	a := x.start(x.builder)
 	x.end(a, x.builder, Finished)
-	var next Job
-	x.q.idleSeen = func() {
-		if next.ID != "" {
-			return
-		}
-		var err error
-		next, _, err = x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
-			asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), testLimits, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+	// Since 0.6.14 the record settles the quiet turn as its end is stored,
+	// before the next request exists: the asker hears that turn, once, and
+	// never the next one before it has run.
+	x.fire()
+	if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != x.builder.Turn {
+		t.Fatalf("the coordinator heard %+v, want the quiet turn %s once", got, x.builder.Turn)
 	}
-	if n := x.fire(); n != 0 || len(x.heard()) != 0 {
-		t.Fatalf("a turn was queued as the result was released: %d queued, %d heard, want none", n, len(x.heard()))
+	next, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
+		asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), testLimits, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	x.q.idleSeen = nil
 	b := x.start(next)
+	x.fire()
+	if got := x.heard(); len(got) != 1 {
+		t.Fatalf("the coordinator heard %d before the queued turn ended, want 1", len(got))
+	}
 	x.end(b, next, Finished)
 	x.fire()
-	if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != next.Turn || !strings.Contains(got[0].Spec.Prompt, "finished") {
-		t.Fatalf("the coordinator heard %d results (first %+v), want once, the turn queued as it released, finished", len(got), got)
+	got := x.heard()
+	if len(got) != 2 || (got[0].Links.ResultOf.Turn != next.Turn && got[1].Links.ResultOf.Turn != next.Turn) {
+		t.Fatalf("the coordinator heard %+v, want the quiet turn and then %s, each once", got, next.Turn)
 	}
 }
 
@@ -510,18 +578,6 @@ func (x *reportRig) reopen() {
 	if err := x.q.db.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &path); err != nil {
 		x.t.Fatal(err)
 	}
-	// The record is the event store, which a restart of control keeps: its
-	// seqs stay as they were, and a turn that ends after gets the next one.
-	known := map[string]bool{}
-	m := &manualRecord{}
-	for i := int64(0); ; i++ {
-		evs, _ := x.read("turn.ended", i, 1)
-		if len(evs) == 0 {
-			break
-		}
-		m.add(evs[0].Turn)
-		known[evs[0].Turn] = true
-	}
 	reply := x.q.reply
 	if err := x.q.Close(); err != nil {
 		x.t.Fatal(err)
@@ -531,23 +587,10 @@ func (x *reportRig) reopen() {
 		x.t.Fatal(err)
 	}
 	x.t.Cleanup(func() { q.Close() })
-	withRecord(x.t, q)
+	q.UseStatusRecord(x.q.status.rec)
 	q.ReadReplyWith(reply)
 	x.q = q
-	x.read = func(kind string, after int64, limit int) ([]RecordEvent, error) {
-		ended, err := q.EndedTurns(nil, time.Now().Add(100*365*24*time.Hour), 1000)
-		if err != nil {
-			return nil, err
-		}
-		for _, j := range ended {
-			if !known[j.Turn] {
-				known[j.Turn] = true
-				m.add(j.Turn)
-			}
-		}
-		return m.read(kind, after, limit)
-	}
-	x.last = func() int64 { x.read("turn.ended", 0, 0); return m.last() }
+	x.read, x.last = endedRecord(x.t, q)
 }
 
 // A restart while a result is held, and a restart after the delivery was
@@ -585,7 +628,10 @@ func TestDoneAcrossARestart(t *testing.T) {
 // before them. Reopening it runs the migration that adds the columns.
 func (x *reportRig) asOld() {
 	x.t.Helper()
+	// An older build had no shared record position nor the indexes that
+	// read ons by session and by what they hold (#219).
 	for _, q := range []string{`DELETE FROM on_fires WHERE error = '` + beforeOn + `'`,
+		`DROP INDEX ons_held`, `DROP INDEX ons_watched`, `DROP TABLE watch_cursors`,
 		`ALTER TABLE ons DROP COLUMN report`, `ALTER TABLE ons DROP COLUMN held`} {
 		if _, err := x.q.db.Exec(q); err != nil {
 			x.t.Fatal(err)
@@ -618,12 +664,12 @@ func TestDoneNeverSendsATurnFromBeforeTheOn(t *testing.T) {
 	}
 }
 
-// Codex review t_a9dc7232d6198eed, P1: the guard rechecks the whole condition,
-// work in sessions the watched one asked included. The builder has read its
-// review and ended; as its result is released, a follow-up is queued in the
-// reviewer's session. Nothing goes to the coordinator until that follow-up's
-// result has reached the builder and been read: then once.
-func TestDoneWaitsForWorkQueuedBelowAsItReleases(t *testing.T) {
+// Codex review t_a9dc7232d6198eed, P1: work in sessions the watched one asked
+// counts too. The builder has read its review and ended, quiet; then a
+// follow-up is queued in the reviewer's session. The asker hears the quiet
+// turn, and nothing more until the follow-up's result has reached the builder
+// and been read: then once.
+func TestDoneTellsAQuietTurnThenWorkQueuedBelow(t *testing.T) {
 	x := newReportRig(t, "")
 	b1 := x.start(x.builder)
 	review := x.ask(x.builder, 2)
@@ -636,31 +682,31 @@ func TestDoneWaitsForWorkQueuedBelowAsItReleases(t *testing.T) {
 	read := x.into(string(x.builder.Session), review)
 	a := x.start(read)
 	x.end(a, read, Finished)
-	var follow Job
-	x.q.idleSeen = func() {
-		if follow.ID != "" {
-			return
-		}
-		var err error
-		follow, _, err = x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(review.Session), Prompt: "more"},
-			asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), testLimits, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+	// The builder went quiet when the turn that read the review ended,
+	// before the follow-up existed: told once (settled at that end, 0.6.14).
+	x.fire()
+	if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != read.Turn {
+		t.Fatalf("the coordinator heard %+v, want %s once", got, read.Turn)
 	}
-	if n := x.fire(); n != 0 || len(x.heard()) != 0 {
-		t.Fatalf("a follow-up was queued below as the result was released: %d queued, %d heard, want none", n, len(x.heard()))
+	follow, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(review.Session), Prompt: "more"},
+		asked(string(x.builder.Session), x.builder.Turn, x.coord.Session, 2), testLimits, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	x.q.idleSeen = nil
 	fa := x.start(follow)
 	x.end(fa, follow, Finished)
 	x.fire()
 	read2 := x.into(string(x.builder.Session), follow)
 	a = x.start(read2)
+	x.fire()
+	if got := x.heard(); len(got) != 1 {
+		t.Fatalf("the coordinator heard %d while the follow-up's result was read, want 1", len(got))
+	}
 	x.end(a, read2, Finished)
 	x.fire()
-	if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != read2.Turn {
-		t.Fatalf("the coordinator heard %d (first %+v), want once, %s", len(got), got, read2.Turn)
+	got := x.heard()
+	if len(got) != 2 || (got[0].Links.ResultOf.Turn != read2.Turn && got[1].Links.ResultOf.Turn != read2.Turn) {
+		t.Fatalf("the coordinator heard %+v, want %s and then %s, each once", got, read.Turn, read2.Turn)
 	}
 }
 
@@ -680,9 +726,7 @@ func TestDoneRestartBetweenDeliveryAndRelease(t *testing.T) {
 	if _, err := x.q.db.Exec(`UPDATE ons SET held = ? WHERE id = ?`, x.builder.Turn, x.on.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := x.q.db.Exec(`UPDATE on_fires SET job = '' WHERE on_id = ? AND key = ?`, x.on.ID, x.builder.Turn); err != nil {
-		t.Fatal(err)
-	}
+
 	x.reopen()
 	x.fire()
 	if again := x.heard(); len(again) != 1 {

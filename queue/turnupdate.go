@@ -71,6 +71,15 @@ var ErrNoCopy = errors.New("queue: the turn has no copy to update")
 // work too. Nothing was queued.
 var ErrUpdateInTurn = errors.New("queue: a running turn of this workspace takes in the folder")
 
+// TurnUpdating reports whether a turn of workspace ws asked to take in the
+// person's folder and has not ended (ErrUpdateInTurn): until it ends, a
+// preview stored before is not what an apply would do, and no apply runs.
+func (q *Queue) TurnUpdating(team string, ws ids.WorkspaceID) (bool, error) {
+	q.applyMu.Lock()
+	defer q.applyMu.Unlock()
+	return q.turnUpdating(team, ws)
+}
+
 // turnUpdating reports whether a turn of workspace ws asked for an update
 // and has not ended. The caller holds applyMu.
 func (q *Queue) turnUpdating(team string, ws ids.WorkspaceID) (bool, error) {

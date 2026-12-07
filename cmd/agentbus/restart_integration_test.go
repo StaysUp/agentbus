@@ -121,17 +121,17 @@ func runRestart(t *testing.T, rc restartCase) {
 	callOut, ran := filepath.Join(scratch, "call"), filepath.Join(scratch, "ran")
 	env := append(os.Environ(),
 		"AGENTBUS_HOME="+home,
-		"AGENTBUS_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
+		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
-		"AGENTBUS_FAKE_WAIT="+release,
-		"AGENTBUS_FAKE_STDOUT=done",
+		"ABTEST_FAKE_WAIT="+release,
+		"ABTEST_FAKE_STDOUT=done",
 		// The turn's own prompt, so own replay can continue the session.
-		"AGENTBUS_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
-		"AGENTBUS_FAKE_CALL_OUT="+callOut,
-		"AGENTBUS_FAKE_MARK="+ran,
+		"ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
+		"ABTEST_FAKE_CALL_OUT="+callOut,
+		"ABTEST_FAKE_MARK="+ran,
 	)
 	addr := freeAddr(t)
 	up1 := startUp(t, bin, "up1", addr, env)
@@ -296,13 +296,13 @@ func newUpFixture(t *testing.T, extra ...string) *upFixture {
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.env = append(append(os.Environ(),
 		"AGENTBUS_HOME="+f.home,
-		"AGENTBUS_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
+		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
-		"AGENTBUS_FAKE_WAIT="+f.release,
-		"AGENTBUS_FAKE_STDOUT=done"), extra...)
+		"ABTEST_FAKE_WAIT="+f.release,
+		"ABTEST_FAKE_STDOUT=done"), extra...)
 	t.Cleanup(func() { waitRunnerGone(t, f.home) })
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -394,7 +394,7 @@ func waitEndedState(t *testing.T, x *xproc, turn string) (state, why string) {
 func TestStopUpLeavesNoRunner(t *testing.T) {
 	t.Parallel() // its own up, runner and data folder
 	ran := filepath.Join(t.TempDir(), "ran")
-	f := newUpFixture(t, "AGENTBUS_FAKE_MARK="+ran)
+	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
 	up1, x := f.up(t, "up1")
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
 	if code/100 != 2 || st.Turn == "" {
@@ -500,7 +500,7 @@ func TestStopUpBetweenTakeAndStartLeavesNoRunner(t *testing.T) {
 func TestRestartUpNewOptions(t *testing.T) {
 	t.Parallel() // its own up, runner and data folder
 	ran := filepath.Join(t.TempDir(), "ran")
-	f := newUpFixture(t, "AGENTBUS_FAKE_MARK="+ran)
+	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
 	up1, x := f.up(t, "up1")
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
 	if code/100 != 2 || st.Turn == "" {
