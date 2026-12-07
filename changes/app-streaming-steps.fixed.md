@@ -1,0 +1,1 @@
+- Saving an app with a streaming step now returns a validation error.

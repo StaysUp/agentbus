@@ -275,6 +275,30 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 	}
 }
 
+func TestAddAppRejectsStreamingSteps(t *testing.T) {
+	e := mcpEnv(t)
+	post := func(steps string) (int, string) {
+		body := `{"name":"watch_events","description":"Watch events","where":"control","inputs":{"type":"object","properties":{}},"run":{"kind":"app","app":{"steps":[` + steps + `]}}}`
+		resp, b := do(t, e.req(t, "POST", "/api/v0/tools", strings.NewReader(body)))
+		return resp.StatusCode, b
+	}
+	const stream = `{"stepId":"watch","operationId":"streamEvents"}`
+	const list = `{"stepId":"list","operationId":"listTurns"}`
+	for _, steps := range []string{stream, list + "," + stream} {
+		code, body := post(steps)
+		if code != 400 || !strings.Contains(body, "watch") || !strings.Contains(body, "streamEvents") || !strings.Contains(body, "streaming") {
+			t.Fatalf("POST app with steps %s: want a streaming validation error for step watch, got %d %s", steps, code, body)
+		}
+	}
+	resp, body := do(t, e.req(t, "GET", "/api/v0/tools/watch_events", nil))
+	if resp.StatusCode != 404 {
+		t.Fatalf("rejected app was saved: %d %s", resp.StatusCode, body)
+	}
+	if code, body := post(list); code != 201 {
+		t.Fatalf("POST app with a non-streaming operation: want 201, got %d %s", code, body)
+	}
+}
+
 // A tool's MCP hints come from the ROUTE it runs, not from its name or any
 // claim it makes (decision 9: nothing about a tool is trusted). The same name
 // on a GET route is read-only and on a POST route is not.
