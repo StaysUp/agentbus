@@ -98,7 +98,30 @@ const (
 	// ReasonUnreachable: no turn continues it: the tries ran out, or its
 	// session can take no turn.
 	ReasonUnreachable = "unreachable"
+	// ReasonSuperseded: a continue that never ran, because a turn made
+	// later in its session continues the session instead.
+	ReasonSuperseded = "superseded"
 )
+
+// A continue runs only while the turn it continues is its session's newest.
+// A turn made later in the session (the person sends the work again, or
+// something else) continues the session itself: own replay gives it what the
+// failed turn did and the note that it did not finish. So a session that has
+// a turn waiting when a turn fails gets no continue (continueTurn), and a turn
+// made in a session ends every continue still queued there (createAt), which
+// would otherwise run after it, tell its model that its last turn could not
+// reach the vendor, and do the work again.
+
+// supersedeContinues ends the continues of session still queued, other than
+// keep, in the transaction that makes keep: they never ran.
+func supersedeContinues(tx *sql.Tx, team, session, keep string, now int64) error {
+	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, updated = ?, ended = ?
+		WHERE team = ? AND session = ? AND kind = ? AND state = ? AND id != ? AND json_extract(links, '$.retry') IS NOT NULL`,
+		Cancelled, ReasonSuperseded, now, now, team, session, KindTurn, Queued, keep); err != nil {
+		return fmt.Errorf("queue: end continues: %w", err)
+	}
+	return nil
+}
 
 // ContinuePrompt is the prompt of a turn that continues one whose vendor
 // could not be reached. Fixed wording: the history before it says what the
@@ -132,6 +155,15 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		if closed.Valid {
 			return ReasonUnreachable, nil
 		}
+	}
+	// A turn already waiting in the session continues it.
+	var later int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND session = ? AND kind = ? AND id != ? AND state IN ('queued','taken','running')`,
+		j.Team, session, KindTurn, j.ID).Scan(&later); err != nil {
+		return "", fmt.Errorf("queue: read session: %w", err)
+	}
+	if later > 0 {
+		return ReasonContinued, nil
 	}
 	var open int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running')`, j.Team).Scan(&open); err != nil {
