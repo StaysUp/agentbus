@@ -116,8 +116,8 @@ func (s *Set) unorder(v string) {
 // after a scheme word (Bearer, Basic) the value after it.
 func (s *Set) RememberHeader(v string) {
 	v = strings.TrimSpace(v)
-	if scheme, rest, ok := strings.Cut(v, " "); ok && !strings.ContainsAny(scheme, "=:") {
-		v = strings.TrimSpace(rest)
+	if i := strings.IndexFunc(v, unicode.IsSpace); i > 0 && !strings.ContainsAny(v[:i], "=:") {
+		v = strings.TrimSpace(v[i:])
 	}
 	s.Remember(v)
 }
