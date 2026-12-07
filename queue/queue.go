@@ -380,6 +380,9 @@ var (
 	// ErrSessionBusy: the session has a job that has not ended, so it cannot
 	// be closed.
 	ErrSessionBusy = errors.New("queue: the session has a job that has not ended")
+	// ErrSessionHasTurns: a turn that must be its session's first, for a
+	// session that already has a turn job (CreateFirstTurn).
+	ErrSessionHasTurns = errors.New("queue: the session already has turns")
 )
 
 // GapError: an events batch starts after the next expected sequence number.

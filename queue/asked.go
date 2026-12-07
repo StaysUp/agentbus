@@ -67,11 +67,46 @@ const noAgentToHear = "the work ran on agent shell and no turn asked for it, so 
 // deliver registers no on. The API passes none since 0.6.8: a turn's reply is
 // delivered by an on over its session (watchon.go).
 func (q *Queue) CreateTurnLinked(team, key string, spec Spec, links Links, lim Limits, deliver *Delivery) (Job, bool, error) {
-	var budget *Limits
+	return q.create(team, KindTurn, key, spec, links, askedBudget(links, lim), string(spec.Session), deliver)
+}
+
+// askedBudget is the caps a turn is made under: lim for asked work (links
+// name the asking turn, Chain.By), none for the person's own turn.
+func askedBudget(links Links, lim Limits) *Limits {
 	if links.Chain != nil && links.Chain.By != "" {
-		budget = &lim
+		return &lim
 	}
-	return q.create(team, KindTurn, key, spec, links, budget, string(spec.Session), deliver)
+	return nil
+}
+
+// sessionTurnSQL finds a turn job of a session (team, session, kind), in
+// any state. It names jobs_session: left to choose, SQLite searched
+// jobs_workspace by team alone, every job of the team, and this runs in the
+// write lock every queue writer waits on (#159 review: 1 ms a check at 3,000
+// ended turns, 9 us by jobs_session). TestSessionTurnCheckUsesItsIndex holds
+// it.
+const sessionTurnSQL = `SELECT 1 FROM jobs INDEXED BY jobs_session WHERE team = ? AND session = ? AND kind = ? LIMIT 1`
+
+// CreateFirstTurn is CreateTurnLinked, with no delivery, for a turn that must
+// be its session's first, as an agent's shell turn is: ErrSessionHasTurns
+// when the session has a turn job, in any state. The check is part of the
+// transaction that writes the job, so of first turns sent at once to one new
+// session, one is made (#159: a read before the write let 8 of 8 in). A retry
+// of a key that made a job gets that job, as CreateTurnLinked's does.
+func (q *Queue) CreateFirstTurn(team, key string, spec Spec, links Links, lim Limits) (Job, bool, error) {
+	session := string(spec.Session)
+	first := func(tx *sql.Tx) error {
+		var one int
+		err := tx.QueryRow(sessionTurnSQL, team, session, KindTurn).Scan(&one)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return nil
+		case err != nil:
+			return fmt.Errorf("queue: read session turns: %w", err)
+		}
+		return ErrSessionHasTurns
+	}
+	return q.createAt(team, KindTurn, key, spec, links, askedBudget(links, lim), session, nil, nil, first)
 }
 
 // CreateCommand makes an exec job: a command an agent's turn handed to
