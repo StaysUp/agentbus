@@ -31,10 +31,11 @@ import (
 	"sync"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/workspace"
-	_ "modernc.org/sqlite"
 )
 
 // Job states.
@@ -323,6 +324,18 @@ CREATE TABLE IF NOT EXISTS on_fires (
 	created INTEGER NOT NULL,
 	PRIMARY KEY (on_id, key)
 );
+-- One position in the record per team and record kind, read by every on over a
+-- session (watchon.go, FireWatchOns): the seq the check has read to. The tick
+-- reads the record once from here and hands each event to the ons that watch
+-- its session, so its work follows the events and the ons holding a result,
+-- not the number of ons (#219). An on's own cursor stays the seq it starts
+-- reading after.
+CREATE TABLE IF NOT EXISTS watch_cursors (
+	team TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	seq  INTEGER NOT NULL,
+	PRIMARY KEY (team, kind)
+);
 CREATE TABLE IF NOT EXISTS attempt_events (
 	attempt TEXT NOT NULL REFERENCES attempts(id),
 	seq     INTEGER NOT NULL,
@@ -374,10 +387,10 @@ func (e *GapError) Error() string { return fmt.Sprintf("queue: events must start
 // and KeyEnv come from the saved agent the job was made for; the API fills
 // them, never the caller.
 type Spec struct {
-	Harness string `json:"agent,omitempty"`
-	AgentID string `json:"agent_id,omitempty"`
-	Access  string `json:"access,omitempty"`
-	KeyEnv  string `json:"key_env,omitempty"`
+	Harness string      `json:"agent,omitempty"`
+	AgentID ids.AgentID `json:"agent_id,omitempty"`
+	Access  string      `json:"access,omitempty"`
+	KeyEnv  string      `json:"key_env,omitempty"`
 	// Folder and Repo are paths, as a request names them. The control
 	// plane never keeps them: the folder's machine gives it a reference
 	// (FolderRef, RepoRef, and Machine, the machine that owns it), and
@@ -586,7 +599,7 @@ func (spec Spec) hashBytes() (json.RawMessage, error) {
 func (spec Spec) asked() Spec {
 	a := spec
 	if a.AgentID != "" {
-		a.Harness = a.AgentID
+		a.Harness = string(a.AgentID)
 	}
 	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.Wall = "", "", "", "", ""
 	a.Made = false
@@ -631,6 +644,15 @@ type Links struct {
 	// Retry: AgentBus made this turn job to continue its session after a
 	// turn whose vendor could not be reached (retry.go).
 	Retry *Retry `json:"retry,omitempty"`
+	// Message: the id of the message this turn job carries, made by control
+	// when the job is made (createAt), never by a caller: every turn job has
+	// one. A retry repeats the message of the turn it continues and keeps its
+	// id. Not part of the request's identity (hashLinks).
+	Message ids.MessageID `json:"message,omitempty"`
+	// Answers: the id of the ask this turn's work answers, fixed when the
+	// job is made (message.go, answersOf). Not part of the request's
+	// identity either.
+	Answers ids.MessageID `json:"answers,omitempty"`
 }
 
 // Because is why an on queued a job: the on, and the record event it fired on,
@@ -911,6 +933,9 @@ type Queue struct {
 	// idle and its latest turn read, before the delivery is written
 	// (releaseHeld): where a turn queued concurrently lands.
 	idleSeen func()
+	// watchSeen, in tests only, runs for each on over a session the tick
+	// looks at: one an event concerns, or one holding a result (FireWatchOns).
+	watchSeen func(on string)
 	// cost reads what turns cost from the record (ReadCostWith), for the
 	// cost cap (budget.go).
 	cost CostReader
@@ -921,14 +946,16 @@ type Queue struct {
 	// (retry.go).
 	retry       RetryPolicy
 	retryLimits func() (Limits, error)
+	retryAgent  AgentOf
 }
 
 // By says who asked for a job, by the kind of token it came with (the
 // record's event.By). Never the token.
 type By struct {
-	Kind    string `json:"kind"` // person or agent
-	Session string `json:"session,omitempty"`
-	Turn    string `json:"turn,omitempty"`
+	Kind    string      `json:"kind"` // person or agent
+	Session string      `json:"session,omitempty"`
+	Turn    string      `json:"turn,omitempty"`
+	Agent   ids.AgentID `json:"agent,omitempty"` // agent: the saved agent its token names
 }
 
 // ChangesReader reads what a turn job changed, from where it is kept.
@@ -1016,6 +1043,13 @@ func Open(path string, now func() time.Time) (*Queue, error) {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "foreign_keys(1)")
+	// A transaction takes the write lock as it begins, waiting for it as the
+	// busy timeout says. One that read first and wrote later met another
+	// process's commit in between and failed at once with "database is
+	// locked" (SQLITE_BUSY_SNAPSHOT), which no busy timeout waits out: a
+	// second process that writes to this file, as a cross-process test does
+	// (TestXProcNoteLife, 2026-11-28 to 2026-12-03).
+	q.Add("_txlock", "immediate")
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -1075,6 +1109,14 @@ func (q *Queue) Notify() (ch <-chan struct{}, cancel func()) {
 	}
 }
 
+// Listeners is how many Notify channels are open: each take that waits for
+// work holds one.
+func (q *Queue) Listeners() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.subs)
+}
+
 func (q *Queue) wake() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -1087,6 +1129,9 @@ func (q *Queue) wake() {
 }
 
 // NewID is a prefix and 16 random hex characters.
+// NewMessageID is a new message's id (ids.MessageID): m_ and 16 hex digits.
+func NewMessageID() ids.MessageID { return ids.MessageID(NewID("m_")) }
+
 func NewID(prefix string) string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
@@ -1523,6 +1568,14 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		switch kind {
 		case KindTurn:
 			turn = NewID("t_")
+			// Every turn's message gets its id here, once, when the job is
+			// made, whatever links sent: a retry of the request finds this
+			// job and its id. (A turn that repeats a message, retry.go, is
+			// made there and keeps the id it repeats.)
+			links.Message = NewMessageID()
+			if links.Answers, err = answersOf(tx, team, session, links); err != nil {
+				return err
+			}
 		case KindExec:
 			turn = NewID("c_") // the command's id, which its on watches
 		}
@@ -2963,5 +3016,5 @@ func (q *Queue) Removed(runnerID, session, removalErr string) error {
 
 // B15: Review, ReviewAs and review retired. A review is a normal turn started
 // by the review_turn app (ask_agent with a review prompt, api/apps.go); the
-// reviewer reads the reviewed turn and its diff through agentbus-api. Core holds
+// reviewer reads the reviewed turn and its diff through call_api. Core holds
 // no review job kind, prompt or workspace recipe.

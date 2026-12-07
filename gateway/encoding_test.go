@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/event"
@@ -122,5 +123,46 @@ func TestQuotaCheckIsAProbeNotATurn(t *testing.T) {
 		if e.Probe {
 			t.Errorf("%s of a normal request marked probe", e.Kind)
 		}
+	}
+}
+
+// A request whose body the gateway cannot read (an encoding it does not know,
+// or one that does not decode) is refused with fixed wording and never
+// reaches the vendor, in a turn with rules and without.
+func TestUnreadableRequestIsRefusedNotForwarded(t *testing.T) {
+	for _, tc := range []struct{ name, encoding, path string }{
+		{"unknown encoding", "br", "/v1/messages"},
+		{"broken gzip", "gzip", "/v1/messages"},
+		{"unknown encoding in a turn", "br", "/s/abc/t/t_1/v1/messages"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var reached atomic.Bool
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached.Store(true)
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{}`)
+			}))
+			defer upstream.Close()
+			gw, mem := newGateway(t, upstream.URL)
+			req, _ := http.NewRequest("POST", gw.URL+tc.path, strings.NewReader(okRequest))
+			req.Header.Set("Content-Encoding", tc.encoding)
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := rawClient().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), unreadableRequest) {
+				t.Errorf("status %d body %s, want 400 with %q", resp.StatusCode, body, unreadableRequest)
+			}
+			if reached.Load() {
+				t.Error("the vendor got a request the gateway could not read")
+			}
+			evs := waitFor(t, mem, 2)
+			if evs[1].Kind != event.ModelResponded || evs[1].Error != unreadableRequest {
+				t.Errorf("events %+v, want the refusal recorded", evs)
+			}
+		})
 	}
 }

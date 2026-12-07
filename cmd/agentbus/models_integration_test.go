@@ -21,13 +21,13 @@ import (
 // fakeAgyModels is agy models as agy 1.5.9 printed it on 2026-11-14 with the
 // gemini provider and a placeholder key: "Fetching available models..." to
 // stderr and one "slug<TAB>label" a line to stdout, and nothing on stdout
-// without GEMINI_API_KEY. What it saw goes to AGENTBUS_FAKE_AGY_MODELS as
+// without GEMINI_API_KEY. What it saw goes to ABTEST_FAKE_AGY_MODELS as
 // JSON.
 func fakeAgyModels() {
 	entries, _ := os.ReadDir(os.Getenv("HOME"))
 	b, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "args": os.Args[1:], "home": os.Getenv("HOME"), "home_empty": len(entries) == 0,
 		"key": os.Getenv("GEMINI_API_KEY"), "base": os.Getenv("GOOGLE_GEMINI_BASE_URL")})
-	os.WriteFile(os.Getenv("AGENTBUS_FAKE_AGY_MODELS"), b, 0o600)
+	os.WriteFile(os.Getenv("ABTEST_FAKE_AGY_MODELS"), b, 0o600)
 	os.Stderr.WriteString("Fetching available models...\n")
 	if os.Getenv("GEMINI_API_KEY") == "" {
 		os.Stderr.WriteString("no key\n")
@@ -48,7 +48,7 @@ func TestAgyAPIKeyModelsFromItsOwnListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := filepath.Join(t.TempDir(), "agy.json")
-	t.Setenv("AGENTBUS_FAKE_AGY_MODELS", out)
+	t.Setenv("ABTEST_FAKE_AGY_MODELS", out)
 	// The person's own key in control's environment never reaches agy.
 	t.Setenv("GEMINI_API_KEY", "AIzaPersonsOwnKeyNeverPassed000000000")
 	gemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

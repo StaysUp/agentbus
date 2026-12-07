@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 )
@@ -21,10 +20,10 @@ func TestQuotaCheckAnsweredClaimsNoTurnEnd(t *testing.T) {
 		io.WriteString(w, `{"model":"claude-sonnet-5-5","role":"assistant","content":[{"type":"text","text":"I"}],"stop_reason":"end_turn","usage":{"input_tokens":8,"output_tokens":1}}`)
 	}))
 	defer upstream.Close()
-	gw, mem := newGateway(t, upstream.URL)
-	evs := postFor(t, gw, mem, "s1", `{"model":"claude-sonnet-5-5","max_tokens":1,"messages":[{"role":"user","content":"quota"}],"metadata":{"user_id":"u"}}`, 2)
-	time.Sleep(100 * time.Millisecond) // let any later event arrive
-	evs = mem.Events()
+	gw, mem, g := newGatewayOf(t, upstream.URL)
+	postFor(t, gw, mem, "s1", `{"model":"claude-sonnet-5-5","max_tokens":1,"messages":[{"role":"user","content":"quota"}],"metadata":{"user_id":"u"}}`, 2)
+	g.Close() // every event of the reply is delivered
+	evs := mem.Events()
 	if len(evs) != 2 || evs[0].Kind != event.ModelRequested || evs[1].Kind != event.ModelResponded {
 		t.Fatalf("kinds = %v, want model.requested and model.responded only", kindsOf(evs))
 	}

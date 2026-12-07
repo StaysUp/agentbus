@@ -585,7 +585,10 @@ func TestDoneAcrossARestart(t *testing.T) {
 // before them. Reopening it runs the migration that adds the columns.
 func (x *reportRig) asOld() {
 	x.t.Helper()
+	// An older build had no shared record position nor the indexes that
+	// read ons by session and by what they hold (#219).
 	for _, q := range []string{`DELETE FROM on_fires WHERE error = '` + beforeOn + `'`,
+		`DROP INDEX ons_held`, `DROP INDEX ons_watched`, `DROP TABLE watch_cursors`,
 		`ALTER TABLE ons DROP COLUMN report`, `ALTER TABLE ons DROP COLUMN held`} {
 		if _, err := x.q.db.Exec(q); err != nil {
 			x.t.Fatal(err)

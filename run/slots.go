@@ -6,14 +6,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/netjail"
 )
@@ -48,8 +46,9 @@ func (rs *runs) take(session string) (int, string) {
 
 // start starts cmd, the child of turn in session, with startCmd, in a slot
 // already taken, unless the engine began stopping, and starts tracking its
-// process tree.
-func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string) (int, string, *liveTurn) {
+// process tree. joined hears of each process in a session of its own the tree
+// takes in; it may be nil.
+func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int)) (int, string, *liveTurn) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.stopping {
@@ -66,7 +65,7 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
 	}
-	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid), done: make(chan struct{})}
+	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined), done: make(chan struct{})}
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
 	rs.wg.Add(1)
@@ -208,37 +207,26 @@ func (e *Engine) TokenGrant(tok string) (g Grant, ok bool) { return e.turnTokens
 func (e *Engine) LiveTokens() int { return e.turnTokens.live() }
 
 // turnEnv is the child's environment: env, or the parent's when env is nil,
-// with the service's address and the turn's own token set, and any earlier
-// value of either removed. apiDir, when set, goes first on PATH
-// (Config.APIDir). asked, for work another turn asked for, is the asking
-// session and turn (AGENTBUS_ASKED_BY_SESSION, AGENTBUS_ASKED_BY_TURN); an
-// earlier value of either is removed whether it is set or not. No GIT_*
-// variable passes (gitVar).
-func turnEnv(env, parent []string, base, tok, apiDir string, asked *event.Origin) []string {
+// with none of AgentBus's own variables from the runner's environment
+// (AGENTBUS_*) and no GIT_* one (gitVar). The run sets the turn's own key
+// (harness.ToolsKeyEnv) after; an earlier value in the runner's environment,
+// such as a person's exported main token, never passes. A turn gets no
+// address of the service, no PATH entry and no word of who asked in its
+// environment: an agent reaches AgentBus through tools (0.6.12). A command
+// line AgentBus runs gets no AGENTBUS_* variable at all (commandEnv).
+func turnEnv(env, parent []string) []string {
 	if env == nil {
 		env = parent
 	}
-	set := []string{"AGENTBUS_URL=" + base, "AGENTBUS_TOKEN=" + tok}
-	if asked != nil {
-		set = append(set, "AGENTBUS_ASKED_BY_SESSION="+asked.Session, "AGENTBUS_ASKED_BY_TURN="+asked.Turn)
-	}
-	out := make([]string, 0, len(env)+len(set)+1)
-	path := false
+	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		switch {
-		case k == "AGENTBUS_URL" || k == "AGENTBUS_TOKEN" || k == "AGENTBUS_ASKED_BY_SESSION" || k == "AGENTBUS_ASKED_BY_TURN", gitVar(k):
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "AGENTBUS_") || gitVar(k) {
 			continue
-		case k == "PATH" && apiDir != "":
-			path = true
-			kv = "PATH=" + apiDir + string(os.PathListSeparator) + v
 		}
 		out = append(out, kv)
 	}
-	if apiDir != "" && !path {
-		out = append(out, "PATH="+apiDir)
-	}
-	return append(out, set...)
+	return out
 }
 
 type turnKey struct{ session, turn string }

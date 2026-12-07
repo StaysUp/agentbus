@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // A person's "!" line, across processes, control and a separate runner, in
@@ -60,9 +59,9 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	// of another workspace, as a person's "!" would be sent.
 	target := filepath.Join(t.TempDir(), "target-session")
 	postOut := filepath.Join(t.TempDir(), "post-out")
-	x.setAgentEnv("AGENTBUS_FAKE_WRITE=a.txt=by the agent\n", "AGENTBUS_FAKE_OPENCODE_BODY="+freshOpencodeBody("@PROMPT@"),
-		`AGENTBUS_FAKE_POST=/api/v0/turns {"session":"@session@","agent":"shell","prompt":"echo from-an-agent > agent.txt"}`,
-		"AGENTBUS_FAKE_POST_SESSION="+target, "AGENTBUS_FAKE_POST_OUT="+postOut)
+	x.setAgentEnv("ABTEST_FAKE_WRITE=a.txt=by the agent\n", "ABTEST_FAKE_OPENCODE_BODY="+freshOpencodeBody("@PROMPT@"),
+		`ABTEST_FAKE_POST=/api/v0/turns {"session":"@session@","agent":"shell","prompt":"echo from-an-agent > agent.txt"}`,
+		"ABTEST_FAKE_POST_SESSION="+target, "ABTEST_FAKE_POST_OUT="+postOut)
 	x.addRunner("far", folder, other)
 	x.waitFolders(2)
 	newSession := func(path string) (ws, sess string) {
@@ -107,9 +106,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	ended := func(id string) turnView {
 		t.Helper()
 		var v turnView
-		// A Copy turn waits for the runner's first wall probe, then starts
-		// in the wall's stand-in: more than waitFor's five seconds.
-		waitForN(t, "turn "+id+" to end", 30*time.Second, func() bool {
+		waitFor(t, "turn "+id+" to end", func() bool {
 			code, raw := x.get("/api/v0/turns/" + id)
 			v = turnView{}
 			return code == 200 && json.Unmarshal(raw, &v) == nil &&

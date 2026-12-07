@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/api"
 	"github.com/staysup/agentbus/cockpit"
@@ -92,14 +91,14 @@ func TestNonLoopbackListen(t *testing.T) {
 }
 
 // The agent is handed the loopback address, never 0.0.0.0, in both its
-// vendor base URL and AGENTBUS_URL.
+// vendor base URL and its tool server's.
 func TestNonLoopbackHandsAgentsLoopback(t *testing.T) {
 	home := t.TempDir()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 	loginFake(t)
@@ -112,8 +111,8 @@ func TestNonLoopbackHandsAgentsLoopback(t *testing.T) {
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	_, port, _ := net.SplitHostPort(svc.addr)
 	want := "http://127.0.0.1:" + port
 	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
@@ -129,8 +128,8 @@ func TestNonLoopbackHandsAgentsLoopback(t *testing.T) {
 	if s := settingsArg(r.Args); !strings.Contains(s, `"ANTHROPIC_BASE_URL":"`+base+`"`) {
 		t.Errorf("child --settings %q, want gateway %q", s, base)
 	}
-	if u, _ := envValue(r.Env, "AGENTBUS_URL"); u != want {
-		t.Errorf("child AGENTBUS_URL %q, want %q", u, want)
+	if r.ToolsBase != want {
+		t.Errorf("child's tool server at %q, want %q", r.ToolsBase, want)
 	}
 }
 
@@ -148,7 +147,7 @@ func TestRefusalDoesNotWaitForBody(t *testing.T) {
 			t.Fatal(err)
 		}
 		fmt.Fprintf(c, "%s %s HTTP/1.1\r\nHost: %s\r\nAccept: text/html\r\nContent-Length: 10\r\n\r\n", method, path, svc.addr)
-		c.SetReadDeadline(time.Now().Add(3 * time.Second))
+		// A server that waited for the body never answers these reads.
 		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 		if err != nil {
 			t.Fatalf("%s: no answer while the body is withheld: %v", path, err)
@@ -158,7 +157,6 @@ func TestRefusalDoesNotWaitForBody(t *testing.T) {
 		}
 		io.Copy(io.Discard, resp.Body)
 		// The socket itself must close, not only the header say so.
-		c.SetReadDeadline(time.Now().Add(refusedBodyWait + 2*time.Second))
 		if _, err := c.Read(make([]byte, 1)); err != io.EOF {
 			t.Errorf("%s: the connection stayed open while the body is withheld: %v", path, err)
 		}

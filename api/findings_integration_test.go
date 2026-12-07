@@ -43,13 +43,15 @@ func findingsEnv(t *testing.T, perm string) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
-		`pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; printf '%s\n' "$p" >> trace.txt; env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
-		`case "$p" in hold*) i=0; while [ ! -e "$D/release-$p" ] && [ $i -lt 30000 ]; do sleep 0.02; i=$((i+1)); done;; esac`
+		`pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; printf '%s\n' "$p" >> trace.txt; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
+		`case "$p" in hold*) ` + holdUntil(`$D/release-$p`) + `;; esac`
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 	}
-	return stackEnv(t, stack{wire: wire, permissions: perm}), dir
+	e := stackEnv(t, stack{wire: wire, permissions: perm})
+	releaseAllAtEnd(t, dir)
+	return e, dir
 }
 
 // #1: a workspace's first and second turn run in one copy, named after the
@@ -134,12 +136,13 @@ func TestNewSessionReportsSandboxWhileTurnRuns(t *testing.T) {
 	release(dir, "hold")
 }
 
-// #8: a sandbox workspace isolates in a copy even when the isolation setting is
-// none -- the workspace's sandbox is the one switch, and the setting only picks
-// the backend. (Parked P2.5: isolation = none contradicted sandbox: true.)
+// #8: a sandbox workspace isolates in a copy even when an older policy file
+// still says isolation = none: the workspace's sandbox is the one switch, and
+// the isolation key retired in 0.6.12. (Parked P2.5: isolation = none
+// contradicted sandbox: true.)
 func TestSandboxTrueIgnoresIsolationNone(t *testing.T) {
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("isolation = \""+settings.IsolationNone+"\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(perm, []byte("isolation = \"none\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e, dir := findingsEnv(t, perm)

@@ -84,7 +84,7 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 				KeyEnv  string `json:"key_env"`
 			}
 			json.Unmarshal([]byte(raw), &ag)
-			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ag.ID, ag.Access, ag.KeyEnv
+			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ids.AgentID(ag.ID), ag.Access, ag.KeyEnv
 			if sp.Model == "" {
 				sp.Model = ag.Model
 			}
@@ -151,19 +151,16 @@ func jobOfTurn(t *testing.T, svc *service, turn string) queue.Job {
 
 func waitJob(t *testing.T, svc *service, tok, id string) queue.Job {
 	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); ; {
-		j, err := svc.queue.Get(queue.DefaultTeam, id)
+	var j queue.Job
+	waitFor(t, "job "+id+" to end", func() bool {
+		var err error
+		j, err = svc.queue.Get(queue.DefaultTeam, id)
 		if err != nil {
 			t.Fatalf("GET job: %v", err)
 		}
-		if j.Ended != nil {
-			return j
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("job %s did not end: %s", id, j.State)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return j.Ended != nil
+	})
+	return j
 }
 
 // One process, one address, one token: a job made through the API runs on
@@ -173,7 +170,7 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	folder := t.TempDir()
-	t.Setenv("AGENTBUS_FAKE_MARK", filepath.Join(folder, "made.txt"))
+	t.Setenv("ABTEST_FAKE_MARK", filepath.Join(folder, "made.txt"))
 
 	code, j := startTurn(t, svc, tok, map[string]any{"idempotency_key": "one", "isolate": false,
 		"agent": "claude", "folder": folder, "prompt": "hello", "model": "haiku"})
@@ -227,7 +224,7 @@ func TestServerAndRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
@@ -235,7 +232,7 @@ func TestServerAndRunner(t *testing.T) {
 	serverHome, runnerHome := t.TempDir(), t.TempDir()
 	loginFake(t)
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
-		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +243,7 @@ func TestServerAndRunner(t *testing.T) {
 	tok := readToken(t, serverHome)
 	folder := t.TempDir()
 	// Relative: the fake agent writes it in its own folder, the session's copy.
-	t.Setenv("AGENTBUS_FAKE_MARK", "made.txt")
+	t.Setenv("ABTEST_FAKE_MARK", "made.txt")
 
 	// The server has no folders of its own, and no connector is connected
 	// yet to check a path: creating the workspace is refused. The runner owns
@@ -272,7 +269,7 @@ func TestServerAndRunner(t *testing.T) {
 	if strings.Contains(fmt.Sprint(queued.Spec), folder) {
 		t.Fatalf("the server keeps the folder's path: %+v", queued.Spec)
 	}
-	time.Sleep(300 * time.Millisecond)
+	// No runner is signed in yet, so nothing can take it.
 	if j := waitState(t, server, tok, queued.ID); j.State != queue.Queued {
 		t.Fatalf("with no runner the job is %s", j.State)
 	}

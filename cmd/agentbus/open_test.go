@@ -130,7 +130,7 @@ func TestOpenFollowsNoProxyOrRedirect(t *testing.T) {
 // turn's output and the record.
 func TestOpenRefusesInsideATurn(t *testing.T) {
 	srv, seen := tokenSeen(t, nil)
-	code, out, errb := runOpenTest(openHome(t, srv.URL), map[string]string{"AGENTBUS_TOKEN": "abr_x", "AGENTBUS_URL": srv.URL})
+	code, out, errb := runOpenTest(openHome(t, srv.URL), map[string]string{"AGENTBUS_TOKEN": "abr_x"})
 	if code != 2 || out != "" || errb != openInTurn+"\n" {
 		t.Fatalf("inside a turn: %d %q %q", code, out, errb)
 	}

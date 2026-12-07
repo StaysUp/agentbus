@@ -61,10 +61,16 @@ func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Ca
 		// control reads it through MachineID (machine or connector). The key
 		// retires here when 0.5 runners are no longer served.
 		c.Connector = f.Machine()
+		// Each folder is looked at first: one no longer there is reported
+		// missing, and forgotten once missing long enough (folders.Tidy).
+		if err := f.Tidy(); err != nil {
+			r.cfg.Logf("folders.tidy: %v", err)
+		}
 		for _, fo := range f.List(queue.MaxFolders) {
-			info := queue.FolderInfo{Ref: fo.Ref, Name: fo.Name}
+			used := fo.Used
+			info := queue.FolderInfo{Ref: fo.Ref, Name: fo.Name, Used: &used, Missing: fo.Missing}
 			// The method a new copy of it gets here, as auto picks it.
-			if p, ok := f.Path(fo.Ref); ok && r.cfg.Workdir != "" {
+			if p, ok := f.Path(fo.Ref); ok && r.cfg.Workdir != "" && !fo.Missing {
 				plan := isolation.PlanFor(p, r.cfg.Workdir)
 				info.Method, info.Fallback = plan.Method, plan.Fallback
 			}
@@ -135,11 +141,43 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		if ctx.Err() != nil {
 			return
 		}
+		r.plansRead = stampPlans(hs, r.plansRead, time.Now())
 		r.probeMu.Lock()
 		r.probed = hs
 		r.probeMu.Unlock()
 		r.beat(ctx, true)
 	})
+}
+
+// stampPlans sets the ReadAt of each plan reading in hs, in place: the one
+// it had in last when the reading is the same and that ReadAt is less than
+// harness.PlanRefresh old, else now. So the report changes only when a
+// reading does, or once per PlanRefresh, and control records each ReadAt
+// once (jobs.recordPlans). It returns the readings stamped, by harness and
+// window, for the next probe.
+func stampPlans(hs []harness.Report, last map[[2]string]harness.PlanReading, now time.Time) map[[2]string]harness.PlanReading {
+	next := map[[2]string]harness.PlanReading{}
+	for i := range hs {
+		for j := range hs[i].Plan {
+			p := &hs[i].Plan[j]
+			k := [2]string{hs[i].Name, p.Window}
+			if was, ok := last[k]; ok && samePlanReading(was, *p) && now.Sub(was.ReadAt) < harness.PlanRefresh {
+				p.ReadAt = was.ReadAt
+			} else {
+				p.ReadAt = now.UTC()
+			}
+			next[k] = *p
+		}
+	}
+	return next
+}
+
+// samePlanReading says a and b say the same of their window, whenever read.
+func samePlanReading(a, b harness.PlanReading) bool {
+	if (a.ResetsAt == nil) != (b.ResetsAt == nil) || (a.ResetsAt != nil && !a.ResetsAt.Equal(*b.ResetsAt)) {
+		return false
+	}
+	return a.UsedPercent == b.UsedPercent && a.WindowMinutes == b.WindowMinutes
 }
 
 // every runs probe now and then once each interval control gave, counted
@@ -158,9 +196,16 @@ func (r *Runner) every(ctx context.Context, kick <-chan struct{}, probe func()) 
 		case <-ctx.Done():
 			return
 		case <-kick:
-		case <-time.After(r.interval() - time.Since(began)):
+		case <-time.After(untilNext(began, time.Now(), r.interval())):
 		}
 	}
+}
+
+// untilNext is how long after a probe that began at began and ended at now
+// the next one starts: the interval counts from the start, so a probe that
+// took the whole interval is followed at once.
+func untilNext(began, now time.Time, interval time.Duration) time.Duration {
+	return interval - now.Sub(began)
 }
 
 // interval is the probe interval control gave, or harness.ProbeEvery before
@@ -197,8 +242,9 @@ func (r *Runner) probeNow() {
 // and only its beats are marked probed, so control reads the rows' age from
 // them alone (found in review 2026-12-02: a wall report every 5 intervals
 // made a stuck probe's rows read fresh again).
-// One beat at a time, each read while it is sent: the folders only grow, so
-// whichever report control handles last holds every folder.
+// One beat at a time, each read while it is sent, and each full report a
+// newer generation than the last: control keeps the newest, so a folder
+// that left the report (folders.List) does not come back from an older one.
 func (r *Runner) beat(ctx context.Context, probe bool) bool {
 	r.beatMu.Lock()
 	defer r.beatMu.Unlock()
@@ -297,6 +343,34 @@ func (r *Runner) folderPath(path, ref, machine string) (string, bool) {
 		}
 	}
 	return path, true
+}
+
+// useFolders stamps each folder of this machine that job works in as used
+// now (folders.Use), so a folder in use stays listed: a turn, which makes or
+// opens its copy, an apply and its preview, an update and a command. A
+// folder job registers its folder, which stamps it; a close or a discard
+// ends work, and a home files job reads the machine's home, so neither is a
+// use.
+func (r *Runner) useFolders(job queue.Job) {
+	f := r.cfg.Folders
+	if f == nil || job.Spec.Machine != f.Machine() {
+		return
+	}
+	switch job.Kind {
+	case queue.KindTurn, queue.KindApply, queue.KindPreview, queue.KindUpdate, queue.KindExec:
+	default:
+		return
+	}
+	var refs []string
+	for _, p := range job.Spec.Places() {
+		refs = append(refs, p.Ref)
+	}
+	if len(refs) == 0 {
+		return
+	}
+	if err := f.Use(refs...); err != nil {
+		r.cfg.Logf("folders.use job=%s: %v", job.ID, err)
+	}
 }
 
 // folderUnknown refuses a job whose folder reference this runner does not hold.

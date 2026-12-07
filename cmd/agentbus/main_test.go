@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func startService(t *testing.T, home string, upstreamURL string) *service {
@@ -36,8 +35,8 @@ func startService(t *testing.T, home string, upstreamURL string) *service {
 // CLAUDE_CODE_OAUTH_TOKEN as it reads a token there, and codex sends it as
 // it would the token of its auth.json. Since 0.6.11 every plan turn runs on
 // its tool's own login, on the machine that runs it.
-var fakeLoginEnv = []string{"AGENTBUS_FAKE_AUTH_EXIT=0", "AGENTBUS_FAKE_LOGIN_EXIT=0",
-	"CLAUDE_CODE_OAUTH_TOKEN=" + fakeSubscription, "AGENTBUS_FAKE_CODEX_LOGIN=" + fakeSubscription}
+var fakeLoginEnv = []string{"ABTEST_FAKE_AUTH_EXIT=0", "ABTEST_FAKE_LOGIN_EXIT=0",
+	"CLAUDE_CODE_OAUTH_TOKEN=" + fakeSubscription, "ABTEST_FAKE_CODEX_LOGIN=" + fakeSubscription}
 
 // fakeLoginVars are fakeLoginEnv and a HOME of the test's own, for the
 // processes a test starts (xproc.agentEnv): with no t.Setenv, so a parallel
@@ -92,7 +91,6 @@ func rawGet(t *testing.T, addr, path, auth string) int {
 		req += "Authorization: " + auth + "\r\n"
 	}
 	fmt.Fprint(c, req+"\r\n")
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		t.Fatalf("%s: %v", path, err)

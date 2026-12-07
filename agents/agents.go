@@ -22,7 +22,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
@@ -43,28 +45,37 @@ const DefaultKeyEnv = "OPENROUTER_API_KEY"
 // MaxName bounds an agent's name, in bytes.
 const MaxName = 100
 
+// MaxDescription bounds an agent's description, in bytes.
+const MaxDescription = 500
+
 // MaxAgents bounds how many agents are kept.
 const MaxAgents = 200
 
 // Agent is one saved agent.
 type Agent struct {
-	ID      string    `json:"id" doc:"The agent's id. A turn names it in agent."`
-	Name    string    `json:"name" doc:"What the person calls it, such as Claude Code · sonnet. Unique, ignoring case."`
-	Harness string    `json:"harness" doc:"The program that runs the agent's loop: claude or codex."`
-	Access  string    `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the key set in Settings, or else one from an environment variable) api (the vendor's API key set in Settings), or a provider: xai (the xAI API key set in Settings)."`
-	Model   string    `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default. Required for openrouter, in OpenRouter's naming, such as deepseek/deepseek-v4.1-flash."`
-	KeyEnv  string    `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. Never the key."`
-	Created time.Time `json:"created"`
-	Updated time.Time `json:"updated"`
+	ID          ids.AgentID `json:"id" doc:"The agent's id. A turn names it in agent."`
+	Name        string      `json:"name" doc:"What the person calls it, such as Claude Code · sonnet. Unique, ignoring case."`
+	Description string      `json:"description,omitempty" doc:"What the agent is for, in a few words."`
+	// Owner is whose authority and subscription the agent uses. An agent
+	// stored before 0.6.14 has none stored and reads as the store's owner.
+	Owner   event.Owner `json:"owner"`
+	Harness string      `json:"harness" doc:"The program that runs the agent's loop: claude or codex."`
+	Access  string      `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the key set in Settings, or else one from an environment variable) api (the vendor's API key set in Settings), or a provider: xai (the xAI API key set in Settings)."`
+	Model   string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default. Required for openrouter, in OpenRouter's naming, such as deepseek/deepseek-v4.1-flash."`
+	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. Never the key."`
+	Created time.Time   `json:"created"`
+	Updated time.Time   `json:"updated"`
 }
 
 // Fields are what a person sets on an agent: everything but its id and times.
 type Fields struct {
-	Name    string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case."`
-	Harness string `json:"harness" doc:"claude, codex, agy or opencode. A harness that is only planned is refused as not available yet."`
-	Access  string `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings)."`
-	Model   string `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
-	KeyEnv  string `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
+	Name string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case."`
+	// Description is a pointer so an update that leaves it out keeps it.
+	Description *string `json:"description,omitempty" doc:"What the agent is for, at most 500 bytes of text. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
+	Harness     string  `json:"harness" doc:"claude, codex, agy or opencode. A harness that is only planned is refused as not available yet."`
+	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings)."`
+	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
+	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
 }
 
 // keyEnvShape is a variable name an OpenRouter agent may read. It must end in
@@ -105,6 +116,8 @@ func Check(f *Fields) string {
 		return "harness " + f.Harness + " cannot use access " + f.Access + " yet"
 	case f.Model != "" && !run.ModelShape.MatchString(f.Model):
 		return "model must match " + run.ModelShape.String()
+	case f.Description != nil && (len(*f.Description) > MaxDescription || !utf8.ValidString(*f.Description) || strings.ContainsRune(*f.Description, 0)):
+		return "description must be at most 500 bytes of text"
 	}
 	if isProvider(f.Access) && f.Model == "" {
 		return "an agent on a provider needs a model, such as " + firstModel(f.Access)
@@ -137,13 +150,14 @@ type Backend interface {
 // Store keeps the saved agents. Its methods are safe to call at once from
 // many goroutines of one process.
 type Store struct {
-	b    Backend
-	now  func() time.Time
-	mu   sync.Mutex
-	list []Agent
+	b     Backend
+	owner event.Owner
+	now   func() time.Time
+	mu    sync.Mutex
+	list  []Agent
 	// removed are the ids of agents the person removed, so a turn that
 	// names one is told so (ErrRemoved).
-	removed map[string]bool
+	removed map[ids.AgentID]bool
 }
 
 // ErrRemoved is an agent the person removed: a turn that names it is
@@ -172,7 +186,7 @@ func Defaults(now time.Time) []Agent {
 		if !harness.Offers(i, Subscription) {
 			continue
 		}
-		out = append(out, Agent{ID: i.Name, Name: i.Label, Harness: i.Name, Access: Subscription, Created: now, Updated: now})
+		out = append(out, Agent{ID: ids.AgentID(i.Name), Name: i.Label, Harness: i.Name, Access: Subscription, Created: now, Updated: now})
 	}
 	return out
 }
@@ -185,7 +199,7 @@ func Defaults(now time.Time) []Agent {
 func Starters() []settings.AgentRow {
 	var out []settings.AgentRow
 	for _, d := range Defaults(time.Time{}) {
-		out = append(out, settings.AgentRow{ID: d.ID, Removed: true})
+		out = append(out, settings.AgentRow{ID: string(d.ID), Removed: true})
 	}
 	return out
 }
@@ -213,8 +227,10 @@ func planned(name string) bool {
 }
 
 // Open reads the agents from b: the defaults the person kept, as changed,
-// then the agents the person added. now nil means time.Now.
-func Open(b Backend, now func() time.Time) (*Store, error) {
+// then the agents the person added. owner owns every agent that names none
+// (all of them, before 0.6.14) and every agent made from now. now nil means
+// time.Now.
+func Open(b Backend, owner event.Owner, now func() time.Time) (*Store, error) {
 	if now == nil {
 		now = time.Now
 	}
@@ -222,13 +238,18 @@ func Open(b Backend, now func() time.Time) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{b: b, now: now, removed: map[string]bool{}}
+	s := &Store{b: b, owner: owner, now: now, removed: map[ids.AgentID]bool{}}
 	if s.list, err = merge(rows, b.Created().UTC()); err != nil {
 		return nil, err
 	}
+	for i := range s.list {
+		if s.list[i].Owner.ID == "" {
+			s.list[i].Owner = owner
+		}
+	}
 	for _, r := range rows {
 		if r.Removed && string(r.Data) == string(removedByPerson) {
-			s.removed[r.ID] = true
+			s.removed[ids.AgentID(r.ID)] = true
 		}
 	}
 	return s, nil
@@ -243,7 +264,7 @@ func merge(rows []settings.AgentRow, created time.Time) ([]Agent, error) {
 	}
 	decode := func(r settings.AgentRow) (Agent, error) {
 		var a Agent
-		if err := json.Unmarshal(r.Data, &a); err != nil || a.ID != r.ID || !idShape.MatchString(a.ID) {
+		if err := json.Unmarshal(r.Data, &a); err != nil || string(a.ID) != r.ID || !idShape.MatchString(r.ID) {
 			return Agent{}, fmt.Errorf("agents: the stored agent %s cannot be read", strconv.Quote(r.ID))
 		}
 		return a, nil
@@ -251,8 +272,8 @@ func merge(rows []settings.AgentRow, created time.Time) ([]Agent, error) {
 	var out []Agent
 	isDefault := map[string]bool{}
 	for _, d := range Defaults(created) {
-		isDefault[d.ID] = true
-		r, ok := byID[d.ID]
+		isDefault[string(d.ID)] = true
+		r, ok := byID[string(d.ID)]
 		switch {
 		case !ok:
 			out = append(out, d)
@@ -287,14 +308,14 @@ func ImportRows(data []byte) ([]settings.AgentRow, error) {
 	if err := json.Unmarshal(data, &f); err != nil {
 		return nil, fmt.Errorf("agents: %s is not valid: %w", FileName, err)
 	}
-	seen := map[string]bool{}
+	seen := map[ids.AgentID]bool{}
 	var out []settings.AgentRow
 	for _, a := range f.Agents {
-		if !idShape.MatchString(a.ID) {
-			return nil, fmt.Errorf("agents: %s has an agent with the id %s, which is not a valid id", FileName, strconv.Quote(a.ID))
+		if !idShape.MatchString(string(a.ID)) {
+			return nil, fmt.Errorf("agents: %s has an agent with the id %s, which is not a valid id", FileName, strconv.Quote(string(a.ID)))
 		}
 		if seen[a.ID] {
-			return nil, fmt.Errorf("agents: %s has the id %s twice", FileName, strconv.Quote(a.ID))
+			return nil, fmt.Errorf("agents: %s has the id %s twice", FileName, strconv.Quote(string(a.ID)))
 		}
 		seen[a.ID] = true
 		if isDefault(a) {
@@ -304,11 +325,11 @@ func ImportRows(data []byte) ([]settings.AgentRow, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, settings.AgentRow{ID: a.ID, Data: b})
+		out = append(out, settings.AgentRow{ID: string(a.ID), Data: b})
 	}
 	for _, d := range Defaults(time.Time{}) {
 		if !seen[d.ID] {
-			out = append(out, settings.AgentRow{ID: d.ID, Removed: true})
+			out = append(out, settings.AgentRow{ID: string(d.ID), Removed: true})
 		}
 	}
 	return out, nil
@@ -318,7 +339,7 @@ func ImportRows(data []byte) ([]settings.AgentRow, error) {
 func isDefault(a Agent) bool {
 	for _, d := range Defaults(time.Time{}) {
 		if d.ID == a.ID {
-			return a.Name == d.Name && a.Harness == d.Harness && a.Access == d.Access && a.Model == d.Model && a.KeyEnv == d.KeyEnv
+			return a.Name == d.Name && a.Harness == d.Harness && a.Access == d.Access && a.Model == d.Model && a.KeyEnv == d.KeyEnv && a.Description == ""
 		}
 	}
 	return false
@@ -332,7 +353,7 @@ func (s *Store) List() []Agent {
 }
 
 // Get is one agent.
-func (s *Store) Get(id string) (Agent, error) {
+func (s *Store) Get(id ids.AgentID) (Agent, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, a := range s.list {
@@ -357,18 +378,19 @@ func (s *Store) Create(f Fields) (Agent, error) {
 		return Agent{}, &Invalid{why}
 	}
 	now := s.now().UTC()
-	a := Agent{ID: "a_" + randomHex(8), Created: now, Updated: now}
+	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Created: now, Updated: now}
 	a.set(f)
-	if err := s.put(a, []string{a.ID}); err != nil {
+	if err := s.put(a, []string{string(a.ID)}); err != nil {
 		return Agent{}, err
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
 	return a, nil
 }
 
-// Update replaces an agent's fields. Its id and Created stay. A session that
-// already started keeps what its turns recorded.
-func (s *Store) Update(id string, f Fields) (Agent, error) {
+// Update replaces an agent's fields; a description left out stays. Its id,
+// owner and Created stay. Every session of the agent runs its next turn on
+// the agent as updated; the record keeps what each past turn ran on.
+func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
 	}
@@ -391,16 +413,16 @@ func (s *Store) Update(id string, f Fields) (Agent, error) {
 	return list[i], nil
 }
 
-// Remove removes an agent. Sessions it started keep their record and can
-// still be continued: each turn recorded its harness and access.
-func (s *Store) Remove(id string) error {
+// Remove removes an agent. Its sessions keep their record, and take no more
+// turns: a session's turns run on its agent (store.SessionAgent).
+func (s *Store) Remove(id ids.AgentID) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.index(id)
 	if i < 0 {
 		return ErrNotFound
 	}
-	if err := s.b.SetAgent(settings.AgentRow{ID: id, Removed: true, Data: removedByPerson}, []string{id}); err != nil {
+	if err := s.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)
@@ -415,7 +437,7 @@ func (s *Store) Remove(id string) error {
 // a default the person never had, as a data folder that started without it
 // (Starters), is that harness on its own subscription; a harness that offers
 // none (opencode) has no default, and its name finds no agent.
-func (s *Store) Resolve(id string) (Agent, error) {
+func (s *Store) Resolve(id ids.AgentID) (Agent, error) {
 	a, err := s.Get(id)
 	if err == nil {
 		return a, nil
@@ -426,13 +448,13 @@ func (s *Store) Resolve(id string) (Agent, error) {
 	if gone {
 		return Agent{}, ErrRemoved
 	}
-	if offers(id, Subscription) {
-		return Agent{Harness: id, Access: Subscription}, nil
+	if offers(string(id), Subscription) {
+		return Agent{Harness: string(id), Access: Subscription, Owner: s.owner}, nil
 	}
 	// A harness with no model (the shell) is no saved agent: a turn names it
 	// by its harness, on its one access.
-	if h, ok := harness.Get(id); ok && h.Info().NoModel {
-		return Agent{Harness: id, Access: harness.None}, nil
+	if h, ok := harness.Get(string(id)); ok && h.Info().NoModel {
+		return Agent{Harness: string(id), Access: harness.None}, nil
 	}
 	return Agent{}, err
 }
@@ -443,7 +465,7 @@ func (s *Store) Resolve(id string) (Agent, error) {
 // answers with the first job. retried says the request's key was used
 // before; nil means the request is no retry. why is resolve's error when the
 // request is no retry; err is retried's.
-func Lookup(id string, resolve func(string) (Agent, error), retried func() (bool, error)) (ag Agent, why, err error) {
+func Lookup(id ids.AgentID, resolve func(ids.AgentID) (Agent, error), retried func() (bool, error)) (ag Agent, why, err error) {
 	ag, why = resolve(id)
 	if why == nil {
 		return ag, nil, nil
@@ -458,14 +480,17 @@ func Lookup(id string, resolve func(string) (Agent, error), retried func() (bool
 	if !known {
 		return Agent{}, why, nil
 	}
-	return Agent{ID: id, Harness: id}, nil, nil
+	return Agent{ID: id, Harness: string(id)}, nil, nil
 }
 
 func (a *Agent) set(f Fields) {
 	a.Name, a.Harness, a.Access, a.Model, a.KeyEnv = f.Name, f.Harness, f.Access, f.Model, f.KeyEnv
+	if f.Description != nil {
+		a.Description = *f.Description
+	}
 }
 
-func (s *Store) index(id string) int {
+func (s *Store) index(id ids.AgentID) int {
 	for i, a := range s.list {
 		if a.ID == id {
 			return i
@@ -474,7 +499,7 @@ func (s *Store) index(id string) int {
 	return -1
 }
 
-func (s *Store) nameTaken(name, except string) string {
+func (s *Store) nameTaken(name string, except ids.AgentID) string {
 	for _, a := range s.list {
 		if a.ID != except && strings.EqualFold(a.Name, name) {
 			return "an agent named " + strconv.Quote(a.Name) + " already exists"
@@ -489,7 +514,7 @@ func (s *Store) put(a Agent, keys []string) error {
 	if err != nil {
 		return err
 	}
-	if err := s.b.SetAgent(settings.AgentRow{ID: a.ID, Data: b}, keys); err != nil {
+	if err := s.b.SetAgent(settings.AgentRow{ID: string(a.ID), Data: b}, keys); err != nil {
 		return fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	return nil
@@ -503,13 +528,13 @@ func changedFields(old, now Agent) []string {
 		name string
 		a, b string
 	}{{"name", old.Name, now.Name}, {"harness", old.Harness, now.Harness}, {"access", old.Access, now.Access},
-		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}} {
+		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description}} {
 		if f.a != f.b {
-			out = append(out, now.ID+"."+f.name)
+			out = append(out, string(now.ID)+"."+f.name)
 		}
 	}
 	if out == nil {
-		out = []string{now.ID}
+		out = []string{string(now.ID)}
 	}
 	return out
 }

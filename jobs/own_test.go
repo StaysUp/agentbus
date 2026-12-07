@@ -189,7 +189,8 @@ func TestOwnLoginDecidedOnceAtStart(t *testing.T) {
 // the plain sentence at start, naming the tool, the machine and the tool's
 // own login command; the runner ends the turn failed with it. A row that
 // says yes, or unknown (a tool with no status command, or a report too old),
-// lets the turn start: only a known no refuses (design 4.1, rule 4).
+// lets the turn start: only a known no, or ineligible, refuses (design 4.1,
+// rule 4).
 func TestPlanTurnNotLoggedIn(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -201,7 +202,9 @@ func TestPlanTurnNotLoggedIn(t *testing.T) {
 		{"claude, no", "claude", harness.LoginNo, "Claude Code isn't logged in on r. Run `claude auth login` there, or give this agent a key."},
 		{"codex, yes", "codex", harness.LoginYes, ""},
 		{"codex, unknown", "codex", harness.LoginUnknown, ""},
-		{"agy, no status command", "agy", harness.LoginUnknown, ""},
+		{"agy, unknown", "agy", harness.LoginUnknown, ""},
+		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Log in to Antigravity there, or give this agent a key."},
+		{"agy, ineligible", "agy", harness.LoginIneligible, "Antigravity is logged in on r with an account it says is not eligible. Log in there with another account, or give this agent a key."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)

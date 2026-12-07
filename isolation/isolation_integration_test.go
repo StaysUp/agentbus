@@ -37,58 +37,53 @@ func repo(t *testing.T) string {
 	return r
 }
 
-// The git backend: a worktree at HEAD with the folder's uncommitted edits
-// carried in and its ignored files left out; a turn's diff from git; an
-// apply into the folder; close removes the worktree from the repo.
-func TestGitRoundTrip(t *testing.T) {
+// A worktree the retired git method made is still loaded, never used: it
+// is Retired, no backend of its name is registered, no copy is made from it,
+// and Close removes it from the person's repo as that method did, leaving
+// the repo's own files and commits as they were.
+func TestRetiredGitWorktreeCloses(t *testing.T) {
 	r := repo(t)
-	src := filepath.Join(r, "sub")
-	b, s := open(t, Git, src)
-	if s.Dir != filepath.Join(s.Root, "sub") || s.Ref == "" {
-		t.Fatalf("space %+v", s)
-	}
-	for p, want := range map[string]string{"a.txt": "a-uncommitted", "untracked.txt": "u", "gone.txt": "<missing>",
-		"build.log": "<missing>", "keep.txt": "k"} {
-		if got := read(t, filepath.Join(s.Dir, p)); got != want {
-			t.Errorf("%s in the worktree: %q, want %q", p, got, want)
-		}
-	}
-	fixture(t, s.Dir, map[string]string{"keep.txt": "k2", "made.txt": "m"})
-	b.Checkpoint(s, "t1")
-	c, err := b.Diff(s, Base, "t1")
-	if err != nil || c.Count != 2 {
-		t.Fatalf("diff %+v %v", c, err)
-	}
-	if _, err := applyIn(t, s, src, Base, "t1"); err != nil {
+	head := strings.TrimSpace(gitRun(t, r, "rev-parse", "HEAD"))
+	w := filepath.Join(t.TempDir(), "w")
+	root := filepath.Join(w, "job_1")
+	if err := os.MkdirAll(w, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if read(t, filepath.Join(src, "keep.txt")) != "k2" || read(t, filepath.Join(src, "made.txt")) != "m" ||
-		read(t, filepath.Join(src, "a.txt")) != "a-uncommitted" || read(t, filepath.Join(src, "build.log")) != "ignored" {
-		t.Fatal("the folder after apply is wrong")
-	}
-	if err := b.Close(s); err != nil {
+	gitRun(t, r, "worktree", "add", "--detach", root, head)
+	old := &Space{ID: "job_1", Backend: RetiredGit, Root: root, Dir: filepath.Join(root, "sub"), Repo: r, Base: head, Workdir: w}
+	if err := old.save(); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(gitRun(t, r, "worktree", "list"), s.Root) {
+	s, err := LoadID(w, "job_1")
+	if err != nil || !Retired(s) || s.Repo != r {
+		t.Fatalf("load %+v %v", s, err)
+	}
+	if _, ok := Get(s.Backend); ok {
+		t.Fatal("a backend is registered for the retired git method")
+	}
+	_, err = copyBackend{}.Open(Request{ID: "job_2", Workdir: w, From: s, FromCheckpoint: Base})
+	var rf *Refusal
+	if !errors.As(err, &rf) || !strings.Contains(rf.Msg, "git worktree") {
+		t.Fatalf("a copy made from a retired worktree: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(w, "job_2")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the refused copy left a folder: %v", err)
+	}
+	if err := Close(s); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(gitRun(t, r, "worktree", "list"), root) {
 		t.Fatal("the worktree is still listed")
 	}
-	if _, err := os.Stat(s.Root); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("worktree left: %v", err)
 	}
-}
-
-// A worktree's diff is the checkpoints', as any copy's: each file with its
-// own unified diff, and nothing from git.
-func TestGitDiffAtTheTop(t *testing.T) {
-	r := repo(t)
-	b, s := open(t, Git, r)
-	fixture(t, s.Dir, map[string]string{"top.txt": "t2"})
-	b.Checkpoint(s, "t1")
-	c, err := b.Diff(s, Base, "t1")
-	if err != nil || c.Kind != "snapshot" || c.Count != 1 || c.Files[0].Diff == nil || !strings.Contains(*c.Files[0].Diff, "+t2") {
-		t.Fatalf("diff %+v %v", c, err)
+	if _, err := LoadID(w, "job_1"); !errors.Is(err, ErrNoSpace) {
+		t.Fatalf("its record after close: %v", err)
 	}
-	b.Close(s)
+	if read(t, filepath.Join(r, "sub", "a.txt")) != "a-uncommitted" || strings.TrimSpace(gitRun(t, r, "rev-parse", "HEAD")) != head {
+		t.Fatal("closing the worktree changed the person's repo")
+	}
 }
 
 // The copy backend in a repo: the copy has everything, the ignored file and
@@ -113,50 +108,17 @@ func TestCopyOfARepo(t *testing.T) {
 	b.Close(s)
 }
 
-// A folder the last commit does not have cannot get a worktree, and none is
-// left behind.
-func TestGitRefusesAFolderNotInTheCommit(t *testing.T) {
-	r := repo(t)
-	fixture(t, r, map[string]string{"new/x.txt": "x"})
-	b, _ := Get(Git)
-	w := filepath.Join(t.TempDir(), "w")
-	_, err := b.Open(Request{ID: "job_1", Workdir: w, Folder: filepath.Join(r, "new")})
-	var rf *Refusal
-	if !errors.As(err, &rf) || !strings.Contains(rf.Msg, "last commit") {
-		t.Fatalf("want a refusal, got %v", err)
-	}
-	if entries, _ := os.ReadDir(w); len(entries) != 0 {
-		names := []string{}
-		for _, e := range entries {
-			names = append(names, e.Name())
-		}
-		// The record folder may be there, empty.
-		if len(names) != 1 || names[0] != stateFolder {
-			t.Fatalf("left behind: %v", names)
-		}
-	}
-}
-
-// The setting: auto by default, which is copy on macOS and overlay first on
-// Linux; git in a repo, copy elsewhere; none is no backend.
-func TestForTheSetting(t *testing.T) {
-	r, plain := repo(t), t.TempDir()
-	auto := Copy
+// AgentBus picks the backend: copy on macOS, overlay first on Linux.
+func TestPick(t *testing.T) {
+	want := Copy
 	if runtime.GOOS == "linux" {
-		auto = Overlay
+		want = Overlay
 	}
-	for _, c := range []struct {
-		setting, folder, want string
-	}{{"", r, auto}, {"auto", r, auto}, {"overlay", r, Overlay}, {"copy", r, Copy}, {"git", r, Git},
-		{"git", filepath.Join(r, "sub"), Git}, {"git", plain, Copy}, {"none", r, ""}} {
-		b, ok := For(c.setting, c.folder)
-		got := ""
-		if ok {
-			got = b.Name()
-		}
-		if got != c.want {
-			t.Errorf("For(%q, %s) = %q, want %q", c.setting, c.folder, got, c.want)
-		}
+	if got := Pick().Name(); got != want {
+		t.Errorf("Pick() = %q, want %q", got, want)
+	}
+	if names := Names(); strings.Join(names, ",") != "copy,overlay" {
+		t.Errorf("the backends are %v, want copy and overlay", names)
 	}
 }
 
@@ -248,9 +210,7 @@ func TestOnlyGitRunsGit(t *testing.T) {
 			}
 		})
 	}
-	for _, setting := range []string{"", Auto, Overlay, Copy, "none"} {
-		For(setting, r)
-	}
+	Pick()
 	// Every git AgentBus ran was against a copy's OWN private repo (its --git-dir
 	// under .isolation), never a bare git on the person's folder.
 	b, _ := os.ReadFile(mark)

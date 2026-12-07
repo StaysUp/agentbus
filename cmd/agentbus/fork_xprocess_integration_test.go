@@ -26,28 +26,25 @@ func TestXProcWorkspaceFromACopy(t *testing.T) {
 		}
 	}
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
-	// The copy backend on every machine: the test edits the source's copy from
-	// outside the runner, which an overlay's mount (Linux) would not show, and
-	// it checks a fork holds the checkpoint, not the files as they are.
-	if err := os.WriteFile(filepath.Join(x.serverHome, "permissions.toml"), []byte("isolation = \"copy\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	loginFake(t)
 	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-	if code, raw := x.get("/api/v0/settings/permissions"); code != 200 || !strings.Contains(string(raw), `"isolation":"copy"`) {
-		t.Fatalf("settings: %d %s, want isolation copy", code, raw)
-	}
 	report := filepath.Join(t.TempDir(), "files.jsonl")
-	x.setAgentEnv("AGENTBUS_FAKE_WRITE=made.txt=agent\n", "AGENTBUS_FAKE_FILES="+report,
-		`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"fork-test","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_WRITE=made.txt=agent\n", "ABTEST_FAKE_FILES="+report,
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"fork-test","result":"done"}`)
 	runnerHome := t.TempDir()
 	signInRunner(t, x.base, x.tok, runnerHome, "far")
 	fakeDir := fakeAgentDir(t)
 	runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
 		"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
+		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir(),
+		// The copy backend on every machine: the test edits the source's copy
+		// from outside the runner, which an overlay's mount (Linux) would not
+		// show, and it checks a fork holds the checkpoint, not the files as
+		// they are. A runner outside a user namespace mounts no overlay, so
+		// AgentBus picks copy there.
+		"AGENTBUS_USERNS=off")
 	runnerEnv = append(runnerEnv, x.agentEnv...)
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)
@@ -172,11 +169,7 @@ func TestXProcWorkspaceFromACopy(t *testing.T) {
 		t.Fatalf("apply of a fork: %d %s, want 400", code, raw)
 	}
 	// Its copy is put away once its turn ends; the source's stays as it was.
-	for deadline := time.Now().Add(time.Minute); readWS(fork.Workspace).Closed == nil; time.Sleep(200 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the fork's copy was not put away within a minute of its turn's end")
-		}
-	}
+	waitFor(t, "the fork's copy to be put away", func() bool { return readWS(fork.Workspace).Closed != nil })
 	if _, err := os.Stat(got.Cwd); err == nil {
 		t.Error("the fork's copy is still on disk after it was put away")
 	}

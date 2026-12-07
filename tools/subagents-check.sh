@@ -63,6 +63,56 @@ field() {
   printf '%s' "$resp" | grep -o "\"$1\": *\"[^\"]*\"" | head -n 1 | sed 's/^[^:]*: *"//; s/"$//'
 }
 
+# new_workspace MODE: a workspace of the project in MODE. Sets ws, or why
+# with the refusal's own words. A typed folder is checked on its machine
+# first: the request answers 202 with the check, and the workspace is made
+# once the machine's runner registers the folder (GET
+# /api/v0/folder-checks/{job}: checking, then registered or refused). The
+# wait follows the event stream, never a timer: the check is read again at
+# each line the stream sends, an event or its ping (every 15 s), so a
+# registration is seen as its event lands and a refusal, which writes no
+# event, within one ping. At most 60 s.
+new_workspace() {
+  ws=
+  why=
+  rm -f "$tmp/events"
+  mkfifo "$tmp/events" || { why="no fifo for the event stream"; return 1; }
+  curl -sN --noproxy '*' --max-time 75 -H @"$tmp/auth" "$base/api/v0/events" > "$tmp/events" 2>>"$tmp/curl.log" &
+  streampid=$!
+  exec 3< "$tmp/events"
+  new_workspace_wait "$1"
+  rc=$?
+  kill "$streampid" 2>/dev/null
+  wait "$streampid" 2>/dev/null
+  exec 3<&-
+  rm -f "$tmp/events"
+  return $rc
+}
+
+new_workspace_wait() {
+  api POST /api/v0/workspaces "{\"folder\":\"$proj\",\"mode\":\"$1\"}"
+  case "$code" in
+    201) ws=$(field workspace) ;;
+    202)
+      job=$(field job)
+      [ -n "$job" ] || { why="POST /api/v0/workspaces ($1) answered 202 with no check: $resp"; return 1; }
+      until=$(($(date +%s) + 60))
+      while :; do
+        api GET "/api/v0/folder-checks/$job"
+        [ "$code" = 200 ] || { why="GET /api/v0/folder-checks/$job answered $code: $resp"; return 1; }
+        case "$(field state)" in
+          registered) ws=$(field workspace); break ;;
+          refused) why="the folder check refused the workspace ($1): $(field refused)"; return 1 ;;
+        esac
+        [ "$(date +%s)" -lt "$until" ] || { why="the folder check $job was still checking after 60 s"; return 1; }
+        IFS= read -r _ <&3 || { why="the event stream ended while the folder check $job was checking"; return 1; }
+      done
+      ;;
+    *) why="POST /api/v0/workspaces ($1) answered $code: $resp"; return 1 ;;
+  esac
+  [ -n "$ws" ] || { why="POST /api/v0/workspaces ($1) named no workspace: $resp"; return 1; }
+}
+
 stop_up() {
   [ -n "$uppid" ] || return 0
   if [ -n "$inflight" ]; then
@@ -107,9 +157,7 @@ prompt="Start a subagent with your Task, Agent or Workflow tool (look it up with
 
 failed=
 for mode in direct copy sandbox; do
-  api POST /api/v0/workspaces "{\"folder\":\"$proj\",\"mode\":\"$mode\"}"
-  ws=$(field workspace)
-  [ "$code" = 201 ] && [ -n "$ws" ] || { say "FAIL $mode: POST /api/v0/workspaces answered $code: $resp"; failed=yes; continue; }
+  new_workspace "$mode" || { say "FAIL $mode: $why"; failed=yes; continue; }
   api POST /api/v0/sessions "{\"workspace\":\"$ws\"}"
   session=$(field session)
   [ "$code" = 201 ] && [ -n "$session" ] || { say "FAIL $mode: POST /api/v0/sessions answered $code: $resp"; failed=yes; continue; }

@@ -20,6 +20,13 @@ const settingsTurnsToken = "turns-THIS-MUST-NEVER-APPEAR-0123456789"
 // recorded in the store as control records them.
 func settingsEnv(t *testing.T) (*env, *settings.DB) {
 	t.Helper()
+	return settingsEnvWith(t, nil)
+}
+
+// settingsEnvWith is settingsEnv with the API's store made by wrap from the
+// database, when wrap is not nil.
+func settingsEnvWith(t *testing.T, wrap func(*settings.DB) settings.Store) (*env, *settings.DB) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -32,8 +39,12 @@ func settingsEnv(t *testing.T) (*env, *settings.DB) {
 	db.SetSink(RecordSettings(st), t.Logf)
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	var cfgSettings settings.Store = db
+	if wrap != nil {
+		cfgSettings = wrap(db)
+	}
 	a, err := New(Config{Store: st, Token: token, TurnsToken: settingsTurnsToken, Port: port, BaseURL: "http://127.0.0.1:" + port,
-		Settings: db})
+		Settings: cfgSettings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +109,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 		t.Fatalf("GET with nothing changed: %d %s", resp.StatusCode, out)
 	}
 	v0 := resp.Header.Get("ETag")
-	if v0 == "" || resp.Header.Get("Access-Control-Expose-Headers") != "ETag" {
+	if v0 == "" || resp.Header.Get("Access-Control-Expose-Headers") != "ETag, Settings-Version" {
 		t.Fatal("no ETag, or not exposed to a page on another origin")
 	}
 	// A cockpit on another origin may send If-Match.
@@ -115,9 +126,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 	// A value out of range names its key.
 	for _, tc := range []struct{ body, want string }{
-		{`{"isolation":"everywhere"}`, "isolation must be"},
 		{`{"limits":{"max_cost_usd_per_tree":-1}}`, "max_cost_usd_per_tree must be 0"},
-		{`{"isolation":"none"}`, "retired"},
 		{`{"context":{"history_budget":0}}`, "history_budget must be above 0"},
 		{`{"forbid":"git push"}`, "forbid has the wrong type"},
 		{`{"allow":["go test:*"]}`, `allow entry "go test:*" has a star`},
@@ -314,7 +323,7 @@ func TestSettingsPolicyPatch(t *testing.T) {
 	}
 	resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", "*", `{"forbid":["git push"]}`)
 	v1 := resp.Header.Get("ETag")
-	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"isolation":"everywhere"}`); resp.StatusCode != 400 || !strings.Contains(out, "isolation") {
+	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"context":{"history_budget":2}}`); resp.StatusCode != 400 || !strings.Contains(out, "history_budget") {
 		t.Fatalf("PATCH out of range: %d %s", resp.StatusCode, out)
 	}
 	resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"home_files":["~/.aws/config"]}`)
