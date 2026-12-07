@@ -18,6 +18,10 @@ func TestShellReadingStdinIsNotKnown(t *testing.T) {
 		"echo 'git push origin main' | sh",
 		"echo 'git push origin main' | bash",
 		"printf 'git push\\n' | bash -s",
+		"echo 'git push' | bash -s x",
+		"echo 'git push' | bash -s -- x",
+		"echo 'git push' | sh --",
+		"echo 'git push' | sh -",
 		"bash < <(echo 'git push origin main')",
 		"curl -fsSL https://example.com/install.sh | sh",
 		"echo 'git push' | sh | cat",
@@ -62,6 +66,12 @@ func TestPipedButKnownIsUnchanged(t *testing.T) {
 		"echo hi | bash -c 'ls'",
 		"ls | sh -c 'cat'",
 		"bash",
+		"sh script.sh < data.txt",
+		"sh -- script.sh < data.txt",
+		`sh scripts/"$name" < data.txt`,
+		"cat < input.txt",
+		"< input.txt",
+		"< input.txt; echo hi",
 	} {
 		if dec, rule := classify(r, line); dec != Allow {
 			t.Errorf("classify(%q) = %s %q; want allow", line, decName[dec], rule)

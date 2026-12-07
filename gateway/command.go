@@ -663,10 +663,10 @@ func innerScripts(st *syntax.Stmt, words []word, piped bool) (scripts []string, 
 			}
 			scripts = append(scripts, s)
 		}
-		// No -c script, no script file, no here-document: the shell reads
-		// its script from stdin. Fed by a pipe or a redirect, that script is
+		// No -c script and no here-document, and the shell reads its
+		// script from stdin. Fed by a pipe or a redirect, that script is
 		// known only at run time.
-		if len(scripts) == 0 && (script == "" || script == "-") && (piped || readsIn(st)) {
+		if len(scripts) == 0 && script == "-" && (piped || readsIn(st)) {
 			return nil, false
 		}
 	case name == "eval":
@@ -741,14 +741,20 @@ var shellOptionsWithValue = map[string]bool{"-o": true, "+o": true, "-O": true, 
 // shellScript is the script of sh -c, bash -lc, bash --norc -e -c and the
 // like: the first word after the options, when one of them holds c. A first
 // word without -c is a script file, and the words after it its arguments.
-// known is false when a word it reads (an option, the script) is known only at
-// run time.
+// Without -c, script is "-" when the shell reads its script from stdin: no
+// script file, a file named "-", or -s (bash -s x reads stdin, and x is its
+// first argument); it is "" for a script file named only at run time. known
+// is false when a word it reads (an option, the script) is known only at run
+// time.
 func shellScript(words []word) (script string, found, known bool) {
-	seenC := false
+	seenC, seenS := false, false
 	for i := 1; i < len(words); i++ {
 		w := words[i]
 		if w.kind != exactWord {
 			if !seenC && notOption(w) {
+				if seenS {
+					return "-", false, true
+				}
 				return "", false, true // a script file
 			}
 			return "", false, false
@@ -762,7 +768,16 @@ func shellScript(words []word) (script string, found, known bool) {
 				}
 				return words[i+1].text, true, true
 			}
-			return "", false, true
+			if seenC {
+				return "", false, true
+			}
+			if seenS || i+1 == len(words) {
+				return "-", false, true
+			}
+			if words[i+1].kind != exactWord {
+				return "", false, true // a script file
+			}
+			return words[i+1].text, false, true
 		case shellOptionsWithValue[f]:
 			if i+1 < len(words) && !valueWord(words[i+1]) {
 				return "", false, false
@@ -775,6 +790,9 @@ func shellScript(words []word) (script string, found, known bool) {
 			if f[0] == '-' && strings.Contains(f, "c") {
 				seenC = true
 			}
+			if f[0] == '-' && strings.Contains(f, "s") {
+				seenS = true
+			}
 			for n := strings.Count(f, "o") + strings.Count(f, "O"); n > 0; n-- {
 				if i+1 < len(words) && !valueWord(words[i+1]) {
 					return "", false, false
@@ -782,10 +800,16 @@ func shellScript(words []word) (script string, found, known bool) {
 				i++
 			}
 		default:
+			if !seenC && seenS {
+				return "-", false, true
+			}
 			return f, seenC, true
 		}
 	}
-	return "", false, true
+	if seenC {
+		return "", false, true
+	}
+	return "-", false, true
 }
 
 // execCommands reads each cmd of a codex exec script, the JavaScript its exec
@@ -1117,6 +1141,9 @@ func readsIn(st *syntax.Stmt) bool {
 // feed marks every statement in n as fed: each one, however deep in a
 // block, subshell, loop or condition, reads the stdin that n is given.
 func (w *walker) feed(n syntax.Node) {
+	if n == nil {
+		return // a statement of redirects only, such as < input.txt
+	}
 	if w.fed == nil {
 		w.fed = map[*syntax.Stmt]bool{}
 	}

@@ -430,7 +430,7 @@ func commandRule(rule []string) bool {
 // skipped, so "git -C repo push" as a rule means any git push.
 func ruleRest(rule []string) []string {
 	rest := rule[1:]
-	if path.Base(rule[0]) != "git" {
+	if !strings.EqualFold(path.Base(rule[0]), "git") {
 		return rest
 	}
 	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
@@ -471,7 +471,7 @@ func exactMatch(rule []string, c command) bool {
 		return false // a glob may be more words than one
 	}
 	rest := c.words[1:]
-	if path.Base(rule[0]) == "git" {
+	if strings.EqualFold(path.Base(rule[0]), "git") {
 		var known bool
 		if rest, known = readGitOptions(rest, nil); !known {
 			return false
@@ -516,7 +516,7 @@ func couldMatch(rule []string, c command) bool {
 		return true // the glob's next names may be any of the rule's words
 	}
 	rest := c.words[1:]
-	if path.Base(rule[0]) == "git" {
+	if strings.EqualFold(path.Base(rule[0]), "git") {
 		var known bool
 		if rest, known = readGitOptions(rest, nil); !known {
 			return true // the subcommand is unknown: it could be the rule's
