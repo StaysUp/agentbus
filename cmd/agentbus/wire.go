@@ -16,7 +16,9 @@ import (
 // runWire is the service's engine.Wire, read from the service's environment. The
 // child gets the service's environment with the base URL set; the token is
 // never in it, since the service reads the token from its file.
-func runWire(getenv func(string) string, environ func() []string, lookPath func(string) (string, error)) engine.Wire {
+var runWire = wireAgent
+
+func wireAgent(getenv func(string) string, environ func() []string, lookPath func(string) (string, error)) engine.Wire {
 	return func(agent, baseURL string, acc engine.Access) (engine.Launch, error) {
 		h, ok := harness.Get(agent)
 		if !ok {
@@ -103,7 +105,7 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 		// which each harness's key wire sends in place of a key of this
 		// machine's; a plan turn sends the tool's own login.
 		parent := withoutEnv(environ(), h.Info().OwnEndpointEnv)
-		return engine.Launch{Path: bin, Env: childEnv(parent, env), Args: pre}, nil
+		return engine.Launch{Path: bin, Env: parent, SetEnv: env, Args: pre}, nil
 	}
 }
 

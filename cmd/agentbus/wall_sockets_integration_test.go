@@ -28,7 +28,7 @@ func TestRunnerWallsWithSocketsClosed(t *testing.T) {
 		}
 		home := t.TempDir()
 		log := filepath.Join(t.TempDir(), "walls.jsonl")
-		t.Setenv("AGENTBUS_FAKE_WALL_LOG", log)
+		t.Setenv("ABTEST_FAKE_WALL_LOG", log)
 		svc := runService(t, home, nil, 0)
 		tok := readToken(t, home)
 		var listed struct {

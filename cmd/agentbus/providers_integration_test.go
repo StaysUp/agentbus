@@ -81,7 +81,7 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+			t.Setenv("ABTEST_FAKE_AGENT", "1")
 			t.Setenv("OPENCODE_CONFIG_CONTENT", "")
 			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 				chatgpt: mustURL("http://127.0.0.1:1"), providers: map[string]*url.URL{tc.provider: mustURL(vendor.URL)}, logf: t.Logf,
@@ -103,9 +103,9 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 				t.Fatalf("agent: %d %v", code, ag)
 			}
 			report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
-			t.Setenv("AGENTBUS_FAKE_OUT", report)
-			t.Setenv("AGENTBUS_FAKE_WAIT", release)
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_OUT", report)
+			t.Setenv("ABTEST_FAKE_WAIT", release)
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
 			code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 			if tc.refused != "" {
 				if code != http.StatusBadRequest || !strings.Contains(raw, tc.refused) {

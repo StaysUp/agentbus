@@ -264,3 +264,61 @@ func TestExecRunTimeCmdIsDecided(t *testing.T) {
 		}
 	}
 }
+
+// A command held only by a wildcard ask entry gets an entry of its own on its
+// card, and the wildcard is never one of the rules an "always" writes.
+func TestWildcardAskSuggestsTheHeldCommandNotTheWildcard(t *testing.T) {
+	for _, ask := range [][]string{{"*"}, {"*", "git push"}} {
+		b := decider(t, anthropic.Adapter{}, Rules{Ask: ask, Unlisted: Allow}, nil)
+		b.decide("0", "t1", "Bash", json.RawMessage(`{}`), bashItem("git push origin main"))
+		got := rulesHeld(b)
+		if len(got) != 1 || got[0] != "git push" {
+			t.Errorf("ask %q: rules %v; want [git push]", ask, got)
+		}
+	}
+}
+
+// A named allow entry wins over a wildcard ask, so the entry an "always" adds
+// under ask * runs next time. Every other command is still asked, a forbid
+// still wins, and a wildcard allow does not beat a wildcard ask.
+func TestNamedAllowWinsOverAWildcardAsk(t *testing.T) {
+	r := Rules{Ask: []string{"*"}, Allow: []string{"git push"}, Forbid: []string{"rm -rf"}, Unlisted: Allow}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"git push origin main", Allow},
+		{"git status", Ask},
+		{"make deploy", Ask},
+		{"rm -rf /", Refuse},
+		{"xargs rm -rf /", Refuse},
+		{"git push origin main && git status", Ask},
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("%q decided %v, want %v", tc.line, dec, tc.want)
+		}
+	}
+	if dec, _ := classify(Rules{Ask: []string{"*"}, Allow: []string{"*"}, Unlisted: Allow}, "git status"); dec != Ask {
+		t.Errorf("allow * beat ask *: %v", dec)
+	}
+}
+
+// An exact tool:<name> allow wins over a bare-name ask, which still holds the
+// shell command; a forbid in any form still wins.
+func TestExactToolAllowWinsOverABareAsk(t *testing.T) {
+	r := Rules{Ask: []string{"ask_agent"}, Allow: []string{"*", "tool:*", "tool:ask_agent"}, Unlisted: Ask}
+	if dec, _ := DecideTool(r, "ask_agent"); dec != Allow {
+		t.Errorf("the tool decided %v, want Allow", dec)
+	}
+	if dec, _ := classify(r, "ask_agent"); dec != Ask {
+		t.Errorf("the shell command decided %v, want Ask", dec)
+	}
+	r.Forbid = []string{"ask_agent"}
+	if dec, _ := DecideTool(r, "ask_agent"); dec != Refuse {
+		t.Errorf("a bare forbid lost to tool:ask_agent: %v", dec)
+	}
+	r = Rules{Ask: []string{"tool:ask_agent"}, Allow: []string{"ask_agent"}}
+	if dec, _ := DecideTool(r, "ask_agent"); dec != Ask {
+		t.Errorf("a bare allow beat tool:ask_agent in ask: %v", dec)
+	}
+}

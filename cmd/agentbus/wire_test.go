@@ -60,12 +60,13 @@ func TestWireIgnoresServiceEndpointEnv(t *testing.T) {
 					continue
 				}
 				launched++
-				for _, kv := range l.Env {
+				env := childEnv(l.Env, l.SetEnv)
+				for _, kv := range env {
 					if kv == v+"="+foreign {
 						t.Errorf("%s: the child got the service's %s", what, kv)
 					}
 				}
-				if !strings.Contains(strings.Join(l.Env, "\n")+"\n"+strings.Join(l.Args, "\n"), base) {
+				if !strings.Contains(strings.Join(env, "\n")+"\n"+strings.Join(l.Args, "\n"), base) {
 					t.Errorf("%s: the launch does not name the gateway: env %v args %v", what, l.Env, l.Args)
 				}
 			}

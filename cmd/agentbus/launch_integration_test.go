@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -33,7 +34,7 @@ var updateLaunch = flag.Bool("update-launch", false, "rewrite testdata/launch.go
 
 // launchDirEnv, set, makes the test binary a fake agent that records how it
 // was started (fakeLaunch).
-const launchDirEnv = "AGENTBUS_LAUNCH_DIR"
+const launchDirEnv = "ABTEST_LAUNCH_DIR"
 
 // fakeLaunch writes its arguments, environment and folder to the next free
 // <dir>/<n>.json, prints a resume id in each harness's shape, and exits 0.
@@ -179,8 +180,8 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Model = "gemini-3.8-flash-medium" })}},
 		launchCase{name: "agy edit none", perm: "edit = \"none\"\n", turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy forbid", perm: lists, turns: []engine.Request{first("agy")}},
-		// [agent_api] tools = true: the tool server by run flags for claude
-		// and codex, none for agy, whose instructions stay agentbus-api's.
+		// [agent_api] tools = true: the tool server for claude, codex and
+		// opencode, none for agy, which takes it from no per-run setting.
 		launchCase{name: "agy tools on", perm: toolsOn, turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy subagents off", perm: "subagents = false\n", turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy openrouter", env: []string{"OPENROUTER_API_KEY=test-key"},
@@ -296,7 +297,9 @@ func realTemp(t *testing.T) string {
 
 // checkStandIn: a turn whose model credential is a stand-in carries it in
 // its credential's place (an argument, a variable or a file in its home),
-// and its turn token nowhere but AGENTBUS_TOKEN, for control's API. An agent
+// and its turn token in no argument, no home file and no variable but
+// harness.ToolsKeyEnv, which every agent's CLI gets for control's tool
+// server. An agent
 // sends its sign-in to its vendor directly too (Claude Code to
 // api.anthropic.com, agy to www.googleapis.com, measured 2026-11-15).
 func checkStandIn(t *testing.T, name string, req engine.Request, rep fakeReport, home string) {
@@ -312,7 +315,7 @@ func checkStandIn(t *testing.T, name string, req engine.Request, rep fakeReport,
 		seen = seen || strings.Contains(a, req.StandIn)
 	}
 	for _, kv := range rep.Env {
-		if strings.HasPrefix(kv, "AGENTBUS_TOKEN=") {
+		if strings.HasPrefix(kv, harness.ToolsKeyEnv+"=") {
 			continue
 		}
 		if strings.Contains(kv, req.Token) {
@@ -339,7 +342,28 @@ func checkStandIn(t *testing.T, name string, req engine.Request, rep fakeReport,
 	}
 }
 
-var tokenValue = regexp.MustCompile(`AGENTBUS_TOKEN=\S+`)
+var tokenValue = regexp.MustCompile(`(AGENTBUS_TOKEN)=\S+`)
+
+// toolsFolder is a turn's own folder for its tool server files
+// (harness.ToolsFiler), random per turn.
+var toolsFolder = regexp.MustCompile(`agentbus-tools-[0-9a-f]+`)
+
+// checkNoTurnVars fails when a turn's environment holds a variable AgentBus
+// once gave a turn but its key (harness.ToolsKeyEnv, which every agent's CLI
+// gets), or its PATH a folder of AgentBus's: an agent reaches AgentBus
+// through tools only (0.6.12).
+func checkNoTurnVars(t *testing.T, name string, env []string, data string) {
+	t.Helper()
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		switch {
+		case k == "AGENTBUS_URL" || k == "AGENTBUS_HOME" || strings.HasPrefix(k, "AGENTBUS_ASKED_BY"):
+			t.Errorf("%s: the turn's environment holds %s", name, k)
+		case k == "PATH" && (strings.Contains(v, data) || strings.Contains(v, "agentbus")):
+			t.Errorf("%s: the turn's PATH holds a folder of AgentBus's: %s", name, v)
+		}
+	}
+}
 
 func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	t.Helper()
@@ -419,7 +443,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	var logs, replayAsked []string
 	lastTurn := map[string]string{}
 	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath),
-		Settings: settings.NewFiles(data), APIDir: filepath.Join(data, "bin"),
+		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"),
 		Protect: []string{permPath, instrPath, filepath.Join(data, "agents.json")},
 		// The wall's stand-in runs the command line as it is, so the golden
 		// shows what the harness is started with inside the wall.
@@ -449,12 +473,16 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		t.Fatal(err)
 	}
 	mask := func(s string) string {
-		s = tokenValue.ReplaceAllString(s, "AGENTBUS_TOKEN=<token>")
+		s = tokenValue.ReplaceAllString(s, "$1=<token>")
+		s = anyToolsName.ReplaceAllString(s, "agentbus_<name>")
 		for _, r := range [][2]string{{self, "<bin>"}, {data, "<data>"}, {folder, "<folder>"}, {homes, "<homes>"}, {home, "<home>"},
-			{launch, "<launch>"}, {readFolder, "<readfolder>"}} {
+			{launch, "<launch>"}, {readFolder, "<readfolder>"},
+			// Paths under the temp folder only: on Linux it is /tmp itself, and a bare
+			// /tmp (CLAUDE_CODE_TMPDIR) is a value, the same on every machine.
+			{filepath.Clean(os.TempDir()) + "/", "<tmp>/"}} {
 			s = strings.ReplaceAll(s, r[0], r[1])
 		}
-		return s
+		return toolsFolder.ReplaceAllString(s, "agentbus-tools-<n>")
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "=== %s\n", c.name)
@@ -501,6 +529,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				t.Fatal(err)
 			}
 			checkStandIn(t, c.name, req, rep, filepath.Join(homes, "s1"))
+			checkNoTurnVars(t, c.name, rep.Env, data)
 			for _, a := range rep.Args {
 				fmt.Fprintf(&b, "arg %s\n", mask(strconv.Quote(a)))
 			}

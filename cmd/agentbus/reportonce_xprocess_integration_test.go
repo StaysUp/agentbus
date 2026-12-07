@@ -34,14 +34,14 @@ func TestXProcAskedWorkReportsOnceWhenDone(t *testing.T) {
 	review, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": reviewer.ID, "prompt": "reviewing"}})
 	command, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": "echo gate ok"}})
 	x.setAgentEnv(
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"build it"}`,
-		"AGENTBUS_FAKE_ASK_BARE=1",
-		"AGENTBUS_FAKE_ASKED="+asked,
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"build it"}`,
+		"ABTEST_FAKE_ASK_BARE=1",
+		"ABTEST_FAKE_ASKED="+asked,
 		// The builder's own turn asks the review.
-		"AGENTBUS_FAKE_MCP_PROMPT=build it", "AGENTBUS_FAKE_MCP="+string(review), "AGENTBUS_FAKE_MCP_OUT="+reviewOut,
+		"ABTEST_FAKE_MCP_PROMPT=build it", "ABTEST_FAKE_MCP="+string(review), "ABTEST_FAKE_MCP_OUT="+reviewOut,
 		// The builder's turn that reads the review runs the command.
-		"AGENTBUS_FAKE_MCP2_CONTAINS=Agent: Reviewer", "AGENTBUS_FAKE_MCP2="+string(command), "AGENTBUS_FAKE_MCP2_OUT="+commandOut,
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		"ABTEST_FAKE_MCP2_CONTAINS=Agent: Reviewer", "ABTEST_FAKE_MCP2="+string(command), "ABTEST_FAKE_MCP2_OUT="+commandOut,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
 	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })

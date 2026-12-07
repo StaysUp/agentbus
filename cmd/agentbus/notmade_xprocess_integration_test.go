@@ -34,9 +34,9 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	env := append(os.Environ(),
 		"AGENTBUS_HOME="+home,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
-		"AGENTBUS_FAKE_STDOUT=done",
+		"ABTEST_FAKE_STDOUT=done",
 	)
 	addr := freeAddr(t)
 	up1 := startUp(t, bin, "up1", addr, env)

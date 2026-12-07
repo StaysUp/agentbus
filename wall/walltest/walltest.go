@@ -23,11 +23,11 @@ import (
 // this platform, build/tools/<os>_<arch>/agentbus-tools, which holds the
 // bundle in a folder named by its number. Unset, a test runs as before, with
 // srt and node from PATH.
-const BundleEnv = "AGENTBUS_TOOLS_BUNDLE"
+const BundleEnv = "ABTEST_TOOLS_BUNDLE"
 
 // childEnv is set in the program Beside starts: the path beside it of the
 // folder of bundles.
-const childEnv = "AGENTBUS_WALLTEST_BUNDLE_BESIDE"
+const childEnv = "ABTEST_WALLTEST_BUNDLE_BESIDE"
 
 // Beside says whether to run the test's body in this process. With
 // BundleEnv unset, or in the program Beside started, it is true. Otherwise

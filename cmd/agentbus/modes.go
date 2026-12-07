@@ -76,10 +76,7 @@ const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://l
        agentbus runner -server URL [-name NAME] [-folder DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
        agentbus open   [-listen 127.0.0.1:8787] [-print]   (a new one-time sign-in link for the running up or server; opens it here)
        agentbus join URL [runner's flags]    (on a machine, once: it joins the control at URL; approve it on the Runners page. agentbus login does the same)
-       agentbus version
-
-For agents and scripts:
-       agentbus api METHOD PATH [BODY]   (inside a turn: calls this service with the turn's token)`
+       agentbus version`
 
 // maxRunsRetired is what agentbus up says of -max-runs since 0.6.7.
 const maxRunsRetired = "-max-runs was retired in 0.6.7 and is ignored: turns you send start at once, and turns agents start are limited by each machine's turns at once, set on its row on control (PUT /api/v0/runners/{id}/turns-at-once; by default half its CPUs, 2 to 8; a change holds with no restart)"
@@ -91,6 +88,10 @@ const capacityRetired = "-capacity was retired in 0.6.11 and is ignored: a machi
 // connectRemoved is what agentbus connect says since 0.5. Since 0.6.11 a plan
 // turn uses its tool's own login on the machine that runs it (logIn).
 const connectRemoved = "agentbus connect was removed in 0.5: " + logIn + "."
+
+// apiRetired is what agentbus api says since 0.6.12: an agent calls the API
+// through its call_api tool, and a person through curl with their token.
+const apiRetired = "agentbus api was retired in 0.6.12: an agent calls the API through its call_api tool, and from your own terminal you call it with curl and your token (the docs are at /docs on the running service)"
 
 // logIn says how a plan turn gets its login since 0.6.11, in every message
 // that once sent the person to Connect.

@@ -95,8 +95,8 @@ func TestZstdRequestReadForAdapterOnly(t *testing.T) {
 	}
 }
 
-// A small compressed body can decode to any size. The adapter's copy is
-// bounded; the request still reaches the vendor untouched.
+// A small compressed body can decode to any size. The gateway's read is
+// bounded, and a request it cannot read whole is refused, never sent on.
 func TestZstdRequestDecodeIsBounded(t *testing.T) {
 	compressed := zstdBytes(t, make([]byte, maxDecoded+1))
 	var gotLen atomic.Int64
@@ -125,8 +125,11 @@ func TestZstdRequestDecodeIsBounded(t *testing.T) {
 	resp.Body.Close()
 	gw.Close()
 	g.Close()
-	if gotLen.Load() != int64(len(compressed)) {
-		t.Errorf("upstream got %d bytes, want %d", gotLen.Load(), len(compressed))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("status %d, want 400", resp.StatusCode)
+	}
+	if gotLen.Load() != 0 {
+		t.Errorf("upstream got %d bytes, want the request sent nowhere", gotLen.Load())
 	}
 	evs := mem.Events()
 	if len(evs) == 0 {

@@ -29,6 +29,7 @@ var keptFields = map[string][]string{
 		"Changes.Files.Diff", "Changes.Files.Content", "Previewed.Files.Diff", "Data", "Title", "OldTitle"},
 	// Ids, references, hashes and checkpoints AgentBus or a vendor made.
 	"ids": {"ID", "Session", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
+		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo",
 		"Sessions", "FolderRef", "Workspace", "Machine", "AgentID", "Changeset", "Checkpoint",
 		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom",
 		"RequestHash", "RulesVersion", "Command.ID", "Plan.Account", "Plan.Runner",
@@ -52,13 +53,14 @@ var keptFields = map[string][]string{
 		"KeyEnv", "Folders.Name", "Folders.Folder", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
-		"Origin.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
+		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Updated.By.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
 		"Plan.Subscription", "Plan.Connection", "Plan.Window",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey"},
 	// AgentBus's own fixed words.
 	"fixed words": {"Kind", "Outcome", "History.From",
+		"From.Kind", "For.Kind",
 		"Added.Kind", "Access", "Mode", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",

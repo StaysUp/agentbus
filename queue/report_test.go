@@ -45,9 +45,23 @@ func TestReportRowNames(t *testing.T) {
 		{[]harness.Report{{Name: "codex", Login: harness.LoginNo}}, false},
 		{[]harness.Report{{Name: "codex", Version: "1.0.0"}}, false},
 		// No status command in the entry: only unknown can be true.
-		{[]harness.Report{row("opencode", harness.LoginUnknown), row("agy", harness.LoginUnknown)}, true},
+		{[]harness.Report{row("opencode", harness.LoginUnknown)}, true},
 		{[]harness.Report{row("opencode", harness.LoginYes)}, false},
-		{[]harness.Report{row("agy", harness.LoginNo)}, false},
+		{[]harness.Report{row("opencode", harness.LoginNo)}, false},
+		// Ineligible only from a status command its entry reads (agy usage).
+		{[]harness.Report{row("agy", harness.LoginIneligible)}, true},
+		{[]harness.Report{row("agy", harness.LoginNo)}, true},
+		{[]harness.Report{row("claude", harness.LoginIneligible)}, false},
+		{[]harness.Report{row("opencode", harness.LoginIneligible)}, false},
+		// Plan readings: on a logged-in row of a harness whose status
+		// command prints them, each window once, read_at set.
+		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("gemini-weekly", 5))}, true},
+		{[]harness.Report{planRow("agy", harness.LoginNo, planAt("gemini-weekly", 5))}, false},
+		{[]harness.Report{planRow("claude", harness.LoginYes, planAt("5h", 5))}, false},
+		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("gemini-weekly", 5), planAt("gemini-weekly", 6))}, false},
+		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("a b", 5))}, false},
+		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("w", -1))}, false},
+		{[]harness.Report{planRow("agy", harness.LoginYes, harness.PlanReading{Window: "w"})}, false},
 		// The account key: 64 hex digits, on a logged-in row only.
 		{[]harness.Report{{Name: "claude", Installed: true, Login: harness.LoginYes, Account: strings.Repeat("ab", 32)}}, true},
 		{[]harness.Report{{Name: "claude", Installed: true, Login: harness.LoginNo, Account: strings.Repeat("ab", 32)}}, false},
@@ -189,8 +203,8 @@ func TestReadCLIReasons(t *testing.T) {
 	if rd := got.ReadCLI("claude", c.now()); rd.Login != harness.LoginUnknown || rd.Reason != ReasonNotReported {
 		t.Fatalf("before a report: %+v", rd)
 	}
-	a := report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginUnknown), row("agy", harness.LoginUnknown), harness.Report{Name: "codex"})
-	for name, want := range map[string]string{"claude": ReasonNoAnswer, "agy": ReasonNoStatusCommand, "codex": ReasonNotInstalled, "opencode": ReasonNotReported} {
+	a := report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginUnknown), row("opencode", harness.LoginUnknown), harness.Report{Name: "codex"})
+	for name, want := range map[string]string{"claude": ReasonNoAnswer, "opencode": ReasonNoStatusCommand, "codex": ReasonNotInstalled, "agy": ReasonNotReported} {
 		if rd := a.Runner.ReadCLI(name, c.now()); rd.Login != harness.LoginUnknown || rd.Reason != want {
 			t.Errorf("%s: %+v, want %s", name, rd, want)
 		}
@@ -225,18 +239,22 @@ func TestRunnerRefusedOlder(t *testing.T) {
 }
 
 // Traits come from the rows by one rule: CLI_<NAME> when installed,
-// _LOGGED_IN on a yes, a custom row by its own name, the OS, arch and walls.
+// _LOGGED_IN on a yes (never on ineligible), a custom row by its own name,
+// the OS, arch and walls.
 func TestTraits(t *testing.T) {
 	q, c := open(t)
 	r := capsRunner(t, q, nil, nil)
 	a, err := q.RunnerBeat(r.ID, Beat{Generation: 1, ProbeEvery: time.Minute, Probed: true, Report: &Capabilities{OS: "darwin", Arch: "arm64",
 		Wall: &WallReport{Engine: "srt", Levels: []string{WallCopy, WallSandbox}},
-		CLIs: []harness.Report{row("claude", harness.LoginYes), row("codex", harness.LoginNo), {Name: "agy"},
+		CLIs: []harness.Report{row("claude", harness.LoginYes), row("codex", harness.LoginNo), row("agy", harness.LoginIneligible),
 			row("CUSTOM_REVIEWER", harness.LoginYes)}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ARCH_ARM64", "CLI_CLAUDE", "CLI_CLAUDE_LOGGED_IN", "CLI_CODEX", "CUSTOM_REVIEWER", "CUSTOM_REVIEWER_LOGGED_IN",
+	if rd := a.Runner.ReadCLI("agy", c.now()); rd.Login != harness.LoginIneligible || rd.Reason != "" {
+		t.Fatalf("agy: %+v", rd)
+	}
+	want := []string{"ARCH_ARM64", "CLI_AGY", "CLI_CLAUDE", "CLI_CLAUDE_LOGGED_IN", "CLI_CODEX", "CUSTOM_REVIEWER", "CUSTOM_REVIEWER_LOGGED_IN",
 		"OS_DARWIN", "WALL_COPY", "WALL_SANDBOX"}
 	if got := a.Runner.Traits(c.now()); !slices.Equal(got, want) {
 		t.Fatalf("traits %v, want %v", got, want)
@@ -246,4 +264,16 @@ func TestTraits(t *testing.T) {
 			t.Fatalf("trait %q is not upper case", tr)
 		}
 	}
+}
+
+// planRow is an installed row of name with login l and plan readings ps.
+func planRow(name string, l harness.LoginState, ps ...harness.PlanReading) harness.Report {
+	r := row(name, l)
+	r.Plan = ps
+	return r
+}
+
+// planAt is a reading of window, used percent used, read at a fixed time.
+func planAt(window string, used float64) harness.PlanReading {
+	return harness.PlanReading{Window: window, WindowMinutes: 10080, UsedPercent: used, ReadAt: time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)}
 }

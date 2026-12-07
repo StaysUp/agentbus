@@ -44,7 +44,7 @@ func TestXProcPromptThatNamesAFile(t *testing.T) {
 			`{"type":"text","text":"@PROMPT@"}]},` + xEnv + `],"tools":[{"name":"Bash","input_schema":{}}],"stream":true}`},
 		"*": {xFresh()},
 	})
-	x.setAgentEnv("AGENTBUS_FAKE_BODIES=" + string(bodies))
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", t.TempDir())
 	fs := x.folders()
 

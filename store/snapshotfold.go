@@ -105,7 +105,7 @@ type holdCount struct{ started, ended int }
 // sessionFold is what one range of events says about one session.
 type sessionFold struct {
 	// The activity bounds: activity is every event but a rename, a stored
-	// preview and an archive; all is every event. A session with no activity
+	// preview, an archive and the session's agent; all is every event. A session with no activity
 	// takes all's.
 	firstAct, firstAll, lastAct, lastAll sql.NullInt64 // times
 	lastActSeq, lastAllSeq               sql.NullInt64
@@ -345,9 +345,9 @@ const (
 // activitySQL is each session's activity in a range: its bounds, turns and
 // latest client's seq. Every column it reads is in events_activity.
 const activitySQL = `SELECT session,
-			MIN(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived') THEN time END), MIN(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived') THEN time END), MAX(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived') THEN seq END), MAX(seq),
+			MIN(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent') THEN time END), MIN(time),
+			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent') THEN time END), MAX(time),
+			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent') THEN seq END), MAX(seq),
 			SUM(kind = 'turn.started'),
 			MAX(CASE WHEN client <> '' THEN seq END)
 		FROM events
@@ -398,8 +398,8 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		}
 		return nil
 	}
-	// A rename, a stored preview or an archive is not activity: each leaves
-	// started and last as they were.
+	// A rename, a stored preview, an archive or the session's agent is not
+	// activity: each leaves started and last as they were.
 	err := each(activitySQL, func(rows *sql.Rows) error {
 		var id string
 		var y sessionFold

@@ -202,10 +202,11 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 				!strings.Contains(msg, tc.product) || strings.Contains(raw, "PATH-MARK") {
 				t.Fatalf("%d %s, want 400 naming the agent, its program and how to install it", code, raw)
 			}
-			// The refused turn stores nothing in its session's record; only the
-			// session.created of the session it names remains.
-			if evs := storedEvents(t, svc.store); len(evs) != 1 || evs[0].Kind != "session.created" {
-				t.Fatalf("events %+v, want only the session.created", evs)
+			// The refused turn stores nothing in its session's record but the
+			// agent it asked for, which the session's first turn on an agent
+			// gives it: the session.created and the session.agent remain.
+			if evs := storedEvents(t, svc.store); len(evs) != 2 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" {
+				t.Fatalf("events %+v, want only the session.created and session.agent", evs)
 			}
 			log := waitLog(t, home, "run.refused agent="+tc.agent+" program="+tc.agent+" reason=not_on_path")
 			if strings.Contains(log, "PATH-MARK") {
@@ -244,9 +245,9 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 		t.Fatalf("status %d, want a server error for a child that cannot start", code)
 	}
 	evs := storedEvents(t, svc.store)
-	if len(evs) != 5 || evs[0].Kind != "session.created" || evs[1].Kind != "run.started" || evs[2].Kind != "turn.started" || evs[3].Kind != "context.added" ||
-		evs[4].Kind != "run.ended" || evs[1].Hold == "" || evs[4].Hold != evs[1].Hold || evs[4].Error == "" {
-		t.Fatalf("events %+v, want session.created, run.started, turn.started, context.added, then its run.ended with the reason", evs)
+	if len(evs) != 6 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" || evs[2].Kind != "run.started" || evs[3].Kind != "turn.started" || evs[4].Kind != "context.added" ||
+		evs[5].Kind != "run.ended" || evs[2].Hold == "" || evs[5].Hold != evs[2].Hold || evs[5].Error == "" {
+		t.Fatalf("events %+v, want session.created, session.agent, run.started, turn.started, context.added, then its run.ended with the reason", evs)
 	}
 	if snap, err := svc.store.Snapshot(); err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].Open {
 		t.Fatalf("snapshot %+v, %v; want one closed session", snap.Sessions, err)

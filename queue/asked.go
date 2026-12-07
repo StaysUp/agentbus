@@ -49,6 +49,9 @@ type ResultOf struct {
 	Session string `json:"session,omitempty"` // the session the work ran in
 	Turn    string `json:"turn,omitempty"`    // the work's turn
 	Agent   string `json:"agent,omitempty"`   // the saved agent, or harness, that did it
+	// ReplyTo: the ask the delivered work answers (Job.Answering). Empty
+	// for work that answers no message, such as a command.
+	ReplyTo ids.MessageID `json:"reply_to,omitempty"`
 }
 
 // noAgentToHear is why a result is not delivered when the only agent to hear
@@ -149,8 +152,8 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // returns ErrFull, and no id, when the queue is full so the caller can try
 // again later. It writes no dedupe row: the caller (FireOns, on.go) records
 // the fire in on_fires so a result is carried exactly once. The turn runs on
-// the agent of the asking turn, as agent reads it now: every turn names its
-// agent, and control names this one. name gives a saved agent's name for the
+// the agent agent reads now: toSession's own, which the asking turn ran on
+// too; every turn names its agent, and control names this one. name gives a saved agent's name for the
 // prompt; nil names it by id. agent nil runs it on the asking turn's agent as
 // that turn was asked. budget is the caps the on recorded from the turn that
 // made it (nil for the main token's): the delivered turn is made under them,
@@ -235,7 +238,10 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		from = asking.Spec
 	}
 	if agent != nil {
-		as, why := agent(from)
+		as, why, err := agent(ids.SessionID(toSession), from)
+		if err != nil {
+			return "", "", err
+		}
 		if why != "" {
 			return "", why, nil
 		}
@@ -249,7 +255,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		return "", noAgentToHear, nil
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel
-	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec)}
+	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}
 	links := Links{ResultOf: res}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
@@ -311,10 +317,12 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	}
 }
 
-// AgentOf is the agent a delivered result's turn runs on, read now from the
-// asking turn's spec (its saved agent, or its harness), or why it cannot
-// run, such as "agent X was removed, pick another".
-type AgentOf func(asking Spec) (Spec, string)
+// AgentOf is the agent a delivered result's turn runs on, read now: the
+// agent of session, the session it is delivered into, or, for a session that
+// has none, the agent of the asking turn's spec (its saved agent, or its
+// harness). Or why it cannot run, such as "agent X was removed"; an error
+// leaves the result to be delivered on a later try.
+type AgentOf func(session ids.SessionID, asking Spec) (Spec, string, error)
 
 // quoteBlock puts text in a fenced block (moved here from review.go, B15).
 func quoteBlock(s string) string { return fenced(s, "") }
@@ -355,7 +363,8 @@ func ResultKey(on, id, session string) string { return "result/" + on + "/" + id
 // tree then gets the job the key first made; one from another tree gets
 // ErrKeyConflict.
 func hashLinks(l Links) Links {
-	l.ApplyBy = nil // who asked, not what
+	l.ApplyBy = nil               // who asked, not what
+	l.Message, l.Answers = "", "" // control makes them, the caller never sends them
 	if l.Chain != nil && l.Chain.By != "" {
 		l.Chain = &Chain{Root: l.Chain.Root}
 	}
@@ -382,7 +391,7 @@ func resultSession(j Job) string {
 // agentName is the saved agent a spec names, else its harness.
 func agentName(sp Spec) string {
 	if sp.AgentID != "" {
-		return sp.AgentID
+		return string(sp.AgentID)
 	}
 	return sp.Harness
 }

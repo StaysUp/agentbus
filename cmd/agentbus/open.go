@@ -10,8 +10,9 @@ package main
 // prints it and opens it in this desktop's browser. The token is never
 // printed.
 //
-// It refuses to run inside a turn (AGENTBUS_TOKEN set): the code trades for
-// the main token, and a turn's output goes into the record.
+// It refuses to run inside a turn (AGENTBUS_TOKEN set, as every agent's CLI
+// has it): the code trades for the main token, and a turn's output goes into
+// the record.
 
 import (
 	"encoding/json"
@@ -29,6 +30,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/api"
+	"github.com/staysup/agentbus/harness"
 )
 
 // openTimeout bounds the one call to the service.
@@ -49,7 +51,7 @@ func runOpen(args []string, home string, getenv func(string) string, stdout, std
 		fmt.Fprintf(stderr, "agentbus open: unexpected argument %q\n", fl.Arg(0))
 		return 2
 	}
-	if getenv("AGENTBUS_TOKEN") != "" {
+	if getenv(harness.ToolsKeyEnv) != "" {
 		fmt.Fprintln(stderr, openInTurn)
 		return 2
 	}

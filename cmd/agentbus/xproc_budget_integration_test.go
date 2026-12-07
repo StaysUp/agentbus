@@ -114,7 +114,7 @@ func TestXProcHistoryBudget(t *testing.T) {
 	loop := xFresh(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}`,
 		`{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":`+string(big)+`,"is_error":false}]}`)
 	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), loop}})
-	x.setAgentEnv("AGENTBUS_FAKE_BODIES=" + string(bodies))
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", folder)
 	fs := x.folders()
 	session := x.runTurns(fs[0].Ref, fs[0].Machine, "turn one", "turn two", "turn three", "turn four")
@@ -150,7 +150,7 @@ func TestXProcCompactionMidTurn(t *testing.T) {
 	x := startServerUpstream(t, v.srv.URL, "claude")
 	compacted := `{"model":"claude-x","messages":[{"role":"user","content":"HARNESS SUMMARY of the turn"},` + xEnv + `],"tools":[{"name":"Bash","input_schema":{}}],"stream":true}`
 	bodies, _ := json.Marshal(map[string][]string{"turn two": {xFresh(), compacted}, "*": {xFresh()}})
-	x.setAgentEnv("AGENTBUS_FAKE_BODIES=" + string(bodies))
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", folder)
 	fs := x.folders()
 	session := x.runTurns(fs[0].Ref, fs[0].Machine, "turn one", "turn two", "turn three")

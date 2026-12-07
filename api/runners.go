@@ -71,14 +71,14 @@ type RunnerProbe struct {
 	Name     string `json:"name" doc:"The harness, such as claude."`
 	Found    bool   `json:"found" doc:"The binary is on that runner's PATH."`
 	Version  string `json:"version,omitempty" doc:"From <bin> --version there. Absent when not found or not shaped like a version."`
-	SignedIn *bool  `json:"signed_in,omitempty" doc:"Login as a yes or no: true for yes, false for no, absent for unknown. Kept beside login through 0.6.x; it goes in 0.7.0."`
+	SignedIn *bool  `json:"signed_in,omitempty" doc:"Login as a yes or no: true for yes, false for no, absent for unknown and ineligible. Kept beside login through 0.6.x; it goes in 0.7.0."`
 	LoginReading
 }
 
 // LoginReading is one CLI's login on one runner, as control reads it now
 // (queue.Runner.ReadCLI).
 type LoginReading struct {
-	Login  string     `json:"login" doc:"yes, no or unknown: whether the CLI is logged in there, from its own offline status command, by its exit code alone. unknown says reason. A turn is refused only on a known no."`
+	Login  string     `json:"login" doc:"yes, no, ineligible or unknown: whether the CLI is logged in there, from its own status command, by its exit code alone unless the harness reads its output (agy usage). ineligible: logged in, with an account the vendor says is not eligible (agy only). unknown says reason. A turn is refused only on a known no or ineligible."`
 	Since  *time.Time `json:"since,omitempty" doc:"When login last took this value, by control's clock: when the report first said it, or when it went unknown because the report went stale or the machine was refused. Absent when control cannot say."`
 	Reason string     `json:"reason,omitempty" doc:"Why login is unknown: not_reported (no report of this machine yet, or no row of this CLI in it), stale (its report is 3 probe intervals old), older_agentbus (the machine runs an older AgentBus; update it there), not_installed, no_status_command (the CLI has no offline status command), or no_answer (its status command gave no clear answer). Absent for yes and no."`
 }

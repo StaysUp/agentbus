@@ -38,7 +38,7 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 
 	folder := t.TempDir()
 	x := startServerUpstream(t, vendor.URL, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1") // the agent makes one model call
+	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,

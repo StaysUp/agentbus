@@ -74,12 +74,12 @@ func (a *API) gateToolCall(r *http.Request, inner *http.Request, c *caller, st s
 	rules := c.toolRules()
 	dec, rule := gateway.DecideTool(rules, st.def.Name)
 	if dec == gateway.Refuse {
-		a.recordToolRefused(g, st, args, rule)
+		a.recordToolRefused(g, st.def.Name, args, rule)
 		return false, toolFail(refusedToolText(rule))
 	}
 	switch dec {
 	case gateway.Ask:
-		return a.holdToolCall(r, g, st, args, rules.Ask)
+		return a.holdToolCall(r, g, st.def.Name, args)
 	default:
 		return true, toolResult{}
 	}
@@ -99,17 +99,21 @@ func (a *API) authorizeToolCall(inner *http.Request, rt *route, g run.Grant) (re
 	withValues(inner, vals)
 	rec := &toolRecorder{header: http.Header{}}
 	if _, ok := a.allow(rec, inner, rt, id, g); !ok {
-		return toolFail(toolStatus(rec.code) + ": " + strings.TrimSpace(rec.body.String())), false
+		res := toolFail(toolStatus(rec.code) + ": " + strings.TrimSpace(rec.body.String()))
+		res.status = rec.code
+		return res, false
 	}
 	return toolResult{}, true
 }
 
 // holdToolCall holds an Ask tool call until a person answers or the hold times
-// out, and reports whether the call may then run. It records the call as one
+// out, and reports whether the call may then run. name is what the call is
+// held as: the tool's name, or for call_api the tool and its method
+// (decideCall). It records the call as one
 // approval.requested, polls control's own record, and on an allow returns to
 // run the call in the same turn; a refuse or a timeout refuses it with a plain
 // message and records approval.decided so nothing stays pending.
-func (a *API) holdToolCall(r *http.Request, g *run.Grant, st servedTool, args map[string]any, ask []string) (ok bool, result toolResult) {
+func (a *API) holdToolCall(r *http.Request, g *run.Grant, name string, args map[string]any) (ok bool, result toolResult) {
 	// Admission: hold at most maxToolHolds calls at once (api.go). Past the cap a
 	// call is refused here, before an approval is recorded, so an agent firing
 	// many parallel tool calls cannot hold them all open and starve control.
@@ -121,22 +125,17 @@ func (a *API) holdToolCall(r *http.Request, g *run.Grant, st servedTool, args ma
 	}
 
 	id := newApprovalID()
-	cmd := renderToolCall(st.def.Name, args)
-	// What a later "always" moves from ask to allow: EVERY ask entry that matches
-	// this tool, by the gate's own matcher — so an entry written as a path, or
-	// several equivalent entries, are all cleared, not just one (one left behind
-	// keeps matching and the next call asks again). Plus the tool's own name, so
-	// "always" adds it to allow even when no ask entry matched (the effect default
-	// held the call).
-	moveRules := gateway.MatchingRules(ask, st.def.Name)
-	if !contains(moveRules, st.def.Name) {
-		moveRules = append(moveRules, st.def.Name)
-	}
+	cmd := renderToolCall(name, args)
+	// What a later "always" adds to allow: the tool itself, as tool:<name>
+	// (call_api's held write as tool:call_api:<METHOD>), never a bare name
+	// (which would allow a shell command too) and never a wildcard.
+	// allowCommands takes the ask entries naming the tool out of ask.
+	moveRules := []string{gateway.ToolRule(name)}
 	a.changed(event.Event{
 		Kind: event.ApprovalRequested, Session: g.Session, Turn: g.Turn, Approval: id,
-		ToolName: st.def.Name, Commands: []string{cmd}, Rule: moveRules[0],
+		ToolName: name, Commands: []string{cmd}, Rule: moveRules[0],
 		Rules: moveRules, Text: cmd,
-	}, "tool.ask session=%s turn=%s tool=%s approval=%s", g.Session, g.Turn, st.def.Name, id)
+	}, "tool.ask session=%s turn=%s tool=%s approval=%s", g.Session, g.Turn, name, id)
 
 	timeout, poll := a.toolHoldTiming()
 	deadline := a.cfg.Now().Add(timeout)
@@ -233,12 +232,12 @@ func (a *API) toolApprovalState(id string) gateway.Decision {
 
 // recordToolRefused records a forbidden tool call, so the record shows the gate
 // refused it and which entry matched.
-func (a *API) recordToolRefused(g *run.Grant, st servedTool, args map[string]any, rule string) {
+func (a *API) recordToolRefused(g *run.Grant, name string, args map[string]any, rule string) {
 	input, _ := json.Marshal(args)
 	a.changed(event.Event{
 		Kind: event.ToolRefused, Session: g.Session, Turn: g.Turn,
-		ToolName: st.def.Name, ToolInput: input, Rule: rule, Text: refusedToolText(rule),
-	}, "tool.refused session=%s turn=%s tool=%s rule=%q", g.Session, g.Turn, st.def.Name, rule)
+		ToolName: name, ToolInput: input, Rule: rule, Text: refusedToolText(rule),
+	}, "tool.refused session=%s turn=%s tool=%s rule=%q", g.Session, g.Turn, name, rule)
 }
 
 // recordHoldEnded records approval.decided for a held tool call the gate itself
@@ -286,7 +285,15 @@ func renderToolCall(name string, args map[string]any) string {
 // newApprovalID is a fresh id for a tool-call approval, tied to its request and
 // decision in the record. The tool gate runs on control, which reads the answer
 // from its own record by this id, so it needs no attempt scoping.
-func newApprovalID() string { return "ap-tool-" + randomHex(8) }
+func newApprovalID() string { return toolApprovalPrefix + randomHex(8) }
+
+// toolApprovalPrefix starts the id of every approval the tool gate records.
+// A runner's approvals never start with it: control holds each to its
+// attempt's prefix (jobs).
+const toolApprovalPrefix = "ap-tool-"
+
+// isToolApproval says whether id is an approval of the tool gate's.
+func isToolApproval(id string) bool { return strings.HasPrefix(id, toolApprovalPrefix) }
 
 // toolFail is a tool result that tells the agent the call did not run.
 func toolFail(msg string) toolResult {

@@ -106,7 +106,7 @@ func (c *caller) actor() *queue.By {
 	if c.Turn == "" {
 		return &queue.By{Kind: event.ByPerson}
 	}
-	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn}
+	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn, Agent: c.Agent}
 }
 
 // origin is the origin of what c makes (a session, a workspace): the agent's

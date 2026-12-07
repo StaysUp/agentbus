@@ -138,9 +138,10 @@ func TestForkRefusals(t *testing.T) {
 	}
 }
 
-// A copy with no private git (here a git worktree; an overlay on Linux is the
-// same) is forked as it is when the fork is made, ignored folders included,
-// with no link to the person's repo; a checkpoint it does not hold is refused.
+// A copy with no private git (here one built from a snapshot; an overlay on
+// Linux is the same) is forked as it is when the fork is made, ignored
+// folders included, with no link to the person's repo; a checkpoint it does
+// not hold is refused.
 func TestForkOfACopyWithNoHistory(t *testing.T) {
 	repo := t.TempDir()
 	fixture(t, repo, map[string]string{"a.txt": "a0", ".gitignore": "cache/\n"})
@@ -149,9 +150,9 @@ func TestForkOfACopyWithNoHistory(t *testing.T) {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	b, src := open(t, Git, repo)
+	b, src := openFromSnapshot(t, repo)
 	if src.hasShadow() {
-		t.Skip("the git backend now keeps a private git")
+		t.Fatal("a copy built from a snapshot keeps a private git")
 	}
 	fixture(t, src.Dir, map[string]string{"a.txt": "a1", "cache/obj": "o"})
 	if _, err := b.Checkpoint(src, "t1"); err != nil {
@@ -236,8 +237,8 @@ func forkFrozenAtTheCall(t *testing.T, src *Space) {
 	}
 }
 
-// A git worktree keeps no private git: frozen at the call.
-func TestForkOfAWorktreeIsFrozenAtTheCall(t *testing.T) {
+// A copy built from a snapshot keeps no private git: frozen at the call.
+func TestForkOfASnapshotCopyIsFrozenAtTheCall(t *testing.T) {
 	repo := t.TempDir()
 	fixture(t, repo, map[string]string{"a.txt": "a0", ".gitignore": "cache/\n"})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"}} {
@@ -245,9 +246,9 @@ func TestForkOfAWorktreeIsFrozenAtTheCall(t *testing.T) {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	_, src := open(t, Git, repo)
+	_, src := openFromSnapshot(t, repo)
 	if src.hasShadow() {
-		t.Skip("the git backend now keeps a private git")
+		t.Fatal("a copy built from a snapshot keeps a private git")
 	}
 	forkFrozenAtTheCall(t, src)
 }

@@ -72,8 +72,8 @@ func TestXProcTurnTokenEndsWhenChildExits(t *testing.T) {
 	p := newFinishHoldProxy(t, x.base)
 	report := filepath.Join(t.TempDir(), "report")
 	release := filepath.Join(t.TempDir(), "go")
-	x.setAgentEnv("AGENTBUS_FAKE_OUT="+report, "AGENTBUS_FAKE_WAIT="+release,
-		"AGENTBUS_FAKE_STDOUT=done", "AGENTBUS_FAKE_WRITE=made.txt=hello")
+	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release,
+		"ABTEST_FAKE_STDOUT=done", "ABTEST_FAKE_WRITE=made.txt=hello")
 	x.addRunnerVia(p.srv.URL, "far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
@@ -90,14 +90,9 @@ func TestXProcTurnTokenEndsWhenChildExits(t *testing.T) {
 	if err := json.Unmarshal(b, &rep); err != nil {
 		t.Fatal(err)
 	}
-	tok := ""
-	for _, kv := range rep.Env {
-		if v, ok := strings.CutPrefix(kv, "AGENTBUS_TOKEN="); ok {
-			tok = v
-		}
-	}
+	tok := rep.ToolsToken
 	if !strings.HasPrefix(tok, "abr_") {
-		t.Fatalf("no control-minted turn token in the agent's environment: %q", tok)
+		t.Fatalf("no control-minted turn token for the agent's tool server: %q", tok)
 	}
 	call := func() int {
 		req, _ := http.NewRequest("GET", x.base+"/api/v0/sessions/"+st.Session+"/events", nil)
