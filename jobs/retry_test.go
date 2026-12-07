@@ -418,6 +418,33 @@ func TestOneGoOnTurnPerSession(t *testing.T) {
 	}
 }
 
+// A model named for one turn is a name of that turn's harness and access, so
+// the turn that continues it keeps it only while the agent stays on both.
+func TestContinuedTurnKeepsItsModelOnlyOnItsHarnessAndAccess(t *testing.T) {
+	for _, c := range []struct{ harness, access, want string }{
+		{"claude", "subscription", "m-turn"},
+		{"codex", "subscription", ""},
+		{"claude", "openrouter", ""},
+	} {
+		e := newRetryEnv(t)
+		e.q.ReadRetryAgentWith(func(ids.SessionID, queue.Spec) (queue.Spec, string, error) {
+			return queue.Spec{Harness: c.harness, AgentID: "a_builder", Access: c.access}, "", nil
+		})
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
+			queue.Spec{Harness: "claude", AgentID: "a_builder", Access: "subscription", Model: "m-turn", Prompt: "build it"}, queue.Links{}); err != nil {
+			t.Fatal(err)
+		}
+		first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
+		next := e.queued(t, first.Session)
+		if len(next) != 1 {
+			t.Fatalf("%s %s: %d turns queued, want 1", c.harness, c.access, len(next))
+		}
+		if got := next[0].Spec.Model; got != c.want {
+			t.Errorf("%s %s: the next turn's model is %q, want %q", c.harness, c.access, got, c.want)
+		}
+	}
+}
+
 // The turn that continues a failed one runs on its session's agent as it is
 // then (0.6.14): an agent edited since the failed turn was asked continues
 // on its new harness and model, and one removed continues nothing.

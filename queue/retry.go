@@ -204,6 +204,10 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		if err != nil || why != "" {
 			return ReasonUnreachable, nil
 		}
+		// A model named for that turn is a name of its harness and access.
+		if as.Harness != spec.Harness || as.Access != spec.Access {
+			spec.Model = ""
+		}
 		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel
 	}
 	spec.Session, spec.Prompt = ids.SessionID(session), ContinuePrompt
