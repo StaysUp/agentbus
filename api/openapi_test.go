@@ -371,8 +371,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 		t.Error("POST /api/v0/turns is not startTurn, or does not describe the 404 and 409 of a session's next turn")
 	}
 	req := doc.Components.Schemas["TurnRequest"].Value
-	if !slices.Equal(req.Required, []string{"session", "agent", "prompt"}) {
-		t.Errorf("TurnRequest requires %v, want session, agent and prompt: the folder and the mode come from the session's workspace", req.Required)
+	// agent is required only on a session's first turn on an agent: later
+	// turns run on the session's agent.
+	if !slices.Equal(req.Required, []string{"session", "prompt"}) {
+		t.Errorf("TurnRequest requires %v, want session and prompt: the folder and the mode come from the session's workspace, the agent from the session", req.Required)
 	}
 	e := newEnv(t)
 	if resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"prompt":"x"}`))); resp.StatusCode != http.StatusNotFound {

@@ -137,8 +137,9 @@ and every review checks against it. The rules below say how they apply to this c
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),
-  async by default (#12), parts talk only through the event log or the public API (#13), fix the
-  root cause (#18), experiments change one thing (#22). They are not repeated here.
+  extend the primitive one step (#10), async by default (#12), parts talk only through the event
+  log or the public API (#13), start simple from what already works (#16), fix the root cause
+  (#18), experiments change one thing (#22). They are not repeated here.
 - **Deployed is not committed.** After changing anything that is deployed or installed, check that
   the running artefact matches the repo: read the version off the running binary, not the file date.
 

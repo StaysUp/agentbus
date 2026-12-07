@@ -262,7 +262,11 @@ func New(cfg Config) (*API, error) {
 		}
 	}
 	apps := defaultApps()
-	reg.SetDefaults(append(defaultTools(tools, schemas), apps...))
+	call := callAPITool()
+	if why := toolreg.Check(&call); why != "" {
+		return nil, fmt.Errorf("api: default tool %s: %s", call.Name, why)
+	}
+	reg.SetDefaults(append(append(defaultTools(tools, schemas), apps...), call))
 	a := &API{cfg: cfg, token: sha256.Sum256([]byte(cfg.Token)), spec: desc, runnerSpec: runnerDesc,
 		registry: reg, routes: routeIndex(), byOp: opIndex(),
 		hosts:     []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},

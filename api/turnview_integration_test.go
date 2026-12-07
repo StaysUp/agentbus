@@ -67,7 +67,7 @@ func TestSearchLeavesOutTheSearchingTurn(t *testing.T) {
 	e, dir := childEnv(t)
 	sess := e.newSession(t, t.TempDir(), true)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"the first needle"}`)
-	tok := childVars(t, dir, 0)["AGENTBUS_TOKEN"]
+	tok := childToken(t, dir, 0)
 	appendAll(t, e.store, event.Event{ID: "prev", Kind: event.TurnStarted, Time: time.Now().UTC(), Session: s.Session, Turn: "t_prev", Text: "an older needle"})
 	turns := func(tok string) []string {
 		t.Helper()

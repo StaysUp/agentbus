@@ -34,7 +34,6 @@ func defaultPolicy() Policy {
 		Allow:      append([]string(nil), defaultAllow...),
 		Ask:        []string{},
 		Forbid:     append([]string{}, defaultForbid...),
-		Isolation:  IsolationAuto,
 		HomeFiles:  []string{},
 		AgentAPI:   AgentAPI{Apply: &off},
 		Limits:     Limits{MaxCostUSDPerTree: &cost},
@@ -148,6 +147,12 @@ var upgradeSteps = []upgradeStep{
 	// A stored tool:subagent leaves the lists. One saved later is kept and
 	// changes nothing.
 	{Drop: "tool:subagent"},
+	// 0.6.12: the isolation setting retires (his call, 2026-12-03). AgentBus
+	// picks how a copy is made by itself, as auto did: a clone or reflinks,
+	// an overlay on Linux where it works, a plain copy otherwise. The git
+	// worktree method retires with it. A stored value leaves the policy;
+	// nothing else changes.
+	{Key: "isolation", Retired: true},
 }
 
 // ruleLists are the policy keys that hold rules, which a Drop step reads.

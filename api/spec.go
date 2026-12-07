@@ -42,12 +42,13 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"The data folder is `$AGENTBUS_HOME`, else `$XDG_DATA_HOME/agentbus`, else `~/.local/share/agentbus`; `token` and `turns_token` there are mode 0600.\n" +
 	"- A turn exists from the moment it is asked for: `queued`, then `running`, then `finished`, `failed` or `stopped`.\n" +
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
-	"- A turn started by `POST /api/v0/turns` gets its own token in `$AGENTBUS_TOKEN`, and this service's address in `$AGENTBUS_URL`. " +
+	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
+	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
 	"With it the agent may do what its owner may, narrowed by three things only: where it works (a copy reaches its own workspace and the workspaces its session made; a turn that works in the folders as they are reaches its machine), " +
 	"the owner's brakes (Agents may apply, the command and tool rules, and the limits on depth, jobs and cost), and that it never changes its own brakes: " +
 	"it never changes the settings, the saved agents or the tools, never sees a token or a sign-in, and never answers an approval. Each operation says what a turn token may do there. " +
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
-	"An asked turn finds who asked it in `$AGENTBUS_ASKED_BY_SESSION` and `$AGENTBUS_ASKED_BY_TURN`. " +
+	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
 	"Its copy does not hold the asker's unapplied changes: read them through this API.\n" +
 	"- The turns token, the file `turns_token` in the data folder, may only start, stop, review and read turns, on the operations that say so. " +
 	"A program that only starts and follows turns uses it in place of the main token.\n" +
@@ -644,6 +645,12 @@ func describe(runner bool) (*openapi3.T, error) {
 				resp.Value.Headers = openapi3.Headers{"ETag": &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
 					Description: "The setting's version, quoted. Send it in If-Match to change the setting.",
 					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}}}}}
+			}
+			if rt.versioned && r.status == http.StatusOK {
+				min := float64(0)
+				resp.Value.Headers[SettingsVersionHeader] = &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
+					Description: settingsVersionDoc,
+					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"integer"}, Format: "int64", Min: &min}}}}}
 			}
 			if op.Responses.Value(strconv.Itoa(r.status)) != nil {
 				return nil, fmt.Errorf("api: %s %s lists %d twice", rt.method, rt.path, r.status)

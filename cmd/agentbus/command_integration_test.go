@@ -56,13 +56,13 @@ func newCommandEnvVia(t *testing.T, slow time.Duration) *commandEnv {
 // link that fails part way.
 func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func(n int) bool) *commandEnv {
 	t.Helper()
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 	// The vendor's session id, as Claude Code prints it, so the session's next
 	// turn (the delivered result, the person's own) continues it.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"command-test"}`+"\n")
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"command-test"}`+"\n")
 	serverHome, runnerHome := t.TempDir(), t.TempDir()
 	loginFake(t)
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
@@ -121,9 +121,9 @@ func askCommand(t *testing.T, line string) string {
 	t.Helper()
 	out := filepath.Join(t.TempDir(), "mcp-out")
 	args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": line}})
-	t.Setenv("AGENTBUS_FAKE_MCP_PROMPT", "run it")
-	t.Setenv("AGENTBUS_FAKE_MCP", string(args))
-	t.Setenv("AGENTBUS_FAKE_MCP_OUT", out)
+	t.Setenv("ABTEST_FAKE_MCP_PROMPT", "run it")
+	t.Setenv("ABTEST_FAKE_MCP", string(args))
+	t.Setenv("ABTEST_FAKE_MCP_OUT", out)
 	return out
 }
 
@@ -302,7 +302,7 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 	hold, release := filepath.Join(dir, "hold"), filepath.Join(dir, "release")
 	out := askCommand(t, `echo running > `+filepath.Join(dir, "ran")+`; while [ ! -f `+release+` ]; do sleep 0.05; done; echo released`)
 	// The asking turn calls run_command, then keeps running until hold exists.
-	t.Setenv("AGENTBUS_FAKE_WAIT", hold)
+	t.Setenv("ABTEST_FAKE_WAIT", hold)
 	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {
@@ -319,12 +319,12 @@ func TestRunCommandRunsBesideItsTurn(t *testing.T) {
 	if a := waitState(t, e.server, e.tok, asking.ID); a.Ended != nil {
 		t.Fatalf("the asking turn ended early: %s", a.State)
 	}
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", "")
 	os.WriteFile(hold, nil, 0o600)
 	asking = waitJob(t, e.server, e.tok, asking.ID)
 	// A turn the person sends meanwhile runs, and ends, while the command runs.
-	t.Setenv("AGENTBUS_FAKE_MCP_PROMPT", "")
-	t.Setenv("AGENTBUS_FAKE_MCP", "")
+	t.Setenv("ABTEST_FAKE_MCP_PROMPT", "")
+	t.Setenv("ABTEST_FAKE_MCP", "")
 	code, next := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hello"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns while the command runs: %d", code)
@@ -376,15 +376,15 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	}
 	line := `echo x > written-by-command.txt`
 	// try runs a turn of agent that hands line to AgentBus, over HTTP (as
-	// agentbus-api: a turn of the agent shell in a new session of its
+	// call_api: a turn of the agent shell in a new session of its
 	// workspace) or over MCP (the run_command tool), and returns the answer.
 	// mode is its workspace's: direct, copy or sandbox.
 	mode := "direct"
 	try := func(agent string, mcp bool) string {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "out")
-		t.Setenv("AGENTBUS_FAKE_MCP", "")
-		t.Setenv("AGENTBUS_FAKE_POST", "")
+		t.Setenv("ABTEST_FAKE_MCP", "")
+		t.Setenv("ABTEST_FAKE_POST", "")
 		ws := newWorkspaceOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "mode": mode})
 		inWS := func() string {
 			t.Helper()
@@ -399,12 +399,12 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 		sess := inWS()
 		if mcp {
 			askCommand(t, line)
-			t.Setenv("AGENTBUS_FAKE_MCP_OUT", out)
+			t.Setenv("ABTEST_FAKE_MCP_OUT", out)
 		} else {
-			t.Setenv("AGENTBUS_FAKE_MCP_PROMPT", "")
+			t.Setenv("ABTEST_FAKE_MCP_PROMPT", "")
 			b, _ := json.Marshal(map[string]any{"session": inWS(), "agent": "shell", "prompt": line})
-			t.Setenv("AGENTBUS_FAKE_POST", "/api/v0/turns "+string(b))
-			t.Setenv("AGENTBUS_FAKE_POST_OUT", out)
+			t.Setenv("ABTEST_FAKE_POST", "/api/v0/turns "+string(b))
+			t.Setenv("ABTEST_FAKE_POST_OUT", out)
 		}
 		code, j := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": agent, "prompt": "run it"})
 		if code != 202 {
@@ -573,8 +573,8 @@ func TestShellTurnNeedsANewSession(t *testing.T) {
 	e := newCommandEnv(t)
 	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
 	out := filepath.Join(t.TempDir(), "post-out")
-	t.Setenv("AGENTBUS_FAKE_POST", `/api/v0/turns {"session":"`+sess+`","agent":"shell","prompt":"echo hi"}`)
-	t.Setenv("AGENTBUS_FAKE_POST_OUT", out)
+	t.Setenv("ABTEST_FAKE_POST", `/api/v0/turns {"session":"`+sess+`","agent":"shell","prompt":"echo hi"}`)
+	t.Setenv("ABTEST_FAKE_POST_OUT", out)
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "ask"})
 	if code != 202 {
 		t.Fatalf("POST /api/v0/turns: %d", code)
@@ -597,7 +597,7 @@ func TestRunCommandRetriedAnswersTheSameCommand(t *testing.T) {
 	e := newCommandEnv(t)
 	out := askCommand(t, `echo once >> ran.txt`)
 	again := filepath.Join(t.TempDir(), "mcp-again")
-	t.Setenv("AGENTBUS_FAKE_MCP_AGAIN_OUT", again)
+	t.Setenv("ABTEST_FAKE_MCP_AGAIN_OUT", again)
 	sess := newSessionOf(t, e.server, e.tok, map[string]any{"folder_ref": e.ref, "machine": e.machine, "sandbox": false})
 	code, asking := startTurn(t, e.server, e.tok, map[string]any{"session": sess, "agent": "claude", "prompt": "run it"})
 	if code != 202 {

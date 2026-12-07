@@ -35,7 +35,7 @@ func diffEnv(t *testing.T, perm string) (*env, string) {
 		`case "$p" in ` +
 		`edit1) printf 'one\nTWO\n' > a.txt; echo new > b.txt; rm -f gone.txt;; ` +
 		`edit2) printf 'one\nthree\n' > a.txt;; ` +
-		`hold) env > "$D/env-hold.tmp"; mv "$D/env-hold.tmp" "$D/env-hold"; ` +
+		`hold) ` + copyTools("tools-hold") + `env > "$D/env-hold.tmp"; mv "$D/env-hold.tmp" "$D/env-hold"; ` +
 		holdUntil(`$D/release-hold`) + `;; ` +
 		`esac`
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
@@ -398,38 +398,26 @@ func TestTurnDiffAndApply(t *testing.T) {
 	}
 }
 
-// A turn's changes have one source, its checkpoints, whatever the isolation
-// backend: the job's result holds what the backend's Diff of the turn's
+// A turn's changes have one source, its checkpoints, whatever backend made
+// the copy: the job's result holds what the backend's Diff of the turn's
 // start and end checkpoints answers, and GET /turns/{id}/diff shows the
 // same. In a folder used as it is (a direct workspace), the folder changes in
 // place and AgentBus keeps no record of the changes (0.6.5): no turn.changed,
 // and the diff's files are null. (The copy's private git repo tracks the copy
 // for Discard; it never touches the person's folder -- TestDiscardLeavesThePersonsRepo.)
 func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
-	for _, setting := range []string{settings.IsolationCopy, settings.IsolationOverlay, settings.IsolationNone} {
-		t.Run(setting, func(t *testing.T) {
-			// Where no overlay can be mounted, the setting falls back to
-			// copy, which the copy subtest already covers.
-			if setting == settings.IsolationOverlay {
-				if why := isolation.OverlayWhy(t.TempDir()); why != "" {
-					t.Skip("no overlay can be mounted here, so the setting would fall back to copy: " + why)
-				}
-			}
-			perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-			if err := os.WriteFile(perm, []byte("isolation = \""+setting+"\"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			e, _ := diffEnv(t, perm)
+	for _, mode := range []string{"copy", "folder"} {
+		t.Run(mode, func(t *testing.T) {
+			e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 			folder := t.TempDir()
 			for p, c := range map[string]string{"a.txt": "one\ntwo\n", "gone.txt": "bye\n"} {
 				if err := os.WriteFile(filepath.Join(folder, p), []byte(c), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			// The sandbox is the switch for copy-or-folder; the isolation
-			// setting only picks the backend, so "none" is tested as a direct
-			// (sandbox false) workspace, not a sandbox one that ignores it.
-			sandbox := setting != settings.IsolationNone
+			// The sandbox is the switch for copy-or-folder; AgentBus picks the
+			// backend (isolation.Pick).
+			sandbox := mode == "copy"
 			first := startTurn(t, e, `{"session":"`+e.newSession(t, folder, sandbox)+`","agent":"claude","prompt":"edit1"}`)
 			waitEnded(t, e, first.Turn)
 			second := startTurn(t, e, `{"agent":"claude","session":"`+first.Session+`","prompt":"edit2"}`)
@@ -440,7 +428,7 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 			}{{first, 3}, {second, 1}} {
 				j := outcomeKept(t, e, c.st.Turn)
 				res, err := queue.ReadResult(j.Result)
-				if setting == settings.IsolationNone {
+				if !sandbox {
 					changed, cerr := jobs.Changes(e.store, j)
 					if err != nil || res.Changes != nil || res.ChangesEvent != "" || res.Changeset != "" || changed != nil || cerr != nil {
 						t.Fatalf("turn %s in the folder recorded changes: %s, %+v, %v", c.st.Turn, j.Result, changed, cerr)
@@ -470,8 +458,8 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if s.Backend != setting || s.Fallback != "" {
-					t.Fatalf("turn %s ran in a %s copy (%s), not %s", c.st.Turn, s.Backend, s.Fallback, setting)
+				if want := isolation.Pick().Name(); s.Backend != want && s.Fallback == "" {
+					t.Fatalf("turn %s ran in a %s copy, not %s, and says no fallback", c.st.Turn, s.Backend, want)
 				}
 				b, _ := isolation.Get(s.Backend)
 				want, err := b.Diff(s, changed.From, changed.To)
@@ -479,7 +467,7 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 					t.Fatalf("turn %s: the record %+v is not the checkpoints' diff %+v (%v)", c.st.Turn, changed, want, err)
 				}
 			}
-			if b, err := os.ReadFile(filepath.Join(folder, "a.txt")); setting == settings.IsolationNone && string(b) != "one\nthree\n" {
+			if b, err := os.ReadFile(filepath.Join(folder, "a.txt")); !sandbox && string(b) != "one\nthree\n" {
 				t.Fatalf("the folder used as it is has a.txt %q, %v", b, err)
 			}
 		})

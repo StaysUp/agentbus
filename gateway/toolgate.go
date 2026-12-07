@@ -38,12 +38,14 @@ func matchExactTool(rule, target, bare string) bool {
 }
 
 // DecideTool decides one tool call by the person's rules and the tool's name.
-// A forbid, ask or allow entry naming the tool wins; then the tool:* catch-alls,
-// in the same precedence (forbid over ask over allow): tool:* in forbid refuses
-// every other tool, tool:* in ask holds every other tool, tool:* in allow allows
-// every other tool. With no rule the call is held for a person (Ask), never
-// allowed silently. rule is the ask or forbid entry that drove an Ask or a
-// Refuse, "" when no rule matched.
+// A forbid entry naming the tool refuses it. Then the more exact entry wins:
+// an ask or allow entry written tool:<name> (ask first), then one written as
+// a bare name or a path, which also names a shell command (ask first); then
+// the tool:* catch-alls, in the same precedence (forbid over ask over allow).
+// So an "always" on a tool adds tool:<name> to allow and lets the tool run
+// while a bare entry in ask still holds the shell command of that name. With
+// no rule the call is held for a person (Ask), never allowed silently. rule is
+// the ask or forbid entry that drove an Ask or a Refuse, "" when none matched.
 func DecideTool(r Rules, name string) (Decision, string) {
 	bare := strings.TrimPrefix(name, "tool:")
 	target := "tool:" + bare
@@ -52,14 +54,16 @@ func DecideTool(r Rules, name string) (Decision, string) {
 			return Refuse, rule
 		}
 	}
-	for _, rule := range r.Ask {
-		if matchExactTool(rule, target, bare) {
-			return Ask, rule
+	for _, exact := range []bool{true, false} {
+		for _, rule := range r.Ask {
+			if toolPrefixed(rule) == exact && matchExactTool(rule, target, bare) {
+				return Ask, rule
+			}
 		}
-	}
-	for _, rule := range r.Allow {
-		if matchExactTool(rule, target, bare) {
-			return Allow, ""
+		for _, rule := range r.Allow {
+			if toolPrefixed(rule) == exact && matchExactTool(rule, target, bare) {
+				return Allow, ""
+			}
 		}
 	}
 	if target != "tool:*" {
@@ -76,18 +80,38 @@ func DecideTool(r Rules, name string) (Decision, string) {
 	return Ask, ""
 }
 
-// MatchingRules are every entry of list the tool name matches, by the SAME
-// matcher the gate decides with (matchWords on the one-word name). "Always
-// allow this tool" moves all of them from ask to allow, so an ask entry in any
-// form — a bare name, a full path, several equivalents — is cleared, not just
-// the first; otherwise one left behind keeps matching and the next call asks
-// again. The order is list's.
+// toolPrefixed says whether rule is written tool:<name>, naming a tool only.
+func toolPrefixed(rule string) bool {
+	return strings.HasPrefix(strings.TrimSpace(rule), "tool:")
+}
+
+// WildcardRule says whether rule is a catch-all: "*" for commands, "tool:*"
+// for tools. An "always" never adds one to allow or takes one out of ask: a
+// person approved one call, not everything the wildcard covers.
+func WildcardRule(rule string) bool {
+	r := strings.TrimSpace(rule)
+	return r == "*" || r == "tool:*"
+}
+
+// ToolRule is the allow entry an "always" on a tool call adds: the tool's name
+// with the tool: prefix, so it allows that tool and never a shell command of
+// the same name.
+func ToolRule(name string) string {
+	return "tool:" + strings.TrimPrefix(name, "tool:")
+}
+
+// MatchingRules are the entries of list written tool:<...> that name the
+// tool, by the SAME matcher the gate decides with (matchExactTool). An
+// "always" on the tool takes all of them out of ask, so several equivalent
+// entries are cleared, not just the first. A bare name or a path is never one
+// of them: it names a shell command too, which the person did not approve. A
+// wildcard is never one of them. The order is list's.
 func MatchingRules(list []string, name string) []string {
 	var out []string
 	bare := strings.TrimPrefix(name, "tool:")
 	target := "tool:" + bare
 	for _, r := range list {
-		if matchExactTool(r, target, bare) || (target != "tool:*" && r == "tool:*") {
+		if toolPrefixed(r) && !WildcardRule(r) && matchExactTool(r, target, bare) {
 			out = append(out, r)
 		}
 	}

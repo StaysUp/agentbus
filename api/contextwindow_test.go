@@ -44,11 +44,11 @@ func TestWindowFor(t *testing.T) {
 func TestContextWindow(t *testing.T) {
 	a := &API{} // the points are facts, read from no store
 
-	if w := a.contextWindow("claude-opus-5-5", "claude", 0); w != nil {
+	if w := a.contextWindow("claude-opus-5-5", "claude", 0, 0); w != nil {
 		t.Errorf("used 0 should give no window, got %+v", w)
 	}
 
-	w := a.contextWindow("claude-opus-5-5", "claude", 100000)
+	w := a.contextWindow("claude-opus-5-5", "claude", 100000, 0)
 	if w == nil {
 		t.Fatal("no window for a used prompt")
 	}
@@ -66,7 +66,7 @@ func TestContextWindow(t *testing.T) {
 
 	// opencode's point is read from its own source (settings/context.go),
 	// labelled vendor.
-	w = a.contextWindow("claude-opus-5-5", "opencode", 10000)
+	w = a.contextWindow("claude-opus-5-5", "opencode", 10000, 0)
 	if w.CompactionPoint != 0.85 || w.CompactionSource != "vendor" {
 		t.Errorf("opencode compaction = %v/%s, want 0.85/vendor", w.CompactionPoint, w.CompactionSource)
 	}
@@ -74,11 +74,11 @@ func TestContextWindow(t *testing.T) {
 	// An unknown harness has no compaction mark, but still a window. So has
 	// one with no known point (A4: the old gemini point named no harness).
 	for _, h := range []string{"agy", "gemini"} {
-		if w := a.contextWindow("claude-opus-5-5", h, 10000); w.CompactionPoint != 0 || w.CompactionSource != "" || w.CompactionIsDefault {
+		if w := a.contextWindow("claude-opus-5-5", h, 10000, 0); w.CompactionPoint != 0 || w.CompactionSource != "" || w.CompactionIsDefault {
 			t.Errorf("%s carried a compaction mark: %+v", h, w)
 		}
 	}
-	w = a.contextWindow("claude-opus-5-5", "", 10000)
+	w = a.contextWindow("claude-opus-5-5", "", 10000, 0)
 	if w.CompactionPoint != 0 || w.CompactionSource != "" {
 		t.Errorf("unknown harness carried a compaction mark: %+v", w)
 	}
@@ -87,19 +87,19 @@ func TestContextWindow(t *testing.T) {
 	}
 
 	// An unrecognised model takes the 200k fallback, assumed like the rest.
-	w = a.contextWindow("mystery", "claude", 10000)
+	w = a.contextWindow("mystery", "claude", 10000, 0)
 	if w.WindowTokens != defaultWindow || w.WindowKnown {
 		t.Errorf("unrecognised model = %d known %v, want %d assumed", w.WindowTokens, w.WindowKnown, defaultWindow)
 	}
 
 	// Haiku 4.5 is one of the older 200k Claude models.
-	w = a.contextWindow("claude-haiku-4-5", "claude", 10000)
+	w = a.contextWindow("claude-haiku-4-5", "claude", 10000, 0)
 	if w.WindowTokens != 200000 {
 		t.Errorf("haiku-4-5 window = %d, want 200000", w.WindowTokens)
 	}
 
 	// Gemini is 1M.
-	w = a.contextWindow("gemini-3-pro", "gemini", 100000)
+	w = a.contextWindow("gemini-3-pro", "gemini", 100000, 0)
 	if w.WindowTokens != 1000000 || w.PercentFull != 10 {
 		t.Errorf("gemini window/percent = %d/%d, want 1000000/10", w.WindowTokens, w.PercentFull)
 	}
@@ -142,6 +142,46 @@ func TestTurnContextWindowRoute(t *testing.T) {
 	}
 	if tc.Window.Harness != "claude" || tc.Window.CompactionPct != 80 || tc.Window.CompactionSource != "default" {
 		t.Errorf("window harness/compaction = %s/%d/%s, want claude/80/default", tc.Window.Harness, tc.Window.CompactionPct, tc.Window.CompactionSource)
+	}
+}
+
+// TestTurnContextHistoryBudget: the window carries the history budget the
+// turn recorded on its turn.started, and none for a turn that recorded none
+// (one from before the field), even though a setting holds now.
+func TestTurnContextHistoryBudget(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.store.AppendOnce(event.Event{ID: "th-sb-tb", Kind: event.TurnStarted,
+		Time: time.Now().UTC(), Session: "sb", Turn: "tb", Harness: "claude", HistoryBudget: 0.25}); err != nil {
+		t.Fatal(err)
+	}
+	call(t, e, "sb", "tb", "xb", "claude-opus-5-5", event.Usage{InputTokens: 20000, OutputTokens: 100, CacheReadTokens: 80000},
+		piece(body.System, "", `{"type":"text","text":"you are a careful agent"}`))
+	turnWithHarness(t, e, "so", "to", "claude")
+	call(t, e, "so", "to", "xo", "claude-opus-5-5", event.Usage{InputTokens: 20000, OutputTokens: 100, CacheReadTokens: 80000},
+		piece(body.System, "", `{"type":"text","text":"you are a careful agent"}`))
+
+	read := func(turn string) (TurnContext, string) {
+		t.Helper()
+		resp, out := do(t, e.req(t, "GET", "/api/v0/turns/"+turn+"/context", nil))
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", turn, resp.StatusCode, out)
+		}
+		var tc TurnContext
+		if err := json.Unmarshal([]byte(out), &tc); err != nil {
+			t.Fatal(err)
+		}
+		if tc.Window == nil {
+			t.Fatalf("%s: window is null", turn)
+		}
+		return tc, out
+	}
+	tc, _ := read("tb")
+	if tc.Window.HistoryBudget != 0.25 || tc.Window.HistoryBudgetPct != 25 {
+		t.Errorf("recorded budget = %v/%d, want 0.25/25", tc.Window.HistoryBudget, tc.Window.HistoryBudgetPct)
+	}
+	tc, out := read("to")
+	if tc.Window.HistoryBudget != 0 || strings.Contains(out, "history_budget") {
+		t.Errorf("a turn that recorded no budget carried one: %s", out)
 	}
 }
 

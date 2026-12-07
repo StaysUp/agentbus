@@ -53,7 +53,7 @@ func recordTurnEnded(rec appender, j queue.Job, result []byte, state, reason str
 	switch j.Kind {
 	case queue.KindTurn:
 		return rec.AppendOnce(event.Event{ID: endedID(j.ID), Kind: event.TurnEnded, Time: now,
-			Turn: j.Turn, State: state, Error: reason})
+			Turn: j.Turn, State: state, Error: reason, AgentID: j.Spec.AgentID, Origin: jobOrigin(j), Message: j.Links.Message})
 	case queue.KindExec:
 		return rec.AppendOnce(commandEnded(j, result, state, reason, now))
 	}

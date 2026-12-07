@@ -23,7 +23,7 @@ import (
 func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	const settingsKey = "sk-or-v1-fake-settings-key-0000111122223333"
 	ns := startNoSecrets(t)
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-k"}`+"\n")
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-k"}`+"\n")
 	var replies []string
 	keep := func(s string) { replies = append(replies, s) }
 

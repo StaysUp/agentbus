@@ -105,7 +105,7 @@ func (a *API) waiting(j queue.Job) Turn {
 	sp := j.Spec
 	// No started: it has not started. asked says when it was asked for.
 	t := store.Turn{ID: j.Turn, Session: turnSession(j), Harness: sp.Harness, AgentID: sp.AgentID, Model: sp.Model,
-		State: queue.TurnState(j.State)}
+		State: queue.TurnState(j.State), Message: j.Links.Message}
 	// Who asked for it, as its turn.started will say once it starts. The
 	// job id stays out: it is the queue's, not the API's.
 	switch l := j.Links; {
@@ -113,7 +113,7 @@ func (a *API) waiting(j queue.Job) Turn {
 		t.Origin = &event.Origin{Kind: event.OriginRetry, Session: turnSession(j), Turn: l.Retry.Of}
 	case l.ResultOf != nil:
 		t.Origin = &event.Origin{Kind: event.OriginResult, Session: l.ResultOf.Session, Turn: l.ResultOf.Turn,
-			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent}
+			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo}
 	case l.Chain != nil && l.Chain.By != "":
 		t.Origin = &event.Origin{Kind: event.OriginAsked, Session: l.Chain.BySession, Turn: l.Chain.By}
 	}
@@ -406,7 +406,7 @@ type OneSession struct {
 // whether its copy is still there.
 type SessionCopy struct {
 	Runner  string     `json:"runner" doc:"The runner that holds it."`
-	Kind    string     `json:"kind" doc:"copy or worktree: an isolated copy of the person's folder, removed when the session closes. folder: the person's folder as it is, never removed."`
+	Kind    string     `json:"kind" doc:"copy: an isolated copy of the person's folder, removed when the session closes. worktree: a git worktree an older version made (the method retired in 0.6.12): its changes can be applied and it can be closed, but it takes no more turns. folder: the person's folder as it is, never removed."`
 	Name    string     `json:"name,omitempty" doc:"The copy's folder name on its runner, under the runner's data folder: sessions/<name>. Absent for kind folder."`
 	Folder  string     `json:"folder_ref,omitempty" doc:"For kind folder: the person's folder, used as it is, by its reference."`
 	Closed  *time.Time `json:"closed,omitempty" doc:"When the session was closed. It takes no more turns."`

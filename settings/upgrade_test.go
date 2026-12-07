@@ -1215,12 +1215,12 @@ func TestB16UpgradeImplicitSwitchDefaults(t *testing.T) {
 // leaves it.
 func TestUpgradeDropsSubagentRule(t *testing.T) {
 	dir := home(t)
-	storedDB(t, dir, `{"allow":["go test","tool:subagent"],"ask":["tool:subagent","rm"],"forbid":["git push","tool:subagent"],"isolation":"copy"}`)
+	storedDB(t, dir, `{"allow":["go test","tool:subagent"],"ask":["tool:subagent","rm"],"forbid":["git push","tool:subagent"],"home_files":["~/.aws/config"]}`)
 	d, err := openDB(filepath.Join(dir, DBFile), fixedNow, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.db.Exec(`UPDATE meta SET value = ? WHERE key = 'upgrades'`, strconv.Itoa(len(upgradeSteps)-1)); err != nil {
+	if _, err := d.db.Exec(`UPDATE meta SET value = ? WHERE key = 'upgrades'`, strconv.Itoa(dropSubagentStep(t))); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()
@@ -1233,8 +1233,8 @@ func TestUpgradeDropsSubagentRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !slices.Equal(p.Allow, []string{"go test"}) || !slices.Equal(p.Ask, []string{"rm"}) ||
-		!slices.Equal(p.Forbid, []string{"git push"}) || p.Isolation != IsolationCopy {
-		t.Fatalf("after the step: allow %v, ask %v, forbid %v, isolation %s", p.Allow, p.Ask, p.Forbid, p.Isolation)
+		!slices.Equal(p.Forbid, []string{"git push"}) || !slices.Equal(p.HomeFiles, []string{"~/.aws/config"}) {
+		t.Fatalf("after the step: allow %v, ask %v, forbid %v, home_files %v", p.Allow, p.Ask, p.Forbid, p.HomeFiles)
 	}
 	var keys string
 	if err := d.db.QueryRow(`SELECT keys FROM changes ORDER BY seq DESC LIMIT 1`).Scan(&keys); err != nil {
@@ -1265,12 +1265,12 @@ func TestUpgradeDropsSubagentRule(t *testing.T) {
 // tool:subagent: the step writes nothing for it.
 func TestUpgradeDropsSubagentRuleLeavesDefaults(t *testing.T) {
 	dir := home(t)
-	storedDB(t, dir, `{"isolation":"copy"}`)
+	storedDB(t, dir, `{"home_files":["~/.aws/config"]}`)
 	d, err := openDB(filepath.Join(dir, DBFile), fixedNow, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.db.Exec(`UPDATE meta SET value = ? WHERE key = 'upgrades'`, strconv.Itoa(len(upgradeSteps)-1)); err != nil {
+	if _, err := d.db.Exec(`UPDATE meta SET value = ? WHERE key = 'upgrades'`, strconv.Itoa(dropSubagentStep(t))); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()
@@ -1279,7 +1279,18 @@ func TestUpgradeDropsSubagentRuleLeavesDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if got := stored(t, d, SettingPermissions); got != `{"isolation":"copy"}` {
-		t.Errorf("stored %s, want only the person's isolation", got)
+	if got := stored(t, d, SettingPermissions); got != `{"home_files":["~/.aws/config"]}` {
+		t.Errorf("stored %s, want only the person's home_files", got)
 	}
+}
+
+// dropSubagentStep is the index of the step that drops tool:subagent: a
+// database that has written every step before it.
+func dropSubagentStep(t *testing.T) int {
+	t.Helper()
+	i := slices.IndexFunc(upgradeSteps, func(st upgradeStep) bool { return st.Drop == "tool:subagent" })
+	if i < 0 {
+		t.Fatal("no tool:subagent step")
+	}
+	return i
 }

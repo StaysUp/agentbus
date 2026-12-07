@@ -16,24 +16,49 @@ Please include:
 We reply in writing. We will confirm we received your report, tell you what we find, and let you
 know when a fix is out.
 
+## What is a security boundary
+
+The boundary is the **wall** and **Apply**. In Copy and Sandbox the whole agent runs inside one
+srt wall. Its writes reach your folder only through review and Apply. The wall is early work and
+we are still hardening it.
+
+The permission rules (Allow, Ask and Forbid) are **a guard against mistakes, not a security
+boundary.** They read the command the agent writes. A program that runs other code can get past
+them: an interpreter with inline code, a shell that reads a pipe or a file, or an option whose
+value names a command. Claude Code's own docs say the same of its Bash rules
+([Permissions](https://code.claude.com/docs/en/permissions), "What a Bash rule doesn't match"):
+
+> A Bash rule matches the command text Claude writes, after Claude Code splits compound commands
+> and strips wrappers. It doesn't match the same program invoked in a different form, so a deny or
+> ask rule covers the invocation Claude usually produces and isn't a security boundary around the
+> program.
+
+> For filesystem and network enforcement that doesn't depend on the command text, use sandboxing.
+
 ## In scope
 
-- **The gateway.** It sits between the agents and the model vendors and carries the user's sign-in.
-- **Keys.** How AgentBus stores API keys, and keeps keys and the agents' own logins out of events,
-  logs and files.
-- **The walls.** Copy protects your code. Sandbox runs in Copy's srt wall with your permission
-  rules on. Copy and Direct apply no rules. The own subagents of Claude Code, Codex and OpenCode are off in
-  every mode; Antigravity cannot turn its own off, and each of its turns says so. A Codex Sandbox turn whose
-  rules forbid edits is refused at its start.
-  - **Copy.** The whole agent runs inside one srt wall. It may not write your project folders or
-    AgentBus's data folder, nor read anything in the data folder (its token, keys and record),
-    and the agent's own writes reach your folder only through review and
-    Apply. A way for those writes to reach your folder without Apply, to write those folders, or to
-    read the data folder, is in scope. A read or write made through Docker is not: see below.
-  - **Sandbox.** Copy's wall, plus your permission rules. A command or tool call that runs although
-    a Forbid rule names it, or runs without waiting although an Ask rule names it, is in scope. So is
-    a Codex Sandbox turn that edits when its rules forbid edits.
-- **The API token.** The token that guards the API, and anything that would let a caller skip it.
+- **Getting past the wall.** Reading or writing outside what the mode allows, such as writing
+  your project folders, or reading AgentBus's data folder (its token, keys and record). A read
+  or write made through Docker is not: see below.
+- **A change that reaches your folder without Apply.** The agent's writes in Copy and Sandbox
+  must reach your folder only through review and Apply.
+- **The API token.** The token that guards the API, and anything that lets a caller skip it.
+- **The gateway.** It sits between the agents and the model vendors and carries your sign-in.
+  This includes a request it forwards without applying the turn's rules.
+- **Approvals that grant more than you approved.** For example, an "always" on one call that
+  allows other calls too.
+- **Secrets that reach the record.** How AgentBus stores API keys, and keeps keys and the
+  agents' own logins out of events, logs and files, by the rules in
+  [How keys are hidden in the record](#how-keys-are-hidden-in-the-record).
+
+A Codex Sandbox turn whose rules forbid edits is refused at its start. The own subagents of
+Claude Code, Codex and OpenCode are off in every mode. Antigravity cannot turn its own off, and
+each of its turns says so.
+
+## Out of scope, and welcome as public issues and PRs
+
+- **Getting a command past Forbid or Ask** by wrapping it or writing it another way. The rules
+  are a guard against mistakes. Open a public issue or a PR to harden them.
 
 ## By design, not a vulnerability
 
@@ -42,7 +67,7 @@ know when a fix is out.
   use the network, Docker and ssh-agent, and reach services on your machine. It has no permission
   rules. Copy's promise is about your code only.
 - **Sandbox** has the same wall as Copy, so it can do the same things, except what your rules
-  refuse or hold.
+  refuse or hold. The rules are a guard, not a boundary (above).
 - **Docker in Copy and Sandbox can write your folder.** A turn can ask Docker to mount your project
   folder into a container and write to it there, without review or Apply, or mount AgentBus's data
   folder and read it. Docker is open in both by design.
@@ -149,8 +174,9 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
 - **Docker in Copy and Sandbox can write your folder.** Docker and ssh-agent are open in Copy by
   design. A turn can ask Docker to mount your project folder into a container and write to it
   there. That change reaches your folder without Review or Apply. In Sandbox, a Forbid rule on
-  `docker` refuses the command; use a Direct session for Docker work you watch yourself. On Linux
-  with bubblewrap older than 0.8, the runner closes Docker in Copy (the next entry).
+  `docker` refuses the plain command, but it is a guard, not a wall: use a Direct session for
+  Docker work you watch yourself. On Linux with bubblewrap older than 0.8, the runner closes
+  Docker in Copy (the next entry).
 - **On Linux with bubblewrap older than 0.8, Docker and ssh-agent are closed in Copy.** On Linux the
   wall is bubblewrap's user namespaces and srt's seccomp filter. With Unix sockets open srt leaves
   that filter out, and an older or setuid bubblewrap cannot stop a command from making a user
@@ -192,6 +218,9 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
 
 ### Permission rules in Sandbox
 
+- **The rules are a guard against mistakes, not a boundary.** They decide the command the agent
+  writes. A program that runs other code (`python -c`, `sh` reading a file, an option that names a
+  command) can run what a rule names. The wall still holds around it.
 - **Ask works for plain commands** such as `git push origin main`. A Claude Code command chained
   with `;` or `&&`, or started with environment variables, is checked by Claude Code's own rules
   too, which can block it even after you allow it. AgentBus runs every command and tool call through

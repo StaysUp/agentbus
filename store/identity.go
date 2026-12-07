@@ -1,0 +1,95 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+)
+
+// identify stamps identity at the record's single write point. It reads the
+// existing turn facts, not a sender's new identity fields. No historical
+// event is rewritten, and no reader changes how it derives its facts.
+func (s *Store) identify(x execer, e *event.Event) error {
+	// A message id is control's fact, bound to a forwarded event from its job
+	// (jobs/record.go) and written on control's own turn.ended; a turn's
+	// first stored event is its own seed, so it keeps the id it came with.
+	sent := e.Message
+	e.From, e.To, e.Message = nil, "", ""
+	e.For = &event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(s.owner)}
+	turn := e.Turn
+	if turn == "" && e.Probe {
+		turn = e.Run
+	}
+	seed, found, err := identitySeed(x, e.Session, turn)
+	if err != nil {
+		return err
+	}
+	if !found && turn != "" {
+		// Control binds a forwarded event's existing agent and origin to
+		// its job, including when the runner sends it before the start.
+		seed, found = *e, true
+		seed.Message = sent
+	}
+	if found {
+		e.To = ids.AgentID(seed.AgentID)
+		e.Message = seed.Message
+		e.From, err = s.messageCaller(x, seed.Origin, map[string]bool{e.Session + "/" + turn: true})
+	} else if e.Origin != nil {
+		e.From, err = s.messageCaller(x, e.Origin, map[string]bool{})
+	}
+	return err
+}
+
+// identitySeed uses the start's existing agent and request-tree facts,
+// or control's terminal event when a turn never started.
+// A session disambiguates historical turns whose id was a conversation hash.
+// Control's turn.ended has no session and names a globally unique turn id.
+func identitySeed(x execer, session, turn string) (event.Event, bool, error) {
+	var e event.Event
+	if turn == "" {
+		return e, false, nil
+	}
+	var raw string
+	query := `SELECT data FROM events WHERE turn = ? AND kind IN ('turn.started', 'run.started', 'turn.ended')`
+	args := []any{turn}
+	if session != "" {
+		query += ` AND (session = ? OR (kind = 'turn.ended' AND session = ''))`
+		args = append(args, session)
+	}
+	query += ` ORDER BY CASE kind WHEN 'turn.started' THEN 0 WHEN 'run.started' THEN 1 ELSE 2 END, seq LIMIT 1`
+	err := x.QueryRow(query, args...).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return e, false, nil
+	}
+	if err != nil {
+		return e, false, err
+	}
+	err = json.Unmarshal([]byte(raw), &e)
+	return e, err == nil, err
+}
+
+func (s *Store) messageCaller(x execer, origin *event.Origin, seen map[string]bool) (*event.Caller, error) {
+	if origin == nil {
+		return &event.Caller{Kind: event.CallerPerson, ID: ids.CallerID(s.owner)}, nil
+	}
+	key := origin.Session + "/" + origin.Turn
+	if origin.Turn == "" || seen[key] {
+		return nil, nil
+	}
+	seen[key] = true
+	seed, found, err := identitySeed(x, origin.Session, origin.Turn)
+	if err != nil {
+		return nil, err
+	}
+	if origin.Kind == event.OriginRetry {
+		// A retry repeats a message; the earlier turn is not its author.
+		if !found {
+			return nil, nil
+		}
+		return s.messageCaller(x, seed.Origin, seen)
+	}
+	return &event.Caller{Kind: event.CallerAgent, ID: ids.CallerID(seed.AgentID), Turn: ids.TurnID(origin.Turn)}, nil
+}

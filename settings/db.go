@@ -16,6 +16,7 @@ package settings
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -195,6 +196,11 @@ func meta(q querier, key string) (string, error) {
 	return v, err
 }
 
+// afterVersionRead, when set, runs in readState between the read of the
+// settings version and the reads of the values. Tests only: it lets another
+// handle write in between.
+var afterVersionRead func()
+
 func readState(q querier) (state, error) {
 	var s state
 	v, err := meta(q, "version")
@@ -203,6 +209,9 @@ func readState(q querier) (state, error) {
 	}
 	if s.version, err = strconv.ParseInt(v, 10, 64); err != nil {
 		return s, fmt.Errorf("settings: the stored version %q is not a number", v)
+	}
+	if afterVersionRead != nil {
+		afterVersionRead()
 	}
 	c, err := meta(q, "created")
 	if err != nil {
@@ -266,10 +275,22 @@ func (s state) instructionsOf() (string, Version, error) {
 	return text, v, nil
 }
 
+// read is the database's state, from one transaction: the settings version
+// and every value belong together, even when another process writes the
+// file in between. The transaction is read-only, so it takes no write lock
+// (the database opens with _txlock=immediate, which a read-only one skips):
+// a writer elsewhere never holds up a read.
 func (d *DB) read() (state, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	s, err := readState(d.db)
+	s, err := func() (state, error) {
+		tx, err := d.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return state{}, err
+		}
+		defer tx.Rollback()
+		return readState(tx)
+	}()
 	if err != nil {
 		return s, &Error{Setting: "settings", Where: "the settings database", Why: err.Error(), Fix: "Check the data folder"}
 	}
@@ -278,20 +299,36 @@ func (d *DB) read() (state, error) {
 
 // Policy is the policy: the defaults with the person's changes on top.
 func (d *DB) Policy() (Policy, Version, error) {
+	p, v, _, err := d.PolicyAt()
+	return p, v, err
+}
+
+// PolicyAt is Policy with the settings version it belongs to, from the same
+// read.
+func (d *DB) PolicyAt() (Policy, Version, int64, error) {
 	s, err := d.read()
 	if err != nil {
-		return Policy{}, "", err
+		return Policy{}, "", NoRevision, err
 	}
-	return s.policyOf()
+	p, v, err := s.policyOf()
+	return p, v, s.version, err
 }
 
 // Instructions are the instructions: the person's text, or the default.
 func (d *DB) Instructions() (string, Version, error) {
+	text, v, _, err := d.InstructionsAt()
+	return text, v, err
+}
+
+// InstructionsAt is Instructions with the settings version they belong to,
+// from the same read.
+func (d *DB) InstructionsAt() (string, Version, int64, error) {
 	s, err := d.read()
 	if err != nil {
-		return "", "", err
+		return "", "", NoRevision, err
 	}
-	return s.instructionsOf()
+	text, v, err := s.instructionsOf()
+	return text, v, s.version, err
 }
 
 // Snapshot is the policy, the instructions and the settings version, read
@@ -309,6 +346,7 @@ func (d *DB) Snapshot() (Snapshot, error) {
 	if out.Instructions, out.InstructionsVersion, err = s.instructionsOf(); err != nil {
 		return Snapshot{}, err
 	}
+	out.HistoryBudget = out.Policy.HistoryBudget()
 	return out, nil
 }
 
@@ -376,13 +414,21 @@ func (d *DB) Info() (Info, error) {
 // SetPolicy stores p as the person's policy when the policy is still at
 // match. Only the keys that differ from the defaults are kept.
 func (d *DB) SetPolicy(p Policy, match Version) (Policy, Version, error) {
+	out, v, _, err := d.SetPolicyAt(p, match)
+	return out, v, err
+}
+
+// SetPolicyAt is SetPolicy with the settings version the policy it stored
+// belongs to: the one its change made, or the current one when nothing
+// changed.
+func (d *DB) SetPolicyAt(p Policy, match Version) (Policy, Version, int64, error) {
 	if err := p.Check(); err != nil {
-		return Policy{}, "", &Invalid{Why: err.Error()}
+		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
 	}
 	p.fill()
 	var out Policy
 	var v Version
-	err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		cur, curV, err := s.policyOf()
 		if err != nil {
 			cur = defaultPolicy()
@@ -401,9 +447,9 @@ func (d *DB) SetPolicy(p Policy, match Version) (Policy, Version, error) {
 		return []Change{{Setting: SettingPermissions, Keys: changedKeys(cur, p)}}, nil
 	})
 	if err != nil {
-		return Policy{}, "", err
+		return Policy{}, "", NoRevision, err
 	}
-	return out, v, nil
+	return out, v, rev, nil
 }
 
 // ChangePolicy stores the keys change sets, on top of what the person set
@@ -413,16 +459,23 @@ func (d *DB) SetPolicy(p Policy, match Version) (Policy, Version, error) {
 // what it holds. A stored policy that cannot be used is refused here: it is
 // replaced whole (SetPolicy, PUT), never changed key by key.
 func (d *DB) ChangePolicy(change Policy, match Version) (Policy, Version, error) {
+	out, v, _, err := d.ChangePolicyAt(change, match)
+	return out, v, err
+}
+
+// ChangePolicyAt is ChangePolicy with the settings version the policy it
+// stored belongs to, as SetPolicyAt.
+func (d *DB) ChangePolicyAt(change Policy, match Version) (Policy, Version, int64, error) {
 	if err := change.Check(); err != nil {
-		return Policy{}, "", &Invalid{Why: err.Error()}
+		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
 	}
 	set, err := change.setKeys()
 	if err != nil {
-		return Policy{}, "", &Invalid{Why: err.Error()}
+		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
 	}
 	var out Policy
 	var v Version
-	err = d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		_, curV, err := s.policyOf()
 		if err != nil {
 			return nil, &Invalid{Why: "the stored policy cannot be used, so it cannot be changed key by key: replace it whole with PUT"}
@@ -457,19 +510,26 @@ func (d *DB) ChangePolicy(change Policy, match Version) (Policy, Version, error)
 		return []Change{{Setting: SettingPermissions, Keys: keys}}, nil
 	})
 	if err != nil {
-		return Policy{}, "", err
+		return Policy{}, "", NoRevision, err
 	}
-	return out, v, nil
+	return out, v, rev, nil
 }
 
 // SetInstructions stores text as the instructions when they are still at
 // match.
 func (d *DB) SetInstructions(text string, match Version) (Version, error) {
+	v, _, err := d.SetInstructionsAt(text, match)
+	return v, err
+}
+
+// SetInstructionsAt is SetInstructions with the settings version the text
+// it stored belongs to, as SetPolicyAt.
+func (d *DB) SetInstructionsAt(text string, match Version) (Version, int64, error) {
 	if err := CheckInstructions([]byte(text)); err != nil {
-		return "", &Invalid{Why: "text: " + err.Error()}
+		return "", NoRevision, &Invalid{Why: "text: " + err.Error()}
 	}
 	v := versionOf([]byte(text))
-	err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		_, curV, _ := s.instructionsOf()
 		if match != Any && match != curV {
 			return nil, ErrChanged
@@ -483,9 +543,9 @@ func (d *DB) SetInstructions(text string, match Version) (Version, error) {
 		return []Change{{Setting: SettingInstructions, Keys: []string{"text"}}}, nil
 	})
 	if err != nil {
-		return "", err
+		return "", NoRevision, err
 	}
-	return v, nil
+	return v, rev, nil
 }
 
 // Agents are the saved agents the person added, changed or removed, in the
@@ -519,12 +579,13 @@ func readAgents(q querier) ([]AgentRow, error) {
 
 // SetAgent stores one agent's row, and its change with keys.
 func (d *DB) SetAgent(r AgentRow, keys []string) error {
-	return d.change(func(tx *sql.Tx, _ state) ([]Change, error) {
+	_, err := d.change(func(tx *sql.Tx, _ state) ([]Change, error) {
 		if err := putAgent(tx, r, d.now()); err != nil {
 			return nil, err
 		}
 		return []Change{{Setting: SettingAgents, Keys: keys}}, nil
 	})
+	return err
 }
 
 // Created is when the database was made: the time the default agents read
@@ -571,34 +632,36 @@ func putAgent(tx *sql.Tx, r AgentRow, now time.Time) error {
 // change runs f in one transaction with the database's state, and stores
 // each change f returns with the next settings version, in the same
 // transaction. f returning no changes writes nothing. The changes are then
-// handed to the sink.
-func (d *DB) change(f func(tx *sql.Tx, s state) ([]Change, error)) error {
+// handed to the sink. It returns the settings version after the
+// transaction: the last one a change made, or the one f read when nothing
+// changed.
+func (d *DB) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error) {
 	d.mu.Lock()
-	err := func() error {
+	rev, err := func() (int64, error) {
 		tx, err := d.db.Begin()
 		if err != nil {
-			return fmt.Errorf("settings: %w", err)
+			return 0, fmt.Errorf("settings: %w", err)
 		}
 		defer tx.Rollback()
 		s, err := readState(tx)
 		if err != nil {
-			return fmt.Errorf("settings: %w", err)
+			return 0, fmt.Errorf("settings: %w", err)
 		}
 		cs, err := f(tx, s)
 		if err != nil || len(cs) == 0 {
-			return err
+			return s.version, err
 		}
 		if err := addChanges(tx, s.version, cs, d.now()); err != nil {
-			return err
+			return 0, err
 		}
-		return tx.Commit()
+		return s.version + int64(len(cs)), tx.Commit()
 	}()
 	d.mu.Unlock()
 	if err != nil {
-		return err
+		return NoRevision, err
 	}
 	d.Publish()
-	return nil
+	return rev, nil
 }
 
 // addChanges stores cs as the next versions after version.

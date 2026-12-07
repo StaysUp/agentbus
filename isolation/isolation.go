@@ -20,27 +20,25 @@
 // base goes out as a workspace.Changeset (ChangesetOf), with the saved files
 // it names (Blob): an apply needs nothing else.
 //
-// Three backends make copies. copy copies the folder: a copy-on-write clone
+// Two backends make copies. copy copies the folder: a copy-on-write clone
 // where the disk has one (APFS on macOS, a reflink on Linux), a plain copy
 // otherwise, or the files of a snapshot. overlay (Linux) mounts an overlayfs
 // over the session's own read-only copy of the folder or snapshot
-// (overlay_linux.go). git makes a git worktree of the folder's repo at its
-// HEAD and carries the folder's uncommitted edits into it, on the local fast
-// path only (git.go). A fourth, none, makes no copy: it checkpoints a folder
-// used as it is for one job, so that every job's changes come from checkpoints
-// (none.go). A local copy keeps its checkpoints as commits in a private git
+// (overlay_linux.go). AgentBus picks between them itself (Pick); the person
+// does not choose. A third, the git worktree, retired in 0.6.12: a worktree an
+// older version made can still be applied and closed, never used for a turn
+// (git.go). A local copy keeps its checkpoints as commits in a private git
 // repo of its own, invisible to the person, which also computes its diffs and
-// resets it on a discard (gitshadow.go); the git worktree, overlay, none and a
-// snapshot-built copy keep checkpoints the Merkle way: a tree of every file's
+// resets it on a discard (gitshadow.go); an overlay and a snapshot-built copy
+// keep checkpoints the Merkle way: a tree of every file's
 // size, modification time, mode and hash, and a copy of each file a checkpoint
 // saw change. Hashes are taken only where a file's size or time says it changed
 // (checkpoint), and a copy made by clone records its base by size, time and
 // mode only, as the clone keeps each file's time: hashing every file of a
 // 50,000-file folder costs about 2 s on an APFS Mac (measured 2026-11-10).
 // A checkpoint whose files are all hashed has a snapshot id (Checkpoint.Root):
-// the same on any machine for the same files. For picks a backend for the
-// isolation setting; auto is the fastest one this machine has. A VM backend
-// is one more implementation of Backend.
+// the same on any machine for the same files. Pick is the fastest backend
+// this machine has. A VM backend is one more implementation of Backend.
 //
 // On disk, under the runner's workdir: the copy at <workdir>/<id>, and the
 // space's own record at <workdir>/.isolation/<id>: space.json, the
@@ -66,13 +64,10 @@ import (
 	"github.com/staysup/agentbus/workspace"
 )
 
-// Backend names, as the isolation setting names them. Auto is not a backend
-// but a choice of one (For).
+// Backend names, as a space records them.
 const (
 	Copy    = "copy"
-	Git     = "git"
 	Overlay = "overlay"
-	Auto    = "auto"
 )
 
 // Base is the name of a space's first checkpoint, taken when it is opened:
@@ -194,11 +189,9 @@ type Request struct {
 	Workdir string // the runner's folder for copies
 	// Folder is the person's folder, copied as it is now: the local fast
 	// path, where the folder is on this machine's disk. Snapshot, instead,
-	// is a snapshot of it, built from its blobs. Repo and Base, for git
-	// only and instead of either: a worktree of Repo at Base.
-	Folder     string
-	Snapshot   *Snapshot
-	Repo, Base string
+	// is a snapshot of it, built from its blobs.
+	Folder   string
+	Snapshot *Snapshot
 	// Ref is the folder's reference, kept with the space: the Lender reads
 	// the folder by it.
 	Ref string
@@ -226,19 +219,21 @@ type Space struct {
 	ID      string `json:"id"`
 	Backend string `json:"backend"`
 	// Ref is the person's folder the copy was made from, by its reference
-	// (package folders). Empty for a worktree made from a repo and a base.
+	// (package folders). Empty for a worktree an older version made from a
+	// repo and a base.
 	// The path is never kept: a space made before references kept it as
 	// source, which Load turns into Ref.
 	Ref    string `json:"ref,omitempty"`
 	Source string `json:"source,omitempty"`
 	// Snapshot: the snapshot id the copy was built from, when it was.
 	Snapshot string `json:"snapshot,omitempty"`
-	// Root is the copy, or the worktree, at <workdir>/<id>. Dir is where
-	// turns run: Root, or the same subfolder inside it as Source is inside
-	// its repo.
+	// Root is the copy at <workdir>/<id>. Dir is where turns run: Root, or,
+	// in a worktree an older version made, the same subfolder inside it as
+	// Source was inside its repo.
 	Root string `json:"root"`
 	Dir  string `json:"dir"`
-	// Repo and Base, for git: the repo and the commit the worktree began at.
+	// Repo and Base, for a worktree an older version made (RetiredGit): the
+	// repo and the commit the worktree began at.
 	Repo string `json:"repo,omitempty"`
 	Base string `json:"base,omitempty"`
 	// Method, for copy: clone (copy-on-write), reflink, or copy (a plain
@@ -366,7 +361,7 @@ var (
 	ErrOldGit = errors.New("isolation: the copy was made by an older version and could not be brought up to date")
 )
 
-var registry = map[string]Backend{Copy: copyBackend{}, Git: gitBackend{}, Overlay: overlayBackend{}}
+var registry = map[string]Backend{Copy: copyBackend{}, Overlay: overlayBackend{}}
 
 // Get is the backend of that name.
 func Get(name string) (Backend, bool) {
@@ -384,37 +379,19 @@ func Names() []string {
 	return out
 }
 
-// For is the backend a new session in folder gets under the isolation
-// setting:
+// Pick is the backend a new copy of a folder gets. AgentBus chooses it; the
+// person does not (the isolation setting retired in 0.6.12):
 //
-//	auto (also "")  macOS: copy, one clonefile(2) of the folder. Linux:
-//	                overlay where this runner can mount one, else copy.
-//	overlay         overlay, else copy, as auto on Linux.
-//	copy            copy: a clone (APFS), reflinks (xfs, btrfs) or a plain copy.
-//	git             a git worktree; copy in a folder outside a git repo with
-//	                a commit, which needs no special case.
+//	macOS  copy: one clonefile(2) of the folder.
+//	Linux  overlay where this runner can mount one, else copy (reflinks on
+//	       xfs and btrfs, a plain copy otherwise).
 //
-// A fallback is not an error: the space's Fallback says why. none, or a
-// setting it does not know, is false: the session works in the folder
-// itself, and AgentBus keeps no record of what its turns change there.
-func For(setting, folder string) (Backend, bool) {
-	switch setting {
-	case "", Auto:
-		if runtime.GOOS == "linux" {
-			return fallback{registry[Overlay], registry[Copy]}, true
-		}
-		return registry[Copy], true
-	case Overlay:
-		return fallback{registry[Overlay], registry[Copy]}, true
-	case Copy:
-		return registry[Copy], true
-	case Git:
-		if _, _, _, ok := repoOf(folder); ok {
-			return registry[Git], true
-		}
-		return registry[Copy], true
+// A fallback is not an error: the space's Fallback says why.
+func Pick() Backend {
+	if runtime.GOOS == "linux" {
+		return fallback{registry[Overlay], registry[Copy]}
 	}
-	return nil, false
+	return registry[Copy]
 }
 
 // Unavailable: a backend cannot make copies on this machine, and why, in
@@ -612,8 +589,11 @@ func Remount(s *Space) error {
 	return remount(s)
 }
 
-// Close removes s with its own backend.
+// Close removes s with its own backend, or a worktree an older version made.
 func Close(s *Space) error {
+	if Retired(s) {
+		return closeRetiredGit(s)
+	}
 	b, ok := Get(s.Backend)
 	if !ok {
 		return errors.New("isolation: unknown backend")

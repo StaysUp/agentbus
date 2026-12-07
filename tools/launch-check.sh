@@ -115,6 +115,56 @@ field() {
   printf '%s' "$resp" | grep -o "\"$1\": *\"[^\"]*\"" | head -n 1 | sed 's/^[^:]*: *"//; s/"$//'
 }
 
+# new_workspace MODE: a workspace of the project in MODE. Sets ws, or why
+# with the refusal's own words. A typed folder is checked on its machine
+# first: the request answers 202 with the check, and the workspace is made
+# once the machine's runner registers the folder (GET
+# /api/v0/folder-checks/{job}: checking, then registered or refused). The
+# wait follows the event stream, never a timer: the check is read again at
+# each line the stream sends, an event or its ping (every 15 s), so a
+# registration is seen as its event lands and a refusal, which writes no
+# event, within one ping. At most 60 s.
+new_workspace() {
+  ws=
+  why=
+  rm -f "$tmp/events"
+  mkfifo "$tmp/events" || { why="no fifo for the event stream"; return 1; }
+  curl -sN --noproxy '*' --max-time 75 -H @"$tmp/auth" "$base/api/v0/events" > "$tmp/events" 2>>"$tmp/curl.log" &
+  streampid=$!
+  exec 3< "$tmp/events"
+  new_workspace_wait "$1"
+  rc=$?
+  kill "$streampid" 2>/dev/null
+  wait "$streampid" 2>/dev/null
+  exec 3<&-
+  rm -f "$tmp/events"
+  return $rc
+}
+
+new_workspace_wait() {
+  api POST /api/v0/workspaces "{\"folder\":\"$proj\",\"mode\":\"$1\"}"
+  case "$code" in
+    201) ws=$(field workspace) ;;
+    202)
+      job=$(field job)
+      [ -n "$job" ] || { why="POST /api/v0/workspaces ($1) answered 202 with no check: $resp"; return 1; }
+      until=$(($(date +%s) + 60))
+      while :; do
+        api GET "/api/v0/folder-checks/$job"
+        [ "$code" = 200 ] || { why="GET /api/v0/folder-checks/$job answered $code: $resp"; return 1; }
+        case "$(field state)" in
+          registered) ws=$(field workspace); break ;;
+          refused) why="the folder check refused the workspace ($1): $(field refused)"; return 1 ;;
+        esac
+        [ "$(date +%s)" -lt "$until" ] || { why="the folder check $job was still checking after 60 s"; return 1; }
+        IFS= read -r _ <&3 || { why="the event stream ended while the folder check $job was checking"; return 1; }
+      done
+      ;;
+    *) why="POST /api/v0/workspaces ($1) answered $code: $resp"; return 1 ;;
+  esac
+  [ -n "$ws" ] || { why="POST /api/v0/workspaces ($1) named no workspace: $resp"; return 1; }
+}
+
 # wait_turn ID SECONDS: until the turn has ended. Sets state.
 wait_turn() {
   n=0
@@ -128,23 +178,10 @@ wait_turn() {
   return 1
 }
 
-# new_session MODE: a workspace of the project in MODE and a session in it.
-# Sets ws and session.
-# A typed folder is checked on its machine first: the request answers 202
-# with the check, and the same request again, by its idempotency_key,
-# answers the workspace (201) once the machine's runner has registered it.
+# new_session MODE: a workspace of the project in MODE (new_workspace) and a
+# session in it. Sets ws and session.
 new_session() {
-  sessions=$((${sessions:-0} + 1))
-  key="launch-check-$$-$sessions"
-  n=0
-  while :; do
-    api POST /api/v0/workspaces "{\"folder\":\"$proj\",\"mode\":\"$1\",\"idempotency_key\":\"$key\"}"
-    [ "$code" = 202 ] && [ "$n" -lt 30 ] || break
-    sleep 1
-    n=$((n + 1))
-  done
-  ws=$(field workspace)
-  [ "$code" = 201 ] && [ -n "$ws" ] || { why="POST /api/v0/workspaces ($1) answered $code: $resp"; return 1; }
+  new_workspace "$1" || return 1
   api POST /api/v0/sessions "{\"workspace\":\"$ws\"}"
   session=$(field session)
   [ "$code" = 201 ] && [ -n "$session" ] || { why="POST /api/v0/sessions answered $code: $resp"; return 1; }
@@ -167,8 +204,10 @@ run_turn() {
 # claude -p --output-format json prints.
 #   launch-check write FILE   writes FILE when the flags let Claude Code edit
 #                             (bypassPermissions, or an Edit rule), else not
-#   Review ... turn T ...     reads GET /api/v0/turns/T/diff with the turn's
-#                             own token, and fails when it cannot
+#   Review ... turn T ...     reads GET /api/v0/turns/T/diff through the
+#                             call_api tool of the tool server its
+#                             --mcp-config file names, with the token in that
+#                             file, and fails when it cannot
 write_fake() {
   cat > "$fake/claude" <<'FAKE'
 #!/bin/sh
@@ -180,11 +219,13 @@ esac
 # Edit rule in --allowedTools (--disallowedTools holds Edit rules too).
 edit=no
 prev=
+mcp=
 for a do
   case "$prev $a" in
     "--permission-mode bypassPermissions") edit=yes ;;
     "--allowedTools Edit("* | "--allowedTools "*",Edit("*) edit=yes ;;
   esac
+  [ "$prev" = --mcp-config ] && mcp=$a
   prev=$a
   prompt=$a
 done
@@ -203,8 +244,28 @@ case "$prompt" in
   Review*)
     t=$(printf '%s' "$prompt" | grep -o 't_[0-9a-f]\{16\}' | head -n 1)
     [ -n "$t" ] || { echo "no turn in the review prompt" >&2; exit 1; }
-    c=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $AGENTBUS_TOKEN" "$AGENTBUS_URL/api/v0/turns/$t/diff")
-    [ "$c" = 200 ] || { echo "GET /api/v0/turns/$t/diff answered $c" >&2; exit 1; }
+    # claude's --mcp-config is the config itself, inline, its header naming
+    # ${AGENTBUS_TOKEN}, which Claude Code fills from its environment: the
+    # turn's key, the one AgentBus variable every agent's CLI gets.
+    [ -n "$mcp" ] || { echo "no tool server in --mcp-config" >&2; exit 1; }
+    env | grep '^AGENTBUS_' | grep -qv '^AGENTBUS_TOKEN=' && { echo "an AGENTBUS_ variable besides the key reached the turn" >&2; exit 1; }
+    url=$(printf '%s' "$mcp" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
+    h=$(printf '%s' "$mcp" | sed -n 's/.*"Authorization":"\(Bearer [^"]*\)".*/Authorization: \1/p' | sed "s/\${AGENTBUS_TOKEN}/${AGENTBUS_TOKEN:-}/")
+    [ -n "$url" ] && [ -n "$h" ] || { echo "no tool server address or key in --mcp-config" >&2; exit 1; }
+    # -f: an HTTP error from the tool server fails the review. The reply
+    # must be a JSON-RPC result with content, and not a tool error: a body
+    # of any other shape (an error page, a JSON-RPC error) fails it too.
+    r=$(printf '%s\n' "$h" | curl -fsS --noproxy '*' --max-time 30 -H @- -H 'Content-Type: application/json' --data-binary \
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"call_api\",\"arguments\":{\"method\":\"GET\",\"path\":\"/api/v0/turns/$t/diff\"}}}" "$url") ||
+      { echo "call_api GET /api/v0/turns/$t/diff failed: the tool server answered with an HTTP error" >&2; exit 1; }
+    # Read with every blank taken out, so spacing cannot hide a tool error,
+    # and whole: a reply cut after its start is not a result.
+    c=$(printf '%s' "$r" | tr -d ' \t\r\n')
+    case "$c" in
+      *'"isError":true'* | *'"error":{'*) echo "call_api GET /api/v0/turns/$t/diff failed" >&2; exit 1 ;;
+      '{"jsonrpc":"2.0","id":1,"result":{"content":['*'}]'*'}}') ;;
+      *) echo "call_api GET /api/v0/turns/$t/diff failed: the reply is not a JSON-RPC result" >&2; exit 1 ;;
+    esac
     result "reviewed $t: safe to apply" ;;
   *) result "nothing to do" ;;
 esac
@@ -346,7 +407,7 @@ step_review() {
   api POST /api/v0/sessions "{\"workspace\":\"$copy_ws\"}"
   session=$(field session)
   [ "$code" = 201 ] && [ -n "$session" ] || { why="POST /api/v0/sessions answered $code: $resp"; return 1; }
-  run_turn "$reviewer" "Review a change another agent made in turn $copy_turn. Read the turn at GET /api/v0/turns/$copy_turn and its diff at GET /api/v0/turns/$copy_turn/diff through agentbus-api (its base URL is \$AGENTBUS_URL, its token \$AGENTBUS_TOKEN). Reply with your findings, most serious first, and say plainly whether the change is safe to apply." || return 1
+  run_turn "$reviewer" "Review a change another agent made in turn $copy_turn. Read the turn at GET /api/v0/turns/$copy_turn and its diff at GET /api/v0/turns/$copy_turn/diff with your call_api tool (a large diff is cut: read its files one by one at GET /api/v0/turns/$copy_turn/changes). Reply with your findings, most serious first, and say plainly whether the change is safe to apply." || return 1
   if [ "$real" = yes ]; then
     case "$resp" in *'"reply":"'?*) ;; *) why="review turn $turn has no reply"; return 1 ;; esac
   fi
