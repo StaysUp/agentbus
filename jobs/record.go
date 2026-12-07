@@ -173,7 +173,8 @@ type Recorder interface {
 	// owner: the queue reads it for apply, preview, discard and update.
 	Applied(ws ids.WorkspaceID) (applied.State, error)
 	// CostOfTurns is what the turns named have cost, for the queue's cost
-	// cap (queue.CostReader).
+	// cap (queue.CostReader). With store.ErrCostUnknown, the known sum, a
+	// lower bound.
 	CostOfTurns(turns []string) (float64, error)
 	// Workspace is a workspace as control's record holds it: its folder, for
 	// a runner's turn.started and run.started (record).
@@ -581,4 +582,17 @@ func CloseLost(q *queue.Queue, st *store.Store, now time.Time) (int, error) {
 		n++
 	}
 	return n, nil
+}
+
+// costOfTurns is the record's CostOfTurns as the queue's cost reader: the
+// record's store.ErrCostUnknown becomes the queue's ErrCostUnknown, so the
+// cost cap refuses asked work whose cost is not fully known.
+func costOfTurns(rec Recorder) queue.CostReader {
+	return func(turns []string) (float64, error) {
+		cost, err := rec.CostOfTurns(turns)
+		if errors.Is(err, store.ErrCostUnknown) {
+			return cost, queue.ErrCostUnknown
+		}
+		return cost, err
+	}
 }

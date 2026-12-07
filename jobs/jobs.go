@@ -291,7 +291,7 @@ func New(cfg Config) (*Server, error) {
 		cfg.Queue.ReadAppliedWith(rec.Applied)
 		// What a request tree has cost is the record's, by its turns: the
 		// queue's cost cap reads it there when it makes a job.
-		cfg.Queue.ReadCostWith(rec.CostOfTurns)
+		cfg.Queue.ReadCostWith(costOfTurns(rec))
 		// Whether a workspace was used since the event that queued its
 		// put-away is the record's too (queue/putaway.go).
 		cfg.Queue.ReadActivityWith(rec.WorkspaceUsedAfter)

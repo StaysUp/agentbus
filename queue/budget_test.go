@@ -2,6 +2,7 @@ package queue
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -142,5 +143,38 @@ func TestCostCapWithoutReaderRefuses(t *testing.T) {
 	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: "x"},
 		asked(parent.Session, parent.Turn, parent.Session, 1), lim, nil); err == nil {
 		t.Fatal("a cost cap with no cost reader let the job through")
+	}
+}
+
+// Issue #309: a tree whose calls have no price is not read as free. When the
+// cost reader says the cost is not fully known, asked work under the cap is
+// refused, saying the cap cannot be checked; a known lower bound at or past
+// the cap keeps the cap's own refusal; the person's own turn is held to no cap.
+func TestCostCapWithUnknownCostRefusesAskedWork(t *testing.T) {
+	q, _ := open(t)
+	parent := job(t, q, "")
+	lim := testLimits
+	lim.MaxCostUSD = 0.01
+	known := 0.0
+	q.ReadCostWith(func([]string) (float64, error) { return known, ErrCostUnknown })
+	ask := func() error {
+		_, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: "x"},
+			asked(parent.Session, parent.Turn, parent.Session, 1), lim, nil)
+		return err
+	}
+	var le *LimitError
+	if err := ask(); !errors.As(err, &le) || !strings.Contains(le.Msg, "not fully known") ||
+		!strings.Contains(le.Msg, "(Cost per request tree in Settings, Limits)") {
+		t.Fatalf("asked work under a cap whose cost is unknown: %v, want a refusal saying the cost is not fully known", err)
+	}
+	// The person's own turn in the same tree is held to no cap.
+	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: ids.SessionID(parent.Session), Harness: "claude", Folder: "/x", Prompt: "x"},
+		Links{}, lim, nil); err != nil {
+		t.Fatalf("the person's own turn was refused: %v", err)
+	}
+	// A known lower bound at the cap: the cap's own refusal.
+	known = 0.02
+	if err := ask(); !errors.As(err, &le) || !strings.Contains(le.Msg, "it has cost $0.02") {
+		t.Fatalf("a known lower bound past the cap: %v, want the cost cap's refusal", err)
 	}
 }

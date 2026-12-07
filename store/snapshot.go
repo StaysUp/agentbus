@@ -295,9 +295,18 @@ func decodeList(s string) []string {
 	return out
 }
 
+// ErrCostUnknown is returned by CostOfTurns, with the sum of the costs it
+// knows, when a model.responded of the turns named has no complete cost
+// (cost_complete not true): the sum is then a lower bound, not what the turns
+// cost. The cost cap refuses asked work on it rather than read it as free
+// (issue #309).
+var ErrCostUnknown = errors.New("store: a call of these turns has no complete cost")
+
 // CostOfTurns sums cost_usd over the model.responded events of the turns
 // named, each counted once: what a request tree has cost, by its turns
-// (queue.CostReader). A session's other turns are not in it.
+// (queue.CostReader). A session's other turns are not in it. When a call of
+// those turns has no complete cost, it returns the known sum and
+// ErrCostUnknown.
 func (s *Store) CostOfTurns(turns []string) (float64, error) {
 	seen := map[string]bool{}
 	var args []any
@@ -309,17 +318,26 @@ func (s *Store) CostOfTurns(turns []string) (float64, error) {
 		args = append(args, id)
 	}
 	var cost float64
+	var incomplete int64
 	// SQLite takes at most 32766 variables, so a large tree is summed in parts.
 	for len(args) > 0 {
 		part := args[:min(len(args), 500)]
 		args = args[len(part):]
 		var c float64
-		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0) FROM events
-			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c)
+		var n int64
+		// A call with no cost_complete at all is not complete either, as the
+		// turns' own totals read it.
+		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0),
+			COALESCE(SUM(COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1), 0) FROM events
+			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c, &n)
 		if err != nil {
 			return 0, fmt.Errorf("store: sum cost: %w", err)
 		}
 		cost += c
+		incomplete += n
+	}
+	if incomplete > 0 {
+		return cost, ErrCostUnknown
 	}
 	return cost, nil
 }

@@ -1,0 +1,56 @@
+package store
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/staysup/agentbus/event"
+)
+
+// Seen live on 2026-12-05 (agentbus at 852dc63, Claude Code 2.1.261): an
+// agent saved with model "haiku" runs on claude-haiku-4-5-20251001, which the
+// built-in price table does not have. Each call is recorded with cost_usd
+// absent and cost_complete false. With [limits] max_cost_usd_per_tree = 0.01
+// and a tree that had already made ~245k tokens of such calls, an asked turn
+// still ran: the cap reads the tree's cost through CostOfTurns, which sums
+// the cost_usd it finds and so reads every unpriced call as $0.
+//
+// queue.TestCostCapWithoutReaderRefuses holds that a cap which cannot read
+// cost refuses "rather than read the tree as free". An unpriced call is the
+// same case one level down, so CostOfTurns must not answer a known $0 for it.
+func TestCostOfTurnsDoesNotReadAnUnpricedCallAsFree(t *testing.T) {
+	s := newStore(t)
+	f := false
+	call := respondedIn("s1", "t_unpriced", event.Usage{InputTokens: 10, OutputTokens: 60, CacheReadTokens: 22240, CacheWriteTokens: 10582})
+	call.CostComplete = &f // what the gateway records for a model with no price
+	mustAppend(t, s, call)
+
+	cost, err := s.CostOfTurns([]string{"t_unpriced"})
+	if err == nil && cost == 0 {
+		t.Fatalf("CostOfTurns of a turn whose only call has no price = $0, no error: a cost cap reads the turn as free")
+	}
+}
+
+// A priced call still sums as before, and the known sum comes back with
+// ErrCostUnknown when another call of the turns has no complete cost, so the
+// cap can still tell a tree that is past it.
+func TestCostOfTurnsKeepsTheKnownSumWhenACallIsUnpriced(t *testing.T) {
+	s := newStore(t)
+	priced := respondedIn("s1", "t_priced", event.Usage{InputTokens: 10})
+	cost, done := 0.25, true
+	priced.CostUSD, priced.CostComplete = &cost, &done
+	mustAppend(t, s, priced)
+	if got, err := s.CostOfTurns([]string{"t_priced"}); err != nil || got != 0.25 {
+		t.Fatalf("CostOfTurns of a priced turn = %v, %v; want 0.25, nil", got, err)
+	}
+	unpriced := respondedIn("s1", "t_unpriced", event.Usage{InputTokens: 10})
+	none := false
+	unpriced.CostComplete = &none
+	mustAppend(t, s, unpriced)
+	if got, err := s.CostOfTurns([]string{"t_priced", "t_unpriced"}); !errors.Is(err, ErrCostUnknown) || got != 0.25 {
+		t.Fatalf("CostOfTurns of a priced and an unpriced turn = %v, %v; want 0.25, ErrCostUnknown", got, err)
+	}
+	if got, err := s.CostOfTurns(nil); err != nil || got != 0 {
+		t.Fatalf("CostOfTurns of no turns = %v, %v; want 0, nil", got, err)
+	}
+}
