@@ -208,7 +208,7 @@ func TestDataFolderRelativeRefused(t *testing.T) {
 			return map[string]string{"AGENTBUS_HOME": h, "HOME": "/h"}[k]
 		})
 		want := "AGENTBUS_HOME must be an absolute path, and " + strconv.Quote(h) +
-			` is not (a shell expands ~ only outside quotes): set it to one, such as "$HOME/agentbus"`
+			` is not (a shell expands ~ only outside quotes): set it to the absolute path of the folder you used before, or for a new install one such as "$HOME/agentbus"`
 		if got != "" || err == nil || err.Error() != want {
 			t.Errorf("AGENTBUS_HOME=%s: %q, %v; want the refusal %q", h, got, err, want)
 		}

@@ -2393,7 +2393,7 @@ func counted(n int, thing string) string {
 func dataFolder(getenv func(string) string) (string, error) {
 	if h := getenv("AGENTBUS_HOME"); h != "" {
 		if !filepath.IsAbs(h) {
-			return "", fmt.Errorf("AGENTBUS_HOME must be an absolute path, and %q is not (a shell expands ~ only outside quotes): set it to one, such as \"$HOME/agentbus\"", h)
+			return "", fmt.Errorf("AGENTBUS_HOME must be an absolute path, and %q is not (a shell expands ~ only outside quotes): set it to the absolute path of the folder you used before, or for a new install one such as \"$HOME/agentbus\"", h)
 		}
 		return h, nil
 	}
