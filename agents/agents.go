@@ -96,9 +96,9 @@ func Check(f *Fields) string {
 	case f.Name == "" || len(f.Name) > MaxName || !utf8.ValidString(f.Name) || strings.ContainsAny(f.Name, "\x00\r\n"):
 		return "name must be 1 to 100 bytes of text on one line"
 	case planned(f.Harness):
-		return "harness " + f.Harness + " is not available yet (planned: " + harness.PlannedList() + "); use " + harness.NameList()
+		return "harness " + f.Harness + " is not available yet (planned: " + harness.PlannedList() + "); use " + harness.AgentNameList()
 	case !known(f.Harness):
-		return "harness must be " + harness.NameList()
+		return "harness must be " + harness.AgentNameList()
 	case f.Access != Subscription && f.Access != OpenRouter && f.Access != API && !isProvider(f.Access):
 		return "access must be subscription, openrouter, api or a provider (xai)"
 	case !offers(f.Harness, f.Access):
@@ -192,8 +192,8 @@ func Starters() []settings.AgentRow {
 
 // known says an agent can be saved on name.
 func known(name string) bool {
-	_, ok := harness.Get(name)
-	return ok
+	h, ok := harness.Get(name)
+	return ok && !h.Info().NoModel
 }
 
 // offers says the harness name can run on access.

@@ -540,6 +540,22 @@ func Names() []string {
 // NameList is Names for a sentence: "claude or codex".
 func NameList() string { return joinNames(Names()) }
 
+// AgentNames is the name of each harness an agent can be saved on: every one
+// of All but a harness with no model (Info.NoModel), which a turn names and
+// no agent is saved on.
+func AgentNames() []string {
+	var out []string
+	for _, h := range registry {
+		if i := h.Info(); !i.NoModel {
+			out = append(out, i.Name)
+		}
+	}
+	return out
+}
+
+// AgentNameList is AgentNames for a sentence, as NameList is Names.
+func AgentNameList() string { return joinNames(AgentNames()) }
+
 // joinNames is the join NameList makes, so its shapes can be checked without
 // changing the registry: "a", "a or b", "a, b or c".
 func joinNames(n []string) string {
