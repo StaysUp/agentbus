@@ -35,17 +35,17 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 	report := filepath.Join(scratch, "report")
 	env := append(os.Environ(),
 		"AGENTBUS_HOME="+home,
-		"AGENTBUS_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
+		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL="+other.URL,
 		// The key for that endpoint, which must not travel to the vendor.
 		"ANTHROPIC_AUTH_TOKEN=key-for-the-gateway", "ANTHROPIC_API_KEY=key-for-the-gateway",
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
-		"AGENTBUS_FAKE_STDOUT=done",
-		"AGENTBUS_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
-		"AGENTBUS_FAKE_CALL_OUT="+callOut,
-		"AGENTBUS_FAKE_OUT="+report,
+		"ABTEST_FAKE_STDOUT=done",
+		"ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
+		"ABTEST_FAKE_CALL_OUT="+callOut,
+		"ABTEST_FAKE_OUT="+report,
 	)
 	addr := freeAddr(t)
 	// Cleanups run last first: up stops (startUp's), then its runner leaves.

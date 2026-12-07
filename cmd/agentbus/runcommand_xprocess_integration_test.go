@@ -41,8 +41,8 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 	mcpOut := filepath.Join(t.TempDir(), "mcp-out")
 	line := `cat a.txt; echo "agentbus vars: $(env | grep -c '^AGENTBUS_')"; echo made > made-by-command.txt; exit 3`
 	args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": line}})
-	x.setAgentEnv("AGENTBUS_FAKE_MCP_PROMPT=run it", "AGENTBUS_FAKE_MCP="+string(args), "AGENTBUS_FAKE_MCP_OUT="+mcpOut,
-		"AGENTBUS_FAKE_WRITE_FIRST=a.txt=at the call\n", "AGENTBUS_FAKE_WRITE=a.txt=after the call\n")
+	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+mcpOut,
+		"ABTEST_FAKE_WRITE_FIRST=a.txt=at the call\n", "ABTEST_FAKE_WRITE=a.txt=after the call\n")
 	x.addRunner("far", folder)
 	f := x.folders()[0]
 	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref})

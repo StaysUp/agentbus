@@ -699,8 +699,16 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	// The adapter reads a decoded copy; the vendor gets the bytes the agent
 	// sent. codex-cli 0.164.0 sends its requests with Content-Encoding: zstd
 	// (2026-11-05).
+	//
+	// A request the gateway cannot read is refused here and sent nowhere: its
+	// turn's rules were never read for it, so its reply could not be guarded
+	// or its calls checked. err is decode's own fixed wording.
 	if plain, err := decode(r.Header.Get("Content-Encoding"), body, "request", false); err != nil {
-		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()}})
+		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()},
+			{Kind: event.ModelResponded, Error: unreadableRequest}})
+		g.flushed(ex.done)
+		writeError(w, http.StatusBadRequest, unreadableRequest)
+		return
 	} else {
 		// Read from the request now, so the reply's events, read later in the
 		// background, carry this request's turn whatever happened meanwhile.
@@ -1053,6 +1061,10 @@ const maxDecoded = 64 << 20
 // terminal event leaves no footer. So for a cut copy, what decoded before the
 // failure goes to the adapter, and the cut rule in finish decides from what
 // the adapter saw. A complete copy that fails to decode is an error.
+// unreadableRequest is what an agent is told, and the record says, when the
+// gateway cannot read a request's body: it is refused, never sent on.
+const unreadableRequest = "gateway: the request body could not be read, so it was not sent"
+
 func decode(encoding string, raw []byte, what string, cut bool) ([]byte, error) {
 	var r io.Reader
 	var err error

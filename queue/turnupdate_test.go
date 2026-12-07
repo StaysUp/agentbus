@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"errors"
 	"slices"
 	"testing"
@@ -160,5 +161,85 @@ func TestFolderMovedNotesEveryFolder(t *testing.T) {
 		if !slices.Contains(got, w) {
 			t.Errorf("after a cut list, missing %q in %q", w, got)
 		}
+	}
+}
+
+// A turn's own update is an update of its workspace, so it is never beside
+// an apply of it (#211). From the turn's ask until it ends, the workspace is
+// not applied or previewed: the turn's merges reach the record only at its
+// end, and an apply recorded before a merge that read the folder without it
+// would leave the merge's folder as the next apply's baseline, and that apply
+// would write the earlier turn's files again over the person's edit. Once
+// the turn has ended, the workspace is applied again.
+func TestApplyWaitsForATurnThatTookInTheFolder(t *testing.T) {
+	q, _ := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	t1 := run(t, q, rn, Result{Changeset: hexOf('1')})
+	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
+	nj, na := take(t, q, rn)
+	if nj.ID != next.ID {
+		t.Fatalf("took %s, want the next turn %s", nj.ID, next.ID)
+	}
+	if _, _, err := q.Start(rn.ID, na.ID, na.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	ws := CopyKey(first.Spec.Workspace, first.Session)
+	// Before the ask, an apply of the earlier turn does not wait.
+	if busy, err := q.turnUpdating(DefaultTeam, ws); err != nil || busy {
+		t.Fatalf("before the ask: updating %v, %v", busy, err)
+	}
+	if err := q.AskUpdate(DefaultTeam, nj.Turn); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := q.Apply(DefaultTeam, t1.Turn); !errors.Is(err, ErrUpdateInTurn) {
+		t.Fatalf("apply while the turn takes in the folder: %v, want ErrUpdateInTurn", err)
+	}
+	if _, _, err := q.ApplyWorkspace(DefaultTeam, ws, "", nil); !errors.Is(err, ErrUpdateInTurn) {
+		t.Fatalf("apply of the workspace: %v, want ErrUpdateInTurn", err)
+	}
+	if _, _, _, err := q.Preview(DefaultTeam, ws); !errors.Is(err, ErrUpdateInTurn) {
+		t.Fatalf("preview: %v, want ErrUpdateInTurn", err)
+	}
+	b, _ := json.Marshal(Result{Changeset: hexOf('2')})
+	if _, err := q.End(rn.ID, na.ID, na.Number, Finish{Status: Finished, Result: b}); err != nil {
+		t.Fatal(err)
+	}
+	if _, created, err := q.ApplyWorkspace(DefaultTeam, ws, "", nil); err != nil || !created {
+		t.Fatalf("apply once the turn ended: %v %v", created, err)
+	}
+}
+
+// An ask waits for an apply of the workspace still running: the merge could
+// read the folder before the apply's files are in, while the record will hold
+// the apply first (#211). Once the apply has ended, the ask is taken, and
+// asking to apply the same turn again answers the apply that covers it.
+func TestAskUpdateWaitsForAnApply(t *testing.T) {
+	q, _ := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
+	nj, na := take(t, q, rn)
+	if nj.ID != next.ID {
+		t.Fatalf("took %s, want the next turn %s", nj.ID, next.ID)
+	}
+	if _, _, err := q.Start(rn.ID, na.ID, na.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	ap, created, err := q.Apply(DefaultTeam, t1.Turn)
+	if err != nil || !created {
+		t.Fatalf("apply: %v %v", created, err)
+	}
+	if err := q.AskUpdate(DefaultTeam, nj.Turn); !errors.Is(err, ErrApplyBusy) {
+		t.Fatalf("an ask while the apply runs: %v, want ErrApplyBusy", err)
+	}
+	endApply(t, q, rn, Finished, "", Result{Apply: &ApplyResult{Files: []string{"a.txt"}}})
+	if err := q.AskUpdate(DefaultTeam, nj.Turn); err != nil {
+		t.Fatalf("an ask once the apply ended: %v", err)
+	}
+	again, created, err := q.Apply(DefaultTeam, t1.Turn)
+	if err != nil || created || again.ID != ap.ID {
+		t.Fatalf("the same apply again: %s created %v (%v), want the apply %s", again.ID, created, err, ap.ID)
 	}
 }

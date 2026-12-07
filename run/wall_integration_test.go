@@ -237,21 +237,20 @@ func TestCopyTurnHasNoRules(t *testing.T) {
 }
 
 // A Copy turn's wall hides AgentBus's data folder whole (Wall.Data) and reads,
-// of the copies folder, only its own and the API client's folder on its PATH
-// (Config.APIDir), which lies beside the copies (found 2026-11-30: the owner's
-// token was readable, and in review: a file made later in the data folder).
+// of the copies folder, only its own: no folder of AgentBus's is on its PATH
+// since 0.6.12 (found 2026-11-30: the owner's token was readable, and in
+// review: a file made later in the data folder).
 func TestCopyWallHidesTheDataFolder(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
 	data, copies := realDir(t), realDir(t)
-	api := filepath.Join(copies, ".bin")
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got Wall
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)), APIDir: api,
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "true"}}, nil
 		},
@@ -269,8 +268,8 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	<-turn.Done()
-	if got.Data != data || !slices.Equal(got.Read, []string{api}) || !slices.Equal(got.Own, []string{copies}) {
-		t.Fatalf("wall data %q read %q own %q, want data %s hidden and only %s read in %s", got.Data, got.Read, got.Own, data, api, copies)
+	if got.Data != data || len(got.Read) != 0 || !slices.Equal(got.Own, []string{copies}) {
+		t.Fatalf("wall data %q read %q own %q, want data %s hidden and nothing more read in %s", got.Data, got.Read, got.Own, data, copies)
 	}
 }
 

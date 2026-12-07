@@ -35,15 +35,24 @@ func alive(pid int) bool {
 func startToolRun(t *testing.T, svc *service, tok string, setsid bool) (string, int, int, int) {
 	t.Helper()
 	tool := filepath.Join(t.TempDir(), "tool")
-	t.Setenv("AGENTBUS_FAKE_TOOL", tool)
-	t.Setenv("AGENTBUS_FAKE_TOOL_SETSID", map[bool]string{true: "1"}[setsid])
-	t.Setenv("AGENTBUS_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
-	other := exec.Command("sleep", "30")
+	t.Setenv("ABTEST_FAKE_TOOL", tool)
+	t.Setenv("ABTEST_FAKE_TOOL_SETSID", map[bool]string{true: "1"}[setsid])
+	t.Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
+	// The unrelated process reads a pipe the test holds open, so it ends only
+	// when the test ends it. It was `sleep 30`, which a run slower than 30 s
+	// outlived, and the check then read its own end as a stop that reached
+	// outside the turn's tree (TestStopRouteEndsTheTurnsTree, 39.7 s at load
+	// 42, 2026-12-06).
+	other := exec.Command("cat")
 	other.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	hold, err := other.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { other.Process.Kill(); other.Wait() })
+	t.Cleanup(func() { hold.Close(); other.Process.Kill(); other.Wait() })
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("%d %s", code, raw)
@@ -132,10 +141,10 @@ func TestFinishedTurnKeepsItsTools(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, time.Second)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	tool := filepath.Join(t.TempDir(), "tool")
-	t.Setenv("AGENTBUS_FAKE_TOOL", tool)
-	t.Setenv("AGENTBUS_FAKE_TOOL_SETSID", "1")
+	t.Setenv("ABTEST_FAKE_TOOL", tool)
+	t.Setenv("ABTEST_FAKE_TOOL_SETSID", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("%d %s", code, raw)
@@ -191,7 +200,7 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			svc := runService(t, home, nil, time.Second)
 			tok := readToken(t, home)
 			if tc.ignoreTerm {
-				t.Setenv("AGENTBUS_FAKE_IGNORE_TERM", "1")
+				t.Setenv("ABTEST_FAKE_IGNORE_TERM", "1")
 			}
 			id, agent, tool, other := startToolRun(t, svc, tok, true)
 			tracked(t, svc, home, tok, id, tool)

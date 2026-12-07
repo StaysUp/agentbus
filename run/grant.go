@@ -145,6 +145,11 @@ type Grant struct {
 	Session, Turn string
 	Root          string
 	Depth         int
+	// Agent is the saved agent the turn runs as, from its job (the session's
+	// agent when the turn was asked for); empty for a command line or a turn
+	// named by harness alone. With Owner (for whom) it is the identity the
+	// turn acts with, and what the record names on what the turn does.
+	Agent ids.AgentID
 	// Harness is the turn's harness, such as claude, when the token's
 	// maker knew it; empty for a session's next turn that names no agent,
 	// which runs on the session's latest.

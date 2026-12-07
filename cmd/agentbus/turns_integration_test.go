@@ -58,9 +58,9 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_CALL", "2")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultA)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_CALL", "2")
+	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "first words"})
 	if code != http.StatusAccepted {
 		t.Fatalf("start %d %s", code, raw)
@@ -77,7 +77,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		t.Errorf("the reply %s has no turn id", raw)
 	}
 	for _, e := range evs {
-		if e.Kind == "session.created" {
+		if e.Kind == "session.created" || e.Kind == "session.agent" {
 			continue // a session-level event, not a turn's: it carries no turn id
 		}
 		if e.Turn == "" || e.Turn != turn {
@@ -94,7 +94,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	}
 
 	// The session's next turn gets a new id of its own.
-	t.Setenv("AGENTBUS_FAKE_CALL", "1")
+	t.Setenv("ABTEST_FAKE_CALL", "1")
 	b, _ := json.Marshal(map[string]any{"session": session, "agent": "claude", "prompt": "second words"})
 	code, out, raw = postAPI(t, svc, tok, turnsPath, b)
 	if code != http.StatusAccepted || out["session"] != session {

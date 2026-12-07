@@ -27,8 +27,8 @@ func TestXProcWorkspaceActionsAnswerAtOnce(t *testing.T) {
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
 		append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-	x.setAgentEnv("AGENTBUS_FAKE_WRITE=a.txt=session\n",
-		`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"actions","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_WRITE=a.txt=session\n",
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"actions","result":"done"}`)
 	rn := x.startCopyRunner(t, "far", folder)
 	f := x.folders()[0]
 	code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref})

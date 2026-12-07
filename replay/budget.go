@@ -109,8 +109,9 @@ type source struct {
 }
 
 // SetBudget makes share give the history budget, a share of the model's
-// window, read at the start of each turn. Without it the default applies.
-// Call it before serving.
+// window, for a turn whose turn.started records none (Event.HistoryBudget,
+// which a run's turn records at its start and fit then keeps to). Without
+// it the default applies. Call it before serving.
 func (r *Replayer) SetBudget(share func() float64) { r.budget = share }
 
 func (r *Replayer) budgetShare() float64 {
@@ -126,8 +127,8 @@ type segment struct {
 	start        int
 }
 
-// fit is h within the budget for a turn on model, and the step it took, if
-// any. h is never changed.
+// fit is h within the budget for a turn on model, share of its window, and
+// the step it took, if any. h is never changed.
 //
 // The budget is a guarantee on what fit returns, counted by approxTokens on
 // the bytes it returns, and no turn is exempt from it: where keeping the
@@ -143,12 +144,12 @@ type segment struct {
 //   - the summary's oldest logs left out, goal half the budget;
 //   - the newest turn, goal the budget itself: its stubs, then the summary
 //     takes it too, then the summary's logs are left out down to none.
-func (r *Replayer) fit(session, from string, h *history, model string) (*history, *event.HistoryStep) {
+func (r *Replayer) fit(session, from string, h *history, model string, share float64) (*history, *event.HistoryStep) {
 	if model == "" {
 		model = h.model
 	}
 	window := settings.ModelWindow(model)
-	budget := int(r.budgetShare() * float64(window))
+	budget := int(share * float64(window))
 	msgs := append([]json.RawMessage{}, h.messages...)
 	est := make([]int, len(msgs))
 	total := 0
@@ -642,9 +643,10 @@ func clipLong(s string) string {
 	return clip(s, logBytes) + " (cut: the whole text is in the turn's record)"
 }
 
-// apiGet is the command that reads path of the API, with the turn's token.
+// apiGet is the call_api call that reads path of the API, with the turn's
+// own token: an agent reaches AgentBus through tools only (0.6.12).
 func apiGet(path string) string {
-	return `curl -s -H "Authorization: Bearer $AGENTBUS_TOKEN" "$AGENTBUS_URL` + path + `"`
+	return `call_api GET "` + path + `"`
 }
 
 // clip is s cut to at most n bytes on a rune boundary, with "…" when cut.

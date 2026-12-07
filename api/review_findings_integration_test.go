@@ -218,7 +218,7 @@ func reviewEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
-		`pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
+		`pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
 		`case "$p" in hold*) printf held > marker.txt; ` + holdUntil(`$D/release-$p`) + `;; ` +
 		`*) printf '%s\n' "$p" > "$p.txt";; esac`
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
@@ -238,7 +238,7 @@ func TestFailedAskedTurnKeepsTheAskersCopy(t *testing.T) {
 	dir := t.TempDir()
 	// The first turn (the asker) runs a shell that writes a marker and holds;
 	// every later turn (the asked one) gets a missing binary and fails to start.
-	held := `pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; printf held > marker.txt; ` +
+	held := `pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; mv "$D/env-$p.tmp" "$D/env-$p"; printf held > marker.txt; ` +
 		holdUntil(`$D/release-$p`)
 	var once sync.Once
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {

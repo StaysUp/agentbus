@@ -45,7 +45,7 @@ func TestXProcSandboxKeepsTheRules(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("set the forbid rule: %d", resp.StatusCode)
 	}
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1")
 	x.addRunner("far", folder)
 	bareMachine, _ := spawnWallRunner(t, x, "bare", bare, false, filepath.Join(t.TempDir(), "walls.jsonl"))
 	x.waitFolders(2)

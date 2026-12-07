@@ -406,5 +406,5 @@ func TestOverlayOfACloneHasItsOwnRepo(t *testing.T) {
 
 func TestOverlayForkRebuildsAFrozenTop(t *testing.T) {
 	overlayOK(t)
-	forkRebuildsAFrozenTop(t, Overlay)
+	forkRebuildsAFrozenTop(t, func(t *testing.T, folder string) (Backend, *Space) { return open(t, Overlay, folder) })
 }

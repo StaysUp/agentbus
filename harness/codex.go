@@ -292,11 +292,12 @@ func (codex) Args(t Turn) []string {
 		a = append(a, "-c", "developer_instructions="+tomlString(t.Hint))
 	}
 	// The tool server, for this run only: a Streamable HTTP server whose
-	// bearer codex reads from AGENTBUS_TOKEN itself, so the token is in no
-	// argument (codex-cli 0.164.0, 2026-11-11, checked live).
+	// bearer codex reads from its own environment (ToolsKeyEnv), so the key
+	// is in no argument (bearer_token_env_var, codex-cli 0.164.0,
+	// 2026-11-11, checked live).
 	if t.Tools != "" {
-		p := "mcp_servers." + ToolServer + "."
-		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+`bearer_token_env_var="AGENTBUS_TOKEN"`)
+		p := "mcp_servers." + t.ToolsName + "."
+		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv))
 	}
 	// A turn that may write may also reach the network, as Claude Code
 	// can under typical settings: the person's decision, 2026-11-06. Per
@@ -363,42 +364,6 @@ func (codex) OwnInstructions(env []string, folder string) string {
 
 func codexOwnInstructions(env []string, folder string) bool {
 	return slices.ContainsFunc(codexConfigs(env, folder), func(f string) bool { return topLevelKey(f, "developer_instructions") })
-}
-
-// OwnTools says the person defined a codex MCP server named as the tool
-// server (harness.ToolServer) in a config.toml codex reads, so the turn gets
-// no tool server and its instructions name agentbus-api: their entry wins.
-// A -c override cannot take theirs away. codex merges -c into their table
-// field by field, even given a whole table: a stdio entry with a url then
-// stops codex from loading its config ("url is not supported for stdio"),
-// and enabled = false keeps the server off (codex-cli 0.164.0, 2026-11-11,
-// codex mcp list with a scratch CODEX_HOME; found in review). The file is
-// only read.
-func (codex) OwnTools(env []string, folder string) string {
-	for _, f := range codexConfigs(env, folder) {
-		if codexDefinesServer(f, ToolServer) {
-			return "codex_mcp_server_set"
-		}
-	}
-	return ""
-}
-
-// codexDefinesServer says the TOML file defines mcp_servers.<name>. A
-// missing file defines nothing; one that does not parse is taken to define
-// it, so the person's file is never overridden on a guess.
-func codexDefinesServer(path, name string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var v struct {
-		MCPServers map[string]any `toml:"mcp_servers"`
-	}
-	if _, err := toml.Decode(string(b), &v); err != nil {
-		return true
-	}
-	_, ok := v.MCPServers[name]
-	return ok
 }
 
 // codexConfigs are the config.toml files codex reads for a turn in folder,

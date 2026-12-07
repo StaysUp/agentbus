@@ -110,31 +110,94 @@ func TestToolCallAllowedByRuleRunsWithoutHold(t *testing.T) {
 	}
 }
 
-// When an ask entry matches by base name but is written in full (a path), the
-// gate records that entry, so "always" moves the one that matched — not the
-// bare tool name, which is not on the ask list and would leave it to ask again.
-func TestToolCallAlwaysMovesTheMatchedRule(t *testing.T) {
-	entry := "/usr/bin/ask_agent"
-	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) { p.Ask = []string{entry} })
-	done := make(chan map[string]any, 1)
-	go func() {
-		_, v := rpc(t, e, mcpWriteTok, askCall)
-		done <- v
-	}()
-	id := waitForApproval(t, e)
-	// The approval names the matched entry, not the bare tool name.
-	if got := approvalRule(t, e, id); got != entry {
-		t.Errorf("approval rule %q, want the matched entry %q", got, entry)
+// An "always" on a tool held by a path or bare-name ask entry adds the tool
+// itself, as tool:ask_agent, and leaves that entry in ask: it also names a
+// shell command, which the person did not approve. The tool then runs, and
+// the shell command of that name is still asked.
+func TestToolCallAlwaysAddsTheToolRule(t *testing.T) {
+	for _, entry := range []string{"/usr/bin/ask_agent", "ask_agent"} {
+		e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) { p.Ask = []string{entry} })
+		done := make(chan map[string]any, 1)
+		go func() {
+			_, v := rpc(t, e, mcpWriteTok, askCall)
+			done <- v
+		}()
+		id := waitForApproval(t, e)
+		if got := approvalRule(t, e, id); got != "tool:ask_agent" {
+			t.Errorf("%s: approval rule %q, want tool:ask_agent", entry, got)
+		}
+		answerApproval(t, e, id, "always")
+		<-done
+		p, _, err := e.api.cfg.Settings.Policy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !contains(p.Ask, entry) || !contains(p.Allow, "tool:ask_agent") || contains(p.Allow, entry) {
+			t.Errorf("%s: after always: ask=%v allow=%v, want the entry kept in ask and tool:ask_agent allowed", entry, p.Ask, p.Allow)
+		}
+		rules := gateway.Rules{Allow: p.Allow, Ask: p.Ask, Forbid: p.Forbid, Unlisted: gateway.Ask}
+		if dec, _ := gateway.DecideTool(rules, "ask_agent"); dec != gateway.Allow {
+			t.Errorf("%s: the tool decided %v after always, want Allow", entry, dec)
+		}
+		if dec, _ := gateway.DecideCommand(rules, "ask_agent --x"); dec != gateway.Ask {
+			t.Errorf("%s: the shell command decided %v after always, want Ask", entry, dec)
+		}
 	}
+}
+
+// An approval of the tool gate recorded with a bare tool name, as one made
+// before the tool: rule could be, adds only tool:<name> on "always".
+func TestAlwaysOnAnOldToolApprovalAddsTheToolRule(t *testing.T) {
+	h := heldReply{id: toolApprovalPrefix + "0123456789abcdef", toolName: "ask_agent", rules: []string{"ask_agent"}}
+	if got := alwaysRules(h); len(got) != 1 || got[0] != "tool:ask_agent" {
+		t.Errorf("alwaysRules = %v, want [tool:ask_agent]", got)
+	}
+	g := heldReply{id: "att1-ap-r-1", toolName: "Bash", rules: []string{"git push"}}
+	if got := alwaysRules(g); len(got) != 1 || got[0] != "git push" {
+		t.Errorf("a command approval's rules = %v, want [git push]", got)
+	}
+}
+
+// An "always" on one tool call held by a wildcard keeps the wildcard in ask
+// and adds only that tool to allow, so the next other tool is still asked.
+func TestToolCallAlwaysKeepsAWildcardAsked(t *testing.T) {
+	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
+		p.Ask = []string{"tool:*"}
+		p.Allow = without(p.Allow, []string{"tool:*"})
+	})
+	done := make(chan map[string]any, 1)
+	go func() { _, v := rpc(t, e, mcpWriteTok, askCall); done <- v }()
+	id := waitForApproval(t, e)
 	answerApproval(t, e, id, "always")
 	<-done
-	// "always" moved the matched entry from ask to allow.
 	p, _, err := e.api.cfg.Settings.Policy()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contains(p.Ask, entry) || !contains(p.Allow, entry) {
-		t.Errorf("after always: ask=%v allow=%v, want %q moved to allow", p.Ask, p.Allow, entry)
+	if !contains(p.Ask, "tool:*") || contains(p.Allow, "tool:*") || contains(p.Allow, "ask_agent") || !contains(p.Allow, "tool:ask_agent") {
+		t.Fatalf("after always: ask=%v allow=%v, want tool:* kept in ask and only tool:ask_agent allowed", p.Ask, p.Allow)
+	}
+	if dec, _ := gateway.DecideTool(gateway.Rules{Allow: p.Allow, Ask: p.Ask, Forbid: p.Forbid}, "ask_twin"); dec != gateway.Ask {
+		t.Errorf("another tool decided %v after always, want Ask", dec)
+	}
+}
+
+// An approval whose rules hold a wildcard (as one recorded before this rule
+// could) writes nothing for the wildcard: it stays in ask and is not allowed.
+func TestAlwaysNeverMovesARecordedWildcard(t *testing.T) {
+	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
+		p.Ask = []string{"*", "tool:*"}
+		p.Allow = without(p.Allow, []string{"tool:*", "*"})
+	})
+	if err := e.api.allowCommands([]string{"*", "tool:*", "git push"}); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := e.api.cfg.Settings.Policy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(p.Ask, "*") || !contains(p.Ask, "tool:*") || contains(p.Allow, "*") || contains(p.Allow, "tool:*") || !contains(p.Allow, "git push") {
+		t.Errorf("ask=%v allow=%v, want the wildcards kept in ask and only git push allowed", p.Ask, p.Allow)
 	}
 }
 
@@ -209,11 +272,12 @@ func TestToolCallEmptyInputHeldThenRouteRejects(t *testing.T) {
 // authorize-before-hold path (R2) still runs; [agent_api] tools = false is
 // refused at the tool server, covered in the mcp tests.
 
-// "Always" clears EVERY ask entry that matches the tool, so a second equivalent
-// entry does not keep asking after the first is moved (R2).
-func TestToolCallAlwaysClearsEveryMatchingAskEntry(t *testing.T) {
+// "Always" clears EVERY tool:-written ask entry that names the tool, so a
+// second equivalent entry does not keep asking after the first is moved (R2),
+// and keeps a bare entry, which names a shell command too.
+func TestToolCallAlwaysClearsEveryToolAskEntry(t *testing.T) {
 	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
-		p.Ask = []string{"ask_agent", "/usr/bin/ask_agent"}
+		p.Ask = []string{"tool:ask_agent", "tool:/usr/bin/ask_agent", "ask_agent"}
 	})
 	done := make(chan map[string]any, 1)
 	go func() { _, v := rpc(t, e, mcpWriteTok, askCall); done <- v }()
@@ -224,8 +288,8 @@ func TestToolCallAlwaysClearsEveryMatchingAskEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contains(p.Ask, "ask_agent") || contains(p.Ask, "/usr/bin/ask_agent") {
-		t.Errorf("ask still holds a matching entry after always: %v", p.Ask)
+	if contains(p.Ask, "tool:ask_agent") || contains(p.Ask, "tool:/usr/bin/ask_agent") || !contains(p.Ask, "ask_agent") {
+		t.Errorf("after always: ask=%v, want the tool: entries out and ask_agent kept", p.Ask)
 	}
 }
 

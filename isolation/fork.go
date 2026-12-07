@@ -25,8 +25,8 @@ import (
 //     records is the checkpoint's, a file added since is removed, and ignored
 //     files stay as the clone found them.
 //
-// A copy that keeps no private git (an overlay on Linux, a git worktree, a
-// copy built from a snapshot) keeps no commit to reset to. A checkpoint taken
+// A copy that keeps no private git (an overlay on Linux, a copy built from a
+// snapshot) keeps no commit to reset to. A checkpoint taken
 // for a fork (Freeze) also keeps a frozen copy of its files then, in the
 // source's state, and every fork at that checkpoint is made from those
 // files, never from the live copy later. They stay until the source is closed,
@@ -40,6 +40,7 @@ const (
 	refusedForkKind       = "the copy of the workspace it is made from cannot be read"
 	refusedForkCheckpoint = "the workspace it is made from has no checkpoint of that name: name base, or a turn of it that changed files"
 	refusedForkSelf       = "a workspace cannot be made from its own copy"
+	refusedForkRetired    = "the workspace it is made from is a git worktree, which AgentBus no longer makes copies from; apply its changes and start a new workspace from the folder"
 )
 
 // openFork makes the copy r asks for from r.From at r.FromCheckpoint. A retry
@@ -54,6 +55,8 @@ func openFork(r Request) (*Space, error) {
 		return nil, &Refusal{refusedForkSource}
 	case src.ID == r.ID && src.Workdir == r.Workdir:
 		return nil, &Refusal{refusedForkSelf}
+	case Retired(src):
+		return nil, &Refusal{refusedForkRetired}
 	case src.hasShadow() && src.Dir != src.Root:
 		return nil, &Refusal{refusedForkKind}
 	case !checkpointName.MatchString(r.FromCheckpoint) || !gitRefSafe(r.FromCheckpoint):

@@ -73,8 +73,8 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 	tok := readToken(t, home)
 	const prompt = "PROMPT-MARK-7f3a"
 	const failure = "Error: not signed in; run claude login\n"
-	t.Setenv("AGENTBUS_FAKE_STDERR", failure)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+	t.Setenv("ABTEST_FAKE_STDERR", failure)
+	t.Setenv("ABTEST_FAKE_EXIT", "1")
 
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": prompt})
 	if code != http.StatusAccepted {
@@ -134,9 +134,9 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 	}
 
 	// A second turn of the session appends under its own header.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
-	t.Setenv("AGENTBUS_FAKE_STDERR", "second turn\n")
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_STDERR", "second turn\n")
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "x"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -164,9 +164,9 @@ func TestRunLogKeepsOnlyTheLastMiB(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_STDERR", strings.Repeat("x", 1023)+"\n")
-	t.Setenv("AGENTBUS_FAKE_STDERR_REPEAT", "1600") // 1.6 MiB
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_STDERR", strings.Repeat("x", 1023)+"\n")
+	t.Setenv("ABTEST_FAKE_STDERR_REPEAT", "1600") // 1.6 MiB
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "p"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)

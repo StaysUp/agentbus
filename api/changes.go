@@ -176,8 +176,11 @@ func (a *API) servedCurrent(w http.ResponseWriter, r *http.Request, id string, w
 }
 
 // previewStale says whether the stored preview p is out of date for the
-// session now: it was closed, or its appliable cursor has moved off the one
-// the preview recorded (a new appliable turn, or any apply). It is what the
+// session now: it was closed, its appliable cursor has moved off the one
+// the preview recorded (a new appliable turn, or any apply), or a turn of it
+// is taking in the folder (update_files), so a plain GET answers the 409 a
+// fresh preview and an apply answer until that turn ends (Codex P2 on
+// 401dad9: the saved preview was still served). It is what the
 // reuse check tests, read here so a pinned page reports the same stale status
 // the first page did.
 func (a *API) previewStale(ws ids.WorkspaceID, p *event.Previewed) (bool, error) {
@@ -192,6 +195,9 @@ func (a *API) previewStale(ws ids.WorkspaceID, p *event.Previewed) (bool, error)
 	// first and its fresh preview is not marked stale for having no turn of its
 	// own. The caller resolved the workspace (workspaceOf) and already answered
 	// 404 for an unknown session.
+	if updating, err := a.cfg.Queue.TurnUpdating(queue.DefaultTeam, ws); err != nil || updating {
+		return updating, err
+	}
 	turn, applies, ok, err := a.cfg.Queue.AppliableCursor(queue.DefaultTeam, ws)
 	if err != nil {
 		return false, err
@@ -252,8 +258,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	case errors.Is(err, queue.ErrNoCopyYet):
 		// The first turn has not recorded its copy yet. The workspace's sandbox
 		// is the one switch: a sandbox workspace is isolated while its first turn
-		// runs (the copy is coming), a direct one is not. The isolation setting
-		// is only the backend and never turns the wall off (his rule, 2026-11-21).
+		// runs (the copy is coming), a direct one is not (his rule, 2026-11-21).
 		if !sandbox {
 			out.Isolated, out.Why = false, changesNotIsolated
 		}
@@ -261,6 +266,9 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		return
 	case errors.Is(err, queue.ErrApplyBusy):
 		writeError(w, http.StatusConflict, applyBusy)
+		return
+	case errors.Is(err, queue.ErrUpdateInTurn):
+		writeError(w, http.StatusConflict, applyUpdateInTurn)
 		return
 	case errors.Is(err, queue.ErrMachineOffline):
 		// The runner is offline, so a fresh preview cannot run. Serve the last
@@ -397,8 +405,8 @@ func (a *API) workspaceOf(session string) (ids.WorkspaceID, bool, error) {
 // yet: before its first turn ends, or one that works in the folder as it is (a
 // hook or gateway workspace). The workspace's sandbox is the one switch -- a
 // sandbox workspace is isolated with nothing unapplied yet, a direct one is not
-// -- so the route reads ws.Sandbox, never the isolation setting (his rule,
-// 2026-11-21). The caller validated the workspace exists.
+// -- so the route reads ws.Sandbox (his rule, 2026-11-21). The caller
+// validated the workspace exists.
 func (a *API) changesWithoutQueue(w http.ResponseWriter, ws string, sandbox bool) {
 	out := WorkspaceChangesPage{Workspace: ws, Isolated: sandbox, Store: a.cfg.Store.ID(),
 		Files: []PreviewFile{}, Conflicts: []event.RefusedFile{}}

@@ -114,6 +114,11 @@ type FolderInfo struct {
 	// space's Fallback words.
 	Method   string `json:"method,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
+	// Used is when a job last named the folder on its machine. Missing:
+	// the folder is no longer there, so it has no method; its machine
+	// drops it MissingFor after (folders.Tidy).
+	Used    *time.Time `json:"used,omitempty"`
+	Missing bool       `json:"missing,omitempty"`
 }
 
 // CopiesReport is how a machine makes copies, as its runner found: whether
@@ -297,7 +302,7 @@ func (q *Queue) Folders(team string) ([]RunnerFolder, error) {
 				continue
 			}
 			seen[key] = true
-			rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, ReportedAt: reported, Reason: reason}
+			rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
 			if t, ok := since[f.Ref]; ok {
 				rf.Since = &t
 			}
@@ -322,8 +327,10 @@ type RunnerFolder struct {
 	Machine string `json:"machine" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
 	Runner  string `json:"runner" doc:"The runner that reported it: the one on that machine."`
 	// Method and Fallback are the machine's own choice (FolderInfo).
-	Method   string `json:"method,omitempty" doc:"How a new copy of the folder is made on its machine, as its runner works it out: clone (one copy-on-write clone, APFS), reflink (copy-on-write file by file, btrfs or xfs), overlay (an overlay over a snapshot, Linux) or copy (a plain copy). Absent from a runner before 0.6.11."`
-	Fallback string `json:"fallback,omitempty" doc:"Why the method is not a faster one, in the words a copy's own fallback uses: each method that cannot be used and why, then the one that was. Absent when the fastest one is used."`
+	Method   string     `json:"method,omitempty" doc:"How a new copy of the folder is made on its machine, as its runner works it out: clone (one copy-on-write clone, APFS), reflink (copy-on-write file by file, btrfs or xfs), overlay (an overlay over a snapshot, Linux) or copy (a plain copy). Absent from a runner before 0.6.11."`
+	Fallback string     `json:"fallback,omitempty" doc:"Why the method is not a faster one, in the words a copy's own fallback uses: each method that cannot be used and why, then the one that was. Absent when the fastest one is used."`
+	Used     *time.Time `json:"used,omitempty" doc:"When a job last named the folder (a turn, a copy made, an apply), or it was last added, by its machine's clock. A folder not used for 30 days is not listed; it stays protected on its machine."`
+	Missing  bool       `json:"missing,omitempty" doc:"True when the folder is no longer there on its machine, so a screen says folder missing in place of its method, and a new session does not offer it. Its machine forgets it after 7 days missing; added again, it gets the same reference."`
 	// Since, ReportedAt and Reason read the row as a CLI's row is read
 	// (report.go): by control's clock, and stale by the one rule.
 	Since      *time.Time `json:"since,omitempty" doc:"When the folder first appeared in its machine's report, by control's clock. Absent for a folder reported before control kept the time."`
@@ -459,6 +466,24 @@ func addColumns(db *sql.DB) error {
 	// above. A partial index, so the empty key (an on with none) never collides.
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ons_idem ON ons(team, idem_key) WHERE idem_key != ''`); err != nil {
 		return fmt.Errorf("queue: index ons.idem_key: %w", err)
+	}
+	// The ons over a session, by the session they watch, and the ons that
+	// hold a result: the tick (FireWatchOns) finds the ons an event concerns,
+	// and the ons it must check again, through these, never by reading every
+	// on (#219). Made here, after the ALTERs that give filter and held.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_watched ON ons(team, (` + watchedSession + `)) WHERE subject = '' AND off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons by watched session: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_held ON ons(team, created) WHERE held IS NOT NULL AND off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons holding a result: %w", err)
+	}
+	// A queue from before the shared position: its live ons over a session
+	// each kept their own cursor. The shared one starts at the lowest, so no
+	// on misses an event; an on whose cursor is past an event skips it.
+	if _, err := db.Exec(`INSERT OR IGNORE INTO watch_cursors(team, kind, seq)
+		SELECT team, 'turn.ended', MIN(COALESCE(cursor, 0)) FROM ons
+		WHERE subject = '' AND filter IS NOT NULL AND off IS NULL AND event = 'turn.completed' GROUP BY team`); err != nil {
+		return fmt.Errorf("queue: start the shared record position: %w", err)
 	}
 	// B15: an on is deduped by its key only, so the pre-B15 one-on-per-subject
 	// uniqueness is dropped — several ons may watch one turn. An older queue

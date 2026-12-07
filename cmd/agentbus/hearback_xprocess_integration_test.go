@@ -79,7 +79,7 @@ func (x *xproc) onsOver(session string) []map[string]any {
 	return out
 }
 
-// askedSession is the session an ask opened, read from AGENTBUS_FAKE_ASKED.
+// askedSession is the session an ask opened, read from ABTEST_FAKE_ASKED.
 func askedSession(t *testing.T, asked string) (session, turn string) {
 	t.Helper()
 	b, err := os.ReadFile(asked)
@@ -118,10 +118,10 @@ func TestXProcHandAskedTurnReachesTheAsker(t *testing.T) {
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")
 	x.setAgentEnv(
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
-		"AGENTBUS_FAKE_ASK_BARE=1",
-		"AGENTBUS_FAKE_ASKED="+asked,
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
+		"ABTEST_FAKE_ASK_BARE=1",
+		"ABTEST_FAKE_ASKED="+asked,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
 	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
@@ -144,11 +144,11 @@ func TestXProcResultTurnReachesTheOpener(t *testing.T) {
 	x := startServer(t, "claude")
 	review, _ := json.Marshal(map[string]any{"name": "ask_agent", "arguments": map[string]any{"agent": "claude", "prompt": "reviewing"}})
 	x.setAgentEnv(
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"build it"}`,
-		"AGENTBUS_FAKE_ASK_BARE=1",
-		"AGENTBUS_FAKE_ASKED="+asked,
-		"AGENTBUS_FAKE_MCP_PROMPT=build it", "AGENTBUS_FAKE_MCP="+string(review), "AGENTBUS_FAKE_MCP_OUT="+mcpOut,
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"build it"}`,
+		"ABTEST_FAKE_ASK_BARE=1",
+		"ABTEST_FAKE_ASKED="+asked,
+		"ABTEST_FAKE_MCP_PROMPT=build it", "ABTEST_FAKE_MCP="+string(review), "ABTEST_FAKE_MCP_OUT="+mcpOut,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
 	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
@@ -182,9 +182,9 @@ func TestXProcFollowUpReachesTheAskerOnce(t *testing.T) {
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")
 	x.setAgentEnv(
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
-		"AGENTBUS_FAKE_ASKED="+asked,
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"do the work"}`,
+		"ABTEST_FAKE_ASKED="+asked,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
 	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })

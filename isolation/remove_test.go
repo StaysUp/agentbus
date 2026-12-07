@@ -175,8 +175,8 @@ func TestRemoveLeft(t *testing.T) {
 // Review evt_11939830d9ee167b P2: every backend's Open takes the stop, in
 // every step, its last one included. A stop that comes just before the record
 // is written leaves no record and no copy, and Open answers the stop. Before,
-// the git backend never read the stop, and the overlay's snapshot scan and
-// Base checkpoint ran on and wrote the record.
+// the overlay's snapshot scan and Base checkpoint ran on and wrote the
+// record.
 func TestOpenStoppedBeforeItsRecord(t *testing.T) {
 	src := t.TempDir()
 	fixture(t, src, map[string]string{"a.txt": "a", "d/b.txt": "b"})
@@ -240,10 +240,10 @@ func TestBaseHasherStops(t *testing.T) {
 	}
 }
 
-// openBackends are the backends that make a copy here: copy and git, and
-// overlay where this machine mounts one.
+// openBackends are the backends that make a copy here: copy, and overlay
+// where this machine mounts one.
 func openBackends(t *testing.T) []string {
-	out := []string{Copy, Git}
+	out := []string{Copy}
 	if overlayWhy(filepath.Join(t.TempDir(), "probe")) == "" {
 		out = append(out, Overlay)
 	}
@@ -265,8 +265,7 @@ func assertNoSpace(t *testing.T, wd, id string) {
 	}
 }
 
-// gitInit makes dir a repo with its files in one commit, so the git backend
-// can make a worktree of it.
+// gitInit makes dir a repo with its files in one commit.
 func gitInit(t *testing.T, dir string) {
 	t.Helper()
 	gitIn(t, dir, "init", "-q")
@@ -274,56 +273,58 @@ func gitInit(t *testing.T, dir string) {
 	gitIn(t, dir, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "one")
 }
 
-// Review evt_2dc8f5f466e43e2e P2: a stopped `git worktree add` leaves a
-// worktree git locked ("initializing"), with its folder or without it. The
-// next Open of the id removes it and makes a fresh worktree. Before, a single
-// --force could not remove it, and prune left the missing one registered, so
-// add failed with "missing but locked worktree" and no turn could start.
-func TestGitOpenAfterAStoppedAdd(t *testing.T) {
-	for _, folder := range []string{"still there", "gone"} {
-		t.Run(folder, func(t *testing.T) {
-			src := t.TempDir()
-			fixture(t, src, map[string]string{"a.txt": "a"})
-			gitInit(t, src)
-			wd := filepath.Join(t.TempDir(), "w")
-			root := filepath.Join(wd, "ws_1")
-			gitIn(t, src, "worktree", "add", "-q", "--lock", "--reason", "initializing", root, "HEAD")
-			if folder == "gone" {
-				if err := os.RemoveAll(root); err != nil {
-					t.Fatal(err)
-				}
-			}
-			b, _ := Get(Git)
-			s, err := b.Open(Request{ID: "ws_1", Workdir: wd, Folder: src})
-			if err != nil {
-				t.Fatalf("open after a stopped add: %v", err)
-			}
-			if read(t, filepath.Join(s.Dir, "a.txt")) != "a" {
-				t.Fatal("the worktree is not the folder")
-			}
-			if err := b.Close(s); err != nil {
-				t.Fatal(err)
-			}
-			assertNoSpace(t, wd, "ws_1")
-			assertOnlyMainWorktree(t, src)
-		})
+// oldWorktree is a worktree of repo at its HEAD with its record, as the git
+// method, retired in 0.6.12, left one: id under a new workdir. lock adds it
+// locked, as a stopped `git worktree add` leaves it ("initializing").
+func oldWorktree(t *testing.T, repo, id string, lock bool) *Space {
+	t.Helper()
+	wd := filepath.Join(t.TempDir(), "w")
+	if err := os.MkdirAll(wd, 0o700); err != nil {
+		t.Fatal(err)
 	}
+	root := filepath.Join(wd, id)
+	args := []string{"worktree", "add", "-q", "--detach"}
+	if lock {
+		args = append(args, "--lock", "--reason", "initializing")
+	}
+	gitIn(t, repo, append(args, root, "HEAD")...)
+	s := &Space{ID: id, Backend: RetiredGit, Root: root, Dir: root, Repo: repo, Workdir: wd}
+	if err := s.save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadID(wd, id)
+	if err != nil || !Retired(got) {
+		t.Fatalf("load of an old worktree: %+v %v", got, err)
+	}
+	return got
 }
 
-// Review evt_2dc8f5f466e43e2e P2: a git close that cannot move the worktree
-// out of its place keeps its record, and the worktree stays whole and
-// registered, so the workspace is usable and a later close finishes. Before,
-// the record went first and a failed `git worktree remove` left a worktree
-// with no record that every later Open failed on.
-func TestGitCloseThatCannotMoveKeepsTheRecord(t *testing.T) {
+// Review evt_2dc8f5f466e43e2e P2, kept for worktrees an older version left: a
+// worktree git locked closes whole, and git lists it no more.
+func TestOldWorktreeCloseWhenLocked(t *testing.T) {
 	src := t.TempDir()
 	fixture(t, src, map[string]string{"a.txt": "a"})
 	gitInit(t, src)
-	b, s := open(t, Git, src)
+	s := oldWorktree(t, src, "ws_1", true)
+	if err := Close(s); err != nil {
+		t.Fatal(err)
+	}
+	assertNoSpace(t, s.Workdir, "ws_1")
+	assertOnlyMainWorktree(t, src)
+}
+
+// Review evt_2dc8f5f466e43e2e P2, kept for worktrees an older version left: a
+// close that cannot move the worktree out of its place keeps its record, and
+// the worktree stays whole and registered, so a later close finishes.
+func TestOldWorktreeCloseThatCannotMoveKeepsTheRecord(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "a"})
+	gitInit(t, src)
+	s := oldWorktree(t, src, "ws_1", false)
 	fixture(t, s.Dir, map[string]string{"work.txt": "w"})
 	refused := errors.New("refused")
 	renameCopy = func(string, string) error { return refused }
-	err := b.Close(s)
+	err := Close(s)
 	renameCopy = os.Rename
 	if !errors.Is(err, refused) {
 		t.Fatalf("close: %v, want the refused move", err)
@@ -335,7 +336,7 @@ func TestGitCloseThatCannotMoveKeepsTheRecord(t *testing.T) {
 	if read(t, filepath.Join(got.Dir, "a.txt")) != "a" || read(t, filepath.Join(got.Dir, "work.txt")) != "w" {
 		t.Fatal("the worktree is not whole")
 	}
-	if err := b.Close(got); err != nil {
+	if err := Close(got); err != nil {
 		t.Fatal(err)
 	}
 	assertNoSpace(t, s.Workdir, s.ID)
@@ -343,16 +344,21 @@ func TestGitCloseThatCannotMoveKeepsTheRecord(t *testing.T) {
 }
 
 // A close that removes everything leaves nothing of its own in the workdir:
-// no aside folder, and nothing in the copy's place. A git Open refused after
-// its worktree was made is the case the refusal tests in cmd/agentbus hold.
+// no aside folder, and nothing in the copy's place, for a copy and for a
+// worktree an older version left.
 func TestCloseLeavesTheWorkdirClean(t *testing.T) {
 	src := t.TempDir()
 	fixture(t, src, map[string]string{"a.txt": "a"})
 	gitInit(t, src)
-	for _, name := range []string{Copy, Git} {
+	for _, name := range []string{Copy, RetiredGit} {
 		t.Run(name, func(t *testing.T) {
-			b, s := open(t, name, src)
-			if err := b.Close(s); err != nil {
+			var s *Space
+			if name == RetiredGit {
+				s = oldWorktree(t, src, "job_1", false)
+			} else {
+				_, s = open(t, name, src)
+			}
+			if err := Close(s); err != nil {
 				t.Fatal(err)
 			}
 			for _, p := range []string{removingDir(s.Workdir), oldRemovingDir(s.Workdir), s.Root} {

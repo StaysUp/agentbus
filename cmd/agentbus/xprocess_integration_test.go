@@ -14,7 +14,7 @@ package main
 // The server and runner are the real built binary, so the modes under test are
 // the shipped code. The agent is the test binary, which doubles as the fake
 // agent (fake_integration_test.go): a symlink named for the harness on the
-// runner's PATH, triggered by AGENTBUS_FAKE_AGENT, which the runner passes to
+// runner's PATH, triggered by ABTEST_FAKE_AGENT, which the runner passes to
 // the agent through turnEnv. Everything a test reads about a turn it reads from
 // control over the API, never from a process's memory.
 
@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -74,7 +75,7 @@ func agentbusBinary(t *testing.T) string {
 
 // fakeAgentDir returns a directory holding an executable named for each harness
 // (claude, codex, opencode) that is the test binary: run as the agent, it is the
-// fake agent (AGENTBUS_FAKE_AGENT). It goes on the runner's PATH, so the runner's
+// fake agent (ABTEST_FAKE_AGENT). It goes on the runner's PATH, so the runner's
 // own exec.LookPath finds it, as it would find a real install. A harness left
 // out runs whatever install the machine's PATH has (a real opencode, seen
 // 2026-11-28).
@@ -94,11 +95,18 @@ func fakeAgentDir(t *testing.T, harnesses ...string) string {
 }
 
 // fakeAgentOnlyDir is fakeAgentDir without the wall's stand-in: a runner
-// with it on PATH finds no srt.
+// with it on PATH finds no srt. agy is always in it, whatever harnesses
+// names, so a runner's probe never runs a real agy found on PATH further on:
+// agy usage, its status command, asks Google with the person's own sign-in.
+// The fake answers it with no clear exit unless a test sets
+// ABTEST_FAKE_USAGE_EXIT, so agy reads unknown.
 func fakeAgentOnlyDir(t *testing.T, harnesses ...string) string {
 	t.Helper()
 	if len(harnesses) == 0 {
 		harnesses = []string{"claude", "codex", "opencode"}
+	}
+	if !slices.Contains(harnesses, "agy") {
+		harnesses = append(slices.Clone(harnesses), "agy")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -123,7 +131,7 @@ type xproc struct {
 	base       string // http://127.0.0.1:PORT
 	tok        string // control's main token
 	// agentEnv is added to every runner's environment, for the fake agent:
-	// AGENTBUS_FAKE_* knobs a test sets before it adds a runner.
+	// ABTEST_FAKE_* knobs a test sets before it adds a runner.
 	agentEnv []string
 }
 
@@ -222,7 +230,7 @@ func (x *xproc) startRunner(server, name string, folders ...string) *exec.Cmd {
 	env := append(os.Environ(),
 		"AGENTBUS_HOME="+home,
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"ABTEST_FAKE_AGENT=1",
 		// The runner's own environment must not send an agent elsewhere.
 		"ANTHROPIC_BASE_URL=",
 		"OPENAI_BASE_URL=",
@@ -240,7 +248,7 @@ func (x *xproc) startRunner(server, name string, folders ...string) *exec.Cmd {
 	return cmd
 }
 
-// setAgentEnv adds AGENTBUS_FAKE_* knobs that each later runner passes to its
+// setAgentEnv adds ABTEST_FAKE_* knobs that each later runner passes to its
 // agent. Call it before addRunner.
 func (x *xproc) setAgentEnv(kv ...string) { x.agentEnv = append(x.agentEnv, kv...) }
 
@@ -404,6 +412,7 @@ type turnStart struct {
 	Session string `json:"session"`
 	Turn    string `json:"turn"`
 	State   string `json:"state"`
+	Message string `json:"message"`
 }
 
 // startTurnX starts a turn. A first turn (a folder or folder_ref, no session)
@@ -493,7 +502,7 @@ func hasKind(kinds []string, want string) bool {
 func TestXProcRunnerForwardsRecord(t *testing.T) {
 	folder := t.TempDir()
 	x := startServer(t, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_MARK=" + filepath.Join(folder, "made.txt"))
+	x.setAgentEnv("ABTEST_FAKE_MARK=" + filepath.Join(folder, "made.txt"))
 	x.addRunner("far", folder)
 
 	fs := x.folders()
@@ -560,11 +569,11 @@ func TestXProcRunnerAgentAsksAnother(t *testing.T) {
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")
 	x.setAgentEnv(
-		"AGENTBUS_FAKE_CALL=",
-		`AGENTBUS_FAKE_ASK={"agent":"claude","prompt":"answer me"}`,
-		"AGENTBUS_FAKE_ASKED="+asked,
+		"ABTEST_FAKE_CALL=",
+		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"answer me"}`,
+		"ABTEST_FAKE_ASKED="+asked,
 		// A resume id, so the asking session could take a next turn.
-		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
+		`ABTEST_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	x.addRunner("far", folder)
 	fs := x.folders()
@@ -628,7 +637,7 @@ func TestXProcApprovalFromRunnerReachesControl(t *testing.T) {
 			t.Fatalf("set the ask rule: %d", resp.StatusCode)
 		}
 	}
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1") // the agent makes one model call
+	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
 	x.addRunner("far", folder)
 	fs := x.folders()
 
@@ -724,7 +733,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 			t.Fatalf("set the lists: %d", resp.StatusCode)
 		}
 	}
-	x.setAgentEnv(`AGENTBUS_FAKE_CODEX_BODY={"model":"gpt-x","input":[{"type":"message","role":"user","content":"hi"}]}`)
+	x.setAgentEnv(`ABTEST_FAKE_CODEX_BODY={"model":"gpt-x","input":[{"type":"message","role":"user","content":"hi"}]}`)
 	x.addRunner("far", folder)
 	fs := x.folders()
 	code, st := x.startTurnX(map[string]any{"agent": "codex", "folder_ref": fs[0].Ref,
@@ -786,12 +795,12 @@ func TestXProcEachVendorPathReachesOnlyItsVendor(t *testing.T) {
 
 	folder := t.TempDir()
 	x := startServerTwoUpstreams(t, anth.URL, cg.URL, "claude", "codex")
-	// A claude turn's agent makes one claude call (AGENTBUS_FAKE_CALL), a codex
-	// turn's one codex call (AGENTBUS_FAKE_CODEX_BODY). Each knob fires only for
+	// A claude turn's agent makes one claude call (ABTEST_FAKE_CALL), a codex
+	// turn's one codex call (ABTEST_FAKE_CODEX_BODY). Each knob fires only for
 	// the harness whose vendor base URL the runner set, so neither agent makes
 	// the other's call.
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1",
-		`AGENTBUS_FAKE_CODEX_BODY={"model":"gpt-x","input":[{"type":"message","role":"user","content":"hi"}]}`)
+	x.setAgentEnv("ABTEST_FAKE_CALL=1",
+		`ABTEST_FAKE_CODEX_BODY={"model":"gpt-x","input":[{"type":"message","role":"user","content":"hi"}]}`)
 	x.addRunner("r", folder)
 	fs := x.folders()
 	run := func(agent string) {

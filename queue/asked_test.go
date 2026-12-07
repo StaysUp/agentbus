@@ -286,12 +286,12 @@ func TestDeliverNamesTheAskingTurnsAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		var saw Spec
-		agent := func(asking Spec) (Spec, string) {
+		agent := func(_ ids.SessionID, asking Spec) (Spec, string, error) {
 			saw = asking
 			if removed {
-				return Spec{}, "the asking turn's agent was removed"
+				return Spec{}, "the asking turn's agent was removed", nil
 			}
-			return Spec{Harness: "codex", AgentID: "a_1", Access: "subscription", AgentModel: "m"}, ""
+			return Spec{Harness: "codex", AgentID: "a_1", Access: "subscription", AgentModel: "m"}, "", nil
 		}
 		for range 2 {
 			if _, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, agent); err != nil {

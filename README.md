@@ -11,7 +11,7 @@
 [![Latest release](https://img.shields.io/github/v/release/staysup/agentbus)](https://github.com/staysup/agentbus/releases)
 [![CI](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml/badge.svg)](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml)
 
-[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/StaysUp/agentbus/releases/tag/v0.6.10) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
+[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/StaysUp/agentbus/releases/tag/v0.6.10) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Principles](DESIGN_PRINCIPLES.md) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
 
 </div>
 
@@ -61,8 +61,8 @@ and a Claude and a ChatGPT subscription.
 2. **Add your agents.** A new AgentBus has no agents. Press **+ Agent** at the top of the Agents
    column, pick Claude Code, and press **Create agent**. Do the same for Codex.
 3. **Log in to your tools.** If you have not yet, run `claude auth login` and `codex login` on
-   this machine. AgentBus uses each tool's own login, so you do this once per machine. Settings,
-   Keys shows whether each tool is logged in.
+   this machine. AgentBus uses each tool's own login, so you do this once per machine. The
+   Machines page shows whether each tool is logged in.
 4. **Ask Claude something.** Press **+ Session**, pick Claude Code, type the path of a project
    folder and press **Start**. Send a first message, such as "what does this project do?".
 5. **Ask Codex about it.** In the same session, switch the agent beside Send to Codex. Send "what
@@ -80,6 +80,8 @@ You pick a mode when you start a session. The choice is remembered.
   once. Copy has no permission rules, so nothing waits for you.
 - **Sandbox.** Copy, with your permission rules on. Allow, Ask and Forbid in
   [Settings](#settings) decide every command and tool, so a call can wait for you or be refused.
+  The rules guard against mistakes. They are not a security boundary: a program that runs other
+  code can get past them. The wall and Apply are the boundary.
 
 Copy protects your code. It does not protect your machine or your secrets: see
 [Known limits](#known-limits).
@@ -132,19 +134,19 @@ turn's commands did outside the copy is shown in the turn view; it is not undone
 |---|---|---|---|---|---|
 | Access | its own login (Claude subscription), or an Anthropic API key | its own login (ChatGPT), or an OpenAI API key | OpenRouter or xAI key (its own login: not yet) | its own login (Google), or a Gemini API key | none: it runs no model |
 | Copy: AgentBus's wall around the whole turn | yes, checked live | yes, checked live | yes, checked live | yes, checked live on its own login | yes: run_command's in a fork of the asker's copy, a "!" line in the session's own copy |
-| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell forbid rules are refused, since the gateway cannot read Gemini's format | command rules for run_command; none for a "!" line (the mode's wall still holds) |
+| Sandbox: the permission rules apply | all | all | all | tool and API rules; shell Forbid and Ask rules are refused, since the gateway cannot read Gemini's format | command rules for run_command; none for a "!" line (the mode's wall still holds) |
 | Every model call recorded | yes | yes | yes | yes | no model calls |
 | AgentBus builds each turn's history (own replay) | yes | yes | yes | no: the vendor's own resume | not needed |
 | A note reaches a running turn | yes | yes | yes | at the next turn's start | no |
 | Can ask other agents, review, run_command | yes | yes | yes | yes | no |
 | Can be the reviewer (review_turn) | yes | yes | yes | yes | no: it has no model to read a turn |
-| Known limits | chained commands can be blocked by its own rules in Sandbox; its Chrome browser does not run, since it needs the tool's own sign-in | a Sandbox turn whose rules forbid edits is refused | gets no instructions or AgentBus tools (it reaches the API through `agentbus-api`); a turn with forbidden or asked commands is refused; a command on no list is refused, not held; below a git repository's root it runs without edits, since OpenCode would edit the whole repository | gets no instructions; a turn with forbidden commands is refused; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
+| Known limits | chained commands can be blocked by its own rules in Sandbox; its Chrome browser does not run, since it needs the tool's own sign-in | a Sandbox turn whose rules forbid edits is refused | gets no instructions, only AgentBus's tools; a turn with forbidden or asked commands is refused; a command on no list is refused, not held; below a git repository's root it runs without edits, since OpenCode would edit the whole repository | gets no instructions, only AgentBus's tools; a turn with forbidden or asked commands is refused; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ## Logins and keys
 
 A turn on a subscription uses the tool's own login on the machine that runs it: run
 `claude auth login` or `codex login` there once, or run `agy` and log in. The tool's calls still
-go through AgentBus, so every call is recorded. Settings, Keys shows each tool's login on each
+go through AgentBus, so every call is recorded. The Machines page shows each tool's login on each
 machine: Logged in, Not logged in, or Unknown. A turn on a machine where the tool is not logged in
 ends with a sentence that says how to log in. The rest of your setup comes along, since the turn
 runs in your real home: `CLAUDE.md`, hooks, plugins, skills, and logins such as `gh`, `aws`,
@@ -177,11 +179,8 @@ and read what they reply.
 
 ### More machines
 
-Agents can run on another machine too. Start AgentBus with `-listen` on an address that machine
-can reach, such as `agentbus up -listen 0.0.0.0`. On the other machine, install AgentBus, run
-`agentbus join http://<this machine>:8787`, and type the code it shows on the Runners page. It
-prints the command that starts its runner. Log in to your tools on that machine as well: each
-machine uses its own logins. `agentbus login` does the same as `agentbus join`.
+Agents can also run on other machines (early, lightly tested): start `agentbus up -listen 0.0.0.0`,
+then see `agentbus join --help` on the other machine.
 
 ### The sign-in link
 
@@ -198,26 +197,13 @@ agents, so keep it to yourself.
 
 ### Session history
 
-`agentbus up`, `server` and `runner` continue Claude and Codex sessions by sending the earlier
-turns' history through the gateway (`-replay`, on by default; `-replay=false` uses the vendor's own
-resume). The history is kept within 40% of the model's window (`context.history_budget` in
-`/api/v0/settings/permissions`). Older long tool output becomes stubs the agent can fetch back, and
-the oldest turns become a short summary. The record keeps every byte.
+AgentBus keeps each conversation's history within a budget of the model's window; the record keeps
+every byte.
 
 ## Settings
 
-Open **Settings** in the cockpit. A change applies from the next turn.
-
-- **Keys:** paste an API key, see whether each tool is logged in on each machine and how much of
-  each plan is used, and remove token files an AgentBus before 0.6.11 kept.
-- **Sandbox:** Allow, Ask and Forbid rules for commands and tools, in Sandbox sessions only, and
-  whether an agent may apply its own changes. By default everything runs.
-  A call on Ask waits up to 60 seconds for your answer.
-- **Limits:** how deep agents may ask each other, how many turns, and the cost. At most 8 turns
-  started by agents run at once; change it in Settings, Limits.
-
-Every key and its default is in the API reference the service serves at `/docs`, under Settings
-(see [Docs](#docs)).
+Open **Settings** in the cockpit. Every setting describes itself there, and in the API reference
+at `/docs` (see [Docs](#docs)).
 
 ## Upgrading
 
@@ -240,8 +226,12 @@ See [CHANGELOG.md](CHANGELOG.md) for the switch.
   `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
 - **Copy protects your project folders, not your secrets.** Agents read what your terminal reads:
   `~/.aws`, `~/.ssh`, git credentials, a `.env`.
+- **On Linux, a copy made as an overlay has no Discard or Update yet.** Apply works.
 - **Docker can write your folder from Copy and Sandbox.** That change skips Review and Apply. Use
   Direct for Docker work.
+- **Forbid and Ask guard against mistakes, not a determined agent.** They read the command the
+  agent writes. An interpreter with inline code, a shell reading a file, or an option that names a
+  command can run what a rule names. See [SECURITY.md](SECURITY.md#what-is-a-security-boundary).
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
 
@@ -256,11 +246,15 @@ The running service describes its own API, without the token or the internet:
   Generate a client from it in any language.
 - `http://127.0.0.1:8787/docs/llms.txt`: one short page for coding agents.
 
+How AgentBus is built, and what every change is checked against:
+[DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md).
+
 Running agents on more than one machine is described at `/api/v0/runner/openapi.json`. Third-party
 code in the binary is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md), the [ROADMAP.md](ROADMAP.md), and
-[SECURITY.md](SECURITY.md) for reporting a vulnerability.
+To contribute, read [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md) first, then
+[CONTRIBUTING.md](CONTRIBUTING.md) and the [ROADMAP.md](ROADMAP.md). See [SECURITY.md](SECURITY.md)
+for reporting a vulnerability.
 
 ## License
 

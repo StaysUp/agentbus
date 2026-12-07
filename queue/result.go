@@ -61,7 +61,8 @@ type Result struct {
 	// Updates, for a turn in a copy: each update its agent made while it
 	// ran (queue/turnupdate.go), oldest first, as an update job's Update
 	// says it. Control records each as a workspace.updated before the
-	// turn's changes.
+	// turn's changes, and the job then keeps only each clean one's From
+	// and To, the blob roots a later apply reads (BlobRoots).
 	Updates []UpdateResult `json:"updates,omitempty"`
 	// Snapshot, for a snapshot job: the snapshot it took.
 	Snapshot *SnapshotTaken `json:"snapshot,omitempty"`
