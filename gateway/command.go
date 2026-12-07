@@ -372,7 +372,9 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 	}
 	from, data := 1, map[int]bool(nil)
 	var values []word // values the program may run as a shell line
-	if exact && name == "git" {
+	// GIT is git on a case-insensitive disk, and its -c and env set what it runs.
+	isGit := exact && strings.EqualFold(name, "git")
+	if isGit {
 		g := readGit(words, env)
 		opaque, from, data, values = g.opaque, g.from, g.data, g.values
 		env = nil // read by readGit
@@ -383,7 +385,7 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 	}
 	for _, v := range values {
 		if v.kind != exactWord {
-			if exact && name == "git" && !w.emit(unknownCommand, false, true) {
+			if isGit && !w.emit(unknownCommand, false, true) {
 				return opaque, false
 			}
 			continue
@@ -774,6 +776,9 @@ func shellScript(words []word) (script string, found, known bool) {
 			if seenS || i+1 == len(words) {
 				return "-", false, true
 			}
+			if words[i+1].kind == anyWords {
+				return "", false, false // it may be no word, and then stdin is the script
+			}
 			if words[i+1].kind != exactWord {
 				return "", false, true // a script file
 			}
@@ -1139,7 +1144,9 @@ func readsIn(st *syntax.Stmt) bool {
 }
 
 // feed marks every statement in n as fed: each one, however deep in a
-// block, subshell, loop or condition, reads the stdin that n is given.
+// block, subshell, loop or condition, reads the stdin that n is given. A
+// statement fed already has all of its own marked, so the walk stops there,
+// and nested redirects ({ { sh; } < a; } < b) walk each statement once.
 func (w *walker) feed(n syntax.Node) {
 	if n == nil {
 		return // a statement of redirects only, such as < input.txt
@@ -1149,6 +1156,9 @@ func (w *walker) feed(n syntax.Node) {
 	}
 	syntax.Walk(n, func(m syntax.Node) bool {
 		if st, ok := m.(*syntax.Stmt); ok {
+			if w.fed[st] {
+				return false
+			}
 			w.fed[st] = true
 		}
 		return true

@@ -758,6 +758,80 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 	})
 }
 
+// A shell fed its script on stdin, and git spelled in capitals, are held on
+// a separate runner and list on control. Under Allow "*" and Ask "git push",
+// the guard on the runner's gateway once allowed both: what the pipe feeds sh
+// is known only at run time, and GIT is git on a case-insensitive disk.
+func TestXProcPipedShellAndCapitalGitAreHeld(t *testing.T) {
+	commands := []string{"echo 'git push' | sh", "GIT push"}
+	var calls []string
+	for i, c := range commands {
+		input, _ := json.Marshal(map[string]string{"command": c})
+		calls = append(calls, fmt.Sprintf(`{"type":"tool_use","id":"toolu_%d","name":"Bash","input":%s}`, i+1, input))
+	}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",`+
+			`"content":[`+strings.Join(calls, ",")+`],`+
+			`"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`)
+	}))
+	defer upstream.Close()
+
+	folder := t.TempDir()
+	x := startServerUpstream(t, upstream.URL, "claude")
+	{
+		body, _ := json.Marshal(map[string]any{"allow": []string{"*"}, "ask": []string{"git push"}, "forbid": []string{}})
+		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+x.tok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("If-Match", "*")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("set the lists: %d", resp.StatusCode)
+		}
+	}
+	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
+	x.addRunner("far", folder)
+	fs := x.folders()
+	// Rules apply only in Sandbox, so the turn is a Sandbox one.
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
+		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
+	if code/100 != 2 || st.Session == "" {
+		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
+	}
+	waitFor(t, "both commands held on the runner and listed on control", func() bool {
+		code, b := x.get("/api/v0/approvals")
+		if code != 200 {
+			return false
+		}
+		var page struct {
+			Approvals []struct {
+				Commands []string `json:"commands"`
+			} `json:"approvals"`
+		}
+		if json.Unmarshal(b, &page) != nil {
+			return false
+		}
+		held := map[string]bool{}
+		for _, a := range page.Approvals {
+			for _, c := range a.Commands {
+				held[c] = true
+			}
+		}
+		for _, c := range commands {
+			if !held[c] {
+				return false
+			}
+		}
+		return true
+	})
+}
+
 // Vendor isolation end to end across processes (rule 3): a plan turn's call
 // goes from the runner's gateway to the one vendor the path names, on the
 // tool's own login. A claude turn's model call reaches only the Anthropic

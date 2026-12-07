@@ -34,7 +34,11 @@ func TestShellReadingStdinIsNotKnown(t *testing.T) {
 		"echo 'git push' | while read l; do sh; done",
 		"sh < script.txt",
 		"sh 0< script.txt",
+		"bash -- $(true) < script.txt",
+		"bash -- $X < script.txt",
 		"{ sh; } < script.txt",
+		"{ { sh; } < a.txt; } < b.txt",
+		"echo 'git push' | { { cat; } < a.txt; sh; }",
 	} {
 		if dec, rule := classify(forbid, line); dec != Refuse {
 			t.Errorf("forbid git push: classify(%q) = %s %q; want refuse", line, decName[dec], rule)
@@ -69,6 +73,8 @@ func TestPipedButKnownIsUnchanged(t *testing.T) {
 		"sh script.sh < data.txt",
 		"sh -- script.sh < data.txt",
 		`sh scripts/"$name" < data.txt`,
+		`sh -- scripts/"$name" < data.txt`,
+		"sh -- *.sh < data.txt",
 		"cat < input.txt",
 		"< input.txt",
 		"< input.txt; echo hi",
