@@ -178,7 +178,9 @@ type walker struct {
 	// that the parser cannot read.
 	unparsed func()
 	stopped  bool
-	count    int // commands emitted so far
+	// fed are the statements whose stdin a pipe or a redirect gives them.
+	fed   map[*syntax.Stmt]bool
+	count int // commands emitted so far
 }
 
 // emit calls fn with c, a probe when probe is set. It returns false once fn
@@ -220,9 +222,15 @@ func (w *walker) file(f *syntax.File, depth int, probe bool) bool {
 		if w.stopped {
 			return false
 		}
+		if b, ok := n.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
+			w.feed(b.Y)
+		}
 		st, ok := n.(*syntax.Stmt)
 		if !ok {
 			return true
+		}
+		if readsIn(st) {
+			w.feed(st.Cmd)
 		}
 		call, ok := st.Cmd.(*syntax.CallExpr)
 		if !ok {
@@ -309,7 +317,7 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 	// default waived) only when a script contributed a command that governs —
 	// never for a plain command.
 	before := w.count
-	scripts, known := innerScripts(st, words)
+	scripts, known := innerScripts(st, words, st != nil && w.fed[st])
 	if !known && !w.emit(unknownCommand, false, probe) {
 		return false
 	}
@@ -622,7 +630,7 @@ const maxPrefixes = 256
 // a shell's here-document or here-string, or eval's arguments. Empty for a
 // plain command, or a shell with no script to read. known is false when a
 // script, or a word that says where it is, is known only at run time.
-func innerScripts(st *syntax.Stmt, words []word) (scripts []string, known bool) {
+func innerScripts(st *syntax.Stmt, words []word, piped bool) (scripts []string, known bool) {
 	name, _ := words[0].base()
 	switch {
 	case isShell(name):
@@ -654,6 +662,12 @@ func innerScripts(st *syntax.Stmt, words []word) (scripts []string, known bool) 
 				return nil, false
 			}
 			scripts = append(scripts, s)
+		}
+		// No -c script, no script file, no here-document: the shell reads
+		// its script from stdin. Fed by a pipe or a redirect, that script is
+		// known only at run time.
+		if len(scripts) == 0 && (script == "" || script == "-") && (piped || readsIn(st)) {
+			return nil, false
 		}
 	case name == "eval":
 		var parts []string
@@ -1087,4 +1101,29 @@ func ruleShape(s string) bool {
 		return false
 	}
 	return !strings.ContainsAny(s, ",()*?[]{}") && !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
+}
+
+// readsIn says whether st takes its stdin from a redirect: a file, a
+// descriptor or a process substitution.
+func readsIn(st *syntax.Stmt) bool {
+	for _, rd := range st.Redirs {
+		if (rd.N == nil || rd.N.Value == "0") && (rd.Op == syntax.RdrIn || rd.Op == syntax.DplIn || rd.Op == syntax.RdrInOut) {
+			return true
+		}
+	}
+	return false
+}
+
+// feed marks every statement in n as fed: each one, however deep in a
+// block, subshell, loop or condition, reads the stdin that n is given.
+func (w *walker) feed(n syntax.Node) {
+	if w.fed == nil {
+		w.fed = map[*syntax.Stmt]bool{}
+	}
+	syntax.Walk(n, func(m syntax.Node) bool {
+		if st, ok := m.(*syntax.Stmt); ok {
+			w.fed[st] = true
+		}
+		return true
+	})
 }
