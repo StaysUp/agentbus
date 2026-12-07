@@ -183,8 +183,16 @@ const (
 // retired. A runner of 10 reports no default, so its machine would run no
 // delegated turn, and one of 11 under a control of 10 would be refused for
 // keys that control does not know; each is refused, and control keeps the
-// refusal on its row.
-const ProtocolVersion = 11
+// refusal on its row. 12: a clis row may say login ineligible (the vendor
+// refuses the account logged in there), and carry the plan usage its status
+// command printed (plan), which control records as plan.usage of the
+// runner (recordPlans); each folder row names when a job last used the
+// folder (used) and whether it is missing (missing), and a folder unused
+// for 30 days is left out (folders.List). A runner of 11 says nothing of
+// these and would list every folder it ever held, and one of 12 under a
+// control of 11 would be refused for the keys it does not know; each is
+// refused, and control keeps the refusal on its row.
+const ProtocolVersion = 12
 
 // Config is what the server needs.
 type Config struct {
@@ -644,6 +652,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			Generation: got.Runner.Generation})
 		return
 	}
+	s.recordPlans(rn, b.Capabilities)
 	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Generation: got.Runner.Generation,
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 }
@@ -677,7 +686,7 @@ func (s *Server) settingsNow() (settings.RunnerSettings, error) {
 	}
 	return settings.RunnerSettings{Permissions: got.Policy, PermissionsVersion: got.PolicyVersion,
 		Instructions: got.Instructions, InstructionsVersion: got.InstructionsVersion, SettingsVersion: got.Revision,
-		Budget: settings.BudgetOf(st)()}, nil
+		Budget: got.HistoryBudget}, nil
 }
 
 // turnRules are the settings attempt a of runnerID's turn runs under, taken
@@ -1034,7 +1043,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 			if s.cfg.Agents != nil {
 				st.AgentNames = map[string]string{}
 				for _, ag := range s.cfg.Agents.List() {
-					st.AgentNames[ag.ID] = ag.Name
+					st.AgentNames[string(ag.ID)] = ag.Name
 				}
 			}
 		}

@@ -87,7 +87,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+			t.Setenv("ABTEST_FAKE_AGENT", "1")
 			t.Setenv("CODEX_HOME", t.TempDir())
 			t.Setenv("ANTHROPIC_BASE_URL", "")
 			t.Setenv("OPENAI_BASE_URL", "")
@@ -110,9 +110,9 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 				t.Fatalf("agent: %d %v", code, ag)
 			}
 			report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
-			t.Setenv("AGENTBUS_FAKE_OUT", report)
-			t.Setenv("AGENTBUS_FAKE_WAIT", release)
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_OUT", report)
+			t.Setenv("ABTEST_FAKE_WAIT", release)
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
 			code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 			if code != http.StatusAccepted {
 				t.Fatalf("turn: %d %s", code, raw)

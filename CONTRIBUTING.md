@@ -115,9 +115,9 @@ Two extension points have their own package docs, and they are the place to star
 
 ## Pick a task
 
-Open a pull request only for an issue marked `open to contributors`. Issues also marked
-`good first issue` are small and self-contained, with a starting point in the code. Pick one, say
-on the issue that you are taking it, and open a pull request when it is ready.
+Open an issue for what you found, then a pull request that fixes it. Issues marked
+`good first issue` are small and self-contained, with a starting point in the code. Say on the
+issue that you are taking it, so two people don't fix the same thing.
 
 ## Before we look at a pull request
 

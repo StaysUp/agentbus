@@ -71,6 +71,8 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 		Method, Fallback           string
 		Since                      *time.Time `json:"since"`
 		ReportedAt                 *time.Time `json:"reported_at"`
+		Used                       *time.Time `json:"used"`
+		Missing                    bool       `json:"missing"`
 	}
 	var got row
 	waitFor(t, "the machine's report lists the folder", func() bool {
@@ -87,7 +89,7 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 		}
 		return false
 	})
-	if got.Machine != machine || got.Name != filepath.Base(folder) || got.Since == nil || got.Reason != "" {
+	if got.Machine != machine || got.Name != filepath.Base(folder) || got.Since == nil || got.Reason != "" || got.Used == nil || got.Missing {
 		t.Fatalf("the folder's row: %+v", got)
 	}
 	// How a copy of it is made is the machine's own answer (3.1b): a
@@ -101,6 +103,30 @@ func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
 	far, ok := x.runnerNamed("far")
 	if !ok || far.Copies == nil || far.Copies.Overlay == (far.Copies.OverlayWhy != "") || (runtime.GOOS != "linux" && far.Copies.Overlay) {
 		t.Fatalf("the machine's copies: %+v", far.Copies)
+	}
+
+	// A folder no longer there stays a row of the report, as missing, with
+	// no method: its machine looks at each folder at each report
+	// (folders.Tidy), and a screen says folder missing.
+	if err := os.RemoveAll(folder); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the machine's report says the folder is missing", func() bool {
+		code, b := x.get("/api/v0/folders")
+		var list struct{ Folders []row }
+		if code != 200 || json.Unmarshal(b, &list) != nil {
+			return false
+		}
+		for _, f := range list.Folders {
+			if f.Ref == c.FolderRef {
+				got = f
+				return f.Missing
+			}
+		}
+		return false
+	})
+	if got.Method != "" || got.Fallback != "" || got.Used == nil {
+		t.Fatalf("the missing folder's row: %+v", got)
 	}
 
 	// A workspace typed by path: 202 with the check, made once it registers.

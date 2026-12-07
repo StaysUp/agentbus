@@ -76,8 +76,8 @@ func TestRunnerKeepsTurnThroughAShortGap(t *testing.T) {
 	mark := filepath.Join(t.TempDir(), "stopped")
 	ran := filepath.Join(t.TempDir(), "ran")
 	release := filepath.Join(t.TempDir(), "go")
-	x.setAgentEnv("AGENTBUS_FAKE_WAIT="+release,
-		"AGENTBUS_FAKE_TERM_MARK="+mark, "AGENTBUS_FAKE_MARK="+ran, "AGENTBUS_FAKE_STDOUT=done")
+	x.setAgentEnv("ABTEST_FAKE_WAIT="+release,
+		"ABTEST_FAKE_TERM_MARK="+mark, "ABTEST_FAKE_MARK="+ran, "ABTEST_FAKE_STDOUT=done")
 	// The runner reaches control only through the proxy.
 	x.addRunnerVia(p.url(), "far", folder)
 	fs := x.folders()

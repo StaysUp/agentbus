@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 )
 
 // A turn's state.
@@ -30,12 +31,12 @@ type TurnList struct {
 // Turn is one turn: what its turn.started says, and what the events carrying
 // its id add up to.
 type Turn struct {
-	ID      string `json:"id"`
-	Session string `json:"session"`
-	Number  int    `json:"number,omitempty" doc:"The turn's place in its session, counted from 1 in the order the turns started: turn 3 is the session's third. Absent until the turn starts."`
-	Harness string `json:"agent" doc:"From the turn's turn.started. Empty for a turn no run started."`
-	AgentID string `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Turns of one session may name different agents. Absent for a turn started by harness name alone, or no run started."`
-	Folder  string `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
+	ID      string      `json:"id"`
+	Session string      `json:"session"`
+	Number  int         `json:"number,omitempty" doc:"The turn's place in its session, counted from 1 in the order the turns started: turn 3 is the session's third. Absent until the turn starts."`
+	Harness string      `json:"agent" doc:"From the turn's turn.started. Empty for a turn no run started."`
+	AgentID ids.AgentID `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Since 0.6.14 every turn of a session on an agent names the session's agent; turns of an older session may name different agents. Absent for a turn started by harness name alone, or no run started."`
+	Folder  string      `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
 	// Model and ModelCalls are facts a list carries about a turn's calls. The
 	// last call is the turn's model.requested with the highest seq; its reply
 	// is the model.responded of the same exchange. The whole prompt and reply
@@ -70,6 +71,8 @@ type Turn struct {
 	// IdempotencyKey is the key the turn was started with, so a client that
 	// lost the reply to POST /api/v0/turns can still find its turn.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"The idempotency_key POST /api/v0/turns was sent with, from the turn's turn.started."`
+	// Message is the id of the message the turn carries (event.Event.Message).
+	Message ids.MessageID `json:"message,omitempty" doc:"The id of the message this turn carries (m_ and 16 hex digits): the person's message, an agent's ask, or a delivered result. A retry keeps the id of the message it repeats. An answer delivered to the asker names it in origin.reply_to. Absent for a turn asked for before 0.6.14."`
 	// Usage, CostUSD and CostComplete follow Session's rules, over the
 	// turn's own model.responded events.
 	Usage        *event.Usage `json:"usage" doc:"Sums the turn's replies that carried usage. Null when none did: unknown, never zero."`
@@ -141,7 +144,7 @@ func turnsSQL(where string) string {
 		)
 		SELECT s.seq, s.session, s.turn, s.time,
 			COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
-			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''),
+			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
 			COALESCE(json_extract(s.data, '$.origin'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
 			COALESCE(json_extract(r.data, '$.status'), 0), COALESCE(json_extract(r.data, '$.error'), ''),
@@ -248,7 +251,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var origin string
 		var replyStatus int64
 		var replyErr string
-		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &origin,
+		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
 			&t.ModelCalls, &t.Model, &replyStatus, &replyErr, &t.Number); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)

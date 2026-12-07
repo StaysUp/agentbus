@@ -124,7 +124,7 @@ func turnStarted(t *testing.T, st *store.Store, session, turn string) startedTur
 // fresh request for prompt, and returns the turn id.
 func nextTurn(t *testing.T, svc *service, tok, session, prompt string) string {
 	t.Helper()
-	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody(prompt))
+	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody(prompt))
 	code, out, raw := postMessage(t, svc, tok, session, map[string]any{"prompt": prompt})
 	if code != http.StatusAccepted {
 		t.Fatalf("%q: %d %s", prompt, code, raw)
@@ -222,13 +222,13 @@ func killedInToolLoop(t *testing.T, restart bool) {
 	svc := runServiceWith(t, home, nil, 0, url, false)
 	tok := readToken(t, home)
 
-	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 	// Turn 2 asks for a tool, then its agent waits, as while the tool runs.
 	v.set("tool")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-	t.Setenv("AGENTBUS_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
+	t.Setenv("ABTEST_FAKE_STDOUT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
 	t2 := nextTurn(t, svc, tok, id, "run the tests")
 	respondedIn(t, svc.store, id, t2)
 	if restart {
@@ -241,7 +241,7 @@ func killedInToolLoop(t *testing.T, restart bool) {
 		}
 	}
 	waitClosedN(t, svc, id, 2)
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", "")
 
 	v.set("ok")
 	t3 := nextTurn(t, svc, tok, id, "what happened?")
@@ -266,17 +266,17 @@ func TestRecoverAfterFailedLastCall(t *testing.T) {
 			home := t.TempDir()
 			svc := runServiceWith(t, home, nil, 0, url, false)
 			tok := readToken(t, home)
-			t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 			id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 			v.set(status)
-			t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+			t.Setenv("ABTEST_FAKE_STDOUT", "")
+			t.Setenv("ABTEST_FAKE_EXIT", "1")
 			t2 := nextTurn(t, svc, tok, id, "do it")
 			waitClosedN(t, svc, id, 2)
 
 			v.set("ok")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
 			t3 := nextTurn(t, svc, tok, id, "what happened?")
 			waitClosedN(t, svc, id, 3)
 			m3 := checkRecovered(t, v, svc, id, t2, t3,
@@ -296,9 +296,9 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, url, false)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_BODY", "")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+	t.Setenv("ABTEST_FAKE_BODY", "")
+	t.Setenv("ABTEST_FAKE_STDOUT", "")
+	t.Setenv("ABTEST_FAKE_EXIT", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "fix the parser"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -306,7 +306,7 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 	id, t1 := out["session"].(string), out["turn"].(string)
 	waitClosedN(t, svc, id, 1)
 
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	t2 := nextTurn(t, svc, tok, id, "what happened?")
 	waitClosedN(t, svc, id, 2)
 	ts := turnStarted(t, svc.store, id, t2)
@@ -341,17 +341,17 @@ func TestRecoverAfterIncompleteStream(t *testing.T) {
 			home := t.TempDir()
 			svc := runServiceWith(t, home, nil, 0, url, false)
 			tok := readToken(t, home)
-			t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 			id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 			v.set(mode)
-			t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+			t.Setenv("ABTEST_FAKE_STDOUT", "")
+			t.Setenv("ABTEST_FAKE_EXIT", "1")
 			t2 := nextTurn(t, svc, tok, id, "do it")
 			waitClosedN(t, svc, id, 2)
 
 			v.set("ok")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
 			t3 := nextTurn(t, svc, tok, id, "what happened?")
 			waitClosedN(t, svc, id, 3)
 			m3 := checkRecovered(t, v, svc, id, t2, t3,

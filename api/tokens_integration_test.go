@@ -25,7 +25,7 @@ import (
 func childEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
-	script := `n=0; while [ -e "$D/env-$n" ]; do n=$((n+1)); done; env > "$D/env-$n.tmp"; mv "$D/env-$n.tmp" "$D/env-$n"; ` +
+	script := `n=0; while [ -e "$D/env-$n" ]; do n=$((n+1)); done; ` + copyTools("tools-$n") + `env > "$D/env-$n.tmp"; mv "$D/env-$n.tmp" "$D/env-$n"; ` +
 		holdUntil(`$D/release`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		// The service's own environment, as the real Wire passes it, with
@@ -72,7 +72,72 @@ func childVars(t *testing.T, dir string, n int) map[string]string {
 		k, v, _ := strings.Cut(kv, "=")
 		vars[k] = v
 	}
+	noTurnVars(t, vars)
 	return vars
+}
+
+// noTurnVars fails when a turn's environment holds a variable AgentBus gave a
+// turn before 0.6.12 but its key (harness.ToolsKeyEnv, which every agent's
+// CLI gets): an agent reaches AgentBus through tools only.
+func noTurnVars(t *testing.T, vars map[string]string) {
+	t.Helper()
+	for _, k := range []string{"AGENTBUS_URL", "AGENTBUS_ASKED_BY_SESSION", "AGENTBUS_ASKED_BY_TURN"} {
+		if _, ok := vars[k]; ok {
+			t.Errorf("the turn's environment holds %s", k)
+		}
+	}
+	if strings.Contains(vars["PATH"], "agentbus") {
+		t.Errorf("the turn's PATH holds a folder of AgentBus's: %s", vars["PATH"])
+	}
+}
+
+// copyTools is shell that writes a claude turn's --mcp-config, the turn's own
+// tool server config, to $D/<name> with ${AGENTBUS_TOKEN} filled in from its
+// environment, as Claude Code fills it: a fake agent's record of how it
+// reaches AgentBus.
+func copyTools(name string) string {
+	return `q_=; for a_ do [ "$q_" = --mcp-config ] && printf '%s' "$a_" | sed "s/\${AGENTBUS_TOKEN}/$AGENTBUS_TOKEN/" > "$D/` + name + `"; q_=$a_; done; `
+}
+
+// toolsOf waits for the tool server config a fake agent copied to path and
+// returns its token and the tool server's address.
+func toolsOf(t *testing.T, path string) (tok, url string) {
+	t.Helper()
+	// The fake agent writes this config before it renames its environment
+	// file into place, and every caller waits for that file first.
+	var b []byte
+	testwait.Until(t, "the tool server config at "+path, func() bool {
+		var err error
+		b, err = os.ReadFile(path)
+		return err == nil
+	})
+	var cfg struct {
+		MCPServers map[string]struct {
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatalf("the tool server config: %v", err)
+	}
+	// One server, under the turn's own name (harness.NewToolsName).
+	for name, s := range cfg.MCPServers {
+		if len(cfg.MCPServers) != 1 || !strings.HasPrefix(name, "agentbus_") || len(name) != len("agentbus_")+8 {
+			t.Fatalf("the tool server config names %v", cfg.MCPServers)
+		}
+		return strings.TrimPrefix(s.Headers["Authorization"], "Bearer "), s.URL
+	}
+	t.Fatalf("no tool server in the config at %s", path)
+	return "", ""
+}
+
+// childToken waits for the n-th child's tool server config and returns its
+// token.
+func childToken(t *testing.T, dir string, n int) string {
+	t.Helper()
+	childVars(t, dir, n)
+	tok, _ := toolsOf(t, filepath.Join(dir, "tools-"+string(rune('0'+n))))
+	return tok
 }
 
 func startTurn(t *testing.T, e *env, body string) Started {
@@ -135,9 +200,9 @@ func TestTurnToken(t *testing.T) {
 	sess := e.newSession(t, folder, true)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"the first needle"}`)
 	vars := childVars(t, dir, 0)
-	tok := vars["AGENTBUS_TOKEN"]
-	if vars["AGENTBUS_URL"] != e.srv.URL || !strings.HasPrefix(tok, "abt_") || len(tok) != len("abt_")+64 {
-		t.Fatalf("child AGENTBUS_URL %q, AGENTBUS_TOKEN of %d bytes", vars["AGENTBUS_URL"], len(tok))
+	tok, url := toolsOf(t, filepath.Join(dir, "tools-0"))
+	if url != e.srv.URL+"/api/v0/mcp" || !strings.HasPrefix(tok, "abt_") || len(tok) != len("abt_")+64 {
+		t.Fatalf("the tool server %q, a token of %d bytes", url, len(tok))
 	}
 	if vars["ANTHROPIC_BASE_URL"] != e.srv.URL+"/s/"+s.Session+"/t/"+s.Turn {
 		t.Errorf("child ANTHROPIC_BASE_URL %q", vars["ANTHROPIC_BASE_URL"])
@@ -260,7 +325,7 @@ func TestTurnToken(t *testing.T) {
 	os.Remove(filepath.Join(dir, "release"))
 	sess2 := e.newSession(t, folder, true)
 	s2 := startTurn(t, e, `{"session":"`+sess2+`","agent":"claude","prompt":"second"}`)
-	tok2 := childVars(t, dir, 1)["AGENTBUS_TOKEN"]
+	tok2 := childToken(t, dir, 1)
 	if tok2 == "" || tok2 == tok {
 		t.Fatal("the second turn did not get a new token")
 	}
@@ -283,14 +348,14 @@ func TestTurnTokenRevokedAtProcessExitNotPipeClose(t *testing.T) {
 	// The child leaves a process behind that holds its output open until
 	// the test lets it go, and the run waits for the output as long as it
 	// takes: nothing but the process's exit can end the token.
-	script := `(` + holdUntil(`$D/release`) + `) & env > "$D/env-0.tmp"; mv "$D/env-0.tmp" "$D/env-0"; exit 0`
+	script := `(` + holdUntil(`$D/release`) + `) & ` + copyTools("tools-0") + `env > "$D/env-0.tmp"; mv "$D/env-0.tmp" "$D/env-0"; exit 0`
 	e := stackEnv(t, stack{outputGrace: time.Hour, wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	}})
 	releaseAllAtEnd(t, dir)
 	sess := e.newSession(t, t.TempDir(), true)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"x"}`)
-	tok := childVars(t, dir, 0)["AGENTBUS_TOKEN"]
+	tok := childToken(t, dir, 0)
 	testwait.Until(t, "the token to end with the child's exit", func() bool {
 		code, _ := as(t, e, tok, "GET", "/api/v0/sessions/"+s.Session+"/events", "")
 		return code == http.StatusUnauthorized

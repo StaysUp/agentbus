@@ -34,11 +34,11 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			if err := os.WriteFile(wait, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("AGENTBUS_FAKE_AGENT", "1")
-			t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
-			t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultA)
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
-			t.Setenv("AGENTBUS_FAKE_WAIT", wait)
+			t.Setenv("ABTEST_FAKE_AGENT", "1")
+			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+			t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_WAIT", wait)
 			t.Setenv("AGENTBUS_TEST_UPSTREAM", url)
 			t.Setenv("AGENTBUS_USERNS", "off")
 			t.Setenv("CODEX_HOME", t.TempDir())

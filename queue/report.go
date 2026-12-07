@@ -96,11 +96,42 @@ func checkCLIs(rows []harness.Report) string {
 			return "a clis row's account is 64 hex digits, on a row whose login is yes"
 		}
 		if h.Installed != h.Login.Known() || (!h.Installed && h.Version != "") {
-			return "an installed clis row has login yes, no or unknown; one not installed has no login and no version"
+			return "an installed clis row has login yes, no, ineligible or unknown; one not installed has no login and no version"
 		}
-		if reg, ok := harness.Get(h.Name); ok && len(reg.Info().StatusArgs) == 0 && h.Installed && h.Login != harness.LoginUnknown {
+		reg, ok := harness.Get(h.Name)
+		if ok && len(reg.Info().StatusArgs) == 0 && h.Installed && h.Login != harness.LoginUnknown {
 			return "a clis row of a harness with no status command (" + h.Name + ") has login unknown"
 		}
+		// Only a status command read by its entry tells ineligible apart,
+		// and prints plan usage (harness.Info.ReadStatus).
+		reads := ok && reg.Info().ReadStatus != nil
+		if h.Login == harness.LoginIneligible && !reads {
+			return "a clis row has login ineligible only for a harness whose status command says so (" + h.Name + " does not)"
+		}
+		if msg := checkPlan(h, reads); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// checkPlan says what is wrong with row h's plan readings, or "": only a row
+// of a harness whose status command prints them (reads), logged in, carries
+// any, at most harness.MaxPlanReadings; each names a window once, is
+// harness.PlanReadingOK, and says when the runner read it.
+func checkPlan(h harness.Report, reads bool) string {
+	if len(h.Plan) == 0 {
+		return ""
+	}
+	if !reads || h.Login != harness.LoginYes || len(h.Plan) > harness.MaxPlanReadings {
+		return "a clis row carries plan readings (at most 16) only when its login is yes and its harness's status command prints them"
+	}
+	seen := map[string]bool{}
+	for _, p := range h.Plan {
+		if !harness.PlanReadingOK(p) || seen[p.Window] || p.ReadAt.IsZero() {
+			return "each plan reading names its window once (A-Z, a-z, 0-9, _, . or -, at most 64), used_percent 0 to 1000, window_minutes 0 to a year, and read_at"
+		}
+		seen[p.Window] = true
 	}
 	return ""
 }

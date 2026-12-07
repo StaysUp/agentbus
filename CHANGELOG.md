@@ -5,6 +5,83 @@ All notable changes to AgentBus. Full notes for each release are on the
 
 ## Unreleased
 
+### Added
+- **Antigravity's login is checked.** Each runner runs `agy usage` on its own probe schedule and
+  reports agy as logged in, not logged in, or logged in with an account Google says is not
+  eligible. A plan turn on a machine with an ineligible account ends failed and says so. The quota
+  `agy usage` prints shows in the plan usage. Runners and control must run the same release
+  (runner protocol 12).
+- **The policy and instructions answers carry `Settings-Version`.** Every GET, PUT and PATCH of
+  `/api/v0/settings/permissions` and `/api/v0/settings/instructions` sends the settings version its
+  value belongs to, read with the value in one transaction. A client orders two answers by it; the
+  ETag only says whether they differ. A write that changes nothing answers the current one.
+- **Every message has an id, and an answer names the ask it replies to.** Control gives each turn's
+  message an id (`m_…`) when the turn is asked for. `POST /api/v0/turns`, `ask_agent` and
+  `review_turn` return it as `message`, and every event of the turn carries it. A retry keeps the id
+  of the message it repeats. A result AgentBus delivers to the asker names the ask in
+  `origin.reply_to`.
+- **A turn's token names the agent it runs as.** An agent's apply, discard, update or close records
+  that agent in `by.agent`.
+
+## 0.6.12 (2026-12-07)
+
+### Security
+- **SECURITY.md says what the security boundary is: the wall and Apply,** in Copy and Sandbox. The
+  wall is early work and still being hardened. Forbid and Ask guard against mistakes and are not a
+  security boundary: a program that runs other code can get past them. Getting a command past Forbid
+  or Ask is welcome as a public issue or PR. The README and the API docs say the same.
+- **"Always" allows exactly what was approved.** It never adds or removes a wildcard, and a tool
+  approval records `tool:<name>`. A named allow now wins over a wildcard ask; Forbid still wins over
+  everything, at the tool and the tool-method level.
+- **The gateway refuses a request whose body it cannot read,** with fixed wording, instead of
+  forwarding it.
+- **Apply and snapshots leave out `.git` in every spelling the disk reads as `.git`:** case folded,
+  and the characters HFS+ ignores skipped.
+- **A turn inherits no `AGENTBUS_` variable from the runner's own environment.** Before, only a
+  fixed list was dropped, so another `AGENTBUS_` variable set where the service started reached the
+  agent. Shell commands already dropped them all.
+
+### Added
+- **Tools only.** Every harness gets the AgentBus tool server (`call_api` beside `ask_agent`,
+  `review_turn` and `run_command`) through the harness registry, and no agent shell gets
+  `agentbus-api` or an `AGENTBUS_*` variable. Antigravity reads it from a per-turn
+  `.agents/mcp_config.json` in an `--add-dir` folder outside your files (0600, removed when the turn
+  ends). A held `call_api` write is approved as `tool:call_api:<METHOD>`. A turn gets the tool
+  server unless its policy forbids every tool (`tool:*`).
+
+
+### Changed
+- **AgentBus picks how a copy is made; the isolation setting is gone.** On macOS a copy is one
+  clone of the folder. On Linux it is an overlay where the machine can mount one, else reflinks on
+  xfs or btrfs, else a plain copy. This is what "auto" did. On its first start, control removes a
+  stored isolation value from your settings and changes nothing else. An older permissions file or
+  client that still sends `isolation` is read with it left out. On Linux an overlay copy has no
+  Discard or Update yet, so a Linux machine that used `isolation = "copy"` for them loses them for
+  now.
+- **The git worktree method is retired.** A workspace an older version made as a worktree keeps its
+  changes: you can still apply them and close it. A new turn in it, a copy made from it, a Discard
+  and an Update are refused, with words that say so. Start a new session for further work.
+
+- **A watch tick follows the live set (#219).** It reads the record once per team and routes each
+  turn end only to the ons that watch its session. A done-on that has reported and holds nothing is
+  not read again until its session gets new work. Delivery stays exactly once for `done`, `every`
+  and `none`.
+
+### Fixed
+- **Apply keeps your edit after a turn takes in your folder (#211).** A turn's update_files is
+  recorded when the turn ends. An apply made while that turn ran could then write an earlier turn's
+  file again over your later edit. Now a workspace is not applied or previewed while one of its
+  turns has called update_files and not ended: the answer is 409, and one apply once the turn ends
+  carries its work and the earlier turns'. update_files answers 409 while an apply of the workspace
+  runs, and the agent calls it again once it ends.
+- **A turn's update_files changesets are kept while its workspace is open (#248).** They were
+  removed an hour after the turn, and every Preview and Apply of the workspace failed then. A turn
+  from 0.6.10 or 0.6.11 gets them back from the record at start, if they are still in the store.
+- **A refused command no longer changes how the rest of the turn is replayed (#247).** After a
+  guard refusal, the gateway now changes only the refused call and its output in each later
+  request. Before, it sorted every key of the request, so replay took the rest of the turn for
+  another thread and dropped the earlier turns' history from it.
+
 ## 0.6.11 (2026-12-04)
 
 ### Upgrading: log in to your tools

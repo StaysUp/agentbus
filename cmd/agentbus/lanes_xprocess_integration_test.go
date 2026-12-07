@@ -27,13 +27,13 @@ func TestXProcPersonsTurnsStartAtOnce(t *testing.T) {
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	release := filepath.Join(t.TempDir(), "release")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
-	x.setAgentEnv("AGENTBUS_FAKE_WAIT="+release, `AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"lanes-test","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_WAIT="+release, `ABTEST_FAKE_STDOUT={"type":"result","session_id":"lanes-test","result":"done"}`)
 	runnerHome := t.TempDir()
 	signInRunner(t, x.base, x.tok, runnerHome, "far")
 	fakeDir := fakeAgentDir(t)
 	runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
 		"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
+		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	runnerEnv = append(runnerEnv, x.agentEnv...)
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-capacity", "1", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)

@@ -64,7 +64,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 	// and a status command that says logged in and names an account), and
 	// the vendor its own-login calls go to.
 	x.setAgentEnv("AGENTBUS_TEST_UPSTREAM="+vendor.URL, "CLAUDE_CODE_OAUTH_TOKEN="+ownToken,
-		"AGENTBUS_FAKE_AUTH_EXIT=0", `AGENTBUS_FAKE_BODIES={"*":[`+strconv.Quote(quotaBody)+`,`+strconv.Quote(reqBody)+`]}`)
+		"ABTEST_FAKE_AUTH_EXIT=0", `ABTEST_FAKE_BODIES={"*":[`+strconv.Quote(quotaBody)+`,`+strconv.Quote(reqBody)+`]}`)
 	x.addRunner("r", folder)
 	fs := x.folders()
 	// A plan reading is keyed by the account the runner's latest probe read:
@@ -237,8 +237,8 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "walls.jsonl")
 	report := filepath.Join(t.TempDir(), "report.json")
 	machine, runnerData := spawnWallRunner(t, x, "walled", folder, true, log, "AGENTBUS_TEST_UPSTREAM="+vendor.URL,
-		"AGENTBUS_FAKE_CALL=1", `AGENTBUS_FAKE_BODY={"model":"claude-haiku-5-5","messages":[{"role":"user","content":"hi"}]}`,
-		"AGENTBUS_FAKE_OUT="+report, "CLAUDE_CONFIG_DIR=")
+		"ABTEST_FAKE_CALL=1", `ABTEST_FAKE_BODY={"model":"claude-haiku-5-5","messages":[{"role":"user","content":"hi"}]}`,
+		"ABTEST_FAKE_OUT="+report, "CLAUDE_CONFIG_DIR=")
 	if d, err := filepath.EvalSymlinks(runnerData); err == nil {
 		runnerData = d
 	}

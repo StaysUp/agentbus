@@ -79,7 +79,8 @@ func (e *Engine) settingsFor(t turn) (settings.Snapshot, error) {
 
 func (e *Engine) settingsNow() (settings.Snapshot, error) {
 	if e.cfg.Settings == nil {
-		return settings.Snapshot{Policy: settings.DefaultPolicy(), Instructions: settings.DefaultInstructions}, nil
+		return settings.Snapshot{Policy: settings.DefaultPolicy(), Instructions: settings.DefaultInstructions,
+			HistoryBudget: settings.DefaultHistoryBudget}, nil
 	}
 	s, err := settings.Read(e.cfg.Settings)
 	if err != nil {

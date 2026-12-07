@@ -17,6 +17,16 @@
 // merges with the file under a lock beside it, so neither loses the other's
 // folders.
 //
+// Folders tidy themselves (his call, 2026-12-07): the person manages work,
+// never machinery, so there is no route to remove one. Every job that names
+// a folder stamps its use (Use). At each report the runner checks each folder
+// (Tidy): one no longer there is marked missing, and leaves the file once it
+// has been missing for MissingFor, so a disk unplugged for a weekend keeps
+// its folders. List leaves out a folder not used for IdleAfter, but it stays
+// in the file, since the file is also the wall's list of the person's
+// folders (Paths). Only a missing folder ever leaves the file; registered
+// again, it gets the same reference, which is its path's hash.
+//
 // It imports nothing of the module. Control packages never import it
 // (cmd/agentbus/layers_test.go), and control, in agentbus up as in agentbus
 // server, never opens the file: it knows a machine's folders from that
@@ -30,6 +40,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -118,9 +129,17 @@ func (r *Registry) Add(path string) (string, error) {
 	return r.Register(path)
 }
 
+// MissingFor is how long a folder is missing before it leaves the file, and
+// IdleAfter how long a folder goes unused before List leaves it out.
+const (
+	MissingFor = 7 * 24 * time.Hour
+	IdleAfter  = 30 * 24 * time.Hour
+)
+
 // Registry is the folders of one machine. It is safe for concurrent use.
 type Registry struct {
 	path string
+	now  func() time.Time // SetClock
 
 	mu      sync.Mutex
 	machine string
@@ -137,8 +156,12 @@ type stamp struct {
 
 type entry struct {
 	Path string `json:"path"`
-	// Used: when it was last registered, so the newest are reported first.
+	// Used: when a job last named it, or it was last registered, at most
+	// once a minute: the newest are reported first, and one unused for
+	// IdleAfter is not reported.
 	Used time.Time `json:"used"`
+	// Missing: since when the folder has not been there, as Tidy found.
+	Missing *time.Time `json:"missing,omitempty"`
 }
 
 type file struct {
@@ -151,7 +174,7 @@ type file struct {
 
 // Open reads the registry at path, or makes one with a new machine id.
 func Open(path string) (*Registry, error) {
-	r := &Registry{path: path, folders: map[string]entry{}}
+	r := &Registry{path: path, now: time.Now, folders: map[string]entry{}}
 	b, err := os.ReadFile(path)
 	switch {
 	case err == nil:
@@ -180,7 +203,7 @@ func Open(path string) (*Registry, error) {
 		return nil, err
 	}
 	r.machine = "con_" + hex.EncodeToString(raw[:])
-	if err := r.save(); err != nil {
+	if err := r.update(func(map[string]entry) {}); err != nil {
 		return nil, err
 	}
 	return r, nil
@@ -188,6 +211,15 @@ func Open(path string) (*Registry, error) {
 
 // Machine is this machine's id.
 func (r *Registry) Machine() string { return r.machine }
+
+// SetClock sets the clock the registry stamps uses and judges missing and
+// idle folders by: tests move it (AGENTBUS_TEST_CLOCK_SKEW_MS across
+// processes). Call it before the registry is shared.
+func (r *Registry) SetClock(now func() time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.now = now
+}
 
 // Ref is the reference of the folder at path. It does not register it.
 func Ref(path string) string {
@@ -207,22 +239,113 @@ func (r *Registry) Register(path string) (string, error) {
 	defer r.mu.Unlock()
 	_ = r.refresh()
 	e, ok := r.folders[ref]
-	now := time.Now().UTC()
+	now := r.now().UTC()
 	// The time is written at most once a minute per folder: a busy session
 	// does not rewrite the file on every turn.
-	if ok && e.Path == path && now.Sub(e.Used) < time.Minute {
+	if ok && e.Path == path && fresh(e.Used, now) {
 		return ref, nil
 	}
-	r.folders[ref] = entry{Path: path, Used: now}
-	if err := r.save(); err != nil {
-		if ok {
-			r.folders[ref] = e
-		} else {
-			delete(r.folders, ref)
+	err := r.update(func(m map[string]entry) {
+		// A folder still missing stays so: only Tidy, which looks, clears it.
+		var missing *time.Time
+		if old, ok := m[ref]; ok && old.Path == path {
+			missing = old.Missing
 		}
+		m[ref] = entry{Path: path, Used: now, Missing: missing}
+	})
+	if err != nil {
 		return "", err
 	}
 	return ref, nil
+}
+
+// fresh says used is less than a minute before now: a stamp that need not
+// be written again.
+func fresh(used, now time.Time) bool {
+	d := now.Sub(used)
+	return d >= 0 && d < time.Minute
+}
+
+// Use stamps each folder a job names as used now, at most once a minute
+// per folder. A reference this machine does not hold is skipped.
+func (r *Registry) Use(refs ...string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	_ = r.refresh()
+	now := r.now().UTC()
+	var stale []string
+	for _, ref := range refs {
+		if e, ok := r.folders[ref]; ok && !fresh(e.Used, now) {
+			stale = append(stale, ref)
+		}
+	}
+	if len(stale) == 0 {
+		return nil
+	}
+	return r.update(func(m map[string]entry) {
+		for _, ref := range stale {
+			if e, ok := m[ref]; ok {
+				e.Used = now
+				m[ref] = e
+			}
+		}
+	})
+}
+
+// Tidy checks that each folder is still there. One that is not is marked
+// missing from now; one there again is no longer missing; one missing for
+// MissingFor leaves the file, and so the wall's list (Paths), as it is no
+// longer there to protect. A folder that cannot be read is not missing: only
+// a path that is not there is. The runner calls it at each report.
+func (r *Registry) Tidy() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.refresh(); err != nil {
+		return err
+	}
+	now := r.now().UTC()
+	gone := make(map[string]bool, len(r.folders))
+	change := false
+	for ref, e := range r.folders {
+		g := notThere(e.Path)
+		gone[ref] = g
+		if g != (e.Missing != nil) || (g && now.Sub(*e.Missing) >= MissingFor) {
+			change = true
+		}
+	}
+	if !change {
+		return nil
+	}
+	return r.update(func(m map[string]entry) {
+		for ref, e := range m {
+			g, looked := gone[ref]
+			switch {
+			case !looked:
+				// Registered by another process since: the next report looks.
+			case !g && e.Missing != nil:
+				e.Missing = nil
+				m[ref] = e
+			case g && e.Missing == nil:
+				t := now
+				e.Missing = &t
+				m[ref] = e
+			case g && now.Sub(*e.Missing) >= MissingFor && notThere(e.Path):
+				// Looked at again under the lock: a folder back by now stays.
+				delete(m, ref)
+			}
+		}
+	})
+}
+
+// notThere says nothing is at path, a part of it is not a folder, or what
+// is there is not a folder (a file put in its place): the folder is
+// missing. Any other failure to look is not proof it is gone.
+func notThere(path string) bool {
+	fi, err := os.Stat(path)
+	if err == nil {
+		return !fi.IsDir()
+	}
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
 // Path is the folder a reference names, when this machine holds it.
@@ -323,22 +446,26 @@ func oldJobID(s string) bool {
 
 // Folder is one folder as the control plane may know it.
 type Folder struct {
-	Ref  string
-	Name string // the last part of its path
+	Ref     string
+	Name    string    // the last part of its path
+	Used    time.Time // when a job last named it (Use), or it was registered
+	Missing bool      // Tidy found it not there
 }
 
-// List is the folders, newest registered first, at most max. Session
-// copies are left out (CopiesIn).
+// List is the folders, last used first, at most max. Session copies are
+// left out (CopiesIn), and so is a folder not used for IdleAfter, which
+// stays in the file (Paths) all the same.
 func (r *Registry) List(max int) []Folder {
 	r.mu.Lock()
 	_ = r.refresh()
+	now := r.now().UTC()
 	type kv struct {
 		ref string
 		e   entry
 	}
 	all := make([]kv, 0, len(r.folders))
 	for k, v := range r.folders {
-		if !isCopy(v.Path, r.copies) {
+		if !isCopy(v.Path, r.copies) && now.Sub(v.Used) < IdleAfter {
 			all = append(all, kv{k, v})
 		}
 	}
@@ -358,7 +485,7 @@ func (r *Registry) List(max int) []Folder {
 		if len(name) > 255 {
 			name = name[:255]
 		}
-		out[i] = Folder{Ref: f.ref, Name: name}
+		out[i] = Folder{Ref: f.ref, Name: name, Used: f.e.Used, Missing: f.e.Missing != nil}
 	}
 	return out
 }
@@ -417,14 +544,25 @@ func realPath(p string) string {
 	}
 }
 
-// save writes the file with mode 0600, by rename, under the lock beside it,
-// once what another process wrote since is merged in. The lock is held, or the
-// registry is not shared yet.
-func (r *Registry) save() error {
+// update applies change to the folders as the file holds them now, under
+// the lock beside it, and writes the result with mode 0600, by rename. The
+// file is the one truth, so a folder another process registered is kept, and
+// one Tidy removed stays removed. A file not there, or one that cannot be
+// read, starts from the folders as this registry last knew them. The
+// registry takes in what was written only once the write succeeded. r.mu is
+// held, or the registry is not shared yet.
+func (r *Registry) update(change func(map[string]entry)) error {
 	unlock := lockFile(r.path + ".lock")
 	defer unlock()
-	_ = r.merge()
-	b, _ := json.Marshal(file{Machine: r.machine, Folders: r.folders})
+	m, found, err := r.read()
+	if err != nil || !found {
+		m = make(map[string]entry, len(r.folders))
+		for k, v := range r.folders {
+			m[k] = v
+		}
+	}
+	change(m)
+	b, _ := json.Marshal(file{Machine: r.machine, Folders: m})
 	tmp := r.path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0o600); err != nil {
 		return errors.New("folders: " + filepath.Base(r.path) + " could not be written")
@@ -432,45 +570,48 @@ func (r *Registry) save() error {
 	if err := os.Rename(tmp, r.path); err != nil {
 		return errors.New("folders: " + filepath.Base(r.path) + " could not be written")
 	}
+	r.folders = m
 	r.seen = stampOf(r.path)
 	return nil
 }
 
 // refresh takes in what another process wrote to the file since it was last
-// read. A read that fails leaves the file unseen, so the next refresh reads
-// it again, and says so. r.mu is held.
+// read: the file's folders become the registry's. A file not there changes
+// nothing. A read that fails leaves the file unseen, so the next refresh
+// reads it again, and says so. r.mu is held.
 func (r *Registry) refresh() error {
 	if st := stampOf(r.path); st != r.seen {
-		if err := r.merge(); err != nil {
+		m, found, err := r.read()
+		if err != nil {
 			return err
+		}
+		if found {
+			r.folders = m
 		}
 		r.seen = st
 	}
 	return nil
 }
 
-// merge adds the file's folders to the registry's: a folder either side holds
-// is kept, with the later of its two registrations. The file's machine id is
-// the registry's (Open). A file that is not there adds nothing; one that
-// cannot be read or parsed adds nothing and is ErrUnread. r.mu is held.
-func (r *Registry) merge() error {
+// read is the file's folders. found is false when it is not there; one that
+// cannot be read or parsed is ErrUnread. The file's machine id is the
+// registry's (Open).
+func (r *Registry) read() (m map[string]entry, found bool, err error) {
 	b, err := os.ReadFile(r.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil
+		return nil, false, nil
 	}
 	if err != nil {
-		return ErrUnread
+		return nil, false, ErrUnread
 	}
 	var f file
 	if json.Unmarshal(b, &f) != nil {
-		return ErrUnread
+		return nil, false, ErrUnread
 	}
-	for k, v := range f.Folders {
-		if e, ok := r.folders[k]; !ok || v.Used.After(e.Used) {
-			r.folders[k] = v
-		}
+	if f.Folders == nil {
+		f.Folders = map[string]entry{}
 	}
-	return nil
+	return f.Folders, true, nil
 }
 
 func stampOf(path string) stamp {
