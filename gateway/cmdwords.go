@@ -505,7 +505,7 @@ func couldMatch(rule []string, c command) bool {
 	if w0.kind == anyWords {
 		return true
 	}
-	if b, _ := w0.base(); !wildMatch(b, path.Base(rule[0])) {
+	if b, _ := w0.base(); !wildMatch(strings.ToLower(b), strings.ToLower(path.Base(rule[0]))) {
 		return false
 	}
 	want := ruleRest(rule)

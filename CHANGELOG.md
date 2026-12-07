@@ -3,6 +3,12 @@
 All notable changes to AgentBus. Full notes for each release are on the
 [releases page](https://github.com/staysup/agentbus/releases).
 
+## Unreleased
+
+### Fixed
+- **Forbid and Ask match a program's name in any case.** macOS disks ignore case, so `GIT push`
+  ran git under a Forbid on `git push`. Allow still matches the name exactly.
+
 ## 0.6.12 (2026-12-07)
 
 ### Security
