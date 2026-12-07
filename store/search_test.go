@@ -335,10 +335,6 @@ func TestSearchReplyWithoutItsRequest(t *testing.T) {
 	}
 }
 
-// A codex reply is kept as a list of output items, and the next request
-// carries each item on its own, byte for byte under own replay. Each item is
-// searched once, as the reply; an item carrying tool definitions
-// (tool_search_output) is left out, as in a request.
 // keepSearchReply records distinct items so search cannot skip them as repeats.
 func keepSearchReply(t testing.TB, s *Store, id string, n, size int) {
 	t.Helper()
@@ -405,6 +401,10 @@ func BenchmarkSearchReplyItems(b *testing.B) {
 	}
 }
 
+// A codex reply is kept as a list of output items, and the next request
+// carries each item on its own, byte for byte under own replay. Each item is
+// searched once, as the reply; an item carrying tool definitions
+// (tool_search_output) is left out, as in a request.
 func TestSearchCodexReplyItemsOnce(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "events.db"))
 	now := time.Now()
