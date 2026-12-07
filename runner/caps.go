@@ -154,9 +154,15 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 // harness.PlanRefresh old, else now. So the report changes only when a
 // reading does, or once per PlanRefresh, and control records each ReadAt
 // once (jobs.recordPlans). It returns the readings stamped, by harness and
-// window, for the next probe.
+// window, for the next probe, with those of last still that fresh which this
+// probe did not read: one failed read of a usage forgets nothing.
 func stampPlans(hs []harness.Report, last map[[2]string]harness.PlanReading, now time.Time) map[[2]string]harness.PlanReading {
 	next := map[[2]string]harness.PlanReading{}
+	for k, was := range last {
+		if now.Sub(was.ReadAt) < harness.PlanRefresh {
+			next[k] = was
+		}
+	}
 	for i := range hs {
 		for j := range hs[i].Plan {
 			p := &hs[i].Plan[j]

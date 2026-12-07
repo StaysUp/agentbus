@@ -35,4 +35,14 @@ func TestStampPlans(t *testing.T) {
 	if !hs[0].Plan[0].ReadAt.Equal(t0.Add(2*time.Minute + harness.PlanRefresh)) {
 		t.Fatalf("refreshed: %+v", hs[0].Plan[0])
 	}
+
+	// A probe that read no plan forgets nothing.
+	hs = probe(7)
+	last = stampPlans(hs, nil, t0)
+	last = stampPlans([]harness.Report{{Name: "agy", Installed: true}}, last, t0.Add(time.Minute))
+	hs = probe(7)
+	stampPlans(hs, last, t0.Add(2*time.Minute))
+	if !hs[0].Plan[0].ReadAt.Equal(t0) {
+		t.Fatalf("after an empty probe: %+v", hs[0].Plan[0])
+	}
 }
