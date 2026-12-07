@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -82,6 +83,81 @@ func TestOpenAPISpecValid(t *testing.T) {
 			if !public && op.Responses.Status(http.StatusUnauthorized) == nil {
 				t.Errorf("%s %s: no 401", m, p)
 			}
+		}
+	}
+}
+
+func TestOpenAPIRequiredQueryParameters(t *testing.T) {
+	client, runner := loadSpec(t), loadRunnerSpec(t)
+	text := openapi3.NewStringSchema()
+	for _, tc := range []struct {
+		doc         *openapi3.T
+		path        string
+		name        string
+		required    bool
+		schema      *openapi3.Schema
+		docContains string
+	}{
+		{client, "/api/v0/harnesses/{id}/models", "access", true, text, "subscription"},
+		{client, "/api/v0/harnesses/{id}/models", "refresh", false, text, "true fetches"},
+		{client, "/api/v0/sessions/{id}/search", "q", true, text, "1 to 256 bytes of UTF-8"},
+		{client, "/api/v0/sessions/{id}/search", "before", false, text, "next_before"},
+		{client, "/api/v0/sessions/{id}/search", "limit", false, openapi3.NewIntegerSchema().WithMin(1).WithMax(200), "20 when absent"},
+		{client, "/api/v0/workspaces/{id}/outcome", "event", true, text, "evt_"},
+		{client, "/api/v0/workspaces/{id}/changes", "event", false, text, "changes.previewed"},
+		{runner, "/api/v0/runner/attempts/{id}/decision", "approval", true, text, "held approval"},
+		{runner, "/api/v0/runner/attempts/{id}/decision", "number", true, openapi3.NewIntegerSchema().WithMin(1), "attempt"},
+	} {
+		t.Run(tc.path+"/"+tc.name, func(t *testing.T) {
+			item := tc.doc.Paths.Value(tc.path)
+			if item == nil || item.Get == nil {
+				t.Fatal("GET operation is missing")
+			}
+			p := item.Get.Parameters.GetByInAndName("query", tc.name)
+			if p == nil {
+				t.Fatal("query parameter is missing")
+			}
+			if p.Required != tc.required {
+				t.Errorf("required = %v, want %v", p.Required, tc.required)
+			}
+			if !strings.Contains(p.Description, tc.docContains) {
+				t.Errorf("description = %q, want it to contain %q", p.Description, tc.docContains)
+			}
+			if p.Schema == nil || !reflect.DeepEqual(p.Schema.Value, tc.schema) {
+				got, _ := json.Marshal(p.Schema)
+				want, _ := json.Marshal(tc.schema)
+				t.Errorf("schema = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// Exercise the same reads over HTTP, with a real session and a recorded outcome.
+func TestRequiredQueryParametersAtRuntime(t *testing.T) {
+	e := newEnv(t)
+	seedWorkspace(t, e.store, "s1", "/project", false)
+	if _, _, err := e.store.Append(event.Event{ID: "evt_closed", Kind: event.WorkspaceClosed, Workspace: "s1", Time: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		models  = "/api/v0/harnesses/claude/models"
+		search  = "/api/v0/sessions/s1/search"
+		outcome = "/api/v0/workspaces/s1/outcome"
+	)
+	for _, tc := range []struct{ path, message string }{
+		{models, "access is required: subscription, openrouter, api or a provider (xai)"},
+		{search, "q is required once: 1 to 256 bytes of UTF-8, with no NUL byte"},
+		{outcome, "event must be sent once: the event a workspace action's 202 named (evt_...)"},
+	} {
+		resp, raw := do(t, e.req(t, "GET", tc.path, nil))
+		var got Error
+		if resp.StatusCode != 400 || json.Unmarshal([]byte(raw), &got) != nil || got.Error != tc.message {
+			t.Errorf("GET %s = %d %s, want 400 with %q", tc.path, resp.StatusCode, raw, tc.message)
+		}
+	}
+	for _, path := range []string{models + "?access=subscription", search + "?q=hello", outcome + "?event=evt_closed"} {
+		if resp, raw := do(t, e.req(t, "GET", path, nil)); resp.StatusCode != 200 {
+			t.Errorf("GET %s = %d %s, want 200", path, resp.StatusCode, raw)
 		}
 	}
 }

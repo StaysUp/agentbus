@@ -603,7 +603,7 @@ func describe(runner bool) (*openapi3.T, error) {
 				}
 			}
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewQueryParameter(q.name).
-				WithDescription(q.doc).WithSchema(s)})
+				WithRequired(q.required).WithDescription(q.doc).WithSchema(s)})
 		}
 		if rt.versioned && rt.method != http.MethodGet {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter("If-Match").WithRequired(true).
