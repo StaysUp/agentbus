@@ -39,15 +39,15 @@ func postRun(t *testing.T, svc *service, tok string, body map[string]any) (int, 
 }
 
 // postTurn posts a turn body and answers the turn's outcome. POST
-// /api/v0/turns waits only turnWait for a runner to take the turn, then
-// answers 202 queued, with no ahead and no base_url (the Started contract).
-// Under load the built-in runner can take longer than a test service's 2s,
-// and that answer says nothing yet: not whether the turn runs, nor the
-// runner's refusal. So the body carries an idempotency_key (a fresh one
-// unless it names its own), and postTurn asks again with it, which answers
-// for the same turn and starts no second one, until the reply is anything
-// else. A turn queued behind its session's earlier turns (ahead) is an
-// answer. A test of the runner-wait answer itself posts with postAPI.
+// /api/v0/turns answers at once. A 202 whose state is queued and whose ahead
+// is absent is only the wait for a runner: under load the built-in runner
+// can take longer than a test service's 2s, and that answer says nothing
+// yet, not whether the turn runs, nor the runner's refusal. So the body
+// carries an idempotency_key (a fresh one unless it names its own), and
+// postTurn asks again with it, which answers for the same turn and starts
+// no second one, until the reply is anything else. A turn queued behind
+// jobs in its workspace's lane (ahead set) is an answer. A test of the
+// runner-wait answer itself posts with postAPI.
 func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int, map[string]any, string) {
 	t.Helper()
 	with := map[string]any{"idempotency_key": testKey(t)}

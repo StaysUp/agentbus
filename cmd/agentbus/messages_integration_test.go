@@ -164,10 +164,10 @@ func waitClosedN(t *testing.T, svc *service, session string, n int) []runEvent {
 	return c
 }
 
-// startRun runs agent with the fake printing stdout, waits for it to close,
-// and returns the session id and base URL. The fake waits for a release until
-// the reply says running: one that exits at once can end its turn between
-// two of postTurn's polls, and the reply then says finished.
+// startRun runs agent with the fake printing stdout, waits for its record
+// and job to end, and returns the session id and base URL. The fake waits for
+// a release until the reply says running: one that exits at once can end its
+// turn between two of postTurn's polls, and the reply then says finished.
 func startRun(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
 	t.Helper()
 	return startRunIn(t, svc, tok, agent, stdout, true)
@@ -193,6 +193,23 @@ func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate b
 	t.Setenv("ABTEST_FAKE_WAIT", "")
 	id := out["session"].(string)
 	waitClosed(t, svc.store, id)
+	// run.ended can arrive while the runner's job still holds the workspace.
+	// A later turn's ahead counts that job until the public state is finished.
+	waitFor(t, "the seed turn's job to end", func() bool {
+		code, raw := getAPI(t, svc, tok, "/api/v0/turns/"+out["turn"].(string))
+		var reply struct {
+			Turn struct {
+				State string `json:"state"`
+			} `json:"turn"`
+		}
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &reply) != nil {
+			return false
+		}
+		if reply.Turn.State == "failed" || reply.Turn.State == "stopped" {
+			t.Fatalf("seed turn: %s, want finished", raw)
+		}
+		return reply.Turn.State == "finished"
+	})
 	return id, out["base_url"].(string)
 }
 

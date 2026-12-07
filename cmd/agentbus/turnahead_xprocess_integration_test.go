@@ -1,0 +1,157 @@
+//go:build integration
+
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"testing"
+)
+
+// A finished agent can still hold its workspace while its runner's finish is
+// travelling to control. Ahead is that workspace lane until the job ends on
+// control, the same jobs Take waits for there, even after run.ended has
+// reached the record.
+//
+// The proxy holds every finish, not only the first. The runner posts finish
+// on its 10s client and retries when that call times out; a retry has to stay
+// held too, or the lane opens while the test is still reading ahead.
+func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
+	x := startServer(t, "claude")
+	x.setAgentEnv("ABTEST_FAKE_STDOUT=done")
+	p := newFinishHoldProxy(t, x.base)
+	x.addRunnerVia(p.srv.URL, "far", t.TempDir())
+	fs := x.folders()
+	code, first := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
+		"machine": fs[0].Machine, "prompt": "first", "isolate": true})
+	if code != http.StatusAccepted || first.Turn == "" {
+		t.Fatalf("first: %d %+v", code, first)
+	}
+	waitFor(t, "run.ended reaches control before finish", func() bool {
+		return hasKind(x.recordKinds(first.Session), "run.ended")
+	})
+	if p.finished() {
+		t.Fatal("a finish reached control while it was held")
+	}
+
+	type view struct {
+		ID      string `json:"id"`
+		State   string `json:"state"`
+		Ahead   int    `json:"ahead"`
+		Session string `json:"session"`
+	}
+	read := func(id string) view {
+		t.Helper()
+		code, raw := x.get("/api/v0/turns/" + id)
+		var one struct {
+			Turn view `json:"turn"`
+		}
+		if code != http.StatusOK || json.Unmarshal(raw, &one) != nil {
+			t.Fatalf("read: %d %s", code, raw)
+		}
+		return one.Turn
+	}
+	if got := read(first.Turn); got.State != "running" {
+		t.Fatalf("finish not accepted: %+v, want running", got)
+	}
+	code, raw := x.get("/api/v0/sessions/" + first.Session)
+	var session struct {
+		Session struct {
+			Workspace string `json:"workspace"`
+		} `json:"session"`
+	}
+	if code != http.StatusOK || json.Unmarshal(raw, &session) != nil || session.Session.Workspace == "" {
+		t.Fatalf("session workspace: %d %s", code, raw)
+	}
+	ws := session.Session.Workspace
+	code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": ws})
+	var sibling struct {
+		Session string `json:"session"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(raw, &sibling) != nil || sibling.Session == "" {
+		t.Fatalf("sibling session: %d %s", code, raw)
+	}
+	post := func(sessionID, prompt string, want int) string {
+		t.Helper()
+		code, raw := x.post("/api/v0/turns", map[string]any{"session": sessionID, "agent": "claude", "prompt": prompt})
+		var out struct {
+			Turn  string `json:"turn"`
+			State string `json:"state"`
+			Ahead int    `json:"ahead"`
+		}
+		if code != http.StatusAccepted || json.Unmarshal(raw, &out) != nil || out.Turn == "" ||
+			out.State != "queued" || out.Ahead != want {
+			t.Fatalf("post %q: %d %s, want 202 queued ahead %d", prompt, code, raw, want)
+		}
+		if got := read(out.Turn); got.State != "queued" || got.Ahead != want {
+			t.Fatalf("detail %s: %+v, want queued ahead %d", out.Turn, got, want)
+		}
+		code, raw = x.get("/api/v0/turns?session=" + sessionID)
+		var page struct {
+			Turns []view `json:"turns"`
+		}
+		if code != http.StatusOK || json.Unmarshal(raw, &page) != nil {
+			t.Fatalf("list: %d %s", code, raw)
+		}
+		found := false
+		for _, got := range page.Turns {
+			if got.ID == out.Turn {
+				found = true
+				if got.State != "queued" || got.Ahead != want {
+					t.Fatalf("list %s: %+v, want queued ahead %d", out.Turn, got, want)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("queued turn missing from list")
+		}
+		return out.Turn
+	}
+	same := post(first.Session, "same session", 1)
+	other := post(sibling.Session, "another session, same workspace", 2)
+	code, raw = x.post("/api/v0/workspaces/"+ws+"/close", nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("queue close: %d %s", code, raw)
+	}
+	afterClose := post(sibling.Session, "manual turn after queued close", 4)
+	for _, id := range []string{same, other, afterClose} {
+		if got := read(id); got.State != "queued" {
+			t.Fatalf("turn left the queue while finish was held: %+v", got)
+		}
+	}
+
+	// Another workspace on the same runner can start while this finish is
+	// held. Its own finish is held too, so it stays running until letGo.
+	code, independent := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
+		"machine": fs[0].Machine, "prompt": "independent", "isolate": true})
+	if code != http.StatusAccepted || independent.Turn == "" {
+		t.Fatalf("independent: %d %+v", code, independent)
+	}
+	waitFor(t, "independent workspace starts while the first finish is held", func() bool {
+		return read(independent.Turn).State == "running"
+	})
+	if p.finished() {
+		t.Fatal("a finish reached control while the other workspace was starting")
+	}
+	for _, id := range []string{same, other, afterClose} {
+		if got := read(id); got.State != "queued" {
+			t.Fatalf("same workspace passed the held finish: %+v", got)
+		}
+	}
+	p.letGo()
+	for _, id := range []string{first.Turn, same, other, afterClose, independent.Turn} {
+		waitFor(t, "workspace work finishes after release", func() bool {
+			return read(id).State == "finished"
+		})
+		if got := read(id); got.Ahead != 0 {
+			t.Fatalf("finished turn still has work ahead: %+v", got)
+		}
+	}
+	// The turn after close rebuilt the copy. Close both workspaces.
+	x.act(ws, "close", nil)
+	code, raw = x.get("/api/v0/sessions/" + independent.Session)
+	if code != http.StatusOK || json.Unmarshal(raw, &session) != nil || session.Session.Workspace == "" {
+		t.Fatalf("independent workspace: %d %s", code, raw)
+	}
+	x.act(session.Session.Workspace, "close", nil)
+}
