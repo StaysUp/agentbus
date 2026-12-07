@@ -99,16 +99,11 @@ func (v *awayVendor) down() {
 func (v *awayVendor) back() {
 	v.t.Helper()
 	var l net.Listener
-	var err error
-	for range 50 {
-		if l, err = net.Listen("tcp", v.addr); err == nil {
-			break
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	if err != nil {
-		v.t.Fatalf("the vendor could not listen again on %s: %v", v.addr, err)
-	}
+	waitFor(v.t, "the vendor to listen again on "+v.addr, func() bool {
+		var err error
+		l, err = net.Listen("tcp", v.addr)
+		return err == nil
+	})
 	v.serve(l)
 }
 
@@ -199,8 +194,6 @@ func (x *xproc) turnPrompt(id string) string {
 	return v.Turn.Prompt
 }
 
-var retryWait = waitDeadline(90 * time.Second)
-
 // The builder's turn fails while the vendor is away; it is continued once
 // the vendor is back and finishes, and its asker hears once, with the turn
 // that finished.
@@ -210,10 +203,10 @@ func TestXProcUnreachedTurnFinishesOnceBackAndItsAskerHearsOnce(t *testing.T) {
 	v := newAwayVendor(t, "ask someone") // away once the asker's own call is answered
 	x := startRetryServer(t, v, "300", asked)
 	asker := startAsker(t, x, folder)
-	waitForN(t, "the ask", hearWait, func() bool { _, err := os.Stat(asked); return err == nil })
+	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
 	work, first := askedSession(t, asked)
 
-	waitForN(t, "the asked turn failed and a turn continuing it", retryWait, func() bool {
+	waitFor(t, "the asked turn failed and a turn continuing it", func() bool {
 		failed := false
 		for _, tt := range x.turnsIn(work) {
 			failed = failed || tt.ID == first && tt.State == "failed"
@@ -234,7 +227,7 @@ func TestXProcUnreachedTurnFinishesOnceBackAndItsAskerHearsOnce(t *testing.T) {
 		r.Body.Close()
 	}
 	var done string
-	waitForN(t, "a turn of the work finished once the vendor is back", retryWait, func() bool {
+	waitFor(t, "a turn of the work finished once the vendor is back", func() bool {
 		for _, tt := range x.retries(work) {
 			if tt.State == "finished" {
 				done = tt.ID
@@ -243,7 +236,7 @@ func TestXProcUnreachedTurnFinishesOnceBackAndItsAskerHearsOnce(t *testing.T) {
 		}
 		return false
 	})
-	waitForN(t, "the asker hears", retryWait, func() bool { return len(x.resultsFrom(asker, work)) > 0 })
+	waitFor(t, "the asker hears", func() bool { return len(x.resultsFrom(asker, work)) > 0 })
 	time.Sleep(3 * time.Second) // a second delivery would come within a few ticks
 	got := x.resultsFrom(asker, work)
 	if len(got) != 1 || got[0].Origin.Turn != done {
@@ -260,10 +253,10 @@ func TestXProcDeliveredResultFailingOnDialIsDeliveredAgain(t *testing.T) {
 	v := newAwayVendor(t, "do the work") // away once the asked turn's call is answered
 	x := startRetryServer(t, v, "300", asked)
 	asker := startAsker(t, x, folder)
-	waitForN(t, "the ask", hearWait, func() bool { _, err := os.Stat(asked); return err == nil })
+	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
 	work, _ := askedSession(t, asked)
 
-	waitForN(t, "the delivered result failed and a turn continuing it", retryWait, func() bool {
+	waitFor(t, "the delivered result failed and a turn continuing it", func() bool {
 		failed := false
 		for _, tt := range x.resultsFrom(asker, work) {
 			failed = failed || tt.State == "failed"
@@ -272,7 +265,7 @@ func TestXProcDeliveredResultFailingOnDialIsDeliveredAgain(t *testing.T) {
 	})
 	seen := v.calls()
 	v.back()
-	waitForN(t, "the asker's session continued once the vendor is back", retryWait, func() bool {
+	waitFor(t, "the asker's session continued once the vendor is back", func() bool {
 		for _, tt := range x.retries(asker) {
 			if tt.State == "finished" {
 				return true
@@ -296,11 +289,11 @@ func TestXProcUnreachedPastTheLimitEndsFailedAndTheAskerHears(t *testing.T) {
 	v := newAwayVendor(t, "ask someone")
 	x := startRetryServer(t, v, "50", asked)
 	asker := startAsker(t, x, folder)
-	waitForN(t, "the ask", hearWait, func() bool { _, err := os.Stat(asked); return err == nil })
+	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
 	work, first := askedSession(t, asked)
 
 	var heard []hearTurn
-	waitForN(t, "the asker hears", retryWait, func() bool {
+	waitFor(t, "the asker hears", func() bool {
 		heard = x.resultsFrom(asker, work)
 		return len(heard) > 0
 	})

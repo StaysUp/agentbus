@@ -44,7 +44,7 @@ func TestXProcAskedWorkReportsOnceWhenDone(t *testing.T) {
 		`AGENTBUS_FAKE_STDOUT={"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`,
 	)
 	asker := startAsker(t, x, folder)
-	waitForN(t, "the ask", hearWait, func() bool { _, err := os.Stat(asked); return err == nil })
+	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
 	builder, _ := askedSession(t, asked)
 
 	fromBuilder := func() []hearTurn {
@@ -58,7 +58,7 @@ func TestXProcAskedWorkReportsOnceWhenDone(t *testing.T) {
 	}
 	// The builder's three turns: its own, the one reading the review, the one
 	// reading the command, each ended.
-	waitForN(t, "the builder's three turns", hearWait, func() bool {
+	waitFor(t, "the builder's three turns", func() bool {
 		ts := x.turnsIn(builder)
 		if len(ts) < 3 {
 			return false
@@ -75,7 +75,7 @@ func TestXProcAskedWorkReportsOnceWhenDone(t *testing.T) {
 			t.Fatalf("the builder's tool call: %s", b)
 		}
 	}
-	waitForN(t, "the builder's result in the coordinator's session", hearWait, func() bool { return len(fromBuilder()) > 0 })
+	waitFor(t, "the builder's result in the coordinator's session", func() bool { return len(fromBuilder()) > 0 })
 	// Give the control loop a few more ticks to wake the coordinator again,
 	// were it going to.
 	time.Sleep(2 * time.Second)

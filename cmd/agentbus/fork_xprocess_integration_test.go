@@ -172,11 +172,7 @@ func TestXProcWorkspaceFromACopy(t *testing.T) {
 		t.Fatalf("apply of a fork: %d %s, want 400", code, raw)
 	}
 	// Its copy is put away once its turn ends; the source's stays as it was.
-	for deadline := time.Now().Add(time.Minute); readWS(fork.Workspace).Closed == nil; time.Sleep(200 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("the fork's copy was not put away within a minute of its turn's end")
-		}
-	}
+	waitFor(t, "the fork's copy to be put away", func() bool { return readWS(fork.Workspace).Closed != nil })
 	if _, err := os.Stat(got.Cwd); err == nil {
 		t.Error("the fork's copy is still on disk after it was put away")
 	}

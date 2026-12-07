@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const (
@@ -193,19 +194,22 @@ func TestTakeLongPoll(t *testing.T) {
 	a := enroll(t, srv, 1)
 	path := "/api/v0/runner/take"
 	start := time.Now()
-	if got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 100, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, nil); got != 204 || time.Since(start) < 90*time.Millisecond {
-		t.Fatalf("empty take: %d after %s", got, time.Since(start))
+	got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 100, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, nil)
+	// A lower bound: a slow machine only makes the take longer.
+	if took := time.Since(start); got != 204 || took < 90*time.Millisecond {
+		t.Fatalf("empty take: %d after %s", got, took)
 	}
-	// The job is made from another goroutine that never touches t, and the
-	// test waits for it, so a slow take cannot leave it running past the end.
+	// The job is made from another goroutine once the take waits for work,
+	// and the test waits for it, so a slow take cannot leave it running past
+	// the end.
 	made := make(chan error, 1)
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		testwait.Until(t, "the take to wait for work", func() bool { return q.Listeners() == 1 })
 		_, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s1", Prompt: "next"}, queue.Links{})
 		made <- err
 	}()
 	var taken TakenWork
-	got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 5000, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken)
+	got = send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 30000, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken)
 	if err := <-made; err != nil {
 		t.Fatal(err)
 	}

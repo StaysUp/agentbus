@@ -48,7 +48,7 @@ func openRouterServiceOpt(t *testing.T, home, upstream string, noReplay bool) *s
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), openrouter: mustURL(upstream), logf: t.Logf,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: noReplay,
-		heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -717,7 +717,16 @@ func TestIsolatedFolderNotInCommitRefused(t *testing.T) {
 // makes there at start: its sessions' homes and the API client's folder.
 func copiesMade(home string) []os.DirEntry {
 	entries, _ := os.ReadDir(newCopies(home))
-	return slices.DeleteFunc(entries, func(e os.DirEntry) bool { return e.Name() == homesDir || e.Name() == apiDir })
+	// An empty state folder is not a copy: since 0.6.11 a Linux runner makes
+	// it at start, when it checks whether overlay works here. A copy's record
+	// inside it still counts.
+	return slices.DeleteFunc(entries, func(e os.DirEntry) bool {
+		if e.Name() == ".isolation" {
+			in, _ := os.ReadDir(filepath.Join(newCopies(home), e.Name()))
+			return len(in) == 0
+		}
+		return e.Name() == homesDir || e.Name() == apiDir
+	})
 }
 
 // B15: TestReviewBySavedAgent retired. A reviewer is resolved exactly as any

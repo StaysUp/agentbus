@@ -260,14 +260,17 @@ step_up() {
   while [ "$n" -lt 60 ]; do
     if [ -s "$home/token" ]; then
       [ -f "$tmp/auth" ] || sed 's/^/Authorization: Bearer /' "$home/token" > "$tmp/auth"
-      api GET /api/v0/version
-      [ "$code" = 200 ] && return 0
+      # Ready means a machine is online too: since 0.6.11 a workspace on a
+      # path is checked by the machine that holds it, and up's own runner
+      # reports a moment after the API answers (seen in the VM, 2026-12-04).
+      api GET /api/v0/runners
+      [ "$code" = 200 ] && printf "%s" "$resp" | grep -q "\"online\": *true" && return 0
     fi
     kill -0 "$uppid" 2>/dev/null || { why="agentbus up stopped: $(tail -n 3 "$tmp/up.log")"; return 1; }
     sleep 1
     n=$((n + 1))
   done
-  why="agentbus up did not answer on $base in 60s; see $tmp/up.log"
+  why="agentbus up did not answer on $base with a machine online in 60s; see $tmp/up.log"
   return 1
 }
 

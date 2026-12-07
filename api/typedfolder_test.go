@@ -52,7 +52,12 @@ func TestDroppedFolderLeavesControl(t *testing.T) {
 // reference, or the refusal in its own words. A retry under the same key
 // answers the same check.
 func TestRegisterFolderAnswersAtOnce(t *testing.T) {
-	e := newJobsEnv(t)
+	// The queue's clock stands still, so no sweep ends the check
+	// (queue.FolderWait never passes), and the test ends it only after the
+	// answer: a route that waited for the check to end never answers, and
+	// the test binary's -timeout names this test.
+	at := time.Now()
+	e := newJobsEnvAt(t, func() time.Time { return at })
 	_, machine := e.folderRef(t, t.TempDir()) // the machine's runner is online
 	post := func(body string) (int, FolderCheck, string) {
 		t.Helper()
@@ -61,13 +66,10 @@ func TestRegisterFolderAnswersAtOnce(t *testing.T) {
 		_ = json.Unmarshal([]byte(raw), &c)
 		return resp.StatusCode, c, raw
 	}
-	start := time.Now()
+	// Nothing takes the check, and the answer says it is still checking.
 	code, c, raw := post(`{"folder":"~/code","idempotency_key":"f1"}`)
 	if code != http.StatusAccepted || c.State != CheckChecking || c.Machine != machine || !strings.HasPrefix(c.Job, "job_") || c.FolderRef != "" {
 		t.Fatalf("POST /api/v0/folders: %d %s", code, raw)
-	}
-	if d := time.Since(start); d > queue.FolderWait/2 {
-		t.Fatalf("the request waited %v", d)
 	}
 	if code, again, _ := post(`{"folder":"~/code","idempotency_key":"f1"}`); code != http.StatusAccepted || again.Job != c.Job {
 		t.Fatalf("a retry: %d %+v, want check %s", code, again, c.Job)

@@ -72,9 +72,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 		if code/100 != 2 {
 			t.Fatalf("turn: %d %+v", code, turn)
 		}
-		// A Copy turn waits for the runner's first wall probe, then starts
-		// in the wall's stand-in: more than waitFor's five seconds.
-		waitForN(t, "the turn to finish", 30*time.Second, func() bool {
+		waitFor(t, "the turn to finish", func() bool {
 			code, raw := x.get("/api/v0/turns/" + turn.Turn)
 			var state struct {
 				Turn struct {
@@ -107,11 +105,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	if closed() {
 		t.Fatal("put away before its quiet time")
 	}
-	for deadline := time.Now().Add(2 * time.Minute); !closed(); time.Sleep(time.Second) {
-		if time.Now().After(deadline) {
-			t.Fatal("the settled copy was not put away within two minutes")
-		}
-	}
+	waitFor(t, "the settled copy to be put away", closed)
 	if got, err := os.ReadFile(filepath.Join(folder, "session.txt")); err != nil || string(got) != "session\n" {
 		t.Fatalf("folder after the put-away: %q %v", got, err)
 	}

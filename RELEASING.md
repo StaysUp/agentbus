@@ -3,7 +3,8 @@
 A release is made by GitHub Actions when a `v*` tag is pushed
 (`.github/workflows/release.yml`). Nothing is built or published from a laptop.
 
-The workflow has four jobs. `tag` checks the tag. `gate` runs the same jobs as CI. `build`
+The workflow has four jobs. `tag` checks the tag. `gate` checks that CI passed on `main` for the
+tag's exact commit; it runs no test again. `build`
 builds everything the release publishes: the cockpit, the tools bundles, and goreleaser with
 publishing skipped. It holds no secret. `publish` holds the two tokens and has no checkout. It
 uploads the build's files with `gh` and runs nothing from them.
@@ -30,7 +31,8 @@ release, though it never sees a token.
    git push origin vX.Y.Z
    ```
 5. **Watch the run.** `gh run watch -R staysup/agentbus` or the Actions tab. It stops at once if
-   the tag is not a release version, is not on `main`, or has no notes file. Then the gate and
+   the tag is not a release version, is not on `main`, or has no notes file. Tag a commit whose CI
+   run on `main` has already passed, or the gate stops. Then the gate and
    the build run side by side. When both pass, `publish` waits for you: approve the `release`
    deployment, and it publishes the GitHub release, then the Homebrew formula.
 6. **Check the release.** The release page lists four tarballs, `checksums.txt` and the tool
@@ -93,9 +95,12 @@ To renew, generate a new token the same way and replace the secret's value.
 
 ## When a run stops
 
-**Before `publish`** (the tag check, the gate or the build failed): nothing is out. If a test was
-flaky, re-run the failed jobs. If the tag itself is wrong, do not move or reuse it: Go's module
-proxy may already hold it. Fix `main` and release the next patch version.
+**Before `publish`** (the tag check, the gate or the build failed): nothing is out. If the gate
+stopped because `main`'s CI had not passed yet, wait for it and re-run the gate. If that CI run was
+cancelled by a newer push, re-run it on `main` first, wait for it to pass, then re-run the gate. A
+test that fails is a bug to fix on `main`, never something to re-run until it passes. If the tag
+itself is wrong, do not move or reuse it: Go's module proxy may already hold it. Fix `main` and
+release the next patch version.
 
 **In `publish`:** it checks the build's files, creates the GitHub release, then writes the
 formula. Find the run's id with `gh run list -R staysup/agentbus --workflow release.yml`. A

@@ -133,9 +133,10 @@ type Config struct {
 	// runner's gateways (gateway.Settle with no wait). Nil: always.
 	Settled func(session, turn string) bool
 
-	// StartDelay, for tests only, holds a taken job this long before its
-	// start (AGENTBUS_TEST_START_DELAY_MS).
-	StartDelay time.Duration
+	// StartHold, for tests only, holds a taken turn before its start until
+	// something is at this path, or the runner stops
+	// (AGENTBUS_TEST_START_HOLD).
+	StartHold string
 	// HoldCopy, for tests only (AGENTBUS_TEST_HOLD_COPY=1): a copy made file
 	// by file waits after its first file until its turn is stopped or this
 	// runner stops (isolation.Request.HoldCopy).
@@ -1299,11 +1300,17 @@ const checkpointFailed = "the turn's copy could not be recorded"
 func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	at := &attempt{r: r, job: job, a: a, next: 1,
 		cancel: make(chan struct{}), stale: make(chan struct{})}
-	if r.cfg.StartDelay > 0 {
-		// Test only (AGENTBUS_TEST_START_DELAY_MS): the moment between a take
-		// and its start, held open so a test can stop control in it.
-		r.cfg.Logf("test.start_delay job=%s", job.ID)
-		time.Sleep(r.cfg.StartDelay)
+	if r.cfg.StartHold != "" && job.Kind == queue.KindTurn {
+		// Test only (AGENTBUS_TEST_START_HOLD): the moment between a turn's
+		// take and its start, held open until the test lets it go, so it can
+		// stop control in it.
+		r.cfg.Logf("test.start_hold job=%s", job.ID)
+		for {
+			if _, err := os.Lstat(r.cfg.StartHold); err == nil || ctx.Err() != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	// start is safe to send again: a lost reply is retried until control
 	// answers (lease.go). A stale answer means the job is no longer ours.

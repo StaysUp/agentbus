@@ -299,6 +299,15 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 	if a, ok := coveringApply(rec, applies, at); ok {
 		return plan, a, true, nil // applied already
 	}
+	// A turn of the workspace that asked to take in the folder and has not
+	// ended: its merges reach the record only at its end, so an apply now
+	// would be recorded before a merge that may have read the folder
+	// without it (queue/turnupdate.go, #211).
+	if busy, err := q.turnUpdating(team, ws); err != nil {
+		return plan, Job{}, false, err
+	} else if busy {
+		return plan, Job{}, false, ErrUpdateInTurn
+	}
 	// The applies of turn that ended without applying, for the next one's key.
 	for _, a := range applies {
 		if a.State != Finished && a.Links.AppliesTurn == turn {

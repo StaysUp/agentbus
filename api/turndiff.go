@@ -529,6 +529,7 @@ const (
 	applySessionClosed = "this turn's session was closed, so its copy and checkpoints are gone"
 	applyNoJob         = "no turn of this service has this id"
 	applyBusy          = "an apply of an earlier turn of this session has not ended; ask again once it has"
+	applyUpdateInTurn  = "a turn of this workspace took in your folder while it runs, so nothing can be applied until it ends; then apply the workspace, which carries that turn's changes too"
 	applyOffline       = "the folder's machine is offline, so nothing was written: start agentbus runner there, then ask again"
 )
 

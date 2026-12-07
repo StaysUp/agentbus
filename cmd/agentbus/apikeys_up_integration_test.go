@@ -95,7 +95,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 				chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{tc.harness: mustURL(vendor.URL)}, logf: t.Logf,
 				lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
-				heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+				heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -243,7 +243,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 					t.Fatalf("the record holds the key: %s", r.Data)
 				}
 			}
-			time.Sleep(100 * time.Millisecond) // the log's last lines
+			svc.stop() // the log's last lines are written once it has stopped
 			filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 				if err != nil || d.IsDir() || strings.HasSuffix(p, tc.key+".key.json") {
 					return nil

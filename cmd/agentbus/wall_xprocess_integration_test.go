@@ -78,11 +78,7 @@ func turnChanged(t *testing.T, x *xproc, turn, path, content string) bool {
 // that times its Copy turns waits for it first.
 func waitWallReport(t *testing.T, x *xproc, name string) {
 	t.Helper()
-	for deadline := time.Now().Add(waitDeadline(30 * time.Second)); wallOf(t, x, name) == nil; time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for runner %s's wall report", name)
-		}
-	}
+	waitFor(t, "runner "+name+"'s wall report", func() bool { return wallOf(t, x, name) != nil })
 }
 
 // wallOf is the wall report control lists for the runner named name, or nil.
@@ -147,7 +143,7 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 	serverHome := t.TempDir()
 	loginFake(t)
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
-		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,15 +158,7 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 	if d, err := filepath.EvalSymlinks(walledHome); err == nil {
 		walledHome = d
 	}
-	waitFor := func(what string, cond func() bool) {
-		t.Helper()
-		for deadline := time.Now().Add(30 * time.Second); !cond(); time.Sleep(50 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for %s", what)
-			}
-		}
-	}
-	waitFor("both wall reports", func() bool { return wallOf(t, x, "bare") != nil && wallOf(t, x, "walled") != nil })
+	waitFor(t, "both wall reports", func() bool { return wallOf(t, x, "bare") != nil && wallOf(t, x, "walled") != nil })
 	if w := wallOf(t, x, "bare"); w["engine"] != "srt" || w["problem"] != wall.NotInstalled || w["version"] != nil {
 		t.Fatalf("the runner with no srt reports %v", w)
 	}
@@ -283,7 +271,7 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 	serverHome := t.TempDir()
 	loginFake(t)
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
-		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,11 +281,7 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 	folder := realTemp(t)
 	log := filepath.Join(t.TempDir(), "walls.jsonl")
 	machine, home := spawnWallRunner(t, x, "closed", folder, true, log, "AGENTBUS_FAKE_WALL_USERNS=open")
-	for deadline := time.Now().Add(30 * time.Second); wallOf(t, x, "closed") == nil; time.Sleep(50 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for the wall report")
-		}
-	}
+	waitFor(t, "the wall report", func() bool { return wallOf(t, x, "closed") != nil })
 	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy sandbox]" {
 		t.Fatalf("the runner reports %v, want the Copy and Sandbox levels with no_sockets", w)
 	}

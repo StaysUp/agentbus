@@ -99,7 +99,7 @@ func TestXProcRunnerReport(t *testing.T) {
 	// The first probe ends some seconds after the runner starts.
 	const wait = 45 * time.Second
 	var r xRunner
-	waitForN(t, "the runner's report on control", wait, func() bool {
+	waitFor(t, "the runner's report on control", func() bool {
 		var ok bool
 		r, ok = x.runnerNamed("reporter")
 		return ok && r.ReportedAt != nil && len(r.Harnesses) > 0
@@ -134,22 +134,21 @@ func TestXProcRunnerReport(t *testing.T) {
 	// moves with each probe, so it never reads stale across a whole grace
 	// period and an interval more.
 	first := *r.ReportedAt
-	for end := first.Add((queue.StaleAfter + 1) * probe); ; time.Sleep(probe / 4) {
+	end := first.Add((queue.StaleAfter + 1) * probe)
+	waitFor(t, "the report to move past a grace period and an interval", func() bool {
 		r, _ = x.runnerNamed("reporter")
 		if login, reason := r.login("claude"); login != "yes" {
-			t.Fatalf("a running runner's report read %q (%s), read at %v: reported %v, first reported %v",
-				login, reason, time.Now().UTC(), r.ReportedAt, first)
+			t.Fatalf("a running runner's report read %q (%s): reported %v, first reported %v",
+				login, reason, r.ReportedAt, first)
 		}
-		if r.ReportedAt.After(end) {
-			break
-		}
-	}
+		return r.ReportedAt.After(end)
+	})
 
 	// Stop the runner. Its report goes stale after 3 intervals.
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	waitForN(t, "the stopped runner's report read stale", wait, func() bool {
+	waitFor(t, "the stopped runner's report read stale", func() bool {
 		r, _ = x.runnerNamed("reporter")
 		login, reason := r.login("claude")
 		return login == "unknown" && reason == queue.ReasonStale

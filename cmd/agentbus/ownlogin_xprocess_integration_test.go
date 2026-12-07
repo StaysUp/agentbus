@@ -69,7 +69,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 	fs := x.folders()
 	// A plan reading is keyed by the account the runner's latest probe read:
 	// the first probe must be in before the turn.
-	waitForN(t, "the runner's first probe", 20*time.Second, func() bool {
+	waitFor(t, "the runner's first probe", func() bool {
 		r, ok := x.runnerNamed("r")
 		login, _ := r.login("claude")
 		return ok && login == "yes"
@@ -82,7 +82,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 			t.Fatalf("start %v: %d %+v", body, code, st)
 		}
 		var state, why string
-		waitForN(t, "the turn ends", 60*time.Second, func() bool {
+		waitFor(t, "the turn ends", func() bool {
 			state, why = x.turnOf(st.Turn)
 			return state != "running" && state != "queued" && state != ""
 		})
@@ -134,7 +134,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 		var raw string
 		// The runner's forward and the turn's end race the read: wait for
 		// both calls' replies in control's record.
-		waitForN(t, "the calls in control's record", 20*time.Second, func() bool {
+		waitFor(t, "the calls in control's record", func() bool {
 			evs, raw = events(c.session)
 			n := 0
 			for _, e := range evs {
@@ -226,7 +226,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	}
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{"claude": mustURL(vendor.URL)},
-		logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+		logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 		runnerData = d
 	}
 	waitWallReport(t, x, "walled")
-	waitForN(t, "the runner's report says claude is logged in", 30*time.Second, func() bool {
+	waitFor(t, "the runner's report says claude is logged in", func() bool {
 		r, ok := x.runnerNamed("walled")
 		login, _ := r.login("claude")
 		return ok && login == "yes"

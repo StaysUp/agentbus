@@ -3,10 +3,12 @@
 package queue
 
 import (
+	"runtime"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // Codex's P1 on the first round (2026-11-24): the finisher writes a job's
@@ -30,19 +32,31 @@ func TestOutcomeIsOneStepForPlanning(t *testing.T) {
 		})
 	}()
 	<-inside
+	// Every planning read takes the lock the outcome holds, so none runs
+	// while the outcome is written: read off the lock, not off a pause.
+	if q.applyMu.TryLock() {
+		q.applyMu.Unlock()
+		t.Fatal("a planning read can run while an outcome is being written")
+	}
+	// The read says whether it returned before the outcome was let go. A
+	// read that took no lock returns at once, so the test yields to it (a
+	// count of yields, not a span of time) before it lets go. A right read
+	// can only wait: a slow machine can hide a read that took no lock,
+	// never fail a right one. Removing the read's lock fails it 20 in 20.
+	var let atomic.Bool
+	early := make(chan bool, 1)
 	go func() {
 		_, _, _, _ = q.AppliableCursor(DefaultTeam, ws)
+		early <- !let.Load()
 		close(read)
 	}()
-	select {
-	case <-read:
-		t.Fatal("a planning read ran while an outcome was being written")
-	case <-time.After(50 * time.Millisecond):
+	for i := 0; i < 200000 && len(early) == 0; i++ {
+		runtime.Gosched()
 	}
+	let.Store(true)
 	close(release)
-	select {
-	case <-read:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the planning read did not run once the outcome was written")
+	testwait.Recv(t, "the planning read once the outcome was written", read)
+	if <-early {
+		t.Fatal("a planning read ran while an outcome was being written")
 	}
 }

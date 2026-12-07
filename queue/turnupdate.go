@@ -18,6 +18,15 @@ package queue
 //     control records each as a workspace.updated before the turn's
 //     changes, so the next Apply writes only the turn's work against the
 //     folder as the merge read it.
+//   - A turn's update is an update of its workspace, and one apply,
+//     discard or update runs per workspace at a time. From a turn's first
+//     ask until the turn has ended, so until its merges are in the record,
+//     the workspace is not applied (ErrUpdateInTurn); and an ask waits for
+//     an apply of the workspace still running (ErrApplyBusy). An apply that
+//     wrote the folder after a merge read it would sit before that merge in
+//     the record, and the merge's folder would then be the next apply's
+//     baseline, without the apply's files: the next apply would write them
+//     again over the person's later edit (#211).
 
 import (
 	"database/sql"
@@ -27,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -55,11 +65,35 @@ type UpdateAsk struct {
 // to update.
 var ErrNoCopy = errors.New("queue: the turn has no copy to update")
 
+// ErrUpdateInTurn: a turn of the workspace asked to take in the person's
+// folder and has not ended, so its merges are not in the record yet. The
+// workspace is applied once it ends, and that apply carries the turn's own
+// work too. Nothing was queued.
+var ErrUpdateInTurn = errors.New("queue: a running turn of this workspace takes in the folder")
+
+// turnUpdating reports whether a turn of workspace ws asked for an update
+// and has not ended. The caller holds applyMu.
+func (q *Queue) turnUpdating(team string, ws ids.WorkspaceID) (bool, error) {
+	var n int
+	err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind = 'turn' AND ended IS NULL
+		AND EXISTS (SELECT 1 FROM update_asks u WHERE u.team = jobs.team AND u.turn = jobs.turn)`, team, string(ws)).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("queue: read turns updating: %w", err)
+	}
+	return n > 0, nil
+}
+
 // AskUpdate records an ask of the running turn of team with this id, a turn
 // job's, for its copy to take in the person's folder. ErrNotFound when no
 // such turn runs; ErrNoCopy when it runs on the person's folder;
-// ErrNotApplicable when the folder's baseline cannot be found.
+// ErrNotApplicable when the folder's baseline cannot be found; ErrApplyBusy
+// while an apply of the workspace has not ended.
 func (q *Queue) AskUpdate(team, turn string) error {
+	// Under applyMu, as an apply is planned: an apply is either in the
+	// record before the ask reads the baseline, or planned after the ask
+	// and refused (ErrUpdateInTurn).
+	q.applyMu.Lock()
+	defer q.applyMu.Unlock()
 	j, err := q.JobByTurn(team, turn)
 	if err != nil {
 		return err
@@ -70,7 +104,16 @@ func (q *Queue) AskUpdate(team, turn string) error {
 	if !j.Spec.Isolate {
 		return ErrNoCopy
 	}
-	rec, err := q.appliedState(CopyKey(j.Spec.Workspace, j.Session))
+	ws := CopyKey(j.Spec.Workspace, j.Session)
+	// An apply still running wrote, or will write, the folder from a
+	// baseline the record does not hold yet: the merge could read the
+	// folder before its files are in.
+	if busy, err := q.jobsInFlight(team, ws, `'apply'`); err != nil {
+		return err
+	} else if busy {
+		return ErrApplyBusy
+	}
+	rec, err := q.appliedState(ws)
 	if err != nil {
 		return err
 	}

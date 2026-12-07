@@ -5,14 +5,31 @@ All notable changes to AgentBus. Full notes for each release are on the
 
 ## Unreleased
 
+### Fixed
+- **Apply keeps your edit after a turn takes in your folder (#211).** A turn's update_files is
+  recorded when the turn ends. An apply made while that turn ran could then write an earlier turn's
+  file again over your later edit. Now a workspace is not applied or previewed while one of its
+  turns has called update_files and not ended: the answer is 409, and one apply once the turn ends
+  carries its work and the earlier turns'. update_files answers 409 while an apply of the workspace
+  runs, and the agent calls it again once it ends.
+- **A turn's update_files changesets are kept while its workspace is open (#248).** They were
+  removed an hour after the turn, and every Preview and Apply of the workspace failed then. A turn
+  from 0.6.10 or 0.6.11 gets them back from the record at start, if they are still in the store.
+- **A refused command no longer changes how the rest of the turn is replayed (#247).** After a
+  guard refusal, the gateway now changes only the refused call and its output in each later
+  request. Before, it sorted every key of the request, so replay took the rest of the turn for
+  another thread and dropped the earlier turns' history from it.
+
+## 0.6.11 (2026-12-04)
+
 ### Upgrading: log in to your tools
 
 Plan turns now use each tool's own login. Before, you pressed Connect once and AgentBus kept a
 token for every machine. Now each machine uses its tools' own logins, as your terminal does.
 
 1. **Log in on each machine that runs plan turns.** Run `claude auth login`, `codex login`, or
-   `agy` and log in. Do it on this machine, and on every machine that joined this one. Settings,
-   Keys shows each tool on each machine: Logged in, Not logged in, or Unknown.
+   `agy` and log in. Do it on this machine, and on every machine that joined this one. The
+   Machines page shows each tool on each machine: Logged in, Not logged in, or Unknown.
 2. **Connect is gone.** Its button and its routes are removed. A plan turn on a machine where its
    tool is not logged in ends failed, with one sentence that says what to run there. On a machine you
    cannot log in on, such as a server, give the agent a key in Settings, Keys instead.
@@ -22,6 +39,9 @@ token for every machine. Now each machine uses its tools' own logins, as your te
 
 Keys work as before. The Settings tab Subscriptions is now Keys. A machine joins a control with
 `agentbus join URL`; `agentbus login URL` does the same.
+4. **Upgrade every runner with control.** Runners now report what their machine has, on runner
+   protocol 11. A runner on another machine still on 0.6.10 is refused work, and its row on the
+   Machines page says why, until it runs 0.6.11 too.
 
 ### Added
 - **Remove a token file Connect left.** `DELETE /api/v0/subscriptions/{id}` removes the token
@@ -37,81 +57,8 @@ Keys work as before. The Settings tab Subscriptions is now Keys. A machine joins
   result it never read is read then. Its origin is `retry`. An agent that asked for the work hears
   once: the result once the vendor is back, or, after the last try, that the tries stopped. Before,
   the 2026-12-03 outage stopped every agent's work until a person noticed.
-- **A running turn can take in its folder's changes.** When another workspace applies into the
-  same folder, each turn running in a copy of it gets a note at its next model call: "Your folder
-  changed: N files (...). Call update_files when you are ready." Nothing is written into the copy
-  until the agent calls `update_files`, a new tool with no inputs (`POST /api/v0/updates`). At the
-  agent's next model call, while it waits for the model, its runner saves the agent's files as they
-  stand, merges the folder's changes in, and writes the result. A line both sides changed gets
-  conflict markers. A note in that call says which files came in and which have markers. The
-  turn's own changes never include the folder's: they are its edits before and after the merge, and
-  a conflict it resolves counts as its edit. The merge is written file by file, and never over a
-  change made since the agent's files were saved, such as one by a command the agent left running.
-  No file is written over in place: each new file is put in place by an atomic swap (`renamex_np`
-  with `RENAME_SWAP` on macOS, `renameat2` with `RENAME_EXCHANGE` on Linux), and the file it
-  displaced is then looked at, its exact mode too. A file found changed, in content or in mode, is
-  joined with the folder's where both are text, under the conflict markers Apply refuses. What a
-  file held when it was replaced at the very last moment is saved in the copy's private git, never
-  as a file, so Apply cannot carry it into the folder. The note gives that text itself, up to
-  64 KiB; the next `update_files` answer gives a longer text in full and other content in base64, up
-  to 1 MiB. Nothing the agent reads names git or the private git's place.
-  New files are staged outside the copy, and displaced files land there, so nothing of AgentBus's
-  own is ever a file of the copy and a long file name gets no longer. A finish of an update that
-  stopped never goes on from where it stopped: it drives every path of the merge to the merge's
-  state again, and its answer is the merge's full result, whichever call or start finishes it.
-  Every path a write leaves as it was (a folder in the way, a nested repository, a file changed
-  while it wrote, a file whose content was replaced and kept) goes on the turn's end with what it
-  held, and Apply refuses it by its marker check until a turn changes it, so what an update could
-  not combine is never applied as the session's own work. A path the copy refuses to change (a
-  folder the agent made read-only, say) is left and named the same way, and its mode is never
-  widened. A turn whose updates name more files than its end can carry (about ten thousand) ends
-  failed and says so, rather than leave one out. The runner asks control for an
-  `update_files` ask at every model call of a turn in a copy, and makes one still open when the
-  agent ends, before the end checkpoint.
-  A workspace with several folders gets one note per folder that moved, naming the folder and its
-  files as its copy holds them, and `update_files` takes in every folder that moved.
-  Two limits: `update_files`
-  expects no other process of the turn to change files while it runs, so a change made at the very
-  moment of a swap can be undone or left out of the note; and, as with `git checkout` and editors,
-  a process the agent started that still holds a file open keeps writing to the old file, and such
-  a write is lost. The tool's description tells the agent to stop its background processes first.
-  A copy on a disk without the swap (NFS, say), or whose staging folder is on another disk, gets
-  no update during a turn, and the note says so; Update between turns still works there.
-  The merge is recorded as a `workspace.updated` when the turn ends, so the next Apply writes only
-  the turn's work; a turn whose merge cannot reach control ends failed and says why. What a merge
-  did is kept in the copy's own record, so a runner that restarts still reports it. A merge that
-  stops part way is finished forward at the next update, the turn's end or the next turn's start.
-  Between turns, Update works as before, except that an Update queued behind a running turn now
-  reads its merge base when it runs, so it merges from the folder as that turn last took it in.
-  Every update, in a turn or between turns, merges from the folder as the newest merge recorded in
-  the copy read it, so a merge whose answer was lost (a stopped write finished later, a conflict
-  that answered first) never brings back a change the person undid; after an Apply of a merge,
-  the next update starts from that merge. An Apply resolves only what it was planned against (the
-  update in force, its conflict markers, the paths updates left), and `workspace.applied` records
-  it as `against`: an update a running turn recorded meanwhile still stands, so its markers and
-  paths still block the next Apply. In-turn updates run AgentBus's own git, as the rest of the copy
-  does. A copy that can never take an update (an overlay, a git worktree) says so in plain words,
-  and no longer asks the agent to call again.
-- **Sandbox, the third way a session runs (it was named Locked).** A Sandbox session works in its
-  own copy, inside the wall, as a Copy session does, and its turns run under your permission rules:
-  Allow, Ask and Forbid for commands and tools. A Copy session has no rules. Make one with
-  `"mode":"sandbox"` on `POST /api/v0/workspaces`; `mode` is `direct`, `copy` (the default) or
-  `sandbox`, and the older `sandbox` true or false is still read. A workspace and a session now
-  show `mode`. A Sandbox turn records the wall level `sandbox` and goes only to a runner that lists
-  that level; any other runner refuses it and says why. An agent working in a Sandbox workspace
-  can make only Sandbox workspaces, so the rules follow its work. Not in yet: hidden secrets, a
-  home of its own, a network allow-list, Docker and ssh-agent closed, and git push held until
-  Apply. Until then the Sandbox wall is the same as Copy's. In the wall each agent's own sandbox
-  is off, as in Copy, but its own permission checks stay on: Claude Code gets no
-  `bypassPermissions`, OpenCode and agy map your rules as they do outside a wall. Codex keeps
-  edits forbidden only with its own read-only sandbox, which cannot start in the wall, so a codex
-  Sandbox turn whose rules forbid `tool:edit` is refused and says why.
-- **Each runner checks for the wall and says what it found.** The wall is srt (sandbox-runtime)
-  0.0.83. A runner tests it for real: it lets a shell inside the wall write one folder, then
-  checks that a write next to it was refused. `GET /api/v0/runners` shows each runner's `wall`:
-  the srt version, or why it cannot build a wall. `install.sh` installs srt next to agentbus,
-  locked by `packaging/srt/package-lock.json`. srt needs Node.js 22.12 or later, and on Linux
-  bwrap, socat and ripgrep.
+- **The Machines page.** The cockpit's foot navigation has a Machines page (`/machines`): each
+  machine, what it reports, its turns at once, and the queue. `/runners` opens it.
 
 ### Changed
 - **The tool's own subagents are off in Copy and Direct too.** They were already off in Sandbox.
@@ -190,6 +137,123 @@ Keys work as before. The Settings tab Subscriptions is now Keys. A machine joins
   per ask: `report` on `POST /api/v0/sessions` and on `ask_agent` is `done` (the default), `every`
   (each turn, as before) or `none` (read the record). `POST /api/v0/ons` takes `report` `done` or
   `every`. An on registered before this release keeps reporting every turn, as it did.
+- **Each machine reports what it has, and control reads only that.** A runner reports its tools
+  (installed, version, logged in), its folders, how it makes copies and why when it falls back,
+  and its own default for turns at once. Control keeps no list of its own. A path you type for a
+  new workspace is checked by the machine that holds it, so `POST /api/v0/workspaces` on a path
+  answers 202 and the workspace appears once the check is done. With more than one machine online,
+  name the machine.
+- **Settings holds only what you set.** Its tabs are Sandbox, Agents, Limits, Context, Keys and
+  Advanced, each at its own address (`/settings#keys`). Machines moved to its own page. Each
+  setting shows its default.
+- **Copies cost less.** Opening a copy and each run_command's fork write far fewer files: on a
+  folder of 100,000 files, a fork went from 51 s to 24 s and from about 200,000 file events to
+  under 100.
+
+### Fixed
+- A vendor's refusal can quote the key it was sent. AgentBus now hides known keys in the error
+  text and other vendor and tool text it writes to its record and kept request bodies. SECURITY.md,
+  "How keys are hidden in the record", lists the exact rules. Reported privately by umar418.
+- **No copy holds a `.git` from your folder, at any depth.** A git worktree or submodule inside
+  your folder kept its `.git` link in a copy, so a commit there could move your real branch, and an
+  overlay copy could carry a nested `.git` into your folder through Apply. Every copy's top now
+  gets a repository of its own, nothing below it carries one, and turns and commands get no `GIT_*`
+  variable from the runner. A copy made by an older version is cleaned when next used, or nothing
+  runs in it.
+- **Apply changes only the paths it lists (#215).** A permission change on a file with other
+  hard-linked names changed them all. Apply now replaces just the listed name.
+- **The Apply preview shows a mode change (#214),** such as `0644` to `0755`, so two changes that
+  differ only in mode no longer look the same.
+- **Two distant edits in one file show as two hunks (#209)** in the Apply preview, not as the whole
+  file rewritten. Thanks to jay23606.
+
+### Removed
+- **Connect.** Its routes are removed: `POST`, `GET` and `DELETE
+  /api/v0/subscriptions/{id}/connect`, and `POST .../connect/input`. So are the fields
+  `connected`, `renews` and `expired` of `GET /api/v0/subscriptions`. Each CLI's own login is used
+  instead. Old token files are left for you to remove. `DELETE /api/v0/subscriptions/{id}` stays,
+  and now only removes the token file a Connect left.
+
+## 0.6.10 (2026-12-02)
+
+### Added
+- **A running turn can take in its folder's changes.** When another workspace applies into the
+  same folder, each turn running in a copy of it gets a note at its next model call: "Your folder
+  changed: N files (...). Call update_files when you are ready." Nothing is written into the copy
+  until the agent calls `update_files`, a new tool with no inputs (`POST /api/v0/updates`). At the
+  agent's next model call, while it waits for the model, its runner saves the agent's files as they
+  stand, merges the folder's changes in, and writes the result. A line both sides changed gets
+  conflict markers. A note in that call says which files came in and which have markers. The
+  turn's own changes never include the folder's: they are its edits before and after the merge, and
+  a conflict it resolves counts as its edit. The merge is written file by file, and never over a
+  change made since the agent's files were saved, such as one by a command the agent left running.
+  No file is written over in place: each new file is put in place by an atomic swap (`renamex_np`
+  with `RENAME_SWAP` on macOS, `renameat2` with `RENAME_EXCHANGE` on Linux), and the file it
+  displaced is then looked at, its exact mode too. A file found changed, in content or in mode, is
+  joined with the folder's where both are text, under the conflict markers Apply refuses. What a
+  file held when it was replaced at the very last moment is saved in the copy's private git, never
+  as a file, so Apply cannot carry it into the folder. The note gives that text itself, up to
+  64 KiB; the next `update_files` answer gives a longer text in full and other content in base64, up
+  to 1 MiB. Nothing the agent reads names git or the private git's place.
+  New files are staged outside the copy, and displaced files land there, so nothing of AgentBus's
+  own is ever a file of the copy and a long file name gets no longer. A finish of an update that
+  stopped never goes on from where it stopped: it drives every path of the merge to the merge's
+  state again, and its answer is the merge's full result, whichever call or start finishes it.
+  Every path a write leaves as it was (a folder in the way, a nested repository, a file changed
+  while it wrote, a file whose content was replaced and kept) goes on the turn's end with what it
+  held, and Apply refuses it by its marker check until a turn changes it, so what an update could
+  not combine is never applied as the session's own work. A path the copy refuses to change (a
+  folder the agent made read-only, say) is left and named the same way, and its mode is never
+  widened. A turn whose updates name more files than its end can carry (about ten thousand) ends
+  failed and says so, rather than leave one out. The runner asks control for an
+  `update_files` ask at every model call of a turn in a copy, and makes one still open when the
+  agent ends, before the end checkpoint.
+  A workspace with several folders gets one note per folder that moved, naming the folder and its
+  files as its copy holds them, and `update_files` takes in every folder that moved.
+  Two limits: `update_files`
+  expects no other process of the turn to change files while it runs, so a change made at the very
+  moment of a swap can be undone or left out of the note; and, as with `git checkout` and editors,
+  a process the agent started that still holds a file open keeps writing to the old file, and such
+  a write is lost. The tool's description tells the agent to stop its background processes first.
+  A copy on a disk without the swap (NFS, say), or whose staging folder is on another disk, gets
+  no update during a turn, and the note says so; Update between turns still works there.
+  The merge is recorded as a `workspace.updated` when the turn ends, so the next Apply writes only
+  the turn's work; a turn whose merge cannot reach control ends failed and says why. What a merge
+  did is kept in the copy's own record, so a runner that restarts still reports it. A merge that
+  stops part way is finished forward at the next update, the turn's end or the next turn's start.
+  Between turns, Update works as before, except that an Update queued behind a running turn now
+  reads its merge base when it runs, so it merges from the folder as that turn last took it in.
+  Every update, in a turn or between turns, merges from the folder as the newest merge recorded in
+  the copy read it, so a merge whose answer was lost (a stopped write finished later, a conflict
+  that answered first) never brings back a change the person undid; after an Apply of a merge,
+  the next update starts from that merge. An Apply resolves only what it was planned against (the
+  update in force, its conflict markers, the paths updates left), and `workspace.applied` records
+  it as `against`: an update a running turn recorded meanwhile still stands, so its markers and
+  paths still block the next Apply. In-turn updates run AgentBus's own git, as the rest of the copy
+  does. A copy that can never take an update (an overlay, a git worktree) says so in plain words,
+  and no longer asks the agent to call again.
+- **Sandbox, the third way a session runs (it was named Locked).** A Sandbox session works in its
+  own copy, inside the wall, as a Copy session does, and its turns run under your permission rules:
+  Allow, Ask and Forbid for commands and tools. A Copy session has no rules. Make one with
+  `"mode":"sandbox"` on `POST /api/v0/workspaces`; `mode` is `direct`, `copy` (the default) or
+  `sandbox`, and the older `sandbox` true or false is still read. A workspace and a session now
+  show `mode`. A Sandbox turn records the wall level `sandbox` and goes only to a runner that lists
+  that level; any other runner refuses it and says why. An agent working in a Sandbox workspace
+  can make only Sandbox workspaces, so the rules follow its work. Not in yet: hidden secrets, a
+  home of its own, a network allow-list, Docker and ssh-agent closed, and git push held until
+  Apply. Until then the Sandbox wall is the same as Copy's. In the wall each agent's own sandbox
+  is off, as in Copy, but its own permission checks stay on: Claude Code gets no
+  `bypassPermissions`, OpenCode and agy map your rules as they do outside a wall. Codex keeps
+  edits forbidden only with its own read-only sandbox, which cannot start in the wall, so a codex
+  Sandbox turn whose rules forbid `tool:edit` is refused and says why.
+- **Each runner checks for the wall and says what it found.** The wall is srt (sandbox-runtime)
+  0.0.83. A runner tests it for real: it lets a shell inside the wall write one folder, then
+  checks that a write next to it was refused. `GET /api/v0/runners` shows each runner's `wall`:
+  the srt version, or why it cannot build a wall. `install.sh` installs srt next to agentbus,
+  locked by `packaging/srt/package-lock.json`. srt needs Node.js 22.12 or later, and on Linux
+  bwrap, socat and ripgrep.
+
+### Changed
 - **Direct no longer applies permission rules.** Allow, Ask and Forbid apply only in Sandbox. A
   Direct session works in your folder like your terminal: nothing is held for you and nothing is
   refused by a rule, from its next turn. Use Sandbox for a session that should ask first. The
@@ -287,16 +351,6 @@ Keys work as before. The Settings tab Subscriptions is now Keys. A machine joins
   use up its tree. A delivery past a cap is not made; `delivery.refused` in its session says why.
 
 ### Fixed
-- **A private key in error text is hidden.** An agent that fails on a key it could not parse can
-  print the whole PEM block to its error output, and its turn's `error_tail` kept the block as it
-  was: only a value after a label such as `private_key:` was hidden. Now a block from its
-  `-----BEGIN ... PRIVATE KEY-----` line through its `-----END` line is hidden in error text,
-  whatever it holds, also when written with `\n` in quoted text. A block cut before its END by an
-  error's bound is hidden to the end of the text, one cut before its BEGIN by the tail's bound from
-  its start. Certificates and public keys are left as they are.
-- A vendor's refusal can quote the key it was sent. AgentBus now hides known keys in the error
-  text and other vendor and tool text it writes to its record and kept request bodies. SECURITY.md,
-  "How keys are hidden in the record", lists the exact rules. Reported privately by umar418.
 - agentbus server no longer serves model calls on control's own address; a model call no longer
   starts a turn of its own. Your own `claude` or `codex` pointed at agentbus server's address now
   gets 404: send it as a turn, which a runner runs, instead. Reported privately by Junaid Mehmood.
@@ -362,11 +416,6 @@ Keys work as before. The Settings tab Subscriptions is now Keys. A machine joins
   the context is still there.
 
 ### Removed
-- **Connect.** Its routes are removed: `POST`, `GET` and `DELETE
-  /api/v0/subscriptions/{id}/connect`, and `POST .../connect/input`. So are the fields
-  `connected`, `renews` and `expired` of `GET /api/v0/subscriptions`. Each CLI's own login is used
-  instead. Old token files are left for you to remove. `DELETE /api/v0/subscriptions/{id}` stays,
-  and now only removes the token file a Connect left.
 - **The on over one turn, and `delivery` on `POST /api/v0/turns`.** Both answer 410 with a message
   saying what to send instead: register an on over the session first, then start the turn. A
   command's result (`POST /api/v0/commands`) is still delivered by an on over that command, which

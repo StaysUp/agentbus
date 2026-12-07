@@ -76,7 +76,7 @@ func TestRunnerKeepsTurnThroughAShortGap(t *testing.T) {
 	mark := filepath.Join(t.TempDir(), "stopped")
 	ran := filepath.Join(t.TempDir(), "ran")
 	release := filepath.Join(t.TempDir(), "go")
-	x.setAgentEnv("AGENTBUS_FAKE_WAIT="+release, "AGENTBUS_FAKE_WAIT_S=300",
+	x.setAgentEnv("AGENTBUS_FAKE_WAIT="+release,
 		"AGENTBUS_FAKE_TERM_MARK="+mark, "AGENTBUS_FAKE_MARK="+ran, "AGENTBUS_FAKE_STDOUT=done")
 	// The runner reaches control only through the proxy.
 	x.addRunnerVia(p.url(), "far", folder)
@@ -86,7 +86,7 @@ func TestRunnerKeepsTurnThroughAShortGap(t *testing.T) {
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
-	waitForN(t, "the turn's agent runs", 30*time.Second, func() bool { _, err := os.Stat(ran); return err == nil })
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
 	// 25 s with no answer: past what the runner's own clock allowed (20 s),
 	// short of control's lease (30 s).
 	p.setHole(true)
@@ -95,7 +95,7 @@ func TestRunnerKeepsTurnThroughAShortGap(t *testing.T) {
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn, 90*time.Second); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "finished" {
 		t.Fatalf("the turn ended %s (%s), want finished: control still held it", state, why)
 	}
 	if _, err := os.Stat(mark); err == nil {

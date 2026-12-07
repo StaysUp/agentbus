@@ -27,7 +27,9 @@ func builtRepo(t *testing.T, dir string) {
 		{"add", "-f", "config.local"},
 		{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-q", "-m", "c"},
 	} {
-		if out, err := exec.Command(git, append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		cmd := exec.Command(git, append([]string{"-C", dir}, args...)...)
+		cmd.Env = testGitEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
@@ -158,7 +160,7 @@ func TestTrackedFilesInAWorktree(t *testing.T) {
 	main := t.TempDir()
 	builtRepo(t, main)
 	wt := filepath.Join(t.TempDir(), "wt")
-	if out, err := exec.Command("git", "-C", main, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
+	if out, err := gitCmd("-C", main, "worktree", "add", "-q", wt).CombinedOutput(); err != nil {
 		t.Fatalf("worktree: %v %s", err, out)
 	}
 	b, s := open(t, Copy, wt)
@@ -182,7 +184,7 @@ func forceAdded(t *testing.T, dir, name string) {
 		{"add", "-f", "--", name},
 		{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-q", "-m", "c"},
 	} {
-		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
@@ -280,7 +282,7 @@ func TestIgnoredCommittedFolderKeepsTrackedFilesOnly(t *testing.T) {
 		{"add", "-f", "dist/index.js"},
 		{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-q", "-m", "c"},
 	} {
-		if out, err := exec.Command("git", append([]string{"-C", src}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", src}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
@@ -303,7 +305,7 @@ func commitIn(t *testing.T, dir string, files map[string]string) {
 		{"add", "-A"},
 		{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-q", "-m", "c"},
 	} {
-		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
