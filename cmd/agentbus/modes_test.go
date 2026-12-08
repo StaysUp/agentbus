@@ -32,6 +32,9 @@ func TestModeFlags(t *testing.T) {
 		{[]string{"runner", "-server", "http://127.0.0.1:1", "-gateway", "local"}, "-gateway local was removed in 0.5.10"},
 		{[]string{"runner", "-server", "http://127.0.0.1:1", "-max-runs", "2"}, "not defined: -max-runs"},
 		{[]string{"server", "-max-runs", "2"}, "not defined: -max-runs"},
+		{[]string{"runner", "-server", "http://127.0.0.1:1", "-pass-env", "GOPRIVATE,1BAD"}, "each of -pass-env is a variable's name"},
+		{[]string{"up", "-pass-env", "A=B"}, "each of -pass-env is a variable's name"},
+		{[]string{"server", "-pass-env", "GOPRIVATE"}, "not defined: -pass-env"},
 	} {
 		var b bytes.Buffer
 		if code := run(c.args, env, &b, &b); code != 2 || !strings.Contains(b.String(), c.want) {
