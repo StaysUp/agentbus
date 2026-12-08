@@ -16,6 +16,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -39,6 +40,13 @@ func discardID(j queue.Job) string { return "evt_wd_" + j.ID }
 func closedID(j queue.Job) string  { return "evt_wx_" + j.ID }
 func keptID(j queue.Job) string    { return "evt_wk_" + j.ID }
 func updateID(j queue.Job) string  { return "evt_wu_" + j.ID }
+
+// turnUpdateID is the id of the workspace.updated of the i-th update turn
+// job j's agent made while it ran.
+func turnUpdateID(j queue.Job, i int) string { return turnUpdatePrefix(j) + strconv.Itoa(i) }
+
+// turnUpdatePrefix starts the id of each update turn job j's agent made.
+func turnUpdatePrefix(j queue.Job) string { return "evt_wu_" + j.ID + "_" }
 
 // OutcomeID is the id the record gives the outcome of workspace job j (an
 // apply, discard, update, close or put-away), fixed by the job when it is
@@ -91,7 +99,7 @@ func FailedOf(j queue.Job, refused string) (e event.Event, ok bool) {
 	}
 	f := &event.Failed{Action: action, Error: failedWhy(j, refused)}
 	if b := j.Links.ApplyBy; b != nil {
-		f.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		f.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	ws := queue.CopyKey(j.Spec.Workspace, j.Session)
 	return event.Event{ID: OutcomeID(j), Kind: event.WorkspaceFailed, Time: endedAt(j), Workspace: string(ws),
@@ -106,6 +114,46 @@ func registeredID(ref, machine string) string {
 	return "evt_fr_" + hex.EncodeToString(sum[:8])
 }
 
+// madeWorkspace is the workspace.created folder job j asked for
+// (Spec.MakeWorkspace), with each typed folder's reference, in order, from
+// refs, named by the job (queue.WorkspaceOfJob). refused says why it cannot
+// be made: the registered folders name one folder twice, which only their
+// machine could tell.
+func madeWorkspace(e event.Event, refs []string, j queue.Job, now time.Time) (event.Event, string) {
+	ws := queue.WorkspaceOfJob(j.ID)
+	e.ID, e.Kind, e.Time, e.Workspace, e.Machine = "wc_"+ws, event.WorkspaceCreated, now, ws, j.Spec.Machine
+	next, short := 0, false
+	take := func() string {
+		if next >= len(refs) {
+			short = true // a typed folder with no reference: never recorded
+			return ""
+		}
+		next++
+		return refs[next-1]
+	}
+	if len(e.Folders) == 0 {
+		if e.FolderRef == "" {
+			e.FolderRef = take()
+		}
+	} else {
+		e.Folders = append([]event.WorkspaceFolderEntry(nil), e.Folders...)
+		seen := map[string]bool{}
+		for i := range e.Folders {
+			if e.Folders[i].FolderRef == "" {
+				e.Folders[i].FolderRef = take()
+			}
+			if seen[e.Folders[i].FolderRef] {
+				return e, "folders names the same folder twice"
+			}
+			seen[e.Folders[i].FolderRef] = true
+		}
+	}
+	if short || next != len(refs) || (e.FolderRef == "" && len(e.Folders) == 0) {
+		return e, "the machine's runner registered another number of folders than were typed; send it again"
+	}
+	return e, ""
+}
+
 // DiscardedOf is what a discard job dropped, from the job alone: the checkpoint
 // its copy was reset to (the job's Restore, or "base" when none was applied),
 // the unapplied turns it dropped (its AppliesTurns), and who asked (ApplyBy).
@@ -115,7 +163,7 @@ func DiscardedOf(j queue.Job) *event.Discarded {
 		d.ResetTo = "base"
 	}
 	if b := j.Links.ApplyBy; b != nil {
-		d.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		d.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	return d
 }
@@ -127,7 +175,7 @@ func DiscardedOf(j queue.Job) *event.Discarded {
 func UpdatedOf(j queue.Job, res queue.Result) *event.Updated {
 	u := &event.Updated{}
 	if b := j.Links.ApplyBy; b != nil {
-		u.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		u.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	if res.Update.Clean() {
 		u.Result = "updated"
@@ -190,6 +238,32 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		if session == "" {
 			break
 		}
+		// The updates the turn's agent made while it ran come first: each
+		// moves the folder's baseline to the folder as it read it, so the
+		// turn's changes after are applied against that (turnupdate.go).
+		// The job keeps each one's two changesets, as an update job keeps
+		// its own: a later apply or preview reads them, so they are blob
+		// roots while the workspace is open (queue.BlobRoots, #248).
+		var kept []queue.UpdateResult
+		for i, u := range res.Updates {
+			if !u.Clean() {
+				continue
+			}
+			kept = append(kept, queue.UpdateResult{From: u.From, To: u.To})
+			ws := queue.CopyKey(j.Spec.Workspace, j.Session)
+			up := &event.Updated{Result: "updated", From: u.From, To: u.To, FoldedTurns: u.Folded,
+				TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
+				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn, Agent: j.Spec.AgentID}}
+			if len(u.Unresolved) > 0 {
+				up.Result, up.Unresolved, up.Left = "merged", u.Unresolved, u.Left
+			}
+			e := event.Event{ID: turnUpdateID(j, i), Kind: event.WorkspaceUpdated, Time: now, Workspace: string(ws),
+				Session: session, Turn: j.Turn, Updated: up}
+			if _, err := rec.AppendOnce(e); err != nil {
+				return nil, err
+			}
+		}
+		res.Updates = kept
 		// The changeset and checkpoint go on the event, apart from the file
 		// list: a finish without a list records no list, not an empty one.
 		cp := res.Checkpoint
@@ -257,21 +331,62 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		}
 		res.Refused, res.ClosedEvent, moved = "", e.ID, true
 	case queue.KindFolder:
-		// A folder a person typed was checked and registered on its machine's
-		// runner. folder.registered records it becoming known to control,
-		// keyed by its reference and machine (not the job), so repeated
-		// registrations of the same folder store it once. Written here, before
-		// End, it survives the request that typed the folder going away. No
-		// path: it is kept off control's disk. The result is left as it is, so
-		// the caller still reads the reference from it.
-		if j.State != queue.Finished || !queue.FolderRefShape.MatchString(res.FolderRef) {
+		// Folders a person typed were checked and registered on their
+		// machine's runner. folder.registered records each becoming known to
+		// control, keyed by its reference and machine (not the job), so
+		// repeated registrations of the same folder store it once. Written
+		// here, before End, it survives the request that typed the folder
+		// going away. No path: it is kept off control's disk.
+		// No guard on res.Workspace: it is control's to set, below, never
+		// the runner's, and a runner that sent one would otherwise skip the
+		// workspace its check promised (Codex review, 2026-12-03). Every
+		// write here is AppendOnce by a fixed id, so a second pass over a
+		// kept result writes nothing new.
+		if j.State != queue.Finished {
 			break
 		}
-		e := event.Event{ID: registeredID(res.FolderRef, j.Spec.Machine), Kind: event.FolderRegistered,
-			Time: now, FolderRef: res.FolderRef, Machine: j.Spec.Machine}
+		res.Workspace = ""
+		refs := res.FolderRefs
+		if len(refs) == 0 && res.FolderRef != "" {
+			refs = []string{res.FolderRef}
+		}
+		for _, ref := range refs {
+			if !queue.FolderRefShape.MatchString(ref) {
+				refs = nil
+				break
+			}
+		}
+		if len(refs) == 0 {
+			break
+		}
+		for _, ref := range refs {
+			e := event.Event{ID: registeredID(ref, j.Spec.Machine), Kind: event.FolderRegistered,
+				Time: now, FolderRef: ref, Machine: j.Spec.Machine}
+			if _, err := rec.AppendOnce(e); err != nil {
+				return nil, err
+			}
+		}
+		// The workspace the request asked for on them, as one step after the
+		// check: made here, so it is in the record whether or not anyone
+		// waits for it, and named by the job, so a retry of the request names
+		// it before it is made.
+		if len(j.Spec.MakeWorkspace) == 0 {
+			break
+		}
+		var asked event.Event
+		if err := json.Unmarshal(j.Spec.MakeWorkspace, &asked); err != nil {
+			res.Refused, res.Status, moved = "the workspace asked for could not be read; send it again", 400, true
+			break
+		}
+		e, refused := madeWorkspace(asked, refs, j, now)
+		if refused != "" {
+			res.Refused, res.Status, moved = refused, 400, true
+			break
+		}
 		if _, err := rec.AppendOnce(e); err != nil {
 			return nil, err
 		}
+		res.Workspace, moved = e.Workspace, true
 	case queue.KindUpdate:
 		if res.UpdatedEvent != "" || res.FailedEvent != "" {
 			break
@@ -342,9 +457,9 @@ func endedAt(j queue.Job) time.Time {
 // AppliedOf is what apply job j did, from its state and its result res as
 // the runner sent it: the turn.applied it is recorded as.
 func AppliedOf(j queue.Job, res queue.Result) *event.Applied {
-	a := &event.Applied{Turns: j.Links.AppliesTurns, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo}
+	a := &event.Applied{Turns: j.Links.AppliesTurns, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo, Against: j.Spec.Against}
 	if b := j.Links.ApplyBy; b != nil {
-		a.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		a.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	if len(a.Turns) == 0 {
 		a.Turns = []string{j.Links.AppliesTurn}

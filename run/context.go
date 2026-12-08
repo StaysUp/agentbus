@@ -22,6 +22,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/homefiles"
 )
 
 // FolderDoc is the file of a turn's folder every turn is given.
@@ -106,15 +107,29 @@ var homeVars = []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_H
 // that has no home, one started before homes were on, gets env as it is: its
 // vendor's transcript is in the service's own home, and its resume needs it.
 func (e *Engine) home(session string, first bool, h harness.Harness, env []string) (out []string, made bool, err error) {
-	dir := filepath.Join(e.cfg.Homes, session)
-	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
+	dir, ok := e.ownHome(session)
+	if !ok {
 		if !first {
 			return env, false, nil
 		}
 		made = true
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, made, err
+		// Mkdir, not MkdirAll: a name made there since ownHome looked is
+		// refused, never used.
+		if err := os.MkdirAll(e.cfg.Homes, 0o700); err != nil {
+			return nil, made, err
+		}
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			return nil, made, err
+		}
+		if e.cfg.HomesMade != "" {
+			if err := os.MkdirAll(e.cfg.HomesMade, 0o700); err != nil {
+				return nil, made, err
+			}
+			// A new home's record lists no home_files yet (grantsRecord).
+			if err := homefiles.StartRecord(filepath.Join(e.cfg.HomesMade, session)); err != nil {
+				return nil, made, err
+			}
+		}
 	}
 	set := []string{"HOME=" + dir}
 	if i := h.Info(); i.ConfigEnv != "" {
@@ -131,28 +146,32 @@ func (e *Engine) home(session string, first bool, h harness.Harness, env []strin
 	return setEnv(out, set), made, nil
 }
 
-// writeHome writes files into session's own home, each by its path there,
-// readable by its owner only. A session with no home of its own gets none,
-// so nothing is written into this user's home: why names the reason for the
-// service log, and the error says it for the person.
-func (e *Engine) writeHome(session string, files map[string][]byte) (why string, err error) {
-	if e.cfg.Homes == "" || !SessionShape.MatchString(session) {
-		return "home_files_no_home", errors.New("this agent needs a home of its own on a runner that holds no secrets, and this service gives turns none")
-	}
-	root, err := os.OpenRoot(filepath.Join(e.cfg.Homes, session))
+// ownHome is session's home in Homes, and whether a turn may use it: it is
+// a folder there that this runner made, by its record in HomesMade. A Copy
+// turn's wall leaves new names in Homes writable (srt cannot allow a folder
+// inside a denied one), so a turn could make another session's home before
+// it is made, with a shell's startup file in it. One there without a record
+// is removed and never used (found in review 2026-12-01), and so is one
+// whose record is a link or anything but a regular file: the runner makes
+// its records as files, so it did not make that one. With no HomesMade,
+// every folder there is used, as before.
+func (e *Engine) ownHome(session string) (string, bool) {
+	dir := filepath.Join(e.cfg.Homes, session)
+	fi, err := os.Lstat(dir)
 	if err != nil {
-		return "home_files_no_home", errors.New("this session began before turns had homes of their own, so this agent cannot start in it here; start a new conversation")
+		return dir, false
 	}
-	defer root.Close()
-	for name, b := range files {
-		if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-			return "home_files", errors.New("the agent's files could not be written into the turn's home, so the turn did not start")
+	if e.cfg.HomesMade != "" {
+		rec, err := os.Lstat(filepath.Join(e.cfg.HomesMade, session))
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return dir, false
 		}
-		if err := root.WriteFile(name, b, 0o600); err != nil {
-			return "home_files", errors.New("the agent's files could not be written into the turn's home, so the turn did not start")
+		if err != nil || !rec.Mode().IsRegular() {
+			_ = e.RemoveHome(session)
+			return dir, false
 		}
 	}
-	return "", nil
+	return dir, fi.IsDir()
 }
 
 // RemoveHome removes session's home, with everything its turns left in it.
@@ -163,7 +182,7 @@ func (e *Engine) RemoveHome(session string) error {
 		return nil
 	}
 	dir := filepath.Join(e.cfg.Homes, session)
-	_ = os.Remove(dir + grantsRecord)
+	_ = os.Remove(e.grantsRecord(session))
 	if err := os.RemoveAll(dir); err == nil {
 		return nil
 	}
@@ -176,4 +195,53 @@ func (e *Engine) RemoveHome(session string) error {
 		return nil
 	})
 	return os.RemoveAll(dir)
+}
+
+// linkHome links each of links, files of the person's home (realHome),
+// relative to it, into home, a session's own home, at the same place: the
+// tool reads its login through the link, and the person's file stays the
+// one copy (harness.Info.HomeLinks). The wall refuses a write through a
+// link, since the person's home is on no list. A link already there to the
+// same file is kept; anything else at that name goes first. Each step is
+// made through an os.Root opened at home, so a link a turn put on the way
+// (a .gemini that points elsewhere) is never followed out of the home. A
+// file the person does not have is not linked.
+func linkHome(home, realHome string, links []string) error {
+	if len(links) == 0 {
+		return nil
+	}
+	if !filepath.IsAbs(realHome) {
+		return errors.New("run: no home to link from")
+	}
+	r, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return linkIn(r, ".", realHome, links)
+}
+
+// linkIn links each of links, relative to realHome, into dir, a folder of r
+// (linkHome): every step goes through r, so a link on the way out of r is
+// never followed.
+func linkIn(r *os.Root, dir, realHome string, links []string) error {
+	for _, l := range links {
+		target, rel := filepath.Join(realHome, l), filepath.Join(dir, l)
+		if _, err := os.Lstat(target); err != nil {
+			continue
+		}
+		if got, err := r.Readlink(rel); err == nil && got == target {
+			continue
+		}
+		if err := r.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
+			return err
+		}
+		if err := r.RemoveAll(rel); err != nil {
+			return err
+		}
+		if err := r.Symlink(target, rel); err != nil {
+			return err
+		}
+	}
+	return nil
 }

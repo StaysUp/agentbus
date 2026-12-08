@@ -1,0 +1,336 @@
+package gateway
+
+import "testing"
+
+// The guard decides only what it reads exactly. A word known only at run time
+// in a place a rule compares is never allowed: it is held, or refused when a
+// forbid entry could be it. An argument no rule compares keeps the command's
+// decision.
+func TestUnknownWordInComparedPlace(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Ask: []string{"git commit"}, Forbid: []string{"rm", "git push"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		// The command name.
+		{"$X -rf build", Refuse},           // any words: could be rm
+		{`"$X" -rf build`, Refuse},         // one word: could be rm
+		{"r* -rf build", Refuse},           // a glob: could be rm
+		{"r? -rf build", Refuse},           // a glob: could be rm
+		{"[r]m -rf build", Refuse},         // a class: could be rm
+		{"$(echo rm) x", Refuse},           // a command's output
+		{"~rm x", Refuse},                  // a tilde: a home folder
+		{`"$X"`, Refuse},                   // one word: could be rm, never git push
+		{"l* -la", Ask},                    // a glob that cannot be rm: held, never allowed
+		{"$'\\162m' -rf x", Refuse},        // an octal escape is read as bash reads it
+		{"$'rm\\x00foo' -rf x", Refuse},    // bash cuts $'…' at a NUL
+		{"x?[a] -la", Ask},                 // never rm or git: held, never allowed
+		{"[[:lower:]]m -rf x", Refuse},     // a POSIX class: could be rm
+		{"/b[i]n/[r]m -rf x", Refuse},      // classes in two parts of a path
+		{"x[a]* -la", Refuse},              // mvdan reads x[ as an array: not parsed, not known
+		{`"$VENV/bin/python" x.py`, Allow}, // the base name is read exactly
+		{"~/bin/ls -la", Allow},            // so is this one
+		// A word a forbid or ask entry compares.
+		{"git $SUB", Refuse},                // could be push
+		{`git "$SUB" origin`, Refuse},       // could be push
+		{"git p* origin", Refuse},           // could be push
+		{"git c*", Ask},                     // could be commit, not push
+		{"git -C $D push", Refuse},          // the value may be more words than one
+		{`git -C "$D" push`, Refuse},        // one word: read exactly, and a push
+		{`git -C "$D" status`, Allow},       // one word: read exactly, not a push
+		{"git --frobnicate x push", Refuse}, // an option git's table lacks
+		{"git --frobnicate x status", Refuse},
+		{"git --no-pager log", Allow},
+		{"git --no-literal-pathspecs status", Allow},
+		// Arguments after the compared words.
+		{"git status $X", Allow},
+		{"ls *.go", Allow},
+		{"cat ~/notes.md", Allow},
+		{"echo $HOME", Allow},
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// A program word whose folder is known only at run time is one word: its
+// base name and the words after it are read exactly, so a narrow allow entry
+// still allows it (CodeRabbit, 2026-12-04).
+func TestProgramInUnknownFolder(t *testing.T) {
+	r := Rules{Allow: []string{"git status", "go test"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{`"$TOOLS/bin/git" status`, Allow},
+		{`"$TOOLS/bin/go" test ./...`, Allow},
+		{`"$TOOLS/bin/git" push`, Ask},
+		{`$TOOLS/bin/git status`, Ask}, // unquoted: may be more words than one
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// A wrapper with an option the guard's table does not hold runs a command
+// that is not known: never allowed, and refused when a forbid entry exists.
+// The table only lets more commands be read exactly.
+func TestWrapperUnknownOption(t *testing.T) {
+	open := Rules{Allow: []string{"*"}, Unlisted: Ask}
+	guarded := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	for _, line := range []string{
+		"xargs --frobnicate 1 ls",
+		"env --frobnicate foo ls",
+		"env --sp='ls x'", // a shortened --split-string
+		"sudo --frobnicate ls",
+		"sudo -h host ls", // sudo reads -h more than one way
+		"/usr/bin/time --frobnicate x ls",
+		"nice --frobnicate ls",
+		"nohup -x ls",
+		"timeout --frobnicate 60 ls",
+		"timeout 0x10 ls",
+		"env -S 'ls \"x\"'", // a quoted value env reads its own way
+		"env $OPTS ls",
+		"env FOO=$X ls", // the value may be more words than one
+		"sudo -u $U ls", // the value may be more words than one
+		"command $X ls",
+	} {
+		if dec, _ := classify(open, line); dec != Ask {
+			t.Errorf("open: classify(%q) = %v; want Ask", line, dec)
+		}
+		if dec, _ := classify(guarded, line); dec != Refuse {
+			t.Errorf("guarded: classify(%q) = %v; want Refuse", line, dec)
+		}
+	}
+	// What the tables hold is read exactly.
+	for _, line := range []string{
+		"xargs -0 -n 1 ls",
+		"xargs -I {} ls {}",
+		"env -i PATH=/bin ls",
+		"env - ls",
+		"env -S 'ls -la'",
+		"sudo -E -u root ls",
+		"nice -n 10 ls",
+		"nice -10 ls",
+		"timeout -s KILL 5m ls",
+		"time -p ls",
+		"nohup ls",
+		"command -p ls",
+		`sudo -u "$U" ls`,
+		`env FOO="$X" ls`,
+	} {
+		if dec, _ := classify(guarded, line); dec != Allow {
+			t.Errorf("guarded: classify(%q) = %v; want Allow", line, dec)
+		}
+	}
+}
+
+// Brace expansion is done as the shell does it: a word becomes the words it
+// expands to, in its place.
+func TestBraceExpansion(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm -rf", "git push"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"{rm,-rf} x", Refuse},                   // rm -rf x
+		{"rm {-rf,x}", Refuse},                   // rm -rf x
+		{"git {push,origin}", Refuse},            // git push origin
+		{"sudo {git,push}", Refuse},              // sudo git push
+		{"rm {-r,-f} x", Allow},                  // rm -r -f x: the entry names -rf
+		{"echo {a,b}{1..3}", Allow},              // ordinary
+		{"'{rm,-rf}' x", Allow},                  // quoted: no expansion, a command named {rm,-rf}
+		{"{rm} x", Allow},                        // no comma: no expansion
+		{"git push{,}", Refuse},                  // git push push
+		{"echo {1..100}{1..100}{1..100}", Allow}, // too large to expand: an argument
+		{"{1..100}{1..100}{1..100} x", Refuse},   // too many words to read what it may run
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// What a shell or find runs is read the same way, and a script built at run
+// time is a command that is not known.
+func TestInnerCommandsReadExactly(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"find . -exec sudo rm {} \\;", Refuse}, // a wrapper inside -exec
+		{"find . -exec {rm,x} \\;", Refuse},
+		{"find . $ACTION rm {} \\;", Refuse}, // could be -exec
+		{"find . -name *.o -delete", Allow},  // the glob cannot be -exec
+		{"bash -c \"$S\"", Refuse},
+		{"bash $OPTS 'rm x'", Refuse}, // could be -c
+		{"bash <<EOF\n$X\nEOF", Refuse},
+		{"eval $X", Refuse},
+		{"find . -exec sh -c 'echo {}' \\;", Refuse}, // find puts a path in the script
+		{"find . -exec {} \\;", Refuse},              // each path found is run
+		{"find . -exec echo + rm \\;", Allow},        // + ends -exec only after {}
+		{"find . -exec echo {} +", Allow},
+		{"find . -exec ls $X -exec rm x \\;", Refuse}, // $X may end the first action
+		{`find . -exec grep "$P" {} +`, Refuse},       // "$P" may be ;: not known, and could be rm
+		{"find . -exec sh -c 'echo \"$1\"' _ {} \\;", Allow},
+		{"env -S'-i rm x'", Refuse},    // env reads options again from -S
+		{"env -S'-S -i rm x'", Refuse}, // and again
+		{"env a-b=1 rm x", Refuse},     // any word with an = is env's assignment
+		{"sudo a-b=1 rm x", Refuse},    // and sudo's
+		{`env "x$Y" rm x`, Refuse},     // may be an assignment: not known
+		{"env a-b=1 ls", Allow},
+		{"nohup a=1 ls", Allow}, // nohup runs a=1: a command named so
+		{"bash -c 'ls'", Allow},
+		{"bash script.sh", Allow},
+		{`bash -s arg <<< "$MSG"`, Refuse}, // -s reads it as commands
+		{`bash - <<< "rm x"`, Refuse},      // so does a lone -
+		{`bash <<< "$MSG"`, Refuse},
+		{`bash ./read.sh <<< "rm x"`, Refuse}, // its data, read as commands too: never less
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// A stack of wrappers past the bound is a command that is not known.
+func TestDeepWrapperStackUnderAllowAll(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm"}, Unlisted: Ask}
+	line := ""
+	for range maxPrefixes + 5 {
+		line += "env "
+	}
+	if dec, _ := classify(r, line+"rm x"); dec != Refuse {
+		t.Errorf("a deep stack before rm decided %v; want Refuse", dec)
+	}
+}
+
+func TestAnsiC(t *testing.T) {
+	for in, want := range map[string]string{
+		`\162m`:      "rm",
+		`\x72m`:      "rm",
+		`rm`:         "rm",
+		`r\x00m`:     "r",
+		`a\nb`:       "a\nb",
+		`100%s`:      "100%s",
+		`\q`:         `\q`,
+		`\cA`:        "\x01",
+		`\'quoted\'`: "'quoted'",
+	} {
+		if got := ansiC(in); got != want {
+			t.Errorf("ansiC(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestWildMatch(t *testing.T) {
+	for _, tc := range []struct {
+		pattern, s string
+		want       bool
+	}{
+		{"rm", "rm", true},
+		{"rm", "rmx", false},
+		{nonLiteral, "rm", true},
+		{"r" + nonLiteral, "rm", true},
+		{nonLiteral + ".o", "-rf", false},
+		{"-r" + nonLiteral, "-rf", true},
+		{"a" + nonLiteral + "b" + nonLiteral + "c", "axbyc", true},
+		{"a" + nonLiteral + "b" + nonLiteral + "c", "axyc", false},
+		{"ab" + nonLiteral + "ba", "aba", false},
+	} {
+		if got := wildMatch(tc.pattern, tc.s); got != tc.want {
+			t.Errorf("wildMatch(%q, %q) = %v, want %v", tc.pattern, tc.s, got, tc.want)
+		}
+	}
+}
+
+// A glob stands for one word or more, each matching it: it may cover several
+// of a rule's words.
+func TestSeqCould(t *testing.T) {
+	g := func(p string) word { return word{text: p, kind: globWord} }
+	x := func(s string) word { return word{text: s} }
+	many := word{text: nonLiteral, kind: anyWords}
+	for _, tc := range []struct {
+		want []string
+		ws   []word
+		ok   bool
+	}{
+		{[]string{"push", "origin", "x"}, []word{g(nonLiteral), x("x")}, true},
+		{[]string{"push", "y"}, []word{g("p" + nonLiteral), x("x")}, false},
+		{[]string{"push", "y"}, []word{g(nonLiteral), g(nonLiteral), g(nonLiteral), x("x")}, true},
+		{[]string{"a", "b", "c"}, []word{g("a"), g("a"), g("a"), x("c")}, false},
+		{[]string{"push"}, []word{x("pull"), many}, false},
+		{[]string{"push", "x"}, []word{x("push"), many}, true},
+		{nil, nil, true},
+	} {
+		if got := seqCould(tc.want, tc.ws); got != tc.ok {
+			t.Errorf("seqCould(%q, %+v) = %v, want %v", tc.want, tc.ws, got, tc.ok)
+		}
+	}
+}
+
+// xargs fills in what it reads when it runs: appended after the command, or
+// in place of its replace string. Those words are unknown (CodeRabbit,
+// 2026-12-04).
+func TestXargsFillsAtRunTime(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm -rf", "git push"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"echo -rf / | xargs rm", Refuse},                   // input appended: could be -rf
+		{"echo 'rm -rf x' | xargs -I{} sh -c '{}'", Refuse}, // input as the script
+		{"xargs -i sh -c '{}'", Refuse},                     // -i's replace string is {}
+		{"xargs --replace=@ git @", Refuse},                 // could be push
+		{"xargs -J % git %", Refuse},                        // every item in place of %
+		{"xargs -I{} -n 2 git {}", Refuse},                  // -n undoes -I: items appended
+		{"xargs -I {} ls {}", Allow},
+		{"xargs ls -la", Allow},
+		{"xargs rm", Refuse}, // stdin may add -rf
+		{"xargs git", Refuse},
+		{"xargs git status", Allow}, // the subcommand is read, items follow it
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// A program word that may become more words than one hides where a wrapper's
+// inner command starts; find's {} before + is many paths at once
+// (CodeRabbit, 2026-12-04).
+func TestManyWordsWhereOneWasRead(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm", "cp a b"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"/usr/*/env rm x", Refuse}, // read as env: rm is its command
+		{"/usr/*/env ls", Refuse},   // the glob's next name may be the command: not known
+		{`"$D/env" ls`, Allow},      // one word: its next word is the command
+		{"find . -exec cp {} +", Refuse},
+		{"find . -exec cp {} \\;", Allow}, // one path at a time
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// find -exec inside find -exec is read to a bound, then not known.
+func TestNestedFindBound(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	line := "find ."
+	for range maxNesting + 2 {
+		line += " -exec find ."
+	}
+	if dec, _ := classify(r, line+" -exec ls"); dec != Refuse {
+		t.Errorf("a deep find stack decided %v; want Refuse (not known)", dec)
+	}
+	if dec, _ := classify(r, "find . -exec find . -exec ls \\;"); dec != Allow {
+		t.Errorf("two finds decided %v; want Allow", dec)
+	}
+}

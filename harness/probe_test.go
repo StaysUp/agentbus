@@ -1,6 +1,10 @@
 package harness
 
-import "testing"
+import (
+	"math"
+	"strconv"
+	"testing"
+)
 
 func TestVersionToken(t *testing.T) {
 	for in, want := range map[string]string{
@@ -18,8 +22,38 @@ func TestVersionToken(t *testing.T) {
 
 func TestProbeWithoutLookPathFindsNothing(t *testing.T) {
 	for _, r := range ProbeAll(t.Context(), nil, nil) {
-		if r.Found || r.Version != "" || r.SignedIn != nil {
+		if h, _ := Get(r.Name); h.Info().Program != "" {
+			continue // found at its own path, not on PATH
+		}
+		if r.Installed || r.Version != "" || r.Login != "" {
 			t.Fatalf("%+v", r)
 		}
+	}
+}
+
+// A probe of every harness in the registry, each command to its timeout,
+// still ends within one probe interval, so a runner beats at least once per
+// interval while its CLIs hang, and control never reads a healthy runner's
+// report stale (queue.StaleAfter). A harness added past this needs the
+// probe's commands run side by side, or a longer interval.
+func TestProbeWorstFitsTheInterval(t *testing.T) {
+	if w := ProbeWorst(); w >= ProbeEvery {
+		t.Fatalf("the slowest probe takes %v, not less than the interval %v", w, ProbeEvery)
+	}
+}
+
+// A status command's readings that a report row could not carry are
+// dropped one by one, so the runner's report is never refused for them.
+func TestCleanPlan(t *testing.T) {
+	var many []PlanReading
+	for i := range MaxPlanReadings + 3 {
+		many = append(many, PlanReading{Window: "w" + strconv.Itoa(i)})
+	}
+	got := cleanPlan(append([]PlanReading{
+		{Window: "a", UsedPercent: 5}, {Window: "a", UsedPercent: 6}, {Window: "a b"}, {Window: "n", UsedPercent: math.NaN()},
+		{Window: "big", UsedPercent: 1001}, {Window: "long", WindowMinutes: 366*24*60 + 1},
+	}, many...))
+	if len(got) != MaxPlanReadings || got[0].Window != "a" || got[0].UsedPercent != 5 || got[1].Window != "w0" {
+		t.Fatalf("%+v", got)
 	}
 }

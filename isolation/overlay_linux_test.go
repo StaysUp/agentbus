@@ -14,11 +14,16 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// overlayRefused starts the skip of a test where this process cannot mount
+// an overlay. TestOverlayInUserNamespace reads it in its child's output, so
+// it never depends on the probe's words for the person, which change.
+const overlayRefused = "this process cannot mount an overlay: "
+
 // overlayOK skips a test where this process cannot mount an overlay.
 func overlayOK(t *testing.T) {
 	t.Helper()
 	if why := overlayWhy(t.TempDir()); why != "" {
-		t.Skip(why)
+		t.Skip(overlayRefused + why)
 	}
 }
 
@@ -289,4 +294,117 @@ func TestScanFailsOnAStop(t *testing.T) {
 	if _, err := scan(dir, stopped); !errors.Is(err, context.Canceled) {
 		t.Fatalf("scan under a stop: %v", err)
 	}
+}
+
+// An overlay keeps no private git: frozen at the call (forkFrozenAtTheCall).
+// TestOverlayInUserNamespace runs it again in a user namespace, as a runner
+// that is not root makes its copies.
+func TestForkOfAnOverlayIsFrozenAtTheCall(t *testing.T) {
+	overlayOK(t)
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "a0", "cache/obj": "o0"})
+	age(t, src)
+	_, s := open(t, Overlay, src)
+	if s.Backend != Overlay || !mounted(s.Root) {
+		t.Fatalf("not an overlay: %+v", s)
+	}
+	forkFrozenAtTheCall(t, s)
+}
+
+// A copy of a git worktree on the overlay backend has a repo of its own, as
+// on the copy backend, and so does a fork of it (standalone_test.go).
+func TestOverlayWorktreeHasItsOwnRepo(t *testing.T) {
+	overlayOK(t)
+	t.Run("copy", func(t *testing.T) { worktreeOwnRepo(t, Overlay) })
+	t.Run("fork", func(t *testing.T) { forkWorktreeOwnRepo(t, Overlay) })
+}
+
+// Fable review round 2, P1: on the overlay, which left out only the top
+// .git, a repo built in a worktree's submodule was recorded as the work, and
+// Apply would write it into the person's folder. Since 0.6.11 no .git is kept
+// below the top on any backend (nestedgit.go): the submodule gets none.
+func TestOverlayWorktreeSubmoduleGetsNoRepo(t *testing.T) {
+	overlayOK(t)
+	main, wt, lib := worktreeWithSubmodule(t)
+	b, s := open(t, Overlay, wt)
+	if exists(filepath.Join(s.Dir, "sub", ".git")) {
+		t.Fatal("the overlay's submodule keeps a .git")
+	}
+	noPathOut(t, s.Dir, main, wt, lib)
+	fixture(t, filepath.Join(s.Dir, "sub"), map[string]string{"turn.txt": "turn\n"})
+	submoduleApplies(t, b, s, wt)
+}
+
+// The two .git P1s of 2026-12-02 on the overlay: a worktree made inside the
+// person's folder, and a turn's git init and hook edit below the top.
+func TestOverlayNestedWorktreeLeavesThePersonsRepo(t *testing.T) {
+	overlayOK(t)
+	nestedWorktreeLeavesRepo(t, Overlay)
+}
+
+func TestOverlayTurnGitBelowTheTopStaysOut(t *testing.T) {
+	overlayOK(t)
+	turnGitStaysOut(t, Overlay)
+}
+
+func TestForkOfAnOverlayKeepsNestedRules(t *testing.T) {
+	overlayOK(t)
+	forkKeepsNestedRules(t, Overlay)
+}
+
+// Codex review, P1 (2026-12-04), on the overlay: an overlay made before
+// 0.6.11 holds a nested worktree's .git file, in its snapshot or in its
+// upper layer. Loading it cleans it, through the mount when mounted (a
+// whiteout over the snapshot's), else in the layers themselves.
+func TestOverlayOldCopyCleanedOnLoad(t *testing.T) {
+	overlayOK(t)
+	for _, mountedNow := range []bool{true, false} {
+		main := t.TempDir()
+		commitIn(t, main, map[string]string{"a.txt": "a\n", ".gitignore": ".worktrees/\n"})
+		gitDo(t, main, "worktree", "add", "-q", "-b", "side", filepath.Join(main, ".worktrees", "x"))
+		pointer := read(t, filepath.Join(main, ".worktrees", "x", ".git"))
+		_, s := open(t, Overlay, main)
+		// One in the snapshot, one a turn made in the upper layer, written
+		// while nothing is mounted (a layer changed under a mount is not
+		// what the mount shows).
+		if err := unmountAll(s.Root); err != nil {
+			t.Fatal(err)
+		}
+		fixture(t, s.lowerDir(), map[string]string{".worktrees/x/.git": pointer})
+		fixture(t, filepath.Join(s.state(), "u"), map[string]string{"made/.git": pointer, "made/f.txt": "f\n"})
+		if mountedNow {
+			if err := mountSpace(s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s.NoGitBelow = false
+		if err := s.save(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LoadID(s.Workdir, s.ID)
+		if err != nil || !got.NoGitBelow {
+			t.Fatalf("mounted %v: load: %v", mountedNow, err)
+		}
+		if err := mountSpace(got); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range []string{".worktrees/x/.git", "made/.git"} {
+			if exists(filepath.Join(s.Dir, filepath.FromSlash(p))) {
+				t.Fatalf("mounted %v: the old overlay keeps %s", mountedNow, p)
+			}
+		}
+		if read(t, filepath.Join(s.Dir, "made", "f.txt")) != "f\n" {
+			t.Fatalf("mounted %v: the turn's file went", mountedNow)
+		}
+	}
+}
+
+func TestOverlayOfACloneHasItsOwnRepo(t *testing.T) {
+	overlayOK(t)
+	cloneOwnRepo(t, Overlay)
+}
+
+func TestOverlayForkRebuildsAFrozenTop(t *testing.T) {
+	overlayOK(t)
+	forkRebuildsAFrozenTop(t, func(t *testing.T, folder string) (Backend, *Space) { return open(t, Overlay, folder) })
 }

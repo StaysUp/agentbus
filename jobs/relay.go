@@ -4,9 +4,9 @@ package jobs
 // agent's model calls carry the turn's stand-in as their credential
 // (AttemptStarted.StandIn, tokens.go), the runner's own gateway sends them
 // here, and the relay swaps the stand-in for the real credential on the way
-// out: an API key from
-// control's environment, or the person's own subscription connected on
-// control (package credentials). The vendor's reply goes back as it came.
+// out: an API key from control's environment or set in Settings (package
+// credentials). A plan turn's calls never come here since 0.6.11: they go to
+// the vendor on the tool's own login on the runner's machine (own.go). The vendor's reply goes back as it came.
 //
 // Which credential, by one rule: that of the agent the stand-in's job names,
 // as control read it from its saved agents when the turn was asked for. The
@@ -24,8 +24,7 @@ package jobs
 // vendor it cannot reach, is recorded too, with why. A call that never
 // reached control reached no vendor: it stays in the runner's own record. A
 // call without a running turn's stand-in is refused and recorded nowhere: it
-// names no session, but for the one call a listing of models makes with its
-// own token (models.go). The turn token is not a stand-in: an agent that
+// names no session. The turn token is not a stand-in: an agent that
 // sends it as its credential is refused as any other caller. A credential goes only on a call the vendor's adapter
 // records (gateway/recorded.go): any other is refused and recorded as
 // call.refused.
@@ -150,10 +149,6 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	}
 	j, ok := s.standInJob(callToken(r))
 	if !ok {
-		if harness, listing := s.listing(callToken(r)); listing {
-			s.relayListing(w, r, up, harness, "/"+rest)
-			return
-		}
 		fail(w, http.StatusUnauthorized, noTurn)
 		return
 	}
@@ -191,10 +186,9 @@ const (
 )
 
 // turnCredential is the credential for one call of j's turn on up: what
-// sets it on the request to the vendor and, for a subscription, which one
-// and which connect of it (the gateway stores the reply's plan usage under
-// them); or the
-// refusal answered in the vendor's place. The one answer, whether the call
+// sets it on the request to the vendor, a key (control holds no personal
+// login since 0.6.11, so no relayed call is on a plan); or the refusal
+// answered in the vendor's place. The one answer, whether the call
 // came over the relay from a runner or from a gateway of agentbus up in
 // this process (Local).
 func (s *Server) turnCredential(j queue.Job, up Upstream) (func(http.Header), gateway.Signin, *gateway.Refusal) {
@@ -202,11 +196,7 @@ func (s *Server) turnCredential(j queue.Job, up Upstream) (func(http.Header), ga
 	if why != "" {
 		return nil, gateway.Signin{}, refusal(status, why)
 	}
-	var signin gateway.Signin
-	if up.Access == credentials.AccessSubscription {
-		signin = gateway.Signin{Subscription: up.Harness, Connection: cred.Connection}
-	}
-	return credentialHeader(cred), signin, nil
+	return credentialHeader(cred), gateway.Signin{}, nil
 }
 
 // credentialHeader sets cred on a request to the vendor, in place of the

@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -33,7 +34,7 @@ var updateLaunch = flag.Bool("update-launch", false, "rewrite testdata/launch.go
 
 // launchDirEnv, set, makes the test binary a fake agent that records how it
 // was started (fakeLaunch).
-const launchDirEnv = "AGENTBUS_LAUNCH_DIR"
+const launchDirEnv = "ABTEST_LAUNCH_DIR"
 
 // fakeLaunch writes its arguments, environment and folder to the next free
 // <dir>/<n>.json, prints a resume id in each harness's shape, and exits 0.
@@ -93,9 +94,15 @@ func TestLaunchGolden(t *testing.T) {
 	// is for control's API only, and never in a credential's place
 	// (checkStandIn).
 	relayed := func(r *engine.Request) { r.Token, r.StandIn = "abr_test-token", "abs_test-standin" }
+	// A plan turn on a runner (0.6.11): no stand-in, the tool's own login on
+	// the runner's machine, in its real home and never a session's own.
+	ownLogin := func(r *engine.Request) { r.Token, r.OwnLogin = "abr_test-token", true }
 	// access api there: control's relay adds the key set in Settings.
 	apiKey := func(r *engine.Request) { relayed(r); r.Access = "api" }
 	lists := "allow = [\"go test\", \"git commit\"]\nforbid = [\"git push\", \"rm -rf\"]\n"
+	// A Sandbox turn: in a copy, in the Sandbox wall, under the rules.
+	sandboxed := func(r *engine.Request) { r.Copy, r.Sandbox = true, true }
+	noEdits := "forbid = [\"tool:edit\"]\n"
 	var cases []launchCase
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
@@ -121,7 +128,7 @@ func TestLaunchGolden(t *testing.T) {
 			launchCase{name: h + " access unknown", turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Access = "local" })}},
 			launchCase{name: h + " api key, not relayed", turns: []engine.Request{with(first(h), func(r *engine.Request) { r.Access = "api" })}},
 			launchCase{name: h + " api key, relayed, then resume", turns: []engine.Request{with(first(h), apiKey), with(next("t_2"), apiKey)}},
-			launchCase{name: h + " subscription, relayed, then resume", turns: []engine.Request{with(first(h), relayed), with(next("t_2"), relayed)}},
+			launchCase{name: h + " subscription, own login on a runner, then resume", turns: []engine.Request{with(first(h), ownLogin), with(next("t_2"), ownLogin)}},
 			launchCase{name: h + " api key, relayed, with a model", turns: []engine.Request{with(first(h), func(r *engine.Request) { apiKey(r); r.Model = "opus" })}},
 			launchCase{name: h + " subagents off, then resume", perm: "subagents = false\n", turns: []engine.Request{first(h), next("t_2")}},
 			launchCase{name: h + " subagents on, said", perm: "subagents = true\n", turns: []engine.Request{first(h)}},
@@ -147,16 +154,34 @@ func TestLaunchGolden(t *testing.T) {
 	}
 	allowOnly := "allow = [\"go test\", \"git commit\"]\n"
 	cases = append(cases,
-		// Copy mode: Claude Code's own per-command sandbox, folded into the
-		// gateway --settings; no whole-process wall (Info.CopySandbox).
+		// Copy mode: every harness runs in AgentBus's wall (a stand-in here,
+		// which runs the command line as it is), with its own sandbox off and
+		// no permission rules, the person's lists given or not.
 		launchCase{name: "claude copy", turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Copy = true })}},
+		launchCase{name: "claude copy, with lists", perm: lists, turns: []engine.Request{with(first("claude"), func(r *engine.Request) { r.Copy = true })}},
+		launchCase{name: "codex copy", turns: []engine.Request{with(first("codex"), func(r *engine.Request) { r.Copy = true })}},
+		launchCase{name: "agy copy", turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Copy = true })}},
+		launchCase{name: "agy copy, with lists", perm: lists, turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Copy = true })}},
+		// Sandbox: in the wall, each harness's own sandbox off, its own
+		// permission checks kept, and the person's rules mapped as outside
+		// any wall. Edits forbidden keep the harness's own edit refusal, and
+		// codex, which cannot keep it in the wall, is refused.
+		launchCase{name: "claude sandbox, with lists", perm: lists, turns: []engine.Request{with(first("claude"), sandboxed)}},
+		launchCase{name: "claude sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("claude"), sandboxed)}},
+		launchCase{name: "codex sandbox, with lists", perm: lists, turns: []engine.Request{with(first("codex"), sandboxed)}},
+		launchCase{name: "codex sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("codex"), sandboxed)}},
+		launchCase{name: "codex sandbox, edits allowed", perm: "allow = [\"go test\", \"tool:edit\"]\nforbid = [\"git push\"]\n",
+			turns: []engine.Request{with(first("codex"), sandboxed)}},
+		launchCase{name: "agy sandbox, allow list", perm: allowOnly, turns: []engine.Request{with(first("agy"), sandboxed)}},
+		launchCase{name: "agy sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("agy"), sandboxed)}},
+		launchCase{name: "agy sandbox, forbid", perm: lists, turns: []engine.Request{with(first("agy"), sandboxed)}},
 		launchCase{name: "agy subscription, then resume", turns: []engine.Request{first("agy"), next("t_2")}},
 		launchCase{name: "agy lists, model, own instructions", perm: allowOnly, instr: strp("Be brief in {session}.\n"),
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Model = "gemini-3.8-flash-medium" })}},
 		launchCase{name: "agy edit none", perm: "edit = \"none\"\n", turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy forbid", perm: lists, turns: []engine.Request{first("agy")}},
-		// [agent_api] tools = true: the tool server by run flags for claude
-		// and codex, none for agy, whose instructions stay agentbus-api's.
+		// [agent_api] tools = true: the tool server for claude, codex and
+		// opencode, none for agy, which takes it from no per-run setting.
 		launchCase{name: "agy tools on", perm: toolsOn, turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy subagents off", perm: "subagents = false\n", turns: []engine.Request{first("agy")}},
 		launchCase{name: "agy openrouter", env: []string{"OPENROUTER_API_KEY=test-key"},
@@ -168,8 +193,8 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "agy in a home of its own, then resume", homes: true, turns: []engine.Request{first("agy"), next("t_2")}},
 		launchCase{name: "agy folder with AGENTS.md, asked by another agent", agentsMD: true,
 			turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Origin = asked })}},
-		launchCase{name: "agy subscription, relayed, in a home of its own", homes: true,
-			turns: []engine.Request{with(first("agy"), relayed)}},
+		launchCase{name: "agy subscription, own login on a runner with homes", homes: true,
+			turns: []engine.Request{with(first("agy"), ownLogin)}},
 		launchCase{name: "agy api key, not relayed", turns: []engine.Request{with(first("agy"), func(r *engine.Request) { r.Access = "api" })}},
 		launchCase{name: "agy api key, relayed, with a model", turns: []engine.Request{with(first("agy"), func(r *engine.Request) {
 			apiKey(r)
@@ -193,6 +218,8 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode api key, relayed", turns: []engine.Request{with(first("opencode"), apiKey)}},
 		launchCase{name: "opencode openrouter, then resume", env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR), next("t_2")}},
+		launchCase{name: "opencode copy", env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); r.Copy = true })}},
 		launchCase{name: "opencode openrouter replay", replay: true, env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR), next("t_2")}},
 		launchCase{name: "opencode openrouter, key not set", turns: []engine.Request{with(first("opencode"), ocOR)}},
@@ -205,6 +232,12 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode subagents on", perm: "subagents = true\n", env: orKey,
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode forbid", perm: lists, env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
+		launchCase{name: "opencode sandbox, allow list", perm: allowOnly, env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
+		launchCase{name: "opencode sandbox, edits forbidden", perm: noEdits, env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
+		launchCase{name: "opencode sandbox, forbid", perm: lists, env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
 		launchCase{name: "opencode own endpoint", env: append([]string{`OPENCODE_CONFIG_CONTENT={"model":"x/y"}`}, orKey...),
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "opencode missing", missing: true, env: orKey, turns: []engine.Request{with(first("opencode"), ocOR)}},
@@ -264,7 +297,9 @@ func realTemp(t *testing.T) string {
 
 // checkStandIn: a turn whose model credential is a stand-in carries it in
 // its credential's place (an argument, a variable or a file in its home),
-// and its turn token nowhere but AGENTBUS_TOKEN, for control's API. An agent
+// and its turn token in no argument, no home file and no variable but
+// harness.ToolsKeyEnv, which every agent's CLI gets for control's tool
+// server. An agent
 // sends its sign-in to its vendor directly too (Claude Code to
 // api.anthropic.com, agy to www.googleapis.com, measured 2026-11-15).
 func checkStandIn(t *testing.T, name string, req engine.Request, rep fakeReport, home string) {
@@ -280,7 +315,7 @@ func checkStandIn(t *testing.T, name string, req engine.Request, rep fakeReport,
 		seen = seen || strings.Contains(a, req.StandIn)
 	}
 	for _, kv := range rep.Env {
-		if strings.HasPrefix(kv, "AGENTBUS_TOKEN=") {
+		if strings.HasPrefix(kv, harness.ToolsKeyEnv+"=") {
 			continue
 		}
 		if strings.Contains(kv, req.Token) {
@@ -307,7 +342,28 @@ func checkStandIn(t *testing.T, name string, req engine.Request, rep fakeReport,
 	}
 }
 
-var tokenValue = regexp.MustCompile(`AGENTBUS_TOKEN=\S+`)
+var tokenValue = regexp.MustCompile(`(AGENTBUS_TOKEN)=\S+`)
+
+// toolsFolder is a turn's own folder for its tool server files
+// (harness.ToolsFiler), random per turn.
+var toolsFolder = regexp.MustCompile(`agentbus-tools-[0-9a-f]+`)
+
+// checkNoTurnVars fails when a turn's environment holds a variable AgentBus
+// once gave a turn but its key (harness.ToolsKeyEnv, which every agent's CLI
+// gets), or its PATH a folder of AgentBus's: an agent reaches AgentBus
+// through tools only (0.6.12).
+func checkNoTurnVars(t *testing.T, name string, env []string, data string) {
+	t.Helper()
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		switch {
+		case k == "AGENTBUS_URL" || k == "AGENTBUS_HOME" || strings.HasPrefix(k, "AGENTBUS_ASKED_BY"):
+			t.Errorf("%s: the turn's environment holds %s", name, k)
+		case k == "PATH" && (strings.Contains(v, data) || strings.Contains(v, "agentbus")):
+			t.Errorf("%s: the turn's PATH holds a folder of AgentBus's: %s", name, v)
+		}
+	}
+}
 
 func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	t.Helper()
@@ -387,11 +443,13 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	var logs, replayAsked []string
 	lastTurn := map[string]string{}
 	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath),
-		Settings: settings.NewFiles(data), APIDir: filepath.Join(data, "bin"),
+		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"),
 		Protect: []string{permPath, instrPath, filepath.Join(data, "agents.json")},
-		// The system folders a Copy turn writes differ per system (run/caches.go);
-		// none keeps the golden the same on Linux and macOS.
-		SystemDirs: func() []string { return nil },
+		// The wall's stand-in runs the command line as it is, so the golden
+		// shows what the harness is started with inside the wall.
+		Wall: func(w engine.Wall, argv []string) ([]string, string, error) {
+			return argv, "golden", os.Mkdir(w.Dir, 0o700)
+		},
 		Logf: func(f string, a ...any) {
 			l := fmt.Sprintf(f, a...)
 			if strings.HasPrefix(l, "run.edit") || strings.HasPrefix(l, "run.hint") || strings.HasPrefix(l, "run.refused") || strings.HasPrefix(l, "run.doc") {
@@ -403,6 +461,11 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	homes := filepath.Join(realTemp(t), "homes")
 	if c.homes {
 		cfg.Homes = homes
+	} else {
+		// agentbus up: the personal runner, whose ordinary turns run in the
+		// person's home, with homes for the sessions that need one (agy in
+		// a wall).
+		cfg.Personal, cfg.Homes = true, homes
 	}
 	if c.replay {
 		cfg.ReplayBase = func(agent, session string) (engine.ReplayPlan, error) {
@@ -415,12 +478,16 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		t.Fatal(err)
 	}
 	mask := func(s string) string {
-		s = tokenValue.ReplaceAllString(s, "AGENTBUS_TOKEN=<token>")
+		s = tokenValue.ReplaceAllString(s, "$1=<token>")
+		s = anyToolsName.ReplaceAllString(s, "agentbus_<name>")
 		for _, r := range [][2]string{{self, "<bin>"}, {data, "<data>"}, {folder, "<folder>"}, {homes, "<homes>"}, {home, "<home>"},
-			{launch, "<launch>"}, {readFolder, "<readfolder>"}} {
+			{launch, "<launch>"}, {readFolder, "<readfolder>"},
+			// Paths under the temp folder only: on Linux it is /tmp itself, and a bare
+			// /tmp (CLAUDE_CODE_TMPDIR) is a value, the same on every machine.
+			{filepath.Clean(os.TempDir()) + "/", "<tmp>/"}} {
 			s = strings.ReplaceAll(s, r[0], r[1])
 		}
-		return s
+		return toolsFolder.ReplaceAllString(s, "agentbus-tools-<n>")
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "=== %s\n", c.name)
@@ -430,9 +497,11 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		if req.Session == "" {
 			req.Folder = folder
 		}
-		// A Copy turn's own cache, in its workspace's state on the runner.
+		// A Copy turn's own cache and temp folders, beside the copies on
+		// the runner.
 		if req.Copy {
 			req.Cache = filepath.Join(data, ".isolation", "ws_1", "cache")
+			req.Temp = filepath.Join(data, ".isolation", "ws_1", "temps")
 		}
 		fmt.Fprintf(&b, "--- turn %s harness=%q access=%q model=%q\n", req.Turn, req.Harness, req.Access, req.Model)
 		// Every turn names its agent: a next turn that names none here runs
@@ -467,6 +536,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				t.Fatal(err)
 			}
 			checkStandIn(t, c.name, req, rep, filepath.Join(homes, "s1"))
+			checkNoTurnVars(t, c.name, rep.Env, data)
 			for _, a := range rep.Args {
 				fmt.Fprintf(&b, "arg %s\n", mask(strconv.Quote(a)))
 			}
@@ -492,6 +562,11 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				case event.TurnStarted:
 					fmt.Fprintf(&b, "turn.started agent=%q continuity=%q replay_from=%q model=%q context=%s\n",
 						ev.Harness, ev.Continuity, ev.ReplayFrom, ev.Model, strconv.Quote(ev.Context))
+					// What the agent cannot turn off of what every turn has off
+					// (harness.Info.AlwaysOff), on its own line.
+					for _, u := range ev.Unkept {
+						fmt.Fprintf(&b, "turn.started unkept %s\n", strconv.Quote(u))
+					}
 				case event.RunEnded:
 					fmt.Fprintf(&b, "run.ended resume_id=%q\n", ev.ResumeID)
 				case event.ContextAdded:

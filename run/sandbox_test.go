@@ -74,7 +74,7 @@ func sandboxCopy(t *testing.T, grants []string) string {
 	}
 	p := settings.DefaultPolicy()
 	p.HomeFiles = grants
-	return e.copyHomeFiles(p, "s1")
+	return e.copyHomeFiles(p, "s1", true)
 }
 
 // A session with no home of its own gets no home_files, and is not refused:
@@ -85,20 +85,11 @@ func TestHomeFilesNoHome(t *testing.T) {
 	p := settings.DefaultPolicy()
 	p.HomeFiles = []string{"~/.agentbus-home-files-test-not-there"}
 	for _, e := range []*Engine{{cfg: Config{Logf: logf}}, {cfg: Config{Homes: t.TempDir(), Logf: logf}}} {
-		if why := e.copyHomeFiles(p, "s1"); why != "" {
+		if why := e.copyHomeFiles(p, "s1", true); why != "" {
 			t.Errorf("no home: %q", why)
 		}
 	}
 	if len(logged) != 2 {
 		t.Errorf("logged %q, want two left_out lines", logged)
-	}
-}
-
-// agentbus-api is readable as one file: never the folder that holds the
-// agentbus binary (review of 2026-11-12, round 8).
-func TestSandboxAPIProgramIsOneFile(t *testing.T) {
-	e := &Engine{cfg: Config{APIDir: "/data/bin"}}
-	if got := e.apiProgram(); len(got) != 1 || got[0] != filepath.Join("/data/bin", APIClient) {
-		t.Errorf("apiProgram = %v, want the link alone", got)
 	}
 }

@@ -25,7 +25,7 @@ func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newJobsEnv(t)
 			const machine, ref = "con_0123456789abcdef", "fld_0123456789abcdef"
-			r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, 4, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Connector: machine})
+			r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -67,7 +67,7 @@ func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
 			if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil {
 				t.Fatalf("GET /api/v0/turns/%s: %d %s", j.Turn, resp.StatusCode, raw)
 			}
-			if one.Turn.State != store.TurnFinished {
+			if one.Turn.State != store.TurnCompleted {
 				t.Errorf("the turn reads %s, want finished, as its job ended", one.Turn.State)
 			}
 			body := `{"agent":"claude","session":"` + j.Session + `","prompt":"now run it","idempotency_key":"k-next"}`
@@ -86,7 +86,7 @@ func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
 // and no changeset).
 func TestTurnReadsHowItsJobEnded(t *testing.T) {
 	e := newJobsEnv(t)
-	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, 4, queue.HashToken(queue.NewID("tok_")), nil)
+	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

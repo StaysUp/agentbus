@@ -2,7 +2,7 @@
 
 package main
 
-// H1 across real processes: a sandboxed turn's model reply asks to run an Ask
+// H1 across real processes: a Sandbox turn's model reply asks to run an Ask
 // command, the runner's own gateway HOLDS the streamed reply (it does not
 // refuse it inline), and learns the decision by polling control through the
 // runner protocol (GET /api/v0/runner/attempts/{id}/decision). An answer on
@@ -75,8 +75,9 @@ func setAskRule(t *testing.T, x *xproc) {
 
 // xEvent is one event of a session's record, kind and text.
 type xEvent struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
+	Kind     string `json:"kind"`
+	Text     string `json:"text"`
+	Exchange string `json:"exchange"`
 }
 
 func (x *xproc) events(session string) []xEvent {
@@ -141,12 +142,12 @@ func TestXProcHoldReleasedByAnswer(t *testing.T) {
 
 	x := startServerUpstream(t, upstream.URL, "claude")
 	setAskRule(t, x)
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1")
 	x.addRunner("far", folder)
 	fs := x.folders()
 
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
@@ -207,12 +208,12 @@ func TestXProcHoldTimesOutReachesControl(t *testing.T) {
 	x := startServerUpstream(t, upstream.URL, "claude")
 	setAskRule(t, x)
 	// Shorten the hold on the runner, and make one model call.
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1", "AGENTBUS_TEST_HOLD_MS=600")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1", "AGENTBUS_TEST_HOLD_MS=600")
 	x.addRunner("far", folder)
 	fs := x.folders()
 
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}

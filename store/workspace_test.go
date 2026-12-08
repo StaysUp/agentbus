@@ -130,6 +130,10 @@ func TestEnsureDirectWorkspaceCarriesMachine(t *testing.T) {
 		t.Fatalf("direct workspace folder %q ref %q sandbox %v, want /src/app fld_1111111111111111 false",
 			got.Folder, got.FolderRef, got.Sandbox)
 	}
+	// Its record names its mode, direct.
+	if made, found, err := s.EventByID("", "", "wc_s_gw"); err != nil || !found || made.Mode != ModeDirect {
+		t.Fatalf("workspace.created mode %q (%v %v), want direct", made.Mode, found, err)
+	}
 	// A later turn of the same session keeps the first machine (idempotent): an
 	// empty machine does not erase it.
 	if err := s.EnsureDirectWorkspace("s_gw", "/src/app", "fld_1111111111111111", ""); err != nil {

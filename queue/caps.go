@@ -6,7 +6,6 @@ package queue
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"regexp"
 	"time"
@@ -20,11 +19,24 @@ import (
 type Capabilities struct {
 	OS   string `json:"os,omitempty"`
 	Arch string `json:"arch,omitempty"`
-	// Isolation: the isolation backends the runner can use.
-	Isolation []string `json:"isolation,omitempty"`
-	// Harnesses: each harness's program on the runner's machine. Nil until
-	// the runner's first probe has ended.
-	Harnesses []harness.Report `json:"harnesses,omitempty"`
+	// Isolation was the names of the isolation backends the build knew,
+	// retired in 0.6.11 for what the runner found it can do (Copies, and
+	// each folder's Method). A runner of an earlier 0.6.11 build still
+	// sends it, and the runner-wire decode is strict, so control accepts
+	// the key and keeps nothing of it (Retired).
+	Isolation Retired `json:"isolation,omitzero" doc:"Retired in 0.6.11: see copies and each folder's method."`
+	// Copies is how this machine makes a copy of a folder, as its runner
+	// found (DESIGN_0_6_11 3.1b). Nil from a runner before it.
+	Copies *CopiesReport `json:"copies,omitempty"`
+	// CLIs: one row per registry CLI (and, from 0.7.1, per custom agent,
+	// named CUSTOM_ and its name): installed, its version, and whether it is
+	// logged in. Nil until the runner's first probe has ended. Protocol 9
+	// renamed harnesses to clis; a runner of 8 is refused before its body is
+	// read (jobs.ProtocolVersion), so no old key is kept.
+	CLIs []harness.Report `json:"clis,omitempty"`
+	// Inventory is what the runner can run at once, per class (report.go).
+	// Absent from a runner's enroll, before its first report.
+	Inventory *Inventory `json:"inventory,omitempty"`
 	// Connector: the id of the runner's machine (con_ and 16 hex digits), the
 	// id of the folders it holds. A job that names it goes to this runner
 	// only. Folders are those folders, at most MaxFolders. compat 0.6: drop
@@ -57,12 +69,14 @@ type Capabilities struct {
 // WallReport is what a runner's probe of its wall found. Levels are the
 // walls it can build now: the levels its build knows, when the probe held a
 // write outside the wall. Problem says why it can build none, in fixed
-// wording; empty when the probe passed.
+// wording; empty when the probe passed. NoSockets says its walls close Unix
+// sockets (wall.Result.NoSockets).
 type WallReport struct {
-	Engine  string   `json:"engine"`
-	Version string   `json:"version,omitempty"`
-	Levels  []string `json:"levels,omitempty"`
-	Problem string   `json:"problem,omitempty"`
+	Engine    string   `json:"engine"`
+	Version   string   `json:"version,omitempty"`
+	Levels    []string `json:"levels,omitempty"`
+	Problem   string   `json:"problem,omitempty"`
+	NoSockets bool     `json:"no_sockets,omitempty"`
 }
 
 // MachineID is the machine's id, read from the current key or, for a runner
@@ -94,6 +108,24 @@ const RoleConnector = "connector"
 type FolderInfo struct {
 	Ref  string `json:"ref"`
 	Name string `json:"name"`
+	// Method and Fallback: how a new copy of the folder is made on its
+	// machine, as its runner works it out (isolation.PlanFor): clone,
+	// reflink, overlay or copy, and why it is not a faster one, in a
+	// space's Fallback words.
+	Method   string `json:"method,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
+	// Used is when a job last named the folder on its machine. Missing:
+	// the folder is no longer there, so it has no method; its machine
+	// drops it MissingFor after (folders.Tidy).
+	Used    *time.Time `json:"used,omitempty"`
+	Missing bool       `json:"missing,omitempty"`
+}
+
+// CopiesReport is how a machine makes copies, as its runner found: whether
+// it can mount an overlay, and when not, why.
+type CopiesReport struct {
+	Overlay    bool   `json:"overlay" doc:"True when the runner can mount an overlay here, so a new copy of any folder is one."`
+	OverlayWhy string `json:"overlay_why,omitempty" doc:"Why it cannot, in words for the person, such as that this kernel has no overlay filesystem, or that the runner runs outside a user namespace of its own and why. Absent when it can."`
 }
 
 // MaxFolders bounds the folders one runner reports.
@@ -119,26 +151,25 @@ func (c Capabilities) Check() string {
 	if c.Role != "" {
 		return "agentbus connector was retired in 0.5: run agentbus runner on the folder's machine, with the same data folder"
 	}
-	if len(c.Folders) > MaxFolders || len(c.Harnesses) > 64 || len(c.Isolation) > 16 || len(c.OS) > 32 || len(c.Arch) > 32 {
+	if len(c.Folders) > MaxFolders || len(c.CLIs) > 64 || len(c.OS) > 32 || len(c.Arch) > 32 {
 		return "capabilities lists too much"
 	}
 	if len(c.Folders) > 0 && mid == "" {
 		return "capabilities.folders need capabilities.machine"
 	}
 	for _, f := range c.Folders {
-		if !FolderRefShape.MatchString(f.Ref) || len(f.Name) > 255 {
-			return "each folder needs ref fld_ and 16 hex digits, and a name of at most 255 bytes"
+		if !FolderRefShape.MatchString(f.Ref) || len(f.Name) > 255 || len(f.Method) > 32 || len(f.Fallback) > 1024 {
+			return "each folder needs ref fld_ and 16 hex digits, a name of at most 255 bytes, a method of at most 32 and a fallback of at most 1024"
 		}
 	}
-	for _, h := range c.Harnesses {
-		if len(h.Name) > 64 || len(h.Version) > 64 {
-			return "a harness's name and version are at most 64 bytes"
-		}
+	if msg := checkCLIs(c.CLIs); msg != "" {
+		return msg
 	}
-	for _, b := range c.Isolation {
-		if len(b) > 32 {
-			return "an isolation backend's name is at most 32 bytes"
-		}
+	if msg := c.Inventory.check(); msg != "" {
+		return msg
+	}
+	if c.Copies != nil && len(c.Copies.OverlayWhy) > 1024 {
+		return "capabilities.copies.overlay_why is at most 1024 bytes"
 	}
 	if w := c.Wall; w != nil {
 		if len(w.Engine) > 32 || len(w.Version) > 64 || len(w.Problem) > 512 || len(w.Levels) > 16 {
@@ -166,11 +197,11 @@ const RunnerFresh = time.Minute
 // to the session's runner whatever it reports.
 const harnessTake = `(j.session IS NOT NULL AND EXISTS (SELECT 1 FROM copies s WHERE s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session) AND s.team = j.team))
 	OR COALESCE(json_extract(j.spec, '$.agent'), '') = ''
-	OR json_extract(r.caps, '$.harnesses') IS NULL
-	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.harnesses') h
-		WHERE json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.found'))
-	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.harnesses') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL
-		AND json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.found')
+	OR json_extract(r.caps, '$.clis') IS NULL
+	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.clis') h
+		WHERE json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed'))
+	OR NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.clis') h WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL
+		AND json_extract(h.value, '$.name') = json_extract(j.spec, '$.agent') AND json_extract(h.value, '$.installed')
 		AND (COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = '' OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(o.caps, '$.machine'), json_extract(o.caps, '$.connector')))
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l WHERE l.value NOT IN (SELECT value FROM json_each(o.labels))))`
 
@@ -191,27 +222,41 @@ const machineTake = `COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.
 // places, so an apply never waits behind running turns.
 const folderKinds = `('apply','preview','folder','home')`
 
-// FolderCapacity is how many folder jobs (folderKinds) one runner runs at
-// once, besides its capacity of turns and reviews. Applies of one folder
-// take turns (package connector).
+// FolderCapacity is how many folder jobs (folderKinds) a runner of this
+// build runs at once, besides its turns, and reports as its
+// inventory.folder_jobs; Take reads each runner's own report
+// (Capabilities.folderPlaces). Applies of one folder take turns (package
+// connector).
 const FolderCapacity = 4
 
 // SpaceShape is a copy's id on its runner (isolation): a job id.
 var SpaceShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
-// wallTake: a job whose spec names a wall (spec.wall, the level its turn
-// runs under) goes to a runner whose last wall probe lists that level. When
-// no runner that could take the job (seen within RunnerFresh, on the job's
-// machine, with every label it asks for) lists it, a runner that reported a
-// wall probe at all may take it, and refuses it with the probe's reason, so
-// the turn ends failed with it. A runner that reported no probe (one of a
-// build before 0.6.9, which does not know the field, or one whose first
-// probe has not ended) never takes a walled job: it would run the turn
-// without the wall. Its parameter is the freshness cut, as harnessTake's.
-const wallTake = `COALESCE(json_extract(j.spec, '$.wall'), '') = ''
-	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = json_extract(j.spec, '$.wall'))
+// wallOf is the wall a job's turn runs in, from the job itself: every turn
+// in a copy (an isolated copy, or a worktree) runs in the Sandbox wall when
+// its workspace is a Sandbox one (spec.mode), else in the Copy wall, the
+// same rule create stamps as spec.wall (WallOf). It is read from the
+// workspace fields, never the stamp, so a job queued before the stamp
+// existed (by a build before 0.6.9, then taken again after a lapsed attempt,
+// or found again by an idempotent retry) needs the wall all the same (found
+// in review 2026-11-28).
+const wallOf = `(CASE WHEN j.kind = 'turn' AND (COALESCE(json_extract(j.spec, '$.isolate'), 0) != 0
+	OR COALESCE(json_extract(j.spec, '$.repo'), '') != '' OR COALESCE(json_extract(j.spec, '$.repo_ref'), '') != '')
+	THEN (CASE WHEN COALESCE(json_extract(j.spec, '$.mode'), '') = '` + ModeSandbox + `' THEN '` + WallSandbox + `' ELSE '` + WallCopy + `' END) ELSE '' END)`
+
+// wallTake: a job whose turn runs in a wall (wallOf) goes to a runner whose
+// last wall probe lists that level. When no runner that could take the job
+// (seen within RunnerFresh, on the job's machine, with every label it asks
+// for) lists it, a runner that reported a wall probe at all may take it, and
+// refuses it with the probe's reason, so the turn ends failed with it. A
+// runner that reported no probe (one of a build before 0.6.9, which does not
+// know the field, or one whose first probe has not ended) never takes a
+// walled job: it would run the turn without the wall. Its parameter is the
+// freshness cut, as harnessTake's.
+const wallTake = wallOf + ` = ''
+	OR EXISTS (SELECT 1 FROM json_each(r.caps, '$.wall.levels') l WHERE l.value = ` + wallOf + `)
 	OR (json_extract(r.caps, '$.wall') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM runners o, json_each(o.caps, '$.wall.levels') l
-		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = json_extract(j.spec, '$.wall')
+		WHERE o.team = j.team AND o.seen >= ? AND o.removed IS NULL AND l.value = ` + wallOf + `
 		AND (COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector'), '') = '' OR COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.spec, '$.connector')) = COALESCE(json_extract(o.caps, '$.machine'), json_extract(o.caps, '$.connector')))
 		AND NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') x WHERE x.value NOT IN (SELECT value FROM json_each(o.labels)))))`
 
@@ -220,46 +265,77 @@ const labelsTake = `NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l
 	WHERE l.value NOT IN (SELECT value FROM json_each(r.labels)))`
 
 // Folders is every folder the team's runners report, by runner, newest
-// report first. A folder (its machine and reference) reported by two
-// runners is listed once, from the one seen last. Equal paths on two
-// machines have one reference, and are two folders.
+// report first: control keeps no list of its own (DESIGN_0_6_11 3.1a). A
+// folder (its machine and reference) reported by two runners is listed once,
+// from the one seen last. Equal paths on two machines have one reference,
+// and are two folders. A report that does not hold now (Runner.ReportState)
+// lists its folders with the reason, as its CLIs read unknown.
 func (q *Queue) Folders(team string) ([]RunnerFolder, error) {
-	rows, err := q.db.Query(`SELECT id, caps FROM runners WHERE team = ? AND caps IS NOT NULL AND removed IS NULL ORDER BY seen DESC, id`, team)
+	rows, err := q.db.Query(`SELECT `+runnerCols+`, folder_since FROM runners WHERE team = ? AND caps IS NOT NULL AND removed IS NULL ORDER BY seen DESC, id`, team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read runners: %w", err)
 	}
 	defer rows.Close()
+	now := q.now()
 	out := []RunnerFolder{}
 	seen := map[string]bool{}
 	for rows.Next() {
-		var id string
-		var raw sql.NullString
-		if err := rows.Scan(&id, &raw); err != nil {
+		var fs sql.NullString
+		r, err := scanRunner(rowsWith{rows, &fs})
+		if err != nil {
 			return nil, fmt.Errorf("queue: read runners: %w", err)
 		}
-		var c Capabilities
-		if json.Unmarshal([]byte(raw.String), &c) != nil {
+		if r.Caps == nil {
 			continue
 		}
-		mid := c.MachineID()
-		for _, f := range c.Folders {
+		since := sinceOf(fs)
+		reason, _ := r.ReportState(now)
+		var reported *time.Time
+		if !r.Reported.IsZero() {
+			t := r.Reported
+			reported = &t
+		}
+		mid := r.Caps.MachineID()
+		for _, f := range r.Caps.Folders {
 			key := mid + "/" + f.Ref
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			out = append(out, RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: id})
+			rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
+			if t, ok := since[f.Ref]; ok {
+				rf.Since = &t
+			}
+			out = append(out, rf)
 		}
 	}
 	return out, rows.Err()
 }
 
-// RunnerFolder is one folder in Folders.
+// rowsWith scans a runner row and then the extra columns after it.
+type rowsWith struct {
+	rows  *sql.Rows
+	extra *sql.NullString
+}
+
+func (r rowsWith) Scan(dest ...any) error { return r.rows.Scan(append(dest, r.extra)...) }
+
+// RunnerFolder is one folder in Folders: a row of its machine's report.
 type RunnerFolder struct {
 	Ref     string `json:"ref" doc:"The folder's reference: name it as folder_ref."`
 	Name    string `json:"name" doc:"The last part of the folder's path, for a screen. The path stays on the folder's machine."`
 	Machine string `json:"machine" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
 	Runner  string `json:"runner" doc:"The runner that reported it: the one on that machine."`
+	// Method and Fallback are the machine's own choice (FolderInfo).
+	Method   string     `json:"method,omitempty" doc:"How a new copy of the folder is made on its machine, as its runner works it out: clone (one copy-on-write clone, APFS), reflink (copy-on-write file by file, btrfs or xfs), overlay (an overlay over a snapshot, Linux) or copy (a plain copy). Absent from a runner before 0.6.11."`
+	Fallback string     `json:"fallback,omitempty" doc:"Why the method is not a faster one, in the words a copy's own fallback uses: each method that cannot be used and why, then the one that was. Absent when the fastest one is used."`
+	Used     *time.Time `json:"used,omitempty" doc:"When a job last named the folder (a turn, a copy made, an apply), or it was last added, by its machine's clock. A folder not used for 30 days is not listed; it stays protected on its machine."`
+	Missing  bool       `json:"missing,omitempty" doc:"True when the folder is no longer there on its machine, so a screen says folder missing in place of its method, and a new session does not offer it. Its machine forgets it after 7 days missing; added again, it gets the same reference."`
+	// Since, ReportedAt and Reason read the row as a CLI's row is read
+	// (report.go): by control's clock, and stale by the one rule.
+	Since      *time.Time `json:"since,omitempty" doc:"When the folder first appeared in its machine's report, by control's clock. Absent for a folder reported before control kept the time."`
+	ReportedAt *time.Time `json:"reported_at,omitempty" doc:"When the machine's report was last confirmed by a probe, by control's clock: the report's age."`
+	Reason     string     `json:"reason,omitempty" doc:"Empty while the machine's report holds. Else why it may no longer be true: stale (no probe for 3 intervals), not_reported (no probe yet) or older_agentbus (the machine runs an older AgentBus)."`
 }
 
 // MachineSeen says whether a runner on the machine of this id (one that
@@ -320,6 +396,24 @@ func addColumns(db *sql.DB) error {
 		{"ons", "action", "TEXT"},
 		{"ons", "cursor", "INTEGER"},
 		{"ons", "filter", "TEXT"},
+		{"ons", "report", "TEXT"},
+		{"ons", "held", "TEXT"},
+		{"runners", "generation", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "reported", "INTEGER"},
+		{"runners", "probe_ms", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "since", "TEXT"},
+		{"runners", "folder_since", "TEXT"},
+		{"runners", "protocol", "INTEGER NOT NULL DEFAULT 0"},
+		{"runners", "protocol_at", "INTEGER"},
+		{"attempts", "own_login", "INTEGER"},
+		// 0.6.11: turns at once, set on the machine's row (atonce.go). NULL is
+		// the machine's default.
+		{"runners", "at_once", "INTEGER"},
+		// 0.6.14: the job's end number (endNumbers). A development build of
+		// 0.6.14 also added jobs.input_required, an agent's own mark of its
+		// turn; no build reads it now, and a turn it marked reads its job's
+		// state (his call, 2026-12-08). It is kept, not dropped.
+		{"jobs", "end_seq", "INTEGER"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -358,6 +452,9 @@ func addColumns(db *sql.DB) error {
 			}
 		}
 	}
+	if err := endNumbers(db); err != nil {
+		return err
+	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_turn ON jobs(turn) WHERE turn IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index jobs.turn: %w", err)
 	}
@@ -372,12 +469,50 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_workspace ON jobs(team, (` + jobWorkspace + `), kind)`); err != nil {
 		return fmt.Errorf("queue: index jobs by workspace: %w", err)
 	}
+	// A session's latest turn, whose state a session shows (LatestTurns):
+	// one search per session, newest first.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_session_latest ON jobs(team, session, kind, created)`); err != nil {
+		return fmt.Errorf("queue: index jobs by session: %w", err)
+	}
+	// The ended jobs by when they were asked for: the turn list's page reads
+	// the turns that ended before they started from its own time on
+	// (NeverStarted), never every job the queue ever held (2026-12-08).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_ended_created ON jobs(team, created) WHERE ended IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index ended jobs: %w", err)
+	}
 	// One on per idempotency key (B15): added after the column exists, since a
 	// fresh queue has it from the schema and an older one gets it from the ALTER
 	// above. A partial index, so the empty key (an on with none) never collides.
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ons_idem ON ons(team, idem_key) WHERE idem_key != ''`); err != nil {
 		return fmt.Errorf("queue: index ons.idem_key: %w", err)
 	}
+	// The ons over a session, by the session they watch, and the ons that
+	// hold a result: the tick (FireWatchOns) finds the ons an event concerns,
+	// and the ons it must check again, through these, never by reading every
+	// on (#219). Made here, after the ALTERs that give filter and held.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_watched ON ons(team, (` + watchedSession + `)) WHERE subject = '' AND off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons by watched session: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_held ON ons(team, created) WHERE held IS NOT NULL AND off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons holding a result: %w", err)
+	}
+	// The live ons that deliver into a session, by that session: a held
+	// result's check (waits) walks the session's asked work through them.
+	// Through ons_live it read every live on for each session it walked, so
+	// one held result over a coordinator with 1,240 asks cost 0.8 s a tick
+	// (2026-12-08, the 99% CPU; TestWatchTickWalksOnlyTheAskedOns).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_into ON ons(team, session, event) WHERE off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons by the session they deliver into: %w", err)
+	}
+	// A queue from before the shared position: its live ons over a session
+	// each kept their own cursor. The shared one starts at the lowest, so no
+	// on misses an event; an on whose cursor is past an event skips it.
+	if _, err := db.Exec(`INSERT OR IGNORE INTO watch_cursors(team, kind, seq)
+		SELECT team, 'turn.ended', MIN(COALESCE(cursor, 0)) FROM ons
+		WHERE subject = '' AND filter IS NOT NULL AND off IS NULL AND event = 'turn.completed' GROUP BY team`); err != nil {
+		return fmt.Errorf("queue: start the shared record position: %w", err)
+	}
+
 	// B15: an on is deduped by its key only, so the pre-B15 one-on-per-subject
 	// uniqueness is dropped — several ons may watch one turn. An older queue
 	// that has the ons_subject index loses it here.
@@ -391,128 +526,83 @@ func addColumns(db *sql.DB) error {
 // tree (package isolation).
 var SnapshotShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// FolderIssuer is this machine's folders, as the control plane of agentbus
-// up reaches them: package folders. It turns a path a request names
-// into the reference the queue keeps, and says whether one folder is inside
-// another, so a check that needs the path (a turn token's folder) runs where
-// the folder is. agentbus server has none, and takes references only.
-type FolderIssuer interface {
-	Machine() string
-	// Register keeps a path and answers its reference, by shape alone: a
-	// folder a person typed is checked for existence only on its own machine,
-	// through the folder job, so the control plane never reads a folder.
-	Register(path string) (ref string, err error)
-	Path(ref string) (string, bool)
-	// Within says the folder at path is the folder ref or inside it, and
-	// WithinRef the same of the folder child: on the folders' machine, once
-	// every symbolic link is resolved.
-	Within(path, ref string) bool
-	WithinRef(child, ref string) bool
-	// WithinDir says the same of two paths on the folders' machine.
-	WithinDir(path, dir string) bool
-}
+// The highest end number given, 0 before the first. The IS NOT NULL term
+// lets the partial index jobs_end_seq serve MAX: without it SQLite reads
+// every job, at every end (TestEndNumbersUseTheirIndex; CodeRabbit on 0.6.14
+// part B).
+const maxEndSQL = `SELECT COALESCE(MAX(end_seq), 0) FROM jobs WHERE end_seq IS NOT NULL`
 
-// DisplayFolder is the person's folder path to keep on a workspace, or "" when
-// the folder is on another machine or unknown here. The control plane holds no
-// path of a session on another machine, so only a folder this machine owns
-// (machine empty, or this machine's) gets its path. POST /api/v0/workspaces and
-// the startup workspace migration both use it, so they record a folder one way.
-func DisplayFolder(f FolderIssuer, ref, machine string) string {
-	if f == nil || (machine != "" && machine != f.Machine()) {
-		return ""
-	}
-	if p, ok := f.Path(ref); ok {
-		return p
-	}
-	return ""
-}
-
-// ResolveFolders turns the paths spec names into references issued by f, and
-// clears the paths, so only references are kept. A spec that names
-// references keeps them. It answers what is wrong, or "".
-func ResolveFolders(spec *Spec, f FolderIssuer) string {
-	if spec.Folder == "" && spec.Repo == "" {
-		if spec.FolderRef != "" || spec.RepoRef != "" {
-			if (spec.FolderRef != "" && !FolderRefShape.MatchString(spec.FolderRef)) ||
-				(spec.RepoRef != "" && !FolderRefShape.MatchString(spec.RepoRef)) {
-				return "folder_ref and repo_ref are fld_ and 16 hex digits, from GET /api/v0/folders"
-			}
-			if spec.Machine == "" && f != nil {
-				spec.Machine = f.Machine()
-			}
-			if !ConnectorShape.MatchString(spec.Machine) {
-				return "a folder_ref needs machine, from GET /api/v0/folders"
-			}
-		}
-		return ""
-	}
-	if spec.FolderRef != "" || spec.RepoRef != "" {
-		return "name a folder by its path or by its reference, not both"
-	}
-	if f == nil {
-		return "this server has no folders of its own: name folder_ref and machine from GET /api/v0/folders, which lists the folders its runners own"
-	}
-	for _, p := range []struct{ path, ref *string }{{&spec.Folder, &spec.FolderRef}, {&spec.Repo, &spec.RepoRef}} {
-		if *p.path == "" {
-			continue
-		}
-		ref, err := f.Register(*p.path)
-		if err != nil {
-			return "folder must be an absolute path, at most 4096 bytes"
-		}
-		*p.ref, *p.path = ref, ""
-	}
-	spec.Machine = f.Machine()
-	return ""
-}
-
-// MigrateFolders rewrites every job whose spec still names a path, as a queue
-// made before folder references holds them, to the references f issues: the
-// paths go. It answers how many jobs it rewrote. agentbus up runs it at
-// start; a server has no folders, and its runners register such a path
-// when they take the job.
+// endNumbers gives every ended job its end number, and makes the triggers
+// that give the next ones theirs.
 //
-// The job's request hash is left as it was: a retry, after the upgrade, of
-// a request made before it gets 409 rather than the first job.
-func (q *Queue) MigrateFolders(f FolderIssuer) (int, error) {
-	n := 0
-	err := q.tx(func(tx *sql.Tx) error {
-		rows, err := tx.Query(`SELECT id, spec FROM jobs WHERE COALESCE(json_extract(spec, '$.folder'), '') != ''
-			OR COALESCE(json_extract(spec, '$.repo'), '') != ''`)
-		if err != nil {
-			return fmt.Errorf("queue: read jobs: %w", err)
+// A job's end number counts up across the queue, one per job that ends, in
+// the transaction that sets its ended, whatever path ends it: the finisher,
+// a lost lease, a stop, a put-away, a removal. It is the one order of ends:
+// the turn of a session that ended last is its job with the highest end
+// number (watchon.go, lastRead). The record's event order is not that order
+// (the runner pushes a started turn's end late, control writes a
+// never-started one's at once), and a timestamp ties. Like a log offset, the
+// counter has one owner, this database, and a single connection serialises
+// its writes (Open).
+//
+// Jobs that ended before 0.6.14 get theirs in the upgrade, in the order they
+// ended, then by id.
+//
+// Earlier 0.6.14 builds also gave each job a start number (start_seq), read
+// by a session status that is gone. The column stays in their files, never
+// read; its trigger is dropped here.
+func endNumbers(db *sql.DB) error {
+	for _, stmt := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS jobs_end_seq ON jobs(end_seq) WHERE end_seq IS NOT NULL`,
+		// The numbers are worked out into a table first and then written: an
+		// UPDATE that numbered its rows in a subquery read that subquery
+		// again as it wrote, so two jobs of an upgrade got one number.
+		`DROP TABLE IF EXISTS temp.seq_fill`,
+		`CREATE TEMP TABLE seq_fill AS SELECT id, (` + maxEndSQL + `) + ROW_NUMBER() OVER (ORDER BY ended, id) AS n
+			FROM jobs WHERE ended IS NOT NULL AND end_seq IS NULL`,
+		`UPDATE jobs SET end_seq = (SELECT n FROM temp.seq_fill f WHERE f.id = jobs.id) WHERE id IN (SELECT id FROM temp.seq_fill)`,
+		`DROP TABLE temp.seq_fill`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("queue: make the end numbers: %w", err)
 		}
-		type row struct{ id, spec string }
-		var todo []row
-		for rows.Next() {
-			var r row
-			if err := rows.Scan(&r.id, &r.spec); err != nil {
-				rows.Close()
-				return fmt.Errorf("queue: read jobs: %w", err)
-			}
-			todo = append(todo, r)
+	}
+	// The triggers, in one transaction, so another process writing this file
+	// never ends a job with none in place. Earlier 0.6.14 builds made others,
+	// dropped here.
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("queue: make the end numbers: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range []string{
+		`DROP TRIGGER IF EXISTS jobs_end_seq_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_seq_on_insert`,
+		`DROP TRIGGER IF EXISTS jobs_end_number_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_number_on_insert`,
+		`DROP TRIGGER IF EXISTS jobs_start_number`,
+		`DROP TRIGGER IF EXISTS jobs_start_n`,
+		// Made again at every Open, so a file an earlier build made gets
+		// today's bodies.
+		`DROP TRIGGER IF EXISTS jobs_end_n_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_n_on_insert`,
+		`CREATE TRIGGER IF NOT EXISTS jobs_end_n_on_update AFTER UPDATE OF ended ON jobs
+			WHEN NEW.ended IS NOT NULL AND NEW.end_seq IS NULL
+			BEGIN
+				UPDATE jobs SET end_seq = (` + maxEndSQL + `) + 1 WHERE id = NEW.id;
+			END`,
+		`CREATE TRIGGER IF NOT EXISTS jobs_end_n_on_insert AFTER INSERT ON jobs
+			WHEN NEW.ended IS NOT NULL AND NEW.end_seq IS NULL
+			BEGIN
+				UPDATE jobs SET end_seq = (` + maxEndSQL + `) + 1 WHERE id = NEW.id;
+			END`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("queue: make the end numbers: %w", err)
 		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		for _, r := range todo {
-			var sp Spec
-			if json.Unmarshal([]byte(r.spec), &sp) != nil {
-				continue
-			}
-			if ResolveFolders(&sp, f) != "" {
-				// A path the folders cannot keep stays, and its runner
-				// refuses it as it would have.
-				continue
-			}
-			sb, _ := json.Marshal(sp)
-			if _, err := tx.Exec(`UPDATE jobs SET spec = ? WHERE id = ?`, string(sb), r.id); err != nil {
-				return fmt.Errorf("queue: write job: %w", err)
-			}
-			n++
-		}
-		return nil
-	})
-	return n, err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("queue: make the end numbers: %w", err)
+	}
+	return nil
 }

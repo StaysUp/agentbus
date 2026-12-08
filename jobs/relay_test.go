@@ -23,6 +23,7 @@ import (
 type calls map[string][2]string
 
 func (c calls) OpenHoldsOfTurn(string) ([]store.OpenHold, error)        { return nil, nil }
+func (c calls) Made(string) (bool, error)                               { return false, nil }
 func (c calls) AppendOnce(event.Event) (bool, error)                    { return true, nil }
 func (c calls) ApprovalEvents() ([]event.Event, error)                  { return nil, nil }
 func (c calls) Applied(ids.WorkspaceID) (applied.State, error)          { return applied.Empty(), nil }
@@ -40,6 +41,7 @@ func (c calls) TurnText(string, string) (string, string, bool, error) {
 func (c calls) EventByID(string, string, string) (event.Event, bool, error) {
 	return event.Event{}, false, nil
 }
+func (c calls) TurnClosed(string, string) (bool, error) { return false, nil }
 func (c calls) OtherTurns(x, session, turn string) (bool, error) {
 	v, ok := c[x]
 	return ok && v[0] == session && v[1] != turn, nil
@@ -117,21 +119,6 @@ func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	}
 }
 
-// A subscription's credential names its harness and its connect, so the
-// gateway stores the reply's plan usage under that sign-in.
-func TestSubscriptionCredentialNamesItsHarness(t *testing.T) {
-	src := credentials.Plug{credentials.AccessSubscription: fixedKey{"codex": {Token: "fake-chatgpt", Connection: "2026-11-14T09:00:00Z"}}}
-	s := &Server{cfg: Config{Credentials: src}}
-	job := queue.Job{Spec: queue.Spec{Harness: "codex", Access: "subscription"}}
-	_, sub, refused := s.turnCredential(job, Upstream{Access: credentials.AccessSubscription, Harness: "codex"})
-	if refused != nil {
-		t.Fatalf("refused: %s", refused.Body)
-	}
-	if sub != (gateway.Signin{Subscription: "codex", Connection: "2026-11-14T09:00:00Z"}) {
-		t.Fatalf("signin %+v, want codex and its connect", sub)
-	}
-}
-
 // fixedKey gives each harness its key.
 type fixedKey map[string]credentials.Cred
 
@@ -142,3 +129,11 @@ func (f fixedKey) Credential(n credentials.Need) (credentials.Cred, error) {
 	}
 	return c, nil
 }
+
+func (c calls) InTurn(string, string, string) (bool, error) { return false, nil }
+func (c calls) KeepCall(body.Call) error                    { return nil }
+func (c calls) PieceBytes(string) ([]byte, bool, error)     { return nil, false, nil }
+
+func (c calls) ExchangeElsewhere(string, string, string) (bool, error) { return false, nil }
+func (c calls) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
+func (c calls) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }

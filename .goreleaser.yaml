@@ -1,4 +1,7 @@
-# Release builds of the agentbus binary. Run by `goreleaser release` on a tag.
+# Release builds of the agentbus binary. Run by `goreleaser release` on a tag,
+# from .github/workflows/release.yml (RELEASING.md). The workflow runs the two
+# before-hooks as steps of their own and goreleaser with --skip=before,publish,
+# with no secret set; a job of its own then uploads dist with gh.
 version: 2
 
 project_name: agentbus
@@ -9,6 +12,10 @@ before:
     # cockpit tag of the same name, so cockpit and control always match.
     # Tag the cockpit first. COCKPIT_REPO may name a local checkout.
     - sh tools/pack-cockpit.sh {{ .Tag }}
+    # AgentBus's tools bundle per platform (Node.js and srt, git, and on
+    # Linux bwrap, socat and ripgrep, pinned by wall/tools.lock), checked
+    # against the lock agentbus is built with. The Linux bundles need docker.
+    - sh tools/pack-tools.sh
 
 builds:
   - id: agentbus
@@ -45,10 +52,35 @@ archives:
       # The AppArmor profile Ubuntu 24.04 needs for the session wall and
       # [network] contain; install.sh writes the same rules.
       - packaging/apparmor/agentbus
+      # The tools bundle for this platform, beside the binary as agentbus
+      # looks for it (../libexec/agentbus-tools/<bundle>; wall/tools.go).
+      # goreleaser takes the files' longest common folder off their paths:
+      # the README beside the bundle keeps the bundle's number in them.
+      - src: "build/tools/{{ .Os }}_{{ .Arch }}/agentbus-tools/**"
+        dst: libexec/agentbus-tools
 
 checksum:
   name_template: checksums.txt
   algorithm: sha256
+  # The GPL source assets (release.extra_files below), so checksums.txt covers them.
+  extra_files:
+    - glob: build/tools-source/upstream/*
+    - glob: build/tools-source/agentbus-tools-build.tar.gz
+      name_template: "agentbus_{{ .Version }}_tools-build.tar.gz"
+
+# The corresponding source of the GPL and LGPL tools in the bundles (git,
+# socat, bubblewrap), and our scripts that build them, as assets beside the
+# archives. tools/pack-tools.sh gathers them; THIRD_PARTY.md says what each is.
+release:
+  # The formula's download addresses are built from this, not from the
+  # checkout's remote.
+  github:
+    owner: StaysUp
+    name: agentbus
+  extra_files:
+    - glob: build/tools-source/upstream/*
+    - glob: build/tools-source/agentbus-tools-build.tar.gz
+      name_template: "agentbus_{{ .Version }}_tools-build.tar.gz"
 
 changelog:
   sort: asc
@@ -60,14 +92,20 @@ brews:
     repository:
       owner: staysup
       name: homebrew-tap
-      # A token that can push to staysup/homebrew-tap, set in the release job.
+      # A token that can push to staysup/homebrew-tap. The release workflow
+      # does not use it: goreleaser writes the formula to dist, and the
+      # publish job puts it in the tap.
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Formula
     homepage: https://github.com/staysup/agentbus
     description: Cross-vendor middleware framework for coding agents
     license: FSL-1.1-ALv2
+    # The tools bundle goes in the keg's libexec, beside bin, where the
+    # binary looks for it (../libexec/agentbus-tools/<bundle> from the
+    # Cellar's bin).
     install: |
       bin.install "agentbus"
+      libexec.install "libexec/agentbus-tools"
     test: |
       assert_match "usage: agentbus up", shell_output("#{bin}/agentbus 2>&1", 2)
       assert_match version.to_s, shell_output("#{bin}/agentbus version")

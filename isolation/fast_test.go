@@ -232,22 +232,19 @@ func TestGCLegacyShared(t *testing.T) {
 	}
 }
 
-// auto is the platform's fastest backend; overlay falls back to copy where
+// Pick is the platform's fastest backend; overlay falls back to copy where
 // it cannot mount, and says why.
 func TestAutoChoice(t *testing.T) {
-	b, ok := For(Auto, t.TempDir())
-	if !ok {
-		t.Fatal("auto is not a choice")
-	}
+	b := Pick()
 	if runtime.GOOS == "darwin" && b.Name() != Copy {
-		t.Fatalf("auto on macOS is %s", b.Name())
+		t.Fatalf("the pick on macOS is %s", b.Name())
 	}
 	if runtime.GOOS == "linux" && b.Name() != Overlay {
-		t.Fatalf("auto on Linux tries %s first", b.Name())
+		t.Fatalf("the pick on Linux tries %s first", b.Name())
 	}
 	src := t.TempDir()
 	fixture(t, src, map[string]string{"a.txt": "a"})
-	ob, _ := For(Overlay, src)
+	ob := fallback{registry[Overlay], registry[Copy]}
 	s, err := ob.Open(Request{ID: "job_1", Workdir: filepath.Join(t.TempDir(), "w"), Folder: src})
 	if err != nil {
 		t.Fatal(err)

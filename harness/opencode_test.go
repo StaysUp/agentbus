@@ -99,7 +99,7 @@ func TestOpencodeTurnEnv(t *testing.T) {
 	h, _ := Get("opencode")
 	env, _ := h.WireOpenRouter(OpenRouterWire{Base: "http://b/openrouter", KeyEnv: "K_KEY", Model: "m"})
 	turn := Turn{Allow: []string{"tool:*", "api:x", "git status", "go test", "rm *", "a,b", "  "},
-		Writes: Writes{Edit: []string{"/work"}}, NoSubagents: true}
+		Writes: Writes{Edit: []string{"/work"}}}
 	set := TurnEnv(h, turn, env)
 	if len(set) != 1 || !strings.HasPrefix(set[0], opencodeConfigEnv+"=") {
 		t.Fatalf("set %q", set)
@@ -128,10 +128,10 @@ func TestOpencodeTurnEnv(t *testing.T) {
 		t.Errorf("bash rules not in order: %s", raw)
 	}
 
-	// No edit rule: edits are refused; subagents on: task is left alone.
+	// No edit rule: edits are refused; subagents stay off on every turn.
 	cfg = runConfig(t, TurnEnv(h, Turn{}, env))
 	perm = cfg["agent"].(map[string]any)[opencodeAgent].(map[string]any)["permission"].(map[string]any)
-	if perm["edit"] != "deny" || perm["task"] != nil {
+	if perm["edit"] != "deny" || perm["task"] != "deny" {
 		t.Errorf("permission %v", perm)
 	}
 	// A command starting with a character that sorts before "*" still comes
@@ -187,7 +187,7 @@ func TestOpencodeResumeID(t *testing.T) {
 // Tool and API rules do not.
 func TestOpencodeRefuse(t *testing.T) {
 	h, _ := Get("opencode")
-	if h.Refuse(Turn{Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}, NoSubagents: true}) != "" {
+	if h.Refuse(Turn{Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}}) != "" {
 		t.Error("a turn with tool and API rules only was refused")
 	}
 	if !strings.Contains(h.Refuse(Turn{Forbid: []string{"git push"}}), "forbid") {
@@ -237,10 +237,31 @@ func TestOpencodeContext(t *testing.T) {
 	if h.OwnInstructions(nil, "/f") == "" {
 		t.Error("a hint would be given")
 	}
-	if h.Info().ToolServer || h.Info().Replay != FormatChatCompletions || !h.Info().ReplayOnOpenRouter ||
+	if !h.Info().ToolServer || h.Info().Replay != FormatChatCompletions || !h.Info().ReplayOnOpenRouter ||
 		harnessOffers(h, Subscription) || harnessOffers(h, API) || !harnessOffers(h, OpenRouter) {
 		t.Errorf("info %+v", h.Info())
 	}
 }
 
 func harnessOffers(h Harness, kind string) bool { return Offers(h.Info(), kind) }
+
+// With its checks off (a Copy turn) the whole permission map is allow,
+// catch-all first, so no tool asks (Copy has no permission rules), and
+// subagents stay off on every turn: the last rule that matches wins. In the wall with its checks on (a Sandbox turn) the turn's rules are
+// mapped as outside any wall.
+func TestOpencodePermissionInTheWall(t *testing.T) {
+	for _, c := range []struct {
+		turn Turn
+		want string
+	}{
+		{Turn{InWall: true, NoChecks: true}, `{"*":"allow","task":"deny"}`},
+		{Turn{InWall: true, NoChecks: true, Allow: []string{"git status"}, Writes: Writes{Edit: []string{"/x"}}}, `{"*":"allow","task":"deny"}`},
+		{Turn{InWall: true, Allow: []string{"*"}}, `{"bash":{"*":"allow"},"edit":"deny","task":"deny"}`},
+		{Turn{Allow: []string{"*"}}, `{"bash":{"*":"allow"},"edit":"deny","task":"deny"}`},
+	} {
+		b, err := json.Marshal(opencodePermission(c.turn))
+		if err != nil || string(b) != c.want {
+			t.Errorf("%+v: %s %v, want %s", c.turn, b, err, c.want)
+		}
+	}
+}

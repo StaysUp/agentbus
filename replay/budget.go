@@ -1,8 +1,8 @@
 package replay
 
 // The history budget: AgentBus keeps the history it puts in front of a turn
-// within a share of the model's window (settings.Compaction.Budget, 0.4 by
-// default), by itself, so a long session never grows to the point where its
+// within a share of the model's window (the policy's context.history_budget,
+// 0.4 by default), by itself, so a long session never grows to the point where its
 // harness compacts. It never depends on how a harness compacts.
 //
 // The rule: what fit returns is within the budget, counted by one count
@@ -68,6 +68,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
 )
 
 const (
@@ -108,13 +109,14 @@ type source struct {
 }
 
 // SetBudget makes share give the history budget, a share of the model's
-// window, read at the start of each turn. Without it the default applies.
-// Call it before serving.
+// window, for a turn whose turn.started records none (Event.HistoryBudget,
+// which a run's turn records at its start and fit then keeps to). Without
+// it the default applies. Call it before serving.
 func (r *Replayer) SetBudget(share func() float64) { r.budget = share }
 
 func (r *Replayer) budgetShare() float64 {
 	if r.budget == nil {
-		return settings.DefaultCompaction().BudgetShare()
+		return settings.DefaultHistoryBudget
 	}
 	return r.budget()
 }
@@ -125,8 +127,8 @@ type segment struct {
 	start        int
 }
 
-// fit is h within the budget for a turn on model, and the step it took, if
-// any. h is never changed.
+// fit is h within the budget for a turn on model, share of its window, and
+// the step it took, if any. h is never changed.
 //
 // The budget is a guarantee on what fit returns, counted by approxTokens on
 // the bytes it returns, and no turn is exempt from it: where keeping the
@@ -142,12 +144,12 @@ type segment struct {
 //   - the summary's oldest logs left out, goal half the budget;
 //   - the newest turn, goal the budget itself: its stubs, then the summary
 //     takes it too, then the summary's logs are left out down to none.
-func (r *Replayer) fit(session, from string, h *history, model string) (*history, *event.HistoryStep) {
+func (r *Replayer) fit(session, from string, h *history, model string, share float64) (*history, *event.HistoryStep) {
 	if model == "" {
 		model = h.model
 	}
 	window := settings.ModelWindow(model)
-	budget := int(r.budgetShare() * float64(window))
+	budget := int(share * float64(window))
 	msgs := append([]json.RawMessage{}, h.messages...)
 	est := make([]int, len(msgs))
 	total := 0
@@ -527,12 +529,20 @@ func standingTokens(f format, msgs []json.RawMessage, est []int, segs []segment)
 // turnLog is one turn in a summary.
 func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	var texts, calls []string
-	var notes []string
+	var notes, ran []string
 	for _, m := range msgs {
 		t, c := f.said(m)
 		for _, x := range t {
 			switch {
 			case strings.HasPrefix(x, summaryMark):
+			case store.IsRanText(x):
+				// A turn with no model that ran after this one (its segment
+				// holds it, since its line is no person's message): its
+				// line, exit code and output's end stay, as the person's
+				// words do.
+				ran = append(ran, ranLog(x))
+			case x == notePrefix+ranSeen:
+				// Points at the entry above it, which ran keeps.
 			case strings.HasPrefix(x, notePrefix):
 				notes = append(notes, strings.TrimPrefix(x, notePrefix))
 			default:
@@ -559,7 +569,51 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	if len(texts) > 0 {
 		b.WriteString("\nThe model's last words:\n" + clipLong(strings.TrimSpace(texts[len(texts)-1])))
 	}
+	for _, x := range ran {
+		b.WriteString("\nThen " + x)
+	}
 	return b.String()
+}
+
+// ranLog is a store.RanText entry in a turn's log: whole up to logBytes.
+// Longer, its parts are cut apart, so neither the line nor the output can
+// push out the exit code: the opening line and the exit code stay whole,
+// the command line keeps its start (a quarter of logBytes), and the rest
+// (the output and where the whole of it is) keeps its end (half).
+func ranLog(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= logBytes {
+		return text
+	}
+	const cut = " [… cut: the whole text is in the turn's record]"
+	open, rest, _ := strings.Cut(text, "\n")
+	// RanText writes the exit code right after the line. A line that holds
+	// "\nexit code: " itself is read as ending there: what follows is
+	// still kept, from its end.
+	line, after, ok := strings.Cut(rest, "\nexit code: ")
+	if !ok {
+		return clip(text, logBytes/2) + cut + "\n" + tail(text, logBytes/2)
+	}
+	exit, out, _ := strings.Cut(after, "\n")
+	if len(line) > logBytes/4 {
+		line = clip(line, logBytes/4) + cut
+	}
+	if len(out) > logBytes/2 {
+		out = "[… cut]\n" + tail(out, logBytes/2)
+	}
+	return open + "\n" + line + "\nexit code: " + exit + "\n" + out
+}
+
+// tail is the last n bytes of s at most, from a rune boundary.
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 // callLine is one tool call in a summary: its name and how its input began.
@@ -589,9 +643,10 @@ func clipLong(s string) string {
 	return clip(s, logBytes) + " (cut: the whole text is in the turn's record)"
 }
 
-// apiGet is the command that reads path of the API, with the turn's token.
+// apiGet is the call_api call that reads path of the API, with the turn's
+// own token: an agent reaches AgentBus through tools only (0.6.12).
 func apiGet(path string) string {
-	return `curl -s -H "Authorization: Bearer $AGENTBUS_TOKEN" "$AGENTBUS_URL` + path + `"`
+	return `call_api GET "` + path + `"`
 }
 
 // clip is s cut to at most n bytes on a rune boundary, with "…" when cut.

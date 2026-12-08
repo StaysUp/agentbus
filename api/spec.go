@@ -27,7 +27,6 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/settings"
 )
 
 const specIntro = "agentbus runs on your machine, between your coding agents and their vendors. " +
@@ -43,12 +42,13 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"The data folder is `$AGENTBUS_HOME`, else `$XDG_DATA_HOME/agentbus`, else `~/.local/share/agentbus`; `token` and `turns_token` there are mode 0600.\n" +
 	"- A turn exists from the moment it is asked for: `queued`, then `running`, then `finished`, `failed` or `stopped`.\n" +
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
-	"- A turn started by `POST /api/v0/turns` gets its own token in `$AGENTBUS_TOKEN`, and this service's address in `$AGENTBUS_URL`. " +
+	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
+	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
 	"With it the agent may do what its owner may, narrowed by three things only: where it works (a copy reaches its own workspace and the workspaces its session made; a turn that works in the folders as they are reaches its machine), " +
 	"the owner's brakes (Agents may apply, the command and tool rules, and the limits on depth, jobs and cost), and that it never changes its own brakes: " +
 	"it never changes the settings, the saved agents or the tools, never sees a token or a sign-in, and never answers an approval. Each operation says what a turn token may do there. " +
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
-	"An asked turn finds who asked it in `$AGENTBUS_ASKED_BY_SESSION` and `$AGENTBUS_ASKED_BY_TURN`. " +
+	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
 	"Its copy does not hold the asker's unapplied changes: read them through this API.\n" +
 	"- The turns token, the file `turns_token` in the data folder, may only start, stop, review and read turns, on the operations that say so. " +
 	"A program that only starts and follows turns uses it in place of the main token.\n" +
@@ -144,7 +144,6 @@ var turnTokenDoc = map[string]string{
 	"getSettings":      docReadBrakes,
 	"getPermissions":   docReadBrakes,
 	"getInstructions":  docReadBrakes,
-	"getCompaction":    docReadBrakes,
 	"applyWorkspace":   docApply,
 	"createSession":    docNewSession,
 	"updateSession":    docRename,
@@ -168,10 +167,11 @@ const turnWorkspaces = "A turn token's authority, when its own workspace works i
 	"when its own workspace is a copy, that workspace and each workspace its session made."
 
 // askCaps names the caps on asked work. A request past one gets 403 saying which.
-var askCaps = fmt.Sprintf("[limits] in the settings (PUT /api/v0/settings/permissions): by default at most %d levels below the person's turn, %d jobs asked by one turn, "+
-	"%d in one request tree, and no cost cap (max_cost_usd_per_tree). Each turn is in one request tree, recorded when it is made, and the caps count by turn: "+
-	"a turn that continues another session counts against the asker's tree, never that session's earlier turns. "+
-	"The caps hold every turn the tree gets: asked work, and the reply an on delivers.", settings.DefaultMaxDepth, settings.DefaultMaxJobsPerTurn, settings.DefaultMaxJobsPerTree)
+const askCaps = "[limits] in the settings (PUT /api/v0/settings/permissions): the cost cap max_cost_usd_per_tree, off by default. " +
+	"Each turn is in one request tree, recorded when it is made, and the cap counts by turn: " +
+	"a turn that continues another session counts against the asker's tree, never that session's earlier turns. " +
+	"The cap holds every turn the tree gets: asked work, and the reply an on delivers. " +
+	"There is no cap on depth or on how many turns are asked for: those retired in 0.6.11."
 
 // spec is the description as served, built on first use. New builds it, so a
 // table or type it cannot describe stops the service from starting.
@@ -431,36 +431,47 @@ func (c *components) checkConstraints() error {
 }
 
 // kindSchemas adds Event: every field, plus what each kind always carries.
-func (c *components) kindSchemas() {
+func (c *components) kindSchemas() error {
+	add := func(name string, schema *openapi3.Schema) error {
+		if _, exists := c.schemas[name]; exists {
+			return fmt.Errorf("api: event schema %s conflicts with an existing component", name)
+		}
+		c.schemas[name] = &openapi3.SchemaRef{Value: schema}
+		return nil
+	}
 	var one openapi3.SchemaRefs
 	for _, k := range event.Kinds {
 		name := ""
 		for _, part := range strings.Split(string(k.Kind), ".") {
 			name += strings.ToUpper(part[:1]) + part[1:]
 		}
-		c.schemas[name] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+		if err := add(name, &openapi3.Schema{
 			Title: string(k.Kind), Description: k.Doc, Type: &openapi3.Types{"object"},
 			Required:   append([]string{"kind"}, k.Needs...),
 			Properties: openapi3.Schemas{"kind": {Value: &openapi3.Schema{Const: string(k.Kind)}}},
-		}}
+		}); err != nil {
+			return err
+		}
 		one = append(one, openapi3.NewSchemaRef("#/components/schemas/"+name, nil))
 	}
-	c.schemas["ProgramEvent"] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+	if err := add("ProgramEvent", &openapi3.Schema{
 		Title: "x.<program>.<name>", Description: "A program's own event, from POST /api/v0/events: text, data, turn.",
 		Type: &openapi3.Types{"object"}, Required: []string{"kind", "vendor", "session"},
 		Properties: openapi3.Schemas{
 			"kind":   {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: customKind.String()}},
 			"vendor": {Value: &openapi3.Schema{Const: "program"}},
 		},
-	}}
+	}); err != nil {
+		return err
+	}
 	one = append(one, openapi3.NewSchemaRef("#/components/schemas/ProgramEvent", nil))
-	c.schemas["Event"] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+	return add("Event", &openapi3.Schema{
 		Description: "One step of an agent's work. Ignore kinds and fields you do not know. " +
 			"A built-in kind has two parts, such as turn.started; a program's has three and starts with x. " +
 			"A runner's reports on its attempts stay in the queue and never reach this API.",
 		AllOf: openapi3.SchemaRefs{openapi3.NewSchemaRef("#/components/schemas/EventFields", nil)},
 		OneOf: one,
-	}}
+	})
 }
 
 // describe builds the description as a document.
@@ -564,7 +575,7 @@ func describe(runner bool) (*openapi3.T, error) {
 			desc = strings.TrimSpace(desc + "\n\n" + runnerTokenDoc)
 		}
 		op := &openapi3.Operation{OperationID: rt.op, Tags: []string{rt.tag}, Summary: rt.summary, Description: desc,
-			Responses: openapi3.NewResponsesWithCapacity(len(rt.replies) + 2)}
+			Deprecated: rt.deprecated, Responses: openapi3.NewResponsesWithCapacity(len(rt.replies) + 2)}
 		if len(rt.tools) > 0 {
 			// The tools this operation is, for POST /api/v0/mcp (tools.go).
 			var ts []map[string]string
@@ -646,6 +657,12 @@ func describe(runner bool) (*openapi3.T, error) {
 					Description: "The setting's version, quoted. Send it in If-Match to change the setting.",
 					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}}}}}
 			}
+			if rt.versioned && r.status == http.StatusOK {
+				min := float64(0)
+				resp.Value.Headers[SettingsVersionHeader] = &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
+					Description: settingsVersionDoc,
+					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"integer"}, Format: "int64", Min: &min}}}}}
+			}
 			if op.Responses.Value(strconv.Itoa(r.status)) != nil {
 				return nil, fmt.Errorf("api: %s %s lists %d twice", rt.method, rt.path, r.status)
 			}
@@ -679,7 +696,9 @@ func describe(runner bool) (*openapi3.T, error) {
 		if err := c.checkConstraints(); err != nil {
 			return nil, err
 		}
-		c.kindSchemas()
+		if err := c.kindSchemas(); err != nil {
+			return nil, err
+		}
 	}
 	return doc, nil
 }
@@ -720,9 +739,27 @@ func accessReplies(rt route) []accessReply {
 
 // runnerIntro opens the runner protocol's description.
 const runnerIntro = "How a runner, the one program of each machine, talks to control: register, take jobs, report their attempts, and move files as blobs. " +
-	"A job is the queue's word for work: a turn, a review, an apply or a folder check. A runner takes a job as an attempt, and every call after take names the attempt and its number. " +
+	"A job is the queue's word for work: a turn, a review, an apply, an apply's preview or a folder check. A runner takes a job as an attempt, and every call after take names the attempt and its number. " +
+	"A turn or review job names its turn id when it is made, and the runner starts the turn with that id, whichever attempt runs it. The client API never shows jobs or attempts. " +
 	"This protocol is our own code's, between our own binaries. It is not a public promise and may change in any release. " +
-	"The client API, for people, programs and agents, is at `/api/v0/openapi.json`."
+	"The client API, for people, programs and agents, is at `/api/v0/openapi.json`.\n\n" +
+	"**Auth.** All of it is under `/api/v0/runner/` and takes a runner's own token, never the main token. A machine joins only by `agentbus join` (`agentbus login` does the same): it asks, the person approves, and the runner token comes back once. " +
+	"`register` is for the built-in runner of `agentbus up` alone, with an enrollment token that `up` makes at each start, keeps in memory and never writes. " +
+	"A removed runner's token works no more; `agentbus join` on that machine asks to join again. The cockpit never calls these routes. " +
+	"A runner pulls work and is never called, so it works behind NAT.\n\n" +
+	"**Versions.** The protocol version is 6. Register, login and every take carry `protocol`, and a runner of another version is refused with 400, so a runner already running when control is upgraded stops at its next take. " +
+	"A runner also refuses a control older than itself. A route added without a version change is additive: an older runner never calls it (the decision read, 0.6.1). " +
+	"Run the same agentbus release on both sides.\n\n" +
+	"**Attempts and leases.** Every call after take names its attempt id and number. A call for an attempt that is not current gets 409 with `stale: true`, and the runner stops that turn. " +
+	"Control counts the 30 s lease from each start or heartbeat it takes, and gives every running attempt a fresh lease when it starts, before it serves anything; a taken attempt no runner started is queued again then, and that runner's start is answered stale. " +
+	"The runner keeps no clock over an attempt: it runs the turn until control answers that the attempt is no longer current (stale or 404), and only then stops its agent. While control does not answer, the turn goes on and its start, events, record and finish are tried again, a second at first and up to 5 s apart. " +
+	"A runner keeps each turn's end in `finishes/` until control has answered it, and its record goes before its finish. " +
+	"Control alone decides when a turn ended, and how: a finish it took, or an attempt its sweep found lost, is recorded once as the job's state and as the record's `turn.ended`. " +
+	"A runner control does not hear for longer than the lease ends its turn `runner_lost`; the runner stops the agent when it next reaches control and sends nothing more for it. " +
+	"Within a copy every attempt waits for every earlier one, except that a turn passes an earlier command (`run_command`); a discard, update or close waits for everything earlier. " +
+	"A session whose first turn ends without an accepted finish is ended: a turn already queued behind it ends, and a new one gets 409, `the session is ended; start a new session`.\n\n" +
+	"**Errors.** Errors are JSON, `{\"error\": \"...\"}`, in fixed wording that never quotes the request. 400 a bad body or a protocol of another version; 401 a missing or wrong token; 403 a blob that is not of the runner's own jobs; " +
+	"404 no such attempt for this runner; 409 a stale attempt, a second finish with another result, or an events gap (`next`); 429 too many sign-ins waiting; 503 the service could not answer yet (a finish being ended, settings that cannot be used)."
 
 // buildSpec is describe, as the bytes served.
 func buildSpec(runner bool) ([]byte, error) {

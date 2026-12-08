@@ -28,7 +28,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 )
@@ -74,19 +73,29 @@ func (c config) modeName() string {
 
 const usage = `usage: agentbus up     [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false] [-open]
        agentbus server [-listen 127.0.0.1:8787] [-origin http://localhost:5173] [-replay=false]
-       agentbus runner -server URL [-capacity N] [-name NAME] [-folder DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
-       agentbus login URL [runner's flags]   (on a machine, once: sign it in to the control at URL; approve it on the Runners page)
-       agentbus version
-
-For agents and scripts:
-       agentbus api METHOD PATH [BODY]   (inside a turn: calls this service with the turn's token)`
+       agentbus runner -server URL [-name NAME] [-folder DIR]... [-labels a,b] [-listen 127.0.0.1:0] [-replay=false]
+       agentbus open   [-listen 127.0.0.1:8787] [-print]   (a new one-time sign-in link for the running up or server; opens it here)
+       agentbus join URL [runner's flags]    (on a machine, once: it joins the control at URL; approve it on the Runners page. agentbus login does the same)
+       agentbus version`
 
 // maxRunsRetired is what agentbus up says of -max-runs since 0.6.7.
-const maxRunsRetired = "-max-runs was retired in 0.6.7 and is ignored: turns you send start at once, and turns agents start are limited by [limits] max_delegated_at_once in the settings (8 by default; a change holds with no restart)"
+const maxRunsRetired = "-max-runs was retired in 0.6.7 and is ignored: turns you send start at once, and turns agents start are limited by each machine's turns at once, set on its row on control (PUT /api/v0/runners/{id}/turns-at-once; by default half its CPUs, 2 to 8; a change holds with no restart)"
 
-// connectRemoved is what agentbus connect says since 0.5: the cockpit's
-// Connect keeps a subscription's sign-in on control instead.
-const connectRemoved = "agentbus connect was removed in 0.5: connect a subscription in the cockpit (Agents, the agent's Connect step)."
+// capacityRetired is what agentbus runner and login say of -capacity since
+// 0.6.11.
+const capacityRetired = "-capacity was retired in 0.6.11 and is ignored: a machine's turns at once is set on its row on control (Settings, Machines, or PUT /api/v0/runners/{id}/turns-at-once); by default half its CPUs, 2 to 8, and a change holds with no restart"
+
+// connectRemoved is what agentbus connect says since 0.5. Since 0.6.11 a plan
+// turn uses its tool's own login on the machine that runs it (logIn).
+const connectRemoved = "agentbus connect was removed in 0.5: " + logIn + "."
+
+// apiRetired is what agentbus api says since 0.6.12: an agent calls the API
+// through its call_api tool, and a person through curl with their token.
+const apiRetired = "agentbus api was retired in 0.6.12: an agent calls the API through its call_api tool, and from your own terminal you call it with curl and your token (the docs are at /docs on the running service)"
+
+// logIn says how a plan turn gets its login since 0.6.11, in every message
+// that once sent the person to Connect.
+const logIn = "log in to the tool on the machine that runs it (claude auth login, codex login, or run agy), or give the agent a key in Settings (Keys)"
 
 // parse reads a mode's command line into a config. It returns the exit code
 // 2 and writes why to stderr when the line is not one it takes.
@@ -126,9 +135,9 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 	switch c.mode {
 	case modeUp:
 		fl.BoolVar(openOn, "open", false, "also open the cockpit's sign-in link in this desktop's browser; without it the link is only printed")
-		fl.IntVar(retiredMaxRuns, "max-runs", 0, "retired in 0.6.7 and ignored: the limit on turns agents start is [limits] max_delegated_at_once in the settings, and turns you send are not counted")
+		fl.IntVar(retiredMaxRuns, "max-runs", 0, "retired in 0.6.7 and ignored: the limit on turns agents start is each machine's turns at once, set on control, and turns you send are not counted")
 	case modeRunner:
-		fl.IntVar(capacity, "capacity", 0, "the most turns agents started that this machine runs at once, 1 to 64, whatever the settings say; without it the settings decide ([limits] max_delegated_at_once). Turns a person sends are not counted")
+		fl.IntVar(capacity, "capacity", 0, "retired in 0.6.11 and ignored: a machine's turns at once is set on its row on control")
 	}
 	var server, runnerName, gatewayMode, labels *string
 	var folderList folderFlags
@@ -154,18 +163,17 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 		fmt.Fprintf(stderr, "%s: unexpected argument %q\n", name, fl.Arg(0))
 		return c, false
 	}
-	if c.mode == modeRunner && *capacity != 0 && (*capacity < 1 || *capacity > jobs.MaxCapacity) {
-		fmt.Fprintf(stderr, "%s: -capacity must be 1 to 64\n", name)
-		return c, false
-	}
-	// compat 0.6.7: drop -max-runs. A command from before it keeps starting,
-	// told where the limit is now.
+	// compat 0.6.7: drop -max-runs; compat 0.6.11: drop -capacity. A command
+	// from before either keeps starting, told where the limit is now.
 	fl.Visit(func(f *flag.Flag) {
-		if f.Name == "max-runs" {
+		switch f.Name {
+		case "max-runs":
 			fmt.Fprintf(stderr, "%s: %s\n", name, maxRunsRetired)
+		case "capacity":
+			fmt.Fprintf(stderr, "%s: %s\n", name, capacityRetired)
 		}
 	})
-	c.listen, c.noReplay, c.capacity = *listen, !*replayOn, *capacity
+	c.listen, c.noReplay = *listen, !*replayOn
 	c.noOpen = c.mode == modeUp && !*openOn
 	if origin != nil {
 		c.origin = *origin
@@ -210,12 +218,12 @@ func parse(args []string, home string, stderr io.Writer) (config, bool) {
 // enrollFileRemoved is what agentbus runner says to -enroll-token-file
 // since 0.5.1: control writes no enrollment token, and a machine joins only
 // by agentbus login, which the person approves.
-const enrollFileRemoved = "agentbus runner: -enroll-token-file was removed in 0.5.1: sign this machine in with agentbus login URL, and approve it on control's Runners page"
+const enrollFileRemoved = "agentbus runner: -enroll-token-file was removed in 0.5.1: join this machine with agentbus join URL, and approve it on control's Runners page"
 
-// gatewayLocalRemoved is what agentbus runner -gateway local says since 0.5.10:
-// a runner holds no sign-in of its own. It gets its agents' credentials from
-// control, and runs each session in a home of its own, like every other runner.
-const gatewayLocalRemoved = "agentbus runner: -gateway local was removed in 0.5.10. A runner gets its agents' sign-ins from control: connect yours in the cockpit (Agents, the agent's Connect step). Run with -gateway server, or with no -gateway at all."
+// gatewayLocalRemoved is what agentbus runner -gateway local says since 0.5.10.
+// Every runner takes the same path: a key turn's key comes from control, and
+// a plan turn uses its tool's own login on the runner's machine (0.6.11).
+const gatewayLocalRemoved = "agentbus runner: -gateway local was removed in 0.5.10. For a plan turn, " + logIn + ". Run with -gateway server, or with no -gateway at all."
 
 // folderFlags is -folder, given once per folder.
 type folderFlags []string

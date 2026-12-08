@@ -5,6 +5,8 @@ package main
 
 import (
 	"net/http"
+	"os"
+	"slices"
 	"strings"
 
 	"github.com/staysup/agentbus/harness"
@@ -14,14 +16,13 @@ import (
 // runWire is the service's engine.Wire, read from the service's environment. The
 // child gets the service's environment with the base URL set; the token is
 // never in it, since the service reads the token from its file.
-func runWire(getenv func(string) string, environ func() []string, lookPath func(string) (string, error)) engine.Wire {
+var runWire = wireAgent
+
+func wireAgent(getenv func(string) string, environ func() []string, lookPath func(string) (string, error)) engine.Wire {
 	return func(agent, baseURL string, acc engine.Access) (engine.Launch, error) {
 		h, ok := harness.Get(agent)
 		if !ok {
 			return engine.Launch{}, engine.ErrNotFound
-		}
-		if v := h.Info().OwnEndpointEnv; v != "" && getenv(v) != "" {
-			return engine.Launch{}, engine.ErrOwnEndpoint
 		}
 		// A harness runs only on the access it offers: agy has no
 		// OpenRouter way, and its Wire would send it to its own sign-in.
@@ -33,9 +34,10 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 			return engine.Launch{}, engine.Refused(http.StatusBadRequest, h.Info().Label+" cannot run on access "+kind)
 		}
 		var env, pre []string
-		var files map[string][]byte
 		prov, isProvider := harness.ProviderOf(acc.Kind)
 		switch {
+		case acc.Kind == harness.None:
+			// No model: nothing points the child anywhere.
 		case isProvider:
 			// A provider's key is only ever control's, set in Settings: the
 			// child gets the placeholder in the variable its config reads,
@@ -48,17 +50,10 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 				KeyEnv: providerKeyEnv, Key: acc.Placeholder, StandIn: true, Model: acc.Model, Provider: prov.Name, Label: prov.Label})
 			env = append(env, providerKeyEnv+"="+acc.Placeholder)
 		case acc.Placeholder != "" && (acc.Kind == "" || acc.Kind == harness.Subscription):
-			// A runner that holds no secrets: the child's sign-in is the
-			// placeholder, and control's gateway adds the person's own
-			// subscription token, connected once on control.
-			if h.Info().Login == nil {
-				return engine.Launch{}, engine.Refused(http.StatusBadRequest, "a "+h.Info().Label+
-					" subscription cannot be connected on control yet; use an OpenRouter agent")
-			}
-			env, pre = h.WireRelay(baseURL, acc.Placeholder)
-			if f, ok := h.(harness.HomeFiles); ok {
-				files = f.RelayHome(acc.Placeholder)
-			}
+			// A plan turn carries no stand-in since 0.6.11: it uses its
+			// tool's own login on this machine. A control that sent one is
+			// older than this runner.
+			return engine.Launch{}, engine.Refused(http.StatusBadRequest, "control sent a plan turn a stand-in; update agentbus on control to this runner's version")
 		case acc.Placeholder != "" && acc.Kind == harness.OpenRouter:
 			// The key's variable holds the placeholder; control's gateway
 			// adds the key from its own environment. Nothing of this
@@ -79,6 +74,9 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 			}
 			env, pre = h.WireAPI(harness.APIWire{Base: baseURL + apiKeyPrefix(agent), Placeholder: acc.Placeholder, Model: acc.Model})
 		case acc.Kind == "" || acc.Kind == harness.Subscription:
+			// The tool's own login on this machine: the child reads it
+			// where the tool keeps it, and its calls go through this
+			// runner's gateway to the vendor (design 5.1).
 			env, pre = h.Wire(baseURL)
 		case acc.Kind == harness.OpenRouter:
 			if acc.KeyEnv == "" || getenv(acc.KeyEnv) == "" {
@@ -90,11 +88,24 @@ func runWire(getenv func(string) string, environ func() []string, lookPath func(
 		default:
 			return engine.Launch{}, engine.Refused(http.StatusBadRequest, "access must be subscription, openrouter, api or a provider (xai)")
 		}
-		bin, err := lookPath(agent)
-		if err != nil {
+		bin, err := "", error(nil)
+		if p := h.Info().Program; p != "" {
+			// A harness with its own program runs it, never a name on PATH.
+			if fi, serr := os.Stat(p); serr != nil || !fi.Mode().IsRegular() {
+				return engine.Launch{}, engine.ErrNotFound
+			}
+			bin = p
+		} else if bin, err = lookPath(agent); err != nil {
 			return engine.Launch{}, engine.ErrNotFound
 		}
-		return engine.Launch{Path: bin, Env: childEnv(environ(), env), Args: pre, HomeFiles: files}, nil
+		// The service's own value of the harness's endpoint variable never
+		// reaches the turn, so a value set where agentbus started (the Claude
+		// desktop app and Cursor set ANTHROPIC_BASE_URL) redirects nothing
+		// and refuses nothing (#208). A key turn carries control's stand-in,
+		// which each harness's key wire sends in place of a key of this
+		// machine's; a plan turn sends the tool's own login.
+		parent := withoutEnv(environ(), h.Info().OwnEndpointEnv)
+		return engine.Launch{Path: bin, Env: parent, SetEnv: env, Args: pre}, nil
 	}
 }
 
@@ -131,4 +142,15 @@ func childEnv(parent, set []string) []string {
 		}
 	}
 	return append(out, set...)
+}
+
+// withoutEnv is env without the entries named in names.
+func withoutEnv(env []string, names ...string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); !slices.Contains(names, k) {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

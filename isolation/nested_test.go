@@ -24,7 +24,9 @@ func commitRepo(t *testing.T, dir string, files map[string]string) {
 		{"add", "-A"},
 		{"-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "commit", "-q", "-m", "c"},
 	} {
-		if out, err := exec.Command(git, append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+		cmd := exec.Command(git, append([]string{"-C", dir}, args...)...)
+		cmd.Env = testGitEnv()
+		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v in %s: %v %s", args, dir, err, out)
 		}
 	}
@@ -54,7 +56,9 @@ func nestedSrc(t *testing.T) string {
 // The bug, as measured on 2026-11-23: a folder with top.txt and a committed
 // inner repo. A turn edits top.txt, edits inner/code and adds inner/new.
 // Before, the changeset listed only top.txt. Now all three are there, a diff
-// shows them, a restore reverts them, and the inner repo's own git still works.
+// shows them and a restore reverts them. Since 0.6.11 the copy holds no .git
+// below its top (nestedgit.go): the inner repo's rules are kept, its .git is
+// not.
 func TestNestedRepoTracked(t *testing.T) {
 	b, s := open(t, Copy, nestedSrc(t))
 	if !s.hasShadow() || !s.Nested {
@@ -71,11 +75,11 @@ func TestNestedRepoTracked(t *testing.T) {
 	if got := diffNames(t, b, s, Base, "t1"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("diff: %v, want %v", got, want)
 	}
-	if out, err := exec.Command("git", "-C", filepath.Join(s.Dir, "inner"), "status", "--porcelain").CombinedOutput(); err != nil || len(out) == 0 {
-		t.Fatalf("the inner repo's git in the copy: %v %q", err, out)
+	if exists(filepath.Join(s.Dir, "inner", ".git")) {
+		t.Fatal("the copy holds the inner repo's .git")
 	}
 	// A file the agent made in the inner repo and no checkpoint saw is removed
-	// by a restore too; the repo's own .git stays.
+	// by a restore too.
 	fixture(t, s.Dir, map[string]string{"inner/unseen": "u"})
 	if err := b.RestoreTo(s, Base); err != nil {
 		t.Fatal(err)
@@ -87,9 +91,6 @@ func TestNestedRepoTracked(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(s.Dir, "inner", p)); !os.IsNotExist(err) {
 			t.Fatalf("a restore left inner/%s", p)
 		}
-	}
-	if _, err := os.Stat(filepath.Join(s.Dir, "inner", ".git", "HEAD")); err != nil {
-		t.Fatal("a restore removed the inner repo's own .git")
 	}
 }
 
@@ -247,7 +248,9 @@ func TestFolderReplacedByLink(t *testing.T) {
 func TestGitignoreNegationOnce(t *testing.T) {
 	b, s := open(t, Copy, nestedSrc(t))
 	fixture(t, s.Dir, map[string]string{".gitignore": "!inner/\n!/inner/\n", "inner/code": "c2"})
-	if err := os.Rename(filepath.Join(s.Dir, "inner", ".git"), filepath.Join(s.Dir, "dotgit")); err != nil {
+	// The copy holds no inner/.git (nestedgit.go); its kept rules go too, so
+	// inner is no repo in the copy.
+	if err := os.RemoveAll(s.nestedGitDir("inner")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.Checkpoint(s, "t1"); err != nil {
@@ -275,9 +278,12 @@ func TestGitignoreNegationOnce(t *testing.T) {
 // copy as it was. One whose folder put a file in place of a nested repo is
 // refused too: the merge would remove the copy's repo and its history (which
 // can hold the agent's own commits), so nothing changes until it is moved.
+// The copy holds no .git of the person's below its top (nestedgit.go), so the
+// repo is one a turn made.
 func TestUpdateMovedOrReplaced(t *testing.T) {
 	src := nestedSrc(t)
 	b, s := open(t, Copy, src)
+	gitDo(t, filepath.Join(s.Dir, "inner"), "init", "-q")
 	if _, err := b.UpdateFrom(s, "", at(filepath.Join(t.TempDir(), "moved")), false); !errors.Is(err, ErrNoFolder) {
 		t.Fatalf("update from a folder that moved: %v", err)
 	}
@@ -507,10 +513,13 @@ func TestPlacesMergeLeavesMarkers(t *testing.T) {
 
 // A turn removes every file of a nested repo. A discard, a restore to that
 // turn, and an update all keep the repo's own .git: the clean leaves a repo
-// the checkpoint saw alone and cleans inside it on its own.
+// the checkpoint saw alone and cleans inside it on its own. The repo is one a
+// turn made: the copy holds no .git of the person's below its top
+// (nestedgit.go).
 func TestNestedRepoGitKept(t *testing.T) {
 	src := nestedSrc(t)
 	b, s := open(t, Copy, src)
+	gitDo(t, filepath.Join(s.Dir, "inner"), "init", "-q")
 	gitHead := filepath.Join(s.Dir, "inner", ".git", "HEAD")
 	if err := os.Remove(filepath.Join(s.Dir, "inner", "code")); err != nil {
 		t.Fatal(err)

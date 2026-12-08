@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 func write(t *testing.T, p, s string) {
@@ -116,6 +118,28 @@ func TestCopyGrantsRevokes(t *testing.T) {
 	write(t, record, "../outside")
 	if err := CopyGrants(home, record, user, nil, signIns); err == nil {
 		t.Error("a record naming a path out of the home was used")
+	}
+	// A record that is a link is refused, never read or written through,
+	// and a link at its place is replaced when the record is written.
+	other := filepath.Join(dir, "other")
+	write(t, other, ".gitconfig")
+	if err := os.Remove(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyGrants(home, record, user, nil, signIns); err == nil {
+		t.Error("a record that is a link was read")
+	}
+	if err := StartRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(record); err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
+		t.Errorf("StartRecord kept the link: %v %v", fi, err)
+	}
+	if b, _ := os.ReadFile(other); string(b) != ".gitconfig" {
+		t.Errorf("written through the link: %q", b)
 	}
 }
 
@@ -363,13 +387,8 @@ func TestCopyGrantsPipe(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- CopyGrants(home, home+".grants", user, []string{"~/pipe"}, signIns) }()
-	select {
-	case err := <-done:
-		var e *Error
-		if !errors.As(err, &e) {
-			t.Errorf("a pipe: %v, want an Error", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("CopyGrants waits on a named pipe")
+	var e *Error
+	if err := testwait.Recv(t, "CopyGrants to refuse a named pipe", done); !errors.As(err, &e) {
+		t.Errorf("a pipe: %v, want an Error", err)
 	}
 }

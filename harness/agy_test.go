@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func agySettingsOf(t *testing.T, a []string) (allowNonWorkspace bool, allow, deny []string) {
@@ -93,25 +94,19 @@ func TestAgyRefuse(t *testing.T) {
 	if h.Refuse(Turn{Forbid: []string{"git push"}}) == "" {
 		t.Error("forbid, which agy cannot keep, was not refused")
 	}
-	// Subagents off is the default: agy runs, and the turn records that it
-	// was not kept.
-	if h.Refuse(Turn{NoSubagents: true}) != "" {
-		t.Error("subagents off refused an agy turn")
-	}
-	if got := Unkept(h, Turn{NoSubagents: true}); len(got) != 1 || got[0] != AgySubagentsUnkept {
+	// Subagents are off on every turn: agy cannot keep it, so it runs, and
+	// each turn records that it was not kept.
+	if got := Unkept(h); len(got) != 1 || got[0] != AgySubagentsUnkept {
 		t.Errorf("unkept = %q", got)
 	}
-	if got := Unkept(h, Turn{}); len(got) != 0 {
-		t.Errorf("a plain turn unkept = %q", got)
-	}
 	for _, o := range All() {
-		if o.Info().Name != "agy" && len(Unkept(o, Turn{NoSubagents: true})) != 0 {
-			t.Errorf("%s records subagents as unkept", o.Info().Name)
+		if o.Info().Name != "agy" && len(Unkept(o)) != 0 {
+			t.Errorf("%s records %q as unkept", o.Info().Name, Unkept(o))
 		}
 	}
 	// opencode refuses forbid too, for the same reason (TestOpencodeRefuse).
 	for _, o := range All() {
-		if n := o.Info().Name; n != "agy" && n != "opencode" && o.Refuse(Turn{NoSubagents: true, Forbid: []string{"git push"}}) != "" {
+		if n := o.Info().Name; n != "agy" && n != "opencode" && o.Refuse(Turn{Forbid: []string{"git push"}}) != "" {
 			t.Errorf("%s refused", o.Info().Name)
 		}
 	}
@@ -160,32 +155,79 @@ func TestAgyAPIKey(t *testing.T) {
 	}
 }
 
-// On a runner that holds no secret, agy is pointed at the service as on its
-// own sign-in, and its home gets a placeholder sign-in: the placeholder as
-// its access token, no refresh token, so it never renews it, and agy's own
-// sign-in method.
-func TestAgyRelay(t *testing.T) {
+// On its own login agy is pointed at the service by CLOUD_CODE_URL alone,
+// and reads its own login where agy keeps it: the entry names its macOS
+// Keychain item, as data, and nothing of agy's login is ever written by
+// AgentBus (0.6.11).
+func TestAgyOwnLogin(t *testing.T) {
 	h := agy{}
-	env, args := h.WireRelay("http://127.0.0.1:9/s/x/t/t_1", "abr_placeholder")
+	env, args := h.Wire("http://127.0.0.1:9/s/x/t/t_1")
 	if !slices.Equal(env, []string{"CLOUD_CODE_URL=http://127.0.0.1:9/s/x/t/t_1"}) || len(args) != 0 {
 		t.Fatalf("%q %q", env, args)
 	}
-	files := h.RelayHome("abr_placeholder")
-	b, ok := files[".gemini/antigravity-cli/antigravity-oauth-token"]
-	if len(files) != 1 || !ok {
-		t.Fatalf("%v", files)
+	if i := h.Info(); !slices.Equal(i.Keychain, []string{"gemini"}) || i.Leftover != "agy-home" || !Offers(i, Subscription) {
+		t.Fatalf("%+v", i)
 	}
-	var f struct {
-		Token  map[string]string `json:"token"`
-		Method string            `json:"auth_method"`
+}
+
+// agy usage --json, each shape as agy 1.5.25 printed it on 2026-12-07
+// (readAgyUsage): the descriptions are cut, nothing else changed. It names
+// no account.
+const agyUsageSignedIn = `{"conversation_id":"","status":"SUCCESS","response":"Gemini Models\tWeekly Limit Remaining\t95%\t2026-12-13T22:51:26Z\n","duration_seconds":0,"num_turns":0,"usage":{"input_tokens":0,"output_tokens":0,"thinking_tokens":0,"cache_read_tokens":0,"total_tokens":0},"command":{"name":"usage","data":{"description":"Within each group, models share a weekly limit.","groups":[{"name":"Gemini Models","description":"Models within this group: Gemini 4 Hydrogen","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","description":"You have used some of your weekly limit, it will fully refresh in 6 days, 14 hours.","window":"weekly","remaining_fraction":0.9496623873710632,"reset_time":"2026-12-13T22:51:26Z"}]}]}}}
+`
+
+func TestAgyUsageShapes(t *testing.T) {
+	reset := time.Date(2026, 12, 13, 22, 51, 26, 0, time.UTC)
+	for name, c := range map[string]struct {
+		out  StatusOutput
+		want LoginState
+	}{
+		"signed in": {StatusOutput{Stdout: agyUsageSignedIn}, LoginYes},
+		// A home with no sign-in; no network call.
+		"signed out": {StatusOutput{Stderr: "Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n", Code: 1}, LoginNo},
+		// Google's loadCodeAssist with ineligibleTiers, as a local listener
+		// served it: the reason, then the link to verify.
+		"not eligible": {StatusOutput{Stderr: "Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n\nPlease verify your account in your browser to continue:\nhttps://example.invalid/verify\n", Code: 1}, LoginIneligible},
+		// The 2026-12-06 wording, as he read it.
+		"not eligible, verify": {StatusOutput{Stderr: "Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account ...\n", Code: 1}, LoginIneligible},
+		// The eligibility call failed: nothing said of the login.
+		"call failed": {StatusOutput{Stderr: "Error: Eligibility check failed: request failed with empty body (code 404)\n", Code: 1}, LoginUnknown},
+		"other exit":  {StatusOutput{Code: 2}, LoginUnknown},
+		"timeout":     {StatusOutput{Code: -1}, LoginUnknown},
+	} {
+		got := readAgyUsage(c.out)
+		if got.Login != c.want {
+			t.Errorf("%s: login %q, want %q", name, got.Login, c.want)
+		}
+		if c.want != LoginYes && got.Plan != nil {
+			t.Errorf("%s: plan %+v on a login not yes", name, got.Plan)
+		}
 	}
-	if err := json.Unmarshal(b, &f); err != nil || f.Token["access_token"] != "abr_placeholder" || f.Token["token_type"] != "Bearer" ||
-		f.Token["refresh_token"] != "" || f.Token["expiry"] != "2099-01-01T00:00:00Z" || f.Method != "consumer" {
-		t.Fatalf("%s", b)
+	got := readAgyUsage(StatusOutput{Stdout: agyUsageSignedIn})
+	if len(got.Plan) != 1 {
+		t.Fatalf("plan: %+v", got.Plan)
 	}
-	l := h.Info().Login
-	if l == nil || l.Keep == "" || l.File != ".gemini/antigravity-cli/antigravity-oauth-token" || l.RefreshKey != "" ||
-		!slices.Equal(l.RenewArgs, []string{"models"}) || l.RenewWithinMinutes >= 5 || !slices.Equal(l.Set, []string{"DBUS_SESSION_BUS_ADDRESS=disabled:"}) {
-		t.Fatalf("%+v", l)
+	p := got.Plan[0]
+	if p.Window != "gemini-weekly" || p.WindowMinutes != 10080 || p.UsedPercent != 5 || p.ResetsAt == nil || !p.ResetsAt.Equal(reset) || !p.ReadAt.IsZero() {
+		t.Fatalf("reading: %+v", p)
+	}
+	// Not JSON, or a bucket with no fraction: no reading, still logged in.
+	if got := readAgyUsage(StatusOutput{Stdout: "Gemini Models\tWeekly Limit Remaining\t95%\n"}); got.Login != LoginYes || got.Plan != nil {
+		t.Fatalf("text output: %+v", got)
+	}
+	if got := readAgyUsage(StatusOutput{Stdout: `{"command":{"data":{"groups":[{"buckets":[{"id":"x-5h"},{"id":"x-5h","remaining_fraction":1.5}]}]}}}`}); len(got.Plan) != 1 || got.Plan[0].UsedPercent != 0 || got.Plan[0].WindowMinutes != 300 {
+		t.Fatalf("partial buckets: %+v", got)
+	}
+}
+
+// agy's status command is agy usage, read by its entry; it fits the probe
+// interval (TestProbeWorstFitsTheInterval) with its longer timeout.
+func TestAgyStatusEntry(t *testing.T) {
+	info := agy{}.Info()
+	if !slices.Equal(info.StatusArgs, []string{"usage", "--json"}) || info.ReadStatus == nil || info.StatusTimeout <= ProbeTimeout {
+		t.Fatalf("%v %v", info.StatusArgs, info.StatusTimeout)
+	}
+	if info.Plan == nil || info.Plan.Vendor != "gemini" || len(info.Plan.Account) != 0 {
+		t.Fatalf("plan: %+v", info.Plan)
 	}
 }

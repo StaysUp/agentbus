@@ -58,14 +58,8 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 		a.internal(w)
 		return
 	}
+	// The machines' reports are the only list of folders (Folders).
 	machine := ""
-	// agentbus up's own folders are known at once; the runners report
-	// theirs within a minute.
-	if own := a.cfg.Folders; own != nil && (want == "" || want == own.Machine()) {
-		if _, ok := own.Path(ref); ok {
-			machine = own.Machine()
-		}
-	}
 	for _, f := range all {
 		if f.Ref != ref || (want != "" && f.Machine != want) || f.Machine == machine {
 			continue

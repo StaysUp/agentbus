@@ -84,9 +84,9 @@ func (x *xproc) runTurns(folderRef, machine string, prompts ...string) string {
 					State string `json:"state"`
 				} `json:"turn"`
 			}
-			return code == 200 && json.Unmarshal(b, &tr) == nil && tr.Turn.State != "" && tr.Turn.State != "queued" && tr.Turn.State != "running"
+			return code == 200 && json.Unmarshal(b, &tr) == nil && tr.Turn.State != "" && tr.Turn.State != "submitted" && tr.Turn.State != "working"
 		})
-		if _, b := x.get("/api/v0/turns/" + st.Turn); !strings.Contains(string(b), `"state":"finished"`) {
+		if _, b := x.get("/api/v0/turns/" + st.Turn); !strings.Contains(string(b), `"state":"completed"`) {
 			t.Fatalf("turn %q did not finish: %s", p, b)
 		}
 	}
@@ -100,7 +100,7 @@ func TestXProcHistoryBudget(t *testing.T) {
 	// The budget is set on control only: the runner reads it from control.
 	// 0.004 of claude-x's 1M window is 4,000 tokens; the default (0.4) would
 	// never shorten these turns.
-	req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/compaction", strings.NewReader(`{"budget":0.004}`))
+	req, _ := http.NewRequest("PATCH", x.base+"/api/v0/settings/permissions", strings.NewReader(`{"context":{"history_budget":0.004}}`))
 	req.Header.Set("Authorization", "Bearer "+x.tok)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("If-Match", "*")
@@ -114,7 +114,7 @@ func TestXProcHistoryBudget(t *testing.T) {
 	loop := xFresh(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"cat log"}}]}`,
 		`{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":`+string(big)+`,"is_error":false}]}`)
 	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), loop}})
-	x.setAgentEnv("AGENTBUS_FAKE_BODIES=" + string(bodies))
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", folder)
 	fs := x.folders()
 	session := x.runTurns(fs[0].Ref, fs[0].Machine, "turn one", "turn two", "turn three", "turn four")
@@ -150,7 +150,7 @@ func TestXProcCompactionMidTurn(t *testing.T) {
 	x := startServerUpstream(t, v.srv.URL, "claude")
 	compacted := `{"model":"claude-x","messages":[{"role":"user","content":"HARNESS SUMMARY of the turn"},` + xEnv + `],"tools":[{"name":"Bash","input_schema":{}}],"stream":true}`
 	bodies, _ := json.Marshal(map[string][]string{"turn two": {xFresh(), compacted}, "*": {xFresh()}})
-	x.setAgentEnv("AGENTBUS_FAKE_BODIES=" + string(bodies))
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
 	x.addRunner("far", folder)
 	fs := x.folders()
 	session := x.runTurns(fs[0].Ref, fs[0].Machine, "turn one", "turn two", "turn three")

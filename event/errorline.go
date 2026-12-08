@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -24,8 +25,8 @@ var listItem = regexp.MustCompile(`^(\s|[-*•]\s|\d+[.)]\s)`)
 // harness: the first line that starts with "error" or "fatal" (any case),
 // else the first non-empty line that is not a list item. Never a list item:
 // a harness that ends with a list (agy's models) would otherwise name one
-// as the error. "" when no line fits. At most ErrorLineMax bytes, cut at a
-// character.
+// as the error. "" when no line fits. At most ErrorLineMax bytes, cut at
+// white space.
 func ErrorLine(text string) string {
 	var first string
 	for _, l := range strings.Split(text, "\n") {
@@ -48,6 +49,8 @@ func ExitError(code int) string {
 	return fmt.Sprintf("the agent exited with code %d and wrote no reason to its error output", code)
 }
 
+// bound cuts s at white space, never inside a word, so no part of a key is
+// kept: a part would match neither its shape nor its value.
 func bound(s string) string {
 	if len(s) <= ErrorLineMax {
 		return s
@@ -56,5 +59,11 @@ func bound(s string) string {
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + "…"
+	head := s[:cut]
+	if i := strings.LastIndexFunc(head, unicode.IsSpace); i >= 0 {
+		head = strings.TrimRightFunc(head[:i], unicode.IsSpace)
+	} else {
+		head = ""
+	}
+	return head + "…"
 }

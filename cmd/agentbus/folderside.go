@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -64,9 +65,17 @@ func folderSide(home string, fr *folders.Registry, store *blobs.Store) *connecto
 	// started in another's copy) is mounted again before it is read or
 	// written: after a restart the copy's mount is gone.
 	c.Prepare = func(path string) error {
-		for _, dir := range []string{copiesDir, oldCopiesDir} {
-			if s, err := isolation.Load(filepath.Join(home, dir), path); err == nil {
+		workdir, old := copyDirs(home)
+		for _, dir := range append([]string{workdir}, old...) {
+			// The folder as the disk finds it, a link into a copy followed.
+			s, err := isolation.LoadFolder(dir, path)
+			switch {
+			case err == nil:
 				return isolation.Remount(s)
+			case errors.Is(err, isolation.ErrNoSpace), errors.Is(err, isolation.ErrOutside):
+				continue
+			default:
+				return err // a copy not cleaned of an old .git, or unread: nothing is written there
 			}
 		}
 		return nil // not in a copy

@@ -35,7 +35,6 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/queue"
 )
 
@@ -277,14 +276,9 @@ func startService(bin, dir string, port int) (*service, error) {
 	}
 	s := &service{base: "http://" + addr, home: filepath.Join(dir, "home"), bin: filepath.Join(dir, "bin"),
 		done: make(chan struct{}), client: &http.Client{Timeout: 2 * time.Minute}}
-	// Every turn takes its sign-in from control since 0.5.1, so the scratch
-	// data folder holds a made-up claude subscription, as a person's
-	// Connect would store one. The stand-in makes no model call, so it is
-	// never sent anywhere.
-	subs := &credentials.Subscriptions{Dir: filepath.Join(s.home, "subscriptions")}
-	if err := subs.Put("claude", "bench-stand-in-subscription", 24*time.Hour); err != nil {
-		return nil, err
-	}
+	// A plan turn uses its tool's own login on the machine (0.6.11): the
+	// stand-in says it is logged in (auth status exits 0) and makes no model
+	// call.
 	logf, err := os.Create(filepath.Join(dir, "up.log"))
 	if err != nil {
 		return nil, err
@@ -539,7 +533,14 @@ func (s *service) newSession(folder string) (string, error) {
 		Workspace string `json:"workspace"`
 		Error     string `json:"error"`
 	}
-	code, err := s.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "sandbox": true}, &ws)
+	// A typed folder is checked on its machine first: 202 with the check,
+	// then the same request, by its key, answers the workspace (201).
+	body := map[string]any{"folder": folder, "sandbox": true, "idempotency_key": fmt.Sprintf("bench-%d", time.Now().UnixNano())}
+	code, err := s.call("POST", "/api/v0/workspaces", body, &ws)
+	for deadline := time.Now().Add(30 * time.Second); err == nil && code == http.StatusAccepted && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		code, err = s.call("POST", "/api/v0/workspaces", body, &ws)
+	}
 	if err != nil || code != http.StatusCreated || ws.Workspace == "" {
 		return "", fmt.Errorf("POST /workspaces: %d %v %s", code, err, ws.Error)
 	}

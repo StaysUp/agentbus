@@ -4,6 +4,8 @@ AgentBus runs the coding agents you already have and tracks every step. It sits 
 agents and the model vendors, keeps a record of each turn and its cost, and runs each session in
 its own copy of your folder.
 
+Read `DESIGN_PRINCIPLES.md` before you design a change. Reviews check against it.
+
 ## Build and run it
 
 You need Go 1.27.1 or later, and `claude`, `codex` or `agy` installed to run a real turn.
@@ -44,6 +46,51 @@ test with `-race`, and the build. Tests that start a child process or wait on re
 `integration` build tag and run only in the gate. Put a new test of that kind in a
 `*_integration_test.go` file.
 
+## Launch check
+
+`tools/launch-check.sh` installs AgentBus as a person would, starts `agentbus up`, and drives a
+first session through the public API: a Copy turn, a Sandbox turn under a rule that forbids
+edits, a review of the Copy turn by a second agent, and an Apply. It prints one PASS or FAIL line
+per step and exits 0 only when every step passed.
+
+```sh
+sh tools/launch-check.sh            # install.sh, from the latest GitHub release
+sh tools/launch-check.sh --brew     # Homebrew (staysup/tap), on macOS
+sh tools/launch-check.sh --vm       # the same, inside the running Lima VM agentbus-dev
+sh tools/launch-check.sh --real     # real agents: claude on your Claude subscription
+```
+
+Set `AGENTBUS_VERSION=0.6.10` (say) and the install step fails unless that build is the one
+installed, by install.sh or by Homebrew.
+
+It works in a scratch folder of its own: the install (install.sh's), its own `AGENTBUS_HOME`, the
+project and the logs. Your data folder is never read. It stops what it started and fails the
+`stop` step if any of it still runs. When every step passed it removes the scratch folder (keep it
+with `--keep`); after a FAIL it keeps it and prints where. Homebrew's install stays installed.
+
+Without `--real`, a fake `claude` stands in. It runs no model and needs no sign-in: it writes the
+file its prompt names only when the flags AgentBus gave it let Claude Code edit. So the Sandbox
+step checks what AgentBus tells the agent, and `--real` checks what Claude Code then does. With
+`--real` the check uses Claude Code's own login on this machine: run `claude auth login` first.
+
+A run that ends early stops the turn it was waiting on before it stops `agentbus up`.
+
+To check a local build with install.sh, put a release tarball and its `checksums.txt` in a folder
+and point install.sh at it:
+
+```sh
+AGENTBUS_INSTALL_SH=$PWD/install.sh AGENTBUS_RELEASE_URL=file:///tmp/dist \
+  AGENTBUS_VERSION=0.6.10-local sh tools/launch-check.sh
+```
+
+Copy and Sandbox need srt's wall, which cannot start inside another wall: run the check from your
+own terminal, not from an agent's Copy or Sandbox turn.
+
+## Releases
+
+A release is made by GitHub Actions when a maintainer pushes a `v*` tag.
+[RELEASING.md](RELEASING.md) has the steps.
+
 ## House rules
 
 - One change per pull request. Keep it small.
@@ -51,6 +98,9 @@ test with `-race`, and the build. Tests that start a child process or wait on re
 - `make gate` passes, which includes gofmt and `go vet`. Format with `gofmt -w` before you commit.
 - The pull request says what you changed, why, what you ran to check it, and which coding agents
   you used and what you checked yourself. The pull request template asks for each.
+- A change users will notice adds one file in `changes/`, one line per change
+  ([changes/README.md](changes/README.md) says how). Never edit `CHANGELOG.md`: the release
+  joins the files into it.
 - A new dependency needs a reason in the commit message. Code shipped in the binary is listed in
   [THIRD_PARTY.md](THIRD_PARTY.md).
 - Read the code rules in [AGENTS.md](AGENTS.md) before a change that touches the gateway, a runner,
@@ -68,8 +118,18 @@ Two extension points have their own package docs, and they are the place to star
 
 ## Pick a task
 
-Issues marked `good first issue` are small and self-contained, with a starting point in the code.
-Pick one, say on the issue that you are taking it, and open a pull request when it is ready.
+Open an issue for what you found, then a pull request that fixes it. Issues marked
+`good first issue` are small and self-contained, with a starting point in the code. Say on the
+issue that you are taking it, so two people don't fix the same thing.
+
+## Before we look at a pull request
+
+These rules hold from 2026-11-30.
+
+- **At most 2 open pull requests per person.** Open a third when one of yours is merged or closed.
+- **One approving review from another contributor first.** Read someone else's pull request, run
+  it, and say what you checked. We read the reviews as closely as the code.
+- **We still do the final check and the merge.**
 
 ## License
 

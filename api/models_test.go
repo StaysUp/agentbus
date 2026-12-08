@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/models"
@@ -25,7 +24,7 @@ const fakeORModelsKey = "sk-or-v1-fake-models-key-0000111122223333"
 
 // modelsEnv is an API whose lists come from a fake OpenRouter, a fake agy
 // listing and a runner's report, on a control with a subscriptions folder.
-func modelsEnv(t *testing.T, own func(string) ([]byte, error)) (*env, *credentials.Subscriptions, *atomic.Int32) {
+func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
@@ -46,14 +45,13 @@ func modelsEnv(t *testing.T, own func(string) ([]byte, error)) (*env, *credentia
 		w.Write([]byte(`{"data":[{"id":"deepseek/deepseek-v4.1-flash","name":"DeepSeek: V4.1 Flash"},{"id":"openai/gpt-oss-120b","name":"OpenAI: gpt-oss-120b"}]}`))
 	}))
 	t.Cleanup(or.Close)
-	subs := &credentials.Subscriptions{Dir: filepath.Join(dir, "subscriptions"), Own: map[string]credentials.Own{
-		"agy": {Home: "agy-home", File: ".gemini/antigravity-cli/antigravity-oauth-token", TokenKey: "token.access_token", ExpiryKey: "token.expiry"}}}
-	src := &ModelSources{Cache: &models.Cache{}, Client: or.Client(), OpenRouterBase: or.URL + "/api", Own: own,
+	subs := &credentials.Subscriptions{Dir: filepath.Join(dir, "subscriptions")}
+	src := &ModelSources{Cache: &models.Cache{}, Client: or.Client(), OpenRouterBase: or.URL + "/api",
 		OpenRouterKey: func() string { k, _ := subs.Key(credentials.AccessOpenRouter); return k }}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q,
-		Subscriptions: &credentials.Manager{Store: subs}, Models: src})
+		Subscriptions: subs, Models: src})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,15 +82,7 @@ func idsOf(l ModelList) string {
 }
 
 func TestModelLists(t *testing.T) {
-	agyOut := []byte("Signed in as someone@example.com\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\n")
-	var ownRuns atomic.Int32
-	e, subs, orCalls := modelsEnv(t, func(h string) ([]byte, error) {
-		ownRuns.Add(1)
-		if h != "agy" {
-			return nil, errors.New("no")
-		}
-		return agyOut, nil
-	})
+	e, subs, orCalls := modelsEnv(t)
 
 	// claude on its subscription: the aliases, fixed.
 	code, l, raw := listOf(t, e, "/api/v0/harnesses/claude/models?access=subscription")
@@ -136,62 +126,21 @@ func TestModelLists(t *testing.T) {
 		t.Fatal("a reply holds the key")
 	}
 
-	// agy: not connected, so agy is not run.
-	code, l, raw = listOf(t, e, "/api/v0/harnesses/agy/models?access=subscription")
-	if code != 200 || len(l.Models) != 0 || l.Error != "connect your agy subscription in Settings" || ownRuns.Load() != 0 {
-		t.Fatalf("agy, not connected: %d %s", code, raw)
-	}
-	// Connected: its own listing, only its model lines.
-	// Connected, as agy acp --login leaves it: a folder of control's own
-	// that holds agy's file, with a fake token.
+	// agy on its own login: its entry's fixed list. Control runs no CLI
+	// for a plan's models since 0.6.11, and a token file left from a
+	// Connect changes nothing.
 	os.MkdirAll(subs.Dir, 0o700)
-	login, _ := os.MkdirTemp(subs.Dir, ".login-*")
-	file := filepath.Join(login, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	os.MkdirAll(filepath.Dir(file), 0o700)
-	os.WriteFile(file, []byte(`{"token":{"access_token":"fake-agy-access","refresh_token":"fake-agy-refresh","expiry":"`+
-		time.Now().Add(time.Hour).UTC().Format(time.RFC3339)+`"}}`), 0o600)
-	if err := subs.Keep("agy", credentials.Signin{Home: login}); err != nil {
-		t.Fatal(err)
-	}
+	os.WriteFile(filepath.Join(subs.Dir, "agy.json"), []byte(`{"connected_at":"2026-11-20T08:00:00Z"}`), 0o600)
 	code, l, raw = listOf(t, e, "/api/v0/harnesses/agy/models?access=subscription")
-	if code != 200 || l.Source != models.FromCommand || idsOf(l) != "gemini-3.8-flash-medium=Gemini 3.8 Flash (Medium),gemini-4-argon-medium=Gemini 4 Argon (Medium)" ||
-		strings.Contains(raw, "example.com") || ownRuns.Load() != 1 {
+	if code != 200 || l.Source != models.FromFixed || idsOf(l) != "gemini-4-hydrogen-low,gemini-4-hydrogen-medium,gemini-4-hydrogen-high,gemini-4-hydrogen-xhigh" {
 		t.Fatalf("agy: %d %s", code, raw)
 	}
-}
-
-// codex on its sign-in: its own model/list (ModelSources.Served), run only
-// once the subscription is connected on control, kept within the hour,
-// fetched again on refresh; a run that fails keeps the list from before,
-// with why in fixed words.
-func TestCodexModelsFromItsModelServer(t *testing.T) {
-	e, subs, _ := modelsEnv(t, nil)
-	var runs atomic.Int32
-	fail := false
-	e.api.cfg.Models.Served = func(_ context.Context, h string) ([]models.Model, error) {
-		runs.Add(1)
-		if h != "codex" || fail {
-			return nil, models.ErrServer
-		}
-		return []models.Model{{ID: "gpt-6.1-sol", Label: "GPT-6.1-Sol"}, {ID: "gpt-6-luna"}}, nil
-	}
-	code, l, raw := listOf(t, e, "/api/v0/harnesses/codex/models?access=subscription")
-	if code != 200 || len(l.Models) != 0 || l.Source != models.FromCommand || l.Error != "connect your codex subscription in Settings" || runs.Load() != 0 {
-		t.Fatalf("not connected: %d %s", code, raw)
-	}
-	if err := subs.Keep("codex", credentials.Signin{Token: "fake-chatgpt-access", Refresh: "fake-chatgpt-refresh", Expires: time.Now().Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 2 {
-		code, l, raw = listOf(t, e, "/api/v0/harnesses/codex/models?access=subscription")
-		if code != 200 || idsOf(l) != "gpt-6.1-sol=GPT-6.1-Sol,gpt-6-luna" || l.FetchedAt == nil || l.Error != "" || runs.Load() != 1 {
-			t.Fatalf("read %d: %d %s", i, code, raw)
-		}
-	}
-	fail = true
-	code, l, raw = listOf(t, e, "/api/v0/harnesses/codex/models?access=subscription&refresh=true")
-	if code != 200 || idsOf(l) != "gpt-6.1-sol=GPT-6.1-Sol,gpt-6-luna" || l.Error != models.ErrServer.Error() || runs.Load() != 2 {
-		t.Fatalf("refresh that failed: %d %s", code, raw)
+	// codex on its own login: what a runner found in codex's own models
+	// cache; none reported yet says so, and that an empty model uses
+	// codex's own default.
+	code, l, raw = listOf(t, e, "/api/v0/harnesses/codex/models?access=subscription")
+	if code != 200 || len(l.Models) != 0 || l.Error != "no runner has reported Codex's models yet: leave the model empty to use Codex's own default" {
+		t.Fatalf("codex, none reported: %d %s", code, raw)
 	}
 }
 
@@ -223,7 +172,7 @@ func TestAPIKeyModelLists(t *testing.T) {
 		}
 	}))
 	t.Cleanup(vendor.Close)
-	e, subs, _ := modelsEnv(t, nil)
+	e, subs, _ := modelsEnv(t)
 	e.api.cfg.Models.Client = vendor.Client()
 	e.api.cfg.Models.APIBase = map[string]string{"anthropic": vendor.URL + "/anthropic", "openai": vendor.URL + "/openai", "gemini": vendor.URL + "/gemini"}
 	e.api.cfg.Models.APIKey = func(name string) string { k, _ := subs.Key(name); return k }
@@ -284,7 +233,7 @@ func TestAPIKeyModelLists(t *testing.T) {
 		t.Fatalf("remove: %d %s", resp.StatusCode, raw)
 	}
 	n := calls.Load()
-	if code, l, raw := listOf(t, e, "/api/v0/harnesses/codex/models?access=api"); code != 200 || len(l.Models) != 0 || l.Error != "set your OpenAI API key in Settings" || calls.Load() != n {
+	if code, l, raw := listOf(t, e, "/api/v0/harnesses/codex/models?access=api"); code != 200 || len(l.Models) != 0 || l.Error != "set your OpenAI API key in Settings (Keys)" || calls.Load() != n {
 		t.Fatalf("after remove: %d %s", code, raw)
 	}
 }

@@ -2,8 +2,10 @@ package harness
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"strings"
+	"time"
 )
 
 // agy is the Antigravity CLI, Google's agent harness for Gemini.
@@ -16,18 +18,38 @@ func (agy) Info() Info {
 	return Info{
 		Name:    "agy",
 		Label:   "Antigravity",
-		Product: "the Antigravity CLI (agy)",
-		// agy has no offline sign-in status command, so a runner reports
-		// it found but says nothing of its sign-in.
-		StatusArgs: nil,
-		// Where agy sends its Code Assist calls when the person points it
-		// elsewhere (Wire).
+		Product: "the Antigravity CLI",
+		// https://antigravity.google/docs/getting-started?tab=cli, macOS /
+		// Linux; read 2026-12-01.
+		Install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+		// agy usage --json is its status command (readAgyUsage). It asks
+		// Google (loadCodeAssist, then retrieveUserQuotaSummary): 6.5 to 6.8
+		// seconds signed in, 1.8 signed out, which asks nothing (agy 1.5.25,
+		// 2026-12-07), so it gets a longer timeout than --version.
+		StatusArgs:    []string{"usage", "--json"},
+		StatusTimeout: 12 * time.Second,
+		ReadStatus:    readAgyUsage,
+		// agy has no switch that turns its own subagents off: a deny rule on
+		// invoke_subagent did not stop one. Its turns run, and each says so
+		// on its turn.started (his call, 2026-11-13; Unkept).
+		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: AgySubagentsUnkept}},
+		// Where agy sends its Code Assist calls (Wire sets it). On a Gemini
+		// key agy called GOOGLE_GEMINI_BASE_URL only, never CLOUD_CODE_URL
+		// (agy 1.5.21, 2026-12-01, both at local listeners).
 		OwnEndpointEnv: "CLOUD_CODE_URL",
-		// Only its own Google sign-in, on this machine or relayed from
-		// control (Login), or a Gemini API key set in Settings (APIKey).
+		// Only its own Google login on the turn's machine, or a Gemini API
+		// key set in Settings (APIKey).
 		// It speaks the Gemini format only, so OpenRouter cannot serve it.
+		// --output-format json prints one object; an error end has status
+		// ERROR and why in error, while its stderr starts with a sign-in URL
+		// (agy 1.5.25, 2026-12-07, no login: "authentication failed or timed
+		// out").
+		ErrorEnd: &ErrorEnd{When: map[string]any{"status": "ERROR"}, Text: "error"},
 		Access: []Access{
-			{Kind: Subscription, Label: "Google sign-in", Models: []string{"gemini-3.8-flash-medium", "gemini-4-argon-medium"}, AnyModel: true},
+			// The names agy models listed on its own login (agy 1.5.21,
+			// 2026-12-02); gemini-3.8-flash-medium, listed before, was
+			// refused as not a known model that day.
+			{Kind: Subscription, Label: "Antigravity's own login", Models: []string{"gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"}, AnyModel: true},
 			{Kind: OpenRouter, Label: "OpenRouter key", Disabled: true, Models: []string{}},
 			{Kind: API, Label: "Gemini API key", Models: []string{}, AnyModel: true},
 		},
@@ -39,51 +61,65 @@ func (agy) Info() Info {
 		// $HOME/.gemini; no variable moves that folder. A home of its own
 		// starts signed out (agy then prints a login link and waits).
 		ConfigDir: ".gemini",
-		// agy acp --login, with HOME set to a folder of control's own and a
-		// D-Bus address that reaches no bus, prints a link and reads the pasted code from
-		// its terminal. It keeps the sign-in in a plain JSON file in that
-		// home (0600): token.access_token, token.refresh_token and
-		// token.expiry, an access token of one hour (agy 1.5.5, 2026-11-11,
-		// his own sign-in in a scratch VM). Without a bus it skips the
-		// keyring (changelog 1.1.3). Control keeps that home as it is, and
-		// agy renews its own file there: agy models renews it when less than
-		// five minutes are left, and runs no model turn (measured in a
-		// scratch VM with a dummy refresh token: at four minutes left it
-		// asked oauth2.googleapis.com, at six it did not). A refused renewal
-		// leaves the file as it was and prints "Please sign in to view
-		// available models".
-		//
-		// AgentBus never reads or uses agy's client secret: only agy renews.
-		Login: &Login{Args: []string{"acp", "--login"},
-			Home: "HOME", File: agyTokenFile, Keep: "agy-home",
-			TokenKey: "token.access_token", ExpiryKey: "token.expiry",
-			RenewArgs: []string{"models"}, RenewWithinMinutes: 4,
-			// agy models prints one "id<TAB>label" a line.
-			ModelsArgs: []string{"models"}, RenewRefused: `(?i)please sign in`,
-			// With no address set, agy still found this user's bus at
-			// /run/user/<uid>/bus and asked it for a keyring; "disabled:" is
-			// an address agy cannot use, so it keeps the sign-in in its file
-			// whatever the machine runs (agy 1.5.5, 2026-11-11, from its log:
-			// "invalid bus address ... falling back to file").
-			Set: []string{"DBUS_SESSION_BUS_ADDRESS=disabled:"},
-			Unset: []string{"XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
-				"XDG_STATE_HOME", "XDG_CACHE_HOME", "DISPLAY", "WAYLAND_DISPLAY", "CLOUD_CODE_URL"},
-			OnlyOn: "linux", OnlyOnWhy: "agy keeps its sign-in in a file only on Linux with no D-Bus bus to reach; " +
-				"on macOS its docs say it uses the Keychain, which control never reads. Run control on Linux to connect agy"},
-		// With a Google sign-in on a runner every turn ends with this
-		// line: agy calls Google's account service itself, outside
-		// AgentBus (issue #40, 2026-11-21). The whole line, not its lead:
-		// without loadCodeAssist agy stops with "Eligibility check failed"
-		// too (adapter/gemini).
-		Failures: []Failure{{
-			Match: "Eligibility check failed: failed to fetch user info: 401",
-			Say:   "Antigravity's Google sign-in can't run sessions yet. Add a Gemini API key in Settings, Subscriptions.",
-		}},
+		// In a wall agy runs in the session's own home: before every
+		// command it rewrites ~/.gemini/antigravity-cli/bin/agentapi, which
+		// the person's unwalled agy and its scheduled tasks run later, so the
+		// real home can never be let to it. With HOME at a home holding a
+		// link to the person's login file it works, and that file is never
+		// rewritten: a second run reads it still (agy 1.5.25, 2026-12-07,
+		// srt 0.0.83, macOS 13; HOME moves agy's whole folder).
+		WallHome:  true,
+		HomeLinks: []string{agyLoginFile},
+		// agy has no login command: run agy and it asks for a Google
+		// sign-in. On macOS it keeps the login in the Keychain item
+		// "gemini"; on Linux in a file under ~/.gemini (slice 3 of 0.6.11,
+		// 2026-12-02: the unmodified agy passed Google's eligibility check
+		// on its own login, walled in Copy and Sandbox).
+		Keychain: []string{"gemini"},
+		// A Connect before 0.6.11 kept agy's home in control's
+		// subscriptions folder under this name. Nothing reads it; it goes
+		// when the person removes agy's stored token.
+		Leftover: "agy-home",
+		// Plan usage is the body of its startup call
+		// retrieveUserQuotaSummary, buckets of a fraction left (agy 1.5.21,
+		// read on its own login 2026-12-02, research/2026-12-02-slice3-own-
+		// login-live-checks.md), and the same buckets its status command
+		// prints (readAgyUsage). Its status output names no account, so
+		// readings are keyed by machine. The gateway records its calls
+		// under the gemini adapter's vendor.
+		Plan: &Plan{Quota: &PlanQuota{Path: "/v1internal:retrieveUserQuotaSummary", Format: QuotaBuckets}, Vendor: "gemini"},
+		// The tool server comes in as an MCP server of a folder of the
+		// turn's own, added to its workspace (ToolsFiles, Args).
+		ToolServer: true,
 	}
 }
 
-// agyTokenFile is where agy keeps its Google sign-in, under its HOME.
-const agyTokenFile = ".gemini/antigravity-cli/antigravity-oauth-token"
+// ToolsFiles: agy refuses mcpServers in --settings and reads MCP servers
+// from mcp_config.json files only: ~/.gemini/config (the person's own,
+// never written) and <root>/.agents of each root of its workspace, the
+// folders --add-dir adds included. So a turn's server goes in
+// <Turn.ToolsDir>/.agents/mcp_config.json, and Args adds that folder.
+// agy 1.5.25, 2026-12-06, against a local listener with a scratch home: it
+// started the servers of both a working folder's and an --add-dir folder's
+// .agents/mcp_config.json (server/discover, initialize, tools/list), and sent
+// a header as written, with no variable filled in ($V, ${V}, ${env:V},
+// {env:V} and {{V}} each went out as typed), so the key is in the file.
+func (agy) ToolsFiles(t Turn, key string) map[string][]byte {
+	if t.Tools == "" || t.ToolsName == "" {
+		return nil
+	}
+	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{
+		t.ToolsName: map[string]any{"serverUrl": t.Tools, "headers": map[string]string{"Authorization": "Bearer " + key}},
+	}})
+	return map[string][]byte{agyToolsConfig: b}
+}
+
+// agyLoginFile is agy's own login, relative to the home (agy 1.5.25,
+// 2026-12-07).
+const agyLoginFile = ".gemini/antigravity-cli/antigravity-oauth-token"
+
+// agyToolsConfig is where in a workspace root agy reads MCP servers.
+const agyToolsConfig = ".agents/mcp_config.json"
 
 // Wire: agy sends every Code Assist call, model calls included, to
 // CLOUD_CODE_URL when it is set, else to https://daily-cloudcode-pa.googleapis.com.
@@ -127,28 +163,6 @@ func (agy) WireKeyModels(placeholder string) (env, args []string) {
 // WireOpenRouter is never used: agy offers no OpenRouter access (Info).
 func (agy) WireOpenRouter(OpenRouterWire) (env, args []string) { return nil, nil }
 
-// WireRelay: as Wire. The placeholder is in the home's sign-in file
-// (RelayHome), and agy sends it as the bearer of every Code Assist call,
-// which control's relay replaces with the person's own sign-in.
-func (a agy) WireRelay(baseURL, _ string) (env, args []string) { return a.Wire(baseURL) }
-
-// RelayHome: a session's home starts signed out, and agy then waits for a
-// login. This file makes it start signed in on the placeholder: an access
-// token, no refresh token, so agy never tries to renew it, and an expiry far
-// off. auth_method "consumer" is agy's own Google sign-in; any other value
-// was refused ("Unknown auth method"), and without it agy asked for a login.
-// id_token_email spares a lookup of the account (agy 1.5.5, 2026-11-11, in a
-// scratch VM against a local listener: every Code Assist call then carried
-// the placeholder as its bearer).
-func (agy) RelayHome(placeholder string) map[string][]byte {
-	b, _ := json.Marshal(map[string]any{
-		"token":          map[string]string{"access_token": placeholder, "token_type": "Bearer", "expiry": "2099-01-01T00:00:00Z"},
-		"auth_method":    "consumer",
-		"id_token_email": "agentbus@runner.invalid",
-	})
-	return map[string][]byte{agyTokenFile: b}
-}
-
 // Edit: agy's permission rules hold paths, as Claude Code's do; a name that
 // cannot go in one gets no edit rule.
 // Temporary glue: mapping tool:edit to agy's edit rules.
@@ -172,9 +186,6 @@ func (agy) Edit(folders, protect []string) ([]string, string) {
 // change the person's own files, so a turn's hint is left out.
 func (agy) OwnInstructions([]string, string) string { return "agy_no_instruction_flag" }
 
-// OwnTools is never asked: agy takes no tool server yet (Info.ToolServer).
-func (agy) OwnTools([]string, string) string { return "" }
-
 // Native: agy reads the AGENTS.md and the GEMINI.md of its working folder,
 // git repository or not, into its system prompt as user rules (checked live
 // with a marker in each, read back from the request).
@@ -192,12 +203,6 @@ func (agy) ResumeID(line []byte, current string) string {
 // Refuse: the gateway's guard does not read the Gemini format, so forbid
 // could only be agy's own prefix rule, which a command in another shape
 // passes. Tool and API rules are checked elsewhere (control and tool gate).
-// ShellWall: agy has no per-command sandbox of its own (Info.CopySandbox is
-// false), and the runner's whole-process wall is retired (0.6.4), so its
-// shell runs unwalled in a copy and in a direct folder alike, held by the
-// gateway's command rules only.
-func (agy) ShellWall(Turn) string { return "" }
-
 func (agy) Refuse(t Turn) string {
 	hasShellRules := func(list []string) bool {
 		for _, r := range list {
@@ -209,36 +214,37 @@ func (agy) Refuse(t Turn) string {
 		return false
 	}
 	if hasShellRules(t.Forbid) {
-		return "forbid in permissions.toml is not enforced for agy yet; remove it, or use " + "claude or codex"
+		return "forbid in the Sandbox tab (Settings > Sandbox) is not enforced for agy yet; remove it, or use " + "claude or codex"
 	}
 	if hasShellRules(t.Ask) {
-		return "ask in permissions.toml is not enforced for agy yet; remove it, or use " + "claude or codex"
+		return "ask in the Sandbox tab (Settings > Sandbox) is not enforced for agy yet; remove it, or use " + "claude or codex"
 	}
 	return ""
 }
 
-// AgySubagentsUnkept is what a turn with subagents off records on agy.
-// Temporary glue: mapping tool:subagent to agy subagents recording.
-const AgySubagentsUnkept = "agy cannot turn its own subagents off, so subagents = false does not apply to this turn"
-
-// Unkept: agy has no switch that turns its subagents off (a deny rule on
-// invoke_subagent did not stop one). With subagents off by default (0.5.2),
-// refusing would refuse every agy turn, so the turn runs and records that
-// the setting was not kept (his call, 2026-11-13).
-func (agy) Unkept(t Turn) []string {
-	if t.NoSubagents {
-		return []string{AgySubagentsUnkept}
-	}
-	return nil
-}
+// AgySubagentsUnkept is what each agy turn records on its turn.started
+// (Info.AlwaysOff, Unkept).
+const AgySubagentsUnkept = "Antigravity cannot turn its own subagents off, so they stay on."
 
 func (agy) Args(t Turn) []string {
 	a := []string{"--output-format", "json", "--settings", agySettings(t)}
+	// Copy has no permission rules (his call, 2026-11-28): with its checks
+	// off every tool call is approved, outside the copy too (--dangerously-
+	// skip-permissions, listed in agy --help, 1.5.18, 2026-11-28: re-check
+	// live). A Sandbox turn keeps agy's checks. agy has no sandbox of its
+	// own to turn off in the wall: AgentBus never passes --sandbox.
+	if t.NoChecks {
+		a = append(a, "--dangerously-skip-permissions")
+	}
 	if t.ResumeID != "" {
 		a = append(a, "--conversation", t.ResumeID)
 	}
 	if t.Model != "" {
 		a = append(a, "--model", t.Model)
+	}
+	// The turn's tool server (ToolsFiles).
+	if t.Tools != "" && t.ToolsDir != "" {
+		a = append(a, "--add-dir", t.ToolsDir)
 	}
 	// agy takes no argument after its flags (a stray one is an error), so
 	// the prompt is --print's value, joined with "=": it can never be read
@@ -264,8 +270,9 @@ func agySettings(t Turn) string {
 	allow := []string{}
 	var deny []string
 	// Every turn may call the MCP servers the person copied into the
-	// session's home (Home files). Read-only turns retired in 0.6 (B12): a
-	// review runs like any turn, so it gets the mcp rule too.
+	// session's home (Home files), and the turn's tool server (ToolsFiles),
+	// whose calls control's tool gate decides. Read-only turns retired in
+	// 0.6 (B12): a review runs like any turn, so it gets the mcp rule too.
 	allow = append(allow, "mcp(*)")
 	for _, f := range t.Writes.Edit {
 		allow = append(allow, "write_file("+f+")", "edit_file("+f+")")
@@ -290,7 +297,9 @@ func agySettings(t Turn) string {
 	if len(deny) > 0 {
 		perm["deny"] = deny
 	}
-	v := map[string]any{"allowNonWorkspaceAccess": false, "permissions": perm}
+	// With its checks off (a Copy turn) agy reads and writes outside its
+	// folder too, as the wall allows (Copy has no permission rules).
+	v := map[string]any{"allowNonWorkspaceAccess": t.NoChecks, "permissions": perm}
 	if t.Access == API {
 		// The Gemini API, with the key in GEMINI_API_KEY (WireAPI):
 		// "Set modelProvider: \"gemini\" in settings.json, export
@@ -300,4 +309,96 @@ func agySettings(t Turn) string {
 	}
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// readAgyUsage reads agy usage --json. Each shape below was seen on agy
+// 1.5.25, 2026-12-07, and has a test of its exact text (agy_test.go):
+//
+//   - Signed in: exit 0, and on stdout one JSON object whose
+//     command.data.groups[].buckets[] each have an id ("gemini-weekly"), a
+//     window ("weekly"), remaining_fraction (0.9496623873710632) and
+//     reset_time ("2026-12-13T22:51:26Z"). It names no account. Login yes,
+//     with a reading per bucket.
+//   - Signed out: exit 1, stdout empty, stderr "Error: Please sign in to
+//     view account usage. Launch the CLI without arguments to sign in."
+//     (a home with no sign-in; no network call). Login no.
+//   - Not eligible: exit 1, stderr "Error: Eligibility check failed: " and
+//     Google's reason, then "Please verify your account in your browser to
+//     continue:" and a link (Google's loadCodeAssist reply with
+//     ineligibleTiers, as a local listener served it). The reason Google
+//     gave a blocked account was "Your current account is not eligible for
+//     Antigravity, because it is not currently available in your location."
+//     (agy turns, 2026-12-06). Login ineligible.
+//   - A failed eligibility call says "Error: Eligibility check failed:
+//     request failed with empty body (code 404)" and exit 1: that says
+//     nothing of the login, so it reads unknown, as does any other end.
+func readAgyUsage(o StatusOutput) StatusReading {
+	switch {
+	case o.Code == 0:
+		return StatusReading{Login: LoginYes, Plan: agyUsagePlan(o.Stdout)}
+	case o.Code != 1:
+		return StatusReading{Login: LoginUnknown}
+	case strings.Contains(o.Stderr, "Please sign in"):
+		return StatusReading{Login: LoginNo}
+	}
+	lower := strings.ToLower(o.Stderr)
+	if strings.Contains(lower, "eligibility check failed:") &&
+		(strings.Contains(lower, "not eligible") || strings.Contains(lower, "verify your account")) {
+		return StatusReading{Login: LoginIneligible}
+	}
+	return StatusReading{Login: LoginUnknown}
+}
+
+// agyUsagePlan is the buckets of agy usage --json's stdout as readings:
+// UsedPercent is (1 - remaining_fraction) * 100, rounded, as the gateway
+// reads the same buckets from retrieveUserQuotaSummary (gateway/plan.go),
+// and the window is the bucket's id, as the gateway names it (bucketId).
+// A bucket with no id or no fraction is left out; nothing else of the
+// output is kept.
+func agyUsagePlan(stdout string) []PlanReading {
+	var v struct {
+		Command struct {
+			Data struct {
+				Groups []struct {
+					Buckets []struct {
+						ID                string   `json:"id"`
+						Window            string   `json:"window"`
+						RemainingFraction *float64 `json:"remaining_fraction"`
+						ResetTime         string   `json:"reset_time"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &v) != nil {
+		return nil
+	}
+	var out []PlanReading
+	for _, g := range v.Command.Data.Groups {
+		for _, b := range g.Buckets {
+			if b.ID == "" || len(b.ID) > 64 || b.RemainingFraction == nil || math.IsNaN(*b.RemainingFraction) {
+				continue
+			}
+			rem := min(max(*b.RemainingFraction, 0), 1)
+			p := PlanReading{Window: b.ID, WindowMinutes: agyWindowMinutes(b.Window, b.ID), UsedPercent: math.Round((1 - rem) * 100)}
+			if t, err := time.Parse(time.RFC3339Nano, b.ResetTime); err == nil {
+				u := t.UTC()
+				p.ResetsAt = &u
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// agyWindowMinutes is a bucket's length: its window, else its id's suffix,
+// as the gateway reads bucket ids. 0 when neither says.
+func agyWindowMinutes(window, id string) int {
+	switch {
+	case window == "weekly" || strings.HasSuffix(id, "-weekly"):
+		return 10080
+	case window == "5h" || strings.HasSuffix(id, "-5h"):
+		return 300
+	}
+	return 0
 }

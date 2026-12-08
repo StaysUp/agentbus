@@ -113,9 +113,10 @@ func (a *API) rebuildTools() {
 // method — a GET only reads — not from any claim the tool makes about itself,
 // since nothing about a tool is trusted (his decision, DESIGN_0_6_tools.md #9).
 func (a *API) resolveServed(def toolreg.Tool) (servedTool, bool) {
-	if def.Run.Kind == toolreg.RunApp {
-		// An app has no single route; it runs several (apps.go). It is not
-		// read-only: it does something, so the MCP hint says so.
+	if def.Run.Kind == toolreg.RunApp || def.Run.Kind == toolreg.RunCall {
+		// An app has no single route; it runs several (apps.go). A call tool
+		// names its route in each call (callapi.go). Neither is read-only: each
+		// may do something, so the MCP hint says so.
 		return servedTool{def: def, rt: nil, annot: annotations(false)}, true
 	}
 	rt := a.routeFor(def.Run.Method, def.Run.Path)

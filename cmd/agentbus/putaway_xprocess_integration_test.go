@@ -27,12 +27,12 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(x.serverHome, "permissions.toml"), []byte("[workspaces]\nput_away_after_minutes = 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	connectFake(t, x.serverHome, "claude")
+	loginFake(t)
 	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-	x.setAgentEnv("AGENTBUS_FAKE_WRITE=session.txt=session\n",
-		`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"putaway-test","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_WRITE=session.txt=session\n",
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"putaway-test","result":"done"}`)
 	code, raw := x.get("/api/v0/settings/permissions")
 	var p struct {
 		Workspaces struct {
@@ -47,7 +47,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	fakeDir := fakeAgentDir(t)
 	runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
 		"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
+		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	runnerEnv = append(runnerEnv, x.agentEnv...)
 	x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 	x.waitFolders(1)
@@ -85,7 +85,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 			if state.Turn.State == "failed" {
 				t.Fatalf("turn failed: %s", raw)
 			}
-			return state.Turn.State == "finished"
+			return state.Turn.State == "completed"
 		})
 	}
 	closed := func() bool {
@@ -105,11 +105,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	if closed() {
 		t.Fatal("put away before its quiet time")
 	}
-	for deadline := time.Now().Add(2 * time.Minute); !closed(); time.Sleep(time.Second) {
-		if time.Now().After(deadline) {
-			t.Fatal("the settled copy was not put away within two minutes")
-		}
-	}
+	waitFor(t, "the settled copy to be put away", closed)
 	if got, err := os.ReadFile(filepath.Join(folder, "session.txt")); err != nil || string(got) != "session\n" {
 		t.Fatalf("folder after the put-away: %q %v", got, err)
 	}

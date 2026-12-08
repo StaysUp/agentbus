@@ -11,15 +11,16 @@ import (
 )
 
 // One srt version everywhere: the one the runner's probe accepts
-// (wall.Version), the one install.sh says it installs, and the one
-// packaging/srt pins, with every package locked.
+// (wall.Version), the one the tools bundle holds (wall/tools.lock, checked
+// as package wall starts), and the one packaging/srt pins, with every
+// package locked. install.sh installs the bundle, never srt by npm.
 func TestWallPinAgrees(t *testing.T) {
 	sh, err := os.ReadFile(filepath.Join(root(t), "install.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(sh), "\nsrt_version="+wall.Version+"\n") {
-		t.Fatalf("install.sh does not set srt_version=%s", wall.Version)
+	if !strings.Contains(string(sh), "\ninstall_tools \"$dir\"\n") || strings.Contains(string(sh), "npm ") {
+		t.Fatal("install.sh does not install the tools bundle, or still runs npm")
 	}
 	var pkg struct {
 		Engines      map[string]string `json:"engines"`

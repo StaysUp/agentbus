@@ -48,6 +48,11 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"sudo -u root git push", "git push"},
 		{"env -C repo git push", "git push"},
 		{"xargs -I {} git push", "git push"},
+		{"find . -name '*.o' -exec rm -rf {} +", "rm -rf"},
+		{"find . -exec rm -rf {} \\;", "rm -rf"},
+		{"find . -execdir rm -rf {} \\;", "rm -rf"},
+		{"find . -type d -ok rm -rf {} \\; -print", "rm -rf"},
+		{"find . -exec git push \\; -exec echo done \\;", "git push"},
 		{"bash <<'EOF'\ngit push\nEOF", "git push"},
 		{"git -C repo push --dry-run # done", "git push"},
 		// From the second review, 2026-11-08.
@@ -74,6 +79,26 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"cat <(git push)", "git push"},
 		{"f() { git push; }", "git push"},
 		{"time git push", "git push"},
+		{"timeout 60 git push", "git push"},
+		{"timeout -s KILL 5m git push origin main", "git push"},
+		{"timeout -k 5 --preserve-status 60 git push", "git push"},
+		{"timeout --kill-after=5 60 rm -rf build", "rm -rf"},
+		// From the review on #172, 2026-12-01: timeout's options read as getopt reads them.
+		{"timeout -vs TERM 60 git push", "git push"},
+		{"timeout -vk 5 60 git push", "git push"},
+		{"timeout -vs TERM 60 rm -rf build", "rm -rf"},
+		{"timeout -sKILL 60 git push", "git push"},
+		{"timeout --sig KILL 60 git push", "git push"},
+		{"timeout --k 5 60 git push", "git push"},
+		// A shortened option is not read, so the command is not known and
+		// the first entry could be it.
+		{"timeout --kill 5 60 rm -rf build", "git push"},
+		{"timeout 60 -s KILL git push", "git push"},
+		{"timeout 60 -v git push", "git push"},
+		{"timeout 60 --signal=KILL rm -rf build", "rm -rf"},
+		{"timeout 60 -- git push", "git push"},
+		{"timeout -x TERM 60 git push", "git push"}, // TERM reads as no duration
+		{"sudo -iu root git push", "git push"},
 		{"! git push", "git push"},
 		{"for r in a b; do git -C $r push; done", "git push"},
 		{"bash <<EOF\ngit push\nEOF", "git push"},
@@ -98,11 +123,19 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"echo ok # example: ; git push", ""},
 		{"echo ok\n# git push", ""},
 		{"echo a#b; git status", ""},
-		{"sh script.sh -c 'git push'", ""},
+		// A script file is a program the guard has not read: its arguments
+		// may be a command it runs.
+		{"sh script.sh -c 'git push'", "git push"},
 		{"bash <<< 'echo git push'", ""},
-		{"git $(echo push)", ""}, // built at run time: the documented limit
-		{"echo 'unclosed git status", ""},
+		{"git $(echo push)", "git push"},          // built at run time: it could be a push
+		{"echo 'unclosed git status", "git push"}, // not parsed: it could be anything
+		{"find . -name '*.o' -exec ls -l {} +", ""},
+		{"find . -exec", ""},
 		{"git status 2>&1", ""},
+		{"timeout 60 git status", ""},
+		{"timeout 60", ""},
+		{"timeout -vs TERM 60 git status", ""},
+		{"timeout --sig KILL 60 git status", "git push"}, // a shortened option is not read
 		{"", ""},
 	} {
 		got, ok := forbidden(rules, c.line)

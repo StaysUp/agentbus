@@ -1,8 +1,13 @@
 package run
 
 import (
+	"io"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/redact"
 )
 
 // An agent's error tail keeps its last lines, bounded, as text, with what
@@ -30,7 +35,8 @@ func TestErrorTail(t *testing.T) {
 			t.Errorf("%q is in the tail:\n%s", s, got)
 		}
 	}
-	if last := lines[len(lines)-1]; !strings.HasPrefix(last, "key [hidden]") {
+	// api_key= hides the rest of the text.
+	if last := lines[len(lines)-1]; last != "auth: Bearer [hidden] and api_key=[hidden]" {
 		t.Errorf("last line %q", last)
 	}
 	// A long line is cut from its start, at a character.
@@ -84,5 +90,147 @@ func TestErrorReason(t *testing.T) {
 	}
 	if got := errorReason([]byte("b2c3d4 secret rest\nError: boom\n"), true, 1, "sk-or-v1-a1b2c3d4"); got != "Error: boom" {
 		t.Fatalf("cut: %q", got)
+	}
+}
+
+// A secret named secret_key or private_key, one given to a --password or
+// --token flag with a space, and the password in a scheme://user:pass@host
+// URL are hidden too; a port after a host and a plain word after "token"
+// are not.
+func TestErrorTailHidesNamedFlagAndURLSecrets(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		{"Error: aws_secret_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "Error: aws_secret_key = [hidden]"},
+		{"Error: private_key: hunter2hunter2", "Error: private_key: [hidden]"},
+		{"Error: mysql --password S3cretPassw0rd failed", "Error: mysql --password [hidden]"},
+		{"Error: login -token tok_0123456789 refused", "Error: login -token [hidden]"},
+		{"Error: connect postgres://admin:S3cretPassw0rd@db:5432/app refused", "Error: connect postgres://admin:[hidden]@db:5432/app refused"},
+		{"Error: GET https://api.example.com:8443/v1/models failed", "Error: GET https://api.example.com:8443/v1/models failed"},
+		{"Error: the token expired", "Error: the token expired"},
+	} {
+		if got := errorTail([]byte(c.line), false); got != c.want {
+			t.Errorf("errorTail(%q)\n got %q\nwant %q", c.line, got, c.want)
+		}
+	}
+}
+
+// A secret name hides the rest of its line, quotes and all; an @ in a
+// URL's query or fragment is not taken for the end of a password; and a flag
+// whose value is a name and its separator hides both, leaving nothing for no
+// rule to catch.
+func TestErrorTailHidesQuotedSecretsAndStopsURLAtQuery(t *testing.T) {
+	for _, c := range []struct{ line, want string }{
+		// Quoted values.
+		{`Error: run --password "hunter2" failed`, `Error: run --password [hidden]`},
+		{`Error: private_key: "correct horse battery" bad`, `Error: private_key: [hidden]`},
+		{`Error: password='one two' end`, `Error: password=[hidden]`},
+		{`Error: password: "abcdef ghi`, `Error: password: [hidden]`},
+		// An @ after a ? or # is not a password's end.
+		{`Error: GET https://host:8443?x=a@b failed`, `Error: GET https://host:8443?x=a@b failed`},
+		{`Error: GET https://host:8443#a@b failed`, `Error: GET https://host:8443#a@b failed`},
+		{`Error: GET https://user:s3cret@host/p?x=a@b failed`, `Error: GET https://user:[hidden]@host/p?x=a@b failed`},
+		// A URL with no user name, as Redis writes its password.
+		{`Error: connect redis://:hunter2@cache:6379 refused`, `Error: connect redis://:[hidden]@cache:6379 refused`},
+		// A flag whose value is a name and its separator.
+		{`Error: login -token password: abcdef1 refused`, `Error: login -token [hidden]`},
+		// Still unchanged.
+		{`Error: the token expired`, `Error: the token expired`},
+	} {
+		if got := errorTail([]byte(c.line), false); got != c.want {
+			t.Errorf("errorTail(%q)\n got %q\nwant %q", c.line, got, c.want)
+		}
+	}
+}
+
+// r2#11: a credential AgentBus handled is hidden before an error is cut, so
+// no part of it is kept, though it has no shape and no name says it is one.
+// Made up.
+func TestErrorKnownBeforeCut(t *testing.T) {
+	const key = "FAKEopaque0123456789abcdef"
+	redact.Known.Remember(key)
+	b := []byte("Error: " + strings.Repeat("x ", 140) + key + "\n")
+	for _, got := range []string{errorReason(b, false, 1), errorTail(b, false)} {
+		if strings.Contains(got, "FAKEopaque") || strings.Contains(got, "6789abcdef") {
+			t.Fatalf("kept part of the key: %q", got)
+		}
+	}
+}
+
+// Hashes, ids, a blockchain address and a transaction signature in error
+// output stay whole: only credentials are hidden.
+func TestErrorTailKeepsHashesAndSignatures(t *testing.T) {
+	for _, l := range []string{
+		"Error: checkpoint e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 missing",
+		"Error: commit 35840a5f0c3e8b1d2a4f6e7c9b0a1d2e3f4a5b6c not found",
+		"Error: transfer to 0xdAC17F958D2ee523a2206206994597C13D831ec7 failed",
+		"Error: account TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA closed",
+		"Error: signature 5VERv8NMvzbJMEkV8xnrLkEaWRtSz9CosKDYjCJjBRnbJLgp8uirBgmQpjKhoR4tjF3ZpRzrFmBV6UjKdiSZkQUW not confirmed",
+	} {
+		if got := errorTail([]byte(l), false); got != l {
+			t.Errorf("changed:\n in  %q\n got %q", l, got)
+		}
+	}
+}
+
+// CodeRabbit (round 4): a person's name in GIT_AUTHOR_NAME is not a secret
+// value, so it is never remembered and hidden in the record.
+func TestSecretValuesSkipPlainNames(t *testing.T) {
+	got := secretValues([]string{"GIT_AUTHOR_NAME=Ada Lovelace-Byron", "SSH_AUTH_SOCK=/tmp/agent.sock0123", "OPENAI_API_KEY=FAKEkey0123456789"})
+	if len(got) != 1 || got[0] != "FAKEkey0123456789" {
+		t.Fatalf("secretValues = %q", got)
+	}
+}
+
+// Codex round 4, #4: a label and its value on the next line are seen together
+// before the tail keeps the last lines, which drops the label. Made up.
+func TestErrorTailLabelOnTheLineBefore(t *testing.T) {
+	b := []byte("Error: api_key:\nFAKEmultiline0123456789\n" + strings.Repeat("detail\n", 19))
+	for _, got := range []string{errorTail(b, false), errorReason(b, false, 1)} {
+		if strings.Contains(got, "FAKEmultiline") {
+			t.Fatalf("kept the key: %q", got)
+		}
+	}
+}
+
+// Codex round 5, #2, in error output: a known value that starts a longer key
+// leaves the key's shape whole to find. Made up.
+func TestErrorTailKnownPrefixOfALongerKey(t *testing.T) {
+	redact.Known.Remember("sk-proj-FAKEtailPrefix0123456789")
+	got := errorTail([]byte("Error: refused sk-proj-FAKEtailPrefix0123456789FAKEsuffix0123456789\n"), false)
+	if strings.Contains(got, "FAKEsuffix") {
+		t.Fatalf("kept part of the key: %q", got)
+	}
+}
+
+// The error a harness wrote on its stdout's error end becomes the turn's
+// error: the last one the output held, a last line without a newline too,
+// cleaned of control characters and secrets, one line, bounded.
+func TestResultReason(t *testing.T) {
+	claude, _ := harness.Get("claude")
+	s := &idScanner{harness: claude}
+	io.WriteString(s, `{"type":"assistant"}`+"\n"+
+		`{"type":"result","is_error":true,"result":"Failed to authenticate: OAuth token has expired. Run `+"`claude auth login`"+`","session_id":"61f68158-eab5-46b8-ae9c-3417fb19b695"}`)
+	if got := resultReason(s.Failed()); got != "Failed to authenticate: OAuth token has expired. Run `claude auth login`" {
+		t.Fatalf("claude's error end: %q", got)
+	}
+	if s.ID() != "61f68158-eab5-46b8-ae9c-3417fb19b695" {
+		t.Fatalf("the session id after Failed: %q", s.ID())
+	}
+	// A normal end leaves none.
+	ok := &idScanner{harness: claude}
+	io.WriteString(ok, `{"type":"result","is_error":false,"result":"done"}`+"\n")
+	if ok.Failed() != "" || resultReason(ok.Failed()) != "" {
+		t.Fatalf("a normal end: %q", ok.Failed())
+	}
+	// Many lines, a colour code, a key the turn handled and one shaped like
+	// a key, and a length past the bound: one clean line, cut at a space.
+	text := "\x1b[31mrequest failed\x1b[0m with key sk-live-ab12cd34ef56 and tok_handled_42\nsecond line\n" + strings.Repeat("word ", 200)
+	got := resultReason(text, "tok_handled_42")
+	if strings.ContainsAny(got, "\n\x1b") || strings.Contains(got, "sk-live-ab12cd34ef56") || strings.Contains(got, "tok_handled_42") ||
+		!strings.HasPrefix(got, "[31mrequest failed") && !strings.HasPrefix(got, "request failed") || len(got) > event.ErrorLineMax {
+		t.Fatalf("cleaned: %q", got)
+	}
+	long := resultReason(strings.Repeat("word ", 200))
+	if len(long) > event.ErrorLineMax || !strings.HasSuffix(long, "…") {
+		t.Fatalf("bounded: %d %q", len(long), long)
 	}
 }

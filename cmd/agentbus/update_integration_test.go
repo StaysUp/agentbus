@@ -137,7 +137,7 @@ func TestUpdateDirectWorkspaceRefused(t *testing.T) {
 	var ws struct {
 		Workspace string `json:"workspace"`
 	}
-	if code, out := c.call("POST", "/api/v0/workspaces", map[string]any{"folder": folder, "sandbox": false}, &ws); code/100 != 2 || ws.Workspace == "" {
+	if code, out := c.postWorkspace(map[string]any{"folder": folder, "sandbox": false}, &ws); code != http.StatusCreated || ws.Workspace == "" {
 		t.Fatalf("create direct workspace: %d %s", code, out)
 	}
 	if code, u := c.update(ws.Workspace); code != http.StatusBadRequest {

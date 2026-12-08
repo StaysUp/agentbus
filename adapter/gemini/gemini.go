@@ -27,6 +27,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/redact"
 )
 
 type Adapter struct{}
@@ -351,10 +352,8 @@ func (r *reply) add(c *chunk) {
 const maxError = 1024
 
 func shortError(msg string) string {
-	if len(msg) > maxError {
-		msg = strings.ToValidUTF8(msg[:maxError], "") + " (cut)"
-	}
-	return strings.Clone(msg)
+	// Cut at a space, never inside a word: no part of a key is kept.
+	return strings.Clone(redact.Cut(msg, maxError))
 }
 
 // errorMessage is the message of a Google error body: an object

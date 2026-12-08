@@ -12,12 +12,15 @@ package jobs
 // and no case of an older record is bridged one by one.
 
 import (
+	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 )
 
 // snapshotID is the id of a workspace's one workspace.snapshot.
@@ -199,7 +202,7 @@ func replay(jobs []queue.Job) applied.State {
 			f.Changed(j.Turn, res.Changeset, cp)
 		case queue.KindApply:
 			if j.Attempt != "" && j.Links.AppliesTurn != "" { // one that never ran has no outcome
-				f.Applied(j.Links.AppliesTurn, j.Spec.ApplyTo, j.State == queue.Finished)
+				f.Applied(j.Links.AppliesTurn, j.Spec.ApplyTo, j.State == queue.Finished, j.Spec.Against)
 			}
 		case queue.KindDiscard:
 			if j.State == queue.Finished && j.Ended != nil {
@@ -213,9 +216,67 @@ func replay(jobs []queue.Job) applied.State {
 			if j.State == queue.Finished && res.Update.Clean() {
 				f.Updated(applied.UpdateInForce{From: res.Update.From, To: res.Update.To, HeadTurn: j.Links.AppliesTurn,
 					TheirsCheckpoint: res.Update.TheirsCheckpoint, MergedCheckpoint: res.Update.MergedCheckpoint},
-					j.Links.AppliesTurns, len(res.Update.Unresolved) > 0)
+					j.Links.AppliesTurns, len(res.Update.Unresolved) > 0, res.Update.Left)
 			}
 		}
 	}
 	return f.State()
+}
+
+// TurnPager reads a turn's events from the record, page by page (store.Page).
+type TurnPager interface {
+	Page(after int64, f store.Filter, limit, maxBytes int) ([]store.Record, bool, error)
+}
+
+// MigrateTurnUpdates gives back, to each ended turn of an open workspace
+// that kept none, the From and To of the updates its agent made while it ran,
+// as the record holds them. A turn that ended before 0.6.12 kept none, so the
+// sweep removed them an hour later and every apply and preview of the
+// workspace failed (#248). It runs at control's start, before the first
+// sweep, and reads only the turns whose agent asked for an update. Idempotent:
+// a turn that keeps its updates is left as it is. It answers how many turns
+// it gave them back to.
+func MigrateTurnUpdates(rec TurnPager, q *queue.Queue) (int, error) {
+	js, err := q.TurnsWithUpdatesUnkept()
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, j := range js {
+		// The turn's own updates, in the order recorded: keepOutcomes
+		// names each by the job (turnUpdateID).
+		prefix := turnUpdatePrefix(j)
+		var ups []queue.UpdateResult
+		var after int64
+		for {
+			recs, more, err := rec.Page(after, store.Filter{Turn: j.Turn, TurnSession: assignedSession(j)}, 500, store.PageBytes)
+			if err != nil {
+				return n, err
+			}
+			for _, r := range recs {
+				after = r.Seq
+				if r.Kind != event.WorkspaceUpdated {
+					continue
+				}
+				var e event.Event
+				if err := json.Unmarshal(r.Data, &e); err != nil {
+					return n, err
+				}
+				if strings.HasPrefix(e.ID, prefix) && e.Updated != nil && e.Updated.To != "" {
+					ups = append(ups, queue.UpdateResult{From: e.Updated.From, To: e.Updated.To})
+				}
+			}
+			if !more || len(recs) == 0 {
+				break
+			}
+		}
+		kept, err := q.KeepTurnUpdates(j.Team, j.ID, ups)
+		if err != nil {
+			return n, err
+		}
+		if kept {
+			n++
+		}
+	}
+	return n, nil
 }

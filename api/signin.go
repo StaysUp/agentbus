@@ -1,9 +1,11 @@
 package api
 
-// The one-time sign-in link. agentbus up prints and opens
-// http://127.0.0.1:<port>/?t=<code>; the cockpit, served from that same
-// address, sends the code once to POST /api/v0/signin and gets the main token
-// back, so nobody pastes a token. A code works once, for SignInTTL.
+// The one-time sign-in link. agentbus up prints
+// http://127.0.0.1:<port>/?t=<code>, and agentbus open prints and opens a new
+// one for the running service (POST /api/v0/signin/codes, main token only);
+// the cockpit, served from that same address, sends the code once to
+// POST /api/v0/signin and gets the main token back, so nobody pastes a token.
+// A code works once, for SignInTTL.
 //
 // Only the cockpit's own origin may use it. The route is answered before
 // ServeHTTP's CORS step, so its reply never carries Access-Control-Allow-Origin
@@ -22,10 +24,16 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/staysup/agentbus/event"
 )
 
 // SignInPath is the route that trades a sign-in code for the main token.
 const SignInPath = "/api/v0/signin"
+
+// SignInCodesPath is the route that makes a new sign-in code, for
+// agentbus open. It takes the main token only.
+const SignInCodesPath = "/api/v0/signin/codes"
 
 // SignInTTL is how long a sign-in code works.
 const SignInTTL = 10 * time.Minute
@@ -41,6 +49,11 @@ type SignInRequest struct {
 // SignedIn is POST /api/v0/signin's reply.
 type SignedIn struct {
 	Token string `json:"token" doc:"The main token: send it as the bearer token on every other call."`
+}
+
+// SignInCode is POST /api/v0/signin/codes's reply.
+type SignInCode struct {
+	Code string `json:"code" doc:"A new one-time sign-in code: the t parameter of the cockpit's link, http://127.0.0.1:<port>/?t=<code>. It works once, for 10 minutes."`
 }
 
 // signIns are the codes not yet used, by their SHA-256.
@@ -76,6 +89,17 @@ func (a *API) NewSignInCode() string {
 	}
 	a.signin.codes[sha256.Sum256([]byte(code))] = now.Add(SignInTTL)
 	return code
+}
+
+// newSignInCode answers POST /api/v0/signin/codes: a new code, as agentbus up
+// makes at its start.
+func (a *API) newSignInCode(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	code := a.NewSignInCode()
+	// Recorded as every other admin change of control's state is: what
+	// happened, never the code.
+	a.changed(event.Event{Kind: event.SignInCodeMade}, "signin.code_made")
+	writeJSON(w, http.StatusOK, SignInCode{Code: code})
 }
 
 // take uses up code: true once, while it has not expired.
@@ -114,7 +138,7 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !a.take(req.Code) {
-		writeError(w, http.StatusUnauthorized, "the sign-in code is wrong, used or expired; restart agentbus up for a new link")
+		writeError(w, http.StatusUnauthorized, "the sign-in code is wrong, used or expired; run agentbus open for a new link")
 		return
 	}
 	writeJSON(w, http.StatusOK, SignedIn{Token: a.cfg.Token})

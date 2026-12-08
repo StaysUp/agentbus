@@ -83,7 +83,7 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	t.Helper()
 	// Control holds the sign-in every turn uses (0.5.1).
 	if args[0] == "up" || args[0] == "server" {
-		connectFake(t, home)
+		loginFake(t)
 	}
 	p := &proc{log: filepath.Join(t.TempDir(), "out.log"), done: make(chan struct{})}
 	logf, err := os.Create(p.log)
@@ -109,12 +109,7 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	go func() { p.cmd.Wait(); logf.Close(); close(p.done) }()
 	t.Cleanup(func() {
 		_ = p.cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-p.done:
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
-			<-p.done
-		}
+		<-p.done // a service that does not stop on SIGTERM waits here
 		if t.Failed() {
 			b, _ := os.ReadFile(p.log)
 			t.Logf("%s:\n%s", strings.Join(args, " "), b)
@@ -137,25 +132,22 @@ type client struct {
 func waitService(t *testing.T, p *proc, addr, home string) *client {
 	t.Helper()
 	c := &client{t: t, base: "http://" + addr}
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	waitFor(t, "the service to answer", func() bool {
 		select {
 		case <-p.done:
 			b, _ := os.ReadFile(p.log)
 			t.Fatalf("the service ended at start:\n%s", b)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the service did not answer within 30 seconds")
-		}
 		b, err := os.ReadFile(filepath.Join(home, "token"))
 		if err != nil {
-			continue
+			return false
 		}
 		c.token = strings.TrimSpace(string(b))
-		if code, _ := c.call("GET", "/api/v0/version", nil, nil); code == 200 {
-			return c
-		}
-	}
+		code, _ := c.call("GET", "/api/v0/version", nil, nil)
+		return code == 200
+	})
+	return c
 }
 
 func (c *client) call(method, path string, body, out any) (int, string) {
@@ -169,7 +161,7 @@ func (c *client) call(method, path string, body, out any) (int, string) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, err.Error()
 	}
@@ -202,7 +194,7 @@ func (c *client) newWorkspaceSession(body map[string]any) string {
 	var ws struct {
 		Workspace string `json:"workspace"`
 	}
-	if code, out := c.call("POST", "/api/v0/workspaces", wsBody, &ws); code/100 != 2 || ws.Workspace == "" {
+	if code, out := c.postWorkspace(wsBody, &ws); code != http.StatusCreated || ws.Workspace == "" {
 		c.t.Fatalf("POST /api/v0/workspaces %v: %d %s", wsBody, code, out)
 	}
 	var sc struct {
@@ -216,6 +208,26 @@ func (c *client) newWorkspaceSession(body map[string]any) string {
 	}
 	c.ws[sc.Session] = ws.Workspace
 	return sc.Session
+}
+
+// postWorkspace posts a workspace body with a fresh idempotency_key, again
+// with it until the answer is not 202: a typed folder is checked on its
+// machine first, and the workspace is made once it is registered (201), or
+// the key's retry answers the check's refusal (400). A machine not online
+// yet (503) is waited for too.
+func (c *client) postWorkspace(body map[string]any, out any) (int, string) {
+	c.t.Helper()
+	with := map[string]any{"idempotency_key": testKey(c.t)}
+	for k, v := range body {
+		with[k] = v
+	}
+	var code int
+	var raw string
+	waitFor(c.t, "the workspace made", func() bool {
+		code, raw = c.call("POST", "/api/v0/workspaces", with, out)
+		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
+	})
+	return code, raw
 }
 
 // turn starts a turn and waits for it to end, finished, with its changes
@@ -237,7 +249,7 @@ func (c *client) turn(body map[string]any) started {
 	if code, out := c.call("POST", "/api/v0/turns", body, &s); code/100 != 2 || s.Turn == "" {
 		c.t.Fatalf("POST /api/v0/turns %v: %d %s", body, code, out)
 	}
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+	waitFor(c.t, "turn "+s.Turn+" to end", func() bool {
 		var one struct {
 			Turn struct {
 				State, Error string
@@ -245,21 +257,19 @@ func (c *client) turn(body map[string]any) started {
 		}
 		c.call("GET", "/api/v0/turns/"+s.Turn, nil, &one)
 		switch one.Turn.State {
-		case "finished":
+		case "completed":
 			// The record says finished as the agent exits; the turn's
 			// changes are known once its job has ended too: its diff's
 			// files are null until then, and an apply is refused.
 			var d struct{ Files *struct{} }
-			if c.call("GET", "/api/v0/turns/"+s.Turn+"/diff", nil, &d); d.Files != nil {
-				return s
-			}
-		case "failed", "stopped":
+			c.call("GET", "/api/v0/turns/"+s.Turn+"/diff", nil, &d)
+			return d.Files != nil
+		case "failed", "canceled":
 			c.t.Fatalf("turn %s ended %s: %s", s.Turn, one.Turn.State, one.Turn.Error)
 		}
-		if time.Now().After(deadline) {
-			c.t.Fatalf("turn %s did not end", s.Turn)
-		}
-	}
+		return false
+	})
+	return s
 }
 
 // diffFiles is a turn's changes, path to change and the unified diff: its
@@ -464,6 +474,14 @@ func standInDir(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(pinStandIn), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// The wall's stand-in, so a runner's Copy turns run (wall_standin_test.go).
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStandIn(dir, self); err != nil {
+		t.Fatal(err)
+	}
 	return dir
 }
 
@@ -530,11 +548,11 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
 	// The copies were made on A, from the folder; B made none and holds no
 	// session's home.
-	if n := countFiles(t, filepath.Join(homeA, copiesDir)); n == 0 {
+	if n := countFiles(t, newCopies(homeA)); n == 0 {
 		t.Errorf("no copy on machine A")
 	}
-	for _, dir := range []string{copiesDir, homesDir, cacheDir} {
-		if n := countFiles(t, filepath.Join(homeB, dir)); n != 0 {
+	for _, dir := range []string{newCopies(homeB), homesOf(homeB), filepath.Join(homeB, cacheDir)} {
+		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}
 	}

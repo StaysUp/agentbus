@@ -380,6 +380,44 @@ func TestOnMainTokenDelivers(t *testing.T) {
 	}
 }
 
+// An on with no maker turn over a turn of agent shell (a person's "!" line)
+// delivers nothing: its fallback, the agent that did the work, has no model
+// and would run the result as a command line in the receiving session (review
+// P1, 2026-12-01). The on fires once, recording why.
+func TestOnMainTokenOverShellDeliversNothing(t *testing.T) {
+	q, _ := open(t)
+	r := runner(t, q, 5)
+	parent := job(t, q, "")
+	bang, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "shell", Access: "none", Folder: "/x", Prompt: "rm -rf out"}, Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	on, err := q.RegisterOn(DefaultTeam, OnTurnCompleted, bang.Turn, parent.Session, "", Maker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		j, a := take(t, q, r)
+		if _, _, err := q.Start(r.ID, a.ID, a.Number, lease); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := q.End(r.ID, a.ID, a.Number, Finish{Status: Finished,
+			Result: json.RawMessage(`{"session":"` + j.Session + `","state":"finished"}`)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := q.FireOns(DefaultTeam, jobEnded(q), nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if ds := deliveriesOf(t, q, parent.Session); len(ds) != 0 {
+		t.Fatalf("a main-token on over a shell turn delivered %d turns, on %q", len(ds), ds[0].Spec.Harness)
+	}
+	var why string
+	if err := q.db.QueryRow(`SELECT error FROM on_fires WHERE on_id = ?`, on.ID).Scan(&why); err != nil || why != noAgentToHear {
+		t.Fatalf("the on's fire: %q %v", why, err)
+	}
+}
+
 // B15: TestOnAtomicWithAsk retired. Starting a turn no longer registers an on
 // in the same transaction; the ask_agent and review_turn apps register it
 // through the public registerOn API, each step idempotent on a retry.
@@ -741,7 +779,7 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 	}
 	// And it watches its own session, delivering into another empty session.
 	read, last := endedRecord(t, q)
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_empty_b", "", mk, &testLimits, last()); err != nil {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "s_empty_b", "", "", mk, &testLimits, last()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := q.End(r.ID, ca.ID, ca.Number, Finish{Status: Finished, Result: json.RawMessage(`{"session":"` + child.Session + `","state":"finished"}`)}); err != nil {
@@ -776,19 +814,14 @@ func TestDeliveryStaysInTheAskersTree(t *testing.T) {
 		}
 		delivered = append(delivered, ds[0])
 	}
-	// What a delivered turn asks for counts against the asker's tree: two asked
-	// jobs and the two deliveries so far, so a cap of 5 lets one more ask and
-	// refuses the next. Its root and depth are the ones its token gets
+	// What a delivered turn asks for is in the asker's tree, where the cost
+	// cap counts it. Its root and depth are the ones its token gets
 	// (jobs/tokens.go): its chain's.
-	lim := Limits{MaxDepth: 3, MaxPerTurn: 10, MaxPerTree: 5}
-	for i, d := range delivered {
-		_, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
-			asked(string(d.Session), d.Turn, d.Links.Chain.Root, d.Links.Chain.Depth+1), lim, nil)
-		switch {
-		case i == 0 && err != nil:
-			t.Fatalf("the first ask by a delivered turn: %v", err)
-		case i == 1 && !isLimit(err, "in all"):
-			t.Fatalf("the second ask by a delivered turn: %v, want the asker's per-tree cap", err)
+	for _, d := range delivered {
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Isolate: true, Prompt: "hi"},
+			asked(string(d.Session), d.Turn, d.Links.Chain.Root, d.Links.Chain.Depth+1), testLimits, nil)
+		if err != nil || j.Tree != parent.Session {
+			t.Fatalf("an ask by a delivered turn: tree %q %v, want %s", j.Tree, err, parent.Session)
 		}
 	}
 }

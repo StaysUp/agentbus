@@ -19,6 +19,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -33,9 +34,9 @@ type TurnDiff struct {
 	Turn       string        `json:"turn"`
 	Session    string        `json:"session"`
 	Agent      string        `json:"agent" doc:"The harness that ran the turn, from its turn.started."`
-	AgentID    string        `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
+	AgentID    ids.AgentID   `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
 	Model      string        `json:"model" doc:"The model the turn's last call asked for. Empty when it made no calls."`
-	State      string        `json:"state" doc:"running, finished, failed or stopped, as GET /api/v0/turns/{id} says."`
+	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: working, waiting-for-approval, completed, failed or canceled."`
 	Started    time.Time     `json:"started"`
 	Ended      *time.Time    `json:"ended,omitempty" doc:"Absent while running."`
 	DurationMS *int64        `json:"duration_ms" doc:"From started to ended. Null while running."`
@@ -72,7 +73,7 @@ type FileChange struct {
 type CallsSummary struct {
 	Count        int          `json:"count" doc:"The turn's model.requested events."`
 	Usage        *event.Usage `json:"usage" doc:"Summed over the replies that carried usage. Null when none did."`
-	CostUSD      float64      `json:"cost_usd"`
+	CostUSD      *float64     `json:"cost_usd" doc:"Summed over the turn's replies. Null when it is unknown: cost_complete is false and nothing in it has a known cost above $0. Never 0 for an unknown cost."`
 	CostComplete bool         `json:"cost_complete" doc:"False when a reply lacks a complete cost."`
 	Models       []ModelCount `json:"models" doc:"Calls per model, in the order each model was first asked for."`
 }
@@ -89,7 +90,7 @@ type ModelCall struct {
 	Model     string       `json:"model"`
 	Status    int          `json:"status,omitempty" doc:"The HTTP status of the vendor's reply. Absent until it came."`
 	Usage     *event.Usage `json:"usage,omitempty"`
-	CostUSD   *float64     `json:"cost_usd,omitempty"`
+	CostUSD   *float64     `json:"cost_usd,omitempty" doc:"The call's cost. Absent when it is unknown, as for a call recorded before #94 with cost_usd 0 and cost_complete false. Never 0 for an unknown cost."`
 	LatencyMS *int64       `json:"latency_ms,omitempty"`
 }
 
@@ -152,7 +153,7 @@ type TurnRecord struct {
 	Turn    string `json:"turn"`
 	Session string `json:"session"`
 	Agent   string `json:"agent" doc:"The harness that ran the turn."`
-	State   string `json:"state" doc:"running, finished, failed or stopped."`
+	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: working, waiting-for-approval, completed, failed or canceled."`
 	// The machine half, files first.
 	Files          []FileChange     `json:"files" doc:"The files the turn changed, the changeset without per-file diffs. Empty for a turn with no checkpoint (a direct-mode turn, which records commands only), or while it runs."`
 	FilesTruncated bool             `json:"files_truncated,omitempty" doc:"The file list was cut; the whole list pages at GET /api/v0/turns/{id}/changes."`
@@ -198,7 +199,7 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 		Started: t.Started, Ended: t.Ended, Apply: ApplyState{State: "none"},
 		ModelCalls: CallsSummary{Count: t.ModelCalls, Usage: t.Usage, CostUSD: t.CostUSD, CostComplete: t.CostComplete,
 			Models: []ModelCount{}}}
-	if t.Ended != nil {
+	if t.Ended != nil && !t.Started.IsZero() {
 		ms := t.Ended.Sub(t.Started).Milliseconds()
 		d.DurationMS = &ms
 	}
@@ -216,10 +217,10 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					d.Files = filesSummary(c)
 				}
-				if j.Ended == nil && d.State != queue.TurnStopped {
+				if j.Ended == nil && d.State != queue.TurnCanceled && d.State != queue.TurnSubmitted && d.State != queue.TurnWaitingForApproval {
 					// As GET /api/v0/turns/{id}: running until its job has
-					// ended, unless it was stopped.
-					d.State, d.Ended, d.DurationMS = queue.TurnRunning, nil, nil
+					// ended, unless it was stopped or has not started.
+					d.State, d.Ended, d.DurationMS = queue.TurnWorking, nil, nil
 				}
 				if st, err := a.applyState(id); err != nil {
 					a.internal(w)
@@ -284,8 +285,10 @@ func (a *API) turnRecord(w http.ResponseWriter, r *http.Request, id string) {
 		res, _ := queue.ReadResult(j.Result)
 		if j.Session == t.Session || res.Session == t.Session {
 			if j.Ended == nil {
-				if rec.State != queue.TurnStopped {
-					rec.State = queue.TurnRunning
+				switch rec.State {
+				case queue.TurnCanceled, queue.TurnSubmitted, queue.TurnWaitingForApproval:
+				default:
+					rec.State = queue.TurnWorking
 				}
 			} else if c, err := jobs.Changes(a.cfg.Store, j); err != nil {
 				a.internal(w)
@@ -430,7 +433,12 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 			case event.ModelResponded:
 				if i, ok := callIdx[e.Exchange]; ok {
 					c := &out.Calls[i]
-					c.Status, c.Usage, c.CostUSD, c.LatencyMS = e.Status, e.Usage, e.CostUSD, e.LatencyMS
+					c.Status, c.Usage, c.LatencyMS = e.Status, e.Usage, e.LatencyMS
+					// A call recorded before #94 may hold cost_usd 0 beside
+					// cost_complete false: it reads unknown, as the turn's sum does.
+					if e.CostUSD != nil {
+						c.CostUSD = event.KnownCost(*e.CostUSD, e.CostComplete != nil && *e.CostComplete)
+					}
 				}
 			case event.ToolRequested:
 				cmds := gateway.ToolCommands(e.Vendor, e.ToolName, e.ToolInput)
@@ -524,6 +532,7 @@ const (
 	applySessionClosed = "this turn's session was closed, so its copy and checkpoints are gone"
 	applyNoJob         = "no turn of this service has this id"
 	applyBusy          = "an apply of an earlier turn of this session has not ended; ask again once it has"
+	applyUpdateInTurn  = "a turn of this workspace took in your folder while it runs, so nothing can be applied until it ends; then apply the workspace, which carries that turn's changes too"
 	applyOffline       = "the folder's machine is offline, so nothing was written: start agentbus runner there, then ask again"
 )
 
@@ -615,7 +624,7 @@ func (a *API) applyStateOf(j queue.Job) (ApplyState, error) {
 func applyHead(j queue.Job) ApplyState {
 	st := ApplyState{Turn: j.Links.AppliesTurn, Session: j.Session, Turns: j.Links.AppliesTurns, Event: jobs.OutcomeID(j)}
 	if b := j.Links.ApplyBy; b != nil {
-		st.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		st.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	return st
 }

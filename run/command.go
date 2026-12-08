@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/logfile"
+	"github.com/staysup/agentbus/redact"
 )
 
 // Command is one command to run.
@@ -73,6 +74,9 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	cmd := exec.Command("/bin/sh", "-c", c.Line)
 	cmd.Dir = c.Dir
 	cmd.Env = commandEnv(os.Environ(), c.Dir)
+	// Every key the command's environment carries is this process's known
+	// value before it starts: what it prints is hidden where it is written.
+	redact.Known.Remember(secretValues(cmd.Env)...)
 	cmd.Stdout, cmd.Stderr = out, out
 	// Its own session, and so its own process group, as a turn's child: a stop
 	// reaches what it started (procTree).
@@ -84,7 +88,7 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	if err := cmd.Start(); err != nil {
 		return CommandEnd{ExitCode: -1}
 	}
-	tree := newProcTree(cmd.Process.Pid)
+	tree := newProcTree(cmd.Process.Pid, nil)
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
@@ -127,22 +131,37 @@ wait:
 	tree.end(c.Grace)
 	end.ExitCode = ExitCode(cmd.ProcessState, err)
 	end.Duration = time.Since(began)
-	b, _ := out.tail.Bytes()
-	end.Output, end.OutputBytes = strings.ToValidUTF8(string(b), ""), out.n.Load()
+	// A start cut inside a line may be the end of a key: its first word goes.
+	b, cut := out.tail.Lines()
+	end.Output, end.OutputBytes = redact.CutStart(strings.ToValidUTF8(string(b), ""), cut), out.n.Load()
 	return end
 }
 
 // commandEnv is the runner's environment for a command, without AgentBus's own
 // variables: a command runs after its asking turn ended, so it carries no turn
-// token. PWD names the folder it starts in, as a shell sets it.
+// token. PWD names the folder it starts in, as a shell sets it. No GIT_*
+// variable passes (gitVar).
 func commandEnv(parent []string, dir string) []string {
 	out := make([]string, 0, len(parent)+1)
 	for _, kv := range parent {
 		k, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(k, "AGENTBUS_") || k == "PWD" {
+		if strings.HasPrefix(k, "AGENTBUS_") || k == "PWD" || gitVar(k) {
 			continue
 		}
 		out = append(out, kv)
 	}
 	return append(out, "PWD="+dir)
 }
+
+// gitVar says whether k is one of git's own variables, which no turn or
+// command inherits from the runner: git reads its repository, work tree,
+// index, objects and config from them before the folder it runs in
+// (GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, GIT_INDEX_FILE,
+// GIT_OBJECT_DIRECTORY, GIT_ALTERNATE_OBJECT_DIRECTORIES, GIT_NAMESPACE,
+// GIT_CEILING_DIRECTORIES, GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM,
+// GIT_CONFIG_PARAMETERS, GIT_CONFIG_COUNT and its keys and values,
+// GIT_EXEC_PATH, GIT_SSH_COMMAND and the rest in git(1)). Set in the
+// runner's environment, one would point git in a copy at the person's own
+// repository. Every GIT_ name goes, as the copy's private git strips them
+// (isolation's sealedGitEnv), so one git adds later goes too.
+func gitVar(k string) bool { return strings.HasPrefix(k, "GIT_") }

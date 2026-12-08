@@ -25,16 +25,24 @@ import (
 // the workspace's latest turn that recorded a changeset.
 type Workspace struct {
 	ID        string `json:"workspace"`
-	Folder    string `json:"folder,omitempty" doc:"The person's folder the workspace runs in."`
+	Folder    string `json:"folder,omitempty" doc:"The person's folder the workspace runs in, for a workspace made before 0.6.11. Absent since: control keeps no path, and GET /api/v0/folders names the folder of folder_ref and machine."`
 	FolderRef string `json:"folder_ref,omitempty" doc:"The folder's reference (fld_ and 16 hex digits), as its connector issued it."`
-	Machine   string `json:"machine,omitempty" doc:"The connector that owns the folder (con_ and 16 hex digits). Absent for this service's own machine."`
-	Sandbox   bool   `json:"sandbox" doc:"The mode: true for a copy behind a wall, false for the person's real folder."`
+	Machine   string `json:"machine,omitempty" doc:"The machine that owns the folder (con_ and 16 hex digits). Absent only on a workspace recorded before machines were named."`
+	Sandbox   bool   `json:"sandbox" doc:"True for a copy behind a wall (mode copy or sandbox), false for the person's real folder (mode direct). Kept for clients from before mode."`
+	// Mode is the workspace's mode, one of ModeDirect, ModeCopy and
+	// ModeSandbox, from its workspace.created: Sandbox false is direct, and
+	// a copy is sandbox when the event's mode says so, else copy.
+	Mode string `json:"mode" doc:"The mode. direct: turns run in the person's folder as it is, with no wall and no permission rules. copy: turns run in a copy behind the Copy wall, with no permission rules; their changes reach the folder only by an apply. sandbox: as copy, and its turns run under the permission rules (allow, ask, forbid, the tool rules), in the Sandbox wall."`
 	// Folders are the workspace's folders, in order: one for a workspace made
 	// with one folder (also in Folder and FolderRef, as before), several for
 	// one made with several (Folder and FolderRef then empty, so nothing reads
 	// one folder as the whole workspace). Empty for a workspace with no folder.
 	Folders []WorkspaceFolder `json:"folders,omitempty" doc:"The workspace's folders, in order. One for a workspace with one folder, which folder and folder_ref also name; several for a workspace made with several, whose folder and folder_ref are then absent."`
 	Created time.Time         `json:"created" doc:"When the workspace was created."`
+	// From: the workspace's copy is made from another workspace's copy, at one
+	// of its checkpoints (workspace.created's made_from). Nil for one made from
+	// its folders.
+	From *event.WorkspaceFrom `json:"from,omitempty" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
 	// HeadTurn is the workspace's latest turn that recorded a changeset
 	// (turn.changed), the turn an apply would go up to. Empty when no turn of
 	// the workspace has ended with a changeset.
@@ -61,6 +69,24 @@ type WorkspaceFolder struct {
 	FolderRef string         `json:"folder_ref,omitempty" doc:"The folder's reference (fld_ and 16 hex digits)."`
 }
 
+// A workspace's modes (Workspace.Mode).
+const (
+	ModeDirect  = "direct"
+	ModeCopy    = "copy"
+	ModeSandbox = "sandbox"
+)
+
+// modeOf is a workspace's mode from its workspace.created's sandbox and mode.
+func modeOf(sandbox bool, mode string) string {
+	switch {
+	case !sandbox:
+		return ModeDirect
+	case mode == ModeSandbox:
+		return ModeSandbox
+	}
+	return ModeCopy
+}
+
 // ErrNoWorkspace means no workspace.created names the id.
 var ErrNoWorkspace = errors.New("store: no such workspace")
 
@@ -74,14 +100,14 @@ const resolvedWorkspace = `COALESCE(NULLIF(json_extract(ts.data, '$.workspace'),
 // workspace.created names it.
 func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err error) {
 	w.ID = string(id)
-	var folder, ref, machine, list sql.NullString
+	var folder, ref, machine, list, from, mode sql.NullString
 	var sandbox int
 	var created int64
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.folder'), json_extract(data, '$.folder_ref'),
 			json_extract(data, '$.machine'), COALESCE(json_extract(data, '$.sandbox'), 0), time,
-			json_extract(data, '$.folders')
+			json_extract(data, '$.folders'), json_extract(data, '$.made_from'), json_extract(data, '$.mode')
 		FROM events WHERE kind = ? AND json_extract(data, '$.workspace') = ? ORDER BY seq LIMIT 1`,
-		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list)
+		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from, &mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
@@ -102,7 +128,15 @@ func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err erro
 		// of one, with no name, as its copy is the folder itself.
 		w.Folders = []WorkspaceFolder{{Folder: w.Folder, FolderRef: w.FolderRef}}
 	}
+	if from.String != "" {
+		var f event.WorkspaceFrom
+		if err := json.Unmarshal([]byte(from.String), &f); err != nil {
+			return w, false, fmt.Errorf("store: read workspace source: %w", err)
+		}
+		w.From = &f
+	}
 	w.Sandbox = sandbox != 0
+	w.Mode = modeOf(w.Sandbox, mode.String)
 	w.Created = time.Unix(0, created).UTC()
 	if err := s.workspaceState(&w); err != nil {
 		return w, false, err
@@ -441,6 +475,7 @@ func (s *Store) MigrateWorkspaces(seeds []WorkspaceSeed) (int, error) {
 			FolderRef: ref,
 			Machine:   machine,
 			Sandbox:   &sandbox,
+			Mode:      modeOf(sandbox, ""),
 		}
 		stored, err := s.AppendOnce(e)
 		if err != nil {
@@ -472,7 +507,7 @@ func (s *Store) EnsureDirectWorkspace(session, folder, folderRef, machine string
 	}
 	sb := false
 	_, err := s.AppendOnce(event.Event{ID: "wc_" + session, Kind: event.WorkspaceCreated,
-		Time: time.Now().UTC(), Workspace: session, Folder: folder, FolderRef: folderRef, Machine: machine, Sandbox: &sb})
+		Time: time.Now().UTC(), Workspace: session, Folder: folder, FolderRef: folderRef, Machine: machine, Sandbox: &sb, Mode: ModeDirect})
 	return err
 }
 

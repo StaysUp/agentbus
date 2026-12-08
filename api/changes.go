@@ -48,7 +48,9 @@ type PreviewFile struct {
 	Added       int     `json:"added" doc:"Lines the change adds. 0 when no diff could be made."`
 	Removed     int     `json:"removed" doc:"Lines the change removes. 0 when no diff could be made."`
 	Diff        *string `json:"diff,omitempty" doc:"The unified diff from the file in the person's folder now to what the apply would write, when both are small text (at most 256 KiB)."`
-	DiffLeftOut bool    `json:"diff_left_out,omitempty" doc:"The content changes and no diff is here: a binary file, a link, a file over 256 KiB, a folder in the way, or past the 1 MiB of all diffs."`
+	DiffLeftOut bool    `json:"diff_left_out,omitempty" doc:"No diff is here, and the content may change: a binary file, a link, a file over 256 KiB, a folder in the way, or past the 1 MiB of all diffs. A change of mode only, whose bytes the folder side found the same, is never diff_left_out."`
+	OldMode     string  `json:"old_mode,omitempty" doc:"The file's permission bits in the person's folder now, in octal such as 0644, when the apply changes them; with new_mode. A change of mode only has no diff and is not diff_left_out."`
+	NewMode     string  `json:"new_mode,omitempty" doc:"The permission bits the apply leaves, in octal such as 0755, when they change; with old_mode."`
 }
 
 // Answers of the changes route, in fixed wording.
@@ -80,6 +82,12 @@ func (a *API) workspaceChanges(w http.ResponseWriter, r *http.Request, id string
 		return
 	}
 	sandbox := wsp.Sandbox
+	if wsp.From != nil {
+		// Its changes are never applied, so there is no apply to preview.
+		writeJSON(w, http.StatusOK, WorkspaceChangesPage{Workspace: id, Isolated: true, Store: a.cfg.Store.ID(),
+			Files: []PreviewFile{}, Conflicts: []event.RefusedFile{}, Why: forkNotApplied})
+		return
+	}
 	q := r.URL.Query()
 	// Paging a preview already served: read the pinned event and page it, so
 	// every page is of the same snapshot even if the folder changes meanwhile.
@@ -168,8 +176,11 @@ func (a *API) servedCurrent(w http.ResponseWriter, r *http.Request, id string, w
 }
 
 // previewStale says whether the stored preview p is out of date for the
-// session now: it was closed, or its appliable cursor has moved off the one
-// the preview recorded (a new appliable turn, or any apply). It is what the
+// session now: it was closed, its appliable cursor has moved off the one
+// the preview recorded (a new appliable turn, or any apply), or a turn of it
+// is taking in the folder (update_files), so a plain GET answers the 409 a
+// fresh preview and an apply answer until that turn ends (Codex P2 on
+// 401dad9: the saved preview was still served). It is what the
 // reuse check tests, read here so a pinned page reports the same stale status
 // the first page did.
 func (a *API) previewStale(ws ids.WorkspaceID, p *event.Previewed) (bool, error) {
@@ -184,6 +195,9 @@ func (a *API) previewStale(ws ids.WorkspaceID, p *event.Previewed) (bool, error)
 	// first and its fresh preview is not marked stale for having no turn of its
 	// own. The caller resolved the workspace (workspaceOf) and already answered
 	// 404 for an unknown session.
+	if updating, err := a.cfg.Queue.TurnUpdating(queue.DefaultTeam, ws); err != nil || updating {
+		return updating, err
+	}
 	turn, applies, ok, err := a.cfg.Queue.AppliableCursor(queue.DefaultTeam, ws)
 	if err != nil {
 		return false, err
@@ -244,8 +258,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	case errors.Is(err, queue.ErrNoCopyYet):
 		// The first turn has not recorded its copy yet. The workspace's sandbox
 		// is the one switch: a sandbox workspace is isolated while its first turn
-		// runs (the copy is coming), a direct one is not. The isolation setting
-		// is only the backend and never turns the wall off (his rule, 2026-11-21).
+		// runs (the copy is coming), a direct one is not (his rule, 2026-11-21).
 		if !sandbox {
 			out.Isolated, out.Why = false, changesNotIsolated
 		}
@@ -253,6 +266,9 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		return
 	case errors.Is(err, queue.ErrApplyBusy):
 		writeError(w, http.StatusConflict, applyBusy)
+		return
+	case errors.Is(err, queue.ErrUpdateInTurn):
+		writeError(w, http.StatusConflict, applyUpdateInTurn)
 		return
 	case errors.Is(err, queue.ErrMachineOffline):
 		// The runner is offline, so a fresh preview cannot run. Serve the last
@@ -333,7 +349,7 @@ func previewedFrom(applies int, turn string, turns []string, p *queue.PreviewRes
 		Files: make([]event.PreviewedFile, 0, len(p.Files))}
 	for _, f := range p.Files {
 		pv.Files = append(pv.Files, event.PreviewedFile{Path: f.Path, Change: f.Change, Added: f.Added, Removed: f.Removed,
-			Diff: f.Diff, DiffLeftOut: f.DiffLeftOut})
+			Diff: f.Diff, DiffLeftOut: f.DiffLeftOut, OldMode: f.OldMode, NewMode: f.NewMode})
 	}
 	for _, c := range p.Conflicts {
 		pv.Conflicts = append(pv.Conflicts, event.RefusedFile{Path: c.Path, Why: c.Why, Markers: c.Markers})
@@ -349,7 +365,7 @@ func (a *API) writePreviewPage(w http.ResponseWriter, key string, e event.Event,
 	files := make([]PreviewFile, 0, len(window))
 	for _, f := range window {
 		files = append(files, PreviewFile{Path: f.Path, Change: f.Change, Added: f.Added, Removed: f.Removed,
-			Diff: f.Diff, DiffLeftOut: f.DiffLeftOut})
+			Diff: f.Diff, DiffLeftOut: f.DiffLeftOut, OldMode: f.OldMode, NewMode: f.NewMode})
 	}
 	conflicts := p.Conflicts
 	if conflicts == nil {
@@ -385,12 +401,27 @@ func (a *API) workspaceOf(session string) (ids.WorkspaceID, bool, error) {
 	return a.cfg.Queue.SessionWorkspace(queue.DefaultTeam, ids.SessionID(session))
 }
 
+// requireSession resolves session to its workspace and writes 404 ("no such
+// session") or 500 when it cannot, so session routes share one existence gate.
+func (a *API) requireSession(w http.ResponseWriter, session string) (ids.WorkspaceID, bool) {
+	ws, found, err := a.workspaceOf(session)
+	if err != nil {
+		a.internal(w)
+		return "", false
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "no such session")
+		return "", false
+	}
+	return ws, true
+}
+
 // changesWithoutQueue answers for a workspace the queue holds no copy row for
 // yet: before its first turn ends, or one that works in the folder as it is (a
 // hook or gateway workspace). The workspace's sandbox is the one switch -- a
 // sandbox workspace is isolated with nothing unapplied yet, a direct one is not
-// -- so the route reads ws.Sandbox, never the isolation setting (his rule,
-// 2026-11-21). The caller validated the workspace exists.
+// -- so the route reads ws.Sandbox (his rule, 2026-11-21). The caller
+// validated the workspace exists.
 func (a *API) changesWithoutQueue(w http.ResponseWriter, ws string, sandbox bool) {
 	out := WorkspaceChangesPage{Workspace: ws, Isolated: sandbox, Store: a.cfg.Store.ID(),
 		Files: []PreviewFile{}, Conflicts: []event.RefusedFile{}}

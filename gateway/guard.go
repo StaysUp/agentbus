@@ -2,8 +2,8 @@ package gateway
 
 // The guard refuses a shell command a run's turn may never run: an entry of
 // forbid in permissions.toml. It works on the model's reply, before the agent
-// sees the call, for Claude Code (Anthropic Messages, its Bash tool) and codex
-// (OpenAI Responses, its exec tool).
+// sees the call, for Claude Code (Anthropic Messages, its Bash and Monitor
+// tools) and codex (OpenAI Responses, its exec tool).
 //
 // The method was measured with real agents (Claude Code 2.1.319 on sonnet,
 // codex-cli 0.164.0, 2026-11-08): the tool call's name is renamed in the
@@ -21,8 +21,9 @@ package gateway
 // stream has been idle 300 seconds.
 //
 // The guard reads text. A command built at run time, or run from a script
-// written earlier, is not seen; for a hard boundary, also leave out what the
-// command needs, such as push credentials.
+// written earlier, is not seen. It guards against mistakes and is no security
+// boundary (SECURITY.md); for one, also leave out what the command needs, such
+// as push credentials.
 
 import (
 	"bufio"
@@ -30,11 +31,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 )
 
@@ -51,12 +54,6 @@ type Guard interface {
 	Allow(session, turn string) []string
 	AllowOnce(session, turn string) []string
 	Unlisted(session, turn string) Decision
-	// CopyWrite is the writable set of a turn that runs in a session's copy:
-	// the copy directory first, then any extra writable paths, exactly what the
-	// per-command sandbox allows. A file-edit tool call whose path is outside it
-	// is refused (copyguard.go). A turn with no copy (Direct, or a vendor the
-	// guard does not read) gets nil, so no edit is refused on a path.
-	CopyWrite(session, turn string) []string
 }
 
 // SetGuard sets the Guard. Call it before serving.
@@ -129,90 +126,195 @@ func encodeJSON(v any) ([]byte, error) {
 
 // fixHistory puts back the real name of every refused call in a request and
 // replaces its output with the refusal. ok is false when nothing changed.
-func (g *Gateway) fixHistory(vendor string, body []byte) ([]byte, bool) {
-	if !bytes.Contains(body, []byte(RefusedPrefix)) {
-		return body, false
+//
+// Only the refused calls and their outputs change. Every other byte of the
+// request stays as the agent sent it: the system prompt, the tools and every
+// other message, and the order of the keys inside a changed block. Replay
+// names a turn's main thread by its system prompt's bytes and compares a
+// fresh request's items with the history's byte for byte, and the vendor
+// caches the request's prefix by its bytes. Decoding the whole request and
+// encoding it again sorted every object's keys, so after one refusal the rest
+// of the turn read as another thread (#247, 2026-12-06).
+func (g *Gateway) fixHistory(vendor string, raw []byte) ([]byte, bool) {
+	if !bytes.Contains(raw, []byte(RefusedPrefix)) {
+		return raw, false
 	}
-	var m map[string]any
-	if decodeJSON(body, &m) != nil {
-		return body, false
-	}
-	ids := map[string]bool{}
-	restore := func(c map[string]any, idKey string) {
-		name, _ := c["name"].(string)
-		if real, ok := strings.CutPrefix(name, RefusedPrefix); ok {
-			c["name"] = real
-			if id, _ := c[idKey].(string); id != "" {
-				ids[id] = true
-			}
-		}
-	}
+	// The list of the conversation, the keys of a call's id and of its
+	// output's, and how each block of it is reached: Anthropic's are the
+	// content blocks of each message, OpenAI's the input items themselves.
+	var list, idKey, outputIDKey string
+	var isCall, isOutput func(typ string) bool
+	var setOutput func(fs []body.Field, text json.RawMessage) []body.Field
 	switch vendor {
 	case "anthropic":
-		msgs, _ := m["messages"].([]any)
-		blocks := func(f func(map[string]any)) {
-			for _, mm := range msgs {
-				msg, _ := mm.(map[string]any)
-				content, _ := msg["content"].([]any)
-				for _, cb := range content {
-					if c, ok := cb.(map[string]any); ok {
-						f(c)
-					}
-				}
-			}
+		list, idKey, outputIDKey = "messages", "id", "tool_use_id"
+		isCall = func(t string) bool { return t == "tool_use" }
+		isOutput = func(t string) bool { return t == "tool_result" }
+		setOutput = func(fs []body.Field, text json.RawMessage) []body.Field {
+			return setField(setField(fs, "content", text), "is_error", json.RawMessage("true"))
 		}
-		blocks(func(c map[string]any) {
-			if c["type"] == "tool_use" {
-				restore(c, "id")
-			}
-		})
-		blocks(func(c map[string]any) {
-			if id, _ := c["tool_use_id"].(string); c["type"] == "tool_result" && ids[id] {
-				c["content"] = g.refused.text(id)
-				c["is_error"] = true
-			}
-		})
 	case "openai":
-		items, _ := m["input"].([]any)
-		for _, it := range items {
-			if c, ok := it.(map[string]any); ok && isCallItem(c["type"]) {
-				restore(c, "call_id")
-			}
+		list, idKey, outputIDKey = "input", "call_id", "call_id"
+		isCall = func(t string) bool { return isCallItem(t) }
+		isOutput = func(t string) bool { return strings.HasSuffix(t, "_call_output") }
+		setOutput = func(fs []body.Field, text json.RawMessage) []body.Field {
+			// A plain string: codex sent a list of parts, and the API
+			// took the string every time (2026-11-08).
+			return setField(fs, "output", text)
 		}
-		for _, it := range items {
-			c, _ := it.(map[string]any)
-			t, _ := c["type"].(string)
-			if id, _ := c["call_id"].(string); strings.HasSuffix(t, "_call_output") && ids[id] {
-				// A plain string: codex sent a list of parts, and the API
-				// took the string every time (2026-11-08).
-				c["output"] = g.refused.text(id)
-			}
-		}
+	default:
+		return raw, false
 	}
-	if len(ids) == 0 {
-		return body, false
-	}
-	out, err := encodeJSON(m)
+	top, err := body.Fields(raw)
 	if err != nil {
-		return body, false
+		return raw, false
 	}
-	return out, true
+	at := slices.IndexFunc(top, func(f body.Field) bool { return f.Key == list })
+	if at < 0 {
+		return raw, false
+	}
+	// blocks edits every block of the conversation, keeping the bytes of
+	// each one edit leaves as it is.
+	blocks := func(edit func([]body.Field) ([]body.Field, bool)) {
+		block := func(b json.RawMessage) (json.RawMessage, bool) { return editObject(b, edit) }
+		if vendor == "anthropic" {
+			top[at].Value, _ = editArray(top[at].Value, func(msg json.RawMessage) (json.RawMessage, bool) {
+				return editObject(msg, func(fs []body.Field) ([]body.Field, bool) {
+					i := slices.IndexFunc(fs, func(f body.Field) bool { return f.Key == "content" })
+					if i < 0 {
+						return fs, false
+					}
+					content, ok := editArray(fs[i].Value, block)
+					fs[i].Value = content
+					return fs, ok
+				})
+			})
+		} else {
+			top[at].Value, _ = editArray(top[at].Value, block)
+		}
+	}
+	ids := map[string]bool{}
+	blocks(func(fs []body.Field) ([]body.Field, bool) {
+		if !isCall(stringField(fs, "type")) {
+			return fs, false
+		}
+		real, ok := strings.CutPrefix(stringField(fs, "name"), RefusedPrefix)
+		if !ok {
+			return fs, false
+		}
+		if id := stringField(fs, idKey); id != "" {
+			ids[id] = true
+		}
+		return setField(fs, "name", jsonText(real)), true
+	})
+	if len(ids) == 0 {
+		return raw, false
+	}
+	blocks(func(fs []body.Field) ([]body.Field, bool) {
+		id := stringField(fs, outputIDKey)
+		if !isOutput(stringField(fs, "type")) || !ids[id] {
+			return fs, false
+		}
+		return setOutput(fs, jsonText(g.refused.text(id))), true
+	})
+	return body.Object(top), true
+}
+
+// editObject edits the JSON object raw field by field. ok is false, and raw
+// is given back as it is, when edit changed nothing or raw is no object.
+func editObject(raw json.RawMessage, edit func([]body.Field) ([]body.Field, bool)) (json.RawMessage, bool) {
+	fs, err := body.Fields(raw)
+	if err != nil {
+		return raw, false
+	}
+	fs, ok := edit(fs)
+	if !ok {
+		return raw, false
+	}
+	return body.Object(fs), true
+}
+
+// editArray edits each element of the JSON array raw, keeping the bytes of
+// every element edit leaves as it is. ok is false, and raw is given back as
+// it is, when edit changed none or raw is no array.
+func editArray(raw json.RawMessage, edit func(json.RawMessage) (json.RawMessage, bool)) (json.RawMessage, bool) {
+	els, ok := body.Elements(raw)
+	if !ok {
+		return raw, false
+	}
+	changed := false
+	for i, e := range els {
+		if out, ok := edit(e); ok {
+			els[i], changed = out, true
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	var b bytes.Buffer
+	b.WriteByte('[')
+	for i, e := range els {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(e)
+	}
+	b.WriteByte(']')
+	return b.Bytes(), true
+}
+
+// stringField is the string value of key in fs, "" when it has none.
+func stringField(fs []body.Field, key string) string {
+	for _, f := range fs {
+		if f.Key == key {
+			var s string
+			if json.Unmarshal(f.Value, &s) == nil {
+				return s
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// setField sets key to v in place, or adds it last when fs has no key.
+func setField(fs []body.Field, key string, v json.RawMessage) []body.Field {
+	for i, f := range fs {
+		if f.Key == key {
+			fs[i].Value = v
+			return fs
+		}
+	}
+	return append(fs, body.Field{Key: key, Value: v})
 }
 
 func isCallItem(t any) bool {
 	return t == "custom_tool_call" || t == "function_call" || t == "local_shell_call"
 }
 
+// claudeShellTools are Claude Code's tools that run a shell command, by exact
+// name, and the input field that holds it. Bash is the shell tool (2.1.319).
+// Monitor runs a command in the background, and the Claude Code docs say it
+// "uses the same permission rules as Bash" (tools reference, read 2026-11-29),
+// so the --allowedTools Bash a Sandbox turn starts with covers it too, and the
+// gateway must read its command as it reads Bash. Monitor's ws input opens a
+// WebSocket and has no command, so it gives none. PowerShell is left out: on
+// Linux, macOS and WSL, where AgentBus runs, it is opt-in and needs pwsh, a
+// Sandbox turn is not allowed it, and the classifier parses POSIX shell, not
+// PowerShell.
+var claudeShellTools = map[string]string{"Bash": "command", "Monitor": "command"}
+
 // commandsOf returns the shell commands of one tool call, by vendor and tool.
 // A tool that runs no shell command gives none.
 func commandsOf(vendor string, item map[string]any) []string {
 	if vendor == "anthropic" {
-		// Claude Code's shell tool (2.1.319).
-		if item["name"] != "Bash" {
+		name, _ := item["name"].(string)
+		field, ok := claudeShellTools[name]
+		if !ok {
 			return nil
 		}
 		in, _ := item["input"].(map[string]any)
-		if c, ok := in["command"].(string); ok {
+		if c, ok := in[field].(string); ok {
 			return []string{c}
 		}
 		return nil
@@ -302,7 +404,6 @@ type guardBody struct {
 	vendor    string
 	rules     Rules    // allow, ask, forbid and the unlisted default
 	allowOnce []string // command lines allowed once for this turn
-	copyWrite []string // the copy's writable set; a file edit outside it is refused
 	src       io.ReadCloser
 	br        *bufio.Reader
 	end       func()
@@ -366,12 +467,13 @@ type heldKey struct {
 type openCall struct {
 	name, id string
 	input    strings.Builder // Anthropic: the partial JSON so far
+	start    json.RawMessage // Anthropic: the input content_block_start carried
 }
 
 // guardReply wraps src. end runs once, when the guard has read the whole
 // reply or the reply is closed: every tool.refused is emitted by then.
-func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce, copyWrite []string, src io.ReadCloser, end func()) io.ReadCloser {
-	return &guardBody{g: g, ex: ex, vendor: g.adapter.Vendor(), rules: rules, allowOnce: allowOnce, copyWrite: copyWrite, src: src, end: end,
+func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce []string, src io.ReadCloser, end func()) io.ReadCloser {
+	return &guardBody{g: g, ex: ex, vendor: g.adapter.Vendor(), rules: rules, allowOnce: allowOnce, src: src, end: end,
 		br: bufio.NewReaderSize(src, 64<<10), open: map[string]*openCall{}, refused: map[string]string{}, ctx: ctx}
 }
 
@@ -588,7 +690,11 @@ func (b *guardBody) frame(f []byte) {
 			if cb, _ := d["content_block"].(map[string]any); cb["type"] == "tool_use" {
 				name, _ := cb["name"].(string)
 				id, _ := cb["id"].(string)
-				b.open[idx] = &openCall{name: name, id: id}
+				oc := &openCall{name: name, id: id}
+				if v, ok := cb["input"]; ok {
+					oc.start = jsonText(v)
+				}
+				b.open[idx] = oc
 			}
 		case "content_block_delta":
 			if c := b.open[idx]; c != nil {
@@ -599,12 +705,7 @@ func (b *guardBody) frame(f []byte) {
 		case "content_block_stop":
 			if c := b.open[idx]; c != nil {
 				delete(b.open, idx)
-				in := json.RawMessage(c.input.String())
-				var input any
-				if decodeJSON(in, &input) != nil {
-					input = nil
-				}
-				b.decide(idx, c.id, c.name, in, map[string]any{"name": c.name, "input": input})
+				b.decideCandidates(idx, c.id, c.name, b.anthropicCandidates(c.name, c))
 			}
 		}
 	} else {
@@ -669,32 +770,79 @@ func jsonText(v any) []byte {
 // wins over ask), then ask across every command: an ask call is refused with a
 // "waiting for a person" message, and each of its ask commands is collected for
 // the reply's one approval (registerApproval).
+// candidate is one input a finished tool call may be acting on, and the
+// commands read from it. A streamed Anthropic call can carry more than one
+// input (its content_block_start and its input_json_delta frames), and the
+// client may run either.
+type candidate struct {
+	input json.RawMessage
+	cmds  []string
+}
+
+// decide refuses a finished call whose command a rule forbids or asks: the
+// single-input case (OpenAI's items, and an Anthropic call seen through one
+// input), a thin wrapper over decideCandidates.
 func (b *guardBody) decide(key, callID, name string, input json.RawMessage, item map[string]any) {
-	// Copy mode: a structured file-edit call whose path is outside the turn's
-	// copy is refused here, the same boundary the per-command sandbox fences
-	// writes to (copyguard.go). A turn with no copy has an empty write-set, so
-	// outsideCopy is false and nothing is refused on a path. The copy dir is the
-	// write-set's first entry and the turn's working folder, so it resolves a
-	// relative path.
-	if len(b.copyWrite) > 0 {
-		for _, p := range fileEditPaths(b.vendor, item) {
-			if outsideCopy(b.copyWrite, b.copyWrite[0], p) {
-				b.refuse(key, callID, name, input, "", copyRefusalText(p))
-				return
+	b.decideCandidates(key, callID, name, []candidate{{input: input, cmds: commandsOf(b.vendor, item)}})
+}
+
+// anthropicCandidates are the inputs a finished streamed tool_use may be
+// acting on: the one built from its input_json_delta frames and the one its
+// content_block_start carried. A client may run either, so both are decided.
+// The delta input is first, so it is the one shown on the card when a command
+// is held. An empty or non-object input is left out.
+func (b *guardBody) anthropicCandidates(name string, c *openCall) []candidate {
+	var out []candidate
+	add := func(in json.RawMessage) {
+		var v any
+		if len(bytes.TrimSpace(in)) == 0 || decodeJSON(in, &v) != nil {
+			return
+		}
+		if _, ok := v.(map[string]any); !ok {
+			return
+		}
+		out = append(out, candidate{input: in, cmds: commandsOf(b.vendor, map[string]any{"name": name, "input": v})})
+	}
+	add(json.RawMessage(c.input.String()))
+	add(c.start)
+	return out
+}
+
+// decideCandidates refuses a finished call whose command a rule forbids or
+// asks, across every candidate input: forbid or ask on any of them governs, so
+// the call is safe whichever input the client runs. Each distinct command is
+// decided once; the input shown for its refusal or on its card is the first
+// candidate that carried it. A single call can run several commands (a codex
+// exec script), so forbid is checked across every command first (forbid wins
+// over ask), then ask across every command: an ask call is refused with a
+// "waiting for a person" message, and each of its ask commands is collected for
+// the reply's one approval (registerApproval).
+func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate) {
+	type cmdInput struct {
+		cmd   string
+		input json.RawMessage
+	}
+	var cmds []cmdInput
+	seen := map[string]bool{}
+	for _, cand := range cands {
+		for _, c := range cand.cmds {
+			if seen[c] {
+				continue
 			}
+			seen[c] = true
+			cmds = append(cmds, cmdInput{cmd: c, input: cand.input})
 		}
 	}
-	cmds := commandsOf(b.vendor, item)
 	decs := make([]Decision, len(cmds))
 	for i, c := range cmds {
-		decs[i], _ = b.decideLine(c)
+		decs[i], _ = b.decideLine(c.cmd)
 	}
 	// Forbid wins over the whole call: any command refused refuses it, before
 	// any ask of the same call is recorded.
 	for i, c := range cmds {
 		if decs[i] == Refuse {
-			_, rule := b.decideLine(c)
-			b.refuse(key, callID, name, input, rule, refusalText(rule))
+			_, rule := b.decideLine(c.cmd)
+			b.refuse(key, callID, name, c.input, rule, refusalText(rule))
 			return
 		}
 	}
@@ -708,18 +856,22 @@ func (b *guardBody) decide(key, callID, name string, input json.RawMessage, item
 	// "always allow" then adds nothing for it.
 	var askCmds []string
 	firstRule := ""
+	var askInput json.RawMessage
 	for i, c := range cmds {
 		if decs[i] != Ask {
 			continue
 		}
-		askCmds = append(askCmds, c)
-		rules := append(b.matchedAsk(c), b.suggestRules(c)...)
+		if askInput == nil {
+			askInput = c.input
+		}
+		askCmds = append(askCmds, c.cmd)
+		rules := append(b.matchedAsk(c.cmd), b.suggestRules(c.cmd)...)
 		if len(rules) == 0 {
-			b.asked = append(b.asked, heldCall{key: key, callID: callID, name: name, command: c, rule: ""})
+			b.asked = append(b.asked, heldCall{key: key, callID: callID, name: name, command: c.cmd, rule: ""})
 			continue
 		}
 		for _, rule := range rules {
-			b.asked = append(b.asked, heldCall{key: key, callID: callID, name: name, command: c, rule: rule})
+			b.asked = append(b.asked, heldCall{key: key, callID: callID, name: name, command: c.cmd, rule: rule})
 			if firstRule == "" && rule != "" {
 				firstRule = rule
 			}
@@ -732,42 +884,44 @@ func (b *guardBody) decide(key, callID, name string, input json.RawMessage, item
 			// a refuse or a timeout refuses it (startHold, holdStep). Remember
 			// this call so the hold can refuse it then.
 			b.hold.begin() // holdNone -> holdPending (idempotent across Ask calls)
-			b.heldKeys = append(b.heldKeys, heldKey{key: key, callID: callID, name: name, input: input, rule: firstRule})
+			b.heldKeys = append(b.heldKeys, heldKey{key: key, callID: callID, name: name, input: askInput, rule: firstRule})
 		} else {
 			// Unstreamed, or no decider wired: refuse inline, as before H1.
-			b.refuse(key, callID, name, input, firstRule, askRefusal(strings.Join(askCmds, "; ")))
+			b.refuse(key, callID, name, askInput, firstRule, askRefusal(strings.Join(askCmds, "; ")))
 		}
 	}
 }
 
 // suggestRules proposes an allow entry for each part of line that is held only
-// because it is on no list (an unlisted final command): its program and, when
-// it has one, its subcommand. A wrapper (sudo, env), an allowed or asked part,
+// because it is on no list (an unlisted final command) or held only by a
+// wildcard ask entry: its program and, when it has one, its subcommand. A wrapper (sudo, env), an allowed or asked part,
 // and a part with no clean rule are skipped, so an "always allow" adds the
 // command that was actually held — not an earlier allowed part or the wrapper.
 //
 // A line the parser cannot read, at any depth (a sh -c script inside it too),
-// suggests nothing. eachCommand still decides it
-// by every run of words, so it is held, but those runs are not commands: a
-// stray quote turns code inside quotes into "import", "if isinstance" and the
-// like (codex-cli 0.171.0, 2026-11-23, a live turn). Its card has no rule, so
-// "always allow" adds nothing for it; "allow once" still runs it.
+// suggests nothing: it is decided as a command that is not known, so it is
+// held, and no words of it are a command a person chose. Cut into runs of
+// words, a stray quote turned code inside quotes into "import", "if
+// isinstance" and the like (codex-cli 0.171.0, 2026-11-23, a live turn). Its
+// card has no rule, so "always allow" adds nothing for it; "allow once"
+// still runs it. Nor does a command whose name, or a word an ask entry
+// compares, is known only at run time: no entry would allow it.
 func (b *guardBody) suggestRules(line string) []string {
 	if !parsedThrough(line) {
 		return nil
 	}
 	var out []string
-	eachCommand(line, 0, func(words []string, soft bool) bool {
-		if soft {
-			return true // a wrapper; its inner command governs
+	eachCommand(line, 0, func(c command, soft bool) bool {
+		if soft || c.probe || !c.nameExact() {
+			return true // a wrapper, whose inner command governs; a probe; or no name to allow
 		}
-		if _, ok := matchAny(b.rules.Allow, words); ok {
+		if _, ok := firstMatch(b.rules.Allow, c, exactMatch); ok {
 			return true
 		}
-		if _, ok := matchAny(b.rules.Ask, words); ok {
+		if _, ok := firstMatch(named(b.rules.Ask), c, couldMatch); ok {
 			return true // an ask entry, collected by matchedAsk
 		}
-		if r := suggestWords(words); r != "" && !containsRule(out, r) {
+		if r := suggestWords(c.texts()); r != "" && !containsRule(out, r) {
 			out = append(out, r)
 		}
 		return true
@@ -778,7 +932,7 @@ func (b *guardBody) suggestRules(line string) []string {
 // decideLine decides one command line. The turn's rules decide it; then, if it
 // would be held and it exactly matches a command allowed once for this turn, it
 // runs instead. Allow once softens a hold, never a refusal: a forbidden command
-// is refused even if it was allowed once, so the hard boundary always wins.
+// is refused even if it was allowed once, so a forbid always wins.
 func (b *guardBody) decideLine(line string) (Decision, string) {
 	dec, rule := classify(b.rules, line)
 	if dec == Ask {
@@ -792,17 +946,30 @@ func (b *guardBody) decideLine(line string) (Decision, string) {
 }
 
 // matchedAsk is every ask entry a simple command of line matches, in order,
-// without repeats: the entries an "always allow" moves from ask to allow.
+// without repeats: the entries an "always allow" moves from ask to allow. A
+// wildcard is never one of them: a command it holds gets an entry of its own
+// (suggestRules), and the wildcard stays in ask.
 func (b *guardBody) matchedAsk(line string) []string {
 	var out []string
-	eachCommand(line, 0, func(words []string, _ bool) bool {
-		for _, r := range b.rules.Ask {
-			if _, ok := matchAny([]string{r}, words); ok && !containsRule(out, r) {
+	eachCommand(line, 0, func(c command, _ bool) bool {
+		for _, r := range named(b.rules.Ask) {
+			if exactMatch(strings.Fields(r), c) && !containsRule(out, r) {
 				out = append(out, r)
 			}
 		}
 		return true
 	})
+	return out
+}
+
+// named is a rules list without its wildcards.
+func named(list []string) []string {
+	var out []string
+	for _, r := range list {
+		if !WildcardRule(r) {
+			out = append(out, r)
+		}
+	}
 	return out
 }
 

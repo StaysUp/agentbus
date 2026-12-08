@@ -10,13 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
-
-	"github.com/staysup/agentbus/credentials"
-	"github.com/staysup/agentbus/jobs"
 )
 
 func startService(t *testing.T, home string, upstreamURL string) *service {
@@ -33,32 +30,45 @@ func startService(t *testing.T, home string, upstreamURL string) *service {
 	return svc
 }
 
-// connectFake keeps a fake subscription token for each of harnesses in a
-// data folder, as the cockpit's Connect would: every turn of agentbus up
-// gets its credential from control since 0.5.1. Without harnesses: claude
-// and codex. The token is fake and lasts an hour; nothing renews it.
-func connectFake(t *testing.T, home string, harnesses ...string) {
+// fakeLoginEnv makes the fake agent (fake_integration_test.go) a tool
+// logged in on its machine: its status commands say yes (claude's auth
+// status, codex's login status), claude sends fakeSubscription from
+// CLAUDE_CODE_OAUTH_TOKEN as it reads a token there, and codex sends it as
+// it would the token of its auth.json. Since 0.6.11 every plan turn runs on
+// its tool's own login, on the machine that runs it.
+var fakeLoginEnv = []string{"ABTEST_FAKE_AUTH_EXIT=0", "ABTEST_FAKE_LOGIN_EXIT=0",
+	"CLAUDE_CODE_OAUTH_TOKEN=" + fakeSubscription, "ABTEST_FAKE_CODEX_LOGIN=" + fakeSubscription}
+
+// fakeLoginVars are fakeLoginEnv and a HOME of the test's own, for the
+// processes a test starts (xproc.agentEnv): with no t.Setenv, so a parallel
+// test can use them.
+func fakeLoginVars(t *testing.T) []string {
 	t.Helper()
-	if len(harnesses) == 0 {
-		harnesses = []string{"claude", "codex"}
-	}
-	subs := &credentials.Subscriptions{Dir: filepath.Join(home, subscriptionsDir)}
-	for _, h := range harnesses {
-		if err := subs.Put(h, fakeSubscription, time.Hour); err != nil {
-			t.Fatal(err)
-		}
+	return append(append([]string(nil), fakeLoginEnv...), "HOME="+t.TempDir())
+}
+
+// loginFake sets fakeLoginEnv in this test's environment, which every
+// runner and agent it starts inherits, and HOME to a new folder: a turn on
+// its tool's own login runs in the runner's real home, which in a test must
+// never be the person's. A parallel test adds fakeLoginEnv to its processes'
+// environments itself.
+func loginFake(t *testing.T) {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	for _, kv := range fakeLoginEnv {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
 	}
 }
 
-// codexRelayArgs is how codex is pointed at a turn's base URL (BASE) when
-// its credential comes from control: a provider of its own, whose key is
-// the placeholder (harness codex WireRelay).
-const codexRelayArgs = `-c model_provider=agentbus_chatgpt -c model_providers.agentbus_chatgpt.name="OpenAI" ` +
-	`-c model_providers.agentbus_chatgpt.base_url="BASE/backend-api/codex" -c model_providers.agentbus_chatgpt.env_key="AGENTBUS_CODEX_TOKEN" ` +
-	`-c model_providers.agentbus_chatgpt.wire_api="responses" -c model_providers.agentbus_chatgpt.supports_websockets=false`
+// codexOwnArgs is how codex is pointed at a turn's base URL (BASE) on its
+// own login: its built-in provider openai pinned, the gateway in
+// openai_base_url, and its own auth.json (harness codex Wire).
+const codexOwnArgs = `-c model_provider="openai" -c openai_base_url="BASE/backend-api/codex"`
 
-// fakeSubscription is connectFake's token.
-const fakeSubscription = "fake-subscription-token-for-tests"
+// fakeSubscription is the fake tool's own login token (fakeLoginEnv). It has
+// digits and capitals, as a real token does.
+const fakeSubscription = "FAKE-subscription-token-0123456789"
 
 func readToken(t *testing.T, home string) string {
 	t.Helper()
@@ -82,7 +92,6 @@ func rawGet(t *testing.T, addr, path, auth string) int {
 		req += "Authorization: " + auth + "\r\n"
 	}
 	fmt.Fprint(c, req+"\r\n")
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		t.Fatalf("%s: %v", path, err)
@@ -184,6 +193,24 @@ func TestDataFolder(t *testing.T) {
 	for _, c := range cases {
 		if got, _ := dataFolder(env(c.env)); got != c.want {
 			t.Errorf("%v: %q, want %q", c.env, got, c.want)
+		}
+	}
+}
+
+// A relative AGENTBUS_HOME is refused, saying what to set. Taken as given,
+// "~/agentbus" (a shell leaves ~ as it is inside quotes) was a folder named
+// ~ under the folder agentbus started in, while up said "Data folder:
+// ~/agentbus", and isolation.holds, which cannot compare a relative path,
+// passed a copied folder that held it.
+func TestDataFolderRelativeRefused(t *testing.T) {
+	for _, h := range []string{"~/agentbus", "~", "agentbus", "./agentbus", "../agentbus"} {
+		got, err := dataFolder(func(k string) string {
+			return map[string]string{"AGENTBUS_HOME": h, "HOME": "/h"}[k]
+		})
+		want := "AGENTBUS_HOME must be an absolute path, and " + strconv.Quote(h) +
+			` is not (a shell expands ~ only outside quotes): set it to the absolute path of the folder you used before, or for a new install one such as "$HOME/agentbus"`
+		if got != "" || err == nil || err.Error() != want {
+			t.Errorf("AGENTBUS_HOME=%s: %q, %v; want the refusal %q", h, got, err, want)
 		}
 	}
 }
@@ -300,23 +327,27 @@ func TestTurnsTokenMadeAndScoped(t *testing.T) {
 	}
 }
 
-// -max-runs was retired in 0.6.7: a command that still sets it starts, and is
-// told where the limit is now. A runner's -capacity stays, as its machine's
-// own ceiling; without it the settings decide.
+// -max-runs was retired in 0.6.7 and -capacity in 0.6.11: a command that
+// still sets either starts, and is told where the limit is now: each
+// machine's turns at once, on its row on control. "-capacity 4" starts the
+// runner and changes nothing.
 func TestMaxRunsFlag(t *testing.T) {
 	var b bytes.Buffer
-	c, ok := parse([]string{"up", "-max-runs", "4"}, t.TempDir(), &b)
-	if !ok || !strings.Contains(b.String(), "-max-runs was retired in 0.6.7") || !strings.Contains(b.String(), "max_delegated_at_once") {
+	if _, ok := parse([]string{"up", "-max-runs", "4"}, t.TempDir(), &b); !ok || !strings.Contains(b.String(), "-max-runs was retired in 0.6.7") ||
+		!strings.Contains(b.String(), "turns-at-once") || strings.Contains(b.String(), "max_delegated_at_once") {
 		t.Fatalf("up -max-runs 4: ok %v, %q", ok, b.String())
-	}
-	if c.capacity != 0 {
-		t.Fatalf("-max-runs set a capacity: %d", c.capacity)
 	}
 	b.Reset()
 	if _, ok := parse([]string{"up"}, t.TempDir(), &b); !ok || b.Len() != 0 {
 		t.Fatalf("up: ok %v, %q", ok, b.String())
 	}
-	if runnerCapacity(0) != jobs.MaxCapacity || runnerCapacity(3) != 3 {
-		t.Fatalf("runner capacity: %d %d", runnerCapacity(0), runnerCapacity(3))
+	b.Reset()
+	if _, ok := parse([]string{"runner", "-server", "http://127.0.0.1:1", "-capacity", "4"}, t.TempDir(), &b); !ok ||
+		!strings.Contains(b.String(), "-capacity was retired in 0.6.11 and is ignored") {
+		t.Fatalf("runner -capacity 4: ok %v, %q", ok, b.String())
+	}
+	b.Reset()
+	if _, ok := parse([]string{"runner", "-server", "http://127.0.0.1:1"}, t.TempDir(), &b); !ok || b.Len() != 0 {
+		t.Fatalf("runner: ok %v, %q", ok, b.String())
 	}
 }

@@ -30,21 +30,19 @@ func TestModeFlags(t *testing.T) {
 		{[]string{"runner", "-server", "ftp://x"}, "-server must be the server's URL"},
 		{[]string{"runner", "-server", "http://127.0.0.1:1", "-gateway", "other"}, "-gateway server is the only value"},
 		{[]string{"runner", "-server", "http://127.0.0.1:1", "-gateway", "local"}, "-gateway local was removed in 0.5.10"},
-		{[]string{"runner", "-server", "http://127.0.0.1:1", "-capacity", "65"}, "-capacity must be 1 to 64"},
 		{[]string{"runner", "-server", "http://127.0.0.1:1", "-max-runs", "2"}, "not defined: -max-runs"},
 		{[]string{"server", "-max-runs", "2"}, "not defined: -max-runs"},
-		{[]string{"runner", "-server", "http://127.0.0.1:1", "-capacity", "-1"}, "-capacity must be 1 to 64"},
 	} {
 		var b bytes.Buffer
 		if code := run(c.args, env, &b, &b); code != 2 || !strings.Contains(b.String(), c.want) {
 			t.Errorf("%v: exit %d, %q; want 2 and %q", c.args, code, b.String(), c.want)
 		}
 	}
-	// A runner never signed in says to run agentbus login, and starts
+	// A runner that never joined says to run agentbus join, and starts
 	// nothing. -enroll-token-file, the old way to join, is refused by name.
 	var b bytes.Buffer
 	if code := run([]string{"runner", "-server", "http://127.0.0.1:1"}, env, &b, &b); code != 1 ||
-		!strings.Contains(b.String(), "run agentbus login") {
+		!strings.Contains(b.String(), "run agentbus join") {
 		t.Errorf("not signed in: exit %d, %q", code, b.String())
 	}
 	b.Reset()
@@ -54,7 +52,7 @@ func TestModeFlags(t *testing.T) {
 		t.Errorf("-enroll-token-file: exit %d, %q", code, b.String())
 	}
 	b.Reset()
-	if code := run([]string{"runner", "-server", "http://127.0.0.1:1"}, env, &b, &b); code != 1 || !strings.Contains(b.String(), "run agentbus login") {
+	if code := run([]string{"runner", "-server", "http://127.0.0.1:1"}, env, &b, &b); code != 1 || !strings.Contains(b.String(), "run agentbus join") {
 		t.Errorf("an enroll_token in the data folder was used: exit %d, %q", code, b.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, "events.db")); err == nil {
@@ -62,16 +60,15 @@ func TestModeFlags(t *testing.T) {
 	}
 }
 
-// The usage text lists the commands a person runs, then agentbus api in a
-// group of its own, and no agentbus connect.
+// The usage text lists the commands a person runs, and nothing for agents:
+// no agentbus api (retired in 0.6.12) and no agentbus connect.
 func TestUsageGroups(t *testing.T) {
 	var b bytes.Buffer
 	if code := run(nil, os.Getenv, &b, &b); code != 2 || b.String() != usage+"\n" {
 		t.Fatalf("exit %d, %q", code, b.String())
 	}
-	main, agents, ok := strings.Cut(usage, "\n\nFor agents and scripts:\n")
-	if !ok || strings.Contains(main, "agentbus api") || !strings.Contains(agents, "agentbus api METHOD PATH [BODY]") {
-		t.Fatalf("groups: %q", usage)
+	if strings.Contains(usage, "agentbus api") || strings.Contains(usage, "For agents") {
+		t.Fatalf("usage names agentbus api: %q", usage)
 	}
 	if strings.Contains(usage, "connect") {
 		t.Fatalf("usage names connect: %q", usage)
@@ -91,7 +88,7 @@ func TestConnectRemoved(t *testing.T) {
 	for _, args := range [][]string{{"connect"}, {"connect", "claude"}, {"connect", "codex", "-x"}} {
 		var out, errb bytes.Buffer
 		if code := run(args, env, &out, &errb); code != 2 || out.Len() != 0 ||
-			errb.String() != "agentbus connect was removed in 0.5: connect a subscription in the cockpit (Agents, the agent's Connect step).\n" {
+			errb.String() != "agentbus connect was removed in 0.5: log in to the tool on the machine that runs it (claude auth login, codex login, or run agy), or give the agent a key in Settings (Keys).\n" {
 			t.Errorf("%v: exit %d, %q %q", args, code, out.String(), errb.String())
 		}
 	}
@@ -100,45 +97,40 @@ func TestConnectRemoved(t *testing.T) {
 	}
 }
 
-// The -gateway local refusal points to how a sign-in is connected today: the
-// cockpit's Connect step, the same phrasing connectRemoved uses, and not the
-// removed "agentbus connect".
-func TestGatewayLocalRemovedNamesConnect(t *testing.T) {
-	const connectStep = "the cockpit (Agents, the agent's Connect step)"
+// The -gateway local refusal and agentbus connect say how a plan turn gets
+// its login since 0.6.11, in the same words, and neither names the removed
+// Connect step or agentbus connect as a way to do it.
+func TestRemovedCommandsSayLogIn(t *testing.T) {
+	for name, msg := range map[string]string{"gatewayLocalRemoved": gatewayLocalRemoved, "connectRemoved": connectRemoved} {
+		if !strings.Contains(msg, logIn) || strings.Contains(msg, "Connect step") {
+			t.Errorf("%s: %q", name, msg)
+		}
+	}
 	if strings.Contains(gatewayLocalRemoved, "agentbus connect") {
 		t.Errorf("gatewayLocalRemoved still names the removed agentbus connect: %q", gatewayLocalRemoved)
 	}
-	if !strings.Contains(gatewayLocalRemoved, connectStep) {
-		t.Errorf("gatewayLocalRemoved does not name the cockpit Connect step: %q", gatewayLocalRemoved)
-	}
-	// connectRemoved is the vetted connect guidance (TestConnectRemoved locks
-	// its exact text), and the connect route exists (api.TestConnectRouteExists);
-	// the refusal shares connectRemoved's wording so the two cannot drift.
-	if !strings.Contains(connectRemoved, connectStep) {
-		t.Errorf("connectRemoved no longer uses %q; update gatewayLocalRemoved to match", connectStep)
-	}
 }
 
-// agentbus api works from the top-level command as before: the call goes to
-// AGENTBUS_URL with the turn's token, and a bad line prints its own usage.
-func TestAPICommandUnchanged(t *testing.T) {
-	var got string
+// agentbus api is retired (0.6.12): an agent calls the API through its
+// call_api tool. One line saying so, exit 2, and no call goes anywhere, with
+// or without the variables a turn had before.
+func TestAPICommandRetired(t *testing.T) {
+	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got = r.Method + " " + r.URL.RequestURI() + " " + r.Header.Get("Authorization")
+		called = true
 		io.WriteString(w, `{"ok":true}`)
 	}))
 	defer srv.Close()
 	env := func(k string) string {
 		return map[string]string{"AGENTBUS_URL": srv.URL, "AGENTBUS_TOKEN": "abt_test"}[k]
 	}
-	var out, errb bytes.Buffer
-	if code := run([]string{"api", "GET", "/api/v0/turns"}, env, &out, &errb); code != 0 ||
-		got != "GET /api/v0/turns Bearer abt_test" || !strings.Contains(out.String(), `"ok":true`) {
-		t.Fatalf("exit %d, %q, %q %q", code, got, out.String(), errb.String())
+	for _, args := range [][]string{{"api", "GET", "/api/v0/turns"}, {"api"}} {
+		var out, errb bytes.Buffer
+		if code := run(args, env, &out, &errb); code != 2 || out.Len() != 0 || errb.String() != apiRetired+"\n" || called {
+			t.Fatalf("%v: exit %d, %q %q, called %v", args, code, out.String(), errb.String(), called)
+		}
 	}
-	out.Reset()
-	errb.Reset()
-	if code := run([]string{"api", "GET"}, env, &out, &errb); code != 2 || errb.String() != apiUsage+"\n" {
-		t.Fatalf("exit %d, %q", code, errb.String())
+	if !strings.Contains(apiRetired, "call_api") {
+		t.Errorf("the retirement does not name call_api: %q", apiRetired)
 	}
 }

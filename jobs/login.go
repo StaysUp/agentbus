@@ -25,6 +25,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 )
 
 // LoginPoll is how often a machine asks how its sign-in stands.
@@ -98,8 +99,8 @@ func checkName(name string) bool {
 func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 	// No token is read: a machine signing in has none yet.
 	var b EnrollRequest
-	if !decode(r, &b) {
-		fail(w, http.StatusBadRequest, "the body must be one JSON object with name, capacity, protocol and optionally labels")
+	if _, ok := decodeRunner(r, &b); !ok {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with name, protocol and optionally labels")
 		return
 	}
 	if msg := s.checkEnroll(b); msg != "" {
@@ -112,7 +113,7 @@ func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 	}
 	rt := newRunnerToken()
 	code := newCode()
-	l, err := s.cfg.Queue.StartLogin(queue.DefaultTeam, b.Name, b.Labels, b.Capacity, queue.HashToken(rt), code, b.Capabilities)
+	l, err := s.cfg.Queue.StartLogin(queue.DefaultTeam, b.Name, b.Labels, queue.HashToken(rt), code, b.Capabilities)
 	if errors.Is(err, queue.ErrTooManyLogins) {
 		fail(w, http.StatusTooManyRequests, "too many machines are waiting for approval: approve or refuse them on the Runners page, or wait 15 minutes")
 		return
@@ -121,6 +122,10 @@ func (s *Server) loginStart(w http.ResponseWriter, r *http.Request) {
 		s.internal(w)
 		return
 	}
+	// A known value of control's from now on (redact.Known). Not pinned: a
+	// sign-in needs no token, and one never approved expires. Once it is
+	// approved, its runner's token is pinned (knownToken).
+	redact.Known.Remember(rt)
 	if s.Logf != nil {
 		s.Logf("runner.login id=%s name=%q", l.ID, l.Name)
 	}
@@ -142,9 +147,12 @@ func (s *Server) loginState(w http.ResponseWriter, r *http.Request) {
 		s.internal(w)
 		return
 	}
+	// A sign-in control accepts is a known value again after a restart:
+	// remembered, not pinned, as when it started (startLogin).
+	redact.Known.Remember(tok)
 	out := LoginState{State: l.State}
 	if l.State == queue.LoginApproved {
-		rn, err := s.cfg.Queue.RunnerByToken(queue.HashToken(tok))
+		rn, err := s.runnerByToken(tok)
 		switch {
 		case errors.Is(err, queue.ErrNotFound):
 			out.State = "removed"

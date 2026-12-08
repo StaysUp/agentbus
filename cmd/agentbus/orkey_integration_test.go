@@ -15,7 +15,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
@@ -24,7 +23,7 @@ import (
 func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	const settingsKey = "sk-or-v1-fake-settings-key-0000111122223333"
 	ns := startNoSecrets(t)
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-k"}`+"\n")
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-k"}`+"\n")
 	var replies []string
 	keep := func(s string) { replies = append(replies, s) }
 
@@ -123,7 +122,7 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 	}
 	j4 := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
 	if jj := waitJob(t, ns.server, ns.tok, j4.ID); jj.State != queue.Failed || !strings.Contains(string(jj.Result),
-		`"refused":"set your OpenRouter key in Settings, or set AB_TEST_UNSET_KEY where control runs and restart agentbus"`) {
+		`"refused":"set your OpenRouter key in Settings (Keys), or set AB_TEST_UNSET_KEY where control runs and restart agentbus"`) {
 		t.Fatalf("with no key: job %s %s", jj.State, jj.Result)
 	}
 	if len(ns.or.seen()) != 3 {
@@ -144,7 +143,9 @@ func TestRunnerUsesKeySetInSettings(t *testing.T) {
 			}
 		}
 	}
-	time.Sleep(100 * time.Millisecond) // the logs' last lines
+	// The logs' last lines are written once the services have stopped.
+	ns.runner.stop()
+	ns.server.stop()
 	for _, home := range []string{ns.runnerHome, filepath.Dir(ns.report)} {
 		filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {

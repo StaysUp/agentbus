@@ -18,20 +18,43 @@ func (codex) Info() Info {
 		Name:    "codex",
 		Label:   "Codex",
 		Product: "the Codex CLI",
+		// https://github.com/openai/codex README, install section; read
+		// 2026-12-01. brew install --cask codex is its other line.
+		Install: "npm install -g @openai/codex",
 		// Answers with network access denied (codex-cli 0.164.0,
 		// 2026-11-05, run under a sandbox profile that denies the network).
 		StatusArgs: []string{"login", "status"},
-		OwnSandbox: true,
-		// Known limit: an openai_base_url in codex's own config.toml is not
-		// visible here. The run's -c replaces it, so that endpoint is
-		// bypassed.
+		// codex-cli 0.164.0 (codex login --help, 2026-12-03). It keeps the
+		// login in $CODEX_HOME/auth.json by default, never the Keychain
+		// unless the person set cli_auth_credentials_store (slice 3,
+		// 2026-12-02), and renews it itself while in use.
+		LoginCommand: "codex login",
+		OwnSandbox:   true,
+		// Off on every turn, in every mode (Args): its own subagents (his
+		// call, 2026-12-02: AgentBus is how agents ask agents), and the
+		// person's ChatGPT apps and plugins.
+		AlwaysOff: []Off{
+			{Name: "subagents", Kept: true, Note: "Codex's own subagents are off, in every mode."},
+			{Name: "ChatGPT apps and plugins", Kept: true, Note: "Codex's ChatGPT apps and plugins are off, in every mode."},
+		},
+		// codex-cli 0.164.0 reads no OPENAI_BASE_URL: with only it set at a
+		// local listener, codex called api.openai.com, and with -c
+		// openai_base_url too every call went to the -c one (2026-12-01).
+		// Older codex read the variable. An openai_base_url in codex's own
+		// config.toml is replaced by the run's -c.
 		OwnEndpointEnv: "OPENAI_BASE_URL",
 		// No model of our own to offer: which ones a ChatGPT sign-in may
 		// use is the account's (gpt-5.5 was refused on one, 2026-11-12). A
 		// new agent names none, so codex picks its own, and a typed name is
 		// tried as it is: a refusal shows the vendor's own words.
-		Access: standardAccess("ChatGPT sign-in", []string{}, "OpenAI API key"),
-		Replay: FormatOpenAI,
+		// exec --json ends a failed turn with turn.failed, why in
+		// error.message, after an error line of each try; its stderr holds
+		// only "Reading additional input from stdin..." (codex-cli 0.164.0,
+		// 2026-12-07, a 401 from its endpoint). A resumed turn prints the
+		// same lines (exec resume --json).
+		ErrorEnd: &ErrorEnd{When: map[string]any{"type": "turn.failed"}, Text: "error.message"},
+		Access:   standardAccess("Codex's own login", []string{}, "OpenAI API key"),
+		Replay:   FormatOpenAI,
 		// codex on OpenRouter sends its input items without the content
 		// kinds codex puts on them for chatgpt.com, which is how the codex
 		// format finds the prompt and the context (codex-cli 0.167.0,
@@ -40,6 +63,29 @@ func (codex) Info() Info {
 		// codex keeps its config.toml, sign-in, sessions and memories
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
+		// What codex writes in the real home on a turn, measured with every
+		// other home write refused (2026-12-07, codex-cli 0.164.0, srt
+		// 0.0.83, macOS 13): without its databases it does not start. Each
+		// database's number is its schema's, so a pattern; .tmp* are the
+		// files it renames into place beside them. Left refused, and it
+		// works without: tmp (its arg0 aliases, put on the PATH of its later
+		// shells), config.toml, AGENTS.md, rules, auth.json.
+		// All in CODEX_HOME. Refused on purpose, seen in a live check of
+		// 0.164.0 in Copy (2026-12-07): queue_*.sqlite*, the thread queue,
+		// which a codex outside the wall reads and starts turns from;
+		// sessions, the rollouts a later resume outside the wall trusts
+		// (session_meta.base_instructions); shell_snapshots, shell code its
+		// later shells source; tmp, arg0 aliases put on PATH; memories_*,
+		// the memories a codex outside the wall puts in its later prompts;
+		// goals_*, the thread goals it puts in continuation prompts; state_*,
+		// whose threads.rollout_path picks the history a later resume reads
+		// (found in review 2026-12-07, t_3bf32ff75429c2f0). Allowing queue
+		// and sessions let a walled turn give a codex outside the wall
+		// instructions (t_09c6b42ad3d72648). codex 0.164.0 finished turns in
+		// Direct, Copy and Sandbox with all of these refused (live check
+		// t_3528ceba0e936fdf, 2026-12-07).
+		State: []StateDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"logs_*.sqlite*",
+			"thread-writer-locks", ".tmp*", "installation_id"}}},
 		// codex keeps the models its ChatGPT sign-in may use in
 		// $CODEX_HOME/models_cache.json, as {"models":[{"slug", "visibility",
 		// ...}]}, and hides those whose visibility is "hide" (the cache codex-cli
@@ -48,27 +94,23 @@ func (codex) Info() Info {
 		// listed models are read; nothing else of the file or the folder.
 		ModelsCache: "models_cache.json", ReadModelsCache: codexModels,
 		ToolServer: true,
-		// codex login --device-auth prints a link and a one-time code
-		// (XXXX-XXXXX), needs no terminal and reads no input, and keeps the
-		// ChatGPT sign-in in $CODEX_HOME/auth.json: tokens.access_token (a
-		// JWT that expires), tokens.refresh_token and tokens.account_id
-		// (codex-cli 0.164.0, 2026-11-10, run with an empty CODEX_HOME; the
-		// file's shape from codex-rs/login/src/auth/storage.rs and
-		// token_data.rs). The file store is named: never the Keychain.
-		// Renewal and the account header are codex's own
-		// (codex-rs/login/src/auth/manager.rs, oauth/client.rs and
-		// model-provider/src/bearer_auth_provider.rs, same version). The
-		// client id is the public id of codex's own CLI, not a secret.
-		Login: &Login{Args: []string{"login", "--device-auth", "-c", `cli_auth_credentials_store="file"`},
-			Code: `^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$`,
-			Home: "CODEX_HOME", File: "auth.json",
-			TokenKey: "tokens.access_token", RefreshKey: "tokens.refresh_token", AccountKey: "tokens.account_id",
-			RenewURL: "https://auth.openai.com/oauth/token", ClientID: "app_EMoamEEZ73f0CkXaXp7hrann",
-			AccountHeader: "ChatGPT-Account-ID"},
 		// OpenAI's API takes a key as "Authorization: Bearer"
 		// (platform.openai.com/docs/api-reference/authentication, read
 		// 2026-11-13).
 		APIKey: &APIKey{Name: "openai", Label: "OpenAI API key", URL: "https://api.openai.com", Format: FormatOpenAI},
+		// Plan usage in reply headers: x-codex-primary-used-percent
+		// (0..100), -window-minutes and -reset-at (Unix seconds), and the
+		// same for secondary, from codex-rs/codex-api/src/rate_limits.rs at
+		// 048431dcbecc510f1879c9421a97220016ecac44, and seen on codex-cli
+		// 0.164.0's own login (2026-12-02, research/2026-12-02-slice3-own-
+		// login-live-checks.md). `codex login status` names no account, so
+		// readings are keyed by machine.
+		Plan: &Plan{Windows: []PlanWindow{
+			{Name: "primary", Used: "X-Codex-Primary-Used-Percent", Reset: "X-Codex-Primary-Reset-At",
+				MinutesHeader: "X-Codex-Primary-Window-Minutes", Scale: 1},
+			{Name: "secondary", Used: "X-Codex-Secondary-Used-Percent", Reset: "X-Codex-Secondary-Reset-At",
+				MinutesHeader: "X-Codex-Secondary-Window-Minutes", Scale: 1},
+		}},
 	}
 }
 
@@ -86,8 +128,14 @@ func (codex) Info() Info {
 // refuses to resume one ("model provider agentbus ... is no longer
 // configured"). Keeping the person's sessions usable is worth more than the
 // line. Revisit if codex gains a per-run switch.
+//
+// On its own login codex runs in the real home, where the person's
+// config.toml may select another model_provider, whose endpoint
+// openai_base_url does not move. The turn pins codex's built-in provider
+// openai (a reserved id, codex config reference, read 2026-11-08), so every
+// call goes through the gateway (review of 0.6.11 slice 5, 2026-12-03).
 func (codex) Wire(baseURL string) (env, args []string) {
-	return nil, []string{"-c", `openai_base_url="` + baseURL + `/backend-api/codex"`}
+	return nil, []string{"-c", `model_provider="openai"`, "-c", `openai_base_url="` + baseURL + `/backend-api/codex"`}
 }
 
 // openRouterProvider is the id codex files the turn's provider under. The ids
@@ -108,51 +156,6 @@ func (codex) WireOpenRouter(w OpenRouterWire) (env, args []string) {
 		"-c", p + `wire_api="responses"`,
 		"-c", p + "supports_websockets=false",
 	}
-}
-
-// relayProvider is the id codex files a relayed turn's provider under.
-const relayProvider = "agentbus_chatgpt"
-
-// WireRelay: a provider of its own for this run, at the service's
-// /backend-api/codex, reading the placeholder from AGENTBUS_CODEX_TOKEN as an
-// API key: codex sends it as the bearer, and control's relay swaps in the
-// ChatGPT sign-in and its account. Named "OpenAI", as codex's own provider
-// is: codex then sends the request it sends chatgpt.com, with the content
-// kinds own replay reads, which it leaves out for a provider of another name
-// (codex-cli 0.164.0, 2026-11-10, measured against a local listener: the
-// same body keys and item keys as the ChatGPT capture in
-// adapter/openai/testdata, but access_programs, and no ChatGPT-Account-ID
-// header, which the relay adds). supports_websockets=false: codex posts at
-// once. A runner's sessions are its own, so codex filing them under this
-// provider hides nothing from the person.
-func (codex) WireRelay(baseURL, placeholder string) (env, args []string) {
-	p := "model_providers." + relayProvider + "."
-	return []string{codexRelayEnv + "=" + placeholder}, []string{
-		"-c", "model_provider=" + relayProvider,
-		"-c", p + `name="OpenAI"`,
-		"-c", p + `base_url="` + baseURL + `/backend-api/codex"`,
-		"-c", p + `env_key="` + codexRelayEnv + `"`,
-		"-c", p + `wire_api="responses"`,
-		"-c", p + "supports_websockets=false",
-	}
-}
-
-// WireModels: as WireRelay, with the provider's model_catalog_url at the
-// relay's list of models, and app-server. Without model_catalog_url codex
-// on a provider of its own with a key (env_key) lists only the models built
-// into it and asks nobody (codex-rs models-manager/src/manager.rs,
-// api_key_discovery_disabled, at rust-v0.164.0); with it, model/list asks
-// GET <model_catalog_url>?client_version=<its version> with the bearer and
-// lists what that answers, without the built-in ones (measured, codex-cli
-// 0.164.0, 2026-11-14, against a local listener). The sign-in store is
-// the file: codex then looks for no sign-in in the system's keychain, and
-// the clean home holds none.
-func (c codex) WireModels(base, placeholder string) (env, args []string) {
-	env, args = c.WireRelay(base, placeholder)
-	return env, append(args,
-		"-c", "model_providers."+relayProvider+`.model_catalog_url="`+base+`/backend-api/codex/models"`,
-		"-c", `cli_auth_credentials_store="file"`,
-		"app-server")
 }
 
 // codexModels are the slugs of the models codex's models_cache.json lists
@@ -185,7 +188,8 @@ const codexAPIEnv = "AGENTBUS_OPENAI_TOKEN"
 // WireAPI: a provider of its own for this run, at the service's path for
 // OpenAI's API, reading the placeholder from codexAPIEnv as its key, which
 // codex sends as the bearer; control's relay swaps the key set in Settings
-// in. Named "OpenAI" and on the Responses API, as WireRelay's provider is.
+// in. Named "OpenAI", as codex's own provider is: codex then sends the
+// request it sends chatgpt.com (codex-cli 0.164.0, 2026-11-10).
 func (codex) WireAPI(w APIWire) (env, args []string) {
 	p := "model_providers." + apiProvider + "."
 	return []string{codexAPIEnv + "=" + w.Placeholder}, []string{
@@ -202,16 +206,19 @@ func (codex) WireAPI(w APIWire) (env, args []string) {
 // gateway's guard, so nothing here refuses a turn before it starts. Read-only
 // turns retired in 0.6 (B12); a review runs like any turn, with the person's
 // own MCP servers loaded, not turned off.
-// ShellWall: codex runs every command in its own sandbox, read-only or
-// workspace-write, in a copy and in a direct folder alike (codex-cli 0.167.0,
-// 2026-11-27: Args always names --sandbox, since Turn.Walled retired in 0.6.4).
-func (codex) ShellWall(Turn) string {
-	return "codex runs your commands in its own sandbox (read-only or workspace-write)"
-}
-
 func (codex) Refuse(t Turn) string {
+	// Codex keeps edits forbidden only with its own read-only sandbox, which
+	// cannot start inside AgentBus's wall (Args). A walled turn that may not
+	// edit (a Sandbox turn whose rules forbid tool:edit) is refused rather
+	// than run with edits it may not make.
+	if t.InWall && len(t.Writes.Edit) == 0 {
+		return codexWalledNoEdit
+	}
 	return ""
 }
+
+// codexWalledNoEdit is why a walled codex turn that may not edit is refused.
+const codexWalledNoEdit = "codex cannot keep edits forbidden inside AgentBus's wall: its own read-only sandbox cannot start there; allow tool:edit in Sandbox, or use claude, opencode or agy"
 
 // OwnServers are the names of the mcp_servers of codex's own config.toml in
 // the home the turn runs in: $CODEX_HOME/config.toml, which a session's home
@@ -246,9 +253,6 @@ func (codex) OwnServers(env []string) []string {
 	slices.Sort(names)
 	return names
 }
-
-// codexRelayEnv holds a relayed turn's placeholder.
-const codexRelayEnv = "AGENTBUS_CODEX_TOKEN"
 
 // Edit: codex's sandbox takes its folder as it is, so any name works; what it
 // cannot do is keep a protected file inside it read-only. A folder holding a
@@ -300,10 +304,12 @@ func (codex) Args(t Turn) []string {
 	// in, runs read-only (Edit).
 	write := len(t.Writes.Edit) > 0
 	switch {
-	case t.Walled:
-		// Inside the runner's sandbox codex's own cannot be built: every
-		// command would exit 71 (codex-cli 0.164.0, 2026-11-11). The wall
-		// is the boundary, and keeps the folder read only when !write.
+	case t.InWall:
+		// Inside AgentBus's wall (a Copy or Sandbox turn) codex's own sandbox
+		// cannot be built: every command would exit 71 (codex-cli 0.164.0,
+		// 2026-11-11). The wall is the boundary (codex-cli 0.167.0,
+		// 2026-11-28: re-check live). Codex's only edit check is that
+		// sandbox, so a walled turn that may not edit is refused (Refuse).
 		a = append(a, "--sandbox", "danger-full-access")
 	default:
 		a = append(a, "--sandbox", codexSandbox(!write))
@@ -315,16 +321,17 @@ func (codex) Args(t Turn) []string {
 		a = append(a, "-c", "developer_instructions="+tomlString(t.Hint))
 	}
 	// The tool server, for this run only: a Streamable HTTP server whose
-	// bearer codex reads from AGENTBUS_TOKEN itself, so the token is in no
-	// argument (codex-cli 0.164.0, 2026-11-11, checked live).
+	// bearer codex reads from its own environment (ToolsKeyEnv), so the key
+	// is in no argument (bearer_token_env_var, codex-cli 0.164.0,
+	// 2026-11-11, checked live).
 	if t.Tools != "" {
-		p := "mcp_servers." + ToolServer + "."
-		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+`bearer_token_env_var="AGENTBUS_TOKEN"`)
+		p := "mcp_servers." + t.ToolsName + "."
+		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv))
 	}
 	// A turn that may write may also reach the network, as Claude Code
 	// can under typical settings: the person's decision, 2026-11-06. Per
 	// turn, on the command line; ~/.codex/config.toml is never edited.
-	if write && !t.Walled {
+	if write && !t.InWall {
 		a = append(a, codexNetwork()...)
 	}
 	// permissions.toml gives codex no flags. read_folders: codex's
@@ -333,11 +340,16 @@ func (codex) Args(t Turn) []string {
 	// read_folders never means (codex-cli 0.164.0, 2026-11-07, checked
 	// with codex sandbox). allow: codex has no per-command flag. forbid
 	// reaches codex through the gateway's guard (gateway/guard.go).
-	// subagents = false: both of codex's multi-agent features off for this
+	// Its own subagents are off on every turn, in every mode
+	// (Info.AlwaysOff): both of codex's multi-agent features off for this
 	// run. multi_agent is on by default, multi_agent_v2 off, and either
 	// lets a turn spawn agents (codex-cli 0.167.0, 2026-11-09, `codex
 	// features list`). Before resume, it reaches the resumed turn as
-	// --sandbox does.
+	// --sandbox does. agents.enabled=false too: with it on (the default) a
+	// model may still be given its multi-agent tools with both features
+	// off. OpenClaw's bounded Codex turns set all three (_references/openclaw
+	// bounded-turn.ts, 8d1e59c, 2026-11-22); codex-cli 0.164.0 takes it
+	// (2026-12-03, codex -c agents.enabled=false features list).
 	// The person's own ChatGPT apps and plugins are off on every turn: a
 	// signed-in turn, read-only too, got 54 app tools (mcp__codex_apps),
 	// remote writes among them, and ~22k more input tokens (codex-cli
@@ -347,10 +359,7 @@ func (codex) Args(t Turn) []string {
 	// Read-only turns retired in 0.6 (B12): a review loads the person's own
 	// MCP servers like any turn, as codex does, rather than turning each off
 	// for the run.
-	// Temporary glue: mapping tool:subagent to codex features multi_agent and multi_agent_v2.
-	if t.NoSubagents {
-		a = append(a, "--disable", "multi_agent", "--disable", "multi_agent_v2")
-	}
+	a = append(a, "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2")
 	if t.ResumeID != "" {
 		a = append(a, "resume", "--json")
 	}
@@ -384,42 +393,6 @@ func (codex) OwnInstructions(env []string, folder string) string {
 
 func codexOwnInstructions(env []string, folder string) bool {
 	return slices.ContainsFunc(codexConfigs(env, folder), func(f string) bool { return topLevelKey(f, "developer_instructions") })
-}
-
-// OwnTools says the person defined a codex MCP server named as the tool
-// server (harness.ToolServer) in a config.toml codex reads, so the turn gets
-// no tool server and its instructions name agentbus-api: their entry wins.
-// A -c override cannot take theirs away. codex merges -c into their table
-// field by field, even given a whole table: a stdio entry with a url then
-// stops codex from loading its config ("url is not supported for stdio"),
-// and enabled = false keeps the server off (codex-cli 0.164.0, 2026-11-11,
-// codex mcp list with a scratch CODEX_HOME; found in review). The file is
-// only read.
-func (codex) OwnTools(env []string, folder string) string {
-	for _, f := range codexConfigs(env, folder) {
-		if codexDefinesServer(f, ToolServer) {
-			return "codex_mcp_server_set"
-		}
-	}
-	return ""
-}
-
-// codexDefinesServer says the TOML file defines mcp_servers.<name>. A
-// missing file defines nothing; one that does not parse is taken to define
-// it, so the person's file is never overridden on a guess.
-func codexDefinesServer(path, name string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var v struct {
-		MCPServers map[string]any `toml:"mcp_servers"`
-	}
-	if _, err := toml.Decode(string(b), &v); err != nil {
-		return true
-	}
-	_, ok := v.MCPServers[name]
-	return ok
 }
 
 // codexConfigs are the config.toml files codex reads for a turn in folder,
@@ -496,8 +469,8 @@ func tomlString(s string) string {
 // codexSandbox is the value of codex's --sandbox for a turn: read-only when
 // read_only is true, else workspace-write, which lets codex write in the
 // turn's folder (and its temporary folders) and nowhere else (codex-cli
-// 0.164.0, `codex exec --help`). danger-full-access is used only inside the
-// runner's sandbox (Turn.Walled).
+// 0.164.0, `codex exec --help`). danger-full-access is used only inside
+// AgentBus's wall (Turn.InWall).
 func codexSandbox(readOnly bool) string {
 	if readOnly {
 		return "read-only"

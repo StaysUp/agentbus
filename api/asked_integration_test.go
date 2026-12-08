@@ -21,6 +21,7 @@ import (
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // askEnv starts an API whose turns run a shell. Each turn writes its
@@ -37,15 +38,18 @@ func askEnv(t *testing.T) (*env, string) {
 func askEnvWith(t *testing.T, perm string) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
+	// The fake waits for its release, or for the test's end.
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in "[AgentBus]"*) printf '%s' "$p" > "$D/delivered-$$"; exit 0;; quick|"Review a change"*|"Review the changes"*) exit 0;; esac; ` +
-		`printf '%s\n' "$@" > "$D/args-$p"; env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
-		`i=0; while [ ! -e "$D/release-$p" ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done`
+		`printf '%s\n' "$@" > "$D/args-$p"; ` + copyTools("tools-$p") + `env > "$D/env-$p.tmp"; pwd > "$D/pwd-$p.tmp"; mv "$D/pwd-$p.tmp" "$D/pwd-$p"; mv "$D/env-$p.tmp" "$D/env-$p"; ` +
+		holdUntil(`$D/release-$p`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 	}
-	return stackEnv(t, stack{wire: wire, permissions: perm}), dir
+	e := stackEnv(t, stack{wire: wire, permissions: perm})
+	releaseAllAtEnd(t, dir)
+	return e, dir
 }
 
 // firstTurn runs the three calls a first turn now needs (POST /workspaces, POST
@@ -58,27 +62,31 @@ func (e *env) firstTurn(t *testing.T, folder, agent, prompt string, sandbox bool
 	return startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":%q,"prompt":%q}`, sess, agent, prompt))
 }
 
-// tokenOf waits for the turn with this prompt and returns its token.
+// tokenOf waits for the turn with this prompt and returns its token, from
+// the tool server config the fake agent copied: its environment holds none.
 func tokenOf(t *testing.T, dir, prompt string) string {
 	t.Helper()
 	p := filepath.Join(dir, "env-"+prompt)
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		b, err := os.ReadFile(p)
-		if err == nil {
-			if strings.Contains(string(b), token) {
-				t.Fatal("the main token reached the child")
-			}
-			for _, kv := range strings.Split(string(b), "\n") {
-				if v, ok := strings.CutPrefix(kv, "AGENTBUS_TOKEN="); ok {
-					return v
-				}
-			}
-			t.Fatalf("turn %q has no token", prompt)
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("turn %q wrote no environment", prompt)
-		}
+	var b []byte
+	testwait.Until(t, "turn "+prompt+" to write its environment", func() bool {
+		var err error
+		b, err = os.ReadFile(p)
+		return err == nil
+	})
+	if strings.Contains(string(b), token) {
+		t.Fatal("the main token reached the child")
 	}
+	vars := map[string]string{}
+	for _, kv := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		k, v, _ := strings.Cut(kv, "=")
+		vars[k] = v
+	}
+	noTurnVars(t, vars)
+	if tok, _ := toolsOf(t, filepath.Join(dir, "tools-"+prompt)); tok != "" {
+		return tok
+	}
+	t.Fatalf("turn %q has no token", prompt)
+	return ""
 }
 
 func release(dir, prompt string) { os.WriteFile(filepath.Join(dir, "release-"+prompt), nil, 0o600) }
@@ -90,15 +98,13 @@ func release(dir, prompt string) { os.WriteFile(filepath.Join(dir, "release-"+pr
 func pwdOf(t *testing.T, dir, prompt string) string {
 	t.Helper()
 	p := filepath.Join(dir, "pwd-"+prompt)
-	for deadline := time.Now().Add(10 * time.Second); ; {
-		if b, err := os.ReadFile(p); err == nil {
-			return strings.TrimSpace(string(b))
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("turn %q wrote no working folder", prompt)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	var b []byte
+	testwait.Until(t, "turn "+prompt+" to write its working folder", func() bool {
+		var err error
+		b, err = os.ReadFile(p)
+		return err == nil
+	})
+	return strings.TrimSpace(string(b))
 }
 
 // gitRepo is a folder in a git repo with one commit.
@@ -124,26 +130,20 @@ func gitRepo(t *testing.T) string {
 // (d) happens when a runner starts it, after startTurn returned it queued.
 func waitAskedTurn(t *testing.T, e *env, session string) store.Turn {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	var turn store.Turn
+	testwait.Until(t, "asked session "+session+" to store a turn", func() bool {
 		list, err := e.store.Turns(store.TurnQuery{Session: session, Limit: 5})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(list.Turns) >= 1 {
-			return list.Turns[0]
+			turn = list.Turns[0]
+			return true
 		}
-	}
-	t.Fatalf("asked session %s stored no turn", session)
-	return store.Turn{}
+		return false
+	})
+	return turn
 }
-
-// deliverWait is how long deliverUntil waits for a reply. A delivery follows a
-// chain of turns (the asker ends, the asked turn runs and ends, the on fires,
-// the reply turn starts), and under -race every queue call waits in line for
-// the queue's one database connection behind each runner slot's take. A poll
-// that takes 0.1ms idle took up to 1.9s there, and a loaded macOS CI runner
-// went past 15s (PR #109, 2026-11-27). A reply that never comes still fails.
-const deliverWait = 2 * time.Minute
 
 // recordReader reads the record's events of a kind for an on over a session,
 // as agentbus up's control loop does (cmd/agentbus, recordEvents).
@@ -155,7 +155,7 @@ func recordReader(st *store.Store) queue.RecordReader {
 		}
 		out := make([]queue.RecordEvent, len(evs))
 		for i, e := range evs {
-			out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn}
+			out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn, Session: e.Session}
 		}
 		return out, nil
 	}
@@ -164,7 +164,11 @@ func recordReader(st *store.Store) queue.RecordReader {
 // deliverUntil waits until session holds want delivered results.
 func deliverUntil(t *testing.T, e *env, session string, want int) []store.Turn {
 	t.Helper()
-	for deadline := time.Now().Add(deliverWait); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+	// A delivery follows a chain of turns (the asker ends, the asked turn
+	// runs and ends, the on fires, the reply turn starts): each pass runs
+	// the sweep once, and the wait has no limit.
+	var got []store.Turn
+	testwait.Until(t, fmt.Sprintf("%d results delivered to %s", want, session), func() bool {
 		// Mirror the sweep: record each ended turn's end, then fire the ons
 		// that read it from the record (C0).
 		if _, _, err := jobs.RecordTurnEnds(e.q, e.store, nil, time.Now().Add(time.Hour), 200); err != nil {
@@ -180,18 +184,15 @@ func deliverUntil(t *testing.T, e *env, session string, want int) []store.Turn {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var got []store.Turn
+		got = nil
 		for _, tn := range list.Turns {
 			if tn.Origin != nil && tn.Origin.Kind == event.OriginResult {
 				got = append(got, tn)
 			}
 		}
-		if len(got) >= want {
-			return got
-		}
-	}
-	t.Fatalf("fewer than %d results delivered to %s", want, session)
-	return nil
+		return len(got) >= want
+	})
+	return got
 }
 
 // ask drives the three steps ask_agent runs (his API rules, 2026-11-21 and
@@ -538,7 +539,7 @@ func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
 		}
 	}
 	msg := startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":"claude","prompt":"next"}`, root.Session))
-	if msg.State != "queued" || msg.Ahead != 1 {
+	if msg.State != "submitted" || msg.Ahead != 1 {
 		t.Fatalf("the person's message: %+v, want queued behind the coordinator's running turn only", msg)
 	}
 	release(dir, "root")
@@ -738,9 +739,10 @@ func TestOnAPIAuth(t *testing.T) {
 }
 
 // An on does not count as work asked for (0.6.8; the coordinator's gap of
-// 2026-11-27, whose ons used its whole tree budget). With max_jobs_per_tree =
-// 2, a turn that asked for one job registers ons freely and may still ask for
-// one more job; the next is refused.
+// 2026-11-27, whose ons used its whole tree budget), and since 0.6.11 no count
+// cap is left: a permissions.toml that still holds max_jobs_per_tree = 2 is
+// read with it left out, so a turn that asked for one job and registered ons
+// asks on, past the old cap.
 func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("[limits]\nmax_jobs_per_tree = 2\n"), 0o600); err != nil {
@@ -763,8 +765,8 @@ func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 	if code, out := askRaw(t, e, ptok, `{"agent":"claude","prompt":"quick"}`); code != 202 {
 		t.Fatalf("the second ask after four ons: %d %s, want it to start", code, out)
 	}
-	if code, out := askRaw(t, e, ptok, `{"agent":"claude","prompt":"quick"}`); code != 403 || !strings.Contains(out, "(Turns per request tree in Settings, Limits)") {
-		t.Fatalf("the third ask: %d %s, want the tree cap", code, out)
+	if code, out := askRaw(t, e, ptok, `{"agent":"claude","prompt":"quick"}`); code != 202 {
+		t.Fatalf("the third ask, past the retired tree cap: %d %s, want it to start", code, out)
 	}
 	release(dir, "parent")
 	release(dir, "child")
@@ -773,10 +775,11 @@ func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 // The coordinator's case (0.6.8, landing gap of 2026-11-27): a coordinator
 // asks a builder with ask_agent, and the builder asks for a review with
 // review_turn. The one on ask_agent registered over the builder's session
-// carries EVERY turn of it that ends to the coordinator: the builder's own
-// turn, then the builder's later turn that carries the review's result. No
-// on is registered by hand. Before, the coordinator heard only the builder's
-// first turn, and the review reached the builder alone.
+// carries the builder's work to the coordinator once, when it is done (0.6.11):
+// not the builder's own turn, which ended with the review out, but the later
+// turn that carries the review's result. No on is registered by hand. Before
+// 0.6.8, the coordinator heard only the builder's first turn, and the review
+// reached the builder alone.
 func TestReviewResultReachesWhoAskedForTheWork(t *testing.T) {
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\", \"review_turn\"]\n"), 0o600); err != nil {
@@ -797,18 +800,31 @@ func TestReviewResultReachesWhoAskedForTheWork(t *testing.T) {
 		t.Fatalf("review_turn from the builder: %d %s", code, out)
 	}
 	release(dir, "builder")
-	// The builder hears the review; then the coordinator hears both turns.
+	// The builder hears the review; then the coordinator hears the builder
+	// once, with the turn that read it.
 	intoBuilder := deliverUntil(t, e, builder, 1)
-	got := deliverUntil(t, e, coord.Session, 2)
-	from := map[string]bool{}
-	for _, tn := range got {
-		if tn.Origin == nil || tn.Origin.Session != builder {
-			t.Fatalf("a result in the coordinator's session not from the builder: %+v", tn.Origin)
-		}
-		from[tn.Origin.Turn] = true
+	got := deliverUntil(t, e, coord.Session, 1)
+	// Once that turn has ended, more sweeps: an on that fired twice queues a
+	// second job into the coordinator's session as the sweep runs.
+	waitEnded(t, e, got[0].ID)
+	for range 10 {
+		got = deliverUntil(t, e, coord.Session, 1)
 	}
-	if !from[intoBuilder[0].ID] {
-		t.Fatalf("the builder's turn that carries the review (%s) did not reach the coordinator: %v", intoBuilder[0].ID, from)
+	all, err := e.q.List(queue.DefaultTeam, queue.Filter{Session: coord.Session}, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results int
+	for _, j := range all {
+		if j.Links.ResultOf != nil {
+			results++
+		}
+	}
+	if results != 1 {
+		t.Fatalf("%d results queued into the coordinator's session, want 1", results)
+	}
+	if len(got) != 1 || got[0].Origin == nil || got[0].Origin.Session != builder || got[0].Origin.Turn != intoBuilder[0].ID {
+		t.Fatalf("the coordinator heard %+v, want the builder's turn that carries the review (%s), once", got, intoBuilder[0].ID)
 	}
 	// One on delivers to the coordinator: the one ask_agent registered.
 	if ons := onWatches(t, e, token, coord.Session); !slices.Equal(ons, []string{builder}) {
@@ -907,7 +923,7 @@ func TestAskFanOutAndDeliver(t *testing.T) {
 		// The asked turn ran in the asker's copy (w == w0, checked above), and
 		// the delivered result names the asked turn, not any copy path.
 		if tn.Origin.Session != c.Session || tn.Origin.TurnKind != "turn" ||
-			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", finished") ||
+			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", completed") ||
 			strings.Contains(prompt, "sessions/") || w != w0 {
 			t.Errorf("result of %s in %s: %+v\n%s", c.Turn, w, tn.Origin, prompt)
 		}
@@ -940,30 +956,27 @@ func TestAskFanOutAndDeliver(t *testing.T) {
 func TestAskCaps(t *testing.T) {
 	e, dir := askEnv(t)
 	folder := t.TempDir()
-	// Depth: a chain root -> d1 -> d2, and d2's ask of d3 is refused at the depth
-	// cap. The chain shares one workspace and runs one at a time, so release each
-	// asker to let the next run and get its token.
+	// Depth: a chain root -> d1 -> d2, and d2's ask of d3 starts: the depth cap
+	// (2 by default until 0.6.11) is retired. The chain shares one workspace and
+	// runs one at a time, so release each asker to let the next run and get its
+	// token.
 	e.firstTurn(t, folder, "claude", "root", true)
 	ask(t, e, tokenOf(t, dir, "root"), `{"agent":"claude","prompt":"d1"}`)
 	release(dir, "root")
 	ask(t, e, tokenOf(t, dir, "d1"), `{"agent":"claude","prompt":"d2"}`)
 	release(dir, "d1")
 	code, out := askRaw(t, e, tokenOf(t, dir, "d2"), `{"agent":"claude","prompt":"d3"}`)
-	if code != 403 || !strings.Contains(out, "levels") || !strings.Contains(out, "(Depth in Settings, Limits)") {
-		t.Errorf("depth 3: %d %s", code, out)
+	if code != 202 {
+		t.Errorf("depth 3, past the retired depth cap: %d %s, want it to start", code, out)
 	}
 	release(dir, "d2")
-	// Per-turn cap: an asker's asks are counted when recorded, so a parked turn
-	// reaches the cap without any asked turn running. A fresh turn, so the depth
-	// chain's asks do not count against it.
+	// One turn past the old per-turn count of 10: every ask starts.
 	e.firstTurn(t, folder, "claude", "capper", true)
 	ctok := tokenOf(t, dir, "capper")
-	for i := 1; i <= settings.DefaultMaxJobsPerTurn; i++ {
-		ask(t, e, ctok, `{"agent":"claude","prompt":"quick"}`)
-	}
-	code, out = askRaw(t, e, ctok, `{"agent":"claude","prompt":"quick"}`)
-	if code != 403 || !strings.Contains(out, fmt.Sprint(settings.DefaultMaxJobsPerTurn)) {
-		t.Errorf("past the per-turn cap: %d %s", code, out)
+	for i := 1; i <= 11; i++ {
+		if code, out := askRaw(t, e, ctok, `{"agent":"claude","prompt":"quick"}`); code != 202 {
+			t.Fatalf("ask %d by one turn: %d %s, want it to start", i, code, out)
+		}
 	}
 	release(dir, "capper")
 
@@ -978,7 +991,8 @@ func TestAskCaps(t *testing.T) {
 
 // permissions.toml decides what a turn token may do, as the turn took it when
 // it started (O2.4): a cap changed in the file, or a broken file, applies from
-// the next turn and never reaches a running one, and a cost cap stops asking
+// the next turn and never reaches a running one; a count cap a file still
+// holds, retired in 0.6.11, binds nothing; and a cost cap stops asking
 // once the tree has spent it. Within its request tree a turn token always reads, lists
 // agents, starts, reviews, stops and renames: the switches 0.5.2 retired
 // still read, and change nothing. In a copy, a session of another tree in its
@@ -1000,13 +1014,8 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 	ask(t, e, tok, `{"agent":"claude","prompt":"quick"}`)
 	ask(t, e, tok, `{"agent":"claude","prompt":"child"}`)
 	code, out := askRaw(t, e, tok, `{"agent":"claude","prompt":"quick"}`)
-	if code != 403 || !strings.Contains(out, "at most 2 turns or reviews") || !strings.Contains(out, "(Turns per request in Settings, Limits)") {
-		t.Fatalf("past max_jobs_per_turn = 2: %d %s", code, out)
-	}
-	// A cap raised while the turn runs reaches the next turn, not this one.
-	write("[limits]\nmax_jobs_per_turn = 3\n")
-	if code, out := askRaw(t, e, tok, `{"agent":"claude","prompt":"quick"}`); code != 403 || !strings.Contains(out, "at most 2 turns or reviews") {
-		t.Fatalf("a cap raised mid-turn reached the running turn: %d %s", code, out)
+	if code != 202 {
+		t.Fatalf("past the retired max_jobs_per_turn = 2: %d %s, want it to start", code, out)
 	}
 	// Phase 1 checks that need the asker's own live token: a broken file does
 	// not reach it either, and the routes that stay closed to a turn token
@@ -1157,43 +1166,39 @@ func TestAskAnswersAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := `{"session":"` + sc.Session + `","agent":"claude","prompt":"q"}`
-		if code, out := as(t, e, tok, "POST", path, body); code != 202 || !strings.Contains(out, `"state":"queued"`) {
+		if code, out := as(t, e, tok, "POST", path, body); code != 202 || !strings.Contains(out, `"state":"submitted"`) {
 			t.Errorf("%s: %d %s, want 202 queued", path, code, out)
 		}
 	}
 	release(dir, "root")
 }
 
-// A session in a git repo with the git backend runs in a worktree, not the
-// repo. An asked agent shares the asker's worktree (the one copy), so it works
-// on the worktree as it is, not on the repo.
-func TestAskFromAWorktree(t *testing.T) {
-	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("isolation = \""+settings.IsolationGit+"\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	e, dir := askEnvWith(t, perm)
+// A session in a git repo runs in a copy, not the repo. An asked agent
+// shares the asker's copy (the one copy), so it works on the copy as it is,
+// not on the repo.
+func TestAskFromACopyOfARepo(t *testing.T) {
+	e, dir := askEnv(t)
 	repo := gitRepo(t)
 	e.firstTurn(t, repo, "claude", "root", true)
 	tok := tokenOf(t, dir, "root")
-	worktree := pwdOf(t, dir, "root")
-	if worktree == repo {
+	cp := pwdOf(t, dir, "root")
+	if cp == repo {
 		t.Fatalf("the root turn ran in the repo itself")
 	}
 	ask(t, e, tok, `{"agent":"claude","prompt":"child"}`)
 	// The asked turn waits in the workspace lane for the asker's turn, so release
-	// root first; the worktree outlives the turn.
+	// root first; the copy outlives the turn.
 	release(dir, "root")
-	if got := pwdOf(t, dir, "child"); got != worktree {
-		t.Errorf("the asked turn ran in %q, want the asker's worktree %q", got, worktree)
+	if got := pwdOf(t, dir, "child"); got != cp {
+		t.Errorf("the asked turn ran in %q, want the asker's copy %q", got, cp)
 	}
 	release(dir, "child")
 }
 
-// An asked agent is told where it was asked from: the asking session and
-// turn in its environment, and a line in its instructions. With its own
-// token it reads what the asking turn changed, once that turn has ended,
-// although its own copy does not hold the change.
+// An asked agent is told where it was asked from, in a line of its
+// instructions and in its own turn's origin; its environment holds nothing
+// of it (0.6.12). With its own token it reads what the asking turn changed,
+// once that turn has ended, although its own copy does not hold the change.
 func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	e, dir := askEnv(t)
 	folder := t.TempDir()
@@ -1207,17 +1212,17 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	// the child reads both once it runs.
 	release(dir, "root")
 	childTok := tokenOf(t, dir, "child")
-	b, _ := os.ReadFile(filepath.Join(dir, "env-child"))
-	for _, want := range []string{"AGENTBUS_ASKED_BY_SESSION=" + root.Session + "\n", "AGENTBUS_ASKED_BY_TURN=" + root.Turn + "\n"} {
-		if !strings.Contains(string(b), want) {
-			t.Errorf("the child's environment lacks %q", want)
-		}
+	if b, _ := os.ReadFile(filepath.Join(dir, "env-child")); strings.Contains(string(b), "AGENTBUS_ASKED_BY") {
+		t.Error("the child's environment names who asked")
 	}
 	args, _ := os.ReadFile(filepath.Join(dir, "args-child"))
-	// The line points the agent at the changes route through agentbus-api (curl
-	// form here, no API client on PATH in the test), not at a turn_changes tool.
-	if want := "/api/v0/turns/" + root.Turn + "/changes?session=" + root.Session; !strings.Contains(string(args), want) {
-		t.Errorf("the child's instructions do not name %s: %s", want, args)
+	// The line names who asked and points the agent at the changes route
+	// through call_api.
+	for _, want := range []string{"from session " + root.Session + ", turn " + root.Turn,
+		`call_api GET "/api/v0/turns/` + root.Turn + "/changes?session=" + root.Session} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("the child's instructions do not name %s: %s", want, args)
+		}
 	}
 	// The asked agent shares the asker's copy (his decision, 2026-11-21), so it
 	// reads the asker's uncommitted edit directly, in the same folder.
@@ -1244,7 +1249,7 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 	}
 	diffPath := "/api/v0/turns/" + root.Turn + "/diff?session=" + root.Session
 	changesPath := "/api/v0/turns/" + root.Turn + "/changes?session=" + root.Session
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	testwait.Until(t, "the root's diff to list its files", func() bool {
 		code, out := as(t, e, childTok, "GET", diffPath, "")
 		if code != 200 {
 			t.Fatalf("the child reads the root's diff: %d %s", code, out)
@@ -1257,40 +1262,36 @@ func TestAskedAgentReadsTheAskersChanges(t *testing.T) {
 		if err := json.Unmarshal([]byte(out), &d); err != nil {
 			t.Fatal(err)
 		}
-		if d.Files != nil {
-			ccode, cout := as(t, e, childTok, "GET", changesPath, "")
-			if ccode != 200 {
-				t.Fatalf("the child reads the root's changes: %d %s", ccode, cout)
-			}
-			var p struct {
-				Changes []struct {
-					Path string  `json:"path"`
-					Diff *string `json:"diff"`
-				} `json:"changes"`
-			}
-			if err := json.Unmarshal([]byte(cout), &p); err != nil {
-				t.Fatal(err)
-			}
-			if len(p.Changes) != 1 || p.Changes[0].Path != "a.txt" || p.Changes[0].Diff == nil || !strings.Contains(*p.Changes[0].Diff, "+two") {
-				t.Fatalf("the root's changes: %s", cout)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the root's diff has no files: %s", out)
-		}
+		return d.Files != nil
+	})
+	ccode, cout := as(t, e, childTok, "GET", changesPath, "")
+	if ccode != 200 {
+		t.Fatalf("the child reads the root's changes: %d %s", ccode, cout)
+	}
+	var p struct {
+		Changes []struct {
+			Path string  `json:"path"`
+			Diff *string `json:"diff"`
+		} `json:"changes"`
+	}
+	if err := json.Unmarshal([]byte(cout), &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Changes) != 1 || p.Changes[0].Path != "a.txt" || p.Changes[0].Diff == nil || !strings.Contains(*p.Changes[0].Diff, "+two") {
+		t.Fatalf("the root's changes: %s", cout)
 	}
 	release(dir, "child")
 }
 
 // A delivery past a cap is refused, and the record says so (his rule,
 // 2026-11-28; Codex review t_58b5f94f2ace24d3, P1). A delivered turn is a turn
-// its on's maker asked for, so with one job per turn, the parent's two ons
-// over its own session, into two sessions of its own, deliver once: the
-// second is refused, and delivery.refused in that session says why.
+// its on's maker asked for, so it is held to the maker's tree's cap: with the
+// tree past its cost cap, the parent's two ons over its own session, into two
+// sessions of its own, deliver nothing, and delivery.refused in each says why.
+// (The count caps that refused it before 0.6.11 are retired.)
 func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-	if err := os.WriteFile(perm, []byte("[limits]\nmax_jobs_per_turn = 1\nmax_jobs_per_tree = 1\n"), 0o600); err != nil {
+	if err := os.WriteFile(perm, []byte("[limits]\nmax_cost_usd_per_tree = 0.25\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	e, dir := askEnvWith(t, perm)
@@ -1303,10 +1304,30 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		if code != 201 || json.Unmarshal([]byte(out), &sc) != nil {
 			t.Fatalf("open a session: %d %s", code, out)
 		}
+		// A session a turn opens reports to it (reportToOpener), so an on
+		// delivering the parent's replies into it would be a circle: remove
+		// that one first, as the 409 says.
+		code, out = as(t, e, ptok, "GET", "/api/v0/ons", "")
+		var ons OnList
+		if code != 200 || json.Unmarshal([]byte(out), &ons) != nil {
+			t.Fatalf("list ons: %d %s", code, out)
+		}
+		for _, o := range ons.Ons {
+			if o.Filter != nil && o.Filter.Session == sc.Session {
+				if code, out := as(t, e, ptok, "DELETE", "/api/v0/ons/"+o.ID, ""); code/100 != 2 {
+					t.Fatalf("remove the on the session reports through: %d %s", code, out)
+				}
+			}
+		}
 		if code, out := as(t, e, ptok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+p.Session+`"},"session":"`+sc.Session+`"}`); code != 201 {
 			t.Fatalf("an on: %d %s", code, out)
 		}
 		into = append(into, sc.Session)
+	}
+	spent := 0.30
+	if _, _, err := e.store.Append(event.Event{ID: "evt_cost_parent", Kind: event.ModelResponded, Time: time.Now().UTC(),
+		Session: p.Session, Turn: p.Turn, Exchange: "x-cost", Status: 200, CostUSD: &spent}); err != nil {
+		t.Fatal(err)
 	}
 	release(dir, "parent")
 	waitEnded(t, e, p.Turn)
@@ -1324,7 +1345,7 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		return out
 	}
 	var why string
-	for deadline := time.Now().Add(deliverWait); time.Now().Before(deadline) && why == ""; time.Sleep(50 * time.Millisecond) {
+	testwait.Until(t, "delivery.refused on the record", func() bool {
 		if _, _, err := jobs.RecordTurnEnds(e.q, e.store, nil, time.Now().Add(time.Hour), 200); err != nil {
 			t.Fatal(err)
 		}
@@ -1334,14 +1355,31 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 		if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+into[1]+"/events", ""); code == 200 && strings.Contains(out, `"kind":"delivery.refused"`) {
 			why = out
 		}
+		return why != ""
+	})
+	for _, s := range into {
+		if d := delivered(s); len(d) != 0 {
+			t.Fatalf("into %s: %+v, want none past the cost cap", s, d)
+		}
 	}
-	if d := delivered(into[0]); len(d) != 1 || d[0].Links.Chain == nil || d[0].Links.Chain.By != p.Turn {
-		t.Fatalf("into the first session: %+v, want one delivery the parent asked for", d)
+	if !strings.Contains(why, "(Cost per request tree in Settings, Limits)") || !strings.Contains(why, `"turn":"`+p.Turn+`"`) {
+		t.Fatalf("the refusal on the record: %q, want the cost cap and the parent's turn as the work", why)
 	}
-	if d := delivered(into[1]); len(d) != 0 {
-		t.Fatalf("into the second session: %+v, want none", d)
+}
+
+// A workspace sent empty is refused for every token, never read as left out
+// (gap 12-07: "workspace":"" made a session with no workspace, and a turn was
+// queued in it). A turn token that leaves it out still opens beside itself.
+func TestSessionWithAnEmptyWorkspaceIsRefused(t *testing.T) {
+	e, dir := askEnv(t)
+	e.firstTurn(t, t.TempDir(), "claude", "root", true)
+	tok := tokenOf(t, dir, "root")
+	for _, who := range []struct{ name, tok string }{{"the main token", token}, {"a turn token", tok}} {
+		if code, out := as(t, e, who.tok, "POST", "/api/v0/sessions", `{"workspace":""}`); code != 400 {
+			t.Errorf("%s with an empty workspace: %d %s, want 400", who.name, code, out)
+		}
 	}
-	if !strings.Contains(why, "(Turns per request in Settings, Limits)") || !strings.Contains(why, `"turn":"`+p.Turn+`"`) {
-		t.Fatalf("the refusal on the record: %q, want the per-turn cap and the parent's turn as the work", why)
+	if code, out := as(t, e, tok, "POST", "/api/v0/sessions", `{}`); code != 201 {
+		t.Errorf("a turn token leaving workspace out: %d %s, want 201", code, out)
 	}
 }

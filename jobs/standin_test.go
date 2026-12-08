@@ -48,13 +48,13 @@ func TestStandIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	src := credentials.Plug{credentials.AccessSubscription: fixedKey{"claude": {Token: "fake-claude-access"}}}
-	relays := map[string]Upstream{"anthropic": {URL: u, Access: credentials.AccessSubscription, Harness: "claude", Gateways: []*gateway.Gateway{g}}}
+	src := credentials.Plug{credentials.AccessAPI: fixedKey{"claude": {Token: "fake-claude-access"}}}
+	relays := map[string]Upstream{"anthropic": {URL: u, Access: credentials.AccessAPI, Harness: "claude", Gateways: []*gateway.Gateway{g}}}
 	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Credentials: src, Relay: relays})
 	if err != nil {
 		t.Fatal(err)
 	}
-	rn, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, 2, queue.HashToken("tok"), nil)
+	rn, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken("tok"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestStandIn(t *testing.T) {
 	}
 	var turns []started
 	for range 2 {
-		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
+		if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Access: "api", Folder: "/x", Prompt: "hi"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)

@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const (
@@ -43,11 +44,7 @@ func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *que
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, err := testFolders(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: maxWait, Folders: fr})
+	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: maxWait})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +60,14 @@ func makeJob(t *testing.T, q *queue.Queue, spec queue.Spec) queue.Job {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msg := queue.ResolveFolders(&spec, fr); msg != "" {
-		t.Fatal(msg)
+	// A typed path is kept as its reference, as a folder job's runner
+	// registers it.
+	if spec.Folder != "" {
+		ref, err := fr.Register(spec.Folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.Folder, spec.FolderRef, spec.Machine = "", ref, fr.Machine()
 	}
 	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{})
 	if err != nil {
@@ -103,7 +106,7 @@ func enroll(t *testing.T, srv *httptest.Server, capacity int) Enrolled {
 	t.Helper()
 	var e Enrolled
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "r", Capacity: capacity, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Connector: testConnector}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	if !strings.HasPrefix(e.Token, runnerTokenPrefix) || len(e.Token) != len(runnerTokenPrefix)+64 {
@@ -191,19 +194,22 @@ func TestTakeLongPoll(t *testing.T) {
 	a := enroll(t, srv, 1)
 	path := "/api/v0/runner/take"
 	start := time.Now()
-	if got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 100, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, nil); got != 204 || time.Since(start) < 90*time.Millisecond {
-		t.Fatalf("empty take: %d after %s", got, time.Since(start))
+	got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 100, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, nil)
+	// A lower bound: a slow machine only makes the take longer.
+	if took := time.Since(start); got != 204 || took < 90*time.Millisecond {
+		t.Fatalf("empty take: %d after %s", got, took)
 	}
-	// The job is made from another goroutine that never touches t, and the
-	// test waits for it, so a slow take cannot leave it running past the end.
+	// The job is made from another goroutine once the take waits for work,
+	// and the test waits for it, so a slow take cannot leave it running past
+	// the end.
 	made := make(chan error, 1)
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		testwait.Until(t, "the take to wait for work", func() bool { return q.Listeners() == 1 })
 		_, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s1", Prompt: "next"}, queue.Links{})
 		made <- err
 	}()
 	var taken TakenWork
-	got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 5000, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken)
+	got = send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 30000, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken)
 	if err := <-made; err != nil {
 		t.Fatal(err)
 	}
@@ -223,12 +229,12 @@ func TestEnrollCapabilities(t *testing.T) {
 		t.Fatalf("bad label at enroll: %d", code)
 	}
 	e := enroll(t, srv, 1)
-	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1, Capabilities: bad}, nil); code != 400 {
+	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Generation: 1, Capacity: 1, Capabilities: bad}, nil); code != 400 {
 		t.Fatalf("bad capabilities on a heartbeat: %d", code)
 	}
 	var rn queue.Runner
 	good := &queue.Capabilities{OS: "linux", Arch: "arm64", Connector: testConnector}
-	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1, Capabilities: good}, &rn); code != 200 ||
+	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Generation: 1, Capacity: 1, Capabilities: good}, &rn); code != 200 ||
 		rn.Caps == nil || rn.Caps.Arch != "arm64" {
 		t.Fatalf("heartbeat: %d %+v", code, rn.Caps)
 	}
@@ -246,14 +252,20 @@ func TestSessionRoutes(t *testing.T) {
 		t.Fatalf("removed as another runner: %d", got)
 	}
 	var rn queue.Runner
-	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 5}, &rn); got != 200 || rn.Capacity != 5 {
+	// A beat's capacity is ignored since 0.6.11: the row's turns at once
+	// stays as it was.
+	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion}, &rn); got != 200 {
 		t.Fatalf("idle heartbeat: %d %+v", got, rn)
 	}
-	if got := send(t, srv, b.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1}, &rn); got != 200 || rn.ID != b.Runner.ID {
+	before := rn.Capacity
+	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 5}, &rn); got != 200 || rn.Capacity != before {
+		t.Fatalf("a heartbeat with capacity 5: %d %+v, want the row's %d", got, rn, before)
+	}
+	if got := send(t, srv, b.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 1}, &rn); got != 200 || rn.ID != b.Runner.ID {
 		t.Fatalf("b's heartbeat: %d %+v", got, rn)
 	}
-	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 0}, nil); got != 400 {
-		t.Fatalf("capacity 0: %d", got)
+	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 65}, nil); got != 400 {
+		t.Fatalf("capacity 65: %d", got)
 	}
 }
 
@@ -316,7 +328,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := 0.25
-	if _, _, err := db.SetCompaction(settings.Compaction{Budget: &b}, settings.Any); err != nil {
+	if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &b}}, settings.Any); err != nil {
 		t.Fatal(err)
 	}
 	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: db})

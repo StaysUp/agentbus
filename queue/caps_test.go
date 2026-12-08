@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -13,7 +12,7 @@ import (
 
 func capsRunner(t *testing.T, q *Queue, labels []string, caps *Capabilities) Runner {
 	t.Helper()
-	r, err := q.RegisterRunner(DefaultTeam, "r", labels, 4, HashToken(NewID("tok_")), caps)
+	r, err := q.RegisterRunner(DefaultTeam, "r", labels, HashToken(NewID("tok_")), caps)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +97,7 @@ func found(names ...string) []harness.Report {
 		r := harness.Report{Name: n}
 		for _, f := range names {
 			if f == n {
-				r.Found = true
+				r.Installed, r.Login = true, harness.LoginUnknown
 			}
 		}
 		out = append(out, r)
@@ -111,8 +110,8 @@ func found(names ...string) []harness.Report {
 // the program; a runner that has not probed yet takes any.
 func TestTakeRoutesByHarness(t *testing.T) {
 	q, c := open(t)
-	noCodex := capsRunner(t, q, nil, &Capabilities{Harnesses: found("claude")})
-	both := capsRunner(t, q, nil, &Capabilities{Harnesses: found("claude", "codex")})
+	noCodex := capsRunner(t, q, nil, &Capabilities{CLIs: found("claude")})
+	both := capsRunner(t, q, nil, &Capabilities{CLIs: found("claude", "codex")})
 	j := makeJob(t, q, Spec{Harness: "codex", Folder: "/x"})
 	if got := takes(t, q, noCodex); got != "" {
 		t.Fatalf("a runner without codex took %s while another has it", got)
@@ -122,7 +121,7 @@ func TestTakeRoutesByHarness(t *testing.T) {
 	}
 
 	// Now no runner has codex: the one that had it reports it gone.
-	if _, err := q.RunnerBeat(both.ID, 4, nil, &Capabilities{Harnesses: found("claude")}); err != nil {
+	if _, err := q.RunnerBeat(both.ID, Beat{Generation: 1, Report: &Capabilities{CLIs: found("claude")}}); err != nil {
 		t.Fatal(err)
 	}
 	j2 := makeJob(t, q, Spec{Harness: "codex", Folder: "/x"})
@@ -132,7 +131,7 @@ func TestTakeRoutesByHarness(t *testing.T) {
 
 	// A runner that reported codex but was not seen within RunnerFresh does
 	// not hold jobs back from the others.
-	stale := capsRunner(t, q, nil, &Capabilities{Harnesses: found("codex")})
+	stale := capsRunner(t, q, nil, &Capabilities{CLIs: found("codex")})
 	if _, err := q.db.Exec(`UPDATE runners SET seen = ? WHERE id = ?`, nanos(c.now().Add(-2*RunnerFresh)), stale.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -177,55 +176,11 @@ func TestFoldersListed(t *testing.T) {
 	}
 }
 
-type fakeIssuer map[string]string
-
-func (f fakeIssuer) Machine() string { return conA }
-func (f fakeIssuer) Register(p string) (string, error) {
-	ref := "fld_" + strings.Repeat("0", 15) + string(rune('0'+len(f)))
-	for k, v := range f {
-		if v == p {
-			return k, nil
-		}
-	}
-	f[ref] = p
-	return ref, nil
-}
-func (f fakeIssuer) Path(ref string) (string, bool) { p, ok := f[ref]; return p, ok }
-func (f fakeIssuer) Within(p, ref string) bool {
-	d, ok := f[ref]
-	return ok && (p == d || strings.HasPrefix(p, d+"/"))
-}
-func (f fakeIssuer) WithinRef(child, ref string) bool {
-	p, ok := f[child]
-	return ok && f.Within(p, ref)
-}
-
-// A path becomes a reference and goes; a server with no connector refuses a
-// path; a reference without a connector takes the issuer's.
-func TestResolveFolders(t *testing.T) {
-	f := fakeIssuer{}
-	sp := Spec{Folder: "/a/b", Repo: ""}
-	if msg := ResolveFolders(&sp, f); msg != "" || sp.Folder != "" || sp.FolderRef == "" || sp.Machine != conA || f[sp.FolderRef] != "/a/b" {
-		t.Fatalf("%q %+v", msg, sp)
-	}
-	if msg := ResolveFolders(&Spec{Folder: "/a"}, nil); msg == "" {
-		t.Fatal("a server took a path")
-	}
-	sp = Spec{FolderRef: refX}
-	if msg := ResolveFolders(&sp, nil); msg == "" {
-		t.Fatal("a reference with no connector was taken by a server")
-	}
-	if msg := ResolveFolders(&Spec{Folder: "/a", FolderRef: refX}, f); msg == "" {
-		t.Fatal("both a path and a reference")
-	}
-	if msg := ResolveFolders(&Spec{FolderRef: "/a", Machine: conA}, nil); msg == "" {
-		t.Fatal("a path as a reference")
-	}
-}
-
-// A queue from before references: its jobs' paths become references, and
-// its tables get the new columns.
-func TestMigrateFoldersAndColumns(t *testing.T) {
+// A queue from an earlier build gets the new columns. A job of a queue from
+// before references keeps its path: control has no folders to turn it into
+// a reference, in agentbus up as in server, and the runner that takes the
+// job registers it there (runner.folderPath).
+func TestAddedColumns(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.db")
 	q, err := Open(path, nil)
@@ -237,7 +192,7 @@ func TestMigrateFoldersAndColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The columns as an earlier build made them: none.
-	for _, s := range []string{`ALTER TABLE runners DROP COLUMN caps`, `ALTER TABLE copies DROP COLUMN snapshot`} {
+	for _, s := range []string{`ALTER TABLE runners DROP COLUMN caps`, `ALTER TABLE runners DROP COLUMN folder_since`, `ALTER TABLE copies DROP COLUMN snapshot`} {
 		if _, err := q.db.Exec(s); err != nil {
 			t.Fatal(err)
 		}
@@ -247,26 +202,14 @@ func TestMigrateFoldersAndColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	for _, c := range []struct{ table, col string }{{"runners", "caps"}, {"copies", "snapshot"}} {
+	for _, c := range []struct{ table, col string }{{"runners", "caps"}, {"runners", "folder_since"}, {"copies", "snapshot"}} {
 		var n int
 		if err := q.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.col).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("%s.%s: %d %v", c.table, c.col, n, err)
 		}
 	}
-	f := fakeIssuer{}
-	if n, err := q.MigrateFolders(f); err != nil || n != 1 {
-		t.Fatalf("migrated %d %v", n, err)
-	}
-	got := state(t, q, j.ID)
-	if got.Spec.Folder != "" || got.Spec.FolderRef == "" || got.Spec.Machine != conA || f[got.Spec.FolderRef] != "/p/q" {
+	if got := state(t, q, j.ID); got.Spec.Folder != "/p/q" || got.Spec.FolderRef != "" {
 		t.Fatalf("%+v", got.Spec)
-	}
-	var raw sql.NullString
-	if err := q.db.QueryRow(`SELECT spec FROM jobs WHERE id = ?`, j.ID).Scan(&raw); err != nil || strings.Contains(raw.String, "/p/q") {
-		t.Fatalf("the path is still stored: %s %v", raw.String, err)
-	}
-	if n, _ := q.MigrateFolders(f); n != 0 {
-		t.Fatalf("a second run rewrote %d", n)
 	}
 }
 
@@ -320,16 +263,16 @@ func TestFillTurnFromStartedAttempt(t *testing.T) {
 // own runner, whose engine then says how to install it.
 func TestHarnessRuleCountsOnlyEligibleRunners(t *testing.T) {
 	q, _ := open(t)
-	owner := capsRunner(t, q, nil, &Capabilities{Connector: conA, Harnesses: found("claude")})
-	capsRunner(t, q, []string{"gpu"}, &Capabilities{Connector: conB, Harnesses: found("claude", "codex")})
+	owner := capsRunner(t, q, nil, &Capabilities{Connector: conA, CLIs: found("claude")})
+	capsRunner(t, q, []string{"gpu"}, &Capabilities{Connector: conB, CLIs: found("claude", "codex")})
 	j := makeJob(t, q, Spec{Harness: "codex", FolderRef: refX, Machine: conA})
 	if got := takes(t, q, owner); got != j.ID {
 		t.Fatalf("the folder's runner took %q, want %s", got, j.ID)
 	}
 	// Labels count the same way: a runner without the job's label does not
 	// count as having the harness.
-	plain := capsRunner(t, q, []string{"cuda"}, &Capabilities{Harnesses: found("claude")})
-	capsRunner(t, q, nil, &Capabilities{Harnesses: found("codex")})
+	plain := capsRunner(t, q, []string{"cuda"}, &Capabilities{CLIs: found("claude")})
+	capsRunner(t, q, nil, &Capabilities{CLIs: found("codex")})
 	j2 := makeJob(t, q, Spec{Harness: "codex", Folder: "/x", Labels: []string{"cuda"}})
 	if got := takes(t, q, plain); got != j2.ID {
 		t.Fatalf("the only runner with the label took %q, want %s", got, j2.ID)
@@ -350,37 +293,12 @@ func TestFoldersOfTwoConnectors(t *testing.T) {
 func TestHeartbeatReplacesLabels(t *testing.T) {
 	q, _ := open(t)
 	r := capsRunner(t, q, []string{"agentbus"}, nil)
-	got, err := q.RunnerBeat(r.ID, 4, []string{"agentbus", "gpu"}, nil)
-	if err != nil || len(got.Labels) != 2 || got.Labels[1] != "gpu" {
-		t.Fatalf("%+v %v", got.Labels, err)
+	got, err := q.RunnerBeat(r.ID, Beat{Labels: []string{"agentbus", "gpu"}})
+	if err != nil || len(got.Runner.Labels) != 2 || got.Runner.Labels[1] != "gpu" {
+		t.Fatalf("%+v %v", got.Runner.Labels, err)
 	}
-	if got, _ := q.RunnerBeat(r.ID, 4, nil, nil); len(got.Labels) != 2 {
-		t.Fatalf("a heartbeat without labels changed them: %+v", got.Labels)
-	}
-}
-
-func (f fakeIssuer) WithinDir(p, d string) bool { return p == d || strings.HasPrefix(p, d+"/") }
-
-// DisplayFolder keeps a folder's path only when the folder is on this machine
-// (machine empty or this one), never a folder on another machine, and never
-// panics on a nil issuer.
-func TestDisplayFolder(t *testing.T) {
-	f := fakeIssuer{"fld_x": "/src/app"} // Machine() is conA
-	cases := []struct {
-		ref, machine, want string
-	}{
-		{"fld_x", "", "/src/app"},   // own machine, unspecified
-		{"fld_x", conA, "/src/app"}, // own machine, named
-		{"fld_x", conB, ""},         // another machine: no path
-		{"fld_unknown", "", ""},     // unknown reference
-	}
-	for _, c := range cases {
-		if got := DisplayFolder(f, c.ref, c.machine); got != c.want {
-			t.Errorf("DisplayFolder(%q, %q) = %q, want %q", c.ref, c.machine, got, c.want)
-		}
-	}
-	if got := DisplayFolder(nil, "fld_x", ""); got != "" {
-		t.Errorf("nil issuer: %q, want empty", got)
+	if got, _ := q.RunnerBeat(r.ID, Beat{}); len(got.Runner.Labels) != 2 {
+		t.Fatalf("a heartbeat without labels changed them: %+v", got.Runner.Labels)
 	}
 }
 

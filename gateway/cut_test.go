@@ -36,7 +36,7 @@ func TestCompleteBadGzipReplyIsAnError(t *testing.T) {
 	}
 	io.ReadAll(resp.Body)
 	resp.Body.Close()
-	evs := waitFor(t, mem, 3)
+	evs := waitFor(t, mem, 2)
 	if r := responded(t, evs); !strings.Contains(r.Error, "could not be decoded") {
 		t.Fatalf("model.responded = %+v; want a decode error", r)
 	}

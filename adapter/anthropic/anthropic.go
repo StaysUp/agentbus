@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/redact"
 )
 
 type Adapter struct{}
@@ -494,13 +495,11 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 // maxError bounds a vendor error message kept in an event.
 const maxError = 1024
 
-// shortError keeps at most maxError bytes of a vendor error, cut on a rune
-// boundary, as a fresh copy: a substring would keep the whole reply in memory.
+// shortError keeps at most maxError bytes of a vendor error, cut at a space,
+// as a fresh copy: a substring would keep the whole reply in memory.
 func shortError(msg string) string {
-	if len(msg) > maxError {
-		msg = strings.ToValidUTF8(msg[:maxError], "") + " (cut)"
-	}
-	return strings.Clone(msg)
+	// Cut at a space, never inside a word: no part of a key is kept.
+	return strings.Clone(redact.Cut(msg, maxError))
 }
 
 func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]event.Event, error) {
