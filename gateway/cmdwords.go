@@ -58,11 +58,14 @@ type command struct {
 	opaque bool
 }
 
+// unknownWords stands for any number of words, none of them known.
+var unknownWords = word{text: nonLiteral, kind: anyWords, slash: true}
+
 // unknownCommand is a command the guard could not read: a wrapper's option it
 // does not know, a script built at run time, a line the parser cannot read. It
 // could be any command, so it is never allowed, and every forbid entry could
 // match it.
-var unknownCommand = command{words: []word{{text: nonLiteral, kind: anyWords, slash: true}}, opaque: true}
+var unknownCommand = command{words: []word{unknownWords}, opaque: true}
 
 func exactWords(ws ...string) []word {
 	out := make([]word, len(ws))
@@ -109,20 +112,54 @@ func (c command) nameExact() bool {
 	return ok
 }
 
+// maxBraceWork bounds the brace expansion of one walk, in braceCost units. It
+// is shared by every word of the line and of the scripts in it: the library's
+// own limit is per word, and a line holds many words.
+const maxBraceWork = 1 << 20
+
+// braceCost is what splitting w's braces, or making one word of its
+// expansion, may cost: the library copies the word's parts once per brace.
+// It is 0 for a word with no brace to expand.
+func braceCost(w *syntax.Word) int {
+	braces := 0
+	for _, p := range w.Parts {
+		if l, ok := p.(*syntax.Lit); ok {
+			braces += strings.Count(l.Value, "{")
+		}
+	}
+	return braces * int(w.End().Offset()-w.Pos().Offset())
+}
+
+// spendBraces takes cost from what is left of maxBraceWork. It returns false,
+// and takes nothing, when less is left.
+func (w *walker) spendBraces(cost int) bool {
+	if cost > w.braceWork {
+		return false
+	}
+	w.braceWork -= cost
+	return true
+}
+
 // readWords reads a simple command's arguments. A word with a brace
 // expansion becomes the words it expands to, in its place, as the shell does:
-// {rm,-rf} x is rm -rf x. An expansion too large to make is any words.
-func readWords(args []*syntax.Word) []word {
+// {rm,-rf} x is rm -rf x. An expansion too large to make, or past what is left
+// of maxBraceWork, is any words.
+func (w *walker) readWords(args []*syntax.Word) []word {
 	out := make([]word, 0, len(args))
-	for _, w := range args {
-		c := *w // SplitBraces replaces the parts of the word it is given
+	for _, a := range args {
+		cost := braceCost(a)
+		if !w.spendBraces(cost) {
+			out = append(out, unknownWords)
+			continue
+		}
+		c := *a // SplitBraces replaces the parts of the word it is given
 		if !syntax.SplitBraces(&c) {
-			out = append(out, readWord(w))
+			out = append(out, readWord(a))
 			continue
 		}
 		for bw, err := range expand.BracesSeq(nil, &c) {
-			if err != nil {
-				out = append(out, word{text: nonLiteral, kind: anyWords, slash: true})
+			if err != nil || !w.spendBraces(cost) {
+				out = append(out, unknownWords)
 				break
 			}
 			out = append(out, readWord(bw))
@@ -233,8 +270,15 @@ func oneValue(p *syntax.ParamExp) bool {
 // and each glob (*, ?, a [...] class) a nonLiteral. It says whether s held a
 // glob, and where in b the first [ that s does not close was written (-1
 // when none was).
+//
+// A class opened at a [ ends at the last ] before the next slash, since a glob
+// never spans one: a class may hold a ] (first, after any ! or ^) and POSIX
+// classes ([[:alpha:]]), and taking more of the part as unknown only widens
+// what it could match. With no such ] the [ is literal. That ] is looked up
+// once for each part between slashes, so a run of [ is read in one pass.
 func readGlob(b *strings.Builder, s string) (glob bool, open int) {
 	open = -1
+	partEnd, last := 0, 0 // the end of the part j is in, and its last ]
 	for j := 0; j < len(s); j++ {
 		switch c := s[j]; c {
 		case '\\':
@@ -250,10 +294,17 @@ func readGlob(b *strings.Builder, s string) (glob bool, open int) {
 			b.WriteString(nonLiteral)
 			glob = true
 		case '[':
-			if k := classEnd(s, j); k > j {
+			if j >= partEnd {
+				partEnd = len(s)
+				if k := strings.IndexByte(s[j:], '/'); k >= 0 {
+					partEnd = j + k
+				}
+				last = j + strings.LastIndexByte(s[j:partEnd], ']')
+			}
+			if last > j+1 {
 				b.WriteString(nonLiteral)
 				glob = true
-				j = k
+				j = last
 			} else {
 				if open < 0 {
 					open = b.Len()
@@ -265,22 +316,6 @@ func readGlob(b *strings.Builder, s string) (glob bool, open int) {
 		}
 	}
 	return glob, open
-}
-
-// classEnd is the index of a ] that may end the glob class opened at s[i],
-// or -1 when none can (then the [ is literal). It is the last ] before the
-// next slash, since a glob never spans one: a class may hold a ] (first,
-// after any ! or ^) and POSIX classes ([[:alpha:]]), and taking more of the
-// part as unknown only widens what it could match.
-func classEnd(s string, i int) int {
-	part := s
-	if j := strings.IndexByte(s[i:], '/'); j >= 0 {
-		part = s[:i+j]
-	}
-	if e := strings.LastIndexByte(part, ']'); e > i+1 {
-		return e
-	}
-	return -1
 }
 
 // ansiC decodes a $'…' string as bash does: its backslash escapes, and the
