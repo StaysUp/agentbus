@@ -81,3 +81,58 @@ func TestCostOfTurnsReadsAFailedDialAsCostingNothing(t *testing.T) {
 		t.Fatalf("CostOfTurns with an unpriced call that carries usage = %v, %v; want ErrCostUnknown", got, err)
 	}
 }
+
+// CodeRabbit on #315 (f3be142): a completed vendor response can lack usage
+// too (adapter/anthropic keeps Usage nil when the vendor sent none), and
+// cost.Sink records it with cost_complete false. It was sent, so its cost is
+// unknown and it must make the tree's cost unknown, unlike a call confirmed
+// unsent (a failed dial, a request not sent, a relayed request cut).
+func TestCostOfTurnsReadsASentResponseWithoutUsageAsUnknown(t *testing.T) {
+	none := false
+	for _, tc := range []struct {
+		name   string
+		status int
+		err    string
+	}{
+		{"completed, no usage", 200, ""},
+		{"vendor error reply", 529, "overloaded_error"},
+		{"agent closed before the reply", 0, gateway.AgentClosed},
+		{"reply could not be read", 502, "the vendor's reply could not be read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStore(t)
+			e := ev(event.ModelResponded, "s1")
+			e.Turn, e.Status, e.Error, e.CostComplete = "t_sent", tc.status, tc.err, &none
+			mustAppend(t, s, e)
+			if got, err := s.CostOfTurns([]string{"t_sent"}); !errors.Is(err, ErrCostUnknown) {
+				t.Fatalf("CostOfTurns of a sent response without usage = %v, %v; want ErrCostUnknown", got, err)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name string
+		err  string
+	}{
+		{"failed dial", gateway.Unreached},
+		{"request not sent", "gateway: the request body could not be read, so it was not sent"},
+		{"relayed request cut", gateway.RequestCut},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStore(t)
+			e := ev(event.ModelResponded, "s1")
+			e.Turn, e.Error, e.CostComplete = "t_unsent", tc.err, &none
+			mustAppend(t, s, e)
+			if got, err := s.CostOfTurns([]string{"t_unsent"}); err != nil || got != 0 {
+				t.Fatalf("CostOfTurns of a call confirmed unsent = %v, %v; want 0, nil", got, err)
+			}
+		})
+	}
+}
+
+// store repeats the gateway's wording for calls confirmed unsent; it must be
+// the gateway's.
+func TestUnsentErrorsAreTheGateways(t *testing.T) {
+	if unsentErrors[0] != gateway.Unreached || unsentErrors[2] != gateway.RequestCut {
+		t.Fatalf("unsentErrors = %q, want the gateway's %q and %q", unsentErrors, gateway.Unreached, gateway.RequestCut)
+	}
+}

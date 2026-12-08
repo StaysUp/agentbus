@@ -296,18 +296,33 @@ func decodeList(s string) []string {
 }
 
 // ErrCostUnknown is returned by CostOfTurns, with the sum of the costs it
-// knows, when a model.responded of the turns named carries usage but no
-// complete cost (cost_complete not true): the sum is then a lower bound, not
-// what the turns cost. The cost cap refuses asked work on it rather than read
-// it as free (issue #309).
+// knows, when a model.responded of the turns named has no complete cost
+// (cost_complete not true) and is not a call confirmed unsent: the sum is
+// then a lower bound, not what the turns cost. The cost cap refuses asked
+// work on it rather than read it as free (issue #309).
 //
-// A model.responded with no usage is not counted. The gateway records one,
-// with cost_complete false, for a call that never reached its vendor (a
-// failed dial, gateway.Unreached), for a request it did not send, and for a
-// reply it could not read. A failed dial sent nothing, so it cost nothing;
-// counting it would refuse asked work and go-on retries in its tree for
-// good, since the record is append-only (review of #315).
+// A call confirmed unsent cost nothing, whatever its cost_complete. The
+// gateway records a model.responded with cost_complete false and no usage for
+// a failed dial (gateway.Unreached: no connection to the vendor, nothing
+// sent), and a completed vendor response can lack usage too (the adapters
+// keep Usage nil when the vendor sent none). So "no usage" does not tell them
+// apart; the call's error does (unsentErrors). Counting a failed dial
+// would refuse asked work and go-on retries in its tree for good, since the
+// record is append-only (reviews of #315).
 var ErrCostUnknown = errors.New("store: a call of these turns has no complete cost")
+
+// unsentErrors are the errors of a model.responded for a call no vendor got,
+// in the gateway's fixed wording: a failed dial (gateway.Unreached), a
+// request the gateway could not read and did not send, and a relayed request
+// that did not reach control whole (gateway.RequestCut). store does not
+// import gateway, so the wording is repeated here. For the two exported
+// ones, TestUnsentErrorsAreTheGateways fails if the gateway's wording
+// changes.
+var unsentErrors = []string{
+	"the vendor could not be reached (dial)",
+	"gateway: the request body could not be read, so it was not sent",
+	"the request did not reach control whole, so no vendor got it",
+}
 
 // CostOfTurns sums cost_usd over the model.responded events of the turns
 // named, each counted once: what a request tree has cost, by its turns
@@ -332,12 +347,17 @@ func (s *Store) CostOfTurns(turns []string) (float64, error) {
 		args = args[len(part):]
 		var c float64
 		var n int64
-		// A call is unknown when it carries usage and its cost_complete is
-		// not true (none at all, as the turns' own totals read it).
+		// A call is unknown when its cost_complete is not true (none at all,
+		// as the turns' own totals read it), unless it is confirmed unsent.
+		qargs := make([]any, 0, len(unsentErrors)+len(part))
+		for _, e := range unsentErrors {
+			qargs = append(qargs, e)
+		}
+		qargs = append(qargs, part...)
 		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0),
-			COALESCE(SUM(COALESCE(json_type(data, '$.usage'), 'null') = 'object'
-				AND COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1), 0) FROM events
-			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c, &n)
+			COALESCE(SUM(COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1
+				AND COALESCE(json_extract(data, '$.error'), '') NOT IN (?`+strings.Repeat(",?", len(unsentErrors)-1)+`)), 0) FROM events
+			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, qargs...).Scan(&c, &n)
 		if err != nil {
 			return 0, fmt.Errorf("store: sum cost: %w", err)
 		}

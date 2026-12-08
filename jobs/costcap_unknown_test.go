@@ -46,9 +46,11 @@ func TestCostCapReadsAnUnpricedCallAsUnknown(t *testing.T) {
 	}
 }
 
-// Review of #315, from the record to the queue: a failed dial recorded in the
-// tree (cost_complete false, no usage) does not make the cost cap refuse
-// asked work of that tree; an unpriced call that carries usage still does.
+// Reviews of #315, from the record to the queue: a failed dial recorded in
+// the tree (cost_complete false, no usage) does not make the cost cap refuse
+// asked work of that tree; a sent response without usage, whose cost is
+// unknown, still does (and so does an unpriced call that carries usage,
+// TestCostCapReadsAnUnpricedCallAsUnknown).
 func TestCostCapLetsAFailedDialThrough(t *testing.T) {
 	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
 	if err != nil {
@@ -80,12 +82,14 @@ func TestCostCapLetsAFailedDialThrough(t *testing.T) {
 	if err := ask(); err != nil {
 		t.Fatalf("asked work of a tree whose only call is a failed dial: %v, want it let through", err)
 	}
-	if _, ok, err := st.Append(event.Event{ID: "evt_unpriced", Kind: event.ModelResponded, Session: person.Session,
-		Turn: person.Turn, Usage: &event.Usage{InputTokens: 10, OutputTokens: 60}, CostComplete: &f}); err != nil || !ok {
-		t.Fatalf("record the unpriced call: %v %v", ok, err)
+	// A completed vendor response without usage (CodeRabbit on f3be142) was
+	// sent, so its cost is unknown.
+	if _, ok, err := st.Append(event.Event{ID: "evt_sent_nousage", Kind: event.ModelResponded, Session: person.Session,
+		Turn: person.Turn, Status: 200, CostComplete: &f}); err != nil || !ok {
+		t.Fatalf("record the sent response without usage: %v %v", ok, err)
 	}
 	var le *queue.LimitError
 	if err := ask(); !errors.As(err, &le) || !strings.Contains(le.Msg, "not fully known") {
-		t.Fatalf("asked work of a tree with an unpriced call that carries usage: %v, want a refusal saying the cost is not fully known", err)
+		t.Fatalf("asked work of a tree with a sent response without usage: %v, want a refusal saying the cost is not fully known", err)
 	}
 }
