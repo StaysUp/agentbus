@@ -9,10 +9,11 @@ import (
 	"reflect"
 	"runtime"
 	"runtime/metrics"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A folder List cannot list is a *NotListed naming it, never a folder taken
@@ -164,6 +165,7 @@ func TestListBoundsGoroutineCreation(t *testing.T) {
 		}
 	}
 	samples := []metrics.Sample{{Name: "/sched/goroutines-created:goroutines"}}
+	runtime.GC() // Start the runtime's GC workers before counting.
 	metrics.Read(samples)
 	before := samples[0].Value.Uint64()
 	list, truncated, err := List(root, true, 0, nil)
@@ -175,6 +177,29 @@ func TestListBoundsGoroutineCreation(t *testing.T) {
 	// The metric is process-wide. Allow runtime and test goroutines as well as the workers.
 	if created > uint64(workers+64) {
 		t.Fatalf("listing %d directories created %d goroutines with a worker limit of %d", count, created, workers)
+	}
+}
+
+func TestListRejectsReplacedDirectory(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "docs")
+	write(t, filepath.Join(path, "old.txt"), "old")
+	listed, truncated, err := list(root, true, 10, nil, func(dir *os.Root, name string) (fs.FileInfo, error) {
+		info, err := dir.Lstat(name)
+		if err == nil && dir.Name() == root && name == "docs" {
+			if err := os.Rename(path, filepath.Join(root, "old-docs")); err != nil {
+				t.Fatal(err)
+			}
+			write(t, filepath.Join(path, "new.txt"), "new")
+		}
+		return info, err
+	})
+	var unlisted *NotListed
+	if truncated || !errors.As(err, &unlisted) || !reflect.DeepEqual(unlisted.Folders, []string{"docs"}) {
+		t.Fatalf("truncated=%t, err=%v, want only docs unlisted", truncated, err)
+	}
+	if got := rels(listed); !reflect.DeepEqual(got, map[string]bool{"docs": true}) {
+		t.Fatalf("listed %v, want only docs", got)
 	}
 }
 
@@ -225,18 +250,19 @@ func TestListSharesFileBudget(t *testing.T) {
 			write(t, filepath.Join(dir, fmt.Sprint(j)), "")
 		}
 	}
-	var start sync.WaitGroup
-	start.Add(dirs)
-	var stats atomic.Int64
-	stat := func(path string) (fs.FileInfo, error) {
-		if count := counts[filepath.Dir(path)]; count != nil {
+	start := make(chan struct{})
+	var ready, stats atomic.Int64
+	stat := func(dir *os.Root, name string) (fs.FileInfo, error) {
+		if count := counts[dir.Name()]; count != nil {
 			stats.Add(1)
 			if count.Add(1) == limit/dirs+1 {
-				start.Done()
-				start.Wait()
+				if ready.Add(1) == dirs {
+					close(start)
+				}
+				testwait.Recv(t, "workers reaching the shared file limit", start)
 			}
 		}
-		return os.Lstat(path)
+		return dir.Lstat(name)
 	}
 	out, truncated, err := list(root, true, limit, nil, stat)
 	if err != nil || !truncated || len(out) != limit+dirs {
@@ -260,22 +286,22 @@ func TestListRefundsUnreadableDirectory(t *testing.T) {
 		badReserved := make(chan struct{})
 		refund := make(chan struct{})
 		var badStats, goodStats int
-		stat := func(path string) (fs.FileInfo, error) {
-			switch filepath.Dir(path) {
+		stat := func(dir *os.Root, name string) (fs.FileInfo, error) {
+			switch dir.Name() {
 			case bad:
 				badStats++
 				if badStats == 2 {
 					close(badReserved)
-					<-refund
+					testwait.Recv(t, "permission to return the unreadable folder error", refund)
 					return nil, fs.ErrPermission
 				}
 			case good:
 				goodStats++
 				if goodStats == 2 {
-					<-badReserved
+					testwait.Recv(t, "unreadable folder reserving its first file", badReserved)
 				}
 			}
-			return os.Lstat(path)
+			return dir.Lstat(name)
 		}
 
 		var out []Entry
@@ -291,7 +317,7 @@ func TestListRefundsUnreadableDirectory(t *testing.T) {
 		// has hit the limit and reported its partial result.
 		synctest.Wait()
 		close(refund)
-		<-done
+		testwait.Recv(t, "workspace listing", done)
 
 		if goodStats != 4 {
 			t.Errorf("looked up %d files in good, want 2 on each of two reads", goodStats)

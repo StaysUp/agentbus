@@ -108,22 +108,15 @@ func LeaveOf(paths []string) Leave {
 // what a folder holds decides what the folder is, and a caller that only
 // reads may go on with out. Root itself is any other error, and out is nil.
 func List(root string, skipGit bool, limit int, leave Leave) ([]Entry, bool, error) {
-	return list(root, skipGit, limit, leave, os.Lstat)
+	return list(root, skipGit, limit, leave, (*os.Root).Lstat)
 }
 
-func list(root string, skipGit bool, limit int, leave Leave, lstat func(string) (fs.FileInfo, error)) (out []Entry, truncated bool, err error) {
-	f, err := os.Open(root)
+func list(root string, skipGit bool, limit int, leave Leave, lstat func(*os.Root, string) (fs.FileInfo, error)) (out []Entry, truncated bool, err error) {
+	rt, err := os.OpenRoot(root)
 	if err != nil {
 		return nil, false, err
 	}
-	if fi, err := f.Stat(); err != nil || !fi.IsDir() {
-		f.Close()
-		if err == nil {
-			err = &fs.PathError{Op: "list", Path: root, Err: fs.ErrInvalid}
-		}
-		return nil, false, err
-	}
-	f.Close()
+	defer rt.Close()
 	type result struct {
 		dir     Entry
 		entries []Entry
@@ -147,10 +140,36 @@ func list(root string, skipGit bool, limit int, leave Leave, lstat func(string) 
 	stop := make(chan struct{})
 	read := func(dir Entry) result {
 		r := result{dir: dir}
-		d, err := os.Open(dir.Path)
+		select {
+		case <-stop:
+			return r
+		default:
+		}
+		folder := rt
+		if dir.Rel != "" {
+			var err error
+			folder, err = rt.OpenRoot(filepath.FromSlash(dir.Rel))
+			if err != nil {
+				r.err = err
+				return r
+			}
+			defer folder.Close()
+		}
+		d, err := folder.Open(".")
 		if err != nil {
 			r.err = err
 			return r
+		}
+		if dir.Info != nil {
+			info, err := d.Stat()
+			if err != nil || !os.SameFile(info, dir.Info) {
+				d.Close()
+				if err == nil {
+					err = fs.ErrInvalid // the directory changed since it was listed
+				}
+				r.err = err
+				return r
+			}
 		}
 		names, err := d.Readdirnames(-1)
 		d.Close()
@@ -172,7 +191,7 @@ func list(root string, skipGit bool, limit int, leave Leave, lstat func(string) 
 				continue
 			}
 			path := filepath.Join(dir.Path, name)
-			info, err := lstat(path)
+			info, err := lstat(folder, name)
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
