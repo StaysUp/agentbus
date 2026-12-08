@@ -67,9 +67,10 @@ and a Claude and a ChatGPT subscription.
    Machines page shows whether each tool is logged in.
 4. **Ask Claude something.** Press **+ Session**, pick Claude Code, type the path of a project
    folder and press **Start**. Send a first message, such as "what does this project do?".
-5. **Ask Codex about it.** In the same session, switch the agent beside Send to Codex. Send "what
-   do you think about the answer above?". Codex reads Claude's answer and gives its own.
-
+5. **Ask Codex about it.** A session keeps the agent it started on, so ask Claude to ask Codex.
+   In the same session, send "ask Codex what it thinks about your answer above". Claude asks
+   Codex with `ask_agent`, and Codex's answer comes back into the same session.
+   
 Every turn and every model call is now in the record, with its cost.
 
 ## Three modes: Direct, Copy, Sandbox
