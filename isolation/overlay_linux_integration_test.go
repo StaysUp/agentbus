@@ -8,7 +8,10 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/staysup/agentbus/testwait"
+	"github.com/staysup/agentbus/workspace"
 	"golang.org/x/sys/unix"
 )
 
@@ -63,4 +66,25 @@ func TestOverlayInUserNamespace(t *testing.T) {
 		!strings.Contains(string(out), "--- PASS: TestForkOfAnOverlayIsFrozenAtTheCall") {
 		t.Fatalf("the round trip and the frozen fork in a user namespace: %v\n%s", err, out)
 	}
+}
+
+// TestLazyBaseDiffAndApply on the overlay. age cannot set a file's change
+// time back, and the overlay's changeset holds no Base hash for big.bin (big,
+// and its size changed), so Apply sees by its stat, change time too, that it
+// is as the Base saw it. Wait until the change times are past
+// workspace.Racy, as a project's files are (#259).
+func TestLazyBaseDiffAndApplyOnOverlay(t *testing.T) {
+	overlayOK(t)
+	src := lazyBaseSource(t)
+	testwait.Until(t, "the fixture's change times past workspace.Racy", func() bool {
+		es, _ := os.ReadDir(src)
+		for _, e := range es {
+			info, err := e.Info()
+			if err != nil || !workspace.Keeps(workspace.File{Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime().UnixNano()}, info, time.Now().UnixNano()) {
+				return false
+			}
+		}
+		return true
+	})
+	lazyBaseDiffAndApply(t, Overlay, src)
 }
