@@ -142,6 +142,17 @@ func forbidden(rules []string, line string) (string, bool) {
 // maxNesting bounds sh -c inside sh -c.
 const maxNesting = 4
 
+// maxWork and workPerByte bound the work of one walk: maxWork, and workPerByte
+// more for each byte of the line, so a long script is read whole. A unit is a
+// byte parsed or a word of a command emitted, and parseWork is the fixed cost
+// of a parse. Nesting alone bounds no work: each level may read every tail of
+// its words again (eval eval …, a xargs b xargs …).
+const (
+	maxWork     = 1 << 22
+	workPerByte = 64
+	parseWork   = 64
+)
+
 func parse(line string) (*syntax.File, error) {
 	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(line), "")
 }
@@ -156,8 +167,7 @@ func parse(line string) (*syntax.File, error) {
 // read is unknownCommand. fn returns false to stop the walk. depth bounds sh
 // -c inside sh -c.
 func eachCommand(line string, depth int, fn func(c command, soft bool) bool) {
-	w := &walker{fn: fn}
-	w.line(line, depth, false)
+	newWalker(line, fn).line(line, depth, false)
 }
 
 // parsedThrough says whether the parser read line and every script it hands
@@ -166,7 +176,8 @@ func eachCommand(line string, depth int, fn func(c command, soft bool) bool) {
 // into runs of words, suggested "hi import" and "sys").
 func parsedThrough(line string) bool {
 	ok := true
-	w := &walker{fn: func(command, bool) bool { return ok }, unparsed: func() { ok = false }}
+	w := newWalker(line, func(command, bool) bool { return ok })
+	w.unparsed = func() { ok = false }
 	w.line(line, 0, false)
 	return ok
 }
@@ -175,16 +186,42 @@ func parsedThrough(line string) bool {
 type walker struct {
 	fn func(c command, soft bool) bool
 	// unparsed, when set, is called for each line or script a shell runs
-	// that the parser cannot read.
-	unparsed func()
-	stopped  bool
-	count    int // commands emitted so far
+	// that the parser cannot read, and when the walk is cut short by its work.
+	unparsed  func()
+	stopped   bool
+	count     int // commands emitted so far
+	work      int // left of the walk's work (maxWork)
+	braceWork int // left of the walk's brace expansion (maxBraceWork)
+}
+
+func newWalker(line string, fn func(c command, soft bool) bool) *walker {
+	return &walker{fn: fn, work: maxWork + workPerByte*len(line), braceWork: maxBraceWork}
+}
+
+// spend takes n from the walk's work. When less is left, the rest of the line
+// is not read: it could be any command, so it is one unknownCommand, and the
+// walk stops. That command is never a probe, since what is not read may hold
+// commands the line surely runs. It returns false once the walk has stopped.
+func (w *walker) spend(n int) bool {
+	if w.stopped {
+		return false
+	}
+	if n <= w.work {
+		w.work -= n
+		return true
+	}
+	w.stopped = true
+	if w.unparsed != nil {
+		w.unparsed()
+	}
+	w.fn(unknownCommand, false)
+	return false
 }
 
 // emit calls fn with c, a probe when probe is set. It returns false once fn
-// has asked to stop.
+// has asked to stop, or the walk's work is spent.
 func (w *walker) emit(c command, soft, probe bool) bool {
-	if w.stopped {
+	if !w.spend(1 + len(c.words)) {
 		return false
 	}
 	w.count++
@@ -202,6 +239,9 @@ func (w *walker) line(line string, depth int, probe bool) bool {
 			w.unparsed()
 		}
 		return w.emit(unknownCommand, false, probe)
+	}
+	if !w.spend(parseWork + len(line)) {
+		return false
 	}
 	f, err := parse(line)
 	if err != nil {
@@ -228,7 +268,7 @@ func (w *walker) file(f *syntax.File, depth int, probe bool) bool {
 		if !ok {
 			return true
 		}
-		w.call(st, readWords(call.Args), readAssigns(call.Assigns), depth, probe, nil)
+		w.call(st, w.readWords(call.Args), readAssigns(call.Assigns), depth, probe, nil)
 		return !w.stopped
 	})
 	return !w.stopped
@@ -428,6 +468,9 @@ func (w *walker) probeText(s string, depth int, singleWord bool) bool {
 			return w.call(nil, []word{{text: s}}, nil, depth+1, true, nil)
 		}
 		return true
+	}
+	if !w.spend(parseWork + len(s)) {
+		return false
 	}
 	f, err := parse(s)
 	if err != nil {
