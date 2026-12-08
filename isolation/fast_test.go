@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/testwait"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -134,7 +135,17 @@ func TestLazyBaseDiffAndApply(t *testing.T) {
 				// size changed), so Apply must see by its stat, change time
 				// too, that it is as the Base saw it (asBase): wait until
 				// that is past workspace.Racy, as a project's files are (#259).
-				time.Sleep(workspace.Racy + 100*time.Millisecond)
+				// workspace.Keeps reads the change time as the Base does.
+				testwait.Until(t, "the fixture's change times past workspace.Racy", func() bool {
+					es, _ := os.ReadDir(src)
+					for _, e := range es {
+						info, err := e.Info()
+						if err != nil || !workspace.Keeps(workspace.File{Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime().UnixNano()}, info, time.Now().UnixNano()) {
+							return false
+						}
+					}
+					return true
+				})
 			}
 			b, s := open(t, name, src)
 			fixture(t, s.Dir, map[string]string{"a.txt": "line1\nline2 changed\n", "big.bin": strings.Repeat("y", MaxFileDiff+20)})
