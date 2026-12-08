@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"unicode"
 )
 
@@ -191,6 +192,10 @@ func list(root string, skipGit bool, limit int, leave Leave, lstat func(*os.Root
 				continue
 			}
 			path := filepath.Join(dir.Path, name)
+			if listPathTooLong(path) {
+				r.err = &fs.PathError{Op: "lstat", Path: path, Err: syscall.ENAMETOOLONG}
+				return r
+			}
 			info, err := lstat(folder, name)
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
