@@ -93,6 +93,9 @@ func LeaveOf(paths []string) Leave {
 	return l
 }
 
+// listWorkers is how many folders List reads at once.
+func listWorkers() int { return max(4, runtime.GOMAXPROCS(0)) }
+
 // List finds every file and folder under root, in no set order, reading
 // several folders at once: a stat of each entry is most of a walk's cost,
 // and a disk answers several at once faster than one after another. A
@@ -128,7 +131,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 		unlisted []string // folders it could not list, under mu
 		// rootErr is set by the root's visit, which runs before any other.
 		rootErr error
-		sem     = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)))
+		sem     = make(chan struct{}, listWorkers())
 	)
 	var visit func(dir, rel string)
 	visit = func(dir, rel string) {
