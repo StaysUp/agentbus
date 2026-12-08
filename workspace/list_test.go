@@ -192,4 +192,29 @@ func TestListStopsPastTheLimit(t *testing.T) {
 	if _, truncated, err := List(root, true, 4, nil); err != nil || !truncated {
 		t.Fatalf("List past the limit: truncated %v, %v; want truncated", truncated, err)
 	}
+	// A worker stops at its first file past the limit: at limit 0, of a
+	// root holding two files, List lists one.
+	root = t.TempDir()
+	write(t, filepath.Join(root, "1"), "x")
+	write(t, filepath.Join(root, "2"), "x")
+	if list, truncated, err := List(root, true, 0, nil); err != nil || !truncated || len(list) != 1 {
+		t.Fatalf("List past the limit in one folder: %d entries, truncated %v, %v; want 1, truncated", len(list), truncated, err)
+	}
+	// Each worker stops at its first file past the limit and then takes
+	// no more folders: at limit 0, of 2*listWorkers() folders of one file
+	// each, List lists at most listWorkers() files.
+	root = t.TempDir()
+	for i := range 2 * listWorkers() {
+		write(t, filepath.Join(root, strconv.Itoa(i), "f"), "x")
+	}
+	list, truncated, err := List(root, true, 0, nil)
+	files := 0
+	for _, e := range list {
+		if !e.Info.IsDir() {
+			files++
+		}
+	}
+	if err != nil || !truncated || files > listWorkers() {
+		t.Fatalf("List past the limit: %d files, truncated %v, %v; want at most %d", files, truncated, err, listWorkers())
+	}
 }
