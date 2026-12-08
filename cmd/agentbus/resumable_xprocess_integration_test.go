@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 )
 
 // A session AgentBus created whose first turn is a person's "!" line, across
@@ -43,7 +42,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	if code != http.StatusCreated || json.Unmarshal(raw, &ag) != nil || ag.ID == "" {
 		t.Fatalf("create the opencode agent: %d %s", code, raw)
 	}
-	x.setAgentEnv("AGENTBUS_FAKE_OPENCODE_BODY=" + freshOpencodeBody("@PROMPT@"))
+	x.setAgentEnv("ABTEST_FAKE_OPENCODE_BODY=" + freshOpencodeBody("@PROMPT@"))
 	x.addRunner("far", folder)
 	x.waitFolders(1)
 	var f xFolder
@@ -75,11 +74,11 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 			} `json:"turn"`
 		}
 		// A Copy turn waits for the runner's first wall probe.
-		waitForN(t, "turn "+id+" to end", 30*time.Second, func() bool {
+		waitFor(t, "turn "+id+" to end", func() bool {
 			code, raw := x.get("/api/v0/turns/" + id)
 			v.Turn.State = ""
 			return code == 200 && json.Unmarshal(raw, &v) == nil &&
-				(v.Turn.State == "finished" || v.Turn.State == "failed" || v.Turn.State == "stopped")
+				(v.Turn.State == "completed" || v.Turn.State == "failed" || v.Turn.State == "canceled")
 		})
 		return v.Turn.State
 	}
@@ -105,11 +104,11 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the line: %d %+v", code, bang)
 	}
-	if st := ended(bang.Turn); st != "finished" {
+	if st := ended(bang.Turn); st != "completed" {
 		t.Fatalf("the line's turn: %s", st)
 	}
 	// The run's end is on the record; the row folds it in.
-	waitForN(t, "the session to close its run", 10*time.Second, func() bool {
+	waitFor(t, "the session to close its run", func() bool {
 		_, open := row()
 		return !open
 	})
@@ -120,7 +119,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the agent's turn after the line: %d %+v", code, next)
 	}
-	if st := ended(next.Turn); st != "finished" {
+	if st := ended(next.Turn); st != "completed" {
 		t.Fatalf("the agent's turn after the line: %s", st)
 	}
 	mu.Lock()

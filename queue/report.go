@@ -96,11 +96,42 @@ func checkCLIs(rows []harness.Report) string {
 			return "a clis row's account is 64 hex digits, on a row whose login is yes"
 		}
 		if h.Installed != h.Login.Known() || (!h.Installed && h.Version != "") {
-			return "an installed clis row has login yes, no or unknown; one not installed has no login and no version"
+			return "an installed clis row has login yes, no, ineligible or unknown; one not installed has no login and no version"
 		}
-		if reg, ok := harness.Get(h.Name); ok && len(reg.Info().StatusArgs) == 0 && h.Installed && h.Login != harness.LoginUnknown {
+		reg, ok := harness.Get(h.Name)
+		if ok && len(reg.Info().StatusArgs) == 0 && h.Installed && h.Login != harness.LoginUnknown {
 			return "a clis row of a harness with no status command (" + h.Name + ") has login unknown"
 		}
+		// Only a status command read by its entry tells ineligible apart,
+		// and prints plan usage (harness.Info.ReadStatus).
+		reads := ok && reg.Info().ReadStatus != nil
+		if h.Login == harness.LoginIneligible && !reads {
+			return "a clis row has login ineligible only for a harness whose status command says so (" + h.Name + " does not)"
+		}
+		if msg := checkPlan(h, reads); msg != "" {
+			return msg
+		}
+	}
+	return ""
+}
+
+// checkPlan says what is wrong with row h's plan readings, or "": only a row
+// of a harness whose status command prints them (reads), logged in, carries
+// any, at most harness.MaxPlanReadings; each names a window once, is
+// harness.PlanReadingOK, and says when the runner read it.
+func checkPlan(h harness.Report, reads bool) string {
+	if len(h.Plan) == 0 {
+		return ""
+	}
+	if !reads || h.Login != harness.LoginYes || len(h.Plan) > harness.MaxPlanReadings {
+		return "a clis row carries plan readings (at most 16) only when its login is yes and its harness's status command prints them"
+	}
+	seen := map[string]bool{}
+	for _, p := range h.Plan {
+		if !harness.PlanReadingOK(p) || seen[p.Window] || p.ReadAt.IsZero() {
+			return "each plan reading names its window once (A-Z, a-z, 0-9, _, . or -, at most 64), used_percent 0 to 1000, window_minutes 0 to a year, and read_at"
+		}
+		seen[p.Window] = true
 	}
 	return ""
 }
@@ -120,6 +151,10 @@ const (
 	// ReasonNoStatusCommand: its registry entry has no offline status
 	// command (harness.Info.StatusArgs).
 	ReasonNoStatusCommand = "no_status_command"
+	// ReasonNoLogin: no access of the CLI uses its own login
+	// (harness.UsesLogin), as OpenCode on a key: there is nothing to sign
+	// in to, so a client shows no sign-in for it.
+	ReasonNoLogin = "no_login"
 	// ReasonNoAnswer: its status command gave no clear answer (an exit code
 	// other than 0 or 1, or no end within harness.ProbeTimeout).
 	ReasonNoAnswer = "no_answer"
@@ -194,7 +229,9 @@ func (r Runner) ReadCLI(name string, now time.Time) Reading {
 		out.Login, out.Reason = harness.LoginUnknown, ReasonNotInstalled
 	case row.Login == harness.LoginUnknown:
 		out.Reason = ReasonNoAnswer
-		if h, ok := harness.Get(name); ok && len(h.Info().StatusArgs) == 0 {
+		if h, ok := harness.Get(name); ok && !harness.UsesLogin(h.Info()) {
+			out.Reason = ReasonNoLogin
+		} else if ok && len(h.Info().StatusArgs) == 0 {
 			out.Reason = ReasonNoStatusCommand
 		}
 	}
@@ -284,6 +321,22 @@ type BeatAnswer struct {
 	// (Runner.Generation), and nothing of its report was kept: Placement's
 	// 409. Two reports of one runner can cross on the wire.
 	Stale bool
+	// Changed: the beat changed what a client reads of the runner's CLIs
+	// (sameCLIs), or stamped them reported for the first time since the
+	// runner started. Control records runner.reported on it, so a client
+	// reads the report again now rather than at its next poll.
+	Changed bool
+}
+
+// sameCLIs says rows a and b read the same to a client: each row's name,
+// whether it is found, its version, its login and its models. Plan readings
+// and when the models were read are left out, so a reading taken again
+// changes nothing.
+func sameCLIs(a, b []harness.Report) bool {
+	return slices.EqualFunc(a, b, func(x, y harness.Report) bool {
+		return x.Name == y.Name && x.Installed == y.Installed && x.Version == y.Version &&
+			x.Login == y.Login && slices.Equal(x.Models, y.Models)
+	})
 }
 
 // RunnerBeat records a heartbeat of a runner that speaks control's protocol:
@@ -291,7 +344,9 @@ type BeatAnswer struct {
 // clears any refusal kept on it (RunnerRefused). A report newer than the one
 // held replaces it; each row's Since moves only when its login value
 // changed. A probed beat (Beat.Probed) whose generation control then holds
-// stamps it reported now; no other beat does. A newer generation with no
+// stamps it reported now; no other beat does, and a report with no CLI rows
+// from a beat that is not probed (a runner that has not probed since it
+// started) clears the stamp. A newer generation with no
 // report is asked for (Ask). An older generation, or a report of the
 // generation held, is refused (Stale).
 func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
@@ -299,7 +354,8 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 	err := q.tx(func(tx *sql.Tx) error {
 		var held int64
 		var caps, since, folderSince sql.NullString
-		err := tx.QueryRow(`SELECT generation, caps, since, folder_since FROM runners WHERE id = ?`, runnerID).Scan(&held, &caps, &since, &folderSince)
+		var wasReported sql.NullInt64
+		err := tx.QueryRow(`SELECT generation, caps, since, folder_since, reported FROM runners WHERE id = ?`, runnerID).Scan(&held, &caps, &since, &folderSince, &wasReported)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -335,16 +391,25 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 			sb, _ := json.Marshal(sinceNanos(next))
 			fb, _ := json.Marshal(sinceNanos(nextFolderSince(old.Folders, sinceOf(folderSince), b.Report.Folders, now)))
 			cb, _ := json.Marshal(b.Report)
+			// A report with no CLI rows comes from a runner that has not
+			// probed since it started (a probe has a row for every
+			// harness): its rows are not known yet, so the report is not
+			// reported either, though the last process's stamp was fresh.
+			// reported_at absent is how a client tells "not reported yet"
+			// from "reported, unknown" (#222, #303).
+			unprobed := !b.Probed && len(b.Report.CLIs) == 0
 			if _, err := tx.Exec(`UPDATE runners SET caps = ?, generation = ?, since = ?, folder_since = ?,
-				reported = CASE WHEN ? THEN ? ELSE reported END WHERE id = ?`,
-				string(cb), b.Generation, string(sb), string(fb), b.Probed, nanos(now), runnerID); err != nil {
+				reported = CASE WHEN ? THEN ? WHEN ? THEN NULL ELSE reported END WHERE id = ?`,
+				string(cb), b.Generation, string(sb), string(fb), b.Probed, nanos(now), unprobed, runnerID); err != nil {
 				return fmt.Errorf("queue: write runner: %w", err)
 			}
+			ans.Changed = !sameCLIs(old.CLIs, b.Report.CLIs) || (b.Probed && !wasReported.Valid)
 		case b.Generation == held && !b.Probed:
 		case b.Generation == held:
 			if _, err := tx.Exec(`UPDATE runners SET reported = ? WHERE id = ?`, nanos(now), runnerID); err != nil {
 				return fmt.Errorf("queue: write runner: %w", err)
 			}
+			ans.Changed = !wasReported.Valid
 		default:
 			ans.Ask = true
 		}

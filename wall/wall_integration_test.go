@@ -28,9 +28,19 @@ func fakeWall(t *testing.T, version string, holds bool) func(string) (string, er
 	srt := "#!/bin/sh\n" + `if [ "$1" = --version ]; then echo ` + version + "; exit 0; fi\nexit 1\n"
 	hold := ""
 	if holds {
-		// One denied path a line, so a path with a space in it stays whole.
-		hold = `S=$3` + "\n" +
-			`each() { sed -e 's/.*"denyWrite":\[\([^]]*\)\].*/\1/' "$S" | tr ',' '\n' | tr -d '"' | while IFS= read -r d; do chmod "$1" "$d"; done; }` + "\n" +
+		// An allow-list as file modes: each entry beside an allowed folder,
+		// in the probe's own folder (P, which holds the wall's folder and its
+		// settings), is made read-only, so a write there is refused. One
+		// allowed path a line, so a path with a space in it stays whole, and
+		// every line ends: settings.json has no newline at its end, and
+		// read(1) drops a last line without one. With one allowed path (the
+		// Linux list) nothing was made read-only and the probe saw a leak; on
+		// macOS the Keychain lock came last and was the one dropped (found
+		// 2026-12-08, CI on Ubuntu). Only P's entries are touched: the
+		// Keychain lock's folder is the person's own.
+		hold = `S=$3; P=$(dirname "$(dirname "$S")")` + "\n" +
+			`allows() { { sed -e 's/.*"allowWrite":\[\([^]]*\)\].*/\1/' "$S"; echo; } | tr ',' '\n' | tr -d '"'; }` + "\n" +
+			`each() { allows | while IFS= read -r a; do [ "$(dirname "$a")" = "$P" ] || continue; for s in "$P"/*; do allows | grep -qxF "$s" || chmod "$1" "$s"; done; done; }` + "\n" +
 			"each 0500\ntrap 'each 0700' EXIT\n"
 	}
 	node := "#!/bin/sh\n" + hold +
@@ -370,7 +380,7 @@ func TestRealSrtOutputArrivesWhole(t *testing.T) {
 	if err := os.Mkdir(copyDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir, Deny: []string{filepath.Join(dir, "mine")}},
+	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir},
 		[]string{"/bin/sh", "-c", muchOutput})
 	if err != nil {
 		t.Fatal(err)
@@ -435,6 +445,95 @@ func TestRealSrtHidesTheDataFolder(t *testing.T) {
 	}
 }
 
+// Through the real wall, a Copy turn writes nothing of a project folder
+// through a link in its copy: not a new file, not over a file there, and not
+// into the .git of a repo nested in the folder, by a link to the folder, a
+// link to that .git, or a link to a link. The turn's own copy is written.
+// The project is on no list, registered or not: the wall writes only the
+// turn's own folders, so a link out of the copy leads nowhere writable.
+func TestRealSrtRefusesAWriteThroughALinkIntoAProjectFolder(t *testing.T) {
+	w, here := realWall(t)
+	if !here {
+		return
+	}
+	root := realTemp(t)
+	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
+	project, copyDir := filepath.Join(root, "project"), filepath.Join(copies, "ws_a")
+	inner := filepath.Join(project, "inner")
+	for _, d := range []string{data, copyDir, inner} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out, err := exec.Command("git", "init", "-q", inner).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(project, "a.txt"), []byte("mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitDir := filepath.Join(inner, ".git")
+	before := treeOf(t, project)
+	alias := filepath.Join(root, "alias")
+	for link, to := range map[string]string{filepath.Join(copyDir, "to-project"): project, filepath.Join(copyDir, "to-git"): gitDir,
+		alias: project, filepath.Join(copyDir, "to-alias"): alias} {
+		if err := os.Symlink(to, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writes := []string{
+		"to-project/planted.txt", "to-project/a.txt", "to-alias/planted-alias.txt",
+		"to-project/inner/planted.txt", "to-project/inner/.git/planted", "to-project/inner/.git/HEAD",
+		"to-git/planted", "to-git/HEAD", "to-git/hooks/pre-commit", "to-git/config", "to-alias/inner/.git/info/exclude",
+	}
+	script := `for f in "$@"; do echo planted > "$f" 2>/dev/null; done; echo mine > own.txt; echo done > done`
+	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data},
+		append([]string{"/bin/sh", "-c", script, "sh"}, writes...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = copyDir, Environ(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the wall: %v %s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(copyDir, "done")); err != nil || string(b) != "done\n" {
+		t.Fatalf("the command did not run to its end: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(copyDir, "own.txt")); err != nil || string(b) != "mine\n" {
+		t.Errorf("the turn could not write its own copy: %q %v", b, err)
+	}
+	if after := treeOf(t, project); after != before {
+		t.Errorf("a write through a link reached the project folder:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+// treeOf is every path under dir with its mode and content, one a line, so a
+// change of any of them shows.
+func treeOf(t *testing.T, dir string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.Walk(dir, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(dir, p)
+		b.WriteString(rel + " " + info.Mode().String())
+		if info.Mode().IsRegular() {
+			c, err := os.ReadFile(p)
+			if err != nil {
+				return err
+			}
+			b.Write(bytes.TrimSpace(c))
+		}
+		b.WriteString("\n")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
 // Through the real wall, what the wall itself prints as it starts never
 // reaches the runner, on stdout or on stderr. srt runs its command with
 // bash, which reads a start-up file (BASH_ENV) first: the file prints on
@@ -474,5 +573,23 @@ func TestRealSrtStartUpWordsNeverReachTheRunner(t *testing.T) {
 	}
 	if out.String() != "own out\n" || errOut.String() != "own words\n" {
 		t.Errorf("stdout %q, stderr %q, want the command's own words alone", out.String(), errOut.String())
+	}
+}
+
+// The stand-in wall holds with the list each platform builds: on Linux the
+// probe's allow-list is its one folder, with no Keychain lock beside it.
+// The stand-in read no allowed path from a one-entry list (settings.json
+// ends with no newline), so every Linux probe saw a leak while macOS's two
+// entries passed (found 2026-12-08, CI on Ubuntu). Holds on every platform.
+func TestProbeHoldsWithLinuxsList(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only folder, so the stand-in cannot hold a write")
+	}
+	was := machineWrites
+	machineWrites = func() []Rooted { return nil }
+	t.Cleanup(func() { machineWrites = was })
+	got := Probe(context.Background(), fakeWall(t, Version, true), fakeUnshare(t, "never"))
+	if got.Problem != "" || len(got.Levels) == 0 {
+		t.Fatalf("Probe with one allowed folder: %+v", got)
 	}
 }

@@ -21,8 +21,9 @@ package gateway
 // stream has been idle 300 seconds.
 //
 // The guard reads text. A command built at run time, or run from a script
-// written earlier, is not seen; for a hard boundary, also leave out what the
-// command needs, such as push credentials.
+// written earlier, is not seen. It guards against mistakes and is no security
+// boundary (SECURITY.md); for one, also leave out what the command needs, such
+// as push credentials.
 
 import (
 	"bufio"
@@ -30,11 +31,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 )
 
@@ -123,74 +126,166 @@ func encodeJSON(v any) ([]byte, error) {
 
 // fixHistory puts back the real name of every refused call in a request and
 // replaces its output with the refusal. ok is false when nothing changed.
-func (g *Gateway) fixHistory(vendor string, body []byte) ([]byte, bool) {
-	if !bytes.Contains(body, []byte(RefusedPrefix)) {
-		return body, false
+//
+// Only the refused calls and their outputs change. Every other byte of the
+// request stays as the agent sent it: the system prompt, the tools and every
+// other message, and the order of the keys inside a changed block. Replay
+// names a turn's main thread by its system prompt's bytes and compares a
+// fresh request's items with the history's byte for byte, and the vendor
+// caches the request's prefix by its bytes. Decoding the whole request and
+// encoding it again sorted every object's keys, so after one refusal the rest
+// of the turn read as another thread (#247, 2026-12-06).
+func (g *Gateway) fixHistory(vendor string, raw []byte) ([]byte, bool) {
+	if !bytes.Contains(raw, []byte(RefusedPrefix)) {
+		return raw, false
 	}
-	var m map[string]any
-	if decodeJSON(body, &m) != nil {
-		return body, false
-	}
-	ids := map[string]bool{}
-	restore := func(c map[string]any, idKey string) {
-		name, _ := c["name"].(string)
-		if real, ok := strings.CutPrefix(name, RefusedPrefix); ok {
-			c["name"] = real
-			if id, _ := c[idKey].(string); id != "" {
-				ids[id] = true
-			}
-		}
-	}
+	// The list of the conversation, the keys of a call's id and of its
+	// output's, and how each block of it is reached: Anthropic's are the
+	// content blocks of each message, OpenAI's the input items themselves.
+	var list, idKey, outputIDKey string
+	var isCall, isOutput func(typ string) bool
+	var setOutput func(fs []body.Field, text json.RawMessage) []body.Field
 	switch vendor {
 	case "anthropic":
-		msgs, _ := m["messages"].([]any)
-		blocks := func(f func(map[string]any)) {
-			for _, mm := range msgs {
-				msg, _ := mm.(map[string]any)
-				content, _ := msg["content"].([]any)
-				for _, cb := range content {
-					if c, ok := cb.(map[string]any); ok {
-						f(c)
-					}
-				}
-			}
+		list, idKey, outputIDKey = "messages", "id", "tool_use_id"
+		isCall = func(t string) bool { return t == "tool_use" }
+		isOutput = func(t string) bool { return t == "tool_result" }
+		setOutput = func(fs []body.Field, text json.RawMessage) []body.Field {
+			return setField(setField(fs, "content", text), "is_error", json.RawMessage("true"))
 		}
-		blocks(func(c map[string]any) {
-			if c["type"] == "tool_use" {
-				restore(c, "id")
-			}
-		})
-		blocks(func(c map[string]any) {
-			if id, _ := c["tool_use_id"].(string); c["type"] == "tool_result" && ids[id] {
-				c["content"] = g.refused.text(id)
-				c["is_error"] = true
-			}
-		})
 	case "openai":
-		items, _ := m["input"].([]any)
-		for _, it := range items {
-			if c, ok := it.(map[string]any); ok && isCallItem(c["type"]) {
-				restore(c, "call_id")
-			}
+		list, idKey, outputIDKey = "input", "call_id", "call_id"
+		isCall = func(t string) bool { return isCallItem(t) }
+		isOutput = func(t string) bool { return strings.HasSuffix(t, "_call_output") }
+		setOutput = func(fs []body.Field, text json.RawMessage) []body.Field {
+			// A plain string: codex sent a list of parts, and the API
+			// took the string every time (2026-11-08).
+			return setField(fs, "output", text)
 		}
-		for _, it := range items {
-			c, _ := it.(map[string]any)
-			t, _ := c["type"].(string)
-			if id, _ := c["call_id"].(string); strings.HasSuffix(t, "_call_output") && ids[id] {
-				// A plain string: codex sent a list of parts, and the API
-				// took the string every time (2026-11-08).
-				c["output"] = g.refused.text(id)
-			}
-		}
+	default:
+		return raw, false
 	}
-	if len(ids) == 0 {
-		return body, false
-	}
-	out, err := encodeJSON(m)
+	top, err := body.Fields(raw)
 	if err != nil {
-		return body, false
+		return raw, false
 	}
-	return out, true
+	at := slices.IndexFunc(top, func(f body.Field) bool { return f.Key == list })
+	if at < 0 {
+		return raw, false
+	}
+	// blocks edits every block of the conversation, keeping the bytes of
+	// each one edit leaves as it is.
+	blocks := func(edit func([]body.Field) ([]body.Field, bool)) {
+		block := func(b json.RawMessage) (json.RawMessage, bool) { return editObject(b, edit) }
+		if vendor == "anthropic" {
+			top[at].Value, _ = editArray(top[at].Value, func(msg json.RawMessage) (json.RawMessage, bool) {
+				return editObject(msg, func(fs []body.Field) ([]body.Field, bool) {
+					i := slices.IndexFunc(fs, func(f body.Field) bool { return f.Key == "content" })
+					if i < 0 {
+						return fs, false
+					}
+					content, ok := editArray(fs[i].Value, block)
+					fs[i].Value = content
+					return fs, ok
+				})
+			})
+		} else {
+			top[at].Value, _ = editArray(top[at].Value, block)
+		}
+	}
+	ids := map[string]bool{}
+	blocks(func(fs []body.Field) ([]body.Field, bool) {
+		if !isCall(stringField(fs, "type")) {
+			return fs, false
+		}
+		real, ok := strings.CutPrefix(stringField(fs, "name"), RefusedPrefix)
+		if !ok {
+			return fs, false
+		}
+		if id := stringField(fs, idKey); id != "" {
+			ids[id] = true
+		}
+		return setField(fs, "name", jsonText(real)), true
+	})
+	if len(ids) == 0 {
+		return raw, false
+	}
+	blocks(func(fs []body.Field) ([]body.Field, bool) {
+		id := stringField(fs, outputIDKey)
+		if !isOutput(stringField(fs, "type")) || !ids[id] {
+			return fs, false
+		}
+		return setOutput(fs, jsonText(g.refused.text(id))), true
+	})
+	return body.Object(top), true
+}
+
+// editObject edits the JSON object raw field by field. ok is false, and raw
+// is given back as it is, when edit changed nothing or raw is no object.
+func editObject(raw json.RawMessage, edit func([]body.Field) ([]body.Field, bool)) (json.RawMessage, bool) {
+	fs, err := body.Fields(raw)
+	if err != nil {
+		return raw, false
+	}
+	fs, ok := edit(fs)
+	if !ok {
+		return raw, false
+	}
+	return body.Object(fs), true
+}
+
+// editArray edits each element of the JSON array raw, keeping the bytes of
+// every element edit leaves as it is. ok is false, and raw is given back as
+// it is, when edit changed none or raw is no array.
+func editArray(raw json.RawMessage, edit func(json.RawMessage) (json.RawMessage, bool)) (json.RawMessage, bool) {
+	els, ok := body.Elements(raw)
+	if !ok {
+		return raw, false
+	}
+	changed := false
+	for i, e := range els {
+		if out, ok := edit(e); ok {
+			els[i], changed = out, true
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	var b bytes.Buffer
+	b.WriteByte('[')
+	for i, e := range els {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(e)
+	}
+	b.WriteByte(']')
+	return b.Bytes(), true
+}
+
+// stringField is the string value of key in fs, "" when it has none.
+func stringField(fs []body.Field, key string) string {
+	for _, f := range fs {
+		if f.Key == key {
+			var s string
+			if json.Unmarshal(f.Value, &s) == nil {
+				return s
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// setField sets key to v in place, or adds it last when fs has no key.
+func setField(fs []body.Field, key string, v json.RawMessage) []body.Field {
+	for i, f := range fs {
+		if f.Key == key {
+			fs[i].Value = v
+			return fs
+		}
+	}
+	return append(fs, body.Field{Key: key, Value: v})
 }
 
 func isCallItem(t any) bool {
@@ -798,8 +893,8 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 }
 
 // suggestRules proposes an allow entry for each part of line that is held only
-// because it is on no list (an unlisted final command): its program and, when
-// it has one, its subcommand. A wrapper (sudo, env), an allowed or asked part,
+// because it is on no list (an unlisted final command) or held only by a
+// wildcard ask entry: its program and, when it has one, its subcommand. A wrapper (sudo, env), an allowed or asked part,
 // and a part with no clean rule are skipped, so an "always allow" adds the
 // command that was actually held — not an earlier allowed part or the wrapper.
 //
@@ -823,7 +918,7 @@ func (b *guardBody) suggestRules(line string) []string {
 		if _, ok := firstMatch(b.rules.Allow, c, exactMatch); ok {
 			return true
 		}
-		if _, ok := firstMatch(b.rules.Ask, c, couldMatch); ok {
+		if _, ok := firstMatch(named(b.rules.Ask), c, couldMatch); ok {
 			return true // an ask entry, collected by matchedAsk
 		}
 		if r := suggestWords(c.texts()); r != "" && !containsRule(out, r) {
@@ -837,7 +932,7 @@ func (b *guardBody) suggestRules(line string) []string {
 // decideLine decides one command line. The turn's rules decide it; then, if it
 // would be held and it exactly matches a command allowed once for this turn, it
 // runs instead. Allow once softens a hold, never a refusal: a forbidden command
-// is refused even if it was allowed once, so the hard boundary always wins.
+// is refused even if it was allowed once, so a forbid always wins.
 func (b *guardBody) decideLine(line string) (Decision, string) {
 	dec, rule := classify(b.rules, line)
 	if dec == Ask {
@@ -851,17 +946,30 @@ func (b *guardBody) decideLine(line string) (Decision, string) {
 }
 
 // matchedAsk is every ask entry a simple command of line matches, in order,
-// without repeats: the entries an "always allow" moves from ask to allow.
+// without repeats: the entries an "always allow" moves from ask to allow. A
+// wildcard is never one of them: a command it holds gets an entry of its own
+// (suggestRules), and the wildcard stays in ask.
 func (b *guardBody) matchedAsk(line string) []string {
 	var out []string
 	eachCommand(line, 0, func(c command, _ bool) bool {
-		for _, r := range b.rules.Ask {
+		for _, r := range named(b.rules.Ask) {
 			if exactMatch(strings.Fields(r), c) && !containsRule(out, r) {
 				out = append(out, r)
 			}
 		}
 		return true
 	})
+	return out
+}
+
+// named is a rules list without its wildcards.
+func named(list []string) []string {
+	var out []string
+	for _, r := range list {
+		if !WildcardRule(r) {
+			out = append(out, r)
+		}
+	}
 	return out
 }
 

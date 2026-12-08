@@ -11,7 +11,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
@@ -51,15 +50,10 @@ func TestTypedFolderOnServer(t *testing.T) {
 	// Each refusal says what is wrong in one sentence. The first waits for
 	// the runner to be online.
 	missing := filepath.Join(folder, "nope")
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	waitFor(t, "the missing folder's refusal", func() bool {
 		code, msg := post(missing)
-		if code == http.StatusBadRequest && msg == "the folder does not exist on the chosen machine" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("a missing folder: %d %q", code, msg)
-		}
-	}
+		return code == http.StatusBadRequest && msg == "the folder does not exist on the chosen machine"
+	})
 	if code, msg := post(filepath.Join(folder, "a.txt")); code != http.StatusBadRequest || msg != "the folder is a file, not a directory" {
 		t.Fatalf("a file: %d %q", code, msg)
 	}
@@ -129,18 +123,13 @@ func TestTypedFolderOnServer(t *testing.T) {
 	run2 := t.TempDir()
 	signInRunner(t, c.base, c.token, run2, "run2")
 	startProc(t, bin, run2, bins, "runner", "-server", c.base, "-name", "run2", "-replay=false")
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	waitFor(t, "the refusal that names both machines", func() bool {
 		code, msg := post(missing)
 		// The refusal names each machine online, by name and id, and says
 		// to pass machine.
-		if code == http.StatusBadRequest && strings.HasPrefix(msg, "2 machines are online: ") && strings.Contains(msg, "run2 (con_") &&
-			strings.HasSuffix(msg, "; pass machine to say which one holds the folder") {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("with two machines: %d %q", code, msg)
-		}
-	}
+		return code == http.StatusBadRequest && strings.HasPrefix(msg, "2 machines are online: ") && strings.Contains(msg, "run2 (con_") &&
+			strings.HasSuffix(msg, "; pass machine to say which one holds the folder")
+	})
 	named := c.turn(map[string]any{"agent": "claude", "folder": folder, "prompt": "named", "isolate": true,
 		"machine": fs.Folders[0].Machine})
 	if named.Turn == "" {

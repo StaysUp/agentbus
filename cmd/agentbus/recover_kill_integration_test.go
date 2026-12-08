@@ -9,7 +9,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 )
 
 // A turn that does not finish never ends the session (recover_integration_test.go).
@@ -35,11 +34,11 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			if err := os.WriteFile(wait, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("AGENTBUS_FAKE_AGENT", "1")
-			t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
-			t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultA)
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
-			t.Setenv("AGENTBUS_FAKE_WAIT", wait)
+			t.Setenv("ABTEST_FAKE_AGENT", "1")
+			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+			t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_WAIT", wait)
 			t.Setenv("AGENTBUS_TEST_UPSTREAM", url)
 			t.Setenv("AGENTBUS_USERNS", "off")
 			t.Setenv("CODEX_HOME", t.TempDir())
@@ -70,18 +69,17 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			}
 			ended := func(c *client, id string) (string, string) {
 				t.Helper()
-				for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
-					if s, e := state(c, id); s == "finished" || s == "failed" || s == "stopped" {
-						return s, e
-					}
-				}
-				t.Fatalf("turn %s did not end", id)
-				return "", ""
+				var s, e string
+				waitFor(t, "turn "+id+" to end", func() bool {
+					s, e = state(c, id)
+					return s == "completed" || s == "failed" || s == "canceled"
+				})
+				return s, e
 			}
 
 			// Turn 1 ends. Turn 2 asks the vendor, then its agent waits for a
 			// file that is not there.
-			if s, e := ended(c, turn(c)); s != "finished" {
+			if s, e := ended(c, turn(c)); s != "completed" {
 				t.Fatalf("turn 1 ended %s: %s", s, e)
 			}
 			if err := os.Remove(wait); err != nil {
@@ -93,7 +91,7 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 				defer v.mu.Unlock()
 				return len(v.bodies) >= 2
 			})
-			if s, _ := state(c, t2); s != "running" {
+			if s, _ := state(c, t2); s != "working" {
 				t.Fatalf("turn 2 is %s, want running", s)
 			}
 
@@ -111,7 +109,7 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			_, c = start()
 			t3 := turn(c)
 			s, e := ended(c, t3)
-			if s != "finished" {
+			if s != "completed" {
 				t.Fatalf("the turn after the service was ended mid-turn (%s) ended %s: %s", tc.name, s, e)
 			}
 			if strings.Contains(e, "cannot be continued") {

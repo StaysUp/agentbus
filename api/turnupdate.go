@@ -36,6 +36,7 @@ const (
 	updateNoTurn    = "your turn is not running, so there is nothing to update"
 	updateNoCopy    = "your turn works in the person's own folder, so there is nothing to update"
 	updateNoBase    = "the folder's last applied state cannot be found, so nothing can be updated"
+	updateApplying  = "an apply into the person's folder is running, so nothing was taken in; call update_files again in a moment"
 )
 
 func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
@@ -55,6 +56,8 @@ func (a *API) askUpdate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, updateNoCopy)
 	case errors.Is(err, queue.ErrNotApplicable):
 		writeError(w, http.StatusConflict, updateNoBase)
+	case errors.Is(err, queue.ErrApplyBusy):
+		writeError(w, http.StatusConflict, updateApplying)
 	case err != nil:
 		a.internal(w)
 	default:
@@ -72,13 +75,14 @@ var updateRoutes = []route{
 			"New files are staged outside the copy, so nothing of AgentBus's own is ever a file of it. " +
 			"In a workspace with several folders, the note names the folder that changed, one note for each, and the update takes in every folder that moved. " +
 			"Two limits. The update expects that no other process of the turn changes files while it runs: a change made at that moment can be undone or left out of the note. And a process the agent started that still holds a file open keeps writing to the old file, and such a write is lost, as when an editor replaces a file. The agent should stop its background processes first. " +
+			"While an apply of the workspace runs, the ask is refused with 409: ask again once it ends. From the first ask until the turn ends, the workspace is not applied or previewed (409), since the merges are recorded only at the turn's end. " +
 			"A note in that call says which files came in, which have conflict markers and which were not written over. An apply refuses a file that was not written over, or whose content was replaced and saved, until a turn changes it. An ask still open when the agent ends is done then. Your turn's own changes never include the folder's: they are your edits before and after the merge, and a conflict you resolve counts as your edit. " +
 			"Between turns, POST /api/v0/workspaces/{id}/update does the same for a workspace with no turn running.",
 		at: atBody,
 		replies: []reply{ok(202, UpdateAsked{}, "The ask is recorded."),
 			fail(403, "Not an agent's turn token."),
 			fail(404, "This service keeps no queue."),
-			fail(409, "The turn is not running, works in the person's own folder, or its folder's last applied state cannot be found: error says which."),
+			fail(409, "The turn is not running, works in the person's own folder, its folder's last applied state cannot be found, or an apply of its workspace is running: error says which."),
 			storeFailed},
 		serve: plain((*API).askUpdate)},
 }

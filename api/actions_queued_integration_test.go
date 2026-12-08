@@ -3,7 +3,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -68,19 +67,16 @@ func TestWorkspaceActionsAnswerQueuedAtOnce(t *testing.T) {
 			}},
 	} {
 		t.Run(tc.action+tc.body, func(t *testing.T) {
-			// A wait of an hour: a route that still waited would hold the reply
-			// far past the deadline below.
+			// A wait of an hour: a route that still waited would not answer.
 			e, q, r, session, _, _ := changesQueue(t, time.Hour)
 			ws := session // changesQueue's workspace is its session's own id
 			post := func() (int, map[string]any) {
 				t.Helper()
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cancel()
 				var body io.Reader
 				if tc.body != "" {
 					body = strings.NewReader(tc.body)
 				}
-				resp, err := http.DefaultClient.Do(e.req(t, "POST", "/api/v0/workspaces/"+ws+"/"+tc.action, body).WithContext(ctx))
+				resp, err := http.DefaultClient.Do(e.req(t, "POST", "/api/v0/workspaces/"+ws+"/"+tc.action, body))
 				if err != nil {
 					t.Fatalf("%s: %v, want an answer at once", tc.action, err)
 				}

@@ -262,7 +262,7 @@ func TestDoneWaitsForACommand(t *testing.T) {
 // review out, so it reports nothing; the turn that reads the review then
 // fails, or is stopped before it runs, and that is what the asker hears, once.
 func TestDoneReportsAFailureAndAStop(t *testing.T) {
-	for _, c := range []struct{ how, word string }{{"fails", "failed"}, {"is stopped", "stopped"}} {
+	for _, c := range []struct{ how, word string }{{"fails", "failed"}, {"is stopped", "canceled"}} {
 		x := newReportRig(t, "")
 		b1 := x.start(x.builder)
 		review := x.ask(x.builder, 2)
@@ -409,7 +409,17 @@ func (x *reportRig) watch() {
 // write an older turn's end after a newer one's. The builder's first turn is
 // stopped while queued, its next turn runs and finishes, and the record holds
 // the second turn's end first. The coordinator hears the latest turn, once.
+// The queue's end numbers say which ended last, at one clock reading too,
+// where the end times tie (0.6.14: the times picked the turn read last).
 func TestDoneDeliversTheLatestTurnWhateverTheRecordOrder(t *testing.T) {
+	for _, tick := range []bool{true, false} {
+		t.Run(map[bool]string{true: "ends apart", false: "ends at one time"}[tick], func(t *testing.T) {
+			deliversTheLatestTurn(t, tick)
+		})
+	}
+}
+
+func deliversTheLatestTurn(t *testing.T, tick bool) {
 	x, m := manualRig(t)
 	x.watch()
 	next, _, err := x.q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(x.builder.Session), Prompt: "again"},
@@ -420,7 +430,9 @@ func TestDoneDeliversTheLatestTurnWhateverTheRecordOrder(t *testing.T) {
 	if _, err := x.q.Cancel(DefaultTeam, x.builder.ID); err != nil {
 		t.Fatal(err)
 	}
-	x.clock.add(time.Millisecond)
+	if tick {
+		x.clock.add(time.Millisecond)
+	}
 	a := x.start(next)
 	x.end(a, next, Finished)
 	m.add(next.Turn)
@@ -496,14 +508,16 @@ func TestDoneWaitsForATurnQueuedAsItReleases(t *testing.T) {
 	b := x.start(next)
 	x.end(b, next, Finished)
 	x.fire()
-	if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != next.Turn || !strings.Contains(got[0].Spec.Prompt, "finished") {
-		t.Fatalf("the coordinator heard %d results (first %+v), want once, the turn queued as it released, finished", len(got), got)
+	if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != next.Turn || !strings.Contains(got[0].Spec.Prompt, "completed") {
+		t.Fatalf("the coordinator heard %d results (first %+v), want once, the turn queued as it released, completed", len(got), got)
 	}
 }
 
 // reopen closes the rig's queue and opens its database again, as control
-// does when it restarts, with a record read from the reopened queue.
-func (x *reportRig) reopen() {
+// does when it restarts, with a record read from the reopened queue. Each of
+// change runs on the file once the record is read, before it closes: what an
+// older build left, for an upgrade.
+func (x *reportRig) reopen(change ...string) {
 	x.t.Helper()
 	var seq int
 	var name, path string
@@ -521,6 +535,11 @@ func (x *reportRig) reopen() {
 		}
 		m.add(evs[0].Turn)
 		known[evs[0].Turn] = true
+	}
+	for _, c := range change {
+		if _, err := x.q.db.Exec(c); err != nil {
+			x.t.Fatalf("%s: %v", c, err)
+		}
 	}
 	reply := x.q.reply
 	if err := x.q.Close(); err != nil {
@@ -585,7 +604,10 @@ func TestDoneAcrossARestart(t *testing.T) {
 // before them. Reopening it runs the migration that adds the columns.
 func (x *reportRig) asOld() {
 	x.t.Helper()
+	// An older build had no shared record position nor the indexes that
+	// read ons by session and by what they hold (#219).
 	for _, q := range []string{`DELETE FROM on_fires WHERE error = '` + beforeOn + `'`,
+		`DROP INDEX ons_held`, `DROP INDEX ons_watched`, `DROP TABLE watch_cursors`,
 		`ALTER TABLE ons DROP COLUMN report`, `ALTER TABLE ons DROP COLUMN held`} {
 		if _, err := x.q.db.Exec(q); err != nil {
 			x.t.Fatal(err)

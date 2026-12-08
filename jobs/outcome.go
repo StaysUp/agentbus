@@ -43,7 +43,10 @@ func updateID(j queue.Job) string  { return "evt_wu_" + j.ID }
 
 // turnUpdateID is the id of the workspace.updated of the i-th update turn
 // job j's agent made while it ran.
-func turnUpdateID(j queue.Job, i int) string { return "evt_wu_" + j.ID + "_" + strconv.Itoa(i) }
+func turnUpdateID(j queue.Job, i int) string { return turnUpdatePrefix(j) + strconv.Itoa(i) }
+
+// turnUpdatePrefix starts the id of each update turn job j's agent made.
+func turnUpdatePrefix(j queue.Job) string { return "evt_wu_" + j.ID + "_" }
 
 // OutcomeID is the id the record gives the outcome of workspace job j (an
 // apply, discard, update, close or put-away), fixed by the job when it is
@@ -96,7 +99,7 @@ func FailedOf(j queue.Job, refused string) (e event.Event, ok bool) {
 	}
 	f := &event.Failed{Action: action, Error: failedWhy(j, refused)}
 	if b := j.Links.ApplyBy; b != nil {
-		f.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		f.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	ws := queue.CopyKey(j.Spec.Workspace, j.Session)
 	return event.Event{ID: OutcomeID(j), Kind: event.WorkspaceFailed, Time: endedAt(j), Workspace: string(ws),
@@ -160,7 +163,7 @@ func DiscardedOf(j queue.Job) *event.Discarded {
 		d.ResetTo = "base"
 	}
 	if b := j.Links.ApplyBy; b != nil {
-		d.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		d.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	return d
 }
@@ -172,7 +175,7 @@ func DiscardedOf(j queue.Job) *event.Discarded {
 func UpdatedOf(j queue.Job, res queue.Result) *event.Updated {
 	u := &event.Updated{}
 	if b := j.Links.ApplyBy; b != nil {
-		u.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		u.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	if res.Update.Clean() {
 		u.Result = "updated"
@@ -238,14 +241,19 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		// The updates the turn's agent made while it ran come first: each
 		// moves the folder's baseline to the folder as it read it, so the
 		// turn's changes after are applied against that (turnupdate.go).
+		// The job keeps each one's two changesets, as an update job keeps
+		// its own: a later apply or preview reads them, so they are blob
+		// roots while the workspace is open (queue.BlobRoots, #248).
+		var kept []queue.UpdateResult
 		for i, u := range res.Updates {
 			if !u.Clean() {
 				continue
 			}
+			kept = append(kept, queue.UpdateResult{From: u.From, To: u.To})
 			ws := queue.CopyKey(j.Spec.Workspace, j.Session)
 			up := &event.Updated{Result: "updated", From: u.From, To: u.To, FoldedTurns: u.Folded,
 				TheirsCheckpoint: u.TheirsCheckpoint, MergedCheckpoint: u.MergedCheckpoint,
-				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn}}
+				By: &event.By{Kind: "turn", Session: session, Turn: j.Turn, Agent: j.Spec.AgentID}}
 			if len(u.Unresolved) > 0 {
 				up.Result, up.Unresolved, up.Left = "merged", u.Unresolved, u.Left
 			}
@@ -255,7 +263,7 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 				return nil, err
 			}
 		}
-		res.Updates = nil
+		res.Updates = kept
 		// The changeset and checkpoint go on the event, apart from the file
 		// list: a finish without a list records no list, not an empty one.
 		cp := res.Checkpoint
@@ -451,7 +459,7 @@ func endedAt(j queue.Job) time.Time {
 func AppliedOf(j queue.Job, res queue.Result) *event.Applied {
 	a := &event.Applied{Turns: j.Links.AppliesTurns, From: j.Spec.ApplyFrom, To: j.Spec.ApplyTo, Against: j.Spec.Against}
 	if b := j.Links.ApplyBy; b != nil {
-		a.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn}
+		a.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
 	}
 	if len(a.Turns) == 0 {
 		a.Turns = []string{j.Links.AppliesTurn}

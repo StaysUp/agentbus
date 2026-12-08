@@ -32,10 +32,10 @@ func TestUpPlanTurnOnItsOwnLogin(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, vendor.URL, true)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
-	t.Setenv("AGENTBUS_FAKE_CALL", "1")
+	t.Setenv("ABTEST_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_CALL", "1")
 
 	// The vendor gets the tool's own token, the agent no stand-in, and the
 	// session the real home (the personal runner).
@@ -86,14 +86,14 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	loginFake(t)
 	svc, err = start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{"claude": mustURL(vendor.URL)}, logf: t.Logf,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
-		heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,9 +108,9 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	}
 	report := filepath.Join(t.TempDir(), "report")
 	release = filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_WAIT", release)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn: %d %s", code, raw)
@@ -138,9 +138,9 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 	home := t.TempDir()
 	up := runServiceWith(t, home, nil, 0, vendor.URL, true)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
-	t.Setenv("AGENTBUS_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
-	t.Setenv("AGENTBUS_FAKE_CALL", "1")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
+	t.Setenv("ABTEST_FAKE_CALL", "1")
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -235,7 +235,7 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 	}
 	svc := runServiceVendors(t, home, getenv, 0, vendor.URL, chat.URL, true)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
+	t.Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
 	save := func(fields map[string]any) string {
 		code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", fields)
 		if code != http.StatusCreated {
@@ -258,9 +258,10 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 		if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
 			t.Fatalf("%s, removed: %d %s", fields["access"], code, raw)
 		}
-		// A next turn that names no agent at all is refused too.
+		// A next turn that names no agent runs on the session's, which was
+		// removed: it is refused too.
 		code, _, raw = postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+session+`","prompt":"three"}`))
-		if code != http.StatusBadRequest || !strings.Contains(raw, "agent is required") {
+		if code != http.StatusBadRequest || !strings.Contains(raw, `agent \"`+id+`\" was removed; pick another`) {
 			t.Fatalf("%s, no agent: %d %s", fields["access"], code, raw)
 		}
 	}
@@ -272,7 +273,7 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 	if code, ag := sendAPI(t, svc, tok, "PUT", "/api/v0/agents/"+id, map[string]any{"name": "Edited", "harness": "codex", "access": "subscription"}); code != http.StatusOK {
 		t.Fatalf("edit: %d %v", code, ag)
 	}
-	t.Setenv("AGENTBUS_FAKE_CODEX_BODY", `{"model":"x","input":[]}`)
+	t.Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"x","input":[]}`)
 	code, out, raw := postMessage(t, svc, tok, session, map[string]any{"agent": id, "prompt": "two"})
 	if code != http.StatusAccepted {
 		t.Fatalf("edited, next turn: %d %s", code, raw)
@@ -304,10 +305,10 @@ func TestUpTurnShowsTheVendorsRefusal(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceVendors(t, home, nil, 0, "http://127.0.0.1:1", chat.URL, true)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
-	t.Setenv("AGENTBUS_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[]}`)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
-	t.Setenv("AGENTBUS_FAKE_STDERR", "ERROR codex_api::endpoint: something else went wrong")
+	t.Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
+	t.Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[]}`)
+	t.Setenv("ABTEST_FAKE_EXIT", "1")
+	t.Setenv("ABTEST_FAKE_STDERR", "ERROR codex_api::endpoint: something else went wrong")
 	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "Codex 5.5", "harness": "codex",
 		"access": "subscription", "model": "gpt-5.5"})
 	if code != http.StatusCreated {

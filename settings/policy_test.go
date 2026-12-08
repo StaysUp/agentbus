@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,10 +21,10 @@ func load(path, home string) (Policy, error) {
 	return p.Resolve(home)
 }
 
-// samePolicy says p and q have the same limits and isolation.
+// samePolicy says p and q have the same limits and history budget.
 func samePolicy(p, q Policy) bool {
 	l, m := p.Limits, q.Limits
-	return p.Isolation == q.Isolation && *l.MaxCostUSDPerTree == *m.MaxCostUSDPerTree &&
+	return *l.MaxCostUSDPerTree == *m.MaxCostUSDPerTree &&
 		p.HistoryBudget() == q.HistoryBudget()
 }
 
@@ -102,8 +103,6 @@ func TestReadPolicy(t *testing.T) {
 		{"rule syntax in a command", "allow = [\"go test:*\"]\n", "has a star"},
 		{"two spaces", "allow = [\"go  test\"]\n", "two spaces in a row"},
 		{"tab", "allow = [\"go\\ttest\"]\n", "control character"},
-		{"isolation unknown", "isolation = \"everywhere\"\n", `isolation must be`},
-		{"isolation not a string", "isolation = true\n", "wrong type"},
 		{"limit negative", "[limits]\nmax_cost_usd_per_tree = -1.0\n", "max_cost_usd_per_tree must be 0"},
 		{"limit not a number", "[limits]\nmax_cost_usd_per_tree = \"10\"\n", "wrong type"},
 		{"history budget out of range", "[context]\nhistory_budget = 2.0\n", "history_budget must be above 0"},
@@ -350,53 +349,63 @@ func TestA16AbsentForbidIsDefault(t *testing.T) {
 	}
 }
 
-// TestA6IsolationNone: a stored isolation "none" reads as auto, wherever a
-// stored policy is read (the database, a permissions.toml, a server's reply,
-// the rules a turn took); a new one is refused, in words that say why.
-func TestA6IsolationNone(t *testing.T) {
-	for _, b := range []string{`{"isolation":"none"}`} {
-		if _, err := DecodePolicy([]byte(b)); err == nil || !strings.Contains(err.Error(), "retired") {
-			t.Errorf("PUT %s: %v, want a refusal", b, err)
+// TestIsolationRetired: the isolation setting retired in 0.6.12, with every
+// value it had ("none" was retired before it). Wherever an older build's
+// value is read (a PUT, a PATCH, the database, a permissions.toml, a server's
+// reply, the rules a turn took), the key is left out and every other key
+// reads as it was stored.
+func TestIsolationRetired(t *testing.T) {
+	for _, v := range []string{"none", "auto", "copy", "overlay", "git", "everywhere"} {
+		b := `{"isolation":"` + v + `","forbid":["git push"]}`
+		if p, err := DecodePolicy([]byte(b)); err != nil || !slices.Equal(p.Forbid, []string{"git push"}) {
+			t.Errorf("PUT %s: %v %v, want it read with isolation left out", b, p.Forbid, err)
 		}
-		if _, err := DecodePolicyChange([]byte(b)); err == nil || !strings.Contains(err.Error(), "retired") {
-			t.Errorf("PATCH %s: %v, want a refusal", b, err)
+		if p, err := DecodePolicyChange([]byte(b)); err != nil || !slices.Equal(p.Forbid, []string{"git push"}) {
+			t.Errorf("PATCH %s: %v %v, want it read with isolation left out", b, p.Forbid, err)
+		}
+		if p, err := ParsePolicy([]byte("isolation = \"" + v + "\"\nforbid = [\"git push\"]\n")); err != nil || !slices.Equal(p.Forbid, []string{"git push"}) {
+			t.Errorf("a file's isolation %s: %v %v, want it read with isolation left out", v, p.Forbid, err)
 		}
 	}
-	// Stored in the database by an older build.
+	// Stored in the database by an older build, before the upgrade step ran.
 	dir := home(t)
 	d, err := openDB(filepath.Join(dir, DBFile), fixedNow, len(upgradeSteps))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"isolation":"none","forbid":["git push"]}', 'x')`); err != nil {
+	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"isolation":"git","forbid":["git push"]}', 'x')`); err != nil {
 		t.Fatal(err)
 	}
 	p, _, err := d.Policy()
-	if err != nil || p.Isolation != IsolationAuto || !slices.Equal(p.Forbid, []string{"git push"}) {
-		t.Fatalf("stored none: isolation %q forbid %v %v, want auto and the stored forbid", p.Isolation, p.Forbid, err)
+	if err != nil || !slices.Equal(p.Forbid, []string{"git push"}) {
+		t.Fatalf("stored isolation: forbid %v %v, want the stored forbid", p.Forbid, err)
 	}
 	// A PATCH of another key still works on it.
 	if _, _, err := d.ChangePolicy(Policy{Ask: []string{"deploy"}}, Any); err != nil {
-		t.Errorf("a PATCH beside a stored none: %v", err)
+		t.Errorf("a PATCH beside a stored isolation: %v", err)
 	}
-	// A permissions.toml of an older build.
-	if q, err := ParsePolicy([]byte("isolation = \"none\"\n")); err != nil || q.Isolation != IsolationAuto {
-		t.Errorf("a file's none: %q %v, want auto", q.Isolation, err)
-	}
-	// A server older than this runner.
-	old := DefaultPolicy()
-	old.Isolation = IsolationNone
-	snap, err := FromRunner(RunnerSettings{Permissions: old})
-	if err != nil || snap.Policy.Isolation != IsolationAuto {
-		t.Errorf("a server's none: %q %v, want auto", snap.Policy.Isolation, err)
-	}
-	// The rules a turn took under an older build.
-	if err := d.KeepRules(old, "v_old"); err != nil {
+	// A server older than this runner sends the key in its JSON.
+	var rs RunnerSettings
+	if err := json.Unmarshal([]byte(`{"permissions":{"isolation":"git","forbid":["git push"]}}`), &rs); err != nil {
 		t.Fatal(err)
 	}
-	if kept, found, err := d.Rules("v_old"); err != nil || !found || kept.Isolation != IsolationAuto {
-		t.Errorf("kept rules' none: %q %v %v, want auto", kept.Isolation, found, err)
+	if snap, err := FromRunner(rs); err != nil || !slices.Equal(snap.Policy.Forbid, []string{"git push"}) {
+		t.Errorf("a server's isolation: %v %v, want the forbid it sent", snap.Policy.Forbid, err)
+	}
+	// The rules a turn took under an older build.
+	if _, err := d.db.Exec(`INSERT INTO rules(version, policy, kept) VALUES ('v_old', '{"isolation":"git","forbid":["git push"]}', 'x')`); err != nil {
+		t.Fatal(err)
+	}
+	if kept, found, err := d.Rules("v_old"); err != nil || !found || !slices.Equal(kept.Forbid, []string{"git push"}) {
+		t.Errorf("kept rules: %v %v %v, want the kept forbid", kept.Forbid, found, err)
+	}
+	// Nothing this build writes names it.
+	if strings.Contains(string(FormatPolicy(p)), "isolation") {
+		t.Error("the starter layout still names isolation")
+	}
+	if out, _ := json.Marshal(p); strings.Contains(string(out), "isolation") {
+		t.Errorf("a policy's JSON still names isolation: %s", out)
 	}
 }
 

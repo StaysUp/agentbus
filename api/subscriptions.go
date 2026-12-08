@@ -65,8 +65,8 @@ type PlanReading struct {
 	UsedPercent   float64    `json:"used_percent" doc:"How much of the window is used, 0 to 100. It can pass 100 when the plan is over its limit."`
 	ResetsAt      *time.Time `json:"resets_at,omitempty" doc:"When the window resets, as the vendor says."`
 	Status        string     `json:"status,omitempty" doc:"The vendor's own word for the window, such as allowed or rejected (claude)."`
-	ReadAt        time.Time  `json:"read_at" doc:"When it was read. A reading is stored when it changes, and again every 10 minutes at most while calls keep it the same, so an older one means no call used the plan since."`
-	Runner        string     `json:"runner,omitempty" doc:"The runner whose turn's reply it was read from. Two machines on one account show one reading, the latest, under the runner that read it."`
+	ReadAt        time.Time  `json:"read_at" doc:"When it was read. A reading is stored when it changes, and again every 10 minutes at most while calls keep it the same, so an older one means no call used the plan since. agy's is also read by each runner's probe (agy usage), so it stays recent while that runner runs."`
+	Runner        string     `json:"runner,omitempty" doc:"The runner whose turn's reply, or whose probe of the tool's status command (agy usage), it was read from. Two machines on one account show one reading, the latest, under the runner that read it."`
 }
 
 // PlanUsageList is GET /api/v0/plan-usage: the plan usage of
@@ -78,7 +78,7 @@ type PlanUsageList struct {
 // SubscriptionUsage is one connected subscription's plan usage.
 type SubscriptionUsage struct {
 	Harness    string        `json:"harness" doc:"The harness, such as claude."`
-	Usage      []PlanReading `json:"usage" doc:"How much of the plan is used, per window, as in GET /api/v0/subscriptions. Shortest window first. Empty until a reply of a turn on the tool's own login said it."`
+	Usage      []PlanReading `json:"usage" doc:"How much of the plan is used, per window, as in GET /api/v0/subscriptions. Shortest window first. Empty until a reply of a turn on the tool's own login, or a runner's probe of its status command (agy), said it."`
 	UsageKnown bool          `json:"usage_known" doc:"At least one window has been read. False means unknown, not unused."`
 }
 
@@ -102,7 +102,7 @@ var subscriptionRoutes = []route{
 		tag:     "Settings",
 		summary: "List keys and plans",
 		doc: "What the Keys tab shows from control: the keys set there (api_keys), and for each harness whose own login a plan turn uses, how much of its plan is used (usage, with usage_known false when no reading has come yet) and whether a token file a Connect kept before 0.6.11 is left on control (left_at), for the person to remove (DELETE /api/v0/subscriptions/{id}). " +
-			"Since 0.6.11 a plan turn uses its tool's own login on the machine that runs it. Whether each tool is logged in on each machine is in GET /api/v0/runners (login, per CLI, per runner): yes, no or unknown. A plan turn on a machine where its tool is not logged in ends failed with a sentence that says how to log in there. Control holds no personal login, and never reads a token file left from before.",
+			"Since 0.6.11 a plan turn uses its tool's own login on the machine that runs it. Whether each tool is logged in on each machine is in GET /api/v0/runners (login, per CLI, per runner): yes, no, ineligible or unknown. A plan turn on a machine where its tool is not logged in, or logged in with an account its vendor says is not eligible, ends failed with a sentence that says what to do there. Plan usage comes from the tool's model calls, and for agy also from its status command (agy usage), which each runner runs on its own probe schedule. Control holds no personal login, and never reads a token file left from before.",
 		replies: []reply{ok(200, SubscriptionList{}, "The keys and plans."), fail(404, noSubscriptions)},
 		serve:   plain((*API).listSubscriptions)},
 	{method: "DELETE", path: "/api/v0/subscriptions/{id}", op: "removeStoredToken", action: run.ActAdmin,

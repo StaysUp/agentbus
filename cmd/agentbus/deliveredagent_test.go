@@ -1,0 +1,108 @@
+package main
+
+import (
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
+)
+
+// A delivered result is a turn of the session it is delivered into, so it
+// runs on that session's agent as it is now, whatever the asking turn's spec
+// names. A session with no agent takes the asking turn's. A removed agent
+// says so, and a record that cannot be read is an error, so the result is
+// tried again rather than refused for good.
+func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	saved, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chief, err := saved.Create(agents.Fields{Name: "Chief", Harness: "claude", Access: agents.Subscription, Model: "m-new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, err := saved.Create(agents.Fields{Name: "Gone", Harness: "codex", Access: agents.Subscription})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := st.SetSessionAgent("s_chief", chief.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetSessionAgent("s_gone", gone.ID, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := saved.Remove(gone.ID); err != nil {
+		t.Fatal(err)
+	}
+	s := &service{store: st, saved: saved}
+	asking := queue.Spec{Harness: "codex", AgentID: "a_asker", Access: agents.Subscription, AgentModel: "m-old"}
+
+	sp, why, err := s.deliveredAgent("s_chief", asking)
+	if err != nil || why != "" || sp.AgentID != chief.ID || sp.Harness != "claude" || sp.AgentModel != "m-new" {
+		t.Fatalf("into the chief's session: %+v %q %v", sp, why, err)
+	}
+	if sp, why, err = s.deliveredAgent("s_none", queue.Spec{Harness: "codex"}); err != nil || why != "" || sp.Harness != "codex" {
+		t.Fatalf("into a session with no agent: %+v %q %v", sp, why, err)
+	}
+	if _, why, err = s.deliveredAgent("s_gone", asking); err != nil || why == "" {
+		t.Fatalf("into a session whose agent was removed: %q %v", why, err)
+	}
+	st.Close()
+	if _, why, err = s.deliveredAgent("s_chief", asking); err == nil || why != "" {
+		t.Fatalf("a record that cannot be read: %q %v, want an error", why, err)
+	}
+}
+
+// A result delivered into a session with no agent runs on the asking turn's
+// agent, which becomes the session's: a later turn runs on it too.
+func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	saved, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asker, err := saved.Create(agents.Fields{Name: "Asker", Harness: "claude", Access: agents.Subscription})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &service{store: st, saved: saved}
+	sp, why, err := s.deliveredAgent("s_new", queue.Spec{Harness: "claude", AgentID: asker.ID})
+	if err != nil || why != "" || sp.AgentID != asker.ID {
+		t.Fatalf("delivered: %+v %q %v", sp, why, err)
+	}
+	if a, found, err := st.SessionAgent("s_new"); err != nil || !found || a != asker.ID {
+		t.Fatalf("the session's agent: %q %v %v, want %q", a, found, err, asker.ID)
+	}
+	// A command line's turn asked nothing of an agent: it binds none.
+	if _, _, err := s.deliveredAgent("s_shell", queue.Spec{Harness: "shell"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, _ := st.SessionAgent("s_shell"); found {
+		t.Fatal("a command line gave the session an agent")
+	}
+}

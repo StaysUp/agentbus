@@ -15,7 +15,7 @@ type BlobRoots struct {
 	// Trees are content trees: each snapshot's top tree and its .git tree.
 	Trees []string
 	// Changesets are changeset blobs (workspace.Changeset): each turn's,
-	// and the two an apply goes between.
+	// the two an apply goes between, and the two of each update.
 	Changesets []string
 	// Blobs are named alone: each snapshot's blob of its files' times.
 	Blobs []string
@@ -110,6 +110,11 @@ func (out *BlobRoots) addJobs(rows *sql.Rows) error {
 			// and the apply fails.
 			out.Changesets = appendSet(out.Changesets, u.From, u.To)
 		}
+		// A turn's own updates, the same: the latest one sets the next
+		// apply's baseline until an apply or a discard (#248).
+		for _, u := range res.Updates {
+			out.Changesets = appendSet(out.Changesets, u.From, u.To)
+		}
 		if s := res.Snapshot; s != nil {
 			out.Trees = appendSet(out.Trees, s.ID, s.Git)
 			out.Blobs = appendSet(out.Blobs, s.Times)
@@ -189,4 +194,83 @@ func (q *Queue) CurrentAttempt(runnerID, attemptID string, number int) (Job, Att
 		return err
 	})
 	return j, a, err
+}
+
+// TurnsWithUpdatesUnkept are the ended turn jobs of open workspaces whose
+// agent asked for an update while they ran, whose outcome is in the record,
+// and whose kept result names no update. A turn that ended before 0.6.12
+// kept none of its updates' changesets, so nothing rooted them (#248):
+// jobs.MigrateTurnUpdates reads them back from the record.
+func (q *Queue) TurnsWithUpdatesUnkept() ([]Job, error) {
+	rows, err := q.db.Query(`SELECT j.team, j.id FROM jobs j
+		WHERE j.kind = 'turn' AND j.ended IS NOT NULL AND j.result IS NOT NULL
+		AND EXISTS (SELECT 1 FROM update_asks u WHERE u.team = j.team AND u.turn = j.turn)
+		AND NOT EXISTS (SELECT 1 FROM copies s WHERE s.closed IS NOT NULL
+			AND s.id = COALESCE(NULLIF(json_extract(j.spec, '$.workspace'), ''), j.session))
+		ORDER BY j.rowid`)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read turns with updates: %w", err)
+	}
+	type key struct{ team, id string }
+	var keys []key
+	for rows.Next() {
+		var k key
+		if err := rows.Scan(&k.team, &k.id); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("queue: read turns with updates: %w", err)
+		}
+		keys = append(keys, k)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: read turns with updates: %w", err)
+	}
+	var out []Job
+	for _, k := range keys {
+		j, err := q.Get(k.team, k.id)
+		if err != nil {
+			return nil, err
+		}
+		res, err := ReadResult(j.Result)
+		if err != nil || res.ChangesEvent == "" || len(res.Updates) > 0 {
+			continue
+		}
+		out = append(out, j)
+	}
+	return out, nil
+}
+
+// KeepTurnUpdates puts updates, each one's From and To, on ended turn job
+// id's kept result, when that names none yet. kept says whether it did.
+func (q *Queue) KeepTurnUpdates(team, id string, updates []UpdateResult) (kept bool, err error) {
+	if len(updates) == 0 {
+		return false, nil
+	}
+	err = q.tx(func(tx *sql.Tx) error {
+		var raw sql.NullString
+		if err := tx.QueryRow(`SELECT result FROM jobs WHERE team = ? AND id = ? AND kind = 'turn' AND ended IS NOT NULL`,
+			team, id).Scan(&raw); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return fmt.Errorf("queue: keep turn updates: %w", err)
+		}
+		res, err := ReadResult(json.RawMessage(raw.String))
+		if err != nil || len(res.Updates) > 0 {
+			return nil
+		}
+		for _, u := range updates {
+			res.Updates = append(res.Updates, UpdateResult{From: u.From, To: u.To})
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			return fmt.Errorf("queue: keep turn updates: %w", err)
+		}
+		if _, err := tx.Exec(`UPDATE jobs SET result = ? WHERE team = ? AND id = ?`, string(b), team, id); err != nil {
+			return fmt.Errorf("queue: keep turn updates: %w", err)
+		}
+		kept = true
+		return nil
+	})
+	return kept, err
 }

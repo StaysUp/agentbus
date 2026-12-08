@@ -3,15 +3,12 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // One rule decides what a turn token reads (his call, 2026-11-25): the sessions
@@ -119,22 +116,21 @@ func TestTurnTokenReadsItsAuthority(t *testing.T) {
 	// O2.3: the owner's token skipped the check (it reaches everywhere) and
 	// got a stream; the shape is now 400 for every token, the owner's too.
 	for who, tok := range map[string]string{"builder in a copy": btok, "direct coordinator": coord, "owner": token} {
-		// A stream the door lets through stays open, so the check has a
-		// deadline: an open stream fails it rather than hang the test.
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		r := e.req(t, "GET", "/api/v0/events?session=", nil).WithContext(ctx)
+		// A stream the door lets through stays open: its status is read
+		// from its head, and its body is closed unread.
+		r := e.req(t, "GET", "/api/v0/events?session=", nil)
 		r.Header.Set("Authorization", "Bearer "+tok)
 		resp, err := http.DefaultClient.Do(r)
 		if err != nil {
 			t.Errorf("%s: GET /api/v0/events?session=: %v, want 400", who, err)
-		} else {
-			out, _ := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			if resp.StatusCode != 400 {
-				t.Errorf("%s: GET /api/v0/events?session=: %d %s, want 400", who, resp.StatusCode, out)
-			}
+			continue
 		}
-		cancel()
+		if resp.StatusCode != 400 {
+			resp.Body.Close()
+			t.Errorf("%s: GET /api/v0/events?session=: %d, want 400", who, resp.StatusCode)
+			continue
+		}
+		resp.Body.Close()
 	}
 
 	release(dir, "builder")

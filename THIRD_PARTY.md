@@ -103,8 +103,8 @@ bundle, in the tool's own folder.
 ### git 2.56.1
 
 - What: the git that a copy's private repo and its checkpoints run (`isolation/`), so a runner
-  needs no git of its own for them. The git backend's own calls in your repository, and the git an
-  agent runs, are your git. Never put on PATH.
+  needs no git of its own for them. The close of a git worktree an older version made, and the git
+  an agent runs, use your git. Never put on PATH.
 - Where: `git/libexec/git-core/git` and `git/COPYING`. The program is taken unchanged from GitHub
   Desktop's builds of git, `dugite-native-v2.56.1-238326e-<macOS|ubuntu>-<arch>.tar.gz` from the
   dugite-native release v2.56.1, by the sha256 published beside each (listed in

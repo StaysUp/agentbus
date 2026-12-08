@@ -133,6 +133,11 @@ var RunnerKinds = map[event.Kind]bool{
 	// approval lists and then stops listing. A person's answer is control's own
 	// approval.decided (api/approvals.go), written directly.
 	event.ApprovalRequested: true, event.ApprovalDecided: true,
+	// A runner reads the writes a turn's wall refused once its command ends
+	// and records each before run.ended (run/run.go); a kind left off here
+	// refused the whole batch, run.ended with it (found in review
+	// 2026-12-07, t_be441d7bc08a9c3d).
+	event.WallRefused: true,
 }
 
 // RecordAck answers a RecordBatch: how many events were new, and where each
@@ -290,6 +295,8 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			continue
 		}
 		e.Seq, e.Folder = 0, ""
+		// Identity comes from control's job even before a start arrives.
+		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {
 			e.Folder = folder
 		}
@@ -572,7 +579,7 @@ func CloseLost(q *queue.Queue, st *store.Store, now time.Time) (int, error) {
 			continue
 		}
 		if _, _, err := st.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
-			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: store.TurnFailed,
+			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: store.RunFailed,
 			Error: RunnerLostText}); err != nil {
 			return n, err
 		}

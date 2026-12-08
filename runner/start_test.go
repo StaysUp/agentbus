@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A runner stopped while control does not answer a turn's start drops the
@@ -34,11 +34,7 @@ func TestStoppedRunnerDropsAnUnansweredStart(t *testing.T) {
 		r.work(ctx, queue.Job{ID: "job_1", Kind: queue.KindTurn}, queue.Attempt{ID: "att_1", Number: 1})
 		close(done)
 	}()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("work did not return after the runner stopped: %d starts sent", starts.Load())
-	}
+	testwait.Recv(t, "work to return after the runner stopped", done)
 	if n := starts.Load(); n > 2 {
 		t.Fatalf("%d starts sent after the runner stopped, want at most 2", n)
 	}

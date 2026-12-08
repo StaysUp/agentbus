@@ -262,7 +262,11 @@ func New(cfg Config) (*API, error) {
 		}
 	}
 	apps := defaultApps()
-	reg.SetDefaults(append(defaultTools(tools, schemas), apps...))
+	call := callAPITool()
+	if why := toolreg.Check(&call); why != "" {
+		return nil, fmt.Errorf("api: default tool %s: %s", call.Name, why)
+	}
+	reg.SetDefaults(append(append(defaultTools(tools, schemas), apps...), call))
 	a := &API{cfg: cfg, token: sha256.Sum256([]byte(cfg.Token)), spec: desc, runnerSpec: runnerDesc,
 		registry: reg, routes: routeIndex(), byOp: opIndex(),
 		hosts:     []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},
@@ -589,6 +593,10 @@ type Session struct {
 	// GET /api/v0/sessions/{id}; the list leaves it absent, as a turn's prompt
 	// and reply are absent on the turn list.
 	Copy *SessionCopy `json:"copy,omitempty" doc:"Only on GET /api/v0/sessions/{id}: where the session's turns run, on its runner. Absent on the sessions list, and absent until the session's first turn on this service has ended."`
+	// State is the session's latest turn's state, read when the session is
+	// read (sessionStates). A session stores no state of its own (his rule,
+	// 0.6.14): one owner, the turn, so the view cannot drift from it.
+	State string `json:"state,omitempty" doc:"The state of the session's latest turn (the one asked for last), as GET /api/v0/turns/{id} gives it: submitted, working, waiting-for-approval, completed, failed or canceled. Read from that turn when the session is read; a session stores no state of its own, and a list's store and after do not pin it. Absent for a session this service ran no turn of, such as one first seen from a terminal, and on a runner's service."`
 }
 
 // snapshot is a page of sessions, each with closed and archived set from the
@@ -607,9 +615,14 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 			return Snapshot{}, err
 		}
 	}
+	states, err := a.sessionStates(snap.Sessions)
+	if err != nil {
+		return Snapshot{}, err
+	}
 	out := Snapshot{Store: snap.Store, Seq: snap.Seq, Sessions: make([]Session, 0, len(snap.Sessions)), NextBefore: snap.NextBefore}
 	for _, s := range snap.Sessions {
 		v := a.withClosed(s, closed)
+		v.State = states[v.ID]
 		// The default list hides a session set aside: archived (a
 		// session.archived event in the record) or closed (the retired close,
 		// kept for old rows). archived=true shows them.
@@ -617,6 +630,35 @@ func (a *API) snapshot(at, before int64, limit int, showArchived bool) (Snapshot
 			continue
 		}
 		out.Sessions = append(out.Sessions, v)
+	}
+	return out, nil
+}
+
+// sessionStates is the state of each of sessions' latest turn, read now
+// for the whole page: one read of the queue for every session's latest turn
+// job (queue.LatestTurns, by the jobs_session_latest index) and one of the
+// record's held calls (store.HeldTurns), never a read per row. Nothing is
+// kept: the turn owns its state, and a session shows it. Nil on a runner's
+// service, which has no queue.
+func (a *API) sessionStates(sessions []store.Session) (map[string]string, error) {
+	if a.cfg.Queue == nil || len(sessions) == 0 {
+		return nil, nil
+	}
+	names := make([]string, len(sessions))
+	for i, s := range sessions {
+		names[i] = s.ID
+	}
+	latest, err := a.cfg.Queue.LatestTurns(queue.DefaultTeam, names)
+	if err != nil {
+		return nil, err
+	}
+	held, err := a.cfg.Store.HeldTurns()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(latest))
+	for id, j := range latest {
+		out[id] = jobState(j, held)
 	}
 	return out, nil
 }
@@ -814,7 +856,7 @@ func (a *API) sessionEvents(w http.ResponseWriter, r *http.Request, session stri
 	if q := r.URL.Query(); q.Has("kind") {
 		f.Kinds = strings.Split(q.Get("kind"), ",")
 		for _, k := range f.Kinds {
-			if !kindShape.MatchString(k) || len(f.Kinds) > 16 {
+			if !(kindShape.MatchString(k) || customKind.MatchString(k)) || len(f.Kinds) > 16 {
 				writeError(w, http.StatusBadRequest, "kind must be up to 16 event kinds, comma separated, such as turn.started,turn.completed")
 				return
 			}
@@ -823,7 +865,9 @@ func (a *API) sessionEvents(w http.ResponseWriter, r *http.Request, session stri
 	a.eventPage(w, r, f)
 }
 
-// kindShape is an event kind as a filter names it.
+// kindShape is an event kind as a filter names it. A program's kind is
+// whatever POST /api/v0/events stores (customKind), so a filter takes that
+// shape too.
 var kindShape = regexp.MustCompile(`^[a-z0-9_]+(\.[a-z0-9_]+){1,3}$`)
 
 // eventPage answers one page of the events f picks, after the cursor.

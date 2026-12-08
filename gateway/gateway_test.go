@@ -19,34 +19,53 @@ import (
 
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const secret = "sk-ant-oat-THIS-MUST-NEVER-APPEAR"
 
 func newGateway(t *testing.T, upstream string) (*httptest.Server, *event.Memory) {
 	t.Helper()
+	srv, mem, _ := newGatewayOf(t, upstream)
+	return srv, mem
+}
+
+// newGatewayOf is newGateway with the gateway too: a call on a turn's path
+// (/s/<session>/t/<turn>/...) is whole once settled(g, session, turn), and
+// every call is once g.Close returns.
+func newGatewayOf(t *testing.T, upstream string) (*httptest.Server, *event.Memory, *Gateway) {
+	t.Helper()
 	u, err := url.Parse(upstream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mem := &event.Memory{}
-	srv := httptest.NewServer(New(u, anthropic.Adapter{}, mem))
+	g := New(u, anthropic.Adapter{}, mem)
+	srv := httptest.NewServer(g)
 	t.Cleanup(srv.Close)
-	return srv, mem
+	return srv, mem, g
 }
 
-// waitFor polls, because reply events are emitted after the body is handed on.
+// settled waits until every call of the turn is fully written: its events
+// handed to the sink. Settle's own limit is set past any test's run, so the
+// wait has none.
+func settled(t *testing.T, g *Gateway, session, turn string) {
+	t.Helper()
+	if !g.Settle(session, turn, time.Hour) {
+		t.Fatalf("the calls of %s/%s were not all written", session, turn)
+	}
+}
+
+// waitFor waits for n events, because reply events are emitted after the
+// body is handed on.
 func waitFor(t *testing.T, mem *event.Memory, n int) []event.Event {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		if evs := mem.Events(); len(evs) >= n {
-			return evs
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("got %d events, want %d: %+v", len(mem.Events()), n, mem.Events())
-	return nil
+	var evs []event.Event
+	testwait.Until(t, fmt.Sprintf("%d events", n), func() bool {
+		evs = mem.Events()
+		return len(evs) >= n
+	})
+	return evs
 }
 
 func TestPassesThroughAndStreams(t *testing.T) {
@@ -69,10 +88,7 @@ func TestPassesThroughAndStreams(t *testing.T) {
 		w.(http.Flusher).Flush()
 		// The rest is held back until the client has the first part. A gateway
 		// that buffered the reply would never let the client see it.
-		select {
-		case <-clientGotFirst:
-		case <-time.After(2 * time.Second):
-		}
+		<-clientGotFirst
 		io.WriteString(w, rest)
 	}))
 	defer upstream.Close()
@@ -199,9 +215,26 @@ func TestOtherPathsPassWithoutEvents(t *testing.T) {
 	if string(b) != "/v1/messages/count_tokens" {
 		t.Errorf("upstream saw %q", b)
 	}
-	time.Sleep(50 * time.Millisecond)
-	if n := len(mem.Events()); n != 0 {
-		t.Errorf("got %d events for a path no adapter watches", n)
+	// A watched call after it, in a session of its own: events leave in
+	// order, so once its answer is in, any of the first call's would be too.
+	resp, err = http.Post(gw.URL+"/s/sess-2/v1/messages", "application/json", strings.NewReader(okRequest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+	var evs []event.Event
+	testwait.Until(t, "the watched call's answer", func() bool {
+		evs = mem.Events()
+		for _, e := range evs {
+			if e.Kind == event.ModelResponded && e.Session == "sess-2" {
+				return true
+			}
+		}
+		return false
+	})
+	if len(evs) != 2 || evs[0].Kind != event.ModelRequested || evs[0].Session != "sess-2" {
+		t.Errorf("got %d events for a path no adapter watches and a watched call after it, want the watched call's 2: %+v", len(evs), evs)
 	}
 }
 
@@ -286,7 +319,7 @@ const okRequest = `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
 const okReply = `{"model":"m","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{}}`
 
 func rawClient() *http.Client {
-	return &http.Client{Transport: &http.Transport{DisableCompression: true}, Timeout: 3 * time.Second}
+	return &http.Client{Transport: &http.Transport{DisableCompression: true}}
 }
 
 // No header value reaches an event or an error, including through Go's own
@@ -430,14 +463,14 @@ func TestCutBodyClaimsNoTurnEnd(t *testing.T) {
 		io.WriteString(w, okReply[:len(okReply)-10])
 	}))
 	defer upstream.Close()
-	gw, mem := newGateway(t, upstream.URL)
+	gw, mem, g := newGatewayOf(t, upstream.URL)
 	resp, err := rawClient().Post(gw.URL+"/v1/messages", "application/json", strings.NewReader(okRequest))
 	if err == nil {
 		io.ReadAll(resp.Body)
 		resp.Body.Close()
 	}
 	evs := waitFor(t, mem, 2)
-	time.Sleep(50 * time.Millisecond)
+	g.Close() // every event of the reply is delivered
 	for _, e := range mem.Events() {
 		if e.Kind == event.TurnCompleted {
 			t.Fatal("a cut body must not end the turn")
@@ -478,11 +511,7 @@ func TestSlowSinkDoesNotHoldReply(t *testing.T) {
 	if err != nil || string(body) != okReply {
 		t.Fatalf("body = %q, err = %v", body, err)
 	}
-	select {
-	case <-sink.arrived:
-	case <-time.After(2 * time.Second):
-		t.Fatal("model.responded never reached the sink")
-	}
+	testwait.Recv(t, "model.responded at the sink", sink.arrived)
 }
 
 // The gateway half: a reply the adapter cannot read still reaches the
@@ -618,7 +647,8 @@ func TestEventsInOrder(t *testing.T) {
 		}
 		io.ReadAll(resp.Body)
 		resp.Body.Close()
-		time.Sleep(10 * time.Millisecond)
+		// Each call's three events are in before the next call.
+		waitFor(t, mem, 3*(i+1))
 	}
 	evs := waitFor(t, mem, 15)
 	for i := 1; i < len(evs); i++ {
@@ -715,19 +745,11 @@ func TestQueueCountsBatchBeingDelivered(t *testing.T) {
 	defer close(release)
 
 	q.push(event.Event{Kind: event.ModelRequested, Text: strings.Repeat("x", 8000)})
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	testwait.Until(t, "the event to be taken", func() bool {
 		q.mu.Lock()
-		taken := len(q.pending) == 0
-		q.mu.Unlock()
-		if taken {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the event was never taken")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer q.mu.Unlock()
+		return len(q.pending) == 0
+	})
 	// About 8.5 KB is stuck in delivery, so none of these 2 KB events fits.
 	for i := 0; i < 20; i++ {
 		q.push(event.Event{Kind: event.ModelRequested, Text: strings.Repeat("x", 1500)})
@@ -802,10 +824,7 @@ func TestDisconnectMidStreamMarksOutputCountIncomplete(t *testing.T) {
 			"event: content_block_delta\n"+
 			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me "}}`+"\n\n")
 		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
+		<-r.Context().Done() // the gateway lets go of the vendor once the agent has gone
 	}))
 	defer upstream.Close()
 	gw, mem := newGateway(t, upstream.URL)
@@ -851,19 +870,11 @@ func TestDropReportNamesSessions(t *testing.T) {
 	}), 2_000, dropReport)
 
 	q.push(event.Event{Kind: event.ModelRequested, Session: "keep"})
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	testwait.Until(t, "the event to be taken", func() bool {
 		q.mu.Lock()
-		taken := len(q.pending) == 0
-		q.mu.Unlock()
-		if taken {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the event was never taken")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer q.mu.Unlock()
+		return len(q.pending) == 0
+	})
 	for _, s := range []string{"b", "a", "b", ""} {
 		q.push(event.Event{Kind: event.ModelRequested, Session: s, Text: strings.Repeat("x", 3000)})
 	}
@@ -898,19 +909,11 @@ func TestLostSessionsAreBounded(t *testing.T) {
 	}), 1_024, dropReport)
 
 	q.push(event.Event{Kind: event.ModelRequested, Session: "keep"})
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	testwait.Until(t, "the event to be taken", func() bool {
 		q.mu.Lock()
-		taken := len(q.pending) == 0
-		q.mu.Unlock()
-		if taken {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the event was never taken")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer q.mu.Unlock()
+		return len(q.pending) == 0
+	})
 	for i := 0; i < 20_000; i++ {
 		q.push(event.Event{Kind: event.ModelRequested, Session: fmt.Sprintf("s-%d-%s", i, strings.Repeat("x", 50))})
 	}

@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -226,11 +225,7 @@ func routeLiterals(t *testing.T) (paths, prefixes, words []string) {
 // own: anything but 405 and the 404 for an unknown path.
 func served(t *testing.T, e *env, method, path string) bool {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	r := e.req(t, method, path, nil)
-	r = r.WithContext(ctx)
-	resp, err := http.DefaultClient.Do(r)
+	resp, err := http.DefaultClient.Do(e.req(t, method, path, nil))
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
@@ -376,8 +371,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 		t.Error("POST /api/v0/turns is not startTurn, or does not describe the 404 and 409 of a session's next turn")
 	}
 	req := doc.Components.Schemas["TurnRequest"].Value
-	if !slices.Equal(req.Required, []string{"session", "agent", "prompt"}) {
-		t.Errorf("TurnRequest requires %v, want session, agent and prompt: the folder and the mode come from the session's workspace", req.Required)
+	// agent is required only on a session's first turn on an agent: later
+	// turns run on the session's agent.
+	if !slices.Equal(req.Required, []string{"session", "prompt"}) {
+		t.Errorf("TurnRequest requires %v, want session and prompt: the folder and the mode come from the session's workspace, the agent from the session", req.Required)
 	}
 	e := newEnv(t)
 	if resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"prompt":"x"}`))); resp.StatusCode != http.StatusNotFound {
@@ -513,6 +510,40 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 	}
 }
 
+func TestOpenAPICreateSessionResponse(t *testing.T) {
+	const path = "/api/v0/sessions"
+	doc := loadSpec(t)
+	e := newJobsEnv(t)
+	ref, machine := e.folderRef(t, t.TempDir())
+	ws := e.makeWorkspace(t, ref, machine, true)
+	check(t, doc, e, http.MethodPost, path, `{"workspace":"`+ws+`","title":"hello"}`, true, http.StatusCreated)
+	check(t, doc, e, http.MethodPost, path, `{"workspace":"`+ws+`"}`, true, http.StatusCreated)
+
+	reply := doc.Paths.Find(path).Post.Responses.Status(http.StatusCreated).Value
+	schema := reply.Content.Get("application/json").Schema.Value
+	if got, want := slices.Sorted(maps.Keys(schema.Properties)), []string{"session", "title", "workspace"}; !slices.Equal(got, want) {
+		t.Errorf("session response fields = %v, want %v", got, want)
+	}
+	if got, want := slices.Sorted(slices.Values(schema.Required)), []string{"session", "workspace"}; !slices.Equal(got, want) {
+		t.Errorf("session response required fields = %v, want %v", got, want)
+	}
+}
+
+func TestOpenAPIEventSchemaCollision(t *testing.T) {
+	for _, name := range []string{"SessionCreated", "ProgramEvent", "Event"} {
+		t.Run(name, func(t *testing.T) {
+			schema := &openapi3.SchemaRef{Value: openapi3.NewObjectSchema()}
+			c := &components{schemas: openapi3.Schemas{name: schema}}
+			if err := c.kindSchemas(); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("kindSchemas() = %v, want a collision for %s", err, name)
+			}
+			if c.schemas[name] != schema {
+				t.Fatalf("kindSchemas replaced %s", name)
+			}
+		})
+	}
+}
+
 // A new field on a struct is described from its tags alone: its doc tag is
 // its description, it is required unless omitempty, and a pointer without
 // omitempty may be null. This is the path event.Event's fields take.
@@ -612,25 +643,20 @@ func withServer(doc *openapi3.T, base string) *openapi3.T {
 // next reads one stream message, skipping comments.
 func (s *sse) next(t *testing.T) (id, kind, data string) {
 	t.Helper()
-	deadline := time.After(5 * time.Second)
 	for {
-		select {
-		case line, ok := <-s.lines:
-			if !ok {
-				t.Fatal("the stream ended")
-			}
-			switch {
-			case line == "" && data != "":
-				return id, kind, data
-			case strings.HasPrefix(line, "id: "):
-				id = line[4:]
-			case strings.HasPrefix(line, "event: "):
-				kind = line[7:]
-			case strings.HasPrefix(line, "data: "):
-				data = line[6:]
-			}
-		case <-deadline:
-			t.Fatal("no stream message in 5s")
+		line, ok := <-s.lines
+		if !ok {
+			t.Fatal("the stream ended")
+		}
+		switch {
+		case line == "" && data != "":
+			return id, kind, data
+		case strings.HasPrefix(line, "id: "):
+			id = line[4:]
+		case strings.HasPrefix(line, "event: "):
+			kind = line[7:]
+		case strings.HasPrefix(line, "data: "):
+			data = line[6:]
 		}
 	}
 }

@@ -97,8 +97,8 @@ func planNumber(s string) (float64, bool) {
 
 // planRefresh is how long a reading that has not changed goes unstored:
 // past it, the next reply that carries it stores it again, so the record
-// says how recent it is.
-const planRefresh = 10 * time.Minute
+// says how recent it is. A runner's probe keeps the same rule.
+const planRefresh = harness.PlanRefresh
 
 // planSeen is the last reading stored, per subscription, connect, account
 // and window: a new connect's first reading is stored even when it is the

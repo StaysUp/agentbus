@@ -36,12 +36,22 @@ const WhereControl = "control"
 //   - app: an Arazzo workflow, several API operations in order, outputs passed
 //     forward (B15). An api tool is the one-step case; an app is the many-step
 //     case, and nothing else about the record differs.
+//   - call: one call on the AgentBus API that the call itself names: its
+//     method, its path and its body are inputs (CallInputs), so one tool
+//     reaches every route the caller's own token may (call_api, 0.6.12).
+//     The run holds no other field.
 //
 // mcp and script come later (B4, B5).
 const (
-	RunAPI = "api"
-	RunApp = "app"
+	RunAPI  = "api"
+	RunApp  = "app"
+	RunCall = "call"
 )
+
+// CallInputs are the inputs a call tool's run reads: the method, the path
+// under /api/v0/ and an optional JSON body. Its inputs schema must have each
+// as a property.
+var CallInputs = []string{"method", "path", "body"}
 
 // MaxSteps bounds how many steps an app's workflow may have.
 const MaxSteps = 32
@@ -74,7 +84,7 @@ type Tool struct {
 // AgentBus API, built from these fields and the call's arguments.
 type Run struct {
 	// Kind is api.
-	Kind string `json:"kind" doc:"api: a call on the AgentBus API."`
+	Kind string `json:"kind" doc:"api: a call on the AgentBus API. app: several calls in order (app). call: one call whose method, path and body are the call's own inputs."`
 	// Method and Path are the API request the call makes. Path may hold {id}.
 	Method string `json:"method" doc:"The API method, such as GET or POST."`
 	Path   string `json:"path" doc:"The API path, such as /api/v0/turns/{id}/diff. {id} is filled from id_input."`
@@ -171,8 +181,10 @@ func Check(t *Tool) string {
 		why = checkAPIRun(t)
 	case RunApp:
 		why = checkAppRun(t)
+	case RunCall:
+		why = checkCallRun(t)
 	default:
-		return "run kind must be api or app"
+		return "run kind must be api, app or call"
 	}
 	if why != "" {
 		return why
@@ -207,6 +219,22 @@ func checkAPIRun(t *Tool) string {
 	for _, q := range t.Run.Query {
 		if _, ok := props[q]; !ok {
 			return "every run query input must be one of the inputs (a property of inputs)"
+		}
+	}
+	return ""
+}
+
+// checkCallRun validates a call tool's run: it holds no other field, and its
+// inputs are the method, the path and the body (CallInputs).
+func checkCallRun(t *Tool) string {
+	r := t.Run
+	if r.Method != "" || r.Path != "" || r.IDInput != "" || r.OwnSession || len(r.Query) > 0 || r.Body || r.App != nil {
+		return "a call tool's run is its kind only: the call names its method, path and body as inputs"
+	}
+	props, _ := t.Inputs["properties"].(map[string]any)
+	for _, in := range CallInputs {
+		if _, ok := props[in]; !ok {
+			return "a call tool's inputs must have method, path and body"
 		}
 	}
 	return ""

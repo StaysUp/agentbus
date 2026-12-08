@@ -16,10 +16,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // agentbus login shows a code, waits for the person to approve it, then
@@ -47,13 +47,8 @@ func TestLoginApproved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case c := <-done:
-		if c != 0 {
-			t.Fatalf("exit %d: %s", c, errb.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("login did not see the approval")
+	if c := testwait.Recv(t, "login to see the approval", done); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb.String())
 	}
 	if !signedIn(home) {
 		t.Fatal("no identity saved")

@@ -276,7 +276,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 			case fresh:
 				carried = &history{}
 			case have && prev.full != nil:
-				carried, a.got.Step = a.r.fit(session, ti.from, prev.full, w.Model)
+				carried, a.got.Step = a.r.fit(session, ti.from, prev.full, w.Model, a.r.budgetShare())
 			default:
 				// The arm cannot go on: it carries what the record carried.
 				if w.Problem == "" {
