@@ -8,11 +8,14 @@ All notable changes to AgentBus. Full notes for each release are on the
 ### Fixed
 - **Forbid and Ask match a program's name in any case.** macOS disks ignore case, so `GIT push`
   ran git under a Forbid on `git push`. A spelling only adds checks: Allow still matches the name
-  exactly, and only `git` in lower case skips git's data words and options.
+  exactly, and only `git` in lower case skips git's data words and options. A shell spelled
+  `BASH` has its stdin and here-strings read as commands, as `bash` does, but its script does not
+  decide for it.
 - **A shell that reads its script from a pipe or a redirect is not known,** so Ask holds it and a
-  Forbid that could be it refuses it: `echo 'git push' | sh`, `curl ... | sh`, `sh < file`,
-  `bash -s x` fed by a pipe, and a shell inside a block, loop or subshell that a pipe feeds. A shell
-  given its script with `-c`, a script file or a here-document is read as before.
+  Forbid that could be it refuses it: `echo 'git push' | sh`, `curl ... | sh`, `sh < file` (and
+  `sh 00< file`), `bash -s x` fed by a pipe, and a shell inside a block, loop or subshell that a
+  pipe feeds. A shell given its script with `-c`, a script file or a here-document is read as
+  before.
 
 ## 0.6.12 (2026-12-07)
 

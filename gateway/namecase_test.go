@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -94,23 +95,48 @@ func TestGitInCapitalsKeepsOtherProgramsChecks(t *testing.T) {
 // case-insensitive disk and may be another program on a case-sensitive one,
 // so a line with GIT is decided at least as strictly as the same line read
 // both ways: with git, and with a program the guard knows nothing of (xgit).
-// The lines are those of every finding on this rule so far, and more.
+// The same holds for a shell (BASH). The lines are those of every finding on
+// this rule so far, and more.
 func TestProgramSpellingNeverDropsACheck(t *testing.T) {
-	lines := []string{
-		"GIT deploy", "GIT -C . deploy", "GIT -c alias.deploy=!./unapproved deploy",
-		"GIT_PAGER=./unapproved GIT deploy", "GIT push", "GIT -C . push origin main",
-		"GIT git push", "GIT commit -m 'rm -rf build'", "GIT log --format='rm -rf x'",
-		"GIT_AUTHOR_NAME='rm -rf x' GIT status", "FOO='rm -rf x' GIT status",
-		"GIT -c core.pager='rm -rf x' log", "GIT -c user.name='rm -rf x' status",
-		"GIT status", "GIT -C repo status", "/usr/bin/GIT push", "GIT $sub",
-		"echo hi | GIT apply", "GIT -C . deploy && GIT push",
+	for _, tc := range []struct {
+		prog  string
+		lines []string
+		rules [][]string
+	}{
+		{"GIT", []string{
+			"GIT deploy", "GIT -C . deploy", "GIT -c alias.deploy=!./unapproved deploy",
+			"GIT_PAGER=./unapproved GIT deploy", "GIT push", "GIT -C . push origin main",
+			"GIT git push", "GIT commit -m 'rm -rf build'", "GIT log --format='rm -rf x'",
+			"GIT_AUTHOR_NAME='rm -rf x' GIT status", "FOO='rm -rf x' GIT status",
+			"GIT -c core.pager='rm -rf x' log", "GIT -c user.name='rm -rf x' status",
+			"GIT status", "GIT -C repo status", "/usr/bin/GIT push", "GIT $sub",
+			"echo hi | GIT apply", "GIT -C . deploy && GIT push",
+		}, [][]string{
+			{"git push", "rm"}, {"GIT push", "rm"}, {"git deploy"}, {"GIT deploy"},
+			{"git -C repo push"}, {"GIT status"}, {"git status"}, {"*"},
+		}},
+		{"BASH", []string{
+			"cat script.txt | BASH", "BASH < script.txt", "BASH 00< script.txt",
+			"BASH -s < script.txt", "BASH - < script.txt", "BASH <<< 'git push'",
+			"BASH - <<< 'rm -rf x'", "BASH <<EOF\ngit push\nEOF", "BASH -c 'ls'",
+			"BASH -c 'git push'", "BASH -c \"$X\"", "echo hi | BASH -c 'ls'",
+			"BASH script.sh < data.txt", "/bin/BASH -c 'rm -rf x'", "sudo BASH -c 'ls'",
+		}, [][]string{
+			{"git push", "rm"}, {"ls"}, {"ls", "BASH script.sh"}, {"BASH"}, {"bash"}, {"*"},
+		}},
+	} {
+		spellingNeverDropsACheck(t, tc.prog, tc.lines, tc.rules)
 	}
-	rules := [][]string{
-		{"git push", "rm"}, {"GIT push", "rm"}, {"git deploy"}, {"GIT deploy"},
-		{"git -C repo push"}, {"GIT status"}, {"git status"}, {"*"},
-	}
+}
+
+// spellingNeverDropsACheck checks each line with prog against the same line
+// with prog in lower case and with a program the guard does not know, under
+// each rule set as Allow, Ask and Forbid entries, spelled the same way.
+func spellingNeverDropsACheck(t *testing.T, prog string, lines []string, rules [][]string) {
+	t.Helper()
+	lower := strings.ToLower(prog)
 	strict := map[Decision]int{Allow: 0, Ask: 1, Refuse: 2}
-	name := regexp.MustCompile(`\bGIT\b`) // the program, not GIT_PAGER
+	name := regexp.MustCompile(`\b` + prog + `\b`) // the program, not GIT_PAGER
 	spell := func(s, as string) string { return name.ReplaceAllString(s, as) }
 	spellAll := func(rs []string, as string) []string {
 		out := make([]string, len(rs))
@@ -135,8 +161,8 @@ func TestProgramSpellingNeverDropsACheck(t *testing.T) {
 					return r
 				}
 				for _, line := range lines {
-					got, _ := classify(mk("GIT"), line)
-					for _, as := range []string{"git", "xgit"} {
+					got, _ := classify(mk(prog), line)
+					for _, as := range []string{lower, "x" + lower} {
 						other, _ := classify(mk(as), spell(line, as))
 						if strict[got] < strict[other] {
 							t.Errorf("%s %q, unlisted %s: %q is %s, but read with %s it is %s",

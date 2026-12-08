@@ -344,7 +344,10 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 			return false
 		}
 	}
-	soft := w.count > before
+	// Only a shell in lower case, or eval, is soft: BASH's scripts are read,
+	// but BASH is still decided as itself (isShell).
+	name, _ := words[0].base()
+	soft := w.count > before && (isShell(name, false) || name == "eval")
 	opaque, ok := w.scan(words, env, depth, covered)
 	if !ok {
 		return false
@@ -642,7 +645,7 @@ const maxPrefixes = 256
 func innerScripts(st *syntax.Stmt, words []word, piped bool) (scripts []string, known bool) {
 	name, _ := words[0].base()
 	switch {
-	case isShell(name):
+	case isShell(name, true):
 		// A shell's here-document is read as commands even when a script
 		// file is named, where it is the file's data: the guard reads more
 		// than runs, never less (bash - <<< and bash -s read it as commands).
@@ -722,7 +725,14 @@ func isDuration(w string) bool {
 
 var durationRe = regexp.MustCompile(`^\+?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?[smhd]?$`)
 
-func isShell(name string) bool {
+// isShell says whether name is a shell. As for isGit, anyCase is for what
+// only adds a check (reading a shell's stdin or here-string as commands: BASH
+// is bash on a case-insensitive volume); what waives one (a shell's script
+// governing in its place) needs the name in lower case.
+func isShell(name string, anyCase bool) bool {
+	if anyCase {
+		name = strings.ToLower(name)
+	}
 	switch name {
 	case "sh", "bash", "zsh", "dash", "ksh", "mksh", "ash", "yash", "posh", "fish":
 		return true
@@ -1143,11 +1153,17 @@ func ruleShape(s string) bool {
 // descriptor or a process substitution.
 func readsIn(st *syntax.Stmt) bool {
 	for _, rd := range st.Redirs {
-		if (rd.N == nil || rd.N.Value == "0") && (rd.Op == syntax.RdrIn || rd.Op == syntax.DplIn || rd.Op == syntax.RdrInOut) {
+		if isStdin(rd.N) && (rd.Op == syntax.RdrIn || rd.Op == syntax.DplIn || rd.Op == syntax.RdrInOut) {
 			return true
 		}
 	}
 	return false
+}
+
+// isStdin says whether a redirect's descriptor is stdin: none given, or a
+// number that is zero however it is padded (sh 00< f reads f as stdin).
+func isStdin(n *syntax.Lit) bool {
+	return n == nil || n.Value != "" && strings.Trim(n.Value, "0") == ""
 }
 
 // feed marks every statement in n as fed: each one, however deep in a
