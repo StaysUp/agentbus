@@ -279,4 +279,19 @@ func TestForbiddenSeesAnOptionsValueInItsWord(t *testing.T) {
 			t.Errorf("%s: %v, want allowed", line, d)
 		}
 	}
+	// A one-word value is a command name, probed as the same value is in a
+	// word of its own (tar -I gzip).
+	r.Forbid = []string{"gzip"}
+	for _, line := range []string{
+		"tar -I gzip -cf a.tar x",
+		"tar -Igzip -cf a.tar x",
+		"tar --use-compress-program=gzip -cf a.tar x",
+	} {
+		if d, rule := DecideCommand(r, line); d != Refuse || rule != "gzip" {
+			t.Errorf("%s: %v %q, want refused by gzip", line, d, rule)
+		}
+	}
+	if d, _ := DecideCommand(r, "tar --use-compress-program=xz -cf a.tar x"); d != Allow {
+		t.Errorf("tar --use-compress-program=xz: %v, want allowed", d)
+	}
 }
