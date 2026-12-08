@@ -22,6 +22,13 @@ func TestHidesAzureStorageSecrets(t *testing.T) {
 		{"SAS last, in quotes", `url "https://acct.blob.core.windows.net/c?sv=2022&sig=FAKEsas0123456789" refused`,
 			`url "https://acct.blob.core.windows.net/c?sv=2022&sig=[hidden]" refused`},
 		{"SAS token alone", "sas: ?sv=2022&ss=b&sig=FAKEsas0123456789%3D", "sas: ?sv=2022&ss=b&sig=[hidden]"},
+		// ishahbazhassan on #265: the & escaped for XML or by Go's JSON encoder.
+		{"SAS in XML", "<Error><Url>https://acct.blob.core.windows.net/c?sv=2022&amp;sig=FAKEsas0123456789%3D&amp;se=2026</Url></Error>",
+			"<Error><Url>https://acct.blob.core.windows.net/c?sv=2022&amp;sig=[hidden]&amp;se=2026</Url></Error>"},
+		{"SAS in JSON", `{"url":"https://acct.blob.core.windows.net/c?sv=2022&sig=FAKEsas0123456789%3D&se=2026"}`,
+			`{"url":"https://acct.blob.core.windows.net/c?sv=2022&sig=[hidden]&se=2026"}`},
+		{"SAS before a fragment", "https://acct.blob.core.windows.net/c?sig=FAKEsas0123456789#frag", "https://acct.blob.core.windows.net/c?sig=[hidden]#frag"},
+		{"SIG in capitals", "https://acct.blob.core.windows.net/c?SIG=FAKEsas0123456789", "https://acct.blob.core.windows.net/c?SIG=[hidden]"},
 	} {
 		got := String(c.in)
 		if got != c.want {
@@ -37,6 +44,8 @@ func TestHidesAzureStorageSecrets(t *testing.T) {
 		"the account key is missing",
 		"sig=FAKE outside a query is a word",
 		"https://host/c?sv=2022&se=2026",
+		"https://host/c?sv=2022&sig=",
+		"https://host/c?sv=2022&signature=FAKEsig0123456789",
 	} {
 		if got := String(s); got != s {
 			t.Errorf("changed:\n in  %q\n got %q", s, got)

@@ -112,10 +112,13 @@ var (
 	// (isWord) shorter than 16 letters, as in "Basic authentication".
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
 	// A shared access signature in a query string (Azure's sig=, #233):
-	// the value after ?sig= or &sig=, to the next & or the end of the URL.
-	// Only a query parameter named exactly sig counts: ?signal= and
-	// design= are not it, and a sig= outside a query is a word.
-	querySig = regexp.MustCompile(`(?i)[?&]sig=([^&\s"'<>]+)`)
+	// the value after ?sig= or &sig=, to the next & or the end of the URL,
+	// the & written as &amp; (Azure's XML errors) or & (Go's JSON
+	// encoder) too. Only a query parameter named exactly sig counts:
+	// ?signal= and design= are not it, and a sig= outside a query is a
+	// word. The value ends at a backslash as well: a signature is
+	// percent-encoded base64 and has none.
+	querySig = regexp.MustCompile(`(?i)(?:[?&]|&amp;|\u0026)sig=([^&\s"'<>\]+)`)
 )
 
 // String is s with every credential this process handled (Known), each of
