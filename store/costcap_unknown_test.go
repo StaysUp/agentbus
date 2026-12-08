@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 )
 
 // Seen live on 2026-12-05 (agentbus at 852dc63, Claude Code 2.1.261): an
@@ -52,5 +53,31 @@ func TestCostOfTurnsKeepsTheKnownSumWhenACallIsUnpriced(t *testing.T) {
 	}
 	if got, err := s.CostOfTurns(nil); err != nil || got != 0 {
 		t.Fatalf("CostOfTurns of no turns = %v, %v; want 0, nil", got, err)
+	}
+}
+
+// Review of #315: a failed dial (the vendor was never reached, so nothing was
+// sent) is recorded as a model.responded with cost_complete false and no
+// usage, the shape of an unpriced call without its usage. It cost nothing, so
+// it does not make the tree's cost unknown; an unpriced call that carries
+// usage still does.
+func TestCostOfTurnsReadsAFailedDialAsCostingNothing(t *testing.T) {
+	s := newStore(t)
+	priced := respondedIn("s1", "t_priced", event.Usage{InputTokens: 10})
+	cost, done := 0.001, true
+	priced.CostUSD, priced.CostComplete = &cost, &done
+	mustAppend(t, s, priced)
+	none := false
+	dial := ev(event.ModelResponded, "s1")
+	dial.Turn, dial.Status, dial.Error, dial.CostComplete = "t_dial", 502, gateway.Unreached, &none
+	mustAppend(t, s, dial)
+	if got, err := s.CostOfTurns([]string{"t_priced", "t_dial"}); err != nil || got != 0.001 {
+		t.Fatalf("CostOfTurns of a priced call and a failed dial = %v, %v; want 0.001, nil", got, err)
+	}
+	unpriced := respondedIn("s1", "t_unpriced", event.Usage{InputTokens: 10, OutputTokens: 60})
+	unpriced.CostComplete = &none
+	mustAppend(t, s, unpriced)
+	if got, err := s.CostOfTurns([]string{"t_priced", "t_dial", "t_unpriced"}); !errors.Is(err, ErrCostUnknown) {
+		t.Fatalf("CostOfTurns with an unpriced call that carries usage = %v, %v; want ErrCostUnknown", got, err)
 	}
 }

@@ -296,10 +296,17 @@ func decodeList(s string) []string {
 }
 
 // ErrCostUnknown is returned by CostOfTurns, with the sum of the costs it
-// knows, when a model.responded of the turns named has no complete cost
-// (cost_complete not true): the sum is then a lower bound, not what the turns
-// cost. The cost cap refuses asked work on it rather than read it as free
-// (issue #309).
+// knows, when a model.responded of the turns named carries usage but no
+// complete cost (cost_complete not true): the sum is then a lower bound, not
+// what the turns cost. The cost cap refuses asked work on it rather than read
+// it as free (issue #309).
+//
+// A model.responded with no usage is not counted. The gateway records one,
+// with cost_complete false, for a call that never reached its vendor (a
+// failed dial, gateway.Unreached), for a request it did not send, and for a
+// reply it could not read. A failed dial sent nothing, so it cost nothing;
+// counting it would refuse asked work and go-on retries in its tree for
+// good, since the record is append-only (review of #315).
 var ErrCostUnknown = errors.New("store: a call of these turns has no complete cost")
 
 // CostOfTurns sums cost_usd over the model.responded events of the turns
@@ -325,10 +332,11 @@ func (s *Store) CostOfTurns(turns []string) (float64, error) {
 		args = args[len(part):]
 		var c float64
 		var n int64
-		// A call with no cost_complete at all is not complete either, as the
-		// turns' own totals read it.
+		// A call is unknown when it carries usage and its cost_complete is
+		// not true (none at all, as the turns' own totals read it).
 		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0),
-			COALESCE(SUM(COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1), 0) FROM events
+			COALESCE(SUM(COALESCE(json_type(data, '$.usage'), 'null') = 'object'
+				AND COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1), 0) FROM events
 			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c, &n)
 		if err != nil {
 			return 0, fmt.Errorf("store: sum cost: %w", err)

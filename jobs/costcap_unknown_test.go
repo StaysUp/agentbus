@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -42,5 +43,49 @@ func TestCostCapReadsAnUnpricedCallAsUnknown(t *testing.T) {
 	var le *queue.LimitError
 	if !errors.As(err, &le) || !strings.Contains(le.Msg, "not fully known") {
 		t.Fatalf("asked work of a tree whose call has no price: %v, want a refusal saying the cost is not fully known", err)
+	}
+}
+
+// Review of #315, from the record to the queue: a failed dial recorded in the
+// tree (cost_complete false, no usage) does not make the cost cap refuse
+// asked work of that tree; an unpriced call that carries usage still does.
+func TestCostCapLetsAFailedDialThrough(t *testing.T) {
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close(); st.Close() })
+	if _, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Record: st}); err != nil {
+		t.Fatal(err)
+	}
+	person, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := false
+	if _, ok, err := st.Append(event.Event{ID: "evt_dial", Kind: event.ModelResponded, Session: person.Session,
+		Turn: person.Turn, Status: 502, Error: gateway.Unreached, CostComplete: &f}); err != nil || !ok {
+		t.Fatalf("record the failed dial: %v %v", ok, err)
+	}
+	lim := queue.Limits{MaxCostUSD: 0.01}
+	asked := queue.Links{Chain: &queue.Chain{Root: person.Session, Depth: 1, By: person.Turn, BySession: person.Session}}
+	ask := func() error {
+		_, _, err := q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "x"}, asked, lim, nil)
+		return err
+	}
+	if err := ask(); err != nil {
+		t.Fatalf("asked work of a tree whose only call is a failed dial: %v, want it let through", err)
+	}
+	if _, ok, err := st.Append(event.Event{ID: "evt_unpriced", Kind: event.ModelResponded, Session: person.Session,
+		Turn: person.Turn, Usage: &event.Usage{InputTokens: 10, OutputTokens: 60}, CostComplete: &f}); err != nil || !ok {
+		t.Fatalf("record the unpriced call: %v %v", ok, err)
+	}
+	var le *queue.LimitError
+	if err := ask(); !errors.As(err, &le) || !strings.Contains(le.Msg, "not fully known") {
+		t.Fatalf("asked work of a tree with an unpriced call that carries usage: %v, want a refusal saying the cost is not fully known", err)
 	}
 }
