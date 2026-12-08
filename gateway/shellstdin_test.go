@@ -92,3 +92,41 @@ func TestPipedButKnownIsUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// A shell applies its redirects left to right, so what it reads as stdin is
+// the last redirect onto descriptor 0, whatever the operator: a here-string
+// on another descriptor, or one that an input redirect follows, is not its
+// script, and a block or subshell fed a here-document passes it to the shell
+// inside. Only literal text there is known.
+func TestShellStdinIsTheLastRedirectOntoZero(t *testing.T) {
+	forbid := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	for _, line := range []string{
+		"bash 3<<< ':' < script.txt",
+		"bash < script.txt 3<<< ':'",
+		"echo 'git push' | bash 3<<< ':'",
+		"bash <<< ':' < script.txt",
+		"bash 3<script.txt 0>&3",
+		"bash 3<script.txt 00>&3",
+		"bash 3<script.txt 0<&3",
+		"{ sh; } 3<script.txt 0>&3",
+		"{ sh; } <<< 'git push'",
+		"(sh) <<EOF\ngit push\nEOF",
+	} {
+		if dec, rule := classify(forbid, line); dec != Refuse {
+			t.Errorf("classify(%q) = %s %q; want refuse", line, decName[dec], rule)
+		}
+	}
+	for _, line := range []string{
+		"bash < script.txt <<< 'ls'",
+		"bash 3<<< ':' <<< 'ls'",
+		"echo 'git push' | bash <<< 'ls'",
+		"{ sh <<< 'ls'; } < script.txt",
+		"sh 2< err.txt",
+		"sh 1>&0",
+		"sh >&2",
+	} {
+		if dec, rule := classify(forbid, line); dec != Allow {
+			t.Errorf("classify(%q) = %s %q; want allow", line, decName[dec], rule)
+		}
+	}
+}

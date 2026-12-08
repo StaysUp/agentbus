@@ -14,8 +14,10 @@ All notable changes to AgentBus. Full notes for each release are on the
 - **A shell that reads its script from a pipe or a redirect is not known,** so Ask holds it and a
   Forbid that could be it refuses it: `echo 'git push' | sh`, `curl ... | sh`, `sh < file` (and
   `sh 00< file`), `bash -s x` fed by a pipe, and a shell inside a block, loop or subshell that a
-  pipe feeds. A shell given its script with `-c`, a script file or a here-document is read as
-  before.
+  pipe feeds. What such a shell reads is the last redirect onto descriptor 0, as the shell applies
+  them: `bash 3<<< ':' < file`, `bash 3< file 0>&3` and `bash <<< ':' < file` are not known, and a
+  block or subshell fed a here-document (`{ sh; } <<< 'git push'`) passes it to the shell inside.
+  A shell given its script with `-c`, a script file or a here-document is read as before.
 
 ## 0.6.12 (2026-12-07)
 

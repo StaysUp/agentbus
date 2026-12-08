@@ -229,7 +229,7 @@ func (w *walker) file(f *syntax.File, depth int, probe bool) bool {
 		if !ok {
 			return true
 		}
-		if readsIn(st) {
+		if set, _ := stdinOf(st); set {
 			w.feed(st.Cmd)
 		}
 		call, ok := st.Cmd.(*syntax.CallExpr)
@@ -675,10 +675,13 @@ func innerScripts(st *syntax.Stmt, words []word, piped bool) (scripts []string, 
 			}
 			scripts = append(scripts, s)
 		}
-		// No -c script and no here-document, and the shell reads its
-		// script from stdin. Fed by a pipe or a redirect, that script is
-		// known only at run time.
-		if len(scripts) == 0 && script == "-" && (piped || readsIn(st)) {
+		// No -c script, so the shell reads its script from stdin. A
+		// redirect onto descriptor 0 says what that is, the last one
+		// winning; a literal here-document there is read above, anything
+		// else is known only at run time. With no such redirect, stdin is
+		// what the statement is given, and a pipe's is known only at run
+		// time too.
+		if set, known := stdinOf(st); script == "-" && (set && !known || !set && piped) {
 			return nil, false
 		}
 	case name == "eval":
@@ -1149,21 +1152,42 @@ func ruleShape(s string) bool {
 	return !strings.ContainsAny(s, ",()*?[]{}") && !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
-// readsIn says whether st takes its stdin from a redirect: a file, a
-// descriptor or a process substitution.
-func readsIn(st *syntax.Stmt) bool {
+// stdinOf says what st's command reads as stdin once st's redirects are
+// applied. The shell applies them left to right, so the last one onto
+// descriptor 0 decides: bash <<< ':' < f reads f, and so does
+// bash 3< f 0>&3. set is false when none is onto descriptor 0, and stdin is
+// then what st is given. Otherwise known says whether it is literal text: a
+// here-document or here-string with no expansion. A file, a descriptor, a
+// process substitution or a closed stdin is known only at run time.
+func stdinOf(st *syntax.Stmt) (set, known bool) {
 	for _, rd := range st.Redirs {
-		if isStdin(rd.N) && (rd.Op == syntax.RdrIn || rd.Op == syntax.DplIn || rd.Op == syntax.RdrInOut) {
-			return true
+		if !ontoStdin(rd) {
+			continue
+		}
+		set, known = true, false
+		switch {
+		case (rd.Op == syntax.Hdoc || rd.Op == syntax.DashHdoc) && rd.Hdoc != nil:
+			_, known = literalText(rd.Hdoc)
+		case rd.Op == syntax.WordHdoc && rd.Word != nil:
+			_, known = literalText(rd.Word)
 		}
 	}
-	return false
+	return set, known
 }
 
-// isStdin says whether a redirect's descriptor is stdin: none given, or a
-// number that is zero however it is padded (sh 00< f reads f as stdin).
-func isStdin(n *syntax.Lit) bool {
-	return n == nil || n.Value != "" && strings.Trim(n.Value, "0") == ""
+// ontoStdin says whether rd sets descriptor 0. A number given says so when
+// it is zero however it is padded (sh 00< f reads f as stdin). With none,
+// the input redirects (<, <>, <&, here-documents) set 0, and the others set
+// 1, or 1 and 2.
+func ontoStdin(rd *syntax.Redirect) bool {
+	if rd.N != nil {
+		return rd.N.Value != "" && strings.Trim(rd.N.Value, "0") == ""
+	}
+	switch rd.Op {
+	case syntax.RdrIn, syntax.RdrInOut, syntax.DplIn, syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+		return true
+	}
+	return false
 }
 
 // feed marks every statement in n as fed: each one, however deep in a
