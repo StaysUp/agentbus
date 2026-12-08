@@ -1,0 +1,108 @@
+package connector
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/staysup/agentbus/workspace"
+)
+
+// The preview says what the apply makes of a file. A regular file the apply
+// replaces with a symbolic link is not a binary edit: its entry must differ
+// from one, and it must name where the link will point, as the apply then
+// makes it point there.
+func TestPreviewShowsWhereALinkPoints(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"config.json": "{}\n"})
+	c, ref := newConnector(t, folder)
+	target := "../../.aws/credentials"
+	binary := workspace.Changeset{Space: "job_1", Checkpoint: "t1", Files: []workspace.FileChange{
+		{Path: "config.json", Base: fileOf("{}\n", 0o644), Now: fileOf("\x00\x01", 0o644)},
+	}}
+	link := workspace.Changeset{Space: "job_1", Checkpoint: "t2", Files: []workspace.FileChange{
+		{Path: "config.json", Base: fileOf("{}\n", 0o644), Now: linkOf(target)},
+	}}
+	hb := putChangeset(t, c, binary, map[string]string{"b": "\x00\x01"})
+	hl := putChangeset(t, c, link, map[string]string{"l": string(workspace.LinkContent(target))})
+	pb, err := c.Preview(context.Background(), ref, "", hb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pl, err := c.Preview(context.Background(), ref, "", hl)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shown, _ := json.Marshal(pl)
+	if reflect.DeepEqual(pb.Files, pl.Files) {
+		t.Errorf("the preview of a file made a link is the preview of a binary edit: %s", shown)
+	}
+	if !strings.Contains(string(shown), target) {
+		t.Errorf("the preview never says where config.json will point: %s", shown)
+	}
+	if _, err := c.Apply(context.Background(), ref, "", hl); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.Readlink(filepath.Join(folder, "config.json")); err != nil || got != target {
+		t.Fatalf("after apply config.json -> %q, %v", got, err)
+	}
+}
+
+// Added, deleted, retargeted, and replaced symbolic links carry their kind and
+// target on the preview entry, while regular files keep those fields empty.
+func TestPreviewLinkTransitions(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"reg.txt": "hi\n"})
+	if err := os.Symlink("old-a", filepath.Join(folder, "retarget")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("old-b", filepath.Join(folder, "tofile")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("gone-target", filepath.Join(folder, "gone")); err != nil {
+		t.Fatal(err)
+	}
+	c, ref := newConnector(t, folder)
+	cs := workspace.Changeset{Space: "job_1", Checkpoint: "t1", Files: []workspace.FileChange{
+		{Path: "added", Now: linkOf("new-target")},
+		{Path: "gone", Base: linkOf("gone-target")},
+		{Path: "reg.txt", Base: fileOf("hi\n", 0o644), Now: fileOf("bye\n", 0o644)},
+		{Path: "retarget", Base: linkOf("old-a"), Now: linkOf("new-a")},
+		{Path: "tofile", Base: linkOf("old-b"), Now: fileOf("plain\n", 0o644)},
+	}}
+	h := putChangeset(t, c, cs, map[string]string{
+		"a": string(workspace.LinkContent("new-target")),
+		"b": "bye\n",
+		"c": string(workspace.LinkContent("new-a")),
+		"d": "plain\n",
+	})
+	p, err := c.Preview(context.Background(), ref, "", h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byPath := map[string]struct {
+		kind, oldKind, target, oldTarget string
+	}{}
+	for _, f := range p.Files {
+		byPath[f.Path] = struct{ kind, oldKind, target, oldTarget string }{f.Kind, f.OldKind, f.LinkTarget, f.OldLinkTarget}
+	}
+	if got := byPath["added"]; got.kind != "link" || got.oldKind != "" || got.target != "new-target" || got.oldTarget != "" {
+		t.Errorf("added link: %+v", got)
+	}
+	if got := byPath["gone"]; got.kind != "" || got.oldKind != "link" || got.target != "" || got.oldTarget != "gone-target" {
+		t.Errorf("deleted link: %+v", got)
+	}
+	if got := byPath["reg.txt"]; got.kind != "" || got.oldKind != "" || got.target != "" || got.oldTarget != "" {
+		t.Errorf("regular file should keep kind fields empty: %+v", got)
+	}
+	if got := byPath["retarget"]; got.kind != "link" || got.oldKind != "link" || got.target != "new-a" || got.oldTarget != "old-a" {
+		t.Errorf("retargeted link: %+v", got)
+	}
+	if got := byPath["tofile"]; got.kind != "file" || got.oldKind != "link" || got.target != "" || got.oldTarget != "old-b" {
+		t.Errorf("link replaced by file: %+v", got)
+	}
+}

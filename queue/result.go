@@ -250,6 +250,13 @@ type PreviewFile struct {
 	// them. Empty when the mode stays, and for a file added or removed.
 	OldMode string `json:"old_mode,omitempty"`
 	NewMode string `json:"new_mode,omitempty"`
+	// Kind and OldKind: "file" or "link" as the apply leaves the path and in
+	// the folder now, when either side is a symbolic link. LinkTarget and
+	// OldLinkTarget hold where the link points (at most 64 KiB).
+	Kind          string `json:"kind,omitempty"`
+	OldKind       string `json:"old_kind,omitempty"`
+	LinkTarget    string `json:"link_target,omitempty"`
+	OldLinkTarget string `json:"old_link_target,omitempty"`
 }
 
 // Fit shrinks p so that its JSON is at most max bytes: first every diff

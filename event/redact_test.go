@@ -53,6 +53,7 @@ var keptFields = map[string][]string{
 		"KeyEnv", "Folders.Name", "Folders.Folder", "Refused.Path", "Refused.Process", "Refused.Operation", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
+		"Changes.Files.LinkTarget", "Changes.Files.OldLinkTarget", "Previewed.Files.LinkTarget", "Previewed.Files.OldLinkTarget",
 		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Updated.By.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
 		"Plan.Subscription", "Plan.Connection", "Plan.Window",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
@@ -65,8 +66,9 @@ var keptFields = map[string][]string{
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
 		"Origin.Kind", "Origin.TurnKind",
-		// Permission bits AgentBus writes as four octal digits.
-		"Previewed.Files.OldMode", "Previewed.Files.NewMode"},
+		// Permission bits AgentBus writes as four octal digits, and file/link kinds.
+		"Previewed.Files.OldMode", "Previewed.Files.NewMode",
+		"Changes.Files.Kind", "Changes.Files.OldKind", "Previewed.Files.Kind", "Previewed.Files.OldKind"},
 	// A vendor's own words, copied from its reply or the fixed list of its
 	// headers in its harness's registry entry (harness.Plan): matched like
 	// names.

@@ -445,6 +445,13 @@ type Change struct {
 	// too big, past the budget, or not kept).
 	Diff        *string `json:"diff,omitempty"`
 	DiffLeftOut bool    `json:"diff_left_out,omitempty"`
+	// Kind and OldKind: "file" or "link" at the end and start of the turn,
+	// when either side is a symbolic link. LinkTarget and OldLinkTarget hold
+	// where the link points (at most 64 KiB).
+	Kind          string `json:"kind,omitempty"`
+	OldKind       string `json:"old_kind,omitempty"`
+	LinkTarget    string `json:"link_target,omitempty"`
+	OldLinkTarget string `json:"old_link_target,omitempty"`
 }
 
 // Changes is what a job changed in its workspace: the difference between
@@ -495,14 +502,27 @@ func Diff(before, after *Snapshot, read func(rel string, max int) ([]byte, bool)
 		old, ok := before.files[p]
 		switch {
 		case !ok:
-			c.Files = append(c.Files, Change{Path: p, Change: "added", Size: e.size, SHA256: e.hash})
+			ch := Change{Path: p, Change: "added", Size: e.size, SHA256: e.hash}
+			if e.mode&fs.ModeSymlink != 0 {
+				ch.Kind = "link"
+			}
+			c.Files = append(c.Files, ch)
 		case old.hash != e.hash || old.mode != e.mode:
-			c.Files = append(c.Files, Change{Path: p, Change: "modified", Size: e.size, SHA256: e.hash, SHA256Before: old.hash})
+			ch := Change{Path: p, Change: "modified", Size: e.size, SHA256: e.hash, SHA256Before: old.hash}
+			if old.mode&fs.ModeSymlink != 0 || e.mode&fs.ModeSymlink != 0 {
+				ch.OldKind = kindName(old.mode)
+				ch.Kind = kindName(e.mode)
+			}
+			c.Files = append(c.Files, ch)
 		}
 	}
 	for p, e := range before.files {
 		if _, ok := after.files[p]; !ok {
-			c.Files = append(c.Files, Change{Path: p, Change: "deleted", Size: e.size, SHA256: e.hash, SHA256Before: e.hash})
+			ch := Change{Path: p, Change: "deleted", Size: e.size, SHA256: e.hash, SHA256Before: e.hash}
+			if e.mode&fs.ModeSymlink != 0 {
+				ch.OldKind = "link"
+			}
+			c.Files = append(c.Files, ch)
 		}
 	}
 	sort.Slice(c.Files, func(i, j int) bool { return c.Files[i].Path < c.Files[j].Path })
@@ -559,6 +579,13 @@ func (c *Changes) Fit(max int) {
 // isText: valid UTF-8 with no NUL byte.
 func isText(b []byte) bool {
 	return bytes.IndexByte(b, 0) < 0 && utf8.Valid(b)
+}
+
+func kindName(m fs.FileMode) string {
+	if m&fs.ModeSymlink != 0 {
+		return "link"
+	}
+	return "file"
 }
 
 // Join is the changes of several segments of one turn, oldest first, as
@@ -627,10 +654,30 @@ func Join(parts []Changes, startSize func(path string) (int64, bool)) Changes {
 			continue
 		case !atStart:
 			c.Change, c.SHA256Before = "added", ""
+			c.OldKind, c.OldLinkTarget = "", ""
+			if c.Kind != "link" {
+				c.Kind, c.LinkTarget = "", ""
+			}
 		case atEnd:
 			c.Change, c.SHA256Before = "modified", startHash
+			c.OldKind, c.OldLinkTarget = sp.first.OldKind, sp.first.OldLinkTarget
+			if c.OldKind != "link" && c.Kind != "link" {
+				c.OldKind, c.Kind, c.OldLinkTarget, c.LinkTarget = "", "", "", ""
+			} else {
+				if c.OldKind == "" {
+					c.OldKind = "file"
+				}
+				if c.Kind == "" {
+					c.Kind = "file"
+				}
+			}
 		default:
 			c.Change, c.SHA256, c.SHA256Before, c.Content = "deleted", startHash, startHash, nil
+			c.Kind, c.LinkTarget = "", ""
+			c.OldKind, c.OldLinkTarget = sp.first.OldKind, sp.first.OldLinkTarget
+			if c.OldKind != "link" {
+				c.OldKind, c.OldLinkTarget = "", ""
+			}
 			switch {
 			case sp.first.Change == "deleted":
 				c.Size = sp.first.Size

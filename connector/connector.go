@@ -1150,13 +1150,17 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 	small := func(f *workspace.File) bool {
 		return f != nil && f.Mode&fs.ModeSymlink == 0 && f.Size <= workspace.MaxFileDiff
 	}
+	const maxLinkTarget = 64 << 10
+	linkBlob := func(f *workspace.File) bool {
+		return f != nil && f.Mode&fs.ModeSymlink != 0 && f.Size <= maxLinkTarget
+	}
 	src := blobs.Local{Store: c.Store}
 	if c.Remote != nil {
 		src.From = c.Remote
 		// Every file to show, fetched at once, as the apply fetches them.
 		var hs []string
 		for _, f := range shown {
-			if small(f.to) {
+			if small(f.to) || linkBlob(f.to) {
 				hs = append(hs, f.to.Hash)
 			}
 		}
@@ -1182,6 +1186,32 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 			// The apply leaves the file's permission bits as to has them
 			// (stageFile, stageOwn), so a change of them is shown.
 			pf.OldMode, pf.NewMode = modeText(f.mode), modeText(f.to.Mode)
+		}
+		oldLink := f.exists && !f.unread && f.mode&fs.ModeSymlink != 0
+		newLink := f.to != nil && f.to.Mode&fs.ModeSymlink != 0
+		if oldLink || newLink {
+			switch {
+			case oldLink:
+				pf.OldKind = "link"
+				if target, err := rt.Readlink(filepath.FromSlash(f.rel)); err == nil && len(target) <= maxLinkTarget {
+					pf.OldLinkTarget = target
+				}
+			case f.exists && !f.unread && f.mode.IsRegular():
+				pf.OldKind = "file"
+			}
+			switch {
+			case newLink:
+				pf.Kind = "link"
+				if linkBlob(f.to) {
+					if b, err := blobs.ReadAll(ctx, src, f.to.Hash, int64(maxLinkTarget+len("link:"))); err == nil {
+						if target, ok := workspace.LinkTarget(b); ok && len(target) <= maxLinkTarget {
+							pf.LinkTarget = target
+						}
+					}
+				}
+			case f.to != nil && f.to.Mode.IsRegular():
+				pf.Kind = "file"
+			}
 		}
 		if f.same {
 			// Only its mode changes: no diff, and none left out.
