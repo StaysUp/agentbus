@@ -2,6 +2,9 @@ package cost
 
 // Built-in prices, USD per million tokens.
 //
+// go run ./tools/pricecheck FILE prints where they differ from a LiteLLM
+// price file.
+//
 // Anthropic: https://platform.claude.com/docs/en/about-claude/pricing,
 // fetched 2026-11-05. Rows "Model pricing", "Fast mode pricing", "Batch
 // processing" and "Long context pricing". Batch cache prices are not listed
