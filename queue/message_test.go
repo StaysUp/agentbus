@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -153,5 +154,36 @@ func TestShellTurnDeliveryHasNoReplyTo(t *testing.T) {
 	}
 	if d.Links.ResultOf == nil || d.Links.ResultOf.ReplyTo != "" {
 		t.Fatalf("a command's delivery replies to %q, want none", d.Links.ResultOf.ReplyTo)
+	}
+}
+
+// ReplyTo is not part of a job's request identity, since deliverNotice picks
+// its value from the harness rather than the caller: an older and a newer
+// deliverNotice can build the same delivery with a different ReplyTo, and a
+// retry naming the same key must still find that row, not refuse it as a key
+// conflict. Every other ResultOf field stays part of the identity: a retry
+// naming the same key for a different job's result is still a conflict.
+func TestKeyRetryIgnoresResultOfReplyTo(t *testing.T) {
+	q, _ := open(t)
+	spec := Spec{Harness: "shell", Folder: "/x", Prompt: "echo hi"}
+	first, created, err := q.Create(DefaultTeam, KindTurn, "k1", spec, Links{
+		ResultOf: &ResultOf{Job: "j_1", Kind: "turn", ReplyTo: "m_old"},
+	})
+	if err != nil || !created {
+		t.Fatalf("create: %v created=%v", err, created)
+	}
+	again, created, err := q.Create(DefaultTeam, KindTurn, "k1", spec, Links{
+		ResultOf: &ResultOf{Job: "j_1", Kind: "turn", ReplyTo: ""},
+	})
+	if err != nil {
+		t.Fatalf("retry with a different ReplyTo: %v, want the same job back", err)
+	}
+	if created || again.ID != first.ID {
+		t.Fatalf("retry with a different ReplyTo made %q created=%v, want %q created=false", again.ID, created, first.ID)
+	}
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "k1", spec, Links{
+		ResultOf: &ResultOf{Job: "j_2", Kind: "turn", ReplyTo: ""},
+	}); !errors.Is(err, ErrKeyConflict) {
+		t.Fatalf("retry naming a different job: %v, want ErrKeyConflict", err)
 	}
 }

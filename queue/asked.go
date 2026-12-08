@@ -397,6 +397,11 @@ func hashLinks(l Links) Links {
 	if l.Chain != nil && l.Chain.By != "" {
 		l.Chain = &Chain{Root: l.Chain.Root}
 	}
+	if l.ResultOf != nil && l.ResultOf.ReplyTo != "" {
+		ro := *l.ResultOf
+		ro.ReplyTo = "" // control decides this on delivery, not part of the request's identity
+		l.ResultOf = &ro
+	}
 	return l
 }
 
