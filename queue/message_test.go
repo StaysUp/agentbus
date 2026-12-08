@@ -123,3 +123,35 @@ func TestDeliveryRepliesToTheAsk(t *testing.T) {
 		t.Fatalf("the delivery's own message %q", d.Links.Message)
 	}
 }
+
+// Issue #306: event.go's reply_to doc says it is "absent for a command's
+// result", true while run_command made a KindExec job with no message of its
+// own. run_command now asks for a turn of the shell harness instead, and that
+// turn gets an Answers like any KindTurn, so its delivered result named the
+// shell turn's own message as what it replies to: an id its caller was never
+// given.
+func TestShellTurnDeliveryHasNoReplyTo(t *testing.T) {
+	q, _ := open(t)
+	r := runner(t, q, 5)
+	parent := job(t, q, "")
+	_, pa := take(t, q, r)
+	if _, _, err := q.Start(r.ID, pa.ID, pa.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	links := asked(parent.Session, parent.Turn, parent.Session, 1)
+	child, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "shell", Folder: "/x", Prompt: "echo hi"}, links, testLimits, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	did, why, err := q.deliverResult(DefaultTeam, "on_1", parent.Session, parent.Turn, child, nil, nil, nil, nil, nil)
+	if err != nil || why != "" || did == "" {
+		t.Fatalf("deliver: %q %q %v", did, why, err)
+	}
+	d, err := q.Get(DefaultTeam, did)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Links.ResultOf == nil || d.Links.ResultOf.ReplyTo != "" {
+		t.Fatalf("a command's delivery replies to %q, want none", d.Links.ResultOf.ReplyTo)
+	}
+}
