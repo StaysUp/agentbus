@@ -372,20 +372,27 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 	}
 	from, data := 1, map[int]bool(nil)
 	var values []word // values the program may run as a shell line
-	// GIT is git on a case-insensitive disk, and its -c and env set what it runs.
-	isGit := exact && strings.EqualFold(name, "git")
-	if isGit {
+	// git's -c and env set what it runs, in any case (isGit); only git in
+	// lower case skips its data words and the settings it takes as data.
+	git := exact && isGit(name, true)
+	if git {
 		g := readGit(words, env)
-		opaque, from, data, values = g.opaque, g.from, g.data, g.values
-		env = nil // read by readGit
+		opaque, values = g.opaque, g.values
+		if isGit(name, false) {
+			from, data, env = g.from, g.data, nil // env is read by readGit
+		}
 	}
+	gitValues := len(values)
 	for _, e := range env {
-		_, v, _ := strings.Cut(e.text, "=")
+		k, v, _ := strings.Cut(e.text, "=")
+		if git && !gitDataEnv(k) {
+			continue // in values already
+		}
 		values = append(values, word{text: v, kind: e.kind, slash: e.slash})
 	}
-	for _, v := range values {
+	for i, v := range values {
 		if v.kind != exactWord {
-			if isGit && !w.emit(unknownCommand, false, true) {
+			if i < gitValues && !w.emit(unknownCommand, false, true) {
 				return opaque, false
 			}
 			continue

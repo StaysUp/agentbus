@@ -426,11 +426,25 @@ func commandRule(rule []string) bool {
 	return len(rule) > 0 && !strings.HasPrefix(rule[0], "tool:") && !strings.HasPrefix(rule[0], "api:")
 }
 
+// isGit says the program name is git. A check that only adds holds (Forbid,
+// Ask, an opaque git setting) takes git in any case: a case-insensitive disk
+// runs git for GIT. What lets a command through (Allow reading past git's
+// options, git's data words and data settings) takes git in lower case only:
+// on a case-sensitive disk GIT may be another program, and a spelling must
+// never drop a check.
+func isGit(name string, anyCase bool) bool {
+	if anyCase {
+		return strings.EqualFold(name, "git")
+	}
+	return name == "git"
+}
+
 // ruleRest is the rule's words after its program, git's global options
-// skipped, so "git -C repo push" as a rule means any git push.
-func ruleRest(rule []string) []string {
+// skipped, so "git -C repo push" as a rule means any git push. anyCase is
+// isGit's.
+func ruleRest(rule []string, anyCase bool) []string {
 	rest := rule[1:]
-	if !strings.EqualFold(path.Base(rule[0]), "git") {
+	if !isGit(path.Base(rule[0]), anyCase) {
 		return rest
 	}
 	for len(rest) > 0 && strings.HasPrefix(rest[0], "-") {
@@ -463,7 +477,7 @@ func exactMatch(rule []string, c command) bool {
 	if !ok || b != path.Base(rule[0]) {
 		return false
 	}
-	want := ruleRest(rule)
+	want := ruleRest(rule, false)
 	if len(want) == 0 {
 		return true
 	}
@@ -471,7 +485,7 @@ func exactMatch(rule []string, c command) bool {
 		return false // a glob may be more words than one
 	}
 	rest := c.words[1:]
-	if strings.EqualFold(path.Base(rule[0]), "git") {
+	if isGit(path.Base(rule[0]), false) {
 		var known bool
 		if rest, known = readGitOptions(rest, nil); !known {
 			return false
@@ -508,7 +522,7 @@ func couldMatch(rule []string, c command) bool {
 	if b, _ := w0.base(); !wildMatch(strings.ToLower(b), strings.ToLower(path.Base(rule[0]))) {
 		return false
 	}
-	want := ruleRest(rule)
+	want := ruleRest(rule, true)
 	if len(want) == 0 || c.opaque {
 		return true
 	}
@@ -516,7 +530,7 @@ func couldMatch(rule []string, c command) bool {
 		return true // the glob's next names may be any of the rule's words
 	}
 	rest := c.words[1:]
-	if strings.EqualFold(path.Base(rule[0]), "git") {
+	if isGit(path.Base(rule[0]), true) {
 		var known bool
 		if rest, known = readGitOptions(rest, nil); !known {
 			return true // the subcommand is unknown: it could be the rule's
