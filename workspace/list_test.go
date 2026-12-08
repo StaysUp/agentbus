@@ -2,10 +2,17 @@ package workspace
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"runtime/metrics"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 )
 
 // A folder List cannot list is a *NotListed naming it, never a folder taken
@@ -145,4 +152,157 @@ func TestListSkipsDotGitAtEveryDepth(t *testing.T) {
 			t.Errorf("did not list %s", p)
 		}
 	}
+}
+
+func TestListBoundsGoroutineCreation(t *testing.T) {
+	root := t.TempDir()
+	workers := max(4, runtime.GOMAXPROCS(0))
+	count := max(512, 2*workers+128)
+	for i := range count {
+		if err := os.Mkdir(filepath.Join(root, fmt.Sprint(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	samples := []metrics.Sample{{Name: "/sched/goroutines-created:goroutines"}}
+	metrics.Read(samples)
+	before := samples[0].Value.Uint64()
+	list, truncated, err := List(root, true, 0, nil)
+	metrics.Read(samples)
+	created := samples[0].Value.Uint64() - before
+	if err != nil || truncated || len(list) != count {
+		t.Fatalf("listed %d of %d directories, truncated=%t, err=%v", len(list), count, truncated, err)
+	}
+	// The metric is process-wide. Allow runtime and test goroutines as well as the workers.
+	if created > uint64(workers+64) {
+		t.Fatalf("listing %d directories created %d goroutines with a worker limit of %d", count, created, workers)
+	}
+}
+
+func TestListFileLimit(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"a", "b", "c"} {
+		write(t, filepath.Join(root, name, "file"), "data")
+	}
+	if err := os.Symlink(root, filepath.Join(root, "cycle")); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		limit, files int
+		truncated    bool
+	}{
+		{5, 4, false},
+		{4, 4, false},
+		{3, 3, true},
+		{2, 2, true},
+		{0, 0, true},
+	} {
+		t.Run(fmt.Sprint(tc.limit), func(t *testing.T) {
+			list, truncated, err := List(root, true, tc.limit, nil)
+			files := 0
+			for _, entry := range list {
+				if !entry.Info.IsDir() {
+					files++
+				}
+			}
+			if err != nil || truncated != tc.truncated || files != tc.files {
+				t.Fatalf("got %d files, truncated=%t, err=%v, want %d files, truncated=%t",
+					files, truncated, err, tc.files, tc.truncated)
+			}
+		})
+	}
+}
+
+// Each worker reaches its share of the budget before any can try for more.
+func TestListSharesFileBudget(t *testing.T) {
+	const dirs = 4
+	const limit = 100
+	root := t.TempDir()
+	counts := make(map[string]*atomic.Int64, dirs)
+	for i := range dirs {
+		dir := filepath.Join(root, fmt.Sprint(i))
+		counts[dir] = new(atomic.Int64)
+		for j := range limit + 1 {
+			write(t, filepath.Join(dir, fmt.Sprint(j)), "")
+		}
+	}
+	var start sync.WaitGroup
+	start.Add(dirs)
+	var stats atomic.Int64
+	stat := func(path string) (fs.FileInfo, error) {
+		if count := counts[filepath.Dir(path)]; count != nil {
+			stats.Add(1)
+			if count.Add(1) == limit/dirs+1 {
+				start.Done()
+				start.Wait()
+			}
+		}
+		return os.Lstat(path)
+	}
+	out, truncated, err := list(root, true, limit, nil, stat)
+	if err != nil || !truncated || len(out) != limit+dirs {
+		t.Fatalf("listed %d entries, truncated=%t, err=%v", len(out), truncated, err)
+	}
+	if got := stats.Load(); got > limit+dirs {
+		t.Fatalf("looked up %d files, want at most %d with one shared limit", got, limit+dirs)
+	}
+}
+
+func TestListRefundsUnreadableDirectory(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"good", "bad"} {
+		for _, file := range []string{"first", "second"} {
+			write(t, filepath.Join(root, dir, file), "")
+		}
+	}
+	bad := filepath.Join(root, "bad")
+	good := filepath.Join(root, "good")
+	synctest.Test(t, func(t *testing.T) {
+		badReserved := make(chan struct{})
+		refund := make(chan struct{})
+		var badStats, goodStats int
+		stat := func(path string) (fs.FileInfo, error) {
+			switch filepath.Dir(path) {
+			case bad:
+				badStats++
+				if badStats == 2 {
+					close(badReserved)
+					<-refund
+					return nil, fs.ErrPermission
+				}
+			case good:
+				goodStats++
+				if goodStats == 2 {
+					<-badReserved
+				}
+			}
+			return os.Lstat(path)
+		}
+
+		var out []Entry
+		var truncated bool
+		var err error
+		done := make(chan struct{})
+		go func() {
+			out, truncated, err = list(root, true, 2, nil, stat)
+			close(done)
+		}()
+
+		// Hold the unreadable folder's reservation until the readable folder
+		// has hit the limit and reported its partial result.
+		synctest.Wait()
+		close(refund)
+		<-done
+
+		if goodStats != 4 {
+			t.Errorf("looked up %d files in good, want 2 on each of two reads", goodStats)
+		}
+		var unlisted *NotListed
+		if truncated || !errors.As(err, &unlisted) || !reflect.DeepEqual(unlisted.Folders, []string{"bad"}) {
+			t.Fatalf("truncated=%t, err=%v, want only bad unlisted", truncated, err)
+		}
+		want := map[string]bool{"good": true, "bad": true, "good/first": true, "good/second": true}
+		if got := rels(out); !reflect.DeepEqual(got, want) {
+			t.Fatalf("listed %v, want %v", got, want)
+		}
+	})
 }

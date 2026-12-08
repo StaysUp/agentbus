@@ -107,7 +107,11 @@ func LeaveOf(paths []string) Leave {
 // such a folder holds (the folder itself is listed): a caller that records
 // what a folder holds decides what the folder is, and a caller that only
 // reads may go on with out. Root itself is any other error, and out is nil.
-func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, truncated bool, err error) {
+func List(root string, skipGit bool, limit int, leave Leave) ([]Entry, bool, error) {
+	return list(root, skipGit, limit, leave, os.Lstat)
+}
+
+func list(root string, skipGit bool, limit int, leave Leave, lstat func(string) (fs.FileInfo, error)) (out []Entry, truncated bool, err error) {
 	f, err := os.Open(root)
 	if err != nil {
 		return nil, false, err
@@ -120,88 +124,180 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 		return nil, false, err
 	}
 	f.Close()
-	var (
-		mu       sync.Mutex
-		wg       sync.WaitGroup
-		files    atomic.Int64
-		stop     atomic.Bool
-		unlisted []string // folders it could not list, under mu
-		// rootErr is set by the root's visit, which runs before any other.
-		rootErr error
-		sem     = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)))
-	)
-	var visit func(dir, rel string)
-	visit = func(dir, rel string) {
-		defer wg.Done()
-		if stop.Load() {
+	type result struct {
+		dir     Entry
+		entries []Entry
+		files   int
+		full    bool
+		err     error
+	}
+
+	remaining := max(0, limit)
+	var slots atomic.Int64
+	slots.Store(int64(remaining))
+	reserve := func() bool {
+		for n := slots.Load(); n > 0; n = slots.Load() {
+			if slots.CompareAndSwap(n, n-1) {
+				return true
+			}
+		}
+		return false
+	}
+
+	stop := make(chan struct{})
+	read := func(dir Entry) result {
+		r := result{dir: dir}
+		d, err := os.Open(dir.Path)
+		if err != nil {
+			r.err = err
+			return r
+		}
+		names, err := d.Readdirnames(-1)
+		d.Close()
+		if err != nil {
+			r.err = err
+			return r
+		}
+		for _, name := range names {
+			select {
+			case <-stop:
+				return r
+			default:
+			}
+			rel := name
+			if dir.Rel != "" {
+				rel = dir.Rel + "/" + name
+			}
+			if skipGit && IsDotGit(name) || leave[rel] {
+				continue
+			}
+			path := filepath.Join(dir.Path, name)
+			info, err := lstat(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				r.err = err
+				return r
+			}
+			if !info.IsDir() {
+				if !reserve() {
+					r.full = true
+					return r
+				}
+				r.files++
+			}
+			r.entries = append(r.entries, Entry{Rel: rel, Path: path, Info: info})
+		}
+		return r
+	}
+
+	var unlisted []string
+	collect := func(r result) {
+		if r.err != nil {
+			slots.Add(int64(r.files))
+			if !errors.Is(r.err, fs.ErrNotExist) {
+				unlisted = append(unlisted, r.dir.Rel)
+			}
 			return
 		}
-		sem <- struct{}{}
-		var mine []Entry
-		var subs []Entry
-		d, err := os.Open(dir)
-		if err == nil {
-			var names []string
-			names, err = d.Readdirnames(-1)
-			d.Close()
-			for _, name := range names {
-				r := name
-				if rel != "" {
-					r = rel + "/" + name
+		out = append(out, r.entries...)
+		remaining -= r.files
+	}
+
+	r := read(Entry{Path: root})
+	if r.err != nil {
+		return nil, false, r.err
+	}
+	collect(r)
+	truncated = r.full
+
+	// The output already holds every child directory the caller can dispatch.
+	next := 0
+	pending := func() bool {
+		for next < len(out) && !out[next].Info.IsDir() {
+			next++
+		}
+		return next < len(out)
+	}
+	if truncated || !pending() {
+		return out, truncated, nil
+	}
+
+	jobs := make(chan Entry)
+	results := make(chan result)
+	var wg sync.WaitGroup
+	for range max(4, runtime.GOMAXPROCS(0)) {
+		wg.Go(func() {
+			for dir := range jobs {
+				results <- read(dir)
+			}
+		})
+	}
+
+	var full []result
+	fullFiles := 0
+	active := 0
+	for {
+		if !truncated && len(full) > 0 {
+			switch {
+			case fullFiles == remaining:
+				// Every slot belongs to a result we can keep. An extra file was seen.
+				for _, r := range full {
+					collect(r)
 				}
-				if skipGit && IsDotGit(name) || leave[r] {
-					continue
+				full = nil
+				truncated = true
+				close(stop)
+			case active == 0:
+				// A failed read returned slots. Retry the partial reads one at a time
+				// so they can use the freed slots without competing for them again.
+				retry := make([]Entry, len(full))
+				for i, r := range full {
+					retry[i] = r.dir
 				}
-				p := filepath.Join(dir, name)
-				info, lerr := os.Lstat(p)
-				if errors.Is(lerr, fs.ErrNotExist) {
-					continue // gone during the walk
-				}
-				if lerr != nil {
-					err = lerr
-					break
-				}
-				e := Entry{Rel: r, Path: p, Info: info}
-				mine = append(mine, e)
-				if info.IsDir() {
-					subs = append(subs, e)
-				} else if files.Add(1) > int64(limit) {
-					stop.Store(true)
-					break
+				full = nil
+				slots.Add(int64(fullFiles))
+				fullFiles = 0
+				for _, dir := range retry {
+					r := read(dir)
+					collect(r)
+					if r.full {
+						truncated = true
+						break
+					}
 				}
 			}
 		}
-		<-sem
-		switch {
-		case err != nil && rel == "":
-			rootErr = err // the root is its own error, whatever it is
-			return
-		case errors.Is(err, fs.ErrNotExist):
-			return // gone during the walk
-		case err != nil:
-			// What it holds is not known: none of it is listed.
-			mu.Lock()
-			unlisted = append(unlisted, rel)
-			mu.Unlock()
-			return
+
+		var send chan<- Entry
+		var dir Entry
+		if !truncated && len(full) == 0 && pending() {
+			send = jobs
+			dir = out[next]
+		} else if active == 0 {
+			break
 		}
-		mu.Lock()
-		out = append(out, mine...)
-		mu.Unlock()
-		for _, e := range subs {
-			wg.Add(1)
-			go visit(e.Path, e.Rel)
+		select {
+		case send <- dir:
+			next++
+			active++
+		case r := <-results:
+			active--
+			if r.full && !truncated {
+				full = append(full, r)
+				fullFiles += r.files
+			} else if r.err != nil || !truncated {
+				collect(r)
+			}
 		}
 	}
-	wg.Add(1)
-	visit(root, "")
+	close(jobs)
 	wg.Wait()
-	if rootErr != nil {
-		return nil, false, rootErr
-	}
+
 	if len(unlisted) > 0 {
 		sort.Strings(unlisted)
-		return out, stop.Load(), &NotListed{Folders: unlisted}
+		return out, truncated, &NotListed{Folders: unlisted}
 	}
-	return out, stop.Load(), nil
+	return out, truncated, nil
 }
