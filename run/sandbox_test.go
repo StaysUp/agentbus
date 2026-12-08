@@ -93,12 +93,3 @@ func TestHomeFilesNoHome(t *testing.T) {
 		t.Errorf("logged %q, want two left_out lines", logged)
 	}
 }
-
-// agentbus-api is readable as one file: never the folder that holds the
-// agentbus binary (review of 2026-11-12, round 8).
-func TestSandboxAPIProgramIsOneFile(t *testing.T) {
-	e := &Engine{cfg: Config{APIDir: "/data/bin"}}
-	if got := e.apiProgram(); len(got) != 1 || got[0] != filepath.Join("/data/bin", APIClient) {
-		t.Errorf("apiProgram = %v, want the link alone", got)
-	}
-}

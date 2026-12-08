@@ -20,9 +20,9 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/api"
+	"github.com/staysup/agentbus/testwait"
 )
 
 var reLink = regexp.MustCompile(`http://\S+/\?t=\S+`)
@@ -126,11 +126,7 @@ func TestServiceRecordsItsAddress(t *testing.T) {
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the server did not stop on SIGTERM")
-	}
+	testwait.Recv(t, "the server to stop on SIGTERM", done)
 	if _, err := os.Stat(path); err == nil {
 		t.Fatal("the address file stayed after the service stopped")
 	}
@@ -171,4 +167,44 @@ func openLink(t *testing.T, x *xproc) string {
 		t.Fatalf("agentbus open printed no link: %q", out)
 	}
 	return link
+}
+
+// A SIGTERM sent the moment the service says it listens stops it cleanly:
+// the signal is caught before that line, so the address file is removed.
+// Caught after it, Go's default ended the process and left the file, 16
+// times in 40 here (TestServiceRecordsItsAddress on macOS CI, 2026-12-01 to
+// 2026-12-05). The race is narrow, so it is tried 20 times; a run that
+// misses it can only pass.
+func TestServiceStoppedAtItsFirstLineRemovesItsAddress(t *testing.T) {
+	bin := agentbusBinary(t)
+	for range 20 {
+		home := t.TempDir()
+		cmd := exec.Command(bin, "server", "-listen", "127.0.0.1:0")
+		cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+home)
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		sc := bufio.NewScanner(stderr)
+		ready := false
+		for !ready && sc.Scan() {
+			ready = reListening.MatchString(sc.Text())
+		}
+		if !ready {
+			cmd.Process.Kill()
+			cmd.Wait()
+			t.Fatal("the service ended before its listening line")
+		}
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		go func() { _, _ = io.Copy(io.Discard, stderr) }()
+		if err := cmd.Wait(); err != nil {
+			t.Fatalf("the service did not stop cleanly on SIGTERM: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(home, addressFile)); err == nil {
+			t.Fatal("the address file stayed after a SIGTERM at the service's first line")
+		}
+	}
 }

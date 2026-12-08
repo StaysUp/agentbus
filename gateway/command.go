@@ -75,9 +75,10 @@ func classify(r Rules, line string) (Decision, string) {
 // /api/v0/commands) is decided by it, by the same rules.
 func DecideCommand(r Rules, line string) (Decision, string) { return classify(r, line) }
 
-// decideCommand decides one simple command: forbid wins, then ask, then
-// allow. A probe, what an unknown program may run, is decided by forbid and
-// ask only. A forbid or ask entry the command could be refuses or holds it. A
+// decideCommand decides one simple command: forbid wins, then a named ask
+// entry, then a named allow entry, then a wildcard ask, then a wildcard allow.
+// A probe, what an unknown program may run, is decided by forbid and named
+// ask entries only. A forbid or ask entry the command could be refuses or holds it. A
 // command whose name is not read exactly is never allowed: it takes the
 // unlisted default, and at least a hold. Only an allow entry the command
 // matches exactly allows it. A command on no list takes the unlisted default,
@@ -89,11 +90,25 @@ func decideCommand(r Rules, c command, soft bool) (Decision, string) {
 	if rule, ok := firstMatch(r.Forbid, c, couldMatch); ok {
 		return Refuse, rule
 	}
-	if rule, ok := firstMatch(r.Ask, c, couldMatch); ok {
+	if rule, ok := firstMatch(named(r.Ask), c, couldMatch); ok {
 		return Ask, rule
 	}
 	if c.probe {
-		return Allow, "" // a probe only refuses or holds
+		// A probe only refuses or holds, and a wildcard ask does not hold
+		// it: the command it is a word of is held by the wildcard already,
+		// unless a named allow entry allows that command (next).
+		return Allow, ""
+	}
+	// A named allow entry wins over a wildcard ask, as tool:<name> does over
+	// tool:* (DecideTool): an "always" under ask * adds the command, and it
+	// must run next time.
+	if c.nameExact() {
+		if _, ok := firstMatch(named(r.Allow), c, exactMatch); ok {
+			return Allow, ""
+		}
+	}
+	if rule, ok := firstMatch(r.Ask, c, couldMatch); ok {
+		return Ask, rule
 	}
 	if !c.nameExact() {
 		return max(Ask, r.Unlisted), ""

@@ -50,11 +50,16 @@ func TestUpstreamWaitHoldsRefusedCall(t *testing.T) {
 	}
 
 	g := New(u, anthropic.Adapter{}, &event.Memory{})
-	g.SetUpstreamWait(30 * time.Second)
+	// The wait is set past any test's run: the hop comes back once a dial was
+	// refused, so the wait never runs out.
+	g.SetUpstreamWait(time.Hour)
+	// Each dial the hop refused is told on refused.
+	refused := make(chan struct{}, 64)
+	g.proxy.Transport = refuser{waitUp{g: g, next: dialTold{g.proxy.Transport.(refuser).next.(waitUp).next, refused}}}
 	gw := httptest.NewServer(g)
 	defer gw.Close()
 	go func() {
-		time.Sleep(2 * time.Second)
+		<-refused
 		l, err := net.Listen("tcp", addr)
 		if err != nil {
 			t.Error(err)
@@ -64,19 +69,35 @@ func TestUpstreamWaitHoldsRefusedCall(t *testing.T) {
 		upstream.Start()
 	}()
 	defer func() { upstream.Close() }()
-	start := time.Now()
 	resp, err = http.Post(gw.URL+"/v1/messages", "application/json", strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
+	// The hop listened only after it had refused a dial: a 200 is a call
+	// that was held.
 	if resp.StatusCode != 200 {
 		t.Fatalf("held call: %d", resp.StatusCode)
-	}
-	if time.Since(start) < time.Second {
-		t.Fatal("the call did not wait for the hop")
 	}
 	if b := <-got; b != body {
 		t.Fatalf("the hop got %q", b)
 	}
+}
+
+// dialTold is a transport that tells on each call that failed to reach its
+// hop.
+type dialTold struct {
+	next    http.RoundTripper
+	refused chan<- struct{}
+}
+
+func (d dialTold) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := d.next.RoundTrip(req)
+	if err != nil {
+		select {
+		case d.refused <- struct{}{}:
+		default:
+		}
+	}
+	return resp, err
 }

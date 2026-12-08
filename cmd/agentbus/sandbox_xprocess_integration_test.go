@@ -45,7 +45,7 @@ func TestXProcSandboxKeepsTheRules(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("set the forbid rule: %d", resp.StatusCode)
 	}
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1")
 	x.addRunner("far", folder)
 	bareMachine, _ := spawnWallRunner(t, x, "bare", bare, false, filepath.Join(t.TempDir(), "walls.jsonl"))
 	x.waitFolders(2)
@@ -105,10 +105,11 @@ func TestXProcSandboxKeepsTheRules(t *testing.T) {
 			t.Errorf("%s: the refusal %q does not name the rule", c.mode, refused)
 		}
 		code, raw := x.get("/api/v0/sessions/" + st.Session + "/events")
-		walled := strings.Contains(string(raw), `"wall":{"level":"`)
+		// A Direct turn records its level, direct, and no engine: no wall
+		// was built.
 		if c.mode == "direct" {
-			if code != 200 || walled {
-				t.Errorf("direct: the turn's start records a wall: %d %s", code, raw)
+			if code != 200 || !strings.Contains(string(raw), `"wall":{"level":"direct"}`) || strings.Contains(string(raw), `"engine":`) {
+				t.Errorf("direct: the turn's start does not record level direct alone: %d %s", code, raw)
 			}
 			continue
 		}

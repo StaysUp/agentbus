@@ -12,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const turnsTok = "abq_TURNS-TOKEN-MUST-NEVER-APPEAR-0123"
@@ -107,11 +108,11 @@ func TestGetTurn(t *testing.T) {
 		t.Fatalf("t_a: %d %+v", status, one)
 	}
 	tr := one.Turn
-	if tr.ID != "t_a" || tr.Session != "s1" || tr.State != store.TurnFinished || tr.ExitCode == nil || *tr.ExitCode != 0 ||
+	if tr.ID != "t_a" || tr.Session != "s1" || tr.State != store.TurnCompleted || tr.ExitCode == nil || *tr.ExitCode != 0 ||
 		!tr.Unsettled || tr.Stopped || tr.Ended == nil || !tr.Ended.Equal(now.Add(time.Second)) || tr.IdempotencyKey != "job-1" {
 		t.Errorf("t_a: %+v", tr)
 	}
-	if _, one = get("/api/v0/turns/t_b"); one.Turn.State != store.TurnRunning || one.Turn.Ended != nil || one.Turn.Unsettled {
+	if _, one = get("/api/v0/turns/t_b"); one.Turn.State != store.TurnWorking || one.Turn.Ended != nil || one.Turn.Unsettled {
 		t.Errorf("t_b: %+v", one.Turn)
 	}
 	if _, one = get("/api/v0/turns/t_c"); one.Turn.State != store.TurnFailed || one.Turn.Error != "the agent could not be started" {
@@ -187,18 +188,13 @@ func TestTurnsTokenOff(t *testing.T) {
 // shows its refusal here.
 func endedTurn(t *testing.T, e *env, turn string) Turn {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var one OneTurn
+	var one OneTurn
+	testwait.Until(t, "turn "+turn+" to end", func() bool {
+		one = OneTurn{}
 		resp, b := do(t, e.req(t, "GET", "/api/v0/turns/"+turn, nil))
-		if resp.StatusCode == 200 && json.Unmarshal([]byte(b), &one) == nil && one.Turn.Ended != nil {
-			return one.Turn
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("turn %s has not ended: %d %s", turn, resp.StatusCode, b)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return resp.StatusCode == 200 && json.Unmarshal([]byte(b), &one) == nil && one.Turn.Ended != nil
+	})
+	return one.Turn
 }
 
 // A turn the engine refuses is answered queued at once (POST never waits),
@@ -212,7 +208,7 @@ func TestTurnRefusalsComeFromTheJob(t *testing.T) {
 		s := e.newSession(t, t.TempDir(), true)
 		resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+s+`","agent":"claude","prompt":"x"}`)))
 		var st Started
-		if resp.StatusCode != 202 || json.Unmarshal([]byte(out), &st) != nil || st.State != "queued" || st.Turn == "" {
+		if resp.StatusCode != 202 || json.Unmarshal([]byte(out), &st) != nil || st.State != "submitted" || st.Turn == "" {
 			t.Fatalf("turn %d: %d %s, want 202 queued at once", i, resp.StatusCode, out)
 		}
 		if got := endedTurn(t, e, st.Turn); got.State != "failed" || !strings.Contains(got.Error, "is not on the service's PATH") {

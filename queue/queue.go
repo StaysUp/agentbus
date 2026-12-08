@@ -31,10 +31,11 @@ import (
 	"sync"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/workspace"
-	_ "modernc.org/sqlite"
 )
 
 // Job states.
@@ -47,23 +48,34 @@ const (
 	Cancelled = "cancelled"
 )
 
-// Turn states: what the API says of a turn, whose job is in the queue.
+// Turn states: what the API says of a turn. They are A2A's TaskState names
+// (a2a.proto, enum TaskState): our turn is A2A's task, and a session is the
+// context that groups them. A session has no state of its own; a view shows
+// its latest turn's (0.6.14, his rule: one owner). AgentBus alone sets each
+// one, from its queue and the record's held calls: no agent sets a state,
+// and an agent with a question asks it in its reply (his call, 2026-12-08).
+// A2A's input-required is not one of them.
 const (
-	TurnQueued   = "queued"
-	TurnRunning  = "running"
-	TurnFinished = "finished"
-	TurnFailed   = "failed"
-	TurnStopped  = "stopped"
+	TurnSubmitted          = "submitted"            // asked for; no runner has started it
+	TurnWorking            = "working"              // its agent runs
+	TurnWaitingForApproval = "waiting-for-approval" // A2A's auth-required: a call is held by Ask
+	TurnCompleted          = "completed"
+	TurnFailed             = "failed"
+	TurnCanceled           = "canceled" // someone stopped it
 )
 
-// TurnState is the state of a turn whose job is in state: queued until a
-// runner starts it, stopped when it was cancelled.
+// TurnState is the state of a turn whose job is in state: submitted until a
+// runner starts it, working while it runs, canceled when it was stopped.
 func TurnState(state string) string {
 	switch state {
 	case Queued, Taken:
-		return TurnQueued
+		return TurnSubmitted
+	case Running:
+		return TurnWorking
+	case Finished:
+		return TurnCompleted
 	case Cancelled:
-		return TurnStopped
+		return TurnCanceled
 	}
 	return state
 }
@@ -323,6 +335,18 @@ CREATE TABLE IF NOT EXISTS on_fires (
 	created INTEGER NOT NULL,
 	PRIMARY KEY (on_id, key)
 );
+-- One position in the record per team and record kind, read by every on over a
+-- session (watchon.go, FireWatchOns): the seq the check has read to. The tick
+-- reads the record once from here and hands each event to the ons that watch
+-- its session, so its work follows the events and the ons holding a result,
+-- not the number of ons (#219). An on's own cursor stays the seq it starts
+-- reading after.
+CREATE TABLE IF NOT EXISTS watch_cursors (
+	team TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	seq  INTEGER NOT NULL,
+	PRIMARY KEY (team, kind)
+);
 CREATE TABLE IF NOT EXISTS attempt_events (
 	attempt TEXT NOT NULL REFERENCES attempts(id),
 	seq     INTEGER NOT NULL,
@@ -374,10 +398,10 @@ func (e *GapError) Error() string { return fmt.Sprintf("queue: events must start
 // and KeyEnv come from the saved agent the job was made for; the API fills
 // them, never the caller.
 type Spec struct {
-	Harness string `json:"agent,omitempty"`
-	AgentID string `json:"agent_id,omitempty"`
-	Access  string `json:"access,omitempty"`
-	KeyEnv  string `json:"key_env,omitempty"`
+	Harness string      `json:"agent,omitempty"`
+	AgentID ids.AgentID `json:"agent_id,omitempty"`
+	Access  string      `json:"access,omitempty"`
+	KeyEnv  string      `json:"key_env,omitempty"`
 	// Folder and Repo are paths, as a request names them. The control
 	// plane never keeps them: the folder's machine gives it a reference
 	// (FolderRef, RepoRef, and Machine, the machine that owns it), and
@@ -586,7 +610,7 @@ func (spec Spec) hashBytes() (json.RawMessage, error) {
 func (spec Spec) asked() Spec {
 	a := spec
 	if a.AgentID != "" {
-		a.Harness = a.AgentID
+		a.Harness = string(a.AgentID)
 	}
 	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.Wall = "", "", "", "", ""
 	a.Made = false
@@ -631,6 +655,15 @@ type Links struct {
 	// Retry: AgentBus made this turn job to continue its session after a
 	// turn whose vendor could not be reached (retry.go).
 	Retry *Retry `json:"retry,omitempty"`
+	// Message: the id of the message this turn job carries, made by control
+	// when the job is made (createAt), never by a caller: every turn job has
+	// one. A retry repeats the message of the turn it continues and keeps its
+	// id. Not part of the request's identity (hashLinks).
+	Message ids.MessageID `json:"message,omitempty"`
+	// Answers: the id of the ask this turn's work answers, fixed when the
+	// job is made (message.go, answersOf). Not part of the request's
+	// identity either.
+	Answers ids.MessageID `json:"answers,omitempty"`
 }
 
 // Because is why an on queued a job: the on, and the record event it fired on,
@@ -667,6 +700,9 @@ type Job struct {
 	Created time.Time  `json:"created"`
 	Updated time.Time  `json:"updated"`
 	Ended   *time.Time `json:"ended,omitempty"`
+	// EndSeq is the job's end number, once it ended: the queue's own order
+	// of ends (endNumbers). 0 before. Control's only.
+	EndSeq int64 `json:"-"`
 	// NotBefore: no runner takes the job before this time (nil: at once).
 	NotBefore *time.Time `json:"not_before,omitempty"`
 	Attempts  []Attempt  `json:"attempts,omitempty"`
@@ -880,7 +916,12 @@ func CheckFinish(j Job, f Finish) error {
 
 // Queue is one jobs file. It is safe for concurrent use.
 type Queue struct {
-	db  *sql.DB
+	db *sql.DB
+	// rd reads for the lists (Closed, LatestTurns, Waiting, NeverStarted,
+	// JobsByTurns): connections apart from db's one, which every write and
+	// every periodic job's transaction holds while it runs. 2026-12-08: the
+	// session list waited on db behind the tick's transactions.
+	rd  *sql.DB
 	now func() time.Time
 
 	mu   sync.Mutex
@@ -911,6 +952,12 @@ type Queue struct {
 	// idle and its latest turn read, before the delivery is written
 	// (releaseHeld): where a turn queued concurrently lands.
 	idleSeen func()
+	// watchSeen, in tests only, runs for each on over a session the tick
+	// looks at: one an event concerns, or one holding a result (FireWatchOns).
+	watchSeen func(on string)
+	// watchMu: one check of the ons over a session at a time, and no on
+	// made or removed during one (FireWatchOns, RegisterWatchOn, RemoveOn).
+	watchMu sync.Mutex
 	// cost reads what turns cost from the record (ReadCostWith), for the
 	// cost cap (budget.go).
 	cost CostReader
@@ -921,14 +968,16 @@ type Queue struct {
 	// (retry.go).
 	retry       RetryPolicy
 	retryLimits func() (Limits, error)
+	retryAgent  AgentOf
 }
 
 // By says who asked for a job, by the kind of token it came with (the
 // record's event.By). Never the token.
 type By struct {
-	Kind    string `json:"kind"` // person or agent
-	Session string `json:"session,omitempty"`
-	Turn    string `json:"turn,omitempty"`
+	Kind    string      `json:"kind"` // person or agent
+	Session string      `json:"session,omitempty"`
+	Turn    string      `json:"turn,omitempty"`
+	Agent   ids.AgentID `json:"agent,omitempty"` // agent: the saved agent its token names
 }
 
 // ChangesReader reads what a turn job changed, from where it is kept.
@@ -1016,6 +1065,13 @@ func Open(path string, now func() time.Time) (*Queue, error) {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "foreign_keys(1)")
+	// A transaction takes the write lock as it begins, waiting for it as the
+	// busy timeout says. One that read first and wrote later met another
+	// process's commit in between and failed at once with "database is
+	// locked" (SQLITE_BUSY_SNAPSHOT), which no busy timeout waits out: a
+	// second process that writes to this file, as a cross-process test does
+	// (TestXProcNoteLife, 2026-11-28 to 2026-12-03).
+	q.Add("_txlock", "immediate")
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -1055,11 +1111,30 @@ func Open(path string, now func() time.Time) (*Queue, error) {
 		db.Close()
 		return nil, fmt.Errorf("queue: make the default team: %w", err)
 	}
-	return &Queue{db: db, now: now, subs: map[chan struct{}]struct{}{}, retry: DefaultRetry}, nil
+	// The lists' reads have connections of their own (rd), so a read never
+	// waits for the one connection a periodic job's transaction holds: in
+	// WAL a reader sees the last commit and never waits on the writer
+	// (TestListReadsDoNotWaitForAWrite).
+	rq := url.Values{}
+	rq.Add("_pragma", "busy_timeout(5000)")
+	rq.Add("_pragma", "query_only(1)")
+	rd, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: rq.Encode()}).String())
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("queue: open: %w", err)
+	}
+	rd.SetMaxOpenConns(4)
+	return &Queue{db: db, rd: rd, now: now, subs: map[chan struct{}]struct{}{}, retry: DefaultRetry}, nil
 }
 
 // Close closes the file.
-func (q *Queue) Close() error { return q.db.Close() }
+func (q *Queue) Close() error {
+	rerr := q.rd.Close()
+	if err := q.db.Close(); err != nil {
+		return err
+	}
+	return rerr
+}
 
 // Notify returns a channel that is signalled when a job may have become
 // takeable. Call cancel when done.
@@ -1075,6 +1150,14 @@ func (q *Queue) Notify() (ch <-chan struct{}, cancel func()) {
 	}
 }
 
+// Listeners is how many Notify channels are open: each take that waits for
+// work holds one.
+func (q *Queue) Listeners() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.subs)
+}
+
 func (q *Queue) wake() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -1087,6 +1170,9 @@ func (q *Queue) wake() {
 }
 
 // NewID is a prefix and 16 random hex characters.
+// NewMessageID is a new message's id (ids.MessageID): m_ and 16 hex digits.
+func NewMessageID() ids.MessageID { return ids.MessageID(NewID("m_")) }
+
 func NewID(prefix string) string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
@@ -1523,6 +1609,14 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		switch kind {
 		case KindTurn:
 			turn = NewID("t_")
+			// Every turn's message gets its id here, once, when the job is
+			// made, whatever links sent: a retry of the request finds this
+			// job and its id. (A turn that repeats a message, retry.go, is
+			// made there and keeps the id it repeats.)
+			links.Message = NewMessageID()
+			if links.Answers, err = answersOf(tx, team, session, links); err != nil {
+				return err
+			}
 		case KindExec:
 			turn = NewID("c_") // the command's id, which its on watches
 		}
@@ -1585,7 +1679,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 // B15: the verdict and findings columns are no longer read (review is a normal
 // turn, with no verdict in core). They stay in an older DB, unreferenced.
 const jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
-	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before`
+	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0)`
 
 // stored is l as a job keeps it. Who asked is kept once, as the asking turn
 // (Chain.By); the session that turn ran in is its own job's, read back with
@@ -1609,7 +1703,7 @@ func scanJob(s scanner) (Job, error) {
 	var ended, notBefore sql.NullInt64
 	var bySession string
 	if err := s.Scan(&j.ID, &j.Team, &j.Kind, &j.State, &j.IdempotencyKey, &spec, &links, &j.Attempt, &j.Turn, &j.CancelRequested,
-		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore); err != nil {
+		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq); err != nil {
 		return j, err
 	}
 	_ = json.Unmarshal([]byte(spec), &j.Spec)
@@ -2666,7 +2760,7 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 // Waiting reads team's turn and review jobs that no runner has started yet,
 // newest first.
 func (q *Queue) Waiting(team string) ([]Job, error) {
-	return q.jobsWhere(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND kind IN ('turn', 'review') AND state IN ('queued', 'taken')
+	return q.listJobs(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND kind IN ('turn', 'review') AND state IN ('queued', 'taken')
 		ORDER BY created DESC, rowid DESC LIMIT ?`, team, MaxQueued)
 }
 
@@ -2676,9 +2770,7 @@ func (q *Queue) Waiting(team string) ([]Job, error) {
 // session, when set, keeps one session's: a review's own session is the one
 // control named for it. The record holds no such turn; only the queue does.
 func (q *Queue) NeverStarted(team, session string, from, to time.Time) ([]Job, error) {
-	where := `team = ? AND kind IN ('turn', 'review') AND ended IS NOT NULL
-		AND NOT EXISTS (SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt = a.id
-			WHERE a.job = jobs.id AND e.kind = 'turn.created')`
+	where := neverStartedWhere
 	args := []any{team}
 	if !from.IsZero() {
 		where += ` AND created >= ?`
@@ -2693,7 +2785,20 @@ func (q *Queue) NeverStarted(team, session string, from, to time.Time) ([]Job, e
 		args = append(args, session)
 	}
 	args = append(args, MaxQueued)
-	return q.jobsWhere(`SELECT `+jobCols+` FROM jobs WHERE `+where+` ORDER BY created DESC, rowid DESC LIMIT ?`, args...)
+	return q.listJobs(neverStartedSQL(where), args...)
+}
+
+// neverStartedWhere picks the jobs whose turn ended before it started. Its
+// ended IS NOT NULL and a page's created bound let it read
+// jobs_ended_created from the page's time on, never every job
+// (TestNeverStartedUsesItsIndex).
+const neverStartedWhere = `team = ? AND kind IN ('turn', 'review') AND ended IS NOT NULL
+	AND NOT EXISTS (SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt = a.id
+		WHERE a.job = jobs.id AND e.kind = 'turn.created')`
+
+// neverStartedSQL is NeverStarted's read for where, newest first.
+func neverStartedSQL(where string) string {
+	return `SELECT ` + jobCols + ` FROM jobs WHERE ` + where + ` ORDER BY created DESC, rowid DESC LIMIT ?`
 }
 
 // JobsByTurns reads the jobs of team that run these turns, by turn id,
@@ -2708,7 +2813,7 @@ func (q *Queue) JobsByTurns(team string, turns []string) (map[string]Job, error)
 			args = append(args, t)
 		}
 		turns = turns[n:]
-		list, err := q.jobsWhere(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND turn IN (`+marks+`)`, args...)
+		list, err := q.listJobs(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND turn IN (`+marks+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -2721,7 +2826,18 @@ func (q *Queue) JobsByTurns(team string, turns []string) (map[string]Job, error)
 
 // jobsWhere reads the jobs a query of jobCols picks, without their attempts.
 func (q *Queue) jobsWhere(query string, args ...any) ([]Job, error) {
-	rows, err := q.db.Query(query, args...)
+	return readJobs(q.db, query, args...)
+}
+
+// listJobs is jobsWhere for a list: through rd, so it never waits for a
+// write.
+func (q *Queue) listJobs(query string, args ...any) ([]Job, error) {
+	return readJobs(q.rd, query, args...)
+}
+
+// readJobs reads the jobs a query of jobCols picks through db.
+func readJobs(db reader, query string, args ...any) ([]Job, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read jobs: %w", err)
 	}
@@ -2881,7 +2997,7 @@ func (q *Queue) Sessions(team string, limit int) ([]Workspace, error) {
 // (the copies table's key). A migrated session, whose workspace is its own id,
 // is read under that id.
 func (q *Queue) Closed(team string) (map[ids.WorkspaceID]time.Time, error) {
-	rows, err := q.db.Query(`SELECT id, closed FROM copies WHERE team = ? AND closed IS NOT NULL`, team)
+	rows, err := q.rd.Query(`SELECT id, closed FROM copies WHERE team = ? AND closed IS NOT NULL`, team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list closed sessions: %w", err)
 	}
@@ -2963,5 +3079,5 @@ func (q *Queue) Removed(runnerID, session, removalErr string) error {
 
 // B15: Review, ReviewAs and review retired. A review is a normal turn started
 // by the review_turn app (ask_agent with a review prompt, api/apps.go); the
-// reviewer reads the reviewed turn and its diff through agentbus-api. Core holds
+// reviewer reads the reviewed turn and its diff through call_api. Core holds
 // no review job kind, prompt or workspace recipe.

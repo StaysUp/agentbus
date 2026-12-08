@@ -52,7 +52,7 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 	summary: "List a harness's models",
 	doc: "The models a harness can use now on an access, for a form that saves an agent, from each source's own data. " +
 		"access openrouter: OpenRouter's list-models call, made by control with the OpenRouter key. " +
-		"access subscription (the tool's own login on the machine that runs the turn): for a tool that keeps a models cache (codex), the newest list a runner read from that cache after a turn and reported (source runner), or none with why until a runner has run one; " +
+		"access subscription (the tool's own login on the machine that runs the turn): for a tool that keeps a models cache (codex), the newest list a runner read from that cache and reported (source runner): each runner reads it in its machine's home when it starts and on each probe after, and after each turn of the tool; or none, with why, while no runner has found one: an agent that names no model then uses the tool's own default; " +
 		"for the others the entry's fixed list: claude's aliases opus, sonnet and haiku (always the newest of each), agy's Gemini models. Control runs no CLI and holds no login for this list. " +
 		"access api: the vendor's list-models call, made by control with the key set in Settings; for agy, whose --model takes only the models agy knows, not the Gemini API's whole list, " +
 		"agy's own agy models instead, run unmodified on control in a clean home of its own with the Gemini provider and a placeholder key, which makes no call. " +
@@ -121,12 +121,12 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, r
 		}
 		return models.List{Models: list, Source: models.FromFixed}
 	}
-	// A plan (the tool's own login): what a runner's turn found in the
-	// tool's own models cache (Info.ModelsCache), else the entry's fixed
+	// A plan (the tool's own login): what a runner found in the tool's
+	// own models cache (Info.ModelsCache), else the entry's fixed
 	// list. Control runs no CLI for it since 0.6.11.
 	if info.ModelsCache != "" {
 		ids, at := a.reportedModels(ctx, info.Name)
-		return models.Reported(ids, at, "no runner has reported "+info.Label+"'s models yet: they come with its first turn")
+		return models.Reported(ids, at, "no runner has reported "+info.Label+"'s models yet: leave the model empty to use "+info.Label+"'s own default")
 	}
 	for _, ac := range info.Access {
 		if ac.Kind == harness.Subscription {

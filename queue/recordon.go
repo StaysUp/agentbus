@@ -57,6 +57,7 @@ type RecordEvent struct {
 	Time      time.Time
 	Workspace string
 	Turn      string
+	Session   string
 }
 
 // RecordReader reads the record's events of kind with seq after after, oldest

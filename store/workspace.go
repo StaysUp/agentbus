@@ -475,6 +475,7 @@ func (s *Store) MigrateWorkspaces(seeds []WorkspaceSeed) (int, error) {
 			FolderRef: ref,
 			Machine:   machine,
 			Sandbox:   &sandbox,
+			Mode:      modeOf(sandbox, ""),
 		}
 		stored, err := s.AppendOnce(e)
 		if err != nil {
@@ -506,7 +507,7 @@ func (s *Store) EnsureDirectWorkspace(session, folder, folderRef, machine string
 	}
 	sb := false
 	_, err := s.AppendOnce(event.Event{ID: "wc_" + session, Kind: event.WorkspaceCreated,
-		Time: time.Now().UTC(), Workspace: session, Folder: folder, FolderRef: folderRef, Machine: machine, Sandbox: &sb})
+		Time: time.Now().UTC(), Workspace: session, Folder: folder, FolderRef: folderRef, Machine: machine, Sandbox: &sb, Mode: ModeDirect})
 	return err
 }
 

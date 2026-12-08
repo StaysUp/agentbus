@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"math"
+	"strconv"
 	"testing"
 )
 
@@ -37,5 +39,21 @@ func TestProbeWithoutLookPathFindsNothing(t *testing.T) {
 func TestProbeWorstFitsTheInterval(t *testing.T) {
 	if w := ProbeWorst(); w >= ProbeEvery {
 		t.Fatalf("the slowest probe takes %v, not less than the interval %v", w, ProbeEvery)
+	}
+}
+
+// A status command's readings that a report row could not carry are
+// dropped one by one, so the runner's report is never refused for them.
+func TestCleanPlan(t *testing.T) {
+	var many []PlanReading
+	for i := range MaxPlanReadings + 3 {
+		many = append(many, PlanReading{Window: "w" + strconv.Itoa(i)})
+	}
+	got := cleanPlan(append([]PlanReading{
+		{Window: "a", UsedPercent: 5}, {Window: "a", UsedPercent: 6}, {Window: "a b"}, {Window: "n", UsedPercent: math.NaN()},
+		{Window: "big", UsedPercent: 1001}, {Window: "long", WindowMinutes: 366*24*60 + 1},
+	}, many...))
+	if len(got) != MaxPlanReadings || got[0].Window != "a" || got[0].UsedPercent != 5 || got[1].Window != "w0" {
+		t.Fatalf("%+v", got)
 	}
 }

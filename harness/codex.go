@@ -47,8 +47,14 @@ func (codex) Info() Info {
 		// use is the account's (gpt-5.5 was refused on one, 2026-11-12). A
 		// new agent names none, so codex picks its own, and a typed name is
 		// tried as it is: a refusal shows the vendor's own words.
-		Access: standardAccess("Codex's own login", []string{}, "OpenAI API key"),
-		Replay: FormatOpenAI,
+		// exec --json ends a failed turn with turn.failed, why in
+		// error.message, after an error line of each try; its stderr holds
+		// only "Reading additional input from stdin..." (codex-cli 0.164.0,
+		// 2026-12-07, a 401 from its endpoint). A resumed turn prints the
+		// same lines (exec resume --json).
+		ErrorEnd: &ErrorEnd{When: map[string]any{"type": "turn.failed"}, Text: "error.message"},
+		Access:   standardAccess("Codex's own login", []string{}, "OpenAI API key"),
+		Replay:   FormatOpenAI,
 		// codex on OpenRouter sends its input items without the content
 		// kinds codex puts on them for chatgpt.com, which is how the codex
 		// format finds the prompt and the context (codex-cli 0.167.0,
@@ -57,6 +63,29 @@ func (codex) Info() Info {
 		// codex keeps its config.toml, sign-in, sessions and memories
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
+		// What codex writes in the real home on a turn, measured with every
+		// other home write refused (2026-12-07, codex-cli 0.164.0, srt
+		// 0.0.83, macOS 13): without its databases it does not start. Each
+		// database's number is its schema's, so a pattern; .tmp* are the
+		// files it renames into place beside them. Left refused, and it
+		// works without: tmp (its arg0 aliases, put on the PATH of its later
+		// shells), config.toml, AGENTS.md, rules, auth.json.
+		// All in CODEX_HOME. Refused on purpose, seen in a live check of
+		// 0.164.0 in Copy (2026-12-07): queue_*.sqlite*, the thread queue,
+		// which a codex outside the wall reads and starts turns from;
+		// sessions, the rollouts a later resume outside the wall trusts
+		// (session_meta.base_instructions); shell_snapshots, shell code its
+		// later shells source; tmp, arg0 aliases put on PATH; memories_*,
+		// the memories a codex outside the wall puts in its later prompts;
+		// goals_*, the thread goals it puts in continuation prompts; state_*,
+		// whose threads.rollout_path picks the history a later resume reads
+		// (found in review 2026-12-07, t_3bf32ff75429c2f0). Allowing queue
+		// and sessions let a walled turn give a codex outside the wall
+		// instructions (t_09c6b42ad3d72648). codex 0.164.0 finished turns in
+		// Direct, Copy and Sandbox with all of these refused (live check
+		// t_3528ceba0e936fdf, 2026-12-07).
+		State: []StateDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"logs_*.sqlite*",
+			"thread-writer-locks", ".tmp*", "installation_id"}}},
 		// codex keeps the models its ChatGPT sign-in may use in
 		// $CODEX_HOME/models_cache.json, as {"models":[{"slug", "visibility",
 		// ...}]}, and hides those whose visibility is "hide" (the cache codex-cli
@@ -292,11 +321,12 @@ func (codex) Args(t Turn) []string {
 		a = append(a, "-c", "developer_instructions="+tomlString(t.Hint))
 	}
 	// The tool server, for this run only: a Streamable HTTP server whose
-	// bearer codex reads from AGENTBUS_TOKEN itself, so the token is in no
-	// argument (codex-cli 0.164.0, 2026-11-11, checked live).
+	// bearer codex reads from its own environment (ToolsKeyEnv), so the key
+	// is in no argument (bearer_token_env_var, codex-cli 0.164.0,
+	// 2026-11-11, checked live).
 	if t.Tools != "" {
-		p := "mcp_servers." + ToolServer + "."
-		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+`bearer_token_env_var="AGENTBUS_TOKEN"`)
+		p := "mcp_servers." + t.ToolsName + "."
+		a = append(a, "-c", p+"url="+tomlString(t.Tools), "-c", p+"bearer_token_env_var="+tomlString(ToolsKeyEnv))
 	}
 	// A turn that may write may also reach the network, as Claude Code
 	// can under typical settings: the person's decision, 2026-11-06. Per
@@ -363,42 +393,6 @@ func (codex) OwnInstructions(env []string, folder string) string {
 
 func codexOwnInstructions(env []string, folder string) bool {
 	return slices.ContainsFunc(codexConfigs(env, folder), func(f string) bool { return topLevelKey(f, "developer_instructions") })
-}
-
-// OwnTools says the person defined a codex MCP server named as the tool
-// server (harness.ToolServer) in a config.toml codex reads, so the turn gets
-// no tool server and its instructions name agentbus-api: their entry wins.
-// A -c override cannot take theirs away. codex merges -c into their table
-// field by field, even given a whole table: a stdio entry with a url then
-// stops codex from loading its config ("url is not supported for stdio"),
-// and enabled = false keeps the server off (codex-cli 0.164.0, 2026-11-11,
-// codex mcp list with a scratch CODEX_HOME; found in review). The file is
-// only read.
-func (codex) OwnTools(env []string, folder string) string {
-	for _, f := range codexConfigs(env, folder) {
-		if codexDefinesServer(f, ToolServer) {
-			return "codex_mcp_server_set"
-		}
-	}
-	return ""
-}
-
-// codexDefinesServer says the TOML file defines mcp_servers.<name>. A
-// missing file defines nothing; one that does not parse is taken to define
-// it, so the person's file is never overridden on a guess.
-func codexDefinesServer(path, name string) bool {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return false
-	}
-	var v struct {
-		MCPServers map[string]any `toml:"mcp_servers"`
-	}
-	if _, err := toml.Decode(string(b), &v); err != nil {
-		return true
-	}
-	_, ok := v.MCPServers[name]
-	return ok
 }
 
 // codexConfigs are the config.toml files codex reads for a turn in folder,

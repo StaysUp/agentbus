@@ -13,6 +13,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // resumableEnv is an API with a whole stack, whose engine's Wire calls wire,
@@ -64,25 +65,25 @@ func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 	t.Cleanup(free)
 	code, body := postNext(t, e)
 	var head Started
-	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &head) != nil || head.State != "queued" || head.Ahead != 0 {
+	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &head) != nil || head.State != "submitted" || head.Ahead != 0 {
 		t.Fatalf("first turn: %d %s, want 202 queued at once with none ahead", code, body)
 	}
 	<-entered
 	code, body = postNext(t, e)
 	var out Started
-	if err := json.Unmarshal([]byte(body), &out); err != nil || code != http.StatusAccepted || out.State != "queued" || out.Ahead != 1 ||
+	if err := json.Unmarshal([]byte(body), &out); err != nil || code != http.StatusAccepted || out.State != "submitted" || out.Ahead != 1 ||
 		out.Turn == "" || out.Session != "s1" || out.BaseURL != "" {
 		t.Fatalf("second turn while the first starts: %d %s, want 202 queued with ahead 1 and its turn id", code, body)
 	}
 	// The queued turn is known by its id from now on, and listed first.
 	var one OneTurn
 	if resp, b := do(t, e.req(t, "GET", "/api/v0/turns/"+out.Turn, nil)); resp.StatusCode != 200 || json.Unmarshal([]byte(b), &one) != nil ||
-		one.Turn.State != "queued" || one.Turn.Session != "s1" || one.Turn.Prompt != "next" || one.Turn.Ahead != 1 || one.Turn.Kind != "turn" || one.Turn.Asked == nil {
+		one.Turn.State != "submitted" || one.Turn.Session != "s1" || one.Turn.Prompt != "next" || one.Turn.Ahead != 1 || one.Turn.Kind != "turn" || one.Turn.Asked == nil {
 		t.Fatalf("GET the queued turn: %d %s", resp.StatusCode, b)
 	}
 	var list TurnList
 	if resp, b := do(t, e.req(t, "GET", "/api/v0/turns?session=s1", nil)); resp.StatusCode != 200 || json.Unmarshal([]byte(b), &list) != nil ||
-		len(list.Turns) == 0 || list.Turns[0].ID != out.Turn || list.Turns[0].State != "queued" {
+		len(list.Turns) == 0 || list.Turns[0].ID != out.Turn || list.Turns[0].State != "submitted" {
 		t.Fatalf("GET /turns: %d %s, want the queued turn first", resp.StatusCode, b)
 	}
 	if n := starts.Load(); n != 1 {
@@ -93,22 +94,17 @@ func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 		t.Fatalf("first turn: %+v, want failed (its binary was not found)", got)
 	}
 	// The queued job runs next, and is refused the same way.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		j, err := e.q.JobByTurn(queue.DefaultTeam, out.Turn)
+	var j queue.Job
+	testwait.Until(t, "the queued job to end", func() bool {
+		var err error
+		j, err = e.q.JobByTurn(queue.DefaultTeam, out.Turn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.Ended != nil {
-			if j.State != queue.Failed || j.Reason != queue.ReasonSetup {
-				t.Fatalf("queued job ended %s %s, want failed setup", j.State, j.Reason)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("queued job still %s", j.State)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return j.Ended != nil
+	})
+	if j.State != queue.Failed || j.Reason != queue.ReasonSetup {
+		t.Fatalf("queued job ended %s %s, want failed setup", j.State, j.Reason)
 	}
 	if n := starts.Load(); n != 2 {
 		t.Fatalf("%d starts, want 2", n)

@@ -21,6 +21,10 @@ package queue
 // and makes the next. After Tries continues the turn ends failed for good
 // (ReasonUnreachable).
 //
+// A session has at most one such turn queued or running at a time. A turn
+// that fails the same way while one is there is continued by it (own replay
+// gives it that turn too), and no other is made.
+//
 // The asker hears once. A done on over the session (watchon.go) holds a
 // result while the session has a turn that has not ended, and the next try is
 // such a turn from the moment the failed one ends, so only the last turn's end
@@ -71,6 +75,12 @@ func (q *Queue) SetRetry(p RetryPolicy) { q.retry = p }
 // to (the policy's), when it continues such a turn. Without it, asked work
 // is not continued: a cap is never read as off.
 func (q *Queue) ReadRetryLimitsWith(r func() (Limits, error)) { q.retryLimits = r }
+
+// ReadRetryAgentWith sets how the queue reads the agent a continuing turn
+// runs on: its session's agent as it is then, as every turn of a session
+// runs on it. Without it, the continuing turn runs on the failed turn's
+// agent as that turn was asked.
+func (q *Queue) ReadRetryAgentWith(a AgentOf) { q.retryAgent = a }
 
 // wait is how long try n (1 for the first) waits.
 func (p RetryPolicy) wait(n int) time.Duration {
@@ -133,6 +143,31 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 			return ReasonUnreachable, nil
 		}
 	}
+	// At most one go-on turn per session at a time. One that is queued or
+	// running already goes on with the whole session, j's work included (own
+	// replay), so j is continued by it and none is added (2026-12-07: an
+	// outage queued ten in session 2bcc782f239aa890, one per turn that failed
+	// there, each starting its own run of tries).
+	var pending int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE session = ? AND state IN ('queued','taken','running')
+		AND team = ? AND kind = ? AND id != ? AND json_extract(links, '$.retry') IS NOT NULL`,
+		session, j.Team, KindTurn, j.ID).Scan(&pending); err != nil {
+		return "", fmt.Errorf("queue: read session: %w", err)
+	}
+	if pending > 0 {
+		// The go-on turn now goes on with j's work too, so it answers
+		// what j answered (message.go): j ran after it was queued, so j's
+		// target is the session's later one. Only the queued go-on turn's
+		// own target changes; its message and every other row stay.
+		if j.Links.Answers != "" {
+			if _, err := tx.Exec(`UPDATE jobs SET links = json_set(links, '$.answers', ?) WHERE session = ? AND state = 'queued'
+				AND team = ? AND kind = ? AND id != ? AND json_extract(links, '$.retry') IS NOT NULL`,
+				string(j.Links.Answers), session, j.Team, KindTurn, j.ID); err != nil {
+				return "", fmt.Errorf("queue: carry an ask to the go-on turn: %w", err)
+			}
+		}
+		return ReasonContinued, nil
+	}
 	var open int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running')`, j.Team).Scan(&open); err != nil {
 		return "", fmt.Errorf("queue: count jobs: %w", err)
@@ -160,12 +195,25 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		}
 	}
 	spec := j.Spec
+	// The session's agent as it is now: an agent edited since the failed
+	// turn was asked continues on its new harness, access and model, and
+	// one removed continues nothing. An agent that cannot be read gives no
+	// try, as a cap that cannot be read gives none.
+	if q.retryAgent != nil {
+		as, why, err := q.retryAgent(ids.SessionID(session), j.Spec)
+		if err != nil || why != "" {
+			return ReasonUnreachable, nil
+		}
+		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel
+	}
 	spec.Session, spec.Prompt = ids.SessionID(session), ContinuePrompt
 	spec.AllowOnce = nil // allowed for that turn only
 	// The same tree and the same asker as the turn it continues, so lanes and
 	// caps read it as they read that turn; not the result it delivered, so it
 	// is never counted as a second delivery of it.
-	links := Links{Chain: j.Links.Chain, Retry: &Retry{Of: j.Turn, First: first, Try: try}}
+	// It repeats the failed turn's message, so it keeps that message's id,
+	// and answers what that turn answered.
+	links := Links{Chain: j.Links.Chain, Retry: &Retry{Of: j.Turn, First: first, Try: try}, Message: j.Links.Message, Answers: j.Links.Answers}
 	sb, _ := json.Marshal(spec)
 	lb, _ := json.Marshal(stored(links))
 	specBytes, err := spec.asked().hashBytes()

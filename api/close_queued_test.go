@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -15,21 +14,19 @@ import (
 // run, so a caller closing a dozen workspaces waited minutes.
 func TestCloseAnswersQueuedAtOnce(t *testing.T) {
 	e := newJobsEnv(t)
-	e.api.cfg.TurnWait = time.Hour // a wait would hold the reply past the deadline below
+	e.api.cfg.TurnWait = time.Hour // a route that waited would not answer
 	e.q.ReadAppliedWith(e.store.Applied)
 	ref, machine := e.folderRef(t, "/tmp")
 	ws := e.makeWorkspace(t, ref, machine, true)
 	// A runner of the folder's machine is seen, so a close can be queued for
 	// it. Nothing takes the close.
 	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(
-		`{"name":"r","capacity":1,"protocol":11,"capabilities":{"connector":"`+machine+`"}}`))
+		`{"name":"r","capacity":1,"protocol":12,"capabilities":{"connector":"`+machine+`"}}`))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	resp, err := http.DefaultClient.Do(e.req(t, "POST", "/api/v0/workspaces/"+ws+"/close", nil).WithContext(ctx))
+	resp, err := http.DefaultClient.Do(e.req(t, "POST", "/api/v0/workspaces/"+ws+"/close", nil))
 	if err != nil {
 		t.Fatalf("close: %v, want an answer at once", err)
 	}

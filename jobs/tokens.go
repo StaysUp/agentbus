@@ -1,8 +1,9 @@
 package jobs
 
 // Turn tokens for runners' turns, minted by control. A runner gets one with
-// each turn or review it starts (AttemptStarted.Token), and its agent uses it
-// as AGENTBUS_TOKEN, to call control's API (read its request tree, ask other
+// each turn or review it starts (AttemptStarted.Token), and its agent's tool
+// server client sends it from the CLI's environment (harness.ToolsKeyEnv), to
+// call control's API through tools (read its request tree, ask other
 // agents). The runner never names what the token is for: it names the
 // attempt control assigned, and control reads the job's session, request
 // tree and access from its own queue.
@@ -38,13 +39,15 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
 
-// TokenPrefix marks a turn token control minted.
-const TokenPrefix = "abr_"
+// TokenPrefix marks a turn token control minted. It is the gateway's, which
+// never sends a token with it to a vendor (gateway/own.go).
+const TokenPrefix = gateway.TokenPrefix
 
 func (s *Server) sign(msg string) string {
 	m := hmac.New(sha256.New, s.tokenKey[:])
@@ -115,7 +118,7 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	// it started (turnRules).
 	// Its tree is the one the job recorded when it was made (jobs.tree),
 	// the same fact the caps count by.
-	g := run.Grant{Session: session, Turn: j.Turn, Root: j.Tree, Harness: j.Spec.Harness, Rules: settings.Version(a.Rules)}
+	g := run.Grant{Session: session, Turn: j.Turn, Root: j.Tree, Agent: j.Spec.AgentID, Harness: j.Spec.Harness, Rules: settings.Version(a.Rules)}
 	if a.Started != nil {
 		g.RulesAt = *a.Started
 	}
@@ -125,8 +128,9 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	return j, g, true
 }
 
-// StandInPrefix marks a turn's stand-in credential.
-const StandInPrefix = "abs_"
+// StandInPrefix marks a turn's stand-in credential. It is the gateway's,
+// which never sends a token with it to a vendor (gateway/own.go).
+const StandInPrefix = gateway.StandInPrefix
 
 // standInSealer seals stand-ins with a key derived from the main token, never
 // the key that signs turn tokens.

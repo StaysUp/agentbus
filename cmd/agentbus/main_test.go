@@ -10,10 +10,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 )
 
 func startService(t *testing.T, home string, upstreamURL string) *service {
@@ -36,8 +36,8 @@ func startService(t *testing.T, home string, upstreamURL string) *service {
 // CLAUDE_CODE_OAUTH_TOKEN as it reads a token there, and codex sends it as
 // it would the token of its auth.json. Since 0.6.11 every plan turn runs on
 // its tool's own login, on the machine that runs it.
-var fakeLoginEnv = []string{"AGENTBUS_FAKE_AUTH_EXIT=0", "AGENTBUS_FAKE_LOGIN_EXIT=0",
-	"CLAUDE_CODE_OAUTH_TOKEN=" + fakeSubscription, "AGENTBUS_FAKE_CODEX_LOGIN=" + fakeSubscription}
+var fakeLoginEnv = []string{"ABTEST_FAKE_AUTH_EXIT=0", "ABTEST_FAKE_LOGIN_EXIT=0",
+	"CLAUDE_CODE_OAUTH_TOKEN=" + fakeSubscription, "ABTEST_FAKE_CODEX_LOGIN=" + fakeSubscription}
 
 // fakeLoginVars are fakeLoginEnv and a HOME of the test's own, for the
 // processes a test starts (xproc.agentEnv): with no t.Setenv, so a parallel
@@ -92,7 +92,6 @@ func rawGet(t *testing.T, addr, path, auth string) int {
 		req += "Authorization: " + auth + "\r\n"
 	}
 	fmt.Fprint(c, req+"\r\n")
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
 		t.Fatalf("%s: %v", path, err)
@@ -194,6 +193,24 @@ func TestDataFolder(t *testing.T) {
 	for _, c := range cases {
 		if got, _ := dataFolder(env(c.env)); got != c.want {
 			t.Errorf("%v: %q, want %q", c.env, got, c.want)
+		}
+	}
+}
+
+// A relative AGENTBUS_HOME is refused, saying what to set. Taken as given,
+// "~/agentbus" (a shell leaves ~ as it is inside quotes) was a folder named
+// ~ under the folder agentbus started in, while up said "Data folder:
+// ~/agentbus", and isolation.holds, which cannot compare a relative path,
+// passed a copied folder that held it.
+func TestDataFolderRelativeRefused(t *testing.T) {
+	for _, h := range []string{"~/agentbus", "~", "agentbus", "./agentbus", "../agentbus"} {
+		got, err := dataFolder(func(k string) string {
+			return map[string]string{"AGENTBUS_HOME": h, "HOME": "/h"}[k]
+		})
+		want := "AGENTBUS_HOME must be an absolute path, and " + strconv.Quote(h) +
+			` is not (a shell expands ~ only outside quotes): set it to the absolute path of the folder you used before, or for a new install one such as "$HOME/agentbus"`
+		if got != "" || err == nil || err.Error() != want {
+			t.Errorf("AGENTBUS_HOME=%s: %q, %v; want the refusal %q", h, got, err, want)
 		}
 	}
 }

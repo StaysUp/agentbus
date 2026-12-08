@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The gate's done-when (B6): an Ask on a tool call holds the agent until a
@@ -24,7 +25,7 @@ import (
 // it. This is the two-process proof — one HTTP request held open on control,
 // released by another.
 func TestToolCallHeldUntilPersonAnswers(t *testing.T) {
-	e := toolGateEnv(t, 5*time.Second, 0, askAgentAsked)
+	e := toolGateEnv(t, time.Hour, 0, askAgentAsked)
 
 	// The agent calls a does-tool: the gate holds it (no rule, effect does).
 	done := make(chan map[string]any, 1)
@@ -37,13 +38,8 @@ func TestToolCallHeldUntilPersonAnswers(t *testing.T) {
 	id := waitForApproval(t, e)
 	answerApproval(t, e, id, "once")
 
-	select {
-	case v := <-done:
-		if text := resultText(v); strings.Contains(text, "no one answered") || strings.Contains(text, "refused this call") {
-			t.Errorf("the held call was not released by the person's allow: %q", text)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("tools/call did not return after the person answered; the hold did not release")
+	if text := resultText(testwait.Recv(t, "tools/call to return once the person answered", done)); strings.Contains(text, "no one answered") || strings.Contains(text, "refused this call") {
+		t.Errorf("the held call was not released by the person's allow: %q", text)
 	}
 	// The allow is recorded, so the approval no longer lists as pending.
 	if pending := pendingIDs(t, e); len(pending) != 0 {
@@ -54,7 +50,7 @@ func TestToolCallHeldUntilPersonAnswers(t *testing.T) {
 // A person's refuse ends the hold with a plain refusal, and the call does not
 // run.
 func TestToolCallRefusedByPerson(t *testing.T) {
-	e := toolGateEnv(t, 5*time.Second, 0, askAgentAsked)
+	e := toolGateEnv(t, time.Hour, 0, askAgentAsked)
 	done := make(chan map[string]any, 1)
 	go func() {
 		_, v := rpc(t, e, mcpWriteTok, askCall)
@@ -63,13 +59,8 @@ func TestToolCallRefusedByPerson(t *testing.T) {
 	id := waitForApproval(t, e)
 	answerApproval(t, e, id, "refuse")
 
-	select {
-	case v := <-done:
-		if dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "refused this call") {
-			t.Errorf("refuse: %v", v)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("tools/call did not return after the refusal")
+	if v := testwait.Recv(t, "tools/call to return after the refusal", done); dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "refused this call") {
+		t.Errorf("refuse: %v", v)
 	}
 }
 
@@ -119,31 +110,94 @@ func TestToolCallAllowedByRuleRunsWithoutHold(t *testing.T) {
 	}
 }
 
-// When an ask entry matches by base name but is written in full (a path), the
-// gate records that entry, so "always" moves the one that matched — not the
-// bare tool name, which is not on the ask list and would leave it to ask again.
-func TestToolCallAlwaysMovesTheMatchedRule(t *testing.T) {
-	entry := "/usr/bin/ask_agent"
-	e := toolGateEnv(t, 5*time.Second, 0, func(p *settings.Policy) { p.Ask = []string{entry} })
-	done := make(chan map[string]any, 1)
-	go func() {
-		_, v := rpc(t, e, mcpWriteTok, askCall)
-		done <- v
-	}()
-	id := waitForApproval(t, e)
-	// The approval names the matched entry, not the bare tool name.
-	if got := approvalRule(t, e, id); got != entry {
-		t.Errorf("approval rule %q, want the matched entry %q", got, entry)
+// An "always" on a tool held by a path or bare-name ask entry adds the tool
+// itself, as tool:ask_agent, and leaves that entry in ask: it also names a
+// shell command, which the person did not approve. The tool then runs, and
+// the shell command of that name is still asked.
+func TestToolCallAlwaysAddsTheToolRule(t *testing.T) {
+	for _, entry := range []string{"/usr/bin/ask_agent", "ask_agent"} {
+		e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) { p.Ask = []string{entry} })
+		done := make(chan map[string]any, 1)
+		go func() {
+			_, v := rpc(t, e, mcpWriteTok, askCall)
+			done <- v
+		}()
+		id := waitForApproval(t, e)
+		if got := approvalRule(t, e, id); got != "tool:ask_agent" {
+			t.Errorf("%s: approval rule %q, want tool:ask_agent", entry, got)
+		}
+		answerApproval(t, e, id, "always")
+		<-done
+		p, _, err := e.api.cfg.Settings.Policy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !contains(p.Ask, entry) || !contains(p.Allow, "tool:ask_agent") || contains(p.Allow, entry) {
+			t.Errorf("%s: after always: ask=%v allow=%v, want the entry kept in ask and tool:ask_agent allowed", entry, p.Ask, p.Allow)
+		}
+		rules := gateway.Rules{Allow: p.Allow, Ask: p.Ask, Forbid: p.Forbid, Unlisted: gateway.Ask}
+		if dec, _ := gateway.DecideTool(rules, "ask_agent"); dec != gateway.Allow {
+			t.Errorf("%s: the tool decided %v after always, want Allow", entry, dec)
+		}
+		if dec, _ := gateway.DecideCommand(rules, "ask_agent --x"); dec != gateway.Ask {
+			t.Errorf("%s: the shell command decided %v after always, want Ask", entry, dec)
+		}
 	}
+}
+
+// An approval of the tool gate recorded with a bare tool name, as one made
+// before the tool: rule could be, adds only tool:<name> on "always".
+func TestAlwaysOnAnOldToolApprovalAddsTheToolRule(t *testing.T) {
+	h := heldReply{id: toolApprovalPrefix + "0123456789abcdef", toolName: "ask_agent", rules: []string{"ask_agent"}}
+	if got := alwaysRules(h); len(got) != 1 || got[0] != "tool:ask_agent" {
+		t.Errorf("alwaysRules = %v, want [tool:ask_agent]", got)
+	}
+	g := heldReply{id: "att1-ap-r-1", toolName: "Bash", rules: []string{"git push"}}
+	if got := alwaysRules(g); len(got) != 1 || got[0] != "git push" {
+		t.Errorf("a command approval's rules = %v, want [git push]", got)
+	}
+}
+
+// An "always" on one tool call held by a wildcard keeps the wildcard in ask
+// and adds only that tool to allow, so the next other tool is still asked.
+func TestToolCallAlwaysKeepsAWildcardAsked(t *testing.T) {
+	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
+		p.Ask = []string{"tool:*"}
+		p.Allow = without(p.Allow, []string{"tool:*"})
+	})
+	done := make(chan map[string]any, 1)
+	go func() { _, v := rpc(t, e, mcpWriteTok, askCall); done <- v }()
+	id := waitForApproval(t, e)
 	answerApproval(t, e, id, "always")
 	<-done
-	// "always" moved the matched entry from ask to allow.
 	p, _, err := e.api.cfg.Settings.Policy()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contains(p.Ask, entry) || !contains(p.Allow, entry) {
-		t.Errorf("after always: ask=%v allow=%v, want %q moved to allow", p.Ask, p.Allow, entry)
+	if !contains(p.Ask, "tool:*") || contains(p.Allow, "tool:*") || contains(p.Allow, "ask_agent") || !contains(p.Allow, "tool:ask_agent") {
+		t.Fatalf("after always: ask=%v allow=%v, want tool:* kept in ask and only tool:ask_agent allowed", p.Ask, p.Allow)
+	}
+	if dec, _ := gateway.DecideTool(gateway.Rules{Allow: p.Allow, Ask: p.Ask, Forbid: p.Forbid}, "ask_twin"); dec != gateway.Ask {
+		t.Errorf("another tool decided %v after always, want Ask", dec)
+	}
+}
+
+// An approval whose rules hold a wildcard (as one recorded before this rule
+// could) writes nothing for the wildcard: it stays in ask and is not allowed.
+func TestAlwaysNeverMovesARecordedWildcard(t *testing.T) {
+	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
+		p.Ask = []string{"*", "tool:*"}
+		p.Allow = without(p.Allow, []string{"tool:*", "*"})
+	})
+	if err := e.api.allowCommands([]string{"*", "tool:*", "git push"}); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := e.api.cfg.Settings.Policy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contains(p.Ask, "*") || !contains(p.Ask, "tool:*") || contains(p.Allow, "*") || contains(p.Allow, "tool:*") || !contains(p.Allow, "git push") {
+		t.Errorf("ask=%v allow=%v, want the wildcards kept in ask and only git push allowed", p.Ask, p.Allow)
 	}
 }
 
@@ -151,7 +205,7 @@ func TestToolCallAlwaysMovesTheMatchedRule(t *testing.T) {
 // agent cannot pin control's resources. With the cap at one, a first call holds
 // and a second is refused at once.
 func TestToolCallAdmissionCapRefusesExtras(t *testing.T) {
-	e := toolGateEnv(t, 5*time.Second, 1, askAgentAsked)
+	e := toolGateEnv(t, time.Hour, 1, askAgentAsked)
 	// The first call takes the one slot and holds.
 	held := make(chan map[string]any, 1)
 	go func() {
@@ -199,7 +253,7 @@ func approvalRule(t *testing.T, e *env, id string) string {
 // HELD, not pre-rejected; once allowed, the route — not the gate — decides it
 // and returns its own error.
 func TestToolCallEmptyInputHeldThenRouteRejects(t *testing.T) {
-	e := toolGateEnv(t, 5*time.Second, 0, askAgentAsked)
+	e := toolGateEnv(t, time.Hour, 0, askAgentAsked)
 	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask_agent","arguments":{"agent":"a_x","prompt":""}}}`
 	done := make(chan map[string]any, 1)
 	go func() { _, v := rpc(t, e, mcpWriteTok, call); done <- v }()
@@ -218,11 +272,12 @@ func TestToolCallEmptyInputHeldThenRouteRejects(t *testing.T) {
 // authorize-before-hold path (R2) still runs; [agent_api] tools = false is
 // refused at the tool server, covered in the mcp tests.
 
-// "Always" clears EVERY ask entry that matches the tool, so a second equivalent
-// entry does not keep asking after the first is moved (R2).
-func TestToolCallAlwaysClearsEveryMatchingAskEntry(t *testing.T) {
-	e := toolGateEnv(t, 5*time.Second, 0, func(p *settings.Policy) {
-		p.Ask = []string{"ask_agent", "/usr/bin/ask_agent"}
+// "Always" clears EVERY tool:-written ask entry that names the tool, so a
+// second equivalent entry does not keep asking after the first is moved (R2),
+// and keeps a bare entry, which names a shell command too.
+func TestToolCallAlwaysClearsEveryToolAskEntry(t *testing.T) {
+	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
+		p.Ask = []string{"tool:ask_agent", "tool:/usr/bin/ask_agent", "ask_agent"}
 	})
 	done := make(chan map[string]any, 1)
 	go func() { _, v := rpc(t, e, mcpWriteTok, askCall); done <- v }()
@@ -233,8 +288,8 @@ func TestToolCallAlwaysClearsEveryMatchingAskEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if contains(p.Ask, "ask_agent") || contains(p.Ask, "/usr/bin/ask_agent") {
-		t.Errorf("ask still holds a matching entry after always: %v", p.Ask)
+	if contains(p.Ask, "tool:ask_agent") || contains(p.Ask, "tool:/usr/bin/ask_agent") || !contains(p.Ask, "ask_agent") {
+		t.Errorf("after always: ask=%v, want the tool: entries out and ask_agent kept", p.Ask)
 	}
 }
 
@@ -270,7 +325,7 @@ func TestToolCallGatesBuiltinAndCustomAlike(t *testing.T) {
 // allows the call at the last instant, the timeout must honor that answer and
 // run the call, never record a second decision that refuses it.
 func TestHoldFinalizationHonorsAPersonsAnswer(t *testing.T) {
-	e := toolGateEnv(t, 5*time.Second, 0, nil)
+	e := toolGateEnv(t, time.Hour, 0, nil)
 	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1"}, ""))
 	id := "ap-tool-race1"
 	// The approval was raised, then a person allowed it (as decideApproval does).
@@ -288,7 +343,7 @@ func TestHoldFinalizationHonorsAPersonsAnswer(t *testing.T) {
 
 // With no answer, the timeout records exactly one decision and refuses.
 func TestHoldFinalizationRecordsTimeoutWhenUnanswered(t *testing.T) {
-	e := toolGateEnv(t, 5*time.Second, 0, nil)
+	e := toolGateEnv(t, time.Hour, 0, nil)
 	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1"}, ""))
 	id := "ap-tool-race2"
 	e.api.changed(event.Event{Kind: event.ApprovalRequested, Session: "s1", Turn: "t_1", Approval: id}, "")
@@ -306,7 +361,7 @@ func TestHoldFinalizationRecordsTimeoutWhenUnanswered(t *testing.T) {
 // (his H1-parity call, 2026-11-18). This is what keeps a late timeout from
 // refusing an allowed call (r5), with no lock.
 func TestAllowWinsOverTimeout(t *testing.T) {
-	e := toolGateEnv(t, 5*time.Second, 0, nil)
+	e := toolGateEnv(t, time.Hour, 0, nil)
 	id := "ap-tool-allowwins"
 	e.api.changed(event.Event{Kind: event.ApprovalRequested, Session: "s1", Turn: "t_1", Approval: id}, "")
 	e.api.changed(event.Event{Kind: event.ApprovalDecided, Session: "s1", Turn: "t_1", Approval: id, Text: "no one answered in time"}, "")
@@ -363,15 +418,12 @@ func resultText(v map[string]any) string {
 // id.
 func waitForApproval(t *testing.T, e *env) string {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		if ids := pendingIDs(t, e); len(ids) > 0 {
-			return ids[0]
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatal("no approval appeared for the held tool call")
-	return ""
+	var ids []string
+	testwait.Until(t, "an approval for the held tool call", func() bool {
+		ids = pendingIDs(t, e)
+		return len(ids) > 0
+	})
+	return ids[0]
 }
 
 // pendingIDs are the ids of the approvals GET /api/v0/approvals lists now.

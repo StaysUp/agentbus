@@ -25,7 +25,9 @@ func TestTurnWhoseCopyIsGoneMakesNoCopy(t *testing.T) {
 	control := &settings.RunnerSettings{Permissions: settings.DefaultPolicy(), PermissionsVersion: "v1",
 		Instructions: settings.DefaultInstructions}
 	const ws = "ws_0123456789abcdef"
-	for _, kind := range []string{queue.WorkspaceCopy, queue.WorkspaceWorktree} {
+	// A worktree workspace is refused as retired before this
+	// (TestRetiredWorktreeWorkspace).
+	for _, kind := range []string{queue.WorkspaceCopy} {
 		t.Run(kind, func(t *testing.T) {
 			workdir := filepath.Join(t.TempDir(), "copies")
 			r := &Runner{cfg: Config{Workdir: workdir, Logf: t.Logf}}

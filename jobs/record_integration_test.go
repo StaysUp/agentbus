@@ -9,6 +9,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A runner's outbox (runner/outbox.go) sends an attempt's record until
@@ -33,15 +34,10 @@ func TestRecordAfterTheAttemptEnded(t *testing.T) {
 	if code := e.finish(t, base, queue.Finished, "", queue.Result{}); code != 200 {
 		t.Fatalf("finish: %d", code)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+	testwait.Until(t, "the job to finish", func() bool {
 		job, err := e.q.Get(queue.DefaultTeam, j.ID)
-		if err == nil && job.State == queue.Finished {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the job did not end: %s %v", job.State, err)
-		}
-	}
+		return err == nil && job.State == queue.Finished
+	})
 	late := RecordBatch{Number: 1, Events: []json.RawMessage{ev("evt_call", event.ToolRequested), ev("evt_late", event.ToolCompleted)}}
 	if code := send(t, e.srv, e.tok, "POST", base+"/record", late, &ack); code != 200 || ack.Stored != 1 {
 		t.Fatalf("a late batch after the attempt ended: %d %+v, want the one new event stored", code, ack)
