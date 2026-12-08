@@ -116,9 +116,9 @@ var (
 	// the & written as &amp; (Azure's XML errors) or & (Go's JSON
 	// encoder) too. Only a query parameter named exactly sig counts:
 	// ?signal= and design= are not it, and a sig= outside a query is a
-	// word. The value ends at a backslash as well: a signature is
+	// word. The value ends at a # (a fragment) or a backslash too: a signature is
 	// percent-encoded base64 and has none.
-	querySig = regexp.MustCompile(`(?i)(?:[?&]|&amp;|\u0026)sig=([^&\s"'<>\]+)`)
+	querySig = regexp.MustCompile(`(?i)(?:[?&]|&amp;|\\u0026)sig=([^&\s"'<>#\\]+)`)
 )
 
 // String is s with every credential this process handled (Known), each of
