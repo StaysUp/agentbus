@@ -28,14 +28,14 @@ func TestXProcCloseRebuildPreservesBase(t *testing.T) {
 			env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
 			addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 			x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-			x.setAgentEnv("AGENTBUS_FAKE_WRITE=session.txt=session\n",
-				`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"close-test","result":"done"}`)
+			x.setAgentEnv("ABTEST_FAKE_WRITE=session.txt=session\n",
+				`ABTEST_FAKE_STDOUT={"type":"result","session_id":"close-test","result":"done"}`)
 			runnerHome := t.TempDir()
 			signInRunner(t, x.base, x.tok, runnerHome, "far")
 			fakeDir := fakeAgentDir(t)
 			runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
 				"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"AGENTBUS_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
+				"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 			runnerEnv = append(runnerEnv, x.agentEnv...)
 			x.spawn(t, "runner:far", []string{"runner", "-server", x.base, "-name", "far", "-folder", folder, "-replay=false"}, runnerEnv, reRunnerReady)
 			x.waitFolders(1)
@@ -60,10 +60,7 @@ func TestXProcCloseRebuildPreservesBase(t *testing.T) {
 				if code/100 != 2 {
 					t.Fatalf("turn: %d %+v", code, turn)
 				}
-				// A Copy turn waits for the runner's first wall probe, then
-				// starts in the wall's stand-in: more than waitFor's five
-				// seconds under -race.
-				waitForN(t, "the turn to finish", 30*time.Second, func() bool {
+				waitFor(t, "the turn to finish", func() bool {
 					code, raw := x.get("/api/v0/turns/" + turn.Turn)
 					var state struct {
 						Turn struct {

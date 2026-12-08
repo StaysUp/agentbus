@@ -31,12 +31,12 @@ func (e *Engine) fillInstructions(text, session string) string {
 }
 
 // withTools fills {tools} in text, a turn's instructions of session: how
-// the turn calls AgentBus, by the agentbus MCP tools when tools, else by
-// agentbus-api, with the session named in it. apply is [agent_api] apply:
-// the text offers applying only when the turn may, naming workspace as the
-// workspace to apply.
+// the turn calls AgentBus, by the agentbus MCP tools when tools, else that
+// it cannot (an agent reaches AgentBus through tools only), with the session
+// named in it. apply is [agent_api] apply: the text offers applying only
+// when the turn may, naming workspace as the workspace to apply.
 func withTools(text, session, workspace string, tools, apply bool) string {
-	how := settings.APIText(apply)
+	how := settings.NoToolsText(apply)
 	if tools {
 		how = settings.ToolsText(apply)
 	}

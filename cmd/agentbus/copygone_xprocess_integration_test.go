@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 )
@@ -35,8 +34,8 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 	}
 	raw, _ := json.Marshal(steps)
 	x := startServerEnv(t, nil, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_STEPS="+string(raw),
-		`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"copy-gone","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(raw),
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"copy-gone","result":"done"}`)
 	rn := x.startCopyRunner(t, "far", folder)
 	f := x.folders()[0]
 
@@ -52,7 +51,7 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 		if code/100 != 2 || st.Turn == "" {
 			t.Fatalf("turn %s: %d %+v", prompt, code, st)
 		}
-		waitForN(t, "turn "+prompt+" to end", 40*time.Second, func() bool {
+		waitFor(t, "turn "+prompt+" to end", func() bool {
 			s := x.turnState(st.Turn)
 			return s == "finished" || s == "failed"
 		})
@@ -62,7 +61,7 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 		}
 		return st.Turn
 	}
-	waitForN(t, "turn one to end", 40*time.Second, func() bool { return x.turnState(one.Turn) == "finished" })
+	waitFor(t, "turn one to end", func() bool { return x.turnState(one.Turn) == "finished" })
 	_, sraw := x.get("/api/v0/sessions/" + session)
 	var s struct {
 		Session struct {

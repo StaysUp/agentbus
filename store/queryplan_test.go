@@ -70,7 +70,13 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"fold from the start", strings.Replace(activitySQL, inRange, wholeRange, 1), []any{0, 9},
 			[]string{"COVERING INDEX events_activity"}, "SCAN events USING COVERING INDEX events_activity"},
 		{"fold of a range", activitySQL, []any{5, 9}, []string{"INTEGER PRIMARY KEY (rowid>? AND rowid<?)"}, ""},
+		// Every stored event's identity, under the write lock: the turn's
+		// start and end rows only, never each event of the turn.
+		{"identitySeed", identitySeedSQL, []any{"s", "t", "s"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
 		{"usage of a range", usageSQL, []any{5, 9}, []string{"INDEX events_kind (kind=? AND seq>? AND seq<?)"}, ""},
+		// The queue's read of approvals, each tick: two ranges of
+		// events_kind, never the whole record.
+		{"approvals past a seq", approvalEventsSQL, []any{5, 200}, []string{"INDEX events_kind (kind=? AND seq>?)"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			plan := planOf(t, s, c.q, c.args...)

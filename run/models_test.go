@@ -64,3 +64,37 @@ func TestReadModels(t *testing.T) {
 		t.Fatalf("followed a link out of the home: %+v", got)
 	}
 }
+
+// The runner's probe reads each harness's models cache in the machine's own
+// home, before any turn, for every harness that keeps one (#303: Codex's
+// list was empty until Codex's first turn through AgentBus). A list read
+// again unchanged keeps its time, so a probe does not change the report; a
+// relative CODEX_HOME, which only a turn's folder resolves, is not read.
+func TestReadOwnModels(t *testing.T) {
+	home := t.TempDir()
+	at := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	now := at
+	e := &Engine{cfg: Config{Now: func() time.Time { return now }}}
+	dir := filepath.Join(home, ".codex")
+	os.MkdirAll(dir, 0o700)
+	os.WriteFile(filepath.Join(dir, "models_cache.json"), []byte(`{"models":[{"slug":"gpt-6.1-sol","visibility":"list"}]}`), 0o600)
+	e.ReadOwnModels([]string{"HOME=" + home, "CODEX_HOME=.codex"})
+	if len(e.Models()) != 0 {
+		t.Fatalf("a relative CODEX_HOME was read: %+v", e.Models())
+	}
+	e.ReadOwnModels([]string{"HOME=" + home})
+	got := e.Models()
+	if len(got) != 1 || !slices.Equal(got["codex"].Names, []string{"gpt-6.1-sol"}) || !got["codex"].At.Equal(at) {
+		t.Fatalf("%+v", got)
+	}
+	now = at.Add(time.Minute)
+	e.ReadOwnModels([]string{"HOME=" + home})
+	if g := e.Models()["codex"]; !g.At.Equal(at) {
+		t.Fatalf("the same list read again moved its time: %+v", g)
+	}
+	os.WriteFile(filepath.Join(dir, "models_cache.json"), []byte(`{"models":[{"slug":"gpt-6.2","visibility":"list"}]}`), 0o600)
+	e.ReadOwnModels([]string{"HOME=" + home})
+	if g := e.Models()["codex"]; !slices.Equal(g.Names, []string{"gpt-6.2"}) || !g.At.Equal(now) {
+		t.Fatalf("a new list: %+v", g)
+	}
+}

@@ -256,7 +256,9 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 	// turn.ended the finisher missed, idempotent by job id (his must #1).
 	// turn.changed above is the job's outcome and still blocks End; turn.ended
 	// is only the reactor trigger.
-	_, _ = recordTurnEnded(rec, a.Job, a.Finish.Result, queue.TurnState(a.Finish.Status), cmp.Or(j.Reason, a.Finish.Reason), time.Now().UTC())
+	ended := a.Job
+	ended.EndSeq = j.EndSeq // End gave it its end number
+	_, _ = recordTurnEnded(rec, ended, a.Finish.Result, queue.TurnState(a.Finish.Status), cmp.Or(j.Reason, a.Finish.Reason), time.Now().UTC())
 	// An apply that wrote the folder tells the turns running on it in other
 	// workspaces, by a note (queue/turnupdate.go). Best-effort, after End: a
 	// note is news, and a copy left behind still updates between turns.

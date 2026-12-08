@@ -8,11 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // An agent's turn token makes a workspace within its own authority (0.6.6, his
@@ -193,10 +193,11 @@ func asUntilMade(t *testing.T, e *env, tok, body string) (int, string) {
 		m["idempotency_key"] = "made-" + queue.NewID("")
 	}
 	b, _ := json.Marshal(m)
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		code, out := as(t, e, tok, "POST", "/api/v0/workspaces", string(b))
-		if code != 202 || time.Now().After(deadline) {
-			return code, out
-		}
-	}
+	var code int
+	var out string
+	testwait.Until(t, "the workspace made", func() bool {
+		code, out = as(t, e, tok, "POST", "/api/v0/workspaces", string(b))
+		return code != 202
+	})
+	return code, out
 }

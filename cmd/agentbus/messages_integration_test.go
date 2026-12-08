@@ -17,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // Vendor output shapes, as the real agents print them.
@@ -120,7 +121,7 @@ func lastAgent(t *testing.T, svc *service, session string) string {
 		t.Fatal(err)
 	}
 	if c.AgentID != "" {
-		return c.AgentID
+		return string(c.AgentID)
 	}
 	return c.Harness
 }
@@ -182,15 +183,15 @@ func startRunDirect(t *testing.T, svc *service, tok, agent, stdout string) (stri
 
 func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate bool) (string, string) {
 	t.Helper()
-	t.Setenv("AGENTBUS_FAKE_STDOUT", stdout)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_STDOUT", stdout)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
+	t.Setenv("ABTEST_FAKE_WAIT", release)
 	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "isolate": isolate, "prompt": "one"})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", "")
 	id := out["session"].(string)
 	waitClosed(t, svc.store, id)
 	return id, out["base_url"].(string)
@@ -201,9 +202,9 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
-	t.Setenv("AGENTBUS_FAKE_VERSION", "2.1.318 (Claude Code)")
-	t.Setenv("AGENTBUS_FAKE_AUTH_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_VERSION", "2.1.318 (Claude Code)")
+	t.Setenv("ABTEST_FAKE_AUTH_EXIT", "0")
 	home := t.TempDir()
 	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
@@ -246,7 +247,7 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 	if sh.Name != "shell" || !sh.Found || sh.SignedIn != nil || len(sh.Access) != 1 || sh.Access[0].Kind != "none" {
 		t.Errorf("shell: %+v", sh)
 	}
-	// agy has no sign-in status command: signed_in is left out.
+	// agy is not found here: signed_in is left out.
 	if ag.Name != "agy" || ag.Found || ag.SignedIn != nil || len(ag.Access) != 3 || ag.Access[0].Disabled || !ag.Access[1].Disabled || ag.Access[2].Disabled {
 		t.Errorf("agy: %+v", ag)
 	}
@@ -271,7 +272,7 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 		t.Fatal("a path or the status output reached the reply")
 	}
 	// Kept for a minute: a changed version is not seen yet.
-	t.Setenv("AGENTBUS_FAKE_VERSION", "codex-cli 9.9.9")
+	t.Setenv("ABTEST_FAKE_VERSION", "codex-cli 9.9.9")
 	if _, raw2 := getAPI(t, svc, tok, "/api/v0/harnesses"); raw2 != raw {
 		t.Fatalf("not cached: %s", raw2)
 	}
@@ -324,19 +325,19 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		// server is on and subagents are allowed, and each harness's own
 		// sandbox is off inside AgentBus's wall.
 		{"claude", claudeResultA, idA, nil, "haiku",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
 		// Read-only turns retired (B12): read_only is accepted and ignored, so
 		// true gets the same normal args as the default.
 		{"claude", claudeResultA, idA, true, "haiku",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
 		{"claude", claudeResultA, idA, false, "",
-			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- --next"},
 		{"codex", codexEventsA, codexIDA, nil, "",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, true, "",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, false, "gpt-5.5",
-			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json --model gpt-5.5 -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json --model gpt-5.5 -- ID --next`},
 	} {
 		name := tc.agent + " read_only " + strings.TrimSpace(strings.ReplaceAll(jsonOf(tc.readOnly), "null", "default"))
 		id, base := startRun(t, svc, tok, tc.agent, tc.first)
@@ -344,17 +345,17 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 			t.Fatalf("%s: a closed run with a resume_id is not resumable", name)
 		}
 		report := filepath.Join(t.TempDir(), "report")
-		t.Setenv("AGENTBUS_FAKE_OUT", report)
-		t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultB)
+		t.Setenv("ABTEST_FAKE_OUT", report)
+		t.Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 		if tc.agent == "codex" {
-			t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"thread.started","thread_id":"`+idB+`"}`+"\n")
+			t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"thread.started","thread_id":"`+idB+`"}`+"\n")
 		}
-		t.Setenv("AGENTBUS_FAKE_EXIT", "4")
+		t.Setenv("ABTEST_FAKE_EXIT", "4")
 		// The agent waits for release, so the turn still runs when the reply is
 		// read: a fake that exits at once can end its turn between two of
 		// postTurn's polls, and the reply then says failed (CI, 2026-11-27).
 		release := filepath.Join(t.TempDir(), "release")
-		t.Setenv("AGENTBUS_FAKE_WAIT", release)
+		t.Setenv("ABTEST_FAKE_WAIT", release)
 		body := map[string]any{"prompt": "--next"}
 		// read_only was retired (B12): the turn body no longer carries it, so tc.readOnly
 		// only labels the case; every case gets the same normal args.
@@ -369,8 +370,10 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		if out["existing"] == true {
 			again = `,"existing":true`
 		}
-		if strings.HasSuffix(base, "/t/"+next) ||
-			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"running"`+again+`}` ||
+		// The reply names the turn's message too (0.6.14): control's id.
+		msg, _ := out["message"].(string)
+		if strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
+			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"running"`+again+`,"message":"`+msg+`"}` ||
 			out["base_url"] != session+"/t/"+next {
 			t.Fatalf("%s: %s, want 202 with the same id, a new turn, and the session's base URL with it", name, raw)
 		}
@@ -399,16 +402,20 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		// Each turn's job ends only once its turn.changed is in the record,
 		// and the next turn's job starts only after: the order is fixed.
 		waitEnded(t, svc, next)
+		// The session's statuses are control's queue's, recorded after each
+		// commit in their own order beside these (0.6.14): left out here.
 		var kinds []string
 		for _, e := range runEvents(t, svc.store, id) {
-			kinds = append(kinds, e.Kind)
+			if e.Kind != "session.status_changed" {
+				kinds = append(kinds, e.Kind)
+			}
 		}
-		if got := strings.Join(kinds, " "); got != "session.created run.started turn.started context.added run.ended turn.changed "+
+		if got := strings.Join(kinds, " "); got != "session.created session.agent run.started turn.started context.added run.ended turn.changed "+
 			"run.started turn.started context.added run.ended turn.changed" {
 			t.Fatalf("%s: events %s", name, got)
 		}
-		t.Setenv("AGENTBUS_FAKE_OUT", "")
-		t.Setenv("AGENTBUS_FAKE_WAIT", "")
+		t.Setenv("ABTEST_FAKE_OUT", "")
+		t.Setenv("ABTEST_FAKE_WAIT", "")
 	}
 }
 
@@ -418,6 +425,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	waitFirstReport(t, svc)
 
 	// Unknown session.
 	if code, _, raw := postMessage(t, svc, tok, "nosuchsession", map[string]any{"agent": "claude", "prompt": "hi"}); code != http.StatusNotFound {
@@ -451,15 +459,35 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		out["error"] != "this session cannot be continued from here" {
 		t.Errorf("hand-pointed session: %d %s, want 409 cannot be continued", code, raw)
 	}
-	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
-		t.Fatal(err)
-	} else {
-		// The turn job's end may be recorded (turn.ended); nothing else. A turn
-		// that cannot start touches no copy, so it records no turn.changed.
+	// The queue ends the session failed; the record holds each status change
+	// just after the queue commits it, so wait for the record to catch up.
+	var evs []store.Record
+	testwait.Until(t, "the refused turn's failed status in the record", func() bool {
+		var err error
+		if evs, err = svc.store.After(before, store.Filter{}, 10); err != nil {
+			t.Fatal(err)
+		}
+		last := ""
 		for _, e := range evs {
-			if e.Kind != "turn.ended" {
-				t.Errorf("a refused turn stored %s", e.Kind)
+			if e.Kind == event.SessionStatusChanged {
+				var st event.Event
+				if err := json.Unmarshal(e.Data, &st); err != nil {
+					t.Fatal(err)
+				}
+				last = string(st.SessionStatus)
 			}
+		}
+		return last == "failed"
+	})
+	// The turn job's end may be recorded (turn.ended), the agent the
+	// session's first turn on an agent gave it (session.agent), and the
+	// session's status; nothing else. A turn that cannot start touches no
+	// copy, so it records no turn.changed.
+	for _, e := range evs {
+		switch e.Kind {
+		case "turn.ended", "session.agent", "session.status_changed":
+		default:
+			t.Errorf("a refused turn stored %s", e.Kind)
 		}
 	}
 	// A run whose output named no session, with replay off: the vendor's
@@ -482,8 +510,8 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	// While a turn runs: 409, and not resumable.
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultB)
+	t.Setenv("ABTEST_FAKE_WAIT", release)
+	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 	if code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "two"}); code != http.StatusAccepted {
 		t.Fatalf("second turn: %d %s", code, raw)
 	}
@@ -515,7 +543,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	// The first run of a session is still running: the message is queued,
 	// not refused as "cannot be continued".
 	release2 := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release2)
+	t.Setenv("ABTEST_FAKE_WAIT", release2)
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run %d %s", code, raw)
@@ -529,7 +557,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	waitClosedN(t, svc, running, 2)
 	waitIdle(t, svc, id)
 	waitIdle(t, svc, running)
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", "")
 
 	// Body refusals, as runs.
 	const badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
@@ -545,7 +573,6 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		{"over 256 KiB", `{"prompt":"` + strings.Repeat("a", 256<<10+1) + `"}`, badPrompt},
 		{"model as flag", `{"prompt":"a","model":"--x"}`, "model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"},
 		{"unknown field", `{"prompt":"a","bogus":1}`, badBody},
-		{"no agent", `{"prompt":"a"}`, engine.NoAgent},
 		{"an agent not saved", `{"prompt":"a","agent":"nobody"}`,
 			`agent "nobody" is not a saved agent; GET /api/v0/agents lists them`},
 		// A turn carries no folder now (the folder is its session's workspace's),
@@ -556,7 +583,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	} {
 		before := svc.store.Last()
 		body := tc.body
-		if !strings.Contains(body, `"agent"`) && tc.name != "no agent" {
+		if !strings.Contains(body, `"agent"`) {
 			body = `{"agent":"claude",` + strings.TrimPrefix(body, "{")
 		}
 		code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+id+`",`+strings.TrimPrefix(body, "{")))
@@ -568,10 +595,20 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		} else {
 			for _, e := range evs {
 				if e.Kind != "turn.ended" {
-					t.Errorf("%s: stored events", tc.name)
+					t.Errorf("%s: stored %s", tc.name, e.Data)
 				}
 			}
 		}
+	}
+	// The session's turns run on its agent, claude: a turn naming another is
+	// refused, saying which agent is the session's, and stores nothing.
+	last := svc.store.Last()
+	if code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+id+`","agent":"codex","prompt":"a"}`)); code != http.StatusConflict ||
+		!strings.HasPrefix(out["error"].(string), `this session's agent is "claude"`) {
+		t.Errorf("another agent: %d %.200s, want 409 naming the session's agent", code, raw)
+	}
+	if evs, err := svc.store.After(last, store.Filter{}, 10); err != nil || len(evs) != 0 {
+		t.Errorf("another agent: stored %d events %v", len(evs), err)
 	}
 	for _, tc := range []struct{ name, body string }{
 		{"not an object", `["a"]`},
@@ -606,7 +643,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	}
 
 	// The session's own agent, sent again, is accepted (a turn carries no folder).
-	t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultB)
+	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 	if code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "same", "agent": "claude"}); code != http.StatusAccepted {
 		t.Fatalf("own agent sent again: %d %s, want 202", code, raw)
 	}
@@ -621,7 +658,7 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 	tok := readToken(t, home)
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
+	t.Setenv("ABTEST_FAKE_WAIT", release)
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
 	queued := make([]bool, 2)
@@ -644,7 +681,6 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 	}
 	os.WriteFile(release, nil, 0o600)
 	waitClosedN(t, svc, id, 3)
-	time.Sleep(50 * time.Millisecond)
 	if n := len(closedEvents(runEvents(t, svc.store, id))); n != 3 {
 		t.Fatalf("%d run.ended, want 3", n)
 	}

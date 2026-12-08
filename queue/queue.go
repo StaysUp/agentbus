@@ -31,10 +31,11 @@ import (
 	"sync"
 	"time"
 
+	_ "modernc.org/sqlite"
+
 	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/workspace"
-	_ "modernc.org/sqlite"
 )
 
 // Job states.
@@ -292,7 +293,8 @@ CREATE TABLE IF NOT EXISTS ons (
 	cursor   INTEGER,
 	filter   TEXT,
 	report   TEXT,
-	held     TEXT
+	held     TEXT,
+ status_from INTEGER
 );
 CREATE INDEX IF NOT EXISTS ons_live ON ons(team, event, off);
 -- B15 (his call, 2026-11-19): an on is deduped by its idempotency_key ONLY, the
@@ -315,14 +317,78 @@ CREATE TABLE IF NOT EXISTS on_keys (
 	on_id TEXT NOT NULL REFERENCES ons(id),
 	PRIMARY KEY (team, key)
 );
+-- on_fires is what each on has read or fired, by key. settled, on a turn a
+-- done on over a session read, marks one its hold has settled; the next hold
+-- reads only the turns read after (watchon.go, heldWindow).
 CREATE TABLE IF NOT EXISTS on_fires (
 	on_id   TEXT NOT NULL REFERENCES ons(id),
 	key     TEXT NOT NULL,
 	job     TEXT NOT NULL DEFAULT '',
 	error   TEXT NOT NULL DEFAULT '',
 	created INTEGER NOT NULL,
+	settled INTEGER,
 	PRIMARY KEY (on_id, key)
 );
+-- One position in the record per team and record kind, read by every on over a
+-- session (watchon.go, FireWatchOns): the seq the check has read to. The tick
+-- reads the record once from here and hands each event to the ons that watch
+-- its session, so its work follows the events and the ons holding a result,
+-- not the number of ons (#219). An on's own cursor stays the seq it starts
+-- reading after.
+CREATE TABLE IF NOT EXISTS watch_cursors (
+	team TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	seq  INTEGER NOT NULL,
+	PRIMARY KEY (team, kind)
+);
+-- A session's status, the queue's own (watchstatus.go): its latest change
+-- (n) and what it says. status_changes logs every change, in order; each is
+-- recorded in control's record after the commit that logged it (recorded).
+CREATE TABLE IF NOT EXISTS session_status (
+	team    TEXT NOT NULL,
+	session TEXT NOT NULL,
+	n       INTEGER NOT NULL,
+	status  TEXT NOT NULL,
+	turn    TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (team, session)
+);
+CREATE TABLE IF NOT EXISTS status_changes (
+	n          INTEGER PRIMARY KEY AUTOINCREMENT,
+	team       TEXT NOT NULL,
+	session    TEXT NOT NULL,
+	turn       TEXT NOT NULL DEFAULT '',
+	status     TEXT NOT NULL,
+	by         TEXT,
+	unanswered INTEGER NOT NULL DEFAULT 0,
+	time       INTEGER NOT NULL,
+	recorded   INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS status_changes_unrecorded ON status_changes(n) WHERE recorded = 0;
+CREATE INDEX IF NOT EXISTS status_changes_session ON status_changes(team, session, n);
+-- Where the status has read its inputs up to (watchstatus.go): 'start' and
+-- 'end', the jobs' start and end numbers it has settled; 'approvals', the
+-- record's seq of the last approval event it applied. Each moves in the
+-- transaction that applies what it read, as a JetStream consumer's ack floor.
+CREATE TABLE IF NOT EXISTS status_read (
+	source TEXT PRIMARY KEY,
+	pos    INTEGER NOT NULL
+);
+-- Sessions whose latest end awaited work that will come back into them: the
+-- tick settles them again (settleAwaited).
+CREATE TABLE IF NOT EXISTS status_awaiting (
+	team    TEXT NOT NULL,
+	session TEXT NOT NULL,
+	PRIMARY KEY (team, session)
+);
+-- A turn's calls held for a person, as control's record stored them.
+CREATE TABLE IF NOT EXISTS approval_waits (
+	team     TEXT NOT NULL,
+	approval TEXT NOT NULL,
+	turn     TEXT NOT NULL,
+	decided  INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (team, approval)
+);
+CREATE INDEX IF NOT EXISTS approval_waits_turn ON approval_waits(team, turn) WHERE decided = 0;
 CREATE TABLE IF NOT EXISTS attempt_events (
 	attempt TEXT NOT NULL REFERENCES attempts(id),
 	seq     INTEGER NOT NULL,
@@ -374,10 +440,10 @@ func (e *GapError) Error() string { return fmt.Sprintf("queue: events must start
 // and KeyEnv come from the saved agent the job was made for; the API fills
 // them, never the caller.
 type Spec struct {
-	Harness string `json:"agent,omitempty"`
-	AgentID string `json:"agent_id,omitempty"`
-	Access  string `json:"access,omitempty"`
-	KeyEnv  string `json:"key_env,omitempty"`
+	Harness string      `json:"agent,omitempty"`
+	AgentID ids.AgentID `json:"agent_id,omitempty"`
+	Access  string      `json:"access,omitempty"`
+	KeyEnv  string      `json:"key_env,omitempty"`
 	// Folder and Repo are paths, as a request names them. The control
 	// plane never keeps them: the folder's machine gives it a reference
 	// (FolderRef, RepoRef, and Machine, the machine that owns it), and
@@ -586,7 +652,7 @@ func (spec Spec) hashBytes() (json.RawMessage, error) {
 func (spec Spec) asked() Spec {
 	a := spec
 	if a.AgentID != "" {
-		a.Harness = a.AgentID
+		a.Harness = string(a.AgentID)
 	}
 	a.AgentID, a.Access, a.KeyEnv, a.AgentModel, a.Wall = "", "", "", "", ""
 	a.Made = false
@@ -631,6 +697,15 @@ type Links struct {
 	// Retry: AgentBus made this turn job to continue its session after a
 	// turn whose vendor could not be reached (retry.go).
 	Retry *Retry `json:"retry,omitempty"`
+	// Message: the id of the message this turn job carries, made by control
+	// when the job is made (createAt), never by a caller: every turn job has
+	// one. A retry repeats the message of the turn it continues and keeps its
+	// id. Not part of the request's identity (hashLinks).
+	Message ids.MessageID `json:"message,omitempty"`
+	// Answers: the id of the ask this turn's work answers, fixed when the
+	// job is made (message.go, answersOf). Not part of the request's
+	// identity either.
+	Answers ids.MessageID `json:"answers,omitempty"`
 }
 
 // Because is why an on queued a job: the on, and the record event it fired on,
@@ -667,6 +742,11 @@ type Job struct {
 	Created time.Time  `json:"created"`
 	Updated time.Time  `json:"updated"`
 	Ended   *time.Time `json:"ended,omitempty"`
+	// StartSeq is the job's start number, once a runner took it, and EndSeq
+	// its end number, once it ended: the queue's own orders of starts and of
+	// ends (statusNumbers). 0 before. Control's only.
+	StartSeq int64 `json:"-"`
+	EndSeq   int64 `json:"-"`
 	// NotBefore: no runner takes the job before this time (nil: at once).
 	NotBefore *time.Time `json:"not_before,omitempty"`
 	Attempts  []Attempt  `json:"attempts,omitempty"`
@@ -911,6 +991,12 @@ type Queue struct {
 	// idle and its latest turn read, before the delivery is written
 	// (releaseHeld): where a turn queued concurrently lands.
 	idleSeen func()
+	// watchSeen, in tests only, runs for each on over a session the tick
+	// looks at: one an event concerns, or one holding a result (FireWatchOns).
+	watchSeen func(on string)
+	watchMu   sync.Mutex
+	// status is the session statuses' outbox (watchstatus.go).
+	status statusState
 	// cost reads what turns cost from the record (ReadCostWith), for the
 	// cost cap (budget.go).
 	cost CostReader
@@ -921,14 +1007,16 @@ type Queue struct {
 	// (retry.go).
 	retry       RetryPolicy
 	retryLimits func() (Limits, error)
+	retryAgent  AgentOf
 }
 
 // By says who asked for a job, by the kind of token it came with (the
 // record's event.By). Never the token.
 type By struct {
-	Kind    string `json:"kind"` // person or agent
-	Session string `json:"session,omitempty"`
-	Turn    string `json:"turn,omitempty"`
+	Kind    string      `json:"kind"` // person or agent
+	Session string      `json:"session,omitempty"`
+	Turn    string      `json:"turn,omitempty"`
+	Agent   ids.AgentID `json:"agent,omitempty"` // agent: the saved agent its token names
 }
 
 // ChangesReader reads what a turn job changed, from where it is kept.
@@ -1016,6 +1104,13 @@ func Open(path string, now func() time.Time) (*Queue, error) {
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
 	q.Add("_pragma", "foreign_keys(1)")
+	// A transaction takes the write lock as it begins, waiting for it as the
+	// busy timeout says. One that read first and wrote later met another
+	// process's commit in between and failed at once with "database is
+	// locked" (SQLITE_BUSY_SNAPSHOT), which no busy timeout waits out: a
+	// second process that writes to this file, as a cross-process test does
+	// (TestXProcNoteLife, 2026-11-28 to 2026-12-03).
+	q.Add("_txlock", "immediate")
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -1055,7 +1150,14 @@ func Open(path string, now func() time.Time) (*Queue, error) {
 		db.Close()
 		return nil, fmt.Errorf("queue: make the default team: %w", err)
 	}
-	return &Queue{db: db, now: now, subs: map[chan struct{}]struct{}{}, retry: DefaultRetry}, nil
+	qu := &Queue{db: db, now: now, subs: map[chan struct{}]struct{}{}, retry: DefaultRetry}
+	// The status catches up on every job it has not read, before any other
+	// write: after an upgrade, all of them (watchstatus.go settleJobs).
+	if err := qu.tx(func(*sql.Tx) error { return nil }); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return qu, nil
 }
 
 // Close closes the file.
@@ -1075,6 +1177,14 @@ func (q *Queue) Notify() (ch <-chan struct{}, cancel func()) {
 	}
 }
 
+// Listeners is how many Notify channels are open: each take that waits for
+// work holds one.
+func (q *Queue) Listeners() int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.subs)
+}
+
 func (q *Queue) wake() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -1087,6 +1197,9 @@ func (q *Queue) wake() {
 }
 
 // NewID is a prefix and 16 random hex characters.
+// NewMessageID is a new message's id (ids.MessageID): m_ and 16 hex digits.
+func NewMessageID() ids.MessageID { return ids.MessageID(NewID("m_")) }
+
 func NewID(prefix string) string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
@@ -1137,8 +1250,17 @@ func (q *Queue) tx(f func(*sql.Tx) error) error {
 	if ferr != nil && !errors.As(ferr, &keep) {
 		return ferr
 	}
+	// Every session a job of which started or ended here settles in this
+	// transaction, whatever path did it, and so does any the status had not
+	// read yet, such as an upgrade's (watchstatus.go).
+	if err := q.settleJobs(tx); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("queue: commit: %w", err)
+	}
+	if q.status.logged.Swap(false) {
+		q.signalStatus()
 	}
 	if ferr != nil {
 		return keep.err
@@ -1523,6 +1645,14 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		switch kind {
 		case KindTurn:
 			turn = NewID("t_")
+			// Every turn's message gets its id here, once, when the job is
+			// made, whatever links sent: a retry of the request finds this
+			// job and its id. (A turn that repeats a message, retry.go, is
+			// made there and keeps the id it repeats.)
+			links.Message = NewMessageID()
+			if links.Answers, err = answersOf(tx, team, session, links); err != nil {
+				return err
+			}
 		case KindExec:
 			turn = NewID("c_") // the command's id, which its on watches
 		}
@@ -1585,7 +1715,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 // B15: the verdict and findings columns are no longer read (review is a normal
 // turn, with no verdict in core). They stay in an older DB, unreferenced.
 const jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
-	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before`
+	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(start_seq, 0), COALESCE(end_seq, 0)`
 
 // stored is l as a job keeps it. Who asked is kept once, as the asking turn
 // (Chain.By); the session that turn ran in is its own job's, read back with
@@ -1609,7 +1739,7 @@ func scanJob(s scanner) (Job, error) {
 	var ended, notBefore sql.NullInt64
 	var bySession string
 	if err := s.Scan(&j.ID, &j.Team, &j.Kind, &j.State, &j.IdempotencyKey, &spec, &links, &j.Attempt, &j.Turn, &j.CancelRequested,
-		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore); err != nil {
+		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.StartSeq, &j.EndSeq); err != nil {
 		return j, err
 	}
 	_ = json.Unmarshal([]byte(spec), &j.Spec)
@@ -2963,5 +3093,5 @@ func (q *Queue) Removed(runnerID, session, removalErr string) error {
 
 // B15: Review, ReviewAs and review retired. A review is a normal turn started
 // by the review_turn app (ask_agent with a review prompt, api/apps.go); the
-// reviewer reads the reviewed turn and its diff through agentbus-api. Core holds
+// reviewer reads the reviewed turn and its diff through call_api. Core holds
 // no review job kind, prompt or workspace recipe.

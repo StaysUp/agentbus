@@ -12,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const turnsTok = "abq_TURNS-TOKEN-MUST-NEVER-APPEAR-0123"
@@ -187,18 +188,13 @@ func TestTurnsTokenOff(t *testing.T) {
 // shows its refusal here.
 func endedTurn(t *testing.T, e *env, turn string) Turn {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		var one OneTurn
+	var one OneTurn
+	testwait.Until(t, "turn "+turn+" to end", func() bool {
+		one = OneTurn{}
 		resp, b := do(t, e.req(t, "GET", "/api/v0/turns/"+turn, nil))
-		if resp.StatusCode == 200 && json.Unmarshal([]byte(b), &one) == nil && one.Turn.Ended != nil {
-			return one.Turn
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("turn %s has not ended: %d %s", turn, resp.StatusCode, b)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return resp.StatusCode == 200 && json.Unmarshal([]byte(b), &one) == nil && one.Turn.Ended != nil
+	})
+	return one.Turn
 }
 
 // A turn the engine refuses is answered queued at once (POST never waits),

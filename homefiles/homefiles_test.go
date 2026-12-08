@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 func write(t *testing.T, p, s string) {
@@ -385,13 +387,8 @@ func TestCopyGrantsPipe(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- CopyGrants(home, home+".grants", user, []string{"~/pipe"}, signIns) }()
-	select {
-	case err := <-done:
-		var e *Error
-		if !errors.As(err, &e) {
-			t.Errorf("a pipe: %v, want an Error", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("CopyGrants waits on a named pipe")
+	var e *Error
+	if err := testwait.Recv(t, "CopyGrants to refuse a named pipe", done); !errors.As(err, &e) {
+		t.Errorf("a pipe: %v, want an Error", err)
 	}
 }

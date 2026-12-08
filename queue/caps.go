@@ -114,6 +114,11 @@ type FolderInfo struct {
 	// space's Fallback words.
 	Method   string `json:"method,omitempty"`
 	Fallback string `json:"fallback,omitempty"`
+	// Used is when a job last named the folder on its machine. Missing:
+	// the folder is no longer there, so it has no method; its machine
+	// drops it MissingFor after (folders.Tidy).
+	Used    *time.Time `json:"used,omitempty"`
+	Missing bool       `json:"missing,omitempty"`
 }
 
 // CopiesReport is how a machine makes copies, as its runner found: whether
@@ -297,7 +302,7 @@ func (q *Queue) Folders(team string) ([]RunnerFolder, error) {
 				continue
 			}
 			seen[key] = true
-			rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, ReportedAt: reported, Reason: reason}
+			rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
 			if t, ok := since[f.Ref]; ok {
 				rf.Since = &t
 			}
@@ -322,8 +327,10 @@ type RunnerFolder struct {
 	Machine string `json:"machine" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
 	Runner  string `json:"runner" doc:"The runner that reported it: the one on that machine."`
 	// Method and Fallback are the machine's own choice (FolderInfo).
-	Method   string `json:"method,omitempty" doc:"How a new copy of the folder is made on its machine, as its runner works it out: clone (one copy-on-write clone, APFS), reflink (copy-on-write file by file, btrfs or xfs), overlay (an overlay over a snapshot, Linux) or copy (a plain copy). Absent from a runner before 0.6.11."`
-	Fallback string `json:"fallback,omitempty" doc:"Why the method is not a faster one, in the words a copy's own fallback uses: each method that cannot be used and why, then the one that was. Absent when the fastest one is used."`
+	Method   string     `json:"method,omitempty" doc:"How a new copy of the folder is made on its machine, as its runner works it out: clone (one copy-on-write clone, APFS), reflink (copy-on-write file by file, btrfs or xfs), overlay (an overlay over a snapshot, Linux) or copy (a plain copy). Absent from a runner before 0.6.11."`
+	Fallback string     `json:"fallback,omitempty" doc:"Why the method is not a faster one, in the words a copy's own fallback uses: each method that cannot be used and why, then the one that was. Absent when the fastest one is used."`
+	Used     *time.Time `json:"used,omitempty" doc:"When a job last named the folder (a turn, a copy made, an apply), or it was last added, by its machine's clock. A folder not used for 30 days is not listed; it stays protected on its machine."`
+	Missing  bool       `json:"missing,omitempty" doc:"True when the folder is no longer there on its machine, so a screen says folder missing in place of its method, and a new session does not offer it. Its machine forgets it after 7 days missing; added again, it gets the same reference."`
 	// Since, ReportedAt and Reason read the row as a CLI's row is read
 	// (report.go): by control's clock, and stale by the one rule.
 	Since      *time.Time `json:"since,omitempty" doc:"When the folder first appeared in its machine's report, by control's clock. Absent for a folder reported before control kept the time."`
@@ -391,6 +398,8 @@ func addColumns(db *sql.DB) error {
 		{"ons", "filter", "TEXT"},
 		{"ons", "report", "TEXT"},
 		{"ons", "held", "TEXT"},
+		{"ons", "status_cursor", "INTEGER"},
+		{"on_fires", "settled", "INTEGER"},
 		{"runners", "generation", "INTEGER NOT NULL DEFAULT 0"},
 		{"runners", "reported", "INTEGER"},
 		{"runners", "probe_ms", "INTEGER NOT NULL DEFAULT 0"},
@@ -402,6 +411,9 @@ func addColumns(db *sql.DB) error {
 		// 0.6.11: turns at once, set on the machine's row (atonce.go). NULL is
 		// the machine's default.
 		{"runners", "at_once", "INTEGER"},
+		// 0.6.14: the job's start and end numbers (statusNumbers).
+		{"jobs", "end_seq", "INTEGER"},
+		{"jobs", "start_seq", "INTEGER"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -440,6 +452,9 @@ func addColumns(db *sql.DB) error {
 			}
 		}
 	}
+	if err := statusNumbers(db); err != nil {
+		return err
+	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_turn ON jobs(turn) WHERE turn IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index jobs.turn: %w", err)
 	}
@@ -460,6 +475,25 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ons_idem ON ons(team, idem_key) WHERE idem_key != ''`); err != nil {
 		return fmt.Errorf("queue: index ons.idem_key: %w", err)
 	}
+	// The ons over a session, by the session they watch, and the ons that
+	// hold a result: the tick (FireWatchOns) finds the ons an event concerns,
+	// and the ons it must check again, through these, never by reading every
+	// on (#219). Made here, after the ALTERs that give filter and held.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_watched ON ons(team, (` + watchedSession + `)) WHERE subject = '' AND off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons by watched session: %w", err)
+	}
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_held ON ons(team, created) WHERE held IS NOT NULL AND off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons holding a result: %w", err)
+	}
+	// A queue from before the shared position: its live ons over a session
+	// each kept their own cursor. The shared one starts at the lowest, so no
+	// on misses an event; an on whose cursor is past an event skips it.
+	if _, err := db.Exec(`INSERT OR IGNORE INTO watch_cursors(team, kind, seq)
+		SELECT team, 'turn.ended', MIN(COALESCE(cursor, 0)) FROM ons
+		WHERE subject = '' AND filter IS NOT NULL AND off IS NULL AND event = 'turn.completed' GROUP BY team`); err != nil {
+		return fmt.Errorf("queue: start the shared record position: %w", err)
+	}
+
 	// B15: an on is deduped by its key only, so the pre-B15 one-on-per-subject
 	// uniqueness is dropped — several ons may watch one turn. An older queue
 	// that has the ons_subject index loses it here.
@@ -472,3 +506,108 @@ func addColumns(db *sql.DB) error {
 // SnapshotShape is a snapshot id: the hex SHA-256 of a checkpoint's root
 // tree (package isolation).
 var SnapshotShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// The highest start and end numbers given, 0 before the first. The IS NOT
+// NULL term lets the partial indexes jobs_start_seq and jobs_end_seq serve
+// MAX: without it SQLite reads every job, at every start and end
+// (TestStatusNumbersUseTheirIndexes; CodeRabbit on 0.6.14 part B).
+const (
+	maxStartSQL = `SELECT COALESCE(MAX(start_seq), 0) FROM jobs WHERE start_seq IS NOT NULL`
+	maxEndSQL   = `SELECT COALESCE(MAX(end_seq), 0) FROM jobs WHERE end_seq IS NOT NULL`
+)
+
+// statusNumbers gives every job its start and end numbers, and makes the
+// triggers that give the next ones theirs.
+//
+// A job's start number counts up across the queue, one per job a runner
+// takes, given in the transaction that takes it; its end number likewise, one
+// per job that ends, in the transaction that sets its ended, whatever path
+// ends it: the finisher, a lost lease, a stop, a put-away, a removal. They are
+// the one order of starts and the one order of ends: a session's latest
+// started turn is its job with the highest start number, and the turn that
+// ended last the one with the highest end number (watchstatus.go settles a
+// session's status by them). The record's event order is not that order (the
+// runner pushes a started turn's end late, control writes a never-started
+// one's at once), and a timestamp ties. Like a log offset, each counter has
+// one owner, this database, and a single connection serialises its writes
+// (Open).
+//
+// The numbers are also the log the status reads: it settles every session
+// with a number past its saved position, and moves the position, in the
+// transaction that gave the number (settleJobs). Nothing marks a session to
+// settle, so nothing can miss a mark.
+//
+// Jobs from before 0.6.14 get theirs in the upgrade: ends in the order they
+// ended, then by id; starts, for jobs a runner took, in the order their
+// first attempt was taken, then by id. The status reads them at Open.
+func statusNumbers(db *sql.DB) error {
+	for _, stmt := range []string{
+		`CREATE UNIQUE INDEX IF NOT EXISTS jobs_end_seq ON jobs(end_seq) WHERE end_seq IS NOT NULL`,
+		`CREATE UNIQUE INDEX IF NOT EXISTS jobs_start_seq ON jobs(start_seq) WHERE start_seq IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS jobs_session_start ON jobs(team, session, start_seq) WHERE start_seq IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS jobs_session_end ON jobs(team, session, end_seq) WHERE end_seq IS NOT NULL`,
+		// The numbers are worked out into a table first and then written: an
+		// UPDATE that numbered its rows in a subquery read that subquery
+		// again as it wrote, so two jobs of an upgrade got one start number
+		// and Open failed (TestUpgradeDeliversAnUnreadResult, 0.6.14).
+		`DROP TABLE IF EXISTS temp.seq_fill`,
+		`CREATE TEMP TABLE seq_fill AS SELECT id, (` + maxEndSQL + `) + ROW_NUMBER() OVER (ORDER BY ended, id) AS n
+			FROM jobs WHERE ended IS NOT NULL AND end_seq IS NULL`,
+		`UPDATE jobs SET end_seq = (SELECT n FROM temp.seq_fill f WHERE f.id = jobs.id) WHERE id IN (SELECT id FROM temp.seq_fill)`,
+		`DROP TABLE temp.seq_fill`,
+		`CREATE TEMP TABLE seq_fill AS SELECT j.id, (` + maxStartSQL + `)
+				+ ROW_NUMBER() OVER (ORDER BY (SELECT MIN(a.taken) FROM attempts a WHERE a.job = j.id), j.id) AS n
+			FROM jobs j WHERE j.start_seq IS NULL AND EXISTS (SELECT 1 FROM attempts a WHERE a.job = j.id)`,
+		`UPDATE jobs SET start_seq = (SELECT n FROM temp.seq_fill f WHERE f.id = jobs.id) WHERE id IN (SELECT id FROM temp.seq_fill)`,
+		`DROP TABLE temp.seq_fill`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("queue: make the start and end numbers: %w", err)
+		}
+	}
+	// The triggers, in one transaction, so another process writing this file
+	// never ends a job with none in place. Earlier 0.6.14 builds made others:
+	// the first gave the end number only, the next also marked the session
+	// in status_dirty, which the read position replaced.
+	tx, err := db.Begin()
+	if err != nil {
+		return fmt.Errorf("queue: make the start and end numbers: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	for _, stmt := range []string{
+		`DROP TRIGGER IF EXISTS jobs_end_seq_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_seq_on_insert`,
+		`DROP TRIGGER IF EXISTS jobs_end_number_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_number_on_insert`,
+		`DROP TRIGGER IF EXISTS jobs_start_number`,
+		`DROP TABLE IF EXISTS status_dirty`,
+		// Made again at every Open, so a file an earlier build made gets
+		// today's bodies.
+		`DROP TRIGGER IF EXISTS jobs_end_n_on_update`,
+		`DROP TRIGGER IF EXISTS jobs_end_n_on_insert`,
+		`DROP TRIGGER IF EXISTS jobs_start_n`,
+		`CREATE TRIGGER IF NOT EXISTS jobs_end_n_on_update AFTER UPDATE OF ended ON jobs
+			WHEN NEW.ended IS NOT NULL AND NEW.end_seq IS NULL
+			BEGIN
+				UPDATE jobs SET end_seq = (` + maxEndSQL + `) + 1 WHERE id = NEW.id;
+			END`,
+		`CREATE TRIGGER IF NOT EXISTS jobs_end_n_on_insert AFTER INSERT ON jobs
+			WHEN NEW.ended IS NOT NULL AND NEW.end_seq IS NULL
+			BEGIN
+				UPDATE jobs SET end_seq = (` + maxEndSQL + `) + 1 WHERE id = NEW.id;
+			END`,
+		`CREATE TRIGGER IF NOT EXISTS jobs_start_n AFTER UPDATE OF attempt ON jobs
+			WHEN NEW.attempt IS NOT NULL AND NEW.start_seq IS NULL
+			BEGIN
+				UPDATE jobs SET start_seq = (` + maxStartSQL + `) + 1 WHERE id = NEW.id;
+			END`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("queue: make the start and end numbers: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("queue: make the start and end numbers: %w", err)
+	}
+	return nil
+}

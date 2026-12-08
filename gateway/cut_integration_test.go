@@ -11,16 +11,16 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/klauspost/compress/zstd"
+
 	"github.com/staysup/agentbus/event"
 )
 
 // closeAfter runs a vendor that sends body and then keeps the stream open, as
 // chatgpt.com did after response.completed for codex-cli 0.164.0
 // (2026-11-05). The client reads until it has seen marker, then closes.
-func closeAfter(t *testing.T, newGW func(*testing.T, string) (*httptest.Server, *event.Memory),
+func closeAfter(t *testing.T, newGW func(*testing.T, string) (*httptest.Server, *event.Memory, *Gateway),
 	path, request, body, marker string) []event.Event {
 	t.Helper()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -28,13 +28,10 @@ func closeAfter(t *testing.T, newGW func(*testing.T, string) (*httptest.Server, 
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, body)
 		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
+		<-r.Context().Done() // the gateway lets go once the agent has gone
 	}))
 	defer upstream.Close()
-	gw, mem := newGW(t, upstream.URL)
+	gw, mem, g := newGW(t, upstream.URL)
 	resp, err := rawClient().Post(gw.URL+path, "application/json", strings.NewReader(request))
 	if err != nil {
 		t.Fatal(err)
@@ -50,7 +47,7 @@ func closeAfter(t *testing.T, newGW func(*testing.T, string) (*httptest.Server, 
 	}
 	resp.Body.Close()
 	waitFor(t, mem, 2)
-	time.Sleep(100 * time.Millisecond) // let any later event arrive
+	g.Close() // every event of the reply is delivered
 	return mem.Events()
 }
 
@@ -88,7 +85,7 @@ const (
 // keeps every event; one that closes before it gets only model.responded,
 // with the cut noted.
 func TestOpenAIClosedAfterCompletedKeepsTurnEnd(t *testing.T) {
-	evs := closeAfter(t, newOpenAIGateway, "/backend-api/codex/responses", codexRequest, openaiDone, "response.completed")
+	evs := closeAfter(t, newOpenAIGatewayOf, "/backend-api/codex/responses", codexRequest, openaiDone, "response.completed")
 	r := responded(t, evs)
 	if r.Error != "" || r.StopReason != "completed" || !has(evs, event.TurnCompleted) {
 		t.Fatalf("events = %+v; want turn.completed and no cut error", evs)
@@ -96,7 +93,7 @@ func TestOpenAIClosedAfterCompletedKeepsTurnEnd(t *testing.T) {
 }
 
 func TestOpenAIClosedBeforeCompletedIsCut(t *testing.T) {
-	evs := closeAfter(t, newOpenAIGateway, "/backend-api/codex/responses", codexRequest, openaiPartial, "arguments.delta")
+	evs := closeAfter(t, newOpenAIGatewayOf, "/backend-api/codex/responses", codexRequest, openaiPartial, "arguments.delta")
 	if r := responded(t, evs); !strings.Contains(r.Error, "cut off") {
 		t.Fatalf("model.responded = %+v; want the cut noted", r)
 	}
@@ -106,7 +103,7 @@ func TestOpenAIClosedBeforeCompletedIsCut(t *testing.T) {
 }
 
 func TestAnthropicClosedAfterMessageStopKeepsTurnEnd(t *testing.T) {
-	evs := closeAfter(t, newGateway, "/v1/messages", okRequest, anthropicDone, "message_stop\"}")
+	evs := closeAfter(t, newGatewayOf, "/v1/messages", okRequest, anthropicDone, "message_stop\"}")
 	r := responded(t, evs)
 	if r.Error != "" || r.StopReason != "end_turn" || !has(evs, event.TurnCompleted) {
 		t.Fatalf("events = %+v; want turn.completed and no cut error", evs)
@@ -114,7 +111,7 @@ func TestAnthropicClosedAfterMessageStopKeepsTurnEnd(t *testing.T) {
 }
 
 func TestAnthropicClosedBeforeMessageStopIsCut(t *testing.T) {
-	evs := closeAfter(t, newGateway, "/v1/messages", okRequest, anthropicPartial, `"stop_reason":"tool_use"`)
+	evs := closeAfter(t, newGatewayOf, "/v1/messages", okRequest, anthropicPartial, `"stop_reason":"tool_use"`)
 	if r := responded(t, evs); !strings.Contains(r.Error, "cut off") {
 		t.Fatalf("model.responded = %+v; want the cut noted", r)
 	}
@@ -158,13 +155,10 @@ func compressedCut(t *testing.T, encoding, body string) []event.Event {
 		w.Header().Set("Content-Encoding", encoding)
 		w.Write(flushed)
 		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
+		<-r.Context().Done() // the gateway lets go once the agent has gone
 	}))
 	defer upstream.Close()
-	gw, mem := newOpenAIGateway(t, upstream.URL)
+	gw, mem, g := newOpenAIGatewayOf(t, upstream.URL)
 	resp, err := rawClient().Post(gw.URL+"/backend-api/codex/responses", "application/json", strings.NewReader(codexRequest))
 	if err != nil {
 		t.Fatal(err)
@@ -174,7 +168,7 @@ func compressedCut(t *testing.T, encoding, body string) []event.Event {
 	}
 	resp.Body.Close()
 	waitFor(t, mem, 2)
-	time.Sleep(100 * time.Millisecond)
+	g.Close() // every event of the reply is delivered
 	return mem.Events()
 }
 

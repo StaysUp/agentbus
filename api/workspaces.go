@@ -106,7 +106,7 @@ type WorkspaceRequest struct {
 	// from another workspace's copy at one of its checkpoints.
 	From    *WorkspaceFromRequest `json:"from,omitempty" doc:"In place of folder, folder_ref and folders: make the workspace from another workspace's copy, as it was at one of its checkpoints. The new workspace has that workspace's folders, machine and sandbox mode (always true). Its first turn makes its copy on the runner that holds the other workspace's copy: the files the checkpoint recorded, and the ignored folders (node_modules, build caches) as the other copy holds them then. That turn ends failed when the other copy no longer holds the checkpoint, or is gone. Its turns' changes are recorded like any, but never applied or updated: apply and update refuse it. Once a turn of it ends, AgentBus puts its copy away, as [workspaces] put_away_after_minutes allows, without the quiet time."`
 	Sandbox *bool                 `json:"sandbox,omitempty" doc:"The switch from before mode, still read: true is mode copy, false is mode direct. Send mode instead. With mode, it must agree: false only with direct."`
-	Mode    string                `json:"mode,omitempty" doc:"The workspace's mode: direct, copy (the default) or sandbox. direct: turns run in the folder as it is, with no wall and no permission rules. copy: turns run in a copy of the folder behind the Copy wall, with no permission rules, and their changes are applied on request; it protects your code. sandbox: as copy, in the Sandbox wall, and every turn runs under the permission rules (allow, ask, forbid and the tool rules of the settings). A runner that cannot build the mode's wall refuses its turns, saying why. With from, leave it out or send the other workspace's mode."`
+	Mode    string                `json:"mode,omitempty" doc:"The workspace's mode: direct, copy (the default) or sandbox. direct: turns run in the folder as it is, with no wall and no permission rules. copy: turns run in a copy of the folder behind the Copy wall, with no permission rules, and their changes are applied on request; it protects your code. sandbox: as copy, in the Sandbox wall, and every turn runs under the permission rules (allow, ask, forbid and the tool rules of the settings). The rules guard against mistakes; the wall and Apply are the boundary. A runner that cannot build the mode's wall refuses its turns, saying why. With from, leave it out or send the other workspace's mode."`
 	// IdempotencyKey makes a retry safe: the same key returns the same workspace.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the workspace the key first created and makes nothing new."`
 }
@@ -122,21 +122,24 @@ const MaxWorkspaceFolders = 8
 
 // SessionRequest is the body of POST /api/v0/sessions.
 type SessionRequest struct {
-	Workspace      string `json:"workspace" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Required."`
-	Title          string `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
-	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
-	Report         string `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). The main token's sessions report to no session whatever it says."`
+	Workspace      *string `json:"workspace" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Required of the main token; a turn token that leaves it out opens the session in its own workspace. Sent empty, it answers 400 for every token."`
+	Title          string  `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
+	IdempotencyKey string  `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
+	Report         string  `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): the session's final statuses (answered, input-required, failed, rejected, stopped), each once, when it is set, with the reply of the turn it is tied to once that turn ends, even while a child of it is still open. Agents and the person set answered, input-required, failed or rejected with POST /api/v0/sessions/{id}/status. AgentBus sets stopped when a turn is stopped, failed when a turn fails while waiting for approval or ends failed with no status of its own, and input-required with unanswered=true (a quiet-unanswered notice) when a turn ends with no status and no work of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); one that ends with work in flight tells nothing yet. A status a later turn carries forward (a result or retry turn keeps an answer an agent or the person set) is not told again; the same status set again in a later turn is a new change, and is told. working and waiting-for-approval are recorded and shown, never told under done. Each asker receives notices once, in the record's order; a notice waiting for its turn's reply holds later notices to that asker only. every: each status change once, as it is recorded, and each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). The main token's sessions report to no session whatever it says."`
 }
 
 // ReportNone is SessionRequest.Report's choice to hear nothing: no on is made.
 const ReportNone = "none"
 
-// SessionCreated is the answer to POST /api/v0/sessions.
-type SessionCreated struct {
+// CreateSessionResponse is the answer to POST /api/v0/sessions.
+type CreateSessionResponse struct {
 	Session   string `json:"session" doc:"The new session's id. Name it as session on POST /api/v0/turns to run its turns."`
 	Workspace string `json:"workspace" doc:"The workspace the session's turns run in."`
 	Title     string `json:"title,omitempty" doc:"The session's name, when one was given."`
 }
+
+// SessionCreated is the former name of CreateSessionResponse.
+type SessionCreated = CreateSessionResponse
 
 // createWorkspace serves POST /api/v0/workspaces.
 func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -724,6 +727,9 @@ func (a *API) applyWorkspace(w http.ResponseWriter, r *http.Request, id string) 
 	case errors.Is(err, queue.ErrApplyBusy):
 		writeError(w, http.StatusConflict, applyBusy)
 		return
+	case errors.Is(err, queue.ErrUpdateInTurn):
+		writeError(w, http.StatusConflict, applyUpdateInTurn)
+		return
 	case errors.Is(err, queue.ErrMachineOffline):
 		writeError(w, http.StatusServiceUnavailable, applyOffline)
 		return
@@ -838,13 +844,23 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "report must be done, every or none")
 		return
 	}
+	// A workspace sent empty names no workspace: it is refused, never read
+	// as left out (gap 12-07: "workspace":"" made a session a turn was then
+	// queued in).
+	if body.Workspace != nil && *body.Workspace == "" {
+		writeError(w, http.StatusBadRequest, "workspace must name a workspace: leave it out or send a workspace id, never an empty one")
+		return
+	}
 	// A turn token creates a session in its own workspace (the ask opens one
 	// beside the asker, in the same copy) or in one its session made; the main
 	// token names any. The
 	// asker is recorded on the session so only the token that opened a session
 	// may start its turn (askChecks), now that asks share one workspace.
 	c := callerOf(r)
-	wsID := ids.WorkspaceID(body.Workspace)
+	var wsID ids.WorkspaceID
+	if body.Workspace != nil {
+		wsID = ids.WorkspaceID(*body.Workspace)
+	}
 	if wsID == "" {
 		// The grant's home when the body names none: an ask opens its session
 		// beside the asker, in its own workspace.
@@ -920,7 +936,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				a.internal(w)
 				return
 			}
-			writeJSON(w, http.StatusCreated, SessionCreated{Session: sID, Workspace: sWS, Title: sTitle})
+			writeJSON(w, http.StatusCreated, CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle})
 		})
 }
 

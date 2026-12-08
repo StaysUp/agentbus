@@ -25,6 +25,15 @@ func withRecord(t *testing.T, q *Queue) *store.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	// As control wires it (api.New): the queue records its status changes
+	// in the record, and reads its approvals from it when the record says
+	// it stored one (jobs.ApprovalsTo).
+	q.UseStatusRecord(testStatuses{st})
+	st.OnStored(func(e event.Event) {
+		if e.Kind == event.ApprovalRequested || e.Kind == event.ApprovalDecided {
+			_ = q.ReadApprovals()
+		}
+	})
 	q.ReadAppliedWith(func(ws ids.WorkspaceID) (applied.State, error) {
 		recordOutcomes(t, q, st, ws)
 		return st.Applied(ws)

@@ -41,7 +41,13 @@ One line each, with a short reason where it helps.
 15. **Our dependencies are invisible.** What AgentBus needs ships with it,
     pinned. The person's own tools (their CLIs, their git) stay theirs: AgentBus
     detects and reports them, and never installs or manages them.
-16. **Start simple.** The smallest version that works, widened from real use.
+16. **Start simple, from what already works.** Build on what exists and on what
+    the record already shows, before new probes or new parts. Ship the smallest
+    version that works, say what it leaves out, and widen it from real use.
+23. **A write names the version it read.** Every change to a stored thing (a
+    setting, an agent, a thread's status) carries the version it was based on
+    (HTTP's `ETag` / `If-Match`). A change based on an old version is refused,
+    never silently applied.
 
 ## How we decide and change things
 
@@ -60,3 +66,6 @@ One line each, with a short reason where it helps.
     carries the author's conclusion.
 22. **Experiments change one thing.** A baseline and a variant, in the same
     window, read before the next step.
+24. **If a design can't be said in a few lines, it isn't understood yet.**
+    Simplify it before building. A design that needs long explanations is
+    usually mixing two things that want an edge between them.

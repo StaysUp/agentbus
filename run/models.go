@@ -1,12 +1,14 @@
 package run
 
-// What a harness's own models cache held after a turn: the names of the
-// models its login may use, which the unmodified harness wrote in the home
-// the turn ran in: the session's own, or the real home of a turn on its
-// tool's own login (harness.Info.ModelsCache, such as codex's
-// models_cache.json). The runner reports them to control with its harnesses
-// (Report.Models), so the agent form can offer them. Only the names are
-// read; nothing else of the file or the home leaves it.
+// What a harness's own models cache held: the names of the models its login
+// may use, which the unmodified harness wrote in the home it ran in
+// (harness.Info.ModelsCache, such as codex's models_cache.json). The runner
+// reads it after each turn, in the home the turn ran in, and on each probe,
+// the first one included, in its own home, where the tool keeps the list of
+// its own login from before AgentBus. It reports them to control with its
+// harnesses (Report.Models), so the agent form can offer them before the
+// tool's first turn here. Only the names are read; nothing else of the file
+// or the home leaves it.
 
 import (
 	"io"
@@ -76,7 +78,29 @@ func (e *Engine) readModels(agent, dir string) {
 	if e.models.m == nil {
 		e.models.m = map[string]SeenModels{}
 	}
+	// The same list read again keeps its time, so a probe that finds it
+	// unchanged does not change the runner's report.
+	if was, ok := e.models.m[agent]; ok && slices.Equal(was.Names, names) {
+		return
+	}
 	e.models.m[agent] = SeenModels{Names: slices.Clone(names), At: e.cfg.Now().UTC()}
+}
+
+// ReadOwnModels reads the models cache of every harness that keeps one
+// (harness.Info.ModelsCache) in the home env names: the runner's own, where
+// the tool's own login keeps it. The probe loop calls it on each probe. A
+// config folder env names relative is skipped: the tool reads it against
+// its working folder, and a probe has none.
+func (e *Engine) ReadOwnModels(env []string) {
+	for _, h := range harness.All() {
+		i := h.Info()
+		if i.ModelsCache == "" {
+			continue
+		}
+		if dir := configDir(i, env, ""); filepath.IsAbs(dir) {
+			e.readModels(i.Name, dir)
+		}
+	}
 }
 
 // Models is what each harness's own models cache held after its latest turn

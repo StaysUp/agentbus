@@ -12,7 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -56,14 +57,14 @@ func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int,
 		with[k] = v
 	}
 	b, _ := json.Marshal(with)
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", b)
-		if code != http.StatusAccepted || out["state"] != "queued" || out["ahead"] != nil || time.Now().After(deadline) {
-			return code, out, raw
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	var code int
+	var out map[string]any
+	var raw string
+	waitFor(t, "the turn to leave queued", func() bool {
+		code, out, raw = postAPI(t, svc, tok, "/api/v0/turns", b)
+		return code != http.StatusAccepted || out["state"] != "queued" || out["ahead"] != nil
+	})
+	return code, out, raw
 }
 
 // testKey is a fresh idempotency_key.
@@ -146,12 +147,14 @@ func postWorkspace(t *testing.T, svc *service, tok string, wsBody map[string]any
 		with[k] = v
 	}
 	b, _ := json.Marshal(with)
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
-		code, out, raw := postAPI(t, svc, tok, "/api/v0/workspaces", b)
-		if (code != http.StatusAccepted && code != http.StatusServiceUnavailable) || time.Now().After(deadline) {
-			return code, out, raw
-		}
-	}
+	var code int
+	var out map[string]any
+	var raw string
+	waitFor(t, "the workspace made", func() bool {
+		code, out, raw = postAPI(t, svc, tok, "/api/v0/workspaces", b)
+		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
+	})
+	return code, out, raw
 }
 
 // newSessionOf creates a workspace from wsBody and a session in it, returning
@@ -201,10 +204,22 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 				!strings.Contains(msg, tc.product) || strings.Contains(raw, "PATH-MARK") {
 				t.Fatalf("%d %s, want 400 naming the agent, its program and how to install it", code, raw)
 			}
-			// The refused turn stores nothing in its session's record; only the
-			// session.created of the session it names remains.
-			if evs := storedEvents(t, svc.store); len(evs) != 1 || evs[0].Kind != "session.created" {
-				t.Fatalf("events %+v, want only the session.created", evs)
+			// The refused turn stores nothing in its session's record but the
+			// agent it asked for and the session's statuses: session.created,
+			// session.agent, then working as the runner took the turn and
+			// failed as it ended (0.6.14: control's queue sets them and
+			// records them after each commit, so they come in their own
+			// order beside the other events).
+			testwait.Until(t, "the refused turn's session settles", func() bool {
+				st, _, _, _ := svc.store.SessionStatus(sess)
+				return st == "failed"
+			})
+			if evs := storedEvents(t, svc.store); len(evs) != 4 || evs[0].Kind != "session.created" ||
+				evs[1].Kind != "session.agent" || evs[2].Kind != "session.status_changed" || evs[3].Kind != "session.status_changed" {
+				t.Fatalf("events %+v, want session.created, session.agent, its working status and its failed status", evs)
+			}
+			if st, _, _, err := svc.store.SessionStatus(sess); err != nil || st != "failed" {
+				t.Fatalf("the refused turn's session is %q (%v), want failed", st, err)
 			}
 			log := waitLog(t, home, "run.refused agent="+tc.agent+" program="+tc.agent+" reason=not_on_path")
 			if strings.Contains(log, "PATH-MARK") {
@@ -242,10 +257,28 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	if code < 500 {
 		t.Fatalf("status %d, want a server error for a child that cannot start", code)
 	}
-	evs := storedEvents(t, svc.store)
-	if len(evs) != 5 || evs[0].Kind != "session.created" || evs[1].Kind != "run.started" || evs[2].Kind != "turn.started" || evs[3].Kind != "context.added" ||
-		evs[4].Kind != "run.ended" || evs[1].Hold == "" || evs[4].Hold != evs[1].Hold || evs[4].Error == "" {
-		t.Fatalf("events %+v, want session.created, run.started, turn.started, context.added, then its run.ended with the reason", evs)
+	testwait.Until(t, "the turn's end settles its session", func() bool {
+		st, _, _, _ := svc.store.SessionStatus(sess)
+		return st == "failed"
+	})
+	// The statuses are control's queue's, recorded after each commit, so
+	// they come in their own order beside the runner's events: the turn's
+	// working, then failed, last.
+	var evs, statuses []storedEvent
+	for _, e := range storedEvents(t, svc.store) {
+		if e.Kind == "session.status_changed" {
+			statuses = append(statuses, e)
+			continue
+		}
+		evs = append(evs, e)
+	}
+	if len(evs) != 6 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" ||
+		evs[2].Kind != "run.started" || evs[3].Kind != "turn.started" || evs[4].Kind != "context.added" ||
+		evs[5].Kind != "run.ended" || evs[2].Hold == "" || evs[5].Hold != evs[2].Hold || evs[5].Error == "" || len(statuses) != 2 {
+		t.Fatalf("events %+v and statuses %+v, want creation, session.agent, the run with its run.ended and reason; and two statuses, working then failed", evs, statuses)
+	}
+	if st, _, _, err := svc.store.SessionStatus(sess); err != nil || st != "failed" {
+		t.Fatalf("the session is %q (%v), want failed", st, err)
 	}
 	if snap, err := svc.store.Snapshot(); err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].Open {
 		t.Fatalf("snapshot %+v, %v; want one closed session", snap.Sessions, err)

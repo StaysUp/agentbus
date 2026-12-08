@@ -92,14 +92,16 @@ func (r xRunner) login(cli string) (string, string) {
 func TestXProcRunnerReport(t *testing.T) {
 	const probe = 3 * time.Second
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_PROBE_MS=3000"})
-	// claude's status command answers 0 (logged in); codex's answers 1.
-	x.setAgentEnv("AGENTBUS_FAKE_AUTH_EXIT=0", "AGENTBUS_FAKE_LOGIN_EXIT=1", "AGENTBUS_FAKE_VERSION=2.1.333")
+	// claude's status command answers 0 (logged in); codex's answers 1;
+	// agy's prints its quota as agy 1.5.25 did (harness/agy_test.go).
+	x.setAgentEnv("ABTEST_FAKE_AUTH_EXIT=0", "ABTEST_FAKE_LOGIN_EXIT=1", "ABTEST_FAKE_VERSION=2.1.333",
+		"ABTEST_FAKE_USAGE_EXIT=0", "ABTEST_FAKE_USAGE_STDOUT="+agyUsageJSON)
 	cmd := x.startRunner(x.base, "reporter")
 
 	// The first probe ends some seconds after the runner starts.
 	const wait = 45 * time.Second
 	var r xRunner
-	waitForN(t, "the runner's report on control", wait, func() bool {
+	waitFor(t, "the runner's report on control", func() bool {
 		var ok bool
 		r, ok = x.runnerNamed("reporter")
 		return ok && r.ReportedAt != nil && len(r.Harnesses) > 0
@@ -107,8 +109,9 @@ func TestXProcRunnerReport(t *testing.T) {
 	for cli, want := range map[string][2]string{
 		"claude":   {"yes", ""},
 		"codex":    {"no", ""},
-		"opencode": {"unknown", queue.ReasonNoStatusCommand},
-		"shell":    {"unknown", queue.ReasonNoStatusCommand},
+		"agy":      {"yes", ""},
+		"opencode": {"unknown", queue.ReasonNoLogin},
+		"shell":    {"unknown", queue.ReasonNoLogin},
 	} {
 		if login, reason := r.login(cli); login != want[0] || reason != want[1] {
 			t.Errorf("%s: login %q reason %q, want %v", cli, login, reason, want)
@@ -130,26 +133,53 @@ func TestXProcRunnerReport(t *testing.T) {
 	if r.Inventory == nil || r.Inventory.Turns.Total < 1 || r.Inventory.FolderJobs.Total != queue.FolderCapacity {
 		t.Errorf("inventory %+v", r.Inventory)
 	}
+	// The quota agy usage printed is agy's plan usage, read on that runner.
+	code, b := x.get("/api/v0/plan-usage")
+	var usage struct {
+		Subscriptions []struct {
+			Harness string `json:"harness"`
+			Usage   []struct {
+				Window        string     `json:"window"`
+				WindowMinutes int        `json:"window_minutes"`
+				UsedPercent   float64    `json:"used_percent"`
+				ResetsAt      *time.Time `json:"resets_at"`
+				Runner        string     `json:"runner"`
+			} `json:"usage"`
+		} `json:"subscriptions"`
+	}
+	if code != 200 || json.Unmarshal(b, &usage) != nil {
+		t.Fatalf("plan usage: %d %s", code, b)
+	}
+	found := false
+	for _, s := range usage.Subscriptions {
+		for _, u := range s.Usage {
+			if s.Harness == "agy" && u.Window == "gemini-weekly" && u.WindowMinutes == 10080 && u.UsedPercent == 5 && u.ResetsAt != nil && u.Runner == r.ID {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Errorf("plan usage has no agy reading of the runner: %s", b)
+	}
 	// The beat keeps the report fresh while the runner runs: reported_at
 	// moves with each probe, so it never reads stale across a whole grace
 	// period and an interval more.
 	first := *r.ReportedAt
-	for end := first.Add((queue.StaleAfter + 1) * probe); ; time.Sleep(probe / 4) {
+	end := first.Add((queue.StaleAfter + 1) * probe)
+	waitFor(t, "the report to move past a grace period and an interval", func() bool {
 		r, _ = x.runnerNamed("reporter")
 		if login, reason := r.login("claude"); login != "yes" {
-			t.Fatalf("a running runner's report read %q (%s), read at %v: reported %v, first reported %v",
-				login, reason, time.Now().UTC(), r.ReportedAt, first)
+			t.Fatalf("a running runner's report read %q (%s): reported %v, first reported %v",
+				login, reason, r.ReportedAt, first)
 		}
-		if r.ReportedAt.After(end) {
-			break
-		}
-	}
+		return r.ReportedAt.After(end)
+	})
 
 	// Stop the runner. Its report goes stale after 3 intervals.
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
-	waitForN(t, "the stopped runner's report read stale", wait, func() bool {
+	waitFor(t, "the stopped runner's report read stale", func() bool {
 		r, _ = x.runnerNamed("reporter")
 		login, reason := r.login("claude")
 		return login == "unknown" && reason == queue.ReasonStale
@@ -163,6 +193,10 @@ func TestXProcRunnerReport(t *testing.T) {
 		}
 	}
 }
+
+// agyUsageJSON is agy usage --json signed in, as agy 1.5.25 printed it on
+// 2026-12-07, descriptions cut.
+const agyUsageJSON = `{"conversation_id":"","status":"SUCCESS","response":"","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-weekly","name":"Weekly Limit Remaining","window":"weekly","remaining_fraction":0.9496623873710632,"reset_time":"2026-12-13T22:51:26Z"}]}]}}}`
 
 // A runner of an older protocol is refused with a plain sentence at sign-in
 // and at take, while its heartbeat keeps it online; control keeps the
@@ -191,7 +225,7 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("login of protocol 8: %d %s", code, body)
 	}
 	// A machine that joined under this release, then ran an older one.
-	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":11}`)
+	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":12}`)
 	var started jobs.LoginStarted
 	if code != 201 || json.Unmarshal([]byte(body), &started) != nil {
 		t.Fatalf("login: %d %s", code, body)
@@ -205,7 +239,7 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("heartbeat of protocol 8: %d %s", code, body)
 	}
 	code, body = post("/api/v0/runner/take", started.Token, `{"wait_ms":0,"protocol":8,"lane":"interactive"}`)
-	if code != 400 || !strings.Contains(body, "another runner protocol than control (11): run the same agentbus release on both") {
+	if code != 400 || !strings.Contains(body, "another runner protocol than control (12): run the same agentbus release on both") {
 		t.Fatalf("take of protocol 8: %d %s", code, body)
 	}
 	// Its next heartbeat names no protocol, and leaves the refusal on.

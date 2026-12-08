@@ -84,10 +84,11 @@ func TestFilesPolicy(t *testing.T) {
 	}
 	// A value out of range is Invalid, and writes nothing.
 	bad := DefaultPolicy()
-	bad.Isolation = "everywhere"
+	five := 5.0
+	bad.Context.HistoryBudget = &five
 	var inv *Invalid
-	if _, _, err := f.SetPolicy(bad, Any); !errors.As(err, &inv) || !strings.Contains(inv.Why, "isolation must be") {
-		t.Fatalf("an isolation value out of range: %v", err)
+	if _, _, err := f.SetPolicy(bad, Any); !errors.As(err, &inv) || !strings.Contains(inv.Why, "history_budget must be") {
+		t.Fatalf("a history budget out of range: %v", err)
 	}
 
 	// Broken: an Error naming the file and the line, with the version of

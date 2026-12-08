@@ -245,8 +245,8 @@ func TestTurnFolders(t *testing.T) {
 		t.Fatalf("something was written through a planted link: %v", n)
 	}
 
-	// A later start keeps both folders as they are (apiLink refuses a
-	// client's folder that holds anything but the link).
+	// A later start keeps both folders as they are (nothing reads the old
+	// client's folder since 0.6.12).
 	put(filepath.Join(bin, "git"))
 	if _, err := turnFolders(home, quiet); err != nil || !kept(filepath.Join(homes, "s_a", ".gitconfig")) || !kept(filepath.Join(bin, "git")) {
 		t.Fatalf("a later start: %v, homes %v, client's folder %v", err, names(homes), names(bin))

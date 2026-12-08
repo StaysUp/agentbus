@@ -3,13 +3,11 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/blobs"
-	"github.com/staysup/agentbus/connector"
-	"github.com/staysup/agentbus/ids"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +20,11 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/connector"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/testwait"
 
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/isolation"
@@ -78,11 +81,7 @@ func fakeAgent() {
 			os.MkdirAll(filepath.Dir(p), 0o755)
 			os.WriteFile(p, []byte(f[2]), 0o644)
 		case "hold":
-			for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-				if _, err := os.Stat(log + ".go"); err == nil {
-					break
-				}
-			}
+			testwait.ForFile(log + ".go")
 		case "exit":
 			fmt.Sscan(f[1], &code)
 		case "slowterm":
@@ -108,17 +107,22 @@ const (
 )
 
 type world struct {
-	skew   atomic.Int64 // added to the queue's clock
-	jobsDB string       // the queue's file
-	q      *queue.Queue
-	st     *store.Store
-	eng    *run.Engine
-	plane  *httptest.Server
-	cancel context.CancelFunc
-	done   chan struct{}
-	folder string // a folder for first jobs
-	log    string // the fake agent's log
-	r      *Runner
+	skew  atomic.Int64 // added to the queue's clock
+	beats atomic.Int64 // attempt heartbeats control has been sent
+	// takes counts the takes control has been sent; tookAfter is the
+	// highest count a take had when it began, among those answered; and
+	// cleanups counts the takes answered with a cleanup.
+	takes, tookAfter, cleanups atomic.Int64
+	jobsDB                     string // the queue's file
+	q                          *queue.Queue
+	st                         *store.Store
+	eng                        *run.Engine
+	plane                      *httptest.Server
+	cancel                     context.CancelFunc
+	done                       chan struct{}
+	folder                     string // a folder for first jobs
+	log                        string // the fake agent's log
+	r                          *Runner
 	// settings the runner reads for each turn's isolation. Empty dir, so it
 	// answers the default (auto) unless a test writes a policy; a test can
 	// SetPolicy to pin a backend (e.g. copy) before it queues turns.
@@ -203,7 +207,24 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plane := httptest.NewServer(s)
+	plane := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/api/v0/runner/attempts/") && strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			w.beats.Add(1)
+		case r.URL.Path == "/api/v0/runner/take":
+			n := w.takes.Add(1)
+			tee := &teeWriter{ResponseWriter: rw}
+			s.ServeHTTP(tee, r)
+			var tw jobs.TakenWork
+			if json.Unmarshal(tee.body.Bytes(), &tw) == nil && tw.Cleanup != nil {
+				w.cleanups.Add(1)
+			}
+			for cur := w.tookAfter.Load(); n > cur && !w.tookAfter.CompareAndSwap(cur, n); cur = w.tookAfter.Load() {
+			}
+			return
+		}
+		s.ServeHTTP(rw, r)
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	// One runner holds the folders and does their jobs, as on every machine.
 	conn := &connector.Connector{Folders: fr, Store: bs, State: filepath.Join(dir, "connector")}
@@ -242,6 +263,24 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		t.Cleanup(func() { close(finStop); <-finDone })
 	}
 	return w
+}
+
+// teeWriter keeps a copy of what it writes.
+type teeWriter struct {
+	http.ResponseWriter
+	body bytes.Buffer
+}
+
+func (t *teeWriter) Write(b []byte) (int, error) {
+	t.body.Write(b)
+	return t.ResponseWriter.Write(b)
+}
+
+// tookOnce waits until a take that began after this call has been answered.
+func (w *world) tookOnce(t *testing.T) {
+	t.Helper()
+	from := w.takes.Load()
+	waitFor(t, "a take answered", func() bool { return w.tookAfter.Load() > from })
 }
 
 // release lets every held turn end, and every later one pass its hold.
@@ -299,14 +338,7 @@ func (w *world) job(t *testing.T, id string) queue.Job {
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	// The limit only ends a test whose condition never holds; under -race on a
-	// loaded CI runner a continuation took over 15 seconds (2026-12-04).
-	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if ok() {
-			return
-		}
-	}
-	t.Fatalf("timed out waiting for %s", what)
+	testwait.Until(t, what, ok)
 }
 
 func result(t *testing.T, j queue.Job) queue.Result {
@@ -329,15 +361,16 @@ func TestJobsRunAsTurns(t *testing.T) {
 	for range 3 {
 		ids = append(ids, w.createAsked(t, queue.Spec{Harness: "claude", Prompt: "hold", Model: "haiku"}).ID)
 	}
-	waitFor(t, "two turns", func() bool { return len(w.runs()) == 2 })
-	time.Sleep(200 * time.Millisecond)
-	if n := len(w.runs()); n != 2 {
-		t.Fatalf("%d delegated turns past capacity 2", n)
-	}
+	waitFor(t, "two turns", func() bool { return len(w.runs()) >= 2 })
 	for range 2 {
 		ids = append(ids, w.create(t, queue.Spec{Harness: "claude", Prompt: "hold", Model: "haiku"}).ID)
 	}
-	waitFor(t, "the person's two turns beside them", func() bool { return len(w.runs()) == 4 })
+	waitFor(t, "the person's two turns beside them", func() bool { return len(w.runs()) >= 4 })
+	// The third delegated turn was queued before the person's two, and
+	// still waits once they run: the capacity held it, not the order.
+	if n, third := len(w.runs()), w.job(t, ids[2]); n != 4 || third.State != queue.Queued {
+		t.Fatalf("%d turns run, the third delegated one %s: delegated turns past capacity 2", n, third.State)
+	}
 	w.release()
 	for _, id := range ids {
 		waitFor(t, "job "+id, func() bool { return w.job(t, id).Ended != nil })
@@ -448,26 +481,26 @@ func TestShutdownStopsTurns(t *testing.T) {
 	}
 }
 
-// A session's first job names a repo and a base: the runner makes a worktree,
+// A session's first job names a folder in a copy: the runner makes the copy,
 // the turn runs in it, and the job's result lists what changed between the
-// turn's checkpoints, files git ignores included. The session's next job runs in the same worktree on the same
-// runner, and waits while the first one runs. Closing the session removes the
-// worktree; a job's end never does.
-func TestWorktreeSession(t *testing.T) {
-	repo := t.TempDir()
-	mustGit(t, repo, "init", "-q", "-b", "main")
-	write(t, filepath.Join(repo, ".gitignore"), "*.log\n")
-	write(t, filepath.Join(repo, "app.txt"), "v1\n")
-	mustGit(t, repo, "add", ".")
-	mustGit(t, repo, "commit", "-q", "-m", "one")
+// turn's checkpoints. The session's next job runs in the same copy on the
+// same runner, and waits while the first one runs. Closing the session keeps
+// the copy; a job's end never removes it.
+func TestCopySession(t *testing.T) {
+	src := t.TempDir()
+	write(t, filepath.Join(src, "app.txt"), "v1\n")
 
 	w := newWorld(t, 2)
-	first := w.create(t, queue.Spec{Harness: "claude", Repo: repo, Base: "main", Prompt: "write app.txt v2\nwrite test.log ran\nhold"})
+	pinCopy(t)
+	first := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write app.txt v2\nwrite test.log ran\nhold"})
 	waitFor(t, "a turn", func() bool { return len(w.runs()) == 1 })
 	// The next job of the session is queued now, and waits for the first.
-	next := w.create(t, queue.Spec{Session: ids.SessionID(first.Session), Harness: "claude", Prompt: "write second.txt two"})
-	time.Sleep(300 * time.Millisecond)
-	if got := w.job(t, next.ID); got.State != queue.Queued || len(w.runs()) != 1 {
+	next := w.create(t, queue.Spec{Session: ids.SessionID(first.Session), Harness: "claude", Folder: src, Isolate: true, Prompt: "write second.txt two"})
+	// A job queued after it, in a folder of its own, runs in the free place:
+	// the next job was there first and still waits.
+	w.create(t, queue.Spec{Harness: "claude", Prompt: "hold"})
+	waitFor(t, "the later job beside the first", func() bool { return len(w.runs()) >= 2 })
+	if got := w.job(t, next.ID); got.State != queue.Queued || len(w.runs()) != 2 {
 		t.Fatalf("the next job did not wait: %s, %d turns", got.State, len(w.runs()))
 	}
 	w.release()
@@ -491,7 +524,7 @@ func TestWorktreeSession(t *testing.T) {
 		m["test.log"].Change != "added" || res.Changes.From != isolation.Base || res.Changes.To != got.Turn {
 		t.Fatalf("changes %+v", res.Changes)
 	}
-	if got.Workspace == nil || got.Workspace.Kind != queue.WorkspaceWorktree || got.Workspace.Runner != w.r.ID() {
+	if got.Workspace == nil || got.Workspace.Kind != queue.WorkspaceCopy || got.Workspace.Runner != w.r.ID() {
 		t.Fatalf("workspace %+v", got.Workspace)
 	}
 
@@ -501,23 +534,32 @@ func TestWorktreeSession(t *testing.T) {
 		Changes workspace.Changes `json:"changes"`
 	}
 	_ = json.Unmarshal(n.Result, &res2)
-	if n.State != queue.Finished || !sameDir(w.runs()[1].Cwd, wantDir) || res2.Changes.Count != 1 || res2.Changes.Files[0].Path != "second.txt" {
-		t.Fatalf("second: %s, ran in %q, changes %+v", n.State, w.runs()[1].Cwd, res2.Changes)
+	if n.State != queue.Finished || !sameDir(w.runs()[2].Cwd, wantDir) || res2.Changes.Count != 1 || res2.Changes.Files[0].Path != "second.txt" {
+		t.Fatalf("second: %s, ran in %q, changes %+v", n.State, w.runs()[2].Cwd, res2.Changes)
 	}
 
 	if _, err := w.q.CloseSession(queue.DefaultTeam, ids.WorkspaceID(first.Session)); err != nil {
 		t.Fatal(err)
 	}
 	// Close is retired (B14): it marks the session closed and wakes the runner,
-	// but hands it no cleanup, so the worktree is kept. Give the runner poll
-	// cycles to act (it must not), then confirm nothing was removed.
-	time.Sleep(500 * time.Millisecond)
+	// but hands it no cleanup, so the worktree is kept. A take that began
+	// after the close is answered with no cleanup, and nothing was removed.
+	w.tookOnce(t)
+	if n := w.cleanups.Load(); n != 0 {
+		t.Fatalf("%d takes answered with a cleanup after the close", n)
+	}
 	list, _ := w.q.Sessions(queue.DefaultTeam, 10)
-	if len(list) != 1 || list[0].Closed == nil || list[0].Removed != nil {
+	var closed []queue.Workspace
+	for _, s := range list {
+		if s.Session == first.Session {
+			closed = append(closed, s)
+		}
+	}
+	if len(closed) != 1 || closed[0].Closed == nil || closed[0].Removed != nil {
 		t.Fatalf("session after close: %+v", list)
 	}
 	if _, err := os.Stat(wantDir); err != nil {
-		t.Fatalf("the worktree was removed by close: %v", err)
+		t.Fatalf("the copy was removed by close: %v", err)
 	}
 }
 
@@ -535,15 +577,11 @@ func TestContinuationWhoseSourceFolderIsGone(t *testing.T) {
 	src := t.TempDir()
 	write(t, filepath.Join(src, "a.txt"), "v1\n")
 	w := newWorld(t, 2)
-	// Pin the copy backend so the test reads one way on every platform (auto
-	// picks overlay on Linux). Either backend makes an independent copy -- the
-	// copy backend duplicates the folder, overlay snapshots it into its own
-	// layer -- so neither needs the source once the copy is made.
-	p := settings.DefaultPolicy()
-	p.Isolation = settings.IsolationCopy
-	if _, _, err := w.settings.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
-	}
+	// Pin the copy backend so the test reads one way on every platform (the
+	// pick is overlay on Linux). Either backend makes an independent copy --
+	// the copy backend duplicates the folder, overlay snapshots it into its
+	// own layer -- so neither needs the source once the copy is made.
+	pinCopy(t)
 	first := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write b.txt two\nhold"})
 	waitFor(t, "a turn", func() bool { return len(w.runs()) == 1 })
 	// The continuation names the same folder and sandbox mode, as control stamps
@@ -594,11 +632,7 @@ func TestDiscardResetsTheCopyAndLeavesTheFolder(t *testing.T) {
 	src := t.TempDir()
 	write(t, filepath.Join(src, "a.txt"), "a1")
 	w := newWorld(t, 2)
-	p := settings.DefaultPolicy()
-	p.Isolation = settings.IsolationCopy
-	if _, _, err := w.settings.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
-	}
+	pinCopy(t)
 	first := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write a.txt a2\nwrite b.txt b1\nhold"})
 	waitFor(t, "a turn", func() bool { return len(w.runs()) == 1 })
 	w.release()
@@ -633,24 +667,9 @@ func TestDiscardResetsTheCopyAndLeavesTheFolder(t *testing.T) {
 	}
 }
 
-// A base that does not exist fails the job as setup, before any turn.
-func TestBadBaseIsSetup(t *testing.T) {
-	repo := t.TempDir()
-	mustGit(t, repo, "init", "-q", "-b", "main")
-	w := newWorld(t, 1)
-	j := w.create(t, queue.Spec{Harness: "claude", Repo: repo, Base: "main", Prompt: "x"})
-	waitFor(t, "failed", func() bool { return w.job(t, j.ID).Ended != nil })
-	if got := w.job(t, j.ID); got.Reason != queue.ReasonSetup || !strings.Contains(string(got.Result), "worktree could not be made") {
-		t.Fatalf("%+v %s", got, got.Result)
-	}
-	if len(w.runs()) != 0 {
-		t.Fatal("a turn started")
-	}
-}
-
 // B15: TestReviewRunsInItsOwnCopy retired. A review is a normal turn (the
 // review_turn app), running in a fresh copy like any asked turn and reading the
-// reviewed turn's diff through agentbus-api; there is no review kind or verdict.
+// reviewed turn's diff through call_api; there is no review kind or verdict.
 // An attempt whose lease ran out is stale: its next heartbeat says so, and
 // the runner stops its turn and finishes nothing, as the queue has already
 // failed the job with runner_lost.
@@ -679,20 +698,18 @@ func TestStaleAttemptStopsTheTurn(t *testing.T) {
 // diff starts at the copy's latest checkpoint, so nothing reaches an apply
 // unseen.
 func TestCopyWrittenBetweenTurnsIsInTheNextDiff(t *testing.T) {
-	repo := t.TempDir()
-	mustGit(t, repo, "init", "-q", "-b", "main")
-	write(t, filepath.Join(repo, "app.txt"), "v1\n")
-	mustGit(t, repo, "add", ".")
-	mustGit(t, repo, "commit", "-q", "-m", "one")
+	src := t.TempDir()
+	write(t, filepath.Join(src, "app.txt"), "v1\n")
 	w := newWorld(t, 1)
-	first := w.create(t, queue.Spec{Harness: "claude", Repo: repo, Base: "main", Prompt: "write app.txt v2"})
+	pinCopy(t)
+	first := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write app.txt v2"})
 	waitFor(t, "finished", func() bool { return w.job(t, first.ID).Ended != nil })
 	f := w.job(t, first.ID)
 	if f.State != queue.Finished {
 		t.Fatalf("first: %s %s", f.State, f.Reason)
 	}
 	write(t, filepath.Join(w.r.cfg.Workdir, first.Session, "stray.txt"), "left behind\n")
-	next := w.create(t, queue.Spec{Session: ids.SessionID(first.Session), Harness: "claude", Prompt: "write second.txt two"})
+	next := w.create(t, queue.Spec{Session: ids.SessionID(first.Session), Harness: "claude", Folder: src, Isolate: true, Prompt: "write second.txt two"})
 	waitFor(t, "finished", func() bool { return w.job(t, next.ID).Ended != nil })
 	var res struct {
 		Changes workspace.Changes `json:"changes"`
@@ -734,17 +751,9 @@ func TestFoldersTypedAtOnceAllListed(t *testing.T) {
 			ids = append(ids, j.ID)
 		}
 		for _, id := range ids {
-			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-				j, err := w.q.Get(queue.DefaultTeam, id)
-				if err == nil && j.Ended != nil {
-					if j.State != queue.Finished {
-						t.Fatalf("folder job %s ended %s: %s", id, j.State, j.Result)
-					}
-					break
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("folder job %s did not end", id)
-				}
+			waitFor(t, "folder job "+id+" to end", func() bool { return w.job(t, id).Ended != nil })
+			if j := w.job(t, id); j.State != queue.Finished {
+				t.Fatalf("folder job %s ended %s: %s", id, j.State, j.Result)
 			}
 			w.q.ForgetFolder(queue.DefaultTeam, id)
 		}
@@ -854,11 +863,7 @@ func TestCloseRemovesTheCopyAndRebuilds(t *testing.T) {
 	src := t.TempDir()
 	write(t, filepath.Join(src, "a.txt"), "a1")
 	w := newWorld(t, 2, true)
-	p := settings.DefaultPolicy()
-	p.Isolation = settings.IsolationCopy
-	if _, _, err := w.settings.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
-	}
+	pinCopy(t)
 	first := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write b.txt b1\nhold"})
 	waitFor(t, "a turn", func() bool { return len(w.runs()) == 1 })
 	w.release()
@@ -932,11 +937,7 @@ func TestTurnChangesWaitForControlsBlobStore(t *testing.T) {
 	defer func(old func(*blobs.Store) blobs.Sink) { worldSink = old }(worldSink)
 	worldSink = func(s *blobs.Store) blobs.Sink { sink.Sink = s; return sink }
 	w := newWorld(t, 1)
-	p := settings.DefaultPolicy()
-	p.Isolation = settings.IsolationCopy
-	if _, _, err := w.settings.SetPolicy(p, settings.Any); err != nil {
-		t.Fatal(err)
-	}
+	pinCopy(t)
 	src := t.TempDir()
 	write(t, filepath.Join(src, "a.txt"), "v1\n")
 	j := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write b.txt two"})
@@ -1013,22 +1014,14 @@ func TestTurnNeverFinishesWithoutItsChangeset(t *testing.T) {
 			defer func(old func(*blobs.Store) blobs.Sink) { worldSink = old }(worldSink)
 			worldSink = func(s *blobs.Store) blobs.Sink { tc.sink.Sink = s; return tc.sink }
 			w := newWorld(t, 1)
-			p := settings.DefaultPolicy()
-			p.Isolation = settings.IsolationCopy
-			if _, _, err := w.settings.SetPolicy(p, settings.Any); err != nil {
-				t.Fatal(err)
-			}
+			pinCopy(t)
 			src := t.TempDir()
 			write(t, filepath.Join(src, "a.txt"), "v1\n")
 			j := w.create(t, queue.Spec{Harness: "claude", Folder: src, Isolate: true, Prompt: "write b.txt two"})
 			w.release()
 			// A store that keeps refusing is asked maxRefusedSends times, a
-			// backoff apart: longer than waitFor waits.
-			for end := time.Now().Add(time.Minute); w.job(t, j.ID).Ended == nil; time.Sleep(20 * time.Millisecond) {
-				if time.Now().After(end) {
-					t.Fatal("the turn did not end")
-				}
-			}
+			// backoff apart.
+			waitFor(t, "the turn to end", func() bool { return w.job(t, j.ID).Ended != nil })
 			n := w.job(t, j.ID)
 			var res struct {
 				Changeset string `json:"changeset"`
@@ -1237,4 +1230,13 @@ func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	if err != nil || got.Caps == nil || got.Caps.Wall != nil || got.Generation != 8 {
 		t.Fatalf("after the restart control holds %+v (generation %d), want no wall at generation 8: %v", got.Caps, got.Generation, err)
 	}
+}
+
+// pinCopy makes every new copy of a folder with the copy backend until the
+// test ends, as the pick is overlay on Linux and only copy discards and
+// updates.
+func pinCopy(t *testing.T) {
+	t.Helper()
+	pick = func() isolation.Backend { b, _ := isolation.Get(isolation.Copy); return b }
+	t.Cleanup(func() { pick = isolation.Pick })
 }

@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/adapter/anthropic"
@@ -21,6 +20,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A vendor that refuses a call can quote the credential it was sent in its
@@ -133,18 +133,17 @@ func TestRefusalQuotingAKeyStoresNoKey(t *testing.T) {
 			resp.Body.Close()
 
 			var recs []store.Record
-			var responded bool
-			for deadline := time.Now().Add(2 * time.Second); !responded && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			testwait.Until(t, "model.responded stored", func() bool {
 				if recs, err = st.After(0, store.Filter{}, 100); err != nil {
 					t.Fatal(err)
 				}
 				for _, r := range recs {
-					responded = responded || r.Kind == event.ModelResponded
+					if r.Kind == event.ModelResponded {
+						return true
+					}
 				}
-			}
-			if !responded {
-				t.Fatalf("no model.responded stored: %v", recs)
-			}
+				return false
+			})
 			var all strings.Builder
 			for _, r := range recs {
 				all.Write(r.Data)
@@ -189,18 +188,20 @@ func TestRefusalKeepsOrdinaryText(t *testing.T) {
 	}
 	io.ReadAll(resp.Body)
 	resp.Body.Close()
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	var responded store.Record
+	testwait.Until(t, "model.responded stored", func() bool {
 		recs, _ := st.After(0, store.Filter{}, 100)
 		for _, r := range recs {
 			if r.Kind == event.ModelResponded {
-				if !strings.Contains(string(r.Data), msg) {
-					t.Fatalf("the refusal changed: %s", r.Data)
-				}
-				return
+				responded = r
+				return true
 			}
 		}
+		return false
+	})
+	if !strings.Contains(string(responded.Data), msg) {
+		t.Fatalf("the refusal changed: %s", responded.Data)
 	}
-	t.Fatal("no model.responded")
 }
 
 // A vendor that echoes the credential it got, a key with no known prefix:
@@ -273,8 +274,7 @@ func TestEchoedCredentialStoresNoKey(t *testing.T) {
 
 			// The events, the kept request and, on a 200, the kept reply.
 			var all strings.Builder
-			kept := false
-			for deadline := time.Now().Add(2 * time.Second); !kept && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			testwait.Until(t, "the call kept", func() bool {
 				recs, err := st.After(0, store.Filter{}, 100)
 				if err != nil {
 					t.Fatal(err)
@@ -290,27 +290,24 @@ func TestEchoedCredentialStoresNoKey(t *testing.T) {
 					responded = responded || e.Kind == event.ModelResponded
 				}
 				if !responded || exchange == "" {
-					continue
+					return false
 				}
 				cc, found, err := st.CallContext(exchange, true)
 				if err != nil || !found {
-					continue
+					return false
 				}
 				b, _ := json.Marshal(cc)
 				all.Write(b)
 				if c.status == 200 {
 					r, found, _ := st.Reply(exchange)
 					if !found {
-						continue
+						return false
 					}
 					b, _ := json.Marshal(r)
 					all.Write(b)
 				}
-				kept = true
-			}
-			if !kept {
-				t.Fatalf("the call was not kept:\n%s", all.String())
-			}
+				return true
+			})
 			// r2#1: the request's own piece too, kept as the call came in.
 			if strings.Contains(all.String(), "FAKEechoed") || strings.Contains(all.String(), "6789zz") {
 				t.Errorf("the record or a kept body holds the key:\n%s", all.String())
@@ -364,12 +361,7 @@ func TestKeptBeforeForwardHoldsNoKey(t *testing.T) {
 	if resp.StatusCode != 409 {
 		t.Fatalf("status %d, want the rewriter's refusal", resp.StatusCode)
 	}
-	var exchange string
-	select {
-	case exchange = <-kept:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the request was not kept")
-	}
+	exchange := testwait.Recv(t, "the request kept", kept)
 	cc, found, err := st.CallContext(exchange, true)
 	if err != nil || !found {
 		t.Fatal(found, err)
@@ -414,12 +406,7 @@ func keptRefused(t *testing.T, h http.Header, reqBody string, cred Credential) s
 	if resp.StatusCode != 409 {
 		t.Fatalf("status %d, want the rewriter's refusal", resp.StatusCode)
 	}
-	var exchange string
-	select {
-	case exchange = <-kept:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the request was not kept")
-	}
+	exchange := testwait.Recv(t, "the request kept", kept)
 	cc, found, err := st.CallContext(exchange, true)
 	if err != nil || !found {
 		t.Fatal(found, err)

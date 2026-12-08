@@ -260,6 +260,9 @@ func (q *Queue) GetOn(team, id string) (On, error) {
 // inside the delivery's own transaction and give up the crash-safe re-delivery
 // the sweep relies on (deliver-first, deduped by on_fires, survives a restart).
 func (q *Queue) RemoveOn(team, id string) error {
+	q.watchMu.Lock()
+	defer q.watchMu.Unlock()
+
 	res, err := q.db.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
 	if err != nil {
 		return fmt.Errorf("queue: remove on: %w", err)

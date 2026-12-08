@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -72,13 +71,11 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 // turn, existing true, still queued.
 func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 	e := newJobsEnv(t)
-	e.api.cfg.TurnWait = time.Hour // a wait would hold the reply past the client's timeout
+	e.api.cfg.TurnWait = time.Hour // a route that waited would not answer
 	sess := e.newSession(t, "/tmp", true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi","idempotency_key":"k-at-once"}`
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	var first, again Started
-	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)).WithContext(ctx))
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil ||
 		first.State != "queued" || first.Turn == "" || first.Existing || first.Ahead != 0 {
 		t.Fatalf("POST /turns: %d %s, want 202 queued at once", resp.StatusCode, raw)
@@ -172,7 +169,7 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 		}
 	}
 	// Register takes the enrollment token, and not the main or turns token.
-	enroll := `{"name":"r","capacity":1,"protocol":11,"capabilities":{"connector":"con_0123456789abcdef","wall":{"engine":"srt","levels":["copy"]}}}`
+	enroll := `{"name":"r","capacity":1,"protocol":12,"capabilities":{"connector":"con_0123456789abcdef","wall":{"engine":"srt","levels":["copy"]}}}`
 	for _, tok := range []string{token, turnsTok} {
 		r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(enroll))
 		r.Header.Set("Authorization", "Bearer "+tok)
@@ -191,10 +188,10 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The main token never takes work.
-	if resp, _ := do(t, e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":11,"lane":"interactive"}`))); resp.StatusCode != http.StatusUnauthorized {
+	if resp, _ := do(t, e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":12,"lane":"interactive"}`))); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("take with the main token: %d, want 401", resp.StatusCode)
 	}
-	r = e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":11,"lane":"interactive"}`))
+	r = e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":12,"lane":"interactive"}`))
 	r.Header.Set("Authorization", "Bearer "+en.Token)
 	resp, raw = do(t, r)
 	var taken jobs.TakenWork

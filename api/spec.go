@@ -42,12 +42,13 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"The data folder is `$AGENTBUS_HOME`, else `$XDG_DATA_HOME/agentbus`, else `~/.local/share/agentbus`; `token` and `turns_token` there are mode 0600.\n" +
 	"- A turn exists from the moment it is asked for: `queued`, then `running`, then `finished`, `failed` or `stopped`.\n" +
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
-	"- A turn started by `POST /api/v0/turns` gets its own token in `$AGENTBUS_TOKEN`, and this service's address in `$AGENTBUS_URL`. " +
+	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
+	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
 	"With it the agent may do what its owner may, narrowed by three things only: where it works (a copy reaches its own workspace and the workspaces its session made; a turn that works in the folders as they are reaches its machine), " +
 	"the owner's brakes (Agents may apply, the command and tool rules, and the limits on depth, jobs and cost), and that it never changes its own brakes: " +
 	"it never changes the settings, the saved agents or the tools, never sees a token or a sign-in, and never answers an approval. Each operation says what a turn token may do there. " +
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
-	"An asked turn finds who asked it in `$AGENTBUS_ASKED_BY_SESSION` and `$AGENTBUS_ASKED_BY_TURN`. " +
+	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
 	"Its copy does not hold the asker's unapplied changes: read them through this API.\n" +
 	"- The turns token, the file `turns_token` in the data folder, may only start, stop, review and read turns, on the operations that say so. " +
 	"A program that only starts and follows turns uses it in place of the main token.\n" +
@@ -150,6 +151,7 @@ var turnTokenDoc = map[string]string{
 	"createWorkspace":  docNewWorkspace,
 	"mcp":              docTools,
 	"getSession":       docSession,
+	"getSessionStatus": docSession,
 	"sessionEvents":    docSession,
 	"searchSession":    docSession,
 	"sessionContext":   docSession,
@@ -430,36 +432,47 @@ func (c *components) checkConstraints() error {
 }
 
 // kindSchemas adds Event: every field, plus what each kind always carries.
-func (c *components) kindSchemas() {
+func (c *components) kindSchemas() error {
+	add := func(name string, schema *openapi3.Schema) error {
+		if _, exists := c.schemas[name]; exists {
+			return fmt.Errorf("api: event schema %s conflicts with an existing component", name)
+		}
+		c.schemas[name] = &openapi3.SchemaRef{Value: schema}
+		return nil
+	}
 	var one openapi3.SchemaRefs
 	for _, k := range event.Kinds {
 		name := ""
 		for _, part := range strings.Split(string(k.Kind), ".") {
 			name += strings.ToUpper(part[:1]) + part[1:]
 		}
-		c.schemas[name] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+		if err := add(name, &openapi3.Schema{
 			Title: string(k.Kind), Description: k.Doc, Type: &openapi3.Types{"object"},
 			Required:   append([]string{"kind"}, k.Needs...),
 			Properties: openapi3.Schemas{"kind": {Value: &openapi3.Schema{Const: string(k.Kind)}}},
-		}}
+		}); err != nil {
+			return err
+		}
 		one = append(one, openapi3.NewSchemaRef("#/components/schemas/"+name, nil))
 	}
-	c.schemas["ProgramEvent"] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+	if err := add("ProgramEvent", &openapi3.Schema{
 		Title: "x.<program>.<name>", Description: "A program's own event, from POST /api/v0/events: text, data, turn.",
 		Type: &openapi3.Types{"object"}, Required: []string{"kind", "vendor", "session"},
 		Properties: openapi3.Schemas{
 			"kind":   {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: customKind.String()}},
 			"vendor": {Value: &openapi3.Schema{Const: "program"}},
 		},
-	}}
+	}); err != nil {
+		return err
+	}
 	one = append(one, openapi3.NewSchemaRef("#/components/schemas/ProgramEvent", nil))
-	c.schemas["Event"] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+	return add("Event", &openapi3.Schema{
 		Description: "One step of an agent's work. Ignore kinds and fields you do not know. " +
 			"A built-in kind has two parts, such as turn.started; a program's has three and starts with x. " +
 			"A runner's reports on its attempts stay in the queue and never reach this API.",
 		AllOf: openapi3.SchemaRefs{openapi3.NewSchemaRef("#/components/schemas/EventFields", nil)},
 		OneOf: one,
-	}}
+	})
 }
 
 // describe builds the description as a document.
@@ -609,6 +622,10 @@ func describe(runner bool) (*openapi3.T, error) {
 				WithDescription("The ETag of your GET, as it came, or * to replace whatever is there.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
+		if rt.ifMatch != "" {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter("If-Match").
+				WithDescription(rt.ifMatch).WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
+		}
 		if rt.body != nil {
 			ref, err := c.ref(rt.body)
 			if err != nil {
@@ -645,6 +662,17 @@ func describe(runner bool) (*openapi3.T, error) {
 					Description: "The setting's version, quoted. Send it in If-Match to change the setting.",
 					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}}}}}
 			}
+			if rt.etag != "" && r.status == http.StatusOK {
+				resp.Value.Headers = openapi3.Headers{"ETag": &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
+					Description: rt.etag,
+					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}}}}}
+			}
+			if rt.versioned && r.status == http.StatusOK {
+				min := float64(0)
+				resp.Value.Headers[SettingsVersionHeader] = &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
+					Description: settingsVersionDoc,
+					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"integer"}, Format: "int64", Min: &min}}}}}
+			}
 			if op.Responses.Value(strconv.Itoa(r.status)) != nil {
 				return nil, fmt.Errorf("api: %s %s lists %d twice", rt.method, rt.path, r.status)
 			}
@@ -678,7 +706,9 @@ func describe(runner bool) (*openapi3.T, error) {
 		if err := c.checkConstraints(); err != nil {
 			return nil, err
 		}
-		c.kindSchemas()
+		if err := c.kindSchemas(); err != nil {
+			return nil, err
+		}
 	}
 	return doc, nil
 }

@@ -4,44 +4,57 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/staysup/agentbus/event"
 	"strings"
 	"testing"
 	"time"
 )
 
-// endedRecord stands in for the record's turn.ended events in queue tests,
-// which have no store: each ended turn job gets the next seq the first time it
-// is seen, as control writes turn.ended once per ended turn. last is the seq of
-// the newest, what an on made now starts reading after.
-func endedRecord(t *testing.T, q *Queue) (read RecordReader, last func() int64) {
+// endedRecord writes the control record that the queue-only runner fixtures
+// stand in for. Subscriptions and outbox entries use this same sequence. A
+// turn.started goes only to a job a runner took (its start number), so a
+// turn stopped while queued has its end and no start, as on control.
+func endedRecord(t *testing.T, q *Queue) (RecordReader, func() int64) {
 	t.Helper()
-	seqOf := map[string]int64{}
-	var order []string
 	scan := func() {
+		rows, err := q.db.Query(`SELECT session, turn FROM jobs WHERE kind = 'turn' AND start_seq IS NOT NULL ORDER BY start_seq`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		type started struct{ session, turn string }
+		var starts []started
+		for rows.Next() {
+			var s started
+			if err := rows.Scan(&s.session, &s.turn); err != nil {
+				t.Fatal(err)
+			}
+			starts = append(starts, s)
+		}
+		rows.Close()
+		for _, s := range starts {
+			if _, err := recordOf(q).AppendOnce(event.Event{ID: "started_" + s.turn, Kind: event.TurnStarted, Session: s.session, Turn: s.turn}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		ended, err := q.EndedTurns(nil, time.Now().Add(100*365*24*time.Hour), 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, j := range ended {
-			if _, ok := seqOf[j.Turn]; !ok {
-				order = append(order, j.Turn)
-				seqOf[j.Turn] = int64(len(order))
+			if _, err := recordOf(q).AppendOnce(turnEnded(t, q, j, "te_"+j.Turn)); err != nil {
+				t.Fatal(err)
 			}
 		}
 	}
-	read = func(kind string, after int64, limit int) ([]RecordEvent, error) {
-		if kind != "turn.ended" {
-			return nil, nil
-		}
+	return func(kind string, after int64, limit int) ([]RecordEvent, error) {
 		scan()
+		evs, err := recordOf(q).EventsOfKind(kind, after, limit)
 		var out []RecordEvent
-		for i := after; i < int64(len(order)) && len(out) < limit; i++ {
-			out = append(out, RecordEvent{ID: "te_" + order[i], Seq: i + 1, Turn: order[i]})
+		for _, e := range evs {
+			out = append(out, RecordEvent{ID: e.ID, Seq: e.Seq, Turn: e.Turn, Session: e.Session})
 		}
-		return out, nil
-	}
-	last = func() int64 { scan(); return int64(len(order)) }
-	return read, last
+		return out, err
+	}, func() int64 { scan(); return recordOf(q).Last() }
 }
 
 // runEnd takes jobs, starting and ending each finished, until it has ended

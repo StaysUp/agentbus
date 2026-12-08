@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/store"
@@ -32,7 +31,9 @@ func TestSnapshotThenStreamMissesNothingRepeatsNothing(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		want = append(want, fmt.Sprintf("%s/%d", snap.Store, emit(t, e.store, event.ToolRequested, "b")))
 	}
-	got := s.ids(len(want)+1, time.Second)
+	// One more after them: anything streamed twice comes before it.
+	last := fmt.Sprintf("%s/%d", snap.Store, emit(t, e.store, event.ToolRequested, "b"))
+	got := s.idsBefore(t, last)
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("stream ids\n got %v\nwant %v", got, want)
 	}
@@ -48,7 +49,9 @@ func TestStreamSessionFilterIncludesDrops(t *testing.T) {
 	all, _, _ := e.store.Append(event.Event{ID: "d3", Kind: event.EventsDropped, Dropped: 1, AllSessions: true})
 	id := e.store.ID()
 	want := fmt.Sprint([]string{fmt.Sprintf("%s/%d", id, a1), fmt.Sprintf("%s/%d", id, d.Seq), fmt.Sprintf("%s/%d", id, all.Seq)})
-	if got := fmt.Sprint(s.ids(4, 500*time.Millisecond)); got != want {
+	// One more of session a after them: anything of b streamed comes before it.
+	last := fmt.Sprintf("%s/%d", id, emit(t, e.store, event.ModelRequested, "a"))
+	if got := fmt.Sprint(s.idsBefore(t, last)); got != want {
 		t.Fatalf("got %s want %s", got, want)
 	}
 }
@@ -61,15 +64,14 @@ func TestStalledBodyIsCutOff(t *testing.T) {
 	}
 	defer c.Close()
 	fmt.Fprintf(c, "POST /api/v0/events HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", e.port, token)
-	start := time.Now()
-	c.SetReadDeadline(time.Now().Add(3 * time.Second))
+	// A body that is never cut off is never answered.
 	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 	if err != nil {
-		t.Fatalf("no answer to a stalled body within 3s: %v", err)
+		t.Fatalf("no answer to a stalled body: %v", err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != 400 || time.Since(start) > 2*time.Second {
-		t.Fatalf("status %d after %v", resp.StatusCode, time.Since(start))
+	if resp.StatusCode != 400 {
+		t.Fatalf("status %d", resp.StatusCode)
 	}
 	// Nothing was stored.
 	if recs, _ := e.store.After(0, store.Filter{}, 10); len(recs) != 0 {
@@ -78,11 +80,20 @@ func TestStalledBodyIsCutOff(t *testing.T) {
 }
 
 func TestStreamOutlivesBodyTimeout(t *testing.T) {
-	e := newEnv(t) // BodyTimeout is 300ms here
+	e := newEnv(t) // BodyTimeout is 300ms here, a ping every 50ms
 	s := openStream(t, e, "")
-	time.Sleep(600 * time.Millisecond)
+	// Seven pings: the server's own clock has passed the body timeout.
+	for pings := 0; pings < 7; {
+		l, ok := <-s.lines
+		if !ok {
+			t.Fatal("the stream ended at the body timeout")
+		}
+		if l == ": ping" {
+			pings++
+		}
+	}
 	seq := emit(t, e.store, event.ModelRequested, "a")
-	if got := s.ids(1, time.Second); len(got) != 1 || got[0] != fmt.Sprintf("%s/%d", e.store.ID(), seq) {
+	if got := s.ids(1); len(got) != 1 || got[0] != fmt.Sprintf("%s/%d", e.store.ID(), seq) {
 		t.Fatalf("stream after the body timeout: %v", got)
 	}
 }

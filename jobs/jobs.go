@@ -183,8 +183,16 @@ const (
 // retired. A runner of 10 reports no default, so its machine would run no
 // delegated turn, and one of 11 under a control of 10 would be refused for
 // keys that control does not know; each is refused, and control keeps the
-// refusal on its row.
-const ProtocolVersion = 11
+// refusal on its row. 12: a clis row may say login ineligible (the vendor
+// refuses the account logged in there), and carry the plan usage its status
+// command printed (plan), which control records as plan.usage of the
+// runner (recordPlans); each folder row names when a job last used the
+// folder (used) and whether it is missing (missing), and a folder unused
+// for 30 days is left out (folders.List). A runner of 11 says nothing of
+// these and would list every folder it ever held, and one of 12 under a
+// control of 11 would be refused for the keys it does not know; each is
+// refused, and control keeps the refusal on its row.
+const ProtocolVersion = 12
 
 // Config is what the server needs.
 type Config struct {
@@ -633,6 +641,16 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			return
 		}
 	}
+	// The plan readings go to the record before the report is stored: once
+	// a client can read the report (reported_at), the plan usage it carries
+	// is readable too (found in the 0.6.14 gate: a client that read the
+	// report read no plan usage). Only a report newer than the one held,
+	// which RunnerBeat then takes, is recorded: a stale one's older reading
+	// would read as the latest. Beats of one runner come one at a time
+	// (runner.beat), so the generation rn was read with still holds.
+	if b.Capabilities != nil && b.Generation > rn.Generation {
+		s.recordPlans(rn, b.Capabilities)
+	}
 	got, err := s.cfg.Queue.RunnerBeat(rn.ID, queue.Beat{Labels: b.Labels, Generation: b.Generation,
 		Report: b.Capabilities, Probed: b.Probed, ProbeEvery: s.cfg.ProbeEvery})
 	if err != nil {
@@ -643,6 +661,9 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 		writeJSON(w, http.StatusConflict, StaleReport{Error: "control holds a newer report of this runner: send the report again as a newer generation",
 			Generation: got.Runner.Generation})
 		return
+	}
+	if got.Changed {
+		s.reported(rn)
 	}
 	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Generation: got.Runner.Generation,
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
@@ -677,7 +698,7 @@ func (s *Server) settingsNow() (settings.RunnerSettings, error) {
 	}
 	return settings.RunnerSettings{Permissions: got.Policy, PermissionsVersion: got.PolicyVersion,
 		Instructions: got.Instructions, InstructionsVersion: got.InstructionsVersion, SettingsVersion: got.Revision,
-		Budget: settings.BudgetOf(st)()}, nil
+		Budget: got.HistoryBudget}, nil
 }
 
 // turnRules are the settings attempt a of runnerID's turn runs under, taken
@@ -829,6 +850,18 @@ func (s *Server) enrolled(rn queue.Runner) {
 		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.ID}); err != nil && s.Logf != nil {
 			s.Logf("store.error what=%s", event.RunnerEnrolled)
 		}
+	}
+}
+
+// reported records that a runner's report changed what a client reads of
+// its CLIs (queue.BeatAnswer.Changed): runner.reported, which a client
+// follows on the events stream to read the report again now.
+func (s *Server) reported(rn queue.Runner) {
+	if s.cfg.Record == nil {
+		return
+	}
+	if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerReported, Time: time.Now().UTC(), Runner: rn.ID}); err != nil && s.Logf != nil {
+		s.Logf("store.error what=%s", event.RunnerReported)
 	}
 }
 
@@ -1034,7 +1067,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 			if s.cfg.Agents != nil {
 				st.AgentNames = map[string]string{}
 				for _, ag := range s.cfg.Agents.List() {
-					st.AgentNames[ag.ID] = ag.Name
+					st.AgentNames[string(ag.ID)] = ag.Name
 				}
 			}
 		}

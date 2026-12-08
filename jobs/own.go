@@ -53,17 +53,31 @@ func (s *Server) ownLogin(j queue.Job) bool {
 
 // loginWhy is why rn cannot run j, a turn on its tool's own login, now:
 // rn's row for the tool says, by control's clock, that it is not logged in
-// there (queue.Runner.ReadCLI). "" otherwise, unknown included.
+// there, or that its vendor refuses that login (queue.Runner.ReadCLI). ""
+// otherwise, unknown included.
 func (s *Server) loginWhy(rn queue.Runner, j queue.Job) string {
 	sp, why := s.agentOf(j)
 	if why != "" {
 		return ""
 	}
 	h, ok := harness.Get(sp.Harness)
-	if !ok || rn.ReadCLI(sp.Harness, time.Now()).Login != harness.LoginNo {
+	if !ok {
 		return ""
 	}
-	return NotLoggedIn(h.Info(), rn.Name)
+	switch rn.ReadCLI(sp.Harness, time.Now()).Login {
+	case harness.LoginNo:
+		return NotLoggedIn(h.Info(), rn.Name)
+	case harness.LoginIneligible:
+		return NotEligible(h.Info(), rn.Name)
+	}
+	return ""
+}
+
+// NotEligible is the sentence a plan turn ends with when its machine's row
+// says the tool's vendor refuses the account logged in there: it names the
+// tool and the machine.
+func NotEligible(info harness.Info, machine string) string {
+	return info.Label + " is logged in on " + machine + " with an account it says is not eligible. Log in there with another account, or give this agent a key."
 }
 
 // NotLoggedIn is the sentence a plan turn ends with when its machine's row

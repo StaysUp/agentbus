@@ -99,11 +99,7 @@ func TestRelayedCallStreamsAndIsRecorded(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, first)
 		w.(http.Flusher).Flush()
-		select {
-		case <-gotFirst:
-		case <-time.After(5 * time.Second):
-			t.Error("the first piece did not reach the runner before the reply ended")
-		}
+		<-gotFirst // a relay that held the first piece back waits here
 		io.WriteString(w, rest)
 	}))
 	defer upstream.Close()
@@ -204,10 +200,7 @@ func TestRelayedCutReplyIsIncomplete(t *testing.T) {
 			"event: content_block_delta\n"+
 			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me "}}`+"\n\n")
 		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
+		<-r.Context().Done() // the relay lets go once the runner has gone
 	}))
 	defer upstream.Close()
 	srv, g, mem, _ := relayFor(t, upstream.URL, nil)

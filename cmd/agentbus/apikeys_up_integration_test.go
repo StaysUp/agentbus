@@ -87,7 +87,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+			t.Setenv("ABTEST_FAKE_AGENT", "1")
 			t.Setenv("CODEX_HOME", t.TempDir())
 			t.Setenv("ANTHROPIC_BASE_URL", "")
 			t.Setenv("OPENAI_BASE_URL", "")
@@ -95,7 +95,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 				chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{tc.harness: mustURL(vendor.URL)}, logf: t.Logf,
 				lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
-				heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+				heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -110,9 +110,9 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 				t.Fatalf("agent: %d %v", code, ag)
 			}
 			report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
-			t.Setenv("AGENTBUS_FAKE_OUT", report)
-			t.Setenv("AGENTBUS_FAKE_WAIT", release)
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_OUT", report)
+			t.Setenv("ABTEST_FAKE_WAIT", release)
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
 			code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 			if code != http.StatusAccepted {
 				t.Fatalf("turn: %d %s", code, raw)
@@ -243,7 +243,7 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 					t.Fatalf("the record holds the key: %s", r.Data)
 				}
 			}
-			time.Sleep(100 * time.Millisecond) // the log's last lines
+			svc.stop() // the log's last lines are written once it has stopped
 			filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 				if err != nil || d.IsDir() || strings.HasSuffix(p, tc.key+".key.json") {
 					return nil

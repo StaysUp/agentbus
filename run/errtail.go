@@ -58,6 +58,17 @@ func errorReason(b []byte, cut bool, code int, hide ...string) string {
 	return event.ExitError(code)
 }
 
+// resultReason is the error a harness wrote on its stdout's error end
+// (harness.Info.ErrorEnd), for run.ended's error: cleaned as errorLines
+// cleans a stderr line, and cut to one line of at most event.ErrorLineMax
+// bytes, as event.ErrorLine picks it. "" when it wrote none.
+func resultReason(text string, hide ...string) string {
+	if text == "" {
+		return ""
+	}
+	return event.ErrorLine(strings.Join(errorLines([]byte(text), false, hide...), "\n"))
+}
+
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with
 // no control characters but tabs, with each of hide and anything shaped
 // like a secret replaced. cut says b lost its start (the buffer kept only

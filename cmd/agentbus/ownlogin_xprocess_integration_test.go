@@ -64,12 +64,12 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 	// and a status command that says logged in and names an account), and
 	// the vendor its own-login calls go to.
 	x.setAgentEnv("AGENTBUS_TEST_UPSTREAM="+vendor.URL, "CLAUDE_CODE_OAUTH_TOKEN="+ownToken,
-		"AGENTBUS_FAKE_AUTH_EXIT=0", `AGENTBUS_FAKE_BODIES={"*":[`+strconv.Quote(quotaBody)+`,`+strconv.Quote(reqBody)+`]}`)
+		"ABTEST_FAKE_AUTH_EXIT=0", `ABTEST_FAKE_BODIES={"*":[`+strconv.Quote(quotaBody)+`,`+strconv.Quote(reqBody)+`]}`)
 	x.addRunner("r", folder)
 	fs := x.folders()
 	// A plan reading is keyed by the account the runner's latest probe read:
 	// the first probe must be in before the turn.
-	waitForN(t, "the runner's first probe", 20*time.Second, func() bool {
+	waitFor(t, "the runner's first probe", func() bool {
 		r, ok := x.runnerNamed("r")
 		login, _ := r.login("claude")
 		return ok && login == "yes"
@@ -82,7 +82,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 			t.Fatalf("start %v: %d %+v", body, code, st)
 		}
 		var state, why string
-		waitForN(t, "the turn ends", 60*time.Second, func() bool {
+		waitFor(t, "the turn ends", func() bool {
 			state, why = x.turnOf(st.Turn)
 			return state != "running" && state != "queued" && state != ""
 		})
@@ -134,7 +134,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 		var raw string
 		// The runner's forward and the turn's end race the read: wait for
 		// both calls' replies in control's record.
-		waitForN(t, "the calls in control's record", 20*time.Second, func() bool {
+		waitFor(t, "the calls in control's record", func() bool {
 			evs, raw = events(c.session)
 			n := 0
 			for _, e := range evs {
@@ -226,7 +226,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	}
 	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{"claude": mustURL(vendor.URL)},
-		logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+		logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,13 +237,13 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	log := filepath.Join(t.TempDir(), "walls.jsonl")
 	report := filepath.Join(t.TempDir(), "report.json")
 	machine, runnerData := spawnWallRunner(t, x, "walled", folder, true, log, "AGENTBUS_TEST_UPSTREAM="+vendor.URL,
-		"AGENTBUS_FAKE_CALL=1", `AGENTBUS_FAKE_BODY={"model":"claude-haiku-5-5","messages":[{"role":"user","content":"hi"}]}`,
-		"AGENTBUS_FAKE_OUT="+report, "CLAUDE_CONFIG_DIR=")
+		"ABTEST_FAKE_CALL=1", `ABTEST_FAKE_BODY={"model":"claude-haiku-5-5","messages":[{"role":"user","content":"hi"}]}`,
+		"ABTEST_FAKE_OUT="+report, "CLAUDE_CONFIG_DIR=")
 	if d, err := filepath.EvalSymlinks(runnerData); err == nil {
 		runnerData = d
 	}
 	waitWallReport(t, x, "walled")
-	waitForN(t, "the runner's report says claude is logged in", 30*time.Second, func() bool {
+	waitFor(t, "the runner's report says claude is logged in", func() bool {
 		r, ok := x.runnerNamed("walled")
 		login, _ := r.login("claude")
 		return ok && login == "yes"

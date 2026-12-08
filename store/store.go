@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 
 	_ "modernc.org/sqlite"
 )
@@ -110,6 +111,10 @@ type Store struct {
 	last   int64
 	subs   map[chan struct{}]struct{}
 	closed bool
+
+	// onStored, when set, is told of each event stored, after the commit
+	// that stored it and with no lock held (OnStored).
+	onStored func(event.Event)
 
 	// folds are the session list's kept folds of the record (snapshotfold.go).
 	folds folds
@@ -309,8 +314,30 @@ var ErrClosed = errors.New("store: closed")
 // a retry.
 func (s *Store) Append(e event.Event) (out event.Event, stored bool, err error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.appendLocked(e)
+	out, stored, err = s.appendLocked(e)
+	s.mu.Unlock()
+	if stored {
+		s.told(out)
+	}
+	return out, stored, err
+}
+
+// OnStored sets f to be told of each event the store stores, after the
+// commit that stored it, with the store's lock released: f may write to
+// another store, never wait on this one's lock. Control signals its queue to
+// read its approvals so (jobs.ApprovalsTo); the queue reads them from the
+// record itself, so a signal lost to a stop loses nothing. Set it before the
+// store is used.
+func (s *Store) OnStored(f func(event.Event)) { s.onStored = f }
+
+// told tells onStored of evs.
+func (s *Store) told(evs ...event.Event) {
+	if s.onStored == nil {
+		return
+	}
+	for _, e := range evs {
+		s.onStored(e)
+	}
 }
 
 // runEndedOfHoldSQL counts a hold's run.ended: a search of
@@ -331,17 +358,25 @@ func (s *Store) AppendOnce(e event.Event) (stored bool, err error) {
 	if e.ID == "" {
 		return false, errors.New("store: an event sent on needs its id")
 	}
+	out, stored, err := s.appendOnceLocked(e)
+	if stored {
+		s.told(out)
+	}
+	return stored, err
+}
+
+// appendOnceLocked is AppendOnce's check and write, under the lock.
+func (s *Store) appendOnceLocked(e event.Event) (out event.Event, stored bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var n int
 	if err := s.w.QueryRow(countByIDSQL, e.Session, e.Turn, e.ID).Scan(&n); err != nil {
-		return false, fmt.Errorf("store: read %s: %w", e.Kind, err)
+		return e, false, fmt.Errorf("store: read %s: %w", e.Kind, err)
 	}
 	if n > 0 {
-		return false, nil
+		return e, false, nil
 	}
-	_, stored, err = s.appendLocked(e)
-	return stored, err
+	return s.appendLocked(e)
 }
 
 // AppendFirst is Append of an event a turn holds once, such as tools.listed:
@@ -429,22 +464,38 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 // stored unless an event of its id is, and none at all when one names a call
 // another turn claimed (ErrCallOfAnotherTurn). A runner's batch goes so.
 func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
+	stored, out, err := s.appendOnceAll(evs)
+	if err == nil {
+		// The events as stored (seq, owner, cleaned), after the commit.
+		for i, e := range out {
+			if stored[i] {
+				s.told(e)
+			}
+		}
+	}
+	return stored, err
+}
+
+// appendOnceAll is AppendOnceAll under the lock; out holds each event as
+// stored.
+func (s *Store) appendOnceAll(evs []event.Event) (stored []bool, out []event.Event, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
-		return nil, ErrClosed
+		return nil, nil, ErrClosed
 	}
 	tx, err := s.w.Begin()
 	if err != nil {
-		return nil, fmt.Errorf("store: write events: %w", err)
+		return nil, nil, fmt.Errorf("store: write events: %w", err)
 	}
 	last := s.last
-	fail := func(err error) ([]bool, error) {
+	fail := func(err error) ([]bool, []event.Event, error) {
 		_ = tx.Rollback()
 		s.last = last
-		return nil, err
+		return nil, nil, err
 	}
 	stored = make([]bool, len(evs))
+	out = make([]event.Event, len(evs))
 	for i, e := range evs {
 		if e.ID == "" {
 			return fail(errors.New("store: an event sent on needs its id"))
@@ -456,7 +507,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 		if n > 0 {
 			continue
 		}
-		if _, stored[i], err = s.appendIn(tx, e); err != nil {
+		if out[i], stored[i], err = s.appendIn(tx, e); err != nil {
 			return fail(err)
 		}
 	}
@@ -466,7 +517,7 @@ func (s *Store) AppendOnceAll(evs []event.Event) (stored []bool, err error) {
 	if slices.Contains(stored, true) {
 		s.notify()
 	}
-	return stored, nil
+	return stored, out, nil
 }
 
 // ErrCallOfAnotherTurn: an event names a model call another turn's events
@@ -522,6 +573,9 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	// sent on from another store (a runner's) gets this record's owner: the
 	// owner is control's fact, never a sender's claim.
 	e.Owner = s.owner
+	if err := s.identify(x, &e); err != nil {
+		return e, false, fmt.Errorf("store: identify %s: %w", e.Kind, err)
+	}
 	// Every event reaches the record through here, so no credential does
 	// (event.Event.Clean). The event handed back is the one stored.
 	e, err = e.Clean()
@@ -610,7 +664,10 @@ type Filter struct {
 	Session string
 	Only    bool
 	// Turn, when set, keeps that turn's events only, and no events.dropped:
-	// a drop names sessions, never turns. It takes the place of Session and
+	// a drop names sessions, never turns. Nor a session.status_changed: it
+	// is control's record of the session, tied to the turn only to say which
+	// request it is of, so a runner that shares control's store never sends
+	// it on as its turn's (jobs.RunnerKinds refuses it). It takes the place of Session and
 	// Only, except that TurnSession, when set, keeps only that session's
 	// events of the turn: the same turn id can be in two sessions.
 	Turn        string
@@ -674,16 +731,16 @@ func (s *Store) Page(after int64, f Filter, limit, maxBytes int) (recs []Record,
 		// events, and the session's events of no turn, whose run is read
 		// only there. Neither reads the rest of the session.
 		rows, err = s.r.Query(`SELECT seq, kind, data FROM (
-				SELECT seq, kind, data FROM events WHERE session = ? AND turn = ? AND seq > ?
+				SELECT seq, kind, data FROM events WHERE session = ? AND turn = ? AND seq > ? AND kind <> 'session.status_changed'
 				UNION ALL
 				SELECT seq, kind, data FROM events WHERE session = ? AND turn = '' AND seq > ? AND json_extract(data, '$.run') = ?
 			) ORDER BY seq LIMIT ?`,
 			f.TurnSession, f.Turn, after, f.TurnSession, after, f.Turn, limit+1)
 	} else if f.Turn != "" && f.TurnSession != "" {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND session = ? AND seq > ? ORDER BY seq LIMIT ?`,
+		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND session = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
 			f.Turn, f.TurnSession, after, limit+1)
 	} else if f.Turn != "" {
-		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND seq > ? ORDER BY seq LIMIT ?`,
+		rows, err = s.r.Query(`SELECT seq, kind, data FROM events WHERE turn = ? AND seq > ? AND kind <> 'session.status_changed' ORDER BY seq LIMIT ?`,
 			f.Turn, after, limit+1)
 	} else if f.Only && len(f.Kinds) > 0 {
 		args := []any{f.Session}
@@ -753,7 +810,8 @@ type Continuation struct {
 	// AgentID, Access and KeyEnv come from the same event as Harness: the
 	// saved agent, how it reaches its model, and the name of its key's
 	// variable. Empty for a session started by harness name alone.
-	AgentID, Access, KeyEnv string
+	AgentID        ids.AgentID
+	Access, KeyEnv string
 	// Model is the model the same event's run was started with: "" for the
 	// harness's default. A next turn that names no agent and no model keeps
 	// it.
@@ -826,7 +884,7 @@ func (s *Store) Continuation(id string) (Continuation, error) {
 		return c, fmt.Errorf("store: read session: %w", err)
 	}
 	c.Harness, c.Folder, c.FolderRef, c.ResumeID = agent.String, folder.String, folderRef.String, resume.String
-	c.AgentID, c.Access, c.KeyEnv, c.Model = agentID.String, access.String, keyEnv.String, model.String
+	c.AgentID, c.Access, c.KeyEnv, c.Model = ids.AgentID(agentID.String), access.String, keyEnv.String, model.String
 	holds, err := s.OpenHolds(s.Last())
 	if err != nil {
 		return c, err

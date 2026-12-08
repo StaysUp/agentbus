@@ -290,6 +290,8 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			continue
 		}
 		e.Seq, e.Folder = 0, ""
+		// Identity comes from control's job even before a start arrives.
+		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {
 			e.Folder = folder
 		}
