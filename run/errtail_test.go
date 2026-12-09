@@ -243,6 +243,9 @@ func TestErrorTailHidesSecretsInColour(t *testing.T) {
 		"\x1b[31mERRO\x1b[0m auth failed \x1b[36mtoken\x1b[0m=FAKEfake0123456789abc":               "ERRO auth failed token=[hidden]",
 		"error: bad credentials \x1b[1mghp_FAKEfake0123456789FAKEfake0123\x1b[0m":                  "error: bad credentials [hidden]",
 		"\x1b[1;31mrefused\x1b[m key \x1b[38;5;208msk-ant-api03-FAKEfake0123456789FAKEfake\x1b[0m": "refused key [hidden]",
+		// A sequence that does not end in a letter left a word boundary
+		// before; it still does.
+		"bad\x1b[1~ghp_FAKEfake0123456789FAKEfake0123": "bad [hidden]",
 	} {
 		if got := errorTail([]byte(in+"\n"), false); got != want {
 			t.Errorf("errorTail(%q) = %q, want %q", in, got, want)

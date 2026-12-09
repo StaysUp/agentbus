@@ -92,8 +92,14 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 	s := strings.ToValidUTF8(string(b), "�")
 	// Whole sequences, not only their ESC: the "[0m" left behind would sit
 	// against a key's start or between a name and its "=", and keep its
-	// shape from being seen.
-	s = colourCode.ReplaceAllString(s, "")
+	// shape from being seen. One that ends in a byte no word holds (the "~"
+	// of "\x1b[1~") becomes a space, so the word boundary it made stays.
+	s = colourCode.ReplaceAllStringFunc(s, func(c string) string {
+		if f := c[len(c)-1]; f == '_' || unicode.IsLetter(rune(f)) {
+			return ""
+		}
+		return " "
+	})
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
 			return r
