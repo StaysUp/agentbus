@@ -803,6 +803,12 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 		// be as at from, so it refuses the apply as changed.
 		if there && fa != nil && fa.Hash == "" && asBase(rt, name, *fa, csTo.BaseTaken) {
 			o := &op{rel: st.Path, to: fb, removeOnly: fb == nil, step: st, there: there, seen: seen}
+			var oldTarget string
+			if mode == dryRun && fa.Mode&fs.ModeSymlink != 0 {
+				if target, err := rt.Readlink(name); err == nil && len(target) <= maxLinkTarget && asBase(rt, name, *fa, csTo.BaseTaken) {
+					oldTarget = target
+				}
+			}
 			// One touched since the check began may be written again with its
 			// stat as it is, so it is read now: the look again has no other
 			// record of what it held. A dry run or a check stops before the
@@ -823,15 +829,15 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 				o.chmod = same
 			}
 			ops = append(ops, o)
-			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: true, mode: fa.Mode, same: same})
+			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: true, mode: fa.Mode, oldTarget: oldTarget, same: same})
 			continue
 		}
-		var cur string
+		var cur, oldTarget string
 		var mode fs.FileMode
 		var exists bool
 		if there {
 			var err error
-			if cur, mode, exists, err = hashIn(rt, name); err != nil {
+			if cur, mode, exists, oldTarget, err = hashInTarget(rt, name); err != nil {
 				why = WhyNotFile
 			}
 		}
@@ -873,7 +879,7 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			o.step, o.there, o.seen, o.hash = st, there, seen, cur
 		}
 		if len(ops) > nops || len(conflict.Files) > nconf {
-			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: exists || why == WhyNotFile, mode: mode, unread: why == WhyNotFile,
+			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: exists || why == WhyNotFile, mode: mode, oldTarget: oldTarget, unread: why == WhyNotFile,
 				same: why == "" && contentIs(fb)})
 		}
 	}
@@ -1128,15 +1134,18 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 	return out, none, nil
 }
 
+const maxLinkTarget = 64 << 10
+
 // shownFile is one file of a dry run: the state the apply would leave it in
 // (to; nil: removed), and the folder's file there now.
 type shownFile struct {
-	rel    string
-	to     *workspace.File
-	exists bool        // the folder holds something at rel
-	mode   fs.FileMode // what it holds, when it was read
-	unread bool        // it could not be read: a folder, or unreadable
-	same   bool        // it holds to's bytes already: only the mode changes
+	rel       string
+	to        *workspace.File
+	exists    bool        // the folder holds something at rel
+	mode      fs.FileMode // what it holds, when it was read
+	oldTarget string      // symlink target read during the check, if any
+	unread    bool        // it could not be read: a folder, or unreadable
+	same      bool        // it holds to's bytes already: only the mode changes
 }
 
 // preview is a dry run's answer: each shown file's change against the
@@ -1150,7 +1159,6 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 	small := func(f *workspace.File) bool {
 		return f != nil && f.Mode&fs.ModeSymlink == 0 && f.Size <= workspace.MaxFileDiff
 	}
-	const maxLinkTarget = 64 << 10
 	linkBlob := func(f *workspace.File) bool {
 		return f != nil && f.Mode&fs.ModeSymlink != 0 && f.Size <= maxLinkTarget
 	}
@@ -1205,8 +1213,8 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 			switch {
 			case oldLink:
 				pf.OldKind = "link"
-				if target, err := rt.Readlink(filepath.FromSlash(f.rel)); err == nil && len(target) <= maxLinkTarget {
-					pf.OldLinkTarget = target
+				if len(f.oldTarget) <= maxLinkTarget {
+					pf.OldLinkTarget = f.oldTarget
 				}
 			case f.exists && !f.unread && f.mode.IsRegular():
 				pf.OldKind = "file"
@@ -1544,34 +1552,41 @@ func asBase(rt *os.Root, name string, f workspace.File, taken int64) bool {
 // hashIn hashes the file name of rt as workspace.Walk does. A missing file
 // is not an error: exists is false.
 func hashIn(rt *os.Root, name string) (hash string, mode fs.FileMode, exists bool, err error) {
+	hash, mode, exists, _, err = hashInTarget(rt, name)
+	return hash, mode, exists, err
+}
+
+// hashInTarget is hashIn, also returning the raw symlink target read for a
+// symbolic link so preview reports the same target that the check hashed.
+func hashInTarget(rt *os.Root, name string) (hash string, mode fs.FileMode, exists bool, target string, err error) {
 	fi, err := rt.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", 0, false, nil
+		return "", 0, false, "", nil
 	}
 	if err != nil {
-		return "", 0, false, err
+		return "", 0, false, "", err
 	}
 	switch {
 	case fi.Mode()&fs.ModeSymlink != 0:
 		target, err := rt.Readlink(name)
 		if err != nil {
-			return "", 0, false, err
+			return "", 0, false, "", err
 		}
 		sum := sha256.Sum256(workspace.LinkContent(target))
-		return hex.EncodeToString(sum[:]), fi.Mode(), true, nil
+		return hex.EncodeToString(sum[:]), fi.Mode(), true, target, nil
 	case fi.Mode().IsRegular():
 		f, err := rt.Open(name)
 		if err != nil {
-			return "", 0, false, err
+			return "", 0, false, "", err
 		}
 		defer f.Close()
 		h := sha256.New()
 		if _, err := io.Copy(h, f); err != nil {
-			return "", 0, false, err
+			return "", 0, false, "", err
 		}
-		return hex.EncodeToString(h.Sum(nil)), fi.Mode(), true, nil
+		return hex.EncodeToString(h.Sum(nil)), fi.Mode(), true, "", nil
 	}
-	return "", 0, false, errors.New("not a file")
+	return "", 0, false, "", errors.New("not a file")
 }
 
 // Jobs is the connector as the machine's runner calls it (runner.FolderSide):

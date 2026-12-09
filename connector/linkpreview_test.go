@@ -142,3 +142,70 @@ func TestPreviewContinuesWhenRemoteLinkBlobMissing(t *testing.T) {
 		t.Fatalf("added link = %+v, want kind=link and blank target", p.Files[1])
 	}
 }
+
+// A concurrent symlink replacement between the conflict check and preview
+// rendering must not pair the checked conflict/diff state with the new link's
+// target.
+func TestPreviewKeepsCheckedLinkTargetOnConcurrentEdit(t *testing.T) {
+	linkPath := func(folder, name string) string { return filepath.Join(folder, name) }
+	for _, tc := range []struct {
+		name         string
+		baseTarget   string
+		wantConflict string
+	}{
+		{name: "conflict pairs with checked target", baseTarget: "expected-target", wantConflict: WhyChanged},
+		{name: "clean check pairs with checked target", baseTarget: "checked-target"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			folder := t.TempDir()
+			if err := os.Symlink("checked-target", linkPath(folder, "l")); err != nil {
+				t.Fatal(err)
+			}
+			c, ref := newConnector(t, folder)
+			remote, err := blobs.Open(filepath.Join(t.TempDir(), "remote"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			newContent := workspace.LinkContent("next-target")
+			nowHash, err := remote.PutBytes(newContent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cs := workspace.Changeset{Space: "job_1", Checkpoint: "t1", Files: []workspace.FileChange{
+				{Path: "l", Base: linkOf(tc.baseTarget), Now: linkOf("next-target")},
+			}}
+			cb, err := json.Marshal(cs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, err := remote.PutBytes(cb)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.Remote = &slowRemote{
+				Store: remote,
+				on:    nowHash,
+				hook: func() {
+					_ = os.Remove(linkPath(folder, "l"))
+					if err := os.Symlink("concurrent-target", linkPath(folder, "l")); err != nil {
+						t.Errorf("concurrent symlink replace: %v", err)
+					}
+				},
+			}
+			p, err := c.Preview(context.Background(), ref, "", h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantConflict != "" {
+				if len(p.Conflicts) != 1 || p.Conflicts[0].Path != "l" || p.Conflicts[0].Why != tc.wantConflict {
+					t.Fatalf("conflicts = %+v, want [{Path:l Why:%s}]", p.Conflicts, tc.wantConflict)
+				}
+			} else if len(p.Conflicts) != 0 {
+				t.Fatalf("unexpected conflicts: %+v", p.Conflicts)
+			}
+			if len(p.Files) != 1 || p.Files[0].OldKind != "link" || p.Files[0].OldLinkTarget != "checked-target" {
+				t.Fatalf("preview files = %+v, want OldKind=link OldLinkTarget=checked-target", p.Files)
+			}
+		})
+	}
+}
