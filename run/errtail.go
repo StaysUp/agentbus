@@ -8,6 +8,7 @@ package run
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -69,6 +70,12 @@ func resultReason(text string, hide ...string) string {
 	return event.ErrorLine(strings.Join(errorLines([]byte(text), false, hide...), "\n"))
 }
 
+// colourCode is a terminal control sequence (ECMA-48 CSI), such as the
+// "\x1b[31m" a coloured line starts with. A harness writes them to its
+// stderr even when it is not a terminal, as Claude Code colours its
+// "Error: ..." line.
+var colourCode = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
+
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with
 // no control characters but tabs, with each of hide and anything shaped
 // like a secret replaced. cut says b lost its start (the buffer kept only
@@ -83,6 +90,10 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		b = b[i+1:]
 	}
 	s := strings.ToValidUTF8(string(b), "�")
+	// Whole sequences, not only their ESC: the "[0m" left behind would sit
+	// against a key's start or between a name and its "=", and keep its
+	// shape from being seen.
+	s = colourCode.ReplaceAllString(s, "")
 	s = strings.Map(func(r rune) rune {
 		if r == '\n' || r == '\t' {
 			return r
