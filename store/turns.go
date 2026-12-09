@@ -48,11 +48,11 @@ type Turn struct {
 	AgentID ids.AgentID `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Since 0.6.14 every turn of a session on an agent names the session's agent; turns of an older session may name different agents. Absent for a turn started by harness name alone, or no run started."`
 	Folder  string      `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
 	// Model and ModelCalls are facts a list carries about a turn's calls. The
-	// last call is the turn's model.requested with the highest seq; its reply
+	// last call is the main thread's last model.requested (mainCall); its reply
 	// is the model.responded of the same exchange. The whole prompt and reply
 	// are not in the list: GET /api/v0/turns/{id} serves them, read from the
 	// record at request time (api.Turn's prompt and reply).
-	Model      string `json:"model" doc:"The model the agent's last model call in the turn asked for: its model.requested's model. A call with another client, such as a hook's, is not the agent's. Empty when the turn has no calls."`
+	Model      string `json:"model" doc:"The model the last model call of the turn's main thread asked for: its model.requested's model. A call by a hook, a plugin or a sub-agent is not the main thread's; when the main thread cannot be told apart (codex), the turn's last call. Empty when the turn has no calls."`
 	ModelCalls int    `json:"model_calls" doc:"How many model calls the turn made: its model.requested events."`
 	// StartedSeq orders turns and pages them.
 	StartedSeq int64      `json:"started_seq" doc:"The seq of the turn's turn.started. Send it as before for older turns."`
@@ -141,7 +141,8 @@ func turnsSQL(where string) string {
 			SELECT e.seq, e.session, e.turn,
 				(SELECT COUNT(*) FROM events c WHERE c.session = e.session AND c.turn = e.turn
 					AND c.kind = 'model.requested' AND c.seq <= ?) AS calls,
-				` + agentCall(" AND c.seq <= ?") + ` AS last_call
+				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
+					AND c.kind = 'model.requested' AND c.seq <= ?) AS last_call
 			FROM events e WHERE ` + where + ` ORDER BY e.seq DESC LIMIT ?
 		), u AS (
 			SELECT t.seq, t.calls, t.last_call,
@@ -253,8 +254,9 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	// (api.Turn, store.TurnText). The reply is still paired here for its model
 	// and for the refusal status and error the list shows.
 	//
-	// The turn's last model call is its agent's model.requested with the
-	// highest seq (agentCall).
+	// The turn's last model call is its model.requested with the highest seq;
+	// a turn whose last call is not its main thread's is fixed after the page
+	// is read (mainCall).
 	// Its reply is the model.responded with the same exchange, the first if
 	// there are several; a request with no exchange takes the first reply after
 	// it that has none either. That is how the cockpit pairs a turn's calls.
@@ -320,6 +322,31 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	rows.Close()
 	if len(list.Turns) == 0 {
 		return list, nil
+	}
+	// A turn whose last call is not its main thread's (a hook's after the
+	// agent's answer, a sub-agent's) takes its model and refusal from the main
+	// thread's last call (mainCall).
+	for i := range list.Turns {
+		t := &list.Turns[i]
+		if t.ModelCalls < 2 {
+			continue
+		}
+		q, ok, err := s.mainCall(t.Session, t.ID, hi)
+		if err != nil {
+			return list, err
+		}
+		if !ok {
+			continue
+		}
+		var status int64
+		var replyErr string
+		if t.Model, status, replyErr, _, err = s.callReply(q, hi); err != nil {
+			return list, err
+		}
+		delete(refused, key{t.Session, t.ID})
+		if status != 0 && status != 200 {
+			refused[key{t.Session, t.ID}] = replyErr
+		}
 	}
 
 	all, named, err := s.drops(hi)

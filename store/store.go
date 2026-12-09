@@ -811,22 +811,6 @@ type Continuation struct {
 // a turn's folder is its session's.
 const withModel = `COALESCE(json_extract(data, '$.continuity'), '') <> 'none'`
 
-// agentCall is the seq of the turn.started e's last model call made by its
-// agent: the last of the turn's calls with the client of its first call.
-// Every call made with a turn's token is the turn's, so a hook or a plugin
-// that calls the model after the agent's answer (a Stop hook through
-// urllib) is one of them; it has a client of its own, so its call is never
-// the turn's reply or model (#104). upTo bounds the seq (" AND c.seq <= ?")
-// or is empty. Read newest first through events_turn_kind, so the agent's
-// call is usually the first row read.
-func agentCall(upTo string) string {
-	return `(SELECT c.seq FROM events c WHERE c.session = e.session AND c.turn = e.turn
-		AND c.kind = 'model.requested'` + upTo + ` AND c.client = (SELECT f.client FROM events f
-			WHERE f.session = e.session AND f.turn = e.turn AND f.kind = 'model.requested'
-			ORDER BY f.seq LIMIT 1)
-		ORDER BY c.seq DESC LIMIT 1)`
-}
-
 // Continuation reads what the session's next turn needs, as of now.
 func (s *Store) Continuation(id string) (Continuation, error) {
 	var c Continuation

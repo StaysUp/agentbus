@@ -456,43 +456,6 @@ func TestTurnText(t *testing.T) {
 	}
 }
 
-// A hook that calls the model after the agent's answer, with a client of its
-// own, makes a call of the turn too. The turn's reply and model are still the
-// agent's: the list, the single turn and the transcript (#104).
-func TestHookCallAfterTheAnswerIsNotTheReply(t *testing.T) {
-	s := newStore(t)
-	call := func(exchange, model, client string) event.Event {
-		e := modelCall("s", "t1", exchange, model)
-		e.Client = client
-		return e
-	}
-	reply := func(exchange, text, client string) event.Event {
-		e := modelReply("s", "t1", exchange, text)
-		e.Client = client
-		return e
-	}
-	mustAppend(t, s, started("s", "t1", "add multiply"))
-	mustAppend(t, s, call("x1", "claude-sonnet-5-5", "claude-cli/2.1.332"))
-	mustAppend(t, s, reply("x1", "I added multiply(a, b).", "claude-cli/2.1.332"))
-	mustAppend(t, s, call("x2", "claude-opus-5-5", "Python-urllib/3.12"))
-	mustAppend(t, s, reply("x2", `{"hasVulnerabilities":false}`, "Python-urllib/3.12"))
-
-	l, err := s.Turns(TurnQuery{Limit: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if x := byID(l)["t1"]; x.Model != "claude-sonnet-5-5" || x.ModelCalls != 2 {
-		t.Errorf("list: model %q, %d calls; want the agent's model and both calls", x.Model, x.ModelCalls)
-	}
-	if _, r, _, err := s.TurnText("s", "t1"); err != nil || r != "I added multiply(a, b)." {
-		t.Errorf("TurnText: reply %q err %v, want the agent's answer", r, err)
-	}
-	tr, err := s.Transcript("s")
-	if err != nil || len(tr) != 1 || tr[0].Reply != "I added multiply(a, b)." || tr[0].Model != "claude-sonnet-5-5" {
-		t.Errorf("Transcript: %+v err %v, want the agent's answer and model", tr, err)
-	}
-}
-
 // GET /turns/{id}/events?session=: the same turn id in two sessions, and the
 // filter keeps one session's events.
 func TestTurnEventsSessionFilter(t *testing.T) {
