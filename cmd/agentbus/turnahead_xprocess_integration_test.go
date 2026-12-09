@@ -37,6 +37,7 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 	type view struct {
 		ID      string `json:"id"`
 		State   string `json:"state"`
+		Error   string `json:"error"`
 		Ahead   int    `json:"ahead"`
 		Session string `json:"session"`
 	}
@@ -128,7 +129,11 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 		t.Fatalf("independent: %d %+v", code, independent)
 	}
 	waitFor(t, "independent workspace starts while the first finish is held", func() bool {
-		return read(independent.Turn).State == "running"
+		got := read(independent.Turn)
+		if got.State == "failed" || got.State == "stopped" {
+			t.Fatalf("independent turn ended %s: %s", got.State, got.Error)
+		}
+		return got.State == "running"
 	})
 	if p.finished() {
 		t.Fatal("a finish reached control while the other workspace was starting")
@@ -141,7 +146,11 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 	p.letGo()
 	for _, id := range []string{first.Turn, same, other, afterClose, independent.Turn} {
 		waitFor(t, "workspace work finishes after release", func() bool {
-			return read(id).State == "finished"
+			got := read(id)
+			if got.State == "failed" || got.State == "stopped" {
+				t.Fatalf("turn %s ended %s: %s", id, got.State, got.Error)
+			}
+			return got.State == "finished"
 		})
 		if got := read(id); got.Ahead != 0 {
 			t.Fatalf("finished turn still has work ahead: %+v", got)
