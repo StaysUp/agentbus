@@ -204,23 +204,29 @@ func (s *Space) refOf(i int) string {
 	return s.Folders[i].Ref
 }
 
-// (a), (b), (c): each kind of folder alone, on Apply and on Update.
+// (a), (b), (c): each kind of folder alone, on Apply on every backend, and
+// on Update (only a copy has one).
 func TestKindsOfFolder(t *testing.T) {
 	for _, k := range kinds() {
 		for _, side := range []string{"apply", "update"} {
-			t.Run(k.name+"/"+side, func(t *testing.T) {
-				if _, err := exec.LookPath("git"); err != nil {
-					t.Skip("no git on PATH")
+			for _, name := range fast(t) {
+				if side == "update" && name != Copy {
+					continue
 				}
-				src := t.TempDir()
-				k.make(t, src)
-				b, s := open(t, Copy, src)
-				if side == "apply" {
-					turnAndApply(t, b, s, []kind{k}, []string{""}, []string{src})
-				} else {
-					personAndUpdate(t, b, s, []kind{k}, []string{""}, []string{src})
-				}
-			})
+				t.Run(k.name+"/"+side+"/"+name, func(t *testing.T) {
+					if _, err := exec.LookPath("git"); err != nil {
+						t.Skip("no git on PATH")
+					}
+					src := t.TempDir()
+					k.make(t, src)
+					b, s := open(t, name, src)
+					if side == "apply" {
+						turnAndApply(t, b, s, []kind{k}, []string{""}, []string{src})
+					} else {
+						personAndUpdate(t, b, s, []kind{k}, []string{""}, []string{src})
+					}
+				})
+			}
 		}
 	}
 }

@@ -92,7 +92,7 @@ func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules
 	if err != nil {
 		return err
 	}
-	listed, _, _, err := walkTree(ctx, workTree, rules, keep, leave)
+	listed, _, _, err := walkTree(ctx, workTree, rules, keep, nil, leave)
 	if err != nil {
 		return err
 	}
@@ -211,7 +211,7 @@ func (s *Space) cleanTree(ctx context.Context) error {
 		return err
 	}
 	defer w.close()
-	listed, dirs, _, err := walkTree(ctx, s.Dir, w, nil, s.leaveIn(""))
+	listed, dirs, _, err := walkTree(ctx, s.Dir, w, nil, nil, s.leaveIn(""))
 	if err != nil {
 		return err
 	}
@@ -292,8 +292,16 @@ func checkIgnore(ctx context.Context, base []string, workTree string, paths []st
 // walk: its files are not gone, so they must not be recorded as removed. Only
 // a folder that is gone by the time it is read (a turn removed it) is skipped,
 // and each path leave holds, with all it holds, is never listed (the copy's
-// opaque folders, Space.Opaque).
-func walkTree(ctx context.Context, root string, rules treeRules, held map[string]bool, leave workspace.Leave) (map[string]bool, []string, []string, error) {
+// opaque folders, Space.Opaque). When only is not nil, it lists only those
+// files, and enters only the folders on the way to them, so a walk for a few
+// files reads no other folder.
+func walkTree(ctx context.Context, root string, rules treeRules, held, only map[string]bool, leave workspace.Leave) (map[string]bool, []string, []string, error) {
+	onlyDirs := map[string]bool{}
+	for p := range only {
+		for d := path.Dir(p); d != "."; d = path.Dir(d) {
+			onlyDirs[d] = true
+		}
+	}
 	// A folder on the way to a kept file is entered, whatever the rules say.
 	keep, keepDirs := map[string]bool{}, map[string]bool{}
 	hold := func(m map[string]bool) {
@@ -348,9 +356,15 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 				}
 				switch t := de.Type(); {
 				case t.IsDir():
+					if only != nil && !onlyDirs[rel] {
+						continue
+					}
 					entries = append(entries, entry{rel, true})
 					ask = append(ask, rel+"/")
 				case t.IsRegular(), t&fs.ModeSymlink != 0:
+					if only != nil && !only[rel] {
+						continue
+					}
 					entries = append(entries, entry{rel, false})
 					ask = append(ask, rel)
 				}

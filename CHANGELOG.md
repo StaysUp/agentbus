@@ -94,6 +94,17 @@ tagged but shipped as 0.3.0.
 - **Every Claude 4.5 model holds 200k,** and a dotted model id names its
   generation too (#155, thanks @GuledMahamoud).
 
+### Fixed
+- **An overlay copy no longer records what git ignores as the turn's work** (#185). On Linux, where a
+  Copy workspace is an overlay mount, a turn that ran `npm install`, `pytest` or `cargo build` put
+  `node_modules/`, `__pycache__/` and `target/` into Review, and Apply wrote them into your folder.
+  Apply also refused the whole turn when your own tools had rewritten one of those files meanwhile,
+  so a real source edit was not applied. The copy now asks git which files are the work, as a Copy
+  workspace on macOS does: a tracked file always is, and your `.gitignore` files, `.git/info/exclude`,
+  `core.excludesFile` and the built-in list decide the rest. Like a Copy workspace, it needs git on
+  your `PATH` to open, and it has no limit of 200,000 files. A session made before this keeps what it
+  recorded; start a new session for the full effect.
+
 ## 0.6.12 (2026-12-07)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.6.12)
