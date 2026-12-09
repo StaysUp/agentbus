@@ -690,9 +690,13 @@ func All() []Harness { return registry }
 // His rule (2026-12-07): a tool's state goes to a folder per session,
 // through the variable the tool itself reads; its login and config stay
 // where they are. A Session folder needs an Env, and is not in State.
+//
+// Files are names in the folder the harness keeps as files; every plain name
+// of Paths is a folder. Where the wall binds only what is there (Linux), it
+// makes a missing one empty before the turn, as the right kind.
 type StateDir struct {
 	Env, Default string
-	Paths        []string
+	Paths, Files []string
 	Session      bool
 }
 
@@ -714,8 +718,12 @@ func SessionStateEnv(info Info, dir string) []string {
 // StatePath is one path a walled turn may write outside its own folders:
 // Rel, below Root. Root is an anchor the person chose, HOME or a variable's
 // value, never a folder below one, so a link anywhere in Rel, the default
-// folder included, is checked (wall.Rooted).
-type StatePath struct{ Root, Rel string }
+// folder included, is checked (wall.Rooted). File says Rel is a file
+// (StateDir.Files).
+type StatePath struct {
+	Root, Rel string
+	File      bool
+}
 
 // State is every harness's State, each once, in the order listed: what a
 // walled turn may write of the person's. env is the runner's environment:
@@ -742,8 +750,8 @@ func State(env []string) []StatePath {
 			if root == "" {
 				continue
 			}
-			for _, rel := range d.Paths {
-				p := StatePath{Root: root, Rel: filepath.Join(below, rel)}
+			for i, rel := range append(append([]string{}, d.Paths...), d.Files...) {
+				p := StatePath{Root: root, Rel: filepath.Join(below, rel), File: i >= len(d.Paths)}
 				if !seen[p] {
 					seen[p] = true
 					out = append(out, p)

@@ -85,7 +85,7 @@ func (codex) Info() Info {
 		// Direct, Copy and Sandbox with all of these refused (live check
 		// t_3528ceba0e936fdf, 2026-12-07).
 		State: []StateDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"logs_*.sqlite*",
-			"thread-writer-locks", ".tmp*", "installation_id"}}},
+			"thread-writer-locks", ".tmp*"}, Files: []string{"installation_id"}}},
 		// codex keeps the models its ChatGPT sign-in may use in
 		// $CODEX_HOME/models_cache.json, as {"models":[{"slug", "visibility",
 		// ...}]}, and hides those whose visibility is "hide" (the cache codex-cli

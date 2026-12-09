@@ -611,8 +611,46 @@ var writePatterns = runtime.GOOS == "darwin"
 // step unchecked: a ~/.claude linked to a project made the project
 // writable (found in review 2026-12-07, t_e1c5c78e933fcc0e; the same shape
 // as a linked ~/.claude/projects, t_7a79a9ab7008917f, and a linked cache,
-// t_26311d8de5ddd90d).
-type Rooted struct{ Root, Rel string }
+// t_26311d8de5ddd90d). File says Rel names a file, not a folder: what
+// makeState makes when it is not there.
+type Rooted struct {
+	Root, Rel string
+	File      bool
+}
+
+// bindsOnlyWhatIsThere says srt leaves out an allowed write that is not on
+// disk when the wall is built: on Linux, where bwrap binds each path (srt
+// 0.0.83, "Skipping non-existent write path"). On macOS a Seatbelt rule
+// lets the CLI make the name itself. A test sets it.
+var bindsOnlyWhatIsThere = runtime.GOOS != "darwin"
+
+// makeState makes each plain name of list that is not there, empty: a file
+// when its entry says so, else a folder. Where srt binds only what is there,
+// a CLI could not otherwise make its state on its first walled turn: codex
+// 0.164.0 to 0.174.0 failed at start in a CODEX_HOME with no installation_id
+// or thread-writer-locks, "Read-only file system" (#325, measured
+// 2026-12-09 under bwrap 0.8.0, Debian 12). Given the two empty, each wrote
+// its id and finished both turns. Only the last part is made, in a folder
+// that is there with no link on the way, and never through a link
+// (O_EXCL, Mkdir). A pattern is not a name. What cannot be made is left,
+// and the CLI then fails visibly, as before.
+func makeState(list []Rooted) {
+	for _, r := range list {
+		if r.Root == "" || !filepath.IsLocal(r.Rel) || strings.Contains(filepath.Base(r.Rel), "*") {
+			continue
+		}
+		root, dir := resolved(r.Root), filepath.Dir(r.Rel)
+		if fi, err := os.Lstat(filepath.Join(root, dir)); err != nil || !fi.IsDir() || !linkFree(root, dir) {
+			continue
+		}
+		p := filepath.Join(root, r.Rel)
+		if !r.File {
+			_ = os.Mkdir(p, 0o700)
+		} else if f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+			_ = f.Close()
+		}
+	}
+}
 
 // rootedPaths is each of list by its real path, as the wall puts it in: its
 // Root resolved, with Rel joined to it as it is. An entry with a link at any
@@ -935,6 +973,9 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 		whole = append(whole, filepath.Dir(w.Root))
 	}
 	s.Tools = w.Tools
+	if bindsOnlyWhatIsThere {
+		makeState(s.State)
+	}
 	set, err := s.Settings()
 	if err != nil {
 		return nil, "", err
