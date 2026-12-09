@@ -215,7 +215,14 @@ const (
 // removes nothing, and reads its own store as before, under a control that
 // names none or one below 15. Control still takes runners of 13 and 14: they
 // never call the two routes and keep their own stores.
-const ProtocolVersion = 15
+// 16: a reply the runner's gateway could not rebuild is sent as
+// body.Unbuilt (a null message), which says it will never be kept. A
+// control of 15 or older would keep it as a message: its replay would
+// refuse the marker, where 16 leaves the reply out with a note, and its call
+// view and search would show null for a reply. So a runner of 16 under an
+// older control is refused. Control still takes runners of 13 to 15: they
+// never send the marker.
+const ProtocolVersion = 16
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only
