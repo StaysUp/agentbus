@@ -72,7 +72,7 @@ type upgradeStep struct {
 // runs once.
 var upgradeSteps = []upgradeStep{
 	// 0.5: a turn's own token no longer applies a turn's changes to the
-	// person's folder; only the main token does, until the person turns it
+	// person's folder; only an API key does, until the person turns it
 	// on. 0.4 let it.
 	{Key: "agent_api.apply", Old: json.RawMessage("true")},
 	// 0.5: commands, the switch of the person's own "!" commands, is

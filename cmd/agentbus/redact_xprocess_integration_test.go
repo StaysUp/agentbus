@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -131,6 +133,50 @@ func (x *xproc) streamFor(path string) string {
 		x.t.Fatalf("GET %s: the stream ended before turn.ended (%v) in:\n%s", path, sc.Err(), out.String())
 	}
 	return out.String()
+}
+
+// An AgentBus API key no process ever handled -- one a Direct agent made
+// with control's API reaches the runner only inside the agent's tool output
+// -- is hidden by its prefix in control's record and in every file of the
+// runner's data folder, its own record included (found in review,
+// 2026-12-09: the runner hid only values it had handled). The key is made
+// up and never sent to any API.
+func TestXProcUnseenAPIKeyReachesNoRecord(t *testing.T) {
+	const key = "abp_0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	folder := t.TempDir()
+	x := startServerUpstream(t, "http://127.0.0.1:9", "claude")
+	x.addRunner("far", folder)
+	fs := x.folders()
+	code, st := x.startTurnX(map[string]any{"agent": "shell", "folder_ref": fs[0].Ref, "machine": fs[0].Machine,
+		"prompt": "echo 'made: " + key + "'"})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
+	}
+	var record string
+	waitFor(t, "the turn's end in control's record", func() bool {
+		_, b := x.get("/api/v0/sessions/" + st.Session + "/events")
+		record = string(b)
+		return strings.Contains(record, `"kind":"run.ended"`)
+	})
+	if !strings.Contains(record, `"output":"made: [hidden]`) {
+		t.Fatalf("the turn's output is not in control's record with the key hidden:\n%s", record)
+	}
+	if strings.Contains(record, key[4:20]) {
+		t.Errorf("control's record holds the key:\n%s", record)
+	}
+	home := x.runnerHomes["far"]
+	err := filepath.WalkDir(home, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Type()&os.ModeSocket != 0 {
+			return nil
+		}
+		if b, err := os.ReadFile(path); err == nil && strings.Contains(string(b), key[4:20]) {
+			t.Errorf("the runner's %s holds the key", strings.TrimPrefix(path, home))
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // r2#2: a credential only the runner handled -- a key in its environment,

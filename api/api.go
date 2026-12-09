@@ -13,9 +13,9 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -46,8 +46,10 @@ import (
 // Config is what the API needs.
 type Config struct {
 	Store *store.Store
-	// Token is the bearer token every request but an allowed preflight sends.
-	Token string
+	// Keys are the person's API keys, by hash (keys.go): the queue on
+	// control. Nil takes no key: a runner's own API answers no one.
+	Keys KeyStore
+
 	// Port is the port the service listens on. A request's Host must be
 	// 127.0.0.1:<Port>, localhost:<Port> or [::1]:<Port>, unless AnyHost.
 	Port string
@@ -186,6 +188,10 @@ type API struct {
 
 	// signin holds the one-time sign-in codes (signin.go).
 	signin signIns
+	// keyUse throttles keys' last_used writes (keys.go).
+	keyUse keyUses
+	// keyReqs are each key's requests in flight, ended by its revoke.
+	keyReqs keyRequests
 
 	// deciding holds the ids of approvals an answer is in flight for, so two
 	// at once (two tabs, a retry) do not both move the settings or start two
@@ -205,9 +211,7 @@ func New(cfg Config) (*API, error) {
 	if cfg.Store == nil {
 		return nil, errors.New("api: no store")
 	}
-	if cfg.Token == "" {
-		return nil, errors.New("api: no token")
-	}
+
 	if cfg.Port == "" {
 		return nil, errors.New("api: no port")
 	}
@@ -259,7 +263,7 @@ func New(cfg Config) (*API, error) {
 		return nil, fmt.Errorf("api: default tool %s: %s", call.Name, why)
 	}
 	reg.SetDefaults(append(append(defaultTools(tools, schemas), apps...), call))
-	a := &API{cfg: cfg, token: sha256.Sum256([]byte(cfg.Token)), spec: desc, runnerSpec: runnerDesc,
+	a := &API{cfg: cfg, spec: desc, runnerSpec: runnerDesc,
 		registry: reg, routes: routeIndex(), byOp: opIndex(),
 		hosts:     []string{"127.0.0.1:" + cfg.Port, "localhost:" + cfg.Port, "[::1]:" + cfg.Port},
 		streams:   make(chan struct{}, MaxStreams),
@@ -432,6 +436,7 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if a.self(w, r) {
 		return // the runner protocol checks its own tokens
 	}
+
 	g, ok := a.authorized(r)
 	if !ok {
 		if a.turnTokenEnded(r) {
@@ -441,12 +446,21 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
 		return
 	}
+	noteCaller(r, g)
+	if g.KeyID != "" {
+		// Ended by a revoke of its key (keyRequests).
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer a.keyReqs.add(g.KeyID, cancel)()
+		r = r.WithContext(ctx)
+	}
 	a.route(w, r, g)
 }
 
 // authorized resolves the bearer token to the grant it carries. Two kinds of
-// token are taken: the owner's (main) token, to every action in every
-// workspace for the record's owner, and a turn's token, which control made
+// token are taken: an API key of the person's (keys.go), every one the same
+// kind, to every action in every workspace for the record's owner, through
+// that key's name (run.KeyGrant); and a turn's token, which control made
 // for one attempt of one job (jobs/tokens.go), to the grant built from that
 // job (jobs.TurnGrant): its owner, its mode, its place in its request tree.
 // Its reach the door works out (authority.go). ok is false for any other
@@ -459,8 +473,8 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	}
 	// Hashed first, so the compare takes the same time whatever the length.
 	sum := sha256.Sum256([]byte(got))
-	if subtle.ConstantTimeCompare(sum[:], a.token[:]) == 1 {
-		return run.OwnerGrant(a.grantOwner()), true
+	if k, ok := a.keyOf(sum); ok {
+		return run.KeyGrant(a.grantOwner(), k.ID, k.Name), true
 	}
 	if a.cfg.RunnerTokens != nil {
 		if g, ok = a.cfg.RunnerTokens(got); ok {

@@ -43,7 +43,7 @@ func settingsEnvWith(t *testing.T, wrap func(*settings.DB) settings.Store) (*env
 	if wrap != nil {
 		cfgSettings = wrap(db)
 	}
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
 		Settings: cfgSettings})
 	if err != nil {
 		t.Fatal(err)

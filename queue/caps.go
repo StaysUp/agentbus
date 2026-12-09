@@ -417,6 +417,12 @@ func addColumns(db *sql.DB) error {
 		// 0.6.15: the owner whose authority the job acts with (Job.Owner).
 		// The jobs made before it are given the queue's owner (giveOwner).
 		{"jobs", "owner", "TEXT NOT NULL DEFAULT ''"},
+		// 0.6.15: a steer's note names its job, its message and who sent
+		// it (notes.go).
+		{"notes", "job", "TEXT"},
+		{"notes", "message", "TEXT"},
+		{"notes", "sender", "TEXT"},
+		{"notes", "claimed", "TEXT"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -482,6 +488,14 @@ func addColumns(db *sql.DB) error {
 	// (NeverStarted), never every job the queue ever held (2026-12-08).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_ended_created ON jobs(team, created) WHERE ended IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index ended jobs: %w", err)
+	}
+	// Whether a job was ever taken (Job.Taken, hidden): one search per job.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS attempts_job ON attempts(job)`); err != nil {
+		return fmt.Errorf("queue: index attempts by job: %w", err)
+	}
+	// GET /api/v0/sessions/{id}/messages/{message} finds a message's job by its id (JobByMessage).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {
+		return fmt.Errorf("queue: index jobs by message: %w", err)
 	}
 	// One on per idempotency key (B15): added after the column exists, since a
 	// fresh queue has it from the schema and an older one gets it from the ALTER

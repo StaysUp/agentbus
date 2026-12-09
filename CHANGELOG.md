@@ -8,6 +8,135 @@ at release.
 Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0.
 
+## 0.6.15 (2026-12-09)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15)
+
+### Security
+
+- **API keys replace the main token.** Every key is the same kind: a name and
+  your authority, shown once, kept only as a hash. Any key can be revoked,
+  the last one too (`/api/v0/keys`). Every call is recorded under the key's
+  name. Your old token keeps working as your first key. A new install shows
+  its first key once, on the terminal. Keep keys where you like.
+- **`agentbus open` needs no key.** It asks `up` through a socket in the data
+  folder that only your OS user can open, with a proof read from the data
+  folder, which no Copy or Sandbox turn can read. Run it on the machine to sign in
+  again, even with every key revoked. Each sign-in is a key named after the
+  browser and the day, which you can revoke.
+- **Upgrade to 0.6.15 when no turn is running.** Turn tokens are now signed
+  with keys of their own, made at the first start, never from a key. A turn
+  that runs across the upgrade loses its token and ends.
+- **A header credential written after a tab is hidden** in the record, as one
+  after a space was (#301, thanks @ishahbazhassan).
+
+### Breaking
+
+- **Each saved agent has a `mode`**: direct, copy or sandbox.
+  `POST /api/v0/agents` and `PUT /api/v0/agents/{id}` take it; a new agent
+  with none is copy, and an update with none keeps it. `GET /api/v0/agents`
+  shows it.
+- **A session's turns are held to its agent's mode.** A copy or sandbox
+  agent's turn in a workspace that works in the folder as it is, or a sandbox
+  agent's in a copy workspace, is refused with 409 and starts nothing. The
+  409 names the agent, both modes, and the call that changes the agent's
+  mode. A direct agent works in any workspace, in that workspace's mode.
+- **Asking a narrower agent gets it its own workspace.** When `ask_agent` or
+  `review_turn` asks an agent whose mode gives less room than the asker's
+  workspace, its session opens in a new workspace of the agent's mode, marked
+  `asked`. From a direct workspace it is a copy of the same folder. From a
+  copy (a sandbox agent) it is made from the asker's copy as it is now, so
+  the agent sees the unapplied work; its own changes there are never applied.
+  Its `.git` is a repo of its own, as in any copy: no remote, hook, stash or
+  reflog of the asker's comes with it. This holds for every workspace made
+  from another's copy.
+  The agent's writes stay in its workspace. Both tools now return the
+  workspace. `POST /api/v0/sessions` takes `agent` for this.
+- **A reviewer reads only what it reviews.** `review_turn`'s reviewer may read
+  the reviewed turn (the turn, its diff, changes and record), or the asker's
+  unapplied set, and nothing else of the asker's. A turn the asker may not
+  read is refused with 403. `POST /api/v0/sessions` takes `reviews`.
+- **An asked workspace is put away by itself.** When a turn in it ends with
+  nothing to apply, stopped turns too, its copy is removed at once. With
+  changes it stays until they are applied or discarded. A later turn in the
+  session makes a fresh copy: from the asker's copy while that still holds
+  the work it was made from, else from the folder.
+- **On upgrade, each agent takes the mode of its latest session**, once.
+  Existing workspaces keep their mode. ⚠️ An agent never used in a session,
+  such as a default agent (claude, codex, agy), becomes **copy**, so its
+  turns in a direct workspace now get 409. To set it direct, send
+  `PUT /api/v0/agents/{id}` with its name, harness and access, and
+  `"mode": "direct"`.
+- **A Copy or Sandbox turn never applies**, even with Agents may apply on: its
+  token gets 403. A Direct turn applies a copy its session made, and any other
+  in its reach when Agents may apply is on. The person's own token applies.
+- **A turn's mode decides what its token may do**, read from the turn's job:
+  where it reaches and whether it applies. Nothing else about the turn does.
+
+### Added
+
+- **A turn knows its agent.** Claude and Codex turns are told their saved
+  agent's name and description, read at each turn's start.
+- **A session starts from an agent and a folder**: `POST /api/v0/sessions`
+  takes `agent` with `folder_ref` (or `folder`), and the agent's mode picks
+  the workspace. A copy agent gets a new copy, a sandbox agent a new
+  Sandbox copy, and a direct agent the folder's direct workspace. Naming a
+  workspace still works, and one wider than the agent's mode is refused.
+- **A message to a busy agent reaches it while it works.** The working turn
+  gets the message at its next model call, as a note that names who sent it.
+  The message stays a message: no turn of its own runs or shows, and
+  `GET /api/v0/sessions/{id}/messages/{message}` says `delivered`, with
+  `delivered_to` naming the turn that got it. If that turn ends first, the
+  message runs next, as before. Not yet for agy, or messages over 2,048
+  bytes: these queue as turns, and the answer's `steer` says why.
+- **Withdraw a pending message.** `DELETE` on the message, or a stop of its
+  turn id, withdraws it: it is never given and never runs, and it reads
+  `withdrawn`. A message pending when its session ends is withdrawn too.
+- **Runner protocol 13.** Run the same AgentBus release on control and every
+  runner.
+
+### Changed
+
+- **A session's row shows its own agent**: `shell` for a command session,
+  the session's agent for any other, never a turn's. `POST /api/v0/sessions`
+  takes `agent`, and rows gain `agent_id`. A command session takes only
+  command lines: an agent's turn in it is refused (409, or 400 with no
+  agent), including in a `run_command` session from before 0.6.15. To ask
+  an agent about a command, start a new session.
+
+### Removed
+
+- **`agentbus open -listen` is retired.** `open` finds the service by its data
+  folder; set `AGENTBUS_HOME` to pick one.
+- **The turns token (`turns_token`, `abq_`) is gone.** A new data folder gets
+  none, and one an older build made gets 401. Its file is left as it is. Use
+  an API key.
+- **A turn's token is always control's** (`abr_`): the engine's own `abt_`
+  token is gone. It ends when the turn's `run.ended` is stored.
+
+### Fixed
+
+- **The three models Codex now lists first are priced** (#292, thanks
+  @faazkhn).
+- **Compaction is billed in full,** summing each step in `usage.iterations`
+  (#263, thanks @tedin7).
+- **Forbid rules read more shell words exactly:** quoted words, scripts and
+  probed commands (#298, thanks @amustapha).
+- **Forbid sees a command in an option's value** written in the same word,
+  such as `rsync --rsh='git push'` or `tar -I'git push'` (#316, thanks @ermias19).
+- **OpenAPI marks five required query parameters** for model lists, session
+  search, workspace outcomes and decisions (#311, thanks @Harish-K000).
+- **Tests under `-race` no longer pause a second as each fake agent exits**
+  in the launch test (#322, thanks @foustie).
+- **A reply cut off inside a tool call no longer ends the session** (#278,
+  thanks @sunit-dev1).
+- **A retried turn drops its own model** if its agent moved to another harness
+  or access since, and runs on the agent's model (#307, thanks @muzammil5539).
+- **Session history search is faster** when model replies hold several items
+  (#310, thanks @justhamzashahid).
+- **A folder with many subfolders is listed in less memory** (#320, thanks
+  @celicoo).
+
 ## 0.6.14 (2026-12-08)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.6.14)

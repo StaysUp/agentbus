@@ -51,7 +51,7 @@ func TestTurnGrantModeIsTheJobs(t *testing.T) {
 			t.Errorf("%s: may apply its own copy with the switch off: %v, want %v", c.name, got, c.madeApply)
 		}
 		if g.Owner != ids.OwnerID("own_0123456789abcdef") || g.Session != "s1" || g.Turn != "t_1" || g.Root != "s0" || g.Depth != 2 ||
-			g.Rules != "v7" || g.Actions != run.TurnActions || g.Reach != nil {
+			g.Rules != "v7" || g.Actions != wantActions(g.Mode) || g.Reach != nil {
 			t.Errorf("%s: grant %+v", c.name, g)
 		}
 	}
@@ -67,4 +67,13 @@ func TestModeNamesAgree(t *testing.T) {
 	if queue.ModeDirect != settings.ModeDirect || queue.ModeCopy != settings.ModeCopy || queue.ModeSandbox != settings.ModeSandbox {
 		t.Fatal("queue's and settings' mode names differ")
 	}
+}
+
+// wantActions are a turn grant's classes by its mode: a Direct turn acts
+// for the person, so it also holds keys (run.ForTurn).
+func wantActions(mode string) run.Action {
+	if mode == settings.ModeDirect {
+		return run.TurnActions | run.ActKeys
+	}
+	return run.TurnActions
 }

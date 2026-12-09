@@ -50,7 +50,7 @@ func TestStandIn(t *testing.T) {
 	t.Cleanup(func() { q.Close() })
 	src := credentials.Plug{credentials.AccessAPI: fixedKey{"claude": {Token: "fake-claude-access"}}}
 	relays := map[string]Upstream{"anthropic": {URL: u, Access: credentials.AccessAPI, Harness: "claude", Gateways: []*gateway.Gateway{g}}}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Credentials: src, Relay: relays})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Credentials: src, Relay: relays})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +119,7 @@ func TestStandIn(t *testing.T) {
 	if got := calls(); len(got) != 1 || got[0] != "/v1/messages Bearer fake-claude-access" {
 		t.Fatalf("the vendor saw %v", got)
 	}
-	other, err := New(Config{Queue: q, Token: "another-main-token", EnrollToken: enrollTok})
+	other, err := New(Config{Queue: q, TurnKeys: TurnKeysOf("another-main-token"), EnrollToken: enrollTok})
 	if err != nil {
 		t.Fatal(err)
 	}

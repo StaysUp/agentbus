@@ -17,13 +17,13 @@ import (
 // value from then on.
 func TestRunnerTokenIsKnown(t *testing.T) {
 	e := enroll(t, newServer(t), 1)
-	if got := redact.Known.Hide("text " + e.Token); got != "text "+redact.Marker {
-		t.Fatalf("an enrolled runner's token is not known: %q", got)
+	if !redact.Known.Knows(e.Token) {
+		t.Fatal("an enrolled runner's token is not known")
 	}
 	srv, _, _ := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), newClock())
 	l := startLogin(t, srv)
-	if got := redact.Known.Hide("text " + l.Token); got != "text "+redact.Marker {
-		t.Fatalf("a sign-in's token is not known: %q", got)
+	if !redact.Known.Knows(l.Token) {
+		t.Fatal("a sign-in's token is not known")
 	}
 }
 
@@ -38,15 +38,15 @@ func TestAcceptedRunnerTokenIsPinned(t *testing.T) {
 	if _, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(tok), nil); err != nil {
 		t.Fatal(err)
 	}
-	if got := redact.Known.Hide(tok); got == redact.Marker {
+	if redact.Known.Knows(tok) {
 		t.Fatal("known before any call: the test would prove nothing")
 	}
 	send(t, srv, tok, "POST", "/api/v0/runner/heartbeat", map[string]any{}, nil)
 	for i := range 2 * redact.MaxKnownBytes / redact.MaxKnownLen {
 		redact.Known.Remember(filler(i))
 	}
-	if got := redact.Known.Hide(tok); got != redact.Marker {
-		t.Fatalf("the accepted token is not known, or was forgotten: %q", got)
+	if !redact.Known.Knows(tok) {
+		t.Fatal("the accepted token is not known, or was forgotten")
 	}
 }
 
@@ -81,7 +81,7 @@ func runningAttempt(t *testing.T) (*Server, queue.Runner, queue.Attempt) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestAcceptedTurnTokenIsPinned(t *testing.T) {
 	}
 	stand := StandInPrefix + hex.EncodeToString(s.sealer.Seal(nonce, nonce, []byte(msg), []byte(StandInPrefix)))
 	for _, v := range []string{tok, stand} {
-		if redact.Known.Hide(v) == redact.Marker {
+		if redact.Known.Knows(v) {
 			t.Fatal("known before any use: the test would prove nothing")
 		}
 	}
@@ -135,11 +135,11 @@ func TestAcceptedTurnTokenIsPinned(t *testing.T) {
 		t.Fatal("the stand-in was refused")
 	}
 	crowd()
-	if got := redact.Known.Hide(tok); got != redact.Marker {
-		t.Errorf("the accepted turn token is not known, or was forgotten: %q", got)
+	if !redact.Known.Knows(tok) {
+		t.Error("the accepted turn token is not known, or was forgotten")
 	}
-	if got := redact.Known.Hide(stand); got != redact.Marker {
-		t.Errorf("the accepted stand-in is not known, or was forgotten: %q", got)
+	if !redact.Known.Knows(stand) {
+		t.Error("the accepted stand-in is not known, or was forgotten")
 	}
 }
 
@@ -151,8 +151,8 @@ func TestMintedTokensArePinned(t *testing.T) {
 	stand := s.standIn(rn.ID, a.ID, a.Number)
 	crowd()
 	for what, v := range map[string]string{"a turn token": tok, "a stand-in": stand} {
-		if got := redact.Known.Hide(v); got != redact.Marker {
-			t.Errorf("%s was forgotten: %q", what, got)
+		if !redact.Known.Knows(v) {
+			t.Errorf("%s was forgotten", what)
 		}
 	}
 }
@@ -167,14 +167,14 @@ func TestAcceptedSigninTokenIsKnown(t *testing.T) {
 	srv.Close()
 	q.Close()
 	crowd() // a pending sign-in's token is only remembered, so this forgets it, as a restart would
-	if redact.Known.Hide(l.Token) == redact.Marker {
+	if redact.Known.Knows(l.Token) {
 		t.Fatal("known before any use: the test would prove nothing")
 	}
 	again, _, _ := loginEnv(t, path, newClock())
 	if st := loginState(t, again, l.Token); st != queue.LoginPending {
 		t.Fatalf("state %q, want pending", st)
 	}
-	if got := redact.Known.Hide(l.Token); got != redact.Marker {
-		t.Fatalf("the accepted sign-in token is not known: %q", got)
+	if !redact.Known.Knows(l.Token) {
+		t.Fatal("the accepted sign-in token is not known")
 	}
 }

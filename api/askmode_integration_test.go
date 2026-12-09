@@ -193,17 +193,19 @@ func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
 // One idempotency key, sent first with the asker's workspace named and then
 // with it left out, is two requests: only the second may get a narrower
 // workspace, so it is refused with 409, never handed the first's session
-// (CodeRabbit, 2026-12-09).
+// (CodeRabbit, 2026-12-09). The asker works in a copy, so the first request
+// is a valid one: a Copy agent may be named in a Copy workspace (naming a
+// wider one is refused, TestSessionMadeWithAgentHeldToItsMode).
 func TestANamedWorkspaceAndANarrowedOneAreTwoRequests(t *testing.T) {
 	e, dir, lead, worker, _ := askModeEnv(t)
-	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
+	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
 	home := workspaceOf(t, e, root.Session)
 	code, out := as(t, e, tok, "POST", "/api/v0/sessions", fmt.Sprintf(`{"workspace":%q,"agent":%q,"idempotency_key":"k1"}`, home.ID, worker.ID))
 	if code != http.StatusCreated {
 		t.Fatalf("named: %d %s", code, out)
 	}
-	if code, out = as(t, e, tok, "POST", "/api/v0/sessions", fmt.Sprintf(`{"agent":%q,"idempotency_key":"k1"}`, worker.ID)); code != http.StatusConflict {
-		t.Fatalf("left out, same key: %d %s, want 409", code, out)
+	if code, out = as(t, e, tok, "POST", "/api/v0/sessions", fmt.Sprintf(`{"agent":%q,"idempotency_key":"k1"}`, worker.ID)); code != http.StatusConflict || !strings.Contains(out, "idempotency_key") {
+		t.Fatalf("left out, same key: %d %s, want 409 for the key", code, out)
 	}
 }

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/racetest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -32,9 +33,15 @@ import (
 // ABTEST_FAKE_AUTH_EXIT or ABTEST_FAKE_LOGIN_EXIT, 1 when unset; asked
 // `usage --json` (agy) it answers with ABTEST_FAKE_USAGE_*.
 func TestMain(m *testing.M) {
+	// fakeLaunch records the environment it was given, before Setenv can
+	// change it: TestLaunchGolden checks each fake got the race setting
+	// from the launcher, and a launcher that dropped it must show.
 	if d := os.Getenv(launchDirEnv); d != "" {
 		fakeLaunch(d)
 	}
+	// Every other child this binary starts, and every child they start,
+	// skips the race exit pause (racetest).
+	racetest.Setenv()
 	// With ABTEST_FAKE_AGY_MODELS set, asked models it is agy's listing
 	// (models_integration_test.go).
 	if a := os.Args[1:]; os.Getenv("ABTEST_FAKE_AGY_MODELS") != "" && len(a) > 0 && a[len(a)-1] == "models" {

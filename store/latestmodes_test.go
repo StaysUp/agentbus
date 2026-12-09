@@ -29,7 +29,7 @@ func TestLatestSessionModes(t *testing.T) {
 	}
 	session := func(id, ws string, agent ids.AgentID) {
 		add(event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Session: id, Workspace: ws})
-		if _, err := s.SetSessionAgent(ids.SessionID(id), agent, at); err != nil {
+		if _, err := s.SetSessionAgent(ids.SessionID(id), agent, "claude", at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,7 +51,7 @@ func TestLatestSessionModes(t *testing.T) {
 	// a_gone: its latest session names a workspace the record does not hold.
 	session("s_kept", "ws_sandbox", "a_gone")
 	add(event.Event{ID: "sc_lost", Kind: event.SessionCreated, Session: "s_lost", Workspace: "ws_missing"})
-	if _, err := s.SetSessionAgent("s_lost", "a_gone", at); err != nil {
+	if _, err := s.SetSessionAgent("s_lost", "a_gone", "claude", at); err != nil {
 		t.Fatal(err)
 	}
 
@@ -64,7 +64,7 @@ func TestLatestSessionModes(t *testing.T) {
 	add(event.Event{ID: "sc_back_direct", Kind: event.SessionCreated, Session: "s_back_direct", Workspace: "ws_direct"})
 	add(event.Event{ID: "sr_back", Kind: event.SessionRenamed, Session: "s_back_copy", Title: "again"})
 	for _, id := range []ids.SessionID{"s_back_copy", "s_back_direct"} {
-		if _, err := s.SetSessionAgent(id, "a_back", at); err != nil {
+		if _, err := s.SetSessionAgent(id, "a_back", "claude", at); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -81,5 +81,46 @@ func TestLatestSessionModes(t *testing.T) {
 	}
 	if len(got) != len(want) {
 		t.Errorf("modes for %d agents, want %d: %v", len(got), len(want), got)
+	}
+}
+
+// A command session that an agent's turn opened after that agent's own last
+// session (run_command, its session.agent shell) neither hides the agent's real
+// session nor gives shell a mode: shell is no saved agent.
+func TestLatestSessionModesPassOverCommandSessions(t *testing.T) {
+	s := newStore(t)
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	add := func(e event.Event) {
+		t.Helper()
+		at = at.Add(time.Second)
+		e.Time = at
+		if _, _, err := s.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sb, direct := true, false
+	add(event.Event{ID: "wc_copy", Kind: event.WorkspaceCreated, Workspace: "ws_copy", FolderRef: "fld_0123456789abcdef", Sandbox: &sb, Mode: ModeCopy})
+	add(event.Event{ID: "wc_cmd", Kind: event.WorkspaceCreated, Workspace: "ws_cmd", FolderRef: "fld_0123456789abcdef", Sandbox: &direct, Mode: ModeDirect})
+	add(event.Event{ID: "sc_real", Kind: event.SessionCreated, Session: "s_real", Workspace: "ws_copy"})
+	if _, err := s.SetSessionAgent("s_real", "a_build", "claude", at); err != nil {
+		t.Fatal(err)
+	}
+	add(event.Event{ID: "ts_real", Kind: event.TurnStarted, Session: "s_real", Turn: "t1", Harness: "claude", AgentID: "a_build"})
+	// Then a_build's turn runs a command: a session of its own, used last.
+	add(event.Event{ID: "sc_cmd", Kind: event.SessionCreated, Session: "s_cmd", Workspace: "ws_cmd", Origin: &event.Origin{Session: "s_real"}})
+	if _, err := s.SetSessionAgent("s_cmd", "shell", "shell", at); err != nil {
+		t.Fatal(err)
+	}
+	add(event.Event{ID: "ts_cmd", Kind: event.TurnStarted, Session: "s_cmd", Turn: "t2", Harness: "shell", AgentID: "shell", Continuity: "none",
+		Origin: &event.Origin{Kind: event.OriginAsked, Session: "s_real", Turn: "t1"}})
+	got, err := s.LatestSessionModes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["a_build"] != ModeCopy {
+		t.Errorf("a_build: mode %q, want its own session's copy", got["a_build"])
+	}
+	if m, ok := got["shell"]; ok {
+		t.Errorf("shell was given mode %q; it is no saved agent", m)
 	}
 }

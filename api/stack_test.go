@@ -105,7 +105,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	js, err := jobs.New(jobs.Config{Queue: q, Token: token, EnrollToken: enrollTok, Heartbeat: 50 * time.Millisecond,
+	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(token), EnrollToken: enrollTok, Heartbeat: 50 * time.Millisecond,
 		MaxWait: 500 * time.Millisecond, Blobs: bs, Record: st, Settings: cfgStore})
 	if err != nil {
 		t.Fatal(err)
@@ -116,7 +116,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	if turnWait == 0 {
 		turnWait = time.Hour
 	}
-	cfg := Config{Store: st, Token: token, Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
+	cfg := Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
 		Settings: cfgStore, RunnerTokens: js.TurnGrant}
 	a, err := New(cfg)
 	if err != nil {

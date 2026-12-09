@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
@@ -91,7 +92,12 @@ const (
 const (
 	badWorkspace = "the body must be one JSON object with folder (an absolute path or ~/...) or folder_ref, and optionally machine, sandbox and idempotency_key"
 	badFolder    = "folder must be an absolute path or start with ~/, at most 4096 bytes"
-	badSession   = "the body must be one JSON object with workspace, and optionally title and idempotency_key"
+	badSession   = "the body must be one JSON object with workspace, or agent with folder or folder_ref, and optionally title and idempotency_key"
+	// Refusals of a session made from a folder. Fixed wording.
+	sessionFolderAndWorkspace = "send workspace, or folder or folder_ref with agent, not both"
+	sessionFolderBoth         = "send folder or folder_ref, not both"
+	sessionFolderNoAgent      = "a session made from a folder needs agent: its mode picks the workspace"
+	sessionFolderNoKey        = "a session made from a typed folder needs idempotency_key: the answer is 202 until the folder's machine checks it, and the same request sent again makes the session"
 )
 
 // WorkspaceRequest is the body of POST /api/v0/workspaces.
@@ -123,12 +129,15 @@ const MaxWorkspaceFolders = 8
 
 // SessionRequest is the body of POST /api/v0/sessions.
 type SessionRequest struct {
-	Workspace      *string `json:"workspace" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Required of the main token; a turn token that leaves it out opens the session in its own workspace. Sent empty, it answers 400 for every token."`
-	Title          string  `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
-	IdempotencyKey string  `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
-	Agent          string  `json:"agent,omitempty" doc:"Optional, for a turn token that leaves workspace out: the saved agent the session is for, as its first turn will name it. When that agent's mode is narrower than your workspace's, AgentBus makes a new workspace of the agent's mode, recorded as made by your turn and marked asked, and opens the session there, so the agent never runs with more room than its mode. From a workspace that works in the folder as it is (a copy or sandbox agent), it is a copy of the same folders as they are, which hold your work. From a copy (a sandbox agent), it is made from your copy as it is now, your unapplied changes included; like any workspace made from another's copy, its own changes are kept in the record and never applied. Its copy is put away when a turn of it ends with nothing left to apply. An agent whose mode AgentBus does not know is refused with 409 before anything is made. Otherwise the session opens in your workspace, as without it. ask_agent and review_turn send it."`
-	Reviews        string  `json:"reviews,omitempty" doc:"Optional, for a review session: a turn id, or changes for your own workspace's unapplied set. The session's turns may then read that turn (GET /api/v0/turns/{id}, its diff, changes and record), or your workspace's changes (GET /api/v0/workspaces/{id}/changes), even from a workspace of their own, and nothing else of yours beyond their own reach. A turn you may not read yourself is refused with 403; changes is for a turn token only. review_turn sends it."`
-	Report         string  `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). The main token's sessions report to no session whatever it says."`
+	Workspace      *string     `json:"workspace" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Leave it out and send agent with folder or folder_ref to have AgentBus pick it from the agent's mode. Without either, a turn token that leaves it out opens the session in its own workspace, and the main token is refused. Sent empty, it answers 400 for every token. A workspace named here that gives agent more room than its mode is refused with 409."`
+	Folder         string      `json:"folder,omitempty" doc:"In place of workspace, with agent: the folder the session works on, an absolute path or one starting with ~/ on the machine named by machine. Its machine's runner checks it first, so it needs idempotency_key: the answer is 202 with the folder check until the folder is registered, and the same request sent again then makes the session (201), or answers the check's refusal (400). AgentBus picks the workspace from the agent's mode, as for folder_ref."`
+	FolderRef      string      `json:"folder_ref,omitempty" doc:"In place of workspace, with agent: the folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders. AgentBus picks the workspace from the agent's mode: a copy agent gets a new copy of the folder, a sandbox agent a new Sandbox copy, and a direct agent the folder itself, in the folder's oldest direct workspace (made the first time). The workspace records which it is (mode), and the reply names it."`
+	Machine        string      `json:"machine,omitempty" doc:"With folder or folder_ref: the machine that holds the folder (con_ and 16 hex digits), as POST /api/v0/workspaces reads it."`
+	Title          string      `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
+	IdempotencyKey string      `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
+	Agent          ids.AgentID `json:"agent,omitempty" doc:"Optional: the session's agent, set as the session is made (event session.agent), so its row shows it from the start. A saved agent's id (GET /api/v0/agents), or shell for a command session, as run_command makes. Without it, the session's first agent's turn sets it. Every agent turn in the session then runs on it, and a turn naming another is refused with 409; a ! line (agent shell) runs in any session and changes nothing. In a session whose agent is shell, a turn must name shell. A removed or unknown agent is refused with 400. For a turn token that leaves workspace out, it also picks the workspace: When that agent's mode is narrower than your workspace's, AgentBus makes a new workspace of the agent's mode, recorded as made by your turn and marked asked, and opens the session there, so the agent never runs with more room than its mode. From a workspace that works in the folder as it is (a copy or sandbox agent), it is a copy of the same folders as they are, which hold your work. From a copy (a sandbox agent), it is made from your copy as it is now, your unapplied changes included; like any workspace made from another's copy, its own changes are kept in the record and never applied. Its copy is put away when a turn of it ends with nothing left to apply. An agent whose mode AgentBus does not know is refused with 409 before anything is made. Otherwise the session opens in your workspace, as without it. ask_agent and review_turn send it."`
+	Reviews        string      `json:"reviews,omitempty" doc:"Optional, for a review session: a turn id, or changes for your own workspace's unapplied set. The session's turns may then read that turn (GET /api/v0/turns/{id}, its diff, changes and record), or your workspace's changes (GET /api/v0/workspaces/{id}/changes), even from a workspace of their own, and nothing else of yours beyond their own reach. A turn you may not read yourself is refused with 403; changes is for a turn token only. review_turn sends it."`
+	Report         string      `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). An API key's sessions report to no session whatever it says."`
 }
 
 // ReportNone is SessionRequest.Report's choice to hear nothing: no on is made.
@@ -690,7 +699,7 @@ const applyNotSandbox = "this workspace works in your folder as it is, not in an
 
 // applyWorkspace serves POST /api/v0/workspaces/{id}/apply: put the workspace's
 // unapplied changes into the person's folder, up to the body's turn or the
-// workspace's head turn. Main token, or a Direct turn's token as mayApply
+// workspace's head turn. An API key, or a Direct turn's token as mayApply
 // says; a Copy or Sandbox turn's never.
 func (a *API) applyWorkspace(w http.ResponseWriter, r *http.Request, id string) {
 	if a.cfg.Queue == nil {
@@ -864,17 +873,61 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "workspace must name a workspace: leave it out or send a workspace id, never an empty one")
 		return
 	}
+	// The session's agent, read as it is now; it is set once the session is
+	// recorded (store.SetSessionAgent), a retry's too.
+	var own agents.Agent
+	if body.Agent != "" {
+		var err error
+		if own, err = a.resolveAgent(body.Agent); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
 	// A turn token creates a session in its own workspace (the ask opens one
 	// beside the asker, in the same copy) or in one its session made; the main
 	// token names any. The
 	// asker is recorded on the session so only the token that opened a session
 	// may start its turn (askChecks), now that asks share one workspace.
 	c := callerOf(r)
+	// A session made from a folder names no workspace: the agent's mode
+	// picks it (agentWorkspace), once the request is known to be new.
+	fromFolder := body.Folder != "" || body.FolderRef != ""
+	if fromFolder {
+		switch {
+		case body.Workspace != nil:
+			writeError(w, http.StatusBadRequest, sessionFolderAndWorkspace)
+			return
+		case body.Folder != "" && body.FolderRef != "":
+			writeError(w, http.StatusBadRequest, sessionFolderBoth)
+			return
+		case body.Agent == "":
+			writeError(w, http.StatusBadRequest, sessionFolderNoAgent)
+			return
+		case body.Machine != "" && !queue.ConnectorShape.MatchString(body.Machine):
+			writeError(w, http.StatusBadRequest, "machine must be "+queue.ConnectorShape.String())
+			return
+		case body.FolderRef != "" && !queue.FolderRefShape.MatchString(body.FolderRef):
+			writeError(w, http.StatusBadRequest, "folder_ref must be "+queue.FolderRefShape.String())
+			return
+		case body.Folder != "" && !typedFolderShape(body.Folder):
+			writeError(w, http.StatusBadRequest, badFolder)
+			return
+		case body.Folder != "" && body.IdempotencyKey == "":
+			writeError(w, http.StatusBadRequest, sessionFolderNoKey)
+			return
+		case a.cfg.Queue == nil:
+			writeError(w, http.StatusNotFound, noTurns)
+			return
+		}
+	} else if body.Machine != "" {
+		writeError(w, http.StatusBadRequest, "machine goes with folder or folder_ref")
+		return
+	}
 	var wsID ids.WorkspaceID
 	if body.Workspace != nil {
 		wsID = ids.WorkspaceID(*body.Workspace)
 	}
-	if wsID == "" {
+	if wsID == "" && !fromFolder {
 		// The grant's home when the body names none: an ask opens its session
 		// beside the asker, in its own workspace.
 		home, ok := c.limits.home(a, w)
@@ -894,7 +947,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !sessionID.MatchString(string(wsID)) {
+	if !fromFolder && !sessionID.MatchString(string(wsID)) {
 		writeError(w, http.StatusBadRequest, "workspace must be "+sessionID.String())
 		return
 	}
@@ -908,7 +961,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The asker is part of the request: two turn tokens (or a turn token and the
-	// main token) reusing one idempotency_key and title in the same workspace are
+	// API key) reusing one idempotency_key and title in the same workspace are
 	// different asks, so the hash separates them (a shared key would otherwise
 	// hand the second caller the first's session, with the wrong asker).
 	askerSession := ""
@@ -918,6 +971,10 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	// The report is part of the ask too; the default adds nothing, so a
 	// retry's hash from before 0.6.11 still matches.
 	parts := []string{string(wsID), title, askerSession}
+	if fromFolder {
+		// The folder is the request's place in place of a workspace.
+		parts = append(parts, "folder="+body.Folder, "folder_ref="+body.FolderRef, "machine="+body.Machine)
+	}
 	if body.Report != "" && body.Report != queue.OnReportDone {
 		parts = append(parts, "report="+body.Report)
 	}
@@ -925,11 +982,11 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	// nothing, so a retry's hash from before 0.6.15 still matches.
 	narrowFor := ""
 	if body.Agent != "" {
-		parts = append(parts, "agent="+body.Agent)
-		if body.Workspace == nil && asker != nil {
+		parts = append(parts, "agent="+string(body.Agent))
+		if body.Workspace == nil && !fromFolder && asker != nil {
 			// Only a session that leaves its workspace to AgentBus may get a
 			// narrower one: a request naming the same workspace is another.
-			narrowFor = body.Agent
+			narrowFor = string(body.Agent)
 			parts = append(parts, "narrow")
 		}
 	}
@@ -944,6 +1001,17 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	id := queue.NewID("")
 	a.idempotentCreate(w, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
 		func() (event.Event, bool) {
+			if fromFolder {
+				p, ok := a.folderPlace(w, c, body)
+				if !ok {
+					return event.Event{}, false
+				}
+				made, ok := a.agentWorkspace(w, r, c, own, p, askedWorkspaceID(id, body.IdempotencyKey, hash))
+				if !ok {
+					return event.Event{}, false
+				}
+				wsID = ids.WorkspaceID(made)
+			}
 			ws, ok, err := a.cfg.Store.Workspace(wsID)
 			if err != nil {
 				a.internal(w)
@@ -953,8 +1021,22 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "no such workspace")
 				return event.Event{}, false
 			}
-			if narrowFor != "" {
+			switch {
+			case fromFolder:
+				// Picked from the agent's mode (agentWorkspace).
+			case narrowFor != "":
 				if ws.ID, ok = a.askedWorkspace(w, r, c, ws, narrowFor, askedWorkspaceID(id, body.IdempotencyKey, hash)); !ok {
+					return event.Event{}, false
+				}
+			case body.Agent != "":
+				// The caller named this workspace, and the session's agent is
+				// bound with it, so a workspace that gives it more room than
+				// its mode is refused now, as its first turn would be
+				// (queue.ModeRefusal), before anything is recorded.
+				// agentWorkspace holds every path where AgentBus picks.
+				where := queue.Spec{Folder: ws.Folder, FolderRef: ws.FolderRef, Isolate: ws.Sandbox, Mode: ModeOf(ws), AgentID: body.Agent, AgentMode: own.Mode}
+				if why := queue.ModeRefusal(queue.KindTurn, where); why != "" {
+					writeError(w, http.StatusConflict, why)
 					return event.Event{}, false
 				}
 			}
@@ -972,6 +1054,17 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 			if err := a.reportToOpener(sID, body.Report, c, asker); err != nil {
 				a.internal(w)
 				return
+			}
+			if body.Agent != "" {
+				bound, err := a.cfg.Store.SetSessionAgent(ids.SessionID(sID), body.Agent, own.Harness, a.cfg.Now())
+				if err != nil {
+					a.internal(w)
+					return
+				}
+				if bound != body.Agent {
+					writeError(w, http.StatusConflict, otherAgent(bound, body.Agent))
+					return
+				}
 			}
 			_, rWS, err := a.cfg.Store.SessionReviews(sID)
 			if err != nil {
@@ -995,18 +1088,10 @@ func askedWorkspaceID(session, key, hash string) string {
 }
 
 // askedWorkspace is the workspace an asked session opens in: the asker's
-// own (ws), unless the asked agent's mode is narrower than ws's
-// (queue.ModeRefusal). Then it is a new workspace of the agent's mode, made
-// by the asker and marked asked: from ws's folders as they are when ws works
-// in them as they are (they hold the asker's work), else from ws's copy as it
-// is now (a fork, so the agent sees the asker's unapplied changes). What the
-// asker may make is decided by workspaceAuthority, the one rule for every
-// workspace a turn makes. Its id is id (askedWorkspaceID), stored once, so a
-// call that gets here again with the same key finds it rather than making a
-// second. An agent that is not saved, or no saved agents, leaves ws: its turn
-// names it and is refused there as before. An agent whose mode AgentBus does
-// not know is refused before anything is made. false once it has answered
-// why not.
+// own (ws), unless the asked agent's mode is narrower than ws's. Then
+// agentWorkspace makes one of the agent's mode. An agent that is not saved,
+// or no saved agents, leaves ws: its turn names it and is refused there as
+// before. false once it has answered why not.
 func (a *API) askedWorkspace(w http.ResponseWriter, r *http.Request, c *caller, ws store.Workspace, agent, id string) (string, bool) {
 	if a.cfg.Agents == nil {
 		return ws.ID, true
@@ -1015,17 +1100,66 @@ func (a *API) askedWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 	if err != nil {
 		return ws.ID, true
 	}
-	where := queue.Spec{Folder: ws.Folder, FolderRef: ws.FolderRef, Isolate: ws.Sandbox, Mode: ModeOf(ws), AgentID: ag.ID, AgentMode: ag.Mode}
-	why := queue.ModeRefusal(queue.KindTurn, where)
-	switch {
-	case why == "":
-		return ws.ID, true
-	case ag.Mode != settings.ModeCopy && ag.Mode != settings.ModeSandbox:
-		writeError(w, http.StatusConflict, why)
-		return "", false
-	case ws.Closed != nil:
-		writeError(w, http.StatusConflict, askedFromClosed)
-		return "", false
+	return a.agentWorkspace(w, r, c, ag, sessionPlace{asker: &ws}, id)
+}
+
+// sessionPlace is what a session that names no workspace starts from: the
+// asker's own workspace (an ask), or one folder on its machine (a session
+// made from a folder).
+type sessionPlace struct {
+	asker     *store.Workspace
+	folderRef string
+	machine   string
+}
+
+// agentWorkspace is the one rule for the workspace of a session whose
+// caller leaves it to AgentBus: the agent's mode picks it, so the agent
+// never has more room than its mode (queue.ModeRefusal).
+//
+// From an asker's workspace: that workspace, when it gives the agent no
+// more room than its mode. Else a new workspace of the agent's mode, marked
+// asked: from the asker's folders as they are when it works in them as they
+// are (they hold the asker's work), else from its copy as it is now (a fork,
+// so the agent sees the asker's unapplied changes).
+//
+// From a folder: a copy or sandbox agent gets a new workspace of its mode,
+// a copy of the folder; a direct agent gets the folder itself
+// (folderDirectWorkspace). An agent with no mode (no saved agents) gets the
+// default mode, a copy.
+//
+// What the caller may make is decided by workspaceAuthority, the one rule
+// for every workspace a turn makes. A new workspace's id is id
+// (askedWorkspaceID), stored once, so a call that gets here again with the
+// same key finds it rather than making a second. An agent whose mode
+// AgentBus does not know is refused with 409 before anything is made. false
+// once it has answered why not.
+func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, ag agents.Agent, p sessionPlace, id string) (string, bool) {
+	mode := ag.Mode
+	if ws := p.asker; ws != nil {
+		where := queue.Spec{Folder: ws.Folder, FolderRef: ws.FolderRef, Isolate: ws.Sandbox, Mode: ModeOf(*ws), AgentID: ag.ID, AgentMode: mode}
+		why := queue.ModeRefusal(queue.KindTurn, where)
+		switch {
+		case why == "":
+			return ws.ID, true
+		case mode != settings.ModeCopy && mode != settings.ModeSandbox:
+			writeError(w, http.StatusConflict, why)
+			return "", false
+		case ws.Closed != nil:
+			writeError(w, http.StatusConflict, askedFromClosed)
+			return "", false
+		}
+	} else {
+		if mode == "" {
+			mode = agents.DefaultMode
+		}
+		switch mode {
+		case settings.ModeDirect:
+			return a.folderDirectWorkspace(w, c, p)
+		case settings.ModeCopy, settings.ModeSandbox:
+		default:
+			writeError(w, http.StatusConflict, queue.ModeRefusal(queue.KindTurn, queue.Spec{AgentID: ag.ID, AgentMode: mode}))
+			return "", false
+		}
 	}
 	if made, found, err := a.cfg.Store.Workspace(ids.WorkspaceID(id)); err != nil {
 		a.internal(w)
@@ -1034,41 +1168,146 @@ func (a *API) askedWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 		return made.ID, true
 	}
 	sb := true
-	body := WorkspaceRequest{Sandbox: &sb, Mode: ag.Mode, Machine: ws.Machine}
-	switch {
-	case ws.Sandbox:
-		body.From = &WorkspaceFromRequest{Workspace: ws.ID}
-	case len(ws.Folders) > 1:
-		for _, f := range ws.Folders {
-			body.Folders = append(body.Folders, WorkspaceFolderRequest{Folder: f.Folder, FolderRef: f.FolderRef})
+	body := WorkspaceRequest{Sandbox: &sb, Mode: mode, Machine: p.machine, FolderRef: p.folderRef}
+	ws := p.asker
+	if ws != nil {
+		body.Machine, body.FolderRef = ws.Machine, ""
+		switch {
+		case ws.Sandbox:
+			body.From = &WorkspaceFromRequest{Workspace: ws.ID}
+		case len(ws.Folders) > 1:
+			for _, f := range ws.Folders {
+				body.Folders = append(body.Folders, WorkspaceFolderRequest{Folder: f.Folder, FolderRef: f.FolderRef})
+			}
+		default:
+			body.Folder, body.FolderRef = ws.Folder, ws.FolderRef
 		}
-	default:
-		body.Folder, body.FolderRef = ws.Folder, ws.FolderRef
 	}
 	if !c.limits.makes(a, w, &body) {
 		return "", false
 	}
 	e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
-		Workspace: id, Machine: body.Machine, Sandbox: &sb, Mode: ag.Mode, Origin: c.origin(), Asked: true}
-	if body.From != nil {
+		Workspace: id, Machine: body.Machine, Sandbox: &sb, Mode: mode, Origin: c.origin(), Asked: ws != nil}
+	switch {
+	case ws == nil:
+		e.FolderRef = body.FolderRef
+	case body.From != nil:
 		cp, ok := a.checkpointNow(w, r, c.Turn)
 		if !ok {
 			return "", false
 		}
 		e.MadeFrom = &event.WorkspaceFrom{Workspace: ws.ID, Checkpoint: cp}
 	}
-	if len(ws.Folders) > 1 {
-		for _, f := range ws.Folders {
-			e.Folders = append(e.Folders, event.WorkspaceFolderEntry{Name: string(f.Name), Folder: f.Folder, FolderRef: f.FolderRef})
+	if ws != nil {
+		if len(ws.Folders) > 1 {
+			for _, f := range ws.Folders {
+				e.Folders = append(e.Folders, event.WorkspaceFolderEntry{Name: string(f.Name), Folder: f.Folder, FolderRef: f.FolderRef})
+			}
+		} else {
+			e.Folder, e.FolderRef = ws.Folder, ws.FolderRef
 		}
-	} else {
-		e.Folder, e.FolderRef = ws.Folder, ws.FolderRef
 	}
 	if _, err := a.cfg.Store.AppendOnce(e); err != nil {
 		a.internal(w)
 		return "", false
 	}
 	return id, true
+}
+
+// folderDirectWorkspace is the workspace of a direct agent's session made
+// from a folder: the folder itself, in the folder's oldest direct workspace
+// on its machine (one folder, not made from a copy), so every direct
+// session of a folder shares one. With none, one is made, under an id from
+// the machine and the folder, so two sessions made at once make one. A
+// turn token opens it only within its reach: one it makes is checked by
+// workspaceAuthority, one it finds as any named workspace is. false once it
+// has answered why not.
+func (a *API) folderDirectWorkspace(w http.ResponseWriter, c *caller, p sessionPlace) (string, bool) {
+	all, err := a.cfg.Store.Workspaces()
+	if err != nil {
+		a.internal(w)
+		return "", false
+	}
+	found := ""
+	for _, x := range all {
+		// Newest first, so the last match is the oldest.
+		if x.Mode == store.ModeDirect && x.FolderRef == p.folderRef && x.Machine == p.machine && len(x.Folders) <= 1 && x.From == nil {
+			found = x.ID
+		}
+	}
+	if found != "" {
+		may, err := c.May(run.ActSessionCreate, run.InWorkspace(ids.WorkspaceID(found)))
+		if err != nil {
+			a.internal(w)
+			return "", false
+		}
+		if !may {
+			writeError(w, http.StatusForbidden, turnWorkspaceRefused)
+			return "", false
+		}
+		return found, true
+	}
+	sb := false
+	body := WorkspaceRequest{Sandbox: &sb, Mode: store.ModeDirect, Machine: p.machine, FolderRef: p.folderRef}
+	if !c.limits.makes(a, w, &body) {
+		return "", false
+	}
+	id := "ws_" + requestHash("direct workspace", body.Machine, body.FolderRef)[:16]
+	e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
+		Workspace: id, FolderRef: body.FolderRef, Machine: body.Machine, Sandbox: &sb, Mode: store.ModeDirect, Origin: c.origin()}
+	if _, err := a.cfg.Store.AppendOnce(e); err != nil {
+		a.internal(w)
+		return "", false
+	}
+	return id, true
+}
+
+// folderPlace is the folder of a session made from one, by its reference
+// and machine. A typed folder is checked on its machine first, as POST
+// /api/v0/folders checks one, under the request's key: until it is
+// registered this answers 202 with the check, and the same request sent
+// again finds it. A turn token types a folder only where its reach is the
+// whole machine. false once it has answered.
+func (a *API) folderPlace(w http.ResponseWriter, c *caller, body SessionRequest) (sessionPlace, bool) {
+	if body.Folder == "" {
+		machine := body.Machine
+		if machine == "" {
+			var msg string
+			if machine, msg = a.machineOfRef(body.FolderRef); msg == "internal" {
+				a.internal(w)
+				return sessionPlace{}, false
+			} else if msg != "" {
+				writeError(w, http.StatusBadRequest, msg)
+				return sessionPlace{}, false
+			}
+		}
+		return sessionPlace{folderRef: body.FolderRef, machine: machine}, true
+	}
+	machine, status, msg := a.typedMachine(body.Machine)
+	if msg != "" {
+		a.typedRefused(w, status, msg)
+		return sessionPlace{}, false
+	}
+	if reach, err := c.limits.machines(a); err != nil {
+		a.internal(w)
+		return sessionPlace{}, false
+	} else if !reach.home(machine) {
+		writeError(w, http.StatusForbidden, agentPathRefused)
+		return sessionPlace{}, false
+	}
+	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: "session." + body.IdempotencyKey})
+	if !ok {
+		return sessionPlace{}, false
+	}
+	switch chk := checkOf(job); chk.State {
+	case CheckRegistered:
+		return sessionPlace{folderRef: chk.FolderRef, machine: machine}, true
+	case CheckRefused:
+		writeError(w, http.StatusBadRequest, chk.Refused)
+	default:
+		writeJSON(w, http.StatusAccepted, chk)
+	}
+	return sessionPlace{}, false
 }
 
 // Refusals of an asked or review session. Fixed wording.

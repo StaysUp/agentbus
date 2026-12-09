@@ -140,3 +140,35 @@ func TestEndedTurnsAfterEqualTime(t *testing.T) {
 		t.Fatalf("a later cancellation at the same time disappeared: %+v, %v; want %s", got, err, next.ID)
 	}
 }
+
+// A message already given as a note is hidden, not a completion to backfill.
+// Even a hidden end still in grace must not block a visible end behind it.
+func TestEndedTurnsSkipsHiddenEndBeforeGrace(t *testing.T) {
+	q, c := open(t)
+	a, at, r := running(t, q)
+	b := message(t, q, a.Session, steerSpec("", "also fix the docs"), Links{})
+	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil || len(notes) != 1 {
+		t.Fatalf("steer notes: %+v, %v", notes, err)
+	}
+	c.add(time.Minute)
+	if err := q.NotesDelivered(DefaultTeam, a.Session, a.Turn, []int64{notes[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	b = get(t, q, b.ID)
+	if !b.Hidden() || b.Ended == nil {
+		t.Fatalf("delivered message is not a hidden end: %+v", b)
+	}
+	c.add(-time.Minute)
+	visible := job(t, q, "")
+	if _, err := q.Cancel(DefaultTeam, visible.ID); err != nil {
+		t.Fatal(err)
+	}
+	page, err := q.EndedTurns(nil, c.now(), 1)
+	if err != nil || len(page) != 1 || page[0].ID != visible.ID {
+		t.Fatalf("hidden end blocked the visible completion: %+v, %v; want %s", page, err, visible.ID)
+	}
+	if page, err := q.EndedTurns(&page[0], c.now().Add(time.Hour), 1); err != nil || len(page) != 0 {
+		t.Fatalf("hidden end appeared in completion recovery: %+v, %v", page, err)
+	}
+}

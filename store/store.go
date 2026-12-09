@@ -802,10 +802,10 @@ type Continuation struct {
 }
 
 // withModel passes over the events of a turn that ran no model (continuity
-// none, run.ByNone), such as a shell turn: it has no agent of its own, so
-// every reader of "the session's agent" uses it (Continuation,
-// SessionHarness, the snapshot's agent and first_agent), and the session's
-// agent stays the one its model turns ran on. Such a turn is still part of
+// none, run.ByNone), such as a shell turn. Continuation uses it, so a turn
+// continues from the session's model turns.
+// The session's agent is no longer read from turns: it is its session.agent
+// (SessionHarness, the snapshot's agent). Such a turn is still part of
 // the session's history: SessionTurns and Transcript list it, and own
 // replay shows what it ran (RanText). The folder (sessionFolder) needs none:
 // a turn's folder is its session's.
@@ -886,22 +886,33 @@ func (s *Store) Made(session string) (bool, error) {
 	return made, nil
 }
 
-// SessionHarness returns the harness of the session's latest run turn, such as
-// claude, read from the record. It is "" when no run started the session (one
-// pointed at the gateway by hand, which only a record from before 0.6.10
-// holds). Control shows it as the agent that asked for
-// an approval, in place of the shell tool the command came from.
+// SessionHarness returns the harness of the session's own agent
+// (session.agent), such as claude, or shell for a command session: the
+// session row's agent (ownHarness). It is "" for a session with no agent.
+// Control shows it as the agent that asked for an approval, in place of the
+// shell tool the command came from.
 func (s *Store) SessionHarness(session string) (string, error) {
-	var agent sql.NullString
-	err := s.r.QueryRow(`SELECT json_extract(data, '$.agent') FROM events
-		WHERE session = ?1 AND `+agentFrom+` AND `+withModel+` ORDER BY seq DESC LIMIT 1`, session).Scan(&agent)
+	var id, h string
+	err := s.r.QueryRow(`SELECT COALESCE(json_extract(data, '$.agent_id'), ''), COALESCE(json_extract(data, '$.agent'), '')
+		FROM events WHERE session = ? AND kind = 'session.agent' ORDER BY seq LIMIT 1`, session).Scan(&id, &h)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("store: session harness: %w", err)
 	}
-	return agent.String, nil
+	if got := ownHarness(id, h, nil); got != "" || id == "" {
+		return got, nil
+	}
+	// A saved agent of a session.agent from 0.6.14: the harness its latest
+	// turn in the session ran on.
+	var last sql.NullString
+	err = s.r.QueryRow(`SELECT json_extract(data, '$.agent') FROM events WHERE session = ? AND kind = 'turn.started'
+		AND json_extract(data, '$.agent_id') = ? ORDER BY seq DESC LIMIT 1`, session, id).Scan(&last)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: session harness: %w", err)
+	}
+	return last.String, nil
 }
 
 // KeyedTurn is the turn an idempotency key started.

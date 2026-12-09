@@ -71,13 +71,24 @@ const codexOwnArgs = `-c model_provider="openai" -c openai_base_url="BASE/backen
 // digits and capitals, as a real token does.
 const fakeSubscription = "FAKE-subscription-token-0123456789"
 
+// mainTokenOf is the first API key of a service a test started with data
+// folder home: the token file holds it until the person moves it out.
+func mainTokenOf(home string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(home, tokenFile))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// readToken is mainTokenOf, failing t when there is none.
 func readToken(t *testing.T, home string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(home, "token"))
+	tok, err := mainTokenOf(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(b))
+	return tok
 }
 
 // rawGet sends the path exactly as written, so no client library cleans it.

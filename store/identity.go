@@ -37,10 +37,22 @@ func (s *Store) identify(x execer, e *event.Event) error {
 		e.To = ids.AgentID(seed.AgentID)
 		e.Message = seed.Message
 		e.From, err = s.messageCaller(x, seed.Origin, map[string]bool{e.Session + "/" + turn: true})
+		// The person, through the API key control bound to the turn's job
+		// (jobs/record.go): its id and name, never its value. A retry's
+		// person carries the key of the turn it repeats (messageCaller).
+		withKey(e.From, seed)
 	} else if e.Origin != nil {
 		e.From, err = s.messageCaller(x, e.Origin, map[string]bool{})
 	}
 	return err
+}
+
+// withKey puts on c, when it is the person with no key yet, the API key
+// seed's turn was asked with.
+func withKey(c *event.Caller, seed event.Event) {
+	if c != nil && c.Kind == event.CallerPerson && c.KeyID == "" && seed.KeyID != "" {
+		c.KeyID, c.KeyName = seed.KeyID, seed.KeyName
+	}
 }
 
 // identitySeed uses the start's existing agent and request-tree facts,
@@ -106,7 +118,9 @@ func (s *Store) messageCaller(x execer, origin *event.Origin, seen map[string]bo
 		if !found {
 			return nil, nil
 		}
-		return s.messageCaller(x, seed.Origin, seen)
+		c, err := s.messageCaller(x, seed.Origin, seen)
+		withKey(c, seed)
+		return c, err
 	}
 	return &event.Caller{Kind: event.CallerAgent, ID: ids.CallerID(seed.AgentID), Turn: ids.TurnID(origin.Turn)}, nil
 }

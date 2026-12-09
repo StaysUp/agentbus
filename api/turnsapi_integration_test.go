@@ -248,8 +248,10 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	code, out = asTok(t, e, token, "POST", "/api/v0/turns", second)
 	var queued Started
 	_ = json.Unmarshal([]byte(out), &queued)
-	if code != 202 || queued.State != "submitted" || queued.Turn == "" || queued.Session != sess1 || queued.Ahead != 1 {
-		t.Fatalf("second: %d %s, want 202 queued behind the first", code, out)
+	// The same agent as the running turn: offered to it as a note, and
+	// behind it as the fallback (the fake agent takes no note).
+	if code != 202 || queued.State != queue.MessagePending || queued.Steer != queue.SteerOffered || queued.Turn == "" || queued.Session != sess1 || queued.Ahead != 1 {
+		t.Fatalf("second: %d %s, want 202 pending behind the first", code, out)
 	}
 	code, out = asTok(t, e, token, "POST", "/api/v0/turns", `{"session":"`+e.newSession(t, folder, true)+`","agent":"claude","prompt":"other"}`)
 	var other Started

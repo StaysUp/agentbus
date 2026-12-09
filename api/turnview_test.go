@@ -275,9 +275,11 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// 19: the snapshot route is retired in 0.5.1, and the attempts/{id}/calls
 	// route in 0.5.10 with -gateway local (a runner sends no model calls of
 	// its own; the relay records them); the attempts/{id}/decision read is
-	// added in 0.6.1 for H1 (a holding gateway polls a person's answer).
-	if n != 19 {
-		t.Errorf("the runner protocol has %d operations, want 19", n)
+	// added in 0.6.1 for H1 (a holding gateway polls a person's answer). 20
+	// with attempts/{id}/notes/claim in 0.6.15 (a message's note is claimed
+	// before a call carries it).
+	if n != 20 {
+		t.Errorf("the runner protocol has %d operations, want 20", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

@@ -43,10 +43,12 @@ func sessionAgent(x execer, session ids.SessionID) (ids.AgentID, bool, error) {
 }
 
 // SetSessionAgent gives session its agent, unless it has one already, and
-// answers the agent it has: agent, or the one an earlier call stored. The
-// read and the write are one step under the write lock, so of two first
-// turns naming different agents at once, one decides and the other reads it.
-func (s *Store) SetSessionAgent(session ids.SessionID, agent ids.AgentID, now time.Time) (ids.AgentID, error) {
+// answers the agent it has: agent, or the one an earlier call stored. h is
+// the agent's harness, kept beside it so a session's row reads both from the
+// one event (shell for a command session). The read and the write are one
+// step under the write lock, so of two first turns naming different agents
+// at once, one decides and the other reads it.
+func (s *Store) SetSessionAgent(session ids.SessionID, agent ids.AgentID, h string, now time.Time) (ids.AgentID, error) {
 	if session == "" || agent == "" {
 		return "", errors.New("store: a session's agent needs a session and an agent")
 	}
@@ -60,7 +62,7 @@ func (s *Store) SetSessionAgent(session ids.SessionID, agent ids.AgentID, now ti
 		return had, err
 	}
 	if _, _, err := s.appendLocked(event.Event{ID: SessionAgentEventID(session), Kind: event.SessionAgent,
-		Time: now.UTC(), Session: string(session), AgentID: agent}); err != nil {
+		Time: now.UTC(), Session: string(session), AgentID: agent, Harness: h}); err != nil {
 		return "", err
 	}
 	return agent, nil
@@ -85,6 +87,7 @@ func (s *Store) MigrateSessionAgents(now time.Time) (int, error) {
 		return 0, fmt.Errorf("store: migrate session agents: %w", err)
 	}
 	latest := map[ids.SessionID]ids.AgentID{}
+	harnessOf := map[ids.SessionID]string{}
 	var order []ids.SessionID
 	for rows.Next() {
 		var session, agentID, name string
@@ -105,6 +108,7 @@ func (s *Store) MigrateSessionAgents(now time.Time) (int, error) {
 			order = append(order, ids.SessionID(session))
 		}
 		latest[ids.SessionID(session)] = agent
+		harnessOf[ids.SessionID(session)] = name
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -120,13 +124,123 @@ func (s *Store) MigrateSessionAgents(now time.Time) (int, error) {
 		if found {
 			continue
 		}
-		if got, err := s.SetSessionAgent(session, latest[session], now); err != nil {
+		if got, err := s.SetSessionAgent(session, latest[session], harnessOf[session], now); err != nil {
 			return n, err
 		} else if got == latest[session] {
 			n++
 		}
 	}
 	return n, nil
+}
+
+// commandSessionsDone is the meta key that marks MigrateCommandSessions done.
+const commandSessionsDone = "command_sessions"
+
+// firstTurnsSQL is each session's first turn.started that names a harness,
+// with its harness and saved agent.
+const firstTurnsSQL = `SELECT session, json_extract(data, '$.agent'),
+		COALESCE(json_extract(data, '$.agent_id'), ''), MIN(seq) FROM events
+	WHERE kind = 'turn.started' AND COALESCE(json_extract(data, '$.agent'), '') <> ''
+		AND session <> '' GROUP BY session`
+
+// MigrateCommandSessions gives agent shell, once, to every command session
+// from before 0.6.15: a store's first open from 0.6.15 on. Before 0.6.15 a
+// command line gave its session no agent, so a command session's row read
+// empty. A command session is one an agent's turn asked for (run_command)
+// whose first turn ran a command. It writes nothing else: a person's chat
+// whose turns so far are only ! lines, and a record from before 0.6.10 whose
+// turns name no agent, stay without one, and a first agent's turn sets it,
+// so no message accepted before is refused. MigrateSessionAgents ran first.
+// The meta key command_sessions marks it done, so a session made after it is
+// never read from its turns: from 0.6.15 a session's agent is set when it
+// is made (POST /api/v0/sessions agent) or by its first agent's turn. It
+// answers how many it wrote.
+func (s *Store) MigrateCommandSessions(now time.Time) (int, error) {
+	var done int
+	if err := s.r.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = ?`, commandSessionsDone).Scan(&done); err != nil {
+		return 0, fmt.Errorf("store: migrate command sessions: %w", err)
+	}
+	if done > 0 {
+		return 0, nil
+	}
+	rows, err := s.r.Query(firstTurnsSQL)
+	if err != nil {
+		return 0, fmt.Errorf("store: migrate command sessions: %w", err)
+	}
+	type first struct {
+		session    ids.SessionID
+		h, agentID string
+	}
+	var firsts []first
+	for rows.Next() {
+		var f first
+		var seq int64
+		if err := rows.Scan(&f.session, &f.h, &f.agentID, &seq); err != nil {
+			rows.Close()
+			return 0, fmt.Errorf("store: migrate command sessions: %w", err)
+		}
+		firsts = append(firsts, f)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, fmt.Errorf("store: migrate command sessions: %w", err)
+	}
+	rows.Close()
+	n := 0
+	for _, f := range firsts {
+		if h, ok := harness.Get(f.h); !ok || !h.Info().NoModel {
+			continue // an agent's turn first: not a command session
+		}
+		agent := ids.AgentID(f.h)
+		_, found, err := s.SessionAgent(f.session)
+		if err != nil {
+			return n, err
+		}
+		if found {
+			continue
+		}
+		// A person's chat whose only turns so far are ! lines is no command
+		// session: only one an agent's turn asked for is (run_command).
+		asked, err := s.askedSession(f.session)
+		if err != nil {
+			return n, err
+		}
+		if !asked {
+			continue
+		}
+		if got, err := s.SetSessionAgent(f.session, agent, f.h, now); err != nil {
+			return n, err
+		} else if got == agent {
+			n++
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return n, ErrClosed
+	}
+	if _, err := s.w.Exec(`INSERT INTO meta(key, value) VALUES(?, '1') ON CONFLICT DO NOTHING`, commandSessionsDone); err != nil {
+		return n, fmt.Errorf("store: migrate command sessions: %w", err)
+	}
+	return n, nil
+}
+
+// askedSession says an agent's turn asked for session: its session.created
+// names the session that opened it (a turn token made it, as run_command's
+// program does), or its first turn.started has origin asked. A session the
+// person opened has neither.
+func (s *Store) askedSession(session ids.SessionID) (bool, error) {
+	var n int
+	err := s.r.QueryRow(`SELECT
+		(SELECT COUNT(*) FROM events WHERE session = ?1 AND kind = 'session.created'
+			AND COALESCE(json_extract(data, '$.origin.session'), '') <> '')
+		+ (SELECT COUNT(*) FROM (SELECT json_extract(data, '$.origin.kind') AS k FROM events
+			WHERE session = ?1 AND kind = 'turn.started' ORDER BY seq LIMIT 1) WHERE k = 'asked')`,
+		string(session)).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("store: migrate command sessions: %w", err)
+	}
+	return n > 0, nil
 }
 
 // agentSessionsSQL is every session that has an agent, with the seq of its
@@ -162,6 +276,11 @@ func (s *Store) LatestSessionModes() (map[ids.AgentID]string, error) {
 			return nil, fmt.Errorf("store: read agents' sessions: %w", err)
 		}
 		if agent.String == "" {
+			continue
+		}
+		// shell is no saved agent and has no mode: a command session's
+		// session.agent names it, never the agent whose turn asked for it.
+		if h, ok := harness.Get(agent.String); ok && h.Info().NoModel {
 			continue
 		}
 		id := ids.AgentID(agent.String)

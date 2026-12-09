@@ -105,7 +105,7 @@ srt: its commands, hooks, MCP servers and file tools, the same for every agent. 
 only its copy, its own temp folder (`$TMPDIR`; the shared `/tmp` is not writable), the session's
 package and build caches, and each agent's own state. Everything else is refused, and on a Mac each
 refused write is in the record. Closing the session removes the temp folder and the caches. The
-wall hides AgentBus's data folder (its token, keys and record). Your setup comes in read only. A
+wall hides AgentBus's data folder (its keys and record). Your setup comes in read only. A
 turn on a tool's own login can read that tool's login, as the tool does in your terminal.
 
 **Sandbox** keeps each agent's own permission checks on. In every mode each tool's own subagents
@@ -190,14 +190,18 @@ then see `agentbus join --help` on the other machine.
 
 `agentbus up` prints a sign-in link, `http://127.0.0.1:8787/?t=…`, and `-open` also opens it. The
 link works once, for 10 minutes. For a new one, run `agentbus open` in another terminal: it opens a
-new link for the running `up`, with no restart (`-print` only prints it). It finds `up` by the
-address `up` recorded in the data folder, and sends the token to this machine only.
+new link for the running `up`, with no restart (`-print` only prints it). It needs no key, so it
+is also the way back in if you revoke every key. It asks `up` through a socket in the data
+folder that only your OS user can open, so it works on the machine that runs `up` only.
 
-Or paste the token on the cockpit's sign-in screen. It is the file `token` in the data folder that `up`
-prints when it starts (`$AGENTBUS_HOME`, by default `~/.local/share/agentbus`). Copy it without
-showing it: `pbcopy < ~/.local/share/agentbus/token` on a Mac, or
-`xclip -sel c < ~/.local/share/agentbus/token` on Linux. Anyone with the token controls your
-agents, so keep it to yourself.
+### API keys
+
+Scripts and tools call the API with an API key. The first `agentbus up` shows your first key once,
+on the terminal. It is also in the file `token` in the data folder (`$AGENTBUS_HOME`, by default
+`~/.local/share/agentbus`) until you remove it. Keep keys where you like: a password manager, the
+Keychain, an environment variable. Make one key per tool with `POST /api/v0/keys`, and revoke any
+key, the last one too, with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your agents, so
+keep keys to yourself. SECURITY.md says how to move the first key out of the data folder.
 
 ### Session history
 

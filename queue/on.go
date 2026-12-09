@@ -172,7 +172,7 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 		seq = after.EndSeq
 	}
 	rows, err := q.db.Query(`SELECT `+jobCols+` FROM jobs
-		WHERE kind IN (?, ?) AND ended IS NOT NULL AND end_seq > ?
+		WHERE kind IN (?, ?) AND ended IS NOT NULL AND end_seq > ? AND NOT `+hiddenSQL+`
 		ORDER BY end_seq LIMIT ?`, KindTurn, KindExec, seq, limit)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ended turns: %w", err)

@@ -976,7 +976,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// The turn's own token is control's, made for this attempt of the turn's
 	// job (jobs/tokens.go; api/tokens.go says what it may do), and ends with
 	// it. It goes into the child's environment only, beside control's
-	// address; the main token never does. The engine makes no token of its
+	// address; an API key never does. The engine makes no token of its
 	// own (the abt_ kind retired in 0.6.15): a turn handed none has no
 	// AgentBus tools.
 	apiURL, childTok := t.apiURL, t.token

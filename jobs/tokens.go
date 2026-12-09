@@ -8,8 +8,8 @@ package jobs
 // attempt control assigned, and control reads the job's session, request
 // tree and access from its own queue.
 //
-// A token is the runner, the attempt and its number, signed with a key
-// derived from the main token, so control keeps none of them: it works while
+// A token is the runner, the attempt and its number, signed with control's
+// turn key (TurnKeys), so control keeps none of them: it works while
 // that attempt is current (taken, not ended, its lease not run out) and the
 // turn's child runs, across a restart of control too.
 //
@@ -23,8 +23,8 @@ package jobs
 // for the real credential on the turn's own model calls (relay.go). It is
 // refused on control's API, and the turn token is refused on the relay.
 //
-// A stand-in is the same runner, attempt and number, sealed with another key
-// derived from the main token, behind a random nonce: it reads as random
+// A stand-in is the same runner, attempt and number, sealed with control's
+// other key (TurnKeys.StandIn), behind a random nonce: it reads as random
 // bytes, names nothing to whoever gets it, and lives exactly as long as the
 // turn token: while the attempt is current and the turn's child runs, across a
 // restart of control.
@@ -124,10 +124,39 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 // which never sends a token with it to a vendor (gateway/own.go).
 const StandInPrefix = gateway.StandInPrefix
 
-// standInSealer seals stand-ins with a key derived from the main token, never
-// the key that signs turn tokens.
-func standInSealer(mainToken string) cipher.AEAD {
-	key := sha256.Sum256([]byte("agentbus runner stand-ins\x00" + mainToken))
+// TurnKeys are control's two secrets for turns: Turn signs turn tokens, StandIn
+// seals stand-ins. The data folder keeps them (cmd/agentbus, turnKeysFile),
+// apart from every API key: they sign what control hands a turn, and no key may
+// stand in for them (0.6.15).
+type TurnKeys struct {
+	Turn, StandIn [32]byte
+}
+
+func (k TurnKeys) zero() bool { return k == TurnKeys{} }
+
+// TurnKeysOf are keys derived from seed, the same each time: for tests,
+// which need control and its runners to agree. Control itself uses
+// NewTurnKeys, derived from no key (cmd/agentbus, loadTurnKeys).
+func TurnKeysOf(mainToken string) TurnKeys {
+	return TurnKeys{
+		Turn:    sha256.Sum256([]byte("agentbus runner turn tokens\x00" + mainToken)),
+		StandIn: sha256.Sum256([]byte("agentbus runner stand-ins\x00" + mainToken)),
+	}
+}
+
+// NewTurnKeys are two random keys.
+func NewTurnKeys() (TurnKeys, error) {
+	var k TurnKeys
+	if _, err := rand.Read(k.Turn[:]); err != nil {
+		return k, err
+	}
+	_, err := rand.Read(k.StandIn[:])
+	return k, err
+}
+
+// standInSealer seals stand-ins with key, never the key that signs turn
+// tokens.
+func standInSealer(key [32]byte) cipher.AEAD {
 	b, err := aes.NewCipher(key[:])
 	if err != nil {
 		panic("jobs: AES with a 32-byte key: " + err.Error())
