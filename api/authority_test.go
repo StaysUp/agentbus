@@ -35,7 +35,7 @@ func rulesEnv(t *testing.T, grants map[string]run.Grant) (*env, *settings.DB) {
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port, Settings: db,
-		RunnerTokens: func(tok string) (run.Grant, bool) { g, ok := grants[tok]; return g, ok }})
+		RunnerTokens: fakeTurns(st, grants)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestGrantsAndEventsNameTheOwner(t *testing.T) {
 		r := httptest.NewRequest("GET", "/api/v0/version", nil)
 		r.Header.Set("Authorization", "Bearer "+tok)
 		g, ok := e.api.authorized(r)
-		if !ok || g.Owner != owner {
+		if !ok || string(g.Owner) != owner {
 			t.Errorf("%s: grant owner %q, want %q", tok[:5], g.Owner, owner)
 		}
 	}
@@ -171,7 +171,7 @@ func TestGrantsAndEventsNameTheOwner(t *testing.T) {
 // until the door works out its reach.
 func TestGrantMay(t *testing.T) {
 	owner := run.OwnerGrant("own_x")
-	turn := run.ForTurn(run.Grant{Session: "s1", Turn: "t_1"}, "own_x")
+	turn := run.ForTurn(run.Grant{Owner: "own_x", Session: "s1", Turn: "t_1"})
 	for _, c := range []struct {
 		name string
 		g    run.Grant
@@ -344,7 +344,7 @@ func forbiddenSites(t *testing.T) map[string]string {
 // The three limits an agent's refusals may come from (O2.3), and what is no
 // agent's limit at all: a refusal every caller gets.
 const (
-	limWhere   = "1: where it works"
+	limWhere   = "1: its mode: where it works, and whether it applies"
 	limBrake   = "2: the owner's brakes"
 	limOwn     = "3: never its own brakes"
 	limNoAgent = "not an agent's limit"
@@ -372,9 +372,12 @@ var agentRefusals = map[string]string{
 	`API.within: turnSessionRefused`: limWhere,
 	`API.within: turnStopRefused`:    limWhere,
 	`API.within: turnWriteRefused`:   limOwn,
-	`agentLimits.Holds: turnSwitchedOff("apply a workspace's changes", "Agents may apply")`: limBrake,
-	`agentLimits.route: turnSwitchedOff("use the agentbus MCP tools", "AgentBus tools")`:    limBrake,
-	`agentLimits.refusal: turnWriteRefused`:                                                 limOwn,
+	// mayApply: a Copy or Sandbox turn never applies (limit 1); a Direct turn
+	// outside a workspace its session made, while Agents may apply is off
+	// (limit 2).
+	`agentLimits.Holds: why`: limWhere,
+	`agentLimits.route: turnSwitchedOff("use the agentbus MCP tools", "AgentBus tools")`: limBrake,
+	`agentLimits.refusal: turnWriteRefused`:                                              limOwn,
 	// Asking and its results.
 	`API.askChecks: msg`:                        limPass,
 	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
@@ -398,6 +401,8 @@ var agentRefusals = map[string]string{
 	`API.homeFiles: homeRefused`:                  limWhere,
 	`API.registerFolder: agentPathRefused`:        limWhere,
 	`API.createForkWorkspace: fromOutsideReach`:   limWhere,
+	`API.workspaceAuthority: fromOutsideReach`:    limWhere,   // an asked workspace made from a copy it may not read
+	`API.sessionReviews: reviewsUnread`:           limWhere,   // a review grants nothing its asker does not hold
 	`API.createForkWorkspace: fromNowTurns`:       limNoAgent, // the main token has no turn whose copy to record
 	// A shell turn (run_command): what POST /api/v0/commands held a command to.
 	`API.shellTurn: commandOnlyTurns`:                       limNoAgent,
@@ -535,9 +540,15 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	refused("abr_direct", "GET", "/api/v0/sessions/s_f", "", turnSessionRefused)
 	refused("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/x","machine":"`+reachM2+`"}`, agentMachineRefused)
 
-	// Limit 2, the owner's brakes: apply waits for the switch, read at the
-	// turn's start; the tools switch closes the tool routes.
-	refused("abr_copy", "POST", "/api/v0/workspaces/ws_made/apply", "{}", "Agents may apply is off")
+	// Limit 1, its mode, for apply (0.6.15): a Copy agent never applies, not
+	// even a copy its own session made. A Direct agent applies a copy its
+	// session made.
+	refused("abr_copy", "POST", "/api/v0/workspaces/ws_made/apply", "{}", turnApplyWalled)
+	may("abr_direct", "POST", "/api/v0/workspaces/ws_dmade/apply", "{}")
+	// Limit 2, the owner's brakes: a Direct agent's apply of a copy its
+	// session did not make waits for the switch, read at the turn's start;
+	// the tools switch closes the tool routes.
+	refused("abr_direct", "POST", "/api/v0/workspaces/ws_e/apply", "{}", "Agents may apply is off")
 	p, _, err := db.Policy()
 	if err != nil {
 		t.Fatal(err)
@@ -547,8 +558,11 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	if _, _, err := db.SetPolicy(p, settings.Any); err != nil {
 		t.Fatal(err)
 	}
+	grants["abr_dapply"] = run.Grant{Session: "s_d", Turn: "t_dapply", Root: "s_d", Rules: keep(t, db)}
+	may("abr_dapply", "POST", "/api/v0/workspaces/ws_e/apply", "{}")
+	// The switch never lets a Copy agent apply: its mode decides.
 	grants["abr_apply"] = run.Grant{Session: "s_asker", Turn: "t_apply", Root: "s_asker", Rules: keep(t, db)}
-	may("abr_apply", "POST", "/api/v0/workspaces/ws_made/apply", "{}")
+	refused("abr_apply", "POST", "/api/v0/workspaces/ws_made/apply", "{}", turnApplyWalled)
 	setTools(t, db, false)
 	grants["abr_notools"] = run.Grant{Session: "s_asker", Turn: "t_nt", Root: "s_asker", Rules: keep(t, db)}
 	refused("abr_notools", "POST", "/api/v0/mcp", toolsList, "AgentBus tools is off")

@@ -97,7 +97,7 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -211,7 +211,7 @@ func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
 	svc := openRouterService(t, home, up.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "GLM", "harness": "opencode",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -296,7 +296,7 @@ func TestOpenRouterCodexArgs(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "gpt-oss", "harness": "codex",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "gpt-oss", "harness": "codex",
 		"access": "openrouter", "model": "openai/gpt-oss-120b", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -324,7 +324,8 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	home := t.TempDir()
 	svc := openRouterService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	waitFirstReport(t, svc)
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -337,13 +338,14 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 	// The session and its workspace were created before the turn (the 3-call
 	// flow), and the typed folder was registered then too (folder.registered);
 	// the turn job's end is recorded (turn.ended), as for every ended turn job;
+	// the session's first turn gave it the agent it asked for (session.agent);
 	// nothing else runs or is stored (C0).
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 		t.Fatal(err)
 	} else {
 		for _, e := range evs {
 			switch e.Kind {
-			case "turn.ended", "workspace.created", "session.created", "folder.registered":
+			case "turn.ended", "workspace.created", "session.created", "folder.registered", "session.agent":
 			default:
 				t.Fatalf("a refused turn stored %s", e.Kind)
 			}
@@ -536,7 +538,7 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 		ags[2].(map[string]any)["id"] != "agy" {
 		t.Fatalf("seeded: %d %v", code, list)
 	}
-	code, made := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "Claude Code · haiku", "harness": "claude",
+	code, made := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Claude Code · haiku", "harness": "claude",
 		"access": "subscription", "model": "haiku"})
 	if code != 201 {
 		t.Fatalf("create: %d %v", code, made)
@@ -643,7 +645,7 @@ func TestRetryAfterAgentEditGetsTheSameTurn(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "fast", "harness": "claude",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "fast", "harness": "claude",
 		"access": "subscription", "model": "haiku"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)

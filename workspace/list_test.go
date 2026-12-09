@@ -5,6 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"runtime/metrics"
+	"strconv"
 	"testing"
 )
 
@@ -144,5 +147,74 @@ func TestListSkipsDotGitAtEveryDepth(t *testing.T) {
 		if !ok {
 			t.Errorf("did not list %s", p)
 		}
+	}
+}
+
+// List reads a tree with a fixed number of goroutines, never one per folder:
+// on a tree of many empty folders, one per folder would hold thousands, each
+// waiting its turn to read (#113).
+func TestListStartsAFixedNumberOfGoroutines(t *testing.T) {
+	root := t.TempDir()
+	const folders = 1000
+	for i := range folders {
+		if err := os.Mkdir(filepath.Join(root, strconv.Itoa(i)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A collection starts a collector goroutine for each P that has none: on
+	// its first cycle, and on the first after GOMAXPROCS rises (-cpu 1,64).
+	runtime.GC()
+	created := []metrics.Sample{{Name: "/sched/goroutines-created:goroutines"}}
+	metrics.Read(created)
+	before := created[0].Value.Uint64()
+	list, truncated, err := List(root, true, MaxSnapshotFiles, nil)
+	metrics.Read(created)
+	if err != nil || truncated || len(list) != folders {
+		t.Fatalf("List: %d of %d folders, truncated %v, %v", len(list), folders, truncated, err)
+	}
+	// The count is the whole process's: room for the runtime's own goroutines,
+	// far below one per folder.
+	if n, most := created[0].Value.Uint64()-before, uint64(listWorkers()+32); n > most {
+		t.Fatalf("List of %d folders started %d goroutines, want at most %d", folders, n, most)
+	}
+}
+
+// At limit files List lists them all; past them it says so. Folders do not
+// count.
+func TestListStopsPastTheLimit(t *testing.T) {
+	root := t.TempDir()
+	for _, p := range []string{"a/1", "a/2", "b/1", "b/2", "c/1"} {
+		write(t, filepath.Join(root, filepath.FromSlash(p)), "x")
+	}
+	if list, truncated, err := List(root, true, 5, nil); err != nil || truncated || len(list) != 8 {
+		t.Fatalf("List at the limit: %d entries, truncated %v, %v; want 8, not truncated", len(list), truncated, err)
+	}
+	if _, truncated, err := List(root, true, 4, nil); err != nil || !truncated {
+		t.Fatalf("List past the limit: truncated %v, %v; want truncated", truncated, err)
+	}
+	// A worker stops at its first file past the limit: at limit 0, of a
+	// root holding two files, List lists one.
+	root = t.TempDir()
+	write(t, filepath.Join(root, "1"), "x")
+	write(t, filepath.Join(root, "2"), "x")
+	if list, truncated, err := List(root, true, 0, nil); err != nil || !truncated || len(list) != 1 {
+		t.Fatalf("List past the limit in one folder: %d entries, truncated %v, %v; want 1, truncated", len(list), truncated, err)
+	}
+	// Each worker stops at its first file past the limit and then takes
+	// no more folders: at limit 0, of 2*listWorkers() folders of one file
+	// each, List lists at most listWorkers() files.
+	root = t.TempDir()
+	for i := range 2 * listWorkers() {
+		write(t, filepath.Join(root, strconv.Itoa(i), "f"), "x")
+	}
+	list, truncated, err := List(root, true, 0, nil)
+	files := 0
+	for _, e := range list {
+		if !e.Info.IsDir() {
+			files++
+		}
+	}
+	if err != nil || !truncated || files > listWorkers() {
+		t.Fatalf("List past the limit: %d files, truncated %v, %v; want at most %d", files, truncated, err, listWorkers())
 	}
 }

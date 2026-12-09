@@ -32,7 +32,7 @@ type outcomeEnv struct {
 
 func newOutcomeEnv(t *testing.T) *outcomeEnv {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func (c *testClock) add(d time.Duration) {
 func newFailingEnv(t *testing.T) (*outcomeEnv, *failingRecord, *testClock) {
 	t.Helper()
 	clock := &testClock{t: time.Now().UTC()}
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock.now)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -698,7 +698,7 @@ func TestSnapshotRouteRetired(t *testing.T) {
 // t_684236f439a9624e P1).
 func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
 	e := newOutcomeEnv(t)
-	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"}, queue.Links{}); err != nil {
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", AgentID: "a_0123456789abcdef", Prompt: "x"}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	j, base := e.take(t, queue.KindTurn)
@@ -729,6 +729,10 @@ func TestTurnUpdateKeepsWhatItLeft(t *testing.T) {
 	}
 	if ev, ok, err := e.st.EventByID(j.Session, j.Turn, turnUpdateID(j, 0)); err != nil || !ok || len(ev.Updated.FoldedTurns) != 1 || ev.Updated.FoldedTurns[0] != "t_earlier" {
 		t.Fatalf("the update's event: %+v (%v %v), want t_earlier folded", ev.Updated, ok, err)
+	} else if b := ev.Updated.By; b == nil || b.Turn != j.Turn || b.Agent != "a_0123456789abcdef" {
+		// The turn that asked for the update (update_files) is named with
+		// the agent it ran as.
+		t.Fatalf("the update's by: %+v, want turn %s as agent a_0123456789abcdef", b, j.Turn)
 	}
 }
 

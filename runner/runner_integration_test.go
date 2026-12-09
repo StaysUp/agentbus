@@ -171,7 +171,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		t.Fatal(err)
 	}
 	w := &world{jobsDB: filepath.Join(dir, "jobs.db")}
-	q, err := queue.Open(w.jobsDB, func() time.Time { return time.Now().Add(time.Duration(w.skew.Load())) })
+	q, err := queue.Open(w.jobsDB, func() time.Time { return time.Now().Add(time.Duration(w.skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestJobsRunAsTurns(t *testing.T) {
 		waitFor(t, "job "+id, func() bool { return w.job(t, id).Ended != nil })
 		j := w.job(t, id)
 		res := result(t, j)
-		if j.State != queue.Finished || res.State != "finished" || res.ExitCode == nil || *res.ExitCode != 0 ||
+		if j.State != queue.Finished || res.State != store.TurnCompleted || res.ExitCode == nil || *res.ExitCode != 0 ||
 			len(j.Attempts) != 1 || res.Session != j.Session || j.Session == "" {
 			t.Fatalf("job %s: %+v %s", id, j, j.Result)
 		}
@@ -385,7 +385,7 @@ func TestJobsRunAsTurns(t *testing.T) {
 			t.Fatalf("turn id %q, attempt %q: want the job's own turn id", turn, j.Attempts[0].ID)
 		}
 		list, err := w.st.Turns(store.TurnQuery{Session: j.Session, Turn: turn, Limit: 1})
-		if err != nil || len(list.Turns) != 1 || list.Turns[0].State != "finished" {
+		if err != nil || len(list.Turns) != 1 || list.Turns[0].State != store.TurnCompleted {
 			t.Fatalf("the record has no finished turn %s in session %s: %+v", turn, j.Session, list)
 		}
 		evs, _ := w.q.Events(queue.DefaultTeam, j.Attempts[0].ID)
@@ -681,7 +681,7 @@ func TestStaleAttemptStopsTheTurn(t *testing.T) {
 	w.skew.Store(int64(time.Minute)) // the queue's clock passes the lease
 	waitFor(t, "the turn stopped", func() bool {
 		list, _ := w.st.Turns(store.TurnQuery{Turn: turn, Limit: 1})
-		return len(list.Turns) == 1 && list.Turns[0].State != "running"
+		return len(list.Turns) == 1 && list.Turns[0].State != store.TurnWorking
 	})
 	got := w.job(t, j.ID)
 	if got.State != queue.Failed || got.Reason != queue.ReasonRunnerLost {
@@ -781,7 +781,7 @@ func TestEnrollRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +828,7 @@ func TestSavedIdentityRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1198,7 +1198,7 @@ func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

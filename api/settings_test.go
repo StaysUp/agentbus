@@ -20,6 +20,13 @@ const settingsTurnsToken = "turns-THIS-MUST-NEVER-APPEAR-0123456789"
 // recorded in the store as control records them.
 func settingsEnv(t *testing.T) (*env, *settings.DB) {
 	t.Helper()
+	return settingsEnvWith(t, nil)
+}
+
+// settingsEnvWith is settingsEnv with the API's store made by wrap from the
+// database, when wrap is not nil.
+func settingsEnvWith(t *testing.T, wrap func(*settings.DB) settings.Store) (*env, *settings.DB) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -32,8 +39,12 @@ func settingsEnv(t *testing.T) (*env, *settings.DB) {
 	db.SetSink(RecordSettings(st), t.Logf)
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, TurnsToken: settingsTurnsToken, Port: port, BaseURL: "http://127.0.0.1:" + port,
-		Settings: db})
+	var cfgSettings settings.Store = db
+	if wrap != nil {
+		cfgSettings = wrap(db)
+	}
+	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
+		Settings: cfgSettings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +109,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 		t.Fatalf("GET with nothing changed: %d %s", resp.StatusCode, out)
 	}
 	v0 := resp.Header.Get("ETag")
-	if v0 == "" || resp.Header.Get("Access-Control-Expose-Headers") != "ETag" {
+	if v0 == "" || resp.Header.Get("Access-Control-Expose-Headers") != "ETag, Settings-Version" {
 		t.Fatal("no ETag, or not exposed to a page on another origin")
 	}
 	// A cockpit on another origin may send If-Match.
@@ -281,8 +292,8 @@ func TestSettingsDefaultsApplyOff(t *testing.T) {
 	}
 }
 
-// The turns token, which may only start, stop, review and read turns, never reads or
-// writes settings. (A turn's own token: TestAskPolicyFromPermissions.)
+// The turns token retired in 0.6.15: one an older build made gets 401, and
+// never reads or writes settings. (A turn's own token: TestAskPolicyFromPermissions.)
 func TestSettingsTurnsTokenRefused(t *testing.T) {
 	e, db := settingsEnv(t)
 	for _, r := range [][2]string{
@@ -294,7 +305,7 @@ func TestSettingsTurnsTokenRefused(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+settingsTurnsToken)
 		req.Header.Set("If-Match", "*")
 		resp, out := do(t, req)
-		if resp.StatusCode != 403 || strings.Contains(out, settingsTurnsToken) {
+		if resp.StatusCode != 401 || strings.Contains(out, settingsTurnsToken) {
 			t.Errorf("%s %s with the turns token: %d %s", r[0], r[1], resp.StatusCode, out)
 		}
 	}

@@ -279,3 +279,108 @@ func TestWatchQueriesUseTheirIndexes(t *testing.T) {
 		}
 	}
 }
+
+// #219 follow-up (CodeRabbit on df0c86e): with no live on over a session the
+// tick reads no record at all. Turns that end meanwhile are no on's: the next
+// on made starts the shared position at its own start, so its first tick
+// reads from there, not the whole stretch it was not live for.
+func TestWatchTickReadsNothingWithNoLiveOn(t *testing.T) {
+	m := newMeasured(t)
+	if err := m.q.RemoveOn(DefaultTeam, m.on.ID); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		runEnd(t, m.q, m.r, job(t, m.q, ""))
+	}
+	if c := m.tick(); c.reads != 0 {
+		t.Fatalf("a tick with no live on read the record %d times, want none", c.reads)
+	}
+	from := m.last()
+	on, err := m.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "later"}, m.coord.Session, "", "",
+		Maker{Session: m.coord.Session, Turn: m.coord.Turn}, &testLimits, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pos int64
+	if err := m.q.db.QueryRow(`SELECT seq FROM watch_cursors WHERE team = ? AND kind = 'turn.ended'`, DefaultTeam).Scan(&pos); err != nil || pos != from {
+		t.Fatalf("the shared position after a new on: %d %v, want its start %d", pos, err, from)
+	}
+	if c := m.tick(); c.reads != 1 {
+		t.Fatalf("a tick with a live on read the record %d times, want once", c.reads)
+	}
+	// A second on finds the position live: it is not moved past events
+	// the first on has still to read.
+	runEnd(t, m.q, m.r, job(t, m.q, ""))
+	if _, err := m.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "another"}, m.coord.Session, "", "",
+		Maker{Session: m.coord.Session, Turn: m.coord.Turn}, &testLimits, m.last()); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.q.db.QueryRow(`SELECT seq FROM watch_cursors WHERE team = ? AND kind = 'turn.ended'`, DefaultTeam).Scan(&pos); err != nil || pos != from {
+		t.Fatalf("the shared position after a second on: %d %v, want it kept at %d (on %s is live)", pos, err, from, on.ID)
+	}
+}
+
+// #219 follow-up (CodeRabbit on df0c86e): an every on that meets a full queue
+// stops the tick's read of the record, but not the release of a done on's
+// held turn: a slot that frees meanwhile takes it in the same tick, and the
+// every on's result is delivered later, never lost.
+func TestFullQueueDoesNotHoldBackARelease(t *testing.T) {
+	x := newReportRig(t, OnReportDone)
+	other, err := askTurn(x.q, asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(other.Session)}, x.coord.Session, OnReportEvery, "",
+		Maker{Session: x.coord.Session, Turn: x.coord.Turn}, &testLimits, x.last()); err != nil {
+		t.Fatal(err)
+	}
+	// The builder's turn ends first, then the other's: the tick holds the
+	// builder's, then meets the full queue at the other's.
+	started := map[string]Attempt{}
+	for range 2 {
+		j, at := take(t, x.q, x.r)
+		if _, _, err := x.q.Start(x.r.ID, at.ID, at.Number, lease); err != nil {
+			t.Fatal(err)
+		}
+		started[j.ID] = at
+	}
+	x.end(started[x.builder.ID], x.builder, Finished)
+	x.last() // the record has the builder's end first
+	x.end(started[other.ID], other, Finished)
+	var open int
+	if err := x.q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running')`, DefaultTeam).Scan(&open); err != nil {
+		t.Fatal(err)
+	}
+	var filler []Job
+	for range MaxQueued - open {
+		filler = append(filler, job(t, x.q, ""))
+	}
+	// A slot frees as the held turn is released.
+	x.q.idleSeen = func() {
+		if len(filler) == 0 {
+			return
+		}
+		if _, err := x.q.Cancel(DefaultTeam, filler[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		filler = filler[1:]
+	}
+	if _, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	x.q.idleSeen = nil
+	got := x.heard()
+	if len(got) != 1 || got[0].Links.ResultOf.Turn != x.builder.Turn {
+		t.Fatalf("after a tick that met a full queue the coordinator heard %+v, want the builder's held turn", got)
+	}
+	// The other's result waited, and comes once a slot is free.
+	for _, f := range filler[:2] {
+		if _, err := x.q.Cancel(DefaultTeam, f.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	x.fire()
+	if got := x.heard(); len(got) != 2 {
+		t.Fatalf("after slots freed the coordinator heard %d results, want 2: the other's came late, not lost", len(got))
+	}
+}

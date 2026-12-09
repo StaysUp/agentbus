@@ -25,6 +25,7 @@ type fakeTurn struct {
 	closed       bool
 	end          store.TurnEnd
 	ran          store.Ran // a turn that ran no model
+	budget       float64   // the history budget its turn.started records; 0 for none
 }
 
 type fakeSource struct {
@@ -42,6 +43,10 @@ func newSource() *fakeSource {
 func (f *fakeSource) TurnStart(_, turn string) (string, string, bool, bool, error) {
 	t, ok := f.turns[turn]
 	return t.prompt, t.from, t.transcript, ok, nil
+}
+func (f *fakeSource) TurnBudget(_, turn string) (float64, bool, error) {
+	t, ok := f.turns[turn]
+	return t.budget, ok && t.budget > 0, nil
 }
 func (f *fakeSource) SessionTurns(string) ([]string, error) { return f.order, nil }
 func (f *fakeSource) TurnCalls(_, turn string) ([]store.Call, error) {

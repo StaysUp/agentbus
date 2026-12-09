@@ -29,7 +29,7 @@ func (c *clock) add(d time.Duration) {
 // loginEnv is a jobs server on a queue file at path, with a clock.
 func loginEnv(t *testing.T, path string, c *clock) (*httptest.Server, *Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(path, c.now)
+	q, err := queue.Open(path, c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,7 +29,8 @@ import (
 // ABTEST_FAKE_EXIT. It prints ABTEST_FAKE_STDOUT to stdout, as an agent
 // prints its result, and ABTEST_FAKE_STDERR to stderr. Asked --version it prints ABTEST_FAKE_VERSION; asked
 // `auth status` (claude) or `login status` (codex) it exits with
-// ABTEST_FAKE_AUTH_EXIT or ABTEST_FAKE_LOGIN_EXIT, 1 when unset.
+// ABTEST_FAKE_AUTH_EXIT or ABTEST_FAKE_LOGIN_EXIT, 1 when unset; asked
+// `usage --json` (agy) it answers with ABTEST_FAKE_USAGE_*.
 func TestMain(m *testing.M) {
 	if d := os.Getenv(launchDirEnv); d != "" {
 		fakeLaunch(d)
@@ -41,7 +43,47 @@ func TestMain(m *testing.M) {
 	if os.Getenv("ABTEST_FAKE_AGENT") == "1" {
 		fakeAgent()
 	}
+	// Started as an agent with no instructions: fail at once. A turn drops
+	// every inherited AGENTBUS_ variable, so a test that named the fake's
+	// settings AGENTBUS_FAKE_* left it none, and the binary then ran every
+	// test of the package again as the turn's agent, holding the turn for
+	// 33 minutes instead of failing (12-07, TestXProcTurnEventIdentity).
+	if !testRunArgs(os.Args[1:]) {
+		fmt.Fprintln(os.Stderr, "the test binary was started as an agent with no instructions: set ABTEST_FAKE_AGENT=1 and ABTEST_FAKE_* for it (a turn drops every AGENTBUS_ variable)")
+		os.Exit(3)
+	}
+	// The guard's own check (TestFakeAgentWithNoInstructionsFailsFast) never
+	// runs the tests again in a child, whatever the guard above decided.
+	if os.Getenv(guardChildEnv) == "1" {
+		fmt.Fprintln(os.Stderr, "the guard's child reached the tests")
+		os.Exit(4)
+	}
 	os.Exit(m.Run())
+}
+
+// guardChildEnv marks the child TestFakeAgentWithNoInstructionsFailsFast
+// starts, so it can never run the tests itself.
+const guardChildEnv = "ABTEST_GUARD_CHILD"
+
+// testRunArgs says args are a test binary's own: flags it defines (the
+// testing package's -test.*, the package's own such as -update-launch),
+// with their values. An agent's flags and prompt are not.
+func testRunArgs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") {
+			return false
+		}
+		name, _, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		f := flag.Lookup(name)
+		if f == nil {
+			return false
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !hasValue && !(ok && b.IsBoolFlag()) {
+			i++ // the value is the next argument
+		}
+	}
+	return true
 }
 
 // fakeAPI is the service's address, as the fake agent's harness was given its
@@ -113,7 +155,9 @@ func fakePost(path, body, out string) {
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if out != "" {
-		os.WriteFile(out, []byte(fmt.Sprintf("%d %s", resp.StatusCode, b)), 0o600)
+		if err := os.WriteFile(out+".pending", []byte(fmt.Sprintf("%d %s", resp.StatusCode, b)), 0o600); err == nil {
+			os.Rename(out+".pending", out)
+		}
 	}
 }
 
@@ -146,6 +190,15 @@ func fakeAgent() {
 		fmt.Println(os.Getenv("ABTEST_FAKE_VERSION"))
 		os.Exit(0)
 	} else if len(a) == 2 && a[1] == "status" && (a[0] == "auth" || a[0] == "login") {
+		// With ABTEST_FAKE_STATUS_ASKED it writes that file, then with
+		// ABTEST_FAKE_STATUS_WAIT waits for that one: the test holds the
+		// runner's probe to read control while it runs.
+		if p := os.Getenv("ABTEST_FAKE_STATUS_ASKED"); p != "" {
+			os.WriteFile(p, nil, 0o600)
+		}
+		if p := os.Getenv("ABTEST_FAKE_STATUS_WAIT"); p != "" {
+			testwait.ForFile(p)
+		}
 		code, err := strconv.Atoi(os.Getenv("ABTEST_FAKE_" + strings.ToUpper(a[0]) + "_EXIT"))
 		if err != nil {
 			code = 1
@@ -153,6 +206,17 @@ func fakeAgent() {
 		// Both fields claude's entry names its account by (harness.Plan):
 		// neither may reach a reply or the record, only their one-way key.
 		fmt.Println(`{"email":"someone@example.com","orgId":"org-of-someone"}`)
+		os.Exit(code)
+	} else if len(a) == 2 && a[0] == "usage" && a[1] == "--json" {
+		// agy's status command: ABTEST_FAKE_USAGE_STDOUT and _STDERR, and
+		// exit ABTEST_FAKE_USAGE_EXIT, 2 when unset (no clear answer, so
+		// agy reads unknown as it did before it had a status command).
+		code, err := strconv.Atoi(os.Getenv("ABTEST_FAKE_USAGE_EXIT"))
+		if err != nil {
+			code = 2
+		}
+		fmt.Print(os.Getenv("ABTEST_FAKE_USAGE_STDOUT"))
+		fmt.Fprint(os.Stderr, os.Getenv("ABTEST_FAKE_USAGE_STDERR"))
 		os.Exit(code)
 	}
 	// First, so a test that sees the report knows SIGTERM is already ignored.
@@ -383,7 +447,14 @@ func fakeAgent() {
 	// With ABTEST_FAKE_WRITE_FIRST, files the turn writes in its folder
 	// before its tool call (ABTEST_FAKE_MCP), in ABTEST_FAKE_WRITE's
 	// shape; ABTEST_FAKE_WRITE's come after it.
-	if w := os.Getenv("ABTEST_FAKE_WRITE_FIRST"); w != "" {
+	// With ABTEST_FAKE_WRITE_PROMPT, only a turn whose prompt (the last
+	// argument) is that text writes ABTEST_FAKE_WRITE_FIRST and
+	// ABTEST_FAKE_WRITE, so an asked turn can change files its asker does not.
+	writes := true
+	if only := os.Getenv("ABTEST_FAKE_WRITE_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		writes = false
+	}
+	if w := os.Getenv("ABTEST_FAKE_WRITE_FIRST"); w != "" && writes {
 		for _, kv := range strings.Split(w, ";") {
 			rel, c, _ := strings.Cut(kv, "=")
 			p := filepath.FromSlash(rel)
@@ -400,6 +471,13 @@ func fakeAgent() {
 	if only := os.Getenv("ABTEST_FAKE_MCP_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
 		// not this turn
 	} else if p := os.Getenv("ABTEST_FAKE_MCP"); p != "" {
+		// A test can supply its session after POST /turns returns. The fake
+		// agent still makes the actual call through its harness's tool server.
+		if file := os.Getenv("ABTEST_FAKE_MCP_SESSION"); file != "" {
+			testwait.ForFile(file)
+			id, _ := os.ReadFile(file)
+			p = strings.ReplaceAll(p, "@session@", strings.TrimSpace(string(id)))
+		}
 		fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+p+`}`, os.Getenv("ABTEST_FAKE_MCP_OUT"))
 		// With ABTEST_FAKE_MCP_AGAIN_OUT, the same call once more, with the
 		// same request id, as a client resends one whose answer it lost.
@@ -473,7 +551,11 @@ func fakeAgent() {
 	// With ABTEST_FAKE_FILES, a line added to that file for each turn: a
 	// JSON object with the turn's folder and every file in it (.git left out)
 	// with its content, as the turn found them before it wrote anything.
-	if p := os.Getenv("ABTEST_FAKE_FILES"); p != "" {
+	// With ABTEST_FAKE_FILES_PROMPT, only a turn whose prompt is that text
+	// reports.
+	if only := os.Getenv("ABTEST_FAKE_FILES_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p := os.Getenv("ABTEST_FAKE_FILES"); p != "" {
 		cwd, _ := os.Getwd()
 		files := map[string]string{}
 		filepath.WalkDir(cwd, func(f string, d os.DirEntry, err error) error {
@@ -498,7 +580,7 @@ func fakeAgent() {
 	}
 	// With ABTEST_FAKE_WRITE, files the turn writes in its folder: rel=content
 	// pairs, separated by ';'.
-	if w := os.Getenv("ABTEST_FAKE_WRITE"); w != "" {
+	if w := os.Getenv("ABTEST_FAKE_WRITE"); w != "" && writes {
 		for _, kv := range strings.Split(w, ";") {
 			rel, c, _ := strings.Cut(kv, "=")
 			p := filepath.FromSlash(rel)
@@ -515,7 +597,10 @@ func fakeAgent() {
 		os.WriteFile(p+".tmp", b, 0o600)
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
-	if p := os.Getenv("ABTEST_FAKE_WAIT"); p != "" {
+	// With ABTEST_FAKE_WAIT_PROMPT, only a turn whose prompt is that text waits.
+	if only := os.Getenv("ABTEST_FAKE_WAIT_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p := os.Getenv("ABTEST_FAKE_WAIT"); p != "" {
 		// No limit: the test writes the file, or stops the turn.
 		testwait.ForFile(p)
 	}

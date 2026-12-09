@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -196,6 +198,24 @@ func TestDataFolder(t *testing.T) {
 	}
 }
 
+// A relative AGENTBUS_HOME is refused, saying what to set. Taken as given,
+// "~/agentbus" (a shell leaves ~ as it is inside quotes) was a folder named
+// ~ under the folder agentbus started in, while up said "Data folder:
+// ~/agentbus", and isolation.holds, which cannot compare a relative path,
+// passed a copied folder that held it.
+func TestDataFolderRelativeRefused(t *testing.T) {
+	for _, h := range []string{"~/agentbus", "~", "agentbus", "./agentbus", "../agentbus"} {
+		got, err := dataFolder(func(k string) string {
+			return map[string]string{"AGENTBUS_HOME": h, "HOME": "/h"}[k]
+		})
+		want := "AGENTBUS_HOME must be an absolute path, and " + strconv.Quote(h) +
+			` is not (a shell expands ~ only outside quotes): set it to the absolute path of the folder you used before, or for a new install one such as "$HOME/agentbus"`
+		if got != "" || err == nil || err.Error() != want {
+			t.Errorf("AGENTBUS_HOME=%s: %q, %v; want the refusal %q", h, got, err, want)
+		}
+	}
+}
+
 func TestUsage(t *testing.T) {
 	var b bytes.Buffer
 	if run(nil, os.Getenv, &b, &b) != 2 || run([]string{"down"}, os.Getenv, &b, &b) != 2 ||
@@ -275,36 +295,29 @@ func TestExistingDataFolderMadePrivate(t *testing.T) {
 	}
 }
 
-// own prefix. It starts, stops and reads turns, and nothing else.
-func TestTurnsTokenMadeAndScoped(t *testing.T) {
+// The turns token (turns_token, abq_) retired in 0.6.15: a new data folder
+// gets no turns_token, and a token in one an older build made works on no
+// route. The file is left as it is: nothing deletes it.
+func TestTurnsTokenRetired(t *testing.T) {
 	home := t.TempDir()
 	svc := startService(t, home, "http://127.0.0.1:1")
 	path := filepath.Join(home, "turns_token")
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("turns_token mode %v", info.Mode().Perm())
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tok := strings.TrimSpace(string(b))
-	if !strings.HasPrefix(tok, turnsTokenPrefix) || len(tok) != len(turnsTokenPrefix)+64 || tok == readToken(t, home) {
-		t.Fatal("turns_token is not abq_ and 64 hex characters, or is the main token")
-	}
-	if code := rawGet(t, svc.addr, "/api/v0/turns", "Bearer "+tok); code != 200 {
-		t.Errorf("GET /api/v0/turns with the turns token: %d, want 200", code)
-	}
-	if code := rawGet(t, svc.addr, "/api/v0/sessions", "Bearer "+tok); code != 403 {
-		t.Errorf("GET /api/v0/sessions with the turns token: %d, want 403", code)
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a new data folder has a turns_token: %v", err)
 	}
 	svc.stop()
-	startService(t, home, "http://127.0.0.1:1")
-	if b2, _ := os.ReadFile(path); string(b2) != string(b) {
-		t.Fatal("turns_token changed across restarts")
+	old := "abq_" + strings.Repeat("ab", 32)
+	if err := os.WriteFile(path, []byte(old+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	svc = startService(t, home, "http://127.0.0.1:1")
+	for _, p := range []string{"/api/v0/turns", "/api/v0/sessions"} {
+		if code := rawGet(t, svc.addr, p, "Bearer "+old); code != 401 {
+			t.Errorf("GET %s with an older build's turns token: %d, want 401", p, code)
+		}
+	}
+	if b, err := os.ReadFile(path); err != nil || strings.TrimSpace(string(b)) != old {
+		t.Fatalf("turns_token was changed or removed: %v", err)
 	}
 }
 

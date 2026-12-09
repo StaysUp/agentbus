@@ -84,9 +84,9 @@ func (x *xproc) runTurns(folderRef, machine string, prompts ...string) string {
 					State string `json:"state"`
 				} `json:"turn"`
 			}
-			return code == 200 && json.Unmarshal(b, &tr) == nil && tr.Turn.State != "" && tr.Turn.State != "queued" && tr.Turn.State != "running"
+			return code == 200 && json.Unmarshal(b, &tr) == nil && tr.Turn.State != "" && tr.Turn.State != "submitted" && tr.Turn.State != "working"
 		})
-		if _, b := x.get("/api/v0/turns/" + st.Turn); !strings.Contains(string(b), `"state":"finished"`) {
+		if _, b := x.get("/api/v0/turns/" + st.Turn); !strings.Contains(string(b), `"state":"completed"`) {
 			t.Fatalf("turn %q did not finish: %s", p, b)
 		}
 	}

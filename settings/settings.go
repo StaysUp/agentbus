@@ -83,6 +83,12 @@ type Snapshot struct {
 	// Revision is the settings version: it moves up by one with every
 	// change of the settings. 0 for a store that keeps none, such as files.
 	Revision int64
+	// HistoryBudget is the history budget own replay keeps the turn's
+	// history within, a share of the model's window, read at the same
+	// moment: the policy's context.history_budget, or what a runner's
+	// server sent on its own (RunnerSettings.Budget). The turn records it
+	// on its turn.started, and own replay fits by that record.
+	HistoryBudget float64
 }
 
 // snapshotter is a store that reads every setting at one moment.
@@ -104,6 +110,7 @@ func Read(s Store) (Snapshot, error) {
 	if out.Instructions, out.InstructionsVersion, err = s.Instructions(); err != nil {
 		return Snapshot{}, err
 	}
+	out.HistoryBudget = out.Policy.HistoryBudget()
 	return out, nil
 }
 
@@ -153,8 +160,14 @@ func FromRunner(rs RunnerSettings) (Snapshot, error) {
 	if err := CheckInstructions([]byte(rs.Instructions)); err != nil {
 		return Snapshot{}, &Error{Setting: "instructions", Where: remoteWhere, Why: "the server sent instructions this runner refuses: " + err.Error(), Fix: remoteFix}
 	}
+	// The budget the server sent on its own first: a server from 0.6.7 to
+	// 0.6.10 sends it there only, and its policy reads as the default.
+	budget := rs.Budget
+	if budget <= 0 || budget > 1 {
+		budget = p.HistoryBudget()
+	}
 	return Snapshot{Policy: p, PolicyVersion: rs.PermissionsVersion, Instructions: rs.Instructions,
-		InstructionsVersion: rs.InstructionsVersion, Revision: rs.SettingsVersion}, nil
+		InstructionsVersion: rs.InstructionsVersion, Revision: rs.SettingsVersion, HistoryBudget: budget}, nil
 }
 
 // Version names one state of a setting, for an ETag. It changes whenever the

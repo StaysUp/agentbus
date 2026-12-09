@@ -54,7 +54,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 		t.Helper()
 		waitFor(t, "turn "+turn+" to end", func() bool {
 			state, why = x.turnOf(turn)
-			return state == "finished" || state == "failed" || state == "stopped"
+			return state == "completed" || state == "failed" || state == "canceled"
 		})
 		return state, why
 	}
@@ -64,7 +64,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the line: %d %+v", code, line)
 	}
-	if st, why := ended(line.Turn); st != "finished" {
+	if st, why := ended(line.Turn); st != "completed" {
 		t.Fatalf("the line: %s %s", st, why)
 	}
 	made := line.Session
@@ -121,7 +121,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the agent's turn after the line: %d %+v", code, next)
 	}
-	if st, why := ended(next.Turn); st != "finished" {
+	if st, why := ended(next.Turn); st != "completed" {
 		t.Fatalf("the made session's next message: %s %s, want finished", st, why)
 	}
 

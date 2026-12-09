@@ -155,6 +155,8 @@ var ErrCycle = errors.New("queue: an on would deliver in a circle")
 // one that reports otherwise is ErrOtherReport. An on whose delivery would come back
 // round to the watched session, itself included, is ErrCycle.
 func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report, key string, maker Maker, budget *Limits, from int64) (On, error) {
+	q.watchMu.Lock()
+	defer q.watchMu.Unlock()
 	if recordKindOf(event) == "" {
 		return On{}, fmt.Errorf("%w: %q", ErrUnknownEvent, event)
 	}
@@ -228,8 +230,13 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 		// The first on over a session starts the team's shared position
 		// (FireWatchOns) here. A later one finds it set: its events before
 		// that position ended before it was made (marked above), and those
-		// after from it reads.
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO watch_cursors(team, kind, seq) VALUES(?,?,?)`, team, recordKindOf(event), from); err != nil {
+		// after from it reads. When this is the only live on of its event,
+		// the position moves up to from: the tick read nothing while no on
+		// was live (readWatched), and nothing before from is this on's.
+		if _, err := tx.Exec(`INSERT INTO watch_cursors(team, kind, seq) VALUES(?1,?2,?3)
+			ON CONFLICT(team, kind) DO UPDATE SET seq = excluded.seq
+			WHERE watch_cursors.seq < excluded.seq AND NOT EXISTS (SELECT 1 FROM ons WHERE team = ?1 AND event = ?4 AND id != ?5 AND off IS NULL AND subject = '' AND filter IS NOT NULL)`,
+			team, recordKindOf(event), from, event, o.ID); err != nil {
 			return fmt.Errorf("queue: start the record position: %w", err)
 		}
 		return nil
@@ -305,8 +312,11 @@ func reaches(tx *sql.Tx, team, from, target string) (bool, error) {
 // an on over one turn. A done on holds the turn instead. Then each done on
 // that holds a turn (ons_held), and only those, delivers it once its session
 // has nothing in flight (waits). It says how many turns it queued. to, name
-// and agent are FireOns'. A full queue stops the check with no error and
-// leaves the position and the held turn, to try again later.
+// and agent are FireOns'. A full queue stops the read of the record with no
+// error and leaves its position, and the release of each held turn it meets
+// leaves that turn held, to try again later; the check still goes on to the
+// held turns, so a backlog of one on never holds back another's release.
+// With no live on, the tick reads no record at all.
 //
 // So a tick costs one record read, plus work per event read and per on that
 // holds a result: an on that has reported and holds nothing is not read again
@@ -321,15 +331,21 @@ func reaches(tx *sql.Tx, team, from, target string) (bool, error) {
 // and its delivery is keyed (ResultKey). The position moves only past events
 // handled, so a restart reads at most a page again and sends nothing twice.
 func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {
+	q.watchMu.Lock()
+	defer q.watchMu.Unlock()
 	if read == nil {
 		return 0, nil
 	}
 	n := 0
 	for _, event := range WatchEvents {
 		kind := recordKindOf(event)
-		m, stop, err := q.readWatched(team, event, kind, read, to, name, agent)
+		// A full queue stops this event's read where it is (its position
+		// stays) but not the tick: a done on below may still release its
+		// held turn, as a slot can free meanwhile (#219 follow-up, CodeRabbit
+		// on df0c86e: one event's backlog held back every release).
+		m, _, err := q.readWatched(team, event, kind, read, to, name, agent)
 		n += m
-		if err != nil || stop {
+		if err != nil {
 			return n, err
 		}
 	}
@@ -351,7 +367,7 @@ func (q *Queue) FireWatchOns(team string, read RecordReader, to func(session str
 			return n, err
 		}
 		if full {
-			return n, nil // the queue is full: the turn stays held, try again later
+			continue // the queue is full: the turn stays held, try again later
 		}
 		if did {
 			n++
@@ -371,6 +387,16 @@ func (q *Queue) readWatched(team, event, kind string, read RecordReader, to func
 		return 0, false, nil // no on over a session was ever made: nothing to read
 	case err != nil:
 		return 0, false, fmt.Errorf("queue: read the record position: %w", err)
+	}
+	// With no live on of event the record is not read: no event in it is
+	// any on's to hear (#219 follow-up). The position stays; the next on
+	// made moves it up to its own start (RegisterWatchOn), so the events
+	// skipped meanwhile are never read.
+	var live bool
+	if err := q.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM ons WHERE team = ? AND event = ? AND off IS NULL AND subject = '' AND filter IS NOT NULL)`, team, event).Scan(&live); err != nil {
+		return 0, false, fmt.Errorf("queue: list ons: %w", err)
+	} else if !live {
+		return 0, false, nil
 	}
 	evs, err := read(kind, pos, recordPage)
 	if err != nil {
@@ -555,7 +581,7 @@ func (q *Queue) onRead(onID, turn string) (bool, error) {
 
 // releaseHeld delivers the result a done on o holds once its watched session
 // has nothing in flight. The result is the session's turn that ended last, by
-// the jobs table's end time: not the turn whose turn.ended the on read last,
+// the queue's end numbers (lastRead): not the turn whose turn.ended the on read last,
 // which the reconciler may write out of order. did says a turn was queued;
 // full says the queue is full and the result stays held.
 //
@@ -671,13 +697,15 @@ func markBefore(tx *sql.Tx, team, onID, session string) error {
 
 // lastRead is the result a done on over session sends: of the turns it has
 // read itself (never one marked beforeOn), the one that ended last, by the
-// jobs table's end time, and at an equal time the one it read last. "" when
+// queue's end numbers (end_seq, endNumbers): never a clock, which ties at
+// its resolution, and never the record's order, in which control writes a
+// turn stopped while queued at once and a started one's end late. "" when
 // it has read none.
 func lastRead(db reader, team, onID, session string) (string, error) {
 	var turn string
 	switch err := db.QueryRow(`SELECT j.turn FROM jobs j JOIN on_fires f ON f.on_id = ? AND f.key = j.turn
 		WHERE j.team = ? AND j.kind = ? AND j.session = ? AND j.ended IS NOT NULL AND f.error != ?
-		ORDER BY j.ended DESC, f.rowid DESC LIMIT 1`, onID, team, KindTurn, session, beforeOn).Scan(&turn); {
+		ORDER BY j.end_seq DESC LIMIT 1`, onID, team, KindTurn, session, beforeOn).Scan(&turn); {
 	case errors.Is(err, sql.ErrNoRows):
 		return "", nil
 	case err != nil:
@@ -694,7 +722,7 @@ func done(db reader, team, onID, session string) (busy bool, err error) {
 	if busy, err := unread(db, team, onID, session, false); err != nil || busy {
 		return busy, err
 	}
-	return waits(db, team, session, map[string]bool{})
+	return waits(db, team, session)
 }
 
 // unread says whether on onID has a turn of session left to read: one not
@@ -723,61 +751,54 @@ func unread(db reader, team, onID, session string, old bool) (bool, error) {
 // may, deliver into it: an on over one turn or command into it that has not
 // fired while its subject is known, or a live on over another session into it
 // that holds a result, has a turn to read, or whose session waits in turn.
-// seen guards the walk; registration already refuses a circle (ErrCycle).
-func waits(db reader, team, session string, seen map[string]bool) (bool, error) {
-	seen[session] = true
-	var one int
-	// An on over one turn or command goes off when it fires (FireOns). One
-	// whose subject no job runs (an on left from before 0.6.8 over a turn
-	// this queue never had) can never fire, so it does not count; nor does
-	// one that fired, whose off a stop kept from being written (FireOns
-	// writes the fire and the off apart, and skips it once fired: Codex
-	// review t_924bacbfe6696a82, P1).
-	err := db.QueryRow(`SELECT 1 FROM ons o WHERE o.team = ? AND o.session = ? AND o.subject != '' AND o.off IS NULL
-		AND o.event IN (?, ?) AND EXISTS (SELECT 1 FROM jobs j WHERE j.team = o.team AND j.turn = o.subject)
-		AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = o.subject)
-		LIMIT 1`, team, session, OnTurnCompleted, OnCommandEnded).Scan(&one)
-	switch {
-	case err == nil:
-		return true, nil
-	case !errors.Is(err, sql.ErrNoRows):
+//
+// It is one query (waitsSQL), not a walk of one query per session asked: a
+// held result is checked again every tick, and a coordinator's asks can be
+// over a thousand sessions. The walk cost 0.11 s a tick there, with
+// ons_into, and 0.8 s without it (2026-12-08, the 99% CPU;
+// TestWatchTickWalksOnlyTheAskedOns).
+func waits(db reader, team, session string) (bool, error) {
+	var busy bool
+	if err := db.QueryRow(waitsSQL, team, session, OnTurnCompleted, OnCommandEnded, KindTurn).Scan(&busy); err != nil {
 		return false, fmt.Errorf("queue: read ons: %w", err)
 	}
-	rows, err := db.Query(`SELECT id, json_extract(filter, '$.session'), COALESCE(held, ''), report IS NULL FROM ons
-		WHERE team = ? AND session = ? AND subject = '' AND filter IS NOT NULL AND off IS NULL AND event = ?`, team, session, OnTurnCompleted)
-	if err != nil {
-		return false, fmt.Errorf("queue: read ons: %w", err)
-	}
-	type into struct {
-		id, from, held string
-		old            bool
-	}
-	var ins []into
-	for rows.Next() {
-		var i into
-		if err := rows.Scan(&i.id, &i.from, &i.held, &i.old); err != nil {
-			rows.Close()
-			return false, fmt.Errorf("queue: read ons: %w", err)
-		}
-		ins = append(ins, i)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("queue: read ons: %w", err)
-	}
-	for _, i := range ins {
-		if i.held != "" {
-			return true, nil
-		}
-		if busy, err := unread(db, team, i.id, i.from, i.old); err != nil || busy {
-			return busy, err
-		}
-		if seen[i.from] {
-			continue
-		}
-		if busy, err := waits(db, team, i.from, seen); err != nil || busy {
-			return busy, err
-		}
-	}
-	return false, nil
+	return busy, nil
 }
+
+// waitsSQL is waits as one query. ?1 is the team, ?2 the session, ?3 and ?4
+// the events of an on over a session and over a command, ?5 the turn kind.
+//
+// tree is session and every session whose work delivers into it, through
+// live ons over a session (subject ”), however deep: UNION keeps each
+// session once, so a circle ends (registration refuses one too, ErrCycle).
+// Each on into a session of tree is then checked as waits checked it on its
+// walk:
+//   - an on over one turn or command (subject set) not fired, whose subject
+//     a job of this queue runs (one left from before 0.6.8 over a turn this
+//     queue never had can never fire, so it does not count);
+//   - an on over a session that holds a result;
+//   - an on over a session that has a turn of it to read: one not ended, or
+//     one ended with no on_fires row of the on (unread; an on from before
+//     0.6.11, report NULL, counts only a turn not ended).
+//
+// Every lookup goes through an index: ons_into by the session delivered
+// into (named: with no statistics SQLite picks ons_live, which reads every
+// live on of the event, for each session of tree; CROSS JOIN keeps tree
+// outside, which SQLite would otherwise scan once per on), jobs_session_latest by a session's turns, on_fires and jobs_turn by
+// key (TestWaitsUsesItsIndexes).
+const waitsSQL = `WITH RECURSIVE tree(s) AS (
+		SELECT ?2
+		UNION
+		SELECT json_extract(o.filter, '$.session') FROM tree CROSS JOIN ons o INDEXED BY ons_into ON o.team = ?1 AND o.session = tree.s AND o.event = ?3
+		WHERE o.off IS NULL AND o.subject = '' AND o.filter IS NOT NULL
+	)
+	SELECT EXISTS (SELECT 1 FROM tree CROSS JOIN ons o INDEXED BY ons_into ON o.team = ?1 AND o.session = tree.s AND o.event IN (?3, ?4)
+			WHERE o.off IS NULL AND o.subject != ''
+			AND EXISTS (SELECT 1 FROM jobs j WHERE j.team = o.team AND j.turn = o.subject)
+			AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = o.subject))
+		OR EXISTS (SELECT 1 FROM tree CROSS JOIN ons o INDEXED BY ons_into ON o.team = ?1 AND o.session = tree.s AND o.event = ?3
+			WHERE o.off IS NULL AND o.subject = '' AND o.filter IS NOT NULL
+			AND (COALESCE(o.held, '') != ''
+				OR EXISTS (SELECT 1 FROM jobs j WHERE j.team = ?1 AND j.kind = ?5 AND j.session = json_extract(o.filter, '$.session')
+					AND (j.ended IS NULL OR (o.report IS NOT NULL AND COALESCE(j.turn, '') != ''
+						AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = j.turn))))))`

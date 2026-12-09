@@ -2,8 +2,10 @@ package harness
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"strings"
+	"time"
 )
 
 // agy is the Antigravity CLI, Google's agent harness for Gemini.
@@ -20,9 +22,13 @@ func (agy) Info() Info {
 		// https://antigravity.google/docs/getting-started?tab=cli, macOS /
 		// Linux; read 2026-12-01.
 		Install: "curl -fsSL https://antigravity.google/cli/install.sh | bash",
-		// agy has no offline sign-in status command, so a runner reports
-		// it found but says nothing of its sign-in.
-		StatusArgs: nil,
+		// agy usage --json is its status command (readAgyUsage). It asks
+		// Google (loadCodeAssist, then retrieveUserQuotaSummary): 6.5 to 6.8
+		// seconds signed in, 1.8 signed out, which asks nothing (agy 1.5.25,
+		// 2026-12-07), so it gets a longer timeout than --version.
+		StatusArgs:    []string{"usage", "--json"},
+		StatusTimeout: 12 * time.Second,
+		ReadStatus:    readAgyUsage,
 		// agy has no switch that turns its own subagents off: a deny rule on
 		// invoke_subagent did not stop one. Its turns run, and each says so
 		// on its turn.started (his call, 2026-11-13; Unkept).
@@ -34,6 +40,11 @@ func (agy) Info() Info {
 		// Only its own Google login on the turn's machine, or a Gemini API
 		// key set in Settings (APIKey).
 		// It speaks the Gemini format only, so OpenRouter cannot serve it.
+		// --output-format json prints one object; an error end has status
+		// ERROR and why in error, while its stderr starts with a sign-in URL
+		// (agy 1.5.25, 2026-12-07, no login: "authentication failed or timed
+		// out").
+		ErrorEnd: &ErrorEnd{When: map[string]any{"status": "ERROR"}, Text: "error"},
 		Access: []Access{
 			// The names agy models listed on its own login (agy 1.5.21,
 			// 2026-12-02); gemini-3.8-flash-medium, listed before, was
@@ -50,6 +61,15 @@ func (agy) Info() Info {
 		// $HOME/.gemini; no variable moves that folder. A home of its own
 		// starts signed out (agy then prints a login link and waits).
 		ConfigDir: ".gemini",
+		// In a wall agy runs in the session's own home: before every
+		// command it rewrites ~/.gemini/antigravity-cli/bin/agentapi, which
+		// the person's unwalled agy and its scheduled tasks run later, so the
+		// real home can never be let to it. With HOME at a home holding a
+		// link to the person's login file it works, and that file is never
+		// rewritten: a second run reads it still (agy 1.5.25, 2026-12-07,
+		// srt 0.0.83, macOS 13; HOME moves agy's whole folder).
+		WallHome:  true,
+		HomeLinks: []string{agyLoginFile},
 		// agy has no login command: run agy and it asks for a Google
 		// sign-in. On macOS it keeps the login in the Keychain item
 		// "gemini"; on Linux in a file under ~/.gemini (slice 3 of 0.6.11,
@@ -63,9 +83,11 @@ func (agy) Info() Info {
 		// Plan usage is the body of its startup call
 		// retrieveUserQuotaSummary, buckets of a fraction left (agy 1.5.21,
 		// read on its own login 2026-12-02, research/2026-12-02-slice3-own-
-		// login-live-checks.md). agy has no status command, so readings are
-		// keyed by machine.
-		Plan: &Plan{Quota: &PlanQuota{Path: "/v1internal:retrieveUserQuotaSummary", Format: QuotaBuckets}},
+		// login-live-checks.md), and the same buckets its status command
+		// prints (readAgyUsage). Its status output names no account, so
+		// readings are keyed by machine. The gateway records its calls
+		// under the gemini adapter's vendor.
+		Plan: &Plan{Quota: &PlanQuota{Path: "/v1internal:retrieveUserQuotaSummary", Format: QuotaBuckets}, Vendor: "gemini"},
 		// The tool server comes in as an MCP server of a folder of the
 		// turn's own, added to its workspace (ToolsFiles, Args).
 		ToolServer: true,
@@ -91,6 +113,10 @@ func (agy) ToolsFiles(t Turn, key string) map[string][]byte {
 	}})
 	return map[string][]byte{agyToolsConfig: b}
 }
+
+// agyLoginFile is agy's own login, relative to the home (agy 1.5.25,
+// 2026-12-07).
+const agyLoginFile = ".gemini/antigravity-cli/antigravity-oauth-token"
 
 // agyToolsConfig is where in a workspace root agy reads MCP servers.
 const agyToolsConfig = ".agents/mcp_config.json"
@@ -283,4 +309,96 @@ func agySettings(t Turn) string {
 	}
 	b, _ := json.Marshal(v)
 	return string(b)
+}
+
+// readAgyUsage reads agy usage --json. Each shape below was seen on agy
+// 1.5.25, 2026-12-07, and has a test of its exact text (agy_test.go):
+//
+//   - Signed in: exit 0, and on stdout one JSON object whose
+//     command.data.groups[].buckets[] each have an id ("gemini-weekly"), a
+//     window ("weekly"), remaining_fraction (0.9496623873710632) and
+//     reset_time ("2026-12-13T22:51:26Z"). It names no account. Login yes,
+//     with a reading per bucket.
+//   - Signed out: exit 1, stdout empty, stderr "Error: Please sign in to
+//     view account usage. Launch the CLI without arguments to sign in."
+//     (a home with no sign-in; no network call). Login no.
+//   - Not eligible: exit 1, stderr "Error: Eligibility check failed: " and
+//     Google's reason, then "Please verify your account in your browser to
+//     continue:" and a link (Google's loadCodeAssist reply with
+//     ineligibleTiers, as a local listener served it). The reason Google
+//     gave a blocked account was "Your current account is not eligible for
+//     Antigravity, because it is not currently available in your location."
+//     (agy turns, 2026-12-06). Login ineligible.
+//   - A failed eligibility call says "Error: Eligibility check failed:
+//     request failed with empty body (code 404)" and exit 1: that says
+//     nothing of the login, so it reads unknown, as does any other end.
+func readAgyUsage(o StatusOutput) StatusReading {
+	switch {
+	case o.Code == 0:
+		return StatusReading{Login: LoginYes, Plan: agyUsagePlan(o.Stdout)}
+	case o.Code != 1:
+		return StatusReading{Login: LoginUnknown}
+	case strings.Contains(o.Stderr, "Please sign in"):
+		return StatusReading{Login: LoginNo}
+	}
+	lower := strings.ToLower(o.Stderr)
+	if strings.Contains(lower, "eligibility check failed:") &&
+		(strings.Contains(lower, "not eligible") || strings.Contains(lower, "verify your account")) {
+		return StatusReading{Login: LoginIneligible}
+	}
+	return StatusReading{Login: LoginUnknown}
+}
+
+// agyUsagePlan is the buckets of agy usage --json's stdout as readings:
+// UsedPercent is (1 - remaining_fraction) * 100, rounded, as the gateway
+// reads the same buckets from retrieveUserQuotaSummary (gateway/plan.go),
+// and the window is the bucket's id, as the gateway names it (bucketId).
+// A bucket with no id or no fraction is left out; nothing else of the
+// output is kept.
+func agyUsagePlan(stdout string) []PlanReading {
+	var v struct {
+		Command struct {
+			Data struct {
+				Groups []struct {
+					Buckets []struct {
+						ID                string   `json:"id"`
+						Window            string   `json:"window"`
+						RemainingFraction *float64 `json:"remaining_fraction"`
+						ResetTime         string   `json:"reset_time"`
+					} `json:"buckets"`
+				} `json:"groups"`
+			} `json:"data"`
+		} `json:"command"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(stdout)), &v) != nil {
+		return nil
+	}
+	var out []PlanReading
+	for _, g := range v.Command.Data.Groups {
+		for _, b := range g.Buckets {
+			if b.ID == "" || len(b.ID) > 64 || b.RemainingFraction == nil || math.IsNaN(*b.RemainingFraction) {
+				continue
+			}
+			rem := min(max(*b.RemainingFraction, 0), 1)
+			p := PlanReading{Window: b.ID, WindowMinutes: agyWindowMinutes(b.Window, b.ID), UsedPercent: math.Round((1 - rem) * 100)}
+			if t, err := time.Parse(time.RFC3339Nano, b.ResetTime); err == nil {
+				u := t.UTC()
+				p.ResetsAt = &u
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// agyWindowMinutes is a bucket's length: its window, else its id's suffix,
+// as the gateway reads bucket ids. 0 when neither says.
+func agyWindowMinutes(window, id string) int {
+	switch {
+	case window == "weekly" || strings.HasSuffix(id, "-weekly"):
+		return 10080
+	case window == "5h" || strings.HasSuffix(id, "-5h"):
+		return 300
+	}
+	return 0
 }

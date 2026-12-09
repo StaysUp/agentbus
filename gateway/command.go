@@ -438,7 +438,7 @@ func (w *walker) scan(words, env []word, depth int, covered []word, in bool) (op
 			}
 			continue
 		}
-		if !w.probeText(v.text, depth, in) {
+		if !w.probeText(v.text, depth, true, in) {
 			return opaque, false
 		}
 	}
@@ -453,8 +453,19 @@ func (w *walker) scan(words, env []word, depth int, covered []word, in bool) (op
 		if data[k] || x.kind != exactWord {
 			continue
 		}
-		if !w.probeText(x.text, depth, in) {
+		if !w.probeText(x.text, depth, false, in) {
 			return opaque, false
+		}
+		for _, v := range optionValues(x.text) {
+			if !w.probeText(v, depth, false, in) {
+				return opaque, false
+			}
+			// The value runs as a word of its own would: tar -Igzip as
+			// tar -I gzip, a one-word value a command name.
+			run := append([]word{{text: v, kind: exactWord}}, words[k+1:]...)
+			if !w.call(nil, run, nil, depth+1, true, run, in) {
+				return opaque, false
+			}
 		}
 		if !w.call(nil, words[k:], nil, depth+1, true, words, in) {
 			return opaque, false
@@ -464,12 +475,17 @@ func (w *walker) scan(words, env []word, depth int, covered []word, in bool) (op
 }
 
 // probeText decides the commands of s, an argument or a value a program may
-// hand to a shell, as probes. A text that is one word is a command name
-// only, which the runs of words already cover; a text the parser cannot read
-// is no shell line, so no shell would run it. in is as for call.
-func (w *walker) probeText(s string, depth int, in bool) bool {
+// hand to a shell, as probes. When singleWord is false, a plain word with no
+// shell syntax is skipped because the runs of words already cover it; setting
+// values are not in those runs, so they probe a plain word as a command name.
+// A text the parser cannot read is no shell line, so no shell would run it.
+// in is as for call.
+func (w *walker) probeText(s string, depth int, singleWord, in bool) bool {
 	s = strings.TrimPrefix(s, "!") // a git alias's shell line
-	if !strings.ContainsAny(s, " \t\n;&|") {
+	if !strings.ContainsAny(s, " \t\n;&|<>(){}`'\"\\") && !strings.Contains(s, "$IFS") {
+		if singleWord && s != "" {
+			return w.call(nil, []word{{text: s}}, nil, depth+1, true, nil, in)
+		}
 		return true
 	}
 	f, err := parse(s)
@@ -480,6 +496,24 @@ func (w *walker) probeText(s string, depth int, in bool) bool {
 		return w.emit(unknownCommand, false, true)
 	}
 	return w.file(f, depth+1, true, in)
+}
+
+// optionValues are the values of an option written in one word with it:
+// --rsh=VALUE, -IVALUE, or -oNAME=VALUE. A program may run such a value as
+// a shell line or a command (rsync --rsh=, tar -I, ssh -oProxyCommand=), so
+// each is probed as an argument is, and as the words it would start.
+func optionValues(s string) []string {
+	if len(s) < 3 || s[0] != '-' {
+		return nil
+	}
+	var out []string
+	if s[1] != '-' {
+		out = append(out, s[2:])
+	}
+	if _, v, ok := strings.Cut(s, "="); ok && v != "" {
+		out = append(out, v)
+	}
+	return out
 }
 
 // isTail says whether words are the end of covered, the same words.
@@ -818,7 +852,7 @@ func shellScript(words []word) (script string, found, known bool) {
 		}
 		f := w.text
 		switch {
-		case f == "--":
+		case f == "--" || f == "-":
 			if seenC && i+1 < len(words) {
 				if words[i+1].kind != exactWord {
 					return "", false, false

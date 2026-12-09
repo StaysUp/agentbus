@@ -58,6 +58,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	waitFirstReport(t, svc)
 	t.Setenv("ABTEST_FAKE_CALL", "2")
 	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
 	t.Setenv("ABTEST_FAKE_EXIT", "0")
@@ -77,7 +78,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		t.Errorf("the reply %s has no turn id", raw)
 	}
 	for _, e := range evs {
-		if e.Kind == "session.created" {
+		if e.Kind == "session.created" || e.Kind == "session.agent" {
 			continue // a session-level event, not a turn's: it carries no turn id
 		}
 		if e.Turn == "" || e.Turn != turn {
@@ -162,7 +163,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	}
 	if a, b := list.Turns[0], list.Turns[1]; a.ID != second || b.ID != turn || a.Session != session ||
 		a.Harness != "claude" ||
-		a.State != store.TurnFinished || b.State != store.TurnFinished || a.Ended == nil {
+		a.State != store.TurnCompleted || b.State != store.TurnCompleted || a.Ended == nil {
 		t.Fatalf("turns %+v", list.Turns)
 	}
 	// The list carries no prompt; the single turn serves the whole text.

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/docs"
 	"github.com/staysup/agentbus/gateway"
 )
 
@@ -282,5 +283,27 @@ func TestCallAPIForbidWinsAtEveryLevel(t *testing.T) {
 		if got, _, _ := decideCall(c.rules, CallAPITool, c.method); got != c.want {
 			t.Errorf("%+v %s: %v, want %v", c.rules, c.method, got, c.want)
 		}
+	}
+}
+
+// A call the route refuses reads as call_api's description and the guide say
+// (CodeRabbit, 12-07): a tool error that starts with the status, HTTP 403
+// Forbidden, then the route's JSON error.
+func TestCallAPIRefusalIsAsDocumented(t *testing.T) {
+	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
+	v := callAPI(t, e, mcpWriteTok, "GET", "/api/v0/sessions/other", "") // out of its tree
+	want := toolStatus(http.StatusForbidden) + `: {"error":`
+	if dig(v, "result", "isError") != true || !strings.HasPrefix(resultText(v), want) {
+		t.Errorf("refused call: %q, want an error starting %q", resultText(v), want)
+	}
+	if d := callAPITool().Description; !strings.Contains(d, toolStatus(http.StatusForbidden)) {
+		t.Errorf("call_api's description does not name %q: %s", toolStatus(http.StatusForbidden), d)
+	}
+	if !strings.Contains(string(docs.LLMsIntro), "`"+toolStatus(http.StatusForbidden)+"`") {
+		t.Errorf("the guide does not name %q", toolStatus(http.StatusForbidden))
+	}
+	path, _ := callAPITool().Inputs["properties"].(map[string]any)["path"].(map[string]any)["description"].(string)
+	if !strings.Contains(path, callGuide) || !strings.Contains(string(docs.LLMsIntro), "GET "+callGuide) {
+		t.Errorf("the path's description or the guide does not name the one path outside /api/v0/: %q", path)
 	}
 }

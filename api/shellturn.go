@@ -16,8 +16,9 @@ package api
 //     it never gets more than that turn may do, and the turn's command rules
 //     decide its line.
 //
-// The turns token may start neither: it holds no admin class, so it may not
-// run a line no rule decides.
+// A grant with no turn and no admin class may start neither: it may not run
+// a line no rule decides. (The turns token, the one such grant, retired in
+// 0.6.15.)
 
 import (
 	"net/http"
@@ -40,7 +41,7 @@ const MaxCommandLine = 16 << 10
 
 // Refusals of a shell turn. Fixed wording.
 const (
-	commandOnlyTurns     = "the turns token runs no command line: the person runs one with the main token, and an agent's turn with run_command"
+	commandOnlyTurns     = "only the main token runs a command line outside a turn: an agent's turn uses run_command"
 	commandBeyondTurn    = "AgentBus runs a command with no wall of its own yet, so it runs one only where it would get no more than your turn may do, and here it would: "
 	commandLimitUnknown  = "your turn's runner runs an agentbus from before commands, so its record does not say what a command of your turn may do, and the command does not run; run it in your own shell"
 	commandNoStart       = "control's record holds no start of your turn, so it cannot say what a command of your turn may do, and the command does not run"
@@ -95,8 +96,7 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 		// earlier turns: a turn with no model reads no conversation (run:
 		// ByNone), so none of it reaches the line. No
 		// command rule decides it, so only a grant that may change those
-		// rules (run.ActAdmin) may send one: the main token, never the turns
-		// token.
+		// rules (run.ActAdmin) may send one: the main token.
 		if !c.Actions.Has(run.ActAdmin) {
 			writeError(w, http.StatusForbidden, commandOnlyTurns)
 			return 0, false

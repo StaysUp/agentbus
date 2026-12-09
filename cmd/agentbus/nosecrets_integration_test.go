@@ -217,7 +217,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// Spaces and <, > and &, which JSON's own encoding would change on the
 	// way to control's record.
 	t.Setenv("ABTEST_FAKE_BODY", `{"model": "claude-x", "messages": [{"role": "user", "content": "fake turn <system-reminder> & more"}]}`)
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -356,7 +356,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	// The whole turn is in the server's record, without the runner's path.
 	if list, _ := ns.server.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Folder != "" ||
-		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "finished" {
+		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "completed" {
 		t.Fatalf("the server's record of the turn: %+v", list.Turns)
 	}
 }
@@ -443,6 +443,27 @@ func TestRunnerPlanTurnNotLoggedIn(t *testing.T) {
 	}
 	if !codexRow {
 		t.Fatalf("subscriptions list no codex row for the token left on disk: %+v", list)
+	}
+}
+
+// A plan turn of agy on a runner whose agy usage says Google refuses the
+// account (agy 1.5.25's shape, harness/agy_test.go) ends failed before the
+// agent starts, saying so. The vendor sees nothing.
+func TestRunnerPlanTurnIneligible(t *testing.T) {
+	ns := startNoSecrets(t)
+	t.Setenv("ABTEST_FAKE_USAGE_EXIT", "1")
+	t.Setenv("ABTEST_FAKE_USAGE_STDERR", "Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n\nPlease verify your account in your browser to continue:\nhttps://example.invalid/verify\n")
+	waitFor(t, "the runner's report says agy's account is not eligible", func() bool {
+		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "ineligible"
+	})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	jj := waitJob(t, ns.server, ns.tok, j.ID)
+	const want = "Antigravity is logged in on far with an account it says is not eligible. Log in there with another account, or give this agent a key."
+	if jj.State != queue.Failed || !strings.Contains(string(jj.Result), want) {
+		t.Fatalf("job %s %s", jj.State, jj.Result)
+	}
+	if got := ns.cc.seen(); len(got) != 0 {
+		t.Fatalf("the vendor saw %v", got)
 	}
 }
 
@@ -624,7 +645,7 @@ func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 			return false
 		}
 		list, _ := ns.server.store.Turns(store.TurnQuery{Turn: jj.Turn, Limit: 1})
-		return len(list.Turns) == 1 && list.Turns[0].State == "running"
+		return len(list.Turns) == 1 && list.Turns[0].State == "working"
 	})
 	os.WriteFile(ns.release, nil, 0o600)
 	waitJob(t, ns.server, ns.tok, j.ID)
@@ -644,7 +665,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 	// A resume id, so a session can take a next turn: the runner continues
 	// by the vendor's resume, which reads the transcript in the home.
 	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)

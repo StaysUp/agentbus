@@ -27,13 +27,39 @@ func (claude) Info() Info {
 		// --settings wins over it anyway (Wire): with the variable at one
 		// local listener and --settings at another, every call went to the
 		// --settings one (claude 2.1.333, 2026-12-01).
-		OwnEndpointEnv:     "ANTHROPIC_BASE_URL",
+		OwnEndpointEnv: "ANTHROPIC_BASE_URL",
+		// --output-format json ends with one result object; an error end has
+		// is_error true and why in result, its stderr empty (an endpoint that
+		// refused it, Claude Code 2.1.333, 2026-12-07: "API Error: Connection
+		// refused ..."; an expired login: "Failed to authenticate: ... Run
+		// `claude auth login`", 0.6.12 first run). Its subtype said success.
+		ErrorEnd:           &ErrorEnd{When: map[string]any{"type": "result", "is_error": true}, Text: "result"},
 		Access:             standardAccess("Claude Code's own login", []string{"sonnet", "opus", "haiku"}, "Anthropic API key"),
 		Replay:             FormatAnthropic,
 		ReplayOnOpenRouter: true,
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
+		// What claude 2.1.333 writes in the real home on a turn, measured with
+		// every other home write refused (2026-12-07, srt 0.0.83, macOS 13):
+		// it finished its turn with these. Left refused on purpose, and it
+		// works without them: session-env and shell-snapshots (files there
+		// run ahead of its Bash commands), plugins (code), settings.json,
+		// ~/.claude.json and its .lock and .tmp siblings (its MCP servers),
+		// debug (srt's own convenience, refused by the wall), and projects:
+		// its transcripts, which a `claude --resume` outside the wall
+		// trusts, so a walled turn must not write them (2026-12-07); own
+		// replay continues a session without them; and cache, where
+		// org-memory-discovery.json helps choose which memory loads (found
+		// in review 2026-12-07, t_f660b85a280efe97; it finished turns in
+		// Direct, Copy and Sandbox without it, t_b77523122808e27c).
+		// CLAUDE_CONFIG_DIR moves the first folder; no variable was seen to
+		// move the other two.
+		State: []StateDir{
+			{Env: "CLAUDE_CONFIG_DIR", Default: ".claude", Paths: []string{"sessions", "todos"}},
+			{Default: ".local/state", Paths: []string{"claude"}},
+			{Default: "Library/Caches", Paths: []string{"claude-cli-nodejs"}},
+		},
 		ToolServer: true,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,

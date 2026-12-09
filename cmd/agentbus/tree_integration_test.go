@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,18 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/proctest"
 	"github.com/staysup/agentbus/store"
 )
 
 // alive says pid names a running process. A zombie is not running: kill(2)
-// still reaches it, so its state is read with ps.
-func alive(pid int) bool {
-	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-		return false
-	}
-	out, err := exec.Command("ps", "-o", "stat=", "-p", fmt.Sprint(pid)).Output()
-	return err == nil && len(out) > 0 && out[0] != 'Z'
-}
+// still reaches it, so its state is read from the kernel (proctest), never
+// with ps, which a Copy turn's wall does not allow.
+func alive(pid int) bool { return proctest.Alive(pid) }
 
 // startToolRun starts a run whose fake agent starts a tool that outlives it,
 // and returns the session, the agent's pid and the tool's pid. An unrelated
@@ -38,12 +33,21 @@ func startToolRun(t *testing.T, svc *service, tok string, setsid bool) (string, 
 	t.Setenv("ABTEST_FAKE_TOOL", tool)
 	t.Setenv("ABTEST_FAKE_TOOL_SETSID", map[bool]string{true: "1"}[setsid])
 	t.Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
-	other := exec.Command("sleep", "30")
+	// The unrelated process reads a pipe the test holds open, so it ends only
+	// when the test ends it. It was `sleep 30`, which a run slower than 30 s
+	// outlived, and the check then read its own end as a stop that reached
+	// outside the turn's tree (TestStopRouteEndsTheTurnsTree, 39.7 s at load
+	// 42, 2026-12-06).
+	other := exec.Command("cat")
 	other.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	hold, err := other.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := other.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { other.Process.Kill(); other.Wait() })
+	t.Cleanup(func() { hold.Close(); other.Process.Kill(); other.Wait() })
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("%d %s", code, raw)
@@ -236,7 +240,7 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			if !alive(other) {
 				t.Fatal("a process outside the turn's tree was stopped")
 			}
-			if tr := turnOf(t, svc, tok, id); !tr.Stopped || tr.State != store.TurnStopped {
+			if tr := turnOf(t, svc, tok, id); !tr.Stopped || tr.State != store.TurnCanceled {
 				t.Errorf("listed turn %+v, want stopped", tr)
 			}
 			if code, _, raw := postAPI(t, svc, tok, "/api/v0/turns/"+turn+"/stop", nil); code != http.StatusConflict {

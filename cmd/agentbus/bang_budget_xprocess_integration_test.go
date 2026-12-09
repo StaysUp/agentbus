@@ -49,7 +49,7 @@ func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
 	}
 	waitFor(t, "the line's turn to end", func() bool {
 		_, b := x.get("/api/v0/turns/" + bang.Turn)
-		return strings.Contains(string(b), `"state":"finished"`)
+		return strings.Contains(string(b), `"state":"completed"`)
 	})
 	later := []string{"turn three", "turn four", "turn five", "turn six", "turn seven"}
 	for _, p := range later {
@@ -59,7 +59,7 @@ func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
 		}
 		waitFor(t, p+" to end", func() bool {
 			_, b := x.get("/api/v0/turns/" + st.Turn)
-			return strings.Contains(string(b), `"state":"finished"`)
+			return strings.Contains(string(b), `"state":"completed"`)
 		})
 	}
 	summarised := 0

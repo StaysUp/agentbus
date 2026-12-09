@@ -188,6 +188,12 @@ func TestWorkspaceIDIsNotASession(t *testing.T) {
 	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws), ""); code != 404 {
 		t.Fatalf("GET /sessions/{workspace id}: %d %s, want 404", code, out)
 	}
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws)+"/context", ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}/context: %d %s, want 404", code, out)
+	}
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws)+"/search?q=one", ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}/search: %d %s, want 404", code, out)
+	}
 	// Its own changes route takes the workspace id and works -- and storing that
 	// preview (keyed by the workspace id) must not add the workspace as a phantom
 	// session to the session list.
@@ -339,7 +345,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	}
 	dir := t.TempDir()
 	var skew atomic.Int64
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) })
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,6 +553,52 @@ func TestSessionChangesBusyNotReused(t *testing.T) {
 	}
 	if code, out := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes", ""); code != 409 || !strings.Contains(out, applyBusy) {
 		t.Fatalf("a pending apply with a cached preview: %d %s", code, out)
+	}
+}
+
+// A turn that took in the person's folder (update_files) and has not ended
+// keeps its workspace from being applied or previewed (#211); a preview saved
+// before is not served by a plain GET either, which answers the same 409, and
+// a page pinned to it says stale (Codex P2 on 401dad9).
+func TestSessionChangesNotReusedWhileATurnUpdates(t *testing.T) {
+	e, q, r, session, _, _ := changesQueue(t)
+	got := make(chan int, 1)
+	go func() {
+		code, _ := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes", "")
+		got <- code
+	}()
+	p := queue.PreviewResult{Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1}
+	res, _ := json.Marshal(queue.Result{Preview: &p})
+	waitPreview(t, q, 1)
+	endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
+	if code := <-got; code != 200 {
+		t.Fatalf("the caching GET: %d", code)
+	}
+	var saved WorkspaceChangesPage
+	if code, out := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes", ""); code != 200 || json.Unmarshal([]byte(out), &saved) != nil || saved.Event == "" {
+		t.Fatalf("the saved preview before the update: %d %s", code, out)
+	}
+	// The session's next turn runs and asks to take in the folder.
+	next, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Session: ids.SessionID(session), Isolate: true, Prompt: "again"}, queue.Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tj, at, ok, _, err := q.Take(r.ID, 30*time.Second, queue.LaneInteractive)
+	if err != nil || !ok || tj.ID != next.ID {
+		t.Fatalf("take: %v %v %s, want %s", ok, err, tj.ID, next.ID)
+	}
+	if _, _, err := q.Start(r.ID, at.ID, at.Number, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.AskUpdate(queue.DefaultTeam, next.Turn); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes", ""); code != 409 || !strings.Contains(out, applyUpdateInTurn) {
+		t.Fatalf("a plain GET while a turn takes in the folder: %d %s, want 409 as a fresh preview answers", code, out)
+	}
+	var pinned WorkspaceChangesPage
+	if code, out := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes?event="+saved.Event, ""); code != 200 || json.Unmarshal([]byte(out), &pinned) != nil || !pinned.Stale {
+		t.Fatalf("a page pinned to the saved preview while a turn takes in the folder: %d %s, want it stale", code, out)
 	}
 }
 

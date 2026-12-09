@@ -57,14 +57,14 @@ func callAPITool() toolreg.Tool {
 			"Read your session's turns (GET /api/v0/turns), a turn (GET /api/v0/turns/{id}), its diff (GET /api/v0/turns/{id}/diff) or its changes file by file (GET /api/v0/turns/{id}/changes), search your session (GET /api/v0/sessions/{id}/search?q=...), list the saved agents (GET /api/v0/agents), stop a turn (POST /api/v0/turns/{id}/stop), and the rest of the routes your turn may call. " +
 			"GET /docs/llms.txt is a short guide to every route; GET /api/v0/openapi.json has every parameter. " +
 			"A GET runs at once. Any other method acts, so the person's rules may hold it for them or refuse it. " +
-			"A call your turn may not make is refused, as it would be over HTTP. The reply is the route's own JSON, cut at 64 KiB with a note that, for a GET, names the from to read the next part at; a list pages with ?limit= and ?before=.",
+			"A call your turn may not make is refused, as it would be over HTTP: the reply is an error that starts with the status, such as HTTP 403 Forbidden, then the route's JSON error, which says why. A Settings rule that refuses the call answers an error that starts Refused by the AgentBus gateway. The reply of a call that ran is the route's own JSON, cut at 64 KiB with a note that, for a GET, names the from to read the next part at; a list pages with ?limit= and ?before=.",
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"method": map[string]any{"type": "string", "enum": []any{"GET", "POST", "PUT", "PATCH", "DELETE"},
 					"description": "The HTTP method."},
 				"path": map[string]any{"type": "string",
-					"description": "The path, starting /api/v0/, with any query string, such as /api/v0/turns?limit=20. No host: the call goes to this service. GET /docs/llms.txt is the guide."},
+					"description": "The path, starting /api/v0/, with any query string, such as /api/v0/turns?limit=20. One path outside /api/v0/ is taken too: /docs/llms.txt, the guide, with GET. No host: the call goes to this service."},
 				"body": map[string]any{"type": "object",
 					"description": "Optional. The JSON body of a POST, PUT or PATCH, as an object."},
 				callFrom: map[string]any{"type": "integer", "minimum": 0,

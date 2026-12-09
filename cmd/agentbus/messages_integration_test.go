@@ -80,7 +80,7 @@ func messageBody(t *testing.T, svc *service, session string, body map[string]any
 func postRunning(t *testing.T, svc *service, tok string, body map[string]any) (map[string]any, string) {
 	t.Helper()
 	code, out, raw := postTurn(t, svc, tok, body)
-	if code != http.StatusAccepted || out["state"] != "running" {
+	if code != http.StatusAccepted || out["state"] != "working" {
 		t.Fatalf("turn: %d %s, want 202 running", code, raw)
 	}
 	for _, f := range []string{"session", "turn"} {
@@ -120,7 +120,7 @@ func lastAgent(t *testing.T, svc *service, session string) string {
 		t.Fatal(err)
 	}
 	if c.AgentID != "" {
-		return c.AgentID
+		return string(c.AgentID)
 	}
 	return c.Harness
 }
@@ -246,7 +246,7 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 	if sh.Name != "shell" || !sh.Found || sh.SignedIn != nil || len(sh.Access) != 1 || sh.Access[0].Kind != "none" {
 		t.Errorf("shell: %+v", sh)
 	}
-	// agy has no sign-in status command: signed_in is left out.
+	// agy is not found here: signed_in is left out.
 	if ag.Name != "agy" || ag.Found || ag.SignedIn != nil || len(ag.Access) != 3 || ag.Access[0].Disabled || !ag.Access[1].Disabled || ag.Access[2].Disabled {
 		t.Errorf("agy: %+v", ag)
 	}
@@ -369,8 +369,10 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		if out["existing"] == true {
 			again = `,"existing":true`
 		}
-		if strings.HasSuffix(base, "/t/"+next) ||
-			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"running"`+again+`}` ||
+		// The reply names the turn's message too (0.6.14): control's id.
+		msg, _ := out["message"].(string)
+		if strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
+			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"working"`+again+`,"message":"`+msg+`"}` ||
 			out["base_url"] != session+"/t/"+next {
 			t.Fatalf("%s: %s, want 202 with the same id, a new turn, and the session's base URL with it", name, raw)
 		}
@@ -403,7 +405,7 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		for _, e := range runEvents(t, svc.store, id) {
 			kinds = append(kinds, e.Kind)
 		}
-		if got := strings.Join(kinds, " "); got != "session.created run.started turn.started context.added run.ended turn.changed "+
+		if got := strings.Join(kinds, " "); got != "session.created session.agent run.started turn.started context.added run.ended turn.changed "+
 			"run.started turn.started context.added run.ended turn.changed" {
 			t.Fatalf("%s: events %s", name, got)
 		}
@@ -418,6 +420,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	waitFirstReport(t, svc)
 
 	// Unknown session.
 	if code, _, raw := postMessage(t, svc, tok, "nosuchsession", map[string]any{"agent": "claude", "prompt": "hi"}); code != http.StatusNotFound {
@@ -454,10 +457,12 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 		t.Fatal(err)
 	} else {
-		// The turn job's end may be recorded (turn.ended); nothing else. A turn
-		// that cannot start touches no copy, so it records no turn.changed.
+		// The turn job's end may be recorded (turn.ended), and the agent the
+		// session's first turn on an agent gave it (session.agent); nothing
+		// else. A turn that cannot start touches no copy, so it records no
+		// turn.changed.
 		for _, e := range evs {
-			if e.Kind != "turn.ended" {
+			if e.Kind != "turn.ended" && e.Kind != "session.agent" {
 				t.Errorf("a refused turn stored %s", e.Kind)
 			}
 		}
@@ -494,7 +499,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	// A message sent while it runs is queued behind it, and runs next.
 	before = svc.store.Last()
 	if code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "three"}); code != http.StatusAccepted ||
-		out["state"] != "queued" || out["ahead"] != float64(1) || out["turn"] == "" || out["base_url"] != nil {
+		out["state"] != "submitted" || out["ahead"] != float64(1) || out["turn"] == "" || out["base_url"] != nil {
 		t.Errorf("while running: %d %s, want 202 queued with ahead 1", code, raw)
 	}
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
@@ -522,7 +527,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	}
 	running := out["session"].(string)
 	if code, out, raw := postMessage(t, svc, tok, running, map[string]any{"prompt": "x"}); code != http.StatusAccepted ||
-		out["state"] != "queued" {
+		out["state"] != "submitted" {
 		t.Errorf("first run running: %d %s, want 202 queued", code, raw)
 	}
 	os.WriteFile(release2, nil, 0o600)
@@ -545,7 +550,6 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		{"over 256 KiB", `{"prompt":"` + strings.Repeat("a", 256<<10+1) + `"}`, badPrompt},
 		{"model as flag", `{"prompt":"a","model":"--x"}`, "model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"},
 		{"unknown field", `{"prompt":"a","bogus":1}`, badBody},
-		{"no agent", `{"prompt":"a"}`, engine.NoAgent},
 		{"an agent not saved", `{"prompt":"a","agent":"nobody"}`,
 			`agent "nobody" is not a saved agent; GET /api/v0/agents lists them`},
 		// A turn carries no folder now (the folder is its session's workspace's),
@@ -556,7 +560,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	} {
 		before := svc.store.Last()
 		body := tc.body
-		if !strings.Contains(body, `"agent"`) && tc.name != "no agent" {
+		if !strings.Contains(body, `"agent"`) {
 			body = `{"agent":"claude",` + strings.TrimPrefix(body, "{")
 		}
 		code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+id+`",`+strings.TrimPrefix(body, "{")))
@@ -568,10 +572,20 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		} else {
 			for _, e := range evs {
 				if e.Kind != "turn.ended" {
-					t.Errorf("%s: stored events", tc.name)
+					t.Errorf("%s: stored %s", tc.name, e.Data)
 				}
 			}
 		}
+	}
+	// The session's turns run on its agent, claude: a turn naming another is
+	// refused, saying which agent is the session's, and stores nothing.
+	last := svc.store.Last()
+	if code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+id+`","agent":"codex","prompt":"a"}`)); code != http.StatusConflict ||
+		!strings.HasPrefix(out["error"].(string), `this session's agent is "claude"`) {
+		t.Errorf("another agent: %d %.200s, want 409 naming the session's agent", code, raw)
+	}
+	if evs, err := svc.store.After(last, store.Filter{}, 10); err != nil || len(evs) != 0 {
+		t.Errorf("another agent: stored %d events %v", len(evs), err)
 	}
 	for _, tc := range []struct{ name, body string }{
 		{"not an object", `["a"]`},
@@ -631,7 +645,7 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 			defer wg.Done()
 			var out map[string]any
 			codes[i], out, _ = postMessage(t, svc, tok, id, map[string]any{"prompt": "two"})
-			queued[i] = out["state"] == "queued"
+			queued[i] = out["state"] == "submitted"
 		}(i)
 	}
 	wg.Wait()

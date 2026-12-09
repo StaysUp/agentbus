@@ -13,6 +13,7 @@ import (
 	"github.com/staysup/agentbus/connector"
 
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
@@ -31,7 +32,6 @@ type stack struct {
 	capacity    int
 	permissions string
 	grace       time.Duration
-	turnsToken  bool
 	turnWait    time.Duration
 	outputGrace time.Duration // run.Config.OutputGrace; zero is its default
 	// before runs on the store before the engine opens it.
@@ -93,7 +93,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, ids.OwnerID(st.Owner()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,10 +117,7 @@ func stackEnv(t *testing.T, s stack) *env {
 		turnWait = time.Hour
 	}
 	cfg := Config{Store: st, Token: token, Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
-		Settings: cfgStore}
-	if s.turnsToken {
-		cfg.TurnsToken = turnsTok
-	}
+		Settings: cfgStore, RunnerTokens: js.TurnGrant}
 	a, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)

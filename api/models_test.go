@@ -31,7 +31,7 @@ func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,10 +135,11 @@ func TestModelLists(t *testing.T) {
 	if code != 200 || l.Source != models.FromFixed || idsOf(l) != "gemini-4-hydrogen-low,gemini-4-hydrogen-medium,gemini-4-hydrogen-high,gemini-4-hydrogen-xhigh" {
 		t.Fatalf("agy: %d %s", code, raw)
 	}
-	// codex on its own login: what a runner's turn found in codex's own
-	// models cache; none reported yet says so.
+	// codex on its own login: what a runner found in codex's own models
+	// cache; none reported yet says so, and that an empty model uses
+	// codex's own default.
 	code, l, raw = listOf(t, e, "/api/v0/harnesses/codex/models?access=subscription")
-	if code != 200 || len(l.Models) != 0 || !strings.Contains(l.Error, "no runner has reported Codex's models yet") {
+	if code != 200 || len(l.Models) != 0 || l.Error != "no runner has reported Codex's models yet: leave the model empty to use Codex's own default" {
 		t.Fatalf("codex, none reported: %d %s", code, raw)
 	}
 }

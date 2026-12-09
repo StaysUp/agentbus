@@ -45,9 +45,23 @@ func TestReportRowNames(t *testing.T) {
 		{[]harness.Report{{Name: "codex", Login: harness.LoginNo}}, false},
 		{[]harness.Report{{Name: "codex", Version: "1.0.0"}}, false},
 		// No status command in the entry: only unknown can be true.
-		{[]harness.Report{row("opencode", harness.LoginUnknown), row("agy", harness.LoginUnknown)}, true},
+		{[]harness.Report{row("opencode", harness.LoginUnknown)}, true},
 		{[]harness.Report{row("opencode", harness.LoginYes)}, false},
-		{[]harness.Report{row("agy", harness.LoginNo)}, false},
+		{[]harness.Report{row("opencode", harness.LoginNo)}, false},
+		// Ineligible only from a status command its entry reads (agy usage).
+		{[]harness.Report{row("agy", harness.LoginIneligible)}, true},
+		{[]harness.Report{row("agy", harness.LoginNo)}, true},
+		{[]harness.Report{row("claude", harness.LoginIneligible)}, false},
+		{[]harness.Report{row("opencode", harness.LoginIneligible)}, false},
+		// Plan readings: on a logged-in row of a harness whose status
+		// command prints them, each window once, read_at set.
+		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("gemini-weekly", 5))}, true},
+		{[]harness.Report{planRow("agy", harness.LoginNo, planAt("gemini-weekly", 5))}, false},
+		{[]harness.Report{planRow("claude", harness.LoginYes, planAt("5h", 5))}, false},
+		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("gemini-weekly", 5), planAt("gemini-weekly", 6))}, false},
+		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("a b", 5))}, false},
+		{[]harness.Report{planRow("agy", harness.LoginYes, planAt("w", -1))}, false},
+		{[]harness.Report{planRow("agy", harness.LoginYes, harness.PlanReading{Window: "w"})}, false},
 		// The account key: 64 hex digits, on a logged-in row only.
 		{[]harness.Report{{Name: "claude", Installed: true, Login: harness.LoginYes, Account: strings.Repeat("ab", 32)}}, true},
 		{[]harness.Report{{Name: "claude", Installed: true, Login: harness.LoginNo, Account: strings.Repeat("ab", 32)}}, false},
@@ -189,8 +203,12 @@ func TestReadCLIReasons(t *testing.T) {
 	if rd := got.ReadCLI("claude", c.now()); rd.Login != harness.LoginUnknown || rd.Reason != ReasonNotReported {
 		t.Fatalf("before a report: %+v", rd)
 	}
-	a := report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginUnknown), row("agy", harness.LoginUnknown), harness.Report{Name: "codex"})
-	for name, want := range map[string]string{"claude": ReasonNoAnswer, "agy": ReasonNoStatusCommand, "codex": ReasonNotInstalled, "opencode": ReasonNotReported} {
+	a := report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginUnknown), row("opencode", harness.LoginUnknown),
+		row("shell", harness.LoginUnknown), harness.Report{Name: "codex"})
+	// OpenCode and the shell have no access on a login of their own
+	// (harness.UsesLogin): nothing to sign in to, not an unknown sign-in
+	// (#303: OpenCode read "no report", though it runs on a key).
+	for name, want := range map[string]string{"claude": ReasonNoAnswer, "opencode": ReasonNoLogin, "shell": ReasonNoLogin, "codex": ReasonNotInstalled, "agy": ReasonNotReported} {
 		if rd := a.Runner.ReadCLI(name, c.now()); rd.Login != harness.LoginUnknown || rd.Reason != want {
 			t.Errorf("%s: %+v, want %s", name, rd, want)
 		}
@@ -225,18 +243,22 @@ func TestRunnerRefusedOlder(t *testing.T) {
 }
 
 // Traits come from the rows by one rule: CLI_<NAME> when installed,
-// _LOGGED_IN on a yes, a custom row by its own name, the OS, arch and walls.
+// _LOGGED_IN on a yes (never on ineligible), a custom row by its own name,
+// the OS, arch and walls.
 func TestTraits(t *testing.T) {
 	q, c := open(t)
 	r := capsRunner(t, q, nil, nil)
 	a, err := q.RunnerBeat(r.ID, Beat{Generation: 1, ProbeEvery: time.Minute, Probed: true, Report: &Capabilities{OS: "darwin", Arch: "arm64",
 		Wall: &WallReport{Engine: "srt", Levels: []string{WallCopy, WallSandbox}},
-		CLIs: []harness.Report{row("claude", harness.LoginYes), row("codex", harness.LoginNo), {Name: "agy"},
+		CLIs: []harness.Report{row("claude", harness.LoginYes), row("codex", harness.LoginNo), row("agy", harness.LoginIneligible),
 			row("CUSTOM_REVIEWER", harness.LoginYes)}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"ARCH_ARM64", "CLI_CLAUDE", "CLI_CLAUDE_LOGGED_IN", "CLI_CODEX", "CUSTOM_REVIEWER", "CUSTOM_REVIEWER_LOGGED_IN",
+	if rd := a.Runner.ReadCLI("agy", c.now()); rd.Login != harness.LoginIneligible || rd.Reason != "" {
+		t.Fatalf("agy: %+v", rd)
+	}
+	want := []string{"ARCH_ARM64", "CLI_AGY", "CLI_CLAUDE", "CLI_CLAUDE_LOGGED_IN", "CLI_CODEX", "CUSTOM_REVIEWER", "CUSTOM_REVIEWER_LOGGED_IN",
 		"OS_DARWIN", "WALL_COPY", "WALL_SANDBOX"}
 	if got := a.Runner.Traits(c.now()); !slices.Equal(got, want) {
 		t.Fatalf("traits %v, want %v", got, want)
@@ -245,5 +267,81 @@ func TestTraits(t *testing.T) {
 		if strings.ToUpper(tr) != tr {
 			t.Fatalf("trait %q is not upper case", tr)
 		}
+	}
+}
+
+// planRow is an installed row of name with login l and plan readings ps.
+func planRow(name string, l harness.LoginState, ps ...harness.PlanReading) harness.Report {
+	r := row(name, l)
+	r.Plan = ps
+	return r
+}
+
+// planAt is a reading of window, used percent used, read at a fixed time.
+func planAt(window string, used float64) harness.PlanReading {
+	return harness.PlanReading{Window: window, WindowMinutes: 10080, UsedPercent: used, ReadAt: time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)}
+}
+
+// A runner that restarted reads not reported until it probes again: its
+// first report, which has no CLI rows, clears the last process's stamp, so
+// a client tells "still checking" from a login reported unknown (#222,
+// #303). Its probed report stamps it again.
+func TestRestartReadsNotReportedUntilProbed(t *testing.T) {
+	q, c := open(t)
+	r := capsRunner(t, q, nil, nil)
+	report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginYes))
+	c.add(time.Second)
+	// The restarted process's first report: what it knows before a probe.
+	a, err := q.RunnerBeat(r.ID, Beat{Generation: 2, ProbeEvery: time.Minute,
+		Report: &Capabilities{OS: "linux", Arch: "amd64"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.Runner.Reported.IsZero() {
+		t.Fatalf("an unprobed report kept the last process's stamp: %v", a.Runner.Reported)
+	}
+	if reason, _ := a.Runner.ReportState(c.now()); reason != ReasonNotReported {
+		t.Fatalf("reads %q before its probe", reason)
+	}
+	// A wall report while rows are held leaves the stamp: only a report
+	// with no rows says the runner has not probed.
+	a = report(t, q, r.ID, 3, time.Minute, row("claude", harness.LoginYes))
+	if a.Runner.Reported.IsZero() {
+		t.Fatal("the probed report did not stamp it")
+	}
+	b, err := q.RunnerBeat(r.ID, Beat{Generation: 4, ProbeEvery: time.Minute,
+		Report: &Capabilities{OS: "linux", Arch: "amd64", CLIs: []harness.Report{row("claude", harness.LoginYes)}}})
+	if err != nil || !b.Runner.Reported.Equal(a.Runner.Reported) {
+		t.Fatalf("a report with rows from an unprobed beat moved the stamp: %v %v", b.Runner.Reported, err)
+	}
+}
+
+// Changed is set when a beat changes what a client reads of the CLIs, or
+// stamps them for the first time since the runner started, and on no other
+// beat: control records runner.reported on it.
+func TestBeatChanged(t *testing.T) {
+	q, c := open(t)
+	r := capsRunner(t, q, nil, nil)
+	if a := report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginYes)); !a.Changed {
+		t.Fatal("the first probed report is a change")
+	}
+	c.add(time.Second)
+	// The same rows, probed again: a cheap beat, and a full one.
+	if a, err := q.RunnerBeat(r.ID, Beat{Generation: 1, ProbeEvery: time.Minute, Probed: true}); err != nil || a.Changed {
+		t.Fatalf("a cheap beat: %+v %v", a, err)
+	}
+	same := row("claude", harness.LoginYes)
+	same.Plan = []harness.PlanReading{{Window: "five_hour", UsedPercent: 3, ReadAt: c.now()}}
+	if a := report(t, q, r.ID, 2, time.Minute, same); a.Changed {
+		t.Fatal("a new plan reading alone is no change a client reads")
+	}
+	if a := report(t, q, r.ID, 3, time.Minute, row("claude", harness.LoginNo)); !a.Changed {
+		t.Fatal("a login that changed is a change")
+	}
+	m := row("claude", harness.LoginNo)
+	m.Models = []string{"opus"}
+	if a, err := q.RunnerBeat(r.ID, Beat{Generation: 4, ProbeEvery: time.Minute,
+		Report: &Capabilities{OS: "linux", Arch: "amd64", CLIs: []harness.Report{m}}}); err != nil || !a.Changed {
+		t.Fatalf("models found after a turn, unprobed: %+v %v", a, err)
 	}
 }

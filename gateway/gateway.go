@@ -129,36 +129,22 @@ func secretName(name string) bool {
 	return slices.Contains(credentialHeaders, name) || redact.SecretName(name)
 }
 
-// rememberCredentials adds each credential h and u carry, in a header or a
-// query parameter whose name says it is one (secretName), to this process's
-// known values (redact.Known), in memory only, so what it records has them
-// hidden. Every credential a call carries is remembered before anything of
-// the call is kept or recorded: serve does what the agent sent first, and
-// rememberSet what control's credential puts in its place as soon as it is
-// read. Rewrite does what goes on to the vendor again, at no cost.
-func rememberCredentials(h http.Header, u *url.URL) {
-	for name, vals := range h {
-		if !secretName(name) {
-			continue
-		}
-		for _, v := range vals {
-			if strings.EqualFold(name, "Cookie") {
-				for _, c := range strings.Split(v, ";") {
-					_, cv, _ := strings.Cut(c, "=")
-					// A cookie's value may be quoted (RFC 6265).
-					redact.Known.Remember(strings.Trim(strings.TrimSpace(cv), `"`))
-				}
-				continue
-			}
-			redact.Known.RememberHeader(v)
-		}
-	}
-	if u != nil {
-		for name, vals := range u.Query() {
-			if secretName(name) {
-				redact.Known.Remember(vals...)
-			}
-		}
+// rememberCredentials adds each credential h and rawQuery carry
+// (credentialValues), and each token of AgentBus inside one, to this
+// process's known values (redact.Known), in memory only, so what it records
+// has them hidden. Every credential a call carries is remembered before
+// anything of the call is kept or recorded: serve does what the agent sent
+// first, and rememberSet what control's credential puts in its place as soon
+// as it is read. Rewrite does what goes on to the vendor again, at no cost.
+// It reads the same list vendorGuard does, so a call the guard refuses never
+// has a token kept that redaction did not learn first.
+func rememberCredentials(h http.Header, rawQuery string) {
+	vals, _ := credentialValues(h, rawQuery)
+	for _, v := range vals {
+		// The credential after a scheme ("Bearer sk-..."); a value with no
+		// space is remembered whole.
+		redact.Known.RememberHeader(v)
+		redact.Known.Remember(agentBusTokens(v)...)
 	}
 }
 
@@ -171,7 +157,7 @@ func rememberSet(r *http.Request, set func(http.Header)) {
 	}
 	h := r.Header.Clone()
 	set(h)
-	rememberCredentials(h, nil)
+	rememberCredentials(h, "")
 }
 
 // New returns a gateway that forwards to upstream, such as https://api.anthropic.com.
@@ -180,6 +166,11 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 		unconfirmed: map[turnKey]bool{}}
 	g.opened = sync.NewCond(&g.openMu)
 	g.queue = newQueue(sink, queueLimit, g.dropped)
+	// The upstream's own query is part of every call it sends: its
+	// credentials are learned now, before any call is kept (review r5).
+	if upstream != nil {
+		rememberCredentials(nil, upstream.RawQuery)
+	}
 
 	// The default transport asks for gzip when the agent did not, and then
 	// decompresses the reply, so the agent would get different bytes.
@@ -250,9 +241,9 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			if ok && g.sendExchange && rl == nil && !own {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
 			}
-			rememberCredentials(r.Out.Header, r.Out.URL)
+			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
 		},
-		Transport:      refuser{waitUp{g: g, next: transport}},
+		Transport:      refuser{waitUp{g: g, next: vendorGuard{g: g, next: transport}}},
 		FlushInterval:  -1,
 		ModifyResponse: g.modifyResponse,
 		ErrorHandler:   g.errorHandler,
@@ -570,7 +561,14 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // when it is set; r's path is the vendor's.
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn string) {
 	// Before anything of the call is read, kept or recorded.
-	rememberCredentials(r.Header, r.URL)
+	rememberCredentials(r.Header, r.URL.RawQuery)
+	// A query escaped past what is read cannot be known to hold no token,
+	// nor be learned by redaction: refused before anything is kept (review
+	// r11). This reads only what the agent sent, never what goes on.
+	if _, readable := credentialValues(nil, r.URL.RawQuery); !readable {
+		g.refuseCall(w, r, session, runTurn, relayedOf(r.Context()) != nil, vendorUnreadable)
+		return
+	}
 	rl := relayedOf(r.Context())
 	own := false
 	if g.credential.Read != nil && rl == nil {
@@ -940,6 +938,12 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 	}
 	msg, status := upstreamFailure(err)
 	class, reason := causeOf(err)
+	// A call vendorGuard did not send: the agent and the record get its
+	// fixed reason, 403 as for any call that gets no credential.
+	var refused *errVendorRefused
+	if errors.As(err, &refused) {
+		msg, status, reason = refused.why, http.StatusForbidden, "refused"
+	}
 	// The cause goes to the service log, so a 502 can be traced; the agent
 	// and the event get the fixed words. A call the agent closed is no
 	// failure.
@@ -961,6 +965,10 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 		}
 		g.emit(ex, []event.Event{e})
 		g.flushed(ex.done)
+	}
+	if refused != nil {
+		writeError(w, http.StatusForbidden, msg)
+		return
 	}
 	if rl != nil {
 		relayFailed(w, msg, reason)

@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -94,11 +95,18 @@ func fakeAgentDir(t *testing.T, harnesses ...string) string {
 }
 
 // fakeAgentOnlyDir is fakeAgentDir without the wall's stand-in: a runner
-// with it on PATH finds no srt.
+// with it on PATH finds no srt. agy is always in it, whatever harnesses
+// names, so a runner's probe never runs a real agy found on PATH further on:
+// agy usage, its status command, asks Google with the person's own sign-in.
+// The fake answers it with no clear exit unless a test sets
+// ABTEST_FAKE_USAGE_EXIT, so agy reads unknown.
 func fakeAgentOnlyDir(t *testing.T, harnesses ...string) string {
 	t.Helper()
 	if len(harnesses) == 0 {
 		harnesses = []string{"claude", "codex", "opencode"}
+	}
+	if !slices.Contains(harnesses, "agy") {
+		harnesses = append(slices.Clone(harnesses), "agy")
 	}
 	self, err := os.Executable()
 	if err != nil {
@@ -404,6 +412,7 @@ type turnStart struct {
 	Session string `json:"session"`
 	Turn    string `json:"turn"`
 	State   string `json:"state"`
+	Message string `json:"message"`
 }
 
 // startTurnX starts a turn. A first turn (a folder or folder_ref, no session)

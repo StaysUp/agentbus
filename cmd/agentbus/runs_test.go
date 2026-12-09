@@ -12,6 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/settings"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -60,7 +64,7 @@ func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int,
 	var raw string
 	waitFor(t, "the turn to leave queued", func() bool {
 		code, out, raw = postAPI(t, svc, tok, "/api/v0/turns", b)
-		return code != http.StatusAccepted || out["state"] != "queued" || out["ahead"] != nil
+		return code != http.StatusAccepted || out["state"] != "submitted" || out["ahead"] != nil
 	})
 	return code, out, raw
 }
@@ -91,6 +95,9 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 		sandbox = v
 	}
 	ws := map[string]any{"folder": folder, "sandbox": sandbox}
+	if !sandbox {
+		directAgent(t, svc, body["agent"])
+	}
 	if m, ok := body["machine"]; ok {
 		ws["machine"] = m // the folder's machine, where several are online
 	}
@@ -104,6 +111,28 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 		}
 	}
 	return nb
+}
+
+// directAgent makes the saved agent named agent Direct, for a test that runs
+// it in a workspace that works in the folder as it is. Since 0.6.15 a
+// session's turns are held to its agent's mode, and an agent with none is
+// Copy; the tests written before that ran any agent anywhere, as a Direct
+// agent still does. A harness named alone, or no saved agents, is left as is.
+func directAgent(t *testing.T, svc *service, agent any) {
+	t.Helper()
+	id, _ := agent.(string)
+	if id == "" || svc.saved == nil {
+		return
+	}
+	a, err := svc.saved.Get(ids.AgentID(id))
+	if err != nil || a.Mode == settings.ModeDirect {
+		return
+	}
+	desc := a.Description
+	if _, err := svc.saved.Update(a.ID, agents.Fields{Name: a.Name, Description: &desc, Harness: a.Harness, Access: a.Access,
+		Model: a.Model, KeyEnv: a.KeyEnv, Mode: settings.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // newWorkspaceSession creates a workspace in folder (sandbox or direct) and a
@@ -202,10 +231,11 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 				!strings.Contains(msg, tc.product) || strings.Contains(raw, "PATH-MARK") {
 				t.Fatalf("%d %s, want 400 naming the agent, its program and how to install it", code, raw)
 			}
-			// The refused turn stores nothing in its session's record; only the
-			// session.created of the session it names remains.
-			if evs := storedEvents(t, svc.store); len(evs) != 1 || evs[0].Kind != "session.created" {
-				t.Fatalf("events %+v, want only the session.created", evs)
+			// The refused turn stores nothing in its session's record but the
+			// agent it asked for, which the session's first turn on an agent
+			// gives it: the session.created and the session.agent remain.
+			if evs := storedEvents(t, svc.store); len(evs) != 2 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" {
+				t.Fatalf("events %+v, want only the session.created and session.agent", evs)
 			}
 			log := waitLog(t, home, "run.refused agent="+tc.agent+" program="+tc.agent+" reason=not_on_path")
 			if strings.Contains(log, "PATH-MARK") {
@@ -244,9 +274,9 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 		t.Fatalf("status %d, want a server error for a child that cannot start", code)
 	}
 	evs := storedEvents(t, svc.store)
-	if len(evs) != 5 || evs[0].Kind != "session.created" || evs[1].Kind != "run.started" || evs[2].Kind != "turn.started" || evs[3].Kind != "context.added" ||
-		evs[4].Kind != "run.ended" || evs[1].Hold == "" || evs[4].Hold != evs[1].Hold || evs[4].Error == "" {
-		t.Fatalf("events %+v, want session.created, run.started, turn.started, context.added, then its run.ended with the reason", evs)
+	if len(evs) != 6 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" || evs[2].Kind != "run.started" || evs[3].Kind != "turn.started" || evs[4].Kind != "context.added" ||
+		evs[5].Kind != "run.ended" || evs[2].Hold == "" || evs[5].Hold != evs[2].Hold || evs[5].Error == "" {
+		t.Fatalf("events %+v, want session.created, session.agent, run.started, turn.started, context.added, then its run.ended with the reason", evs)
 	}
 	if snap, err := svc.store.Snapshot(); err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].Open {
 		t.Fatalf("snapshot %+v, %v; want one closed session", snap.Sessions, err)

@@ -155,7 +155,7 @@ func recordReader(st *store.Store) queue.RecordReader {
 		}
 		out := make([]queue.RecordEvent, len(evs))
 		for i, e := range evs {
-			out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn}
+			out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn, Session: e.Session}
 		}
 		return out, nil
 	}
@@ -539,7 +539,7 @@ func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
 		}
 	}
 	msg := startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":"claude","prompt":"next"}`, root.Session))
-	if msg.State != "queued" || msg.Ahead != 1 {
+	if msg.State != "submitted" || msg.Ahead != 1 {
 		t.Fatalf("the person's message: %+v, want queued behind the coordinator's running turn only", msg)
 	}
 	release(dir, "root")
@@ -923,7 +923,7 @@ func TestAskFanOutAndDeliver(t *testing.T) {
 		// The asked turn ran in the asker's copy (w == w0, checked above), and
 		// the delivered result names the asked turn, not any copy path.
 		if tn.Origin.Session != c.Session || tn.Origin.TurnKind != "turn" ||
-			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", finished") ||
+			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", completed") ||
 			strings.Contains(prompt, "sessions/") || w != w0 {
 			t.Errorf("result of %s in %s: %+v\n%s", c.Turn, w, tn.Origin, prompt)
 		}
@@ -1166,7 +1166,7 @@ func TestAskAnswersAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := `{"session":"` + sc.Session + `","agent":"claude","prompt":"q"}`
-		if code, out := as(t, e, tok, "POST", path, body); code != 202 || !strings.Contains(out, `"state":"queued"`) {
+		if code, out := as(t, e, tok, "POST", path, body); code != 202 || !strings.Contains(out, `"state":"submitted"`) {
 			t.Errorf("%s: %d %s, want 202 queued", path, code, out)
 		}
 	}
@@ -1364,5 +1364,22 @@ func TestDeliveryPastACapIsRefusedOnTheRecord(t *testing.T) {
 	}
 	if !strings.Contains(why, "(Cost per request tree in Settings, Limits)") || !strings.Contains(why, `"turn":"`+p.Turn+`"`) {
 		t.Fatalf("the refusal on the record: %q, want the cost cap and the parent's turn as the work", why)
+	}
+}
+
+// A workspace sent empty is refused for every token, never read as left out
+// (gap 12-07: "workspace":"" made a session with no workspace, and a turn was
+// queued in it). A turn token that leaves it out still opens beside itself.
+func TestSessionWithAnEmptyWorkspaceIsRefused(t *testing.T) {
+	e, dir := askEnv(t)
+	e.firstTurn(t, t.TempDir(), "claude", "root", true)
+	tok := tokenOf(t, dir, "root")
+	for _, who := range []struct{ name, tok string }{{"the main token", token}, {"a turn token", tok}} {
+		if code, out := as(t, e, who.tok, "POST", "/api/v0/sessions", `{"workspace":""}`); code != 400 {
+			t.Errorf("%s with an empty workspace: %d %s, want 400", who.name, code, out)
+		}
+	}
+	if code, out := as(t, e, tok, "POST", "/api/v0/sessions", `{}`); code != 201 {
+		t.Errorf("a turn token leaving workspace out: %d %s, want 201", code, out)
 	}
 }

@@ -39,7 +39,7 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 		{"a harness with no own login", true, queue.Spec{Harness: "opencode", Folder: "/x", Prompt: "hi"}, false, 400},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+			q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -114,7 +114,7 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 // P1: the quota probe's events never reached control).
 func TestOwnLoginDecidedOnceAtStart(t *testing.T) {
 	dir := t.TempDir()
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,8 @@ func TestOwnLoginDecidedOnceAtStart(t *testing.T) {
 // the plain sentence at start, naming the tool, the machine and the tool's
 // own login command; the runner ends the turn failed with it. A row that
 // says yes, or unknown (a tool with no status command, or a report too old),
-// lets the turn start: only a known no refuses (design 4.1, rule 4).
+// lets the turn start: only a known no, or ineligible, refuses (design 4.1,
+// rule 4).
 func TestPlanTurnNotLoggedIn(t *testing.T) {
 	for _, c := range []struct {
 		name    string
@@ -201,7 +202,9 @@ func TestPlanTurnNotLoggedIn(t *testing.T) {
 		{"claude, no", "claude", harness.LoginNo, "Claude Code isn't logged in on r. Run `claude auth login` there, or give this agent a key."},
 		{"codex, yes", "codex", harness.LoginYes, ""},
 		{"codex, unknown", "codex", harness.LoginUnknown, ""},
-		{"agy, no status command", "agy", harness.LoginUnknown, ""},
+		{"agy, unknown", "agy", harness.LoginUnknown, ""},
+		{"agy, no", "agy", harness.LoginNo, "Antigravity isn't logged in on r. Log in to Antigravity there, or give this agent a key."},
+		{"agy, ineligible", "agy", harness.LoginIneligible, "Antigravity is logged in on r with an account it says is not eligible. Log in there with another account, or give this agent a key."},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			srv, q := newServerQ(t)
@@ -251,7 +254,7 @@ type ownWorld struct {
 
 func newOwnWorld(t *testing.T, own bool) *ownWorld {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -451,7 +454,7 @@ func TestOwnLoginPartsJoined(t *testing.T) {
 // no body is kept under that call (Codex t_640640cb3ee6ed63 P1: the event
 // made InTurn pass, and the forged reply was kept for good).
 func TestOwnLoginBodyOfAnotherTurnsCallRefused(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

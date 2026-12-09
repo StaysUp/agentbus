@@ -252,9 +252,20 @@ case "$prompt" in
     url=$(printf '%s' "$mcp" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
     h=$(printf '%s' "$mcp" | sed -n 's/.*"Authorization":"\(Bearer [^"]*\)".*/Authorization: \1/p' | sed "s/\${AGENTBUS_TOKEN}/${AGENTBUS_TOKEN:-}/")
     [ -n "$url" ] && [ -n "$h" ] || { echo "no tool server address or key in --mcp-config" >&2; exit 1; }
-    r=$(printf '%s\n' "$h" | curl -sS --noproxy '*' --max-time 30 -H @- -H 'Content-Type: application/json' --data-binary \
-      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"call_api\",\"arguments\":{\"method\":\"GET\",\"path\":\"/api/v0/turns/$t/diff\"}}}" "$url")
-    case "$r" in *'"isError":true'* | *'"error":{'* | '') echo "call_api GET /api/v0/turns/$t/diff failed" >&2; exit 1 ;; esac
+    # -f: an HTTP error from the tool server fails the review. The reply
+    # must be a JSON-RPC result with content, and not a tool error: a body
+    # of any other shape (an error page, a JSON-RPC error) fails it too.
+    r=$(printf '%s\n' "$h" | curl -fsS --noproxy '*' --max-time 30 -H @- -H 'Content-Type: application/json' --data-binary \
+      "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"call_api\",\"arguments\":{\"method\":\"GET\",\"path\":\"/api/v0/turns/$t/diff\"}}}" "$url") ||
+      { echo "call_api GET /api/v0/turns/$t/diff failed: the tool server answered with an HTTP error" >&2; exit 1; }
+    # Read with every blank taken out, so spacing cannot hide a tool error,
+    # and whole: a reply cut after its start is not a result.
+    c=$(printf '%s' "$r" | tr -d ' \t\r\n')
+    case "$c" in
+      *'"isError":true'* | *'"error":{'*) echo "call_api GET /api/v0/turns/$t/diff failed" >&2; exit 1 ;;
+      '{"jsonrpc":"2.0","id":1,"result":{"content":['*'}]'*'}}') ;;
+      *) echo "call_api GET /api/v0/turns/$t/diff failed: the reply is not a JSON-RPC result" >&2; exit 1 ;;
+    esac
     result "reviewed $t: safe to apply" ;;
   *) result "nothing to do" ;;
 esac

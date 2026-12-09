@@ -18,11 +18,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -38,22 +40,27 @@ const (
 	Node = "22.12.0"
 )
 
-// Copy is the wall of a Copy turn: a deny-list. Its processes write anywhere
-// but the person's own folders and AgentBus's data folder (Spec.Deny), and
-// srt's own mandatory denies in the copy (.git/hooks, .git/config, shell rc
-// files, .mcp.json, .claude/commands). The network is open, and so are Unix
-// sockets (Docker, ssh-agent). Copy protects the person's code; it does not
-// protect the machine.
+// Copy is the wall of a Copy turn: an allow-list of writes. Its processes
+// write only the turn's copy (Spec.Dir), the turn's own folders (Spec.Keep:
+// its private temp folder, the session's cache and home) and each agent
+// CLI's state (Spec.State), and on macOS the one Keychain lock file
+// (keychainLock). Everything else is refused: the person's code wherever it
+// is, the home's config files, the shared /tmp and /private/var/folders,
+// /opt/homebrew and /Applications. srt's own mandatory denies hold inside
+// the copy too (.git/hooks, .git/config, shell rc files, .mcp.json,
+// .claude/commands). The network is open, and so are Unix sockets (Docker,
+// ssh-agent). The agent can only change its own copy; the person's code
+// changes only through Apply.
 const Copy = "copy"
 
-// Sandbox is the wall of a Sandbox turn. Its settings are Copy's today: what
-// Sandbox adds is not the wall's to keep, it is the person's permission
-// rules, which a Copy turn runs without and a Sandbox turn runs under
-// (control and the gateway decide by them). It is a level of its own so the
-// record says which mode a turn ran in, a runner of a build that knows only
-// Copy refuses a Sandbox turn, and the settings can narrow later (writes to
-// the copy and temp only, a network allow-list, sockets closed) with nothing
-// above the wall changing.
+// Sandbox is the wall of a Sandbox turn. Its write rule is Copy's, one rule
+// for both: what Sandbox adds is not the wall's to keep, it is the person's
+// permission rules, which a Copy turn runs without and a Sandbox turn runs
+// under (control and the gateway decide by them). It is a level of its own
+// so the record says which mode a turn ran in, a runner of a build that
+// knows only Copy refuses a Sandbox turn, and the settings can narrow later
+// (a network allow-list, sockets closed) with nothing above the wall
+// changing.
 //
 // Its Linux counterpart is a bwrap or systemd-run unit with a seccomp
 // filter; in Kubernetes, a pod's securityContext with an admission policy
@@ -120,7 +127,7 @@ var versionShape = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]
 
 // Probe checks that srt holds a wall here, not only that it is installed: it
 // runs a shell in a wall built the way a turn's is (the launcher, srt's
-// library, a deny-list and no network filter), and the shell writes in one
+// library, an allow-list and no network filter), and the shell writes in one
 // folder and in a folder the wall denies. The probe passes when the first
 // write is made and the second refused. look finds srt and node on PATH;
 // env is the environment the wall runs with.
@@ -238,7 +245,8 @@ func (w Wall) holds(ctx context.Context, dir string, noSockets bool, env []strin
 	if namespaces {
 		tried, made = filepath.Join(in, "tried"), filepath.Join(in, "made")
 	}
-	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: in, Deny: []string{outside}, NoSockets: noSockets},
+	// outside is on no list, so the allow-list refuses it.
+	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: in, NoSockets: noSockets},
 		[]string{"/bin/sh", "-c", probeScript, "sh", held, leaked, tried, made, finished})
 	if err != nil {
 		return w.noStart()
@@ -293,30 +301,62 @@ const srtDebug = "SRT_DEBUG"
 // (CommandEnv). An allow-list, not a list of names taken out: taking out
 // NODE_OPTIONS left NODE_DEBUG, which printed the launcher's paths (found in
 // review 2026-11-29, t_66355edc2eeaa1c1 and t_8e7ced2f1ed6cddd).
+//
+// TMPDIR is the one exception: the wall's own Node.js keeps the runner's
+// temp folder (ownTemp), and the turn's TMPDIR is held for its command. srt
+// makes its own sockets and files in its process's temp folder (srt 0.0.83:
+// mux-proxy.js binds srt-mux-<pid>-<n>.sock there), while the command's
+// TMPDIR is set by srt from CLAUDE_CODE_TMPDIR, the turn's own. A turn's
+// temp folder is deep in the data folder: a socket there passed macOS's
+// 104-byte limit, and Node.js reports that as EADDRINUSE, so the wall did
+// not start (found 2026-12-07, outside the wall, in
+// TestRealSrtWritesOnlyTheTurnsOwn). And a socket of srt's never belongs in
+// a folder the turn writes.
 func Environ(env []string) []string {
-	out := make([]string, 0, len(env))
+	out := make([]string, 0, len(env)+1)
 	for _, kv := range env {
 		name, _, ok := strings.Cut(kv, "=")
 		switch {
 		case !ok || name == "" || name == srtDebug:
+		case name == "TMPDIR":
+			out = append(out, heldEnv+kv)
 		case nodeEnv[name]:
 			out = append(out, kv)
 		default:
 			out = append(out, heldEnv+kv)
 		}
 	}
-	return out
+	return append(out, "TMPDIR="+ownTemp())
 }
+
+// ownTemp is the runner's own temp folder, where the wall's Node.js and srt
+// keep their sockets and files: os.TempDir of the runner's process, which no
+// turn's variable changes.
+var ownTemp = os.TempDir
 
 // CommandEnv is env as the turn's command gets it, inside the wall: every
 // variable Environ held, back under its own name, beside what the wall
-// itself set (srt's TMPDIR and git settings, the shell's PWD), which stays.
+// itself set (srt's git settings, the shell's PWD), which stays.
+//
+// TMPDIR is the one the turn was given, held by Environ, whatever is set
+// inside: the TMPDIR there may be the wall's own Node.js's (ownTemp), which
+// no turn may write. srt 0.0.83 sets the command's TMPDIR (from
+// CLAUDE_CODE_TMPDIR) on Linux only with a network rule
+// (linux-sandbox-utils.js, its needsNetworkRestriction branch), and a Copy
+// wall has none, so a Linux turn's $TMPDIR was the runner's /tmp and every
+// write there was refused (found 2026-12-08 on the agentbus-dev VM,
+// TestRealSrtWritesOnlyTheTurnsOwn). On macOS srt sets it to the same
+// folder, so the held one changes nothing there.
 func CommandEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	set := map[string]bool{}
+	heldTemp := slices.ContainsFunc(env, func(kv string) bool { return strings.HasPrefix(kv, heldEnv+"TMPDIR=") })
 	for _, kv := range env {
 		if !strings.HasPrefix(kv, heldEnv) {
 			name, _, _ := strings.Cut(kv, "=")
+			if name == "TMPDIR" && heldTemp {
+				continue
+			}
 			set[name] = true
 			out = append(out, kv)
 		}
@@ -454,21 +494,32 @@ type Spec struct {
 	// mandatory denies there (.git/hooks, .git/config and the like), so the
 	// wall's command must start in it.
 	Dir string
-	// Keep are the folders the turn writes besides Dir: the session's own
-	// cache, the home it runs in.
+	// Keep are the folders the turn writes besides Dir, whole: its private
+	// temp folder, the session's own cache, and the session's own home when
+	// the turn runs in one. Never the person's home.
 	Keep []string
-	// Deny are the folders and files no process in the wall writes, whole:
-	// the person's own folders, and names in Own that need not exist yet. A
-	// Dir or Keep inside one stays denied: its writes are refused.
-	Deny []string
+	// State are the paths of the person's each agent CLI writes as it runs,
+	// its state and never its config (harness.State: below the person's home,
+	// or below the CLI's own config folder when a variable names it), each
+	// as the folder it belongs in and a path below it: a folder, a file, or
+	// on macOS a last part with "*" in it (a pattern, such as Codex's
+	// state_*.sqlite*). On Linux srt drops a pattern, so a pattern is put in
+	// as the names it matches on disk when the wall is built. One with a link
+	// anywhere below its folder is left off the list (rootedPaths).
+	State []Rooted
+	// Home is the HOME the wall's own Node.js reads. srt makes two folders
+	// under it writable on its own (~/.npm/_logs, ~/.claude/debug); the wall
+	// refuses them again (srtOwnWrites).
+	Home string
 	// Own are AgentBus's own folders a turn works in (the copies folder):
-	// denied but for the way to Dir and the folders of Keep in them (Denied),
-	// and hidden but for the way to those and to the folders of Read (Hidden).
+	// hidden but for the way to Dir, the folders of Keep in them and the
+	// folders of Read (Hidden). What the turn writes there is only its own,
+	// by the allow-list.
 	Own []string
-	// Data is AgentBus's data folder: denied and hidden whole, never carved,
-	// so what is made in it later is hidden too (found 2026-11-30: the owner
-	// token and open.html's sign-in code were readable). No Dir, Keep or Read
-	// may be in it.
+	// Data is AgentBus's data folder: hidden whole, never carved, so what is
+	// made in it later is hidden too (found 2026-11-30: the owner token and
+	// open.html's sign-in code were readable). No Dir, Keep or Read may be
+	// in it.
 	Data string
 	// Read are folders in Own the turn reads but never writes: the folder of
 	// AgentBus's API client on its PATH.
@@ -492,28 +543,21 @@ type Spec struct {
 var errFiles = errors.New("wall: the wall's own files could not be written")
 
 // errWay is why a wall is not built: a folder of AgentBus's own on the way to
-// a folder the turn writes could not be read, or is a link. Fixed wording.
+// a folder the turn uses could not be read, or is a link. Fixed wording.
 var errWay = errors.New("wall: a folder on the way to the turn's own folders could not be checked")
 
 // ErrInData is why a wall is not built: a folder the turn uses is in
 // AgentBus's data folder, which the wall hides whole. Fixed wording.
 var ErrInData = errors.New("wall: a folder the turn uses is in AgentBus's data folder, which the wall hides whole")
 
-// Denied is what the wall refuses writes to: each of Deny, whole, and each
-// folder of Own denied around the way to Dir and the folders of Keep in it.
-// srt can deny a write inside an allowed folder and never allow one inside a
-// denied folder, so the way is carved: every entry of a folder on the way is
-// denied, as it is on disk when the wall is built, but the next folder on
-// the way. A folder on the way takes a new entry all the same (srt denies
-// paths, and only those it can name), so Deny names the files AgentBus makes
-// later in Own (found in review 2026-11-28).
-//
-// Only Own is carved, never Deny: a kept folder inside a person's folder (a
-// home that is a registered folder) leaves that folder denied (found in
-// review 2026-11-28). The way is read without following links, and a link on
-// it refuses the wall: a link would carry the carve to where it points (the
-// session's cache replaced with a link to the data folder's record).
-func (s Spec) Denied() ([]string, error) {
+// Writable is the allow-list: what the wall lets the turn write, each by its
+// real path. Dir, each of Keep, each of State as it is put in here
+// (rootedPaths), and the machine's own (machineWrites: on macOS the Keychain
+// lock). Nothing else on the disk is writable.
+func (s Spec) Writable() ([]string, error) {
+	if err := s.outsideData(); err != nil {
+		return nil, err
+	}
 	var out []string
 	seen := map[string]bool{}
 	add := func(p string) {
@@ -522,28 +566,127 @@ func (s Spec) Denied() ([]string, error) {
 			out = append(out, p)
 		}
 	}
-	for _, d := range s.Deny {
-		add(resolved(d))
+	for _, k := range append([]string{s.Dir}, s.Keep...) {
+		add(resolved(k))
 	}
-	if err := s.outsideData(); err != nil {
-		return nil, err
-	}
-	if s.Data != "" {
-		add(resolved(s.Data))
-	}
-	carved, err := s.carveOwn(append([]string{s.Dir}, s.Keep...))
-	if err != nil {
-		return nil, err
-	}
-	for _, p := range carved {
+	for _, p := range rootedPaths(append(append([]Rooted{}, s.State...), machineWrites()...)) {
 		add(p)
 	}
 	return out, nil
 }
 
+// Refused is what the wall refuses inside what it would allow: the paths
+// srt makes writable on its own (srtOwnWrites), whatever the turn's own
+// lists hold.
+func (s Spec) Refused() []string {
+	return srtOwnWrites(s.Home)
+}
+
+// srtOwnWrites are the paths srt 0.0.83 makes writable by itself
+// (getDefaultWritePaths): its temp folder /tmp/claude, which is the shared
+// /tmp by another name, and two folders in home, ~/.npm/_logs and
+// ~/.claude/debug. A turn's temp folder is its own (CLAUDE_CODE_TMPDIR,
+// which srt hands on as TMPDIR), so none is needed: each is refused.
+func srtOwnWrites(home string) []string {
+	out := []string{"/tmp/claude", "/private/tmp/claude"}
+	if home != "" {
+		h := resolved(home)
+		out = append(out, filepath.Join(h, ".npm", "_logs"), filepath.Join(h, ".claude", "debug"))
+	}
+	return out
+}
+
+// writePatterns says srt reads a pattern in allowWrite: on macOS, where it
+// becomes a Seatbelt regex. srt 0.0.83 drops one on Linux (stripWriteGlobs).
+// A test sets it.
+var writePatterns = runtime.GOOS == "darwin"
+
+// Rooted is a write the wall allows outside the turn's own folders: Rel, a
+// path below Root. Root is an anchor the person or the OS chose, never a
+// folder below one: the person's HOME or a variable's value they set (a
+// CLI's state, harness.State), the user cache folder (the Keychain lock).
+// The wall trusts Root as it is and refuses the path when any part of Rel
+// is a link (rootedPaths), so a link in a folder a turn or anyone else could
+// make never widens the list. A root one step down (~/.claude) left that
+// step unchecked: a ~/.claude linked to a project made the project
+// writable (found in review 2026-12-07, t_e1c5c78e933fcc0e; the same shape
+// as a linked ~/.claude/projects, t_7a79a9ab7008917f, and a linked cache,
+// t_26311d8de5ddd90d).
+type Rooted struct{ Root, Rel string }
+
+// rootedPaths is each of list by its real path, as the wall puts it in: its
+// Root resolved, with Rel joined to it as it is. An entry with a link at any
+// part of Rel that is there is left out: resolved, the link would put on the
+// list whatever it points at (a ~/.claude/projects linked to a project made
+// the project writable, found in review 2026-12-07, t_7a79a9ab7008917f),
+// and a turn that may write a path may replace it with a link for the next
+// turn to follow (the Keychain lock, a Codex .tmp name). A part that is not
+// there ends the walk: what holds it is not writable, so no turn makes it.
+// A last part with "*" in it is a pattern: on macOS it goes in joined to
+// its folder; elsewhere it is the names it matches on disk now, each a plain
+// path (srt drops a pattern there), each not a link, so a name made later is
+// not writable on Linux: the gap is the CLI's, which then fails visibly.
+func rootedPaths(list []Rooted) []string {
+	var out []string
+	for _, r := range list {
+		if r.Root == "" || !filepath.IsLocal(r.Rel) {
+			continue
+		}
+		root := resolved(r.Root)
+		base := filepath.Base(r.Rel)
+		if !strings.Contains(base, "*") {
+			if linkFree(root, r.Rel) {
+				out = append(out, filepath.Join(root, r.Rel))
+			}
+			continue
+		}
+		dir := filepath.Dir(r.Rel)
+		if !linkFree(root, dir) {
+			continue
+		}
+		if writePatterns {
+			out = append(out, filepath.Join(root, dir, base))
+			continue
+		}
+		found, _ := filepath.Glob(filepath.Join(root, dir, base))
+		for _, f := range found {
+			if fi, err := os.Lstat(f); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+// linkFree says no part of rel below root is a link, up to the first that
+// is not there.
+func linkFree(root, rel string) bool {
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		fi, err := os.Lstat(cur)
+		if err != nil {
+			return errors.Is(err, fs.ErrNotExist)
+		}
+		if fi.Mode()&fs.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Hidden is what no process in the wall reads: each of Hide, Data whole, and
-// each folder of Own carved around Dir, Keep and Read as Denied carves it. In
-// Own, a new entry made later on the way is readable, as it is writable.
+// each folder of Own carved around Dir, Keep and Read. srt can hide a path
+// inside a readable folder and never open one inside a hidden folder, so the
+// way is carved: every entry of a folder on the way is hidden, as it is on
+// disk when the wall is built, but the next folder on the way. In Own, a new
+// entry made later on the way is readable; the allow-list keeps it from
+// being written (found in review 2026-11-28, when the carve served writes
+// too). The way is read without following links, and a link on it refuses
+// the wall: a link would carry the carve to where it points.
 func (s Spec) Hidden() ([]string, error) {
 	var out []string
 	seen := map[string]bool{}
@@ -710,19 +853,17 @@ func resolved(p string) string {
 }
 
 // Settings are the srt settings of s, for srt's library (not its CLI, which
-// requires the domain lists). Copy: writes anywhere but Denied, reads
-// anywhere but Hidden, no network filter (no allowedDomains, so srt sets no
-// network rule and starts no proxy for the command), every Unix socket open.
-// With NoSockets the one key allowAllUnixSockets is left out, and nothing
-// else changes: on Linux srt then starts the command through its seccomp
-// helper, which refuses Unix sockets and user namespaces alike.
+// requires the domain lists). Copy: writes only to Writable, with Refused
+// refused inside it; reads anywhere but Hidden; no network filter (no
+// allowedDomains, so srt sets no network rule and starts no proxy for the
+// command); every Unix socket open. With NoSockets the one key
+// allowAllUnixSockets is left out, and nothing else changes: on Linux srt
+// then starts the command through its seccomp helper, which refuses Unix
+// sockets and user namespaces alike.
 func (s Spec) Settings() (map[string]any, error) {
-	deny, err := s.Denied()
+	allow, err := s.Writable()
 	if err != nil {
 		return nil, err
-	}
-	if deny == nil {
-		deny = []string{}
 	}
 	hide, err := s.Hidden()
 	if err != nil {
@@ -752,8 +893,8 @@ func (s Spec) Settings() (map[string]any, error) {
 		"filesystem": map[string]any{
 			"denyRead":   hide,
 			"allowRead":  []string{},
-			"allowWrite": []string{"/"},
-			"denyWrite":  deny,
+			"allowWrite": allow,
+			"denyWrite":  s.Refused(),
 		},
 		"allowPty": true,
 	}
@@ -767,9 +908,13 @@ func (s Spec) Settings() (map[string]any, error) {
 
 // Command writes the launcher and s's settings into dir, a new folder of
 // the turn's own outside its copy, and answers the command line that runs
-// argv in the wall (through the starter, this program run with StartArg), and the SHA-256 of the settings in hex. The wall denies
-// writes to dir, and to the folder of the tools bundle its node and srt are from (Root). Start the command in s.Dir. The caller removes dir when the
-// command has ended.
+// argv in the wall (through the starter, this program run with StartArg),
+// and the SHA-256 of the settings in hex. No process in the wall writes dir,
+// or the folder of the tools bundle its node and srt are from (Root): the
+// allow-list holds neither, and Check says so of the bytes srt is handed.
+// Start the command in s.Dir. The caller removes dir when the command has
+// ended; on macOS the launcher leaves the wall's refused writes in it
+// (Refusals).
 func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, error) {
 	if !Builds(s.Level) {
 		return nil, "", errors.New("wall: this build cannot build a " + s.Level + " wall")
@@ -784,10 +929,10 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, "", errFiles
 	}
-	s.Deny = append(append([]string{}, s.Deny...), dir)
+	whole := []string{dir}
 	if w.Root != "" {
 		// The folder of bundles, whole: this build's and any other's.
-		s.Deny = append(s.Deny, filepath.Dir(w.Root))
+		whole = append(whole, filepath.Dir(w.Root))
 	}
 	s.Tools = w.Tools
 	set, err := s.Settings()
@@ -799,12 +944,12 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 		return nil, "", errFiles
 	}
 	// The one check of the result, on the bytes srt is handed (Check).
-	if err := Check(b, s.Deny, s.Own, s.Data, append([]string{s.Dir}, s.Keep...), s.Read); err != nil {
+	if err := Check(b, Protected{Whole: whole, Ours: s.Own, Data: s.Data, Turn: append([]string{s.Dir}, s.Keep...), Read: s.Read, State: s.State, Home: s.Home}); err != nil {
 		return nil, "", err
 	}
 	// And of the two shapes, the one this wall was asked for: a runner whose
 	// walls close Unix sockets never hands srt the open one.
-	if _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
+	if _, _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
 		return nil, "", ErrUnprotected
 	}
 	launch, settings := filepath.Join(dir, "launch.mjs"), filepath.Join(dir, "settings.json")

@@ -18,7 +18,7 @@ import (
 // turn's token grant names them, so its calls to the API are decided by them
 // too (O2.4).
 func TestTurnRulesPinnedAtStart(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestTurnRulesPinnedAtStart(t *testing.T) {
 // starts it with, not by the person's ask and forbid lists (found in review
 // 2026-11-28).
 func TestCopyTurnPinsCopyRules(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestCopyTurnPinsCopyRules(t *testing.T) {
 // again, as a runner does when the first answer was lost.
 func startTwice(t *testing.T, st settings.Store, edit func()) (first, again AttemptStarted) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

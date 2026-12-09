@@ -326,7 +326,7 @@ func TestToolCallGatesBuiltinAndCustomAlike(t *testing.T) {
 // run the call, never record a second decision that refuses it.
 func TestHoldFinalizationHonorsAPersonsAnswer(t *testing.T) {
 	e := toolGateEnv(t, time.Hour, 0, nil)
-	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1"}, ""))
+	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1"}))
 	id := "ap-tool-race1"
 	// The approval was raised, then a person allowed it (as decideApproval does).
 	e.api.changed(event.Event{Kind: event.ApprovalRequested, Session: "s1", Turn: "t_1", Approval: id}, "")
@@ -344,7 +344,7 @@ func TestHoldFinalizationHonorsAPersonsAnswer(t *testing.T) {
 // With no answer, the timeout records exactly one decision and refuses.
 func TestHoldFinalizationRecordsTimeoutWhenUnanswered(t *testing.T) {
 	e := toolGateEnv(t, time.Hour, 0, nil)
-	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1"}, ""))
+	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1"}))
 	id := "ap-tool-race2"
 	e.api.changed(event.Event{Kind: event.ApprovalRequested, Session: "s1", Turn: "t_1", Approval: id}, "")
 	allow, res := e.api.endHeldCall(g, id, "no one answered in time", holdTimeoutToolText)
@@ -509,7 +509,7 @@ func toolGateEnv(t *testing.T, timeout time.Duration, max int, shape func(*setti
 	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
 		Settings:        settings.NewFiles(dir),
 		ToolHoldTimeout: timeout, ToolHoldPoll: 5 * time.Millisecond, ToolHoldMax: max,
-		RunnerTokens: func(tok string) (run.Grant, bool) { g, ok := grants[tok]; return g, ok }})
+		RunnerTokens: fakeTurns(st, grants)})
 	if err != nil {
 		t.Fatal(err)
 	}

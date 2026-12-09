@@ -84,7 +84,7 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 				KeyEnv  string `json:"key_env"`
 			}
 			json.Unmarshal([]byte(raw), &ag)
-			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ag.ID, ag.Access, ag.KeyEnv
+			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ids.AgentID(ag.ID), ag.Access, ag.KeyEnv
 			if sp.Model == "" {
 				sp.Model = ag.Model
 			}
@@ -290,7 +290,7 @@ func TestServerAndRunner(t *testing.T) {
 		Session string `json:"session"`
 		State   string `json:"state"`
 	}
-	if err := json.Unmarshal(j.Result, &res); err != nil || j.State != queue.Finished || res.State != "finished" ||
+	if err := json.Unmarshal(j.Result, &res); err != nil || j.State != queue.Finished || res.State != "completed" ||
 		res.Session != j.Session || len(j.Attempts) != 1 || !j.Attempts[0].TurnStarted {
 		t.Fatalf("job %s %s: %s", j.State, j.Reason, j.Result)
 	}
@@ -314,7 +314,7 @@ func TestServerAndRunner(t *testing.T) {
 	// with the turn. Its workspace is the folder by reference.
 	sess2 := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "sandbox": false})
 	code, out, raw := postRun(t, server, tok, map[string]any{"session": sess2, "agent": "claude", "prompt": "again"})
-	if code != 202 || out["turn"] == "" || out["state"] != "running" {
+	if code != 202 || out["turn"] == "" || out["state"] != "working" {
 		t.Fatalf("POST /api/v0/turns on the server: %d %s", code, raw)
 	}
 	// The runner reported its folder by reference and its name, never its path.

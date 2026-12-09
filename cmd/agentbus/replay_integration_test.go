@@ -98,6 +98,10 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	if c, _ := continuityOf(t, svc, id, out["turn"].(string)); c != "replay" {
 		t.Errorf("turn 2's continuity %q, want replay", c)
 	}
+	// A replayed turn records the history budget own replay fits it by.
+	if b, ok, err := svc.store.TurnBudget(id, out["turn"].(string)); err != nil || !ok || b != 0.4 {
+		t.Errorf("turn 2's history budget %v (found %v, %v), want 0.4", b, ok, err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(bodies) != 2 {
@@ -175,7 +179,7 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "GLM", "harness": "opencode",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -258,6 +262,11 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 	if c, from := continuityOf(t, svc, id, out["turn"].(string)); c != "resume" || from != "" {
 		t.Errorf("continuity %q replay_from %q, want resume and none", c, from)
 	}
+	// Own replay builds no history for it, so it records no history budget:
+	// the context view must not draw a budget that never applied.
+	if b, ok, err := svc.store.TurnBudget(id, out["turn"].(string)); err != nil || ok || b != 0 {
+		t.Errorf("a resumed turn recorded history budget %v (found %v, %v), want none", b, ok, err)
+	}
 
 	// A session that used replay, now with nothing to replay: the earlier
 	// turns as text.
@@ -271,6 +280,9 @@ func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 	waitClosedN(t, svc, id2, 2)
 	if c, from := continuityOf(t, svc, id2, out["turn"].(string)); c != "transcript" || from != "" {
 		t.Errorf("continuity %q replay_from %q, want transcript and none", c, from)
+	}
+	if b, ok, err := svc.store.TurnBudget(id2, out["turn"].(string)); err != nil || ok || b != 0 {
+		t.Errorf("a transcript turn recorded history budget %v (found %v, %v), want none", b, ok, err)
 	}
 }
 
