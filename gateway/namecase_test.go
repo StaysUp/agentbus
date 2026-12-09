@@ -124,6 +124,21 @@ func TestProgramSpellingNeverDropsACheck(t *testing.T) {
 		}, [][]string{
 			{"git push", "rm"}, {"ls"}, {"ls", "BASH script.sh"}, {"BASH"}, {"bash"}, {"*"},
 		}},
+		// A wrapper spelled another way reaches its command through the
+		// probes of an unknown program, which carry its stdin too.
+		{"SUDO", []string{
+			"echo 'git push' | SUDO sh", "SUDO sh < script.txt", "SUDO sh 00< script.txt",
+			"SUDO sh <<< 'git push'", "SUDO sh <<< 'ls'", "SUDO sh -c 'git push'",
+			"echo hi | SUDO sh -c 'ls'", "SUDO git push", "SUDO ls",
+		}, [][]string{
+			{"git push", "rm"}, {"ls"}, {"SUDO"}, {"sudo"}, {"*"},
+		}},
+		{"ENV", []string{
+			"echo 'git push' | ENV sh", "ENV sh < script.txt", "ENV X=1 sh <<< 'git push'",
+			"ENV X=1 git push", "ENV ls",
+		}, [][]string{
+			{"git push", "rm"}, {"ls"}, {"ENV"}, {"env"}, {"*"},
+		}},
 	} {
 		spellingNeverDropsACheck(t, tc.prog, tc.lines, tc.rules)
 	}

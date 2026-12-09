@@ -157,7 +157,7 @@ func parse(line string) (*syntax.File, error) {
 // -c inside sh -c.
 func eachCommand(line string, depth int, fn func(c command, soft bool) bool) {
 	w := &walker{fn: fn}
-	w.line(line, depth, false)
+	w.line(line, depth, false, false)
 }
 
 // parsedThrough says whether the parser read line and every script it hands
@@ -167,7 +167,7 @@ func eachCommand(line string, depth int, fn func(c command, soft bool) bool) {
 func parsedThrough(line string) bool {
 	ok := true
 	w := &walker{fn: func(command, bool) bool { return ok }, unparsed: func() { ok = false }}
-	w.line(line, 0, false)
+	w.line(line, 0, false, false)
 	return ok
 }
 
@@ -178,8 +178,11 @@ type walker struct {
 	// that the parser cannot read.
 	unparsed func()
 	stopped  bool
-	// fed are the statements whose stdin a pipe or a redirect gives them.
+	// fed are the statements whose stdin a pipe or a redirect gives them,
+	// their own or one around them. piped are those a pipe gives it to
+	// directly: each is the right side of a pipe.
 	fed   map[*syntax.Stmt]bool
+	piped map[*syntax.Stmt]bool
 	count int // commands emitted so far
 }
 
@@ -197,8 +200,10 @@ func (w *walker) emit(c command, soft, probe bool) bool {
 	return !w.stopped
 }
 
-// line walks a command line, or a script a command hands to a shell.
-func (w *walker) line(line string, depth int, probe bool) bool {
+// line walks a command line, or a script a command hands to a shell. in says
+// whether the line's commands are given a stdin known only at run time: the
+// stdin of the command that runs it (sh -c 'sh' < f).
+func (w *walker) line(line string, depth int, probe, in bool) bool {
 	if depth > maxNesting {
 		if w.unparsed != nil {
 			w.unparsed()
@@ -214,16 +219,25 @@ func (w *walker) line(line string, depth int, probe bool) bool {
 		// some of it, so it could be any command.
 		return w.emit(unknownCommand, false, probe)
 	}
-	return w.file(f, depth, probe)
+	return w.file(f, depth, probe, in)
 }
 
-func (w *walker) file(f *syntax.File, depth int, probe bool) bool {
+// file walks f's simple commands. in is as for line: when set, every
+// statement of f is fed.
+func (w *walker) file(f *syntax.File, depth int, probe, in bool) bool {
+	if in {
+		w.feed(f)
+	}
 	syntax.Walk(f, func(n syntax.Node) bool {
 		if w.stopped {
 			return false
 		}
 		if b, ok := n.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
 			w.feed(b.Y)
+			if w.piped == nil {
+				w.piped = map[*syntax.Stmt]bool{}
+			}
+			w.piped[b.Y] = true
 		}
 		st, ok := n.(*syntax.Stmt)
 		if !ok {
@@ -236,7 +250,7 @@ func (w *walker) file(f *syntax.File, depth int, probe bool) bool {
 		if !ok {
 			return true
 		}
-		w.call(st, readWords(call.Args), readAssigns(call.Assigns), depth, probe, nil)
+		w.call(st, readWords(call.Args), readAssigns(call.Assigns), depth, probe, nil, w.given(st))
 		return !w.stopped
 	})
 	return !w.stopped
@@ -270,9 +284,11 @@ const maxScan = 1024
 // is its statement, whose here-documents a shell reads. env are the NAME=value
 // words set for it. probe marks every command it emits a probe. covered, when
 // not nil, is the words of an unknown program whose runs of words are being
-// probed: a command that is one of them is not probed again. Returns false
-// when fn asked to stop.
-func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool, covered []word) bool {
+// probed: a command that is one of them is not probed again. in says whether
+// the command is given a stdin at all: everything it runs (the command after
+// a wrapper, find -exec's, a script, a probe) reads that stdin too, so in
+// goes with it. Returns false when fn asked to stop.
+func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool, covered []word, in bool) bool {
 	// A simple command reads as: wrapper commands (sudo, env, nohup, …) each
 	// running the next, then one final command with its arguments. The one
 	// rule that governs the decision: a wrapper is soft — transparent to the
@@ -283,24 +299,42 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 	// a bare wrapper. forbid and ask still match any wrapper. A wrapper whose
 	// options are not all read runs a command that is not known. maxPrefixes
 	// bounds a pathological wrapper stack; past it the rest is not read.
+	//
+	// A wrapper spelled in another case (SUDO, ENV) is unwrapped too, as a
+	// shell or git is read in any case: the command after it is decided in
+	// full, which only adds checks. On a disk that tells case apart it may be
+	// another program, so it is still decided as itself, never soft, and its
+	// words are probed as an unknown program's are.
 	for i := 0; len(words) > 0; i++ {
 		name, exact := words[0].base()
-		sp, isWrapper := wrappers[name]
+		lower := strings.ToLower(name)
+		sp, isWrapper := wrappers[lower]
 		if !exact || !isWrapper {
 			break // words[0] is the final command
 		}
 		if i == maxPrefixes {
 			return w.emit(unknownCommand, false, probe)
 		}
-		next, set, known := unwrap(name, sp, words[1:])
+		next, set, known := unwrap(lower, sp, words[1:])
 		if words[0].kind != exactWord && words[0].kind != oneWord {
 			known = false // a glob may be more words: its next names are the inner words
 		}
 		if known && len(next) == 0 {
 			// No command follows the wrapper: it runs as itself, decided in full.
+			if name != lower {
+				break // decided below, as a program the guard does not know
+			}
 			return w.emit(command{words: words}, false, probe)
 		}
-		if !w.emit(command{words: words}, true, probe) {
+		if name != lower {
+			if _, ok := w.scan(words, env, depth, covered, in); !ok {
+				return false
+			}
+			if covered == nil {
+				covered = words // the wrappers after it are its tail: probed already
+			}
+		}
+		if !w.emit(command{words: words}, name == lower, probe) {
 			return false
 		}
 		if !known {
@@ -317,12 +351,16 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 	// default waived) only when a script contributed a command that governs —
 	// never for a plain command.
 	before := w.count
-	scripts, known := innerScripts(st, words, st != nil && w.fed[st])
+	unknownIn := in
+	if st != nil {
+		unknownIn = w.stdinUnknown(st)
+	}
+	scripts, known := innerScripts(st, words, unknownIn)
 	if !known && !w.emit(unknownCommand, false, probe) {
 		return false
 	}
 	for _, s := range scripts {
-		if !w.line(s, depth+1, probe) {
+		if !w.line(s, depth+1, probe, in) {
 			return false
 		}
 	}
@@ -340,7 +378,7 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 			}
 			continue
 		}
-		if !w.call(nil, x, nil, depth+1, probe, nil) {
+		if !w.call(nil, x, nil, depth+1, probe, nil, in) {
 			return false
 		}
 	}
@@ -348,7 +386,7 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 	// but BASH is still decided as itself (isShell).
 	name, _ := words[0].base()
 	soft := w.count > before && (isShell(name, false) || name == "eval")
-	opaque, ok := w.scan(words, env, depth, covered)
+	opaque, ok := w.scan(words, env, depth, covered, in)
 	if !ok {
 		return false
 	}
@@ -367,8 +405,8 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 // about them counts. A probe never allows. For git, the words from its
 // subcommand on are probed, and its configuration is read (readGit). opaque
 // says the program's own words are not what it runs (git -c core.pager=…).
-// ok is false when fn asked to stop.
-func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok bool) {
+// ok is false when fn asked to stop. in is as for call.
+func (w *walker) scan(words, env []word, depth int, covered []word, in bool) (opaque, ok bool) {
 	name, exact := words[0].base()
 	if exact && (inertPrograms[name] || name == "find") {
 		return false, true
@@ -400,7 +438,7 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 			}
 			continue
 		}
-		if !w.probeText(v.text, depth) {
+		if !w.probeText(v.text, depth, in) {
 			return opaque, false
 		}
 	}
@@ -415,10 +453,10 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		if data[k] || x.kind != exactWord {
 			continue
 		}
-		if !w.probeText(x.text, depth) {
+		if !w.probeText(x.text, depth, in) {
 			return opaque, false
 		}
-		if !w.call(nil, words[k:], nil, depth+1, true, words) {
+		if !w.call(nil, words[k:], nil, depth+1, true, words, in) {
 			return opaque, false
 		}
 	}
@@ -428,8 +466,8 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 // probeText decides the commands of s, an argument or a value a program may
 // hand to a shell, as probes. A text that is one word is a command name
 // only, which the runs of words already cover; a text the parser cannot read
-// is no shell line, so no shell would run it.
-func (w *walker) probeText(s string, depth int) bool {
+// is no shell line, so no shell would run it. in is as for call.
+func (w *walker) probeText(s string, depth int, in bool) bool {
 	s = strings.TrimPrefix(s, "!") // a git alias's shell line
 	if !strings.ContainsAny(s, " \t\n;&|") {
 		return true
@@ -441,7 +479,7 @@ func (w *walker) probeText(s string, depth int) bool {
 	if depth >= maxNesting {
 		return w.emit(unknownCommand, false, true)
 	}
-	return w.file(f, depth+1, true)
+	return w.file(f, depth+1, true, in)
 }
 
 // isTail says whether words are the end of covered, the same words.
@@ -642,7 +680,8 @@ const maxPrefixes = 256
 // a shell's here-document or here-string, or eval's arguments. Empty for a
 // plain command, or a shell with no script to read. known is false when a
 // script, or a word that says where it is, is known only at run time.
-func innerScripts(st *syntax.Stmt, words []word, piped bool) (scripts []string, known bool) {
+// unknownIn says the command's stdin is known only at run time.
+func innerScripts(st *syntax.Stmt, words []word, unknownIn bool) (scripts []string, known bool) {
 	name, _ := words[0].base()
 	switch {
 	case isShell(name, true):
@@ -655,6 +694,11 @@ func innerScripts(st *syntax.Stmt, words []word, piped bool) (scripts []string, 
 		}
 		if found {
 			return []string{script}, true
+		}
+		// No -c script and no script file, so the shell reads its script
+		// from stdin. Known only at run time, it could be any command.
+		if script == "-" && unknownIn {
+			return nil, false
 		}
 		if st == nil {
 			return nil, true
@@ -674,15 +718,6 @@ func innerScripts(st *syntax.Stmt, words []word, piped bool) (scripts []string, 
 				return nil, false
 			}
 			scripts = append(scripts, s)
-		}
-		// No -c script, so the shell reads its script from stdin. A
-		// redirect onto descriptor 0 says what that is, the last one
-		// winning; a literal here-document there is read above, anything
-		// else is known only at run time. With no such redirect, stdin is
-		// what the statement is given, and a pipe's is known only at run
-		// time too.
-		if set, known := stdinOf(st); script == "-" && (set && !known || !set && piped) {
-			return nil, false
 		}
 	case name == "eval":
 		var parts []string
@@ -774,7 +809,7 @@ func shellScript(words []word) (script string, found, known bool) {
 		w := words[i]
 		if w.kind != exactWord {
 			if !seenC && notOption(w) {
-				if seenS {
+				if seenS || namesStdin(w) {
 					return "-", false, true
 				}
 				return "", false, true // a script file
@@ -798,6 +833,9 @@ func shellScript(words []word) (script string, found, known bool) {
 			}
 			if words[i+1].kind == anyWords {
 				return "", false, false // it may be no word, and then stdin is the script
+			}
+			if namesStdin(words[i+1]) {
+				return "-", false, true
 			}
 			if words[i+1].kind != exactWord {
 				return "", false, true // a script file
@@ -825,7 +863,7 @@ func shellScript(words []word) (script string, found, known bool) {
 				i++
 			}
 		default:
-			if !seenC && seenS {
+			if !seenC && (seenS || namesStdin(w)) {
 				return "-", false, true
 			}
 			return f, seenC, true
@@ -835,6 +873,28 @@ func shellScript(words []word) (script string, found, known bool) {
 		return "", false, true
 	}
 	return "-", false, true
+}
+
+// stdinPath is a script file that is the shell's own stdin: /dev/stdin,
+// /dev/fd/0, or a process's fd 0 under /proc, with the 0 however padded
+// (bash /dev/fd/00 reads stdin on macOS). Relative spellings count too
+// (dev/stdin from /), as the folder is known only at run time.
+var stdinPath = regexp.MustCompile(`(^|/)(dev/stdin|dev/fd/0+|proc/[^/]+/fd/0+)$`)
+
+// namesStdin says whether w, a shell's script file, may be its stdin:
+// curl ... | bash /dev/stdin args reads the script from the pipe, as bash -s
+// args does. A word with parts unknown names it when it could be one of the
+// plain spellings.
+func namesStdin(w word) bool {
+	if w.kind == exactWord {
+		return stdinPath.MatchString(path.Clean(w.text))
+	}
+	for _, p := range []string{"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"} {
+		if wildMatch(w.text, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // execCommands reads each cmd of a codex exec script, the JavaScript its exec
@@ -1152,27 +1212,53 @@ func ruleShape(s string) bool {
 	return !strings.ContainsAny(s, ",()*?[]{}") && !strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f })
 }
 
-// stdinOf says what st's command reads as stdin once st's redirects are
-// applied. The shell applies them left to right, so the last one onto
-// descriptor 0 decides: bash <<< ':' < f reads f, and so does
-// bash 3< f 0>&3. set is false when none is onto descriptor 0, and stdin is
-// then what st is given. Otherwise known says whether it is literal text: a
-// here-document or here-string with no expansion. A file, a descriptor, a
-// process substitution or a closed stdin is known only at run time.
+// stdinOf says whether st's redirects give its command a stdin (set) and
+// whether all of it is literal text (known). bash reads the last redirect
+// onto descriptor 0 (bash <<< ':' < f reads f, and so does bash 3< f 0>&3);
+// zsh reads every one of them, in order. So stdin is known only when each
+// redirect onto descriptor 0 is a here-document or here-string with no
+// expansion. A file, a descriptor, a process substitution or a closed stdin
+// is known only at run time.
 func stdinOf(st *syntax.Stmt) (set, known bool) {
+	known = true
 	for _, rd := range st.Redirs {
 		if !ontoStdin(rd) {
 			continue
 		}
-		set, known = true, false
+		set = true
+		ok := false
 		switch {
 		case (rd.Op == syntax.Hdoc || rd.Op == syntax.DashHdoc) && rd.Hdoc != nil:
-			_, known = literalText(rd.Hdoc)
+			_, ok = literalText(rd.Hdoc)
 		case rd.Op == syntax.WordHdoc && rd.Word != nil:
-			_, known = literalText(rd.Word)
+			_, ok = literalText(rd.Word)
 		}
+		known = known && ok
 	}
-	return set, known
+	return set, set && known
+}
+
+// stdinUnknown says whether what st's command reads on stdin is known only
+// at run time. Its own sources are the pipe it is the right side of and its
+// redirects onto descriptor 0. bash reads the last of them, zsh all of them
+// (cat f | sh <<< 'ls' runs f and ls), so stdin is known only when each is
+// literal text, and a pipe never is. With none, its stdin is what encloses
+// it gives it: { sh; } < f and echo x | { sh; } are not known.
+func (w *walker) stdinUnknown(st *syntax.Stmt) bool {
+	if w.piped[st] {
+		return true
+	}
+	if set, known := stdinOf(st); set {
+		return !known
+	}
+	return w.fed[st]
+}
+
+// given says whether st's command is given a stdin at all: its own pipe or
+// redirect, or one around it. What the command runs reads that stdin too.
+func (w *walker) given(st *syntax.Stmt) bool {
+	set, _ := stdinOf(st)
+	return set || w.piped[st] || w.fed[st]
 }
 
 // ontoStdin says whether rd sets descriptor 0. A number given says so when
