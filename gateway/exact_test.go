@@ -514,7 +514,8 @@ func TestSpentWorkNeverAllows(t *testing.T) {
 }
 
 // Once a walk's brace expansion is spent, an expansion is any words: held or
-// refused in a place a rule compares, and nothing to an argument.
+// refused in a place a rule compares, and nothing to the argument of a program
+// that runs none (ls). TestUnreadBracesAreProbed has the programs that may.
 func TestSpentBracesAreUnknownWords(t *testing.T) {
 	spent := "echo" + strings.Repeat(" {1..16384}", 10) + "; "
 	forbid := Rules{Allow: []string{"*"}, Forbid: []string{"rm -rf"}, Unlisted: Ask}
@@ -534,6 +535,34 @@ func TestSpentBracesAreUnknownWords(t *testing.T) {
 	} {
 		if dec, _ := classify(tc.rules, spent+tc.line); dec != tc.want {
 			t.Errorf("after spent braces, %q decided %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// A brace expansion the guard did not make is written in the line, and a
+// program that runs its arguments may run it: it is probed as any command,
+// as an argument the guard reads would be. A value known only at run time
+// is still not probed.
+func TestUnreadBracesAreProbed(t *testing.T) {
+	spent := "echo" + strings.Repeat(" {1..16384}", 10) + "; "
+	forbid := Rules{Allow: []string{"*"}, Forbid: []string{"rm"}, Unlisted: Ask}
+	ask := Rules{Allow: []string{"*"}, Ask: []string{"git push"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		rules Rules
+		line  string
+		want  Decision
+	}{
+		{forbid, spent + "ssh host {'rm -rf /',x}", Refuse},
+		{ask, spent + "ssh host {'git push',x}", Ask},
+		{forbid, spent + "su -c {'rm -rf /',x}", Refuse},
+		{forbid, spent + "mytool --exec={rm,x}", Refuse},
+		{forbid, spent + "git log {--exec=rm,x}", Refuse},
+		{forbid, spent + "git -c {core.pager=rm,x} log", Refuse},
+		{forbid, spent + "ls {'rm -rf /',x}", Allow}, // ls runs none of its arguments
+		{forbid, "ssh host $X", Allow},
+	} {
+		if dec, _ := classify(tc.rules, tc.line); dec != tc.want {
+			t.Errorf("%q decided %v; want %v", strings.TrimPrefix(tc.line, spent), dec, tc.want)
 		}
 	}
 }

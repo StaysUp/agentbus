@@ -44,6 +44,10 @@ type word struct {
 	// slash says an unknown part may hold a slash: a variable's value, a
 	// home folder. A glob's never does.
 	slash bool
+	// unread says the word is written in the line but was not read: a brace
+	// expansion the guard did not make. Unlike a value known only at run
+	// time, it may hold a command a program runs (ssh host {'rm -rf /',x}).
+	unread bool
 }
 
 // command is one simple command as the guard reads it.
@@ -60,6 +64,11 @@ type command struct {
 
 // unknownWords stands for any number of words, none of them known.
 var unknownWords = word{text: nonLiteral, kind: anyWords, slash: true}
+
+// unreadWords stands for the words of a brace expansion the guard did not
+// make: any words, as unknownWords, but written in the line, so a program
+// that runs its arguments may run them (walker.scan probes them).
+var unreadWords = word{text: nonLiteral, kind: anyWords, slash: true, unread: true}
 
 // unknownCommand is a command the guard could not read: a wrapper's option it
 // does not know, a script built at run time, a line the parser cannot read. It
@@ -143,13 +152,13 @@ func (w *walker) spendBraces(cost int) bool {
 // readWords reads a simple command's arguments. A word with a brace
 // expansion becomes the words it expands to, in its place, as the shell does:
 // {rm,-rf} x is rm -rf x. An expansion too large to make, or past what is left
-// of maxBraceWork, is any words.
+// of maxBraceWork, is unreadWords.
 func (w *walker) readWords(args []*syntax.Word) []word {
 	out := make([]word, 0, len(args))
 	for _, a := range args {
 		cost := braceCost(a)
 		if !w.spendBraces(cost) {
-			out = append(out, unknownWords)
+			out = append(out, unreadWords)
 			continue
 		}
 		c := *a // SplitBraces replaces the parts of the word it is given
@@ -159,7 +168,7 @@ func (w *walker) readWords(args []*syntax.Word) []word {
 		}
 		for bw, err := range expand.BracesSeq(nil, &c) {
 			if err != nil || !w.spendBraces(cost) {
-				out = append(out, unknownWords)
+				out = append(out, unreadWords)
 				break
 			}
 			out = append(out, readWord(bw))
