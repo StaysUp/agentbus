@@ -218,9 +218,23 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, j := range waiting {
-			if !started(j) && (tq.Session == "" || turnSession(j) == tq.Session) {
-				out.Turns = append(out.Turns, a.waiting(j, held))
+			if started(j) || (tq.Session != "" && turnSession(j) != tq.Session) {
+				continue
 			}
+			// A running job waits here until its turn starts. Its turn.created
+			// and its record reach control apart, so the record decides, as
+			// in findTurn: a turn it holds is listed from it, once.
+			if j.State == queue.Running {
+				rec, err := a.cfg.Store.Turns(store.TurnQuery{Turn: j.Turn, Limit: 1})
+				if err != nil {
+					a.internal(w)
+					return
+				}
+				if len(rec.Turns) > 0 {
+					continue
+				}
+			}
+			out.Turns = append(out.Turns, a.waiting(j, held))
 		}
 	}
 	jobs := map[string]queue.Job{}
