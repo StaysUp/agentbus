@@ -40,6 +40,14 @@ type Shape struct {
 	re   *regexp.Regexp
 }
 
+// ownShape is AgentBus's own credentials by their prefix (the Shapes row
+// below). Known hides it too (match.go), so every process hides every
+// AgentBus credential in everything it records, one it never handled
+// included: an API key a Direct agent made reaches a runner's record inside
+// the agent's tool output, and only control knew its value (found in
+// review, 2026-12-09).
+var ownShape = regexp.MustCompile(`\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
+
 // Shapes are the kinds of credential known by their look. Per-vendor facts
 // live here as data, one row each; nothing else in the module branches on a
 // vendor to hide a key. A row's minimum length is short enough to catch a key
@@ -62,10 +70,12 @@ var Shapes = []Shape{
 	// allows the white space). The signature may be empty (alg none).
 	{"a JWT", regexp.MustCompile(`\be[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)},
 	// AgentBus's own: turns (abq_), enrollment (abe_), a runner's turn
-	// (abr_), a turn's own (abt_), a turn's stand-in credential (abs_) and a
-	// listing of models (abm_). The main token has no prefix: 64 hex digits
-	// look like a SHA-256, so only its value finds it (known.go).
-	{"an AgentBus token", regexp.MustCompile(`\bab[eqrstm]_[A-Za-z0-9._-]{16,}`)},
+	// (abr_), a turn's own (abt_), a turn's stand-in credential (abs_), a
+	// listing of models (abm_), and the person's API keys (abp_, every key
+	// made since 0.6.15). A key that was an older install's main token has
+	// no prefix: 64 hex digits look like a SHA-256, so only its value finds
+	// it (known.go), on a start that reads it from the token file.
+	{"an AgentBus token", ownShape},
 	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
 	// trigger (glptt-) tokens.
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`)},

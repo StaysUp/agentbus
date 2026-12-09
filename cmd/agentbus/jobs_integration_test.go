@@ -326,10 +326,13 @@ func TestServerAndRunner(t *testing.T) {
 		fl.Folders[0].Name != filepath.Base(folder) || strings.Contains(raw, folder) {
 		t.Fatalf("GET /api/v0/folders: %d %s", code, raw)
 	}
-	// The runner's own service keeps no queue: it takes no turns itself.
-	rtok := readToken(t, runnerHome)
-	if code, _, raw := postAPI(t, r, rtok, "/api/v0/turns", []byte(`{"session":"s_none","agent":"claude","prompt":"x"}`)); code != 404 {
-		t.Fatalf("POST /api/v0/turns on the runner: %d %s, want 404", code, raw)
+	// The runner's own service keeps no queue and no keys: it takes no turns
+	// itself, and answers no key, not even control's, nor writes a token file.
+	if code, _, raw := postAPI(t, r, tok, "/api/v0/turns", []byte(`{"session":"s_none","agent":"claude","prompt":"x"}`)); code != 401 {
+		t.Fatalf("POST /api/v0/turns on the runner: %d %s, want 401", code, raw)
+	}
+	if _, err := os.Stat(filepath.Join(runnerHome, tokenFile)); err == nil {
+		t.Fatal("the runner wrote a token file")
 	}
 }
 

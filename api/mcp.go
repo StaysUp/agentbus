@@ -214,7 +214,7 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 
 // listedApp says an app (a tool with no single route) is in a caller's list.
 // Apps are for agents only: a turn token (g.Turn set) whose tool server is on.
-// The main token has no turn grant and never sees or runs an
+// An API key has no turn grant and never sees or runs an
 // app; they reach the API directly. (Each app's steps need a turn's folder and
 // session, which only a turn token carries.) B16: "tools on" is a gateway rule
 // (tool:* not refused), not an [agent_api] switch any more.

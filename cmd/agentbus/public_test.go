@@ -40,7 +40,7 @@ func TestEveryPublicReplyIsBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	a, err := api.New(api.Config{Store: st, Token: "tok-public-test", Port: "8787"})
+	a, err := api.New(api.Config{Store: st, Port: "8787"})
 	if err != nil {
 		t.Fatal(err)
 	}

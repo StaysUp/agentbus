@@ -341,7 +341,7 @@ func (s *Store) SessionReviews(session string) (turn, workspace string, err erro
 // SessionAsker reads the session that opened session (its session.created
 // origin), set when a turn token created the session so only that token's tree
 // may start the session's turn. found is false (asker "") when the session has
-// no session.created or it was opened by the main token (no asker). It is the
+// no session.created or it was opened by an API key (no asker). It is the
 // one source askChecks uses to tell an asked session from any other session in
 // the same workspace.
 func (s *Store) SessionAsker(session string) (asker string, found bool, err error) {

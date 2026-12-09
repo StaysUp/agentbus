@@ -50,7 +50,7 @@ func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
 		OpenRouterKey: func() string { k, _ := subs.Key(credentials.AccessOpenRouter); return k }}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q,
 		Subscriptions: subs, Models: src})
 	if err != nil {
 		t.Fatal(err)

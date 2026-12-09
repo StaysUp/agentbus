@@ -58,7 +58,7 @@ func mcpEnvGrants(t *testing.T, tools bool, grants map[string]run.Grant) *env {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
 		Settings:     settings.NewFiles(dir),
 		RunnerTokens: fakeTurns(st, grants)})
 	if err != nil {

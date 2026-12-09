@@ -129,10 +129,12 @@ type xproc struct {
 	bin        string
 	serverHome string
 	base       string // http://127.0.0.1:PORT
-	tok        string // control's main token
+	tok        string // control's first API key
 	// agentEnv is added to every runner's environment, for the fake agent:
 	// ABTEST_FAKE_* knobs a test sets before it adds a runner.
 	agentEnv []string
+	// runnerHomes are the data folders of the runners started, by name.
+	runnerHomes map[string]string
 }
 
 // startServer builds the binary, starts agentbus server in its own process and
@@ -147,7 +149,7 @@ func startServer(t *testing.T, harnesses ...string) *xproc {
 // such as a HOME of its own, so control and a runner stand for two machines.
 func startServerEnv(t *testing.T, extra []string, harnesses ...string) *xproc {
 	t.Helper()
-	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir(), agentEnv: fakeLoginVars(t)}
+	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: shortHome(t), agentEnv: fakeLoginVars(t)}
 	// A turn on its tool's own login sends its calls from the runner's
 	// gateway to the vendor: a fake vendor control is pointed at, the
 	// runner's machine is pointed at too.
@@ -171,7 +173,7 @@ func startServerUpstream(t *testing.T, upstream string, harnesses ...string) *xp
 	t.Helper()
 	// A turn on its tool's own login sends its calls from the runner's
 	// gateway to the vendor: the runner's machine is pointed at the fake too.
-	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir(),
+	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: shortHome(t),
 		agentEnv: append(fakeLoginVars(t), "AGENTBUS_TEST_UPSTREAM="+upstream)}
 	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome, "AGENTBUS_TEST_UPSTREAM="+upstream)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
@@ -186,7 +188,7 @@ func startServerUpstream(t *testing.T, upstream string, harnesses ...string) *xp
 // each vendor's calls reach only that vendor.
 func startServerTwoUpstreams(t *testing.T, anthropic, chatgpt string, harnesses ...string) *xproc {
 	t.Helper()
-	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir(),
+	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: shortHome(t),
 		agentEnv: append(fakeLoginVars(t), "AGENTBUS_TEST_UPSTREAM="+anthropic, "AGENTBUS_TEST_CHATGPT_UPSTREAM="+chatgpt)}
 	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome,
 		"AGENTBUS_TEST_UPSTREAM="+anthropic, "AGENTBUS_TEST_CHATGPT_UPSTREAM="+chatgpt)
@@ -219,6 +221,10 @@ func (x *xproc) startRunner(server, name string, folders ...string) *exec.Cmd {
 	t := x.t
 	t.Helper()
 	home := t.TempDir()
+	if x.runnerHomes == nil {
+		x.runnerHomes = map[string]string{}
+	}
+	x.runnerHomes[name] = home
 	signInRunner(t, x.base, x.tok, home, name)
 	t.Cleanup(func() {
 		if t.Failed() {

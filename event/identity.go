@@ -16,6 +16,10 @@ type Caller struct {
 	Kind CallerKind   `json:"kind" enum:"person,agent" doc:"person: the record's owner supplied the message. agent: another agent's turn supplied it."`
 	ID   ids.CallerID `json:"id,omitempty" doc:"For person, the owner's id. For agent, the saved agent's id; absent if the caller ran by harness name alone or its earlier record is unavailable."`
 	Turn ids.TurnID   `json:"turn,omitempty" doc:"For agent, the turn that supplied the message. Absent for person."`
+	// KeyID and KeyName, for person: the API key the person supplied the
+	// message with, from control's table (0.6.15).
+	KeyID   string `json:"key_id,omitempty" doc:"For person, the id of the API key the message came with. Absent for agent, and before 0.6.15."`
+	KeyName string `json:"key_name,omitempty" doc:"For person, the name of the API key the message came with: the person, through that key. Never its value. Absent for agent, and before 0.6.15."`
 }
 
 // OwnerKind leaves room for an owner other than a person without changing

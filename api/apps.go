@@ -357,7 +357,7 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	g := &c.Grant
 	// Apps are for agents only (his call, 2026-11-19): an app's steps need a
 	// turn's folder and session, which only a turn token carries. A call that
-	// names no turn (the main token) is refused here as well as hidden from
+	// names no turn (an API key) is refused here as well as hidden from
 	// the list, so it cannot run one.
 	if g.Turn == "" {
 		return toolFail("this app runs only for an agent's turn; use the AgentBus API directly instead")
