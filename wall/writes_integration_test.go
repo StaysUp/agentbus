@@ -211,7 +211,7 @@ func TestRealSrtLetsACLIWriteStateNotYetThere(t *testing.T) {
 	}
 	w := newWorld(t)
 	state := []Rooted{{Root: w.home, Rel: ".codex/installation_id", File: true}, {Root: w.home, Rel: ".codex/thread-writer-locks"}}
-	spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: state, Home: w.home, Own: []string{w.copies}, Data: w.data}
+	spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: state, Make: state, Home: w.home, Own: []string{w.copies}, Data: w.data}
 	wallDir := filepath.Join(w.data, "walls", "w1")
 	if err := os.MkdirAll(filepath.Dir(wallDir), 0o700); err != nil {
 		t.Fatal(err)

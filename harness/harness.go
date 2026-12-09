@@ -732,31 +732,40 @@ type StatePath struct {
 func State(env []string) []StatePath {
 	var out []StatePath
 	seen := map[StatePath]bool{}
-	home := envValue(env, "HOME")
 	for _, h := range registry {
-		for _, d := range h.Info().State {
-			if d.Session {
-				continue
+		for _, p := range StateOf(h.Info(), env) {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
 			}
-			root, below := "", ""
-			if d.Env != "" {
-				if v := envValue(env, d.Env); filepath.IsAbs(v) {
-					root = v
-				}
+		}
+	}
+	return out
+}
+
+// StateOf is info's own State, as State lists it: what a walled turn of
+// that harness makes when it is not there (wall.Spec.Make).
+func StateOf(info Info, env []string) []StatePath {
+	var out []StatePath
+	home := envValue(env, "HOME")
+	for _, d := range info.State {
+		if d.Session {
+			continue
+		}
+		root, below := "", ""
+		if d.Env != "" {
+			if v := envValue(env, d.Env); filepath.IsAbs(v) {
+				root = v
 			}
-			if root == "" && home != "" {
-				root, below = home, d.Default
-			}
-			if root == "" {
-				continue
-			}
-			for i, rel := range append(append([]string{}, d.Paths...), d.Files...) {
-				p := StatePath{Root: root, Rel: filepath.Join(below, rel), File: i >= len(d.Paths)}
-				if !seen[p] {
-					seen[p] = true
-					out = append(out, p)
-				}
-			}
+		}
+		if root == "" && home != "" {
+			root, below = home, d.Default
+		}
+		if root == "" {
+			continue
+		}
+		for i, rel := range append(append([]string{}, d.Paths...), d.Files...) {
+			out = append(out, StatePath{Root: root, Rel: filepath.Join(below, rel), File: i >= len(d.Paths)})
 		}
 	}
 	return out

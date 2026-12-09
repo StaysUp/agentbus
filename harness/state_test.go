@@ -214,3 +214,26 @@ func TestSessionStateIsNeverLoginOrConfig(t *testing.T) {
 		}
 	}
 }
+
+// A walled turn makes only its own harness's state (StateOf): codex's
+// installation_id is codex's, never claude's, and State is every harness's
+// StateOf (found in review on #328).
+func TestStateOfIsTheHarnessOwn(t *testing.T) {
+	env := []string{"HOME=/h"}
+	id := StatePath{Root: "/h", Rel: ".codex/installation_id", File: true}
+	var all []StatePath
+	for _, h := range All() {
+		own := StateOf(h.Info(), env)
+		if got := slices.Contains(own, id); got != (h.Info().Name == "codex") {
+			t.Errorf("%s: StateOf holds codex's installation_id %v", h.Info().Name, got)
+		}
+		for _, p := range own {
+			if !slices.Contains(all, p) {
+				all = append(all, p)
+			}
+		}
+	}
+	if got := State(env); !slices.Equal(got, all) {
+		t.Errorf("State %v, want every harness's StateOf %v", got, all)
+	}
+}

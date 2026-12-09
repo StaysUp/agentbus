@@ -725,9 +725,9 @@ func TestRegistryStateThroughALinkedConfigFolder(t *testing.T) {
 }
 
 // Where srt binds only what is there (Linux), Command makes each missing
-// plain state name first, as its kind, so the CLI can write it: codex
-// failed at start without installation_id and thread-writer-locks (#325).
-// It makes no pattern, nothing in a folder that is not there or is a link,
+// plain state name of the turn's own CLI first, as its kind, so the CLI can
+// write it: codex failed at start without installation_id and
+// thread-writer-locks (#325). It makes no other CLI's state, no pattern, nothing in a folder that is not there or is a link,
 // never through a link, and leaves what is there as it is. On macOS, where
 // the CLI makes the name itself, nothing is made.
 func TestCommandMakesMissingStateWhereSrtBindsOnlyWhatIsThere(t *testing.T) {
@@ -757,7 +757,11 @@ func TestCommandMakesMissingStateWhereSrtBindsOnlyWhatIsThere(t *testing.T) {
 	t.Cleanup(func() { bindsOnlyWhatIsThere = was })
 	for _, binds := range []bool{false, true} {
 		bindsOnlyWhatIsThere = binds
-		s := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), State: state}
+		// Make is the turn's own CLI's: another CLI's state the wall allows
+		// is not made, nor a name the wall does not allow (found in review
+		// on #328).
+		other, notAllowed := Rooted{Root: home, Rel: ".codex/other"}, Rooted{Root: home, Rel: ".codex/not-allowed", File: true}
+		s := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), State: append(slices.Clone(state), other), Make: append(slices.Clone(state), notAllowed)}
 		if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, fmt.Sprint("w-", binds)), s, []string{"sh"}); err != nil {
 			t.Fatal(err)
 		}
@@ -779,14 +783,15 @@ func TestCommandMakesMissingStateWhereSrtBindsOnlyWhatIsThere(t *testing.T) {
 	// data folder, which the wall hides whole (found in review on #328).
 	mkdirs(t, root, "data/.codex")
 	data := filepath.Join(root, "data")
-	refused := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), Data: data, State: []Rooted{{Root: data, Rel: ".codex/installation_id", File: true}}}
+	inData := []Rooted{{Root: data, Rel: ".codex/installation_id", File: true}}
+	refused := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), Data: data, State: inData, Make: inData}
 	if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, "w-refused"), refused, []string{"sh"}); err == nil {
 		t.Error("a wall with state in the data folder was built")
 	}
 	if _, err := os.Lstat(filepath.Join(data, ".codex", "installation_id")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a refused wall made its state (%v)", err)
 	}
-	for _, rel := range []string{".codex/logs_*.sqlite*", ".gone", "elsewhere/aimed", "elsewhere/sessions"} {
+	for _, rel := range []string{".codex/logs_*.sqlite*", ".codex/other", ".codex/not-allowed", ".gone", "elsewhere/aimed", "elsewhere/sessions"} {
 		base := home
 		if strings.HasPrefix(rel, "elsewhere") {
 			base = root

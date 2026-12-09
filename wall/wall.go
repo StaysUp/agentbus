@@ -507,6 +507,12 @@ type Spec struct {
 	// as the names it matches on disk when the wall is built. One with a link
 	// anywhere below its folder is left off the list (rootedPaths).
 	State []Rooted
+	// Make are the paths of State the turn's own CLI writes: where srt
+	// binds only what is there (Linux), each plain name missing is made
+	// empty first (makeState), so the CLI can write it. Another CLI's state
+	// is not made: a turn never gets a name only that CLI would make. An
+	// entry not in State is never made.
+	Make []Rooted
 	// Home is the HOME the wall's own Node.js reads. srt makes two folders
 	// under it writable on its own (~/.npm/_logs, ~/.claude/debug); the wall
 	// refuses them again (srtOwnWrites).
@@ -624,8 +630,8 @@ type Rooted struct {
 // lets the CLI make the name itself. A test sets it.
 var bindsOnlyWhatIsThere = runtime.GOOS != "darwin"
 
-// makeState makes each plain name of list that is not there, empty: a file
-// when its entry says so, else a folder. Where srt binds only what is there,
+// makeState makes each plain name of list that is in allowed and is not
+// there, empty: a file when its entry says so, else a folder. Where srt binds only what is there,
 // a CLI could not otherwise make its state on its first walled turn: codex
 // 0.164.0 to 0.174.0 failed at start in a CODEX_HOME with no installation_id
 // or thread-writer-locks, "Read-only file system" (#325, measured
@@ -635,9 +641,9 @@ var bindsOnlyWhatIsThere = runtime.GOOS != "darwin"
 // Mkdir), and through its Root (os.Root), so a folder on the way swapped
 // for a link after the check cannot lead it out. A pattern is not a name.
 // What cannot be made is left, and the CLI then fails visibly, as before.
-func makeState(list []Rooted) {
+func makeState(list, allowed []Rooted) {
 	for _, r := range list {
-		if r.Root == "" || !filepath.IsLocal(r.Rel) || strings.Contains(filepath.Base(r.Rel), "*") {
+		if !slices.Contains(allowed, r) || r.Root == "" || !filepath.IsLocal(r.Rel) || strings.Contains(filepath.Base(r.Rel), "*") {
 			continue
 		}
 		root, dir := resolved(r.Root), filepath.Dir(r.Rel)
@@ -1008,7 +1014,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	// what the CLI makes itself on its first run, the next turn uses them,
 	// and another turn may already be, so none is taken away.
 	if bindsOnlyWhatIsThere {
-		makeState(s.State)
+		makeState(s.Make, s.State)
 	}
 	sum := sha256.Sum256(b)
 	return append([]string{w.Node, launch, w.Lib, settings, self, "--"}, argv...), hex.EncodeToString(sum[:]), nil

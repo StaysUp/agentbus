@@ -105,6 +105,10 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	if got.Home != home || slices.Contains(got.Keep, home) || !slices.Equal(got.State, harness.State([]string{"HOME=" + home})) {
 		t.Fatalf("claude's wall: HOME %s, keep %v, state %v; want the person's home, not kept, and every CLI's state", got.Home, got.Keep, got.State)
 	}
+	// It makes only claude's own state, never codex's (found in review on #328).
+	if want := harness.StateOf(h(t, "claude").Info(), []string{"HOME=" + home}); !slices.Equal(got.Make, want) {
+		t.Fatalf("claude's wall makes %v, want claude's own state %v", got.Make, want)
+	}
 	// A Direct agy turn runs in the person's home, as before.
 	if !h(t, "agy").Info().WallHome {
 		t.Fatal("agy does not say it runs in the session's home in a wall")
