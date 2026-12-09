@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/testwait"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -122,65 +121,56 @@ func TestTouchedFileIsNoChange(t *testing.T) {
 }
 
 // An edited file's diff shows its Base content, learned when it changed;
-// the apply writes it without reading the person's unchanged file.
+// the apply writes it without reading the person's unchanged file. The
+// overlay row waits on real time, so it is an integration test (#259).
 func TestLazyBaseDiffAndApply(t *testing.T) {
-	for _, name := range fast(t) {
-		t.Run(name, func(t *testing.T) {
-			src := t.TempDir()
-			fixture(t, src, map[string]string{"a.txt": "line1\nline2\n", "big.bin": strings.Repeat("x", MaxFileDiff+10), "gone.txt": "g"})
-			age(t, src)
-			if name == Overlay {
-				// age cannot set a file's change time back. On the overlay
-				// the changeset holds no Base hash for big.bin (big, and its
-				// size changed), so Apply must see by its stat, change time
-				// too, that it is as the Base saw it (asBase): wait until
-				// that is past workspace.Racy, as a project's files are (#259).
-				// workspace.Keeps reads the change time as the Base does.
-				testwait.Until(t, "the fixture's change times past workspace.Racy", func() bool {
-					es, _ := os.ReadDir(src)
-					for _, e := range es {
-						info, err := e.Info()
-						if err != nil || !workspace.Keeps(workspace.File{Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime().UnixNano()}, info, time.Now().UnixNano()) {
-							return false
-						}
-					}
-					return true
-				})
-			}
-			b, s := open(t, name, src)
-			fixture(t, s.Dir, map[string]string{"a.txt": "line1\nline2 changed\n", "big.bin": strings.Repeat("y", MaxFileDiff+20)})
-			os.Remove(filepath.Join(s.Dir, "gone.txt"))
-			if _, err := b.Checkpoint(s, "t1"); err != nil {
-				t.Fatal(err)
-			}
-			c, err := b.Diff(s, Base, "t1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			got := map[string]string{}
-			for _, f := range c.Files {
-				got[f.Path] = f.Change
-				if f.Path == "a.txt" && (f.Diff == nil || !strings.Contains(*f.Diff, "-line2\n+line2 changed")) {
-					t.Errorf("a.txt has no diff from its Base content: %+v", f)
-				}
-				if f.Path == "gone.txt" && f.SHA256 == "" {
-					t.Errorf("a small removed file has no hash: %+v", f)
-				}
-			}
-			want := map[string]string{"a.txt": "modified", "big.bin": "modified", "gone.txt": "deleted"}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("diff %v, want %v", got, want)
-			}
-			if _, err := applyIn(t, s, src, Base, "t1"); err != nil {
-				t.Fatal(err)
-			}
-			if read(t, filepath.Join(src, "a.txt")) != "line1\nline2 changed\n" || read(t, filepath.Join(src, "big.bin")) != strings.Repeat("y", MaxFileDiff+20) ||
-				read(t, filepath.Join(src, "gone.txt")) != "<missing>" {
-				t.Fatal("not applied")
-			}
-			Close(s)
-		})
+	lazyBaseDiffAndApply(t, Copy, lazyBaseSource(t))
+}
+
+// lazyBaseSource is the project the lazy Base tests open: a small file the
+// turn edits, a big one, and one it removes, all an hour old.
+func lazyBaseSource(t *testing.T) string {
+	t.Helper()
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "line1\nline2\n", "big.bin": strings.Repeat("x", MaxFileDiff+10), "gone.txt": "g"})
+	age(t, src)
+	return src
+}
+
+func lazyBaseDiffAndApply(t *testing.T, name, src string) {
+	t.Helper()
+	b, s := open(t, name, src)
+	fixture(t, s.Dir, map[string]string{"a.txt": "line1\nline2 changed\n", "big.bin": strings.Repeat("y", MaxFileDiff+20)})
+	os.Remove(filepath.Join(s.Dir, "gone.txt"))
+	if _, err := b.Checkpoint(s, "t1"); err != nil {
+		t.Fatal(err)
 	}
+	c, err := b.Diff(s, Base, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range c.Files {
+		got[f.Path] = f.Change
+		if f.Path == "a.txt" && (f.Diff == nil || !strings.Contains(*f.Diff, "-line2\n+line2 changed")) {
+			t.Errorf("a.txt has no diff from its Base content: %+v", f)
+		}
+		if f.Path == "gone.txt" && f.SHA256 == "" {
+			t.Errorf("a small removed file has no hash: %+v", f)
+		}
+	}
+	want := map[string]string{"a.txt": "modified", "big.bin": "modified", "gone.txt": "deleted"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("diff %v, want %v", got, want)
+	}
+	if _, err := applyIn(t, s, src, Base, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, filepath.Join(src, "a.txt")) != "line1\nline2 changed\n" || read(t, filepath.Join(src, "big.bin")) != strings.Repeat("y", MaxFileDiff+20) ||
+		read(t, filepath.Join(src, "gone.txt")) != "<missing>" {
+		t.Fatal("not applied")
+	}
+	Close(s)
 }
 
 // A file the person changed since the copy was made is still a conflict
