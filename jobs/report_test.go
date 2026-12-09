@@ -79,11 +79,16 @@ func TestRunnerReportProtocol(t *testing.T) {
 // protocol 6 replaced with lane, and was told its body was wrong while its
 // turn takes were told the protocol (#164).
 func TestOlderRunnerTakeWithARemovedField(t *testing.T) {
-	srv, _ := newServerQ(t)
+	srv, q := newServerQ(t)
 	e := enroll(t, srv, 1)
 	code, body := raw(t, srv.URL, e.Token, "/api/v0/runner/take", `{"wait_ms":0,"protocol":5,"folders":true}`)
 	if code != 400 || !strings.Contains(body, protocolWhy) {
 		t.Fatalf("take of protocol 5 with folders: %d %s", code, body)
+	}
+	// The removed field changes what the take records no more than what it answers.
+	rn, err := q.GetRunner(queue.DefaultTeam, e.Runner.ID)
+	if err != nil || rn.Protocol != 5 || rn.ProtocolAt.IsZero() {
+		t.Fatalf("the refusal is not on the row: %+v %v", rn, err)
 	}
 }
 
