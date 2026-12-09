@@ -226,11 +226,29 @@ func TestResultReason(t *testing.T) {
 	text := "\x1b[31mrequest failed\x1b[0m with key sk-live-ab12cd34ef56 and tok_handled_42\nsecond line\n" + strings.Repeat("word ", 200)
 	got := resultReason(text, "tok_handled_42")
 	if strings.ContainsAny(got, "\n\x1b") || strings.Contains(got, "sk-live-ab12cd34ef56") || strings.Contains(got, "tok_handled_42") ||
-		!strings.HasPrefix(got, "[31mrequest failed") && !strings.HasPrefix(got, "request failed") || len(got) > event.ErrorLineMax {
+		!strings.HasPrefix(got, "request failed with key [hidden]") || len(got) > event.ErrorLineMax {
 		t.Fatalf("cleaned: %q", got)
 	}
 	long := resultReason(strings.Repeat("word ", 200))
 	if len(long) > event.ErrorLineMax || !strings.HasSuffix(long, "…") {
 		t.Fatalf("bounded: %d %q", len(long), long)
+	}
+}
+
+// A colour code around a secret or its name leaves no letters behind that
+// keep the secret's shape from being seen. A coloured logger writes
+// "token\x1b[0m=" and a coloured line can start right at a key. Made up.
+func TestErrorTailHidesSecretsInColour(t *testing.T) {
+	for in, want := range map[string]string{
+		"\x1b[31mERRO\x1b[0m auth failed \x1b[36mtoken\x1b[0m=FAKEfake0123456789abc":               "ERRO auth failed token=[hidden]",
+		"error: bad credentials \x1b[1mghp_FAKEfake0123456789FAKEfake0123\x1b[0m":                  "error: bad credentials [hidden]",
+		"\x1b[1;31mrefused\x1b[m key \x1b[38;5;208msk-ant-api03-FAKEfake0123456789FAKEfake\x1b[0m": "refused key [hidden]",
+	} {
+		if got := errorTail([]byte(in+"\n"), false); got != want {
+			t.Errorf("errorTail(%q) = %q, want %q", in, got, want)
+		}
+		if got := errorReason([]byte(in+"\n"), false, 1); got != want {
+			t.Errorf("errorReason(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
