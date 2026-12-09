@@ -39,7 +39,7 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
-		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }),
+		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +168,7 @@ func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
-		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, func(string) (string, error) { return self, nil }),
+		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
@@ -210,7 +210,7 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", RunGrace: time.Second,
-		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, nil),
+		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, nil, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)

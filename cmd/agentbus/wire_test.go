@@ -1,8 +1,6 @@
 package main
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -38,7 +36,7 @@ func TestWireIgnoresServiceEndpointEnv(t *testing.T) {
 				return ""
 			}
 			return runWire(getenv, func() []string { return parent },
-				func(name string) (string, error) { return "/usr/bin/" + name, nil })
+				func(name string) (string, error) { return "/usr/bin/" + name, nil }, nil)
 		}
 		without, with := wireIn(plain), wireIn(append([]string{v + "=" + foreign}, plain...))
 		launched := 0
@@ -86,35 +84,5 @@ func TestWithoutEnv(t *testing.T) {
 	}
 	if got := withoutEnv([]string{"A=1", "B=2", "C=3"}, "A", "C"); strings.Join(got, " ") != "B=2" {
 		t.Fatalf("%v", got)
-	}
-}
-
-// The version a turn's start asks its program (#347) is asked in the
-// environment the launch hands the turn: the service's own value of the
-// harness's endpoint variable does not reach the program there either. The
-// program here is a script that writes the environment of its --version.
-func TestOldProgramIsAskedInTheTurnsEnvironment(t *testing.T) {
-	oc, _ := harness.Get("opencode")
-	v := oc.Info().OwnEndpointEnv
-	dir := t.TempDir()
-	seen, bin := filepath.Join(dir, "seen"), filepath.Join(dir, "opencode")
-	script := "#!/bin/sh\nenv > " + seen + "\necho 1.19.6\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	parent := []string{"PATH=" + os.Getenv("PATH"), "KEPT=yes", v + "=the service's own"}
-	wire := wireAgent(func(string) string { return "k" }, func() []string { return parent },
-		func(string) (string, error) { return bin, nil })
-	_, err := wire("opencode", "http://127.0.0.1:8787/s/s1/t/t1",
-		engine.Access{Kind: harness.OpenRouter, KeyEnv: "OPENROUTER_API_KEY", Model: "deepseek/deepseek-v4.1-flash"})
-	if err == nil || !strings.Contains(err.Error(), "is version 1.19.6") {
-		t.Fatalf("an opencode 1.19.6 was not refused: %v", err)
-	}
-	env, rerr := os.ReadFile(seen)
-	if rerr != nil {
-		t.Fatalf("the program was not asked its version: %v", rerr)
-	}
-	if strings.Contains(string(env), v+"=") || !strings.Contains(string(env), "KEPT=yes") {
-		t.Fatalf("--version ran in another environment than the turn's:\n%s", env)
 	}
 }

@@ -19,7 +19,10 @@ import (
 // never in it, since the service reads the token from its file.
 var runWire = wireAgent
 
-func wireAgent(getenv func(string) string, environ func() []string, lookPath func(string) (string, error)) engine.Wire {
+// wireAgent is runWire. probed is the version the runner's latest probe read
+// of a harness's program, "" when it read none (runner.ProgramVersion). Nil
+// checks no version.
+func wireAgent(getenv func(string) string, environ func() []string, lookPath func(string) (string, error), probed func(string) string) engine.Wire {
 	return func(agent, baseURL string, acc engine.Access) (engine.Launch, error) {
 		h, ok := harness.Get(agent)
 		if !ok {
@@ -108,13 +111,21 @@ func wireAgent(getenv func(string) string, environ func() []string, lookPath fun
 		parent := withoutEnv(environ(), h.Info().OwnEndpointEnv)
 		// A program older than a turn runs on is refused with why, as a
 		// missing one is: opencode 1.x takes no --standalone and ended the
-		// turn with its own usage text (#347). The question is asked in the
-		// environment the launch hands the turn, so the service's value of
-		// the endpoint variable reaches the program here no more than there.
-		if h.Info().Oldest > 0 {
-			asked := func() []string { return parent }
-			if v := harness.ProgramVersion(context.Background(), asked, bin); harness.TooOld(h.Info(), v) {
-				return engine.Launch{}, engine.Refused(http.StatusBadRequest, oldProgram(agent, h.Info(), v))
+		// turn with its own usage text (#347). The version is the one the
+		// runner's probe last read, so a turn starts no program but its
+		// agent. The program is asked itself only when the probe read no
+		// version of it, or one that says too old: a reading is up to a
+		// probe interval old, and a newer program installed since then
+		// counts at once. That question is asked in the environment the
+		// launch hands the turn, so the service's value of the endpoint
+		// variable reaches the program here no more than there.
+		if info := h.Info(); info.Oldest > 0 && probed != nil {
+			v := probed(agent)
+			if v == "" || harness.TooOld(info, v) {
+				v = harness.ProgramVersion(context.Background(), func() []string { return parent }, bin)
+			}
+			if harness.TooOld(info, v) {
+				return engine.Launch{}, engine.Refused(http.StatusBadRequest, oldProgram(agent, info, v))
 			}
 		}
 		return engine.Launch{Path: bin, Env: parent, SetEnv: env, Args: pre}, nil

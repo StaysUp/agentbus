@@ -3,9 +3,15 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/harness"
+	engine "github.com/staysup/agentbus/run"
 )
 
 // An agent whose program is older than a turn runs on is refused with 400 and
@@ -44,6 +50,67 @@ func TestRunOldProgramIsRefused(t *testing.T) {
 				t.Fatalf("%d %s, want the turn started", code, raw)
 			}
 			waitClosed(t, svc.store, session)
+		})
+	}
+}
+
+// A turn's start reads its program's version from the runner's probe and
+// starts no program for it (#347, #349). It asks the program itself only
+// when the probe read no version or one that says too old, and then in the
+// environment the launch hands the turn: the service's own value of the
+// harness's endpoint variable does not reach the program there either. A
+// refusal names the program's own answer. A harness that names no oldest
+// version is never asked. The program here is a script that writes the
+// environment of its --version.
+func TestOldProgramIsReadFromTheProbe(t *testing.T) {
+	oc, _ := harness.Get("opencode")
+	v := oc.Info().OwnEndpointEnv
+	for _, tc := range []struct {
+		name          string
+		agent         string
+		probed        string // the probe's reading
+		answers       string // what the program says now
+		asked, refuse bool
+	}{
+		{"the probe read a version new enough", "opencode", "2.1.1", "1.19.6", false, false},
+		{"no reading, the program is too old", "opencode", "", "1.19.6", true, true},
+		{"no reading, the program is new enough", "opencode", "", "2.1.1", true, false},
+		{"the probe read too old, and it still is", "opencode", "1.5.0", "1.19.6", true, true},
+		{"the probe read too old, installed since", "opencode", "1.19.6", "2.1.1", true, false},
+		{"a harness that names no oldest version", "claude", "", "1.19.6", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			seen, bin := filepath.Join(dir, "seen"), filepath.Join(dir, tc.agent)
+			script := "#!/bin/sh\nenv > " + seen + "\necho " + tc.answers + "\n"
+			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			parent := []string{"PATH=" + os.Getenv("PATH"), "KEPT=yes", v + "=the service's own"}
+			wire := wireAgent(func(string) string { return "k" }, func() []string { return parent },
+				func(string) (string, error) { return bin, nil },
+				func(name string) string {
+					if name != tc.agent {
+						t.Errorf("the probe was read for %q, want %q", name, tc.agent)
+					}
+					return tc.probed
+				})
+			acc := engine.Access{Kind: harness.OpenRouter, KeyEnv: "OPENROUTER_API_KEY", Model: "deepseek/deepseek-v4.1-flash"}
+			_, err := wire(tc.agent, "http://127.0.0.1:8787/s/s1/t/t1", acc)
+			want := ""
+			if tc.refuse {
+				want = oldProgram(tc.agent, oc.Info(), tc.answers)
+			}
+			if got := fmt.Sprint(err); (err == nil) == tc.refuse || (tc.refuse && got != want) {
+				t.Fatalf("the turn's start said %q, want %q", got, want)
+			}
+			env, rerr := os.ReadFile(seen)
+			if asked := rerr == nil; asked != tc.asked {
+				t.Fatalf("the program was asked its version: %v, want %v", asked, tc.asked)
+			}
+			if tc.asked && (strings.Contains(string(env), v+"=") || !strings.Contains(string(env), "KEPT=yes")) {
+				t.Fatalf("--version ran in another environment than the turn's:\n%s", env)
+			}
 		})
 	}
 }
