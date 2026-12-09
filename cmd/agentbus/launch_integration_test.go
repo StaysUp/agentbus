@@ -80,11 +80,13 @@ func TestLaunchGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Every turn carries the token control made for its job (jobs/tokens.go);
+	// the engine makes none, and a turn with no token gets no AgentBus tools.
 	first := func(h string) engine.Request {
-		return engine.Request{Harness: h, NewSession: "s1", Turn: "t_1", Prompt: "one"}
+		return engine.Request{Harness: h, NewSession: "s1", Turn: "t_1", Prompt: "one", Token: "abr_test-token", APIURL: "http://127.0.0.1:8787"}
 	}
 	next := func(turn string) engine.Request {
-		return engine.Request{Session: "s1", Turn: turn, Prompt: "next " + turn}
+		return engine.Request{Session: "s1", Turn: turn, Prompt: "next " + turn, Token: "abr_test-token", APIURL: "http://127.0.0.1:8787"}
 	}
 	with := func(r engine.Request, f func(*engine.Request)) engine.Request { f(&r); return r }
 	asked := &event.Origin{Kind: event.OriginAsked, Session: "s0", Turn: "t_0"}
@@ -249,6 +251,25 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "switch claude to opencode, resume", env: orKey,
 			turns: []engine.Request{with(first("claude"), or), with(next("t_2"), func(r *engine.Request) { r.Harness = "opencode"; ocOR(r) })}},
+	)
+	// A turn of a saved agent is told the agent's name and description, at
+	// the head of AgentBus's instructions: wherever those reach the agent,
+	// it does. A next turn takes them from its own request, as control read
+	// them at that turn's start, so an edit shows from the next turn. With
+	// no description, only the name.
+	saved := func(desc string) func(*engine.Request) {
+		return func(r *engine.Request) { r.AgentName, r.AgentDescription = "Reviewer", desc }
+	}
+	cases = append(cases,
+		launchCase{name: "claude saved agent, then its description edited", turns: []engine.Request{
+			with(first("claude"), saved("Reviews Go changes.")), with(next("t_2"), saved("Reviews Go and SQL changes."))}},
+		launchCase{name: "claude saved agent, no description", turns: []engine.Request{with(first("claude"), saved(""))}},
+		launchCase{name: "codex saved agent", turns: []engine.Request{with(first("codex"), saved("Reviews Go changes."))}},
+		launchCase{name: "codex saved agent, codex config sets developer_instructions", codexConfig: true,
+			turns: []engine.Request{with(first("codex"), saved("Reviews Go changes."))}},
+		launchCase{name: "agy saved agent", turns: []engine.Request{with(first("agy"), saved("Reviews Go changes."))}},
+		launchCase{name: "opencode saved agent", env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); saved("Reviews Go changes.")(r) })}},
 	)
 
 	var out strings.Builder
@@ -461,6 +482,11 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	homes := filepath.Join(realTemp(t), "homes")
 	if c.homes {
 		cfg.Homes = homes
+	} else {
+		// agentbus up: the personal runner, whose ordinary turns run in the
+		// person's home, with homes for the sessions that need one (agy in
+		// a wall).
+		cfg.Personal, cfg.Homes = true, homes
 	}
 	if c.replay {
 		cfg.ReplayBase = func(agent, session string) (engine.ReplayPlan, error) {
@@ -492,9 +518,11 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		if req.Session == "" {
 			req.Folder = folder
 		}
-		// A Copy turn's own cache, in its workspace's state on the runner.
+		// A Copy turn's own cache and temp folders, beside the copies on
+		// the runner.
 		if req.Copy {
 			req.Cache = filepath.Join(data, ".isolation", "ws_1", "cache")
+			req.Temp = filepath.Join(data, ".isolation", "ws_1", "temps")
 		}
 		fmt.Fprintf(&b, "--- turn %s harness=%q access=%q model=%q\n", req.Turn, req.Harness, req.Access, req.Model)
 		// Every turn names its agent: a next turn that names none here runs

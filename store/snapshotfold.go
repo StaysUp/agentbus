@@ -37,10 +37,26 @@ import (
 // page's seq) find their fold while new events arrive.
 const keptFolds = 4
 
-// folds holds the kept folds, newest last.
+// folds holds the kept folds, newest last, and the folds being made. mu is
+// held only to choose and to keep, never while the record is read: a fold
+// from the start reads every event (45 s at 200,000 events, 2026-12-08), and
+// a list must not wait behind another's fold (TestListDoesNotWaitForAFold).
 type folds struct {
-	mu   sync.Mutex
-	kept []*fold
+	mu     sync.Mutex
+	kept   []*fold
+	making map[int64]*making
+}
+
+// making is a fold being made up to its seq: done closes when f (or err) is
+// set. A list whose own fold would start below it waits for it and folds
+// only the rest, so two lists never both read the same events.
+type making struct {
+	hi   int64
+	done chan struct{}
+	f    *fold
+	err  error
+	// waiters is how many lists wait for it, under folds.mu: a test reads it.
+	waiters int
 }
 
 // fold is what the events with seq in (lo, hi] say about the sessions, or
@@ -121,7 +137,6 @@ type sessionFold struct {
 	createdOrigin                        atSeq[*event.Origin]
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
-	status                               atSeq[string]   // the latest session.status_changed's
 	// continues: AgentBus made the session (a session.created that names
 	// a workspace), or a run.ended gave it a resume_id. Either way its
 	// next turn can run (Session.Resumable).
@@ -183,7 +198,6 @@ func (f *fold) merge(g *fold) *fold {
 		x.createdTitle.later(y.createdTitle)
 		x.rename.later(y.rename)
 		x.archived.later(y.archived)
-		x.status.later(y.status)
 		x.continues = x.continues || y.continues
 		x.workspace.later(y.workspace)
 		for k, v := range y.holds {
@@ -215,24 +229,64 @@ func (f *fold) merge(g *fold) *fold {
 // one. It starts from the latest kept fold at or below hi and reads only the
 // events after it.
 func (s *Store) snapshotAt(hi int64) (Snapshot, error) {
-	s.folds.mu.Lock()
-	defer s.folds.mu.Unlock()
-	base := newFold(0)
-	for _, f := range s.folds.kept {
-		if f.hi <= hi && f.hi >= base.hi {
-			base = f
+	var waited *fold
+	for {
+		s.folds.mu.Lock()
+		base := newFold(0)
+		for _, f := range s.folds.kept {
+			if f.hi <= hi && f.hi >= base.hi {
+				base = f
+			}
 		}
-	}
-	f := base
-	if base.hi < hi {
+		if waited != nil && waited.hi > base.hi {
+			base = waited
+		}
+		if base.hi == hi {
+			s.folds.mu.Unlock()
+			return base.snapshot(s.id), nil
+		}
+		// A fold being made above base and up to hi: wait for it and fold
+		// only what lies past it.
+		var wait *making
+		for _, m := range s.folds.making {
+			if m.hi > base.hi && m.hi <= hi && (wait == nil || m.hi > wait.hi) {
+				wait = m
+			}
+		}
+		if wait != nil {
+			wait.waiters++
+			s.folds.mu.Unlock()
+			<-wait.done
+			if wait.err == nil {
+				waited = wait.f
+			}
+			continue // a failed one is gone from making: this list makes its own
+		}
+		m := &making{hi: hi, done: make(chan struct{})}
+		if s.folds.making == nil {
+			s.folds.making = map[int64]*making{}
+		}
+		s.folds.making[hi] = m
+		s.folds.mu.Unlock()
+
+		f := base
 		delta, err := s.foldRange(base.hi, hi)
+		if err == nil {
+			f = base.merge(delta)
+		}
+		s.folds.mu.Lock()
+		if err == nil {
+			s.folds.keep(f)
+		}
+		delete(s.folds.making, hi)
+		m.f, m.err = f, err
+		close(m.done)
+		s.folds.mu.Unlock()
 		if err != nil {
 			return Snapshot{Store: s.id, Seq: hi, Sessions: []Session{}}, err
 		}
-		f = base.merge(delta)
-		s.folds.keep(f)
+		return f.snapshot(s.id), nil
 	}
-	return f.snapshot(s.id), nil
 }
 
 // keep adds f to the kept folds, dropping the oldest past keptFolds.
@@ -293,7 +347,6 @@ func (f *fold) snapshot(store string) Snapshot {
 		case y.firstText.seq != 0:
 			x.Title = titleOf(true, y.firstText.v)
 		}
-		x.Status = event.SessionStatus(y.status.v)
 		if y.archived.seq != 0 && y.archived.v[0] != 0 {
 			t := time.Unix(0, y.archived.v[1]).UTC()
 			x.Archived = &t
@@ -381,6 +434,9 @@ const usageSQL = `SELECT session,
 // range only, through the seq (the rowid), so a small range costs little
 // however large the record.
 func (s *Store) foldRange(lo, hi int64) (*fold, error) {
+	if s.foldStarts != nil {
+		s.foldStarts(lo, hi)
+	}
 	f := newFold(hi)
 	each := func(q string, scan func(*sql.Rows) error) error {
 		if lo == 0 {
@@ -560,18 +616,6 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 			return err
 		}
 		f.session(id).archived = v
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	// The latest session.status_changed is the session's status.
-	if err := each(latestStatus+` AND `+inRange+` GROUP BY session`, func(rows *sql.Rows) error {
-		var id string
-		var v atSeq[string]
-		if err := rows.Scan(&id, &v.v, &v.seq); err != nil {
-			return err
-		}
-		f.session(id).status = v
 		return nil
 	}); err != nil {
 		return nil, err

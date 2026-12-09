@@ -15,7 +15,7 @@ package api
 //
 // Only the main token writes settings (run.ActAdmin): an agent never changes
 // its own brakes (O2.3, limit 3). An agent's turn token may read them
-// (route.at atNothing). The turns token neither reads nor writes them.
+// (route.at atNothing).
 
 import (
 	"errors"

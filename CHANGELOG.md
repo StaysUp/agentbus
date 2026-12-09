@@ -8,10 +8,91 @@ at release.
 Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0.
 
+## 0.6.14 (2026-12-08)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.6.14)
+
+### Security
+
+- **Copy and Sandbox write only where the work belongs:** the copy, a private
+  temp folder, the session's folders, redirected caches and each tool's own
+  state. Your dotfiles, PATH folders and the shared /tmp are refused, and a
+  refusal is recorded as `wall.refused`, except on Linux while Copy's Unix
+  sockets are open (SECURITY.md lists the limits).
+- **A token of AgentBus with a prefix (`abe_` `abq_` `abr_` `abs_` `abt_`)
+  never goes to a vendor as a credential**: on the tool's own login and
+  through control's relay alike, a call that carries one in a credential
+  header or query parameter is refused, and so is one that needs a
+  credential and carries none. The turn's record says why. A call to a
+  vendor carries no trailers. SECURITY.md lists what this does not cover.
+
+### Added
+
+- **Antigravity's login is checked** on each runner with `agy usage`, and its
+  quota shows in plan usage. Runners must match control (runner protocol 12).
+- **Every event says from whom, to which agent and for whom.**
+- **Every message has an id, and an answer names the ask it replies to**
+  (`message`, `origin.reply_to`).
+- **`runner.reported` event** when a runner's report changes what a client
+  reads: its first report, or a CLI's version, login or models. A cockpit
+  reads the report again on it, and no longer waits up to its 30 s poll.
+- **Agents have an owner and each session its agent;** a turn reads its model
+  from that agent.
+- **The policy and instructions answers carry `Settings-Version`,** so a client
+  can order two answers.
+- **A session shows its latest turn's state** as `state` on
+  `GET /api/v0/sessions` and `GET /api/v0/sessions/{id}`, read when the
+  session is read. A session stores no state of its own.
+- **A turn's token names the agent it runs as,** and the agent's apply,
+  discard, update or close records it in `by.agent`.
+- **Each turn records the history budget it ran under,** and
+  `GET /api/v0/turns/{id}/context` returns it.
+- **`uses_login` and `for_agents`** in `GET /api/v0/harnesses`: OpenCode on a
+  key has no login to sign in to, and the shell is no harness to save an
+  agent on. Such a CLI's login reads unknown with reason `no_login`.
+
+### Changed
+
+- **Turn states use A2A's names.** `queued` is now `submitted`, `running` is
+  `working`, `finished` is `completed` and `stopped` is `canceled`; `failed`
+  stays. One is new: `waiting-for-approval` while a call is held for a
+  person. AgentBus sets every state; an agent with a question asks it in
+  its reply. This is the `state` of `GET /api/v0/turns`,
+  `GET /api/v0/turns/{id}`, `POST /api/v0/turns`, a delivered result and
+  `turn.ended`. `run.ended` keeps its own words.
+- **An asked session reports at its turn's end,** once its work is done,
+  and the result names the turn's state.
+- **Folders tidy themselves.** A missing folder says "folder missing" and drops
+  off after 7 days; one unused for 30 days leaves Machines and New session.
+
 ### Fixed
-- **Session creation has its own OpenAPI schema** (#238). The `201` response from
-  `POST /api/v0/sessions` now uses `CreateSessionResponse` in `/api/v0/openapi.json`.
-  Regenerated clients may use the new response type name.
+
+- **Control no longer runs near 100% CPU with many asks.** A result held for
+  a session that asked over a thousand others cost 0.8 s every second; it
+  now costs about 15 ms. Lists no longer wait behind a long read of the
+  record.
+- **Codex's models are listed before its first turn**: the runner reads its
+  own models cache when it starts. Until a list exists, the reply says an
+  empty model uses the tool's own default.
+- **A failed turn says why in the agent's own words**: when Claude Code,
+  Codex, Antigravity or OpenCode end with an error result (such as an expired
+  login), the turn's error is that result, not "exited with code 1".
+- **The session events filter takes every kind `POST /events` stores** (#286,
+  thanks @faique43).
+- **A restarted runner reads as still checking** until it probes again:
+  `reported_at` in `GET /api/v0/runners` is absent until then, as for a new
+  runner, so a client no longer shows the last process's sign-ins.
+- **A log cut at a line start keeps that line** (#295, thanks @nabeelbaghoor).
+- **One "go on" turn per session** while a vendor is down, not one per failed
+  turn.
+- **A relative `AGENTBUS_HOME` is refused,** saying what to set (#284, thanks
+  @faique43).
+- **Session creation has its own OpenAPI schema,** `CreateSessionResponse`
+  (#238, thanks @gagan-baghel).
+- **Context and search answer 404 for an unknown session** (#260, thanks
+  @imadeddinedz).
+- **Every Claude 4.5 model holds 200k,** and a dotted model id names its
+  generation too (#155, thanks @GuledMahamoud).
 
 ## 0.6.12 (2026-12-07)
 

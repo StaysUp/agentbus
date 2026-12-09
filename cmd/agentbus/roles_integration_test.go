@@ -257,14 +257,14 @@ func (c *client) turn(body map[string]any) started {
 		}
 		c.call("GET", "/api/v0/turns/"+s.Turn, nil, &one)
 		switch one.Turn.State {
-		case "finished":
+		case "completed":
 			// The record says finished as the agent exits; the turn's
 			// changes are known once its job has ended too: its diff's
 			// files are null until then, and an apply is refused.
 			var d struct{ Files *struct{} }
 			c.call("GET", "/api/v0/turns/"+s.Turn+"/diff", nil, &d)
 			return d.Files != nil
-		case "failed", "stopped":
+		case "failed", "canceled":
 			c.t.Fatalf("turn %s ended %s: %s", s.Turn, one.Turn.State, one.Turn.Error)
 		}
 		return false

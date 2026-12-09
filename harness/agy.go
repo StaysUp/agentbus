@@ -61,6 +61,15 @@ func (agy) Info() Info {
 		// $HOME/.gemini; no variable moves that folder. A home of its own
 		// starts signed out (agy then prints a login link and waits).
 		ConfigDir: ".gemini",
+		// In a wall agy runs in the session's own home: before every
+		// command it rewrites ~/.gemini/antigravity-cli/bin/agentapi, which
+		// the person's unwalled agy and its scheduled tasks run later, so the
+		// real home can never be let to it. With HOME at a home holding a
+		// link to the person's login file it works, and that file is never
+		// rewritten: a second run reads it still (agy 1.5.25, 2026-12-07,
+		// srt 0.0.83, macOS 13; HOME moves agy's whole folder).
+		WallHome:  true,
+		HomeLinks: []string{agyLoginFile},
 		// agy has no login command: run agy and it asks for a Google
 		// sign-in. On macOS it keeps the login in the Keychain item
 		// "gemini"; on Linux in a file under ~/.gemini (slice 3 of 0.6.11,
@@ -104,6 +113,10 @@ func (agy) ToolsFiles(t Turn, key string) map[string][]byte {
 	}})
 	return map[string][]byte{agyToolsConfig: b}
 }
+
+// agyLoginFile is agy's own login, relative to the home (agy 1.5.25,
+// 2026-12-07).
+const agyLoginFile = ".gemini/antigravity-cli/antigravity-oauth-token"
 
 // agyToolsConfig is where in a workspace root agy reads MCP servers.
 const agyToolsConfig = ".agents/mcp_config.json"

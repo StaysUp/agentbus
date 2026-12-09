@@ -1,0 +1,1 @@
+- Session history search is faster when model replies contain multiple items.

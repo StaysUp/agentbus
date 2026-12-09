@@ -447,7 +447,14 @@ func fakeAgent() {
 	// With ABTEST_FAKE_WRITE_FIRST, files the turn writes in its folder
 	// before its tool call (ABTEST_FAKE_MCP), in ABTEST_FAKE_WRITE's
 	// shape; ABTEST_FAKE_WRITE's come after it.
-	if w := os.Getenv("ABTEST_FAKE_WRITE_FIRST"); w != "" {
+	// With ABTEST_FAKE_WRITE_PROMPT, only a turn whose prompt (the last
+	// argument) is that text writes ABTEST_FAKE_WRITE_FIRST and
+	// ABTEST_FAKE_WRITE, so an asked turn can change files its asker does not.
+	writes := true
+	if only := os.Getenv("ABTEST_FAKE_WRITE_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		writes = false
+	}
+	if w := os.Getenv("ABTEST_FAKE_WRITE_FIRST"); w != "" && writes {
 		for _, kv := range strings.Split(w, ";") {
 			rel, c, _ := strings.Cut(kv, "=")
 			p := filepath.FromSlash(rel)
@@ -544,7 +551,11 @@ func fakeAgent() {
 	// With ABTEST_FAKE_FILES, a line added to that file for each turn: a
 	// JSON object with the turn's folder and every file in it (.git left out)
 	// with its content, as the turn found them before it wrote anything.
-	if p := os.Getenv("ABTEST_FAKE_FILES"); p != "" {
+	// With ABTEST_FAKE_FILES_PROMPT, only a turn whose prompt is that text
+	// reports.
+	if only := os.Getenv("ABTEST_FAKE_FILES_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p := os.Getenv("ABTEST_FAKE_FILES"); p != "" {
 		cwd, _ := os.Getwd()
 		files := map[string]string{}
 		filepath.WalkDir(cwd, func(f string, d os.DirEntry, err error) error {
@@ -569,7 +580,7 @@ func fakeAgent() {
 	}
 	// With ABTEST_FAKE_WRITE, files the turn writes in its folder: rel=content
 	// pairs, separated by ';'.
-	if w := os.Getenv("ABTEST_FAKE_WRITE"); w != "" {
+	if w := os.Getenv("ABTEST_FAKE_WRITE"); w != "" && writes {
 		for _, kv := range strings.Split(w, ";") {
 			rel, c, _ := strings.Cut(kv, "=")
 			p := filepath.FromSlash(rel)
@@ -586,7 +597,10 @@ func fakeAgent() {
 		os.WriteFile(p+".tmp", b, 0o600)
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
-	if p := os.Getenv("ABTEST_FAKE_WAIT"); p != "" {
+	// With ABTEST_FAKE_WAIT_PROMPT, only a turn whose prompt is that text waits.
+	if only := os.Getenv("ABTEST_FAKE_WAIT_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p := os.Getenv("ABTEST_FAKE_WAIT"); p != "" {
 		// No limit: the test writes the file, or stops the turn.
 		testwait.ForFile(p)
 	}

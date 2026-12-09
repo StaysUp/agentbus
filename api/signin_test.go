@@ -196,11 +196,9 @@ func TestSignInCodesTakeTheMainTokenOnly(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	const turnsTok, turnTok = "abt_turns_for_the_signin_test", "abr_turn_for_the_signin_test"
-	a, err := New(Config{Store: st, Token: token, TurnsToken: turnsTok, Port: port,
-		RunnerTokens: func(tok string) (run.Grant, bool) {
-			return run.Grant{Session: "s1", Turn: "t1", Root: "s1"}, tok == turnTok
-		}})
+	const turnTok = "abr_turn_for_the_signin_test"
+	a, err := New(Config{Store: st, Token: token, Port: port,
+		RunnerTokens: fakeTurns(st, map[string]run.Grant{turnTok: {Session: "s1", Turn: "t1", Root: "s1"}})})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +211,7 @@ func TestSignInCodesTakeTheMainTokenOnly(t *testing.T) {
 		resp, body := do(t, r)
 		return resp.StatusCode, body
 	}
-	for name, tok := range map[string]string{"a turn's token": turnTok, "the turns token": turnsTok} {
+	for name, tok := range map[string]string{"a turn's token": turnTok} {
 		if code, body := newCode(tok); code != http.StatusForbidden || strings.Contains(body, `"code"`) {
 			t.Errorf("%s: %d %s, want 403", name, code, body)
 		}

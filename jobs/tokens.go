@@ -39,13 +39,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 )
 
-// TokenPrefix marks a turn token control minted.
-const TokenPrefix = "abr_"
+// TokenPrefix marks a turn token control minted. It is the gateway's, which
+// never sends a token with it to a vendor (gateway/own.go).
+const TokenPrefix = gateway.TokenPrefix
 
 func (s *Server) sign(msg string) string {
 	m := hmac.New(sha256.New, s.tokenKey[:])
@@ -112,22 +113,16 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 		}
 	}
 	// Everything the grant says of the turn is read from its job and attempt,
-	// the one copy: its place in the request tree, and the rules it took when
-	// it started (turnRules).
-	// Its tree is the one the job recorded when it was made (jobs.tree),
-	// the same fact the caps count by.
-	g := run.Grant{Session: session, Turn: j.Turn, Root: j.Tree, Agent: j.Spec.AgentID, Harness: j.Spec.Harness, Rules: settings.Version(a.Rules)}
-	if a.Started != nil {
-		g.RulesAt = *a.Started
-	}
-	if c := j.Links.Chain; c != nil {
-		g.Depth = c.Depth
-	}
-	return j, g, true
+	// the one copy, by the one function that builds a turn's grant: its owner,
+	// its mode, its place in the request tree (the tree the job recorded when
+	// it was made, the same fact the caps count by), and the rules it took
+	// when it started.
+	return j, TurnGrant(j, a), true
 }
 
-// StandInPrefix marks a turn's stand-in credential.
-const StandInPrefix = "abs_"
+// StandInPrefix marks a turn's stand-in credential. It is the gateway's,
+// which never sends a token with it to a vendor (gateway/own.go).
+const StandInPrefix = gateway.StandInPrefix
 
 // standInSealer seals stand-ins with a key derived from the main token, never
 // the key that signs turn tokens.

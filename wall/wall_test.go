@@ -28,16 +28,15 @@ func TestBuildsCopyOnly(t *testing.T) {
 	}
 }
 
-// A Copy wall is a deny-list with no network filter: writes anywhere but the
-// denied folders, reads anywhere but the hidden files, no allowedDomains (so
-// srt sets no network rule), every Unix socket open.
+// A Copy wall is an allow-list with no network filter: writes only to the
+// copy and the turn's own folders, srt's own writes refused, reads anywhere
+// but the hidden files, no allowedDomains (so srt sets no network rule),
+// every Unix socket open.
 func TestCopySettings(t *testing.T) {
-	dir := t.TempDir()
-	if d, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = d
-	}
-	mine, data := filepath.Join(dir, "mine"), filepath.Join(dir, "data")
-	set, err := Spec{Level: Copy, Dir: filepath.Join(dir, "copy"), Deny: []string{mine, data},
+	noMachine(t)
+	dir := realTemp(t)
+	copy, tmp := filepath.Join(dir, "copy"), filepath.Join(dir, "tmp")
+	set, err := Spec{Level: Copy, Dir: copy, Keep: []string{tmp},
 		Hide: []string{filepath.Join(dir, "login.json")}}.Settings()
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +45,7 @@ func TestCopySettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"allowPty":true,"filesystem":{"allowRead":[],"allowWrite":["/"],"denyRead":["` + dir + `/login.json"],"denyWrite":["` + mine + `","` + data + `"]},` +
+	want := `{"allowPty":true,"filesystem":{"allowRead":[],"allowWrite":["` + copy + `","` + tmp + `"],"denyRead":["` + dir + `/login.json"],"denyWrite":["/tmp/claude","/private/tmp/claude"]},` +
 		`"network":{"allowAllUnixSockets":true,"allowLocalBinding":true,"allowMachLookup":["com.apple.trustd.agent"],"deniedDomains":[]}}`
 	if string(b) != want {
 		t.Fatalf("settings:\n%s\nwant\n%s", b, want)
@@ -56,73 +55,11 @@ func TestCopySettings(t *testing.T) {
 	}
 }
 
-// AgentBus's own folder (its data folder) that holds the copy or a kept
-// folder is denied around them: every entry but the way to them, so the turn
-// still writes its own folders and nothing else of it (it holds the other
-// sessions' copies, the copies' state, the store and the keys). The session's
-// cache is beside the copies, so no copy's state is on the way.
-func TestDeniedCarvesAroundKept(t *testing.T) {
-	data := realTemp(t)
-	for _, p := range []string{"sessions/ws_a", "sessions/.caches/ws_a", "sessions/.caches/ws_b", "sessions/.isolation/ws_a/checkpoints", "sessions/ws_b", "homes/s_a", "homes/s_b"} {
-		if err := os.MkdirAll(filepath.Join(data, p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(data, "events.db"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	other := realTemp(t)
-	s := Spec{Level: Copy, Dir: filepath.Join(data, "sessions/ws_a"),
-		Keep: []string{filepath.Join(data, "sessions/.caches/ws_a"), filepath.Join(data, "homes/s_a")},
-		Deny: []string{other, filepath.Join(data, "token")}, Own: []string{data}}
-	got, err := s.Denied()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"events.db", "homes/s_b", "sessions/.caches/ws_b", "sessions/.isolation", "sessions/ws_b", "token"}
-	for i, w := range want {
-		want[i] = filepath.Join(data, w)
-	}
-	want = append(want, other)
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("denied:\n%q\nwant\n%q", got, want)
-	}
-	// The copy is the whole folder: nothing of it is left to deny.
-	if d, err := (Spec{Dir: data, Own: []string{data}}).Denied(); err != nil || len(d) != 0 {
-		t.Fatalf("an own folder that is the copy: %q %v", d, err)
-	}
-}
-
-// With the copy and its cache beside the data folder (a copy opened from
-// 0.6.9 on), the data folder holds no kept folder, so it is denied whole and
-// a turn makes no new file in it; the copies folder is carved around the
-// turn's own copy and cache, its records denied.
-func TestDataFolderDeniedWholeForANewCopy(t *testing.T) {
-	root := realTemp(t)
-	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
-	for _, p := range []string{filepath.Join(data, "sessions", "ws_old"), filepath.Join(copies, "ws_a"), filepath.Join(copies, ".caches", "ws_a"), filepath.Join(copies, ".isolation", "ws_a"), filepath.Join(copies, "ws_b")} {
-		if err := os.MkdirAll(p, 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	got, err := Spec{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".caches", "ws_a"), realTemp(t)}, Own: []string{data, copies}}.Denied()
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{data, filepath.Join(copies, ".isolation"), filepath.Join(copies, "ws_b")}
-	slices.Sort(got)
-	slices.Sort(want)
-	if !slices.Equal(got, want) {
-		t.Fatalf("denied:\n%q\nwant\n%q", got, want)
-	}
-}
-
-// The settings srt gets deny and hide AgentBus's data folder whole: the
-// owner's token in it was readable from a Copy turn, whose network is open,
-// and a file made there after the wall is built, such as open.html's sign-in
-// code, must be covered too (found 2026-11-30, and in review).
+// The settings srt gets hide AgentBus's data folder whole and never let it
+// be written: the owner's token in it was readable from a Copy turn, whose
+// network is open, and a file made there after the wall is built, such as
+// open.html's sign-in code, must be covered too (found 2026-11-30, and in
+// review).
 func TestCopySettingsHideTheDataFolderWhole(t *testing.T) {
 	root := realTemp(t)
 	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
@@ -140,16 +77,16 @@ func TestCopySettingsHideTheDataFolderWhole(t *testing.T) {
 	if hidden := fs["denyRead"].([]string); !slices.Contains(hidden, data) {
 		t.Fatalf("denyRead %q: the data folder, and its token, can be read", hidden)
 	}
-	if denied := fs["denyWrite"].([]string); !slices.Contains(denied, data) {
-		t.Fatalf("denyWrite %q: the data folder can be written", denied)
+	if allowed := fs["allowWrite"].([]string); covered(data, allowed) {
+		t.Fatalf("allowWrite %q: the data folder can be written", allowed)
 	}
 }
 
-// The copies folder is hidden from a turn's reads, carved like its writes:
+// The copies folder is hidden from a turn's reads, carved around its own:
 // the other sessions' homes and copies and the copies' records are
 // unreadable, while the turn's own copy, cache and home and the API client's
-// folder (Read) are not. Read opens reads only: the API client's folder stays
-// denied to writes. The data folder is hidden whole.
+// folder (Read) are not. Read opens reads only: the API client's folder is
+// never written. The data folder is hidden whole.
 func TestHiddenCarvesAroundTheTurnsOwn(t *testing.T) {
 	root := realTemp(t)
 	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
@@ -178,12 +115,12 @@ func TestHiddenCarvesAroundTheTurnsOwn(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Fatalf("hidden:\n%q\nwant\n%q", got, want)
 	}
-	denied, err := s.Denied()
+	allowed, err := s.Writable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(denied, bin) || !slices.Contains(denied, data) {
-		t.Fatalf("the API client's folder or the data folder is writable: denied %q", denied)
+	if covered(bin, allowed) || covered(data, allowed) {
+		t.Fatalf("the API client's folder or the data folder is writable: allowed %q", allowed)
 	}
 	// With no Own and no Data, only Hide is hidden.
 	if got, err := (Spec{Dir: filepath.Join(copies, "ws_a"), Hide: []string{login}}).Hidden(); err != nil || !slices.Equal(got, []string{login}) {
@@ -221,31 +158,12 @@ func TestATurnFolderInTheDataFolderRefusesTheWall(t *testing.T) {
 	}
 }
 
-// A person's folder is denied whole, whatever it holds: a kept folder inside
-// it (the person's home, registered as a folder) stays denied, so the turn's
-// writes there are refused rather than the folder opened (found in review
-// 2026-11-28).
-func TestDenyIsNeverCarved(t *testing.T) {
-	home := realTemp(t)
-	data := filepath.Join(home, "data")
-	if err := os.MkdirAll(filepath.Join(data, "sessions", "ws_a"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	got, err := Spec{Dir: filepath.Join(data, "sessions", "ws_a"), Keep: []string{home}, Deny: []string{home}, Own: []string{data}}.Denied()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(got, home) {
-		t.Fatalf("a person's folder that holds the turn's home was not denied: %q", got)
-	}
-}
-
 // A link on the way to a kept folder in AgentBus's own folder refuses the
-// wall: followed, it would carry the carve to where it points (the session's
-// cache replaced with a link to the store, or to a person's folder), and a
-// folder on the way that cannot be listed refuses it too (found in review
-// 2026-11-28).
-func TestDeniedRefusesALinkOrAnUnreadableWay(t *testing.T) {
+// wall: followed, it would carry the carve of the hidden reads to where it
+// points (the session's cache replaced with a link to the store, or to a
+// person's folder), and a folder on the way that cannot be listed refuses
+// it too (found in review 2026-11-28).
+func TestHiddenRefusesALinkOrAnUnreadableWay(t *testing.T) {
 	data := realTemp(t)
 	for _, p := range []string{"sessions/ws_a", "sessions/.caches", "blobs"} {
 		if err := os.MkdirAll(filepath.Join(data, p), 0o700); err != nil {
@@ -257,13 +175,13 @@ func TestDeniedRefusesALinkOrAnUnreadableWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := Spec{Dir: filepath.Join(data, "sessions/ws_a"), Keep: []string{cache}, Own: []string{data}}
-	if d, err := s.Denied(); err == nil {
+	if d, err := s.Hidden(); err == nil {
 		t.Fatalf("a linked cache built a wall: %q", d)
 	}
 	if err := os.Remove(cache); err != nil {
 		t.Fatal(err)
 	}
-	if d, err := s.Denied(); err != nil || !slices.Contains(d, filepath.Join(data, "blobs")) {
+	if d, err := s.Hidden(); err != nil || !slices.Contains(d, filepath.Join(data, "blobs")) {
 		t.Fatalf("a cache not made yet: %q %v", d, err)
 	}
 	if os.Getuid() == 0 {
@@ -274,7 +192,7 @@ func TestDeniedRefusesALinkOrAnUnreadableWay(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(sessions, 0o700) })
-	if d, err := s.Denied(); err == nil {
+	if d, err := s.Hidden(); err == nil {
 		t.Fatalf("an unreadable folder on the way built a wall: %q", d)
 	}
 }
@@ -424,7 +342,7 @@ func TestEnvironIsAnAllowList(t *testing.T) {
 	// git setting; the shell set PWD.
 	inside := append([]string{}, walled...)
 	for i, kv := range inside {
-		if kv == "TMPDIR=/t" {
+		if kv == "TMPDIR="+ownTemp() {
 			inside[i] = "TMPDIR=/t/srt"
 		}
 		if kv == "GIT_CONFIG_COUNT=1" {
@@ -433,9 +351,60 @@ func TestEnvironIsAnAllowList(t *testing.T) {
 	}
 	inside = append(inside, "SANDBOX_RUNTIME=1", "GIT_CONFIG_KEY_1=safe.directory")
 	got := CommandEnv(inside)
-	want := []string{"PATH=/usr/bin", "HOME=/home/u", "TMPDIR=/t/srt", "GIT_CONFIG_COUNT=2", "SANDBOX_RUNTIME=1", "GIT_CONFIG_KEY_1=safe.directory",
+	want := []string{"PATH=/usr/bin", "HOME=/home/u", "GIT_CONFIG_COUNT=2", "SANDBOX_RUNTIME=1", "GIT_CONFIG_KEY_1=safe.directory", "TMPDIR=/t",
 		"GIT_CONFIG_KEY_0=a.b", "NODE_OPTIONS=--require x.cjs", "NODE_DEBUG=esm", "BASH_ENV=/home/u/.env", "A=1=2", "EMPTY=", "AGENTBUS_WALL_ENV_PLANTED=x"}
 	if !slices.Equal(got, want) {
 		t.Errorf("the command's environment:\n%q\nwant\n%q", got, want)
+	}
+}
+
+// The wall's own Node.js, and srt in it, keep the runner's temp folder:
+// srt binds its sockets there (srt-mux-<pid>-<n>.sock), and a turn's own
+// temp folder, deep in the data folder, passed macOS's 104-byte socket path
+// limit, so the wall did not start (found 2026-12-07, outside the wall).
+// The turn's TMPDIR is held for its command, never Node's.
+func TestEnvironKeepsTheRunnersTempForSrt(t *testing.T) {
+	turn := "/Users/someone/.local/share/agentbus-copies/.temps/ws_35d36b31b0e6d9ca/41ee0b2f2d986678"
+	walled := Environ([]string{"PATH=/usr/bin", "TMPDIR=" + turn, "CLAUDE_CODE_TMPDIR=" + turn})
+	var node []string
+	for _, kv := range walled {
+		if strings.HasPrefix(kv, "TMPDIR=") {
+			node = append(node, kv)
+		}
+	}
+	if !slices.Equal(node, []string{"TMPDIR=" + os.TempDir()}) {
+		t.Fatalf("the wall's Node.js TMPDIR %q, want the runner's own %q", node, os.TempDir())
+	}
+	if !slices.Contains(walled, heldEnv+"TMPDIR="+turn) {
+		t.Errorf("the turn's TMPDIR is not held for its command: %q", walled)
+	}
+	// srt sets the command's TMPDIR from CLAUDE_CODE_TMPDIR, the turn's own.
+	if !slices.Contains(walled, "CLAUDE_CODE_TMPDIR="+turn) {
+		t.Errorf("CLAUDE_CODE_TMPDIR did not reach srt: %q", walled)
+	}
+	// Inside, srt on macOS sets TMPDIR to CLAUDE_CODE_TMPDIR, the turn's;
+	// srt on Linux sets none in a Copy wall, which has no network rule, so
+	// the Node.js's own is still there (found 2026-12-08 on the
+	// agentbus-dev VM). Either way the command gets the turn's, once.
+	for _, srt := range []struct{ name, inside string }{{"macOS", turn}, {"Linux", os.TempDir()}} {
+		inside := append([]string{}, walled...)
+		for i, kv := range inside {
+			if kv == "TMPDIR="+os.TempDir() {
+				inside[i] = "TMPDIR=" + srt.inside
+			}
+		}
+		got := CommandEnv(inside)
+		n := 0
+		for _, kv := range got {
+			if strings.HasPrefix(kv, "TMPDIR=") {
+				n++
+				if kv != "TMPDIR="+turn {
+					t.Errorf("%s: the command's TMPDIR is %q, want the turn's", srt.name, kv)
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("%s: the command has %d TMPDIRs: %q", srt.name, n, got)
+		}
 	}
 }

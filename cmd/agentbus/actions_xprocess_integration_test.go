@@ -51,7 +51,7 @@ func TestXProcWorkspaceActionsAnswerAtOnce(t *testing.T) {
 		if code/100 != 2 {
 			t.Fatalf("turn: %d %+v", code, turn)
 		}
-		waitFor(t, "the turn to finish", func() bool { return x.turnState(turn.Turn) == "finished" })
+		waitFor(t, "the turn to finish", func() bool { return x.turnState(turn.Turn) == "completed" })
 		return turn.Turn
 	}
 	first := run()

@@ -204,7 +204,16 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		if err != nil || why != "" {
 			return ReasonUnreachable, nil
 		}
-		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel
+		// A model named for that turn is a name of its harness and access.
+		if as.Harness != spec.Harness || as.Access != spec.Access {
+			spec.Model = ""
+		}
+		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode
+	}
+	// The go-on turn is held to its agent's mode as it is now, as every
+	// turn is (ModeRefusal): an agent narrowed since gives no try.
+	if ModeRefusal(KindTurn, spec) != "" {
+		return ReasonUnreachable, nil
 	}
 	spec.Session, spec.Prompt = ids.SessionID(session), ContinuePrompt
 	spec.AllowOnce = nil // allowed for that turn only
@@ -230,9 +239,10 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		tree = j.Tree
 	}
 	at := nanos(now)
-	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, NewID("job_"), j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
-		session, at, at, tree, nanos(now.Add(p.wait(try)))); err != nil {
+	// The go-on turn acts for the owner the ended one did.
+	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, NewID("job_"), j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
+		session, at, at, tree, nanos(now.Add(p.wait(try))), string(j.Owner)); err != nil {
 		return "", fmt.Errorf("queue: write job: %w", err)
 	}
 	return ReasonContinued, nil

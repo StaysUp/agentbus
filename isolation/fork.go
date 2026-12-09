@@ -115,6 +115,17 @@ func openFork(r Request) (*Space, error) {
 		retire(s)
 		return nil, err
 	}
+	// The clone carried the source's top .git as it is now, which a checkpoint
+	// never holds: the remotes, hooks, config, stashes and reflogs its turns
+	// left. Each top gets a repo of its own built from it, as every copy of a
+	// folder does (standalone.go), so a fork holds no more of it than a copy
+	// of the person's folder would (found in review 2026-12-09).
+	for _, top := range s.tops() {
+		if err := standaloneGit(ctx, top, top, s.gitScratch()); err != nil {
+			retire(s)
+			return nil, err
+		}
+	}
 	s.Shadow = true
 	if err := s.record(); err != nil {
 		retire(s)

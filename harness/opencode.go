@@ -65,6 +65,22 @@ func (opencode) Info() Info {
 		// fall back under its HOME. No variable of its own moves the config
 		// folder (OPENCODE_CONFIG_DIR adds one; it does not replace it).
 		ConfigDir: ".config/opencode",
+		// Its state, per session in a wall (StateDir.Session): opencode
+		// 2.1.1 keeps it in $XDG_DATA_HOME/opencode (opencode.db with its
+		// sessions, permission rules and any login it imported from
+		// auth.json; log, repos, snapshots, tool output) and
+		// $XDG_STATE_HOME/opencode (its locks), each ~/.local/... when the
+		// variable is unset (packages/util/src/global-roots.ts and
+		// global.ts, cli/src/database-path.ts, read at v2.1.1 on 2026-12-07).
+		// Both folders hold state only: its config is in XDG_CONFIG_HOME, and
+		// on a key it has no login file. So a walled turn sets both to the
+		// session's own state folder, and the person's opencode.db, which
+		// their own opencode trusts, is never written. Its cache is moved
+		// already (XDG_CACHE_HOME, run's cacheEnv).
+		State: []StateDir{
+			{Env: "XDG_DATA_HOME", Default: ".local/share", Paths: []string{"opencode"}, Session: true},
+			{Env: "XDG_STATE_HOME", Default: ".local/state", Paths: []string{"opencode"}, Session: true},
+		},
 		// The tool server comes in as a remote MCP server of the run's own
 		// config (TurnEnv), its key read from ToolsKeyEnv.
 		ToolServer: true,

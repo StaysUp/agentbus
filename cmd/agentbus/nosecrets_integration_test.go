@@ -217,7 +217,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// Spaces and <, > and &, which JSON's own encoding would change on the
 	// way to control's record.
 	t.Setenv("ABTEST_FAKE_BODY", `{"model": "claude-x", "messages": [{"role": "user", "content": "fake turn <system-reminder> & more"}]}`)
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -356,7 +356,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	// The whole turn is in the server's record, without the runner's path.
 	if list, _ := ns.server.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Folder != "" ||
-		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "finished" {
+		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "completed" {
 		t.Fatalf("the server's record of the turn: %+v", list.Turns)
 	}
 }
@@ -645,7 +645,7 @@ func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 			return false
 		}
 		list, _ := ns.server.store.Turns(store.TurnQuery{Turn: jj.Turn, Limit: 1})
-		return len(list.Turns) == 1 && list.Turns[0].State == "running"
+		return len(list.Turns) == 1 && list.Turns[0].State == "working"
 	})
 	os.WriteFile(ns.release, nil, 0o600)
 	waitJob(t, ns.server, ns.tok, j.ID)
@@ -665,7 +665,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 	// A resume id, so a session can take a next turn: the runner continues
 	// by the vendor's resume, which reads the transcript in the home.
 	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)

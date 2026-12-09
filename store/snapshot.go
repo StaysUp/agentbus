@@ -70,11 +70,6 @@ type Session struct {
 	// it). Archive is only a view: it hides the session from the default list
 	// and removes nothing.
 	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived (PATCH archived:true); absent when not archived. Only a view: the list hides archived sessions unless archived=true, and the session still takes a turn."`
-	// Status is the session's latest session.status_changed: the state of
-	// its latest request. Empty for a session with none (one from before
-	// 0.6.14, or a store that does not write them). Control's API replaces
-	// it with the status its queue holds now (api.withStatus).
-	Status event.SessionStatus `json:"status,omitempty" doc:"The state of the session's latest request: working, waiting-for-approval, answered, input-required, failed, rejected or stopped, as GET /api/v0/sessions/{id}/status gives it. On control it is the status control's queue holds now, with status_seq; on a runner's service, the latest session.status_changed its record holds. Absent for a session that has none, such as one from before 0.6.14."`
 	// Workspace is where the session's turns run, and Sandbox is that
 	// workspace's mode, folded in so a list need not read each workspace. The
 	// workspace is the one the session's turn.started events name, or the
@@ -174,9 +169,6 @@ const (
 	// un-archive, which omits the field) means not.
 	latestArchived = `SELECT session, COALESCE(json_extract(data, '$.archived'), 0), time, MAX(seq) FROM events
 		WHERE kind = 'session.archived'`
-	// The session's latest session.status_changed: its status.
-	latestStatus = `SELECT session, COALESCE(json_extract(data, '$.session_status'), ''), MAX(seq) FROM events
-		WHERE kind = 'session.status_changed'`
 )
 
 // Rename stores e, a session.renamed, with OldTitle set to the session's title

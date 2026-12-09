@@ -49,12 +49,13 @@ func TestEndNumbersCountUpInEndOrder(t *testing.T) {
 	}
 }
 
-// A queue from before 0.6.14 has ended jobs with no end number, and taken
-// jobs with no start number: the upgrade gives them theirs (ends in the order
-// they ended, then by id), and later ones count on from there.
+// A queue from before 0.6.14 has ended jobs with no end number: the upgrade
+// gives them theirs (in the order they ended, then by id), and later ones
+// count on from there. A file an earlier 0.6.14 build made keeps its
+// start_seq column, but its start trigger goes.
 func TestEndNumbersFilledOnUpgrade(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	q, err := Open(path, nil)
+	q, err := Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,18 +68,6 @@ func TestEndNumbersFilledOnUpgrade(t *testing.T) {
 		ids = append(ids, j.ID)
 	}
 	sort.Strings(ids)
-	// Jobs a runner took before the upgrade get start numbers too, each its
-	// own, in the order they were taken.
-	r := runner(t, q, 2)
-	taken := job(t, q, "")
-	take(t, q, r)
-	taken2 := job(t, q, "")
-	take(t, q, r)
-	for id, at := range map[string]int64{taken.ID: 100, taken2.ID: 200} {
-		if _, err := q.db.Exec(`UPDATE attempts SET taken = ? WHERE job = ?`, at, id); err != nil {
-			t.Fatal(err)
-		}
-	}
 	// By id the order is ids[0], ids[1], ids[2]; by end it is ids[2] first,
 	// then ids[0] and ids[1] at one time (tied, so by id).
 	for i, ended := range []int64{200, 200, 100} {
@@ -87,14 +76,16 @@ func TestEndNumbersFilledOnUpgrade(t *testing.T) {
 		}
 	}
 	for _, s := range []string{`DROP TRIGGER jobs_end_n_on_update`, `DROP TRIGGER jobs_end_n_on_insert`,
-		`DROP TRIGGER jobs_start_n`, `DROP INDEX jobs_end_seq`, `DROP INDEX jobs_start_seq`, `DROP INDEX jobs_session_start`,
-		`DROP INDEX jobs_session_end`, `ALTER TABLE jobs DROP COLUMN end_seq`, `ALTER TABLE jobs DROP COLUMN start_seq`} {
+		`DROP INDEX jobs_end_seq`, `ALTER TABLE jobs DROP COLUMN end_seq`,
+		// What an earlier 0.6.14 build left: a start number and its trigger.
+		`ALTER TABLE jobs ADD COLUMN start_seq INTEGER`,
+		`CREATE TRIGGER jobs_start_n AFTER UPDATE OF attempt ON jobs BEGIN UPDATE jobs SET start_seq = 1 WHERE id = NEW.id; END`} {
 		if _, err := q.db.Exec(s); err != nil {
 			t.Fatal(err)
 		}
 	}
 	q.Close()
-	q, err = Open(path, nil)
+	q, err = Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,11 +101,9 @@ func TestEndNumbersFilledOnUpgrade(t *testing.T) {
 	if got[ids[2]] != 1 || got[ids[0]] != 2 || got[ids[1]] != 3 {
 		t.Fatalf("filled end numbers %v: want %s 1, then %s 2 and %s 3", got, ids[2], ids[0], ids[1])
 	}
-	if j, _ := q.Get(DefaultTeam, taken.ID); j.StartSeq != 1 || j.EndSeq != 0 {
-		t.Fatalf("the taken job after the upgrade: start %d end %d, want start 1, no end", j.StartSeq, j.EndSeq)
-	}
-	if j, _ := q.Get(DefaultTeam, taken2.ID); j.StartSeq != 2 {
-		t.Fatalf("the second taken job after the upgrade: start %d, want 2", j.StartSeq)
+	var triggers int
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND name = 'jobs_start_n'`).Scan(&triggers); err != nil || triggers != 0 {
+		t.Fatalf("an earlier build's start trigger is still there (%d, %v)", triggers, err)
 	}
 	next := job(t, q, "")
 	if _, err := q.Cancel(DefaultTeam, next.ID); err != nil {

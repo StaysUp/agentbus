@@ -33,7 +33,7 @@ import (
 type OnRequest struct {
 	Event   string    `json:"event" doc:"The event to react to. turn.completed: a turn ended, however it ended. Required."`
 	Filter  *OnFilter `json:"filter" doc:"Which events it reacts to. Required: filter.session."`
-	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): the watched session's final statuses (answered, input-required, failed, rejected, stopped), each once, when it is set, with the reply of the turn it is tied to once that turn ends, even while a child of it is still open. Agents and the person set answered, input-required, failed or rejected with POST /api/v0/sessions/{id}/status. AgentBus sets stopped when a turn is stopped, failed when a turn fails while waiting for approval or ends failed with no status of its own, and input-required with unanswered=true (a quiet-unanswered notice) when a turn ends with no status and no work of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); one that ends with work in flight tells nothing yet. A status a later turn carries forward is not told again; the same status set again in a later turn is a new change, and is told. working and waiting-for-approval are never told under done. Each asker receives notices once, in the record's order. every: the reply of each turn as it ends, however it ended, and each of the session's status changes once, as it is recorded (working, waiting-for-approval and the final ones, one set after its turn ended included)."`
+	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): once the watched session's work is done, the reply of its latest turn, held until that session has nothing of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as the turn ends."`
 	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. The main token must set it. A turn token may name any session it may read, and its own is used when it leaves this out. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
 	// IdempotencyKey is the same mechanism POST /api/v0/turns takes: a key
 	// already used returns the on it made, so a retry does not add a second.
@@ -53,7 +53,7 @@ type OnView struct {
 	Turn   string    `json:"turn,omitempty" doc:"For an on over one turn or command, which control registers itself (a command's delivery, or an on made before 0.6.8): the turn it watches, or for command.ended the command (c_...). It goes once it fires."`
 	// Session is where the on delivers, for both shapes.
 	Session string `json:"session" doc:"The session its action delivers to."`
-	Report  string `json:"report,omitempty" doc:"For an on over a session, when it delivers: done (each final status once, when it is set, with its turn's reply; a quiet-unanswered notice for a quiet end with no work in flight) or every (each turn's reply as it ends, and each of the session's status changes once, as it is recorded: working, waiting-for-approval and the final ones, one set after its turn ended included)."`
+	Report  string `json:"report,omitempty" doc:"For an on over a session, when it delivers: done (once the watched session's work is done, its latest turn's reply) or every (each turn's reply)."`
 	// By is who registered it, as the queue's Maker names it.
 	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on the main token registered."`
 }
@@ -84,7 +84,7 @@ func onView(on queue.On) OnView {
 const (
 	turnOnRemoveRefused = "a turn token may remove only an on its own turn registered or one that delivers to a session it may read"
 	// onTurnGone and deliveryGone answer the forms removed in 0.6.8.
-	onTurnGone    = "an on over one turn was removed in 0.6.8: register an on over the turn's session instead, {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"},\"report\":\"every\"}, which delivers the reply of each of its turns that ends from now on (leave report out to hear each attention status the session sets, and a quiet-unanswered notice when a turn ends with no status)"
+	onTurnGone    = "an on over one turn was removed in 0.6.8: register an on over the turn's session instead, {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"},\"report\":\"every\"}, which delivers the reply of each of its turns that ends from now on (leave report out to hear once, when the session's work is done)"
 	deliveryGone  = "delivery was removed in 0.6.8: first register an on over the session (POST /api/v0/ons {\"event\":\"turn.completed\",\"filter\":{\"session\":\"<session>\"}}), then start the turn without delivery"
 	onOtherReport = "an on over this session already delivers to that session with another report (GET /api/v0/ons); remove it first"
 	onCircle      = "this on would deliver in a circle: replies to the session it delivers to already reach the session it watches, through other ons (GET /api/v0/ons); remove one of them first"
@@ -199,12 +199,8 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 // on, and does not make again one the opener removed.
 //
 // report is the opener's choice of when it hears (SessionRequest.Report):
-// done, the default, each explicit attention status (answered, input-required,
-// failed, rejected, stopped) once per status event with the reply of the
-// session's own turn once that turn ends, even while child work is open,
-// waiting-for-approval at once, and a quiet-unanswered notice for a quiet end
-// with no work in flight; every, each ended turn; none, never, so no on is
-// made and the opener reads the record or registers its own.
+// done, the default, once the session's work is done; every, each turn; none,
+// never, so no on is made and the opener reads the record or registers its own.
 //
 // Prior art (_references/): Temporal records a child's parent when the child
 // starts, and its close reports to that parent (service/history,

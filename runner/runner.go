@@ -743,6 +743,7 @@ type attempt struct {
 	// started, or rulesErr why it has none (jobs.AttemptStarted).
 	settings              *settings.RunnerSettings
 	rulesErr              *settings.Error
+	agent                 *jobs.TurnAgent // the turn's saved agent (jobs.AttemptStarted.Agent)
 	cancelOnce, staleOnce sync.Once
 	// notes are the notes of the turn's session control has sent and the
 	// turn has not been given yet; given, those it was given (notes.go).
@@ -1336,6 +1337,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	at.mu.Lock()
 	at.token, at.standIn, at.signin, at.a.OwnLogin = st.Token, st.StandIn, st.Signin, st.Attempt.OwnLogin
 	at.settings = st.Settings
+	at.agent = st.Agent
 	if st.AgentNames != nil {
 		r.namesMu.Lock()
 		r.names = st.AgentNames
@@ -1570,18 +1572,25 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Sandbox = wallLevel(at) == queue.WallSandbox
 		// Its commands keep their caches in the workspace's own state, which
 		// Close removes, never in the person's cache folders.
+		// And its temp files in a folder of its own there, which Close
+		// removes too: the shared /tmp is not writable in the wall.
 		if at.space != nil {
 			req.Cache = isolation.CacheDir(at.space)
+			req.Temp = isolation.TempDir(at.space)
 		}
 	}
-	// The agent's token for the API is control's: a runner of a server's
-	// always, and in up too. Its model calls carry the stand-in, not the token.
-	if (r.cfg.Forward || r.cfg.NoSecrets) && at.token != "" {
+	// The agent's token for the API is control's, always: the engine makes
+	// none of its own (0.6.15). Its model calls carry the stand-in, not the
+	// token.
+	if at.token != "" {
 		req.Token, req.APIURL = at.token, r.cfg.Queue
 		// The rules control took for the turn with its token: the turn's
 		// commands and tools here are decided by the same rules as its calls
 		// to control's API.
 		req.Settings, req.RulesError = at.settings, at.rulesErr
+	}
+	if at.agent != nil {
+		req.AgentName, req.AgentDescription = at.agent.Name, at.agent.Description
 	}
 	// The turn's start is in control's record before its child starts: the
 	// child may ask control at once for what control decides by that start (a
@@ -1660,6 +1669,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo}
 	case l.Chain != nil && l.Chain.By != "":
 		req.Origin = &event.Origin{Kind: event.OriginAsked, Session: l.Chain.BySession, Turn: l.Chain.By}
+		req.AskedApart = sp.Asked
 	}
 	return req
 }
@@ -1757,6 +1767,21 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 		case !w.CopyClosed:
 			r.logGone(w.Space, at.job.ID)
 			return &queue.Result{Refused: copyGone, Status: http.StatusGone}
+		}
+	}
+	// A fork once made never needs its source again (2026-12-09). When its own
+	// copy was made and later removed (a put-away or a close, CopyClosed), its
+	// next turn makes it again from the source's checkpoint while the source's
+	// copy on this runner still holds it. When that copy is gone, or holds the
+	// checkpoint no more (a discard pruned it, or the copy was made again
+	// under its id), it makes a fresh copy of its folders, as any copy
+	// workspace's next turn does after a close: the source went only once its
+	// work was applied or discarded, or by the person. A source whose record
+	// or checkpoints cannot be read is not taken as gone, and its fork's turn
+	// is refused below as before. A fork never made still needs its source.
+	if sp.Fork != nil {
+		if w := at.job.Workspace; w != nil && w.CopyClosed && !r.sourceHolds(*sp.Fork) {
+			sp.Fork = nil
 		}
 	}
 	switch {
@@ -1880,6 +1905,34 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 // worktreeRetired: a first job asked for a worktree of a repo at a commit, a
 // method retired in 0.6.12.
 const worktreeRetired = "AgentBus no longer makes a git worktree of a repo at a commit; start the session on a folder"
+
+// sourceHolds says whether the copy a fork is made from is on this runner
+// and holds the fork's checkpoint. Only a copy known gone, or known to hold
+// no such checkpoint, answers false: one that cannot be read answers true,
+// so the fork's turn is refused as it was rather than made from the folder.
+func (r *Runner) sourceHolds(f queue.Fork) bool {
+	src, err := r.loadSpace(queue.Workspace{Space: string(f.Workspace)})
+	if errors.Is(err, isolation.ErrNoSpace) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	b, ok := isolation.Get(src.Backend)
+	if !ok {
+		return true
+	}
+	list, err := b.Checkpoints(src)
+	if err != nil {
+		return true
+	}
+	for _, c := range list {
+		if c.Name == f.Checkpoint {
+			return true
+		}
+	}
+	return false
+}
 
 // forkNoSource: a workspace made from another's copy found no copy of the
 // source on this runner: it was closed or put away before the first turn ran.
@@ -2430,9 +2483,9 @@ wait:
 		go r.beat(ctx, false)
 	}
 	end := turn.Ended()
-	res := queue.Result{Session: turn.Session, ExitCode: &end.ExitCode, Stopped: end.Stopped, Unsettled: end.Unsettled, State: "failed"}
+	res := queue.Result{Session: turn.Session, ExitCode: &end.ExitCode, Stopped: end.Stopped, Unsettled: end.Unsettled, State: store.TurnFailed}
 	if end.ExitCode == 0 {
-		res.State = "finished"
+		res.State = store.TurnCompleted
 	}
 	if list, err := r.cfg.Store.Turns(store.TurnQuery{Session: turn.Session, Turn: turn.ID, Limit: 1}); err == nil && len(list.Turns) > 0 {
 		t := list.Turns[0]
@@ -2461,7 +2514,10 @@ wait:
 		f.Status, f.Reason = queue.Failed, queue.ReasonTimeout
 	case cancelled:
 		f.Status = queue.Cancelled
-	case res.State == "finished":
+	case res.State == store.TurnCompleted:
+		// The record's word for a turn that ended well (A2A's): the store
+		// read above sets it. Checked against "finished" until 2026-12-08,
+		// which the store no longer says, so every turn ended failed.
 		f.Status = queue.Finished
 	case noModel:
 		// A command line that exited non-zero, as a command's end said.

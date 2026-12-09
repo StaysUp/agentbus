@@ -31,7 +31,7 @@ var keptFields = map[string][]string{
 	"ids": {"ID", "Session", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
 		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo",
 		"Sessions", "JobSession", "FolderRef", "Workspace", "Machine", "AgentID", "Changeset", "Checkpoint",
-		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom",
+		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom", "ReviewsTurn", "ReviewsWorkspace",
 		"RequestHash", "RulesVersion", "Command.ID", "Plan.Account", "Plan.Runner",
 		"Snapshot.Turns.Turn", "Snapshot.Turns.Changeset", "Snapshot.Turns.Checkpoint", "Snapshot.AppliedTurn",
 		"Snapshot.AppliedTo", "Snapshot.Update.From", "Snapshot.Update.To", "Snapshot.Update.HeadTurn",
@@ -44,17 +44,16 @@ var keptFields = map[string][]string{
 		"Discarded.By.Session", "Discarded.By.Turn", "Failed.By.Session", "Failed.By.Turn",
 		"Updated.From", "Updated.To", "Updated.FoldedTurns", "Updated.HeadTurn", "Updated.TheirsCheckpoint",
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
-		"Previewed.Turn", "Previewed.Turns", "Origin.Session", "Origin.Turn", "Wall.Settings",
-		"By.Session", "By.Turn"},
+		"Previewed.Turn", "Previewed.Turns", "Origin.Session", "Origin.Turn", "Wall.Settings"},
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
 	// setting, a policy entry, a call (method and path, never its query), a
 	// host, and the adapter's unknown shapes (names only, adapter.clean).
 	"names": {"Vendor", "Client", "Model", "ToolsOffered", "ToolName", "Rule", "Rules", "Server", "Tools",
 		"ToolsHidden.Name", "History.Model", "Call", "Host", "Setting", "Keys", "File", "Harness", "Folder",
-		"KeyEnv", "Folders.Name", "Folders.Folder", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
+		"KeyEnv", "Folders.Name", "Folders.Folder", "Refused.Path", "Refused.Process", "Refused.Operation", "Changes.Files.Path", "Applied.Files", "Applied.Conflicts.Path",
 		"Applied.Against.Left.Path", "Snapshot.Left.Path", "Updated.Conflicts", "Updated.Unresolved",
 		"Updated.Left.Path", "Updated.Unmergeable", "Previewed.Files.Path", "Previewed.Conflicts.Path",
-		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Updated.By.Agent", "By.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
+		"Origin.Agent", "Applied.By.Agent", "Discarded.By.Agent", "Failed.By.Agent", "Updated.By.Agent", "Unexpected.Where", "Unexpected.Value", "Unexpected.Field",
 		"Plan.Subscription", "Plan.Connection", "Plan.Window",
 		// Made by the vendor (a tool call's id) or the caller (an idempotency
 		// key): matched, though they look like ids.
@@ -65,7 +64,7 @@ var keptFields = map[string][]string{
 		"Added.Kind", "Access", "Mode", "State", "Continuity", "Unkept", "CommandLimit", "Wall.Level", "Wall.Engine",
 		"Changes.Files.Change", "Applied.Result", "Applied.By.Kind", "PutAway.Kept", "Discarded.By.Kind",
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
-		"Origin.Kind", "Origin.TurnKind", "SessionStatus", "By.Kind",
+		"Origin.Kind", "Origin.TurnKind",
 		// Permission bits AgentBus writes as four octal digits.
 		"Previewed.Files.OldMode", "Previewed.Files.NewMode"},
 	// A vendor's own words, copied from its reply or the fixed list of its

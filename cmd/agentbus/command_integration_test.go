@@ -150,7 +150,7 @@ func commandOf(t *testing.T, out string) string {
 	var res struct {
 		Command, State string
 	}
-	if json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "queued" {
+	if json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "submitted" {
 		t.Fatalf("run_command's result: %s", rpc.Result.Content[0].Text)
 	}
 	return res.Command
@@ -288,7 +288,7 @@ func TestRunCommandStopped(t *testing.T) {
 		t.Fatalf("a second stop of an ended command: %d, want 409", code)
 	}
 	d := deliveredOf(t, e.server, j)
-	if !strings.Contains(d.Spec.Prompt, "State: stopped") || !strings.Contains(d.Spec.Prompt, "started") {
+	if !strings.Contains(d.Spec.Prompt, "State: canceled") || !strings.Contains(d.Spec.Prompt, "started") {
 		t.Fatalf("the delivered prompt:\n%s", d.Spec.Prompt)
 	}
 }
@@ -479,7 +479,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	}
 	mode = "copy"
 	for _, agent := range []string{"codex", "claude"} {
-		if got := try(agent, true); strings.Contains(got, `"isError":true`) || !strings.Contains(got, `\"state\":\"queued\"`) {
+		if got := try(agent, true); strings.Contains(got, `"isError":true`) || !strings.Contains(got, `\"state\":\"submitted\"`) {
 			t.Errorf("%s in a copy, run_command: %s, want its shell turn queued", agent, got)
 		}
 	}

@@ -33,11 +33,11 @@ func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"wait for a runner"}`)))
 	var st Started
-	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" || st.Turn == "" || st.Session == "" || st.BaseURL != "" {
+	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" || st.Session == "" || st.BaseURL != "" {
 		t.Fatalf("POST /turns: %d %s", resp.StatusCode, raw)
 	}
 	var one OneTurn
-	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "queued" || one.Turn.Session != st.Session ||
+	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "submitted" || one.Turn.Session != st.Session ||
 		one.Turn.Prompt != "wait for a runner" || one.Turn.Kind != "turn" || one.Turn.Asked == nil || one.Turn.Number != 0 || !one.Turn.Started.IsZero() {
 		t.Fatalf("GET the queued turn: %d %+v", code, one.Turn)
 	}
@@ -61,12 +61,12 @@ func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &stopping) != nil || stopping.Turn != st.Turn || stopping.Session != st.Session {
 		t.Fatalf("stop the queued turn: %d %s", resp.StatusCode, raw)
 	}
-	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "stopped" || !one.Turn.Stopped || one.Turn.Ended == nil {
+	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "canceled" || !one.Turn.Stopped || one.Turn.Ended == nil {
 		t.Fatalf("the stopped queued turn: %d %+v", code, one.Turn)
 	}
 	// Once ended it is still listed, as stopped, and a second stop is 409.
 	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &list); code != 200 || len(list.Turns) != 1 ||
-		list.Turns[0].ID != st.Turn || list.Turns[0].State != "stopped" {
+		list.Turns[0].ID != st.Turn || list.Turns[0].State != "canceled" {
 		t.Fatalf("GET /turns after the stop: %d %+v", code, list.Turns)
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", nil)); resp.StatusCode != 409 {
@@ -82,7 +82,7 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"stop me"}`)))
 	var st Started
-	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" {
+	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" {
 		t.Fatalf("POST /turns: %d %s", resp.StatusCode, raw)
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", nil)); resp.StatusCode != 202 {
@@ -110,7 +110,7 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 	var list TurnList
 	for _, path := range []string{"/api/v0/turns", "/api/v0/turns?session=" + st.Session} {
 		if code := getJSON(t, e, path, &list); code != 200 || len(list.Turns) != 3 || list.Turns[0].ID != "t_new" ||
-			list.Turns[1].ID != st.Turn || list.Turns[1].State != "stopped" || list.Turns[2].ID != "t_old" {
+			list.Turns[1].ID != st.Turn || list.Turns[1].State != "canceled" || list.Turns[2].ID != "t_old" {
 			t.Fatalf("GET %s: %d %v", path, code, ids(list))
 		}
 	}
@@ -130,7 +130,7 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 		}
 		path = "/api/v0/turns?limit=1&session=" + st.Session + "&before=" + strconv.FormatInt(*list.NextBefore, 10)
 	}
-	if want := []string{"t_new:running", st.Turn + ":stopped", "t_old:running"}; strings.Join(seen, " ") != strings.Join(want, " ") {
+	if want := []string{"t_new:working", st.Turn + ":canceled", "t_old:working"}; strings.Join(seen, " ") != strings.Join(want, " ") {
 		t.Errorf("pages: %v, want %v", seen, want)
 	}
 }
@@ -307,16 +307,50 @@ func TestTurnRunsUntilItsJobEnds(t *testing.T) {
 		jobEnded *time.Time
 		want     string
 	}{
-		{store.TurnFinished, nil, queue.TurnRunning},
-		{store.TurnFailed, nil, queue.TurnRunning},
-		{store.TurnStopped, nil, queue.TurnStopped},
-		{store.TurnFinished, &ended, store.TurnFinished},
-		{store.TurnStopped, &ended, store.TurnStopped},
+		{store.TurnCompleted, nil, queue.TurnWorking},
+		{store.TurnFailed, nil, queue.TurnWorking},
+		{store.TurnCanceled, nil, queue.TurnCanceled},
+		{store.TurnCompleted, &ended, store.TurnCompleted},
+		{store.TurnCanceled, &ended, store.TurnCanceled},
 	} {
 		j := queue.Job{Kind: queue.KindTurn, Created: now, Ended: c.jobEnded}
-		v := a.view(store.Turn{ID: "t_1", State: c.record, Ended: &ended}, &j)
-		if v.State != c.want || (v.State == queue.TurnRunning) != (v.Ended == nil) {
+		v := a.view(store.Turn{ID: "t_1", State: c.record, Ended: &ended}, &j, nil)
+		if v.State != c.want || (v.State == queue.TurnWorking) != (v.Ended == nil) {
 			t.Errorf("record %s, job ended %v: state %s, ended %v; want %s", c.record, c.jobEnded != nil, v.State, v.Ended, c.want)
+		}
+	}
+}
+
+// A turn's state adds what the queue and the held calls know (0.6.14): a
+// call held for a person reads waiting-for-approval while the turn works,
+// and an ended turn reads how it ended. Every state is AgentBus's own.
+func TestTurnStateHeldCalls(t *testing.T) {
+	a := &API{}
+	ended := time.Now()
+	held := map[string]bool{"t_1": true}
+	for _, c := range []struct {
+		name     string
+		jobState string
+		ended    bool
+		held     map[string]bool
+		want     string
+	}{
+		{"working", queue.Running, false, nil, queue.TurnWorking},
+		{"held", queue.Running, false, held, queue.TurnWaitingForApproval},
+		{"held, ended", queue.Finished, true, held, queue.TurnCompleted},
+		{"failed", queue.Failed, true, nil, queue.TurnFailed},
+		{"canceled", queue.Cancelled, true, nil, queue.TurnCanceled},
+	} {
+		j := queue.Job{Kind: queue.KindTurn, Turn: "t_1", State: c.jobState}
+		if c.ended {
+			j.Ended = &ended
+		}
+		rec := store.Turn{ID: "t_1", State: store.TurnWorking}
+		if got := a.view(rec, &j, c.held).State; got != c.want {
+			t.Errorf("%s: the turn reads %s, want %s", c.name, got, c.want)
+		}
+		if got := jobState(j, c.held); got != c.want {
+			t.Errorf("%s: its session reads %s, want %s", c.name, got, c.want)
 		}
 	}
 }

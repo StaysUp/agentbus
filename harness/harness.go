@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -123,6 +124,26 @@ type Info struct {
 	// settings, memory, plugins and transcripts there only, whatever the
 	// runner's own environment says.
 	ConfigEnv, ConfigDir string
+	// State are the paths the harness writes as it runs: its state, never
+	// its config, and never a folder whose files run later outside a wall
+	// (hooks, plugins, a program it puts on PATH). Each is in a folder of
+	// the person's that a variable may move (StateDir), as the harness
+	// reads it. A Copy or Sandbox turn's wall lets every turn write each
+	// harness's State, whatever its agent (a Claude turn may run codex
+	// exec), and nothing else of the person's (wall.Spec.State). A last
+	// part may hold "*" (Codex's state_*.sqlite*); on Linux that part
+	// matches only names there when the turn starts. Measured per version
+	// in the harness's file, with every other home write refused.
+	State []StateDir
+	// WallHome says the harness runs with HOME at the session's own home in
+	// a wall, on any access: on the person's real home it rewrites what
+	// runs later outside the wall (agy's bin/agentapi), so no state list
+	// could let it work. HomeLinks are files of the person's home, relative
+	// to it, linked into that home on a turn on the tool's own login, so the
+	// tool reads its login through the link; the wall refuses a write
+	// through it, and the person's file stays the one copy.
+	WallHome  bool
+	HomeLinks []string
 	// ToolServer says the harness takes the tool server for one run
 	// (Turn.Tools), its key read from ToolsKeyEnv as every agent's CLI reads
 	// it. False: its turns cannot reach AgentBus, since an agent reaches it
@@ -653,6 +674,85 @@ func Get(name string) (Harness, bool) {
 
 // All is every harness turns can start, in the order they are listed.
 func All() []Harness { return registry }
+
+// StateDir is one folder a harness keeps state in, and the paths in it it
+// writes. Env is the variable the harness reads the folder from (CODEX_HOME,
+// XDG_DATA_HOME), or "" when none moves it; Default is the folder, relative
+// to HOME, when Env is unset, empty or not an absolute path. Every
+// variable a harness reads for the folder is named, so a person who sets
+// one keeps their state writable (found in review 2026-12-07:
+// t_be441d7bc08a9c3d, CODEX_HOME; t_45380dd238dd5747, XDG_DATA_HOME).
+//
+// Session says the folder holds only the harness's state, never its login
+// or config, so a walled turn of the harness keeps it in a folder of the
+// session's own: Env is set to that folder (SessionStateEnv), the wall lets
+// the turn write it whole, and nothing of the person's is written for it.
+// His rule (2026-12-07): a tool's state goes to a folder per session,
+// through the variable the tool itself reads; its login and config stay
+// where they are. A Session folder needs an Env, and is not in State.
+type StateDir struct {
+	Env, Default string
+	Paths        []string
+	Session      bool
+}
+
+// SessionStateEnv points each of info's Session state folders at a folder
+// of dir, the session's own state folder: Env set to dir joined with
+// Default, so the layout below it is the one the harness keeps under HOME.
+// It is set on the turn's environment, which every command the agent runs
+// inherits too.
+func SessionStateEnv(info Info, dir string) []string {
+	var env []string
+	for _, d := range info.State {
+		if d.Session && d.Env != "" {
+			env = append(env, d.Env+"="+filepath.Join(dir, d.Default))
+		}
+	}
+	return env
+}
+
+// StatePath is one path a walled turn may write outside its own folders:
+// Rel, below Root. Root is an anchor the person chose, HOME or a variable's
+// value, never a folder below one, so a link anywhere in Rel, the default
+// folder included, is checked (wall.Rooted).
+type StatePath struct{ Root, Rel string }
+
+// State is every harness's State, each once, in the order listed: what a
+// walled turn may write of the person's. env is the runner's environment:
+// each folder is its Env's value there, as Root, else Default below env's
+// HOME, with HOME as Root. A folder env does not name is left out.
+func State(env []string) []StatePath {
+	var out []StatePath
+	seen := map[StatePath]bool{}
+	home := envValue(env, "HOME")
+	for _, h := range registry {
+		for _, d := range h.Info().State {
+			if d.Session {
+				continue
+			}
+			root, below := "", ""
+			if d.Env != "" {
+				if v := envValue(env, d.Env); filepath.IsAbs(v) {
+					root = v
+				}
+			}
+			if root == "" && home != "" {
+				root, below = home, d.Default
+			}
+			if root == "" {
+				continue
+			}
+			for _, rel := range d.Paths {
+				p := StatePath{Root: root, Rel: filepath.Join(below, rel)}
+				if !seen[p] {
+					seen[p] = true
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	return out
+}
 
 // Names is the name of each harness of All.
 func Names() []string {

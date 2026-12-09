@@ -8,14 +8,16 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/settings"
 )
 
 // A turn's token carries the identity it acts with (0.6.14 step 6): the
-// saved agent its turn runs as, read from control's job, and for whom, the
-// record's owner, which the door sets (run.ForTurn). A turn named by harness
-// alone carries no agent.
+// saved agent its turn runs as, and for whom, the owner, both read from
+// control's job (jobs.TurnGrant, 0.6.15). A turn named by harness alone
+// carries no agent.
 func TestTurnTokenCarriesTheAgent(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	const owner ids.OwnerID = "own_0123456789abcdef"
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,11 +48,12 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		g, live := s.TurnGrant(s.mint(rn.ID, a.ID, a.Number))
-		if !live || g.Agent != c.agent {
-			t.Fatalf("%s: live %v, agent %q, want %q", c.name, live, g.Agent, c.agent)
+		if !live || g.Agent != c.agent || g.Owner != owner || g.Actions != run.TurnActions || g.Reach != nil {
+			t.Fatalf("%s: live %v, agent %q, want %q, owner %q, actions %v", c.name, live, g.Agent, c.agent, g.Owner, g.Actions)
 		}
-		if f := run.ForTurn(g, "own_0123456789abcdef"); f.Agent != c.agent || f.Owner != "own_0123456789abcdef" {
-			t.Fatalf("%s: at the door: agent %q, owner %q", c.name, f.Agent, f.Owner)
+		// The job is in the folder as it is: a Direct turn.
+		if g.Mode != settings.ModeDirect {
+			t.Fatalf("%s: mode %q, want direct", c.name, g.Mode)
 		}
 		if _, err := q.End(rn.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished}); err != nil {
 			t.Fatal(err)

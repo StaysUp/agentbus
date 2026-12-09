@@ -16,7 +16,7 @@ import (
 // A runner's turn reaches the control plane's record once, without the
 // runner's path, and only for the runner's own current attempt.
 func TestRecordRoute(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestRecordRoute(t *testing.T) {
 }
 
 func TestRunnerIdentityBeforeStart(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestRunnerIdentityBeforeStart(t *testing.T) {
 // impossible; a legacy raw id is bound rather than rejected, so an old runner's
 // batch still stores (the P2 fix). Each case maps to an earlier finding.
 func TestRunnerApprovalDecisionOwnership(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestRunnerApprovalDecisionOwnership(t *testing.T) {
 // running keeps its hold.
 func TestCloseLost(t *testing.T) {
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now })
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,6 +313,14 @@ func TestCloseLost(t *testing.T) {
 	}
 	if n, _ := CloseLost(q, st, now); n != 0 {
 		t.Fatalf("closed again: %d", n)
+	}
+}
+
+// A runner records the writes a turn's wall refused, in the batch that
+// carries the turn's run.ended.
+func TestRunnerKindsHasWallRefused(t *testing.T) {
+	if !RunnerKinds[event.WallRefused] {
+		t.Fatal("wall.refused is not an event a runner may send")
 	}
 }
 

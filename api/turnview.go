@@ -3,8 +3,8 @@ package api
 // A turn as the API answers it. The record (package store) holds what a turn
 // did once it started; the queue holds the turn from the moment it is asked
 // for. GET /api/v0/turns and /turns/{id} join
-// the two, so one turn id answers in every state: queued, running, finished,
-// failed or stopped.
+// the two, so one turn id answers in every state: submitted, working,
+// waiting-for-approval, completed, failed or canceled. AgentBus sets each.
 
 import (
 	"errors"
@@ -62,10 +62,12 @@ func turnSession(j queue.Job) string {
 }
 
 // view is t with what its job adds. j is nil for a turn no job of this
-// service ran.
-func (a *API) view(t store.Turn, j *queue.Job) Turn {
+// service ran. held is the turns with a call held for a person now
+// (store.HeldTurns), read once for a page.
+func (a *API) view(t store.Turn, j *queue.Job, held map[string]bool) Turn {
 	v := Turn{Turn: t, Kind: queue.KindTurn}
 	if j == nil {
+		v.State = withHeld(v.State, v.ID, held)
 		return v
 	}
 	v.Kind = j.Kind
@@ -77,15 +79,15 @@ func (a *API) view(t store.Turn, j *queue.Job) Turn {
 	// turn reads running, so a client that waits for an end can apply or
 	// review at once. A stopped turn reads stopped once its tree has ended,
 	// as the stop says.
-	if j.Ended == nil && v.State != queue.TurnQueued && v.State != queue.TurnStopped {
-		v.State, v.Ended = queue.TurnRunning, nil
+	if j.Ended == nil && v.State != queue.TurnSubmitted && v.State != queue.TurnCanceled {
+		v.State, v.Ended = queue.TurnWorking, nil
 	}
 	// Once its job has ended, how the turn ended is the job's: control
 	// decides it once, as the job ends (runner/lease.go), and the record's
 	// run.ended says only how the agent ended. A turn whose agent finished
 	// but whose changes control never got ended failed, and reads so.
 	if j.Ended != nil && j.Kind == queue.KindTurn {
-		if s := queue.TurnState(j.State); s != v.State && (s == queue.TurnFinished || s == queue.TurnFailed || s == queue.TurnStopped) {
+		if s := queue.TurnState(j.State); s != v.State && (s == queue.TurnCompleted || s == queue.TurnFailed || s == queue.TurnCanceled) {
 			v.State = s
 			if v.Ended == nil {
 				v.Ended = j.Ended
@@ -96,12 +98,38 @@ func (a *API) view(t store.Turn, j *queue.Job) Turn {
 			}
 		}
 	}
+	if j.Ended == nil {
+		v.State = withHeld(v.State, v.ID, held)
+	}
 	return v
+}
+
+// withHeld is state as a turn with a call held for a person shows it:
+// waiting-for-approval while it works (A2A's auth-required). AgentBus sets
+// it, from the record's held calls (store.HeldTurns), so it holds exactly
+// as long as the call is held. Any other state is as it is.
+func withHeld(state, turn string, held map[string]bool) string {
+	if held[turn] && state == queue.TurnWorking {
+		return queue.TurnWaitingForApproval
+	}
+	return state
+}
+
+// jobState is the state of turn job j now, as its view shows it: the
+// queue's, or waiting-for-approval while a call of it is held and it has
+// not ended. A session's state is its latest
+// turn's, read so.
+func jobState(j queue.Job, held map[string]bool) string {
+	s := queue.TurnState(j.State)
+	if j.Ended == nil {
+		s = withHeld(s, j.Turn, held)
+	}
+	return s
 }
 
 // waiting is the turn of a job whose turn has not started: queued, or ended
 // before it started, with why.
-func (a *API) waiting(j queue.Job) Turn {
+func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
 	sp := j.Spec
 	// No started: it has not started. asked says when it was asked for.
 	t := store.Turn{ID: j.Turn, Session: turnSession(j), Harness: sp.Harness, AgentID: sp.AgentID, Model: sp.Model,
@@ -121,11 +149,11 @@ func (a *API) waiting(j queue.Job) Turn {
 		t.Ended = j.Ended
 		res, _ := queue.ReadResult(j.Result)
 		t.Error = firstNonEmpty(res.Refused, res.Error)
-		if t.State == queue.TurnStopped {
+		if t.State == queue.TurnCanceled {
 			t.Stopped = true
 		}
 	}
-	v := a.view(t, &j)
+	v := a.view(t, &j, held)
 	if j.State == queue.Queued && j.Kind == queue.KindTurn {
 		v.Ahead, _ = a.turnsAhead(j.ID)
 	}
@@ -169,6 +197,12 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := TurnList{Store: list.Store, Seq: list.Seq, Turns: []Turn{}, NextBefore: list.NextBefore}
+	// The held calls, read once for the page: a turn's waiting-for-approval.
+	held, err := a.cfg.Store.HeldTurns()
+	if err != nil {
+		a.internal(w)
+		return
+	}
 	if a.cfg.Queue != nil && tq.Before == 0 {
 		waiting, err := a.cfg.Queue.Waiting(queue.DefaultTeam)
 		if err != nil {
@@ -177,7 +211,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		}
 		for _, j := range waiting {
 			if !started(j) && (tq.Session == "" || turnSession(j) == tq.Session) {
-				out.Turns = append(out.Turns, a.waiting(j))
+				out.Turns = append(out.Turns, a.waiting(j, held))
 			}
 		}
 	}
@@ -201,17 +235,17 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		// A turn that ended before it started goes where it was asked for,
 		// among the turns that started.
 		for len(never) > 0 && never[0].Created.After(t.Started) {
-			out.Turns = append(out.Turns, a.waiting(never[0]))
+			out.Turns = append(out.Turns, a.waiting(never[0], held))
 			never = never[1:]
 		}
 		var jp *queue.Job
 		if j, ok := jobs[t.ID]; ok && turnSession(j) == t.Session {
 			jp = &j
 		}
-		out.Turns = append(out.Turns, a.view(t, jp))
+		out.Turns = append(out.Turns, a.view(t, jp, held))
 	}
 	for _, j := range never {
-		out.Turns = append(out.Turns, a.waiting(j))
+		out.Turns = append(out.Turns, a.waiting(j, held))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -270,14 +304,19 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 	if !ok {
 		return Turn{}, false, nil
 	}
+	held, err := a.cfg.Store.HeldTurns()
+	if err != nil {
+		a.internal(w)
+		return Turn{}, false, err
+	}
 	if rec == nil {
-		v := a.waiting(*j)
+		v := a.waiting(*j, held)
 		// A queued turn has no record yet: its whole prompt is the one it was
 		// asked with, from the job's spec.
 		v.Prompt = j.Spec.Prompt
 		return v, true, nil
 	}
-	v := a.view(*rec, j)
+	v := a.view(*rec, j, held)
 	// The single turn carries the whole prompt and reply, read from the
 	// record now; the list carries neither.
 	prompt, reply, found, err := a.cfg.Store.TurnText(v.Session, v.ID)
@@ -461,11 +500,11 @@ func (a *API) getSession(w http.ResponseWriter, _ *http.Request, id string) {
 	// is annotated from the queue.
 	out.Session = a.withClosed(rec, closed)
 	out.Session.Copy = cp
-	statuses, err := a.statuses([]store.Session{rec})
+	states, err := a.sessionStates([]store.Session{rec})
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	withStatus(&out.Session, statuses)
+	out.Session.State = states[id]
 	writeJSON(w, http.StatusOK, out)
 }

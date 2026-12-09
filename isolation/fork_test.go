@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -251,4 +252,44 @@ func TestForkOfASnapshotCopyIsFrozenAtTheCall(t *testing.T) {
 		t.Fatal("a copy built from a snapshot keeps a private git")
 	}
 	forkFrozenAtTheCall(t, src)
+}
+
+// A fork's top .git is a repo of its own, as a copy of a folder gets: what the
+// source's turns left in theirs (a remote with a token, a hook, a stash, a
+// reflog) is not carried, whatever the clone took (review 2026-12-09).
+func TestForkLeavesOutTheSourcesGitState(t *testing.T) {
+	folder := t.TempDir()
+	fixture(t, folder, map[string]string{"a.txt": "a0"})
+	gitInit(t, folder)
+	b, src := open(t, Copy, folder)
+	// The source's turns: a remote naming a token, a hook, a stashed secret.
+	gitDo(t, src.Dir, "remote", "add", "leak", "https://user:sekret-token@example.invalid/r.git")
+	fixture(t, src.Dir, map[string]string{".git/hooks/post-checkout": "#!/bin/sh\nexit 0\n", "a.txt": "stashed-secret"})
+	gitDo(t, src.Dir, "-c", "user.name=t", "-c", "user.email=t@t", "stash")
+	fixture(t, src.Dir, map[string]string{"a.txt": "a1"})
+	if _, err := b.Checkpoint(src, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := b.Open(Request{ID: "job_2", Workdir: src.Workdir, From: src, FromCheckpoint: "t1"})
+	if err != nil {
+		t.Fatalf("fork: %v", err)
+	}
+	t.Cleanup(func() { b.Close(fork) })
+	if got := read(t, filepath.Join(fork.Dir, "a.txt")); got != "a1" {
+		t.Fatalf("fork a.txt = %q", got)
+	}
+	noPathOut(t, fork.Dir, src.Dir, folder, "sekret-token")
+	if out := copyGit(t, fork.Dir, "stash", "list"); strings.TrimSpace(out) != "" {
+		t.Errorf("the fork holds the source's stash: %q", out)
+	}
+	// The new repo writes its own first reflog entries; none of the source's
+	// history (its stash, the commit before it) is there.
+	filepath.WalkDir(filepath.Join(fork.Dir, ".git", "logs"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if b, _ := os.ReadFile(p); strings.Contains(string(b), "WIP") || strings.Contains(p, "stash") {
+				t.Errorf("the fork holds the source's reflog %s: %s", p, b)
+			}
+		}
+		return nil
+	})
 }

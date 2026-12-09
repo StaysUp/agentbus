@@ -23,7 +23,7 @@ import (
 // only, each checked against its hash.
 func TestBlobPacks(t *testing.T) {
 	ctx := context.Background()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

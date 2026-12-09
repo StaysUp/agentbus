@@ -108,8 +108,8 @@ func TestListRunners(t *testing.T) {
 
 	r2 := e.req(t, "GET", "/api/v0/runners", nil)
 	r2.Header.Set("Authorization", "Bearer "+turnsTok)
-	if resp, raw := do(t, r2); resp.StatusCode != http.StatusForbidden {
-		t.Errorf("with the turns token: %d %s, want 403", resp.StatusCode, raw)
+	if resp, raw := do(t, r2); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("with the turns token: %d %s, want 401", resp.StatusCode, raw)
 	}
 	r3 := e.req(t, "GET", "/api/v0/runners", nil)
 	r3.Header.Set("Authorization", "Bearer "+run.Token)
@@ -167,7 +167,7 @@ func TestPendingMachines(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 	approve := "/api/v0/runners/pending/" + a.Login + "/approve"
-	if code, raw := post(approve, `{"code":"`+a.Code+`"}`, turnsTok); code != http.StatusForbidden {
+	if code, raw := post(approve, `{"code":"`+a.Code+`"}`, turnsTok); code != http.StatusUnauthorized {
 		t.Fatalf("turns token approves: %d %s", code, raw)
 	}
 	if code, raw := post(approve, `{"code":"`+a.Code+`"}`, a.Token); code != http.StatusUnauthorized {
@@ -191,7 +191,7 @@ func TestPendingMachines(t *testing.T) {
 		t.Fatalf("approved twice: %d", code)
 	}
 	refuse := "/api/v0/runners/pending/" + b.Login + "/refuse"
-	if code, _ := post(refuse, "", turnsTok); code != http.StatusForbidden {
+	if code, _ := post(refuse, "", turnsTok); code != http.StatusUnauthorized {
 		t.Fatalf("turns token refuses: %d", code)
 	}
 	if code, _ := post(refuse, "", ""); code != http.StatusNoContent {
@@ -204,7 +204,7 @@ func TestPendingMachines(t *testing.T) {
 
 	// Remove: main token only, and an online runner is refused.
 	remove := "/api/v0/runners/" + rn.ID + "/remove"
-	if code, _ := post(remove, "", turnsTok); code != http.StatusForbidden {
+	if code, _ := post(remove, "", turnsTok); code != http.StatusUnauthorized {
 		t.Fatalf("turns token removes: %d", code)
 	}
 	if code, raw := post(remove, "", ""); code != http.StatusConflict || !strings.Contains(raw, "online") {
@@ -266,8 +266,8 @@ func TestSetTurnsAtOnce(t *testing.T) {
 			t.Errorf("%s: %d %s, want 400", bad, code, raw)
 		}
 	}
-	if code, raw := put(`{"turns_at_once":4}`, turnsTok); code != http.StatusForbidden {
-		t.Errorf("with the turns token: %d %s, want 403", code, raw)
+	if code, raw := put(`{"turns_at_once":4}`, turnsTok); code != http.StatusUnauthorized {
+		t.Errorf("with the turns token: %d %s, want 401", code, raw)
 	}
 	if code, _ := put(`{"turns_at_once":null}`, ""); code != 200 {
 		t.Fatalf("null: %d", code)

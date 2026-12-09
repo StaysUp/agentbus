@@ -19,7 +19,7 @@ import (
 // one's (Codex t_a95d6b80727ee643 P1: each passed a read of the record made
 // before either wrote, so both turns named the call).
 func TestTwoTurnsAtOnceClaimOneCall(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

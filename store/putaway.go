@@ -29,8 +29,7 @@ func (s *Store) WorkspaceUsedAfter(ws ids.WorkspaceID, after int64) (bool, error
 }
 
 // KindEvent is one event of a kind, as an on over the record reads it: its id,
-// seq, time, the workspace, turn and session it names, and on a
-// session.status_changed its status.
+// seq, time, and the workspace, turn and session it names.
 type KindEvent struct {
 	ID        string
 	Seq       int64
@@ -38,7 +37,6 @@ type KindEvent struct {
 	Workspace string
 	Turn      string
 	Session   string
-	Status    event.SessionStatus
 }
 
 // EventsOfKind reads the events of kind with seq after after, oldest first, at
@@ -58,15 +56,14 @@ func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, 
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		var head struct {
-			ID        string              `json:"id"`
-			Workspace string              `json:"workspace"`
-			Turn      string              `json:"turn"`
-			Status    event.SessionStatus `json:"session_status"`
+			ID        string `json:"id"`
+			Workspace string `json:"workspace"`
+			Turn      string `json:"turn"`
 		}
 		if err := json.Unmarshal([]byte(data), &head); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
-		e.ID, e.Workspace, e.Turn, e.Status, e.Time = head.ID, head.Workspace, head.Turn, head.Status, time.Unix(0, when).UTC()
+		e.ID, e.Workspace, e.Turn, e.Time = head.ID, head.Workspace, head.Turn, time.Unix(0, when).UTC()
 		out = append(out, e)
 	}
 	if err := rows.Err(); err != nil {

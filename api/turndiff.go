@@ -36,7 +36,7 @@ type TurnDiff struct {
 	Agent      string        `json:"agent" doc:"The harness that ran the turn, from its turn.started."`
 	AgentID    ids.AgentID   `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
 	Model      string        `json:"model" doc:"The model the turn's last call asked for. Empty when it made no calls."`
-	State      string        `json:"state" doc:"running, finished, failed or stopped, as GET /api/v0/turns/{id} says."`
+	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: working, waiting-for-approval, completed, failed or canceled."`
 	Started    time.Time     `json:"started"`
 	Ended      *time.Time    `json:"ended,omitempty" doc:"Absent while running."`
 	DurationMS *int64        `json:"duration_ms" doc:"From started to ended. Null while running."`
@@ -153,7 +153,7 @@ type TurnRecord struct {
 	Turn    string `json:"turn"`
 	Session string `json:"session"`
 	Agent   string `json:"agent" doc:"The harness that ran the turn."`
-	State   string `json:"state" doc:"running, finished, failed or stopped."`
+	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: working, waiting-for-approval, completed, failed or canceled."`
 	// The machine half, files first.
 	Files          []FileChange     `json:"files" doc:"The files the turn changed, the changeset without per-file diffs. Empty for a turn with no checkpoint (a direct-mode turn, which records commands only), or while it runs."`
 	FilesTruncated bool             `json:"files_truncated,omitempty" doc:"The file list was cut; the whole list pages at GET /api/v0/turns/{id}/changes."`
@@ -217,10 +217,10 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 					}
 					d.Files = filesSummary(c)
 				}
-				if j.Ended == nil && d.State != queue.TurnStopped && d.State != queue.TurnQueued {
+				if j.Ended == nil && d.State != queue.TurnCanceled && d.State != queue.TurnSubmitted && d.State != queue.TurnWaitingForApproval {
 					// As GET /api/v0/turns/{id}: running until its job has
 					// ended, unless it was stopped or has not started.
-					d.State, d.Ended, d.DurationMS = queue.TurnRunning, nil, nil
+					d.State, d.Ended, d.DurationMS = queue.TurnWorking, nil, nil
 				}
 				if st, err := a.applyState(id); err != nil {
 					a.internal(w)
@@ -285,8 +285,10 @@ func (a *API) turnRecord(w http.ResponseWriter, r *http.Request, id string) {
 		res, _ := queue.ReadResult(j.Result)
 		if j.Session == t.Session || res.Session == t.Session {
 			if j.Ended == nil {
-				if rec.State != queue.TurnStopped && rec.State != queue.TurnQueued {
-					rec.State = queue.TurnRunning
+				switch rec.State {
+				case queue.TurnCanceled, queue.TurnSubmitted, queue.TurnWaitingForApproval:
+				default:
+					rec.State = queue.TurnWorking
 				}
 			} else if c, err := jobs.Changes(a.cfg.Store, j); err != nil {
 				a.internal(w)

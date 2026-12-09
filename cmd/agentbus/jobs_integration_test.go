@@ -197,11 +197,7 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 	}
 	var kinds []string
 	for _, e := range runEvents(t, svc.store, res.Session) {
-		// The session's status is recorded after the queue commits it, in its
-		// own order beside the turn's events, so it may come after run.ended.
-		if e.Kind != "session.status_changed" {
-			kinds = append(kinds, e.Kind)
-		}
+		kinds = append(kinds, e.Kind)
 	}
 	if len(kinds) < 4 || kinds[len(kinds)-1] != "run.ended" {
 		t.Fatalf("record of the job's session: %v", kinds)
@@ -294,7 +290,7 @@ func TestServerAndRunner(t *testing.T) {
 		Session string `json:"session"`
 		State   string `json:"state"`
 	}
-	if err := json.Unmarshal(j.Result, &res); err != nil || j.State != queue.Finished || res.State != "finished" ||
+	if err := json.Unmarshal(j.Result, &res); err != nil || j.State != queue.Finished || res.State != "completed" ||
 		res.Session != j.Session || len(j.Attempts) != 1 || !j.Attempts[0].TurnStarted {
 		t.Fatalf("job %s %s: %s", j.State, j.Reason, j.Result)
 	}
@@ -318,7 +314,7 @@ func TestServerAndRunner(t *testing.T) {
 	// with the turn. Its workspace is the folder by reference.
 	sess2 := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "sandbox": false})
 	code, out, raw := postRun(t, server, tok, map[string]any{"session": sess2, "agent": "claude", "prompt": "again"})
-	if code != 202 || out["turn"] == "" || out["state"] != "running" {
+	if code != 202 || out["turn"] == "" || out["state"] != "working" {
 		t.Fatalf("POST /api/v0/turns on the server: %d %s", code, raw)
 	}
 	// The runner reported its folder by reference and its name, never its path.

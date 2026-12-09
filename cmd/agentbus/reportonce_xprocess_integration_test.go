@@ -24,7 +24,7 @@ func TestXProcAskedWorkReportsOnceWhenDone(t *testing.T) {
 	reviewOut := filepath.Join(t.TempDir(), "review-out")
 	commandOut := filepath.Join(t.TempDir(), "command-out")
 	x := startServer(t, "claude")
-	code, raw := x.post("/api/v0/agents", map[string]any{"name": "Reviewer", "harness": "claude", "access": "subscription"})
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "Reviewer", "harness": "claude", "access": "subscription"})
 	var reviewer struct {
 		ID string `json:"id"`
 	}
@@ -64,7 +64,7 @@ func TestXProcAskedWorkReportsOnceWhenDone(t *testing.T) {
 			return false
 		}
 		for _, tt := range ts {
-			if tt.State == "queued" || tt.State == "running" {
+			if tt.State == "submitted" || tt.State == "working" {
 				return false
 			}
 		}

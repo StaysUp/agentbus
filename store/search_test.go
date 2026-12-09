@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -331,6 +332,72 @@ func TestSearchReplyWithoutItsRequest(t *testing.T) {
 	}
 	if n != 0 {
 		t.Errorf("x-1's model.responded text was searched beside its kept reply")
+	}
+}
+
+// keepSearchReply records distinct items so search cannot skip them as repeats.
+func keepSearchReply(t testing.TB, s *Store, id string, n, size int) {
+	t.Helper()
+	now := time.Now()
+	user := body.Piece{Kind: body.InputItem, Label: "user", JSON: json.RawMessage(`{"role":"user","content":"go"}`)}
+	if err := s.KeepCall(body.Call{Exchange: id, Session: "s1", Vendor: "openai", Time: now,
+		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{user}}}); err != nil {
+		t.Fatal(err)
+	}
+	var items []string
+	for i := range n {
+		items = append(items, fmt.Sprintf(`{"type":"custom_tool_call","name":"exec","call_id":"%s%d","input":"needle %s %d %s"}`, id, i, id, i, strings.Repeat("a", size)))
+	}
+	reply := json.RawMessage("[" + strings.Join(items, ",") + "]")
+	if err := s.KeepReply(body.Reply{Exchange: id, Status: 200, Stop: "completed", Time: now, Message: reply}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []event.Kind{event.ModelRequested, event.ModelResponded} {
+		if _, _, err := s.Append(event.Event{ID: "evt_" + id + string(kind), Time: now, Session: "s1", Turn: "t_1", Exchange: id, Kind: kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSearchAcrossReplies(t *testing.T) {
+	s := newStore(t)
+	keepSearchReply(t, s, "first", 2, 0)
+	keepSearchReply(t, s, "second", 2, 0)
+	q := SearchQuery{Q: "needle", Limit: 3}
+	page := search(t, s, q)
+	if len(page.Hits) != 3 || page.NextBefore == nil {
+		t.Fatalf("first page %+v", page)
+	}
+	q.Before = *page.NextBefore
+	next := search(t, s, q)
+	if len(next.Hits) != 1 || next.NextBefore != nil {
+		t.Fatalf("second page %+v", next)
+	}
+	hits := append(page.Hits, next.Hits...)
+	for i, want := range []string{"second 1", "second 0", "first 1", "first 0"} {
+		if !strings.Contains(hits[i].Snippet, want) {
+			t.Errorf("hit %d = %q, want %q", i, hits[i].Snippet, want)
+		}
+	}
+}
+
+// Keep the total text fixed and search for a miss so every item is read.
+func BenchmarkSearchReplyItems(b *testing.B) {
+	for _, n := range []int{1, 8} {
+		b.Run(fmt.Sprintf("%d", n), func(b *testing.B) {
+			s := open(b, filepath.Join(b.TempDir(), "events.db"))
+			for i := range 100 {
+				keepSearchReply(b, s, fmt.Sprintf("x%d", i), n, (32<<10)/n)
+			}
+			q := SearchQuery{Session: "s1", Q: "absent", Limit: 20, MaxBytes: SearchPageBytes, MaxScan: SearchScanBytes}
+			b.ReportAllocs()
+			for b.Loop() {
+				res, err := s.Search(q)
+				if err != nil || len(res.Hits) != 0 || res.NextBefore != nil {
+					b.Fatalf("search returned %+v, %v", res, err)
+				}
+			}
+		})
 	}
 }
 

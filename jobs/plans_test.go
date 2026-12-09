@@ -20,7 +20,7 @@ import (
 // intervals) adds nothing; a new ReadAt adds one. A row that may not carry
 // readings refuses the report, and records nothing.
 func TestReportPlanRecorded(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +99,7 @@ func (o *orderRecord) AppendOnce(e event.Event) (bool, error) {
 // (reported_at): a client that reads the report then reads its plan usage
 // (the 0.6.14 gate read none). A stale report records nothing.
 func TestReportPlanRecordedFirst(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

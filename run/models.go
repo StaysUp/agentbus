@@ -11,7 +11,9 @@ package run
 // or the home leaves it.
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,9 +30,14 @@ type SeenModels struct {
 	At    time.Time
 }
 
+// seenModels keeps each source apart: own is what the runner's own home
+// held at its latest probe, turn what a turn's home held after it. A read of
+// one never replaces the other, so the list reported does not flip with
+// whichever read ran last (review of 0.6.14).
 type seenModels struct {
-	mu sync.Mutex
-	m  map[string]SeenModels
+	mu   sync.Mutex
+	own  map[string]SeenModels
+	turn map[string]SeenModels
 }
 
 // maxModelsCache bounds the cache file read.
@@ -43,7 +50,10 @@ const maxSeen = 500
 // folder of the home its turn ran in (configDir), if the harness keeps one. A
 // cache that is missing, too big or not readable changes nothing. Empty dir
 // reads none.
-func (e *Engine) readModels(agent, dir string) {
+func (e *Engine) readModels(agent, dir string) { e.readModelsInto(false, agent, dir) }
+
+// readModelsInto is readModels into own's map, the probe's, when own.
+func (e *Engine) readModelsInto(own bool, agent, dir string) {
 	h, ok := harness.Get(agent)
 	if !ok || dir == "" {
 		return
@@ -54,11 +64,13 @@ func (e *Engine) readModels(agent, dir string) {
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
+		e.goneModels(own, agent, err)
 		return
 	}
 	defer root.Close()
 	f, err := harness.OpenFile(root, i.ModelsCache)
 	if err != nil {
+		e.goneModels(own, agent, err)
 		return
 	}
 	b, err := io.ReadAll(io.LimitReader(f, maxModelsCache+1))
@@ -75,15 +87,32 @@ func (e *Engine) readModels(agent, dir string) {
 	}
 	e.models.mu.Lock()
 	defer e.models.mu.Unlock()
-	if e.models.m == nil {
-		e.models.m = map[string]SeenModels{}
+	m := &e.models.turn
+	if own {
+		m = &e.models.own
+	}
+	if *m == nil {
+		*m = map[string]SeenModels{}
 	}
 	// The same list read again keeps its time, so a probe that finds it
 	// unchanged does not change the runner's report.
-	if was, ok := e.models.m[agent]; ok && slices.Equal(was.Names, names) {
+	if was, ok := (*m)[agent]; ok && slices.Equal(was.Names, names) {
 		return
 	}
-	e.models.m[agent] = SeenModels{Names: slices.Clone(names), At: e.cfg.Now().UTC()}
+	(*m)[agent] = SeenModels{Names: slices.Clone(names), At: e.cfg.Now().UTC()}
+}
+
+// goneModels forgets the own home's list of agent when its cache is
+// confirmed missing (err is not-exist), so a turn's list shows again; any
+// other error changes nothing. A turn's list is kept: a later turn may run
+// in another home.
+func (e *Engine) goneModels(own bool, agent string, err error) {
+	if !own || !errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	e.models.mu.Lock()
+	defer e.models.mu.Unlock()
+	delete(e.models.own, agent)
 }
 
 // ReadOwnModels reads the models cache of every harness that keeps one
@@ -98,19 +127,22 @@ func (e *Engine) ReadOwnModels(env []string) {
 			continue
 		}
 		if dir := configDir(i, env, ""); filepath.IsAbs(dir) {
-			e.readModels(i.Name, dir)
+			e.readModelsInto(true, i.Name, dir)
 		}
 	}
 }
 
-// Models is what each harness's own models cache held after its latest turn
-// here, by harness.
+// Models is what each harness's own models cache held, by harness: the
+// list of the runner's own home, which is its own login's; a turn's only
+// for a harness whose own home holds none.
 func (e *Engine) Models() map[string]SeenModels {
 	e.models.mu.Lock()
 	defer e.models.mu.Unlock()
-	out := make(map[string]SeenModels, len(e.models.m))
-	for k, v := range e.models.m {
-		out[k] = SeenModels{Names: slices.Clone(v.Names), At: v.At}
+	out := make(map[string]SeenModels, len(e.models.own)+len(e.models.turn))
+	for _, m := range []map[string]SeenModels{e.models.turn, e.models.own} {
+		for k, v := range m {
+			out[k] = SeenModels{Names: slices.Clone(v.Names), At: v.At}
+		}
 	}
 	return out
 }

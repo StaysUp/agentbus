@@ -51,9 +51,8 @@ func endedID(jobID string) string { return "evt_tn_" + jobID }
 // its place, from the same two writers: result is the job's result (the
 // finish's, as the finisher ends it), read for the exit code and output.
 //
-// It carries the job's end number (EndSeq), the queue's order of ends. The
-// session's status is the queue's, settled in the transaction that ended the
-// job (queue/watchstatus.go), never from this event.
+// It carries the job's end number (EndSeq), the queue's order of ends, and
+// its state is the turn's (queue.TurnState): completed, failed or canceled.
 func recordTurnEnded(rec appender, j queue.Job, result []byte, state, reason string, now time.Time) (stored bool, err error) {
 	if j.Turn == "" {
 		return false, nil

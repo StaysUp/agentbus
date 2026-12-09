@@ -17,7 +17,6 @@ import (
 	"github.com/staysup/agentbus/event"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
-	"github.com/staysup/agentbus/testwait"
 )
 
 // Vendor output shapes, as the real agents print them.
@@ -81,7 +80,7 @@ func messageBody(t *testing.T, svc *service, session string, body map[string]any
 func postRunning(t *testing.T, svc *service, tok string, body map[string]any) (map[string]any, string) {
 	t.Helper()
 	code, out, raw := postTurn(t, svc, tok, body)
-	if code != http.StatusAccepted || out["state"] != "running" {
+	if code != http.StatusAccepted || out["state"] != "working" {
 		t.Fatalf("turn: %d %s, want 202 running", code, raw)
 	}
 	for _, f := range []string{"session", "turn"} {
@@ -373,7 +372,7 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		// The reply names the turn's message too (0.6.14): control's id.
 		msg, _ := out["message"].(string)
 		if strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
-			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"running"`+again+`,"message":"`+msg+`"}` ||
+			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"working"`+again+`,"message":"`+msg+`"}` ||
 			out["base_url"] != session+"/t/"+next {
 			t.Fatalf("%s: %s, want 202 with the same id, a new turn, and the session's base URL with it", name, raw)
 		}
@@ -402,13 +401,9 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		// Each turn's job ends only once its turn.changed is in the record,
 		// and the next turn's job starts only after: the order is fixed.
 		waitEnded(t, svc, next)
-		// The session's statuses are control's queue's, recorded after each
-		// commit in their own order beside these (0.6.14): left out here.
 		var kinds []string
 		for _, e := range runEvents(t, svc.store, id) {
-			if e.Kind != "session.status_changed" {
-				kinds = append(kinds, e.Kind)
-			}
+			kinds = append(kinds, e.Kind)
 		}
 		if got := strings.Join(kinds, " "); got != "session.created session.agent run.started turn.started context.added run.ended turn.changed "+
 			"run.started turn.started context.added run.ended turn.changed" {
@@ -459,35 +454,17 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		out["error"] != "this session cannot be continued from here" {
 		t.Errorf("hand-pointed session: %d %s, want 409 cannot be continued", code, raw)
 	}
-	// The queue ends the session failed; the record holds each status change
-	// just after the queue commits it, so wait for the record to catch up.
-	var evs []store.Record
-	testwait.Until(t, "the refused turn's failed status in the record", func() bool {
-		var err error
-		if evs, err = svc.store.After(before, store.Filter{}, 10); err != nil {
-			t.Fatal(err)
-		}
-		last := ""
+	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
+		t.Fatal(err)
+	} else {
+		// The turn job's end may be recorded (turn.ended), and the agent the
+		// session's first turn on an agent gave it (session.agent); nothing
+		// else. A turn that cannot start touches no copy, so it records no
+		// turn.changed.
 		for _, e := range evs {
-			if e.Kind == event.SessionStatusChanged {
-				var st event.Event
-				if err := json.Unmarshal(e.Data, &st); err != nil {
-					t.Fatal(err)
-				}
-				last = string(st.SessionStatus)
+			if e.Kind != "turn.ended" && e.Kind != "session.agent" {
+				t.Errorf("a refused turn stored %s", e.Kind)
 			}
-		}
-		return last == "failed"
-	})
-	// The turn job's end may be recorded (turn.ended), the agent the
-	// session's first turn on an agent gave it (session.agent), and the
-	// session's status; nothing else. A turn that cannot start touches no
-	// copy, so it records no turn.changed.
-	for _, e := range evs {
-		switch e.Kind {
-		case "turn.ended", "session.agent", "session.status_changed":
-		default:
-			t.Errorf("a refused turn stored %s", e.Kind)
 		}
 	}
 	// A run whose output named no session, with replay off: the vendor's
@@ -522,7 +499,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	// A message sent while it runs is queued behind it, and runs next.
 	before = svc.store.Last()
 	if code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "three"}); code != http.StatusAccepted ||
-		out["state"] != "queued" || out["ahead"] != float64(1) || out["turn"] == "" || out["base_url"] != nil {
+		out["state"] != "submitted" || out["ahead"] != float64(1) || out["turn"] == "" || out["base_url"] != nil {
 		t.Errorf("while running: %d %s, want 202 queued with ahead 1", code, raw)
 	}
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
@@ -550,7 +527,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	}
 	running := out["session"].(string)
 	if code, out, raw := postMessage(t, svc, tok, running, map[string]any{"prompt": "x"}); code != http.StatusAccepted ||
-		out["state"] != "queued" {
+		out["state"] != "submitted" {
 		t.Errorf("first run running: %d %s, want 202 queued", code, raw)
 	}
 	os.WriteFile(release2, nil, 0o600)
@@ -668,7 +645,7 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 			defer wg.Done()
 			var out map[string]any
 			codes[i], out, _ = postMessage(t, svc, tok, id, map[string]any{"prompt": "two"})
-			queued[i] = out["state"] == "queued"
+			queued[i] = out["state"] == "submitted"
 		}(i)
 	}
 	wg.Wait()

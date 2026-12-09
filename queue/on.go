@@ -335,6 +335,8 @@ type DeliverTo struct {
 	Mode string
 	// Fork: the workspace is made from another workspace's copy (Spec.Fork).
 	Fork *Fork
+	// Asked: AgentBus made the workspace for an asked session.
+	Asked bool
 }
 
 func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {

@@ -62,6 +62,24 @@ func TestHideJSONByRule(t *testing.T) {
 	}
 }
 
+// A header's credential is remembered whatever white space parts it from its
+// scheme: a space, a tab, or several of them.
+func TestRememberHeaderAnySpace(t *testing.T) {
+	for _, header := range []string{
+		"Bearer FAKEbearer0123456789",
+		"Bearer\tFAKEbearer0123456789",
+		"Bearer \t FAKEbearer0123456789",
+		"Basic\t\tFAKEbearer0123456789",
+		"Bearer FAKEbearer0123456789",
+	} {
+		var s Set
+		s.RememberHeader(header)
+		if got := s.Hide("sent FAKEbearer0123456789."); got != "sent [hidden]." {
+			t.Errorf("after RememberHeader(%q), Hide = %q", header, got)
+		}
+	}
+}
+
 // What would hide ordinary text is never remembered: a short value, plain
 // words such as an event kind or a MIME type, only digits, white space.
 func TestNotRememberable(t *testing.T) {

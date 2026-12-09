@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/staysup/agentbus/gateway"
 )
 
 // A vendor that refuses a call and quotes the key it was sent, across
@@ -21,11 +23,18 @@ import (
 func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	const key = "sk-ant-api03-FAKEfake0123456789FAKEfake0123456789FAKExprocKEY"
 	// It also echoes the credential it got, control's subscription, which
-	// has no prefix a shape would know.
+	// has no prefix a shape would know. Only its model path counts: under
+	// the gate's load another test's runner, whose control had stopped,
+	// polled that control's port after this vendor was given it, with its
+	// runner token (0.6.14 gate: "abr_" and 64 hex, on no model path).
 	var mu sync.Mutex
 	var got []string
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body)
+		if r.URL.Path != "/v1/messages" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		sent := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ") + r.Header.Get("X-Api-Key")
 		mu.Lock()
 		got = append(got, sent)
@@ -48,7 +57,7 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	}
 	waitFor(t, "the turn to end", func() bool {
 		_, b := x.get("/api/v0/turns/" + st.Turn)
-		return strings.Contains(string(b), `"state":"finished"`) || strings.Contains(string(b), `"state":"failed"`)
+		return strings.Contains(string(b), `"state":"completed"`) || strings.Contains(string(b), `"state":"failed"`)
 	})
 	var record string
 	waitFor(t, "the refused call in control's record", func() bool {
@@ -69,6 +78,12 @@ func TestXProcRefusalQuotingAKeyReachesNoRecord(t *testing.T) {
 	mu.Unlock()
 	if len(sent) == 0 || sent[0] != fakeSubscription {
 		t.Fatalf("the vendor got %q, want control's subscription", sent)
+	}
+	// No model call carried a token of AgentBus, the first or a later one.
+	for _, s := range sent {
+		if gateway.IsAgentBusToken(s) {
+			t.Fatalf("a model call carried a token of AgentBus: %q", sent)
+		}
 	}
 	for _, where := range []struct{ name, body string }{
 		{"the session's events", record}, {"the turn", string(turn)}, {"every event", all},

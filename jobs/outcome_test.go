@@ -32,7 +32,7 @@ type outcomeEnv struct {
 
 func newOutcomeEnv(t *testing.T) *outcomeEnv {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +382,7 @@ func (c *testClock) add(d time.Duration) {
 func newFailingEnv(t *testing.T) (*outcomeEnv, *failingRecord, *testClock) {
 	t.Helper()
 	clock := &testClock{t: time.Now().UTC()}
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock.now)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
