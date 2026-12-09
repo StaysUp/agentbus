@@ -236,4 +236,20 @@ func TestStateOfIsTheHarnessOwn(t *testing.T) {
 	if got := State(env); !slices.Equal(got, all) {
 		t.Errorf("State %v, want every harness's StateOf %v", got, all)
 	}
+	// A relative CODEX_HOME is below codex's working folder, not HOME: its
+	// own state there is not known, so none is made, while State still
+	// lists HOME's (found in review on #328). An empty one is HOME's.
+	codex, _ := Get("codex")
+	if got := StateOf(codex.Info(), []string{"HOME=/h", "CODEX_HOME=rel"}); len(got) != 0 {
+		t.Errorf("StateOf codex with a relative CODEX_HOME: %v, want none", got)
+	}
+	if got := State([]string{"HOME=/h", "CODEX_HOME=rel"}); !slices.Contains(got, id) {
+		t.Errorf("State with a relative CODEX_HOME lacks %v: %v", id, got)
+	}
+	if got := StateOf(codex.Info(), []string{"HOME=h"}); len(got) != 0 {
+		t.Errorf("StateOf codex below a relative HOME: %v, want none", got)
+	}
+	if got := StateOf(codex.Info(), []string{"HOME=/h", "CODEX_HOME="}); !slices.Contains(got, id) {
+		t.Errorf("StateOf codex with an empty CODEX_HOME lacks %v: %v", id, got)
+	}
 }

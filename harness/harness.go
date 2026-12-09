@@ -733,7 +733,7 @@ func State(env []string) []StatePath {
 	var out []StatePath
 	seen := map[StatePath]bool{}
 	for _, h := range registry {
-		for _, p := range StateOf(h.Info(), env) {
+		for _, p := range stateOf(h.Info(), env, false) {
 			if !seen[p] {
 				seen[p] = true
 				out = append(out, p)
@@ -743,9 +743,20 @@ func State(env []string) []StatePath {
 	return out
 }
 
-// StateOf is info's own State, as State lists it: what a walled turn of
-// that harness makes when it is not there (wall.Spec.Make).
-func StateOf(info Info, env []string) []StatePath {
+// StateOf is info's own state where the harness itself writes it, by env:
+// what a walled turn of that harness makes when it is not there
+// (wall.Spec.Make). A folder whose variable env sets to a relative path is
+// left out: the harness then resolves it against its working folder, not
+// HOME (codex-cli 0.174.0 wrote below its working folder with CODEX_HOME=rel,
+// and in ~/.codex with it empty, measured 2026-12-09), so where it writes is
+// not known here. State keeps HOME's folder for it. So is a folder below a
+// relative HOME.
+func StateOf(info Info, env []string) []StatePath { return stateOf(info, env, true) }
+
+// stateOf is info's State by env, as State lists it; own leaves out a
+// folder whose variable is set to a relative path, and one not absolute
+// (StateOf).
+func stateOf(info Info, env []string, own bool) []StatePath {
 	var out []StatePath
 	home := envValue(env, "HOME")
 	for _, d := range info.State {
@@ -754,14 +765,18 @@ func StateOf(info Info, env []string) []StatePath {
 		}
 		root, below := "", ""
 		if d.Env != "" {
-			if v := envValue(env, d.Env); filepath.IsAbs(v) {
+			v := envValue(env, d.Env)
+			if own && v != "" && !filepath.IsAbs(v) {
+				continue
+			}
+			if filepath.IsAbs(v) {
 				root = v
 			}
 		}
 		if root == "" && home != "" {
 			root, below = home, d.Default
 		}
-		if root == "" {
+		if root == "" || own && !filepath.IsAbs(root) {
 			continue
 		}
 		for i, rel := range append(append([]string{}, d.Paths...), d.Files...) {
