@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -152,9 +153,14 @@ func (q *bodyQueue) one(b pendingBody) {
 	}
 	defer func() { _ = recover() }()
 	if b.reply {
-		msg, stop, err := q.build.Build(b.status, b.contentType, b.data)
-		if err != nil {
-			return
+		msg, stop, ok := q.buildReply(b)
+		if !ok {
+			if b.status != 200 {
+				return // no reply: a reader never looks for one
+			}
+			// A 200 reply that cannot be rebuilt is kept as Unbuilt, so a
+			// reader knows it will never be kept (body.Unbuilt).
+			msg, stop = body.Unbuilt, ""
 		}
 		_ = q.keepReply.KeepReply(body.Reply{Exchange: b.exchange, Status: b.status, Stop: stop,
 			Time: b.time, Message: msg})
@@ -166,6 +172,18 @@ func (q *bodyQueue) one(b pendingBody) {
 	}
 	_ = q.keep.KeepCall(body.Call{Exchange: b.exchange, Session: b.session, Vendor: b.vendor,
 		Time: b.time, Size: len(b.data), Request: req})
+}
+
+// buildReply rebuilds a reply's message; ok is false when the adapter fails
+// or panics on it.
+func (q *bodyQueue) buildReply(b pendingBody) (msg json.RawMessage, stop string, ok bool) {
+	defer func() {
+		if recover() != nil {
+			msg, stop, ok = nil, "", false
+		}
+	}()
+	msg, stop, err := q.build.Build(b.status, b.contentType, b.data)
+	return msg, stop, err == nil
 }
 
 // barrier calls f once every body queued before it has been kept, or
