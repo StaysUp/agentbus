@@ -339,6 +339,18 @@ func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]
 	if s == "" {
 		return s
 	}
+	return find(s, rest, errorText, known...).apply(s, values)
+}
+
+// Find is the places in s, as byte ranges [i, j), that ErrorText replaces by
+// Marker: in no order, and some may overlap. For a caller that reads one text
+// in more than one way and hides in it what any of them finds.
+func Find(s string, known ...string) [][2]int {
+	return find(s, rest, true, known...)
+}
+
+// find is what hide hides in s.
+func find(s string, rest func(text string, i int) (int, int), errorText bool, known ...string) spans {
 	var sp spans
 	Known.replacer().find(s, sp.add)
 	if len(known) > 0 {
@@ -410,7 +422,7 @@ func hide(s string, rest func(text string, i int) (int, int), values map[[2]int]
 			quotedSpan(text, rest, sp.add)
 		}
 	}
-	return sp.apply(s, values)
+	return sp
 }
 
 // jwt is the JWT row's shape.
