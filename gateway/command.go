@@ -393,9 +393,12 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 // starts with a word read exactly, each argument that parses as shell, and
 // each value set for it in its environment, are decided as probes: a forbid
 // or ask entry they could be refuses or holds the line, and nothing else
-// about them counts. A probe never allows. For git, the words from its
-// subcommand on are probed, and its configuration is read (readGit). opaque
-// says the program's own words are not what it runs (git -c core.pager=…).
+// about them counts. An argument written in the line but not read (unread)
+// may be any of these, so it is probed as unknownCommand; an argument known
+// only at run time is not probed. A probe never allows. For git, the words
+// from its subcommand on are probed, and its configuration is read
+// (readGit). opaque says the program's own words are not what it runs (git -c
+// core.pager=…).
 // ok is false when fn asked to stop.
 func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok bool) {
 	name, exact := words[0].base()
@@ -432,6 +435,12 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 	}
 	for k := from; k < len(words); k++ {
 		x := words[k]
+		if !data[k] && x.unread {
+			if !w.emit(unknownCommand, false, true) {
+				return opaque, false
+			}
+			continue
+		}
 		if data[k] || x.kind != exactWord {
 			continue
 		}
