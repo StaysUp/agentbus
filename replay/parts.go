@@ -165,19 +165,7 @@ func (claude) parts(in input, prompt string) request {
 	req.prompted = hasPrompt(in.msgs, prompt)
 	req.at, req.fresh = freshLayout(in.msgs, prompt)
 	req.person = personEnd(in.msgs)
-	if req.prompted {
-		for _, m := range in.msgs {
-			switch role(m) {
-			case "system":
-				req.main = true
-			case "user":
-				blocks, _ := body.Elements(field(m, "content"))
-				for _, b := range blocks {
-					req.main = req.main || isReminder(b)
-				}
-			}
-		}
-	}
+	req.main = body.ClaudeMainLayout(in.msgs, prompt) // the store's rule too (#104)
 	req.summarised = !req.fresh && claude{}.summarised(req, prompt)
 	return req
 }
@@ -375,9 +363,7 @@ func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
 }
 
 // isReminder says b is a text block of Claude Code's own context.
-func isReminder(b json.RawMessage) bool {
-	return body.Label(b, "type") == "text" && strings.HasPrefix(textOf(field(b, "text")), reminderMark)
-}
+func isReminder(b json.RawMessage) bool { return body.IsReminder(b) }
 
 // personsMessage is the index of a fresh request's first system message
 // when only user messages come before it, which are then the person's

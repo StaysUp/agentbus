@@ -48,12 +48,12 @@ type Turn struct {
 	AgentID ids.AgentID `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Since 0.6.14 every turn of a session on an agent names the session's agent; turns of an older session may name different agents. Absent for a turn started by harness name alone, or no run started."`
 	Folder  string      `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
 	// Model and ModelCalls are facts a list carries about a turn's calls. The
-	// last call is the turn's model.requested with the highest seq that is
-	// not a side call (lastCall); its reply is the model.responded of the
-	// same exchange. The whole prompt and reply
+	// last call is the main thread's last model.requested (mainCall), else
+	// the turn's last one that is not a side call (lastCall); its reply is
+	// the model.responded of the same exchange. The whole prompt and reply
 	// are not in the list: GET /api/v0/turns/{id} serves them, read from the
 	// record at request time (api.Turn's prompt and reply).
-	Model      string `json:"model" doc:"The model the turn's last model call asked for: its model.requested's model. A side call (side on its events) is never the last call. Empty when the turn has no calls of its own."`
+	Model      string `json:"model" doc:"The model the last model call of the turn's main thread asked for: its model.requested's model. A call by a hook, a plugin or a sub-agent is not the main thread's, and a side call (side on its events) never is; when the main thread cannot be told apart (codex), the turn's last call that is not a side call. Empty when the turn has no calls of its own."`
 	ModelCalls int    `json:"model_calls" doc:"How many model calls the turn made: its model.requested events, side calls included."`
 	// StartedSeq orders turns and pages them.
 	StartedSeq int64      `json:"started_seq" doc:"The seq of the turn's turn.started. Send it as before for older turns."`
@@ -299,13 +299,14 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	// (api.Turn, store.TurnText).
 	//
 	// The turn's model is its last call's: its model.requested with the
-	// highest seq that is not a side call (lastCall). Its refusal is that of
-	// its newest call of any kind, a side call's too: a harness that stops
-	// when the vendor refuses its check of a command stopped for that reason.
-	// A call's reply is the model.responded with the same exchange, the first
-	// if there are several; a request with no exchange takes the first reply
-	// after it that has none either. That is how the cockpit pairs a turn's
-	// calls.
+	// highest seq that is not a side call (lastCall); a turn whose last call
+	// is not its main thread's is fixed after the page is read (mainCall).
+	// Its refusal is that of its newest call of any kind, a side call's too:
+	// a harness that stops when the vendor refuses its check of a command
+	// stopped for that reason. A call's reply is the model.responded with the
+	// same exchange, the first if there are several; a request with no
+	// exchange takes the first reply after it that has none either. That is
+	// how the cockpit pairs a turn's calls.
 	// t and u carry seqs and short fields only, never a whole event's data.
 	rows, err := s.r.Query(turnsSQL(where), args...)
 	if err != nil {
@@ -368,6 +369,31 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	rows.Close()
 	if len(list.Turns) == 0 {
 		return list, nil
+	}
+	// A turn whose last call is not its main thread's (a hook's after the
+	// agent's answer, a sub-agent's) takes its model and refusal from the main
+	// thread's last call (mainCall).
+	for i := range list.Turns {
+		t := &list.Turns[i]
+		if t.ModelCalls < 2 {
+			continue
+		}
+		q, ok, err := s.mainCall(t.Session, t.ID, hi)
+		if err != nil {
+			return list, err
+		}
+		if !ok {
+			continue
+		}
+		var status int64
+		var replyErr string
+		if t.Model, status, replyErr, _, err = s.callReply(q, hi); err != nil {
+			return list, err
+		}
+		delete(refused, key{t.Session, t.ID})
+		if status != 0 && status != 200 {
+			refused[key{t.Session, t.ID}] = replyErr
+		}
 	}
 
 	all, named, err := s.drops(hi)

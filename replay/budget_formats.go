@@ -149,7 +149,7 @@ func (claude) said(m json.RawMessage) (texts, calls []string) {
 // facts about the person's account, one with the commit attribution rule,
 // each "<system-reminder>\n...\n</system-reminder>". The environment goes in
 // the role-system message after it (build's envHeader).
-const reminderMark = "<system-reminder>"
+const reminderMark = body.ReminderMark
 
 // context: the leading text blocks of a user message that open with
 // reminderMark, never its last block (the person's words or the summary
