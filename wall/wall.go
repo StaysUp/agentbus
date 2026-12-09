@@ -995,17 +995,20 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	if _, _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
 		return nil, "", ErrUnprotected
 	}
-	// Made only once the wall is checked, so a refused wall makes nothing.
-	// The settings name a plain path whether it is there or not.
-	if bindsOnlyWhatIsThere {
-		makeState(s.State)
-	}
 	launch, settings := filepath.Join(dir, "launch.mjs"), filepath.Join(dir, "settings.json")
 	if err := os.WriteFile(launch, launcher, 0o600); err != nil {
 		return nil, "", errFiles
 	}
 	if err := os.WriteFile(settings, b, 0o600); err != nil {
 		return nil, "", errFiles
+	}
+	// Made last, once the wall is checked and written, so a refused wall
+	// makes nothing; the settings name a plain path whether it is there or
+	// not. A turn that fails after this leaves the empty names: they are
+	// what the CLI makes itself on its first run, the next turn uses them,
+	// and another turn may already be, so none is taken away.
+	if bindsOnlyWhatIsThere {
+		makeState(s.State)
 	}
 	sum := sha256.Sum256(b)
 	return append([]string{w.Node, launch, w.Lib, settings, self, "--"}, argv...), hex.EncodeToString(sum[:]), nil
