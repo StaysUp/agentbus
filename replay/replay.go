@@ -524,6 +524,7 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 	whole := a.Responded && a.Status == 200 && a.Error == ""
 	kept := whole && r.f.replyKept(a.Stop)
 	var rep body.Reply
+	unbuilt := false
 	if kept {
 		var ok bool
 		rep, ok, err = r.src.Reply(x)
@@ -532,6 +533,11 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 		}
 		if !ok {
 			return nil, &missing{why: "turn " + turn + "'s last main-thread reply " + x + " is not stored", kind: pendingCall}
+		}
+		// The gateway could not rebuild the reply, and never will: it
+		// counts as no usable reply, as one that did not arrive whole.
+		if rep.Unbuilt() {
+			kept, unbuilt = false, true
 		}
 	}
 	h, err = r.fromCall(turn, newest.c, newest.msgs)
@@ -557,7 +563,7 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := endUnfinished(r.f, h, turn, a, end, kept, e); err != nil {
+		if err := endUnfinished(r.f, h, turn, a, end, kept, unbuilt, e); err != nil {
 			return nil, err
 		}
 	}
@@ -637,7 +643,7 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		if !ok || got.Unbuilt() {
 			continue
 		}
 		// A cut reply's call may never have been whole, so it is not a call
@@ -677,7 +683,7 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 	if n := mains[0]; n.a.Responded && n.a.Status == 200 && n.a.Error == "" && r.f.replyKept(n.a.Stop) {
 		if got, ok, err := r.src.Reply(n.a.Exchange); err != nil {
 			return nil, err
-		} else if ok {
+		} else if ok && !got.Unbuilt() {
 			if items, e, err := r.f.reply(got, n.a.Stop, compactedResult); err == nil && e.finished {
 				finished = true
 				for _, it := range items {
@@ -884,8 +890,9 @@ const notePrefix = "[Note from AgentBus, not written by the model] "
 // message, so the history alternates as a finished turn's does (a
 // role-system message is never followed by a user message in Claude Code's
 // layout), and a new turn's message can follow it. kept says the history ends
-// with the turn's kept reply, which e describes.
-func endUnfinished(f format, h *history, turn string, a store.Call, end store.TurnEnd, kept bool, e ending) error {
+// with the turn's kept reply, which e describes. unbuilt says the reply came
+// whole but the gateway could not rebuild it (body.Unbuilt).
+func endUnfinished(f format, h *history, turn string, a store.Call, end store.TurnEnd, kept, unbuilt bool, e ending) error {
 	if len(h.messages) == 0 {
 		return &missing{why: "turn " + turn + "'s last main-thread request has no messages", kind: unusableCall}
 	}
@@ -919,6 +926,8 @@ func endUnfinished(f format, h *history, turn string, a store.Call, end store.Tu
 		how = "its last model request failed with status " + strconv.Itoa(a.Status)
 	case a.Error != "":
 		how = "its last reply did not arrive whole (" + strings.TrimSuffix(a.Error, ".") + "), so that reply is left out"
+	case unbuilt:
+		how = "its last reply could not be read back, so that reply is left out"
 	case a.Stop == "pause_turn":
 		how = "its last reply paused and was not continued, so that reply is left out"
 	default:

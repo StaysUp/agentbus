@@ -191,9 +191,25 @@ type Reply struct {
 	// Stop is the vendor's own stop reason, such as end_turn.
 	Stop string
 	Time time.Time
-	// Message is the rebuilt message's JSON.
+	// Message is the rebuilt message's JSON, or Unbuilt.
 	Message json.RawMessage
 }
+
+// Unbuilt is the message kept for a 200 reply its adapter could not rebuild
+// (Build failed or panicked): a reply that will never be kept, so a reader
+// can tell it from one not stored yet. Without it, own replay waited for
+// such a reply for ever, and refused every later turn of the session (seen
+// 2026-12-05 with a Claude stream cut by max_tokens inside a tool input,
+// which #278 since rebuilds; a tool input that is not JSON under any other
+// stop still fails). It is no message: readers that show replies show none
+// for it.
+var Unbuilt = json.RawMessage(`null`)
+
+// Unbuilt says r is the Unbuilt marker: its reply could not be rebuilt.
+func (r Reply) Unbuilt() bool { return bytes.Equal(bytes.TrimSpace(r.Message), Unbuilt) }
+
+// UnbuiltHash is the hash of Unbuilt as a reply piece.
+var UnbuiltHash = Piece{JSON: Unbuilt}.Hash()
 
 // ReplyBuilder is what an adapter adds to have its replies kept. Build gets a
 // complete reply body, already decoded, and returns the message the harness
