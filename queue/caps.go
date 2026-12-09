@@ -414,6 +414,9 @@ func addColumns(db *sql.DB) error {
 		// turn; no build reads it now, and a turn it marked reads its job's
 		// state (his call, 2026-12-08). It is kept, not dropped.
 		{"jobs", "end_seq", "INTEGER"},
+		// 0.6.15: the owner whose authority the job acts with (Job.Owner).
+		// The jobs made before it are given the queue's owner (giveOwner).
+		{"jobs", "owner", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {

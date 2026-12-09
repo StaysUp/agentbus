@@ -15,7 +15,8 @@ import (
 
 // A delivered result is a turn of the session it is delivered into, so it
 // runs on that session's agent as it is now, whatever the asking turn's spec
-// names. A session with no agent takes the asking turn's. A removed agent
+// names, its mode too (0.6.15), which the delivered turn is held to. A
+// session with no agent takes the asking turn's. A removed agent
 // says so, and a record that cannot be read is an error, so the result is
 // tried again rather than refused for good.
 func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
@@ -32,7 +33,7 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chief, err := saved.Create(agents.Fields{Name: "Chief", Harness: "claude", Access: agents.Subscription, Model: "m-new"})
+	chief, err := saved.Create(agents.Fields{Name: "Chief", Harness: "claude", Access: agents.Subscription, Model: "m-new", Mode: settings.ModeSandbox})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,10 +55,12 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 	asking := queue.Spec{Harness: "codex", AgentID: "a_asker", Access: agents.Subscription, AgentModel: "m-old"}
 
 	sp, why, err := s.deliveredAgent("s_chief", asking)
-	if err != nil || why != "" || sp.AgentID != chief.ID || sp.Harness != "claude" || sp.AgentModel != "m-new" {
+	if err != nil || why != "" || sp.AgentID != chief.ID || sp.Harness != "claude" || sp.AgentModel != "m-new" ||
+		sp.AgentMode != settings.ModeSandbox {
 		t.Fatalf("into the chief's session: %+v %q %v", sp, why, err)
 	}
-	if sp, why, err = s.deliveredAgent("s_none", queue.Spec{Harness: "codex"}); err != nil || why != "" || sp.Harness != "codex" {
+	// The default codex is copy, so this one is delivered into a copy.
+	if sp, why, err = s.deliveredAgent("s_none", queue.Spec{Harness: "codex", Isolate: true}); err != nil || why != "" || sp.Harness != "codex" {
 		t.Fatalf("into a session with no agent: %+v %q %v", sp, why, err)
 	}
 	if _, why, err = s.deliveredAgent("s_gone", asking); err != nil || why == "" {
@@ -91,7 +94,7 @@ func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &service{store: st, saved: saved}
-	sp, why, err := s.deliveredAgent("s_new", queue.Spec{Harness: "claude", AgentID: asker.ID})
+	sp, why, err := s.deliveredAgent("s_new", queue.Spec{Harness: "claude", AgentID: asker.ID, Folder: "/x", Isolate: true})
 	if err != nil || why != "" || sp.AgentID != asker.ID {
 		t.Fatalf("delivered: %+v %q %v", sp, why, err)
 	}
@@ -104,5 +107,38 @@ func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
 	}
 	if _, found, _ := st.SessionAgent("s_shell"); found {
 		t.Fatal("a command line gave the session an agent")
+	}
+}
+
+// A result delivered into a session with no agent, in a workspace that gives
+// the asking turn's agent more room than its mode (a Copy agent into a folder
+// used as it is), is refused before the agent becomes the session's (review
+// P2, 2026-12-08), so a Direct agent can still take the session.
+func TestDeliveredResultRefusedByModeLeavesTheSessionFree(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	saved, err := agents.Open(db, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker, err := saved.Create(agents.Fields{Name: "Worker", Harness: "claude", Access: agents.Subscription, Mode: settings.ModeCopy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &service{store: st, saved: saved}
+	_, why, err := s.deliveredAgent("s_direct", queue.Spec{Harness: "claude", AgentID: worker.ID, Folder: "/x"})
+	if err != nil || why == "" {
+		t.Fatalf("a Copy agent's result into a folder used as it is: %q %v, want refused", why, err)
+	}
+	if a, found, err := st.SessionAgent("s_direct"); err != nil || found {
+		t.Fatalf("the refused agent became the session's: %q %v", a, err)
 	}
 }

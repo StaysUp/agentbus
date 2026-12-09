@@ -30,6 +30,8 @@ OpenRouter model. It sits between them and the model vendors, and it records eve
   are kept in AgentBus's data folder on your machine. Each tool's login stays where the tool keeps
   it.
 
+Want AgentBus hosted for your team? [Ask for early access](https://staysup.io/teams).
+
 ## Install
 
 You need macOS or Linux, and `claude`, `codex`, `agy` or `opencode` installed. Use **one** of these.
@@ -106,9 +108,9 @@ refused write is in the record. Closing the session removes the temp folder and 
 wall hides AgentBus's data folder (its token, keys and record). Your setup comes in read only. A
 turn on a tool's own login can read that tool's login, as the tool does in your terminal.
 
-**Sandbox** keeps each agent's own permission checks on. In every mode the own subagents of
-Claude Code, Codex and OpenCode are off; an agent asks another with `ask_agent`. Antigravity
-cannot turn its own off, and each of its turns says so. A Codex Sandbox turn whose rules
+**Sandbox** keeps each agent's own permission checks on. In every mode each tool's own subagents
+are off where the tool allows it (the table under What each agent gets); an agent asks another
+with `ask_agent`. A Codex Sandbox turn whose rules
 forbid edits is refused at its start: Codex's only edit check is its own sandbox, which cannot start
 inside the wall. In the API it is `"mode":"sandbox"` on `POST /api/v0/workspaces`. Still to come:
 hidden secrets, a home of its own, a network allow-list, Docker and ssh-agent closed, and git push
@@ -141,6 +143,7 @@ turn's commands did outside the copy is shown in the turn view; it is not undone
 | A note reaches a running turn | yes | yes | yes | at the next turn's start | no |
 | Can ask other agents, review, run_command | yes | yes | yes | yes | no |
 | Can be the reviewer (review_turn) | yes | yes | yes | yes | no: it has no model to read a turn |
+| Turned off by AgentBus | its own subagents and agent messaging: it asks with `ask_agent` | its own subagents, ChatGPT apps and plugins | its own subagents | nothing: it cannot turn off its own subagents | none |
 | Known limits | chained commands can be blocked by its own rules in Sandbox; its Chrome browser does not run, since it needs the tool's own sign-in | a Sandbox turn whose rules forbid edits is refused | gets no instructions, only AgentBus's tools; a turn with forbidden or asked commands is refused; a command on no list is refused, not held; below a git repository's root it runs without edits, since OpenCode would edit the whole repository | gets no instructions, only AgentBus's tools; a turn with forbidden or asked commands is refused; it cannot turn off its own subagents | runs one command line; an agent starts one with run_command, you with a "!" line |
 
 ## Logins and keys

@@ -171,7 +171,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		t.Fatal(err)
 	}
 	w := &world{jobsDB: filepath.Join(dir, "jobs.db")}
-	q, err := queue.Open(w.jobsDB, func() time.Time { return time.Now().Add(time.Duration(w.skew.Load())) })
+	q, err := queue.Open(w.jobsDB, func() time.Time { return time.Now().Add(time.Duration(w.skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,7 +781,7 @@ func TestEnrollRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +828,7 @@ func TestSavedIdentityRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1198,7 +1198,7 @@ func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

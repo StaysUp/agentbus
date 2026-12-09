@@ -116,7 +116,7 @@ each one wherever it appears in what that process records:
   call is kept.
 - **In a turn's or a command's environment:** the value of each variable whose name ends in one of
   those words, as above.
-- **Tokens AgentBus makes or accepts:** its main token, enroll token and turns token; each
+- **Tokens AgentBus makes or accepts:** its main token and enroll token; each
   sign-in's token; and each turn's token and stand-in and every runner token, both when
   control makes one and when it accepts one, so a token made before a restart is learned at its
   next use.

@@ -31,7 +31,7 @@ var keptFields = map[string][]string{
 	"ids": {"ID", "Session", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
 		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo",
 		"Sessions", "JobSession", "FolderRef", "Workspace", "Machine", "AgentID", "Changeset", "Checkpoint",
-		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom",
+		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom", "ReviewsTurn", "ReviewsWorkspace",
 		"RequestHash", "RulesVersion", "Command.ID", "Plan.Account", "Plan.Runner",
 		"Snapshot.Turns.Turn", "Snapshot.Turns.Changeset", "Snapshot.Turns.Checkpoint", "Snapshot.AppliedTurn",
 		"Snapshot.AppliedTo", "Snapshot.Update.From", "Snapshot.Update.To", "Snapshot.Update.HeadTurn",

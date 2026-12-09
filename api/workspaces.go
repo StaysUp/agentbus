@@ -23,6 +23,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -125,6 +126,8 @@ type SessionRequest struct {
 	Workspace      *string `json:"workspace" doc:"The workspace the session's turns run in (ws_ and 16 hex digits), from POST /api/v0/workspaces. Required of the main token; a turn token that leaves it out opens the session in its own workspace. Sent empty, it answers 400 for every token."`
 	Title          string  `json:"title,omitempty" doc:"An optional name for the session, at most 120 characters. GET /api/v0/sessions shows it until a later rename or, without a title, the first message replaces it."`
 	IdempotencyKey string  `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
+	Agent          string  `json:"agent,omitempty" doc:"Optional, for a turn token that leaves workspace out: the saved agent the session is for, as its first turn will name it. When that agent's mode is narrower than your workspace's, AgentBus makes a new workspace of the agent's mode, recorded as made by your turn and marked asked, and opens the session there, so the agent never runs with more room than its mode. From a workspace that works in the folder as it is (a copy or sandbox agent), it is a copy of the same folders as they are, which hold your work. From a copy (a sandbox agent), it is made from your copy as it is now, your unapplied changes included; like any workspace made from another's copy, its own changes are kept in the record and never applied. Its copy is put away when a turn of it ends with nothing left to apply. An agent whose mode AgentBus does not know is refused with 409 before anything is made. Otherwise the session opens in your workspace, as without it. ask_agent and review_turn send it."`
+	Reviews        string  `json:"reviews,omitempty" doc:"Optional, for a review session: a turn id, or changes for your own workspace's unapplied set. The session's turns may then read that turn (GET /api/v0/turns/{id}, its diff, changes and record), or your workspace's changes (GET /api/v0/workspaces/{id}/changes), even from a workspace of their own, and nothing else of yours beyond their own reach. A turn you may not read yourself is refused with 403; changes is for a turn token only. review_turn sends it."`
 	Report         string  `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). The main token's sessions report to no session whatever it says."`
 }
 
@@ -136,6 +139,9 @@ type CreateSessionResponse struct {
 	Session   string `json:"session" doc:"The new session's id. Name it as session on POST /api/v0/turns to run its turns."`
 	Workspace string `json:"workspace" doc:"The workspace the session's turns run in."`
 	Title     string `json:"title,omitempty" doc:"The session's name, when one was given."`
+	// ReviewsWorkspace names the workspace a review of changes reads, so the
+	// review prompt can name it when the session opened in another.
+	ReviewsWorkspace string `json:"reviews_workspace,omitempty" doc:"For a session made with reviews changes: the workspace whose unapplied set it reviews, your own. Absent otherwise."`
 }
 
 // SessionCreated is the former name of CreateSessionResponse.
@@ -358,6 +364,11 @@ func (a *API) workspaceAuthority(w http.ResponseWriter, g run.Grant, body *Works
 		return refuse(agentNoWorkspace)
 	}
 	machine := a.machineOf(own)
+	if body.From != nil && body.From.Workspace != string(ownID) {
+		// A workspace a turn makes from a copy, here, is made from its own
+		// (an asked workspace): its files are the turn's own.
+		return refuse(fromOutsideReach)
+	}
 	switch body.Machine {
 	case "":
 		body.Machine = machine
@@ -365,21 +376,25 @@ func (a *API) workspaceAuthority(w http.ResponseWriter, g run.Grant, body *Works
 	default:
 		return refuse(agentMachineRefused)
 	}
-	if !own.Sandbox {
+	if g.Direct() {
 		return true
 	}
 	if body.Sandbox != nil && !*body.Sandbox {
 		return refuse(agentDirectRefused)
 	}
-	// A Sandbox workspace's agent makes only Sandbox workspaces, so the
-	// permission rules follow its work: one that names no mode gets it.
-	if own.Mode == store.ModeSandbox {
+	// A Sandbox turn makes only Sandbox workspaces, so the permission rules
+	// follow its work: one that names no mode gets it.
+	if g.Mode == settings.ModeSandbox {
 		switch body.Mode {
 		case "":
 			body.Mode = store.ModeSandbox
 		case store.ModeCopy:
 			return refuse(agentCopyRefused)
 		}
+	}
+	if body.From != nil {
+		// Its folders are its maker's own.
+		return true
 	}
 	holds := map[string]bool{}
 	for _, f := range own.Folders {
@@ -675,8 +690,8 @@ const applyNotSandbox = "this workspace works in your folder as it is, not in an
 
 // applyWorkspace serves POST /api/v0/workspaces/{id}/apply: put the workspace's
 // unapplied changes into the person's folder, up to the body's turn or the
-// workspace's head turn. Main token, or a turn token for its own workspace when
-// Agents may apply is on.
+// workspace's head turn. Main token, or a Direct turn's token as mayApply
+// says; a Copy or Sandbox turn's never.
 func (a *API) applyWorkspace(w http.ResponseWriter, r *http.Request, id string) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
@@ -906,6 +921,25 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	if body.Report != "" && body.Report != queue.OnReportDone {
 		parts = append(parts, "report="+body.Report)
 	}
+	// The agent is part of the ask when it is sent; leaving it out adds
+	// nothing, so a retry's hash from before 0.6.15 still matches.
+	narrowFor := ""
+	if body.Agent != "" {
+		parts = append(parts, "agent="+body.Agent)
+		if body.Workspace == nil && asker != nil {
+			// Only a session that leaves its workspace to AgentBus may get a
+			// narrower one: a request naming the same workspace is another.
+			narrowFor = body.Agent
+			parts = append(parts, "narrow")
+		}
+	}
+	reviewsTurn, reviewsWS, ok := a.sessionReviews(w, c, body.Reviews)
+	if !ok {
+		return
+	}
+	if body.Reviews != "" {
+		parts = append(parts, "reviews="+body.Reviews)
+	}
 	hash := requestHash(parts...)
 	id := queue.NewID("")
 	a.idempotentCreate(w, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
@@ -919,8 +953,13 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusNotFound, "no such workspace")
 				return event.Event{}, false
 			}
+			if narrowFor != "" {
+				if ws.ID, ok = a.askedWorkspace(w, r, c, ws, narrowFor, askedWorkspaceID(id, body.IdempotencyKey, hash)); !ok {
+					return event.Event{}, false
+				}
+			}
 			return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(),
-				Session: id, Workspace: ws.ID, Title: title, Origin: asker}, true
+				Session: id, Workspace: ws.ID, Title: title, Origin: asker, ReviewsTurn: reviewsTurn, ReviewsWorkspace: reviewsWS}, true
 		},
 		func(sID string) {
 			sWS, sTitle, ok, err := a.cfg.Store.SessionWorkspace(sID)
@@ -934,8 +973,162 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				a.internal(w)
 				return
 			}
-			writeJSON(w, http.StatusCreated, CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle})
+			_, rWS, err := a.cfg.Store.SessionReviews(sID)
+			if err != nil {
+				a.internal(w)
+				return
+			}
+			writeJSON(w, http.StatusCreated, CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle, ReviewsWorkspace: rWS})
 		})
+}
+
+// askedWorkspaceID is the id of the workspace askedWorkspace makes for the
+// session: from the request's idempotency key and hash when it has a key,
+// so two calls with one key (at once, or a retry after one that stored the
+// workspace and not the session) name one workspace, stored once; else
+// from the session's id.
+func askedWorkspaceID(session, key, hash string) string {
+	if key == "" {
+		return "ws_" + session
+	}
+	return "ws_" + requestHash("asked workspace", key, hash)[:16]
+}
+
+// askedWorkspace is the workspace an asked session opens in: the asker's
+// own (ws), unless the asked agent's mode is narrower than ws's
+// (queue.ModeRefusal). Then it is a new workspace of the agent's mode, made
+// by the asker and marked asked: from ws's folders as they are when ws works
+// in them as they are (they hold the asker's work), else from ws's copy as it
+// is now (a fork, so the agent sees the asker's unapplied changes). What the
+// asker may make is decided by workspaceAuthority, the one rule for every
+// workspace a turn makes. Its id is id (askedWorkspaceID), stored once, so a
+// call that gets here again with the same key finds it rather than making a
+// second. An agent that is not saved, or no saved agents, leaves ws: its turn
+// names it and is refused there as before. An agent whose mode AgentBus does
+// not know is refused before anything is made. false once it has answered
+// why not.
+func (a *API) askedWorkspace(w http.ResponseWriter, r *http.Request, c *caller, ws store.Workspace, agent, id string) (string, bool) {
+	if a.cfg.Agents == nil {
+		return ws.ID, true
+	}
+	ag, err := a.cfg.Agents.Get(ids.AgentID(agent))
+	if err != nil {
+		return ws.ID, true
+	}
+	where := queue.Spec{Folder: ws.Folder, FolderRef: ws.FolderRef, Isolate: ws.Sandbox, Mode: ModeOf(ws), AgentID: ag.ID, AgentMode: ag.Mode}
+	why := queue.ModeRefusal(queue.KindTurn, where)
+	switch {
+	case why == "":
+		return ws.ID, true
+	case ag.Mode != settings.ModeCopy && ag.Mode != settings.ModeSandbox:
+		writeError(w, http.StatusConflict, why)
+		return "", false
+	case ws.Closed != nil:
+		writeError(w, http.StatusConflict, askedFromClosed)
+		return "", false
+	}
+	if made, found, err := a.cfg.Store.Workspace(ids.WorkspaceID(id)); err != nil {
+		a.internal(w)
+		return "", false
+	} else if found {
+		return made.ID, true
+	}
+	sb := true
+	body := WorkspaceRequest{Sandbox: &sb, Mode: ag.Mode, Machine: ws.Machine}
+	switch {
+	case ws.Sandbox:
+		body.From = &WorkspaceFromRequest{Workspace: ws.ID}
+	case len(ws.Folders) > 1:
+		for _, f := range ws.Folders {
+			body.Folders = append(body.Folders, WorkspaceFolderRequest{Folder: f.Folder, FolderRef: f.FolderRef})
+		}
+	default:
+		body.Folder, body.FolderRef = ws.Folder, ws.FolderRef
+	}
+	if !c.limits.makes(a, w, &body) {
+		return "", false
+	}
+	e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
+		Workspace: id, Machine: body.Machine, Sandbox: &sb, Mode: ag.Mode, Origin: c.origin(), Asked: true}
+	if body.From != nil {
+		cp, ok := a.checkpointNow(w, r, c.Turn)
+		if !ok {
+			return "", false
+		}
+		e.MadeFrom = &event.WorkspaceFrom{Workspace: ws.ID, Checkpoint: cp}
+	}
+	if len(ws.Folders) > 1 {
+		for _, f := range ws.Folders {
+			e.Folders = append(e.Folders, event.WorkspaceFolderEntry{Name: string(f.Name), Folder: f.Folder, FolderRef: f.FolderRef})
+		}
+	} else {
+		e.Folder, e.FolderRef = ws.Folder, ws.FolderRef
+	}
+	if _, err := a.cfg.Store.AppendOnce(e); err != nil {
+		a.internal(w)
+		return "", false
+	}
+	return id, true
+}
+
+// Refusals of an asked or review session. Fixed wording.
+const (
+	askedFromClosed  = "your workspace is closed, so no workspace can be made from it for the asked agent"
+	reviewsBad       = "reviews must be a turn id, or changes for your own workspace's unapplied set"
+	reviewsUnread    = "review_turn reviews only a turn you may read yourself: its reviewer may read the same turn and nothing more"
+	reviewsChangesBy = "reviews changes names your own workspace's unapplied set, so only an agent's turn token may send it"
+)
+
+// ReviewsChanges is SessionRequest.Reviews's word for the asking turn's own
+// workspace's unapplied set.
+const ReviewsChanges = "changes"
+
+// sessionReviews checks a session's reviews and answers what the session.created
+// records: the turn, or the workspace whose changes it reviews. A turn must be
+// one c may read: a review grants nothing c does not hold. false once it has
+// answered why not.
+func (a *API) sessionReviews(w http.ResponseWriter, c *caller, reviews string) (turn, ws string, ok bool) {
+	switch {
+	case reviews == "":
+		return "", "", true
+	case reviews == ReviewsChanges:
+		if c.Turn == "" || c.Session == "" {
+			writeError(w, http.StatusBadRequest, reviewsChangesBy)
+			return "", "", false
+		}
+		own, found, err := a.workspaceOf(c.Session)
+		if err != nil {
+			a.internal(w)
+			return "", "", false
+		}
+		if !found {
+			writeError(w, http.StatusConflict, commandNoWorkspace)
+			return "", "", false
+		}
+		return "", string(own), true
+	case !sessionID.MatchString(reviews):
+		writeError(w, http.StatusBadRequest, reviewsBad)
+		return "", "", false
+	}
+	s, err := a.sessionOfTurn(reviews, "")
+	if err != nil && !errors.Is(err, queue.ErrNotFound) {
+		a.internal(w)
+		return "", "", false
+	}
+	if s == "" {
+		writeError(w, http.StatusNotFound, noTurn)
+		return "", "", false
+	}
+	may, err := c.May(run.ActRead, run.InSession(s))
+	if err != nil {
+		a.internal(w)
+		return "", "", false
+	}
+	if !may {
+		writeError(w, http.StatusForbidden, reviewsUnread)
+		return "", "", false
+	}
+	return reviews, "", true
 }
 
 // typedFolderShape is whether a typed folder has a usable shape: absolute, or

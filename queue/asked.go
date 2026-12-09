@@ -238,7 +238,14 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		from = asking.Spec
 	}
 	if agent != nil {
-		as, why, err := agent(ids.SessionID(toSession), from)
+		// The agent reader sees where the result runs (the receiving
+		// session's workspace), so it can refuse an agent that workspace gives
+		// more room than its mode before it becomes the session's.
+		where := from
+		where.Workspace, where.FolderRef, where.Folders, where.Machine, where.Isolate, where.Mode, where.Fork =
+			spec.Workspace, spec.FolderRef, spec.Folders, spec.Machine, spec.Isolate, spec.Mode, spec.Fork
+		where.Folder, where.Repo, where.RepoRef = spec.Folder, spec.Repo, spec.RepoRef
+		as, why, err := agent(ids.SessionID(toSession), where)
 		if err != nil {
 			return "", "", err
 		}
@@ -254,7 +261,13 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	if h, ok := harness.Get(from.Harness); ok && h.Info().NoModel {
 		return "", noAgentToHear, nil
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel
+	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode
+	// The reply runs in the receiving session's workspace, held to its
+	// agent's mode as every turn is (ModeRefusal): one that would get more
+	// room is not delivered, and says why.
+	if why := ModeRefusal(KindTurn, spec); why != "" {
+		return "", why, nil
+	}
 	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}
 	links := Links{ResultOf: res}
 	// Who pays for a delivered turn is decided here, once, for every on (his
@@ -320,8 +333,11 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 // AgentOf is the agent a delivered result's turn runs on, read now: the
 // agent of session, the session it is delivered into, or, for a session that
 // has none, the agent of the asking turn's spec (its saved agent, or its
-// harness). Or why it cannot run, such as "agent X was removed"; an error
-// leaves the result to be delivered on a later try.
+// harness). asking carries the agent fields of the asking turn and the
+// workspace fields of where the turn runs (the receiving session's), so an
+// agent that workspace gives more room than its mode is refused, and never
+// becomes the session's. Or why it cannot run, such as "agent X was
+// removed"; an error leaves the result to be delivered on a later try.
 type AgentOf func(session ids.SessionID, asking Spec) (Spec, string, error)
 
 // quoteBlock puts text in a fenced block (moved here from review.go, B15).

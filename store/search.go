@@ -155,6 +155,7 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 	cands = cands[i:]
 
 	m := newMatcher(q.Q)
+	var reply searchReply
 	size, scanned := 0, 0
 	var last *key // the last candidate searched, whose hit (if any) is on this page
 	stop := func() {
@@ -173,11 +174,11 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 			last = &c.key
 			continue
 		}
-		text, n, err := s.candidateText(c)
+		text, err := s.candidateText(c, &reply)
 		if err != nil {
 			return res, err
 		}
-		scanned += n
+		scanned += len(text)
 		hit, ok := m.find(text, c)
 		if ok {
 			hit.Read = s.readPath(q.Session, c)
@@ -355,27 +356,39 @@ func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) 
 	return out, nil
 }
 
-// candidateText reads what c holds: a piece's or reply's bytes, or an event's
-// data. n is the bytes read.
-func (s *Store) candidateText(c *candidate) (data []byte, n int, err error) {
+// Items of a reply share a sequence number and are searched together.
+// A search only needs to keep the last reply it split.
+type searchReply struct {
+	hash  string
+	items []json.RawMessage
+}
+
+func (s *Store) candidateText(c *candidate, reply *searchReply) ([]byte, error) {
 	if c.source == "event" {
 		var d string
 		if err := s.r.QueryRow(`SELECT data FROM events WHERE seq = ?`, c.seq).Scan(&d); err != nil {
-			return nil, 0, fmt.Errorf("store: search: %w", err)
+			return nil, fmt.Errorf("store: search: %w", err)
 		}
-		return []byte(d), len(d), nil
-	}
-	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, c.hash).Scan(&data); err != nil {
-		return nil, 0, fmt.Errorf("store: search: %w", err)
+		return []byte(d), nil
 	}
 	if c.source == "reply" && c.item >= 0 {
-		items, _ := body.Elements(data)
-		if c.item >= len(items) {
-			return nil, 0, fmt.Errorf("store: search: a reply item is missing")
+		if reply.hash != c.hash {
+			items, err := s.replyItems(c.hash)
+			if err != nil {
+				return nil, err
+			}
+			*reply = searchReply{hash: c.hash, items: items}
 		}
-		data = items[c.item]
+		if c.item >= len(reply.items) {
+			return nil, fmt.Errorf("store: search: a reply item is missing")
+		}
+		return reply.items[c.item], nil
 	}
-	return data, len(data), nil
+	var data []byte
+	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, c.hash).Scan(&data); err != nil {
+		return nil, fmt.Errorf("store: search: %w", err)
+	}
+	return data, nil
 }
 
 // replyItems reads a kept reply and returns its items when it is a list (a

@@ -104,9 +104,10 @@ func TestPackageLayers(t *testing.T) {
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids"}, jobSide...)},
 		{controlSide, []string{"wall"}},
-		// testwait, the one way a test waits, uses nothing of the module, so
-		// every package's tests may use it.
-		{[]string{"testwait"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+		// testwait, the one way a test waits, and proctest, how a test reads
+		// a process's state, use nothing of the module, so every package's
+		// tests may use them.
+		{[]string{"testwait", "proctest"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact"}, jobSide...)},
 		// redact, the one redactor of secrets in text, uses nothing of the

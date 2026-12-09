@@ -14,11 +14,12 @@ package api
 // sign-in, or answer an approval (run.ActAdmin).
 //
 // One rule decides where a turn token works (inAuthority, readsWorkspace):
-// the sessions of the workspaces in its authority. A Direct session's
-// authority is its machine, since it works in the folders with no wall and can
-// read the same store on disk. A Copy session's is its own workspace and the
-// workspaces its session made. Reads, search, asks, ons, rename, archive,
-// stop, and a workspace's discard, update, close and apply all ask it.
+// the sessions of the workspaces in its authority, by the turn's mode, which
+// its job names (jobs.TurnGrant). A Direct turn's authority is its machine,
+// since it works in the folders with no wall and can read the same store on
+// disk. A Copy or Sandbox turn's is its own workspace and the workspaces its
+// session made. Reads, search, asks, ons, rename, archive, stop, and a
+// workspace's discard, update, close and apply all ask it.
 //
 // A request tree is the person's session (its root) and every session work
 // asked for from it, at any depth (queue.Chain). It bounds the caps on asked
@@ -30,8 +31,9 @@ package api
 // ownWorkspace), what it may ask for (askChecks) and what it may make
 // (workspaceAuthority, workspaces.go).
 //
-// The engine mints and keeps the tokens (package run), in memory only, as
-// their SHA-256, and revokes each when its turn's child exits.
+// Control mints each token for one attempt of one job (jobs/tokens.go) and
+// keeps none: it works while that attempt is current and the turn's child
+// runs.
 
 import (
 	"errors"
@@ -128,10 +130,9 @@ func (a *API) mayReadTurn(g run.Grant, id, session string) (found, ok bool, err 
 
 // How a workspace stands to a turn token (ownWorkspace).
 const (
-	notOwn       = iota // not one of the token's workspaces
-	ownSession          // the workspace of the token's own session
-	madeByCopy          // made by the token's session, which runs in a copy
-	madeByDirect        // made by the token's session, which runs in its folders
+	notOwn        = iota // not one of the token's workspaces
+	ownSession           // the workspace of the token's own session
+	madeBySession        // made by the token's session
 )
 
 // ownWorkspace says how workspace id stands to g: the workspace of g's session,
@@ -150,14 +151,7 @@ func (a *API) ownWorkspace(g run.Grant, id string) (int, error) {
 	if err != nil || maker != g.Session {
 		return notOwn, err
 	}
-	ws, found, err := a.cfg.Store.Workspace(own)
-	if err != nil || !found {
-		return notOwn, err
-	}
-	if ws.Sandbox {
-		return madeByCopy, nil
-	}
-	return madeByDirect, nil
+	return madeBySession, nil
 }
 
 // askedLinks are the links of work g's turn asks for: the request tree it is
@@ -198,13 +192,17 @@ func (a *API) inAuthority(g run.Grant, session string) (bool, error) {
 	return a.readsWorkspace(g, ws)
 }
 
-// readsWorkspace says ws is in g's authority. When g's own workspace works in
-// the folder as it is (Direct, no wall), its authority is its machine: every
+// readsWorkspace says ws is in g's authority, by g's mode. A Direct turn,
+// which works in the folder as it is with no wall, has its machine: every
 // workspace on that machine, as POST /api/v0/workspaces already treats it
-// (workspaceAuthority). When g's own workspace is a copy, its authority is that
-// workspace and the workspaces its session made (ownWorkspace), so work in a
-// narrower copy never reaches back into the wider folders' sessions.
+// (workspaceAuthority). A Copy or Sandbox turn has its own workspace and the
+// workspaces its session made (ownWorkspace), so work in a narrower copy never
+// reaches back into the wider folders' sessions.
 func (a *API) readsWorkspace(g run.Grant, ws ids.WorkspaceID) (bool, error) {
+	if !g.Direct() {
+		rel, err := a.ownWorkspace(g, string(ws))
+		return rel != notOwn, err
+	}
 	ownID, found, err := a.workspaceOf(g.Session)
 	if err != nil || !found {
 		return false, err
@@ -212,10 +210,6 @@ func (a *API) readsWorkspace(g run.Grant, ws ids.WorkspaceID) (bool, error) {
 	own, found, err := a.cfg.Store.Workspace(ownID)
 	if err != nil || !found {
 		return false, err
-	}
-	if own.Sandbox {
-		rel, err := a.ownWorkspace(g, string(ws))
-		return rel != notOwn, err
 	}
 	other, found, err := a.cfg.Store.Workspace(ws)
 	if err != nil || !found {

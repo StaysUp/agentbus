@@ -43,7 +43,7 @@ func settingsEnvWith(t *testing.T, wrap func(*settings.DB) settings.Store) (*env
 	if wrap != nil {
 		cfgSettings = wrap(db)
 	}
-	a, err := New(Config{Store: st, Token: token, TurnsToken: settingsTurnsToken, Port: port, BaseURL: "http://127.0.0.1:" + port,
+	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
 		Settings: cfgSettings})
 	if err != nil {
 		t.Fatal(err)
@@ -292,8 +292,8 @@ func TestSettingsDefaultsApplyOff(t *testing.T) {
 	}
 }
 
-// The turns token, which may only start, stop, review and read turns, never reads or
-// writes settings. (A turn's own token: TestAskPolicyFromPermissions.)
+// The turns token retired in 0.6.15: one an older build made gets 401, and
+// never reads or writes settings. (A turn's own token: TestAskPolicyFromPermissions.)
 func TestSettingsTurnsTokenRefused(t *testing.T) {
 	e, db := settingsEnv(t)
 	for _, r := range [][2]string{
@@ -305,7 +305,7 @@ func TestSettingsTurnsTokenRefused(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+settingsTurnsToken)
 		req.Header.Set("If-Match", "*")
 		resp, out := do(t, req)
-		if resp.StatusCode != 403 || strings.Contains(out, settingsTurnsToken) {
+		if resp.StatusCode != 401 || strings.Contains(out, settingsTurnsToken) {
 			t.Errorf("%s %s with the turns token: %d %s", r[0], r[1], resp.StatusCode, out)
 		}
 	}

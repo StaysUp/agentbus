@@ -30,6 +30,20 @@ func (e *Engine) fillInstructions(text, session string) string {
 	return strings.TrimRight(strings.ReplaceAll(text, "{session}", session), " \t\r\n")
 }
 
+// agentText is what a turn is told of its saved agent: its name, and its
+// description when it has one. The same words for every harness. "" for a
+// turn with no saved agent.
+func agentText(name, description string) string {
+	if name == "" {
+		return ""
+	}
+	text := `You are the AgentBus agent "` + name + `".`
+	if d := strings.TrimSpace(description); d != "" {
+		text += "\nWhat you are for: " + d
+	}
+	return text
+}
+
 // withTools fills {tools} in text, a turn's instructions of session: how
 // the turn calls AgentBus, by the agentbus MCP tools when tools, else that
 // it cannot (an agent reaches AgentBus through tools only), with the session

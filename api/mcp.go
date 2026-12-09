@@ -139,7 +139,7 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "agentbus", "version": a.cfg.Build.Version},
-			"instructions":    settings.ToolServerInstructions(a.mayApply(r)),
+			"instructions":    settings.ToolServerInstructions(callerOf(r).appliesAnywhere()),
 		}, nil)
 	case "ping":
 		reply(req.ID, map[string]any{}, nil)
@@ -187,13 +187,6 @@ func rpcID(id json.RawMessage) bool {
 	return false
 }
 
-// mayApply says r's token may apply a turn: its agent_api.apply switch is on (the
-// same test authorize makes, api/tokens.go). B11 removed the apply_turn tool,
-// so this reads the policy, not whether that tool lists.
-func (a *API) mayApply(r *http.Request) bool {
-	return applyOn(callerOf(r).rules)
-}
-
 // toolList is the tools r's token sees (caller.lists).
 func (a *API) toolList(r *http.Request) []mcpTool {
 	c := callerOf(r)
@@ -221,7 +214,7 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 
 // listedApp says an app (a tool with no single route) is in a caller's list.
 // Apps are for agents only: a turn token (g.Turn set) whose tool server is on.
-// The main token and the turns token have no turn grant and never see or run an
+// The main token has no turn grant and never sees or runs an
 // app; they reach the API directly. (Each app's steps need a turn's folder and
 // session, which only a turn token carries.) B16: "tools on" is a gateway rule
 // (tool:* not refused), not an [agent_api] switch any more.

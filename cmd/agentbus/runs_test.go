@@ -12,6 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/settings"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -91,6 +95,9 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 		sandbox = v
 	}
 	ws := map[string]any{"folder": folder, "sandbox": sandbox}
+	if !sandbox {
+		directAgent(t, svc, body["agent"])
+	}
 	if m, ok := body["machine"]; ok {
 		ws["machine"] = m // the folder's machine, where several are online
 	}
@@ -104,6 +111,28 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 		}
 	}
 	return nb
+}
+
+// directAgent makes the saved agent named agent Direct, for a test that runs
+// it in a workspace that works in the folder as it is. Since 0.6.15 a
+// session's turns are held to its agent's mode, and an agent with none is
+// Copy; the tests written before that ran any agent anywhere, as a Direct
+// agent still does. A harness named alone, or no saved agents, is left as is.
+func directAgent(t *testing.T, svc *service, agent any) {
+	t.Helper()
+	id, _ := agent.(string)
+	if id == "" || svc.saved == nil {
+		return
+	}
+	a, err := svc.saved.Get(ids.AgentID(id))
+	if err != nil || a.Mode == settings.ModeDirect {
+		return
+	}
+	desc := a.Description
+	if _, err := svc.saved.Update(a.ID, agents.Fields{Name: a.Name, Description: &desc, Harness: a.Harness, Access: a.Access,
+		Model: a.Model, KeyEnv: a.KeyEnv, Mode: settings.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // newWorkspaceSession creates a workspace in folder (sandbox or direct) and a

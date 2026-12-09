@@ -42,7 +42,9 @@ type Workspace struct {
 	// From: the workspace's copy is made from another workspace's copy, at one
 	// of its checkpoints (workspace.created's made_from). Nil for one made from
 	// its folders.
-	From *event.WorkspaceFrom `json:"from,omitempty" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
+	// Asked: AgentBus made it for an asked session (event.Event.Asked).
+	Asked bool                 `json:"asked,omitempty" doc:"True for a workspace AgentBus made for an asked agent whose mode was narrower than its asker's workspace (ask_agent, review_turn). Its copy is put away when a turn of it ends with nothing left to apply. Absent otherwise."`
+	From  *event.WorkspaceFrom `json:"from,omitempty" doc:"For a workspace made from another workspace's copy: that workspace and the checkpoint its copy starts from. Its changes are kept in the record and never applied to the folders. Absent for a workspace made from its folders."`
 	// HeadTurn is the workspace's latest turn that recorded a changeset
 	// (turn.changed), the turn an apply would go up to. Empty when no turn of
 	// the workspace has ended with a changeset.
@@ -101,13 +103,14 @@ const resolvedWorkspace = `COALESCE(NULLIF(json_extract(ts.data, '$.workspace'),
 func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err error) {
 	w.ID = string(id)
 	var folder, ref, machine, list, from, mode sql.NullString
-	var sandbox int
+	var sandbox, asked int
 	var created int64
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.folder'), json_extract(data, '$.folder_ref'),
 			json_extract(data, '$.machine'), COALESCE(json_extract(data, '$.sandbox'), 0), time,
-			json_extract(data, '$.folders'), json_extract(data, '$.made_from'), json_extract(data, '$.mode')
+			json_extract(data, '$.folders'), json_extract(data, '$.made_from'), json_extract(data, '$.mode'),
+			COALESCE(json_extract(data, '$.asked'), 0)
 		FROM events WHERE kind = ? AND json_extract(data, '$.workspace') = ? ORDER BY seq LIMIT 1`,
-		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from, &mode)
+		string(event.WorkspaceCreated), string(id)).Scan(&folder, &ref, &machine, &sandbox, &created, &list, &from, &mode, &asked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
@@ -136,6 +139,7 @@ func (s *Store) Workspace(id ids.WorkspaceID) (w Workspace, found bool, err erro
 		w.From = &f
 	}
 	w.Sandbox = sandbox != 0
+	w.Asked = asked != 0
 	w.Mode = modeOf(w.Sandbox, mode.String)
 	w.Created = time.Unix(0, created).UTC()
 	if err := s.workspaceState(&w); err != nil {
@@ -315,6 +319,23 @@ func (s *Store) SessionWorkspace(session string) (workspace, title string, found
 		return "", "", false, fmt.Errorf("store: read session workspace: %w", err)
 	}
 	return ws.String, t.String, true, nil
+}
+
+// SessionReviews reads what a review session reviews, from its
+// session.created: the one turn (ReviewsTurn), or the one workspace whose
+// unapplied set it reviews (ReviewsWorkspace). Both are empty for any other
+// session.
+func (s *Store) SessionReviews(session string) (turn, workspace string, err error) {
+	var t, w sql.NullString
+	err = s.r.QueryRow(`SELECT json_extract(data, '$.reviews_turn'), json_extract(data, '$.reviews_workspace') FROM events
+		WHERE kind = ? AND session = ? ORDER BY seq LIMIT 1`, string(event.SessionCreated), session).Scan(&t, &w)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("store: read session reviews: %w", err)
+	}
+	return t.String, w.String, nil
 }
 
 // SessionAsker reads the session that opened session (its session.created

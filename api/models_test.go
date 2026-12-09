@@ -31,7 +31,7 @@ func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

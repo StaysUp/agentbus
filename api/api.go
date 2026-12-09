@@ -48,10 +48,6 @@ type Config struct {
 	Store *store.Store
 	// Token is the bearer token every request but an allowed preflight sends.
 	Token string
-	// TurnsToken, when set, is a second token that may only start, stop and
-	// read turns: the routes whose turns field is set. A job queue or a
-	// runner uses it in place of Token. Empty turns it off.
-	TurnsToken string
 	// Port is the port the service listens on. A request's Host must be
 	// 127.0.0.1:<Port>, localhost:<Port> or [::1]:<Port>, unless AnyHost.
 	Port string
@@ -97,8 +93,8 @@ type Config struct {
 	// TurnWait bounds how long a changes preview waits on its preview job,
 	// the one route that still waits for work (X3). Zero means DefaultTurnWait.
 	TurnWait time.Duration
-	// Engine is this process's own turn engine, when it runs turns: its live
-	// turns' own tokens are accepted here. Nil accepts none.
+	// Engine is this process's own turn engine, when it runs turns (a
+	// runner). It makes no tokens: a turn's token is control's.
 	Engine *run.Engine
 
 	// Getenv reads this service's environment by name, the same source the
@@ -122,8 +118,7 @@ type Config struct {
 	Jobs *jobs.Server
 	// RunnerTokens says what the turn token of a runner's turn may do,
 	// while its attempt is current and the turn's child runs: control minted
-	// it (jobs.Server.TurnGrant).
-	// Nil: only this process's own turns have tokens.
+	// it (jobs.Server.TurnGrant). Nil: no turn token is taken here.
 	RunnerTokens func(tok string) (run.Grant, bool)
 	// Subscriptions is control's subscriptions folder: the keys set in
 	// Settings, and the token files a Connect kept before 0.6.11, which are
@@ -157,10 +152,7 @@ type Config struct {
 type API struct {
 	cfg   Config
 	token [32]byte
-	// turnsToken is the SHA-256 of Config.TurnsToken, when hasTurnsToken.
-	turnsToken    [32]byte
-	hasTurnsToken bool
-	hosts         []string
+	hosts []string
 
 	// streams admits at most MaxStreams at once.
 	streams chan struct{}
@@ -289,12 +281,6 @@ func New(cfg Config) (*API, error) {
 	a.rebuildTools()
 	for _, h := range cfg.Hosts {
 		a.hosts = append(a.hosts, h+":"+cfg.Port)
-	}
-	if cfg.TurnsToken != "" {
-		if cfg.TurnsToken == cfg.Token {
-			return nil, errors.New("api: the turns token is the main token")
-		}
-		a.turnsToken, a.hasTurnsToken = sha256.Sum256([]byte(cfg.TurnsToken)), true
 	}
 	return a, nil
 }
@@ -458,12 +444,14 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	a.route(w, r, g)
 }
 
-// authorized resolves the bearer token to the grant it carries, each naming the
-// record's owner: the owner (main) token to every action in every workspace,
-// the turns token to its fixed set, and a live turn's own token to its turn's
-// actions, whose reach the door works out (authority.go). ok is
-// false for any other token. This is the one place a token becomes a grant;
-// everything after reads the grant.
+// authorized resolves the bearer token to the grant it carries. Two kinds of
+// token are taken: the owner's (main) token, to every action in every
+// workspace for the record's owner, and a turn's token, which control made
+// for one attempt of one job (jobs/tokens.go), to the grant built from that
+// job (jobs.TurnGrant): its owner, its mode, its place in its request tree.
+// Its reach the door works out (authority.go). ok is false for any other
+// token. This is the one place a token becomes a grant; everything after
+// reads the grant.
 func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
@@ -471,21 +459,12 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	}
 	// Hashed first, so the compare takes the same time whatever the length.
 	sum := sha256.Sum256([]byte(got))
-	owner := a.grantOwner()
 	if subtle.ConstantTimeCompare(sum[:], a.token[:]) == 1 {
-		return run.OwnerGrant(owner), true
-	}
-	if a.hasTurnsToken && subtle.ConstantTimeCompare(sum[:], a.turnsToken[:]) == 1 {
-		return run.TurnsGrant(owner), true
-	}
-	if a.cfg.Engine != nil {
-		if g, ok = a.cfg.Engine.TokenGrant(got); ok {
-			return run.ForTurn(g, owner), true
-		}
+		return run.OwnerGrant(a.grantOwner()), true
 	}
 	if a.cfg.RunnerTokens != nil {
 		if g, ok = a.cfg.RunnerTokens(got); ok {
-			return run.ForTurn(g, owner), true
+			return g, true
 		}
 	}
 	return run.Grant{}, false
@@ -495,24 +474,14 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 // a process the turn left running can tell what happened.
 const turnTokenEnded = "this token ended with its turn: a turn's token works only while the turn runs"
 
-// turnTokenEnded says the request's token is a turn's token that no longer
-// works: the shape of this process's own turn tokens (they are random, so
-// one that is not live has ended), or a token control minted for an attempt
-// that is no longer current.
+// turnTokenEnded says the request's token is a turn's token control minted
+// for an attempt that is no longer current.
 func (a *API) turnTokenEnded(r *http.Request) bool {
 	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if !ok {
 		return false
 	}
-	if rest, ok := strings.CutPrefix(got, run.TurnTokenPrefix); ok && len(rest) == 64 && isHex(rest) {
-		return true
-	}
 	return a.cfg.Jobs != nil && a.cfg.Jobs.TurnTokenEnded(got)
-}
-
-func isHex(s string) bool {
-	_, err := hex.DecodeString(s)
-	return err == nil
 }
 
 func notAllowed(w http.ResponseWriter, allow string) {

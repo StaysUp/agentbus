@@ -16,7 +16,7 @@ import (
 
 var t0 = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-func open(t *testing.T, path string) *Store {
+func open(t testing.TB, path string) *Store {
 	t.Helper()
 	s, err := Open(path)
 	if err != nil {

@@ -545,7 +545,7 @@ func (x *reportRig) reopen(change ...string) {
 	if err := x.q.Close(); err != nil {
 		x.t.Fatal(err)
 	}
-	q, err := Open(path, x.q.now)
+	q, err := Open(path, x.q.now, "own_0123456789abcdef")
 	if err != nil {
 		x.t.Fatal(err)
 	}

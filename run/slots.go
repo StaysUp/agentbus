@@ -1,9 +1,6 @@
 package run
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"os/exec"
@@ -150,62 +147,6 @@ func (lt *liveTurn) exit() (stopped bool, killAt time.Time) {
 	}
 	return lt.stopped, lt.killAt
 }
-
-// turnTokens are the live turns' own tokens. A turn's token reads only its
-// own session, and works from the turn's start until its child exits. Kept as
-// SHA-256, never as the token.
-type turnTokens struct {
-	mu sync.Mutex
-	m  map[[32]byte]Grant
-}
-
-// TurnTokenPrefix marks a turn's own token. It is the gateway's, which
-// never sends a token with it to a vendor (gateway/own.go).
-const TurnTokenPrefix = gateway.TurnTokenPrefix
-
-func (t *turnTokens) mint(g Grant) (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	tok := TurnTokenPrefix + hex.EncodeToString(b)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.m == nil {
-		t.m = map[[32]byte]Grant{}
-	}
-	t.m[sha256.Sum256([]byte(tok))] = g
-	return tok, nil
-}
-
-func (t *turnTokens) revoke(tok string) {
-	if tok == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.m, sha256.Sum256([]byte(tok)))
-}
-
-func (t *turnTokens) lookup(tok string) (Grant, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	g, ok := t.m[sha256.Sum256([]byte(tok))]
-	return g, ok
-}
-
-func (t *turnTokens) live() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.m)
-}
-
-// TokenGrant says what a live turn's token may read. ok is false for any
-// other token.
-func (e *Engine) TokenGrant(tok string) (g Grant, ok bool) { return e.turnTokens.lookup(tok) }
-
-// LiveTokens is how many turn tokens work now.
-func (e *Engine) LiveTokens() int { return e.turnTokens.live() }
 
 // turnEnv is the child's environment: env, or the parent's when env is nil,
 // with none of AgentBus's own variables from the runner's environment

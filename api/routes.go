@@ -54,9 +54,6 @@ type route struct {
 	// toolsSwitch marks the AgentBus tools (the tool server and the file
 	// tools): an agent's grant may not call them when tool:* is refused.
 	toolsSwitch bool
-	// turns says the turns token (Config.TurnsToken) may call the route. The
-	// zero value refuses it.
-	turns bool
 	// self routes check their own token: the runner protocol, which takes
 	// the enrollment token or a runner's own token (package jobs). ServeHTTP
 	// hands them to Config.Jobs before its own token check.
@@ -82,6 +79,7 @@ type route struct {
 // param is one query parameter.
 type param struct {
 	name, doc string
+	required  bool
 	integer   bool
 	min, max  int // for an integer; max 0 means none
 }
@@ -207,7 +205,7 @@ var routes = slices.Concat([]route{
 			"It gets no earlier turn (its turn.started says continuity none), and the session's agent stays the one its model turns ran on. It is still one of the session's turns: the session's next model turn is shown the line, its exit code and the end of its output (at most 4 KiB, with a note naming GET /api/v0/turns/{id} when that was cut), whatever its continuity: in its replayed history, or as text before its prompt when it is the agent's first turn or would resume a vendor conversation that lacks the line. What it writes in a copy is the workspace's work, reviewed and applied with the rest. Its time limit is 30 minutes unless timeout_minutes says otherwise.\n\n" +
 			"Two callers may send one. The main token, in any session: the person's own line (a \"!\" in a chat), queued behind the session's earlier turns like any turn; no command rule decides it, since the person typed it. " +
 			"An agent's turn token, in a new session only (409 in a session that already has turns): run_command asks for one in a workspace made from the asking turn's copy (POST /api/v0/workspaces with from), and its result, delivered by an on, is the command, how it ended, its exit code and the end of its output. That one is held to its asking turn as a command always was: it never gets more than the turn may do (403, saying why), and the turn's command rules decide its line (a forbid rule refuses it, and one a person would have to answer is refused too). " +
-			"The turns token may send none (403).",
+			"No other token may send one.",
 		body: TurnRequest{},
 		at:   atBody,
 		// B15: ask_agent is no longer a tool on this route; it is a default app
@@ -221,10 +219,9 @@ var routes = slices.Concat([]route{
 		replies: []reply{ok(202, Started{}, "The turn: working, or submitted and waiting behind the session's earlier turns, or, for delegated work, for a place."), turnRefused,
 			fail(403, "A turn token's request is refused: error says why, such as a cap on asked work."),
 			fail(404, "This service keeps no queue, or the session sent has no events."),
-			fail(409, "The session sent is closed, it already has turns and an agent's turn token sent agent shell, its machine was removed, or the idempotency key names another turn. A session whose turn is running is not refused: the new turn waits behind it (queued)."),
+			fail(409, "The session sent is closed, it already has turns and an agent's turn token sent agent shell, its machine was removed, or the idempotency key names another turn; or the agent's mode gives it less room than the session's workspace (a copy or sandbox agent in a direct workspace, a sandbox agent in a copy one), when error names the agent, both modes and how to change the agent's mode. A session whose turn is running is not refused: the new turn waits behind it (queued)."),
 			fail(http.StatusGone, "The body sent delivery, removed in 0.6.8: register an on over the session (POST /api/v0/ons) instead."),
 			fail(http.StatusTooManyRequests, "Too many turns are waiting; wait for some to end."), turnFailed, stopping},
-		turns: true,
 		serve: plain((*API).run)},
 	{method: "GET", path: "/api/v0/turns", op: "listTurns", action: run.ActRead,
 		tag:     "Turns",
@@ -239,7 +236,6 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Turns per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies:   []reply{ok(200, TurnList{}, "A page of turns."), badRequest, storeFailed},
 		at:        atSessionQuery,
-		turns:     true,
 		wrappable: true,
 		serve:     plain((*API).turns)},
 	{method: "GET", path: "/api/v0/turns/{id}", op: "getTurn", action: run.ActRead,
@@ -253,7 +249,6 @@ var routes = slices.Concat([]route{
 		query:     []param{{name: "session", doc: turnSessionDoc}},
 		replies:   []reply{ok(200, OneTurn{}, "The turn."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).getTurn},
 	{method: "POST", path: "/api/v0/turns/{id}/stop", op: "stopTurn", action: run.ActRun,
@@ -270,7 +265,6 @@ var routes = slices.Concat([]route{
 			fail(409, "The turn has ended, or it is not a turn of this service."),
 			storeFailed},
 		at:    atJob,
-		turns: true,
 		serve: (*API).stopTurn},
 	{method: "POST", path: "/api/v0/ons", op: "registerOn", action: run.ActRun,
 		tag:     "Reactions",
@@ -324,7 +318,6 @@ var routes = slices.Concat([]route{
 		query:     []param{{name: "session", doc: turnSessionDoc}},
 		replies:   []reply{ok(200, TurnDiff{}, "The turn's diff summary."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnDiff},
 	{method: "GET", path: "/api/v0/turns/{id}/changes", op: "turnChanges", action: run.ActRead,
@@ -339,7 +332,6 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Files per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies:   []reply{ok(200, TurnChangesPage{}, "A page of the turn's file changes."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnChanges},
 	{method: "GET", path: "/api/v0/turns/{id}/calls", op: "turnCalls", action: run.ActRead,
@@ -354,7 +346,6 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Calls per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies:   []reply{ok(200, TurnCallsPage{}, "A page of the turn's model calls."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnCalls},
 	{method: "GET", path: "/api/v0/turns/{id}/tools", op: "turnTools", action: run.ActRead,
@@ -369,7 +360,6 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Tool calls per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies:   []reply{ok(200, TurnToolsPage{}, "A page of the turn's tool calls."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnTools},
 	{method: "GET", path: "/api/v0/turns/{id}/record", op: "turnRecord", action: run.ActRead,
@@ -382,7 +372,6 @@ var routes = slices.Concat([]route{
 		query:     []param{{name: "session", doc: turnSessionDoc}},
 		replies:   []reply{ok(200, TurnRecord{}, "The turn's record."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnRecord},
 	{method: "GET", path: "/api/v0/turns/{id}/context", op: "turnContext", action: run.ActRead,
@@ -395,7 +384,6 @@ var routes = slices.Concat([]route{
 		query:     []param{{name: "session", doc: turnSessionDoc}},
 		replies:   []reply{ok(200, TurnContext{}, "The turn's context."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnContext},
 	// Apply is a workspace operation, on POST /api/v0/workspaces/{id}/apply: a
@@ -458,7 +446,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
 		doc: "The outcome of one apply, discard, update or close of the workspace, by the event its 202 named: workspace.applied, workspace.discarded, workspace.updated, workspace.closed or workspace.failed, as the record holds it. " +
 			"404 until the action has run. Poll this to wait for your own action: last_action on GET /api/v0/workspaces/{id} is only the newest, so a later action can replace yours there before you read it. A turn token reads the outcomes of the workspaces in its authority, as it reads the workspace.",
-		query:   []param{{name: "event", doc: "The event a workspace action's 202 named (evt_...). Required, sent once."}},
+		query:   []param{{name: "event", required: true, doc: "The event a workspace action's 202 named (evt_...). Required, sent once."}},
 		replies: []reply{ok(200, event.Event{}, "The outcome."), badRequest, fail(404, "No such workspace, or no outcome with this event yet."), storeFailed},
 		at:      atWorkspace,
 		serve:   (*API).workspaceOutcome},
@@ -573,12 +561,8 @@ var routes = slices.Concat([]route{
 		body: SessionRequest{},
 		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), fail(404, "No such workspace."),
 			fail(403, "A turn token with no workspace to create a session in.")),
-		// A turns token may open a session in an EXISTING workspace (then run its
-		// turns), the same as an ask: choosing a folder and the Sandbox switch --
-		// POST /api/v0/workspaces -- stays with the main token (his ruling,
-		// 2026-11-22). The handler checks the named workspace exists (404).
+		// The handler checks the named workspace exists (404).
 		at:    atBody,
-		turns: true,
 		serve: plain((*API).createSession)},
 	{method: "GET", path: "/api/v0/sessions", op: "listSessions", action: run.ActRead,
 		at:      atList,
@@ -629,14 +613,13 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Events per page. 1000 when absent.", integer: true, min: 1, max: maxLimit}},
 		replies: []reply{ok(200, Page{}, "A page."), badRequest, mismatch, storeFailed},
 		at:      atSession,
-		turns:   true,
 		serve:   (*API).sessionEvents},
 	{method: "GET", path: "/api/v0/sessions/{id}/search", op: "searchSession", action: run.ActRead,
 		tag:     "Sessions",
 		summary: "Search a session",
 		doc:     "Search one session's stored history for a piece of text, newest first.\n\n" + searchDoc,
 		query: []param{
-			{name: "q", doc: "The text to find: 1 to 256 bytes of UTF-8, no NUL byte. Case is ignored."},
+			{name: "q", required: true, doc: "The text to find: 1 to 256 bytes of UTF-8, no NUL byte. Case is ignored."},
 			{name: "before", doc: "The next_before of the previous page. Absent: start from the newest."},
 			{name: "limit", doc: "Hits per page. 20 when absent.", integer: true, min: 1, max: maxSearchLimit}},
 		replies:   []reply{ok(200, store.SearchResult{}, "A page of hits."), badRequest, noSession, storeFailed},
@@ -908,7 +891,6 @@ var routes = slices.Concat([]route{
 		body:    map[string]any{},
 		replies: []reply{{status: 200, doc: "The JSON-RPC answer.", raw: true}, {status: 202, doc: "A notification or a response, taken.", empty: true}, badRequest},
 		at:      atBody, toolsSwitch: true,
-		turns: true,
 		serve: plain((*API).mcp)},
 	{method: "GET", path: "/api/v0/version", op: "getVersion", action: run.ActRead,
 		at:      atNothing,
@@ -941,7 +923,7 @@ var routes = slices.Concat([]route{
 		summary: "Make a sign-in code",
 		doc: "Make a new one-time sign-in code for the cockpit, with no restart: what agentbus open calls. " +
 			"The link is http://<this service's address>/?t=<code>; it works once, for 10 minutes, through POST /api/v0/signin. " +
-			"Takes the main token only: a turn token or the turns token gets 403, since the code trades for the main token. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
+			"Takes the main token only: a turn token gets 403, since the code trades for the main token. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
 }, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), []route{modelsRoute})
@@ -981,9 +963,6 @@ func withValues(r *http.Request, vals map[string]string) {
 		r.SetPathValue(k, v)
 	}
 }
-
-// turnsRefused is the 403 for the turns token on a route it may not call.
-const turnsRefused = "the turns token may only start, stop, review and read turns; this route takes the main token"
 
 // route serves a request that has passed the Host, CORS and token checks, with
 // the grant its token carries. Every request is checked against its grant at

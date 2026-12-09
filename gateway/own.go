@@ -41,9 +41,10 @@ const (
 	TokenPrefix = "abr_"
 	// StandInPrefix: a turn's stand-in credential (jobs/tokens.go).
 	StandInPrefix = "abs_"
-	// TurnTokenPrefix: a turn's own token (run/slots.go).
+	// TurnTokenPrefix: the engine's own turn token, retired in 0.6.15. Kept so
+	// one an older build made is still never sent to a vendor.
 	TurnTokenPrefix = "abt_"
-	// TurnsTokenPrefix: the turns token (cmd/agentbus).
+	// TurnsTokenPrefix: the turns token, retired in 0.6.15. Kept as above.
 	TurnsTokenPrefix = "abq_"
 	// EnrollTokenPrefix: the enrollment token (cmd/agentbus).
 	EnrollTokenPrefix = "abe_"

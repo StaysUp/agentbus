@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -126,4 +127,72 @@ func (s *Store) MigrateSessionAgents(now time.Time) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// agentSessionsSQL is every session that has an agent, with the seq of its
+// newest event: how recently it was used. A session.agent event is not use:
+// the 0.6.14 upgrade wrote one per session in the order of their first
+// turns, so it would make the session bound last read as used last.
+const agentSessionsSQL = `SELECT json_extract(a.data, '$.agent_id'), a.session,
+		(SELECT MAX(e.seq) FROM events e WHERE e.session = a.session AND e.kind <> 'session.agent') FROM events a
+	WHERE a.kind = 'session.agent' AND a.session <> ''`
+
+// LatestSessionModes is each agent's latest session's mode, for the 0.6.15
+// upgrade that moves the mode onto the agent (agents.Store.GiveModes). An
+// agent's latest session is the one of its sessions whose newest event is
+// newest; its mode is its workspace's (Workspace.Mode, which reads a
+// workspace.created from before 0.6.14 too). A session whose workspace the
+// record does not hold is passed over for the agent's next latest. An agent
+// with no session is not in the map.
+func (s *Store) LatestSessionModes() (map[ids.AgentID]string, error) {
+	rows, err := s.r.Query(agentSessionsSQL)
+	if err != nil {
+		return nil, fmt.Errorf("store: read agents' sessions: %w", err)
+	}
+	type used struct {
+		session ids.SessionID
+		last    int64
+	}
+	byAgent := map[ids.AgentID][]used{}
+	for rows.Next() {
+		var agent, session sql.NullString
+		var last sql.NullInt64
+		if err := rows.Scan(&agent, &session, &last); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("store: read agents' sessions: %w", err)
+		}
+		if agent.String == "" {
+			continue
+		}
+		id := ids.AgentID(agent.String)
+		byAgent[id] = append(byAgent[id], used{ids.SessionID(session.String), last.Int64})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("store: read agents' sessions: %w", err)
+	}
+	rows.Close()
+	out := map[ids.AgentID]string{}
+	for agent, list := range byAgent {
+		sort.Slice(list, func(i, j int) bool { return list[i].last > list[j].last })
+		for _, u := range list {
+			ws, found, err := s.WorkspaceOf(u.session)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				continue
+			}
+			w, found, err := s.Workspace(ws)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				continue
+			}
+			out[agent] = w.Mode
+			break
+		}
+	}
+	return out, nil
 }

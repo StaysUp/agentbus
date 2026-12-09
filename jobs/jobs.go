@@ -993,11 +993,22 @@ type AttemptStarted struct {
 	// earlier turns' agents by them (run.Config.AgentName). The saved agents
 	// live on control; a runner keeps none.
 	AgentNames map[string]string `json:"agent_names,omitempty"`
+	// Agent, on a turn's attempt, is the turn's own saved agent as control
+	// holds it now: the turn is told its name and description
+	// (run.Request.AgentName). Read at every start, so an edit shows from
+	// the next turn. Absent when the turn names no saved agent, or it is gone.
+	Agent *TurnAgent `json:"agent,omitempty"`
 	// Notes, on a turn's attempt, are the notes of its session no turn has
 	// been given yet (queue/notes.go): an earlier turn's that it never
 	// passed on, or this turn's own while it waited. The runner gives them as
 	// AttemptBeat's.
 	Notes []queue.Note `json:"notes,omitempty"`
+}
+
+// TurnAgent is a turn's saved agent, as its turn is told it.
+type TurnAgent struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
 }
 
 // RulesRefusal is a setting control cannot use, so a turn cannot start: where
@@ -1070,6 +1081,11 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 				st.AgentNames = map[string]string{}
 				for _, ag := range s.cfg.Agents.List() {
 					st.AgentNames[string(ag.ID)] = ag.Name
+				}
+				if j.Spec.AgentID != "" {
+					if ag, err := s.cfg.Agents.Get(j.Spec.AgentID); err == nil {
+						st.Agent = &TurnAgent{Name: ag.Name, Description: ag.Description}
+					}
 				}
 			}
 		}

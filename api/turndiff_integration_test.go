@@ -329,12 +329,19 @@ func TestTurnDiffAndApply(t *testing.T) {
 		t.Fatalf("a refused apply wrote a.txt: %q", read("a.txt"))
 	}
 
-	// Resolved, and applied by a turn of the session with its own token.
-	// With apply off in [agent_api] (off by default too), the token is
-	// refused first.
+	// Resolved, and applied by an agent's turn with its own token. Its mode
+	// decides (0.6.15): a Direct turn applies, here a copy its session did not
+	// make, so the Agents may apply switch must be on when it starts; a Copy
+	// turn never applies, whatever the switch says.
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\nTWO\n"), 0o644)
 	os.WriteFile(perm, []byte("[agent_api]\napply = false\n"), 0o600)
-	held := startTurn(t, e, `{"agent":"claude","session":"`+first.Session+`","prompt":"hold"}`)
+	dsess := e.newSession(t, t.TempDir(), false)
+	nextHold := func(session string) Started {
+		t.Helper()
+		os.Remove(filepath.Join(dir, "env-hold"))
+		return startTurn(t, e, `{"agent":"claude","session":"`+session+`","prompt":"hold"}`)
+	}
+	held := nextHold(dsess)
 	tok := tokenOf(t, dir, "hold")
 	ws := wsOfTurn(t, e, first.Turn)
 	if code, out := as(t, e, tok, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, "Agents may apply is off in Settings") {
@@ -349,17 +356,22 @@ func TestTurnDiffAndApply(t *testing.T) {
 	release(dir, "hold")
 	waitEnded(t, e, held.Turn)
 	os.Remove(filepath.Join(dir, "release-hold"))
-	os.Remove(filepath.Join(dir, "env-hold"))
-	third := startTurn(t, e, `{"agent":"claude","session":"`+first.Session+`","prompt":"hold"}`)
+	// A turn of the copy's own session is a Copy turn: refused with the switch
+	// on. It keeps running, for the running-turn check below.
+	third := nextHold(first.Session)
+	if code, out := as(t, e, tokenOf(t, dir, "hold"), "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, turnApplyWalled) {
+		t.Fatalf("a Copy turn's apply with the switch on: %d %s", code, out)
+	}
+	direct := nextHold(dsess)
 	tok = tokenOf(t, dir, "hold")
 	// apply is not in the workspace lane (it reads finished checkpoints and the
 	// folder, never the live copy), so a turn token applies an earlier turn's
-	// changes while its own turn runs, at once.
+	// changes while a turn of the workspace runs, at once.
 	code, st = applyAs(t, e, tok, second.Turn)
 	if code != 202 || st.State != "applied" || !slices.Equal(st.Files, []string{"a.txt"}) || read("a.txt") != "one\nthree\n" {
 		t.Fatalf("apply by a turn token: %d %+v, a.txt %q", code, st, read("a.txt"))
 	}
-	if st.By == nil || st.By.Kind != "agent" || st.By.Session != first.Session || st.By.Turn != third.Turn ||
+	if st.By == nil || st.By.Kind != "agent" || st.By.Session != dsess || st.By.Turn != direct.Turn ||
 		!slices.Equal(st.Turns, []string{second.Turn}) {
 		t.Fatalf("apply by a turn token: by %+v, turns %v", st.By, st.Turns)
 	}

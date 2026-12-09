@@ -521,15 +521,11 @@ func start(c config) (*service, error) {
 	if err != nil {
 		return nil, err
 	}
-	// The turns token: it may only start, stop, review and read turns, for a job
-	// queue or a runner that should not hold the main token.
-	turnsToken, err := loadToken(filepath.Join(c.home, "turns_token"), turnsTokenPrefix)
-	if err != nil {
-		return nil, err
-	}
 	// The main token has no prefix to know it by: only its value finds it
-	// in text, so the store hides both wherever they appear.
-	redact.Known.Pin(token, turnsToken)
+	// in text, so the store hides it wherever it appears. The turns token
+	// (turns_token, abq_) retired in 0.6.15: no token of it works, and its
+	// file, where an older build made one, is left as it is.
+	redact.Known.Pin(token)
 	// The settings: the policy, the instructions every turn gets and the
 	// saved agents. up and server keep them in settings.db in the data
 	// folder, reached only through the API. The first start of this build
@@ -657,7 +653,7 @@ func start(c config) (*service, error) {
 		if skew := c.clockSkew; skew > 0 {
 			now = func() time.Time { return time.Now().Add(skew) }
 		}
-		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), now); err != nil {
+		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), now, ids.OwnerID(st.Owner())); err != nil {
 			st.Close()
 			return nil, err
 		}
@@ -721,6 +717,15 @@ func start(c config) (*service, error) {
 		// session.agent per such session and nothing else; a second start
 		// writes nothing.
 		if _, err := st.MigrateSessionAgents(time.Now()); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// Every agent from before 0.6.15 takes the mode of its latest session,
+		// and one with no session the default (agents.Store.GiveModes), once:
+		// after the sessions have their agents, so each agent's sessions are
+		// known. A second start changes nothing.
+		if _, err := saved.GiveModes(st.LatestSessionModes); err != nil {
 			closeQ()
 			st.Close()
 			return nil, err
@@ -996,7 +1001,7 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 	}
-	acfg := api.Config{Store: st, Token: token, TurnsToken: turnsToken, Port: port, AnyHost: !loopback,
+	acfg := api.Config{Store: st, Token: token, Port: port, AnyHost: !loopback,
 		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
 		Tools: toolReg, Logf: svcLog.Printf}
@@ -1385,7 +1390,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					if err != nil || !ok {
 						return queue.DeliverTo{}, false, err
 					}
-					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w)}, true, nil
+					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 				}
 				if n, err := s.queue.FireOns(queue.DefaultTeam, s.store.Ended, deliverTo, name, s.deliveredAgent); err != nil {
 					svcLog.Printf("queue.fire_ons_failed")
@@ -1540,7 +1545,7 @@ func (s *service) workspacePlace(ws string) (queue.DeliverTo, bool, error) {
 	if err != nil || !ok {
 		return queue.DeliverTo{}, false, err
 	}
-	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w)}, true, nil
+	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 }
 
 // jobDelay is how long a job an on over the record queues waits before a
@@ -1593,6 +1598,15 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 		case err != nil:
 			return queue.Spec{}, "the session's agent " + strconv.Quote(string(id)) + " is not a saved agent, so the result was not delivered", nil
 		}
+		// A session takes no agent its workspace gives more room than its mode
+		// (queue.ModeRefusal): asking carries the session's workspace, so the
+		// refusal comes before the binding, as on POST /api/v0/turns. A bound
+		// session's agent is held to it where its turn is made.
+		where := asking
+		where.AgentID, where.AgentMode = ag.ID, ag.Mode
+		if why := queue.ModeRefusal(queue.KindTurn, where); !found && why != "" {
+			return queue.Spec{}, why, nil
+		}
 		// A command line is no agent's and gives the session none; deliver
 		// refuses it (noAgentToHear).
 		if h, ok := harness.Get(ag.Harness); !found && ok && !h.Info().NoModel {
@@ -1604,7 +1618,7 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 				return sessionAgentOf(st, saved)(session, asking)
 			}
 		}
-		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model}, "", nil
+		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode}, "", nil
 	}
 }
 
@@ -2416,10 +2430,6 @@ func dataFolder(getenv func(string) string) (string, error) {
 	}
 	return filepath.Join(h, ".local", "share", "agentbus"), nil
 }
-
-// turnsTokenPrefix marks the turns token, so a person who finds one can tell
-// it from the main token and from a turn's own abt_ token.
-const turnsTokenPrefix = gateway.TurnsTokenPrefix
 
 // enrollTokenPrefix marks the enrollment token, which adds the built-in
 // runner.

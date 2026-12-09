@@ -569,7 +569,10 @@ func (s *service) turn(body map[string]any, method *string) (turnDone, string, e
 		return turnDone{}, "", fmt.Errorf("POST /turns: %d %v %s", code, err, st.Error)
 	}
 	if s.queue == nil {
-		if s.queue, err = queue.Open(filepath.Join(s.home, "jobs.db"), nil); err != nil {
+		// The bench only reads the service's jobs and makes none, so the
+		// owner it opens the queue with is never written to a job. Every
+		// job the service made already names its owner.
+		if s.queue, err = queue.Open(filepath.Join(s.home, "jobs.db"), nil, "own_0123456789abcdef"); err != nil {
 			return turnDone{}, "", err
 		}
 	}

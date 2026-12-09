@@ -98,7 +98,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 		t.Fatalf("the vendor saw %v, want the probe and the call on the runner's own login", got)
 	}
 	// A key turn: through control's relay, which adds control's key.
-	code, b := x.post("/api/v0/agents", map[string]any{"name": "OR", "harness": "claude",
+	code, b := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "OR", "harness": "claude",
 		"access": "openrouter", "model": "anthropic/claude-haiku-5-5", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
 		ID string `json:"id"`
@@ -251,7 +251,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	if code, _ := sendAPI(t, server, tok, "PUT", "/api/v0/subscriptions/anthropic/key", map[string]any{"key": "sk-ant-api03-FAKE-control-key-0123456789"}); code != http.StatusNoContent {
 		t.Fatalf("set the key: %d", code)
 	}
-	code, ag := sendAPI(t, server, tok, "POST", "/api/v0/agents", map[string]any{"name": "Keyed", "harness": "claude", "access": "api"})
+	code, ag := sendAPI(t, server, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Keyed", "harness": "claude", "access": "api"})
 	if code != http.StatusCreated {
 		t.Fatalf("create the key agent: %d %v", code, ag)
 	}

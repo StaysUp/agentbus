@@ -109,5 +109,9 @@ func (t *Table) Event(e event.Event) Result {
 		r.Complete = false
 		r.Missing = append(r.Missing, fmt.Sprintf("%d cache write tokens have no stated lifetime", unknown))
 	}
+	if u.CostPartial {
+		r.Complete = false
+		r.Missing = append(r.Missing, "the usage leaves out part of the charge")
+	}
 	return r
 }
