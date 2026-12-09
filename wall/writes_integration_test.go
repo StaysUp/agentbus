@@ -216,7 +216,8 @@ func TestRealSrtLetsACLIWriteStateNotYetThere(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(wallDir), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	sh := `echo id > "$HOME/.codex/installation_id" && echo lock > "$HOME/.codex/thread-writer-locks/t"`
+	// mkdir -p: on macOS the CLI makes the folder itself, as codex does.
+	sh := `echo id > "$HOME/.codex/installation_id" && mkdir -p "$HOME/.codex/thread-writer-locks" && echo lock > "$HOME/.codex/thread-writer-locks/t"`
 	args, _, err := wl.Command(wallDir, spec, []string{"/bin/sh", "-c", sh})
 	if err != nil {
 		t.Fatal(err)

@@ -775,6 +775,17 @@ func TestCommandMakesMissingStateWhereSrtBindsOnlyWhatIsThere(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(home, ".codex", "kept")); err != nil || string(b) != "id" {
 		t.Errorf("kept: %q %v, want left as it was", b, err)
 	}
+	// A wall that is refused makes nothing: here its state is in AgentBus's
+	// data folder, which the wall hides whole (found in review on #328).
+	mkdirs(t, root, "data/.codex")
+	data := filepath.Join(root, "data")
+	refused := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), Data: data, State: []Rooted{{Root: data, Rel: ".codex/installation_id", File: true}}}
+	if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, "w-refused"), refused, []string{"sh"}); err == nil {
+		t.Error("a wall with state in the data folder was built")
+	}
+	if _, err := os.Lstat(filepath.Join(data, ".codex", "installation_id")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused wall made its state (%v)", err)
+	}
 	for _, rel := range []string{".codex/logs_*.sqlite*", ".gone", "elsewhere/aimed", "elsewhere/sessions"} {
 		base := home
 		if strings.HasPrefix(rel, "elsewhere") {

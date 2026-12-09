@@ -631,9 +631,10 @@ var bindsOnlyWhatIsThere = runtime.GOOS != "darwin"
 // or thread-writer-locks, "Read-only file system" (#325, measured
 // 2026-12-09 under bwrap 0.8.0, Debian 12). Given the two empty, each wrote
 // its id and finished both turns. Only the last part is made, in a folder
-// that is there with no link on the way, and never through a link
-// (O_EXCL, Mkdir). A pattern is not a name. What cannot be made is left,
-// and the CLI then fails visibly, as before.
+// that is there with no link on the way, never through a link (O_EXCL,
+// Mkdir), and through its Root (os.Root), so a folder on the way swapped
+// for a link after the check cannot lead it out. A pattern is not a name.
+// What cannot be made is left, and the CLI then fails visibly, as before.
 func makeState(list []Rooted) {
 	for _, r := range list {
 		if r.Root == "" || !filepath.IsLocal(r.Rel) || strings.Contains(filepath.Base(r.Rel), "*") {
@@ -643,12 +644,16 @@ func makeState(list []Rooted) {
 		if fi, err := os.Lstat(filepath.Join(root, dir)); err != nil || !fi.IsDir() || !linkFree(root, dir) {
 			continue
 		}
-		p := filepath.Join(root, r.Rel)
+		top, err := os.OpenRoot(root)
+		if err != nil {
+			continue
+		}
 		if !r.File {
-			_ = os.Mkdir(p, 0o700)
-		} else if f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
+			_ = top.Mkdir(r.Rel, 0o700)
+		} else if f, err := top.OpenFile(r.Rel, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err == nil {
 			_ = f.Close()
 		}
+		_ = top.Close()
 	}
 }
 
@@ -973,9 +978,6 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 		whole = append(whole, filepath.Dir(w.Root))
 	}
 	s.Tools = w.Tools
-	if bindsOnlyWhatIsThere {
-		makeState(s.State)
-	}
 	set, err := s.Settings()
 	if err != nil {
 		return nil, "", err
@@ -992,6 +994,11 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	// walls close Unix sockets never hands srt the open one.
 	if _, _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
 		return nil, "", ErrUnprotected
+	}
+	// Made only once the wall is checked, so a refused wall makes nothing.
+	// The settings name a plain path whether it is there or not.
+	if bindsOnlyWhatIsThere {
+		makeState(s.State)
 	}
 	launch, settings := filepath.Join(dir, "launch.mjs"), filepath.Join(dir, "settings.json")
 	if err := os.WriteFile(launch, launcher, 0o600); err != nil {
