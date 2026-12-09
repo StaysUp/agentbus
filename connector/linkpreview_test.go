@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -104,5 +105,40 @@ func TestPreviewLinkTransitions(t *testing.T) {
 	}
 	if got := byPath["tofile"]; got.kind != "file" || got.oldKind != "link" || got.target != "" || got.oldTarget != "old-b" {
 		t.Errorf("link replaced by file: %+v", got)
+	}
+}
+
+// A missing remote symlink blob leaves LinkTarget blank rather than aborting
+// the preview and hiding other file changes.
+func TestPreviewContinuesWhenRemoteLinkBlobMissing(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"a.txt": "one\n"})
+	c, ref := newConnector(t, folder)
+	remote, err := blobs.Open(filepath.Join(t.TempDir(), "remote"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Remote = remote
+	if _, err := remote.PutBytes([]byte("two\n")); err != nil {
+		t.Fatal(err)
+	}
+	cs := workspace.Changeset{Space: "job_1", Checkpoint: "t1", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: fileOf("one\n", 0o644), Now: fileOf("two\n", 0o644)},
+		{Path: "added", Now: linkOf("missing-target")},
+	}}
+	cb, _ := json.Marshal(cs)
+	h, err := remote.PutBytes(cb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := c.Preview(context.Background(), ref, "", h)
+	if err != nil {
+		t.Fatalf("preview aborted on missing remote link blob: %v", err)
+	}
+	if len(p.Files) != 2 || p.Files[0].Path != "a.txt" || p.Files[0].Diff == nil {
+		t.Fatalf("a.txt diff lost: %+v", p.Files)
+	}
+	if p.Files[1].Path != "added" || p.Files[1].Kind != "link" || p.Files[1].LinkTarget != "" {
+		t.Fatalf("added link = %+v, want kind=link and blank target", p.Files[1])
 	}
 }

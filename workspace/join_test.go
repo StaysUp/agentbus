@@ -98,3 +98,102 @@ func TestJoinFromEachPathsTwoEnds(t *testing.T) {
 		}
 	})
 }
+
+func TestJoinLinkSegments(t *testing.T) {
+	rows := []struct {
+		name      string
+		parts     []Changes
+		wantCount int
+		want      *Change
+	}{
+		{
+			name: "file edit then file to link",
+			parts: []Changes{
+				{Count: 1, Files: []Change{{Path: "p", Change: "modified", SHA256Before: "f0", SHA256: "f1"}}},
+				{Count: 1, Files: []Change{{Path: "p", Change: "modified", SHA256Before: "f1", SHA256: "l1", OldKind: "file", Kind: "link", LinkTarget: "new-target"}}},
+			},
+			wantCount: 1,
+			want:      &Change{Path: "p", Change: "modified", SHA256Before: "f0", SHA256: "l1", OldKind: "file", Kind: "link", LinkTarget: "new-target"},
+		},
+		{
+			name: "link to file then file edit",
+			parts: []Changes{
+				{Count: 1, Files: []Change{{Path: "p", Change: "modified", SHA256Before: "l0", SHA256: "f1", OldKind: "link", OldLinkTarget: "old-target", Kind: "file"}}},
+				{Count: 1, Files: []Change{{Path: "p", Change: "modified", SHA256Before: "f1", SHA256: "f2"}}},
+			},
+			wantCount: 1,
+			want:      &Change{Path: "p", Change: "modified", SHA256Before: "l0", SHA256: "f2", OldKind: "link", OldLinkTarget: "old-target", Kind: "file"},
+		},
+		{
+			name: "link deleted then file added",
+			parts: []Changes{
+				{Count: 1, Files: []Change{{Path: "p", Change: "deleted", SHA256Before: "l0", SHA256: "l0", OldKind: "link", OldLinkTarget: "old-target"}}},
+				{Count: 1, Files: []Change{{Path: "p", Change: "added", SHA256: "f1"}}},
+			},
+			wantCount: 1,
+			want:      &Change{Path: "p", Change: "modified", SHA256Before: "l0", SHA256: "f1", OldKind: "link", OldLinkTarget: "old-target", Kind: "file"},
+		},
+		{
+			name: "file to link then link to file clears kinds",
+			parts: []Changes{
+				{Count: 1, Files: []Change{{Path: "p", Change: "modified", SHA256Before: "f0", SHA256: "l1", OldKind: "file", Kind: "link", LinkTarget: "mid"}}},
+				{Count: 1, Files: []Change{{Path: "p", Change: "modified", SHA256Before: "l1", SHA256: "f2", OldKind: "link", OldLinkTarget: "mid", Kind: "file"}}},
+			},
+			wantCount: 1,
+			want:      &Change{Path: "p", Change: "modified", SHA256Before: "f0", SHA256: "f2"},
+		},
+		{
+			name: "link to file then deleted",
+			parts: []Changes{
+				{Count: 1, Files: []Change{{Path: "p", Change: "modified", SHA256Before: "l0", SHA256: "f1", OldKind: "link", OldLinkTarget: "old-target", Kind: "file"}}},
+				{Count: 1, Files: []Change{{Path: "p", Change: "deleted", SHA256Before: "f1", SHA256: "f1"}}},
+			},
+			wantCount: 1,
+			want:      &Change{Path: "p", Change: "deleted", SHA256Before: "l0", SHA256: "l0", OldKind: "link", OldLinkTarget: "old-target"},
+		},
+		{
+			name: "link added then deleted is omitted",
+			parts: []Changes{
+				{Count: 1, Files: []Change{{Path: "p", Change: "added", SHA256: "l1", Kind: "link", LinkTarget: "t1"}}},
+				{Count: 1, Files: []Change{{Path: "p", Change: "deleted", SHA256Before: "l1", SHA256: "l1", OldKind: "link", OldLinkTarget: "t1"}}},
+			},
+			wantCount: 0,
+		},
+		{
+			name: "link added then retargeted",
+			parts: []Changes{
+				{Count: 1, Files: []Change{{Path: "p", Change: "added", SHA256: "l1", Kind: "link", LinkTarget: "t1"}}},
+				{Count: 1, Files: []Change{{Path: "p", Change: "modified", SHA256Before: "l1", SHA256: "l2", OldKind: "link", OldLinkTarget: "t1", Kind: "link", LinkTarget: "t2"}}},
+			},
+			wantCount: 1,
+			want:      &Change{Path: "p", Change: "added", SHA256: "l2", Kind: "link", LinkTarget: "t2"},
+		},
+		{
+			name: "link deleted then link added",
+			parts: []Changes{
+				{Count: 1, Files: []Change{{Path: "p", Change: "deleted", SHA256Before: "l0", SHA256: "l0", OldKind: "link", OldLinkTarget: "old-target"}}},
+				{Count: 1, Files: []Change{{Path: "p", Change: "added", SHA256: "l1", Kind: "link", LinkTarget: "new-target"}}},
+			},
+			wantCount: 1,
+			want:      &Change{Path: "p", Change: "modified", SHA256Before: "l0", SHA256: "l1", OldKind: "link", OldLinkTarget: "old-target", Kind: "link", LinkTarget: "new-target"},
+		},
+	}
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			got := Join(r.parts, nil)
+			if got.Count != r.wantCount || len(got.Files) != r.wantCount {
+				t.Fatalf("got count=%d files=%+v, want %d", got.Count, got.Files, r.wantCount)
+			}
+			if r.want == nil {
+				return
+			}
+			f := got.Files[0]
+			if f.Path != r.want.Path || f.Change != r.want.Change ||
+				f.SHA256Before != r.want.SHA256Before || f.SHA256 != r.want.SHA256 ||
+				f.OldKind != r.want.OldKind || f.Kind != r.want.Kind ||
+				f.OldLinkTarget != r.want.OldLinkTarget || f.LinkTarget != r.want.LinkTarget {
+				t.Fatalf("got %+v, want %+v", f, *r.want)
+			}
+		})
+	}
+}

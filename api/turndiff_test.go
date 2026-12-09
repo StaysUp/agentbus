@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -133,5 +134,69 @@ func TestCostNullDocSaysAboveZero(t *testing.T) {
 	f, _ = reflect.TypeOf(ModelCall{}).FieldByName("CostUSD")
 	if d := f.Tag.Get("doc"); !strings.Contains(d, "Absent when it is unknown") {
 		t.Errorf("ModelCall.cost_usd: %s", d)
+	}
+}
+
+// A turn's /changes and /record routes both preserve symlink kind and target
+// fields from turn.changed (#317).
+func TestTurnChangesAndRecordKeepLinkFields(t *testing.T) {
+	e := newJobsEnv(t)
+	const con = "con_aaaaaaaaaaaaaaaa"
+	r, err := e.q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: con})
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", FolderRef: "fld_0123456789abcdef",
+		Machine: con, Isolate: true, Prompt: "link"}, queue.Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tj, at, ok, _, err := e.q.Take(r.ID, 30*time.Second, queue.LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take: ok=%v err=%v", ok, err)
+	}
+	if _, _, err := e.q.Start(r.ID, at.ID, at.Number, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for _, ev := range []event.Event{
+		{ID: "evt_s", Kind: event.TurnStarted, Time: now, Session: j.Session, Turn: j.Turn, Text: "link", Harness: "claude"},
+		{ID: "evt_tc_1", Kind: event.TurnChanged, Time: now.Add(time.Second), Session: j.Session, Turn: j.Turn, Changes: &event.TurnChanges{
+			Isolated: true, From: "base", To: j.Turn, Count: 1,
+			Files: []event.ChangedFile{{
+				Path: "retarget", Change: "modified", DiffLeftOut: true,
+				Kind: "link", OldKind: "link", LinkTarget: "new-target", OldLinkTarget: "old-target",
+			}},
+		}},
+	} {
+		if _, _, err := e.store.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := json.Marshal(queue.Result{
+		Session:      j.Session,
+		ChangesEvent: "evt_tc_1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.q.End(r.ID, at.ID, at.Number, queue.Finish{Status: queue.Finished, Result: res}); err != nil {
+		t.Fatal(err)
+	}
+	var cp TurnChangesPage
+	if code := getJSON(t, e, "/api/v0/turns/"+tj.Turn+"/changes", &cp); code != http.StatusOK {
+		t.Fatalf("changes: %d", code)
+	}
+	if len(cp.Changes) != 1 || cp.Changes[0].Kind != "link" || cp.Changes[0].OldKind != "link" ||
+		cp.Changes[0].LinkTarget != "new-target" || cp.Changes[0].OldLinkTarget != "old-target" {
+		t.Fatalf("/changes lost link fields: %+v", cp.Changes)
+	}
+	var rec TurnRecord
+	if code := getJSON(t, e, "/api/v0/turns/"+tj.Turn+"/record", &rec); code != http.StatusOK {
+		t.Fatalf("record: %d", code)
+	}
+	if len(rec.Files) != 1 || rec.Files[0].Kind != "link" || rec.Files[0].OldKind != "link" ||
+		rec.Files[0].LinkTarget != "new-target" || rec.Files[0].OldLinkTarget != "old-target" {
+		t.Fatalf("/record lost link fields: %+v", rec.Files)
 	}
 }

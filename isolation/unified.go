@@ -126,59 +126,23 @@ func baseContent(s *Space, rel string, f workspace.File) bool {
 const maxLinkTarget = 64 << 10
 
 // readLinkTarget returns the target of symbolic link f (at most 64 KiB) from
-// s's saved objects, s's folder when the symlink there still hashes to f.Hash,
-// or s.Blobs.
+// s's saved objects or s.Blobs via BaseBlob.
 func readLinkTarget(s *Space, rel string, f workspace.File) (string, bool) {
 	if s == nil || f.Mode&fs.ModeSymlink == 0 || f.Size > maxLinkTarget {
 		return "", false
 	}
-	readObj := func() (string, bool) {
-		if f.Hash == "" {
-			return "", false
-		}
-		p := filepath.Join(s.objectDir(), f.Hash)
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return "", false
-		}
-		if fi.Mode()&fs.ModeSymlink != 0 {
-			t, err := os.Readlink(p)
-			if err != nil || len(t) > maxLinkTarget {
-				return "", false
-			}
-			return t, true
-		}
-		if fi.Mode().IsRegular() && fi.Size() <= maxLinkTarget+int64(len("link:")) {
-			file, err := os.Open(p)
-			if err != nil {
-				return "", false
-			}
-			defer file.Close()
-			b, err := io.ReadAll(io.LimitReader(file, maxLinkTarget+int64(len("link:"))+1))
-			if err != nil {
-				return "", false
-			}
-			t, ok := workspace.LinkTarget(b)
-			if !ok || len(t) > maxLinkTarget {
-				return "", false
-			}
-			return t, true
-		}
+	rc, err := BaseBlob(s, rel, f)
+	if err != nil {
 		return "", false
 	}
-	if t, ok := readObj(); ok {
-		return t, true
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, maxLinkTarget+int64(len("link:"))+1))
+	if err != nil {
+		return "", false
 	}
-	if s.Dir != "" {
-		p := filepath.Join(s.Dir, filepath.FromSlash(rel))
-		if fi, err := os.Lstat(p); err == nil && fi.Mode()&fs.ModeSymlink != 0 {
-			if t, err := os.Readlink(p); err == nil && len(t) <= maxLinkTarget && (f.Hash == "" || linkHash(t) == f.Hash) {
-				return t, true
-			}
-		}
+	t, ok := workspace.LinkTarget(b)
+	if !ok || len(t) > maxLinkTarget {
+		return "", false
 	}
-	if f.Hash != "" && fromBlobs(s, f.Hash) {
-		return readObj()
-	}
-	return "", false
+	return t, true
 }

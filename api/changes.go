@@ -333,7 +333,8 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	// the session namespace, so no session reader ever sees a preview.
 	e := event.Event{Kind: event.ChangesPreviewed, Workspace: id, Previewed: previewedFrom(applies, turn, j.Links.AppliesTurns, p)}
 	e.ID, e.Time = newEventID(), a.cfg.Now().UTC()
-	if _, _, err := a.cfg.Store.Append(e); err != nil {
+	e, _, err = a.cfg.Store.Append(e)
+	if err != nil {
 		a.internal(w)
 		return
 	}

@@ -577,6 +577,20 @@ func fakeAgent() {
 			os.WriteFile(p, []byte(c), 0o644)
 		}
 	}
+	// With ABTEST_FAKE_SYMLINK, symlinks the turn creates in its folder:
+	// rel=target pairs, separated by ';'.
+	if s := os.Getenv("ABTEST_FAKE_SYMLINK"); s != "" {
+		for _, kv := range strings.Split(s, ";") {
+			rel, target, ok := strings.Cut(kv, "=")
+			if !ok || rel == "" {
+				continue
+			}
+			p := filepath.FromSlash(rel)
+			os.MkdirAll(filepath.Dir(p), 0o755)
+			os.Remove(p)
+			os.Symlink(target, p)
+		}
+	}
 	// A run keeps the child's output out of every reply, so it reports through a file: its
 	// arguments, environment and folder.
 	if p := os.Getenv("ABTEST_FAKE_OUT"); p != "" {

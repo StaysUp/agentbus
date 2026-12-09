@@ -1158,10 +1158,15 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 	if c.Remote != nil {
 		src.From = c.Remote
 		// Every file to show, fetched at once, as the apply fetches them.
-		var hs []string
+		// Link targets are metadata; a missing link blob leaves LinkTarget
+		// blank instead of aborting the preview.
+		var hs, linkHS []string
 		for _, f := range shown {
-			if small(f.to) || linkBlob(f.to) {
+			switch {
+			case small(f.to):
 				hs = append(hs, f.to.Hash)
+			case linkBlob(f.to):
+				linkHS = append(linkHS, f.to.Hash)
 			}
 		}
 		if err := src.Fetch(ctx, hs); err != nil {
@@ -1169,6 +1174,13 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 				return queue.PreviewResult{}, err
 			}
 			return queue.PreviewResult{}, ErrChangeset
+		}
+		if len(linkHS) > 0 {
+			if err := src.Fetch(ctx, linkHS); err != nil {
+				if err := ctx.Err(); err != nil {
+					return queue.PreviewResult{}, err
+				}
+			}
 		}
 	}
 	budget := workspace.MaxFileDiffs

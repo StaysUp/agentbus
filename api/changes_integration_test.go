@@ -21,6 +21,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/testwait"
@@ -491,6 +492,46 @@ func TestSessionChangesAnswers(t *testing.T) {
 		_, again := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes?event="+c.Event, "")
 		if !strings.Contains(again, `"old_mode":"0644","new_mode":"0755"`) {
 			t.Fatalf("the stored preview lost the mode: %s", again)
+		}
+	})
+	// Link transitions (kind, old_kind, link_target, old_link_target) reach
+	// both the fresh preview response and the stored page (#317), and any
+	// handled credential in a link target is redacted in both responses.
+	t.Run("link", func(t *testing.T) {
+		e, q, r, session, _, _ := changesQueue(t)
+		const secret = "sk-ant-api03-FAKElinkPreview0123456789"
+		redact.Known.Remember(secret)
+		got := make(chan string, 1)
+		go func() {
+			_, out := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes", "")
+			got <- out
+		}()
+		p := queue.PreviewResult{
+			Files: []queue.PreviewFile{
+				{Path: "config.json", Change: "modified", OldKind: "file", Kind: "link", LinkTarget: "../../.aws/credentials", DiffLeftOut: true},
+				{Path: "retarget", Change: "modified", OldKind: "link", OldLinkTarget: "old-a", Kind: "link", LinkTarget: "new-" + secret, DiffLeftOut: true},
+			},
+			Count: 2,
+		}
+		res, _ := json.Marshal(queue.Result{Preview: &p})
+		waitPreview(t, q, 1)
+		endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: res})
+		out := <-got
+		var c WorkspaceChangesPage
+		if json.Unmarshal([]byte(out), &c) != nil || len(c.Files) != 2 {
+			t.Fatalf("link preview: %s", out)
+		}
+		if c.Files[0].OldKind != "file" || c.Files[0].Kind != "link" || c.Files[0].LinkTarget != "../../.aws/credentials" {
+			t.Fatalf("fresh preview lost config.json link fields: %+v", c.Files[0])
+		}
+		if c.Files[1].OldKind != "link" || c.Files[1].OldLinkTarget != "old-a" || c.Files[1].Kind != "link" ||
+			strings.Contains(c.Files[1].LinkTarget, secret) || !strings.Contains(c.Files[1].LinkTarget, "[hidden]") {
+			t.Fatalf("fresh preview failed retarget/redaction: %+v", c.Files[1])
+		}
+		_, again := as(t, e, token, "GET", "/api/v0/workspaces/"+session+"/changes?event="+c.Event, "")
+		if !strings.Contains(again, `"old_kind":"file"`) || !strings.Contains(again, `"link_target":"../../.aws/credentials"`) ||
+			!strings.Contains(again, `"old_link_target":"old-a"`) || strings.Contains(again, secret) {
+			t.Fatalf("the stored preview lost link fields or leaked secret: %s", again)
 		}
 	})
 }
