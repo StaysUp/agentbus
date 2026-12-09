@@ -157,13 +157,9 @@ func TestShellTurnDeliveryHasNoReplyTo(t *testing.T) {
 	}
 }
 
-// ReplyTo is not part of a job's request identity, since deliverNotice picks
-// its value from the harness rather than the caller: an older and a newer
-// deliverNotice can build the same delivery with a different ReplyTo, and a
-// retry naming the same key must still find that row, not refuse it as a key
-// conflict. Every other ResultOf field stays part of the identity: a retry
-// naming the same key for a different job's result is still a conflict.
-func TestKeyRetryIgnoresResultOfReplyTo(t *testing.T) {
+// An older build's row (real, non-empty ReplyTo) must still be found by a
+// newer build's retry (ReplyTo stripped), not refused as ErrKeyConflict.
+func TestKeyRetryAcceptsALegacyReplyTo(t *testing.T) {
 	q, _ := open(t)
 	spec := Spec{Harness: "shell", Folder: "/x", Prompt: "echo hi"}
 	first, created, err := q.Create(DefaultTeam, KindTurn, "k1", spec, Links{
@@ -176,14 +172,86 @@ func TestKeyRetryIgnoresResultOfReplyTo(t *testing.T) {
 		ResultOf: &ResultOf{Job: "j_1", Kind: "turn", ReplyTo: ""},
 	})
 	if err != nil {
-		t.Fatalf("retry with a different ReplyTo: %v, want the same job back", err)
+		t.Fatalf("retry with a newer build's ReplyTo: %v, want the older row back", err)
 	}
 	if created || again.ID != first.ID {
-		t.Fatalf("retry with a different ReplyTo made %q created=%v, want %q created=false", again.ID, created, first.ID)
+		t.Fatalf("retry with a newer build's ReplyTo made %q created=%v, want %q created=false", again.ID, created, first.ID)
+	}
+	stored, err := q.Get(DefaultTeam, first.ID)
+	if err != nil || stored.Links.ResultOf == nil || stored.Links.ResultOf.ReplyTo != "m_old" {
+		t.Fatalf("the stored row's own ReplyTo changed: %+v, %v", stored.Links.ResultOf, err)
+	}
+}
+
+// The reverse: a new-format row (ReplyTo empty) retried with an old-format
+// request (ReplyTo set) must still find it, and the row's own ReplyTo stays
+// as the first request left it.
+func TestKeyRetryAcceptsOldReplyToAgainstNewRow(t *testing.T) {
+	q, _ := open(t)
+	spec := Spec{Harness: "shell", Folder: "/x", Prompt: "echo hi"}
+	first, created, err := q.Create(DefaultTeam, KindTurn, "k1", spec, Links{
+		ResultOf: &ResultOf{Job: "j_1", Kind: "turn", ReplyTo: ""},
+	})
+	if err != nil || !created {
+		t.Fatalf("create: %v created=%v", err, created)
+	}
+	again, created, err := q.Create(DefaultTeam, KindTurn, "k1", spec, Links{
+		ResultOf: &ResultOf{Job: "j_1", Kind: "turn", ReplyTo: "m_old"},
+	})
+	if err != nil {
+		t.Fatalf("retry with an older build's ReplyTo: %v, want the newer row back", err)
+	}
+	if created || again.ID != first.ID {
+		t.Fatalf("retry with an older build's ReplyTo made %q created=%v, want %q created=false", again.ID, created, first.ID)
+	}
+	stored, err := q.Get(DefaultTeam, first.ID)
+	if err != nil || stored.Links.ResultOf == nil || stored.Links.ResultOf.ReplyTo != "" {
+		t.Fatalf("the stored row's own ReplyTo changed: %+v, %v", stored.Links.ResultOf, err)
+	}
+}
+
+// ReplyTo is the only field a build may have moved on its own; any other
+// difference still conflicts.
+func TestKeyRetryStillConflictsOnARealDifference(t *testing.T) {
+	q, _ := open(t)
+	spec := Spec{Harness: "shell", Folder: "/x", Prompt: "echo hi"}
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "k1", spec, Links{
+		ResultOf: &ResultOf{Job: "j_1", Kind: "turn", ReplyTo: "m_old"},
+	}); err != nil {
+		t.Fatal(err)
 	}
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "k1", spec, Links{
 		ResultOf: &ResultOf{Job: "j_2", Kind: "turn", ReplyTo: ""},
 	}); !errors.Is(err, ErrKeyConflict) {
 		t.Fatalf("retry naming a different job: %v, want ErrKeyConflict", err)
+	}
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "k2", Spec{Harness: "codex", Folder: "/x", Prompt: "echo hi"}, Links{
+		ResultOf: &ResultOf{Job: "j_3", Kind: "turn", ReplyTo: "m_old"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "k2", Spec{Harness: "codex", Folder: "/y", Prompt: "echo hi"}, Links{
+		ResultOf: &ResultOf{Job: "j_3", Kind: "turn", ReplyTo: ""},
+	}); !errors.Is(err, ErrKeyConflict) {
+		t.Fatalf("retry naming a different folder: %v, want ErrKeyConflict", err)
+	}
+}
+
+func TestKeyRetryStaysIdempotentUnderOneBuild(t *testing.T) {
+	q, _ := open(t)
+	spec := Spec{Harness: "codex", Folder: "/x", Prompt: "hi"}
+	for _, replyTo := range []ids.MessageID{"", "m_same"} {
+		first, created, err := q.Create(DefaultTeam, KindTurn, "k_"+string(replyTo), spec, Links{
+			ResultOf: &ResultOf{Job: "j_1", Kind: "turn", ReplyTo: replyTo},
+		})
+		if err != nil || !created {
+			t.Fatalf("create (ReplyTo=%q): %v created=%v", replyTo, err, created)
+		}
+		again, created, err := q.Create(DefaultTeam, KindTurn, "k_"+string(replyTo), spec, Links{
+			ResultOf: &ResultOf{Job: "j_1", Kind: "turn", ReplyTo: replyTo},
+		})
+		if err != nil || created || again.ID != first.ID {
+			t.Fatalf("retry (ReplyTo=%q): %q created=%v %v, want %q created=false", replyTo, again.ID, created, err, first.ID)
+		}
 	}
 }

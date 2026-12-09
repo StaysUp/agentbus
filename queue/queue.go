@@ -1218,6 +1218,33 @@ func hashOf(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func requestHash(kind string, specBytes json.RawMessage, links Links, deliverTo string) string {
+	return hashOf(struct {
+		Kind     string          `json:"kind"`
+		Spec     json.RawMessage `json:"spec"`
+		Links    Links           `json:"links"`
+		Delivery string          `json:"delivery,omitempty"`
+	}{kind, specBytes, hashLinks(links), deliverTo})
+}
+
+// deliverNotice reads ReplyTo from the harness, not from what was asked, so
+// an older or newer build can hash the same delivery differently; substitute
+// the stored row's own ReplyTo and recheck before calling it a conflict.
+func sameRequestReplyToAside(existingLinksJSON string, kind string, specBytes json.RawMessage, links Links, deliverTo string, existingHash string) bool {
+	if links.ResultOf == nil {
+		return false
+	}
+	var existing Links
+	if err := json.Unmarshal([]byte(existingLinksJSON), &existing); err != nil || existing.ResultOf == nil {
+		return false
+	}
+	legacy := links
+	ro := *legacy.ResultOf
+	ro.ReplyTo = existing.ResultOf.ReplyTo
+	legacy.ResultOf = &ro
+	return requestHash(kind, specBytes, legacy, deliverTo) == existingHash
+}
+
 func nanos(t time.Time) int64 { return t.UnixNano() }
 
 func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
@@ -1569,18 +1596,13 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	if deliver != nil {
 		deliverTo = deliver.Session
 	}
-	hash := hashOf(struct {
-		Kind     string          `json:"kind"`
-		Spec     json.RawMessage `json:"spec"`
-		Links    Links           `json:"links"`
-		Delivery string          `json:"delivery,omitempty"`
-	}{kind, specBytes, hashLinks(links), deliverTo})
+	hash := requestHash(kind, specBytes, links, deliverTo)
 	err = q.tx(func(tx *sql.Tx) error {
 		if key != "" {
-			var id, h string
-			err := tx.QueryRow(`SELECT id, request_hash FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id, &h)
+			var id, h, existingLinks string
+			err := tx.QueryRow(`SELECT id, request_hash, links FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id, &h, &existingLinks)
 			if err == nil {
-				if h != hash {
+				if h != hash && !sameRequestReplyToAside(existingLinks, kind, specBytes, links, deliverTo, h) {
 					return ErrKeyConflict
 				}
 				job.ID = id
