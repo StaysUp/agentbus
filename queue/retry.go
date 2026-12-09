@@ -50,6 +50,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 )
 
@@ -209,6 +210,12 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 			spec.Model = ""
 		}
 		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode
+	}
+	// A session whose agent is shell (a command session) runs prompts as
+	// command lines: the go-on prompt is none, and a command line runs only
+	// as POST /api/v0/turns checks it. No try, whatever the spec came from.
+	if h, ok := harness.Get(spec.Harness); ok && h.Info().NoModel {
+		return ReasonUnreachable, nil
 	}
 	// The go-on turn is held to its agent's mode as it is now, as every
 	// turn is (ModeRefusal): an agent narrowed since gives no try.

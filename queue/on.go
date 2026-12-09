@@ -171,7 +171,7 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 		ended, id = nanos(*after.Ended), after.ID
 	}
 	rows, err := q.db.Query(`SELECT `+jobCols+` FROM jobs
-		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?))
+		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?)) AND NOT `+hiddenSQL+`
 		ORDER BY ended, id LIMIT ?`, KindTurn, KindExec, nanos(atOrBefore), ended, ended, id, limit)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ended turns: %w", err)

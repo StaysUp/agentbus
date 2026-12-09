@@ -63,7 +63,7 @@ func TestUpgradeGivesAgentsTheirLatestSessionsMode(t *testing.T) {
 	}
 	session := func(id, ws string, agent ids.AgentID) {
 		add(event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Session: id, Workspace: ws})
-		if _, err := st.SetSessionAgent(ids.SessionID(id), agent, at); err != nil {
+		if _, err := st.SetSessionAgent(ids.SessionID(id), agent, "claude", at); err != nil {
 			t.Fatal(err)
 		}
 	}

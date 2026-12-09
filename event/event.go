@@ -325,7 +325,7 @@ var Kinds = []KindInfo{
 	{ApprovalDecided, "A recorded ask command was answered, written by control when a person answers: approval ties it to its approval.requested, rule is the first ask entry, and text says how it ended (allowed or refused) and who answered. Show it beside the request.", []string{"approval"}},
 	{ToolsListed, "Control served the turn's tool list: its agent's tool server (POST /api/v0/mcp, [agent_api] tools in permissions.toml) answered tools/list for the turn's token. Stored once per turn, at the first tools/list, however often the agent asks. server is the tool server's name, as tool names carry it (claude calls a tool mcp__agentbus__<name>); tools are the names it served, which the turn's token may call; tools_hidden are the harness's own tools the turn does not get, each with why. A turn with no tools.listed got no tool server, or its agent never asked for the list. Names only: never an input, a value or a token.", []string{"server"}},
 	{ToolServed, "Control's tool server answered one tool call of the turn's token: tool_name, tool_error (true when it answered with an error: refused, held and not allowed, failed, or a call_api call whose route answered 400 or more), and status (the HTTP status a call_api call got: its route's, or 403 when the turn's token may not call that route; absent when the call was refused before that, such as a malformed path). Written by the tool server itself, so it says how a call ended whichever harness made it; the harness's own tool.completed may carry no error flag. Never the input or the output. Show it as a quiet line.", []string{"tool_name"}},
-	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (instructions.md, filled in), asked_by (who asked an asked agent for the work), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB and instructions.md at 64 KiB.", []string{"added"}},
+	{ContextAdded, "What AgentBus gave the turn besides the person's words, the same for every harness: added, each piece with its kind, bytes and text. Kinds: agents_md (the folder's AGENTS.md, when the harness does not read it by itself), instructions (instructions.md, filled in), asked_by (who asked an asked agent for the work), mcp_instructions (the tool server's own instructions, when the turn has it), and, in records from before 0.5, commands (the shell commands the person ran in the session since its previous turn, with their output). Stored once per turn, after its turn.started, just before its agent starts. Absent when nothing was added. One more kind, note (a short note AgentBus attached to the session's running turn, with its id as note; or a message sent to the session while the turn ran, on the same agent, with the message's id as message and its sender as from), has a context.added of its own, stored once the vendor accepted (2xx) the first model call that carried it, with that call's exchange and the note's place in the conversation (at). Every later model call of the turn carries it again: at that place, or right after the summary in a call whose harness had compacted its context (the call's history.compacted). A note no call the next turn's history is rebuilt from carried, as one given after a compaction, is carried at the next turn's start. Each text is as the agent got it: AGENTS.md is bounded at 32 KiB and instructions.md at 64 KiB.", []string{"added"}},
 	{NetworkRefused, "A turn's agent runs closed off from the network ([network] of permissions.toml), and asked its runner's proxy for a host the policy does not allow: host (host:port as asked) and error (why). The connection was refused. Each refusal is its own event. Show it as a warning.", []string{"host"}},
 	{CallRefused, "A turn's agent sent its vendor a call that control adds no credential to, because it is not a call the vendor's adapter records: call (method and vendor path), status and error (why). " +
 		"Refused before sending (a path, method or query the adapter does not read): status 403, the vendor got nothing and the credential went nowhere. " +
@@ -362,7 +362,7 @@ var Kinds = []KindInfo{
 	{SessionCreated, "A session was created in a workspace with POST /api/v0/sessions, before any turn of it: session is its id, workspace the workspace its turns run in, and title its name when one was given. A session groups turns and owns only its title and archived view; its folder and mode are its workspace's. Stored once per session, keyed on the event id sc_<session>. A session may be created and left with no turn, which is harmless.", []string{"session", "workspace"}},
 	{SessionRenamed, "The session was given a name with PATCH /api/v0/sessions/{id}: title is the new name, old_title the one it had before (absent when it had none). The latest names the session in GET /api/v0/sessions; earlier names stay in the record.", []string{"session", "title"}},
 	{SessionStatusChanged, "Retired in 0.6.14, before it was published; only in records of its development builds. It held a session status, which is gone: a session shows its latest turn's state (GET /api/v0/sessions, state). Every read ignores it. Nothing writes it now.", []string{"session"}},
-	{SessionAgent, "The session got its agent: agent_id is the saved agent that answers every turn in it. Each turn runs on that agent as it is when the turn is asked for (its harness, access and model), so editing the agent changes the session's next turn. Stored once per session, keyed on the event id sa_<session>: by the first turn asked for in the session on an agent (a shell command line binds none), or, for a session from before 0.6.14, once by the upgrade, from its latest turn on an agent. A turn that names another agent is refused. Not activity: it does not move the session in GET /api/v0/sessions.", []string{"session", "agent_id"}},
+	{SessionAgent, "The session got its agent: agent_id is the saved agent that answers every turn in it. Each turn runs on that agent as it is when the turn is asked for (its harness, access and model), so editing the agent changes the session's next turn. Stored once per session, keyed on the event id sa_<session>: when the session is made with agent (POST /api/v0/sessions; shell for a command session, as run_command makes it), else by the first turn asked for in the session on an agent (a shell command line binds none). For a session from before 0.6.14, once by the upgrade, from its latest turn on an agent; for a command session from before 0.6.15 (one an agent's turn asked for, whose first turn ran a command), once by the 0.6.15 upgrade, as shell. agent is the agent's harness, from 0.6.15 on. A turn that names another agent is refused. Not activity: it does not move the session in GET /api/v0/sessions.", []string{"session", "agent_id"}},
 	{SessionArchived, "The session was archived or un-archived with PATCH /api/v0/sessions/{id}: archived true hid it from the default list, false (absent) un-hid it. The latest decides. Only a view: nothing is removed and the session still takes turns.", []string{"session", "archived"}},
 }
 
@@ -588,7 +588,7 @@ type Event struct {
 	// record from before 0.6.10 holds (one pointed at the gateway by hand,
 	// when a model call could start a turn). The JSON name stays agent, for the
 	// records already kept.
-	Harness string `json:"agent,omitempty" doc:"On turn.started and run.started: the run's agent, such as claude. Empty on a turn of a session no run started (a record from before 0.6.10)."`
+	Harness string `json:"agent,omitempty" doc:"On turn.started and run.started: the run's agent, such as claude. Empty on a turn of a session no run started (a record from before 0.6.10). On session.agent: the harness of the session's agent, shell for a command session; absent on one stored before 0.6.15."`
 	Folder  string `json:"folder,omitempty" doc:"On turn.started and run.started: the folder the run's agent started in. Empty on a turn of a session no run started (a record from before 0.6.10)."`
 	// FolderRef: the reference of the person's folder the session was
 	// started in, issued by its connector. The path stays there.
@@ -943,7 +943,7 @@ type PreviewedFile struct {
 // By says who asked for something, by the kind of token it came with. Never
 // the token itself.
 type By struct {
-	Kind    string `json:"kind" doc:"person (the main token) or agent (a turn's own token)."`
+	Kind    string `json:"kind" doc:"person (the main token) or agent (a turn's own token). Only on a note's from: agentbus, for a result AgentBus delivered."`
 	Session string `json:"session,omitempty" doc:"agent: the session of the turn whose token asked."`
 	Turn    string `json:"turn,omitempty" doc:"agent: the turn whose token asked."`
 	// Agent is the saved agent the asking turn ran as, read from its token.
@@ -954,6 +954,9 @@ type By struct {
 const (
 	ByPerson = "person"
 	ByAgent  = "agent"
+	// ByAgentBus: a note's message is a result AgentBus delivered
+	// (Added.From only).
+	ByAgentBus = "agentbus"
 )
 
 // HiddenTool is one of a harness's own tools a turn does not get.
@@ -990,6 +993,10 @@ type Added struct {
 	// back there in each later model call the agent did not compact
 	// (replay/notes.go).
 	At int `json:"at,omitempty" doc:"For note: how many messages of the agent's conversation came before it in the model call that first carried it."`
+	// Message and From, for a note that carries a message sent to the
+	// session while its turn ran (a steer, queue/notes.go).
+	Message ids.MessageID `json:"message,omitempty" doc:"For a note that carries a message sent to the session while this turn ran: the message's id (m_ and 16 hex digits). That message's own turn never runs: it ends with reason delivered, and its delivered_to names this turn. Absent for AgentBus's own notes."`
+	From    *By           `json:"from,omitempty" doc:"For a note that carries a message: who sent it. kind person (the main token), agent (an agent's turn, with its session, turn and saved agent), or agentbus (the result of work this session asked for, which AgentBus delivered). The text the agent got names the sender the same way."`
 }
 
 // The kinds of an Added.
@@ -1009,10 +1016,13 @@ const (
 	AddedCommands = "commands"
 )
 
-// NotePrefix starts every note as the agent gets it, so the agent never
-// takes it for the person's words, and own replay knows the message the
-// gateway added (replay/notes.go).
-const NotePrefix = "[AgentBus] A note from AgentBus, not from the person: "
+// NoteMark starts every note as the agent gets it, so own replay knows the
+// message the gateway added (replay/notes.go, replay/chatcompletions.go).
+const NoteMark = "[AgentBus] A note"
+
+// NotePrefix starts a note of AgentBus's own, so the agent never takes it
+// for the person's words.
+const NotePrefix = NoteMark + " from AgentBus, not from the person: "
 
 // NotesGiven are the ids of the notes e gave its turn: e's note pieces, when
 // e is a context.added.

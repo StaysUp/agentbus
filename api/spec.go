@@ -145,6 +145,8 @@ var turnTokenDoc = map[string]string{
 	"createWorkspace":  docNewWorkspace,
 	"mcp":              docTools,
 	"getSession":       docSession,
+	"getMessage":       docSession,
+	"withdrawMessage":  docSession,
 	"sessionEvents":    docSession,
 	"searchSession":    docSession,
 	"sessionContext":   docSession,
@@ -587,6 +589,11 @@ func describe(runner bool) (*openapi3.T, error) {
 		if strings.Contains(rt.path, "{call}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("call").
 				WithDescription("A model call of the turn: the exchange field of its events, as GET /api/v0/turns/{id}/calls lists it.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
+		}
+		if strings.Contains(rt.path, "{message}") {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("message").
+				WithDescription("A message's id (m_ and 16 hex digits), as POST /api/v0/turns named it in message.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
 		}
 		if strings.Contains(rt.path, "{n}") {

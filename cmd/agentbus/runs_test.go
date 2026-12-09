@@ -64,7 +64,10 @@ func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int,
 	var raw string
 	waitFor(t, "the turn to leave queued", func() bool {
 		code, out, raw = postAPI(t, svc, tok, "/api/v0/turns", b)
-		return code != http.StatusAccepted || out["state"] != "submitted" || out["ahead"] != nil
+		// pending: a message offered to the session's running turn as a note
+		// (steer), which waits for that turn like a submitted one.
+		waiting := out["state"] == "submitted" || out["state"] == "pending"
+		return code != http.StatusAccepted || !waiting || out["ahead"] != nil
 	})
 	return code, out, raw
 }

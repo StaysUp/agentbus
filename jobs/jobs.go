@@ -192,8 +192,16 @@ const (
 // for 30 days is left out (folders.List). A runner of 11 says nothing of
 // these and would list every folder it ever held, and one of 12 under a
 // control of 11 would be refused for the keys it does not know; each is
-// refused, and control keeps the refusal on its row.
-const ProtocolVersion = 12
+// refused, and control keeps the refusal on its row. 13: a runner claims a
+// message's note before a call carries it (notes/claim), and an attempt's
+// start and heartbeat name the protocol; a turn's finish
+// names the notes the turn was given (notes), which control marks delivered
+// as it ends the job, and a note carries the message it holds and who sent
+// it (from, message), which the runner names in the text the agent gets. A
+// runner of 12 names none, so a message given as a note could also run, and
+// one of 13 under a control of 12 would have its finish refused for a key
+// that control does not know; each is refused.
+const ProtocolVersion = 13
 
 // Config is what the server needs.
 type Config struct {
@@ -348,6 +356,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/heartbeat", s.runner(s.heartbeat))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/events", s.runner(s.events))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/finish", s.runner(s.finish))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/notes/claim", s.runner(s.claimNotes))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.record))
 	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/decision", s.runner(s.decision))
 	s.mux.HandleFunc("POST /api/v0/runner/blobs", s.runner(s.blobsMissing))
@@ -953,6 +962,10 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 // AttemptCall is the body of start and heartbeat: the attempt's number.
 type AttemptCall struct {
 	Number int `json:"number"`
+	// Protocol: the runner protocol the runner speaks, from 13. A runner
+	// that sends none (before 13) is given no message's note: it would
+	// neither claim it nor name its sender.
+	Protocol int `json:"protocol,omitempty"`
 	// Checkpoints, on a heartbeat: the runner's answers to the checkpoints
 	// asked of the attempt's turn (AttemptBeat.Checkpoints).
 	Checkpoints []queue.CheckpointTaken `json:"checkpoints,omitempty"`
@@ -1073,7 +1086,7 @@ func (s *Server) start(w http.ResponseWriter, r *http.Request, rn queue.Runner) 
 			default:
 				st.Settings = rules
 			}
-			if st.Notes, err = s.cfg.Queue.AttemptNotes(rn.ID, a.ID, a.Number); err != nil {
+			if st.Notes, err = s.cfg.Queue.AttemptNotes(rn.ID, a.ID, a.Number, b.Protocol >= 13); err != nil {
 				s.queueError(w, err)
 				return
 			}
@@ -1157,7 +1170,7 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		s.queueError(w, err)
 		return
 	}
-	notes, err := s.cfg.Queue.AttemptNotes(rn.ID, r.PathValue("id"), b.Number)
+	notes, err := s.cfg.Queue.AttemptNotes(rn.ID, r.PathValue("id"), b.Number, b.Protocol >= 13)
 	if err != nil {
 		s.queueError(w, err)
 		return
@@ -1173,6 +1186,32 @@ func (s *Server) heartbeat(w http.ResponseWriter, r *http.Request, rn queue.Runn
 		return
 	}
 	writeJSON(w, http.StatusOK, AttemptBeat{LeaseUntil: until, Cancel: c, Notes: notes, Checkpoints: asks, Update: update})
+}
+
+// NoteClaim is the body of a notes claim, and its answer: the notes that
+// carry a message, which the attempt's turn is about to give, and those it
+// may (queue.ClaimNotes).
+type NoteClaim struct {
+	Number int     `json:"number,omitempty"`
+	Notes  []int64 `json:"notes"`
+}
+
+// claimNotes claims notes for the attempt's turn before a call carries them.
+func (s *Server) claimNotes(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
+	var b NoteClaim
+	if !decode(r, &b) || len(b.Notes) > queue.MaxNotes {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with number and at most 20 notes")
+		return
+	}
+	got, err := s.cfg.Queue.ClaimNotes(rn.ID, r.PathValue("id"), b.Number, b.Notes)
+	if err != nil {
+		s.queueError(w, err)
+		return
+	}
+	if got == nil {
+		got = []int64{}
+	}
+	writeJSON(w, http.StatusOK, NoteClaim{Notes: got})
 }
 
 // Events is the body of an events batch: the attempt's number, the sequence
@@ -1218,18 +1257,21 @@ type FinishCall struct {
 	LastSeq   int64            `json:"last_seq"`
 	Session   string           `json:"session,omitempty"`
 	Workspace *queue.Workspace `json:"workspace,omitempty"`
+	// Notes, for a turn: the ids of control's notes it was given
+	// (queue.Finish.Notes).
+	Notes []int64 `json:"notes,omitempty"`
 }
 
 // Finishing is the body of finish for the attempt numbered number. B15: no
 // verdict on the wire — a review is a normal turn.
 func Finishing(number int, f queue.Finish) FinishCall {
 	return FinishCall{Number: number, Status: f.Status, Reason: f.Reason, Result: f.Result,
-		LastSeq: f.LastSeq, Session: f.Session, Workspace: f.Workspace}
+		LastSeq: f.LastSeq, Session: f.Session, Workspace: f.Workspace, Notes: f.Notes}
 }
 
 func (b FinishCall) finish() queue.Finish {
 	return queue.Finish{Status: b.Status, Reason: b.Reason, Result: b.Result, LastSeq: b.LastSeq,
-		Session: b.Session, Workspace: b.Workspace}
+		Session: b.Session, Workspace: b.Workspace, Notes: b.Notes}
 }
 
 func (s *Server) finish(w http.ResponseWriter, r *http.Request, rn queue.Runner) {

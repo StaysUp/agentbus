@@ -246,7 +246,7 @@ func specOps(doc *openapi3.T) []string {
 	var ops []string
 	for p, item := range doc.Paths.Map() {
 		for m := range item.Operations() {
-			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{n}", "0").Replace(p))
+			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{n}", "0").Replace(p))
 		}
 	}
 	sort.Strings(ops)
@@ -319,7 +319,8 @@ func served(t *testing.T, e *env, method, path string) bool {
 
 // One endpoint starts every turn: POST /api/v0/turns, with session for a
 // session's next turn. /sessions takes POST to create a session in a workspace
-// and PATCH /sessions/{id} to rename or archive it; neither starts a turn.
+// and PATCH /sessions/{id} to rename or archive it, and DELETE on a message
+// withdraws a pending one (0.6.15); none starts a turn.
 // POST /sessions/{id}/commands, the person's "!" of 0.4, is gone (a "!" is a
 // message to the agent now). Every other action is on a turn.
 // /runs, /jobs, /attempts and /calls are gone with no alias; /workspaces is
@@ -340,8 +341,9 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 		for m := range item.Operations() {
 			ops = append(ops, m+" "+p)
 			if strings.HasPrefix(p, "/api/v0/sessions") && m != http.MethodGet &&
-				m+" "+p != "PATCH /api/v0/sessions/{id}" && m+" "+p != "POST /api/v0/sessions" {
-				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, and PATCH to rename or archive", m, p)
+				m+" "+p != "PATCH /api/v0/sessions/{id}" && m+" "+p != "POST /api/v0/sessions" &&
+				m+" "+p != "DELETE /api/v0/sessions/{id}/messages/{message}" {
+				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, PATCH to rename or archive, and DELETE to withdraw a pending message", m, p)
 			}
 		}
 	}
@@ -413,9 +415,12 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// of a token file Connect left (slice 6, design section 6): only that
 	// call removes one, and it starts no turn. 83 with POST /api/v0/folders
 	// and GET /api/v0/folder-checks/{id} (0.6.11): a typed folder is a
-	// folder job to its machine, and no turn starts.
-	if len(ops) != 83 {
-		t.Errorf("%d endpoints, want 83: %v", len(ops), ops)
+	// folder job to its machine, and no turn starts. 84 with GET
+	// /api/v0/sessions/{id}/messages/{message} (0.6.15), a read of where a
+	// message is, which starts no turn. 85 with DELETE on it (0.6.15), which
+	// withdraws a pending message and starts no turn.
+	if len(ops) != 85 {
+		t.Errorf("%d endpoints, want 85: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

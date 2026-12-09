@@ -748,7 +748,10 @@ type attempt struct {
 	// notes are the notes of the turn's session control has sent and the
 	// turn has not been given yet; given, those it was given (notes.go).
 	notes []queue.Note
-	given map[int64]bool
+	given map[int64]queue.Note
+	// confirmed: the notes of given a call carried that the vendor
+	// accepted, which the finish names (givenNotes).
+	confirmed map[int64]bool
 	// The asks of the turn's agent for its copy to take in the folder that
 	// control sent (updAsks) and the runner answered (updDone), the base
 	// control named for a first merge, and the last id of a note the runner
@@ -967,6 +970,10 @@ func (at *attempt) agentEnded() {
 
 // post calls the attempt's op on control.
 func (at *attempt) post(ctx context.Context, op string, body, out, errOut any) (int, error) {
+	if c, ok := body.(jobs.AttemptCall); ok {
+		c.Protocol = jobs.ProtocolVersion
+		body = c
+	}
 	status, err := callErr(context.WithoutCancel(ctx), at.r.short, at.path(op), at.r.token, body, out, errOut)
 	if err == nil && status == http.StatusOK && (op == "heartbeat" || op == "start") {
 		at.r.down.heard()
@@ -1045,6 +1052,13 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 	// sent, which waits for control and is kept on disk meanwhile.
 	at.agentEnded()
 	at.localChanges()
+	// The notes the turn was given go with its end, so control ends their
+	// messages' queued jobs before the lane frees (queue/notes.go). Its
+	// calls have settled by now: each was answered, or handed its notes
+	// back (gateway Rewrite.Replied, 0 when the agent closed the call).
+	if at.job.Kind == queue.KindTurn {
+		f.Notes = at.givenNotes()
+	}
 	at.r.keep(at, f)
 	if at.deliver(ctx, f) || at.gone() {
 		at.r.unkeep(at)

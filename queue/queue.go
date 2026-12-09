@@ -675,6 +675,11 @@ type Links struct {
 	// job is made (message.go, answersOf). Not part of the request's
 	// identity either.
 	Answers ids.MessageID `json:"answers,omitempty"`
+	// Steer: what became of the message's note, when it was made in a
+	// session with a turn not yet ended (notes.go, the Steer* words). Set
+	// by control in the write that makes the job, never by a caller; not
+	// part of the request's identity.
+	Steer string `json:"steer,omitempty"`
 }
 
 // Because is why an on queued a job: the on, and the record event it fired on,
@@ -719,6 +724,9 @@ type Job struct {
 	// EndSeq is the job's end number, once it ended: the queue's own order
 	// of ends (endNumbers). 0 before. Control's only.
 	EndSeq int64 `json:"-"`
+	// Taken: a runner took the job at least once (it has an attempt). A
+	// message offered as a note is a turn only once taken (Hidden).
+	Taken bool `json:"-"`
 	// NotBefore: no runner takes the job before this time (nil: at once).
 	NotBefore *time.Time `json:"not_before,omitempty"`
 	Attempts  []Attempt  `json:"attempts,omitempty"`
@@ -951,6 +959,12 @@ type Finish struct {
 	// LastSeq is the last event sequence the runner sent, so the record
 	// shows whether it is complete.
 	LastSeq int64 `json:"last_seq"`
+	// Notes, for a turn: the ids of control's notes the turn was given (a
+	// model call that carried them got a 2xx). End marks them delivered in
+	// the write that ends the job, before its workspace's lane frees, so a
+	// message given as a note never also runs (notes.go), even when the
+	// turn's context.added reaches control after its end.
+	Notes []int64 `json:"notes,omitempty"`
 	// Session and Workspace, from a session's first job: the framework
 	// session the turn opened, and where its workspace is. They tie the
 	// session's later jobs to this runner.
@@ -1720,6 +1734,13 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		case KindExec:
 			turn = NewID("c_") // the command's id, which its on watches
 		}
+		// A message to a session whose turn has not ended is also a note,
+		// for that turn when it runs on the same agent (notes.go).
+		if kind == KindTurn && session != "" && turn != nil {
+			if links.Steer, err = addSteer(tx, team, session, turn.(string), job.ID, spec, links, now); err != nil {
+				return err
+			}
+		}
 		sb, _ := json.Marshal(spec)
 		lb, _ := json.Marshal(stored(links))
 		var k, sess, tr any
@@ -1779,7 +1800,8 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 // B15: the verdict and findings columns are no longer read (review is a normal
 // turn, with no verdict in core). They stay in an older DB, unreferenced.
 const jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
-	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0), COALESCE(owner, '')`
+	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0), COALESCE(owner, ''),
+	EXISTS(SELECT 1 FROM attempts ta WHERE ta.job = jobs.id)`
 
 // stored is l as a job keeps it. Who asked is kept once, as the asking turn
 // (Chain.By); the session that turn ran in is its own job's, read back with
@@ -1803,7 +1825,7 @@ func scanJob(s scanner) (Job, error) {
 	var ended, notBefore sql.NullInt64
 	var bySession string
 	if err := s.Scan(&j.ID, &j.Team, &j.Kind, &j.State, &j.IdempotencyKey, &spec, &links, &j.Attempt, &j.Turn, &j.CancelRequested,
-		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner); err != nil {
+		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken); err != nil {
 		return j, err
 	}
 	_ = json.Unmarshal([]byte(spec), &j.Spec)
@@ -2234,6 +2256,13 @@ func expire(tx *sql.Tx, now time.Time, a Attempt, j Job) error {
 	}
 	if err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
+	}
+	// A turn that ended with no finish cannot say which notes it gave: its
+	// claims count as delivered (notes.go).
+	if j.CancelRequested || a.State != Taken {
+		if err := settleClaims(tx, j, false, nanos(now)); err != nil {
+			return err
+		}
 	}
 	// An apply, discard, update or close that ended here has no finish, so
 	// nothing wrote its outcome: mark it due (lost.go).
@@ -2826,6 +2855,16 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 				return err
 			}
 		}
+		// The notes the turn was given end their messages' queued jobs
+		// first, in this write, before the lane frees (notes.go).
+		if j.Kind == KindTurn && len(f.Notes) > 0 && j.Session != "" {
+			if err := deliverNotes(tx, j.Team, j.Session, j.Turn, f.Notes, nanos(now)); err != nil {
+				return err
+			}
+		}
+		if err := settleClaims(tx, j, true, nanos(now)); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`UPDATE attempts SET state = ?, ended = ?, reason = ?, finish_hash = ?, result = ?, expected_seq = ?
 			WHERE id = ?`, f.Status, nanos(now), f.Reason, hash, result, f.LastSeq, a.ID); err != nil {
 			return fmt.Errorf("queue: write attempt: %w", err)
@@ -2860,7 +2899,7 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 // Waiting reads team's turn and review jobs that no runner has started yet,
 // newest first.
 func (q *Queue) Waiting(team string) ([]Job, error) {
-	return q.listJobs(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND kind IN ('turn', 'review') AND state IN ('queued', 'taken')
+	return q.listJobs(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND kind IN ('turn', 'review') AND state IN ('queued', 'taken') AND NOT `+hiddenSQL+`
 		ORDER BY created DESC, rowid DESC LIMIT ?`, team, MaxQueued)
 }
 
@@ -2892,7 +2931,7 @@ func (q *Queue) NeverStarted(team, session string, from, to time.Time) ([]Job, e
 // ended IS NOT NULL and a page's created bound let it read
 // jobs_ended_created from the page's time on, never every job
 // (TestNeverStartedUsesItsIndex).
-const neverStartedWhere = `team = ? AND kind IN ('turn', 'review') AND ended IS NOT NULL
+var neverStartedWhere = `team = ? AND kind IN ('turn', 'review') AND ended IS NOT NULL AND NOT ` + hiddenSQL + `
 	AND NOT EXISTS (SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt = a.id
 		WHERE a.job = jobs.id AND e.kind = 'turn.created')`
 
@@ -3060,6 +3099,15 @@ func (q *Queue) Cancel(team, id string) (Job, error) {
 		}
 		switch state {
 		case Queued:
+			// A message whose note a working turn claimed may be with its
+			// model already: the turn's end settles it (notes.go).
+			var held bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM notes WHERE team = ? AND job = ? AND claimed IS NOT NULL AND delivered IS NULL)`, team, id).Scan(&held); err != nil {
+				return fmt.Errorf("queue: read notes: %w", err)
+			}
+			if held {
+				return ErrClaimed
+			}
 			_, err = tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, updated = ?, ended = ? WHERE id = ?`, Cancelled, now, now, id)
 		case Taken, Running:
 			_, err = tx.Exec(`UPDATE jobs SET cancel = 1, updated = ? WHERE id = ?`, now, id)

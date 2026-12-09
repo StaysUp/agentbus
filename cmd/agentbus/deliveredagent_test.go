@@ -42,10 +42,10 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	if _, err := st.SetSessionAgent("s_chief", chief.ID, now); err != nil {
+	if _, err := st.SetSessionAgent("s_chief", chief.ID, chief.Harness, now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.SetSessionAgent("s_gone", gone.ID, now); err != nil {
+	if _, err := st.SetSessionAgent("s_gone", gone.ID, gone.Harness, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := saved.Remove(gone.ID); err != nil {

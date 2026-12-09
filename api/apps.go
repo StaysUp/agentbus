@@ -49,7 +49,7 @@ func defaultApps() []toolreg.Tool {
 // workspace made from the asking turn's copy as it is at the call
 // (plans/DESIGN_one_writer.md section 2): the asker's copy keeps one writer.
 // Three steps over the public API, as data: the workspace (its checkpoint taken
-// inside this call), a session in it, which reports each of its turns' ends to
+// inside this call), a session in it whose agent is shell (a command session), which reports each of its turns' ends to
 // the asker because the asker's turn opened it (reportToOpener, on.go), then
 // the shell turn, which POST /api/v0/turns holds to what the asking turn may
 // do. Its reply is the command's id (the shell turn's) and its
@@ -81,7 +81,7 @@ func runCommandApp() toolreg.Tool {
 					RequestBody: map[string]any{"from": map[string]any{}},
 					Outputs:     map[string]string{"workspace": "$response.body#/workspace"}},
 				{StepID: "session", OperationID: "createSession",
-					RequestBody: map[string]any{"workspace": "$steps.workspace.outputs.workspace"},
+					RequestBody: map[string]any{"workspace": "$steps.workspace.outputs.workspace", "agent": "shell"},
 					Outputs:     map[string]string{"session": "$response.body#/session"}},
 				{StepID: "start", OperationID: "startTurn",
 					RequestBody: map[string]any{"session": "$steps.session.outputs.session", "agent": "shell",

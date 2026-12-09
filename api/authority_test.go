@@ -388,6 +388,8 @@ var agentRefusals = map[string]string{
 	`API.writeEvent: turnSessionRefused`:        limWhere,
 	// Sessions and workspaces.
 	`API.createSession: turnWorkspaceRefused`:                                  limWhere,
+	`API.folderDirectWorkspace: turnWorkspaceRefused`:                          limWhere, // a direct workspace found, outside its reach
+	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as registerFolder
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
 	`API.workspaceAuthority: msg`:                                              limPass,
 	`API.workspaceAuthority: agentDirectRefused`:                               limWhere,

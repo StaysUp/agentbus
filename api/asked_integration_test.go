@@ -539,8 +539,11 @@ func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
 		}
 	}
 	msg := startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":"claude","prompt":"next"}`, root.Session))
-	if msg.State != "submitted" || msg.Ahead != 1 {
-		t.Fatalf("the person's message: %+v, want queued behind the coordinator's running turn only", msg)
+	// Same agent as the running turn: offered to it as a note (steer), and
+	// queued behind it only as the fallback. The fake agent makes no model
+	// call, so the note is never taken and the message runs as a turn.
+	if msg.State != queue.MessagePending || msg.Steer != queue.SteerOffered || msg.Ahead != 1 {
+		t.Fatalf("the person's message: %+v, want pending behind the coordinator's running turn only", msg)
 	}
 	release(dir, "root")
 	tokenOf(t, dir, "next")

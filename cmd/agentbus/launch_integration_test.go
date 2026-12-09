@@ -36,6 +36,11 @@ var updateLaunch = flag.Bool("update-launch", false, "rewrite testdata/launch.go
 // was started (fakeLaunch).
 const launchDirEnv = "ABTEST_LAUNCH_DIR"
 
+// launchRaceEnv skips Go's 1 s race-detector exit sleep in the fake agent
+// children started by TestLaunchGolden. Race detection stays enabled; this
+// test-only variable is checked on each child and omitted from the golden.
+const launchRaceEnv = "GORACE=atexit_sleep_ms=0"
+
 // fakeLaunch writes its arguments, environment and folder to the next free
 // <dir>/<n>.json, prints a resume id in each harness's shape, and exits 0.
 func fakeLaunch(dir string) {
@@ -440,7 +445,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	for _, kv := range c.env {
 		envs = append(envs, strings.ReplaceAll(kv, "<home>", home))
 	}
-	environ := append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch}, envs...)
+	environ := append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch, launchRaceEnv}, envs...)
 	getenv := func(k string) string {
 		for _, kv := range environ {
 			if n, v, _ := strings.Cut(kv, "="); n == k {
@@ -563,8 +568,16 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			}
 			env := append([]string(nil), rep.Env...)
 			sort.Strings(env)
+			hasRaceEnv := false
 			for _, kv := range env {
+				if kv == launchRaceEnv {
+					hasRaceEnv = true
+					continue
+				}
 				fmt.Fprintf(&b, "env %s\n", mask(strconv.Quote(kv)))
+			}
+			if !hasRaceEnv {
+				t.Errorf("%s: the fake agent did not receive %s", c.name, launchRaceEnv)
 			}
 			fmt.Fprintf(&b, "cwd %s\n", mask(rep.Cwd))
 			recs, err := st.After(0, store.Filter{}, 10000)
