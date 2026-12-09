@@ -94,9 +94,9 @@ func (s *Store) TurnWall(session, turn string) (string, error) {
 // TurnText reads the whole prompt and whole reply of (session, turn) from the
 // record: the prompt is the person's own words (the turn.started's text,
 // never an earlier turn's transcript), and the reply is the text of the reply
-// to the turn's last model call, paired with that call as in Turns. found is
-// false when the turn has no turn.started in the record (a queued turn, or
-// none). reply is empty while that reply has not come, when it carried no
+// to the agent's last model call (agentCall), paired with it as in Turns.
+// found is false when the turn has no turn.started in the record (a queued
+// turn, or none). reply is empty while that reply has not come, when it carried no
 // text, or when the turn has no calls. Neither is cut: the single turn
 // (GET /api/v0/turns/{id}) serves the whole text, and the queue reads a
 // review's or asked turn's reply from here in place of a stored copy.
@@ -104,8 +104,7 @@ func (s *Store) TurnText(session, turn string) (prompt, reply string, found bool
 	var p, r sql.NullString
 	err = s.r.QueryRow(`WITH t AS (
 			SELECT e.seq, COALESCE(json_extract(e.data, '$.text'), '') AS prompt,
-				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
-					AND c.kind = 'model.requested') AS last_call
+				`+agentCall("")+` AS last_call
 			FROM events e WHERE e.session = ?1 AND e.turn = ?2 AND e.kind = 'turn.started' ORDER BY e.seq LIMIT 1
 		), u AS (
 			SELECT t.seq, t.prompt,
@@ -339,10 +338,10 @@ func (s *Store) TurnAnswers(session, turn string) ([]Answer, error) {
 }
 
 // TranscriptTurn is one turn as plain text: who ran it, the person's words
-// and the text of the reply to its last model call.
+// and the text of the reply to its agent's last model call (agentCall).
 type TranscriptTurn struct {
 	Turn, Agent, AgentID string
-	Model                string // the model its last model call asked for
+	Model                string // the model its agent's last model call asked for
 	Prompt, Reply        string
 	// PromptCut and ReplyCut say the text was cut to TranscriptTextMax.
 	PromptCut, ReplyCut bool
@@ -360,14 +359,13 @@ const TranscriptTextMax = 16 << 10
 const TranscriptTurns = 50
 
 // Transcript reads the session's newest turns, oldest first, as plain text.
-// A turn's reply pairs with its last model call as in Turns. The prompt is
+// A turn's reply pairs with its agent's last model call as in Turns. The prompt is
 // the person's own words, never an earlier turn's transcript (context). A
 // turn that ran no model has Ran, and its prompt is the line it ran.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	rows, err := s.r.Query(`WITH t AS (
 			SELECT e.seq, e.session, e.turn,
-				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
-					AND c.kind = 'model.requested') AS last_call
+				`+agentCall("")+` AS last_call
 			FROM events e WHERE e.seq IN (
 				SELECT seq FROM (SELECT seq FROM events WHERE session = ?1 AND kind = 'turn.started' AND turn <> ''
 					AND `+withModel+` ORDER BY seq DESC LIMIT ?2)
