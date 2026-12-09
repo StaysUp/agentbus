@@ -14,14 +14,14 @@ import (
 	engine "github.com/staysup/agentbus/run"
 )
 
-// runWire is the service's engine.Wire, read from the service's environment. The
+// runWire defaults to wireAgent and is replaceable by test stand-ins. The
 // child gets the service's environment with the base URL set; the token is
 // never in it, since the service reads the token from its file.
 var runWire = wireAgent
 
-// wireAgent is runWire. probed is the version the runner's latest probe read
-// of a harness's program, "" when it read none (runner.ProgramVersion). Nil
-// checks no version.
+// wireAgent builds the service's engine.Wire from its environment and path
+// lookup. probed is the version the runner's latest probe read of a harness's
+// program, "" when it read none (runner.ProgramVersion). Nil checks no version.
 func wireAgent(getenv func(string) string, environ func() []string, lookPath func(string) (string, error), probed func(string) string) engine.Wire {
 	return func(agent, baseURL string, acc engine.Access) (engine.Launch, error) {
 		h, ok := harness.Get(agent)

@@ -82,11 +82,11 @@ func TestOldProgramIsReadFromTheProbe(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			seen, bin := filepath.Join(dir, "seen"), filepath.Join(dir, tc.agent)
-			script := "#!/bin/sh\nenv > " + seen + "\necho " + tc.answers + "\n"
+			script := "#!/bin/sh\nenv > \"$ABTEST_VERSION_ENV_CAPTURE\"\necho " + tc.answers + "\n"
 			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
-			parent := []string{"PATH=" + os.Getenv("PATH"), "KEPT=yes", v + "=the service's own"}
+			parent := []string{"PATH=" + os.Getenv("PATH"), "KEPT=yes", "ABTEST_VERSION_ENV_CAPTURE=" + seen, v + "=the service's own"}
 			wire := wireAgent(func(string) string { return "k" }, func() []string { return parent },
 				func(string) (string, error) { return bin, nil },
 				func(name string) string {
