@@ -70,8 +70,14 @@ func TestCostCapLetsAFailedDialThrough(t *testing.T) {
 	}
 	f := false
 	if _, ok, err := st.Append(event.Event{ID: "evt_dial", Kind: event.ModelResponded, Session: person.Session,
-		Turn: person.Turn, Status: 502, Error: gateway.Unreached, CostComplete: &f}); err != nil || !ok {
+		Turn: person.Turn, Status: 502, Error: gateway.Unreached, Unsent: true, CostComplete: &f}); err != nil || !ok {
 		t.Fatalf("record the failed dial: %v %v", ok, err)
+	}
+	// A credential refusal control gave in the vendor's place was sent to
+	// no vendor either (CodeRabbit on 45f1b9b).
+	if _, ok, err := st.Append(event.Event{ID: "evt_refused", Kind: event.ModelResponded, Session: person.Session,
+		Turn: person.Turn, Status: 403, Error: "control could not read its credentials", Unsent: true, CostComplete: &f}); err != nil || !ok {
+		t.Fatalf("record the credential refusal: %v %v", ok, err)
 	}
 	lim := queue.Limits{MaxCostUSD: 0.01}
 	asked := queue.Links{Chain: &queue.Chain{Root: person.Session, Depth: 1, By: person.Turn, BySession: person.Session}}
@@ -80,7 +86,7 @@ func TestCostCapLetsAFailedDialThrough(t *testing.T) {
 		return err
 	}
 	if err := ask(); err != nil {
-		t.Fatalf("asked work of a tree whose only call is a failed dial: %v, want it let through", err)
+		t.Fatalf("asked work of a tree whose calls are a failed dial and a credential refusal: %v, want it let through", err)
 	}
 	// A completed vendor response without usage (CodeRabbit on f3be142) was
 	// sent, so its cost is unknown.

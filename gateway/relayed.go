@@ -139,7 +139,7 @@ func (g *Gateway) cutRequest(rl *relayed, r *http.Request) {
 	}
 	ex := &exchange{id: id, session: rl.Session, client: clientName(r.UserAgent()), turn: rl.Turn, start: g.now(), relayed: true}
 	g.track(ex, rl.Session, rl.Turn)
-	g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: RequestCut}, {Kind: event.ModelResponded, Error: RequestCut}})
+	g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: RequestCut}, {Kind: event.ModelResponded, Error: RequestCut, Unsent: true}})
 	g.flushed(ex.done)
 }
 
@@ -156,6 +156,9 @@ func (t refuser) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	if f == nil {
 		return t.next.RoundTrip(req)
+	}
+	if ex, ok := req.Context().Value(exchangeKey{}).(*exchange); ok {
+		ex.unsent.Store(true)
 	}
 	if req.Body != nil {
 		_ = req.Body.Close()

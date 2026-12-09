@@ -355,6 +355,9 @@ type exchange struct {
 	// runTurn is the turn its path names, which its plan readings carry.
 	own     bool
 	runTurn string
+	// unsent: the call was answered by a refusal of the gateway's, in the
+	// vendor's place, so no vendor got it (refuser).
+	unsent atomic.Bool
 
 	// unknowns keeps each schema.unexpected shape once per exchange, and at
 	// most adapter.MaxUnexpected, across the request and the reply.
@@ -705,7 +708,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	// or its calls checked. err is decode's own fixed wording.
 	if plain, err := decode(r.Header.Get("Content-Encoding"), body, "request", false); err != nil {
 		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()},
-			{Kind: event.ModelResponded, Error: unreadableRequest}})
+			{Kind: event.ModelResponded, Error: unreadableRequest, Unsent: true}})
 		g.flushed(ex.done)
 		writeError(w, http.StatusBadRequest, unreadableRequest)
 		return
@@ -955,7 +958,7 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 			g.adapter.Vendor(), g.prefix, via, session, turn, exchange, after, class, reason)
 	}
 	if ok {
-		e := event.Event{Kind: event.ModelResponded, Status: status, Error: msg}
+		e := event.Event{Kind: event.ModelResponded, Status: status, Error: msg, Unsent: msg == Unreached}
 		if ex.call.Service {
 			e.Kind, e.Call = event.VendorCalled, ex.name
 		}
@@ -1163,6 +1166,8 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		e.Client = ex.client
 		e.Turn = ex.turn
 		e.Probe = ex.probe
+		// A refusal given in the vendor's place sent nothing (refuser).
+		e.Unsent = e.Unsent || (e.Kind == event.ModelResponded && ex.unsent.Load())
 		if ex.probe && ex.turn == "" {
 			// The probe has no turn; its run names where it was made
 			// (event.Event Run), whichever gateway records it.

@@ -58,9 +58,9 @@ func TestCostOfTurnsKeepsTheKnownSumWhenACallIsUnpriced(t *testing.T) {
 
 // Review of #315: a failed dial (the vendor was never reached, so nothing was
 // sent) is recorded as a model.responded with cost_complete false and no
-// usage, the shape of an unpriced call without its usage. It cost nothing, so
-// it does not make the tree's cost unknown; an unpriced call that carries
-// usage still does.
+// usage, the shape of an unpriced call without its usage. The gateway marks
+// it unsent, it cost nothing, and it does not make the tree's cost unknown;
+// an unpriced call that carries usage still does.
 func TestCostOfTurnsReadsAFailedDialAsCostingNothing(t *testing.T) {
 	s := newStore(t)
 	priced := respondedIn("s1", "t_priced", event.Usage{InputTokens: 10})
@@ -69,7 +69,7 @@ func TestCostOfTurnsReadsAFailedDialAsCostingNothing(t *testing.T) {
 	mustAppend(t, s, priced)
 	none := false
 	dial := ev(event.ModelResponded, "s1")
-	dial.Turn, dial.Status, dial.Error, dial.CostComplete = "t_dial", 502, gateway.Unreached, &none
+	dial.Turn, dial.Status, dial.Error, dial.Unsent, dial.CostComplete = "t_dial", 502, gateway.Unreached, true, &none
 	mustAppend(t, s, dial)
 	if got, err := s.CostOfTurns([]string{"t_priced", "t_dial"}); err != nil || got != 0.001 {
 		t.Fatalf("CostOfTurns of a priced call and a failed dial = %v, %v; want 0.001, nil", got, err)
@@ -82,57 +82,44 @@ func TestCostOfTurnsReadsAFailedDialAsCostingNothing(t *testing.T) {
 	}
 }
 
-// CodeRabbit on #315 (f3be142): a completed vendor response can lack usage
-// too (adapter/anthropic keeps Usage nil when the vendor sent none), and
-// cost.Sink records it with cost_complete false. It was sent, so its cost is
-// unknown and it must make the tree's cost unknown, unlike a call confirmed
-// unsent (a failed dial, a request not sent, a relayed request cut).
-func TestCostOfTurnsReadsASentResponseWithoutUsageAsUnknown(t *testing.T) {
+// Reviews of #315 (f3be142, 45f1b9b): only the gateway's own mark takes a
+// call out of the unknown cost. A completed vendor response can lack usage
+// (cost.Sink records it with cost_complete false), a vendor can send an
+// error reply, and a vendor's error text can be the gateway's own wording;
+// each was sent, so none is free. A failed dial, a request that was not
+// sent, a relayed request cut and a refusal control gave in the vendor's
+// place (a credential it could not read) cost nothing.
+func TestCostOfTurnsReadsOnlyAMarkedCallAsUnsent(t *testing.T) {
 	none := false
 	for _, tc := range []struct {
 		name   string
 		status int
 		err    string
+		unsent bool
 	}{
-		{"completed, no usage", 200, ""},
-		{"vendor error reply", 529, "overloaded_error"},
-		{"agent closed before the reply", 0, gateway.AgentClosed},
-		{"reply could not be read", 502, "the vendor's reply could not be read"},
+		{"completed, no usage", 200, "", false},
+		{"vendor error reply", 529, "overloaded_error", false},
+		{"vendor error text of the gateway's wording", 502, gateway.Unreached, false},
+		{"agent closed before the reply", 0, gateway.AgentClosed, false},
+		{"reply could not be read", 502, "the vendor's reply could not be read", false},
+		{"record made before the mark: a failed dial", 502, gateway.Unreached, false},
+		{"failed dial", 502, gateway.Unreached, true},
+		{"request not sent", 400, "gateway: the request body could not be read, so it was not sent", true},
+		{"relayed request cut", 0, gateway.RequestCut, true},
+		{"credential refusal", 403, "control could not read its credentials", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStore(t)
 			e := ev(event.ModelResponded, "s1")
-			e.Turn, e.Status, e.Error, e.CostComplete = "t_sent", tc.status, tc.err, &none
+			e.Turn, e.Status, e.Error, e.Unsent, e.CostComplete = "t_call", tc.status, tc.err, tc.unsent, &none
 			mustAppend(t, s, e)
-			if got, err := s.CostOfTurns([]string{"t_sent"}); !errors.Is(err, ErrCostUnknown) {
-				t.Fatalf("CostOfTurns of a sent response without usage = %v, %v; want ErrCostUnknown", got, err)
+			got, err := s.CostOfTurns([]string{"t_call"})
+			if tc.unsent && (err != nil || got != 0) {
+				t.Fatalf("CostOfTurns of a call marked unsent = %v, %v; want 0, nil", got, err)
+			}
+			if !tc.unsent && !errors.Is(err, ErrCostUnknown) {
+				t.Fatalf("CostOfTurns of a call not marked unsent = %v, %v; want ErrCostUnknown", got, err)
 			}
 		})
-	}
-	for _, tc := range []struct {
-		name string
-		err  string
-	}{
-		{"failed dial", gateway.Unreached},
-		{"request not sent", "gateway: the request body could not be read, so it was not sent"},
-		{"relayed request cut", gateway.RequestCut},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := newStore(t)
-			e := ev(event.ModelResponded, "s1")
-			e.Turn, e.Error, e.CostComplete = "t_unsent", tc.err, &none
-			mustAppend(t, s, e)
-			if got, err := s.CostOfTurns([]string{"t_unsent"}); err != nil || got != 0 {
-				t.Fatalf("CostOfTurns of a call confirmed unsent = %v, %v; want 0, nil", got, err)
-			}
-		})
-	}
-}
-
-// store repeats the gateway's wording for calls confirmed unsent; it must be
-// the gateway's.
-func TestUnsentErrorsAreTheGateways(t *testing.T) {
-	if unsentErrors[0] != gateway.Unreached || unsentErrors[2] != gateway.RequestCut {
-		t.Fatalf("unsentErrors = %q, want the gateway's %q and %q", unsentErrors, gateway.Unreached, gateway.RequestCut)
 	}
 }
