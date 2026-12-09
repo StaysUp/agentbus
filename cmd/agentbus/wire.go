@@ -99,14 +99,6 @@ func wireAgent(getenv func(string) string, environ func() []string, lookPath fun
 		} else if bin, err = lookPath(agent); err != nil {
 			return engine.Launch{}, engine.ErrNotFound
 		}
-		// A program older than a turn runs on is refused with why, as a
-		// missing one is: opencode 1.x takes no --standalone and ended the
-		// turn with its own usage text (#347).
-		if h.Info().Oldest > 0 {
-			if v := harness.ProgramVersion(context.Background(), environ, bin); harness.TooOld(h.Info(), v) {
-				return engine.Launch{}, engine.Refused(http.StatusBadRequest, oldProgram(agent, h.Info(), v))
-			}
-		}
 		// The service's own value of the harness's endpoint variable never
 		// reaches the turn, so a value set where agentbus started (the Claude
 		// desktop app and Cursor set ANTHROPIC_BASE_URL) redirects nothing
@@ -114,6 +106,17 @@ func wireAgent(getenv func(string) string, environ func() []string, lookPath fun
 		// which each harness's key wire sends in place of a key of this
 		// machine's; a plan turn sends the tool's own login.
 		parent := withoutEnv(environ(), h.Info().OwnEndpointEnv)
+		// A program older than a turn runs on is refused with why, as a
+		// missing one is: opencode 1.x takes no --standalone and ended the
+		// turn with its own usage text (#347). The question is asked in the
+		// environment the launch hands the turn, so the service's value of
+		// the endpoint variable reaches the program here no more than there.
+		if h.Info().Oldest > 0 {
+			asked := func() []string { return parent }
+			if v := harness.ProgramVersion(context.Background(), asked, bin); harness.TooOld(h.Info(), v) {
+				return engine.Launch{}, engine.Refused(http.StatusBadRequest, oldProgram(agent, h.Info(), v))
+			}
+		}
 		return engine.Launch{Path: bin, Env: parent, SetEnv: env, Args: pre}, nil
 	}
 }
