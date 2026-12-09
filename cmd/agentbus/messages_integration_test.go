@@ -79,6 +79,7 @@ func messageBody(t *testing.T, svc *service, session string, body map[string]any
 // with the reply as sent, never a panic on a missing field.
 func postRunning(t *testing.T, svc *service, tok string, body map[string]any) (map[string]any, string) {
 	t.Helper()
+	defer holdFake(t)()
 	code, out, raw := postTurn(t, svc, tok, body)
 	if code != http.StatusAccepted || out["state"] != "working" {
 		t.Fatalf("turn: %d %s, want 202 running", code, raw)
@@ -93,6 +94,25 @@ func postRunning(t *testing.T, svc *service, tok string, body map[string]any) (m
 	}
 	out["base_url"] = turnBase(t, svc, out["session"].(string), out["turn"].(string))
 	return out, raw
+}
+
+// holdFake makes the fake agent wait for a release, unless the test holds
+// it itself, and returns the release, for a test that reads its turn
+// running: a fake that exits at once can end its turn between two of
+// postTurn's polls, and the reply then says it ended.
+func holdFake(t *testing.T) (release func()) {
+	t.Helper()
+	if os.Getenv("ABTEST_FAKE_WAIT") != "" {
+		return func() {}
+	}
+	file := filepath.Join(t.TempDir(), "release")
+	t.Setenv("ABTEST_FAKE_WAIT", file)
+	return func() {
+		if err := os.WriteFile(file, nil, 0o600); err != nil {
+			t.Error(err)
+		}
+		t.Setenv("ABTEST_FAKE_WAIT", "")
+	}
 }
 
 // turnBase is a turn's gateway address, as its agent is given it: on up's
