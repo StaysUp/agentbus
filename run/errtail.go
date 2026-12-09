@@ -9,6 +9,7 @@ package run
 import (
 	"bytes"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -109,10 +110,16 @@ func cleanText(s string, hide ...string) string {
 	}
 	hidden := make([]bool, len(s))
 	for _, rd := range []reading{whole, kept} {
-		for _, p := range redact.Find(string(rd.text), hide...) {
-			for k := p[0]; k < p[1]; k++ {
+		// In order, each byte marked once: a name's part runs to the end of
+		// the text, so many names overlap on most of it.
+		found := redact.Find(string(rd.text), hide...)
+		sort.Slice(found, func(a, b int) bool { return found[a][0] < found[b][0] })
+		done := 0
+		for _, p := range found {
+			for k := max(p[0], done); k < p[1]; k++ {
 				hidden[rd.at[k]] = true
 			}
+			done = max(done, p[1])
 		}
 	}
 	// One Marker for each run of hidden bytes, a removed code inside it too.
