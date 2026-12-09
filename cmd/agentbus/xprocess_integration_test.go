@@ -767,6 +767,76 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 	})
 }
 
+// A line whose reading runs past the guard's work is held on a separate runner
+// and lists on control: what the walk did not read could be any command, so
+// the line is never allowed, and no rule is suggested for it. The line is 22
+// chained xargs under lists that allow only "a"; before the work had a bound,
+// the guard read it for seconds and allowed it.
+func TestXProcSpentWorkIsHeld(t *testing.T) {
+	line := "a" + strings.Repeat(" xargs b", 22)
+	input, _ := json.Marshal(map[string]string{"command": line})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"claude-x",`+
+			`"content":[{"type":"text","text":"ok"},{"type":"tool_use","id":"toolu_1","name":"Bash","input":`+string(input)+`}],`+
+			`"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`)
+	}))
+	defer upstream.Close()
+
+	folder := t.TempDir()
+	x := startServerUpstream(t, upstream.URL, "claude")
+	// Lists narrowed to one named command: no "*", so a command on no list is
+	// held. Rules apply only in Sandbox, so the turn is a Sandbox one.
+	{
+		body, _ := json.Marshal(map[string]any{"allow": []string{"a"}, "ask": []string{}, "forbid": []string{}})
+		req, _ := http.NewRequest("PUT", x.base+"/api/v0/settings/permissions", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+x.tok)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("If-Match", "*")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("set the lists: %d", resp.StatusCode)
+		}
+	}
+	x.setAgentEnv("ABTEST_FAKE_CALL=1") // the agent makes one model call
+	x.addRunner("far", folder)
+	fs := x.folders()
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
+		"machine": fs[0].Machine, "prompt": "run it", "mode": "sandbox"})
+	if code/100 != 2 || st.Session == "" {
+		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
+	}
+	waitFor(t, "the line held on the runner and listed on control", func() bool {
+		code, b := x.get("/api/v0/approvals")
+		if code != 200 {
+			return false
+		}
+		var page struct {
+			Approvals []struct {
+				Commands []string `json:"commands"`
+				Rule     string   `json:"rule"`
+			} `json:"approvals"`
+		}
+		if json.Unmarshal(b, &page) != nil {
+			return false
+		}
+		for _, a := range page.Approvals {
+			if len(a.Commands) > 0 && a.Commands[0] == line {
+				if a.Rule != "" {
+					t.Fatalf("a line not read to its end suggested the rule %q", a.Rule)
+				}
+				return true
+			}
+		}
+		return false
+	})
+}
+
 // Vendor isolation end to end across processes (rule 3): a plan turn's call
 // goes from the runner's gateway to the one vendor the path names, on the
 // tool's own login. A claude turn's model call reaches only the Anthropic
