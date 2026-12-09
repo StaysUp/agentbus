@@ -243,9 +243,13 @@ func TestErrorTailHidesSecretsInColour(t *testing.T) {
 		"\x1b[31mERRO\x1b[0m auth failed \x1b[36mtoken\x1b[0m=FAKEfake0123456789abc":               "ERRO auth failed token=[hidden]",
 		"error: bad credentials \x1b[1mghp_FAKEfake0123456789FAKEfake0123\x1b[0m":                  "error: bad credentials [hidden]",
 		"\x1b[1;31mrefused\x1b[m key \x1b[38;5;208msk-ant-api03-FAKEfake0123456789FAKEfake\x1b[0m": "refused key [hidden]",
-		// A sequence that does not end in a letter left a word boundary
-		// before; it still does.
-		"bad\x1b[1~ghp_FAKEfake0123456789FAKEfake0123": "bad [hidden]",
+		// What the rest of a code ended or split was found before, and is
+		// still: a word boundary its "~" or "[" made, a URL's user.
+		"bad\x1b[1~ghp_FAKEfake0123456789FAKEfake0123":            "bad[hidden]",
+		"refused AKIAFAKEFAKEFAKE1234\x1b[0mfailed":               "refused [hidden]failed",
+		"get https://us\x1b[1~er:FAKEpass0123@example.com failed": "get https://user:[hidden]@example.com failed",
+		// A key a code splits is found whole.
+		"error: ghp_FAKE\x1b[1~fake0123456789FAKEfake0123": "error: [hidden]",
 	} {
 		if got := errorTail([]byte(in+"\n"), false); got != want {
 			t.Errorf("errorTail(%q) = %q, want %q", in, got, want)

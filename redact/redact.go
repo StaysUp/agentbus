@@ -132,6 +132,18 @@ func String(s string, known ...string) string {
 	if s == "" {
 		return s
 	}
+	return find(s, known...).apply(s)
+}
+
+// Find is the places in s, as byte ranges [i, j), that String replaces by
+// Marker: in no order, and some may overlap. For a caller that reads one text
+// in more than one way and hides in it what any of them finds.
+func Find(s string, known ...string) [][2]int {
+	return find(s, known...)
+}
+
+// find is what String hides in s.
+func find(s string, known ...string) spans {
 	var sp spans
 	Known.find(s, sp.add)
 	for _, k := range known {
@@ -171,7 +183,7 @@ func String(s string, known ...string) string {
 		}
 	}
 	namedSpans(flag, s, sp.add)
-	return sp.apply(s)
+	return sp
 }
 
 // rest is the place of the text from i to its end, or nothing when that is
