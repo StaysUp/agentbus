@@ -182,6 +182,8 @@ func TestShellScriptFileThatIsStdin(t *testing.T) {
 		"echo 'git push' | sh /dev/fd/0",
 		"echo 'git push' | sh /dev/fd/00",
 		"echo 'git push' | sh /proc/self/fd/0",
+		"echo 'git push' | bash /proc/self/task/1/fd/0",
+		"echo 'git push' | sh -c 'exec bash /proc/self/task/*/fd/0'",
 		"echo 'git push' | sh -- /dev/stdin",
 		"echo 'git push' | sh //dev/./stdin",
 		"bash /dev/stdin < script.txt",
@@ -197,6 +199,58 @@ func TestShellScriptFileThatIsStdin(t *testing.T) {
 		"sh /dev/fd/1 < script.txt",
 		"sh /dev/fd/10 < script.txt",
 		"sh ./stdin.sh < data.txt",
+	} {
+		if dec, rule := classify(forbid, line); dec != Allow {
+			t.Errorf("classify(%q) = %s %q; want allow", line, decName[dec], rule)
+		}
+	}
+}
+
+// A file a shell reads as commands may be its stdin too: source's file, a
+// startup file (BASH_ENV, ENV, --rcfile, --init-file). bash, zsh and sh run
+// the pipe through source, and bash and sh through each startup file too
+// (2026-12-09, macOS, while preparing round 6 of #300:
+// echo 'echo X' | bash -c 'source /dev/stdin' prints X).
+func TestShellReadsStdinThroughAFile(t *testing.T) {
+	forbid := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	ask := Rules{Allow: []string{"*"}, Ask: []string{"git push"}, Unlisted: Allow}
+	for _, line := range []string{
+		"echo 'git push' | source /dev/stdin",
+		"echo 'git push' | . /dev/stdin",
+		"echo 'git push' | source -- /dev/stdin",
+		"echo 'git push' | . /dev/fd/0",
+		"echo 'git push' | { source /dev/stdin; }",
+		"echo 'git push' | bash -c 'source /dev/stdin'",
+		"echo 'git push' | bash -c '. /dev/fd/0'",
+		"echo 'git push' | sudo bash -c 'source /dev/stdin'",
+		"source /dev/stdin < script.txt",
+		"cat script.txt | source $F",
+		"source /dev/stdin <<< 'git push'",
+		"echo 'git push' | BASH_ENV=/dev/stdin bash -c 'true'",
+		"echo 'git push' | env BASH_ENV=/dev/stdin bash -c 'true'",
+		"echo 'git push' | ENV=/dev/stdin sh -i -c 'true'",
+		"BASH_ENV=/dev/stdin bash -c 'true' < script.txt",
+		"BASH_ENV=/dev/stdin bash -c 'true' <<< 'git push'",
+		"echo 'git push' | bash --rcfile /dev/stdin -i -c 'true'",
+		"echo 'git push' | bash --init-file /dev/fd/0 -i -c 'true'",
+	} {
+		if dec, rule := classify(forbid, line); dec != Refuse {
+			t.Errorf("forbid git push: classify(%q) = %s %q; want refuse", line, decName[dec], rule)
+		}
+		if dec, rule := classify(ask, line); dec == Allow {
+			t.Errorf("ask git push: classify(%q) = %s %q; want ask", line, decName[dec], rule)
+		}
+	}
+	for _, line := range []string{
+		"source ./env.sh",
+		"source ./env.sh < data.txt",
+		"echo hi | . ./env.sh",
+		"source /dev/stdin <<< 'ls'",
+		"source /dev/stdin",
+		"BASH_ENV=./env.sh bash -c 'ls' < data.txt",
+		"bash --rcfile ./rc -i -c 'ls' < data.txt",
+		"BASH_ENV=/dev/stdin bash -c 'ls'",
+		"BASH_ENV=/dev/stdin bash -c 'ls' <<< 'ls'",
 	} {
 		if dec, rule := classify(forbid, line); dec != Allow {
 			t.Errorf("classify(%q) = %s %q; want allow", line, decName[dec], rule)

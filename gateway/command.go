@@ -355,7 +355,7 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 	if st != nil {
 		unknownIn = w.stdinUnknown(st)
 	}
-	scripts, known := innerScripts(st, words, unknownIn)
+	scripts, known := innerScripts(st, words, env, unknownIn)
 	if !known && !w.emit(unknownCommand, false, probe) {
 		return false
 	}
@@ -714,8 +714,9 @@ const maxPrefixes = 256
 // a shell's here-document or here-string, or eval's arguments. Empty for a
 // plain command, or a shell with no script to read. known is false when a
 // script, or a word that says where it is, is known only at run time.
-// unknownIn says the command's stdin is known only at run time.
-func innerScripts(st *syntax.Stmt, words []word, unknownIn bool) (scripts []string, known bool) {
+// unknownIn says the command's stdin is known only at run time. env are the
+// NAME=value words set for the command.
+func innerScripts(st *syntax.Stmt, words, env []word, unknownIn bool) (scripts []string, known bool) {
 	name, _ := words[0].base()
 	switch {
 	case isShell(name, true):
@@ -726,32 +727,37 @@ func innerScripts(st *syntax.Stmt, words []word, unknownIn bool) (scripts []stri
 		if !known {
 			return nil, false
 		}
-		if found {
-			return []string{script}, true
-		}
-		// No -c script and no script file, so the shell reads its script
-		// from stdin. Known only at run time, it could be any command.
-		if script == "-" && unknownIn {
+		// The shell reads commands from its stdin when it has no -c script
+		// and no script file, and when a file it reads first is its stdin:
+		// BASH_ENV=/dev/stdin bash -c ls, bash --rcfile /dev/stdin -i.
+		// Known only at run time, that could be any command.
+		fromStdin := script == "-" || startupNamesStdin(words[1:], env)
+		if fromStdin && unknownIn {
 			return nil, false
 		}
-		if st == nil {
-			return nil, true
+		if found {
+			scripts = append(scripts, script)
+			if !fromStdin {
+				return scripts, true
+			}
 		}
-		for _, rd := range st.Redirs {
-			var w *syntax.Word
-			switch {
-			case (rd.Op == syntax.Hdoc || rd.Op == syntax.DashHdoc) && rd.Hdoc != nil:
-				w = rd.Hdoc
-			case rd.Op == syntax.WordHdoc && rd.Word != nil:
-				w = rd.Word
-			default:
+		here, ok := hereScripts(st)
+		if !ok {
+			return nil, false
+		}
+		scripts = append(scripts, here...)
+	case name == "source" || name == ".":
+		// source /dev/stdin runs its stdin, as bash /dev/stdin does: so do
+		// . /dev/fd/0 and source -- /dev/stdin. Any of its words that may
+		// name stdin counts, so the guard reads more than runs, never less.
+		for _, w := range words[1:] {
+			if !namesStdin(w) {
 				continue
 			}
-			s, ok := literalText(w)
-			if !ok {
+			if unknownIn {
 				return nil, false
 			}
-			scripts = append(scripts, s)
+			return hereScripts(st)
 		}
 	case name == "eval":
 		var parts []string
@@ -766,6 +772,52 @@ func innerScripts(st *syntax.Stmt, words []word, unknownIn bool) (scripts []stri
 		}
 	}
 	return scripts, true
+}
+
+// hereScripts are the texts of st's here-documents and here-strings, which
+// a command that reads its stdin as commands runs. known is false when one
+// of them is not literal text.
+func hereScripts(st *syntax.Stmt) (scripts []string, known bool) {
+	if st == nil {
+		return nil, true
+	}
+	for _, rd := range st.Redirs {
+		var w *syntax.Word
+		switch {
+		case (rd.Op == syntax.Hdoc || rd.Op == syntax.DashHdoc) && rd.Hdoc != nil:
+			w = rd.Hdoc
+		case rd.Op == syntax.WordHdoc && rd.Word != nil:
+			w = rd.Word
+		default:
+			continue
+		}
+		s, ok := literalText(w)
+		if !ok {
+			return nil, false
+		}
+		scripts = append(scripts, s)
+	}
+	return scripts, true
+}
+
+// startupNamesStdin says whether a file a shell reads before its script may
+// be its stdin: --rcfile or --init-file's value among args, or BASH_ENV or
+// ENV among env, the NAME=value words set for it. Any shell counts, and any
+// place among args: the guard reads more than runs, never less.
+func startupNamesStdin(args, env []word) bool {
+	for i, a := range args {
+		if a.kind == exactWord && (a.text == "--rcfile" || a.text == "--init-file") &&
+			i+1 < len(args) && namesStdin(args[i+1]) {
+			return true
+		}
+	}
+	for _, e := range env {
+		name, value, _ := strings.Cut(e.text, "=")
+		if (name == "BASH_ENV" || name == "ENV") && namesStdin(word{text: value, kind: e.kind, slash: e.slash}) {
+			return true
+		}
+	}
+	return false
 }
 
 // unescape removes the shell's backslashes from a literal: before any
@@ -910,10 +962,11 @@ func shellScript(words []word) (script string, found, known bool) {
 }
 
 // stdinPath is a script file that is the shell's own stdin: /dev/stdin,
-// /dev/fd/0, or a process's fd 0 under /proc, with the 0 however padded
-// (bash /dev/fd/00 reads stdin on macOS). Relative spellings count too
-// (dev/stdin from /), as the folder is known only at run time.
-var stdinPath = regexp.MustCompile(`(^|/)(dev/stdin|dev/fd/0+|proc/[^/]+/fd/0+)$`)
+// /dev/fd/0, or a process's or a thread's fd 0 under /proc
+// (/proc/self/task/<id>/fd/0 on Linux), with the 0 however padded (bash
+// /dev/fd/00 reads stdin on macOS). Relative spellings count too (dev/stdin
+// from /), as the folder is known only at run time.
+var stdinPath = regexp.MustCompile(`(^|/)(dev/stdin|dev/fd/0+|proc/[^/]+/(task/[^/]+/)?fd/0+)$`)
 
 // namesStdin says whether w, a shell's script file, may be its stdin:
 // curl ... | bash /dev/stdin args reads the script from the pipe, as bash -s
@@ -923,7 +976,7 @@ func namesStdin(w word) bool {
 	if w.kind == exactWord {
 		return stdinPath.MatchString(path.Clean(w.text))
 	}
-	for _, p := range []string{"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"} {
+	for _, p := range []string{"/dev/stdin", "/dev/fd/0", "/proc/self/fd/0", "/proc/self/task/1/fd/0"} {
 		if wildMatch(w.text, p) {
 			return true
 		}
