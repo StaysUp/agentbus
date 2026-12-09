@@ -75,6 +75,10 @@ type Info struct {
 	// Program, when set, is the absolute path of the program a turn starts,
 	// in place of Name looked up on PATH.
 	Program string
+	// Oldest is the oldest major version of the program a turn runs on,
+	// such as 2 for OpenCode, and Product says it. 0 when a turn runs on
+	// any version.
+	Oldest int
 	// NoModel: the harness is no agent and makes no model call. Its turn's
 	// prompt is a shell command line, run as it is: it gets no instructions,
 	// no tool server and no turn token, and runs with the runner's own
