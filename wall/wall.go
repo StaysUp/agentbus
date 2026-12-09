@@ -507,11 +507,10 @@ type Spec struct {
 	// as the names it matches on disk when the wall is built. One with a link
 	// anywhere below its folder is left off the list (rootedPaths).
 	State []Rooted
-	// Make are the paths of State the turn's own CLI writes: where srt
-	// binds only what is there (Linux), each plain name missing is made
-	// empty first (makeState), so the CLI can write it. Another CLI's state
-	// is not made: a turn never gets a name only that CLI would make. An
-	// entry not in State is never made.
+	// Make is the state the turn's own CLI writes, by the turn's own
+	// environment: where srt binds only what is there (Linux), each plain
+	// name missing is made empty first, when the checked settings let the
+	// turn write that very path (makeState).
 	Make []Rooted
 	// Home is the HOME the wall's own Node.js reads. srt makes two folders
 	// under it writable on its own (~/.npm/_logs, ~/.claude/debug); the wall
@@ -630,23 +629,34 @@ type Rooted struct {
 // lets the CLI make the name itself. A test sets it.
 var bindsOnlyWhatIsThere = runtime.GOOS != "darwin"
 
-// makeState makes each plain name of list that is in allowed and is not
-// there, empty: a file when its entry says so, else a folder. Where srt binds only what is there,
+// makeState makes each plain name of list that is not there, empty: a file
+// when its entry says so, else a folder. Where srt binds only what is there,
 // a CLI could not otherwise make its state on its first walled turn: codex
 // 0.164.0 to 0.174.0 failed at start in a CODEX_HOME with no installation_id
 // or thread-writer-locks, "Read-only file system" (#325, measured
 // 2026-12-09 under bwrap 0.8.0, Debian 12). Given the two empty, each wrote
-// its id and finished both turns. Only the last part is made, in a folder
-// that is there with no link on the way, never through a link (O_EXCL,
-// Mkdir), and through its Root (os.Root), so a folder on the way swapped
-// for a link after the check cannot lead it out. A pattern is not a name.
-// What cannot be made is left, and the CLI then fails visibly, as before.
-func makeState(list, allowed []Rooted) {
+// its id and finished both turns.
+//
+// One rule decides what is made: a name is made only where the checked
+// settings srt is handed let the turn write that very path, allow (an
+// allowWrite entry exactly) and no entry of deny at it or above it. So a
+// name the wall would not let the CLI write is never made for it: another
+// CLI's, one in a folder srt denies, one the runner's home holds while the
+// turn runs in a home of its own (each found in review on #328). Only the
+// last part is made, in a folder that is there with no link on the way,
+// never through a link (O_EXCL, Mkdir), and through its Root (os.Root), so
+// a folder on the way swapped for a link after the check cannot lead it
+// out. A pattern is not a name. What cannot be made is left, and the CLI
+// then fails visibly, as before.
+func makeState(list []Rooted, allow, deny []string) {
 	for _, r := range list {
-		if !slices.Contains(allowed, r) || r.Root == "" || !filepath.IsLocal(r.Rel) || strings.Contains(filepath.Base(r.Rel), "*") {
+		if r.Root == "" || !filepath.IsLocal(r.Rel) || strings.Contains(filepath.Base(r.Rel), "*") {
 			continue
 		}
 		root, dir := resolved(r.Root), filepath.Dir(r.Rel)
+		if p := filepath.Join(root, r.Rel); !slices.Contains(allow, p) || under(p, deny) {
+			continue
+		}
 		if fi, err := os.Lstat(filepath.Join(root, dir)); err != nil || !fi.IsDir() || !linkFree(root, dir) {
 			continue
 		}
@@ -998,7 +1008,8 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	}
 	// And of the two shapes, the one this wall was asked for: a runner whose
 	// walls close Unix sockets never hands srt the open one.
-	if _, _, _, sockets, _, err := exact(b); err != nil || sockets == s.NoSockets {
+	allow, denyWrite, denyRead, sockets, _, err := exact(b)
+	if err != nil || sockets == s.NoSockets {
 		return nil, "", ErrUnprotected
 	}
 	launch, settings := filepath.Join(dir, "launch.mjs"), filepath.Join(dir, "settings.json")
@@ -1014,7 +1025,7 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 	// what the CLI makes itself on its first run, the next turn uses them,
 	// and another turn may already be, so none is taken away.
 	if bindsOnlyWhatIsThere {
-		makeState(s.Make, s.State)
+		makeState(s.Make, allow, append(denyWrite, denyRead...))
 	}
 	sum := sha256.Sum256(b)
 	return append([]string{w.Node, launch, w.Lib, settings, self, "--"}, argv...), hex.EncodeToString(sum[:]), nil

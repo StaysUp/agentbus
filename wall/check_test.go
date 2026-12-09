@@ -733,7 +733,7 @@ func TestRegistryStateThroughALinkedConfigFolder(t *testing.T) {
 func TestCommandMakesMissingStateWhereSrtBindsOnlyWhatIsThere(t *testing.T) {
 	noMachine(t)
 	root := realTemp(t)
-	mkdirs(t, root, "home/.codex", "copy", "elsewhere")
+	mkdirs(t, root, "home/.codex", "home/.claude/debug", "copy", "elsewhere")
 	home := filepath.Join(root, "home")
 	if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(home, ".linked")); err != nil {
 		t.Fatal(err)
@@ -760,8 +760,11 @@ func TestCommandMakesMissingStateWhereSrtBindsOnlyWhatIsThere(t *testing.T) {
 		// Make is the turn's own CLI's: another CLI's state the wall allows
 		// is not made, nor a name the wall does not allow (found in review
 		// on #328).
+		// Nor one srt denies though the list allows it: ~/.claude/debug is
+		// srt's own, which the wall refuses (srtOwnWrites).
 		other, notAllowed := Rooted{Root: home, Rel: ".codex/other"}, Rooted{Root: home, Rel: ".codex/not-allowed", File: true}
-		s := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), State: append(slices.Clone(state), other), Make: append(slices.Clone(state), notAllowed)}
+		denied := Rooted{Root: home, Rel: ".claude/debug/made", File: true}
+		s := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), Home: home, State: append(slices.Clone(state), other, denied), Make: append(slices.Clone(state), notAllowed, denied)}
 		if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, fmt.Sprint("w-", binds)), s, []string{"sh"}); err != nil {
 			t.Fatal(err)
 		}
@@ -791,7 +794,7 @@ func TestCommandMakesMissingStateWhereSrtBindsOnlyWhatIsThere(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(data, ".codex", "installation_id")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a refused wall made its state (%v)", err)
 	}
-	for _, rel := range []string{".codex/logs_*.sqlite*", ".codex/other", ".codex/not-allowed", ".gone", "elsewhere/aimed", "elsewhere/sessions"} {
+	for _, rel := range []string{".codex/logs_*.sqlite*", ".codex/other", ".codex/not-allowed", ".claude/debug/made", ".gone", "elsewhere/aimed", "elsewhere/sessions"} {
 		base := home
 		if strings.HasPrefix(rel, "elsewhere") {
 			base = root

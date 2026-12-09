@@ -170,3 +170,28 @@ func TestLinkHomeStaysInTheHome(t *testing.T) {
 		t.Error("a link to a missing login was made")
 	}
 }
+
+// Codex on a key on a compute runner runs in the session's own home, where
+// its CODEX_HOME is too: the wall makes its state there, by the turn's own
+// environment, and never in the runner's home, which that turn's codex
+// does not use (found in review on #328).
+func TestCodexInASessionHomeMakesNoStateInThePersonsHome(t *testing.T) {
+	var got Wall
+	e, home, _ := wallHomeEngine(t, &got, nil)
+	e.cfg.Personal = false
+	_, err := e.Start(Request{Harness: "codex", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi"})
+	if err == nil || got.Level == "" {
+		t.Fatalf("no wall was built: %v", err)
+	}
+	if got.Home == home || !slices.Contains(got.Keep, got.Home) {
+		t.Fatalf("codex on a key ran in %s, want a home of the session's own", got.Home)
+	}
+	if len(got.Make) == 0 {
+		t.Fatal("codex's wall makes none of its state")
+	}
+	for _, p := range got.Make {
+		if p.Root != filepath.Join(got.Home, ".codex") {
+			t.Errorf("codex's wall makes %v, want it in the session's CODEX_HOME %s", p, filepath.Join(got.Home, ".codex"))
+		}
+	}
+}
