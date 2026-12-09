@@ -78,7 +78,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 			code, raw := x.get("/api/v0/turns/" + id)
 			v.Turn.State = ""
 			return code == 200 && json.Unmarshal(raw, &v) == nil &&
-				(v.Turn.State == "finished" || v.Turn.State == "failed" || v.Turn.State == "stopped")
+				(v.Turn.State == "completed" || v.Turn.State == "failed" || v.Turn.State == "canceled")
 		})
 		return v.Turn.State
 	}
@@ -104,7 +104,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the line: %d %+v", code, bang)
 	}
-	if st := ended(bang.Turn); st != "finished" {
+	if st := ended(bang.Turn); st != "completed" {
 		t.Fatalf("the line's turn: %s", st)
 	}
 	// The run's end is on the record; the row folds it in.
@@ -119,7 +119,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the agent's turn after the line: %d %+v", code, next)
 	}
-	if st := ended(next.Turn); st != "finished" {
+	if st := ended(next.Turn); st != "completed" {
 		t.Fatalf("the agent's turn after the line: %s", st)
 	}
 	mu.Lock()

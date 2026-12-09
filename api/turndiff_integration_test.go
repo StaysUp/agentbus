@@ -294,7 +294,7 @@ func TestTurnDiffAndApply(t *testing.T) {
 			t.Errorf("%s: %q, want %q", p, diffs[p], w)
 		}
 	}
-	if d.Agent != "claude" || d.State != "finished" || d.DurationMS == nil || d.Apply.State != "none" {
+	if d.Agent != "claude" || d.State != "completed" || d.DurationMS == nil || d.Apply.State != "none" {
 		t.Errorf("diff header: agent %q state %q duration %v apply %+v", d.Agent, d.State, d.DurationMS, d.Apply)
 	}
 

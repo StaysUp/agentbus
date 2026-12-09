@@ -55,7 +55,7 @@ func TestSandboxTurnKeepsTheRules(t *testing.T) {
 		copy    bool
 	}{{"sandbox", true, WallSandbox, true, true}, {"copy", false, WallCopy, false, true}, {"direct", false, "", false, false}} {
 		folder := realDir(t)
-		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: c.copy, Sandbox: c.sandbox, Prompt: "hi"})
+		turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: c.copy, Temp: realDir(t), Sandbox: c.sandbox, Prompt: "hi"})
 		if err != nil {
 			t.Fatalf("%s: Start: %v", c.name, err)
 		}
@@ -70,8 +70,8 @@ func TestSandboxTurnKeepsTheRules(t *testing.T) {
 			t.Errorf("%s: forbid %q, want the person's", c.name, forbid)
 		}
 		ts := turnStarted(t, st, turn.ID)
-		if c.level == "" && ts.Wall != nil {
-			t.Errorf("%s: turn.started wall %+v, want none", c.name, ts.Wall)
+		if c.level == "" && (ts.Wall == nil || ts.Wall.Level != WallDirect || ts.Wall.Engine != "") {
+			t.Errorf("%s: turn.started wall %+v, want level direct alone", c.name, ts.Wall)
 		}
 		if c.level != "" && (ts.Wall == nil || ts.Wall.Level != c.level || ts.Wall.Engine != WallEngine) {
 			t.Errorf("%s: turn.started wall %+v, want level %s", c.name, ts.Wall, c.level)
@@ -89,7 +89,7 @@ func TestSandboxTurnKeepsTheRules(t *testing.T) {
 // Direct turn, with no wall.
 func TestSandboxNeedsACopy(t *testing.T) {
 	t.Setenv("HOME", realDir(t))
-	e, st := wallEngine(t, `: > ran`, nil, func(Wall, []string) ([]string, string, error) {
+	e, st := wallEngine(t, `: > ran`, func(Wall, []string) ([]string, string, error) {
 		return nil, "", errors.New("no wall is built for a Direct turn")
 	})
 	turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Sandbox: true, Prompt: "hi"})
@@ -97,8 +97,8 @@ func TestSandboxNeedsACopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-turn.Done()
-	if ts := turnStarted(t, st, turn.ID); ts.Wall != nil {
-		t.Errorf("a Direct turn recorded a wall %+v", ts.Wall)
+	if ts := turnStarted(t, st, turn.ID); ts.Wall == nil || ts.Wall.Level != WallDirect || ts.Wall.Engine != "" {
+		t.Errorf("a Direct turn recorded wall %+v, want level direct alone", ts.Wall)
 	}
 }
 
@@ -110,9 +110,9 @@ func TestSandboxTurnWithoutWallRefused(t *testing.T) {
 		nil,
 		func(Wall, []string) ([]string, string, error) { return nil, "", errors.New("srt is not installed") },
 	} {
-		e, _ := wallEngine(t, `: > ran`, nil, build)
+		e, _ := wallEngine(t, `: > ran`, build)
 		folder := realDir(t)
-		_, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Sandbox: true, Prompt: "hi"})
+		_, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: realDir(t), Sandbox: true, Prompt: "hi"})
 		var r *Refusal
 		if !errors.As(err, &r) || r.Status != http.StatusServiceUnavailable || !strings.Contains(r.Msg, noWall) {
 			t.Fatalf("a Sandbox turn with no wall: %v, want 503 with %q", err, noWall)

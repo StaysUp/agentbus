@@ -52,16 +52,23 @@ type TurnToolsPage struct {
 // GET /api/v0/turns/{id} does, writing the 404 or 400 when it cannot. A turn
 // that has not started (queued, or ended before it started) is the turn its
 // job describes: it has no started time, no calls and no changes, so the
-// routes under it answer it with empty lists.
+// routes under it answer it with empty lists. Its state is the one
+// GET /api/v0/turns/{id} shows, held calls included (Codex review, 0.6.14:
+// /diff and /record read working while the turn read waiting-for-approval).
 func (a *API) turnByID(w http.ResponseWriter, r *http.Request, id string) (store.Turn, bool) {
 	rec, j, ok := a.findTurn(w, r, id)
-	switch {
-	case !ok:
+	if !ok {
 		return store.Turn{}, false
-	case rec == nil:
-		return a.waiting(*j).Turn, true
 	}
-	return *rec, true
+	held, err := a.cfg.Store.HeldTurns()
+	if err != nil {
+		a.internal(w)
+		return store.Turn{}, false
+	}
+	if rec == nil {
+		return a.waiting(*j, held).Turn, true
+	}
+	return a.view(*rec, j, held).Turn, true
 }
 
 // turnRecordChanges reads a turn's file changes from the record, or nil when

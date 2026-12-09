@@ -116,7 +116,7 @@ func TestIdempotentStartStartsOneChild(t *testing.T) {
 	}
 
 	path := "/api/v0/turns/" + got[0].Turn
-	if code, out := asTok(t, e, turnsTok, "GET", path, ""); code != 200 || !strings.Contains(out, `"state":"running"`) {
+	if code, out := asTok(t, e, turnsTok, "GET", path, ""); code != 200 || !strings.Contains(out, `"state":"working"`) {
 		t.Fatalf("while running: %d %s", code, out)
 	}
 	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
@@ -126,7 +126,7 @@ func TestIdempotentStartStartsOneChild(t *testing.T) {
 	code, out := asTok(t, e, turnsTok, "GET", path, "")
 	var one OneTurn
 	_ = json.Unmarshal([]byte(out), &one)
-	if code != 200 || one.Turn.State != store.TurnFinished || one.Turn.ExitCode == nil || *one.Turn.ExitCode != 0 ||
+	if code != 200 || one.Turn.State != store.TurnCompleted || one.Turn.ExitCode == nil || *one.Turn.ExitCode != 0 ||
 		one.Turn.Ended == nil || one.Turn.IdempotencyKey != "job-1" {
 		t.Fatalf("after it ended: %d %s", code, out)
 	}
@@ -151,7 +151,7 @@ func untilStarted(t *testing.T, post func() (int, string)) (int, Started, string
 		code, out = post()
 		s = Started{}
 		_ = json.Unmarshal([]byte(out), &s)
-		return code != 202 || s.State != "queued"
+		return code != 202 || s.State != "submitted"
 	})
 	return code, s, out
 }
@@ -175,7 +175,7 @@ func TestIdempotencyKey(t *testing.T) {
 	resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	var first Started
 	_ = json.Unmarshal([]byte(out), &first)
-	if resp.StatusCode != 202 || first.Turn == "" || first.Existing || first.State != "queued" {
+	if resp.StatusCode != 202 || first.Turn == "" || first.Existing || first.State != "submitted" {
 		t.Fatalf("first: %d %s, want 202 queued at once", resp.StatusCode, out)
 	}
 	// A retry once a runner has started it says running, with its gateway.
@@ -183,7 +183,7 @@ func TestIdempotencyKey(t *testing.T) {
 		resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 		return resp.StatusCode, out
 	})
-	if code != 202 || started.Turn != first.Turn || !started.Existing || started.State != "running" ||
+	if code != 202 || started.Turn != first.Turn || !started.Existing || started.State != "working" ||
 		started.BaseURL != e.api.cfg.BaseURL+"/s/"+first.Session+"/t/"+first.Turn {
 		t.Fatalf("retry once started: %d %s", code, out)
 	}
@@ -196,7 +196,7 @@ func TestIdempotencyKey(t *testing.T) {
 	// A retry once the turn has ended says how it ended, never running
 	// (review of dd2dcb1), and names no gateway.
 	if resp.StatusCode != 202 || s.Session != first.Session || s.Turn != first.Turn || !s.Existing ||
-		s.State != "finished" || s.BaseURL != "" {
+		s.State != "completed" || s.BaseURL != "" {
 		t.Fatalf("retry: %d %s, first %+v, want existing and finished", resp.StatusCode, out, first)
 	}
 	// The turns token gets the same answer.
@@ -248,7 +248,7 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	code, out = asTok(t, e, turnsTok, "POST", "/api/v0/turns", second)
 	var queued Started
 	_ = json.Unmarshal([]byte(out), &queued)
-	if code != 202 || queued.State != "queued" || queued.Turn == "" || queued.Session != sess1 || queued.Ahead != 1 {
+	if code != 202 || queued.State != "submitted" || queued.Turn == "" || queued.Session != sess1 || queued.Ahead != 1 {
 		t.Fatalf("second: %d %s, want 202 queued behind the first", code, out)
 	}
 	code, out = asTok(t, e, turnsTok, "POST", "/api/v0/turns", `{"session":"`+e.newSession(t, folder, true)+`","agent":"claude","prompt":"other"}`)
@@ -266,10 +266,10 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	}
 	waitRunEnded(t, e.store, other.Session)
 	// A stopped turn reads stopped: one word, whichever side is asked.
-	if _, one := asTok(t, e, turnsTok, "GET", "/api/v0/turns/"+other.Turn, ""); !strings.Contains(one, `"stopped":true`) || !strings.Contains(one, `"state":"stopped"`) {
+	if _, one := asTok(t, e, turnsTok, "GET", "/api/v0/turns/"+other.Turn, ""); !strings.Contains(one, `"stopped":true`) || !strings.Contains(one, `"state":"canceled"`) {
 		t.Fatalf("the stopped turn: %s", one)
 	}
-	if j := waitEnded(t, e, other.Turn); j.State != queue.Cancelled || queue.TurnState(j.State) != "stopped" {
+	if j := waitEnded(t, e, other.Turn); j.State != queue.Cancelled || queue.TurnState(j.State) != "canceled" {
 		t.Fatalf("the stopped turn's job: %s", j.State)
 	}
 	// A stop of a turn that has ended gets 409; of no turn, 404.
@@ -281,7 +281,7 @@ func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
 	}
 	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
 	code, st, out := untilStarted(t, func() (int, string) { return asTok(t, e, turnsTok, "POST", "/api/v0/turns", second) })
-	if code != 202 || st.State == "queued" || st.Turn != queued.Turn || !st.Existing || st.Session != sess1 {
+	if code != 202 || st.State == "submitted" || st.Turn != queued.Turn || !st.Existing || st.Session != sess1 {
 		t.Fatalf("second, after the first ended: %d %s", code, out)
 	}
 }

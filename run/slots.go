@@ -159,8 +159,9 @@ type turnTokens struct {
 	m  map[[32]byte]Grant
 }
 
-// TurnTokenPrefix marks a turn's own token.
-const TurnTokenPrefix = "abt_"
+// TurnTokenPrefix marks a turn's own token. It is the gateway's, which
+// never sends a token with it to a vendor (gateway/own.go).
+const TurnTokenPrefix = gateway.TurnTokenPrefix
 
 func (t *turnTokens) mint(g Grant) (string, error) {
 	b := make([]byte, 32)

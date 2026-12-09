@@ -155,7 +155,7 @@ func recordReader(st *store.Store) queue.RecordReader {
 		}
 		out := make([]queue.RecordEvent, len(evs))
 		for i, e := range evs {
-			out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn}
+			out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn, Session: e.Session}
 		}
 		return out, nil
 	}
@@ -539,7 +539,7 @@ func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
 		}
 	}
 	msg := startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":"claude","prompt":"next"}`, root.Session))
-	if msg.State != "queued" || msg.Ahead != 1 {
+	if msg.State != "submitted" || msg.Ahead != 1 {
 		t.Fatalf("the person's message: %+v, want queued behind the coordinator's running turn only", msg)
 	}
 	release(dir, "root")
@@ -923,7 +923,7 @@ func TestAskFanOutAndDeliver(t *testing.T) {
 		// The asked turn ran in the asker's copy (w == w0, checked above), and
 		// the delivered result names the asked turn, not any copy path.
 		if tn.Origin.Session != c.Session || tn.Origin.TurnKind != "turn" ||
-			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", finished") ||
+			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", completed") ||
 			strings.Contains(prompt, "sessions/") || w != w0 {
 			t.Errorf("result of %s in %s: %+v\n%s", c.Turn, w, tn.Origin, prompt)
 		}
@@ -1166,7 +1166,7 @@ func TestAskAnswersAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := `{"session":"` + sc.Session + `","agent":"claude","prompt":"q"}`
-		if code, out := as(t, e, tok, "POST", path, body); code != 202 || !strings.Contains(out, `"state":"queued"`) {
+		if code, out := as(t, e, tok, "POST", path, body); code != 202 || !strings.Contains(out, `"state":"submitted"`) {
 			t.Errorf("%s: %d %s, want 202 queued", path, code, out)
 		}
 	}

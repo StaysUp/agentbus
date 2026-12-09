@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -60,7 +61,7 @@ func newRunner(t *testing.T, q *queue.Queue) queue.Runner {
 }
 
 // RecordTurnEnds writes turn.ended for every ended turn job whatever its
-// outcome (finished, failed, stopped from a cancel), the state mapped as the
+// outcome (completed, failed, canceled from a cancel), the state mapped as the
 // turn's; and it does so for jobs ended without the finisher (the crash and
 // lost-runner cases), which have no turn.ended until it runs. A second pass
 // stores none (idempotent by job id).
@@ -89,8 +90,8 @@ func TestRecordTurnEndsEveryStateIdempotent(t *testing.T) {
 	if n, _, err := RecordTurnEnds(q, st, nil, time.Now().Add(time.Hour), 50); err != nil || n != 0 {
 		t.Fatalf("second reconcile: n=%d err=%v; want 0 (idempotent)", n, err)
 	}
-	// Each turn.ended carries the turn-facing state: cancelled reads as stopped.
-	want := map[string]string{fin: "finished", fail: "failed", canc: "stopped"}
+	// Each turn.ended carries the turn's state: cancelled reads as canceled.
+	want := map[string]string{fin: "completed", fail: "failed", canc: "canceled"}
 	for tn, state := range want {
 		recs, err := st.After(0, store.Filter{Turn: tn}, 10)
 		if err != nil {
@@ -137,6 +138,57 @@ func TestTurnEndedDoesNotCreateSession(t *testing.T) {
 	}
 }
 
+// A first turn cancelled while still queued never starts, so it has no
+// turn.started. Its turn.ended still names the job's session, apart from the
+// event's own session, and says canceled. A cancelled queued turn of a
+// session the record does not hold (a turn refused before its session
+// existed) makes no session.
+func TestQueuedTurnStoppedEnds(t *testing.T) {
+	q, st := openQS(t)
+	made := func() queue.Job {
+		j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return j
+	}
+	j, none := made(), made()
+	if j.Session == "" || j.Session == none.Session {
+		t.Fatalf("sessions %q and %q", j.Session, none.Session)
+	}
+	// POST /api/v0/sessions made j's session; none's is only in jobs.db.
+	if _, _, err := st.Append(event.Event{ID: "sc_" + j.Session, Kind: event.SessionCreated, Time: time.Now().UTC(), Session: j.Session}); err != nil {
+		t.Fatal(err)
+	}
+	for _, jb := range []queue.Job{j, none} {
+		if _, err := q.Cancel(queue.DefaultTeam, jb.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, _, err := RecordTurnEnds(q, st, nil, time.Now().Add(time.Hour), 50); err != nil || n != 2 {
+		t.Fatalf("stored %d turn.ended, err %v; want 2", n, err)
+	}
+	for _, jb := range []queue.Job{j, none} {
+		recs, err := st.After(0, store.Filter{Turn: jb.Turn}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(recs) != 1 || recs[0].Kind != event.TurnEnded {
+			t.Fatalf("turn %s records %+v", jb.Turn, recs)
+		}
+		var e event.Event
+		if err := json.Unmarshal(recs[0].Data, &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Session != "" || e.JobSession != jb.Session || e.State != queue.TurnCanceled {
+			t.Fatalf("turn.ended %+v", e)
+		}
+	}
+	if known, err := st.Known(none.Session); err != nil || known {
+		t.Fatalf("Known(%s) = %v, %v; want false", none.Session, known, err)
+	}
+}
+
 // A turn that ended failed (its runner lost) still delivers its reply: the
 // reconciler records turn.ended, and FireOns -- reading the end from the
 // record (store.TurnEnded), not from the jobs table -- queues the delivery.
@@ -176,5 +228,56 @@ func TestFailedTurnStillDelivers(t *testing.T) {
 	}
 	if got != 1 {
 		t.Fatalf("deliveries queued in s_target = %d, want 1", got)
+	}
+}
+
+// A turn's turn.ended carries the job's end number, the queue's order of ends,
+// and its job's session.
+func TestTurnEndedCarriesEndNumber(t *testing.T) {
+	q, st := openQS(t)
+	r := newRunner(t, q)
+	first, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn, session := first.Turn, first.Session
+	// A second request of the session, queued: the first end awaits it.
+	if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "again", Session: ids.SessionID(session)}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	jb, a, ok, _, err := q.Take(r.ID, testLease, queue.LaneInteractive)
+	if err != nil || !ok || jb.ID != first.ID {
+		t.Fatalf("take: %s ok=%v err=%v", jb.ID, ok, err)
+	}
+	if _, _, err := q.Start(r.ID, a.ID, a.Number, testLease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished,
+		Result: json.RawMessage(`{"session":"` + session + `","state":"finished"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := RecordTurnEnds(q, st, nil, time.Now().Add(time.Hour), 50); err != nil {
+		t.Fatal(err)
+	}
+	j, err := q.JobByTurn(queue.DefaultTeam, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs, err := st.After(0, store.Filter{}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e event.Event
+	for _, r := range recs {
+		var x event.Event
+		if err := json.Unmarshal(r.Data, &x); err != nil {
+			t.Fatal(err)
+		}
+		if x.Kind == event.TurnEnded && x.Turn == turn {
+			e = x
+		}
+	}
+	if j.EndSeq == 0 || e.EndSeq != j.EndSeq || e.JobSession != session {
+		t.Fatalf("turn.ended end_seq %d session %q; job end number %d, want it and %s", e.EndSeq, e.JobSession, j.EndSeq, session)
 	}
 }

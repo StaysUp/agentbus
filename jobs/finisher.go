@@ -256,7 +256,9 @@ func endAccepted(rec Recorder, q *queue.Queue, a queue.AcceptedFinish) (queue.Jo
 	// turn.ended the finisher missed, idempotent by job id (his must #1).
 	// turn.changed above is the job's outcome and still blocks End; turn.ended
 	// is only the reactor trigger.
-	_, _ = recordTurnEnded(rec, a.Job, a.Finish.Result, queue.TurnState(a.Finish.Status), cmp.Or(j.Reason, a.Finish.Reason), time.Now().UTC())
+	ended := a.Job
+	ended.EndSeq = j.EndSeq // End gave it its end number
+	_, _ = recordTurnEnded(rec, ended, a.Finish.Result, queue.TurnState(a.Finish.Status), cmp.Or(j.Reason, a.Finish.Reason), time.Now().UTC())
 	// An apply that wrote the folder tells the turns running on it in other
 	// workspaces, by a note (queue/turnupdate.go). Best-effort, after End: a
 	// note is news, and a copy left behind still updates between turns.
@@ -293,9 +295,11 @@ func closeOpenRuns(rec Recorder, a queue.AcceptedFinish) error {
 	if err != nil {
 		return err
 	}
-	state := queue.TurnState(a.Finish.Status)
-	if state == store.TurnFinished {
-		state = store.TurnFailed // it ended with no end of its agent's run
+	// run.ended's own words: stopped, else failed, since it ended with no
+	// end of its agent's run.
+	state := store.RunFailed
+	if a.Finish.Status == queue.Cancelled {
+		state = store.RunStopped
 	}
 	for _, h := range holds {
 		if _, err := rec.AppendOnce(event.Event{ID: "evt_runend_" + a.Attempt + "_" + h.Hold, Kind: event.RunEnded, Time: time.Now().UTC(),

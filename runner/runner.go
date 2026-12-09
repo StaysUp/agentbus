@@ -743,6 +743,7 @@ type attempt struct {
 	// started, or rulesErr why it has none (jobs.AttemptStarted).
 	settings              *settings.RunnerSettings
 	rulesErr              *settings.Error
+	agent                 *jobs.TurnAgent // the turn's saved agent (jobs.AttemptStarted.Agent)
 	cancelOnce, staleOnce sync.Once
 	// notes are the notes of the turn's session control has sent and the
 	// turn has not been given yet; given, those it was given (notes.go).
@@ -1336,6 +1337,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	at.mu.Lock()
 	at.token, at.standIn, at.signin, at.a.OwnLogin = st.Token, st.StandIn, st.Signin, st.Attempt.OwnLogin
 	at.settings = st.Settings
+	at.agent = st.Agent
 	if st.AgentNames != nil {
 		r.namesMu.Lock()
 		r.names = st.AgentNames
@@ -1570,8 +1572,11 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Sandbox = wallLevel(at) == queue.WallSandbox
 		// Its commands keep their caches in the workspace's own state, which
 		// Close removes, never in the person's cache folders.
+		// And its temp files in a folder of its own there, which Close
+		// removes too: the shared /tmp is not writable in the wall.
 		if at.space != nil {
 			req.Cache = isolation.CacheDir(at.space)
+			req.Temp = isolation.TempDir(at.space)
 		}
 	}
 	// The agent's token for the API is control's: a runner of a server's
@@ -1582,6 +1587,9 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		// commands and tools here are decided by the same rules as its calls
 		// to control's API.
 		req.Settings, req.RulesError = at.settings, at.rulesErr
+	}
+	if at.agent != nil {
+		req.AgentName, req.AgentDescription = at.agent.Name, at.agent.Description
 	}
 	// The turn's start is in control's record before its child starts: the
 	// child may ask control at once for what control decides by that start (a
@@ -2430,9 +2438,9 @@ wait:
 		go r.beat(ctx, false)
 	}
 	end := turn.Ended()
-	res := queue.Result{Session: turn.Session, ExitCode: &end.ExitCode, Stopped: end.Stopped, Unsettled: end.Unsettled, State: "failed"}
+	res := queue.Result{Session: turn.Session, ExitCode: &end.ExitCode, Stopped: end.Stopped, Unsettled: end.Unsettled, State: store.TurnFailed}
 	if end.ExitCode == 0 {
-		res.State = "finished"
+		res.State = store.TurnCompleted
 	}
 	if list, err := r.cfg.Store.Turns(store.TurnQuery{Session: turn.Session, Turn: turn.ID, Limit: 1}); err == nil && len(list.Turns) > 0 {
 		t := list.Turns[0]
@@ -2461,7 +2469,10 @@ wait:
 		f.Status, f.Reason = queue.Failed, queue.ReasonTimeout
 	case cancelled:
 		f.Status = queue.Cancelled
-	case res.State == "finished":
+	case res.State == store.TurnCompleted:
+		// The record's word for a turn that ended well (A2A's): the store
+		// read above sets it. Checked against "finished" until 2026-12-08,
+		// which the store no longer says, so every turn ended failed.
 		f.Status = queue.Finished
 	case noModel:
 		// A command line that exited non-zero, as a command's end said.

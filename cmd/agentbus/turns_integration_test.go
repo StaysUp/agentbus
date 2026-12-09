@@ -58,6 +58,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	waitFirstReport(t, svc)
 	t.Setenv("ABTEST_FAKE_CALL", "2")
 	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
 	t.Setenv("ABTEST_FAKE_EXIT", "0")
@@ -162,7 +163,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	}
 	if a, b := list.Turns[0], list.Turns[1]; a.ID != second || b.ID != turn || a.Session != session ||
 		a.Harness != "claude" ||
-		a.State != store.TurnFinished || b.State != store.TurnFinished || a.Ended == nil {
+		a.State != store.TurnCompleted || b.State != store.TurnCompleted || a.Ended == nil {
 		t.Fatalf("turns %+v", list.Turns)
 	}
 	// The list carries no prompt; the single turn serves the whole text.

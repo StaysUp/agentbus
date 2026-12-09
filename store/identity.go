@@ -47,19 +47,24 @@ func (s *Store) identify(x execer, e *event.Event) error {
 // or control's terminal event when a turn never started.
 // A session disambiguates historical turns whose id was a conversation hash.
 // Control's turn.ended has no session and names a globally unique turn id.
+//
+// Every stored event runs it, so it must not read the turn's rows one by one.
+// With a session it names all three columns of events_turn_kind, so SQLite
+// seeks only the start and end rows (its session or the empty one, three
+// kinds). Before (2026-12-07), a filter on turn alone went through
+// events_by_turn and read every event of the turn per write: a turn of 2,000
+// events read about two million rows (an API test of one took 38 s, -race).
+// Of the empty session it keeps control's turn.ended only, as before.
 func identitySeed(x execer, session, turn string) (event.Event, bool, error) {
 	var e event.Event
 	if turn == "" {
 		return e, false, nil
 	}
 	var raw string
-	query := `SELECT data FROM events WHERE turn = ? AND kind IN ('turn.started', 'run.started', 'turn.ended')`
-	args := []any{turn}
+	query, args := identitySeedAnySQL, []any{turn}
 	if session != "" {
-		query += ` AND (session = ? OR (kind = 'turn.ended' AND session = ''))`
-		args = append(args, session)
+		query, args = identitySeedSQL, []any{session, turn, session}
 	}
-	query += ` ORDER BY CASE kind WHEN 'turn.started' THEN 0 WHEN 'run.started' THEN 1 ELSE 2 END, seq LIMIT 1`
 	err := x.QueryRow(query, args...).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return e, false, nil
@@ -70,6 +75,18 @@ func identitySeed(x execer, session, turn string) (event.Event, bool, error) {
 	err = json.Unmarshal([]byte(raw), &e)
 	return e, err == nil, err
 }
+
+const identitySeedOrder = ` ORDER BY CASE kind WHEN 'turn.started' THEN 0 WHEN 'run.started' THEN 1 ELSE 2 END, seq LIMIT 1`
+
+// identitySeedSQL is a turn's seed within its session, or control's
+// turn.ended of no session. Arguments: session, turn, session.
+const identitySeedSQL = `SELECT data FROM events WHERE session IN (?, '') AND turn = ?
+	AND kind IN ('turn.started', 'run.started', 'turn.ended')
+	AND (session = ? OR kind = 'turn.ended')` + identitySeedOrder
+
+// identitySeedAnySQL is a turn's seed in any session. Argument: turn.
+const identitySeedAnySQL = `SELECT data FROM events WHERE turn = ?
+	AND kind IN ('turn.started', 'run.started', 'turn.ended')` + identitySeedOrder
 
 func (s *Store) messageCaller(x execer, origin *event.Origin, seen map[string]bool) (*event.Caller, error) {
 	if origin == nil {

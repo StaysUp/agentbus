@@ -356,7 +356,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	// The whole turn is in the server's record, without the runner's path.
 	if list, _ := ns.server.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Folder != "" ||
-		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "finished" {
+		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "completed" {
 		t.Fatalf("the server's record of the turn: %+v", list.Turns)
 	}
 }
@@ -645,7 +645,7 @@ func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 			return false
 		}
 		list, _ := ns.server.store.Turns(store.TurnQuery{Turn: jj.Turn, Limit: 1})
-		return len(list.Turns) == 1 && list.Turns[0].State == "running"
+		return len(list.Turns) == 1 && list.Turns[0].State == "working"
 	})
 	os.WriteFile(ns.release, nil, 0o600)
 	waitJob(t, ns.server, ns.tok, j.ID)

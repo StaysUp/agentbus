@@ -108,7 +108,7 @@ func applyDuringATurn(t *testing.T, update bool) {
 	if code/100 != 2 || first.Turn == "" {
 		t.Fatalf("POST /api/v0/turns t1: %d %+v", code, first)
 	}
-	waitFor(t, "t1 ended", func() bool { return x.turnState(first.Turn) == "finished" })
+	waitFor(t, "t1 ended", func() bool { return x.turnState(first.Turn) == "completed" })
 	_, b := x.get("/api/v0/sessions/" + first.Session)
 	var sess struct {
 		Session struct {
@@ -162,7 +162,7 @@ func applyDuringATurn(t *testing.T, update bool) {
 	// The person changes b.txt again after the update took b1 in.
 	edit("b.txt", "b2\n")
 	os.WriteFile(resume, []byte("go"), 0o600)
-	waitFor(t, "t2 ended", func() bool { return x.turnState(later.Turn) == "finished" })
+	waitFor(t, "t2 ended", func() bool { return x.turnState(later.Turn) == "completed" })
 
 	// One apply of the workspace: t2's own d.txt, and t1's a.txt when it was
 	// not applied yet. b.txt keeps the person's b2.
@@ -188,7 +188,7 @@ func applyDuringATurn(t *testing.T, update bool) {
 	if code/100 != 2 || third.Turn == "" {
 		t.Fatalf("POST /api/v0/turns t3: %d %+v", code, third)
 	}
-	waitFor(t, "t3 ended", func() bool { return x.turnState(third.Turn) == "finished" })
+	waitFor(t, "t3 ended", func() bool { return x.turnState(third.Turn) == "completed" })
 	if got := apply(ws, map[string]any{}); strings.Join(got, ",") != "e.txt" || read("a.txt") != "the person's\n" || read("b.txt") != "b2\n" {
 		t.Fatalf("the apply of t3 wrote %v; a.txt %q, b.txt %q", got, read("a.txt"), read("b.txt"))
 	}

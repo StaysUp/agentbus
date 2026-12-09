@@ -24,11 +24,13 @@ OpenRouter model. It sits between them and the model vendors, and it records eve
   question, take on a task or check its work. The answer comes back into the same session.
 - **You see every model call** and what it cost: exactly what each model was sent, piece by piece,
   and what it answered.
-- **Copy protects your code.** The agent works in its own copy of your folder, and its changes
-  reach your folder only when you apply them. Sandbox is Copy with your permission rules on.
+- **Copy: the agent can only change its own copy; your code changes only through Apply.**
+  Sandbox is Copy with your permission rules on.
 - **Everything stays on your machine.** Your sessions, every model call and reply, and your keys
   are kept in AgentBus's data folder on your machine. Each tool's login stays where the tool keeps
   it.
+
+Want AgentBus hosted for your team? [Ask for early access](https://staysup.io/teams).
 
 ## Install
 
@@ -75,22 +77,22 @@ Every turn and every model call is now in the record, with its cost.
 You pick a mode when you start a session. The choice is remembered.
 
 - **Direct.** The session works in your folder itself, like your terminal. No wall, no rules.
-- **Copy** (the default). The session works in its own copy of your folder. The agent's writes
-  reach your folder only through Review and Apply. Several sessions can work on the same code at
+- **Copy** (the default). The agent can only change its own copy; your code changes only through
+  Apply. Several sessions can work on the same code at
   once. Copy has no permission rules, so nothing waits for you.
 - **Sandbox.** Copy, with your permission rules on. Allow, Ask and Forbid in
   [Settings](#settings) decide every command and tool, so a call can wait for you or be refused.
   The rules guard against mistakes. They are not a security boundary: a program that runs other
   code can get past them. The wall and Apply are the boundary.
 
-Copy protects your code. It does not protect your machine or your secrets: see
+Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](#known-limits).
 
 | | Direct | Copy (default) | Sandbox |
 |---|---|---|---|
 | Works in | your folder | its own copy | its own copy |
 | Wall around the agent | none | srt | srt |
-| Writes | anywhere | anywhere except your project folders and AgentBus's data folder | as Copy |
+| Writes | anywhere | its copy, its own temp folder, its caches, each agent's own state | as Copy |
 | Network | open | open | open, as Copy |
 | Docker, ssh-agent | open | open | open, as Copy |
 | Home | yours | yours, with your setup | as Copy |
@@ -99,11 +101,12 @@ Copy protects your code. It does not protect your machine or your secrets: see
 | The agent's writes reach your folder | at once | only through Review and Apply (Docker is a way past it) | as Copy |
 
 **The wall.** In Copy and Sandbox the whole agent runs inside one wall that AgentBus builds with
-srt: its commands, hooks, MCP servers and file tools, the same for every agent. The wall refuses
-writes to your project folders and to AgentBus's data folder, and hides that folder (its token,
-keys and record). Package and build caches go to the session's own folder, and closing the
-session removes them. Your setup comes in read only. A turn on a tool's own login can read that
-tool's login, as the tool does in your terminal.
+srt: its commands, hooks, MCP servers and file tools, the same for every agent. The agent writes
+only its copy, its own temp folder (`$TMPDIR`; the shared `/tmp` is not writable), the session's
+package and build caches, and each agent's own state. Everything else is refused, and on a Mac each
+refused write is in the record. Closing the session removes the temp folder and the caches. The
+wall hides AgentBus's data folder (its token, keys and record). Your setup comes in read only. A
+turn on a tool's own login can read that tool's login, as the tool does in your terminal.
 
 **Sandbox** keeps each agent's own permission checks on. In every mode the own subagents of
 Claude Code, Codex and OpenCode are off; an agent asks another with `ask_agent`. Antigravity
@@ -225,8 +228,11 @@ the switch.
 - **Ubuntu 24.04 and later:** Copy is slow until AgentBus's AppArmor profile is installed. This
   install puts it in place:
   `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
-- **Copy protects your project folders, not your secrets.** Agents read what your terminal reads:
+- **Copy protects your code, not your secrets.** Agents read what your terminal reads:
   `~/.aws`, `~/.ssh`, git credentials, a `.env`.
+- **In Copy, a tool that writes outside its own folders is refused.** A cache or state folder
+  AgentBus does not know yet fails with a refused write. Install plugins and tools from your own
+  terminal.
 - **On Linux, a copy made as an overlay has no Discard or Update yet.** Apply works.
 - **Docker can write your folder from Copy and Sandbox.** That change skips Review and Apply. Use
   Direct for Docker work.
@@ -235,6 +241,9 @@ the switch.
   command can run what a rule names.
 - **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
   AgentBus yet.
+- **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
+  the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
+  long turn is running.
 
 Every deeper case of the wall is in [SECURITY.md](SECURITY.md#limits-of-the-wall).
 

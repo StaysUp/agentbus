@@ -80,7 +80,7 @@ func messageBody(t *testing.T, svc *service, session string, body map[string]any
 func postRunning(t *testing.T, svc *service, tok string, body map[string]any) (map[string]any, string) {
 	t.Helper()
 	code, out, raw := postTurn(t, svc, tok, body)
-	if code != http.StatusAccepted || out["state"] != "running" {
+	if code != http.StatusAccepted || out["state"] != "working" {
 		t.Fatalf("turn: %d %s, want 202 running", code, raw)
 	}
 	for _, f := range []string{"session", "turn"} {
@@ -372,7 +372,7 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		// The reply names the turn's message too (0.6.14): control's id.
 		msg, _ := out["message"].(string)
 		if strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
-			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"running"`+again+`,"message":"`+msg+`"}` ||
+			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"working"`+again+`,"message":"`+msg+`"}` ||
 			out["base_url"] != session+"/t/"+next {
 			t.Fatalf("%s: %s, want 202 with the same id, a new turn, and the session's base URL with it", name, raw)
 		}
@@ -420,6 +420,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	waitFirstReport(t, svc)
 
 	// Unknown session.
 	if code, _, raw := postMessage(t, svc, tok, "nosuchsession", map[string]any{"agent": "claude", "prompt": "hi"}); code != http.StatusNotFound {
@@ -498,7 +499,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	// A message sent while it runs is queued behind it, and runs next.
 	before = svc.store.Last()
 	if code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "three"}); code != http.StatusAccepted ||
-		out["state"] != "queued" || out["ahead"] != float64(1) || out["turn"] == "" || out["base_url"] != nil {
+		out["state"] != "submitted" || out["ahead"] != float64(1) || out["turn"] == "" || out["base_url"] != nil {
 		t.Errorf("while running: %d %s, want 202 queued with ahead 1", code, raw)
 	}
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
@@ -526,7 +527,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	}
 	running := out["session"].(string)
 	if code, out, raw := postMessage(t, svc, tok, running, map[string]any{"prompt": "x"}); code != http.StatusAccepted ||
-		out["state"] != "queued" {
+		out["state"] != "submitted" {
 		t.Errorf("first run running: %d %s, want 202 queued", code, raw)
 	}
 	os.WriteFile(release2, nil, 0o600)
@@ -571,7 +572,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		} else {
 			for _, e := range evs {
 				if e.Kind != "turn.ended" {
-					t.Errorf("%s: stored events", tc.name)
+					t.Errorf("%s: stored %s", tc.name, e.Data)
 				}
 			}
 		}
@@ -644,7 +645,7 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 			defer wg.Done()
 			var out map[string]any
 			codes[i], out, _ = postMessage(t, svc, tok, id, map[string]any{"prompt": "two"})
-			queued[i] = out["state"] == "queued"
+			queued[i] = out["state"] == "submitted"
 		}(i)
 	}
 	wg.Wait()

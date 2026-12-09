@@ -10,8 +10,12 @@
 - **Session**: one conversation: its turns, in order.
 - **Turn**: one message, its reply and its changes. Every action is on a turn.
 
-A turn exists from the moment it is asked for. Its `state` is `queued`, `running`, `finished`,
-`failed` or `stopped`. Its `number` is its place in its session: turn 3 is the session's third.
+A turn exists from the moment it is asked for. Its `state` is `submitted`, `working`,
+`waiting-for-approval`, `completed`, `failed` or `canceled`. AgentBus sets it; no agent does.
+Its `number` is its place in its session: turn 3 is the session's third. A session has no state of
+its own: it shows its latest turn's.
+
+When you need an answer before you can go on, ask it in your reply.
 
 ## Your copy and the person's folder
 

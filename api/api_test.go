@@ -876,21 +876,15 @@ func TestCustomEventStoredAndStreamed(t *testing.T) {
 	if seq != e.store.Last() || !strings.HasPrefix(evID, "evt_") {
 		t.Fatalf("reply %s, store last %d", raw, e.store.Last())
 	}
-	var got []string
-	for len(got) < 3 {
-		l, ok := <-s.lines
-		if !ok {
-			t.Fatalf("stream gave %q and ended", got)
-		}
-		if l != "" {
-			got = append(got, l)
-		}
-	}
-	if got[0] != fmt.Sprintf("id: %s/%d", e.store.ID(), seq) || got[1] != "event: x.review.finding" {
-		t.Fatalf("stream frame %q", got)
+	// next skips comments: the stream opened before the event was posted, so
+	// a ping (every 50ms here) can come first on a slow machine (macOS CI,
+	// 2026-12-08, run 48148878144).
+	gotID, gotKind, data := s.next(t)
+	if gotID != fmt.Sprintf("%s/%d", e.store.ID(), seq) || gotKind != "x.review.finding" {
+		t.Fatalf("stream frame id %q event %q", gotID, gotKind)
 	}
 	var ev event.Event
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(got[2], "data: ")), &ev); err != nil {
+	if err := json.Unmarshal([]byte(data), &ev); err != nil {
 		t.Fatal(err)
 	}
 	if ev.Seq != seq || ev.ID != evID || ev.Kind != "x.review.finding" || ev.Session != id || ev.Turn != "t1" ||
@@ -968,5 +962,32 @@ func TestCustomEventRefusals(t *testing.T) {
 		`","text":"`+strings.Repeat("t", 60<<10)+`","data":{"a":"`+strings.Repeat("d", 60<<10)+`"}`)
 	if code, _, raw := postEvent(t, e, ok); code != http.StatusCreated {
 		t.Fatalf("an event at the bounds: %d %.200s", code, raw)
+	}
+}
+
+// Every kind POST /events stores, a program's name with a dash or a name of
+// more parts too, is one GET /sessions/{id}/events?kind= picks.
+func TestSessionEventsKindPicksProgramKinds(t *testing.T) {
+	e := newEnv(t)
+	id := seenSession(t, e)
+	kinds := []string{"x.review.finding", "x.code-review.finding", "x.review.needs-fix", "x.review.a.b.c"}
+	for _, k := range kinds {
+		if code, _, raw := postEvent(t, e, `{"kind":"`+k+`","session":"`+id+`"}`); code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", k, code, raw)
+		}
+	}
+	for _, k := range kinds {
+		resp, body := do(t, e.req(t, "GET", "/api/v0/sessions/"+id+"/events?kind="+k, nil))
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("kind=%s: %d %s", k, resp.StatusCode, body)
+			continue
+		}
+		var page struct{ Events []event.Event }
+		if err := json.Unmarshal([]byte(body), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Events) != 1 || string(page.Events[0].Kind) != k {
+			t.Errorf("kind=%s: %s", k, body)
+		}
 	}
 }

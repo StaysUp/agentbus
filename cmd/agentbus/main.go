@@ -955,21 +955,18 @@ func start(c config) (*service, error) {
 			closeQ()
 			return nil, err
 		}
-		// Every Copy turn runs in a wall (package wall) that writes none of the
-		// person's own folders and hides this data folder whole. What a turn
-		// uses (its copy, cache, home, the API client) is in the copies
-		// folder, where it writes only its own.
-		wallDeny := func() (deny, own []string, data string, err error) {
-			if fr != nil {
-				if deny, err = fr.Paths(); err != nil {
-					return nil, nil, "", err
-				}
-			}
+		// Every walled turn runs in a wall (package wall) that writes only its
+		// own folders and each agent CLI's state, and hides this data folder
+		// whole. What a turn uses (its copy, temp, cache, home, the API
+		// client) is in the copies folder, where it reads only its own. The
+		// person's folders (folders.json) are on no list: they are shown,
+		// and the allow-list refuses them as it refuses all else.
+		wallFolders := func() (own []string, data string) {
 			workdir, _ := copyDirs(c.home)
-			return deny, []string{workdir}, c.home, nil
+			return []string{workdir}, c.home
 		}
 		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallDeny: wallDeny, WallFiles: filepath.Join(c.home, wallFilesDir),
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
 			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -1531,7 +1528,7 @@ func (s *service) recordEvents(kind string, after int64, limit int) ([]queue.Rec
 	}
 	out := make([]queue.RecordEvent, len(evs))
 	for i, e := range evs {
-		out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn}
+		out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn, Session: e.Session}
 	}
 	return out, nil
 }
@@ -1738,12 +1735,22 @@ func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]
 		if err != nil {
 			return nil, "", err
 		}
-		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, Deny: w.Deny, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
+		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: wallState(w.State), Home: w.Home, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
 		if err != nil {
 			return nil, "", wallError(err)
 		}
 		return args, sum, nil
 	}
+}
+
+// wallRefused reads the writes a turn's wall refused (wall.Refusals).
+func wallRefused(dir string) ([]engine.WallRefusal, int) {
+	list, more := wall.Refusals(dir)
+	out := make([]engine.WallRefusal, len(list))
+	for i, r := range list {
+		out[i] = engine.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process}
+	}
+	return out, more
 }
 
 // wallError is why a wall was not built, in fixed words: a copy that
@@ -2412,11 +2419,11 @@ func dataFolder(getenv func(string) string) (string, error) {
 
 // turnsTokenPrefix marks the turns token, so a person who finds one can tell
 // it from the main token and from a turn's own abt_ token.
-const turnsTokenPrefix = "abq_"
+const turnsTokenPrefix = gateway.TurnsTokenPrefix
 
 // enrollTokenPrefix marks the enrollment token, which adds the built-in
 // runner.
-const enrollTokenPrefix = "abe_"
+const enrollTokenPrefix = gateway.EnrollTokenPrefix
 
 // newToken is a new token, prefix and 64 hex characters, kept nowhere.
 func newToken(prefix string) (string, error) {
@@ -2618,4 +2625,13 @@ func settingInt(raw []byte, n *int) bool {
 	}
 	*n = v
 	return true
+}
+
+// wallState is a turn's state paths as the wall takes them (run.Wall.State).
+func wallState(list []harness.StatePath) []wall.Rooted {
+	out := make([]wall.Rooted, len(list))
+	for i, p := range list {
+		out[i] = wall.Rooted{Root: p.Root, Rel: p.Rel}
+	}
+	return out
 }

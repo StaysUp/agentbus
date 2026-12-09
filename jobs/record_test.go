@@ -316,6 +316,14 @@ func TestCloseLost(t *testing.T) {
 	}
 }
 
+// A runner records the writes a turn's wall refused, in the batch that
+// carries the turn's run.ended.
+func TestRunnerKindsHasWallRefused(t *testing.T) {
+	if !RunnerKinds[event.WallRefused] {
+		t.Fatal("wall.refused is not an event a runner may send")
+	}
+}
+
 // A runner emits approval.requested when an ask rule triggers, so control must
 // accept it in a record batch (else the batch is refused and forwarding wedges).
 func TestRunnerKindsHasApprovalRequested(t *testing.T) {

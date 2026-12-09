@@ -110,8 +110,8 @@ func TestXProcRunnerReport(t *testing.T) {
 		"claude":   {"yes", ""},
 		"codex":    {"no", ""},
 		"agy":      {"yes", ""},
-		"opencode": {"unknown", queue.ReasonNoStatusCommand},
-		"shell":    {"unknown", queue.ReasonNoStatusCommand},
+		"opencode": {"unknown", queue.ReasonNoLogin},
+		"shell":    {"unknown", queue.ReasonNoLogin},
 	} {
 		if login, reason := r.login(cli); login != want[0] || reason != want[1] {
 			t.Errorf("%s: login %q reason %q, want %v", cli, login, reason, want)

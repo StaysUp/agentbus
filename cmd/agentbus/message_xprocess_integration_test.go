@@ -91,7 +91,7 @@ func TestXProcAskAndAnswerByMessageID(t *testing.T) {
 			return false
 		}
 		for _, tr := range page.Turns {
-			if tr.Origin != nil && tr.Origin.Kind == event.OriginResult && tr.Origin.Turn == ask.Turn && tr.State != "running" && tr.State != "queued" {
+			if tr.Origin != nil && tr.Origin.Kind == event.OriginResult && tr.Origin.Turn == ask.Turn && tr.State != "working" && tr.State != "submitted" {
 				answer = tr
 				return true
 			}

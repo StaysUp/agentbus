@@ -62,12 +62,12 @@ type TurnRequest struct {
 type Started struct {
 	Session string `json:"session" doc:"The turn's session: a new one, or the session sent. A review's is a session of its own."`
 	Turn    string `json:"turn" doc:"The turn's id. Every event of the turn carries it in turn; GET /api/v0/turns/{id} follows it from now on."`
-	State   string `json:"state" doc:"running: a runner started it. queued: it waits behind the session's earlier turns (ahead says how many), or for a runner. It runs next, in order. A retry of a turn that has ended says how it ended: finished, failed or stopped."`
-	BaseURL string `json:"base_url,omitempty" doc:"The address the agent uses, <service>/s/<session>/t/<turn>. Present only when this service runs the turn itself. Absent while queued, and since 0.6.7 on agentbus up too: every turn runs on a runner, and that runner serves its gateway (up's built-in runner is a process of its own)."`
+	State   string `json:"state" doc:"working: a runner started it. submitted: it waits behind the session's earlier turns (ahead says how many), or for a runner. It runs next, in order. A retry of a turn that has ended says how it ended: completed, failed or canceled."`
+	BaseURL string `json:"base_url,omitempty" doc:"The address the agent uses, <service>/s/<session>/t/<turn>. Present only when this service runs the turn itself. Absent while submitted, and since 0.6.7 on agentbus up too: every turn runs on a runner, and that runner serves its gateway (up's built-in runner is a process of its own)."`
 	// Existing marks the answer to a retry: the idempotency key had already
 	// made this turn.
 	Existing bool `json:"existing,omitempty" doc:"True when idempotency_key had already made this turn, so nothing new was made."`
-	Ahead    int  `json:"ahead,omitempty" doc:"With state queued: how many turns of the session, running or waiting, are before this one. Absent when the turn waits only for a runner."`
+	Ahead    int  `json:"ahead,omitempty" doc:"With state submitted: how many turns of the session, working or waiting, are before this one. Absent when the turn waits only for a runner."`
 	// Message is the id control gave the turn's message.
 	Message ids.MessageID `json:"message,omitempty" doc:"The id of the turn's message (m_ and 16 hex digits), made by control when the turn was asked for. Every event of the turn carries it in message, and the answer AgentBus delivers to the asker names it in origin.reply_to. A retry with the same idempotency_key answers the same id."`
 }
@@ -261,7 +261,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 // answer would say running for a turn the call had only queued. A turn queued
 // behind its session's earlier turns says how many are ahead.
 func (a *API) answerCreated(w http.ResponseWriter, j queue.Job) {
-	st := Started{Session: j.Session, Turn: j.Turn, State: queue.TurnQueued, Message: j.Links.Message}
+	st := Started{Session: j.Session, Turn: j.Turn, State: queue.TurnSubmitted, Message: j.Links.Message}
 	if j.Session != "" {
 		var err error
 		if st.Ahead, err = a.turnsAhead(j.ID); err != nil {
@@ -365,7 +365,7 @@ const noTurns = "this service starts no turns: it keeps no queue"
 // state, and the gateway BaseURL when this service runs the turn itself
 // (agentbus up). A retry of a turn already running answers through it.
 func (a *API) startedRunning(j queue.Job, turn string, existing bool) Started {
-	st := Started{Session: j.Session, Turn: turn, State: queue.TurnRunning, Existing: existing}
+	st := Started{Session: j.Session, Turn: turn, State: queue.TurnWorking, Existing: existing}
 	// BaseURL is the turn's gateway, which only this service serves, and only
 	// when it runs turns itself. Control runs no turns of its own, up included
 	// since 0.6.7: the gateway is on the runner that ran it, which this service
@@ -404,7 +404,7 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 		a.notStarted(w, j)
 		return
 	}
-	st := Started{Session: j.Session, Turn: j.Turn, State: queue.TurnQueued, Existing: existing, Message: j.Links.Message}
+	st := Started{Session: j.Session, Turn: j.Turn, State: queue.TurnSubmitted, Existing: existing, Message: j.Links.Message}
 	if j.Session != "" {
 		if st.Ahead, err = a.turnsAhead(j.ID); err != nil {
 			a.internal(w)
@@ -419,7 +419,7 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 // holds no end (a server whose runner keeps its own record).
 func (a *API) endedState(j queue.Job, turn string) string {
 	list, err := a.cfg.Store.Turns(store.TurnQuery{Turn: turn, Limit: 1})
-	if err == nil && len(list.Turns) == 1 && list.Turns[0].State != store.TurnRunning {
+	if err == nil && len(list.Turns) == 1 && list.Turns[0].State != store.TurnWorking {
 		return list.Turns[0].State
 	}
 	return queue.TurnState(j.State)
@@ -476,13 +476,13 @@ func (a *API) notStarted(w http.ResponseWriter, j queue.Job) {
 // keeps its own, is not known to have ended.
 func (a *API) turnEnded(id string) bool {
 	list, err := a.cfg.Store.Turns(store.TurnQuery{Turn: id, Limit: 1})
-	return err == nil && len(list.Turns) == 1 && list.Turns[0].State != store.TurnRunning
+	return err == nil && len(list.Turns) == 1 && list.Turns[0].State != store.TurnWorking
 }
 
 // Stopping is the answer to a stop.
 type Stopping struct {
 	Session string `json:"session" doc:"The turn's session."`
-	Turn    string `json:"turn" doc:"The turn being stopped. It reads stopped once its process tree has ended; a queued turn at once."`
+	Turn    string `json:"turn" doc:"The turn being stopped. It reads canceled once its process tree has ended; a submitted turn at once."`
 }
 
 const (

@@ -48,23 +48,34 @@ const (
 	Cancelled = "cancelled"
 )
 
-// Turn states: what the API says of a turn, whose job is in the queue.
+// Turn states: what the API says of a turn. They are A2A's TaskState names
+// (a2a.proto, enum TaskState): our turn is A2A's task, and a session is the
+// context that groups them. A session has no state of its own; a view shows
+// its latest turn's (0.6.14, his rule: one owner). AgentBus alone sets each
+// one, from its queue and the record's held calls: no agent sets a state,
+// and an agent with a question asks it in its reply (his call, 2026-12-08).
+// A2A's input-required is not one of them.
 const (
-	TurnQueued   = "queued"
-	TurnRunning  = "running"
-	TurnFinished = "finished"
-	TurnFailed   = "failed"
-	TurnStopped  = "stopped"
+	TurnSubmitted          = "submitted"            // asked for; no runner has started it
+	TurnWorking            = "working"              // its agent runs
+	TurnWaitingForApproval = "waiting-for-approval" // A2A's auth-required: a call is held by Ask
+	TurnCompleted          = "completed"
+	TurnFailed             = "failed"
+	TurnCanceled           = "canceled" // someone stopped it
 )
 
-// TurnState is the state of a turn whose job is in state: queued until a
-// runner starts it, stopped when it was cancelled.
+// TurnState is the state of a turn whose job is in state: submitted until a
+// runner starts it, working while it runs, canceled when it was stopped.
 func TurnState(state string) string {
 	switch state {
 	case Queued, Taken:
-		return TurnQueued
+		return TurnSubmitted
+	case Running:
+		return TurnWorking
+	case Finished:
+		return TurnCompleted
 	case Cancelled:
-		return TurnStopped
+		return TurnCanceled
 	}
 	return state
 }
@@ -689,6 +700,9 @@ type Job struct {
 	Created time.Time  `json:"created"`
 	Updated time.Time  `json:"updated"`
 	Ended   *time.Time `json:"ended,omitempty"`
+	// EndSeq is the job's end number, once it ended: the queue's own order
+	// of ends (endNumbers). 0 before. Control's only.
+	EndSeq int64 `json:"-"`
 	// NotBefore: no runner takes the job before this time (nil: at once).
 	NotBefore *time.Time `json:"not_before,omitempty"`
 	Attempts  []Attempt  `json:"attempts,omitempty"`
@@ -902,7 +916,12 @@ func CheckFinish(j Job, f Finish) error {
 
 // Queue is one jobs file. It is safe for concurrent use.
 type Queue struct {
-	db  *sql.DB
+	db *sql.DB
+	// rd reads for the lists (Closed, LatestTurns, Waiting, NeverStarted,
+	// JobsByTurns): connections apart from db's one, which every write and
+	// every periodic job's transaction holds while it runs. 2026-12-08: the
+	// session list waited on db behind the tick's transactions.
+	rd  *sql.DB
 	now func() time.Time
 
 	mu   sync.Mutex
@@ -936,6 +955,9 @@ type Queue struct {
 	// watchSeen, in tests only, runs for each on over a session the tick
 	// looks at: one an event concerns, or one holding a result (FireWatchOns).
 	watchSeen func(on string)
+	// watchMu: one check of the ons over a session at a time, and no on
+	// made or removed during one (FireWatchOns, RegisterWatchOn, RemoveOn).
+	watchMu sync.Mutex
 	// cost reads what turns cost from the record (ReadCostWith), for the
 	// cost cap (budget.go).
 	cost CostReader
@@ -1089,11 +1111,30 @@ func Open(path string, now func() time.Time) (*Queue, error) {
 		db.Close()
 		return nil, fmt.Errorf("queue: make the default team: %w", err)
 	}
-	return &Queue{db: db, now: now, subs: map[chan struct{}]struct{}{}, retry: DefaultRetry}, nil
+	// The lists' reads have connections of their own (rd), so a read never
+	// waits for the one connection a periodic job's transaction holds: in
+	// WAL a reader sees the last commit and never waits on the writer
+	// (TestListReadsDoNotWaitForAWrite).
+	rq := url.Values{}
+	rq.Add("_pragma", "busy_timeout(5000)")
+	rq.Add("_pragma", "query_only(1)")
+	rd, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: filepath.ToSlash(abs), RawQuery: rq.Encode()}).String())
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("queue: open: %w", err)
+	}
+	rd.SetMaxOpenConns(4)
+	return &Queue{db: db, rd: rd, now: now, subs: map[chan struct{}]struct{}{}, retry: DefaultRetry}, nil
 }
 
 // Close closes the file.
-func (q *Queue) Close() error { return q.db.Close() }
+func (q *Queue) Close() error {
+	rerr := q.rd.Close()
+	if err := q.db.Close(); err != nil {
+		return err
+	}
+	return rerr
+}
 
 // Notify returns a channel that is signalled when a job may have become
 // takeable. Call cancel when done.
@@ -1638,7 +1679,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 // B15: the verdict and findings columns are no longer read (review is a normal
 // turn, with no verdict in core). They stay in an older DB, unreferenced.
 const jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
-	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before`
+	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0)`
 
 // stored is l as a job keeps it. Who asked is kept once, as the asking turn
 // (Chain.By); the session that turn ran in is its own job's, read back with
@@ -1662,7 +1703,7 @@ func scanJob(s scanner) (Job, error) {
 	var ended, notBefore sql.NullInt64
 	var bySession string
 	if err := s.Scan(&j.ID, &j.Team, &j.Kind, &j.State, &j.IdempotencyKey, &spec, &links, &j.Attempt, &j.Turn, &j.CancelRequested,
-		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore); err != nil {
+		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq); err != nil {
 		return j, err
 	}
 	_ = json.Unmarshal([]byte(spec), &j.Spec)
@@ -2719,7 +2760,7 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 // Waiting reads team's turn and review jobs that no runner has started yet,
 // newest first.
 func (q *Queue) Waiting(team string) ([]Job, error) {
-	return q.jobsWhere(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND kind IN ('turn', 'review') AND state IN ('queued', 'taken')
+	return q.listJobs(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND kind IN ('turn', 'review') AND state IN ('queued', 'taken')
 		ORDER BY created DESC, rowid DESC LIMIT ?`, team, MaxQueued)
 }
 
@@ -2729,9 +2770,7 @@ func (q *Queue) Waiting(team string) ([]Job, error) {
 // session, when set, keeps one session's: a review's own session is the one
 // control named for it. The record holds no such turn; only the queue does.
 func (q *Queue) NeverStarted(team, session string, from, to time.Time) ([]Job, error) {
-	where := `team = ? AND kind IN ('turn', 'review') AND ended IS NOT NULL
-		AND NOT EXISTS (SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt = a.id
-			WHERE a.job = jobs.id AND e.kind = 'turn.created')`
+	where := neverStartedWhere
 	args := []any{team}
 	if !from.IsZero() {
 		where += ` AND created >= ?`
@@ -2746,7 +2785,20 @@ func (q *Queue) NeverStarted(team, session string, from, to time.Time) ([]Job, e
 		args = append(args, session)
 	}
 	args = append(args, MaxQueued)
-	return q.jobsWhere(`SELECT `+jobCols+` FROM jobs WHERE `+where+` ORDER BY created DESC, rowid DESC LIMIT ?`, args...)
+	return q.listJobs(neverStartedSQL(where), args...)
+}
+
+// neverStartedWhere picks the jobs whose turn ended before it started. Its
+// ended IS NOT NULL and a page's created bound let it read
+// jobs_ended_created from the page's time on, never every job
+// (TestNeverStartedUsesItsIndex).
+const neverStartedWhere = `team = ? AND kind IN ('turn', 'review') AND ended IS NOT NULL
+	AND NOT EXISTS (SELECT 1 FROM attempts a JOIN attempt_events e ON e.attempt = a.id
+		WHERE a.job = jobs.id AND e.kind = 'turn.created')`
+
+// neverStartedSQL is NeverStarted's read for where, newest first.
+func neverStartedSQL(where string) string {
+	return `SELECT ` + jobCols + ` FROM jobs WHERE ` + where + ` ORDER BY created DESC, rowid DESC LIMIT ?`
 }
 
 // JobsByTurns reads the jobs of team that run these turns, by turn id,
@@ -2761,7 +2813,7 @@ func (q *Queue) JobsByTurns(team string, turns []string) (map[string]Job, error)
 			args = append(args, t)
 		}
 		turns = turns[n:]
-		list, err := q.jobsWhere(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND turn IN (`+marks+`)`, args...)
+		list, err := q.listJobs(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND turn IN (`+marks+`)`, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -2774,7 +2826,18 @@ func (q *Queue) JobsByTurns(team string, turns []string) (map[string]Job, error)
 
 // jobsWhere reads the jobs a query of jobCols picks, without their attempts.
 func (q *Queue) jobsWhere(query string, args ...any) ([]Job, error) {
-	rows, err := q.db.Query(query, args...)
+	return readJobs(q.db, query, args...)
+}
+
+// listJobs is jobsWhere for a list: through rd, so it never waits for a
+// write.
+func (q *Queue) listJobs(query string, args ...any) ([]Job, error) {
+	return readJobs(q.rd, query, args...)
+}
+
+// readJobs reads the jobs a query of jobCols picks through db.
+func readJobs(db reader, query string, args ...any) ([]Job, error) {
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read jobs: %w", err)
 	}
@@ -2934,7 +2997,7 @@ func (q *Queue) Sessions(team string, limit int) ([]Workspace, error) {
 // (the copies table's key). A migrated session, whose workspace is its own id,
 // is read under that id.
 func (q *Queue) Closed(team string) (map[ids.WorkspaceID]time.Time, error) {
-	rows, err := q.db.Query(`SELECT id, closed FROM copies WHERE team = ? AND closed IS NOT NULL`, team)
+	rows, err := q.rd.Query(`SELECT id, closed FROM copies WHERE team = ? AND closed IS NOT NULL`, team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list closed sessions: %w", err)
 	}

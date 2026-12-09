@@ -305,7 +305,7 @@ func TestXProcNoteLife(t *testing.T) {
 			if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "finished" })
+			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "completed" })
 
 			// The calls before the runner heard of the note do not carry it;
 			// every call from the refused one on carries it at its place.
@@ -382,7 +382,7 @@ func TestXProcNoteLife(t *testing.T) {
 			if code/100 != 2 || st2.Turn == "" {
 				t.Fatalf("turn 2: %d %+v", code, st2)
 			}
-			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "finished" })
+			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "completed" })
 			two := seen()[before:]
 			if len(two) != 1 || two[0].status != 200 {
 				t.Fatalf("turn 2 made %d calls, want one accepted", len(two))
@@ -485,7 +485,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "finished" })
+			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "completed" })
 
 			// Every compacted call: the notes right after its summary.
 			first, later := c.note(noteXFirst), c.note(noteXMid)
@@ -532,7 +532,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 			if code/100 != 2 || st2.Turn == "" {
 				t.Fatalf("turn 2: %d %+v", code, st2)
 			}
-			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "finished" })
+			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "completed" })
 			two := seen()[before:]
 			if len(two) != 1 {
 				t.Fatalf("turn 2 made %d calls, want 1", len(two))

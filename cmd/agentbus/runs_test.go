@@ -60,7 +60,7 @@ func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int,
 	var raw string
 	waitFor(t, "the turn to leave queued", func() bool {
 		code, out, raw = postAPI(t, svc, tok, "/api/v0/turns", b)
-		return code != http.StatusAccepted || out["state"] != "queued" || out["ahead"] != nil
+		return code != http.StatusAccepted || out["state"] != "submitted" || out["ahead"] != nil
 	})
 	return code, out, raw
 }

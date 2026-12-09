@@ -131,12 +131,15 @@ type SessionRequest struct {
 // ReportNone is SessionRequest.Report's choice to hear nothing: no on is made.
 const ReportNone = "none"
 
-// SessionCreated is the answer to POST /api/v0/sessions.
-type SessionCreated struct {
+// CreateSessionResponse is the answer to POST /api/v0/sessions.
+type CreateSessionResponse struct {
 	Session   string `json:"session" doc:"The new session's id. Name it as session on POST /api/v0/turns to run its turns."`
 	Workspace string `json:"workspace" doc:"The workspace the session's turns run in."`
 	Title     string `json:"title,omitempty" doc:"The session's name, when one was given."`
 }
+
+// SessionCreated is the former name of CreateSessionResponse.
+type SessionCreated = CreateSessionResponse
 
 // createWorkspace serves POST /api/v0/workspaces.
 func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -294,13 +297,11 @@ func (b WorkspaceRequest) mode() string {
 	return store.ModeCopy
 }
 
-// eventMode is the body's mode as workspace.created holds it: sandbox, or
-// nothing for copy and direct, which the event's sandbox tells apart.
+// eventMode is the body's mode as workspace.created holds it: direct, copy
+// or sandbox, always named, so the record says which wall a workspace's turns
+// run under without reading anything else.
 func (b WorkspaceRequest) eventMode() string {
-	if b.mode() == store.ModeSandbox {
-		return store.ModeSandbox
-	}
-	return ""
+	return b.mode()
 }
 
 // withMode adds a Sandbox body's mode to its request hash's parts. Copy and
@@ -933,7 +934,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				a.internal(w)
 				return
 			}
-			writeJSON(w, http.StatusCreated, SessionCreated{Session: sID, Workspace: sWS, Title: sTitle})
+			writeJSON(w, http.StatusCreated, CreateSessionResponse{Session: sID, Workspace: sWS, Title: sTitle})
 		})
 }
 

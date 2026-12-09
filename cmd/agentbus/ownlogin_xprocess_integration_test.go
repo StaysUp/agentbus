@@ -84,9 +84,9 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 		var state, why string
 		waitFor(t, "the turn ends", func() bool {
 			state, why = x.turnOf(st.Turn)
-			return state != "running" && state != "queued" && state != ""
+			return state != "working" && state != "submitted" && state != ""
 		})
-		if state != "finished" {
+		if state != "completed" {
 			t.Fatalf("the turn ended %s (%s)", state, why)
 		}
 		return st.Session, st.Turn

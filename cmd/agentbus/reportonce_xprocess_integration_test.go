@@ -64,7 +64,7 @@ func TestXProcAskedWorkReportsOnceWhenDone(t *testing.T) {
 			return false
 		}
 		for _, tt := range ts {
-			if tt.State == "queued" || tt.State == "running" {
+			if tt.State == "submitted" || tt.State == "working" {
 				return false
 			}
 		}

@@ -181,6 +181,22 @@ func TestInstructionsFile(t *testing.T) {
 // or the data folder AGENTBUS_HOME names. The run adds
 // the turn's own key after (TestTurnKeyEveryHarness). PATH is the runner's
 // own, with nothing of AgentBus put first.
+// A turn is told its saved agent's name, and its description when it has
+// one; a turn with no saved agent is told nothing.
+func TestAgentText(t *testing.T) {
+	if got, want := agentText("Reviewer", "Reviews Go changes.\n"), "You are the AgentBus agent \"Reviewer\".\nWhat you are for: Reviews Go changes."; got != want {
+		t.Errorf("with a description: %q, want %q", got, want)
+	}
+	for _, d := range []string{"", " \n"} {
+		if got, want := agentText("Reviewer", d), `You are the AgentBus agent "Reviewer".`; got != want {
+			t.Errorf("description %q: %q, want %q", d, got, want)
+		}
+	}
+	if got := agentText("", "Reviews Go changes."); got != "" {
+		t.Errorf("no saved agent: %q", got)
+	}
+}
+
 func TestTurnEnv(t *testing.T) {
 	parent := []string{"A=1", "AGENTBUS_TOKEN=main", "AGENTBUS_URL=x", "AGENTBUS_ASKED_BY_SESSION=old",
 		"AGENTBUS_ASKED_BY_TURN=old", "AGENTBUS_HOME=/data", "AGENTBUS_VERSION=0.6.12",

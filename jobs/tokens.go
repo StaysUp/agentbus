@@ -39,13 +39,15 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
 
-// TokenPrefix marks a turn token control minted.
-const TokenPrefix = "abr_"
+// TokenPrefix marks a turn token control minted. It is the gateway's, which
+// never sends a token with it to a vendor (gateway/own.go).
+const TokenPrefix = gateway.TokenPrefix
 
 func (s *Server) sign(msg string) string {
 	m := hmac.New(sha256.New, s.tokenKey[:])
@@ -126,8 +128,9 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	return j, g, true
 }
 
-// StandInPrefix marks a turn's stand-in credential.
-const StandInPrefix = "abs_"
+// StandInPrefix marks a turn's stand-in credential. It is the gateway's,
+// which never sends a token with it to a vendor (gateway/own.go).
+const StandInPrefix = gateway.StandInPrefix
 
 // standInSealer seals stand-ins with a key derived from the main token, never
 // the key that signs turn tokens.

@@ -155,7 +155,9 @@ func fakePost(path, body, out string) {
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if out != "" {
-		os.WriteFile(out, []byte(fmt.Sprintf("%d %s", resp.StatusCode, b)), 0o600)
+		if err := os.WriteFile(out+".pending", []byte(fmt.Sprintf("%d %s", resp.StatusCode, b)), 0o600); err == nil {
+			os.Rename(out+".pending", out)
+		}
 	}
 }
 
@@ -188,6 +190,15 @@ func fakeAgent() {
 		fmt.Println(os.Getenv("ABTEST_FAKE_VERSION"))
 		os.Exit(0)
 	} else if len(a) == 2 && a[1] == "status" && (a[0] == "auth" || a[0] == "login") {
+		// With ABTEST_FAKE_STATUS_ASKED it writes that file, then with
+		// ABTEST_FAKE_STATUS_WAIT waits for that one: the test holds the
+		// runner's probe to read control while it runs.
+		if p := os.Getenv("ABTEST_FAKE_STATUS_ASKED"); p != "" {
+			os.WriteFile(p, nil, 0o600)
+		}
+		if p := os.Getenv("ABTEST_FAKE_STATUS_WAIT"); p != "" {
+			testwait.ForFile(p)
+		}
 		code, err := strconv.Atoi(os.Getenv("ABTEST_FAKE_" + strings.ToUpper(a[0]) + "_EXIT"))
 		if err != nil {
 			code = 1
@@ -453,6 +464,13 @@ func fakeAgent() {
 	if only := os.Getenv("ABTEST_FAKE_MCP_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
 		// not this turn
 	} else if p := os.Getenv("ABTEST_FAKE_MCP"); p != "" {
+		// A test can supply its session after POST /turns returns. The fake
+		// agent still makes the actual call through its harness's tool server.
+		if file := os.Getenv("ABTEST_FAKE_MCP_SESSION"); file != "" {
+			testwait.ForFile(file)
+			id, _ := os.ReadFile(file)
+			p = strings.ReplaceAll(p, "@session@", strings.TrimSpace(string(id)))
+		}
 		fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+p+`}`, os.Getenv("ABTEST_FAKE_MCP_OUT"))
 		// With ABTEST_FAKE_MCP_AGAIN_OUT, the same call once more, with the
 		// same request id, as a client resends one whose answer it lost.

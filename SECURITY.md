@@ -19,7 +19,7 @@ know when a fix is out.
 ## What is a security boundary
 
 The boundary is the **wall** and **Apply**. In Copy and Sandbox the whole agent runs inside one
-srt wall. Its writes reach your folder only through review and Apply. The wall is early work and
+srt wall. Copy: the agent can only change its own copy; your code changes only through Apply. The wall is early work and
 we are still hardening it.
 
 The permission rules (Allow, Ask and Forbid) are **a guard against mistakes, not a security
@@ -37,8 +37,8 @@ value names a command. Claude Code's own docs say the same of its Bash rules
 
 ## In scope
 
-- **Getting past the wall.** Reading or writing outside what the mode allows, such as writing
-  your project folders, or reading AgentBus's data folder (its token, keys and record). A read
+- **Getting past the wall.** Writing anywhere but the agent's own copy, temp folder, caches and
+  each agent's own state, or reading AgentBus's data folder (its token, keys and record). A read
   or write made through Docker is not: see below.
 - **A change that reaches your folder without Apply.** The agent's writes in Copy and Sandbox
   must reach your folder only through review and Apply.
@@ -63,9 +63,9 @@ each of its turns says so.
 ## By design, not a vulnerability
 
 - **Direct** has no wall and no rules. It works like your terminal.
-- **Copy** can write outside the copy (your home, your cache folders, `/tmp`), read your secrets,
-  use the network, Docker and ssh-agent, and reach services on your machine. It has no permission
-  rules. Copy's promise is about your code only.
+- **Copy** can read your secrets, use the network, Docker and ssh-agent, and reach services on
+  your machine. It has no permission rules. Copy's promise is about writes: the agent can only
+  change its own copy; your code changes only through Apply.
 - **Sandbox** has the same wall as Copy, so it can do the same things, except what your rules
   refuse or hold. The rules are a guard, not a boundary (above).
 - **Docker in Copy and Sandbox can write your folder.** A turn can ask Docker to mount your project
@@ -78,6 +78,21 @@ each of its turns says so.
   - **Prompts.** A prompt or command keeps a key you typed into it, in the job queue too.
   - **Calls between a runner and control** carry the request as the agent sent it.
   - **A runner's pending results**, kept on its disk while control is away, are not redacted.
+- **A token of AgentBus never goes to a vendor as a credential**, and nothing more. A credential
+  is the value of a header or query parameter named as in [How keys are hidden in the
+  record](#how-keys-are-hidden-in-the-record), in any scheme or list, read as written,
+  percent-decoded up to 8 times (a header too), and with each run of standard base64 in it decoded
+  (a token there counts as a whole `user:password` field). A query escaped more deeply is refused.
+  A query in the vendor address you set (`ANTHROPIC_BASE_URL` and the like) is read too, but a
+  token in it escaped more deeply is not hidden in the record. A token is one AgentBus makes with
+  a prefix (`abe_` `abq_` `abr_` `abs_` `abt_`); the main token has none, so it is not seen if it
+  is set as a vendor key. A call that carries a token there is refused before it leaves, and so is
+  a call on your tool's own login or through control's relay that needs a credential and carries
+  none. A call to a vendor carries no trailers. The check is of the call AgentBus sends: a proxy
+  credential your environment sets (`HTTPS_PROXY` with a password) is added after it, and is not
+  read. AgentBus does not read other headers, header names, the path or the body for tokens: a
+  token the agent writes into its conversation goes to the vendor, and is hidden in the record
+  only when it is written as in a credential AgentBus read.
 - **A key only a runner's environment holds** is hidden in what that runner records and sends.
   Control never learns it, so a relayed call or the turn's own calls to the API can bring it into
   control's record.
@@ -164,13 +179,53 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
 
 ### What a turn can write
 
-- **Copy can write outside the copy.** The wall keeps your project folders and AgentBus's data
-  folder from being written, and srt keeps `.git/hooks`, `.git/config` and shell rc files in the
-  copy from being written. Your home, your cache folders and `/tmp` can be written, and a program
-  placed there runs later outside any wall. That includes a Node.js and srt found on PATH, which
-  then build every later wall. The ones in `libexec/agentbus-tools` cannot be written from inside
-  the wall. A command an agent hands to AgentBus (`run_command`) runs in a copy made from the
+- **Copy writes only what is its own.** The agent writes its copy, its own temp folder
+  (`$TMPDIR`), the session's package and build caches, and each agent's own state (its sessions and
+  logs, never its settings). Everything else is refused: your code wherever it is, your home's
+  config, the shared `/tmp`, and folders on your PATH. srt also keeps `.git/hooks`, `.git/config`
+  and shell rc files in the copy from being written. Closing the session removes its temp folder
+  and caches. A command an agent hands to AgentBus (`run_command`) runs in a copy made from the
   session's, inside the same kind of wall.
+- **A refused write is recorded on a Mac, as best effort.** Each one is a `wall.refused` event of
+  its turn, a few per turn. srt reads them from macOS's log and can miss one when two arrive
+  together. On Linux none is recorded yet.
+- On Linux, a refused write in Copy is not recorded while Copy's Unix sockets are open; the write
+  is still refused.
+- **Some writes the agents try in Copy are refused on purpose.** Each agent still works without
+  them, measured with Claude Code 2.1.333 and Codex 0.164.0:
+  - Claude's plugins (`~/.claude/plugins`): plugins load in your terminal, not from a turn.
+  - Claude's MCP discovery cache (`~/.claude/state`): it is found again on each turn.
+  - Shell snapshots (`~/.claude/shell-snapshots`, `~/.codex/shell_snapshots`): later shells
+    source them, so they are code that runs outside the wall.
+  - Codex's `~/.codex/tmp`: the command aliases it puts on PATH.
+  - Codex's session files and thread queue (`~/.codex/sessions`, `~/.codex/queue_*.sqlite`):
+    Codex outside the wall resumes from them and starts queued turns from them, so a turn could
+    give it instructions.
+  - Codex's memories, goals and state databases (`~/.codex/memories_*.sqlite`,
+    `~/.codex/goals_*.sqlite`, `~/.codex/state_*.sqlite`): Codex outside the wall trusts them. It
+    puts memories and goals in its prompts, and the state database picks what a resume reads.
+  - Claude's transcripts (`~/.claude/projects`): `claude --resume` outside the wall trusts them.
+    Copy turns continue by AgentBus's own replay, so they do not appear in your own
+    `claude --resume`.
+  - Claude's socket in the shared `/tmp` (`/tmp/cc-socks-<uid>`): it links Claude processes to
+    each other, so a walled turn does not open one to processes outside its wall.
+  - Claude's cache (`~/.claude/cache`): `org-memory-discovery.json` there helps Claude outside the
+    wall choose which memory to load.
+  - Your own OpenCode folders (`~/.local/share/opencode`, `~/.local/state/opencode`): your
+    OpenCode outside the wall trusts the database and permission rules there.
+- **OpenCode keeps its state in a folder of the session's own in Copy and Sandbox.** AgentBus
+  points `XDG_DATA_HOME` and `XDG_STATE_HOME` there, so its sessions, permission rules and locks
+  never touch your `~/.local/share/opencode`. Every command the agent runs inherits the two
+  variables, so other tools that read them keep their data in that folder too. Closing the
+  workspace removes it. Checked live on 2026-12-08 (0.6.14): OpenCode works in Direct, Copy and
+  Sandbox, and no AgentBus variable reached it.
+- **A relative path in your global Cargo config does not resolve in Copy or Sandbox.** Cargo reads
+  that config through a link in the session's cache, so a path such as `directory = "vendor"`
+  resolves there. Use an absolute path.
+- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reads its login from
+  your home through a link it cannot write.
+- **On Linux, a state file an agent makes for the first time is refused.** The wall there allows
+  the files that are there when the turn starts.
 - **Docker in Copy and Sandbox can write your folder.** Docker and ssh-agent are open in Copy by
   design. A turn can ask Docker to mount your project folder into a container and write to it
   there. That change reaches your folder without Review or Apply. In Sandbox, a Forbid rule on
@@ -187,17 +242,13 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
 
 ### Which folders are protected
 
-- **A folder you add is protected from the next turn on.** A Copy turn already running keeps the
-  list of folders it started with, so it can still write a folder added after it started.
-- **Another session's copy or home made while a turn runs is not protected from that turn.** A Copy
-  turn keeps the list of copies and homes it started with. A copy's changes still reach your folder
-  only through that session's review and Apply.
-- **A folder whose path holds `*`, `?`, `[` or `]` stops Copy turns on that machine.** srt reads
-  such a path as a pattern, which would not cover the folder, so the wall refuses to start while
-  the folder is registered.
+- **Every folder but the agent's own, whether you added it or not.** The folders you add are shown
+  in the cockpit; the wall does not need the list.
+- **A home whose path holds `*`, `?`, `[` or `]` stops Copy turns on that machine.** srt reads such
+  a path as a pattern, so the wall refuses to start.
 - **A copy made by AgentBus 0.6.7 or earlier takes no more Copy turns.** Copies, session homes and
   the API client live beside the data folder (`~/.local/share/agentbus-copies`), so the wall hides
-  and denies the data folder whole. An older copy is inside it, so its next turn is refused: close
+  the data folder whole. An older copy is inside it, so its next turn is refused: close
   that session and start a new one.
 - **A copy holds no `.git` of yours.** Below the top, no folder keeps a `.git`, on any backend: a
   nested repository, a submodule and a worktree made inside your folder keep their files but have

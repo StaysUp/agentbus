@@ -77,12 +77,12 @@ func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 	var first, again Started
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil ||
-		first.State != "queued" || first.Turn == "" || first.Existing || first.Ahead != 0 {
+		first.State != "submitted" || first.Turn == "" || first.Existing || first.Ahead != 0 {
 		t.Fatalf("POST /turns: %d %s, want 202 queued at once", resp.StatusCode, raw)
 	}
 	resp, raw = do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &again) != nil ||
-		again.State != "queued" || again.Turn != first.Turn || !again.Existing {
+		again.State != "submitted" || again.Turn != first.Turn || !again.Existing {
 		t.Fatalf("retry: %d %s, want the same queued turn, existing", resp.StatusCode, raw)
 	}
 }
@@ -117,7 +117,7 @@ func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
 		t.Fatalf("archived=true shows the session: %d %+v", code, all.Sessions)
 	}
 	var turns TurnList
-	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &turns); code != 200 || len(turns.Turns) != 1 || turns.Turns[0].State != "queued" {
+	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &turns); code != 200 || len(turns.Turns) != 1 || turns.Turns[0].State != "submitted" {
 		t.Fatalf("the turn still waits: %d %+v", code, turns.Turns)
 	}
 	// Un-archive is the same event with archived:false; it returns to the list.
@@ -142,7 +142,7 @@ func TestTurnRetryAfterStop(t *testing.T) {
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi","idempotency_key":"k-stop-1"}`
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	var st Started
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" || st.Turn == "" {
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" {
 		t.Fatalf("create: %d %s, want queued", resp.StatusCode, raw)
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", strings.NewReader(`{}`))); resp.StatusCode != http.StatusAccepted {
@@ -159,7 +159,7 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))
 	var st Started
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" || st.Turn == "" {
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" {
 		t.Fatalf("POST /api/v0/turns with no runner: %d %s, want queued with its turn", resp.StatusCode, raw)
 	}
 	noToken(t, resp, raw)

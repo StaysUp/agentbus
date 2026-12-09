@@ -110,7 +110,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 			code, raw := x.get("/api/v0/turns/" + id)
 			v = turnView{}
 			return code == 200 && json.Unmarshal(raw, &v) == nil &&
-				(v.Turn.State == "finished" || v.Turn.State == "failed" || v.Turn.State == "stopped")
+				(v.Turn.State == "completed" || v.Turn.State == "failed" || v.Turn.State == "canceled")
 		})
 		return v
 	}
@@ -118,7 +118,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the agent's turn: %d %+v", code, first)
 	}
-	if v := ended(first.Turn); v.Turn.State != "finished" {
+	if v := ended(first.Turn); v.Turn.State != "completed" {
 		t.Fatalf("the agent's turn: %+v", v)
 	}
 	// The agent's turn token could not start a shell turn in another session.
@@ -137,11 +137,11 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	// The person's line, in the same session, with the main token.
 	line := `cat a.txt; echo "agentbus vars: $(env | grep -c '^AGENTBUS_')"; echo made > b.txt`
 	code, bang := x.startTurnX(map[string]any{"session": sess, "agent": "shell", "prompt": line})
-	if code != http.StatusAccepted || bang.Session != sess || bang.State != "queued" {
+	if code != http.StatusAccepted || bang.Session != sess || bang.State != "submitted" {
 		t.Fatalf("the person's line: %d %+v", code, bang)
 	}
 	v := ended(bang.Turn)
-	if v.Turn.State != "finished" || v.Turn.Session != sess || v.Turn.Agent != "shell" || v.Turn.ExitCode == nil || *v.Turn.ExitCode != 0 {
+	if v.Turn.State != "completed" || v.Turn.Session != sess || v.Turn.Agent != "shell" || v.Turn.ExitCode == nil || *v.Turn.ExitCode != 0 {
 		t.Fatalf("the person's line's turn: %+v", v)
 	}
 	// It ran in the session's copy, after the agent's edit, with no AgentBus
@@ -164,7 +164,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the next turn: %d %+v", code, next)
 	}
-	if v := ended(next.Turn); v.Turn.State != "finished" {
+	if v := ended(next.Turn); v.Turn.State != "completed" {
 		t.Fatalf("the agent's turn after the line: %+v", v)
 	}
 	// Its request carries the line, its exit code and its output, after the
@@ -212,14 +212,14 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("a line first: %d %+v", code, first2)
 	}
-	if v := ended(first2.Turn); v.Turn.State != "finished" {
+	if v := ended(first2.Turn); v.Turn.State != "completed" {
 		t.Fatalf("a line first: %+v", v)
 	}
 	code, after := x.startTurnX(map[string]any{"session": elsewhere, "agent": ag.ID, "prompt": "after the line"})
 	if code != http.StatusAccepted {
 		t.Fatalf("the agent's turn after a first line: %d %+v", code, after)
 	}
-	if v := ended(after.Turn); v.Turn.State != "finished" {
+	if v := ended(after.Turn); v.Turn.State != "completed" {
 		t.Fatalf("the agent's turn after a first line: %+v", v)
 	}
 	// It is shown the line, before its own prompt.

@@ -79,7 +79,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 		var v turnView
 		waitFor(t, "turn "+id+" to end", func() bool {
 			v = turnOf(id)
-			return v.Turn.State == "finished" || v.Turn.State == "failed" || v.Turn.State == "stopped"
+			return v.Turn.State == "completed" || v.Turn.State == "failed" || v.Turn.State == "canceled"
 		})
 		return v
 	}
@@ -87,7 +87,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 	if code/100 != 2 {
 		t.Fatalf("turn: %d %+v", code, asking)
 	}
-	if v := ended(asking.Turn); v.Turn.State != "finished" {
+	if v := ended(asking.Turn); v.Turn.State != "completed" {
 		t.Fatalf("the asking turn: %+v", v)
 	}
 	b, err := os.ReadFile(mcpOut)
@@ -105,7 +105,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 	}
 	var res struct{ Command, State string }
 	if status != "200" || json.Unmarshal([]byte(body), &rpc) != nil || rpc.Result.IsError || len(rpc.Result.Content) != 1 ||
-		json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "queued" {
+		json.Unmarshal([]byte(rpc.Result.Content[0].Text), &res) != nil || !strings.HasPrefix(res.Command, "t_") || res.State != "submitted" {
 		t.Fatalf("run_command: %s", b)
 	}
 	if v := ended(res.Command); v.Turn.State != "failed" {
