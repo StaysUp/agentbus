@@ -156,23 +156,24 @@ func (q *Queue) RegisterOn(team, event, subject, session, key string, maker Make
 	return o, nil
 }
 
-// EndedTurns lists turn and exec jobs that ended at or before atOrBefore, oldest end
-// first, from after (nil to start at the first), up to limit. The sweep's
+// EndedTurns lists turn and exec jobs in end-number order, from after (nil
+// to start at the first), up to limit. It stops before the first end later
+// than atOrBefore. The sweep's
 // reconciler (jobs.RecordTurnEnds) walks them to record each turn's end in the
 // record. atOrBefore is how the reconciler gives the finisher a head start: a
 // turn just ended is left to the finisher's own prompt turn.ended, and the
 // reconciler only backfills ends older than that window (and the ones the
-// finisher never writes: a lost runner, a cancel). The (ended, id) cursor is
-// stable because ended is set once, to a monotonic time, when a job ends.
+// finisher never writes: a lost runner, a cancel). EndSeq is the queue's
+// durable order: wall times can tie or move backward. An end still in its
+// grace period stops the page, so the cursor never passes one to revisit.
 func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, error) {
-	var ended int64
-	var id string
-	if after != nil && after.Ended != nil {
-		ended, id = nanos(*after.Ended), after.ID
+	var seq int64
+	if after != nil {
+		seq = after.EndSeq
 	}
 	rows, err := q.db.Query(`SELECT `+jobCols+` FROM jobs
-		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?))
-		ORDER BY ended, id LIMIT ?`, KindTurn, KindExec, nanos(atOrBefore), ended, ended, id, limit)
+		WHERE kind IN (?, ?) AND ended IS NOT NULL AND end_seq > ?
+		ORDER BY end_seq LIMIT ?`, KindTurn, KindExec, seq, limit)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ended turns: %w", err)
 	}
@@ -182,6 +183,9 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 		j, err := scanJob(rows)
 		if err != nil {
 			return nil, fmt.Errorf("queue: list ended turns: %w", err)
+		}
+		if j.Ended.After(atOrBefore) {
+			break
 		}
 		out = append(out, j)
 	}
