@@ -499,9 +499,9 @@ type Event struct {
 	Probe bool `json:"probe,omitempty" doc:"The harness's own check, not a person's request. No turn. A cockpit may hide it."`
 	// Unsent, only on model.responded: the gateway itself knows no vendor got
 	// the call (a failed dial, a request it could not read or that was cut, a
-	// refusal it gave in the vendor's place). It is the gateway's own mark,
+	// call it would not send, a refusal it gave in the vendor's place). It is the gateway's own mark,
 	// never read from a vendor's reply.
-	Unsent bool `json:"unsent,omitempty" doc:"On model.responded: the gateway knows no vendor got the call, so it cost nothing: a failed dial, a request that could not be read or did not arrive whole, or a refusal control gave in the vendor's place. Set by the gateway, never from a vendor's reply. Absent otherwise, and on records made before it existed."`
+	Unsent bool `json:"unsent,omitempty" doc:"On model.responded: the gateway knows no vendor got the call, so it cost nothing: a failed dial, a request that could not be read or did not arrive whole, a call the gateway would not send, or a refusal control gave in the vendor's place. Set by the gateway, never from a vendor's reply. Absent otherwise, and on records made before it existed."`
 	// Run, on every event of a probe made inside a run, is the run's turn:
 	// the probe takes no turn, and this ties it to the run whose agent made
 	// it, so the gateway that sent it can hand its record on with the run's.

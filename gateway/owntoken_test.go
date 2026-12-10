@@ -150,7 +150,7 @@ func TestOwnLoginNeverSendsAnAgentBusToken(t *testing.T) {
 		}
 		said := false
 		for _, e := range sink.mem.Events() {
-			if e.Kind == event.ModelResponded && e.Status == http.StatusForbidden && e.Error == c.why && e.Turn == "t_own" {
+			if e.Kind == event.ModelResponded && e.Status == http.StatusForbidden && e.Error == c.why && e.Turn == "t_own" && e.Unsent {
 				said = true
 			}
 		}
@@ -251,7 +251,7 @@ func TestRelayNeverSendsAnAgentBusToken(t *testing.T) {
 		}
 		ended := false
 		for _, e := range mem.Events() {
-			if e.Kind == event.ModelResponded && e.Status == http.StatusForbidden && e.Error == c.why {
+			if e.Kind == event.ModelResponded && e.Status == http.StatusForbidden && e.Error == c.why && e.Unsent {
 				ended = true
 			}
 		}

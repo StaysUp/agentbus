@@ -962,9 +962,11 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 			g.adapter.Vendor(), g.prefix, via, session, turn, exchange, after, class, reason)
 	}
 	if ok {
-		e := event.Event{Kind: event.ModelResponded, Status: status, Error: msg, Unsent: msg == Unreached}
+		// A failed dial and a call vendorGuard did not send reached no
+		// vendor (event.Event Unsent).
+		e := event.Event{Kind: event.ModelResponded, Status: status, Error: msg, Unsent: msg == Unreached || refused != nil}
 		if ex.call.Service {
-			e.Kind, e.Call = event.VendorCalled, ex.name
+			e.Kind, e.Call, e.Unsent = event.VendorCalled, ex.name, false
 		}
 		g.emit(ex, []event.Event{e})
 		g.flushed(ex.done)
