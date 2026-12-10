@@ -33,7 +33,7 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,13 +45,13 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	js, err := jobs.New(jobs.Config{Queue: q, Token: token, EnrollToken: enrollTok})
+	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(token), EnrollToken: enrollTok})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, TurnsToken: turnsTok, Port: port, BaseURL: "http://127.0.0.1:" + port, Jobs: js,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port, Jobs: js,
 		Queue: q, TurnWait: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -77,12 +77,12 @@ func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 	var first, again Started
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil ||
-		first.State != "queued" || first.Turn == "" || first.Existing || first.Ahead != 0 {
+		first.State != "submitted" || first.Turn == "" || first.Existing || first.Ahead != 0 {
 		t.Fatalf("POST /turns: %d %s, want 202 queued at once", resp.StatusCode, raw)
 	}
 	resp, raw = do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &again) != nil ||
-		again.State != "queued" || again.Turn != first.Turn || !again.Existing {
+		again.State != "submitted" || again.Turn != first.Turn || !again.Existing {
 		t.Fatalf("retry: %d %s, want the same queued turn, existing", resp.StatusCode, raw)
 	}
 }
@@ -117,7 +117,7 @@ func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
 		t.Fatalf("archived=true shows the session: %d %+v", code, all.Sessions)
 	}
 	var turns TurnList
-	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &turns); code != 200 || len(turns.Turns) != 1 || turns.Turns[0].State != "queued" {
+	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &turns); code != 200 || len(turns.Turns) != 1 || turns.Turns[0].State != "submitted" {
 		t.Fatalf("the turn still waits: %d %+v", code, turns.Turns)
 	}
 	// Un-archive is the same event with archived:false; it returns to the list.
@@ -142,7 +142,7 @@ func TestTurnRetryAfterStop(t *testing.T) {
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi","idempotency_key":"k-stop-1"}`
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	var st Started
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" || st.Turn == "" {
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" {
 		t.Fatalf("create: %d %s, want queued", resp.StatusCode, raw)
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", strings.NewReader(`{}`))); resp.StatusCode != http.StatusAccepted {
@@ -159,7 +159,7 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))
 	var st Started
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" || st.Turn == "" {
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" {
 		t.Fatalf("POST /api/v0/turns with no runner: %d %s, want queued with its turn", resp.StatusCode, raw)
 	}
 	noToken(t, resp, raw)
@@ -169,7 +169,7 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 		}
 	}
 	// Register takes the enrollment token, and not the main or turns token.
-	enroll := `{"name":"r","capacity":1,"protocol":12,"capabilities":{"connector":"con_0123456789abcdef","wall":{"engine":"srt","levels":["copy"]}}}`
+	enroll := `{"name":"r","capacity":1,"protocol":13,"capabilities":{"connector":"con_0123456789abcdef","wall":{"engine":"srt","levels":["copy"]}}}`
 	for _, tok := range []string{token, turnsTok} {
 		r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(enroll))
 		r.Header.Set("Authorization", "Bearer "+tok)
@@ -188,10 +188,10 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The main token never takes work.
-	if resp, _ := do(t, e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":12,"lane":"interactive"}`))); resp.StatusCode != http.StatusUnauthorized {
+	if resp, _ := do(t, e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":13,"lane":"interactive"}`))); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("take with the main token: %d, want 401", resp.StatusCode)
 	}
-	r = e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":12,"lane":"interactive"}`))
+	r = e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":13,"lane":"interactive"}`))
 	r.Header.Set("Authorization", "Bearer "+en.Token)
 	resp, raw = do(t, r)
 	var taken jobs.TakenWork

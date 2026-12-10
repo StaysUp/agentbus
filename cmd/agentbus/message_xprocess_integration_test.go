@@ -28,7 +28,7 @@ func TestXProcAskAndAnswerByMessageID(t *testing.T) {
 	x.addRunner("far", t.TempDir())
 	save := func(name string) string {
 		t.Helper()
-		code, raw := x.post("/api/v0/agents", map[string]any{"name": name, "harness": "claude", "access": "subscription"})
+		code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": name, "harness": "claude", "access": "subscription"})
 		var a struct{ ID string }
 		if code != 201 || json.Unmarshal(raw, &a) != nil || a.ID == "" {
 			t.Fatalf("save agent: %d %s", code, raw)
@@ -91,7 +91,7 @@ func TestXProcAskAndAnswerByMessageID(t *testing.T) {
 			return false
 		}
 		for _, tr := range page.Turns {
-			if tr.Origin != nil && tr.Origin.Kind == event.OriginResult && tr.Origin.Turn == ask.Turn && tr.State != "running" && tr.State != "queued" {
+			if tr.Origin != nil && tr.Origin.Kind == event.OriginResult && tr.Origin.Turn == ask.Turn && tr.State != "working" && tr.State != "submitted" {
 				answer = tr
 				return true
 			}

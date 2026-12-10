@@ -175,7 +175,7 @@ publish_source() {
 }
 
 umask 022
-tmp=$(mktemp -d)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-pack.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
 case "$(uname -s)_$(uname -m)" in

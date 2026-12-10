@@ -5,7 +5,10 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/queue"
 )
 
 // A finished agent can still hold its workspace while its runner's finish is
@@ -52,7 +55,7 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 		}
 		return one.Turn
 	}
-	if got := read(first.Turn); got.State != "running" {
+	if got := read(first.Turn); got.State != "working" {
 		t.Fatalf("finish not accepted: %+v, want running", got)
 	}
 	code, raw := x.get("/api/v0/sessions/" + first.Session)
@@ -81,10 +84,10 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 			Ahead int    `json:"ahead"`
 		}
 		if code != http.StatusAccepted || json.Unmarshal(raw, &out) != nil || out.Turn == "" ||
-			out.State != "queued" || out.Ahead != want {
+			out.State != "submitted" || out.Ahead != want {
 			t.Fatalf("post %q: %d %s, want 202 queued ahead %d", prompt, code, raw, want)
 		}
-		if got := read(out.Turn); got.State != "queued" || got.Ahead != want {
+		if got := read(out.Turn); got.State != "submitted" || got.Ahead != want {
 			t.Fatalf("detail %s: %+v, want queued ahead %d", out.Turn, got, want)
 		}
 		code, raw = x.get("/api/v0/turns?session=" + sessionID)
@@ -98,7 +101,7 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 		for _, got := range page.Turns {
 			if got.ID == out.Turn {
 				found = true
-				if got.State != "queued" || got.Ahead != want {
+				if got.State != "submitted" || got.Ahead != want {
 					t.Fatalf("list %s: %+v, want queued ahead %d", out.Turn, got, want)
 				}
 			}
@@ -108,15 +111,19 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 		}
 		return out.Turn
 	}
-	same := post(first.Session, "same session", 1)
+	// Over the note limit, so this stays a submitted turn. A short prompt would
+	// be offered to the working turn as a note and would not enter the lane.
+	same := post(first.Session, strings.Repeat("n", queue.MaxNote+1), 1)
 	other := post(sibling.Session, "another session, same workspace", 2)
 	code, raw = x.post("/api/v0/workspaces/"+ws+"/close", nil)
 	if code != http.StatusAccepted {
 		t.Fatalf("queue close: %d %s", code, raw)
 	}
-	afterClose := post(sibling.Session, "manual turn after queued close", 4)
+	// The sibling session already has a turn waiting, so a short prompt would be
+	// a note. Over the limit, it is another submitted turn in the lane.
+	afterClose := post(sibling.Session, strings.Repeat("a", queue.MaxNote+1), 4)
 	for _, id := range []string{same, other, afterClose} {
-		if got := read(id); got.State != "queued" {
+		if got := read(id); got.State != "submitted" {
 			t.Fatalf("turn left the queue while finish was held: %+v", got)
 		}
 	}
@@ -130,16 +137,16 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 	}
 	waitFor(t, "independent workspace starts while the first finish is held", func() bool {
 		got := read(independent.Turn)
-		if got.State == "failed" || got.State == "stopped" {
+		if got.State == "failed" || got.State == "canceled" {
 			t.Fatalf("independent turn ended %s: %s", got.State, got.Error)
 		}
-		return got.State == "running"
+		return got.State == "working"
 	})
 	if p.finished() {
 		t.Fatal("a finish reached control while the other workspace was starting")
 	}
 	for _, id := range []string{same, other, afterClose} {
-		if got := read(id); got.State != "queued" {
+		if got := read(id); got.State != "submitted" {
 			t.Fatalf("same workspace passed the held finish: %+v", got)
 		}
 	}
@@ -147,10 +154,10 @@ func TestXProcAheadCountsUntilFinishAccepted(t *testing.T) {
 	for _, id := range []string{first.Turn, same, other, afterClose, independent.Turn} {
 		waitFor(t, "workspace work finishes after release", func() bool {
 			got := read(id)
-			if got.State == "failed" || got.State == "stopped" {
+			if got.State == "failed" || got.State == "canceled" {
 				t.Fatalf("turn %s ended %s: %s", id, got.State, got.Error)
 			}
-			return got.State == "finished"
+			return got.State == "completed"
 		})
 		if got := read(id); got.Ahead != 0 {
 			t.Fatalf("finished turn still has work ahead: %+v", got)

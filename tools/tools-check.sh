@@ -288,7 +288,9 @@ check() {
   # carry no error flag (codex's and opencode's formats).
   api GET "/api/v0/sessions/$session/events?turn=$turn&limit=1000"
   [ "$code" = 200 ] || { say "FAIL $h $mode: turn $turn: the record could not be read ($code)"; failed=yes; return; }
-  all_served=$(printf '%s' "$resp" | awk '{ gsub(/"kind": *"/, "\n&"); print }' | grep '^"kind": *"tool\.served"')
+  # One event a line, split where each event starts ("seq" comes first),
+  # never at "kind": since 0.6.14 an event's from and for carry a "kind" too.
+  all_served=$(printf '%s' "$resp" | awk '{ gsub(/"seq": *[0-9]/, "\n&"); print }' | grep '^"seq": *[0-9]*, *"id": *"[^"]*", *"kind": *"tool\.served"')
   served=$(printf '%s\n' "$all_served" | grep '"tool_name": *"call_api"')
   called=$(printf '%s\n' "$all_served" | grep -o '"tool_name": *"[^"]*"' | sed 's/^"tool_name": *"//; s/"$//' | sort -u | tr '\n' ' ')
   answered=$(printf '%s\n' "$served" | grep '"tool_error": *false' | head -n 1)

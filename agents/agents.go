@@ -63,8 +63,12 @@ type Agent struct {
 	Access  string      `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the key set in Settings, or else one from an environment variable) api (the vendor's API key set in Settings), or a provider: xai (the xAI API key set in Settings)."`
 	Model   string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default. Required for openrouter, in OpenRouter's naming, such as deepseek/deepseek-v4.1-flash."`
 	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. Never the key."`
-	Created time.Time   `json:"created"`
-	Updated time.Time   `json:"updated"`
+	// Mode is what the agent may do, and its sessions take it: never whoever
+	// opens one. An agent stored before 0.6.15 was given its latest
+	// session's mode by the upgrade (GiveModes).
+	Mode    string    `json:"mode" doc:"What the agent may do: direct (acts as you: works in your folder as it is when pointed there, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). Its sessions take it. A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: its turn in a workspace that gives more room than its mode (a direct one, or a copy one for a sandbox agent) is refused with 409. A direct agent works where it is pointed, in the workspace's mode."`
+	Created time.Time `json:"created"`
+	Updated time.Time `json:"updated"`
 }
 
 // Fields are what a person sets on an agent: everything but its id and times.
@@ -76,6 +80,16 @@ type Fields struct {
 	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings)."`
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
+	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. On a create, absent is copy. On an update, absent keeps the agent's mode."`
+}
+
+// DefaultMode is the mode of an agent made with none: Copy, which works in
+// its own copy, so its work reaches the folder only when it is applied.
+const DefaultMode = settings.ModeCopy
+
+// validMode says m names a mode.
+func validMode(m string) bool {
+	return m == settings.ModeDirect || m == settings.ModeCopy || m == settings.ModeSandbox
 }
 
 // keyEnvShape is a variable name an OpenRouter agent may read. It must end in
@@ -104,6 +118,8 @@ func (e *Invalid) Error() string { return e.Why }
 func Check(f *Fields) string {
 	f.Name = strings.TrimSpace(f.Name)
 	switch {
+	case f.Mode != "" && !validMode(f.Mode):
+		return "mode must be direct, copy or sandbox"
 	case f.Name == "" || len(f.Name) > MaxName || !utf8.ValidString(f.Name) || strings.ContainsAny(f.Name, "\x00\r\n"):
 		return "name must be 1 to 100 bytes of text on one line"
 	case planned(f.Harness):
@@ -145,6 +161,10 @@ type Backend interface {
 	Agents() ([]settings.AgentRow, error)
 	SetAgent(r settings.AgentRow, keys []string) error
 	Created() time.Time
+	// AgentModesGiven and GiveAgentModes keep the 0.6.15 upgrade that gives
+	// every agent its mode (GiveModes) to one run.
+	AgentModesGiven() (bool, error)
+	GiveAgentModes(rows []settings.AgentRow, keys []string) (bool, error)
 }
 
 // Store keeps the saved agents. Its methods are safe to call at once from
@@ -339,7 +359,7 @@ func ImportRows(data []byte) ([]settings.AgentRow, error) {
 func isDefault(a Agent) bool {
 	for _, d := range Defaults(time.Time{}) {
 		if d.ID == a.ID {
-			return a.Name == d.Name && a.Harness == d.Harness && a.Access == d.Access && a.Model == d.Model && a.KeyEnv == d.KeyEnv && a.Description == ""
+			return a.Name == d.Name && a.Harness == d.Harness && a.Access == d.Access && a.Model == d.Model && a.KeyEnv == d.KeyEnv && a.Description == "" && a.Mode == ""
 		}
 	}
 	return false
@@ -349,7 +369,22 @@ func isDefault(a Agent) bool {
 func (s *Store) List() []Agent {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]Agent(nil), s.list...)
+	out := make([]Agent, len(s.list))
+	for i, a := range s.list {
+		out[i] = withMode(a)
+	}
+	return out
+}
+
+// withMode is a, with DefaultMode when it has no mode: a default agent with
+// no stored row (one a later release adds, after GiveModes ran) is never
+// held to nothing (review, 2026-12-09). GiveModes reads s.list itself, so it
+// still tells the agents with no mode from the rest.
+func withMode(a Agent) Agent {
+	if a.Mode == "" {
+		a.Mode = DefaultMode
+	}
+	return a
 }
 
 // Get is one agent.
@@ -358,7 +393,7 @@ func (s *Store) Get(id ids.AgentID) (Agent, error) {
 	defer s.mu.Unlock()
 	for _, a := range s.list {
 		if a.ID == id {
-			return a, nil
+			return withMode(a), nil
 		}
 	}
 	return Agent{}, ErrNotFound
@@ -378,7 +413,7 @@ func (s *Store) Create(f Fields) (Agent, error) {
 		return Agent{}, &Invalid{why}
 	}
 	now := s.now().UTC()
-	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Created: now, Updated: now}
+	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Mode: DefaultMode, Created: now, Updated: now}
 	a.set(f)
 	if err := s.put(a, []string{string(a.ID)}); err != nil {
 		return Agent{}, err
@@ -404,6 +439,9 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 		return Agent{}, &Invalid{why}
 	}
 	list := append([]Agent(nil), s.list...)
+	// An agent with no mode stored is the default's (withMode): an update that
+	// sends none keeps that, never an empty mode (CodeRabbit, 2026-12-09).
+	list[i] = withMode(list[i])
 	list[i].set(f)
 	list[i].Updated = s.now().UTC()
 	if err := s.put(list[i], changedFields(s.list[i], list[i])); err != nil {
@@ -427,6 +465,85 @@ func (s *Store) Remove(id ids.AgentID) error {
 	}
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)
 	s.removed[id] = true
+	return nil
+}
+
+// GiveModes is the 0.6.15 upgrade that moves the mode onto the agent: every
+// agent stored with none takes the mode of its latest session (latest, read
+// from control's record), or DefaultMode when it has no session. It runs
+// once: the modes and the mark that it ran are one transaction of the
+// settings database (settings.DB.GiveAgentModes), so a second start, or a
+// start after one that stopped part way, gives each agent its mode exactly
+// once. It answers how many agents it gave a mode.
+func (s *Store) GiveModes(latest func() (map[ids.AgentID]string, error)) (int, error) {
+	done, err := s.b.AgentModesGiven()
+	if err != nil {
+		return 0, err
+	}
+	if done {
+		// Another start, or another store of this database, ran it: read the
+		// agents as it stored them, never the record (CodeRabbit, 2026-12-09).
+		return 0, s.reload()
+	}
+	modes, err := latest()
+	if err != nil {
+		return 0, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	list := append([]Agent(nil), s.list...)
+	var rows []settings.AgentRow
+	var keys []string
+	for i := range list {
+		if list[i].Mode != "" {
+			continue
+		}
+		m := modes[list[i].ID]
+		if !validMode(m) {
+			m = DefaultMode
+		}
+		list[i].Mode = m
+		b, err := json.Marshal(list[i])
+		if err != nil {
+			return 0, err
+		}
+		rows = append(rows, settings.AgentRow{ID: string(list[i].ID), Data: b})
+		keys = append(keys, string(list[i].ID)+".mode")
+	}
+	given, err := s.b.GiveAgentModes(rows, keys)
+	if err != nil {
+		return 0, fmt.Errorf("agents: the agents' modes could not be given: %w", err)
+	}
+	if !given {
+		// Another start ran it first: read the agents as it stored them.
+		return 0, s.reloadLocked()
+	}
+	s.list = list
+	return len(rows), nil
+}
+
+// reload reads the agents again from the backend, as Open does.
+func (s *Store) reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.reloadLocked()
+}
+
+func (s *Store) reloadLocked() error {
+	rows, err := s.b.Agents()
+	if err != nil {
+		return err
+	}
+	list, err := merge(rows, s.b.Created().UTC())
+	if err != nil {
+		return err
+	}
+	for i := range list {
+		if list[i].Owner.ID == "" {
+			list[i].Owner = s.owner
+		}
+	}
+	s.list = list
 	return nil
 }
 
@@ -488,6 +605,9 @@ func (a *Agent) set(f Fields) {
 	if f.Description != nil {
 		a.Description = *f.Description
 	}
+	if f.Mode != "" {
+		a.Mode = f.Mode
+	}
 }
 
 func (s *Store) index(id ids.AgentID) int {
@@ -528,7 +648,8 @@ func changedFields(old, now Agent) []string {
 		name string
 		a, b string
 	}{{"name", old.Name, now.Name}, {"harness", old.Harness, now.Harness}, {"access", old.Access, now.Access},
-		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description}} {
+		{"model", old.Model, now.Model}, {"key_env", old.KeyEnv, now.KeyEnv}, {"description", old.Description, now.Description},
+		{"mode", old.Mode, now.Mode}} {
 		if f.a != f.b {
 			out = append(out, string(now.ID)+"."+f.name)
 		}

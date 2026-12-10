@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"os"
 	"runtime"
 	"slices"
 	"sync"
@@ -33,11 +34,13 @@ import (
 // caps is what the runner can report now. harnesses is nil before a probe,
 // and walled before a wall probe.
 func (r *Runner) caps(harnesses []harness.Report, walled *wall.Result) *queue.Capabilities {
-	// What each harness's own models cache held after the latest turn.
+	// What each harness's own models cache held at its latest read: after a
+	// turn, or in this machine's home on a probe (run.Engine.ReadOwnModels).
 	if seen := r.cfg.Engine.Models(); len(seen) > 0 {
 		harnesses = slices.Clone(harnesses)
 		for i, h := range harnesses {
-			if m, ok := seen[h.Name]; ok {
+			// A cache left by a tool no longer installed offers nothing.
+			if m, ok := seen[h.Name]; ok && h.Installed {
 				at := m.At
 				harnesses[i].Models, harnesses[i].ModelsAt = m.Names, &at
 			}
@@ -141,6 +144,14 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		if ctx.Err() != nil {
 			return
 		}
+		// Each tool's own models cache in this machine's home, so its list
+		// goes with this report, the first one included, and not only
+		// after the tool's first turn here.
+		env := os.Environ()
+		if r.cfg.Environ != nil {
+			env = r.cfg.Environ()
+		}
+		r.cfg.Engine.ReadOwnModels(env)
 		r.plansRead = stampPlans(hs, r.plansRead, time.Now())
 		r.probeMu.Lock()
 		r.probed = hs

@@ -179,7 +179,7 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")
 	tok := readToken(t, home)
 
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "GLM", "harness": "opencode",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)

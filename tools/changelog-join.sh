@@ -78,7 +78,7 @@ for f in changes/*; do
 done
 [ "$n" -gt 0 ] || fail "changes/ holds no change files: nothing to join"
 
-new=$(mktemp)
+new=$(mktemp "${TMPDIR:-/tmp}/agentbus-changelog.XXXXXX")
 joined="$new.joined"
 trap 'rm -f "$new" "$new.log" "$joined"' EXIT
 : >"$joined"

@@ -10,8 +10,8 @@ import (
 	"github.com/staysup/agentbus/event"
 )
 
-// TestWindowFor: current Claude models and Gemini hold 1M; Haiku 4.5 and older
-// Claude, an unrecognised model and an empty id take the 200k fallback (Claude
+// TestWindowFor: current Claude models and Gemini hold 1M; the 4.5 generation
+// and older Claude, an unrecognised model and an empty id take the 200k fallback (Claude
 // API model table, cached 2026-11-03).
 func TestWindowFor(t *testing.T) {
 	for _, c := range []struct {

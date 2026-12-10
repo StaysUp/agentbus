@@ -29,7 +29,9 @@ func TestTurnRecordsItsHistoryBudget(t *testing.T) {
 			Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
-			Wall: func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }}
+			// agy runs in a home of the session's in a wall.
+			Homes: t.TempDir(),
+			Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }}
 		if replay {
 			cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{}, nil }
 		}
@@ -80,7 +82,7 @@ func TestTurnRecordsItsHistoryBudget(t *testing.T) {
 		{"no own replay", "claude", false, ctl, 0},
 	} {
 		e, st := newEngine(t, c.replay)
-		turn, err := e.Start(Request{Harness: c.harness, Folder: t.TempDir(), Copy: true, Prompt: "hi", Settings: c.ctl})
+		turn, err := e.Start(Request{Harness: c.harness, Folder: t.TempDir(), Copy: true, Temp: realDir(t), Prompt: "hi", Settings: c.ctl})
 		if err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}

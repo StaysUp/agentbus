@@ -44,7 +44,9 @@ func postNext(t *testing.T, e *env) (int, string) {
 
 // A turn sent while the session's turn is starting is queued behind it, not
 // refused and not started beside it: the reply says queued at once, with one
-// turn ahead, and the job runs once the first has ended.
+// turn ahead, and the job runs once the first has ended. Its prompt is over
+// the note limit, so it is a queued turn, never a message offered as a note
+// (TestSteerHidesTheMessage).
 func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	// Only the first start waits; the queued one is refused at once (its
@@ -65,25 +67,27 @@ func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 	t.Cleanup(free)
 	code, body := postNext(t, e)
 	var head Started
-	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &head) != nil || head.State != "queued" || head.Ahead != 0 {
+	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &head) != nil || head.State != "submitted" || head.Ahead != 0 {
 		t.Fatalf("first turn: %d %s, want 202 queued at once with none ahead", code, body)
 	}
 	<-entered
-	code, body = postNext(t, e)
+	long := strings.Repeat("next ", queue.MaxNote/5+1)
+	resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"agent":"claude","session":"s1","prompt":"`+long+`"}`)))
+	code = resp.StatusCode
 	var out Started
-	if err := json.Unmarshal([]byte(body), &out); err != nil || code != http.StatusAccepted || out.State != "queued" || out.Ahead != 1 ||
-		out.Turn == "" || out.Session != "s1" || out.BaseURL != "" {
+	if err := json.Unmarshal([]byte(body), &out); err != nil || code != http.StatusAccepted || out.State != "submitted" || out.Ahead != 1 ||
+		out.Turn == "" || out.Session != "s1" || out.BaseURL != "" || out.Steer != queue.SteerTooLong {
 		t.Fatalf("second turn while the first starts: %d %s, want 202 queued with ahead 1 and its turn id", code, body)
 	}
 	// The queued turn is known by its id from now on, and listed first.
 	var one OneTurn
 	if resp, b := do(t, e.req(t, "GET", "/api/v0/turns/"+out.Turn, nil)); resp.StatusCode != 200 || json.Unmarshal([]byte(b), &one) != nil ||
-		one.Turn.State != "queued" || one.Turn.Session != "s1" || one.Turn.Prompt != "next" || one.Turn.Ahead != 1 || one.Turn.Kind != "turn" || one.Turn.Asked == nil {
+		one.Turn.State != "submitted" || one.Turn.Session != "s1" || one.Turn.Prompt != long || one.Turn.Ahead != 1 || one.Turn.Kind != "turn" || one.Turn.Asked == nil {
 		t.Fatalf("GET the queued turn: %d %s", resp.StatusCode, b)
 	}
 	var list TurnList
 	if resp, b := do(t, e.req(t, "GET", "/api/v0/turns?session=s1", nil)); resp.StatusCode != 200 || json.Unmarshal([]byte(b), &list) != nil ||
-		len(list.Turns) == 0 || list.Turns[0].ID != out.Turn || list.Turns[0].State != "queued" {
+		len(list.Turns) == 0 || list.Turns[0].ID != out.Turn || list.Turns[0].State != "submitted" {
 		t.Fatalf("GET /turns: %d %s, want the queued turn first", resp.StatusCode, b)
 	}
 	if n := starts.Load(); n != 1 {
@@ -333,13 +337,13 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 			`{"session":"`+session+`","agent":"claude","prompt":"`+prompt+`"}`)))
 		var out Started
 		if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &out) != nil ||
-			out.State != queue.TurnQueued || out.Ahead != want {
+			out.State != queue.TurnSubmitted || out.Ahead != want {
 			t.Fatalf("POST %q: %d %s, want 202 queued ahead %d", prompt, resp.StatusCode, raw, want)
 		}
 		resp, raw = do(t, e.req(t, "GET", "/api/v0/turns/"+out.Turn, nil))
 		var one OneTurn
 		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil ||
-			one.Turn.State != queue.TurnQueued || one.Turn.Ahead != want {
+			one.Turn.State != queue.TurnSubmitted || one.Turn.Ahead != want {
 			t.Fatalf("GET %s: %d %s, want queued ahead %d", out.Turn, resp.StatusCode, raw, want)
 		}
 		resp, raw = do(t, e.req(t, "GET", "/api/v0/turns?session="+session, nil))
@@ -351,7 +355,7 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 		for _, turn := range page.Turns {
 			if turn.ID == out.Turn {
 				found = true
-				if turn.State != queue.TurnQueued || turn.Ahead != want {
+				if turn.State != queue.TurnSubmitted || turn.Ahead != want {
 					t.Fatalf("list %s: %+v, want queued ahead %d", out.Turn, turn, want)
 				}
 			}
@@ -363,17 +367,21 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 	}
 	var running OneTurn
 	if resp, raw = do(t, e.req(t, "GET", "/api/v0/turns/"+first.Turn, nil)); resp.StatusCode != http.StatusOK ||
-		json.Unmarshal([]byte(raw), &running) != nil || running.Turn.State != queue.TurnRunning {
+		json.Unmarshal([]byte(raw), &running) != nil || running.Turn.State != queue.TurnWorking {
 		t.Fatalf("finishing turn: %d %s, want running until the job ends", resp.StatusCode, raw)
 	}
-	same := post(sess, "same session", 1)
+	// Over the note limit, so this stays a submitted turn. A short prompt would
+	// be offered to the working turn as a note and would not enter the lane.
+	same := post(sess, strings.Repeat("n", queue.MaxNote+1), 1)
 	otherSess := e.makeSession(t, ws)
 	other := post(otherSess, "another session", 2)
 	resp, raw = do(t, e.req(t, "POST", "/api/v0/workspaces/"+ws+"/close", nil))
 	if resp.StatusCode != http.StatusAccepted {
 		t.Fatalf("close: %d %s, want 202", resp.StatusCode, raw)
 	}
-	after := post(otherSess, "after close", 4)
+	// The other session already has a turn waiting, so a short prompt would be
+	// a note. Over the limit, it is another submitted turn in the lane.
+	after := post(otherSess, strings.Repeat("a", queue.MaxNote+1), 4)
 
 	// The finishing job leaving the lane drops exactly one from each count.
 	if _, err := e.q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished}); err != nil {
@@ -386,7 +394,7 @@ func TestAheadCountsAFinishingJob(t *testing.T) {
 		resp, raw = do(t, e.req(t, "GET", "/api/v0/turns/"+tc.id, nil))
 		var one OneTurn
 		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil ||
-			one.Turn.State != queue.TurnQueued || one.Turn.Ahead != tc.want {
+			one.Turn.State != queue.TurnSubmitted || one.Turn.Ahead != tc.want {
 			t.Fatalf("after the job ended, %s: %d %s, want queued ahead %d", tc.id, resp.StatusCode, raw, tc.want)
 		}
 	}

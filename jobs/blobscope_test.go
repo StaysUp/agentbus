@@ -24,12 +24,12 @@ func TestRunnerReadsOnlyItsOwnBlobs(t *testing.T) {
 	var mu sync.Mutex
 	now := time.Now()
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	st, _ := blobs.Open(t.TempDir())
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Blobs: st})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Blobs: st})
 	if err != nil {
 		t.Fatal(err)
 	}

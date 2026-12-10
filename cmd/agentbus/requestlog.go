@@ -1,10 +1,12 @@
 package main
 
 // One service.log line per request: method, path without its query, status,
-// duration, and for an error the service's own error text. Never a header, a
-// body, a query or a token: the query can carry a cursor today and anything
-// tomorrow, and headers carry the vendor sign-in and our token. A vendor's
-// error reply is a body too, so a gateway path logs its status only.
+// duration, who (by: person or agent, as the API's door resolved the token,
+// and for an API key its name, from control's table), and for an error
+// the service's own error text. Never a header, a body, a query or a token:
+// the query can carry a cursor today and anything tomorrow, and headers carry
+// the vendor sign-in and our token. A vendor's error reply is a body too, so
+// a gateway path logs its status only.
 
 import (
 	"bytes"
@@ -25,6 +27,7 @@ func logRequests(l *logfile.Log, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		begun := time.Now()
 		rw := &statusRecorder{ResponseWriter: w, ours: api.Reserved(r)}
+		r, who := api.NoteCaller(r)
 		next.ServeHTTP(rw, r)
 		status := rw.status
 		if status == 0 {
@@ -32,6 +35,14 @@ func logRequests(l *logfile.Log, next http.Handler) http.Handler {
 		}
 		line := "request method=" + r.Method + " path=" + r.URL.EscapedPath() + " status=" + strconv.Itoa(status) +
 			" duration=" + time.Since(begun).Round(time.Microsecond).String()
+		if who.Kind != "" {
+			line += " by=" + who.Kind
+		}
+		if who.KeyName != "" {
+			// The key's name: control's, of letters, digits, spaces
+			// and , . _ - only (queue.ValidKeyName).
+			line += " key_name=" + strconv.Quote(who.KeyName)
+		}
 		if msg := rw.errorText(); msg != "" {
 			l.Printf("%s error=%q", line, msg)
 			return

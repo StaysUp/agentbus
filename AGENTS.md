@@ -72,8 +72,10 @@ and every review checks against it. The rules below say how they apply to this c
   control and a separate runner process, not only the built-in runner of `agentbus up`. Before a
   release, a live check with a real runner on another machine.
 - **Headers never reach an event, a log or a file.** They carry the user's sign-in. Adapters get
-  bodies only, and `gateway/gateway_test.go` asserts it. Two exceptions: the User-Agent's first
-  token, when shaped `name/version`, becomes the event's `client`; and a reply's plan usage, read
+  bodies only, and `gateway/gateway_test.go` asserts it. Three exceptions: the User-Agent's first
+  token, when shaped `name/version`, becomes the event's `client`; a sign-in's key is named
+  after its browser, one word of a fixed list matched against the User-Agent's product tokens
+  (`api/signin.go`, `browsers`), never the header's text; and a reply's plan usage, read
   into numbers, times and one word from the header names the call's harness lists in its registry
   entry (`harness.Plan`), only on a call of a turn on the tool's own login, read by the runner's
   gateway. Control holds no personal login since 0.6.11, so a call through its relay is never on

@@ -30,7 +30,7 @@ const quiet = 30 * time.Minute
 func newPutAwayRig(t *testing.T, res Result) *putAwayRig {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func newPutAwayRig(t *testing.T, res Result) *putAwayRig {
 	q.ReadPutAwayWith(func() bool { return !r.off })
 	r.rn = capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, r.rn, res)
+	runJob(t, q, r.rn, res)
 	r.ws = ids.WorkspaceID(first.Session)
 	if r.on, err = q.RegisterRecordOn(DefaultTeam, "workspace.discarded", Action{Queue: KindPutAway}, "builtin/put_away/workspace.discarded", 0); err != nil {
 		t.Fatal(err)
@@ -176,7 +176,7 @@ func TestUseSinceKeepsTheCopy(t *testing.T) {
 	p := r.settle(t)
 	r.c.add(time.Minute)
 	turn := makeJob(t, r.q, Spec{Session: ids.SessionID(r.ws)})
-	if j := run(t, r.q, r.rn, Result{}); j.ID != turn.ID {
+	if j := runJob(t, r.q, r.rn, Result{}); j.ID != turn.ID {
 		t.Fatalf("ran %s (%s), want the turn sent meanwhile", j.ID, j.Kind)
 	}
 	r.record(t)
@@ -344,4 +344,16 @@ func TestRegisterRecordOnOnce(t *testing.T) {
 	if _, err := q.RegisterRecordOn(DefaultTeam, "workspace.applied", Action{Queue: KindTurn}, "k2", 0); !errors.Is(err, ErrBadState) {
 		t.Fatalf("unknown action: %v", err)
 	}
+}
+
+// A turn of a workspace made from this copy, waiting to make its own copy from
+// it, keeps it: putting it away first would leave that turn with no source.
+func TestAWaitingForkKeepsItsSource(t *testing.T) {
+	r := newPutAwayRig(t, Result{})
+	p := r.settle(t)
+	r.c.add(quiet)
+	makeJob(t, r.q, Spec{Workspace: "ws_0123456789abcdef", Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true,
+		Fork: &Fork{Workspace: r.ws, Checkpoint: "base"}})
+	take(t, r.q, r.rn)
+	kept(t, r.q, p.ID, KeptBusy)
 }
