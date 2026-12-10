@@ -73,6 +73,7 @@ type launchCase struct {
 	homes       bool     // each session in a home of its own (engine.Config.Homes)
 	agentsMD    bool     // the folder has an AGENTS.md
 	claudeMD    string   // and a CLAUDE.md: "link" to AGENTS.md, or "own" text
+	attach      bool     // attach one materialized image file to the first turn
 	turns       []engine.Request
 }
 
@@ -273,6 +274,13 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "agy saved agent", turns: []engine.Request{with(first("agy"), saved("Reviews Go changes."))}},
 		launchCase{name: "opencode saved agent", env: orKey,
 			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); saved("Reviews Go changes.")(r) })}},
+		launchCase{name: "claude with image attachment", attach: true, turns: []engine.Request{first("claude")}},
+		launchCase{name: "codex with image attachment", attach: true, turns: []engine.Request{first("codex")}},
+		launchCase{name: "opencode with image attachment", attach: true, env: orKey,
+			turns: []engine.Request{with(first("opencode"), ocOR)}},
+		launchCase{name: "agy with image attachment", attach: true, turns: []engine.Request{first("agy")}},
+		launchCase{name: "shell with image attachment", attach: true,
+			turns: []engine.Request{with(first("shell"), func(r *engine.Request) { r.Access = harness.None })}},
 	)
 
 	var out strings.Builder
@@ -518,9 +526,24 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "=== %s\n", c.name)
+	var attFile string
+	if c.attach {
+		attDir := filepath.Join(data, "attachments")
+		if err := os.MkdirAll(attDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		attFile = filepath.Join(attDir, "01-shot.png")
+		if err := os.WriteFile(attFile, []byte("fake-png"), 0o400); err != nil {
+			t.Fatal(err)
+		}
+	}
 	n := 0
 	var prev engine.Request
-	for _, req := range c.turns {
+	for i, req := range c.turns {
+		if c.attach && i == 0 {
+			req.Files = []harness.Attachment{{Path: attFile, MediaType: "image/png", Name: "shot.png"}}
+			req.Attachments = []event.Attachment{{ID: "att_01", SHA256: strings.Repeat("a", 64), MediaType: "image/png", Name: "shot.png", Size: 8}}
+		}
 		if req.Session == "" {
 			req.Folder = folder
 		}
