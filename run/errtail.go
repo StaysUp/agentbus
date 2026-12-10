@@ -8,8 +8,11 @@ package run
 
 import (
 	"bytes"
+	"regexp"
+	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/redact"
@@ -69,6 +72,73 @@ func resultReason(text string, hide ...string) string {
 	return event.ErrorLine(strings.Join(errorLines([]byte(text), false, hide...), "\n"))
 }
 
+// colourCode is a terminal control sequence (ECMA-48 CSI), such as the
+// "\x1b[31m" a coloured line starts with. A harness writes them to its
+// stderr even when it is not a terminal, as Claude Code colours its
+// "Error: ..." line.
+var colourCode = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
+
+// cleanText is s with no terminal control sequence and no control character
+// but newlines and tabs, and with what redact finds hidden. It is looked for
+// in two readings of s: with each sequence removed whole, and with only its
+// ESC dropped, as the "[0m" left behind was read before. Each finds what the
+// other misses: removed, a code no longer sits against a key's start or
+// between a name and its "="; left, its "[" and "~" still end the word before
+// it. A part hidden in either is hidden in the text, which is the first.
+func cleanText(s string, hide ...string) string {
+	// A reading: its bytes, and where each one is in s.
+	type reading struct {
+		text []byte
+		at   []int
+	}
+	var whole, kept reading
+	codes := colourCode.FindAllStringIndex(s, -1)
+	for i, r := range s {
+		for len(codes) > 0 && codes[0][1] <= i {
+			codes = codes[1:]
+		}
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
+			continue
+		}
+		inCode := len(codes) > 0 && codes[0][0] <= i
+		for k := i; k < i+utf8.RuneLen(r); k++ {
+			kept.text, kept.at = append(kept.text, s[k]), append(kept.at, k)
+			if !inCode {
+				whole.text, whole.at = append(whole.text, s[k]), append(whole.at, k)
+			}
+		}
+	}
+	hidden := make([]bool, len(s))
+	for _, rd := range []reading{whole, kept} {
+		// In order, each byte marked once: a name's part runs to the end of
+		// the text, so many names overlap on most of it.
+		found := redact.Find(string(rd.text), hide...)
+		sort.Slice(found, func(a, b int) bool { return found[a][0] < found[b][0] })
+		done := 0
+		for _, p := range found {
+			for k := max(p[0], done); k < p[1]; k++ {
+				hidden[rd.at[k]] = true
+			}
+			done = max(done, p[1])
+		}
+	}
+	// One Marker for each run of hidden bytes, a removed code inside it too.
+	var out strings.Builder
+	in := false
+	for k, c := range whole.text {
+		if hidden[whole.at[k]] {
+			if !in {
+				out.WriteString(redact.Marker)
+			}
+			in = true
+			continue
+		}
+		in = false
+		out.WriteByte(c)
+	}
+	return out.String()
+}
+
 // errorLines are the non-empty lines of b, a child's stderr, as UTF-8 with
 // no control characters but tabs, with each of hide and anything shaped
 // like a secret replaced. cut says b lost its start (the buffer kept only
@@ -82,21 +152,11 @@ func errorLines(b []byte, cut bool, hide ...string) []string {
 		}
 		b = b[i+1:]
 	}
-	s := strings.ToValidUTF8(string(b), "�")
-	s = strings.Map(func(r rune) rune {
-		if r == '\n' || r == '\t' {
-			return r
-		}
-		if unicode.IsControl(r) {
-			return -1
-		}
-		return r
-	}, s)
 	// Before any cut, on the whole text, so a label and its value on the
 	// next line are seen together: every credential this process handled,
 	// then what looks like one. Hashes, ids, addresses and signatures stay
 	// whole.
-	s = redact.String(s, hide...)
+	s := cleanText(strings.ToValidUTF8(string(b), "�"), hide...)
 	var lines []string
 	for _, l := range strings.Split(s, "\n") {
 		if l = strings.TrimRight(l, " \t"); l != "" {
