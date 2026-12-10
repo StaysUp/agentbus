@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/store"
 )
 
 // AgentList is the answer to GET /api/v0/agents.
@@ -33,6 +34,9 @@ type SavedAgent struct {
 	Mode        string      `json:"mode" doc:"What the agent may do, and every session of it: direct (acts as you: works where it is pointed, the folder as it is too, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: a turn of it in a workspace that gives more room (one that works in the folder as it is, or a copy one for a sandbox agent) is refused with 409. Whoever opens a session never picks it. An agent saved before 0.6.15 took the mode of its latest session, or copy when it had none."`
 	Created     time.Time   `json:"created"`
 	Updated     time.Time   `json:"updated"`
+	// Spent is read from the record (store.Snapshot.Spent), only on the GET
+	// answers: a save answers the agent as saved.
+	Spent *store.AgentSpent `json:"spent,omitempty" doc:"Only on GET /api/v0/agents and GET /api/v0/agents/{id}: what the agent's turns cost, summed over every session it answered, read from the record at request time. Absent on the answer to a save."`
 }
 
 // AgentRequest is the body of POST /api/v0/agents and PUT /api/v0/agents/{id}.
@@ -58,10 +62,15 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, AgentList{[]SavedAgent{}})
 		return
 	}
+	snap, err := a.cfg.Store.Snapshot()
+	if err != nil {
+		a.internal(w)
+		return
+	}
 	list := a.cfg.Agents.List()
 	out := make([]SavedAgent, 0, len(list))
 	for _, ag := range list {
-		out = append(out, a.saved(ag))
+		out = append(out, withSpent(a.saved(ag), snap))
 	}
 	writeJSON(w, http.StatusOK, AgentList{out})
 }
@@ -79,7 +88,19 @@ func (a *API) getSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgent)
 		return
 	}
-	writeJSON(w, http.StatusOK, a.saved(ag))
+	snap, err := a.cfg.Store.Snapshot()
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, withSpent(a.saved(ag), snap))
+}
+
+// withSpent is s with what its agent spent as of snap.
+func withSpent(s SavedAgent, snap store.Snapshot) SavedAgent {
+	sp := snap.Spent(s.ID)
+	s.Spent = &sp
+	return s
 }
 
 func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
