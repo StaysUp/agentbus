@@ -2043,7 +2043,7 @@ func freshLayout(msgs []json.RawMessage, prompt string) (json.RawMessage, []json
 		return nil, nil, 0, false
 	}
 	idx := len(blocks) - 1
-	for idx > 0 && isClaudeImageSourceNote(blocks[idx]) {
+	for idx > 0 && isClaudeImageSourceNote(blocks[idx]) && !blockMatchesPrompt(blocks[idx], prompt) {
 		idx--
 	}
 	last := blocks[idx]
@@ -2062,6 +2062,17 @@ func freshLayout(msgs []json.RawMessage, prompt string) (json.RawMessage, []json
 		}
 	}
 	return text, images, sys, true
+}
+
+func blockMatchesPrompt(block json.RawMessage, prompt string) bool {
+	if body.Label(block, "type") != "text" {
+		return false
+	}
+	var s string
+	if json.Unmarshal(field(block, "text"), &s) != nil {
+		return false
+	}
+	return samePrompt(s, prompt)
 }
 
 // isClaudeImageSourceNote identifies the trailing text block Claude Code

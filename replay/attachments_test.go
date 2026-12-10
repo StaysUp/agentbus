@@ -105,6 +105,98 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 		}
 	})
 
+	t.Run("claude keeps literal source-note-shaped user prompt", func(t *testing.T) {
+		st := openReplayStore(t)
+		if _, _, err := st.Append(event.Event{ID: "e1", Kind: event.TurnStarted, Session: "s1", Turn: "t1", Time: now, Text: "first"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.Append(event.Event{ID: "e2", Kind: event.ModelRequested, Session: "s1", Turn: "t1", Exchange: "ex1", Time: now}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.Append(event.Event{ID: "e3", Kind: event.ModelResponded, Session: "s1", Turn: "t1", Exchange: "ex1", Time: now, Status: 200, StopReason: "end_turn"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.Append(event.Event{ID: "e4", Kind: event.TurnCompleted, Session: "s1", Turn: "t1", Time: now}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.KeepCall(body.Call{
+			Exchange: "ex1", Session: "s1", Vendor: "anthropic", Time: now,
+			Top: json.RawMessage(`{"model":"claude-sonnet"}`),
+			Pieces: []body.Piece{
+				{Kind: body.System, JSON: json.RawMessage(`{"type":"text","text":"sys"}`)},
+				{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":[{"type":"text","text":"first"}]}`)},
+				{Kind: body.Message, Label: "system", JSON: json.RawMessage(`{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}`)},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.KeepReply(body.Reply{
+			Exchange: "ex1",
+			Message:  json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"ok"}]}`),
+			Status:   200, Stop: "end_turn", Time: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Text-only continuation whose literal prompt looks like a Claude image source note.
+		const literalPrompt = "[Image: source: /tmp/a.png]"
+		if _, _, err := st.Append(event.Event{
+			ID: "e5", Kind: event.TurnStarted, Session: "s1", Turn: "t2", Time: now,
+			Text: literalPrompt, ReplayFrom: "t1", Continuity: "replay",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		freshReq := `{
+			"model":"claude-sonnet",
+			"system":[{"type":"text","text":"sys"}],
+			"messages":[
+				{"role":"user","content":[
+					{"type":"text","text":"<system-reminder>standing</system-reminder>"},
+					{"type":"text","text":"` + literalPrompt + `"}
+				]},
+				{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}
+			]
+		}`
+		r := New(st)
+		rw := r.Rewrite("s1", "t2", []byte(freshReq))
+		if rw.Refuse != nil {
+			t.Fatalf("claude replay refused literal source-note prompt: %s", string(rw.Refuse.Body))
+		}
+		if rw.Body == nil || !strings.Contains(string(rw.Body), literalPrompt) {
+			t.Fatalf("claude replay lost literal prompt: %s", string(rw.Body))
+		}
+
+		// Image turn whose literal prompt ALSO looks like a source note, followed by
+		// Claude's own trailing source note: skips only the trailing note.
+		if _, _, err := st.Append(event.Event{
+			ID: "e6", Kind: event.TurnStarted, Session: "s1", Turn: "t3", Time: now,
+			Text: literalPrompt, Attachments: att, ReplayFrom: "t1", Continuity: "replay",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		freshImgReq := `{
+			"model":"claude-sonnet",
+			"system":[{"type":"text","text":"sys"}],
+			"messages":[
+				{"role":"user","content":[
+					{"type":"text","text":"<system-reminder>standing</system-reminder>"},
+					{"type":"image","source":{"type":"base64","media_type":"image/png","data":"DDDD"}},
+					{"type":"text","text":"` + literalPrompt + `"},
+					{"type":"text","text":"[Image: source: /private/tmp/claude-1/images/1.png]"}
+				]},
+				{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}
+			]
+		}`
+		rw2 := r.Rewrite("s1", "t3", []byte(freshImgReq))
+		if rw2.Refuse != nil {
+			t.Fatalf("claude image replay refused literal source-note prompt: %s", string(rw2.Refuse.Body))
+		}
+		s2 := string(rw2.Body)
+		if !strings.Contains(s2, `"data":"DDDD"`) || !strings.Contains(s2, literalPrompt) || strings.Contains(s2, "/private/tmp/claude-1/images/1.png") {
+			t.Fatalf("unexpected image replay body: %s", s2)
+		}
+	})
+
 	t.Run("codex preserves input_image on both combined and preceding user image items", func(t *testing.T) {
 		st := openReplayStore(t)
 		if _, _, err := st.Append(event.Event{ID: "e1", Kind: event.TurnStarted, Session: "s1", Turn: "t1", Time: now, Text: "first"}); err != nil {
