@@ -61,6 +61,8 @@ type route struct {
 	// versioned routes send the setting's version in ETag, and a write takes
 	// it back in If-Match (settings.go).
 	versioned bool
+	// ifMatch describes an optional If-Match header outside versioned settings.
+	ifMatch string
 	// deprecated marks the route deprecated in the spec: it still answers,
 	// and leaves the spec in a later release.
 	deprecated bool
@@ -458,13 +460,16 @@ var routes = slices.Concat([]route{
 		summary: "Discard a workspace's unapplied changes",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
 		doc: "Drop a sandbox workspace's unapplied changes: reset its copy to the last applied state, or to the folder as it was first copied when nothing was applied. The person's folder is never touched, and the conversation stays so the agent can try another way. No body is read.\n\n" +
-			"One apply or discard runs per workspace, so a discard while an apply or discard of the workspace is still running or waiting is refused with 409. A running TURN does not refuse it: the discard waits behind the turn in the lane, and what it drops is worked out when it runs, so a turn that ran while it waited is dropped and marked too. Nothing unapplied answers 200 with already true.\n\n" +
+			"With If-Match, require the workspace state of the preview that named this event. A missing, out-of-date or already used preview, or earlier workspace work still waiting or running, answers 412 without queuing a discard. Wait for the work to end and take a fresh preview before confirming again. " +
+			"Without If-Match, discard waits behind earlier turns and drops all unapplied changes when it runs, including work that ended while it waited. One workspace action can run or wait at a time (409). Nothing unapplied answers 200 with already true.\n\n" +
 			"Otherwise the reply comes at once: 202 with state queued and event, the id the record gives the discard's outcome. Nothing waits for it to run. When it has, the record holds that event: workspace.discarded, with the turns it dropped (dropped_turns), or workspace.failed, with why nothing was dropped. GET /api/v0/workspaces/{id}/outcome?event= reads it.",
+		ifMatch: `One quoted event id from GET /api/v0/workspaces/{id}/changes (with discard_if_match true), such as "evt_0123456789abcdef".`,
 		replies: []reply{ok(200, DiscardState{}, "Nothing to do: already true, nothing was unapplied."),
 			ok(202, DiscardState{}, "Queued: event names the outcome the record will hold once the discard has run."),
 			badRequest,
 			fail(404, "This service keeps no queue, or no such workspace."),
 			ok(409, DiscardState{}, "Refused: an apply or discard of the workspace is still running or waiting. Nothing was dropped."),
+			fail(http.StatusPreconditionFailed, "The preview is no longer current, or earlier work is waiting or running. Nothing was discarded. Refresh Changes after the work ends."),
 			tooMany, fail(503, "The runner holding the copy has not been seen for a minute. Nothing was discarded."), storeFailed},
 		at:    atWorkspace,
 		serve: (*API).discardWorkspace},

@@ -614,10 +614,13 @@ func describe(runner bool) (*openapi3.T, error) {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewQueryParameter(q.name).
 				WithRequired(q.required).WithDescription(q.doc).WithSchema(s)})
 		}
-		if rt.versioned && rt.method != http.MethodGet {
-			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter("If-Match").WithRequired(true).
-				WithDescription("The ETag of your GET, as it came, or * to replace whatever is there.").
-				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
+		match, matchRequired := rt.ifMatch, rt.versioned && rt.method != http.MethodGet
+		if matchRequired {
+			match = "The ETag of your GET, as it came, or * to replace whatever is there."
+		}
+		if match != "" {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter("If-Match").WithRequired(matchRequired).
+				WithDescription(match).WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		if rt.body != nil {
 			ref, err := c.ref(rt.body)

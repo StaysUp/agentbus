@@ -491,6 +491,8 @@ type DiscardState struct {
 	Error   string `json:"error,omitempty" doc:"Why the discard was refused."`
 }
 
+const discardPreviewChanged = "Changes are out of date or work is still running. Refresh Changes before discarding."
+
 // discardWorkspace serves POST /api/v0/workspaces/{id}/discard: drop the
 // workspace's unapplied changes, resetting its sandbox copy to the last applied
 // state (or base). The person's folder is never touched.
@@ -513,9 +515,34 @@ func (a *API) discardWorkspace(w http.ResponseWriter, r *http.Request, id string
 		writeError(w, http.StatusBadRequest, "this session works directly in your folder; only a sandbox copy can be discarded")
 		return
 	}
-	j, _, err := a.cfg.Queue.Discard(queue.DefaultTeam, wsID, ws.Machine, askedBy(r))
+	var preview *queue.PreviewCursor
+	if values := r.Header.Values("If-Match"); len(values) != 0 {
+		tag := strings.TrimSpace(values[0])
+		if len(values) != 1 || len(tag) != len(`"evt_0123456789abcdef"`) || !strings.HasPrefix(tag, `"evt_`) || !strings.HasSuffix(tag, `"`) {
+			writeError(w, http.StatusBadRequest, "If-Match must be one quoted preview event id")
+			return
+		}
+		if _, err := hex.DecodeString(tag[len(`"evt_`) : len(tag)-1]); err != nil {
+			writeError(w, http.StatusBadRequest, "If-Match must be one quoted preview event id")
+			return
+		}
+		e, found, err := a.cfg.Store.PreviewByID(id, tag[1:len(tag)-1])
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if !found || e.Previewed == nil || e.Previewed.WorkEnd == nil {
+			writeError(w, http.StatusPreconditionFailed, discardPreviewChanged)
+			return
+		}
+		preview = &queue.PreviewCursor{Turn: e.Previewed.Turn, Applies: e.Previewed.Applies, WorkEnd: *e.Previewed.WorkEnd}
+	}
+	j, _, err := a.cfg.Queue.DiscardPreview(queue.DefaultTeam, wsID, ws.Machine, askedBy(r), preview)
 	var removed *queue.RunnerRemovedError
 	switch {
+	case errors.Is(err, queue.ErrDiscardPreview), preview != nil && errors.Is(err, queue.ErrSessionClosed):
+		writeError(w, http.StatusPreconditionFailed, discardPreviewChanged)
+		return
 	case errors.Is(err, queue.ErrAllApplied):
 		writeJSON(w, http.StatusOK, DiscardState{Already: true})
 		return

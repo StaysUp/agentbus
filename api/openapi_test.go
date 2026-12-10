@@ -767,3 +767,12 @@ func TestOpenAPIStreamsHaveExamples(t *testing.T) {
 		t.Fatal("no stream replies found; the test checks nothing")
 	}
 }
+
+func TestOpenAPIDiscardPreviewPrecondition(t *testing.T) {
+	doc := loadSpec(t)
+	op := doc.Paths.Find("/api/v0/workspaces/{id}/discard").Post
+	match := op.Parameters.GetByInAndName("header", "If-Match")
+	if match == nil || match.Required || op.Responses.Status(412) == nil {
+		t.Fatalf("discard must describe its optional If-Match header and 412 response: %+v", op)
+	}
+}

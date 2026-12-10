@@ -59,3 +59,25 @@ func TestSessionChangesReportsTruncatedAndPagesPinned(t *testing.T) {
 		t.Fatalf("paged %d of the %d kept files", seen, len(files))
 	}
 }
+
+func TestDiscardPreviewRequiresRefreshForStoredPreviewWithoutWorkRevision(t *testing.T) {
+	e := newJobsEnv(t)
+	e.q.ReadAppliedWith(e.store.Applied)
+	workspace := "ws_0123456789abcdef"
+	seedWorkspace(t, e.store, workspace, t.TempDir(), true)
+	preview := event.Event{ID: newEventID(), Kind: event.ChangesPreviewed, Time: time.Now().UTC(), Workspace: workspace,
+		Previewed: &event.Previewed{Turn: "t_first", Count: 1}}
+	if _, _, err := e.store.Append(preview); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v0/workspaces/" + workspace
+	var page WorkspaceChangesPage
+	if code := getJSON(t, e, path+"/changes?event="+preview.ID, &page); code != http.StatusOK || !page.DiscardIfMatch {
+		t.Fatalf("stored preview: %d %+v, want advertised guarded Discard", code, page)
+	}
+	r := e.req(t, "POST", path+"/discard", nil)
+	r.Header.Set("If-Match", strconv.Quote(preview.ID))
+	if resp, raw := do(t, r); resp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("discard using a preview from before the upgrade: %d %s, want 412", resp.StatusCode, raw)
+	}
+}

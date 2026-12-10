@@ -923,6 +923,7 @@ type Previewed struct {
 	// still equals these, so a new appliable turn or any apply (even a refused
 	// one) retakes it, while a not-yet-ended turn or a failed upload -- neither
 	// of which is appliable -- does not.
+	WorkEnd   *int64          `json:"work_end,omitempty" doc:"The workspace work's last job completion sequence when the preview was planned. Absent on older previews."`
 	Applies   int             `json:"applies,omitempty" doc:"How many apply jobs the session had when the preview was taken; part of the cursor it is reused against."`
 	Turn      string          `json:"turn,omitempty" doc:"The turn an apply would go up to; POST /api/v0/workspaces/{id}/apply applies the workspace's changes up to it."`
 	Turns     []string        `json:"turns,omitempty" doc:"Every turn whose changes that apply would carry, oldest first."`
