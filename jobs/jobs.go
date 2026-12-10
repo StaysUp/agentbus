@@ -201,8 +201,14 @@ const (
 // it (from, message), which the runner names in the text the agent gets. A
 // runner of 12 names none, so a message given as a note could also run, and
 // one of 13 under a control of 12 would have its finish refused for a key
-// that control does not know; each is refused.
-const ProtocolVersion = 13
+// that control does not know; each is refused. 14: a turn job's spec may carry
+// image attachments (Spec.Attachments) with an optional prompt, and runners
+// fetch those blobs from control, materialize them for the harness, and record
+// their metadata on turn.started. A runner of 13 ignores Spec.Attachments,
+// running text+image turns as text-only and failing image-only turns on an
+// empty prompt; one of 14 under a control of 13 would send turn.started
+// attachments control does not know; each is refused.
+const ProtocolVersion = 14
 
 // Config is what the server needs.
 type Config struct {
