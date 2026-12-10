@@ -23,23 +23,24 @@ import (
 // WorkspaceChangesPage is the answer to GET /api/v0/workspaces/{id}/changes: a
 // page of the apply preview, from the record's latest changes.previewed.
 type WorkspaceChangesPage struct {
-	Workspace      string              `json:"workspace"`
-	Isolated       bool                `json:"isolated" doc:"The workspace works in an isolated copy of the person's folder, so its changes reach the folder only by an apply. false: it works in the folder as it is, there is nothing to apply, and why says so."`
-	DiscardPreview bool                `json:"discard_preview,omitempty" doc:"True when POST /api/v0/workspaces/{id}/discard-preview supports this preview event. Refresh if the preview is stale."`
-	Unapplied      bool                `json:"unapplied" doc:"An apply would change the person's folder: files or conflicts is not empty. false when every change is applied, when the folder already holds them, or when nothing can be applied (why says why)."`
-	Turn           string              `json:"turn,omitempty" doc:"The workspace's latest ended turn with changes: the turn to name on POST /api/v0/workspaces/{id}/apply to apply everything. Also set when it is applied already. Absent when the workspace has none, or its first turn has not ended."`
-	Turns          []string            `json:"turns,omitempty" doc:"Every turn whose changes that apply would carry, oldest first."`
-	PreviewedAt    *time.Time          `json:"previewed_at,omitempty" doc:"When this preview was taken. A reused preview is as of then, not now; ?fresh=true takes a new one. Absent when there is nothing to preview."`
-	Store          string              `json:"store" doc:"The store id."`
-	Event          string              `json:"event,omitempty" doc:"The changes.previewed event this page is from; send it back as event to page the same preview."`
-	Count          int                 `json:"count" doc:"Every file the apply would write or remove, and every conflict, counted whole; files is a page of them, continued by next_before, or fewer than count with truncated when the stored preview omitted some."`
-	Truncated      bool                `json:"truncated,omitempty" doc:"The stored preview kept fewer files than count: they were too many to send, so some are not in the record at all, and count still counts them. This is not paging: a page holding fewer than count is continued by next_before."`
-	DiffsCut       bool                `json:"diffs_cut,omitempty" doc:"Some text files have no diff here: all diffs together passed 1 MiB, and the later ones were left out (each marked diff_left_out)."`
-	Files          []PreviewFile       `json:"files" doc:"A page of the files the apply would write or remove, and the conflicts, sorted by path, each with its change against the person's folder now."`
-	Conflicts      []event.RefusedFile `json:"conflicts" doc:"Each file in the person's folder that is neither as it was at the start of the changes nor already as they leave it, with why: exactly the files that would refuse the apply. Not empty: the apply would write nothing."`
-	NextBefore     *int64              `json:"next_before" doc:"The before for the next, earlier page, or null when the page reaches the first file."`
-	Stale          bool                `json:"stale,omitempty" doc:"This saved preview is out of date. A request pinned to its event still pages that preview. Ask without event for a new preview when the runner is online."`
-	Why            string              `json:"why,omitempty" doc:"Why nothing can be applied: the workspace does not work in an isolated copy, or it was closed; or, with stale, that the runner is offline."`
+	Workspace           string              `json:"workspace"`
+	Isolated            bool                `json:"isolated" doc:"The workspace works in an isolated copy of the person's folder, so its changes reach the folder only by an apply. false: it works in the folder as it is, there is nothing to apply, and why says so."`
+	DiscardPreview      bool                `json:"discard_preview,omitempty" doc:"True when this service has a queue and supports POST /api/v0/workspaces/{id}/discard-preview."`
+	DiscardPreviewEvent string              `json:"discard_preview_event,omitempty" doc:"Send this id as preview_event to confirm Discard. Present when the saved preview is current and records a work revision. The discard route checks the revision again before queuing."`
+	Unapplied           bool                `json:"unapplied" doc:"An apply would change the person's folder: files or conflicts is not empty. false when every change is applied, when the folder already holds them, or when nothing can be applied (why says why)."`
+	Turn                string              `json:"turn,omitempty" doc:"The workspace's latest ended turn with changes: the turn to name on POST /api/v0/workspaces/{id}/apply to apply everything. Also set when it is applied already. Absent when the workspace has none, or its first turn has not ended."`
+	Turns               []string            `json:"turns,omitempty" doc:"Every turn whose changes that apply would carry, oldest first."`
+	PreviewedAt         *time.Time          `json:"previewed_at,omitempty" doc:"When this preview was taken. A reused preview is as of then, not now; ?fresh=true takes a new one. Absent when there is nothing to preview."`
+	Store               string              `json:"store" doc:"The store id."`
+	Event               string              `json:"event,omitempty" doc:"The changes.previewed event this page is from; send it back as event to page the same preview."`
+	Count               int                 `json:"count" doc:"Every file the apply would write or remove, and every conflict, counted whole; files is a page of them, continued by next_before, or fewer than count with truncated when the stored preview omitted some."`
+	Truncated           bool                `json:"truncated,omitempty" doc:"The stored preview kept fewer files than count: they were too many to send, so some are not in the record at all, and count still counts them. This is not paging: a page holding fewer than count is continued by next_before."`
+	DiffsCut            bool                `json:"diffs_cut,omitempty" doc:"Some text files have no diff here: all diffs together passed 1 MiB, and the later ones were left out (each marked diff_left_out)."`
+	Files               []PreviewFile       `json:"files" doc:"A page of the files the apply would write or remove, and the conflicts, sorted by path, each with its change against the person's folder now."`
+	Conflicts           []event.RefusedFile `json:"conflicts" doc:"Each file in the person's folder that is neither as it was at the start of the changes nor already as they leave it, with why: exactly the files that would refuse the apply. Not empty: the apply would write nothing."`
+	NextBefore          *int64              `json:"next_before" doc:"The before for the next, earlier page, or null when the page reaches the first file."`
+	Stale               bool                `json:"stale,omitempty" doc:"This saved preview is out of date. A request pinned to its event still pages that preview. Ask without event for a new preview when the runner is online."`
+	Why                 string              `json:"why,omitempty" doc:"Why nothing can be applied: the workspace does not work in an isolated copy, or it was closed; or, with stale, that the runner is offline."`
 }
 
 // PreviewFile is one file of a session changes page.
@@ -85,7 +86,7 @@ func (a *API) workspaceChanges(w http.ResponseWriter, r *http.Request, id string
 	sandbox := wsp.Sandbox
 	if wsp.From != nil {
 		// Its changes are never applied, so there is no apply to preview.
-		writeJSON(w, http.StatusOK, WorkspaceChangesPage{Workspace: id, Isolated: true, Store: a.cfg.Store.ID(),
+		a.writeChangesPage(w, WorkspaceChangesPage{Workspace: id, Isolated: true, Store: a.cfg.Store.ID(),
 			Files: []PreviewFile{}, Conflicts: []event.RefusedFile{}, Why: forkNotApplied})
 		return
 	}
@@ -234,18 +235,18 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		return
 	case errors.Is(err, queue.ErrNotIsolated):
 		out.Isolated, out.Why = false, changesNotIsolated
-		writeJSON(w, http.StatusOK, out)
+		a.writeChangesPage(w, out)
 		return
 	case errors.Is(err, queue.ErrNotApplicable):
 		out.Why = applyNotApplicable
-		writeJSON(w, http.StatusOK, out)
+		a.writeChangesPage(w, out)
 		return
 	case errors.Is(err, queue.ErrSessionClosed):
 		out.Isolated, out.Why = false, applySessionClosed
-		writeJSON(w, http.StatusOK, out)
+		a.writeChangesPage(w, out)
 		return
 	case errors.Is(err, queue.ErrAllApplied):
-		writeJSON(w, http.StatusOK, out)
+		a.writeChangesPage(w, out)
 		return
 	case errors.Is(err, queue.ErrNoCopyYet):
 		// The first turn has not recorded its copy yet. The workspace's sandbox
@@ -254,7 +255,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		if !sandbox {
 			out.Isolated, out.Why = false, changesNotIsolated
 		}
-		writeJSON(w, http.StatusOK, out)
+		a.writeChangesPage(w, out)
 		return
 	case errors.Is(err, queue.ErrApplyBusy):
 		writeError(w, http.StatusConflict, applyBusy)
@@ -366,10 +367,19 @@ func (a *API) writePreviewPage(w http.ResponseWriter, key string, e event.Event,
 	if stale {
 		why = changesStale
 	}
-	writeJSON(w, http.StatusOK, WorkspaceChangesPage{Workspace: key, Isolated: true, DiscardPreview: e.ID != "",
+	discardEvent := ""
+	if a.cfg.Queue != nil && p.WorkEnd != nil && !stale {
+		discardEvent = e.ID
+	}
+	a.writeChangesPage(w, WorkspaceChangesPage{Workspace: key, Isolated: true, DiscardPreviewEvent: discardEvent,
 		Unapplied: p.Count > 0 || len(conflicts) > 0, Turn: p.Turn, Turns: p.Turns, PreviewedAt: &at,
 		Store: a.cfg.Store.ID(), Event: e.ID, Count: p.Count, Truncated: p.Truncated, DiffsCut: p.DiffsCut,
 		Files: files, Conflicts: conflicts, NextBefore: next, Stale: stale, Why: why})
+}
+
+func (a *API) writeChangesPage(w http.ResponseWriter, page WorkspaceChangesPage) {
+	page.DiscardPreview = a.cfg.Queue != nil
+	writeJSON(w, http.StatusOK, page)
 }
 
 // workspaceOf is the workspace a session's turns run in, and whether the record
@@ -418,5 +428,5 @@ func (a *API) changesWithoutQueue(w http.ResponseWriter, ws string, sandbox bool
 	if !sandbox {
 		out.Why = changesNotIsolated
 	}
-	writeJSON(w, http.StatusOK, out)
+	a.writeChangesPage(w, out)
 }

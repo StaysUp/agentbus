@@ -472,7 +472,7 @@ var routes = slices.Concat([]route{
 		tag:     "Workspaces",
 		summary: "Discard using a preview",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
-		doc: "Reset the sandbox copy to its last applied state or base if the confirmed Changes preview still matches the workspace. Send preview_event from GET /api/v0/workspaces/{id}/changes when it advertises discard_preview. The person's folder is never touched.\n\n" +
+		doc: "Reset the sandbox copy to its last applied state or base if the confirmed Changes preview still matches the workspace. Send discard_preview_event from GET /api/v0/workspaces/{id}/changes as preview_event. The person's folder is never touched.\n\n" +
 			"A missing or malformed preview_event answers 400. An unknown, out-of-date or already used preview, or earlier workspace work still waiting or running, answers 412. Wait for earlier work to finish, then take a fresh preview before confirming again. Older services answer 404 because they have no guarded route.\n\n" +
 			"An accepted discard answers 202 with state queued and event. GET /api/v0/workspaces/{id}/outcome?event= reads its outcome once it has run.",
 		body: DiscardPreviewRequest{},

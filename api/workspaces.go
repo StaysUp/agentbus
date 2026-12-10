@@ -493,7 +493,7 @@ type DiscardState struct {
 
 // DiscardPreviewRequest names the Changes preview the person confirmed.
 type DiscardPreviewRequest struct {
-	PreviewEvent string `json:"preview_event" doc:"The preview event from GET /api/v0/workspaces/{id}/changes when discard_preview is true."`
+	PreviewEvent string `json:"preview_event" doc:"The discard_preview_event from GET /api/v0/workspaces/{id}/changes."`
 }
 
 var discardPreviewEventID = regexp.MustCompile(`^evt_[0-9a-fA-F]{16}$`)

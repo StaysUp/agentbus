@@ -310,7 +310,8 @@ func TestSessionChangesFirstTurnRunning(t *testing.T) {
 			if !tc.isolated {
 				why = changesNotIsolated
 			}
-			if c.Isolated != tc.isolated || c.Unapplied || c.Why != why || c.Turn != "" || len(c.Files) != 0 {
+			if c.Isolated != tc.isolated || c.Unapplied || c.Why != why || c.Turn != "" || len(c.Files) != 0 ||
+				!c.DiscardPreview || c.Event != "" || c.DiscardPreviewEvent != "" {
 				t.Fatalf("preview while the first turn runs: %+v", c)
 			}
 			release(dir, "hold")
@@ -605,7 +606,7 @@ func TestSessionChangesNotReusedWhileATurnUpdates(t *testing.T) {
 // Even when the apply cursor is unchanged, a preview must be retaken if it
 // predates the latest finished work or does not carry a work revision.
 func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
-	e, q, r, session, turn, _ := changesQueue(t)
+	e, q, r, session, turn, later := changesQueue(t)
 	path := "/api/v0/workspaces/" + session + "/changes"
 	result, err := json.Marshal(queue.Result{Preview: &queue.PreviewResult{
 		Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1,
@@ -645,25 +646,34 @@ func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
 		if out.code != 200 || json.Unmarshal([]byte(out.body), &p) != nil || p.Event == "" || p.Stale || p.Turn != turn || p.Count != 1 {
 			t.Fatalf("new preview of the same change: %d %s", out.code, out.body)
 		}
+		if !p.DiscardPreview || p.DiscardPreviewEvent != p.Event {
+			t.Fatalf("new preview must advertise guarded Discard with its event: %s", out.body)
+		}
 		return p
 	}
-	checkStale := func(id string) {
+	checkSaved := func(query, id string, stale bool) {
 		t.Helper()
-		code, out := as(t, e, token, "GET", path+"?event="+id, "")
+		code, out := as(t, e, token, "GET", path+query, "")
 		var p WorkspaceChangesPage
-		if code != 200 || json.Unmarshal([]byte(out), &p) != nil || p.Event != id || !p.Stale || len(p.Files) != 1 {
-			t.Fatalf("pinned preview should keep its files and be stale: %d %s", code, out)
+		wantDiscardEvent := id
+		if stale {
+			wantDiscardEvent = ""
+		}
+		if code != 200 || json.Unmarshal([]byte(out), &p) != nil || p.Event != id || p.Stale != stale ||
+			len(p.Files) != 1 || !p.DiscardPreview || p.DiscardPreviewEvent != wantDiscardEvent {
+			t.Fatalf("saved preview %s with stale=%v and discard event %q: %d %s", id, stale, wantDiscardEvent, code, out)
 		}
 	}
 
 	first := readNew()
+	checkSaved("?event="+first.Event, first.Event, false)
 	if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{
 		Harness: "claude", Session: ids.SessionID(session), Isolate: true, Prompt: "again",
 	}, queue.Links{}); err != nil {
 		t.Fatal(err)
 	}
 	endJob(t, q, r, false, queue.Finish{Status: queue.Failed})
-	checkStale(first.Event)
+	checkSaved("?event="+first.Event, first.Event, true)
 	second := readNew()
 	if second.Event == first.Event {
 		t.Fatal("GET reused the preview from before the failed turn")
@@ -678,7 +688,11 @@ func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
 	if _, _, err := e.store.Append(old); err != nil {
 		t.Fatal(err)
 	}
-	checkStale(old.ID)
+	checkSaved("?event="+old.ID, old.ID, true)
+	offline := queue.RunnerFresh + time.Second
+	later(offline)
+	checkSaved("?fresh=true", old.ID, true)
+	later(-offline)
 	if fresh := readNew(); fresh.Event == old.ID {
 		t.Fatal("GET reused the preview without a work revision")
 	}

@@ -43,6 +43,9 @@ func TestSessionChangesReportsTruncatedAndPagesPinned(t *testing.T) {
 	if p.Count != 5000 || !p.Truncated || len(p.Files) != 2 || p.Event != "evt_p" || p.PreviewedAt == nil || p.NextBefore == nil {
 		t.Fatalf("first page: %+v", p)
 	}
+	if p.DiscardPreview || p.DiscardPreviewEvent != "" {
+		t.Fatalf("a service without a queue cannot offer guarded discard: %+v", p)
+	}
 	// count minus the files a reader has seen is how many are left out: plain.
 	seen := len(p.Files)
 
@@ -73,8 +76,9 @@ func TestDiscardPreviewRequiresRefreshForStoredPreviewWithoutWorkRevision(t *tes
 	}
 	path := "/api/v0/workspaces/" + workspace
 	var page WorkspaceChangesPage
-	if code := getJSON(t, e, path+"/changes?event="+preview.ID, &page); code != http.StatusOK || !page.DiscardPreview {
-		t.Fatalf("stored preview: %d %+v, want advertised guarded Discard", code, page)
+	if code := getJSON(t, e, path+"/changes?event="+preview.ID, &page); code != http.StatusOK ||
+		!page.DiscardPreview || page.DiscardPreviewEvent != "" || page.Event != preview.ID || !page.Stale {
+		t.Fatalf("older stored preview should keep its paging event but have no Discard confirmation: %d %+v", code, page)
 	}
 	body := strings.NewReader(fmt.Sprintf(`{"preview_event":%q}`, preview.ID))
 	r := e.req(t, "POST", path+"/discard-preview", body)

@@ -782,6 +782,12 @@ func TestOpenAPIDiscardPreviewPrecondition(t *testing.T) {
 	if !slices.Equal(req.Required, []string{"preview_event"}) || req.Properties["preview_event"].Value.Pattern != discardPreviewEventID.String() {
 		t.Fatalf("discard-preview must describe its required preview event id: %+v", req)
 	}
+	page := doc.Components.Schemas["WorkspaceChangesPage"].Value
+	confirmation := page.Properties["discard_preview_event"]
+	if confirmation == nil || slices.Contains(page.Required, "discard_preview_event") ||
+		!strings.Contains(req.Properties["preview_event"].Value.Description, "discard_preview_event") {
+		t.Fatalf("a Changes page should describe its optional Discard confirmation separately from pagination: %+v", page)
+	}
 	legacy := doc.Paths.Find(workspace + "/discard").Post
 	if legacy.RequestBody != nil || legacy.Parameters.GetByInAndName("header", "If-Match") != nil ||
 		legacy.Responses.Status(http.StatusPreconditionFailed) != nil {
