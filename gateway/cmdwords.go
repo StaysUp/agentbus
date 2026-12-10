@@ -545,8 +545,8 @@ func optsCould(prog string, want []string, ws []word) bool {
 	return optsCouldMode(prog, want, ws, true)
 }
 
-// optsCouldExact is optsCould for Allow: unknown words never match, so an
-// allow entry cannot pass on a command that was not read exactly.
+// optsCouldExact is optsCould when every option must already be known: used
+// by allowMatch for approval recording. Unknown words never match.
 func optsCouldExact(prog string, want []string, ws []word) bool {
 	return optsCouldMode(prog, want, ws, false)
 }
@@ -708,10 +708,11 @@ func optionKey(prog string, sub []string, opt string) string {
 	return opt
 }
 
-// allowMatch says whether an allow entry matches the command. Exact spellings
-// match as before; for rm and git entries that name options, the same option
-// set as Forbid/Ask matches too, so an "always" that moves Ask rm -rf to Allow
-// also allows rm -fr (#351). Unknown words never allow.
+// allowMatch says whether a named Ask (or Allow) entry is known to match the
+// command: an exact spelling, or for rm and git a known option-equivalent
+// spelling (rm -fr under rm -rf). Unknown words never match. decideCommand
+// still allows only with exactMatch; matchedAsk uses this so "always" records
+// a known option spelling and not a run-time command (#351 review on #352).
 func allowMatch(rule []string, c command) bool {
 	if exactMatch(rule, c) {
 		return true
@@ -743,7 +744,7 @@ func allowMatch(rule []string, c command) bool {
 		}
 	}
 	// Operands may be a home path (~); optsCouldExact still requires the
-	// options themselves to be read exactly before it allows.
+	// options themselves to be read exactly.
 	return optsCouldExact(prog, want, rest)
 }
 

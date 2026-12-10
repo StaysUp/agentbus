@@ -9,8 +9,7 @@ import (
 
 // Forbid and Ask entries with options match other spellings of those options
 // (#351): order, short clusters, long names, options after operands, and the
-// usual aliases. Allow uses the same option set for those entries so an
-// "always" that moves Ask rm -rf to Allow also allows rm -fr.
+// usual aliases. Allow stays an exact word sequence.
 func TestOptionOrder(t *testing.T) {
 	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm -rf", "git push --force"}, Unlisted: Ask}
 	for _, l := range []string{
@@ -48,7 +47,7 @@ func TestOptionOrder(t *testing.T) {
 			t.Errorf("%q: decided %v (rule %q); want Allow", l, d, rule)
 		}
 	}
-	// An unknown word can still be the entry's options (as before #351).
+	// An unknown word can still be the entry's options under Forbid/Ask.
 	for _, l := range []string{"rm $FLAGS", `rm "$FLAGS"`, "rm ~"} {
 		if d, _ := DecideCommand(r, l); d != Refuse {
 			t.Errorf("%q: decided %v; want Refuse", l, d)
@@ -62,32 +61,53 @@ func TestOptionOrder(t *testing.T) {
 		}
 	}
 
-	// Allow entries with options cover the same spellings, so "always" sticks.
+	// Allow stays exact: alternate spellings are not allowed by the entry alone.
 	allow := Rules{Allow: []string{"rm -rf", "git push --force"}, Unlisted: Refuse}
 	for _, l := range []string{"rm -fr ~", "rm -r -f ~", "git push origin --force", "git push -f origin", "git push -4f origin"} {
-		if d, _ := DecideCommand(allow, l); d != Allow {
-			t.Errorf("Allow options %q: decided %v; want Allow", l, d)
+		if d, _ := DecideCommand(allow, l); d != Refuse {
+			t.Errorf("Allow exact %q: decided %v; want Refuse", l, d)
 		}
 	}
-	for _, l := range []string{"rm -r build", "git push origin main"} {
-		if d, _ := DecideCommand(allow, l); d != Refuse {
-			t.Errorf("Allow options %q: decided %v; want Refuse", l, d)
+	for _, l := range []string{"rm -rf ~", "git push --force origin"} {
+		if d, _ := DecideCommand(allow, l); d != Allow {
+			t.Errorf("Allow exact %q: decided %v; want Allow", l, d)
+		}
+	}
+	// Broadening Allow would wrongly pass these (review on #352).
+	for _, tc := range []struct{ allow, line string }{
+		{"git clean -n", "git clean -fdxen"},
+		{"git clean -n", "git clean -fdx -e -n"},
+		{"git push -n", "git push -fon origin main"},
+		{"git push -n", "git push -f -o -n origin main"},
+		{"rm -rf safe", `rm -fr "$TARGET"`},
+	} {
+		a := Rules{Allow: []string{tc.allow}, Unlisted: Ask}
+		if d, _ := DecideCommand(a, tc.line); d == Allow {
+			t.Errorf("Allow %q must not allow %q; got Allow", tc.allow, tc.line)
 		}
 	}
 }
 
-// An Ask entry that holds an option-equivalent spelling records that entry on
-// the approval, so "always" moves it to Allow (#351 / CodeRabbit on #352).
+// An Ask entry that holds a known option-equivalent spelling records that
+// entry on the approval. A command known only at run time records nothing.
 func TestOptionAskRecordsMatchedRule(t *testing.T) {
 	b := decider(t, anthropic.Adapter{}, Rules{Allow: []string{"*"}, Ask: []string{"rm -rf", "git push --force"}, Unlisted: Allow}, nil)
 	for _, tc := range []struct{ line, rule string }{
 		{"rm -fr x", "rm -rf"},
 		{"git push -4f origin", "git push --force"},
+		{"git push origin +main", "git push --force"},
 	} {
 		b.asked = nil
 		b.decide("0", "t1", "Bash", json.RawMessage(`{}`), bashItem(tc.line))
 		if got := rulesHeld(b); len(got) != 1 || got[0] != tc.rule {
 			t.Errorf("%q held rules %v; want [%q]", tc.line, got, tc.rule)
+		}
+	}
+	for _, line := range []string{"rm *", "rm $FLAGS x", `rm "$FLAGS" x`, "rm ~", "git $SUB origin", "git push $X"} {
+		b.asked = nil
+		b.decide("0", "t1", "Bash", json.RawMessage(`{}`), bashItem(line))
+		if got := rulesHeld(b); len(got) != 0 {
+			t.Errorf("run-time %q held rules %v; want none", line, got)
 		}
 	}
 }
