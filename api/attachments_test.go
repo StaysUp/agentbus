@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -28,7 +29,8 @@ func testPNG(t *testing.T) []byte {
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	img.Set(0, 0, color.RGBA{R: 0x22, G: 0x88, B: 0xee, A: 0xff})
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	enc := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := enc.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
@@ -293,6 +295,88 @@ func TestAttachmentsTurnTokenAuthority(t *testing.T) {
 	}
 	if code, _ := callAs(t, e, token, http.MethodGet, "/api/v0/attachments/"+att2.ID, ""); code != http.StatusOK {
 		t.Errorf("owner GET s2 attachment = %d, want 200", code)
+	}
+}
+
+func TestCallAPIImageAttachmentReturnsImageContent(t *testing.T) {
+	grants := map[string]run.Grant{
+		"abr_s1": {Session: "s1", Turn: "t1", Root: "s1"},
+		"abr_s2": {Session: "s2", Turn: "t2", Root: "s2"},
+	}
+	e, _ := attachmentEnv(t, grants)
+
+	// Build a valid PNG larger than maxCallReply (64 KiB) so truncation would
+	// trigger if binary responses went through callReplyCut.
+	img := image.NewRGBA(image.Rect(0, 0, 256, 256))
+	for y := 0; y < 256; y++ {
+		for x := 0; x < 256; x++ {
+			img.SetRGBA(x, y, color.RGBA{
+				R: uint8((x*37 + y*17) & 0xff),
+				G: uint8((x*13 ^ y*53) & 0xff),
+				B: uint8((x*29 + y*41) & 0xff),
+				A: 0xff,
+			})
+		}
+	}
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := enc.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	bigPNG := buf.Bytes()
+	if len(bigPNG) <= maxCallReply {
+		t.Fatalf("test PNG is only %d bytes, need > %d", len(bigPNG), maxCallReply)
+	}
+
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=large.png", bytes.NewReader(bigPNG))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, raw := do(t, req)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload = %d %s", resp.StatusCode, raw)
+	}
+	var att event.Attachment
+	if err := json.Unmarshal([]byte(raw), &att); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.BindAttachments([]string{att.ID}, "s1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// s1 turn token reads attachment via call_api: must receive intact base64 image block.
+	v := callAPI(t, e, "abr_s1", http.MethodGet, "/api/v0/attachments/"+att.ID, "")
+	if dig(v, "result", "isError") == true {
+		t.Fatalf("call_api returned error: %v", v)
+	}
+	blocks, _ := dig(v, "result", "content").([]any)
+	if len(blocks) != 1 {
+		t.Fatalf("content len = %d, want 1 (%v)", len(blocks), v)
+	}
+	blk, _ := blocks[0].(map[string]any)
+	if blk["type"] != "image" || blk["mimeType"] != "image/png" {
+		t.Fatalf("unexpected image content block: type=%v mimeType=%v", blk["type"], blk["mimeType"])
+	}
+	if _, hasText := blk["text"]; hasText {
+		t.Fatalf("image block should not include text field: %v", blk)
+	}
+	b64, _ := blk["data"].(string)
+	got, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		t.Fatalf("decode base64 image data: %v", err)
+	}
+	if !bytes.Equal(got, bigPNG) {
+		t.Fatalf("decoded image bytes differ: got %d want %d", len(got), len(bigPNG))
+	}
+
+	// Passing from > 0 on an image response is rejected rather than slicing binary bytes.
+	_, vFrom := rpc(t, e, "abr_s1", `{"jsonrpc":"2.0","id":22,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"GET","path":"/api/v0/attachments/`+att.ID+`","from":10}}}`)
+	if dig(vFrom, "result", "isError") != true {
+		t.Fatalf("call_api with from>0 on image should error: %v", vFrom)
+	}
+
+	// Unrelated s2 turn token still gets 404 through call_api.
+	v2 := callAPI(t, e, "abr_s2", http.MethodGet, "/api/v0/attachments/"+att.ID, "")
+	if status := callStatus(t, v2); status != http.StatusNotFound {
+		t.Fatalf("s2 call_api GET attachment status = %d, want 404 (%v)", status, v2)
 	}
 }
 
