@@ -153,7 +153,7 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	session := assignedSession(j)
-	rl := gateway.Relayed{Session: session, Turn: j.Turn, Path: "/" + rest}
+	rl := gateway.Relayed{Session: session, Turn: j.Turn, Path: "/" + rest, Replayed: gateway.ReplayedOf(r.Header)}
 	g := gatewayFor(up.Gateways, r.Method, rl.Path)
 	// Read once the call holds its turn open: the record and a renewal can
 	// take a while. A call that goes with no credential reads none.
