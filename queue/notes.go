@@ -459,7 +459,7 @@ var ErrClaimed = errors.New("queue: the message's note is being given to the wor
 func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) ([]int64, error) {
 	var out []int64
 	err := q.tx(func(tx *sql.Tx) error {
-		_, j, err := current(tx, q.now(), runnerID, attemptID, number)
+		_, j, err := current(tx, q.txNow(), runnerID, attemptID, number)
 		if err != nil {
 			return err
 		}

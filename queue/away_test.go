@@ -53,8 +53,8 @@ func beating(t *testing.T, q *Queue, c *clock, r Runner, a Attempt, d time.Durat
 	}
 }
 
-// running is a turn job taken and started by r.
-func running(t *testing.T, q *Queue, r Runner, key string) (Job, Attempt) {
+// startedBy is a turn job taken and started by r.
+func startedBy(t *testing.T, q *Queue, r Runner, key string) (Job, Attempt) {
 	t.Helper()
 	j := job(t, q, key)
 	got, a := take(t, q, r)
@@ -86,7 +86,7 @@ func TestControlAwayInsideTheLease(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r := runner(t, q, 1)
-	j, a := running(t, q, r, "")
+	j, a := startedBy(t, q, r, "")
 	beating(t, q, c, r, a, 4*time.Second)
 	frozen(c, 10*time.Second)
 	wantSweep(t, q, 0, "10 s away")
@@ -144,11 +144,14 @@ func TestControlAwayPastTheLeaseFirstCall(t *testing.T) {
 			}
 		}},
 		{"notes and checkpoint asks, three hours", 3 * time.Hour, func(t *testing.T, q *Queue, r, other Runner, a Attempt) {
-			if _, err := q.AttemptNotes(r.ID, a.ID, 1); err != nil {
+			if _, err := q.AttemptNotes(r.ID, a.ID, 1, true); err != nil {
 				t.Fatalf("the first notes: %v", err)
 			}
 			if _, err := q.AttemptCheckpoints(r.ID, a.ID, 1); err != nil {
 				t.Fatalf("the first checkpoint asks: %v", err)
+			}
+			if _, err := q.ClaimNotes(r.ID, a.ID, 1, nil); err != nil {
+				t.Fatalf("the first claim of notes: %v", err)
 			}
 			if _, _, err := q.CurrentAttempt(r.ID, a.ID, 1); err != nil {
 				t.Fatalf("the first current attempt: %v", err)
@@ -162,7 +165,7 @@ func TestControlAwayPastTheLeaseFirstCall(t *testing.T) {
 			q, c := open(t)
 			watch(t, q)
 			r, other := runner(t, q, 1), runner(t, q, 1)
-			j, a := running(t, q, r, "")
+			j, a := startedBy(t, q, r, "")
 			beating(t, q, c, r, a, 4*time.Second)
 			// The last beat is the runner's; control's last tick came two seconds after it.
 			c.add(2 * time.Second)
@@ -190,7 +193,7 @@ func TestControlAwayTwice(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r := runner(t, q, 1)
-	j, a := running(t, q, r, "")
+	j, a := startedBy(t, q, r, "")
 	for i := 0; i < 2; i++ {
 		beating(t, q, c, r, a, 6*time.Second)
 		frozen(c, 3*time.Hour)
@@ -207,8 +210,8 @@ func TestControlAwayRenewsEveryRunningTurn(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r1, r2 := runner(t, q, 1), runner(t, q, 1)
-	a, aa := running(t, q, r1, "a")
-	b, ba := running(t, q, r2, "b")
+	a, aa := startedBy(t, q, r1, "a")
+	b, ba := startedBy(t, q, r2, "b")
 	frozen(c, 40*time.Second)
 	if _, _, err := q.Heartbeat(r1.ID, aa.ID, 1, lease); err != nil {
 		t.Fatalf("the first runner's heartbeat: %v", err)
@@ -237,7 +240,7 @@ func TestControlAwayDoesNotKeepADeadRunner(t *testing.T) {
 			q, c := open(t)
 			watch(t, q)
 			r := runner(t, q, 1)
-			j, a := running(t, q, r, "")
+			j, a := startedBy(t, q, r, "")
 			beating(t, q, c, r, a, 6*time.Second)
 			ticking(t, q, c, tc.silent)
 			frozen(c, tc.away)
@@ -261,7 +264,7 @@ func TestControlStallingDoesNotKeepADeadRunner(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r := runner(t, q, 1)
-	j, _ := running(t, q, r, "")
+	j, _ := startedBy(t, q, r, "")
 	cycles := 0
 	for ; cycles < 3*int(lease/time.Second); cycles++ {
 		ticking(t, q, c, time.Second)
@@ -284,7 +287,7 @@ func TestControlAwayInsideATransaction(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r := runner(t, q, 1)
-	j, a := running(t, q, r, "")
+	j, a := startedBy(t, q, r, "")
 	beating(t, q, c, r, a, 4*time.Second)
 	if err := q.tx(func(*sql.Tx) error { c.add(40 * time.Second); return nil }); err != nil {
 		t.Fatal(err)
@@ -304,7 +307,7 @@ func TestControlTickingDoesNotKeepADeadRunner(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r := runner(t, q, 1)
-	j, _ := running(t, q, r, "")
+	j, _ := startedBy(t, q, r, "")
 	ticking(t, q, c, lease-time.Second)
 	wantRunning(t, q, j.ID, "inside the lease")
 	ticking(t, q, c, 2*time.Second)
@@ -319,11 +322,11 @@ func TestControlAwayAfterAFinish(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r := runner(t, q, 2)
-	done, da := running(t, q, r, "done")
+	done, da := startedBy(t, q, r, "done")
 	if _, err := q.End(r.ID, da.ID, 1, Finish{Status: Finished}); err != nil {
 		t.Fatal(err)
 	}
-	j, a := running(t, q, r, "accepted")
+	j, a := startedBy(t, q, r, "accepted")
 	fin := Finish{Status: Finished, Result: json.RawMessage(`{"checkpoint":"cp_A"}`)}
 	if _, _, err := q.Accept(r.ID, a.ID, 1, fin); err != nil {
 		t.Fatal(err)
@@ -387,7 +390,7 @@ func TestControlAwayAfterTheClockStepsBack(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r := runner(t, q, 1)
-	j, a := running(t, q, r, "")
+	j, a := startedBy(t, q, r, "")
 	beating(t, q, c, r, a, 4*time.Second)
 	c.add(-time.Hour)
 	wantSweep(t, q, 0, "after the step back")
@@ -406,7 +409,7 @@ func TestControlAwayAfterTheClockStepsBack(t *testing.T) {
 func TestLeaseRunsOutWithoutWatching(t *testing.T) {
 	q, c := open(t)
 	r := runner(t, q, 1)
-	j, _ := running(t, q, r, "")
+	j, _ := startedBy(t, q, r, "")
 	frozen(c, 40*time.Second)
 	wantSweep(t, q, 1, "a queue not watching")
 	if got := state(t, q, j.ID); got.State != Failed || got.Reason != ReasonRunnerLost {
@@ -437,7 +440,7 @@ func TestControlAwayAfterTheClockStepsBackAndForward(t *testing.T) {
 	q, c := open(t)
 	watch(t, q)
 	r := runner(t, q, 1)
-	j, a := running(t, q, r, "")
+	j, a := startedBy(t, q, r, "")
 	beating(t, q, c, r, a, 2*time.Second)
 	c.add(-time.Hour)
 	ticking(t, q, c, 10*time.Second)
@@ -512,11 +515,15 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 			return err
 		}},
 		{"notes", func(q *Queue, r Runner, a Attempt) error {
-			_, err := q.AttemptNotes(r.ID, a.ID, 1)
+			_, err := q.AttemptNotes(r.ID, a.ID, 1, true)
 			return err
 		}},
 		{"checkpoint asks", func(q *Queue, r Runner, a Attempt) error {
 			_, err := q.AttemptCheckpoints(r.ID, a.ID, 1)
+			return err
+		}},
+		{"claim of notes", func(q *Queue, r Runner, a Attempt) error {
+			_, err := q.ClaimNotes(r.ID, a.ID, 1, nil)
 			return err
 		}},
 		{"current attempt", func(q *Queue, r Runner, a Attempt) error {
@@ -531,7 +538,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 			j := &jumping{c: c}
-			q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now)
+			q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -539,7 +546,7 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 			withRecord(t, q)
 			watch(t, q)
 			r := runner(t, q, 1)
-			job, a := running(t, q, r, "")
+			job, a := startedBy(t, q, r, "")
 			beating(t, q, c, r, a, 4*time.Second)
 			j.arm(1)
 			if err := tc.call(q, r, a); err != nil {
@@ -559,14 +566,14 @@ func TestControlAwayInsideOneTransactionJudgesOneInstant(t *testing.T) {
 func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
 	withRecord(t, q)
 	r := runner(t, q, 1)
-	job, a := running(t, q, r, "")
+	job, a := startedBy(t, q, r, "")
 	j.arm(1)
 	_, _, err = q.Heartbeat(r.ID, a.ID, 1, lease)
 	j.mu.Lock()
@@ -589,7 +596,7 @@ func TestLeaseJudgedByTheClockWithoutWatching(t *testing.T) {
 func TestControlStallAfterACallBeganIsAGapForTheNext(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
 	j := &jumping{c: c}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), j.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -597,7 +604,7 @@ func TestControlStallAfterACallBeganIsAGapForTheNext(t *testing.T) {
 	withRecord(t, q)
 	watch(t, q)
 	r := runner(t, q, 1)
-	job, a := running(t, q, r, "")
+	job, a := startedBy(t, q, r, "")
 	beating(t, q, c, r, a, 4*time.Second)
 	j.arm(1)
 	if _, _, err := q.Heartbeat(r.ID, a.ID, 1, lease); err != nil {
