@@ -442,6 +442,12 @@ func fakeAgent() {
 				json.Unmarshal([]byte(j), &first)
 			}
 		}
+		// ABTEST_FAKE_FOLLOWUP_WAIT, when set, holds the follow-up until that
+		// file is there: the test has read the turn's model call off control's
+		// record by then.
+		if w := os.Getenv("ABTEST_FAKE_FOLLOWUP_WAIT"); w != "" {
+			testwait.ForFile(w)
+		}
 		fakePost("/api/v0/turns", `{"session":"`+first.Session+`","agent":"claude","prompt":"again"}`, p+".followup")
 	}
 	// With ABTEST_FAKE_WRITE_FIRST, files the turn writes in its folder
