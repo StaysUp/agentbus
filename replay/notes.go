@@ -50,6 +50,8 @@ import (
 type Notes interface {
 	TakeNotes(session, turn string) []event.Added
 	ReturnNotes(session, turn string, notes []event.Added)
+	// GaveNotes says a call that carried these notes was accepted (a 2xx).
+	GaveNotes(session, turn string, notes []event.Added)
 }
 
 // SetNotes sets where the turns' notes come from. Call it before serving.
@@ -206,6 +208,7 @@ func (r *Replayer) replied(session, turn string, nc noteCall) func(int) []event.
 		}
 		r.placed[k] = append(r.placed[k], given...)
 		r.mu.Unlock()
+		r.notes.GaveNotes(session, turn, given)
 		return []event.Event{{Kind: event.ContextAdded, Added: given}}
 	}
 }

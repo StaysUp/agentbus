@@ -90,7 +90,7 @@ func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok 
 	}
 	switch {
 	case end.Stopped:
-		res.State, f.Status = queue.TurnStopped, queue.Cancelled
+		res.State, f.Status = "stopped", queue.Cancelled // the result's word, as runners of every version send it
 	case end.Interrupted:
 		f.Status, f.Reason = queue.Failed, ReasonRunnerStopped
 	case end.TimedOut:

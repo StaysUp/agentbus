@@ -28,7 +28,7 @@ func planEnv(t *testing.T, st *store.Store, subs *credentials.Subscriptions, ext
 	t.Helper()
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	cfg := Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port, Subscriptions: subs}
+	cfg := Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port, Subscriptions: subs}
 	if extra != nil {
 		extra(&cfg)
 	}
@@ -261,7 +261,7 @@ func TestTurnTokenReadsPlanUsageOnly(t *testing.T) {
 	grants := map[string]run.Grant{"abr_turn": {Session: "s1", Turn: "t1", Root: "s1"}}
 	e := planEnv(t, st, subs, func(c *Config) {
 		c.Settings = db
-		c.RunnerTokens = func(tok string) (run.Grant, bool) { g, ok := grants[tok]; return g, ok }
+		c.RunnerTokens = fakeTurns(st, grants)
 	})
 
 	account := strings.Repeat("cd", 32)

@@ -6,7 +6,7 @@
 // without this a real-srt test outside package wall never saw a bundle
 // (found 2026-11-30: run's TestCopyWallRealSrt said srt was not installed).
 //
-// It imports nothing of the module.
+// It imports nothing of the module but racetest, which imports nothing.
 package walltest
 
 import (
@@ -17,6 +17,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/racetest"
 )
 
 // BundleEnv names the folder of tools bundles tools/pack-tools.sh built for
@@ -65,7 +67,8 @@ func Beside(t *testing.T) bool {
 	}
 	cmd := exec.Command(bin, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v", "-test.count=1")
 	cmd.Dir, _ = os.Getwd()
-	cmd.Env = append(withoutTools(os.Environ()), childEnv+"="+beside)
+	// The child skips the race exit pause (racetest).
+	cmd.Env = racetest.Env(append(withoutTools(os.Environ()), childEnv+"="+beside))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("beside the bundle: %v\n%s", err, out)

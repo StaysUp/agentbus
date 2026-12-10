@@ -97,7 +97,7 @@ func TestXProcWorkspaceFromACopy(t *testing.T) {
 			if st.Turn.State == "failed" {
 				t.Fatalf("turn failed: %s", raw)
 			}
-			return st.Turn.State == "finished"
+			return st.Turn.State == "completed"
 		})
 		return turn.Turn
 	}

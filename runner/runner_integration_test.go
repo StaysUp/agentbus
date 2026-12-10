@@ -24,6 +24,7 @@ import (
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/connector"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/racetest"
 	"github.com/staysup/agentbus/testwait"
 
 	"github.com/staysup/agentbus/folders"
@@ -51,6 +52,8 @@ import (
 // While the file $RUNNER_FAKE_LOG.hold exists, every turn holds first, as
 // hold does: for a turn whose prompt the test does not write, a review's.
 func TestMain(m *testing.M) {
+	// Every fake agent skips the race exit pause (racetest).
+	racetest.Setenv()
 	if os.Getenv("RUNNER_FAKE_AGENT") == "1" {
 		fakeAgent()
 	}
@@ -171,7 +174,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 		t.Fatal(err)
 	}
 	w := &world{jobsDB: filepath.Join(dir, "jobs.db")}
-	q, err := queue.Open(w.jobsDB, func() time.Time { return time.Now().Add(time.Duration(w.skew.Load())) })
+	q, err := queue.Open(w.jobsDB, func() time.Time { return time.Now().Add(time.Duration(w.skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +200,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	//
 	// Control reads the same settings as the runner, as in agentbus up: a
 	// turn runs under the rules control pins on its attempt.
-	cfg := jobs.Config{Queue: q, Token: mainTok, EnrollToken: enrollTok,
+	cfg := jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(mainTok), EnrollToken: enrollTok,
 		Lease: jobs.Lease, Heartbeat: 50 * time.Millisecond, MaxWait: 200 * time.Millisecond, Blobs: bs,
 		Settings: set}
 	if withRecord {
@@ -376,7 +379,7 @@ func TestJobsRunAsTurns(t *testing.T) {
 		waitFor(t, "job "+id, func() bool { return w.job(t, id).Ended != nil })
 		j := w.job(t, id)
 		res := result(t, j)
-		if j.State != queue.Finished || res.State != "finished" || res.ExitCode == nil || *res.ExitCode != 0 ||
+		if j.State != queue.Finished || res.State != store.TurnCompleted || res.ExitCode == nil || *res.ExitCode != 0 ||
 			len(j.Attempts) != 1 || res.Session != j.Session || j.Session == "" {
 			t.Fatalf("job %s: %+v %s", id, j, j.Result)
 		}
@@ -385,7 +388,7 @@ func TestJobsRunAsTurns(t *testing.T) {
 			t.Fatalf("turn id %q, attempt %q: want the job's own turn id", turn, j.Attempts[0].ID)
 		}
 		list, err := w.st.Turns(store.TurnQuery{Session: j.Session, Turn: turn, Limit: 1})
-		if err != nil || len(list.Turns) != 1 || list.Turns[0].State != "finished" {
+		if err != nil || len(list.Turns) != 1 || list.Turns[0].State != store.TurnCompleted {
 			t.Fatalf("the record has no finished turn %s in session %s: %+v", turn, j.Session, list)
 		}
 		evs, _ := w.q.Events(queue.DefaultTeam, j.Attempts[0].ID)
@@ -681,7 +684,7 @@ func TestStaleAttemptStopsTheTurn(t *testing.T) {
 	w.skew.Store(int64(time.Minute)) // the queue's clock passes the lease
 	waitFor(t, "the turn stopped", func() bool {
 		list, _ := w.st.Turns(store.TurnQuery{Turn: turn, Limit: 1})
-		return len(list.Turns) == 1 && list.Turns[0].State != "running"
+		return len(list.Turns) == 1 && list.Turns[0].State != store.TurnWorking
 	})
 	got := w.job(t, j.ID)
 	if got.State != queue.Failed || got.Reason != queue.ReasonRunnerLost {
@@ -781,12 +784,12 @@ func TestEnrollRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	enroll := func(controlVersion, runnerVersion, name, wt string) error {
-		s, err := jobs.New(jobs.Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Version: controlVersion})
+		s, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(mainTok), EnrollToken: enrollTok, Version: controlVersion})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -828,7 +831,7 @@ func TestSavedIdentityRefusesOlderControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -844,7 +847,7 @@ func TestSavedIdentityRefusesOlderControl(t *testing.T) {
 	}
 	// Control before 0.6 (sends no version): the heartbeat succeeds, then the
 	// runner refuses.
-	s, err := jobs.New(jobs.Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Version: ""})
+	s, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(mainTok), EnrollToken: enrollTok, Version: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1198,7 +1201,7 @@ func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), time.Now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1216,7 +1219,7 @@ func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	if err := SaveIdentity(stateFile, rn, tok, int64(50), int64(2000)); err != nil {
 		t.Fatal(err)
 	}
-	s, err := jobs.New(jobs.Config{Queue: q, Token: mainTok, EnrollToken: enrollTok})
+	s, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(mainTok), EnrollToken: enrollTok})
 	if err != nil {
 		t.Fatal(err)
 	}

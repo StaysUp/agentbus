@@ -229,7 +229,7 @@ func TestXProcUnreachedTurnFinishesOnceBackAndItsAskerHearsOnce(t *testing.T) {
 	var done string
 	waitFor(t, "a turn of the work finished once the vendor is back", func() bool {
 		for _, tt := range x.retries(work) {
-			if tt.State == "finished" {
+			if tt.State == "completed" {
 				done = tt.ID
 				return true
 			}
@@ -267,7 +267,7 @@ func TestXProcDeliveredResultFailingOnDialIsDeliveredAgain(t *testing.T) {
 	v.back()
 	waitFor(t, "the asker's session continued once the vendor is back", func() bool {
 		for _, tt := range x.retries(asker) {
-			if tt.State == "finished" {
+			if tt.State == "completed" {
 				return true
 			}
 		}

@@ -14,7 +14,7 @@ package api
 // (inAuthority), its own session as the target when it names none; it may
 // remove an on its own turn made or one that delivers to a session it may
 // read, and it lists those same ons (agentOn). Registering an on is free;
-// each turn it delivers counts as work its maker asked for (queue/asked.go). The main token may register an on
+// each turn it delivers counts as work its maker asked for (queue/asked.go). An API key may register an on
 // over any session, naming the session to deliver to, and list and remove any.
 
 import (
@@ -34,7 +34,7 @@ type OnRequest struct {
 	Event   string    `json:"event" doc:"The event to react to. turn.completed: a turn ended, however it ended. Required."`
 	Filter  *OnFilter `json:"filter" doc:"Which events it reacts to. Required: filter.session."`
 	Report  string    `json:"report,omitempty" doc:"When it delivers. done (the default): once the watched session's work is done, the reply of its latest turn, held until that session has nothing of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as the turn ends."`
-	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. The main token must set it. A turn token may name any session it may read, and its own is used when it leaves this out. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
+	Session string    `json:"session,omitempty" doc:"The session each reply is delivered to as its next turn. An API key must set it. A turn token may name any session it may read, and its own is used when it leaves this out. It may not be the watched session, nor one whose replies already reach the watched session through other ons (409): that would deliver in a circle."`
 	// IdempotencyKey is the same mechanism POST /api/v0/turns takes: a key
 	// already used returns the on it made, so a retry does not add a second.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"An optional idempotency key, as POST /api/v0/turns takes: the same key with the same fields returns the same on; with other fields it is 409."`
@@ -55,7 +55,7 @@ type OnView struct {
 	Session string `json:"session" doc:"The session its action delivers to."`
 	Report  string `json:"report,omitempty" doc:"For an on over a session, when it delivers: done (once the watched session's work is done, its latest turn's reply) or every (each turn's reply)."`
 	// By is who registered it, as the queue's Maker names it.
-	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on the main token registered."`
+	By *OnMaker `json:"by,omitempty" doc:"The turn whose token registered the on, and that turn's session. Absent for an on an API key registered."`
 }
 
 // OnMaker is the turn that registered an on.
@@ -162,7 +162,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The delivered turns are held to the caps of the turn that made the on,
-	// its cost cap among them; the main token's are held to none.
+	// its cost cap among them; an API key's are held to none.
 	var budget *queue.Limits
 	if held {
 		lim := queueLimits(c.rules)
@@ -191,7 +191,7 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 // hears a session's turns end (his call, 2026-11-30). It is a process's
 // parent, set at fork: whatever later starts a turn there (an ask, a follow-up
 // POST /api/v0/turns, a result AgentBus delivers into it), the opener hears
-// each end, once, and nothing else registers it. A session the main token
+// each end, once, and nothing else registers it. A session an API key
 // opens reports nowhere new: the person watches it. The on is the opening
 // turn's, as POST /api/v0/ons would make it: its maker is that turn, its
 // delivered turns are held to that turn's caps, and that turn may remove it.
@@ -230,7 +230,7 @@ func (a *API) reportToOpener(session, report string, c *caller, opener *event.Or
 }
 
 // GET /api/v0/ons: the ons still waiting to react, oldest first, the ones the
-// caller may remove: every one for the main token; for a turn token, agentOn's,
+// caller may remove: every one for an API key; for a turn token, agentOn's,
 // the rule of DELETE /api/v0/ons/{id}. Control's own ons over the record (the
 // put-away) are not listed: no caller registers or removes them.
 func (a *API) listOns(w http.ResponseWriter, r *http.Request) {

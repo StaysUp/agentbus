@@ -73,7 +73,7 @@ func TestXProcCloseRebuildPreservesBase(t *testing.T) {
 					if state.Turn.State == "failed" {
 						t.Fatalf("turn failed: %s", raw)
 					}
-					return state.Turn.State == "finished"
+					return state.Turn.State == "completed"
 				})
 				return turn
 			}
