@@ -542,6 +542,16 @@ var optionSetPrograms = map[string]bool{"rm": true, "git": true}
 // Otherwise the entry's non-option words still come in order, and each of its
 // options must be among the command's options (aliases included).
 func optsCould(prog string, want []string, ws []word) bool {
+	return optsCouldMode(prog, want, ws, true)
+}
+
+// optsCouldExact is optsCould for Allow: unknown words never match, so an
+// allow entry cannot pass on a command that was not read exactly.
+func optsCouldExact(prog string, want []string, ws []word) bool {
+	return optsCouldMode(prog, want, ws, false)
+}
+
+func optsCouldMode(prog string, want []string, ws []word, allowUnknown bool) bool {
 	if !optionSetPrograms[prog] {
 		return seqCould(want, ws)
 	}
@@ -566,8 +576,8 @@ func optsCould(prog string, want []string, ws []word) bool {
 	}
 	// A word known only at run time could still be one of the entry's
 	// options; fall back to the sequence check so rm $FLAGS is refused
-	// under Forbid rm -rf, while rm -r ~ (a home path) is not.
-	if maybeMore {
+	// under Forbid rm -rf. Allow never takes this path.
+	if allowUnknown && maybeMore {
 		return seqCould(want, ws)
 	}
 	return false
@@ -657,13 +667,14 @@ func splitShortOpts(o string) []string {
 	if !strings.HasPrefix(o, "-") || len(o) < 3 {
 		return []string{o}
 	}
-	// Attached value: -ofile, -sKILL. Only pure flag clusters (-rf, -fr) split.
+	// Attached value: -ofile, -sKILL. Pure flag clusters split, including
+	// git's numeric short options (-4f is -4 and -f).
 	for i := 1; i < len(o); i++ {
 		c := o[i]
-		if c < 'a' || c > 'z' {
-			if c < 'A' || c > 'Z' {
-				return []string{o}
-			}
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		default:
+			return []string{o}
 		}
 	}
 	out := make([]string, 0, len(o)-1)
@@ -695,6 +706,45 @@ func optionKey(prog string, sub []string, opt string) string {
 		}
 	}
 	return opt
+}
+
+// allowMatch says whether an allow entry matches the command. Exact spellings
+// match as before; for rm and git entries that name options, the same option
+// set as Forbid/Ask matches too, so an "always" that moves Ask rm -rf to Allow
+// also allows rm -fr (#351). Unknown words never allow.
+func allowMatch(rule []string, c command) bool {
+	if exactMatch(rule, c) {
+		return true
+	}
+	if len(rule) == 0 || len(c.words) == 0 || !commandRule(rule) || c.opaque {
+		return false
+	}
+	if c.words[0].kind != exactWord {
+		return false
+	}
+	b, ok := c.words[0].base()
+	if !ok || b != path.Base(rule[0]) {
+		return false
+	}
+	prog := path.Base(rule[0])
+	if !optionSetPrograms[prog] {
+		return false
+	}
+	want := ruleRest(rule)
+	_, wantOpts := splitRuleOpts(want)
+	if len(wantOpts) == 0 {
+		return false
+	}
+	rest := c.words[1:]
+	if prog == "git" {
+		var known bool
+		if rest, known = readGitOptions(rest, nil); !known {
+			return false
+		}
+	}
+	// Operands may be a home path (~); optsCouldExact still requires the
+	// options themselves to be read exactly before it allows.
+	return optsCouldExact(prog, want, rest)
 }
 
 // seqCould says whether the words could start with want. A glob may stand

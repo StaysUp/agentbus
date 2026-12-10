@@ -80,8 +80,9 @@ func DecideCommand(r Rules, line string) (Decision, string) { return classify(r,
 // A probe, what an unknown program may run, is decided by forbid and named
 // ask entries only. A forbid or ask entry the command could be refuses or holds it. A
 // command whose name is not read exactly is never allowed: it takes the
-// unlisted default, and at least a hold. Only an allow entry the command
-// matches exactly allows it. A command on no list takes the unlisted default,
+// unlisted default, and at least a hold. An allow entry that matches exactly
+// allows it; for rm and git entries that name options, the same option
+// spellings as Forbid/Ask also allow (#351). A command on no list takes the unlisted default,
 // unless soft — a wrapper (env, sudo, sh -c) whose inner command is decided
 // on its own and governs — in which case it is let through so an allowed
 // inner keeps its decision (env FOO=1 git fetch runs when git fetch is
@@ -103,7 +104,7 @@ func decideCommand(r Rules, c command, soft bool) (Decision, string) {
 	// tool:* (DecideTool): an "always" under ask * adds the command, and it
 	// must run next time.
 	if c.nameExact() {
-		if _, ok := firstMatch(named(r.Allow), c, exactMatch); ok {
+		if _, ok := firstMatch(named(r.Allow), c, allowMatch); ok {
 			return Allow, ""
 		}
 	}
@@ -113,7 +114,7 @@ func decideCommand(r Rules, c command, soft bool) (Decision, string) {
 	if !c.nameExact() {
 		return max(Ask, r.Unlisted), ""
 	}
-	if _, ok := firstMatch(r.Allow, c, exactMatch); ok {
+	if _, ok := firstMatch(r.Allow, c, allowMatch); ok {
 		return Allow, ""
 	}
 	if soft {
