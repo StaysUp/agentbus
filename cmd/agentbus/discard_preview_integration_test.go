@@ -22,46 +22,46 @@ func TestDiscardPreviewLeavesNewerWork(t *testing.T) {
 	workspace := c.ws[first.Session]
 	path := "/api/v0/workspaces/" + workspace
 
-	preview := func(query string) (api.WorkspaceChangesPage, bool) {
+	preview := func(query string) api.WorkspaceChangesPage {
 		t.Helper()
-		var p struct {
-			api.WorkspaceChangesPage
-			DiscardPreview bool `json:"discard_preview"`
-		}
-		if code, out := c.call("GET", path+"/changes"+query, nil, &p); code != http.StatusOK || p.Event == "" {
+		var page api.WorkspaceChangesPage
+		if code, out := c.call("GET", path+"/changes"+query, nil, &page); code != http.StatusOK || page.Event == "" {
 			t.Fatalf("preview: %d %s", code, out)
 		}
-		return p.WorkspaceChangesPage, p.DiscardPreview
+		return page
 	}
 	discard := func(event string) (int, []byte) {
 		code, out := c.call("POST", path+"/discard-preview", map[string]string{"preview_event": event}, nil)
 		return code, []byte(out)
 	}
-	before, supported := preview("")
+	before := preview("")
+	if !before.DiscardPreview || before.DiscardPreviewEvent != before.Event {
+		t.Fatalf("current preview has no confirmation event: %+v", before)
+	}
 	second := c.turn(map[string]any{"session": first.Session, "agent": "claude", "prompt": "p2"})
 	third := c.turn(map[string]any{"session": first.Session, "agent": "claude", "prompt": "p3"})
-	if pinned, _ := preview("?event=" + before.Event); !pinned.Stale {
-		t.Fatalf("old preview was not marked stale: %+v", pinned)
+	if pinned := preview("?event=" + before.Event); !pinned.Stale || !pinned.DiscardPreview || pinned.DiscardPreviewEvent != "" {
+		t.Fatalf("older preview should remain readable without a confirmation event: %+v", pinned)
 	}
-	if code, out := discard(before.Event); code != http.StatusPreconditionFailed || !strings.Contains(string(out), "Refresh Changes") {
+	if code, out := discard(before.DiscardPreviewEvent); code != http.StatusPreconditionFailed || !strings.Contains(string(out), "Refresh Changes") {
 		t.Fatalf("discard using the old preview: %d %s, want 412 and refresh guidance", code, out)
 	}
-	after, stillSupported := preview("?fresh=true")
+	after := preview("?fresh=true")
 	wantTurns := []string{first.Turn, second.Turn, third.Turn}
-	if !supported || !stillSupported || after.Count != before.Count || !reflect.DeepEqual(after.Turns, wantTurns) {
+	if !after.DiscardPreview || after.DiscardPreviewEvent != after.Event || after.Count != before.Count || !reflect.DeepEqual(after.Turns, wantTurns) {
 		t.Fatalf("fresh preview must carry the guard and every intact turn and the same file count: %+v", after)
 	}
 	if code, out := c.call("POST", path+"/discard-preview", nil, nil); code != http.StatusBadRequest {
 		t.Fatalf("discard without the preview body: %d %s, want 400", code, out)
 	}
-	code, out := discard(after.Event)
+	code, out := discard(after.DiscardPreviewEvent)
 	if code != http.StatusAccepted {
 		t.Fatalf("discard using the fresh preview: %d %s", code, out)
 	}
 	if e := awaitAction(t, c.get, workspace, code, out); e.Discarded == nil || !reflect.DeepEqual(e.Discarded.DroppedTurns, wantTurns) {
 		t.Fatalf("fresh confirmation did not drop precisely the previewed turns: %+v", e.Discarded)
 	}
-	if code, out := discard(after.Event); code != http.StatusPreconditionFailed {
+	if code, out := discard(after.DiscardPreviewEvent); code != http.StatusPreconditionFailed {
 		t.Fatalf("replayed preview: %d %s, want 412", code, out)
 	}
 	if got := fileText(t, filepath.Join(folder, "a.txt")); got != "one\n" {
@@ -69,8 +69,8 @@ func TestDiscardPreviewLeavesNewerWork(t *testing.T) {
 	}
 
 	fourth := c.turn(map[string]any{"session": first.Session, "agent": "claude", "prompt": "p1"})
-	current, _ := preview("?fresh=true")
-	code, out = discard(current.Event)
+	current := preview("?fresh=true")
+	code, out = discard(current.DiscardPreviewEvent)
 	if e := awaitAction(t, c.get, workspace, code, out); e.Discarded == nil || !reflect.DeepEqual(e.Discarded.DroppedTurns, []string{fourth.Turn}) {
 		t.Fatalf("a current preview after workspace reuse did not discard the fourth turn: %d %s", code, out)
 	}
