@@ -17,12 +17,19 @@ its own: it shows its latest turn's.
 
 When you need an answer before you can go on, ask it in your reply.
 
-## Your copy and the person's folder
+## Your folder and applying
 
-A turn usually works in its workspace's own **copy** of the person's folder. Its edits stay in the
-copy. They reach the **person's folder** only when the workspace is **applied**:
-`POST /api/v0/workspaces/{id}/apply`. That writes the workspace's unapplied changes; an optional
-`{"turn"}` in the body applies only up to that turn, and no body applies up to its latest change.
+Your context names your mode. A **Direct** turn works in the person's folder itself: its edits
+land there at once. A **Copy** or **Sandbox** turn works in its workspace's own **copy** of the
+person's folder. Its edits stay in the copy. They reach the **person's folder** only when the
+workspace is **applied**: `POST /api/v0/workspaces/{id}/apply`.
+
+Only a Direct turn may apply, and only a workspace its own session made, or any workspace when the
+person switched Agents may apply on (see "Your token" below). A Copy or Sandbox turn never applies:
+the person, or a Direct agent, applies its work. A call you may not make answers 403.
+
+Applying writes the workspace's unapplied changes; an optional `{"turn"}` in the body applies only
+up to that turn, and no body applies up to its latest change.
 
 Apply, discard, update and close answer at once: 202 with `state` `queued` and `event`, the id the
 record gives the outcome. Nothing waits for the work. To read the outcome, poll
@@ -47,7 +54,7 @@ part. Your shell has no AgentBus program and no address of this API: call the to
 ```
 call_api GET /api/v0/turns                      # this session's turns, newest first
 call_api GET /api/v0/turns/T                    # one turn: state, cost, prompt and reply
-call_api POST /api/v0/workspaces/W/apply        # put the workspace's changes in the person's folder
+call_api POST /api/v0/workspaces/W/apply        # Direct turns, as allowed: put W's changes in the person's folder
 call_api POST /api/v0/turns/T/stop              # stop a queued or running turn
 call_api GET /api/v0/turns/T/diff               # a turn's summary: counts, cost, apply state
 call_api GET /api/v0/turns/T/changes            # a page of the turn's changed files
@@ -58,7 +65,7 @@ ask_agent agent=<agent id> prompt=...           # ask another agent
 `T` is a turn id (`t_` and 16 hex digits). `S` is a session id. `W` is a workspace id (`ws_` and 16
 hex digits), from `GET /api/v0/workspaces`.
 
-Your token may do what the person may, narrowed by three things only:
+**Your token** may do what the person may, narrowed by three things only:
 
 1. **Your mode.** A Direct turn (the person's folder as it is) reaches every workspace on your
    machine. A Copy or Sandbox turn reaches your own workspace and the workspaces your session

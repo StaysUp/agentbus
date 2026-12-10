@@ -106,7 +106,7 @@ func TestMCPInitialize(t *testing.T) {
 	}
 	// [agent_api] apply is off by default, so apply_turn is not listed and
 	// the server's instructions do not offer it (0.5.1).
-	if got := dig(v, "result", "instructions"); got != settings.ToolServerInstructions(false) {
+	if got := dig(v, "result", "instructions"); got != settings.ToolServerInstructions() {
 		t.Errorf("instructions with apply off: %v", got)
 	}
 	if code, _ := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); code != 202 {

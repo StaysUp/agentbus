@@ -52,73 +52,21 @@ func TestIDScanner(t *testing.T) {
 // Every turn of a session gets the same instructions, naming that session,
 // through the agent's own instruction flag and never inside the prompt: own
 // replay and the vendor's prompt cache need the text the same on every turn.
-// The default is the text turns had before the file existed.
-// With the agentbus MCP tools, {tools} names them; reading, apply and stop go
-// through the call_api tool (0.6.12), so the text names call_api.
-func TestInstructionsWithTools(t *testing.T) {
-	got, err := (&Engine{}).instructions("abc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got = withTools(got, "abc", "ws_abc", true, true)
-	wantTools := strings.ReplaceAll(settings.ToolsText(true), "{workspace}", "ws_abc")
-	if !strings.Contains(got, wantTools) || strings.Contains(got, "{tools}") || strings.Contains(got, "{workspace}") ||
-		!strings.Contains(got, "own copy of the person's folder") {
-		t.Errorf("instructions with tools:\n%s", got)
-	}
-}
-
-// With [agent_api] apply off (the default from defaults version 2), the
-// instructions do not offer applying, which would answer 403: they say the
-// person applies. On, they name the apply call through call_api. A turn
-// without the tools cannot apply either way. The same holds for the tool
-// server's own instructions.
-func TestInstructionsFollowApply(t *testing.T) {
-	got, err := (&Engine{}).instructions("abc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	off, on := withTools(got, "abc", "ws_abc", true, false), withTools(got, "abc", "ws_abc", true, true)
-	if strings.Contains(off, "/apply") || !strings.Contains(off, "The person applies your changes to their folder; you cannot.") {
-		t.Errorf("apply off:\n%s", off)
-	}
-	if !strings.Contains(on, "POST /api/v0/workspaces/ws_abc/apply") || !strings.Contains(on, "call_api") || strings.Contains(on, "you cannot") || strings.Contains(on, "{workspace}") {
-		t.Errorf("apply on:\n%s", on)
-	}
-	for _, apply := range []bool{false, true} {
-		if no := withTools(got, "abc", "ws_abc", false, apply); strings.Contains(no, "/apply") || !strings.Contains(no, "you cannot") || !strings.Contains(no, "no AgentBus tools") {
-			t.Errorf("no tools, apply %v:\n%s", apply, no)
-		}
-	}
-	if off := settings.ToolServerInstructions(false); strings.Contains(off, "apply_turn") || strings.Contains(off, "apply turns") {
-		t.Errorf("tool server, apply off: %s", off)
-	}
-	if on := settings.ToolServerInstructions(true); !strings.Contains(on, "apply") {
-		t.Errorf("tool server, apply on: %s", on)
-	}
-}
-
+// The default names the session and the turn's mode, and points to the tools
+// and the guide for the rest.
 func TestInstructionsDefault(t *testing.T) {
 	e := &Engine{}
 	got, err := e.instructions("abc")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got = withTools(got, "abc", "ws_abc", true, true)
-	want := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(settings.DefaultInstructions, "{tools}", settings.ToolsText(true)), "{session}", "abc"), "{workspace}", "ws_abc"))
-	// What the baseline found agents miss: their copy is not the person's
-	// folder, how to apply, and how to ask for a review.
-	for _, line := range []string{"in session abc", "own copy of the person's folder", "POST /api/v0/workspaces/ws_abc/apply",
-		"ask_agent", "review_turn", "call_api GET /docs/llms.txt", "not your harness's own agents"} {
-		if !strings.Contains(got, line) {
-			t.Errorf("instructions lack %q", line)
-		}
-	}
+	got = withTurn(got, settings.ModeCopy, true)
+	want := "You work through AgentBus, in session abc. " + settings.ModeText(settings.ModeCopy) + "\n" + settings.ToolsText()
 	if got != want {
 		t.Fatalf("instructions\n got %q\nwant %q", got, want)
 	}
-	if strings.Contains(got, "$") {
-		t.Errorf("instructions name a variable:\n%s", got)
+	if strings.Contains(got, "$") || strings.Contains(got, "{") {
+		t.Errorf("instructions name a variable or a place left unfilled:\n%s", got)
 	}
 	for _, resume := range []string{"", "r-1"} {
 		a := turnArgs(hn("claude"), got, resume, "", Writes{}, settings.Policy{}, "hi")
@@ -132,13 +80,76 @@ func TestInstructionsDefault(t *testing.T) {
 	}
 }
 
+// A turn is told the mode of the workspace it runs in, and nothing untrue
+// for it: a Direct turn hears nothing of a copy, a Copy or Sandbox turn
+// nothing of edits landing at once. With the tools it is pointed to the
+// guide; without them it is told it cannot reach AgentBus. Whether the turn
+// may apply ([agent_api] apply) is no input of the text: the guide and
+// call_api say it, so the text is the same with it on or off, and never
+// offers applying or says the turn cannot.
+func TestInstructionsFollowMode(t *testing.T) {
+	base, err := (&Engine{}).instructions("abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		mode      string
+		say, deny []string
+	}{
+		{settings.ModeDirect, []string{"Your mode is Direct", "the person's folder itself", "land there at once"},
+			[]string{"copy", "Copy", "applied", "Sandbox", "rules decide"}},
+		{settings.ModeCopy, []string{"Your mode is Copy", "your own copy of the person's folder", "only when applied"},
+			[]string{"Direct", "at once", "folder itself", "Sandbox", "rules decide"}},
+		{settings.ModeSandbox, []string{"Your mode is Sandbox", "your own copy of the person's folder", "only when applied", "rules decide each command and tool"},
+			[]string{"Direct", "at once", "folder itself"}},
+	} {
+		for _, tools := range []bool{true, false} {
+			got := withTurn(base, tc.mode, tools)
+			for _, s := range tc.say {
+				if !strings.Contains(got, s) {
+					t.Errorf("%s, tools %v: lacks %q:\n%s", tc.mode, tools, s, got)
+				}
+			}
+			// Never untrue for the mode, and never a fact the guide or a
+			// tool owns: no route, no tool name, no apply rule.
+			for _, s := range append(tc.deny, "/apply", "you cannot", "may apply", "/api/v0/", "run_command", "ask_agent", "review_turn", "{mode}", "{tools}") {
+				if strings.Contains(got, s) {
+					t.Errorf("%s, tools %v: says %q:\n%s", tc.mode, tools, s, got)
+				}
+			}
+			if tools != strings.Contains(got, "call_api GET /docs/llms.txt") || tools == strings.Contains(got, "no AgentBus tools") {
+				t.Errorf("%s, tools %v: how it reaches AgentBus:\n%s", tc.mode, tools, got)
+			}
+			if n := strings.Count(got, "\n"); tools && n != 2 || !tools && n != 1 {
+				t.Errorf("%s, tools %v: %d lines:\n%s", tc.mode, tools, n+1, got)
+			}
+		}
+	}
+}
+
+// Two turns of one session get the same text, byte for byte, read from the
+// store each time: own replay and the vendor's prompt cache rely on it.
+func TestInstructionsSameAcrossTurns(t *testing.T) {
+	e := &Engine{cfg: Config{Settings: settings.NewFiles(t.TempDir())}}
+	turn := func() string {
+		got, err := e.instructions("s1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return joinText(agentText("Reviewer", "Reviews Go changes."), withTurn(got, settings.ModeSandbox, true))
+	}
+	if first, second := turn(), turn(); first != second || !strings.Contains(first, "in session s1") {
+		t.Errorf("turns differ:\n%q\n%q", first, second)
+	}
+}
+
 // instructions.md is the text: {session} filled in, trailing space cut; an
 // empty file gives none; a missing one the default; one that cannot be used
 // is an error that names no path.
 func TestInstructionsFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), settings.InstructionsFile)
 	e := &Engine{cfg: Config{Settings: settings.NewFiles(filepath.Dir(path))}}
-	if got, err := e.instructions("s1"); err != nil || !strings.Contains(got, "in session s1") || !strings.Contains(withTools(got, "s1", "ws_s1", true, true), "/api/v0/workspaces/ws_s1/apply") {
+	if got, err := e.instructions("s1"); err != nil || !strings.Contains(got, "in session s1") || !strings.Contains(withTurn(got, settings.ModeCopy, true), "Your mode is Copy") {
 		t.Fatalf("missing: %q %v", got, err)
 	}
 	for _, tc := range []struct{ file, want string }{
@@ -184,7 +195,7 @@ func TestInstructionsFile(t *testing.T) {
 // A turn is told its saved agent's name, and its description when it has
 // one; a turn with no saved agent is told nothing.
 func TestAgentText(t *testing.T) {
-	if got, want := agentText("Reviewer", "Reviews Go changes.\n"), "You are the AgentBus agent \"Reviewer\".\nWhat you are for: Reviews Go changes."; got != want {
+	if got, want := agentText("Reviewer", "Reviews Go changes.\n"), "You are the AgentBus agent \"Reviewer\". What you are for: Reviews Go changes."; got != want {
 		t.Errorf("with a description: %q, want %q", got, want)
 	}
 	for _, d := range []string{"", " \n"} {

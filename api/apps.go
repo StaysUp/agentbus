@@ -298,6 +298,10 @@ func (a *API) checkApp(def toolreg.Tool) string {
 		if rt.public || rt.self || rt.at == atControl || !run.TurnActions.Has(rt.action) {
 			return "step " + strconv.Quote(s.StepID) + ": operation " + s.OperationID + " cannot be called with a turn's own token"
 		}
+		// App steps capture a complete response and cannot consume a stream.
+		if streams(rt) {
+			return "step " + strconv.Quote(s.StepID) + ": streaming operation " + s.OperationID + " cannot run as an app step"
+		}
 		// The app runtime fills only {id} in a path. An operation with another
 		// path parameter ({call}, {n}) would 404 at run time, so it is refused
 		// at save rather than accepted and always broken (found in review

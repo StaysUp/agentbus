@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
@@ -75,6 +76,24 @@ func TestRunnerReportProtocol(t *testing.T) {
 	}
 }
 
+// A take in another protocol's shape is refused for its protocol, not for
+// its shape. A protocol 5 runner sent folders on its folder takes, a field
+// protocol 6 replaced with lane, and was told its body was wrong while its
+// turn takes were told the protocol (#164).
+func TestOlderRunnerTakeWithARemovedField(t *testing.T) {
+	srv, q := newServerQ(t)
+	e := enroll(t, srv, 1)
+	code, body := raw(t, srv.URL, e.Token, "/api/v0/runner/take", `{"wait_ms":0,"protocol":5,"folders":true}`)
+	if code != 400 || !strings.Contains(body, protocolWhy) {
+		t.Fatalf("take of protocol 5 with folders: %d %s", code, body)
+	}
+	// The removed field changes what the take records no more than what it answers.
+	rn, err := q.GetRunner(queue.DefaultTeam, e.Runner.ID)
+	if err != nil || rn.Protocol != 5 || rn.ProtocolAt.IsZero() {
+		t.Fatalf("the refusal is not on the row: %+v %v", rn, err)
+	}
+}
+
 // A runner of protocol 8 is refused at register and take with a plain
 // sentence; its heartbeat keeps it seen, and the refusal is kept on its row.
 // Its body is not read as protocol 9's: an 8 runner's report has harnesses.
@@ -115,5 +134,35 @@ func TestOlderRunnerRefused(t *testing.T) {
 	}
 	if rn, _ := q.GetRunner(queue.DefaultTeam, e.Runner.ID); rn.Protocol != 0 {
 		t.Fatalf("the refusal stayed: %+v", rn)
+	}
+}
+
+// A take that names no protocol: the field absent is not the value null,
+// which decodeRunner refuses, and not control's protocol either. It is
+// refused at 0, and the refusal kept on the row must read as one: a runner
+// control takes no work from cannot go on reading as a runner whose report
+// holds.
+func TestTakeNamingNoProtocolKeepsAReadableRefusal(t *testing.T) {
+	srv, q := newServerQ(t)
+	e := enroll(t, srv, 1)
+	beat, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, Generation: 1,
+		Capabilities: &queue.Capabilities{OS: "linux", CLIs: []harness.Report{{Name: "claude", Installed: true, Login: harness.LoginYes}}}})
+	if code, body := raw(t, srv.URL, e.Token, "/api/v0/runner/heartbeat", string(beat)); code != 200 {
+		t.Fatalf("its report: %d %s", code, body)
+	}
+	code, body := raw(t, srv.URL, e.Token, "/api/v0/runner/take", `{"wait_ms":0,"lane":"interactive"}`)
+	if code != 400 || !strings.Contains(body, protocolWhy) {
+		t.Fatalf("a take naming no protocol: %d %s", code, body)
+	}
+	rn, err := q.GetRunner(queue.DefaultTeam, e.Runner.ID)
+	if err != nil || rn.ProtocolAt.IsZero() {
+		t.Fatalf("the refusal is not on the row: %+v %v", rn, err)
+	}
+	now := time.Now()
+	reason, _ := rn.ReportState(now)
+	rd := rn.ReadCLI("claude", now)
+	if reason != queue.ReasonOlderAgentBus || rd.Login != harness.LoginUnknown {
+		t.Fatalf("after a take naming no protocol: report state %q and claude %v, want %q and %v",
+			reason, rd.Login, queue.ReasonOlderAgentBus, harness.LoginUnknown)
 	}
 }

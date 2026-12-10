@@ -264,8 +264,9 @@ func (s state) policyOf() (Policy, Version, error) {
 
 // instructionsOf is the text s holds, and its version.
 func (s state) instructionsOf() (string, Version, error) {
+	// A past default an older release stored reads as today's.
 	text := DefaultInstructions
-	if s.instructions != nil {
+	if s.instructions != nil && !IsDefaultInstructions(*s.instructions) {
 		text = *s.instructions
 	}
 	v := versionOf([]byte(text))
@@ -652,10 +653,11 @@ func putSetting(tx *sql.Tx, name string, v any, now time.Time) error {
 	return err
 }
 
-// putInstructions keeps text only when it differs from the default text.
+// putInstructions keeps text only when it is not the default text, today's
+// or a past one.
 func putInstructions(tx *sql.Tx, text string, now time.Time) error {
 	body := map[string]*string{}
-	if text != DefaultInstructions {
+	if !IsDefaultInstructions(text) {
 		body["text"] = &text
 	}
 	return putSetting(tx, SettingInstructions, body, now)

@@ -729,7 +729,7 @@ var routes = slices.Concat([]route{
 		tag:     "Tools",
 		summary: "Add a tool",
 		doc: "Add a custom tool in the stored format. A tool whose run kind is api names an AgentBus route by method and path; " +
-			"its call is made as that request, with the caller's own token. A name already served is refused; a built-in that was removed may be re-added as a custom tool, which then behaves as any custom tool does.",
+			"its call is made as that request, with the caller's own token. App steps cannot use streaming operations. A name already served is refused; a built-in that was removed may be re-added as a custom tool, which then behaves as any custom tool does.",
 		body:    toolreg.Tool{},
 		replies: []reply{ok(201, toolreg.Tool{}, "Added."), badRequest, fail(409, "A tool of that name already exists, or there are too many."), storeFailed},
 		serve:   plain((*API).createTool)},

@@ -957,14 +957,17 @@ type Runner struct {
 	ProbeEvery time.Duration `json:"-"`
 	// Since is when each CLI row's login value last changed, by row name.
 	Since map[string]time.Time `json:"-"`
-	// Protocol is the runner protocol of its last call refused for speaking
-	// another one, and ProtocolAt when control first saw that; 0 when its
-	// last call spoke control's.
+	// Protocol is the runner protocol its last refused call named, and 0 both
+	// when that call named none and when no call of its stands refused: on
+	// its own it does not say that one does.
 	Protocol int `json:"-"`
+	// ProtocolAt is when control first saw the refusal that still stands, and
+	// zero when none does. It alone says whether one is outstanding, and it
+	// is what ReportState reads.
+	ProtocolAt time.Time `json:"-"`
 	// CapacitySet: Capacity is a value set on the row, not the machine's
 	// default.
-	CapacitySet bool      `json:"-"`
-	ProtocolAt  time.Time `json:"-"`
+	CapacitySet bool `json:"-"`
 }
 
 // AttemptEvent is one runner event of an attempt.

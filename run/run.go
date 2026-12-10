@@ -1123,12 +1123,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 	}
 	toolsURL := strings.TrimSuffix(apiURL, "/") + ToolPath
-	// The turn is told it may apply its own workspace as its token may
-	// (settings.MayApply, the one rule, as api/authority.go asks it): a Direct
-	// turn with the Agents may apply switch on, never a Copy or Sandbox one. Its
-	// own workspace is its session's, not one its session made, so the switch
-	// decides (found 2026-12-08: the hint said yes where the API refused). A
-	// review's own changes stay in its copy; it never applies them automatically.
+	// The turn is told the mode of the workspace it runs in, from its wall,
+	// not its agent's saved mode: a Direct agent asked from a Copy session
+	// runs in the asker's copy. A session's workspace never changes, so
+	// neither does the text. Whether it may apply, the guide and call_api say.
 	mode := settings.ModeDirect
 	switch {
 	case t.sandbox:
@@ -1136,14 +1134,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	case t.copy:
 		mode = settings.ModeCopy
 	}
-	apply := settings.MayApply(mode, perm, false)
-	// The workspace to apply: the turn's, or its session's id when the turn
-	// carries none (a migrated or direct session is its own workspace).
-	ws := t.workspace
-	if ws == "" {
-		ws = t.session
-	}
-	hint = withTools(hint, t.session, ws, tools, apply)
+	hint = withTurn(hint, mode, tools)
 	// Every walled turn is told where its scratch files go: the shared /tmp
 	// is not writable in the wall, and its own temp folder is.
 	if t.copy {
@@ -1176,7 +1167,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	// The tool server gives its own instructions when the agent connects.
 	if tools {
-		text := settings.ToolServerInstructions(apply)
+		text := settings.ToolServerInstructions()
 		added = append(added, event.Added{Kind: event.AddedMCPInstructions, Bytes: len(text), Text: text})
 	}
 	w, why := writesFor(h, t.folder, perm, e.cfg.Protect)

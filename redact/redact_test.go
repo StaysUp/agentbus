@@ -78,6 +78,119 @@ func TestHidesEachShape(t *testing.T) {
 	}
 }
 
+// A PEM private key is hidden from its BEGIN line through its END line,
+// whatever is between. A key cut before its END is hidden to the end of the
+// text; one whose BEGIN was cut, from the start of the text or the PEM line
+// before its END (the Shapes rule and pemEnds). Each review finding on #229
+// has its case, named after it.
+func TestHidesPrivateKeys(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"whole", "SyntaxError: Unexpected token - in JSON at position 0: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789\nFAKEtail0123==\n-----END PRIVATE KEY-----\n    at JSON.parse",
+			"SyntaxError: Unexpected token - in JSON at position 0: [hidden]\n    at JSON.parse"},
+		{"in quoted text", `{"error":"cannot parse \"-----BEGIN RSA PRIVATE KEY-----\\nMIIEowIBAAKCAQEAFAKEfake0123456789\\n-----END RSA PRIVATE KEY-----\\n\" here"}`,
+			`{"error":"cannot parse \"[hidden]\\n\" here"}`},
+		{"cut before its end", "load key: -----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAABFAKEfake0123456789 (cut)",
+			"load key: [hidden]"},
+		{"encrypted, cut before its end", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123ABCD\n\nMIIEpAIBAAKCAQEAFAKEfake0123456789 (cut)",
+			"[hidden]"},
+		{"its start cut", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789\nFAKEtail0123==\n-----END EC PRIVATE KEY-----\nError: could not load the key",
+			"[hidden]\nError: could not load the key"},
+		// CodeRabbit, first round.
+		{"cut before its end, a Comment with punctuation", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\nComment: <ops@example.com> (laptop)\n\nlQOYBFAKEfake0123456789abcdef (cut)",
+			"[hidden]"},
+		{"its start cut, body lines ending in white space", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEbody01234 \t\nFAKEtail0123==  \n-----END RSA PRIVATE KEY-----\nError: the key could not be read",
+			"[hidden]\nError: the key could not be read"},
+		// The second key's BEGIN line is missing, so the two cannot be told
+		// from one key: the error line between them is hidden with them.
+		{"cut before its end, then a later key's end", "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEfirst0123456789 (cut)\nError: the key could not be read\nMIIEvQIBADANBgkqhkiFAKEsecond0123\n-----END PRIVATE KEY-----",
+			"[hidden]"},
+		// CodeRabbit, second round.
+		{"in quoted text, slashes escaped", `{"error":"cannot parse \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADAN\/REVGFAKEleak0123456789\/x+\\n-----END PRIVATE KEY-----\\n\" here"}`,
+			`{"error":"cannot parse \"[hidden]\\n\" here"}`},
+		{"in quoted text, slashes escaped, cut before its end", `{"error":"cannot parse \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADAN\/REVGFAKEleak0123456789 (cut)`,
+			`{"error":"cannot parse \"[hidden]`},
+		{"in quoted text, slashes escaped, its start cut", `FAKEhead01\/REVGFAKEleak0123456789\\nFAKEtail0123==\\n-----END PRIVATE KEY-----\\n\" here"}`,
+			`[hidden]\\n\" here"}`},
+		{"its start cut, short body lines", "FAKEshort001\nFAKEshort002\nFAKEshort003\n-----END PRIVATE KEY-----\nError: could not load the key",
+			"[hidden]\nError: could not load the key"},
+		// sushant-me.
+		{"cut before its end, a header with no space", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion:GnuPG\n\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789 (cut)",
+			"[hidden]"},
+		{"cut before its end, an empty header", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment:\n\nlQOYBFAKEfake0123456789abcdef (cut)",
+			"[hidden]"},
+		// An error line after a key cut before its END is hidden with it: the
+		// key runs to the edge of the text.
+		{"cut before its end, an error line after it", "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEfake0123\ncould not parse the key",
+			"[hidden]"},
+		// A whole key ends at its own END line, so the text between two keys
+		// stays.
+		{"two keys, a line between them", "-----BEGIN PRIVATE KEY-----\nFAKEone0123\n-----END PRIVATE KEY-----\nError: two keys\n-----BEGIN EC PRIVATE KEY-----\nFAKEtwo0123\n-----END EC PRIVATE KEY-----",
+			"[hidden]\nError: two keys\n[hidden]"},
+		// A key cut before its END runs to the end of the text, a certificate
+		// after it too: hiding more is the safe way.
+		{"cut before its end, then a certificate", "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEcut0123 (cut)\n-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE\n-----END CERTIFICATE-----",
+			"[hidden]"},
+		{"a certificate, then a key whose start was cut", "-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE\n-----END CERTIFICATE-----\nFAKEtail0123==\n-----END PRIVATE KEY-----\nError: could not load the key",
+			"-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE\n-----END CERTIFICATE-----[hidden]\nError: could not load the key"},
+	} {
+		got := String(c.in)
+		if got != c.want {
+			t.Errorf("%s:\n in  %q\n got %q\nwant %q", c.name, c.in, got, c.want)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%s: a second pass changed %q to %q", c.name, got, again)
+		}
+	}
+}
+
+// Wherever a bound cuts a text that holds a private key, at its start (a
+// tail of stderr) or at its end (an error's bound), nothing of the key is
+// left, whatever its headers and body hold: what is left is the text around
+// the key and one Marker. This holds the rule of the PEM key shape and
+// pemEnds, that the content of a key is never read.
+func TestPrivateKeyHiddenWhereverCut(t *testing.T) {
+	for _, c := range []struct{ before, begin, body, end, after string }{
+		{"gpg: cannot import: ", "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+			"\nVersion:GnuPG v2\nComment:\nComment: <ops@example.com> (laptop)\n\nlQOYBFAKEbody0123456789abcdef \t\nFAKEb01\nFAKEb02\nthe key could not be read\nFAKEtail0123==\n=FAKE\n",
+			"-----END PGP PRIVATE KEY BLOCK-----", "\nError: could not load the key"},
+		{`{"error":"cannot parse \"`, "-----BEGIN RSA PRIVATE KEY-----",
+			`\\nProc-Type: 4,ENCRYPTED\\nDEK-Info:AES-128-CBC,FAKEiv01\\n\\nMIIEFAKEbody\/REVGFAKEleak0123\/x+  \\nFAKEb03\\n`,
+			"-----END RSA PRIVATE KEY-----", `\\n\" here"}`},
+	} {
+		s := c.before + c.begin + c.body + c.end + c.after
+		b0 := len(c.before)     // where the BEGIN line starts
+		b1 := b0 + len(c.begin) // where it ends
+		e0 := b1 + len(c.body)  // where the END line starts
+		e1 := e0 + len(c.end)   // where it ends
+		check := func(in, want string) {
+			t.Helper()
+			if got := String(in); got != want {
+				t.Errorf("in  %q\n got %q\nwant %q", in, got, want)
+			}
+		}
+		for i := 0; i <= len(s); i++ {
+			// Its start cut at i.
+			switch {
+			case i <= b0:
+				check(s[i:], c.before[i:]+Marker+c.after)
+			case i <= e0: // the END line is whole
+				check(s[i:], Marker+c.after)
+			default: // only a part of the END line is left, or none
+				check(s[i:], s[i:])
+			}
+			// Its end cut at i.
+			switch {
+			case i < b1: // only a part of the BEGIN line is left, or none
+				check(s[:i], s[:i])
+			case i < e1:
+				check(s[:i], c.before+Marker)
+			default:
+				check(s[:i], c.before+Marker+c.after[:i-e1])
+			}
+		}
+	}
+}
+
 // Ordinary text, ids, hashes, a commit, blockchain addresses and a
 // transaction signature pass unchanged: whole, never cut.
 func TestOrdinaryTextPassesUnchanged(t *testing.T) {
@@ -105,6 +218,9 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"request rejected: max_tokens=4096 is more than this model allows",
 		"usage: input_tokens: 5, output_tokens: 1",
 		"Bearer tokens and Basic authentication are both refused",
+		"-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBaMQswCQYDVQQGEwJJ\n-----END CERTIFICATE-----",
+		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
+		"the key file must hold a PEM private key",
 		"",
 	} {
 		if got := String(s); got != s {

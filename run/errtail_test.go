@@ -234,3 +234,54 @@ func TestResultReason(t *testing.T) {
 		t.Fatalf("bounded: %d %q", len(long), long)
 	}
 }
+
+// A child that printed a private key (a key file it could not parse) and
+// was cut to its last bytes inside the key leaves its last body lines and
+// its END line: they are hidden, and the reason after them stays. Made up.
+func TestErrorTailCutInsideAPrivateKey(t *testing.T) {
+	b := []byte("lMcy5hbW9udGgFAKEcut\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQFAKEbody01234\n" +
+		"FAKEtail0123==\n" +
+		"-----END RSA PRIVATE KEY-----\n" +
+		"Error: the key could not be read\n")
+	got := errorTail(b, true)
+	for _, s := range []string{"FAKEbody01234", "FAKEtail0123", "FAKEcut"} {
+		if strings.Contains(got, s) {
+			t.Errorf("%q is in the tail:\n%s", s, got)
+		}
+	}
+	if !strings.HasSuffix(got, "\nError: the key could not be read") {
+		t.Errorf("the reason is not kept:\n%s", got)
+	}
+	if got := errorReason(b, true, 1); got != "Error: the key could not be read" {
+		t.Errorf("reason %q", got)
+	}
+	// CodeRabbit on #229: body lines may end in spaces or tabs (RFC 7468).
+	b = []byte("lMcy5hbW9udGgFAKEcut\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQFAKEbody01234 \t\n" +
+		"FAKEtail0123==  \n" +
+		"-----END RSA PRIVATE KEY-----\n" +
+		"Error: the key could not be read\n")
+	got = errorTail(b, true)
+	if strings.Contains(got, "FAKEbody01234") || strings.Contains(got, "FAKEtail0123") || !strings.HasSuffix(got, "\nError: the key could not be read") {
+		t.Errorf("body lines ending in white space:\n%s", got)
+	}
+}
+
+// A child that printed a key cut before its END line, and its reason after
+// it, leaves none of the key: the key runs to the end of the text, so the
+// reason is hidden with it (sushant-me on #229). Made up.
+func TestErrorTailPrivateKeyCutBeforeItsEnd(t *testing.T) {
+	b := []byte("junk\n" +
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\n" +
+		"Version:GnuPG\n" +
+		"\n" +
+		"MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEbody01234\n" +
+		"could not parse the key\n")
+	if got := errorTail(b, true); got != redact.Marker {
+		t.Errorf("tail %q", got)
+	}
+	if got := errorReason(b, true, 1); got != redact.Marker {
+		t.Errorf("reason %q", got)
+	}
+}
