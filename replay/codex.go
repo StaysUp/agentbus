@@ -224,15 +224,20 @@ func promptAt(items []json.RawMessage) int {
 	return -1
 }
 
-// fresh: context items only, then the turn's prompt as the first user.text
-// item, and no compaction anywhere. Cut by item kinds, never by text: the
-// text is only compared with the turn's prompt.
+// fresh: context items only, then any user image items belonging to this turn
+// and the turn's prompt as the first user.text item, and no compaction
+// anywhere. Cut by item kinds, never by text: the text is only compared with
+// the turn's prompt.
 func (c codex) fresh(req request, prompt string) bool {
 	p := promptAt(req.msgs)
 	if p < 0 {
 		return false
 	}
-	for _, it := range req.msgs[:p] {
+	cut := p
+	for cut > 0 && openai.IsUserImage(req.msgs[cut-1]) {
+		cut--
+	}
+	for _, it := range req.msgs[:cut] {
 		if _, _, ok := openai.ContextKey(it); !ok {
 			return false
 		}
@@ -265,7 +270,11 @@ func (codex) freshRule() string {
 // and in every header, so the vendor reads the history from cache.
 func (codex) build(req request, h *history, _ string) ([]byte, func(http.Header), error) {
 	p := promptAt(req.msgs)
-	ctx, tail := req.msgs[:p], req.msgs[p:]
+	cut := p
+	for cut > 0 && openai.IsUserImage(req.msgs[cut-1]) {
+		cut--
+	}
+	ctx, tail := req.msgs[:cut], req.msgs[cut:]
 	newest := map[string]json.RawMessage{}
 	for _, it := range h.messages {
 		if k, content, ok := openai.ContextKey(it); ok {
