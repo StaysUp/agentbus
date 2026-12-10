@@ -647,6 +647,7 @@ func fakeAgent() {
 		var byPrompt map[string][]struct {
 			Call                                 json.RawMessage
 			Post, Out, Write, Wait, Files, Until string
+			Sh                                   string // Shell work inside the fake agent's turn folder (#262).
 		}
 		json.Unmarshal([]byte(v), &byPrompt)
 		for _, st := range byPrompt[os.Args[len(os.Args)-1]] {
@@ -657,6 +658,12 @@ func fakeAgent() {
 					call()
 				} else {
 					testwait.RepeatUntilFile(st.Until, 100*time.Millisecond, call)
+				}
+			case st.Sh != "":
+				c := exec.Command("/bin/sh", "-c", st.Sh)
+				out, err := c.CombinedOutput()
+				if st.Out != "" {
+					os.WriteFile(st.Out, []byte(fmt.Sprintf("%v\n%s", err, out)), 0o600)
 				}
 			case st.Post != "":
 				p, b, _ := strings.Cut(st.Post, " ")

@@ -96,7 +96,7 @@ var OwnKeys = map[string]bool{
 	"reply_to": true, "request_hash": true, "reset_to": true, "result": true, "resume_id": true, "rules_version": true, "run": true,
 	"runner": true, "session": true, "sessions": true, "settings": true, "sha256": true,
 	"sha256_before": true, "state": true, "theirs_checkpoint": true, "to": true,
-	"turn": true, "turn_kind": true, "turns": true, "unkept": true, "update": true, "workspace": true,
+	"turn": true, "turn_kind": true, "turns": true, "unkept": true, "unrecorded": true, "update": true, "workspace": true,
 }
 
 // Clean is e as it may be written anywhere an event is kept or shown: first

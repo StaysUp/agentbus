@@ -13,7 +13,7 @@ import (
 // appliedSQL reads a workspace's events for Applied, oldest first: one read
 // per kind, each through its index. A turn.changed belongs to the workspace
 // its turn's turn.started names (resolvedWorkspace). Applied needs only that
-// a turn.started is there, and four short fields of a turn.changed, so the
+// a turn.started is there, and a few short fields of a turn.changed, so the
 // first is read without its data and the second reduced to those fields in
 // SQLite. A turn.changed carries the turn's whole file list with diffs (up
 // to 830 KiB each, 2026-11-28), and decoding it for every workspace on every
@@ -23,10 +23,11 @@ const appliedSQL = `SELECT kind, time, data FROM (
 		WHERE e.kind = 'turn.started' AND COALESCE(NULLIF(json_extract(e.data, '$.workspace'), ''), e.session) = ?1
 	UNION ALL
 	SELECT c.seq, c.kind, c.time, json_object('turn', c.turn, 'changeset', json_extract(c.data, '$.changeset'),
-			'checkpoint', json_extract(c.data, '$.checkpoint'), 'changes', json_object('to', json_extract(c.data, '$.changes.to'), 'count', json_extract(c.data, '$.changes.count'),
+			'checkpoint', json_extract(c.data, '$.checkpoint'), 'changes', json_object('to', json_extract(c.data, '$.changes.to'),
+				'count', json_extract(c.data, '$.changes.count'),
 				'truncated', json(CASE WHEN json_extract(c.data, '$.changes.truncated') THEN 'true' ELSE 'false' END),
 				'partial', json(CASE WHEN json_extract(c.data, '$.changes.partial') THEN 'true' ELSE 'false' END),
-				'from', json_extract(c.data, '$.changes.from')))
+				'from', json_extract(c.data, '$.changes.from'), 'error', json_extract(c.data, '$.changes.error')))
 		FROM (SELECT DISTINCT ts.session, ts.turn FROM events ts
 			WHERE ts.kind = 'turn.started' AND ` + resolvedWorkspace + ` = ?1) t
 		JOIN events c ON c.kind = 'turn.changed' AND c.session = t.session AND c.turn = t.turn
@@ -73,10 +74,20 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 				cp = e.Changes.To
 			}
 			f.Changed(e.Turn, e.Changeset, cp)
+			c := e.Changes
+			if c == nil {
+				break
+			}
 			// A whole list counts the turn's files; a cut or partial one, or
 			// none, leaves the turn counted as changing files.
-			if c := e.Changes; c != nil && c.From != "" && !c.Truncated && !c.Partial {
+			if c.From != "" && !c.Truncated && !c.Partial {
 				f.Files(e.Turn, c.Count)
+			}
+			if e.Changeset == "" && (c.Error != "" || (c.From != "" && c.To != "")) {
+				// Unreadable end checkpoints and refused uploads both leave
+				// work only in the copy. Legacy Direct and bare change records
+				// have neither a copy checkpoint pair nor a read error.
+				f.NotKept(e.Turn)
 			}
 		case event.WorkspaceSnapshot:
 			if e.Snapshot != nil {
