@@ -211,18 +211,57 @@ func TestAttachmentsRejectBadTypesAndOversize(t *testing.T) {
 		t.Errorf("empty upload status = %d, want 400", resp.StatusCode)
 	}
 
-	// Spoofed SVG / HTML with Content-Type: image/png -> 415.
+	// Spoofed SVG / HTML / truncated WebP with Content-Type: image/png -> 415.
 	for _, payload := range []string{
 		`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`,
 		`<html><body>hi</body></html>`,
 		"plain text",
 		"\x89PNG\r\n\x1a\nnot-a-valid-png",
+		"RIFF\x08\x00\x00\x00WEBPVP8X",
+		"RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+		"RIFF\x16\x00\x00\x00WEBPVP8 \x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x00",
+		"RIFF\x11\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x00\x00\x00\x00\x00",
 	} {
 		req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments", strings.NewReader(payload))
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "image/png")
 		if resp, out := do(t, req); resp.StatusCode != http.StatusUnsupportedMediaType {
 			t.Errorf("payload %q status = %d (%s), want 415", payload[:min(12, len(payload))], resp.StatusCode, out)
+		}
+	}
+
+	// Valid VP8 (lossy), VP8X+VP8L (extended), and VP8X+ANMF (animated) WebP inputs succeed.
+	validWebPs := map[string][]byte{
+		"vp8-lossy": {
+			'R', 'I', 'F', 'F', 0x16, 0x00, 0x00, 0x00,
+			'W', 'E', 'B', 'P',
+			'V', 'P', '8', ' ', 0x0a, 0x00, 0x00, 0x00,
+			0x10, 0x00, 0x00, 0x9d, 0x01, 0x2a, 0x01, 0x00, 0x01, 0x00,
+		},
+		"vp8x-vp8l": {
+			'R', 'I', 'F', 'F', 0x2c, 0x00, 0x00, 0x00,
+			'W', 'E', 'B', 'P',
+			'V', 'P', '8', 'X', 0x0a, 0x00, 0x00, 0x00,
+			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			'V', 'P', '8', 'L', 0x0e, 0x00, 0x00, 0x00,
+			0x2f, 0x00, 0x00, 0x00, 0x00, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
+		},
+		"vp8x-animated": {
+			'R', 'I', 'F', 'F', 0x3c, 0x00, 0x00, 0x00,
+			'W', 'E', 'B', 'P',
+			'V', 'P', '8', 'X', 0x0a, 0x00, 0x00, 0x00,
+			0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+			'A', 'N', 'M', 'F', 0x1e, 0x00, 0x00, 0x00,
+			0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+			'V', 'P', '8', 'L', 0x06, 0x00, 0x00, 0x00,
+			0x2f, 0x00, 0x00, 0x00, 0x00, 0x00,
+		},
+	}
+	for name, body := range validWebPs {
+		req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name="+name+".webp", bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		if resp, out := do(t, req); resp.StatusCode != http.StatusCreated {
+			t.Errorf("valid webp %s status = %d (%s), want 201", name, resp.StatusCode, out)
 		}
 	}
 

@@ -8,6 +8,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"image/gif"
 	"image/jpeg"
@@ -208,13 +209,133 @@ func detectImageType(data []byte) (mediaType, ext string, ok bool) {
 		if _, err := gif.DecodeConfig(bytes.NewReader(data)); err == nil {
 			return "image/gif", ".gif", true
 		}
-	case len(data) >= 16 && bytes.Equal(data[0:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
-		chunk := string(data[12:16])
-		if chunk == "VP8 " || chunk == "VP8L" || chunk == "VP8X" {
-			return "image/webp", ".webp", true
-		}
+	case validWebP(data):
+		return "image/webp", ".webp", true
 	}
 	return "", "", false
+}
+
+// validWebP validates a WebP RIFF container and its image bitstream header
+// (RFC 9649): simple lossy (VP8 ), simple lossless (VP8L), or extended (VP8X)
+// containing at least one valid image chunk (VP8 , VP8L, or animated ANMF).
+func validWebP(data []byte) bool {
+	if len(data) < 20 || !bytes.Equal(data[0:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
+		return false
+	}
+	riffSize := uint64(binary.LittleEndian.Uint32(data[4:8]))
+	if riffSize < 12 || 8+riffSize > uint64(len(data)) {
+		return false
+	}
+	end := int(8 + riffSize)
+	fourCC := string(data[12:16])
+	chunkSize := uint64(binary.LittleEndian.Uint32(data[16:20]))
+	if 20+chunkSize > uint64(end) {
+		return false
+	}
+	payload := data[20 : 20+int(chunkSize)]
+	switch fourCC {
+	case "VP8 ":
+		return validVP8Header(payload)
+	case "VP8L":
+		return validVP8LHeader(payload)
+	case "VP8X":
+		if chunkSize != 10 {
+			return false
+		}
+		// RFC 9649 §2.7: flags (4 bytes) with reserved bits zero, followed by
+		// 24-bit canvas width-1 and 24-bit canvas height-1.
+		if payload[0]&0xc1 != 0 || payload[1] != 0 || payload[2] != 0 || payload[3] != 0 {
+			return false
+		}
+		animated := payload[0]&0x02 != 0
+		hasImage := false
+		for off := 20 + int(chunkSize); off < end; {
+			if off+8 > end {
+				return false
+			}
+			cc := string(data[off : off+4])
+			sz := uint64(binary.LittleEndian.Uint32(data[off+4 : off+8]))
+			dataStart := off + 8
+			if uint64(dataStart)+sz > uint64(end) {
+				return false
+			}
+			p := data[dataStart : dataStart+int(sz)]
+			switch cc {
+			case "VP8 ":
+				if !validVP8Header(p) {
+					return false
+				}
+				hasImage = true
+			case "VP8L":
+				if !validVP8LHeader(p) {
+					return false
+				}
+				hasImage = true
+			case "ANMF":
+				if animated && validANMFChunk(p) {
+					hasImage = true
+				}
+			}
+			step := int(sz)
+			if step%2 == 1 {
+				step++
+			}
+			off = dataStart + step
+		}
+		return hasImage
+	default:
+		return false
+	}
+}
+
+func validVP8Header(p []byte) bool {
+	// RFC 6386 §9.1: 3-byte frame tag (bit 0 == 0 for keyframe),
+	// 3-byte start code 0x9d 0x01 0x2a, and non-zero 14-bit width/height.
+	if len(p) < 10 || p[0]&1 != 0 {
+		return false
+	}
+	if p[3] != 0x9d || p[4] != 0x01 || p[5] != 0x2a {
+		return false
+	}
+	w := binary.LittleEndian.Uint16(p[6:8]) & 0x3fff
+	h := binary.LittleEndian.Uint16(p[8:10]) & 0x3fff
+	return w > 0 && h > 0
+}
+
+func validVP8LHeader(p []byte) bool {
+	// RFC 9649 §4.1: signature byte 0x2f and 3-bit version == 0.
+	return len(p) >= 5 && p[0] == 0x2f && (p[4]>>5) == 0
+}
+
+func validANMFChunk(p []byte) bool {
+	// RFC 9649 §2.7.2: 16-byte frame header followed by frame sub-chunks.
+	if len(p) < 16+8 {
+		return false
+	}
+	for off := 16; off < len(p); {
+		if off+8 > len(p) {
+			return false
+		}
+		cc := string(p[off : off+4])
+		sz := uint64(binary.LittleEndian.Uint32(p[off+4 : off+8]))
+		dataStart := off + 8
+		if uint64(dataStart)+sz > uint64(len(p)) {
+			return false
+		}
+		sub := p[dataStart : dataStart+int(sz)]
+		switch cc {
+		case "VP8 ":
+			return validVP8Header(sub)
+		case "VP8L":
+			return validVP8LHeader(sub)
+		}
+		step := int(sz)
+		if step%2 == 1 {
+			step++
+		}
+		off = dataStart + step
+	}
+	return false
 }
 
 // sanitizeAttachmentName strips directory separators, control characters and
