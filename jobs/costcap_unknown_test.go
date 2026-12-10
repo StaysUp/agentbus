@@ -16,7 +16,7 @@ import (
 // its record, and a call with no complete cost there makes the cost cap
 // refuse asked work of that tree, rather than read the tree as free.
 func TestCostCapReadsAnUnpricedCallAsUnknown(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +25,7 @@ func TestCostCapReadsAnUnpricedCallAsUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close(); st.Close() })
-	if _, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Record: st}); err != nil {
+	if _, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Record: st}); err != nil {
 		t.Fatal(err)
 	}
 	person, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
@@ -52,7 +52,7 @@ func TestCostCapReadsAnUnpricedCallAsUnknown(t *testing.T) {
 // unknown, still does (and so does an unpriced call that carries usage,
 // TestCostCapReadsAnUnpricedCallAsUnknown).
 func TestCostCapLetsAFailedDialThrough(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestCostCapLetsAFailedDialThrough(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close(); st.Close() })
-	if _, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Record: st}); err != nil {
+	if _, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Record: st}); err != nil {
 		t.Fatal(err)
 	}
 	person, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}, queue.Links{})
