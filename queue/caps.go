@@ -398,8 +398,6 @@ func addColumns(db *sql.DB) error {
 		{"ons", "filter", "TEXT"},
 		{"ons", "report", "TEXT"},
 		{"ons", "held", "TEXT"},
-		{"ons", "status_cursor", "INTEGER"},
-		{"on_fires", "settled", "INTEGER"},
 		{"runners", "generation", "INTEGER NOT NULL DEFAULT 0"},
 		{"runners", "reported", "INTEGER"},
 		{"runners", "probe_ms", "INTEGER NOT NULL DEFAULT 0"},
@@ -411,9 +409,20 @@ func addColumns(db *sql.DB) error {
 		// 0.6.11: turns at once, set on the machine's row (atonce.go). NULL is
 		// the machine's default.
 		{"runners", "at_once", "INTEGER"},
-		// 0.6.14: the job's start and end numbers (statusNumbers).
+		// 0.6.14: the job's end number (endNumbers). A development build of
+		// 0.6.14 also added jobs.input_required, an agent's own mark of its
+		// turn; no build reads it now, and a turn it marked reads its job's
+		// state (his call, 2026-12-08). It is kept, not dropped.
 		{"jobs", "end_seq", "INTEGER"},
-		{"jobs", "start_seq", "INTEGER"},
+		// 0.6.15: the owner whose authority the job acts with (Job.Owner).
+		// The jobs made before it are given the queue's owner (giveOwner).
+		{"jobs", "owner", "TEXT NOT NULL DEFAULT ''"},
+		// 0.6.15: a steer's note names its job, its message and who sent
+		// it (notes.go).
+		{"notes", "job", "TEXT"},
+		{"notes", "message", "TEXT"},
+		{"notes", "sender", "TEXT"},
+		{"notes", "claimed", "TEXT"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -452,7 +461,7 @@ func addColumns(db *sql.DB) error {
 			}
 		}
 	}
-	if err := statusNumbers(db); err != nil {
+	if err := endNumbers(db); err != nil {
 		return err
 	}
 	if _, err := db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_turn ON jobs(turn) WHERE turn IS NOT NULL`); err != nil {
@@ -469,6 +478,25 @@ func addColumns(db *sql.DB) error {
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_workspace ON jobs(team, (` + jobWorkspace + `), kind)`); err != nil {
 		return fmt.Errorf("queue: index jobs by workspace: %w", err)
 	}
+	// A session's latest turn, whose state a session shows (LatestTurns):
+	// one search per session, newest first.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_session_latest ON jobs(team, session, kind, created)`); err != nil {
+		return fmt.Errorf("queue: index jobs by session: %w", err)
+	}
+	// The ended jobs by when they were asked for: the turn list's page reads
+	// the turns that ended before they started from its own time on
+	// (NeverStarted), never every job the queue ever held (2026-12-08).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_ended_created ON jobs(team, created) WHERE ended IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index ended jobs: %w", err)
+	}
+	// Whether a job was ever taken (Job.Taken, hidden): one search per job.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS attempts_job ON attempts(job)`); err != nil {
+		return fmt.Errorf("queue: index attempts by job: %w", err)
+	}
+	// GET /api/v0/sessions/{id}/messages/{message} finds a message's job by its id (JobByMessage).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {
+		return fmt.Errorf("queue: index jobs by message: %w", err)
+	}
 	// One on per idempotency key (B15): added after the column exists, since a
 	// fresh queue has it from the schema and an older one gets it from the ALTER
 	// above. A partial index, so the empty key (an on with none) never collides.
@@ -484,6 +512,14 @@ func addColumns(db *sql.DB) error {
 	}
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_held ON ons(team, created) WHERE held IS NOT NULL AND off IS NULL`); err != nil {
 		return fmt.Errorf("queue: index ons holding a result: %w", err)
+	}
+	// The live ons that deliver into a session, by that session: a held
+	// result's check (waits) walks the session's asked work through them.
+	// Through ons_live it read every live on for each session it walked, so
+	// one held result over a coordinator with 1,240 asks cost 0.8 s a tick
+	// (2026-12-08, the 99% CPU; TestWatchTickWalksOnlyTheAskedOns).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS ons_into ON ons(team, session, event) WHERE off IS NULL`); err != nil {
+		return fmt.Errorf("queue: index ons by the session they deliver into: %w", err)
 	}
 	// A queue from before the shared position: its live ons over a session
 	// each kept their own cursor. The shared one starts at the lowest, so no
@@ -507,71 +543,53 @@ func addColumns(db *sql.DB) error {
 // tree (package isolation).
 var SnapshotShape = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// The highest start and end numbers given, 0 before the first. The IS NOT
-// NULL term lets the partial indexes jobs_start_seq and jobs_end_seq serve
-// MAX: without it SQLite reads every job, at every start and end
-// (TestStatusNumbersUseTheirIndexes; CodeRabbit on 0.6.14 part B).
-const (
-	maxStartSQL = `SELECT COALESCE(MAX(start_seq), 0) FROM jobs WHERE start_seq IS NOT NULL`
-	maxEndSQL   = `SELECT COALESCE(MAX(end_seq), 0) FROM jobs WHERE end_seq IS NOT NULL`
-)
+// The highest end number given, 0 before the first. The IS NOT NULL term
+// lets the partial index jobs_end_seq serve MAX: without it SQLite reads
+// every job, at every end (TestEndNumbersUseTheirIndex; CodeRabbit on 0.6.14
+// part B).
+const maxEndSQL = `SELECT COALESCE(MAX(end_seq), 0) FROM jobs WHERE end_seq IS NOT NULL`
 
-// statusNumbers gives every job its start and end numbers, and makes the
-// triggers that give the next ones theirs.
+// endNumbers gives every ended job its end number, and makes the triggers
+// that give the next ones theirs.
 //
-// A job's start number counts up across the queue, one per job a runner
-// takes, given in the transaction that takes it; its end number likewise, one
-// per job that ends, in the transaction that sets its ended, whatever path
-// ends it: the finisher, a lost lease, a stop, a put-away, a removal. They are
-// the one order of starts and the one order of ends: a session's latest
-// started turn is its job with the highest start number, and the turn that
-// ended last the one with the highest end number (watchstatus.go settles a
-// session's status by them). The record's event order is not that order (the
-// runner pushes a started turn's end late, control writes a never-started
-// one's at once), and a timestamp ties. Like a log offset, each counter has
-// one owner, this database, and a single connection serialises its writes
-// (Open).
+// A job's end number counts up across the queue, one per job that ends, in
+// the transaction that sets its ended, whatever path ends it: the finisher,
+// a lost lease, a stop, a put-away, a removal. It is the one order of ends:
+// the turn of a session that ended last is its job with the highest end
+// number (watchon.go, lastRead). The record's event order is not that order
+// (the runner pushes a started turn's end late, control writes a
+// never-started one's at once), and a timestamp ties. Like a log offset, the
+// counter has one owner, this database, and a single connection serialises
+// its writes (Open).
 //
-// The numbers are also the log the status reads: it settles every session
-// with a number past its saved position, and moves the position, in the
-// transaction that gave the number (settleJobs). Nothing marks a session to
-// settle, so nothing can miss a mark.
+// Jobs that ended before 0.6.14 get theirs in the upgrade, in the order they
+// ended, then by id.
 //
-// Jobs from before 0.6.14 get theirs in the upgrade: ends in the order they
-// ended, then by id; starts, for jobs a runner took, in the order their
-// first attempt was taken, then by id. The status reads them at Open.
-func statusNumbers(db *sql.DB) error {
+// Earlier 0.6.14 builds also gave each job a start number (start_seq), read
+// by a session status that is gone. The column stays in their files, never
+// read; its trigger is dropped here.
+func endNumbers(db *sql.DB) error {
 	for _, stmt := range []string{
 		`CREATE UNIQUE INDEX IF NOT EXISTS jobs_end_seq ON jobs(end_seq) WHERE end_seq IS NOT NULL`,
-		`CREATE UNIQUE INDEX IF NOT EXISTS jobs_start_seq ON jobs(start_seq) WHERE start_seq IS NOT NULL`,
-		`CREATE INDEX IF NOT EXISTS jobs_session_start ON jobs(team, session, start_seq) WHERE start_seq IS NOT NULL`,
-		`CREATE INDEX IF NOT EXISTS jobs_session_end ON jobs(team, session, end_seq) WHERE end_seq IS NOT NULL`,
 		// The numbers are worked out into a table first and then written: an
 		// UPDATE that numbered its rows in a subquery read that subquery
-		// again as it wrote, so two jobs of an upgrade got one start number
-		// and Open failed (TestUpgradeDeliversAnUnreadResult, 0.6.14).
+		// again as it wrote, so two jobs of an upgrade got one number.
 		`DROP TABLE IF EXISTS temp.seq_fill`,
 		`CREATE TEMP TABLE seq_fill AS SELECT id, (` + maxEndSQL + `) + ROW_NUMBER() OVER (ORDER BY ended, id) AS n
 			FROM jobs WHERE ended IS NOT NULL AND end_seq IS NULL`,
 		`UPDATE jobs SET end_seq = (SELECT n FROM temp.seq_fill f WHERE f.id = jobs.id) WHERE id IN (SELECT id FROM temp.seq_fill)`,
 		`DROP TABLE temp.seq_fill`,
-		`CREATE TEMP TABLE seq_fill AS SELECT j.id, (` + maxStartSQL + `)
-				+ ROW_NUMBER() OVER (ORDER BY (SELECT MIN(a.taken) FROM attempts a WHERE a.job = j.id), j.id) AS n
-			FROM jobs j WHERE j.start_seq IS NULL AND EXISTS (SELECT 1 FROM attempts a WHERE a.job = j.id)`,
-		`UPDATE jobs SET start_seq = (SELECT n FROM temp.seq_fill f WHERE f.id = jobs.id) WHERE id IN (SELECT id FROM temp.seq_fill)`,
-		`DROP TABLE temp.seq_fill`,
 	} {
 		if _, err := db.Exec(stmt); err != nil {
-			return fmt.Errorf("queue: make the start and end numbers: %w", err)
+			return fmt.Errorf("queue: make the end numbers: %w", err)
 		}
 	}
 	// The triggers, in one transaction, so another process writing this file
-	// never ends a job with none in place. Earlier 0.6.14 builds made others:
-	// the first gave the end number only, the next also marked the session
-	// in status_dirty, which the read position replaced.
+	// never ends a job with none in place. Earlier 0.6.14 builds made others,
+	// dropped here.
 	tx, err := db.Begin()
 	if err != nil {
-		return fmt.Errorf("queue: make the start and end numbers: %w", err)
+		return fmt.Errorf("queue: make the end numbers: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 	for _, stmt := range []string{
@@ -580,12 +598,11 @@ func statusNumbers(db *sql.DB) error {
 		`DROP TRIGGER IF EXISTS jobs_end_number_on_update`,
 		`DROP TRIGGER IF EXISTS jobs_end_number_on_insert`,
 		`DROP TRIGGER IF EXISTS jobs_start_number`,
-		`DROP TABLE IF EXISTS status_dirty`,
+		`DROP TRIGGER IF EXISTS jobs_start_n`,
 		// Made again at every Open, so a file an earlier build made gets
 		// today's bodies.
 		`DROP TRIGGER IF EXISTS jobs_end_n_on_update`,
 		`DROP TRIGGER IF EXISTS jobs_end_n_on_insert`,
-		`DROP TRIGGER IF EXISTS jobs_start_n`,
 		`CREATE TRIGGER IF NOT EXISTS jobs_end_n_on_update AFTER UPDATE OF ended ON jobs
 			WHEN NEW.ended IS NOT NULL AND NEW.end_seq IS NULL
 			BEGIN
@@ -596,18 +613,13 @@ func statusNumbers(db *sql.DB) error {
 			BEGIN
 				UPDATE jobs SET end_seq = (` + maxEndSQL + `) + 1 WHERE id = NEW.id;
 			END`,
-		`CREATE TRIGGER IF NOT EXISTS jobs_start_n AFTER UPDATE OF attempt ON jobs
-			WHEN NEW.attempt IS NOT NULL AND NEW.start_seq IS NULL
-			BEGIN
-				UPDATE jobs SET start_seq = (` + maxStartSQL + `) + 1 WHERE id = NEW.id;
-			END`,
 	} {
 		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("queue: make the start and end numbers: %w", err)
+			return fmt.Errorf("queue: make the end numbers: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("queue: make the start and end numbers: %w", err)
+		return fmt.Errorf("queue: make the end numbers: %w", err)
 	}
 	return nil
 }

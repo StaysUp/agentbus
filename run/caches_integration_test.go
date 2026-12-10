@@ -27,17 +27,20 @@ func passWall(w Wall, argv []string) ([]string, string, error) {
 }
 
 // A Copy turn's tools keep their caches in the session's own cache by
-// default: every tool's cache variable points there, over the person's own,
-// and the turn makes the folder.
+// default: every measured tool's cache variable points there, over the
+// person's own, and the turn makes the folder.
 func TestCopyTurnOwnCache(t *testing.T) {
 	user := realDir(t)
 	t.Setenv("HOME", user)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(user, "xdg"))
+	// A MAVEN_ARGS of the runner's own is kept ahead of the cache's (cacheVars):
+	// cleared, so this checks the cache's setting alone.
+	t.Setenv("MAVEN_ARGS", "")
 	t.Setenv("GOCACHE", "")
 	folder := realDir(t)
 	cache := filepath.Join(realDir(t), "state", "cache")
-	e, _ := wallEngine(t, `env > env`, nil, passWall)
-	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Cache: cache, Prompt: "hi"})
+	e, _ := wallEngine(t, `env > env`, passWall)
+	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: realDir(t), Cache: cache, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -48,7 +51,12 @@ func TestCopyTurnOwnCache(t *testing.T) {
 	}
 	for _, kv := range []string{"XDG_CACHE_HOME=" + cache, "GOCACHE=" + filepath.Join(cache, "go-build"),
 		"UV_CACHE_DIR=" + filepath.Join(cache, "uv"), "PIP_CACHE_DIR=" + filepath.Join(cache, "pip"),
-		"HOMEBREW_CACHE=" + filepath.Join(cache, "Homebrew"), "npm_config_cache=" + filepath.Join(cache, "npm")} {
+		"HOMEBREW_CACHE=" + filepath.Join(cache, "Homebrew"), "npm_config_cache=" + filepath.Join(cache, "npm"),
+		"GOPATH=" + filepath.Join(cache, "gopath"), "GOMODCACHE=" + filepath.Join(cache, "gopath/pkg/mod"),
+		"CARGO_HOME=" + filepath.Join(cache, "cargo"), "PNPM_HOME=" + filepath.Join(cache, "pnpm"),
+		"BUN_INSTALL_CACHE_DIR=" + filepath.Join(cache, "bun"), "YARN_GLOBAL_FOLDER=" + filepath.Join(cache, "yarn-berry"),
+		"GRADLE_USER_HOME=" + filepath.Join(cache, "gradle"), "MAVEN_ARGS=-Dmaven.repo.local=" + filepath.Join(cache, "m2"),
+		"PLAYWRIGHT_BROWSERS_PATH=" + filepath.Join(cache, "ms-playwright")} {
 		if !slices.Contains(strings.Split(string(env), "\n"), kv) {
 			t.Errorf("the turn's environment has no %s", kv)
 		}
@@ -84,11 +92,14 @@ echo ok > done`
 	}
 	t.Setenv("HOME", user)
 	t.Setenv("XDG_CACHE_HOME", filepath.Join(user, "xdg"))
+	// A MAVEN_ARGS of the runner's own is kept ahead of the cache's (cacheVars):
+	// cleared, so this checks the cache's setting alone.
+	t.Setenv("MAVEN_ARGS", "")
 	t.Setenv("GOCACHE", "")
 	folder := realDir(t)
 	cache := filepath.Join(realDir(t), "state", "cache")
-	e, _ := wallEngine(t, script, nil, passWall)
-	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Cache: cache, Prompt: "hi"})
+	e, _ := wallEngine(t, script, passWall)
+	turn, err := e.Start(Request{Harness: "claude", Folder: folder, Copy: true, Temp: realDir(t), Cache: cache, Prompt: "hi"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}

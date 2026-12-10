@@ -221,7 +221,7 @@ const (
 // runner keeps its record and the build it runs as under runner/
 // (cmd/agentbus/builtin.go): a turn that edited them could rewrite a turn's
 // record or retire the runner.
-var dataFiles = []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turns_token",
+var dataFiles = []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turn_keys", "ab.sock", "turns_token",
 	"enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "runner.json", "folders.json", "address",
 	filepath.Join("runner", "events.db"), filepath.Join("runner", "build")}
 

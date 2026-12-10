@@ -229,7 +229,7 @@ func TestXProcUnreachedTurnFinishesOnceBackAndItsAskerHearsOnce(t *testing.T) {
 	var done string
 	waitFor(t, "a turn of the work finished once the vendor is back", func() bool {
 		for _, tt := range x.retries(work) {
-			if tt.State == "finished" {
+			if tt.State == "completed" {
 				done = tt.ID
 				return true
 			}
@@ -267,15 +267,13 @@ func TestXProcDeliveredResultFailingOnDialIsDeliveredAgain(t *testing.T) {
 	v.back()
 	waitFor(t, "the asker's session continued once the vendor is back", func() bool {
 		for _, tt := range x.retries(asker) {
-			if tt.State == "finished" {
+			if tt.State == "completed" {
 				return true
 			}
 		}
 		return false
 	})
-	// The work set no status of its own, so its asker hears the quiet
-	// notice (report done, 0.6.14); it carries the work's latest result.
-	if !v.heldSince(seen, "The latest turn's result follows") {
+	if !v.heldSince(seen, "the turn you asked for has ended") {
 		t.Fatal("no model call after the vendor came back held the delivered result")
 	}
 	if got := x.resultsFrom(asker, work); len(got) != 1 {

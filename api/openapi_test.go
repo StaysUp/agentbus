@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/getkin/kin-openapi/openapi3filter"
@@ -86,6 +87,81 @@ func TestOpenAPISpecValid(t *testing.T) {
 	}
 }
 
+func TestOpenAPIRequiredQueryParameters(t *testing.T) {
+	client, runner := loadSpec(t), loadRunnerSpec(t)
+	text := openapi3.NewStringSchema()
+	for _, tc := range []struct {
+		doc         *openapi3.T
+		path        string
+		name        string
+		required    bool
+		schema      *openapi3.Schema
+		docContains string
+	}{
+		{client, "/api/v0/harnesses/{id}/models", "access", true, text, "subscription"},
+		{client, "/api/v0/harnesses/{id}/models", "refresh", false, text, "true fetches"},
+		{client, "/api/v0/sessions/{id}/search", "q", true, text, "1 to 256 bytes of UTF-8"},
+		{client, "/api/v0/sessions/{id}/search", "before", false, text, "next_before"},
+		{client, "/api/v0/sessions/{id}/search", "limit", false, openapi3.NewIntegerSchema().WithMin(1).WithMax(200), "20 when absent"},
+		{client, "/api/v0/workspaces/{id}/outcome", "event", true, text, "evt_"},
+		{client, "/api/v0/workspaces/{id}/changes", "event", false, text, "changes.previewed"},
+		{runner, "/api/v0/runner/attempts/{id}/decision", "approval", true, text, "held approval"},
+		{runner, "/api/v0/runner/attempts/{id}/decision", "number", true, openapi3.NewIntegerSchema().WithMin(1), "attempt"},
+	} {
+		t.Run(tc.path+"/"+tc.name, func(t *testing.T) {
+			item := tc.doc.Paths.Value(tc.path)
+			if item == nil || item.Get == nil {
+				t.Fatal("GET operation is missing")
+			}
+			p := item.Get.Parameters.GetByInAndName("query", tc.name)
+			if p == nil {
+				t.Fatal("query parameter is missing")
+			}
+			if p.Required != tc.required {
+				t.Errorf("required = %v, want %v", p.Required, tc.required)
+			}
+			if !strings.Contains(p.Description, tc.docContains) {
+				t.Errorf("description = %q, want it to contain %q", p.Description, tc.docContains)
+			}
+			if p.Schema == nil || !reflect.DeepEqual(p.Schema.Value, tc.schema) {
+				got, _ := json.Marshal(p.Schema)
+				want, _ := json.Marshal(tc.schema)
+				t.Errorf("schema = %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// Exercise the same reads over HTTP, with a real session and a recorded outcome.
+func TestRequiredQueryParametersAtRuntime(t *testing.T) {
+	e := newEnv(t)
+	seedWorkspace(t, e.store, "s1", "/project", false)
+	if _, _, err := e.store.Append(event.Event{ID: "evt_closed", Kind: event.WorkspaceClosed, Workspace: "s1", Time: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		models  = "/api/v0/harnesses/claude/models"
+		search  = "/api/v0/sessions/s1/search"
+		outcome = "/api/v0/workspaces/s1/outcome"
+	)
+	for _, tc := range []struct{ path, message string }{
+		{models, "access is required: subscription, openrouter, api or a provider (xai)"},
+		{search, "q is required once: 1 to 256 bytes of UTF-8, with no NUL byte"},
+		{outcome, "event must be sent once: the event a workspace action's 202 named (evt_...)"},
+	} {
+		resp, raw := do(t, e.req(t, "GET", tc.path, nil))
+		var got Error
+		if resp.StatusCode != 400 || json.Unmarshal([]byte(raw), &got) != nil || got.Error != tc.message {
+			t.Errorf("GET %s = %d %s, want 400 with %q", tc.path, resp.StatusCode, raw, tc.message)
+		}
+	}
+	for _, path := range []string{models + "?access=subscription", search + "?q=hello", outcome + "?event=evt_closed"} {
+		if resp, raw := do(t, e.req(t, "GET", path, nil)); resp.StatusCode != 200 {
+			t.Errorf("GET %s = %d %s, want 200", path, resp.StatusCode, raw)
+		}
+	}
+}
+
 // GET /api/v0/approvals reads the record through the store, so the 500 its
 // handler writes is a reply the description must list.
 func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
@@ -97,25 +173,6 @@ func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
 	want := "The store could not be read or written."
 	if resp.Value.Description == nil || *resp.Value.Description != want {
 		t.Errorf("500 description = %v, want %q", resp.Value.Description, want)
-	}
-}
-
-// Reporting exposes control's stopped status, while the status route refuses
-// callers that try to set it. Both descriptions must name the same source.
-func TestOpenAPIReportingStoppedComesFromAgentBus(t *testing.T) {
-	doc := loadSpec(t)
-	for _, path := range []string{"/api/v0/ons", "/api/v0/sessions"} {
-		op := doc.Paths.Find(path).Post
-		field := op.RequestBody.Value.Content.Get("application/json").Schema.Value.Properties["report"].Value.Description
-		for _, description := range []string{op.Description, field} {
-			if !strings.Contains(description, "AgentBus sets stopped") || strings.Contains(description, "stopped, set with POST") {
-				t.Errorf("%s reporting must distinguish automatic stopped: %s", path, description)
-			}
-		}
-	}
-	e := statusEnv(t).env
-	if code, _, out := setStatus(t, e, token, "s_asker", "stopped"); code != http.StatusBadRequest {
-		t.Fatalf("caller sets stopped: %d %s, want 400", code, out)
 	}
 }
 
@@ -189,7 +246,7 @@ func specOps(doc *openapi3.T) []string {
 	var ops []string
 	for p, item := range doc.Paths.Map() {
 		for m := range item.Operations() {
-			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{n}", "0").Replace(p))
+			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{n}", "0").Replace(p))
 		}
 	}
 	sort.Strings(ops)
@@ -262,7 +319,8 @@ func served(t *testing.T, e *env, method, path string) bool {
 
 // One endpoint starts every turn: POST /api/v0/turns, with session for a
 // session's next turn. /sessions takes POST to create a session in a workspace
-// and PATCH /sessions/{id} to rename or archive it; neither starts a turn.
+// and PATCH /sessions/{id} to rename or archive it, and DELETE on a message
+// withdraws a pending one (0.6.15); none starts a turn.
 // POST /sessions/{id}/commands, the person's "!" of 0.4, is gone (a "!" is a
 // message to the agent now). Every other action is on a turn.
 // /runs, /jobs, /attempts and /calls are gone with no alias; /workspaces is
@@ -284,8 +342,8 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 			ops = append(ops, m+" "+p)
 			if strings.HasPrefix(p, "/api/v0/sessions") && m != http.MethodGet &&
 				m+" "+p != "PATCH /api/v0/sessions/{id}" && m+" "+p != "POST /api/v0/sessions" &&
-				m+" "+p != "POST /api/v0/sessions/{id}/status" {
-				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, PATCH to rename or archive, and POST to set its status", m, p)
+				m+" "+p != "DELETE /api/v0/sessions/{id}/messages/{message}" {
+				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, PATCH to rename or archive, and DELETE to withdraw a pending message", m, p)
 			}
 		}
 	}
@@ -357,12 +415,13 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// of a token file Connect left (slice 6, design section 6): only that
 	// call removes one, and it starts no turn. 83 with POST /api/v0/folders
 	// and GET /api/v0/folder-checks/{id} (0.6.11): a typed folder is a
-	// folder job to its machine, and no turn starts. 84 with POST
-	// /api/v0/sessions/{id}/status (0.6.14), which stores a status and
-	// starts no turn. 85 with GET /api/v0/sessions/{id}/status (0.6.14), its
-	// read with the ETag a status write names.
-	if len(ops) != 85 {
-		t.Errorf("%d endpoints, want 85: %v", len(ops), ops)
+	// folder job to its machine, and no turn starts. 84 with GET
+	// /api/v0/sessions/{id}/messages/{message} (0.6.15), a read of where a
+	// message is, which starts no turn. 85 with DELETE on it (0.6.15), which
+	// withdraws a pending message and starts no turn. 88 with POST, GET and
+	// DELETE /api/v0/keys (0.6.15): API keys, which start no turn.
+	if len(ops) != 88 {
+		t.Errorf("%d endpoints, want 88: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -544,7 +603,7 @@ func TestOpenAPICreateSessionResponse(t *testing.T) {
 
 	reply := doc.Paths.Find(path).Post.Responses.Status(http.StatusCreated).Value
 	schema := reply.Content.Get("application/json").Schema.Value
-	if got, want := slices.Sorted(maps.Keys(schema.Properties)), []string{"session", "title", "workspace"}; !slices.Equal(got, want) {
+	if got, want := slices.Sorted(maps.Keys(schema.Properties)), []string{"reviews_workspace", "session", "title", "workspace"}; !slices.Equal(got, want) {
 		t.Errorf("session response fields = %v, want %v", got, want)
 	}
 	if got, want := slices.Sorted(slices.Values(schema.Required)), []string{"session", "workspace"}; !slices.Equal(got, want) {

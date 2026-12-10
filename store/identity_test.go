@@ -10,6 +10,26 @@ import (
 	"github.com/staysup/agentbus/ids"
 )
 
+// A turn the person asked with an API key names the key on every event, and
+// so does a retry of it: the retry repeats the person's message, asked with
+// that key (found in review, 2026-12-09).
+func TestRetryKeepsThePersonsKey(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	for _, kind := range []event.Kind{event.RunStarted, event.TurnStarted} {
+		mustAppend(t, s, event.Event{ID: string(kind) + "p", Kind: kind, Session: "s", Turn: "p", AgentID: "a_w",
+			KeyID: "key_0123456789abcdef", KeyName: "deploy script"})
+		mustAppend(t, s, event.Event{ID: string(kind) + "r", Kind: kind, Session: "s", Turn: "r", AgentID: "a_w",
+			Origin: &event.Origin{Kind: event.OriginRetry, Session: "s", Turn: "p"}})
+	}
+	want := &event.Caller{Kind: event.CallerPerson, ID: ids.CallerID(s.Owner()), KeyID: "key_0123456789abcdef", KeyName: "deploy script"}
+	for _, turn := range []string{"p", "r"} {
+		out := mustAppend(t, s, event.Event{ID: "done" + turn, Kind: event.TurnCompleted, Session: "s", Turn: turn})
+		if !reflect.DeepEqual(out.From, want) {
+			t.Errorf("turn %s: from %+v, want %+v", turn, out.From, want)
+		}
+	}
+}
+
 func TestTurnIdentityOnEveryEvent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.db")
 	s := open(t, path)

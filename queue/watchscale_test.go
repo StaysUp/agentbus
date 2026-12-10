@@ -106,13 +106,10 @@ func TestWatchTickFollowsTheLiveSet(t *testing.T) {
 		t.Errorf("600 settled ons changed the tick's cost: idle %+v want %+v, end %+v want %+v", idle, idle0, end, end0)
 	}
 	if want := (tickCost{reads: 1, ons: 1, rows: 0}); idle != want {
-		t.Errorf("an idle tick cost %+v, want %+v: one turn-end read, the one on holding a result, no write", idle, want)
+		t.Errorf("an idle tick cost %+v, want %+v: one read, the one on holding a result, no write", idle, want)
 	}
-	// The unrelated turn's two status changes (working as it was taken, the
-	// quiet input-required as it ended) are marked recorded as the tick
-	// drains them: a cost per change, never per on.
-	if end.reads != 1 || end.ons != 1 || end.rows > 3 {
-		t.Errorf("a turn no on watches cost %+v, want one turn-end read, one on, at most the position and its two status changes written", end)
+	if end.reads != 1 || end.ons != 1 || end.rows > 1 {
+		t.Errorf("a turn no on watches cost %+v, want one read, one on, at most the position written", end)
 	}
 }
 
@@ -214,20 +211,8 @@ func TestWatchResultsOnceAcrossARestart(t *testing.T) {
 			x.end(a, x.builder, Finished)
 			x.reopen() // control stops before the tick reads the turn
 			x.fire()
-			// done: the quiet notice. every: the turn's reply, and each
-			// status change (working, then the quiet input-required).
-			want := 1
-			if report == OnReportEvery {
-				want = 3
-			}
-			got := x.heard()
-			if len(got) != want {
-				t.Fatalf("after a restart the coordinator heard %d, want %d: %+v", len(got), want, got)
-			}
-			for _, j := range got {
-				if j.Links.ResultOf.Turn != x.builder.Turn {
-					t.Fatalf("a notice of %s, want only %s", j.Links.ResultOf.Turn, x.builder.Turn)
-				}
+			if got := x.heard(); len(got) != 1 || got[0].Links.ResultOf.Turn != x.builder.Turn {
+				t.Fatalf("after a restart the coordinator heard %+v, want once, %s", got, x.builder.Turn)
 			}
 			x.reopen()
 			x.fire()
@@ -235,8 +220,8 @@ func TestWatchResultsOnceAcrossARestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			x.fire()
-			if got := x.heard(); len(got) != want {
-				t.Fatalf("after a second restart and the record read again, the coordinator heard %d, want %d", len(got), want)
+			if got := x.heard(); len(got) != 1 {
+				t.Fatalf("after a second restart and the record read again, the coordinator heard %d, want 1", len(got))
 			}
 		})
 	}
@@ -336,42 +321,32 @@ func TestWatchTickReadsNothingWithNoLiveOn(t *testing.T) {
 }
 
 // #219 follow-up (CodeRabbit on df0c86e): an every on that meets a full queue
-// stops the tick's read of the record, but not the tick: nothing is lost and
-// nothing told twice. Since 0.6.14 a done on's notice comes from the status
-// outbox, which a full queue holds back as it does the every on's reply. A
-// slot that frees during the tick, after the record's read met the full
-// queue, carries the builder's notice in that same tick (CodeRabbit on 0.6.14
-// part B: freeing slots only between ticks let a tick that stops at ErrFull
-// pass). Once more slots free, each is delivered once.
+// stops the tick's read of the record, but not the release of a done on's
+// held turn: a slot that frees meanwhile takes it in the same tick, and the
+// every on's result is delivered later, never lost.
 func TestFullQueueDoesNotHoldBackARelease(t *testing.T) {
 	x := newReportRig(t, OnReportDone)
-	// The builder's turn runs and ends first; only then is the other asked
-	// for, and runs and ends: the builder's notice is first in the status
-	// outbox, and the other's reply is what the record's read meets the full
-	// queue at.
-	other := x.builder
-	for i := range 2 {
-		if i == 1 {
-			var err error
-			if other, err = askTurn(x.q, asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), ""); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(other.Session)}, x.coord.Session, OnReportEvery, "",
-				Maker{Session: x.coord.Session, Turn: x.coord.Turn}, &testLimits, x.last()); err != nil {
-				t.Fatal(err)
-			}
-		}
-		want := other
+	other, err := askTurn(x.q, asked(x.coord.Session, x.coord.Turn, x.coord.Session, 1), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := x.q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(other.Session)}, x.coord.Session, OnReportEvery, "",
+		Maker{Session: x.coord.Session, Turn: x.coord.Turn}, &testLimits, x.last()); err != nil {
+		t.Fatal(err)
+	}
+	// The builder's turn ends first, then the other's: the tick holds the
+	// builder's, then meets the full queue at the other's.
+	started := map[string]Attempt{}
+	for range 2 {
 		j, at := take(t, x.q, x.r)
-		if j.ID != want.ID {
-			t.Fatalf("took %s, want %s", j.ID, want.ID)
-		}
 		if _, _, err := x.q.Start(x.r.ID, at.ID, at.Number, lease); err != nil {
 			t.Fatal(err)
 		}
-		x.end(at, want, Finished)
-		x.last()
+		started[j.ID] = at
 	}
+	x.end(started[x.builder.ID], x.builder, Finished)
+	x.last() // the record has the builder's end first
+	x.end(started[other.ID], other, Finished)
 	var open int
 	if err := x.q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running')`, DefaultTeam).Scan(&open); err != nil {
 		t.Fatal(err)
@@ -380,47 +355,32 @@ func TestFullQueueDoesNotHoldBackARelease(t *testing.T) {
 	for range MaxQueued - open {
 		filler = append(filler, job(t, x.q, ""))
 	}
-	// The hook: each delivery the tick tries asks to for its place first.
-	// The first try is the record's (the other's reply, refused: full); at
-	// the second, the status outbox's, a slot frees.
-	var tries []string
-	to := func(session string) (DeliverTo, bool, error) {
-		tries = append(tries, session)
-		if len(tries) == 2 {
-			if _, err := x.q.Cancel(DefaultTeam, filler[0].ID); err != nil {
-				return DeliverTo{}, false, err
-			}
+	// A slot frees as the held turn is released.
+	x.q.idleSeen = func() {
+		if len(filler) == 0 {
+			return
 		}
-		return DeliverTo{}, false, nil
+		if _, err := x.q.Cancel(DefaultTeam, filler[0].ID); err != nil {
+			t.Fatal(err)
+		}
+		filler = filler[1:]
 	}
-	if _, err := x.q.FireWatchOns(DefaultTeam, x.read, to, nil, nil); err != nil {
-		t.Fatalf("a tick that met a full queue: %v", err)
+	if _, err := x.q.FireWatchOns(DefaultTeam, x.read, nil, nil, nil); err != nil {
+		t.Fatal(err)
 	}
-	if len(tries) < 2 {
-		t.Fatalf("the tick tried %d deliveries, want the record's and then the status outbox's", len(tries))
-	}
+	x.q.idleSeen = nil
 	got := x.heard()
 	if len(got) != 1 || got[0].Links.ResultOf.Turn != x.builder.Turn {
-		t.Fatalf("the tick a slot freed in delivered %d notices (%+v), want the builder's, once", len(got), got)
+		t.Fatalf("after a tick that met a full queue the coordinator heard %+v, want the builder's held turn", got)
 	}
-	for _, f := range filler[1:7] {
+	// The other's result waited, and comes once a slot is free.
+	for _, f := range filler[:2] {
 		if _, err := x.q.Cancel(DefaultTeam, f.ID); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for range 3 {
-		x.fire()
-	}
-	builder, reply := 0, 0
-	for _, j := range x.heard() {
-		switch {
-		case j.Links.ResultOf.Turn == x.builder.Turn:
-			builder++
-		case j.Links.ResultOf.Turn == other.Turn && !strings.Contains(j.IdempotencyKey, "/status/"):
-			reply++
-		}
-	}
-	if builder != 1 || reply != 1 {
-		t.Fatalf("after slots freed: %d notices of the builder, %d replies of the other, want 1 each", builder, reply)
+	x.fire()
+	if got := x.heard(); len(got) != 2 {
+		t.Fatalf("after slots freed the coordinator heard %d results, want 2: the other's came late, not lost", len(got))
 	}
 }

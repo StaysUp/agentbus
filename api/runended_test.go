@@ -67,7 +67,7 @@ func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
 			if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil {
 				t.Fatalf("GET /api/v0/turns/%s: %d %s", j.Turn, resp.StatusCode, raw)
 			}
-			if one.Turn.State != store.TurnFinished {
+			if one.Turn.State != store.TurnCompleted {
 				t.Errorf("the turn reads %s, want finished, as its job ended", one.Turn.State)
 			}
 			body := `{"agent":"claude","session":"` + j.Session + `","prompt":"now run it","idempotency_key":"k-next"}`

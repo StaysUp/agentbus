@@ -183,7 +183,7 @@ func TestFoldersListed(t *testing.T) {
 func TestAddedColumns(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.db")
-	q, err := Open(path, nil)
+	q, err := Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,7 +198,7 @@ func TestAddedColumns(t *testing.T) {
 		}
 	}
 	q.Close()
-	if q, err = Open(path, nil); err != nil {
+	if q, err = Open(path, nil, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
@@ -219,7 +219,7 @@ func TestAddedColumns(t *testing.T) {
 func TestFillTurnFromStartedAttempt(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.db")
-	q, err := Open(path, nil)
+	q, err := Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +243,7 @@ func TestFillTurnFromStartedAttempt(t *testing.T) {
 		}
 	}
 	q.Close()
-	if q, err = Open(path, nil); err != nil {
+	if q, err = Open(path, nil, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })

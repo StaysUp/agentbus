@@ -61,10 +61,13 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"lastAction", lastActionSQL, []any{"ws"}, []string{"INDEX events_workspace"}, ""},
 		{"Applied", appliedSQL, []any{"ws"}, []string{"INDEX events_turn_workspace", "INDEX events_turn_kind", "INDEX events_workspace", "INDEX events_session_kind"}, ""},
 		// The page of a session's turns: its calls by events_turn_kind, its
-		// number by events_session_kind, not row by row.
+		// number by events_turn_started, each covering, not row by row.
 		{"Turns", turnsSQL(session), []any{9, 9, 9, "s", 101, 9},
-			[]string{"INDEX events_session_kind (session=? AND kind=? AND rowid<?)", "COVERING INDEX events_turn_kind (session=? AND turn=? AND kind=? AND rowid<?)"}, ""},
-		{"Turns' totals", turnTotalsSQL(2), []any{9, 9, "s", "t1", "s", "t2"}, []string{"INDEX events_session_kind (session=? AND kind=?"}, ""},
+			[]string{"COVERING INDEX events_turn_started (session=?)", "COVERING INDEX events_turn_kind (session=? AND turn=? AND kind=? AND rowid<?)"}, ""},
+		// A page's totals: each turn's own events of four kinds, never its
+		// session's (2026-12-08).
+		{"Turns' totals", turnTotalsSQL(2), []any{"s", "t1", "s", "t2", 9, 9},
+			[]string{"INDEX events_turn_kind (session=? AND turn=? AND kind=? AND rowid<?)"}, ""},
 		// A fold from the start reads one index end to end, never the rows;
 		// a fold of new events reads their seqs only.
 		{"fold from the start", strings.Replace(activitySQL, inRange, wholeRange, 1), []any{0, 9},
@@ -74,9 +77,6 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		// start and end rows only, never each event of the turn.
 		{"identitySeed", identitySeedSQL, []any{"s", "t", "s"}, []string{"INDEX events_turn_kind (session=? AND turn=? AND kind=?)"}, ""},
 		{"usage of a range", usageSQL, []any{5, 9}, []string{"INDEX events_kind (kind=? AND seq>? AND seq<?)"}, ""},
-		// The queue's read of approvals, each tick: two ranges of
-		// events_kind, never the whole record.
-		{"approvals past a seq", approvalEventsSQL, []any{5, 200}, []string{"INDEX events_kind (kind=? AND seq>?)"}, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			plan := planOf(t, s, c.q, c.args...)
@@ -92,5 +92,18 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A page's totals sort the few small fields each event adds, never the
+// events' whole bodies: the fields are taken out first, materialized, and
+// the grouping reads them (2026-12-08: grouping the events copied every
+// reply's JSON into the sort, 0.54 s of a 0.65 s page of 200 turns).
+func TestTurnTotalsSortNoBodies(t *testing.T) {
+	s := newStore(t)
+	plan := strings.Join(planOf(t, s, turnTotalsSQL(2), "s", "t1", "s", "t2", 9, 9), " | ")
+	m, sc, g := strings.Index(plan, "MATERIALIZE fields"), strings.Index(plan, "SCAN fields"), strings.Index(plan, "USE TEMP B-TREE FOR GROUP BY")
+	if m < 0 || sc < 0 || g < sc {
+		t.Fatalf("plan %q: want the fields materialized, then grouped from them", plan)
 	}
 }

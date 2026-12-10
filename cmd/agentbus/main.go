@@ -267,6 +267,12 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 	}
 	defer removeAddress(home, recorded)
+	// agentbus open's socket (opensock.go): stopped with the service.
+	if c.mode != modeRunner {
+		if say := svc.listenOpen(home, kernelPeerUID); say != "" {
+			own.Printf("%s", say)
+		}
+	}
 	switch {
 	case c.mode == modeRunner:
 		// One line: a runner has nothing for the person to do at start. A
@@ -275,10 +281,17 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	case svc.loopback:
 		own.Printf("listening on http://%s, data folder %s", svc.addr, home)
 	default:
-		own.Printf("listening on http://%s, data folder %s; reachable from the network; the token guards the API; no HTTPS", svc.shown, home)
+		own.Printf("listening on http://%s, data folder %s; reachable from the network; API keys guard the API; no HTTPS", svc.shown, home)
 	}
 	if c.mode == modeUp {
 		fmt.Fprintf(stdout, "\n%s\n", svc.dataFolderLine(home, fresh))
+	}
+	// The first API key, shown once, on a terminal only: never in the
+	// service log, nor in a pipe or a file that may be one (docker logs, a
+	// service manager, up > up.log; found in review, 2026-12-09).
+	if svc.newKey != "" {
+		fmt.Fprint(stdout, firstKeyOutput(svc.newKey, filepath.Join(home, tokenFile), terminal(stdout)))
+		svc.newKey = ""
 	}
 	switch {
 	case c.mode == modeRunner:
@@ -341,6 +354,7 @@ type config struct {
 	// its own (harness.Providers). Tests point them at fakes.
 	providers map[string]*url.URL
 	logf      func(string, ...any)
+
 	// self is this program's path, which up starts its built-in runner as.
 	self string
 
@@ -451,6 +465,15 @@ func (l *lazyNotes) ReturnNotes(session, turn string, notes []event.Added) {
 	}
 }
 
+func (l *lazyNotes) GaveNotes(session, turn string, notes []event.Added) {
+	l.mu.RLock()
+	n := l.n
+	l.mu.RUnlock()
+	if n != nil {
+		n.GaveNotes(session, turn, notes)
+	}
+}
+
 type service struct {
 	addr     string // the address listened on
 	shown    string // -listen with its port filled in: Go reports 0.0.0.0 as [::]
@@ -472,6 +495,12 @@ type service struct {
 	log      *logfile.Log      // logs/service.log
 	done     chan error
 	once     sync.Once
+	// newKey is the first API key when this start made it, for run to show
+	// once.
+	newKey string
+	// openSock is agentbus open's socket in the data folder (opensock.go),
+	// or nil: a runner has none, nor a system with no peer check.
+	openSock *openSocket
 
 	// holdDecider is the Ask-hold Decider set on the guarded gateways before
 	// serving; startRunner fills in the runner that backs it once it is up
@@ -517,19 +546,20 @@ func start(c config) (*service, error) {
 	if err := os.Chmod(c.home, 0o700); err != nil {
 		return nil, fmt.Errorf("data folder %s could not be made private: %w", c.home, err)
 	}
-	token, err := loadToken(filepath.Join(c.home, "token"), "")
-	if err != nil {
-		return nil, err
-	}
-	// The turns token: it may only start, stop, review and read turns, for a job
-	// queue or a runner that should not hold the main token.
-	turnsToken, err := loadToken(filepath.Join(c.home, "turns_token"), turnsTokenPrefix)
-	if err != nil {
-		return nil, err
-	}
-	// The main token has no prefix to know it by: only its value finds it
-	// in text, so the store hides both wherever they appear.
-	redact.Known.Pin(token, turnsToken)
+	// Control's turn keys (firstkey.go). The person's API keys are kept, by
+	// hash, in the queue: the first is made below, once the queue opens. A
+	// runner keeps neither: its client API takes no key, so it answers no one
+	// (agents and the cockpit call control's). A key made before 0.6.15 has
+	// no prefix to know it by: a start that reads it pins it, so the store
+	// hides it wherever it appears. The turns token (turns_token, abq_)
+	// retired in 0.6.15: no token of it works, and its file, where an older
+	// build made one, is left as it is.
+	// They are read or made once the store below holds the data folder, so
+	// two starts on one folder never both write the file.
+	var turnKeys jobs.TurnKeys
+	// newKey is the first API key's value when this start made it: up shows
+	// it once (run), and keeps it nowhere else in memory after.
+	var newKey string
 	// The settings: the policy, the instructions every turn gets and the
 	// saved agents. up and server keep them in settings.db in the data
 	// folder, reached only through the API. The first start of this build
@@ -596,6 +626,13 @@ func start(c config) (*service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.mode != modeRunner {
+		// The turn keys are random and derive from no key (firstkey.go).
+		if turnKeys, err = loadTurnKeys(c.home); err != nil {
+			st.Close()
+			return nil, err
+		}
+	}
 	// The job queue, in its own file beside the record: the record knows
 	// nothing about jobs. Opened after the store, which refuses a second
 	// service on this folder.
@@ -657,7 +694,24 @@ func start(c config) (*service, error) {
 		if skew := c.clockSkew; skew > 0 {
 			now = func() time.Time { return time.Now().Add(skew) }
 		}
-		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), now); err != nil {
+		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), now, ids.OwnerID(st.Owner())); err != nil {
+			st.Close()
+			return nil, err
+		}
+		// The person's first API key: made at setup, or on an upgrade the
+		// token the data folder kept, so nothing breaks.
+		var say string
+		newKey, say, err = firstKey(c.home, q, st, time.Now())
+		if err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		if say != "" {
+			c.logf("%s", say)
+		}
+		if err := pinKeyHashes(q); err != nil {
+			closeQ()
 			st.Close()
 			return nil, err
 		}
@@ -721,6 +775,24 @@ func start(c config) (*service, error) {
 		// session.agent per such session and nothing else; a second start
 		// writes nothing.
 		if _, err := st.MigrateSessionAgents(time.Now()); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// Then, once, a command session from before 0.6.15 (one an agent's
+		// turn asked for, whose first turn ran a command) gets shell; no other
+		// session is given one (store.MigrateCommandSessions, done mark
+		// command_sessions).
+		if _, err := st.MigrateCommandSessions(time.Now()); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// Every agent from before 0.6.15 takes the mode of its latest session,
+		// and one with no session the default (agents.Store.GiveModes), once:
+		// after the sessions have their agents, so each agent's sessions are
+		// known. A second start changes nothing.
+		if _, err := saved.GiveModes(st.LatestSessionModes); err != nil {
 			closeQ()
 			st.Close()
 			return nil, err
@@ -804,7 +876,7 @@ func start(c config) (*service, error) {
 			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name}, chatcompletions.Adapter{})
 			creds[p.Name] = credentials.ProviderKey{Kept: subs, Key: p.Key, Label: p.KeyLabel}
 		}
-		js, err := jobs.New(jobs.Config{Queue: q, Token: token, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
+		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Settings: cfgStore,
 			Blobs: bs, Sweeper: blobSweep, Record: st, Relay: relay, Credentials: creds})
 		if err != nil {
@@ -955,21 +1027,18 @@ func start(c config) (*service, error) {
 			closeQ()
 			return nil, err
 		}
-		// Every Copy turn runs in a wall (package wall) that writes none of the
-		// person's own folders and hides this data folder whole. What a turn
-		// uses (its copy, cache, home, the API client) is in the copies
-		// folder, where it writes only its own.
-		wallDeny := func() (deny, own []string, data string, err error) {
-			if fr != nil {
-				if deny, err = fr.Paths(); err != nil {
-					return nil, nil, "", err
-				}
-			}
+		// Every walled turn runs in a wall (package wall) that writes only its
+		// own folders and each agent CLI's state, and hides this data folder
+		// whole. What a turn uses (its copy, temp, cache, home, the API
+		// client) is in the copies folder, where it reads only its own. The
+		// person's folders (folders.json) are on no list: they are shown,
+		// and the allow-list refuses them as it refuses all else.
+		wallFolders := func() (own []string, data string) {
 			workdir, _ := copyDirs(c.home)
-			return deny, []string{workdir}, c.home, nil
+			return []string{workdir}, c.home
 		}
 		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallDeny: wallDeny, WallFiles: filepath.Join(c.home, wallFilesDir),
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
 			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -999,7 +1068,11 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 	}
-	acfg := api.Config{Store: st, Token: token, TurnsToken: turnsToken, Port: port, AnyHost: !loopback,
+	var keys api.KeyStore
+	if q != nil {
+		keys = q
+	}
+	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
 		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
 		Tools: toolReg, Logf: svcLog.Printf}
@@ -1183,7 +1256,8 @@ func start(c config) (*service, error) {
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
 	s := &service{addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
-		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, guardedGws: guardedGws, done: make(chan error, 1)}
+		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, guardedGws: guardedGws, done: make(chan error, 1),
+		newKey: newKey}
 	sdbHanded = true
 	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
 	if c.hasQueue() {
@@ -1292,26 +1366,6 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 		beside.Add(1)
 		go func() { defer beside.Done(); s.blobSwp.Run(ctx) }()
 	}
-	// The status outbox: each change of a session's status the queue
-	// committed goes to the record, in order, as soon as it is committed
-	// (queue/watchstatus.go). The watch tick drains too, so a change whose
-	// signal was missed waits one tick at most.
-	if s.store != nil {
-		beside.Add(1)
-		go func() {
-			defer beside.Done()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-s.queue.StatusWritten():
-					if err := s.queue.DrainStatuses(); err != nil {
-						svcLog.Printf("queue.status_drain_failed")
-					}
-				}
-			}
-		}()
-	}
 	// The built-in ons: a sandbox workspace whose work was applied or discarded
 	// gets a put-away, queued to run once it has been quiet ([workspaces]
 	// put_away_after_minutes). Registered once by key; a new one reads the
@@ -1408,7 +1462,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					if err != nil || !ok {
 						return queue.DeliverTo{}, false, err
 					}
-					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w)}, true, nil
+					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 				}
 				if n, err := s.queue.FireOns(queue.DefaultTeam, s.store.Ended, deliverTo, name, s.deliveredAgent); err != nil {
 					svcLog.Printf("queue.fire_ons_failed")
@@ -1563,7 +1617,7 @@ func (s *service) workspacePlace(ws string) (queue.DeliverTo, bool, error) {
 	if err != nil || !ok {
 		return queue.DeliverTo{}, false, err
 	}
-	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w)}, true, nil
+	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 }
 
 // jobDelay is how long a job an on over the record queues waits before a
@@ -1616,10 +1670,19 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 		case err != nil:
 			return queue.Spec{}, "the session's agent " + strconv.Quote(string(id)) + " is not a saved agent, so the result was not delivered", nil
 		}
+		// A session takes no agent its workspace gives more room than its mode
+		// (queue.ModeRefusal): asking carries the session's workspace, so the
+		// refusal comes before the binding, as on POST /api/v0/turns. A bound
+		// session's agent is held to it where its turn is made.
+		where := asking
+		where.AgentID, where.AgentMode = ag.ID, ag.Mode
+		if why := queue.ModeRefusal(queue.KindTurn, where); !found && why != "" {
+			return queue.Spec{}, why, nil
+		}
 		// A command line is no agent's and gives the session none; deliver
 		// refuses it (noAgentToHear).
 		if h, ok := harness.Get(ag.Harness); !found && ok && !h.Info().NoModel {
-			if bound, err = st.SetSessionAgent(session, id, time.Now()); err != nil {
+			if bound, err = st.SetSessionAgent(session, id, ag.Harness, time.Now()); err != nil {
 				return queue.Spec{}, "", err
 			}
 			if bound != id {
@@ -1627,7 +1690,7 @@ func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
 				return sessionAgentOf(st, saved)(session, asking)
 			}
 		}
-		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model}, "", nil
+		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode}, "", nil
 	}
 }
 
@@ -1758,12 +1821,22 @@ func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]
 		if err != nil {
 			return nil, "", err
 		}
-		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, Deny: w.Deny, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
+		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: wallState(w.State), Home: w.Home, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
 		if err != nil {
 			return nil, "", wallError(err)
 		}
 		return args, sum, nil
 	}
+}
+
+// wallRefused reads the writes a turn's wall refused (wall.Refusals).
+func wallRefused(dir string) ([]engine.WallRefusal, int) {
+	list, more := wall.Refusals(dir)
+	out := make([]engine.WallRefusal, len(list))
+	for i, r := range list {
+		out[i] = engine.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process}
+	}
+	return out, more
 }
 
 // wallError is why a wall was not built, in fixed words: a copy that
@@ -2312,6 +2385,7 @@ func (s *service) stop() { s.once.Do(s.shutdown) }
 
 func (s *service) shutdown() {
 	s.log.Printf("service.stopping")
+	s.openSock.close()
 	// up stops watching its built-in runner, which keeps running: its turns
 	// go on and reach control when up is back (builtin.go). One in this
 	// process (a test) stops first, while the API still serves it.
@@ -2430,13 +2504,9 @@ func dataFolder(getenv func(string) string) (string, error) {
 	return filepath.Join(h, ".local", "share", "agentbus"), nil
 }
 
-// turnsTokenPrefix marks the turns token, so a person who finds one can tell
-// it from the main token and from a turn's own abt_ token.
-const turnsTokenPrefix = "abq_"
-
 // enrollTokenPrefix marks the enrollment token, which adds the built-in
 // runner.
-const enrollTokenPrefix = "abe_"
+const enrollTokenPrefix = gateway.EnrollTokenPrefix
 
 // newToken is a new token, prefix and 64 hex characters, kept nowhere.
 func newToken(prefix string) (string, error) {
@@ -2638,4 +2708,13 @@ func settingInt(raw []byte, n *int) bool {
 	}
 	*n = v
 	return true
+}
+
+// wallState is a turn's state paths as the wall takes them (run.Wall.State).
+func wallState(list []harness.StatePath) []wall.Rooted {
+	out := make([]wall.Rooted, len(list))
+	for i, p := range list {
+		out[i] = wall.Rooted{Root: p.Root, Rel: p.Rel}
+	}
+	return out
 }

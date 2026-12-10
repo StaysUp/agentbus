@@ -10,6 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -55,7 +57,7 @@ func TestLauncherRunsTheCommand(t *testing.T) {
 	if err := os.Mkdir(copyDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir, Deny: []string{filepath.Join(dir, "mine")}},
+	args, _, err := Wall{Node: n, Lib: lib}.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir, Keep: []string{filepath.Join(dir, "mine")}},
 		[]string{"/bin/sh", "-c", `printf '%s|' "$@"; echo own words >&2; exit 3`, "sh", "it's one", "$HOME", "a b"})
 	if err != nil {
 		t.Fatal(err)
@@ -562,5 +564,80 @@ func TestLauncherNeverRunsAToolFromTheCopy(t *testing.T) {
 	}
 	if _, err := os.Stat(planted); !errors.Is(err, os.ErrNotExist) {
 		t.Error("srt ran the bwrap the turn wrote into its copy")
+	}
+}
+
+// refusingLib is a stand-in for srt's library with a violation store: the
+// command it wraps "is refused" a write to /private/tmp/plant twice and a
+// read once, and each canary the launcher writes is seen a moment later, as
+// srt's log monitor sees one. It records whether the monitor was asked for.
+const refusingLib = `import { writeFileSync } from 'node:fs'
+const listeners = [], list = []
+let total = 0
+const push = line => { list.push({ line }); total++; for (const l of listeners) l(list.slice(-100)) }
+export const SandboxManager = {
+  async initialize(c, ask, monitor) { writeFileSync(process.env.STUB_SEEN, String(monitor)) },
+  async wrapWithSandbox(line) {
+    const m = line.match(/^: > '(.*)'$/)
+    if (m) setTimeout(() => push('sh(9) deny(1) file-write-create ' + m[1]), 5)
+    else {
+      push('bash(12) deny(1) file-write-create /private/tmp/plant')
+      push('bash(12) deny(1) file-write-create /private/tmp/plant')
+      push('node(13) deny(1) file-read-data /private/x')
+    }
+    return line
+  },
+  cleanupAfterCommand() {},
+  getSandboxViolationStore() {
+    return { subscribe(fn) { listeners.push(fn); fn(list.slice(-100)); return () => {} }, getTotalCount() { return total } }
+  },
+}
+`
+
+// On macOS the launcher asks srt for its log monitor and keeps each refused
+// write in the wall's own folder, where Refusals reads it: each once, writes
+// only, none of the launcher's own canaries. Elsewhere it asks for no
+// monitor and keeps nothing.
+func TestLauncherKeepsTheRefusedWrites(t *testing.T) {
+	n := node(t)
+	dir := realTemp(t)
+	lib := filepath.Join(dir, "index.js")
+	if err := os.WriteFile(lib, []byte(refusingLib), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	copyDir, wallDir := filepath.Join(dir, "copy"), filepath.Join(dir, "wall")
+	if err := os.Mkdir(copyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args, _, err := Wall{Node: n, Lib: lib}.Command(wallDir, Spec{Level: Copy, Dir: copyDir}, []string{"/bin/sh", "-c", "exit 0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := filepath.Join(dir, "seen")
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = copyDir, append(os.Environ(), "STUB_SEEN="+seen)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the launcher: %v %s", err, out)
+	}
+	monitor, _ := os.ReadFile(seen)
+	list, more := Refusals(wallDir)
+	if runtime.GOOS != "darwin" {
+		if string(monitor) != "false" || len(list) != 0 {
+			t.Fatalf("off macOS: monitor %s, refusals %v", monitor, list)
+		}
+		return
+	}
+	if string(monitor) != "true" {
+		t.Fatalf("the log monitor was not asked for: %s", monitor)
+	}
+	want := []Refusal{{Path: "/private/tmp/plant", Operation: "file-write-create", Process: "bash"}}
+	if !slices.Equal(list, want) || more != 0 {
+		t.Fatalf("refusals %v (%d more), want %v", list, more, want)
+	}
+	// Only write denials are kept, so a turn's reads never use up the
+	// launcher's limit before its first refused write (found in review
+	// 2026-12-07).
+	if raw, _ := os.ReadFile(filepath.Join(wallDir, refusedFile)); strings.Contains(string(raw), "file-read") {
+		t.Errorf("the launcher kept a read denial: %s", raw)
 	}
 }
