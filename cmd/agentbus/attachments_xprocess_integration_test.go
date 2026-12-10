@@ -168,10 +168,11 @@ func TestXProcTurnImageAttachments(t *testing.T) {
 		if strings.HasPrefix(p, codexRep.Cwd+string(os.PathSeparator)) {
 			t.Errorf("materialized attachment %q was placed inside project copy %q", p, codexRep.Cwd)
 		}
-		// Materialized turn folder is cleaned up after the turn exits.
-		if _, err := os.Stat(p); !os.IsNotExist(err) {
-			t.Errorf("materialized attachment %q was not cleaned up after turn exit", p)
-		}
+		// Materialized turn folder is cleaned up after work unwinds its defers.
+		waitFor(t, "materialized attachment removed after turn exit", func() bool {
+			_, err := os.Stat(p)
+			return os.IsNotExist(err)
+		})
 	}
 
 	// 4. Close the workspace copy and confirm the recorded attachment is still
