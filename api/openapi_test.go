@@ -456,9 +456,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	}
 	req := doc.Components.Schemas["TurnRequest"].Value
 	// agent is required only on a session's first turn on an agent: later
-	// turns run on the session's agent.
-	if !slices.Equal(req.Required, []string{"session", "prompt"}) {
-		t.Errorf("TurnRequest requires %v, want session and prompt: the folder and the mode come from the session's workspace, the agent from the session", req.Required)
+	// turns run on the session's agent. prompt may be empty when attachments
+	// are sent.
+	if !slices.Equal(req.Required, []string{"session"}) {
+		t.Errorf("TurnRequest requires %v, want session only: prompt may be empty when attachments are sent", req.Required)
 	}
 	e := newEnv(t)
 	if resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"prompt":"x"}`))); resp.StatusCode != http.StatusNotFound {

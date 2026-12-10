@@ -134,6 +134,18 @@ func (a *API) waiting(j queue.Job, held map[string]bool) Turn {
 	// No started: it has not started. asked says when it was asked for.
 	t := store.Turn{ID: j.Turn, Session: turnSession(j), Harness: sp.Harness, AgentID: sp.AgentID, Model: sp.Model,
 		State: queue.TurnState(j.State), Message: j.Links.Message}
+	if len(sp.Attachments) > 0 {
+		t.Attachments = make([]event.Attachment, len(sp.Attachments))
+		for i, att := range sp.Attachments {
+			t.Attachments[i] = event.Attachment{
+				ID:        att.ID,
+				SHA256:    att.SHA256,
+				MediaType: att.MediaType,
+				Name:      att.Name,
+				Size:      att.Size,
+			}
+		}
+	}
 	// Who asked for it, as its turn.started will say once it starts. The
 	// job id stays out: it is the queue's, not the API's.
 	switch l := j.Links; {

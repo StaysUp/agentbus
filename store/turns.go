@@ -78,6 +78,9 @@ type Turn struct {
 	// Origin, from the turn's turn.started: who started it when the person
 	// did not.
 	Origin *event.Origin `json:"origin,omitempty" doc:"From the turn's turn.started: who started this turn when the person did not. kind result marks a delivered result: AgentBus started the turn, and its prompt is the result of work this session asked for. kind asked marks a turn another agent's turn asked for. Absent for a turn the person started."`
+	// Attachments, from the turn's turn.started: image attachments sent with
+	// this turn. Metadata only; fetch raw bytes from GET /api/v0/attachments/{id}.
+	Attachments []event.Attachment `json:"attachments,omitempty" doc:"Image attachments sent with this turn, from its turn.started. Metadata only; fetch raw image bytes from GET /api/v0/attachments/{id}."`
 	// IdempotencyKey is the key the turn was started with, so a client that
 	// lost the reply to POST /api/v0/turns can still find its turn.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"The idempotency_key POST /api/v0/turns was sent with, from the turn's turn.started."`
@@ -157,7 +160,7 @@ func turnsSQL(where string) string {
 		SELECT s.seq, s.session, s.turn, s.time,
 			COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
 			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
-			COALESCE(json_extract(s.data, '$.origin'), ''),
+			COALESCE(json_extract(s.data, '$.origin'), ''), COALESCE(json_extract(s.data, '$.attachments'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
 			COALESCE(json_extract(r.data, '$.status'), 0), COALESCE(json_extract(r.data, '$.error'), ''),
 			(SELECT COUNT(*) FROM events n INDEXED BY events_turn_started
@@ -281,9 +284,10 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var t Turn
 		var tm int64
 		var origin string
+		var attachmentsJSON string
 		var replyStatus int64
 		var replyErr string
-		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
+		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin, &attachmentsJSON,
 			&t.ModelCalls, &t.Model, &replyStatus, &replyErr, &t.Number); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)
@@ -292,6 +296,12 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 			var o event.Origin
 			if json.Unmarshal([]byte(origin), &o) == nil {
 				t.Origin = &o
+			}
+		}
+		if attachmentsJSON != "" {
+			var atts []event.Attachment
+			if json.Unmarshal([]byte(attachmentsJSON), &atts) == nil && len(atts) > 0 {
+				t.Attachments = atts
 			}
 		}
 		t.Started = time.Unix(0, tm).UTC()

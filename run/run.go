@@ -336,6 +336,8 @@ type Request struct {
 	// and its changes by workspace, not by session id.
 	Workspace      string
 	Prompt, Model  string
+	Attachments    []event.Attachment
+	Files          []harness.Attachment
 	IdempotencyKey string // stored on turn.started, as the caller's key
 	// Copy is Copy mode: the turn runs in the workspace's copy, and every
 	// process of it in a Copy wall (Config.Wall). Stamped on the job from the
@@ -488,8 +490,19 @@ func KnownHarness(name string) bool {
 func unknownHarness() string { return "agent must be " + harness.NameList() }
 
 // CheckPrompt says what is wrong with a prompt and a model, or "".
+// CheckPrompt validates a text-only turn's prompt and model.
 func CheckPrompt(prompt, model string) string {
-	if !PromptOK(prompt) {
+	return CheckTurnInput(prompt, model, false)
+}
+
+// CheckTurnInput validates a turn's prompt and model. When hasAttachments is
+// true, prompt may be empty; otherwise it must be 1 byte to MaxPrompt.
+func CheckTurnInput(prompt, model string, hasAttachments bool) string {
+	if hasAttachments {
+		if len(prompt) > MaxPrompt || strings.IndexByte(prompt, 0) >= 0 {
+			return "prompt must be at most 256 KiB, with no NUL byte"
+		}
+	} else if !PromptOK(prompt) {
 		return "prompt must be from 1 byte to 256 KiB, with no NUL byte"
 	}
 	if model != "" && !ModelShape.MatchString(model) {
@@ -507,7 +520,7 @@ func PromptOK(prompt string) bool {
 // returns once the turn's run.started and turn.started are stored and its
 // child has started, or a *Refusal saying why nothing ran.
 func (e *Engine) Start(req Request) (*Turn, error) {
-	if msg := CheckPrompt(req.Prompt, req.Model); msg != "" {
+	if msg := CheckTurnInput(req.Prompt, req.Model, len(req.Attachments) > 0 || len(req.Files) > 0); msg != "" {
 		return nil, refuse(http.StatusBadRequest, msg)
 	}
 	if req.Turn == "" {

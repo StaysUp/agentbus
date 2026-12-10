@@ -18,6 +18,7 @@ import (
 
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -292,5 +293,87 @@ func TestAttachmentsTurnTokenAuthority(t *testing.T) {
 	}
 	if code, _ := callAs(t, e, token, http.MethodGet, "/api/v0/attachments/"+att2.ID, ""); code != http.StatusOK {
 		t.Errorf("owner GET s2 attachment = %d, want 200", code)
+	}
+}
+
+func TestTurnWithAttachmentsValidationAndView(t *testing.T) {
+	e, _ := attachmentEnv(t, nil)
+	seedReach(t, e.store)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	e.api.cfg.Queue = q
+
+	// Upload one image.
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=bug.png", bytes.NewReader(testPNG(t)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, raw := do(t, req)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload status = %d %s", resp.StatusCode, raw)
+	}
+	var att event.Attachment
+	if err := json.Unmarshal([]byte(raw), &att); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty prompt without attachments is refused (400).
+	if code, _ := callAs(t, e, token, http.MethodPost, "/api/v0/turns", `{"session":"s_mine","agent":"claude","prompt":""}`); code != http.StatusBadRequest {
+		t.Errorf("empty prompt no attachments = %d, want 400", code)
+	}
+	// Unknown attachment id is refused (400).
+	if code, _ := callAs(t, e, token, http.MethodPost, "/api/v0/turns", `{"session":"s_mine","agent":"claude","prompt":"hi","attachments":["att_0000000000000000"]}`); code != http.StatusBadRequest {
+		t.Errorf("unknown attachment = %d, want 400", code)
+	}
+	// Too many attachments (>8) is refused (400).
+	if code, _ := callAs(t, e, token, http.MethodPost, "/api/v0/turns",
+		`{"session":"s_mine","agent":"claude","attachments":["att_1","att_2","att_3","att_4","att_5","att_6","att_7","att_8","att_9"]}`); code != http.StatusBadRequest {
+		t.Errorf(">8 attachments = %d, want 400", code)
+	}
+	// Shell harness refuses attachments upfront (400).
+	if code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns",
+		`{"session":"s_mine","agent":"shell","prompt":"ls","attachments":["`+att.ID+`"]}`); code != http.StatusBadRequest || !strings.Contains(out, "image") {
+		t.Errorf("shell with attachment = %d %s, want 400 mentioning image", code, out)
+	}
+
+	// Image-only turn succeeds (202) and appears in GET /api/v0/turns/{id} with attachments.
+	code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns",
+		`{"session":"s_mine","agent":"claude","attachments":["`+att.ID+`"]}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("image-only turn = %d %s, want 202", code, out)
+	}
+	var st Started
+	if err := json.Unmarshal([]byte(out), &st); err != nil {
+		t.Fatal(err)
+	}
+	code, turnBody := callAs(t, e, token, http.MethodGet, "/api/v0/turns/"+st.Turn+"?session=s_mine", "")
+	if code != http.StatusOK {
+		t.Fatalf("GET turn = %d %s", code, turnBody)
+	}
+	var one OneTurn
+	if err := json.Unmarshal([]byte(turnBody), &one); err != nil {
+		t.Fatal(err)
+	}
+	if len(one.Turn.Attachments) != 1 || one.Turn.Attachments[0].ID != att.ID {
+		t.Fatalf("queued turn attachments = %+v, want [%s]", one.Turn.Attachments, att.ID)
+	}
+	if one.Turn.Prompt != "" {
+		t.Errorf("image-only queued turn prompt = %q, want empty", one.Turn.Prompt)
+	}
+
+	// Sending a second turn with an image while the first turn is still active
+	// must NOT downgrade to a text-only steer note (steer == not_supported).
+	code, out2 := callAs(t, e, token, http.MethodPost, "/api/v0/turns",
+		`{"session":"s_mine","agent":"claude","prompt":"also look","attachments":["`+att.ID+`"]}`)
+	if code != http.StatusAccepted {
+		t.Fatalf("second turn with image = %d %s, want 202", code, out2)
+	}
+	var st2 Started
+	if err := json.Unmarshal([]byte(out2), &st2); err != nil {
+		t.Fatal(err)
+	}
+	if st2.Steer != queue.SteerNotSupported {
+		t.Errorf("busy session image turn steer = %q, want %q", st2.Steer, queue.SteerNotSupported)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/agents"
@@ -39,17 +40,18 @@ const DefaultTurnWait = 30 * time.Second
 
 var runModel = run.ModelShape
 
-const badRun = "the body must be one JSON object with session, agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
+const badRun = "the body must be one JSON object with session, agent and prompt or attachments, and optionally model and idempotency_key, at most 2 MiB"
 
 // TurnRequest is the body of POST /api/v0/turns. A turn names the session it
 // runs in and its agent, and nothing about where it runs: the folder and the
 // mode are the session's workspace's, set when the workspace was created. The
 // three calls are POST /api/v0/workspaces, POST /api/v0/sessions, then this.
 type TurnRequest struct {
-	Session string      `json:"session" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Required."`
-	Agent   ids.AgentID `json:"agent,omitempty" doc:"A saved agent's id, from GET /api/v0/agents. A session has one agent, which answers every turn in it: the session's first turn on an agent names it (400 without it), and that agent becomes the session's (event session.agent). A later turn may leave agent out, or name the session's agent; naming another is refused with 409, which names the session's agent. Each turn runs on the session's agent as it is when the turn is asked for: its harness, access and model, so editing the agent changes every one of its sessions from the next turn. A command session (made with agent shell, as run_command makes it, or from before 0.6.15) has agent shell: a turn in it must name shell (400 without agent), and naming another agent is refused with 409. A removed agent, or a default one the person removed (claude, codex, agy), is refused with 400. A turn is held to its agent's mode: a copy or sandbox agent in a workspace that works in the folder as it is, or a sandbox agent in a copy one, is refused with 409, and a direct agent runs in any workspace, in that workspace's mode. shell, which is no saved agent, runs the prompt as a shell command line in the session's workspace (below) in any session, and gives the session no agent: a line the person typed after ! in a chat, with an API key, or run_command's with an agent's turn token. On the same harness as the latest turn the conversation continues by own replay, on a new model too; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
-	Prompt  string      `json:"prompt" doc:"From 1 byte to 256 KiB, no NUL byte. Always passed after --."`
-	Model   string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
+	Session     string      `json:"session" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Required."`
+	Agent       ids.AgentID `json:"agent,omitempty" doc:"A saved agent's id, from GET /api/v0/agents. A session has one agent, which answers every turn in it: the session's first turn on an agent names it (400 without it), and that agent becomes the session's (event session.agent). A later turn may leave agent out, or name the session's agent; naming another is refused with 409, which names the session's agent. Each turn runs on the session's agent as it is when the turn is asked for: its harness, access and model, so editing the agent changes every one of its sessions from the next turn. A command session (made with agent shell, as run_command makes it, or from before 0.6.15) has agent shell: a turn in it must name shell (400 without agent), and naming another agent is refused with 409. A removed agent, or a default one the person removed (claude, codex, agy), is refused with 400. A turn is held to its agent's mode: a copy or sandbox agent in a workspace that works in the folder as it is, or a sandbox agent in a copy one, is refused with 409, and a direct agent runs in any workspace, in that workspace's mode. shell, which is no saved agent, runs the prompt as a shell command line in the session's workspace (below) in any session, and gives the session no agent: a line the person typed after ! in a chat, with an API key, or run_command's with an agent's turn token. On the same harness as the latest turn the conversation continues by own replay, on a new model too; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
+	Prompt      string      `json:"prompt,omitempty" doc:"From 1 byte to 256 KiB, no NUL byte. May be empty when attachments is non-empty."`
+	Attachments []string    `json:"attachments,omitempty" doc:"Optional image attachment ids (up to 8), from POST /api/v0/attachments. Refused (400) for a harness whose images is false (such as shell). When present, prompt may be empty."`
+	Model       string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: no limit, or 30 for an agent with no model (shell)."`
@@ -133,9 +135,58 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "session is required and must match "+sessionID.String())
 		return
 	}
-	if msg := run.CheckPrompt(body.Prompt, body.Model); msg != "" {
+	if len(body.Attachments) > MaxTurnAttachments {
+		writeError(w, http.StatusBadRequest, "at most 8 attachments per turn")
+		return
+	}
+	for _, id := range body.Attachments {
+		if !strings.HasPrefix(id, "att_") || !sessionID.MatchString(id) {
+			writeError(w, http.StatusBadRequest, "each attachment must be an attachment id from POST /api/v0/attachments")
+			return
+		}
+	}
+	if msg := run.CheckTurnInput(body.Prompt, body.Model, len(body.Attachments) > 0); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
+	}
+	var specAttachments []queue.Attachment
+	if len(body.Attachments) > 0 {
+		if a.cfg.Blobs == nil {
+			writeError(w, http.StatusBadRequest, "this service keeps no attachments")
+			return
+		}
+		atts, err := a.cfg.Store.Attachments(body.Attachments)
+		if errors.Is(err, store.ErrAttachmentNotFound) {
+			writeError(w, http.StatusBadRequest, "no attachment of that id")
+			return
+		}
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if !who.everywhere(run.ActRead) {
+			for _, att := range atts {
+				ok, err := a.attachmentReadable(who, att.ID)
+				if err != nil {
+					a.internal(w)
+					return
+				}
+				if !ok {
+					writeError(w, http.StatusBadRequest, "no attachment of that id")
+					return
+				}
+			}
+		}
+		specAttachments = make([]queue.Attachment, len(atts))
+		for i, att := range atts {
+			specAttachments[i] = queue.Attachment{
+				ID:        att.ID,
+				SHA256:    att.SHA256,
+				MediaType: att.MediaType,
+				Name:      att.Name,
+				Size:      att.Size,
+			}
+		}
 	}
 	// The agent a turn names is read here, once, as it is now (his rule,
 	// 2026-11-12), and the turn's tool and credential both come from it.
@@ -153,6 +204,10 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	timeLimit := int64(body.TimeoutMinutes) * 60
 	shell := false
 	if h, ok := harness.Get(named.Harness); ok && h.Info().NoModel {
+		if len(specAttachments) > 0 {
+			writeError(w, http.StatusBadRequest, "this agent does not accept image attachments")
+			return
+		}
 		shell = true
 		if timeLimit, ok = a.shellTurn(w, who, &body); !ok {
 			return
@@ -184,7 +239,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "this session has no workspace to run in")
 		return
 	}
-	spec := queue.Spec{Prompt: body.Prompt, Model: body.Model, Session: ids.SessionID(body.Session),
+	spec := queue.Spec{Prompt: body.Prompt, Attachments: specAttachments, Model: body.Model, Session: ids.SessionID(body.Session),
 		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked}
 	// A command line is no agent's: it runs in any session as named. Every
 	// other turn runs on the session's agent (DESIGN_roles, 2026-12-06), held
@@ -204,6 +259,12 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode
+	if len(specAttachments) > 0 {
+		if h, ok := harness.Get(spec.Harness); !ok || !h.Info().Images {
+			writeError(w, http.StatusBadRequest, "this agent does not accept image attachments")
+			return
+		}
+	}
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
@@ -265,6 +326,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		a.internal(w)
 		return
+	}
+	if len(body.Attachments) > 0 {
+		_ = a.cfg.Store.BindAttachments(body.Attachments, body.Session)
 	}
 	if created {
 		a.answerCreated(w, job)

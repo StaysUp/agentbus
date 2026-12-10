@@ -190,11 +190,12 @@ var constraints = map[string]func(*openapi3.Schema){
 		s.Type = &openapi3.Types{"object"}
 	},
 
-	"TurnRequest":         closed,
-	"TurnRequest.agent":   pattern(sessionID.String()),
-	"TurnRequest.prompt":  minLength(1),
-	"TurnRequest.model":   pattern(runModel.String()),
-	"TurnRequest.session": pattern(sessionID.String()),
+	"TurnRequest":             closed,
+	"TurnRequest.agent":       pattern(sessionID.String()),
+	"TurnRequest.prompt":      maxLength(MaxPrompt),
+	"TurnRequest.attachments": func(s *openapi3.Schema) { max := uint64(MaxTurnAttachments); s.MaxItems = &max },
+	"TurnRequest.model":       pattern(runModel.String()),
+	"TurnRequest.session":     pattern(sessionID.String()),
 
 	"AgentRequest":         closed,
 	"AgentRequest.name":    func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },

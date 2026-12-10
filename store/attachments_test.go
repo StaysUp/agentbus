@@ -90,4 +90,12 @@ func TestAttachmentsRoundTrip(t *testing.T) {
 	if !slices.Equal(hashes, []string{a1.SHA256, a2.SHA256}) {
 		t.Fatalf("AttachmentHashes = %v, want [%s %s]", hashes, a1.SHA256, a2.SHA256)
 	}
+
+	turns, err := st.Turns(TurnQuery{Session: "s2", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(turns.Turns) != 1 || !slices.Equal(turns.Turns[0].Attachments, []event.Attachment{a1, a2}) {
+		t.Fatalf("Turns(s2) attachments = %+v, want [%+v %+v]", turns.Turns, a1, a2)
+	}
 }

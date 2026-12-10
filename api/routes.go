@@ -190,7 +190,7 @@ var routes = slices.Concat([]route{
 		tag:     "Turns",
 		summary: "Start a turn",
 		doc: "Start the next turn of a session. The reply names the turn at once; every event of the turn carries its id.\n\n" +
-			"session, agent and prompt are required: the turn continues that session, in its workspace (the folder and the mode), on the agent named. " +
+			"session, agent and prompt (or attachments) are required: the turn continues that session, in its workspace (the folder and the mode), on the agent named. " +
 			"A first turn takes two calls: POST /api/v0/sessions with the agent and the folder, where the agent's mode picks the workspace, then this one. Or three, naming a workspace made with POST /api/v0/workspaces. A turn token may continue any session it may read. " +
 			"The turn is queued before the reply; its turn.started, with the prompt, is stored once a runner starts it.\n\n" +
 			"A session runs on its workspace's machine for its whole life, and only that machine's runner takes its work: " +
