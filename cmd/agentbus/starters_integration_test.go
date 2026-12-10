@@ -35,7 +35,7 @@ func startersService(t *testing.T, mode, home string, found ...string) *service 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
@@ -45,10 +45,10 @@ func startersService(t *testing.T, mode, home string, found ...string) *service 
 		}
 		return "", errors.New("not found")
 	}
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{mode: mode, listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
-		heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +81,7 @@ func TestUpStartsWithNoAgents(t *testing.T) {
 	if got := agentIDs(t, svc, tok); len(got) != 0 {
 		t.Fatalf("agents of a new up folder with every harness found: %v, want none", got)
 	}
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "Claude Code", "harness": "claude",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Claude Code", "harness": "claude",
 		"access": "subscription"})
 	if code != http.StatusCreated {
 		t.Fatalf("add an agent: %d %v", code, ag)
@@ -94,13 +94,13 @@ func TestUpStartsWithNoAgents(t *testing.T) {
 	if got := agentIDs(t, svc, tok); !slices.Equal(got, []string{id}) {
 		t.Fatalf("agents of the same folder on the next start: %v, want [%s]", got, id)
 	}
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("a turn naming codex: %d %s", code, raw)
 	}
 	if c := waitClosed(t, svc.store, out["session"].(string)); c.ExitCode == nil || *c.ExitCode != 0 {
-		t.Fatalf("session.closed %+v, want exit_code 0", c)
+		t.Fatalf("run.ended %+v, want exit_code 0", c)
 	}
 	job := waitEnded(t, svc, out["turn"].(string))
 	if job.Spec.Harness != "codex" || job.Spec.Access != "subscription" {

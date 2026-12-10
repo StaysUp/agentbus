@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
@@ -23,13 +24,12 @@ func TestRunnerReadsOnlyItsOwnBlobs(t *testing.T) {
 	var mu sync.Mutex
 	now := time.Now()
 	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), clock, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, _ := testFolders(t)
 	st, _ := blobs.Open(t.TempDir())
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Folders: fr, Blobs: st})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Blobs: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,9 +57,9 @@ func TestRunnerReadsOnlyItsOwnBlobs(t *testing.T) {
 		b, _ := json.Marshal(workspace.Changeset{Space: "s_" + name, Checkpoint: "t", Snapshot: sd.tree, Files: []workspace.FileChange{
 			{Path: "c.txt", Now: &workspace.File{Hash: sd.file, Size: 1, Mode: 0o644}}}})
 		sd.cs = put(b)
-		makeJob(t, q, queue.Spec{Harness: "claude", Prompt: "p", Session: "s_" + name})
+		makeJob(t, q, queue.Spec{Harness: "claude", Prompt: "p", Session: ids.SessionID("s_" + name)})
 		var taken TakenWork
-		if code := send(t, srv, sd.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion}, &taken); code != 200 || taken.Job == nil {
+		if code := send(t, srv, sd.tok, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 || taken.Job == nil {
 			t.Fatalf("take %s: %d", name, code)
 		}
 		base := "/api/v0/runner/attempts/" + taken.Attempt.ID

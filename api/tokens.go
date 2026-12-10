@@ -1,94 +1,62 @@
 package api
 
-// Turn tokens. POST /api/v0/turns gives each turn's child its own token in
-// AGENTBUS_TOKEN, with the service's address in AGENTBUS_URL. With it the
-// agent reads its session's history and asks other agents: it starts turns
-// on any saved agent, each in a new session, asks for reviews, and reads
-// their results. It never continues a session (his call, 2026-11-12). Each result comes back to its session as a later
-// turn, delivered by an on row the ask path registers (queue/on.go, FireOns).
+// Turn tokens. POST /api/v0/turns gives each turn its own token, in its agent
+// CLI's environment (harness.ToolsKeyEnv), the same for every agent: its tool
+// server client sends it, and the agent calls AgentBus through tools. With it the
+// agent does what its owner may, narrowed by three things only (O2.3, his
+// call 2026-11-25; authority.go): where it works, the owner's brakes, and
+// never changing its own brakes. Each result it asks for comes back to a
+// session as a later turn, delivered by an on row the ask path registers
+// (queue/on.go, FireOns).
 //
-// What a turn token must never do: read or change the settings (the policy
-// and the instructions: every /api/v0/settings route is main-token only),
-// change or remove saved agents, see or make tokens (none is
-// ever in a reply), close sessions, write program events, or read or write
-// sessions outside its request tree. Its own session and the person's session,
-// the tree's root, are never continued by it: results reach them by delivery
-// only.
+// What a turn token never does is the third: change the settings, the saved
+// agents or the tools, see or make tokens (none is ever in a reply), follow a
+// sign-in, or answer an approval (run.ActAdmin).
+//
+// One rule decides where a turn token works (inAuthority, readsWorkspace):
+// the sessions of the workspaces in its authority, by the turn's mode, which
+// its job names (jobs.TurnGrant). A Direct turn's authority is its machine,
+// since it works in the folders with no wall and can read the same store on
+// disk. A Copy or Sandbox turn's is its own workspace and the workspaces its
+// session made. Reads, search, asks, ons, rename, archive, stop, and a
+// workspace's discard, update, close and apply all ask it.
 //
 // A request tree is the person's session (its root) and every session work
-// asked for from it, at any depth (queue.Chain). route.turn says what a turn
-// token may do on each route; the zero value refuses it.
+// asked for from it, at any depth (queue.Chain). It bounds the caps on asked
+// work only (depth, jobs, cost); it decides no read.
 //
-// The engine mints and keeps the tokens (package run), in memory only, as
-// their SHA-256, and revokes each when its turn's child exits.
+// Every token resolves to a grant at one door (authority.go): the owner's
+// authority minus the limits the owner set for the agent it acts through. A
+// turn token's limits are the rules of this file: its reach (inAuthority,
+// ownWorkspace), what it may ask for (askChecks) and what it may make
+// (workspaceAuthority, workspaces.go).
+//
+// Control mints each token for one attempt of one job (jobs/tokens.go) and
+// keeps none: it works while that attempt is current and the turn's child
+// runs.
 
 import (
-	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"os"
 
-	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
-)
-
-// What a turn token may do on a route.
-const (
-	// mainOnly: a turn token is refused. The zero value, so a new route is
-	// closed to turn tokens until it says otherwise.
-	mainOnly = iota
-	// treeSessionPath: {id} is a session id in the token's request tree.
-	treeSessionPath
-	// treeSessionQuery: the session query must name a session in the
-	// token's request tree. Absent, it is set to the token's own, so the
-	// reply holds that session only.
-	treeSessionQuery
-	// treeTurn: {id} is a turn of a session in the token's request tree:
-	// the session query's when sent, else the turn's newest.
-	treeTurn
-	// askTurn: POST /api/v0/turns. The handler checks the rest (askChecks).
-	askTurn
-	// askedTurn: {id} is a turn that work in the token's request tree asked
-	// for, to stop.
-	askedTurn
-	// anyRead: a read that holds no session's data, such as the saved
-	// agents.
-	anyRead
-	// renameSession: {id} is a session in the token's scope, to rename.
-	renameSession
-	// applyTurnTok: {id} is a turn of a session in the token's scope, whose
-	// changes to apply.
-	applyTurnTok
-	// toolList: POST /api/v0/mcp, the API as tools. Each tool call is sent
-	// through its own route and checked there (tools.go).
-	toolList
-	// onRegister: POST /api/v0/ons. The subject turn is in the body; the
-	// handler checks it is a turn the token's tree started and the delivery
-	// session is the token's own (on.go).
-	onRegister
-	// onPath: DELETE /api/v0/ons/{id}. The handler checks the on's maker is
-	// this token's turn (on.go).
-	onPath
-	// fileOp: POST /api/v0/files/read, list, write.
-	fileOp
+	"github.com/staysup/agentbus/store"
 )
 
 // Refusals a turn token gets. Fixed wording: they never quote the request.
 const (
-	turnWriteRefused = "a turn token cannot call this route; it takes the main token. " +
-		"A turn token reads its request tree's sessions and turns, lists agents, " +
+	turnWriteRefused = "a turn token cannot call this route; it takes an API key. " +
+		"A turn token reads the sessions and turns of the workspaces in its authority, lists agents, " +
 		"and asks for work with POST /api/v0/turns"
-	turnSessionRefused  = "a turn token reads only its own session and the sessions its request tree started"
-	turnCallRefused     = "a turn token reads only the calls of its own session and the sessions its request tree started"
-	turnContinueRefused = "a turn token does not continue sessions: ask_agent starts a new one, and its result comes back to your session " +
-		"as a later turn; to follow up, ask again with what the result said"
-	turnFolderRefused = "a turn token starts sessions only in its own session's folder, or a folder inside it; " +
-		"leave folder out to start in your own session's folder"
-	turnIsolateRefused = "a session a turn token starts always gets its own isolated copy of its folder; leave isolate out"
-	turnAskedRefused   = "a turn token stops only turns its request tree asked for"
+	turnSessionRefused = "a turn token reads only the sessions of the workspaces in its authority: " +
+		"its machine when its own workspace works in the folder as it is, else its own workspace and the workspaces its session made"
+	turnCallRefused = "a turn token reads only the calls of the sessions of the workspaces in its authority"
+	turnStopRefused = "a turn token stops only turns in the sessions it may read"
+	turnNoSession   = "a turn needs a session: create one in your workspace with POST /api/v0/sessions, then run its turn"
 )
 
 // The refusal when [agent_api] turns a kind of call off, naming the
@@ -108,42 +76,31 @@ func turnPolicyBroken(err error) string {
 	return where + " cannot be used, so a turn token's requests are refused; fix it"
 }
 
-// grantKey carries a turn token's grant from route to its handler.
-type grantKey struct{}
-
-// turnCall is a turn token's grant with the policy read for its request.
-type turnCall struct {
-	g    run.Grant
-	perm settings.Policy
-}
-
-// grantOf is the grant of the turn token r was sent with, or nil.
-func grantOf(r *http.Request) *run.Grant {
-	c, _ := r.Context().Value(grantKey{}).(*turnCall)
-	if c == nil {
-		return nil
-	}
-	return &c.g
-}
-
-// policyOf is the permissions.toml read for r's turn token. Only a request
-// grantOf answers for has one.
-func policyOf(r *http.Request) settings.Policy {
-	c, _ := r.Context().Value(grantKey{}).(*turnCall)
-	if c == nil {
-		return settings.DefaultPolicy()
-	}
-	return c.perm
-}
-
-// policy is the policy for one turn token's request. Where this service runs
-// turns, its folders must be folders here, as a turn's are: a policy a turn
-// could not start under refuses its token's requests too.
-func (a *API) policy() (settings.Policy, error) {
+// rulesOf is the policy turn grant g is held to: the rules its turn took at
+// its start (O2.4), so its calls to the API are decided by the same rules as
+// its commands and tools at the gateway, and a change of the permissions
+// applies from the next turn. A turn whose token names no rules started before
+// they were kept (an attempt from an older control): it is held to the
+// policy as it is now, as it was then. Where this service runs turns, its
+// folders must be folders here, as a turn's are: a policy a turn could not
+// start under refuses its token's requests too. Rules that are not kept any
+// more refuse them as well: nothing is decided by other rules in their place.
+func (a *API) rulesOf(g run.Grant) (settings.Policy, error) {
 	if a.cfg.Settings == nil {
 		return settings.DefaultPolicy(), nil
 	}
-	p, _, err := a.cfg.Settings.Policy()
+	var p settings.Policy
+	var err error
+	if g.Rules == "" {
+		p, _, err = a.cfg.Settings.Policy()
+	} else {
+		var found bool
+		p, found, err = settings.RulesOf(a.cfg.Settings, g.Rules)
+		if err == nil && !found {
+			err = &settings.Error{Setting: settings.SettingPermissions, Where: "the rules this turn started under",
+				Why: "they are no longer kept", Fix: "Stop the turn and start it again"}
+		}
+	}
 	if err != nil || a.cfg.Engine == nil {
 		return p, err
 	}
@@ -151,147 +108,50 @@ func (a *API) policy() (settings.Policy, error) {
 	return p.Resolve(home)
 }
 
-// queueLimits are [limits] as the queue takes them.
+// queueLimits are [limits] as the queue takes them. The queue checks them
+// where it makes a job (queue/budget.go), whichever path asks.
 func queueLimits(p settings.Policy) queue.Limits {
-	return queue.Limits{MaxDepth: *p.Limits.MaxDepth, MaxPerTurn: *p.Limits.MaxJobsPerTurn, MaxPerTree: *p.Limits.MaxJobsPerTree}
+	return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}
 }
 
-// allowTurn checks a turn token's request on rt, and says why not. It may set
-// the session query to the token's own (treeSessionQuery). The request it
-// returns carries the grant, for the handler.
-func (a *API) allowTurn(w http.ResponseWriter, r *http.Request, rt *route, id string, g run.Grant) (*http.Request, bool) {
-	refuse := func(msg string) (*http.Request, bool) {
-		writeError(w, http.StatusForbidden, msg)
-		return nil, false
+// mayReadTurn is the one check of whether g may read turn id: the turn's
+// session (session when sent, else the turn's newest) is in g's authority
+// (inAuthority). found is false when there is no such turn. Reading a turn
+// (atTurn) and watching one (POST /api/v0/ons) both ask it, so what a turn
+// token may watch is what it may read, and a wider read widens both.
+func (a *API) mayReadTurn(g run.Grant, id, session string) (found, ok bool, err error) {
+	session, err = a.sessionOfTurn(id, session)
+	if err != nil || session == "" {
+		return false, false, err
 	}
-	failed := func(err error) (*http.Request, bool) {
-		if errors.Is(err, queue.ErrNotFound) {
-			writeError(w, http.StatusNotFound, noTurn)
-		} else {
-			a.internal(w)
-		}
-		return nil, false
-	}
-	// The policy is read for every request, so an edit applies at once. A
-	// file that cannot be used refuses every turn token's request: a token
-	// never runs without the policy the person wrote.
-	perm, err := a.policy()
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, turnPolicyBroken(err))
-		return nil, false
-	}
-	rules := gateway.Rules{Allow: perm.Allow, Ask: perm.Ask, Forbid: perm.Forbid}
-	apply := perm.AgentAPI.Apply != nil && *perm.AgentAPI.Apply
-	if msg := turnRefusal(rt, rules, apply); msg != "" {
-		return refuse(msg)
-	}
-	// B15 (his call, 2026-11-19): no leaf rule. A review is a normal turn, so
-	// there is no "is this a review" branch here; the ordinary asked-work caps
-	// (depth, jobs, cost) bound it like any asked turn. The old IsReview leaf
-	// check retired with the review kind.
-	//
-	// A turn token reaches its own request tree, always: its own session,
-	// the tree's root and every session work in the tree started. Start and
-	// continue are told apart by the body: askChecks.
-	inScope := func(session string) (bool, error) { return a.inTree(g, session) }
-	switch rt.turn {
-	case treeSessionPath, renameSession:
-		if ok, err := inScope(id); err != nil {
-			return failed(err)
-		} else if !ok {
-			return refuse(turnSessionRefused)
-		}
-	case treeSessionQuery:
-		q := r.URL.Query()
-		if vs, ok := q["session"]; ok {
-			if len(vs) != 1 {
-				return refuse(turnSessionRefused)
-			}
-			if in, err := inScope(vs[0]); err != nil {
-				return failed(err)
-			} else if !in {
-				return refuse(turnSessionRefused)
-			}
-			break
-		}
-		q.Set("session", g.Session)
-		r.URL.RawQuery = q.Encode()
-	case treeTurn:
-		session := ""
-		if q := r.URL.Query(); q.Has("session") {
-			if vs := q["session"]; len(vs) != 1 {
-				return refuse(turnSessionRefused)
-			}
-			session = q.Get("session")
-		}
-		session, err := a.sessionOfTurn(id, session)
-		if err != nil {
-			a.internal(w)
-			return nil, false
-		}
-		if session == "" {
-			writeError(w, http.StatusNotFound, noTurn)
-			return nil, false
-		}
-		if ok, err := inScope(session); err != nil {
-			return failed(err)
-		} else if !ok {
-			return refuse(turnSessionRefused)
-		}
-	case applyTurnTok:
-		if a.cfg.Queue == nil {
-			return failed(queue.ErrNotFound)
-		}
-		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, id)
-		if err != nil {
-			return failed(err)
-		}
-		if ok, err := inScope(turnSession(j)); err != nil {
-			return failed(err)
-		} else if !ok {
-			return refuse(turnSessionRefused)
-		}
-	case askedTurn:
-		if a.cfg.Queue == nil {
-			return failed(queue.ErrNotFound)
-		}
-		j, err := a.cfg.Queue.JobByTurn(queue.DefaultTeam, id)
-		if err != nil {
-			return failed(err)
-		}
-		if j.Links.Chain == nil || j.Links.Chain.By == "" || j.Links.Chain.Root != g.Root {
-			return refuse(turnAskedRefused)
-		}
-	case askTurn, anyRead, toolList, onRegister, onPath, fileOp:
-		// The handler checks the rest: onRegister reads the subject turn from
-		// the body and the session it delivers to; onPath reads the on's maker.
-	default:
-		return refuse(turnWriteRefused)
-	}
-	// B15: the review route's own budget gate retired with it. A review is now a
-	// normal asked turn, so its cost cap is applied by the startTurn path (the
-	// app's first step), overBudget in askChecks, like any ask_agent turn.
-	ctx := context.WithValue(r.Context(), grantKey{}, &turnCall{g: g, perm: perm})
-	return r.WithContext(ctx), true
+	ok, err = a.inAuthority(g, session)
+	return true, ok, err
 }
 
-// turnRefusal says why a turn token may not call a route under the person's
-// rules and switches, or "": applyTurn and tools. Reading, listing agents, starting,
-// reviewing, stopping and renaming have no switch: within its request tree a
-// turn token always may (0.5.2). The rest of the check needs the request
-// (allowTurn). The tool list (tools.go) asks it too, so a tool is listed only
-// where its route would take the call.
-func turnRefusal(rt *route, rules gateway.Rules, applyAllowed bool) string {
-	toolDec, _ := gateway.DecideTool(rules, "tool:*")
-	switch {
-	case rt.turn == mainOnly:
-		return turnWriteRefused
-	case rt.turn == applyTurnTok && !applyAllowed:
-		return turnSwitchedOff("apply a turn's changes", "Agents may apply")
-	case (rt.turn == toolList || rt.turn == fileOp) && toolDec == gateway.Refuse:
-		return turnSwitchedOff("use the agentbus MCP tools", "AgentBus tools")
+// How a workspace stands to a turn token (ownWorkspace).
+const (
+	notOwn        = iota // not one of the token's workspaces
+	ownSession           // the workspace of the token's own session
+	madeBySession        // made by the token's session
+)
+
+// ownWorkspace says how workspace id stands to g: the workspace of g's session,
+// one g's session made (POST /api/v0/workspaces records who made it), or
+// neither. Which session made a workspace is read from the record, never
+// held: one owner per fact.
+func (a *API) ownWorkspace(g run.Grant, id string) (int, error) {
+	own, found, err := a.workspaceOf(g.Session)
+	if err != nil || !found {
+		return notOwn, err
 	}
-	return ""
+	if string(own) == id {
+		return ownSession, nil
+	}
+	maker, err := a.cfg.Store.WorkspaceMaker(ids.WorkspaceID(id))
+	if err != nil || maker != g.Session {
+		return notOwn, err
+	}
+	return madeBySession, nil
 }
 
 // askedLinks are the links of work g's turn asks for: the request tree it is
@@ -311,146 +171,81 @@ func (a *API) queueJob(id string) (queue.Job, error) {
 	return a.cfg.Queue.Get(queue.DefaultTeam, id)
 }
 
-// overBudget says why g's request tree may ask for no more work under
-// max_cost_usd_per_tree, or "" while it may: the cost of every model call in
-// the tree's sessions so far. 0 is off. A retry whose idempotency key already
-// made a job is not new work, so it passes, and gets its job as before.
-func (a *API) overBudget(g run.Grant, perm settings.Policy, key string) (string, error) {
-	max := *perm.Limits.MaxCostUSDPerTree
-	if max <= 0 || a.cfg.Queue == nil {
-		return "", nil
-	}
-	if known, err := a.cfg.Queue.HasKey(queue.DefaultTeam, key); err != nil || known {
-		return "", err
-	}
-	sessions, err := a.cfg.Queue.TreeSessions(queue.DefaultTeam, g.Root)
-	if err != nil {
-		return "", err
-	}
-	cost, err := a.cfg.Store.CostOf(append(sessions, g.Root, g.Session))
-	if err != nil {
-		return "", err
-	}
-	if cost >= max {
-		return fmt.Sprintf("work started from one session may cost at most $%.2f in all, and it has cost $%.2f (Cost per request tree in Settings, Limits)", max, cost), nil
-	}
-	return "", nil
-}
-
-// inTree says session is in g's request tree: its own session, the tree's
-// root, or a session work in the tree started.
-func (a *API) inTree(g run.Grant, session string) (bool, error) {
+// inAuthority is the one rule for which sessions g reads: session is g's own,
+// or its workspace is in g's authority (readsWorkspace). The request tree
+// decides nothing here (his call, 2026-11-25): it held reads to one tree, so a
+// Direct coordinator could not read the person's other sessions through the
+// API though it reads the same store on disk, and a reviewer opened beside a
+// coordinator could not read the builder's turn in the copy the coordinator
+// made. Every read, search, on, rename and stop of a turn token asks this.
+func (a *API) inAuthority(g run.Grant, session string) (bool, error) {
 	if session == "" {
 		return false, nil
 	}
-	if session == g.Session || session == g.Root {
+	if session == g.Session {
 		return true, nil
 	}
-	if a.cfg.Queue == nil {
-		return false, nil
+	ws, found, err := a.workspaceOf(session)
+	if err != nil || !found {
+		return false, err
 	}
-	root, err := a.cfg.Queue.SessionRoot(queue.DefaultTeam, session)
-	return err == nil && root != "" && root == g.Root, err
+	return a.readsWorkspace(g, ws)
 }
 
-// askChecks checks a turn token's POST /api/v0/turns body and fills what the
-// token decides: for a new session its folder, and the links of the work. It
-// says why not, and has then answered.
-func (a *API) askChecks(w http.ResponseWriter, g run.Grant, perm settings.Policy, body *TurnRequest, continues bool) (queue.Links, bool) {
+// readsWorkspace says ws is in g's authority, by g's mode. A Direct turn,
+// which works in the folder as it is with no wall, has its machine: every
+// workspace on that machine, as POST /api/v0/workspaces already treats it
+// (workspaceAuthority). A Copy or Sandbox turn has its own workspace and the
+// workspaces its session made (ownWorkspace), so work in a narrower copy never
+// reaches back into the wider folders' sessions.
+func (a *API) readsWorkspace(g run.Grant, ws ids.WorkspaceID) (bool, error) {
+	if !g.Direct() {
+		rel, err := a.ownWorkspace(g, string(ws))
+		return rel != notOwn, err
+	}
+	ownID, found, err := a.workspaceOf(g.Session)
+	if err != nil || !found {
+		return false, err
+	}
+	own, found, err := a.cfg.Store.Workspace(ownID)
+	if err != nil || !found {
+		return false, err
+	}
+	other, found, err := a.cfg.Store.Workspace(ws)
+	if err != nil || !found {
+		return false, err
+	}
+	return a.machineOf(other) == a.machineOf(own), nil
+}
+
+// machineOf is the machine a workspace's folders are on, as its record names
+// it. Control has no machine of its own, so a workspace recorded with none
+// (one made before machines were named) is on no machine a reach holds.
+func (a *API) machineOf(ws store.Workspace) string {
+	return ws.Machine
+}
+
+// askChecks checks a turn token's POST /api/v0/turns body: the turn runs in a
+// session in the asker's reach (inAuthority, limit 1), a new one or one that
+// already ran, its own too. The caps (limit 2: depth, jobs, cost) are the
+// queue's, checked where it makes the job (queue/budget.go). The
+// turn runs in its session's workspace, so it shares that workspace's folder
+// and sandbox wall by construction. It says why not, and has then answered.
+func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (queue.Links, bool) {
 	refuse := func(msg string) (queue.Links, bool) {
 		writeError(w, http.StatusForbidden, msg)
 		return queue.Links{}, false
 	}
-	// A turn's token never continues a session (his call, 2026-11-12):
-	// ask_agent starts a new one, and its result comes back on its own.
-	if continues {
-		return refuse(turnContinueRefused)
+	if body.Session == "" {
+		return refuse(turnNoSession)
 	}
-	if msg, err := a.overBudget(g, perm, body.IdempotencyKey); err != nil {
-		a.internal(w)
-		return queue.Links{}, false
-	} else if msg != "" {
-		return refuse(msg)
-	}
-	if body.Isolate != nil && !*body.Isolate {
-		return refuse(turnIsolateRefused)
-	}
-	// The folder is compared by reference: the control plane holds no
-	// path. Whether a path is inside a folder is for the folder's machine
-	// to say (queue.FolderIssuer). The new session names the same machine,
-	// so it runs where this one does.
-	ref, machine, repo, err := a.cfg.Queue.SessionFolder(queue.DefaultTeam, g.Session)
+	in, err := a.inAuthority(g, body.Session)
 	if err != nil {
 		a.internal(w)
 		return queue.Links{}, false
 	}
-	if ref == "" {
-		return refuse(turnFolderRefused)
-	}
-	// local is true when the session's folder is on this control plane's own
-	// machine (agentbus up). Only then can control answer whether a path or a
-	// folder child is inside the session's folder: it needs the folder here.
-	// A remote runner holds the folder, and control holds no path of a remote
-	// session (jobs/record.go drops it), so a request that needs a path check
-	// is left to that machine, never answered from here.
-	local := a.cfg.Folders != nil && a.cfg.Folders.Machine() == machine
-	switch {
-	case body.Folder == "" && body.FolderRef == "" && repo && local:
-		// A worktree's session: the new session works on the worktree as
-		// this one left it, its base and edits, in a copy of its own.
-		c, err := a.cfg.Store.Continuation(g.Session)
-		if err != nil {
-			a.internal(w)
-			return queue.Links{}, false
-		}
-		if c.Folder == "" {
-			return refuse(turnFolderRefused)
-		}
-		body.Folder = c.Folder
-	case body.Folder == "" && body.FolderRef == "":
-		// The folder the person picked, so the new session gets a copy of
-		// its own beside this one, not inside it.
-		body.FolderRef, body.Machine = ref, machine
-	case body.FolderRef != "":
-		// A folder named by reference. It must be on the session's machine
-		// (machine), whichever machine that is. The same reference as the
-		// session's own folder is in scope with no path check, so it is
-		// allowed on a remote runner too. A different reference is inside the
-		// session's folder only if the folder's machine says so, which control
-		// can ask only when that machine is its own.
-		if body.Machine == "" {
-			body.Machine = machine
-		}
-		if body.Machine != machine {
-			return refuse(turnFolderRefused)
-		}
-		if body.FolderRef != ref && (!local || !a.cfg.Folders.WithinRef(body.FolderRef, ref)) {
-			return refuse(turnFolderRefused)
-		}
-	default:
-		// The session's own folder or one inside it, or the folder its turns
-		// run in (its copy, as the record names it), or one inside that.
-		if !local {
-			return refuse(turnFolderRefused)
-		}
-		if !a.cfg.Folders.Within(body.Folder, ref) {
-			c, err := a.cfg.Store.Continuation(g.Session)
-			if err != nil {
-				a.internal(w)
-				return queue.Links{}, false
-			}
-			if c.Folder == "" || !a.cfg.Folders.WithinDir(body.Folder, c.Folder) {
-				return refuse(turnFolderRefused)
-			}
-		}
-	}
-	// A path was checked on this service's own machine, so it goes there
-	// and nowhere else: never to another machine.
-	if body.Folder != "" {
-		if body.Machine != "" && body.Machine != machine {
-			return refuse(turnFolderRefused)
-		}
-		body.Machine = machine
+	if !in {
+		return refuse(turnSessionRefused)
 	}
 	return askedLinks(g), true
 }

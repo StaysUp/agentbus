@@ -12,33 +12,38 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
 // The write after the child started was ignored, so with a store that could
 // not write the API answered 202 and the child ran with no record.
-// session.opened is now written first: a failed write answers 500 and starts
+// run.started is now written first: a failed write answers 500 and starts
 // nothing.
 func TestRunRefusedWhenStoreCannotWrite(t *testing.T) {
 	mark := filepath.Join(t.TempDir(), "ran")
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", `touch "$0"`, mark}}, nil
 	})
+	sess := e.newSession(t, t.TempDir(), true)
 	e.store.Close() // every Append now fails
 	resp, body := do(t, e.req(t, "POST", "/api/v0/turns",
-		strings.NewReader(`{"agent":"claude","folder":"`+t.TempDir()+`","prompt":"hi"}`)))
+		strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("%d %s, want 500", resp.StatusCode, body)
 	}
-	time.Sleep(200 * time.Millisecond)
+	// Nothing was queued, so nothing can start later.
+	if js, err := e.q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn}, 10); err != nil || len(js) != 0 {
+		t.Fatalf("%d turn jobs queued (%v), want none", len(js), err)
+	}
 	if _, err := os.Stat(mark); err == nil {
 		t.Fatal("the child started although nothing could be stored")
 	}
 }
 
 // The API kept every session's agent and folder in memory forever. TurnSink
-// now reads them from the store's session.opened, so the API keeps nothing,
+// now reads them from the store's run.started, so the API keeps nothing,
 // and a turn.started that arrives after its child exited is still named.
 func TestTurnSinkNamesTurnsAfterChildExits(t *testing.T) {
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
@@ -47,8 +52,9 @@ func TestTurnSinkNamesTurnsAfterChildExits(t *testing.T) {
 	folder := t.TempDir()
 	var ids []string
 	for i := 0; i < 3; i++ {
+		sess := e.newSession(t, folder, false)
 		resp, body := do(t, e.req(t, "POST", "/api/v0/turns",
-			strings.NewReader(`{"agent":"codex","folder":"`+folder+`","isolate":false,"prompt":"hi"}`)))
+			strings.NewReader(`{"session":"`+sess+`","agent":"codex","prompt":"hi"}`)))
 		if resp.StatusCode != http.StatusAccepted {
 			t.Fatalf("%d %s", resp.StatusCode, body)
 		}
@@ -58,17 +64,12 @@ func TestTurnSinkNamesTurnsAfterChildExits(t *testing.T) {
 		}
 		ids = append(ids, out.Session)
 	}
+	// Each run has ended: its run.started is stored. The session's
+	// continuation reads known and not open from its turn.started alone,
+	// before run.started is stored, so waiting for that named nothing (CI,
+	// 2026-12-03 to 2026-12-05).
 	for _, id := range ids {
-		deadline := time.Now().Add(5 * time.Second)
-		for {
-			if c, _ := e.store.Continuation(id); c.Known && !c.Open {
-				break
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%s never closed", id)
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+		waitRunEnded(t, e.store, id)
 	}
 	sink := e.eng.TurnSink(e.store)
 	sink.Emit(event.Event{ID: "evt_late", Kind: event.TurnStarted, Time: time.Now(), Session: ids[0], Turn: "t1", Text: "late"})

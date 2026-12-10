@@ -2,15 +2,19 @@ package settings
 
 // The instructions are the text every turn gets as an instruction of its
 // agent's own: Claude Code's --append-system-prompt and codex's
-// developer_instructions, never inside the prompt. The file store keeps them
-// in instructions.md. {session} in them becomes the turn's session id, and
-// {tools} how the turn calls AgentBus: ToolsText when it has the agentbus
-// MCP tools, else APIText (package run), each saying whether the turn may
-// apply as [agent_api] apply does. Keep the text the same across a
-// session's turns: own replay and the vendor's prompt cache rely on it.
+// developer_instructions, never inside the prompt. The store keeps them.
+// {session} in them becomes the turn's session id, {mode} the mode of the
+// workspace the turn runs in (ModeText), and {tools} how the turn reaches
+// AgentBus: ToolsText when it has the agentbus MCP tools, else NoToolsText
+// (package run). They name few facts and point to the tools' own
+// descriptions and the guide (/docs/llms.txt) for the rest, so each fact has
+// one owner. Keep the text the same across a session's turns: own replay and
+// the vendor's prompt cache rely on it. A session's workspace, so its mode,
+// never changes.
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -21,56 +25,88 @@ const MaxInstructions = 64 << 10
 
 // DefaultInstructions is the text of a missing file, and what the file store
 // writes when the file is missing. An empty file gives no instructions.
-const DefaultInstructions = `You work through AgentBus, in session {session}. A turn is one message to you, your reply and your changes.
-Your folder is usually your session's own copy of the person's folder. Your edits stay in the copy. They reach the person's folder only when a turn is applied.
+const DefaultInstructions = `You work through AgentBus, in session {session}. {mode}
 {tools}
 `
 
-// ToolsText is what {tools} becomes for a turn with the agentbus MCP tools.
-// B15: review is the review_turn app, not a route — the tools cover asking
-// another agent (ask_agent) and asking one to review a turn (review_turn);
-// reading turns and diffs, searching, apply and stop go through agentbus-api.
-// apply is [agent_api] apply: whether the turn may apply turns.
-func ToolsText(apply bool) string {
-	write := `To read turns and their diffs, search this session, or stop a turn, use agentbus-api (GET /api/v0/turns, GET /api/v0/turns/T/diff, POST /api/v0/turns/T/stop).
-The person applies turns to their folder; you cannot.`
-	if apply {
-		write = `To read turns and their diffs, search this session, or apply or stop a turn, use agentbus-api (GET /api/v0/turns, GET /api/v0/turns/T/diff, POST /api/v0/turns/T/apply, POST /api/v0/turns/T/stop).`
-	}
-	return `Use the agentbus MCP tools to ask other saved agents (any vendor) for work (ask_agent) or to have one review a turn (review_turn). AgentBus agents are saved setups across vendors, not your harness's own agents or subagents.
-` + write + `
-Work you ask for comes back to you as a later turn: do not wait for it.`
-}
-
-// APIText is what {tools} becomes for a turn without them. apply is as for
-// ToolsText. B15: ask and review are apps (tools), so an agent without the tool
-// server asks by starting a turn directly (POST /api/v0/turns).
-func APIText(apply bool) string {
-	line := "- The person applies turns to their folder; you cannot.\n"
-	if apply {
-		line = "- Apply a turn to the person's folder (its changes and the earlier turns' that are not applied yet): agentbus-api POST /api/v0/turns/T/apply\n"
-	}
-	return `Call AgentBus with agentbus-api METHOD PATH [JSON]. Replace T with a turn id.
+// pastDefaults are the texts DefaultInstructions held before, newest first.
+// A store holding one of them holds the default (IsDefaultInstructions): an
+// older release wrote it, not the person, and its words are no longer true.
+// Until 2026-12-10 every turn was told it worked in a copy, a Direct one too.
+var pastDefaults = []string{
+	`You work through AgentBus, in session {session}. A turn is one message to you, your reply and your changes.
+Your folder is usually your session's own copy of the person's folder. Your edits stay in the copy. They reach the person's folder only when a turn is applied.
+{tools}
+`,
+	`You work through AgentBus, in session {session}. A turn is one message to you, your reply and your changes.
+Your folder is usually your session's own copy of the person's folder. Your edits stay in the copy. They reach the person's folder only when a turn is applied.
+Call AgentBus with agentbus-api METHOD PATH [JSON]. Replace T with a turn id.
 - List this session's turns, with each id, number, state and cost: agentbus-api GET /api/v0/turns
-` + line + `- Ask another agent to do work and get its reply back here: agentbus-api POST /api/v0/turns '{"agent":"<agent id>","prompt":"<what to do>","delivery":"{session}"}' — delivery is this session, so the new turn's reply comes back here as a later turn when it ends, recorded with the turn in the one call. The reply names the new turn T2. To have one review a turn, ask it to read that turn and its diff (GET /api/v0/turns/T, GET /api/v0/turns/T/diff). Pick an agent other than the one that did the turn. List the agents: agentbus-api GET /api/v0/agents. These are AgentBus agents, not your harness's own agents or subagents.
-- Read a turn, its state and cost: agentbus-api GET /api/v0/turns/T
+- Apply a turn to the person's folder (its changes and the earlier turns' that are not applied yet): agentbus-api POST /api/v0/turns/T/apply
+- Ask another agent to review a turn: agentbus-api POST /api/v0/turns/T/review '{"agent":"<agent id>"}'. Pick an agent other than the one that did the turn. List the agents: agentbus-api GET /api/v0/agents. These are AgentBus agents, not your harness's own agents or subagents.
+- Read a turn, its state, cost and a review's verdict: agentbus-api GET /api/v0/turns/T
 - Stop a turn: agentbus-api POST /api/v0/turns/T/stop
 - Search this session's history: agentbus-api GET "/api/v0/sessions/{session}/search?q=<text>", with <text> URL-encoded.
-A reply you asked to be delivered comes back as a later turn: do not wait for it. More: agentbus-api GET /docs/llms.txt`
+Work you ask for comes back to you as a later turn: do not wait for it. More: agentbus-api GET /docs/llms.txt
+`,
+	`Your session's earlier turns are stored by AgentBus. To look something up, run:
+agentbus-api GET "/api/v0/sessions/{session}/search?q=<text>"
+with <text> URL-encoded. Each hit's "read" is a path you can GET the same way, for the whole of what matched.
+You can also ask other agents with the same command: start a turn on any saved agent, continue one, or ask for a review. Do not wait for them: each result comes back to you as a later turn. How: agentbus-api GET /docs/llms.txt, section "Ask other agents".
+AgentBus agents are not your harness's own agents or subagents. To list them: agentbus-api GET /api/v0/agents
+`,
+	`Your session's earlier turns are stored by AgentBus. To look something up, run:
+agentbus-api GET "/api/v0/sessions/{session}/search?q=<text>"
+with <text> URL-encoded. Each hit's "read" is a path you can GET the same way, for the whole of what matched.
+You can also ask other agents with the same command: start a turn on any saved agent, continue one, or ask for a review. Do not wait for them: each result comes back to you as a later turn. How: agentbus-api GET /docs/llms.txt, section "Ask other agents".
+`,
+}
+
+// IsDefaultInstructions says text is the default: today's, or one an older
+// release wrote. A person's own text is never the default, so it is kept.
+func IsDefaultInstructions(text string) bool {
+	return text == DefaultInstructions || slices.Contains(pastDefaults, text)
+}
+
+// ModeText is what {mode} becomes: the mode of the workspace the turn runs
+// in, and what it means for the turn's edits. It is the workspace's mode, not
+// the agent's: a Direct agent asked from a Copy session runs in the asker's
+// copy, and is told Copy. Whether the turn may apply is not said here; the
+// guide and call_api say it.
+func ModeText(mode string) string {
+	switch mode {
+	case ModeDirect:
+		return "Your mode is Direct: you work in the person's folder itself, and your edits land there at once."
+	case ModeCopy:
+		return "Your mode is Copy: you work in your own copy of the person's folder, and your edits reach it only when applied."
+	case ModeSandbox:
+		return "Your mode is Sandbox: like Copy, you work in your own copy of the person's folder, and your edits reach it only when applied. The person's rules decide each command and tool."
+	}
+	return ""
+}
+
+// ToolsText is what {tools} becomes for a turn with the agentbus MCP tools.
+// It names no tool, route or rule: each tool describes itself, and the guide
+// holds the rest (run_command for long commands, stopping a turn, reading a
+// diff, who may apply).
+func ToolsText() string {
+	return `AgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).
+Work you hand to others comes back as a later turn: don't wait for it.`
+}
+
+// NoToolsText is what {tools} becomes for a turn without them: the person's
+// rules refuse the tools (tool:*), or the harness takes no tool server. Such a
+// turn cannot reach AgentBus at all: an agent reaches it through tools only.
+func NoToolsText() string {
+	return `This turn has no AgentBus tools, so it cannot reach AgentBus: it cannot ask other agents or read the record.`
 }
 
 // ToolServerInstructions is the tool server's own instructions (POST
-// /api/v0/mcp, initialize), which a harness may show its model. apply says
-// whether the caller may apply turns ([agent_api] apply). B15: the tools are the
-// apps (ask_agent, review_turn); reading the record, applying and stopping go
-// through agentbus-api.
-func ToolServerInstructions(apply bool) string {
-	write := "To read turns, search history or stop a turn, use agentbus-api. The person applies turns to their folder."
-	if apply {
-		write = "To read turns, search history, apply or stop a turn, use agentbus-api."
-	}
-	return "AgentBus tools: ask other saved agents (any vendor) for work (ask_agent) or have one review a turn (review_turn). " +
-		"Your folder is your session's own copy. " + write + " Work you ask for comes back to your session as a later turn."
+// /api/v0/mcp, initialize), which a harness may show its model. It describes
+// the tools only: the turn's mode, folder and apply are its context's to say
+// (ModeText), once.
+func ToolServerInstructions() string {
+	return "AgentBus tools. Each tool says what it does; the guide to everything else is call_api GET /docs/llms.txt."
 }
 
 // CheckInstructions refuses text a turn cannot carry.

@@ -7,7 +7,7 @@ import (
 )
 
 // Sink puts the cost on every model.responded, then passes every event on to
-// Next. It is safe for concurrent use when Next is.
+// Next. A cost no one knows (event.KnownCost) is left absent, never $0. It is safe for concurrent use when Next is.
 type Sink struct {
 	Table *Table
 	Next  event.Sink
@@ -19,8 +19,7 @@ func (s Sink) Emit(e event.Event) {
 		complete := false
 		if e.Usage != nil {
 			r := s.Table.Event(e)
-			usd := r.USD
-			e.CostUSD = &usd
+			e.CostUSD = event.KnownCost(r.USD, r.Complete)
 			complete = r.Complete
 		}
 		e.CostComplete = &complete
@@ -30,7 +29,8 @@ func (s Sink) Emit(e event.Event) {
 
 // Event prices the usage of one model.responded. Usage nil prices nothing and
 // is incomplete: absent usage is unknown, not zero. A cost the vendor
-// reported (Usage.CostUSD) is the price, and the table is not read.
+// reported (Usage.CostUSD) is the price, and the table is not read; it is
+// incomplete when the vendor says it is partial.
 //
 // The call is priced at the tier and speed the vendor reported. No reported
 // speed is standard speed: speed is a request opt-in, and fast mode reports
@@ -44,6 +44,9 @@ func (t *Table) Event(e event.Event) Result {
 	// The vendor's own charge is the cost: OpenRouter bills by its own
 	// prices, which the table does not hold.
 	if u.CostUSD != nil {
+		if u.CostPartial {
+			return Result{USD: *u.CostUSD, Missing: []string{"the vendor's cost leaves out part of the charge"}}
+		}
 		if u.OutputIncomplete {
 			return Result{USD: *u.CostUSD, Missing: []string{"the reply ended before its final count"}}
 		}
@@ -85,6 +88,14 @@ func (t *Table) Event(e event.Event) Result {
 		c.CacheWrite1hTokens = int64(u.CacheWrite1hTokens)
 		unknown -= int64(split)
 	}
+	// OpenAI's write lifetimes, kept separate from Anthropic's: a vendor fills
+	// only its own pair, so a call subtracts at most one.
+	if split := u.CacheWrite30mTokens + u.CacheWrite12hTokens; u.CacheWrite30mTokens >= 0 &&
+		u.CacheWrite12hTokens >= 0 && split <= u.CacheWriteTokens {
+		c.CacheWrite30mTokens = int64(u.CacheWrite30mTokens)
+		c.CacheWrite12hTokens = int64(u.CacheWrite12hTokens)
+		unknown -= int64(split)
+	}
 	r := t.Price(c)
 	if unknownGeo {
 		r.Complete = false
@@ -97,6 +108,10 @@ func (t *Table) Event(e event.Event) Result {
 	if unknown != 0 {
 		r.Complete = false
 		r.Missing = append(r.Missing, fmt.Sprintf("%d cache write tokens have no stated lifetime", unknown))
+	}
+	if u.CostPartial {
+		r.Complete = false
+		r.Missing = append(r.Missing, "the usage leaves out part of the charge")
 	}
 	return r
 }

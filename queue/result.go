@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 
 	"github.com/staysup/agentbus/workspace"
+
+	"github.com/staysup/agentbus/applied"
 )
 
 // Result is what a finished job's result holds: how its turn ended, and what
@@ -19,7 +21,17 @@ type Result struct {
 	Unsettled  bool     `json:"unsettled,omitempty"`
 	Error      string   `json:"error,omitempty"`
 	ModelCalls int      `json:"model_calls,omitempty"`
-	CostUSD    *float64 `json:"cost_usd,omitempty"`
+	CostUSD    *float64 `json:"cost_usd,omitempty" doc:"The turn's cost, as the turn in the record states it. Absent when it is unknown, never 0 for an unknown cost."`
+	// Output, OutputBytes, TimedOut and DurationMS, for an exec job: the end
+	// of what the command wrote to stdout and stderr together (at most
+	// MaxCommandOutput bytes, the end kept), all the bytes it wrote, whether
+	// it ran past its time and was stopped, and how long it ran. ExitCode is
+	// its exit code, or 128 plus the signal that ended it; Stopped says a
+	// person or an agent stopped it.
+	Output      string `json:"output,omitempty"`
+	OutputBytes int64  `json:"output_bytes,omitempty"`
+	TimedOut    bool   `json:"timed_out,omitempty"`
+	DurationMS  int64  `json:"duration_ms,omitempty"`
 	// Refused: why the turn did not start, and the status that says what
 	// kind (run.Refusal).
 	Refused string `json:"refused,omitempty"`
@@ -42,11 +54,30 @@ type Result struct {
 	// plane's store, of what the copy holds at the turn's end that differs
 	// from its base (workspace.Changeset). An apply reads it.
 	Changeset string `json:"changeset,omitempty"`
+	// DeliveredTo, for a turn job that ended with ReasonDelivered: the turn
+	// of its session that was given its message as a note (notes.go).
+	DeliveredTo string `json:"delivered_to,omitempty"`
+	// Update, for an update job: the outcome of merging the person's folder
+	// into the copy (From/To changesets on a clean merge, Conflicts on a
+	// conflict). The runner fills it at the finish.
+	Update *UpdateResult `json:"update,omitempty"`
+	// Updates, for a turn in a copy: each update its agent made while it
+	// ran (queue/turnupdate.go), oldest first, as an update job's Update
+	// says it. Control records each as a workspace.updated before the
+	// turn's changes, and the job then keeps only each clean one's From
+	// and To, the blob roots a later apply reads (BlobRoots).
+	Updates []UpdateResult `json:"updates,omitempty"`
 	// Snapshot, for a snapshot job: the snapshot it took.
 	Snapshot *SnapshotTaken `json:"snapshot,omitempty"`
-	// FolderRef, for a folder job: the reference the connector registered
-	// the typed folder under.
-	FolderRef string `json:"folder_ref,omitempty"`
+	// FolderRef, for a folder job: the reference the machine's runner
+	// registered the typed folder under; FolderRefs, each typed folder's,
+	// in order, for a job of several.
+	FolderRef  string   `json:"folder_ref,omitempty"`
+	FolderRefs []string `json:"folder_refs,omitempty"`
+	// Workspace, for a folder job that made a workspace
+	// (Spec.MakeWorkspace): the workspace control made once the folders were
+	// registered. Written by control's finisher, never by a runner.
+	Workspace string `json:"workspace,omitempty"`
 	// Home, for a home job: the usual config files its machine's home
 	// holds. Names, kinds and sizes only.
 	Home []HomeFile `json:"home,omitempty"`
@@ -62,11 +93,31 @@ type Result struct {
 	// beside ChangesEvent: the session's next turn starts from it.
 	Checkpoint   string `json:"checkpoint,omitempty"`
 	AppliedEvent string `json:"applied_event,omitempty"`
+	// DiscardedEvent: a discard's workspace.discarded, by its id, in place of
+	// the outcome itself (as AppliedEvent is for an apply).
+	DiscardedEvent string `json:"discarded_event,omitempty"`
+	// ClosedEvent is the close's workspace.closed in the record.
+	ClosedEvent string `json:"closed_event,omitempty"`
+	// UpdatedEvent: an update's workspace.updated, by its id, in place of the
+	// outcome itself (as DiscardedEvent is for a discard).
+	UpdatedEvent string `json:"updated_event,omitempty"`
+	// FailedEvent: a discard's, update's or close's workspace.failed, by its
+	// id, when the job ended without doing its work (in place of Refused).
+	FailedEvent string `json:"failed_event,omitempty"`
+	// Kept: a put-away that control ended without a runner, since the
+	// workspace was not quiet and settled when it came due: why it kept the
+	// copy. KeptEvent is its workspace.kept in the record, once written.
+	Kept      string `json:"kept,omitempty"`
+	KeptEvent string `json:"kept_event,omitempty"`
 	// OutcomeDue: the job ended with no finish (its runner was lost), so
 	// no finisher wrote its outcome; control's sweep writes it to the
 	// record and sets the pointer in its place (OutcomesDue, KeepOutcome).
 	OutcomeDue bool `json:"outcome_due,omitempty"`
 }
+
+// MaxCommandOutput bounds the end of a command's output an exec job's result
+// keeps, and so what its delivery and command.ended carry.
+const MaxCommandOutput = 16 << 10
 
 // SnapshotTaken is a snapshot a connector took: its id, the blob of its
 // files' times, and how many files it holds. Its trees and files are blobs
@@ -111,7 +162,52 @@ func (a *ApplyResult) Fit(max int) {
 type ApplyConflict struct {
 	Path string `json:"path"`
 	Why  string `json:"why"`
+	// Markers: the file is refused because it still holds the conflict
+	// markers an update's merge left, or is as an update left it
+	// (Spec.CheckLeft), not because the folder changed. The agent combining
+	// it clears it; an update does not.
+	Markers bool `json:"markers,omitempty" doc:"The file still holds the conflict markers an update's merge left (<<<<<<< this session ... >>>>>>> your folder), rather than having changed in the folder: the agent combining it in a turn clears it, an update does not."`
 }
+
+// LeftFile is applied.LeftFile, in the queue's words.
+type LeftFile = applied.LeftFile
+
+// UpdateResult is what an update job did: on a clean merge From is the new
+// baseline changeset (the folder as it is now) and To the merged changeset (the
+// copy's new head), both blobs in the control plane's store; on a real conflict
+// From and To are empty and Conflicts names the files. Clean reports which.
+//
+// TheirsCheckpoint and MergedCheckpoint are the copy's own checkpoint names for
+// the folder snapshot and the merge: the shadow names, which control passes back
+// as the merge base of the next update (the folder the copy last matched) and
+// the reset point of a discard after this merge was applied. Changesets name
+// content by blob; these name it by checkpoint, which the copy's git needs.
+type UpdateResult struct {
+	From             string   `json:"from,omitempty"`
+	To               string   `json:"to,omitempty"`
+	TheirsCheckpoint string   `json:"theirs_checkpoint,omitempty"`
+	MergedCheckpoint string   `json:"merged_checkpoint,omitempty"`
+	Conflicts        []string `json:"conflicts,omitempty"`
+	// Unresolved, on a merge that met a conflict: the files left holding
+	// conflict markers for the agent to resolve. The merge is still recorded
+	// (From and To set), so Clean is true.
+	Unresolved []string `json:"unresolved,omitempty"`
+	// Left, on a turn's update: the paths of Unresolved its write left as
+	// they were, each with what it held then (applied.LeftFile). An apply
+	// refuses one that still holds it, as it refuses a file with markers.
+	Left []LeftFile `json:"left,omitempty"`
+	// Unmergeable, on a merge that changed nothing: the conflicting files
+	// conflict markers cannot show (binary, a link, removed on one side).
+	Unmergeable []string `json:"unmergeable,omitempty"`
+	// Folded, on a turn's update, filled by control at the finish: the
+	// workspace's unapplied turns the merge folds in. The running turn's
+	// own changes, from the merge on, are what an apply writes.
+	Folded []string `json:"folded,omitempty"`
+}
+
+// Clean reports whether the update merged the folder in (From and To set), as
+// against leaving the copy unchanged on a conflict.
+func (u *UpdateResult) Clean() bool { return u != nil && u.To != "" && len(u.Conflicts) == 0 }
 
 // ReadResult reads a job's result. An empty one is the zero Result.
 func ReadResult(raw json.RawMessage) (Result, error) {
@@ -152,6 +248,11 @@ type PreviewFile struct {
 	// write, for a small text file on both sides.
 	Diff        *string `json:"diff,omitempty"`
 	DiffLeftOut bool    `json:"diff_left_out,omitempty"`
+	// OldMode and NewMode: the file's permission bits in the folder now and
+	// as the apply leaves them, in octal ("0644"), when the apply changes
+	// them. Empty when the mode stays, and for a file added or removed.
+	OldMode string `json:"old_mode,omitempty"`
+	NewMode string `json:"new_mode,omitempty"`
 }
 
 // Fit shrinks p so that its JSON is at most max bytes: first every diff

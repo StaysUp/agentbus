@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -10,6 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/settings"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -33,8 +39,166 @@ func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, ma
 
 func postRun(t *testing.T, svc *service, tok string, body map[string]any) (int, map[string]any, string) {
 	t.Helper()
-	b, _ := json.Marshal(body)
-	return postAPI(t, svc, tok, "/api/v0/turns", b)
+	return postTurn(t, svc, tok, firstTurnBody(t, svc, tok, body))
+}
+
+// postTurn posts a turn body and answers the turn's outcome. POST
+// /api/v0/turns waits only turnWait for a runner to take the turn, then
+// answers 202 queued, with no ahead and no base_url (the Started contract).
+// Under load the built-in runner can take longer than a test service's 2s,
+// and that answer says nothing yet: not whether the turn runs, nor the
+// runner's refusal. So the body carries an idempotency_key (a fresh one
+// unless it names its own), and postTurn asks again with it, which answers
+// for the same turn and starts no second one, until the reply is anything
+// else. A turn queued behind its session's earlier turns (ahead) is an
+// answer. A test of the runner-wait answer itself posts with postAPI.
+func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int, map[string]any, string) {
+	t.Helper()
+	with := map[string]any{"idempotency_key": testKey(t)}
+	for k, v := range body {
+		with[k] = v
+	}
+	b, _ := json.Marshal(with)
+	var code int
+	var out map[string]any
+	var raw string
+	waitFor(t, "the turn to leave queued", func() bool {
+		code, out, raw = postAPI(t, svc, tok, "/api/v0/turns", b)
+		// pending: a message offered to the session's running turn as a note
+		// (steer), which waits for that turn like a submitted one.
+		waiting := out["state"] == "submitted" || out["state"] == "pending"
+		return code != http.StatusAccepted || !waiting || out["ahead"] != nil
+	})
+	return code, out, raw
+}
+
+// testKey is a fresh idempotency_key.
+func testKey(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return "test-" + hex.EncodeToString(b)
+}
+
+// firstTurnBody turns a one-call turn body (a folder, no session) into a turn
+// body naming a fresh session, running the 3-call flow (POST /workspaces, POST
+// /sessions) first. The folder and the sandbox mode (from isolate, default
+// true) become the workspace's; the retired read_only is dropped. A body that
+// already names a session is a continuation and is left unchanged.
+func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) map[string]any {
+	t.Helper()
+	folder, hasFolder := body["folder"].(string)
+	if _, hasSession := body["session"]; hasSession || !hasFolder {
+		return body
+	}
+	sandbox := true
+	if v, ok := body["isolate"].(bool); ok {
+		sandbox = v
+	}
+	ws := map[string]any{"folder": folder, "sandbox": sandbox}
+	if !sandbox {
+		directAgent(t, svc, body["agent"])
+	}
+	if m, ok := body["machine"]; ok {
+		ws["machine"] = m // the folder's machine, where several are online
+	}
+	nb := map[string]any{"session": newSessionOf(t, svc, tok, ws)}
+	for k, v := range body {
+		switch k {
+		case "folder", "folder_ref", "machine", "connector", "isolate", "read_only":
+			// Workspace fields, or retired turn fields: not a turn's.
+		default:
+			nb[k] = v
+		}
+	}
+	return nb
+}
+
+// directAgent makes the saved agent named agent Direct, for a test that runs
+// it in a workspace that works in the folder as it is. Since 0.6.15 a
+// session's turns are held to its agent's mode, and an agent with none is
+// Copy; the tests written before that ran any agent anywhere, as a Direct
+// agent still does. A harness named alone, or no saved agents, is left as is.
+func directAgent(t *testing.T, svc *service, agent any) {
+	t.Helper()
+	id, _ := agent.(string)
+	if id == "" || svc.saved == nil {
+		return
+	}
+	a, err := svc.saved.Get(ids.AgentID(id))
+	if err != nil || a.Mode == settings.ModeDirect {
+		return
+	}
+	desc := a.Description
+	if _, err := svc.saved.Update(a.ID, agents.Fields{Name: a.Name, Description: &desc, Harness: a.Harness, Access: a.Access,
+		Model: a.Model, KeyEnv: a.KeyEnv, Mode: settings.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// newWorkspaceSession creates a workspace in folder (sandbox or direct) and a
+// session in it, returning the session id. A first turn now names a session;
+// its folder and mode are the workspace's, set by the 3-call flow (POST
+// /api/v0/workspaces, POST /api/v0/sessions, then POST /api/v0/turns). A test
+// that runs several turns reuses the one session id for each.
+func newWorkspaceSession(t *testing.T, svc *service, tok, folder string, sandbox bool) string {
+	t.Helper()
+	return newSessionOf(t, svc, tok, map[string]any{"folder": folder, "sandbox": sandbox})
+}
+
+// newWorkspaceOf creates a workspace from wsBody (folder, or folder_ref +
+// connector, plus sandbox) and returns its id, for a test whose workspace is
+// not a plain local folder.
+//
+// A typed folder is checked on its machine first: the request answers 202
+// with the check, and the workspace is made once the folder is registered.
+// So the body carries an idempotency_key, and the request is sent again
+// with it until it answers the workspace (201), as a client does; a machine
+// not online yet (503, the built-in runner starting) is waited for too.
+func newWorkspaceOf(t *testing.T, svc *service, tok string, wsBody map[string]any) string {
+	t.Helper()
+	code, out, raw := postWorkspace(t, svc, tok, wsBody)
+	ws, _ := out["workspace"].(string)
+	if code != http.StatusCreated || ws == "" {
+		t.Fatalf("POST /api/v0/workspaces %v: %d %s", wsBody, code, raw)
+	}
+	return ws
+}
+
+// postWorkspace posts a workspace body with an idempotency_key (a fresh one
+// unless it names its own), again until the answer is not 202 (the check
+// of a typed folder) or 503 (no machine online yet), and answers the last.
+func postWorkspace(t *testing.T, svc *service, tok string, wsBody map[string]any) (int, map[string]any, string) {
+	t.Helper()
+	with := map[string]any{"idempotency_key": testKey(t)}
+	for k, v := range wsBody {
+		with[k] = v
+	}
+	b, _ := json.Marshal(with)
+	var code int
+	var out map[string]any
+	var raw string
+	waitFor(t, "the workspace made", func() bool {
+		code, out, raw = postAPI(t, svc, tok, "/api/v0/workspaces", b)
+		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
+	})
+	return code, out, raw
+}
+
+// newSessionOf creates a workspace from wsBody and a session in it, returning
+// the session id.
+func newSessionOf(t *testing.T, svc *service, tok string, wsBody map[string]any) string {
+	t.Helper()
+	ws := newWorkspaceOf(t, svc, tok, wsBody)
+	b, _ := json.Marshal(map[string]any{"workspace": ws})
+	code, out, raw := postAPI(t, svc, tok, "/api/v0/sessions", b)
+	sess, _ := out["session"].(string)
+	if code != http.StatusCreated || sess == "" {
+		t.Fatalf("POST /api/v0/sessions in %s: %d %s", ws, code, raw)
+	}
+	return sess
 }
 
 // An agent whose program is not on the service's PATH is refused with 400, a
@@ -48,12 +212,12 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 	for _, tc := range []struct{ agent, product string }{
-		{"claude", "Install Claude Code and run claude once to sign in"},
-		{"codex", "Install the Codex CLI and run codex once to sign in"},
+		{"claude", "Install Claude Code (curl -fsSL https://claude.ai/install.sh | bash) and run claude once to sign in"},
+		{"codex", "Install the Codex CLI (npm install -g @openai/codex) and run codex once to sign in"},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			home := t.TempDir()
-			connectFake(t, home)
+			loginFake(t)
 			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 				chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
 				lookPath: func(string) (string, error) { return "", exec.ErrNotFound }})
@@ -61,15 +225,20 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(svc.stop)
-			code, out, raw := postRun(t, svc, readToken(t, home), map[string]any{"agent": tc.agent, "folder": t.TempDir(), "prompt": "hi"})
+			tok := readToken(t, home)
+			sess := newWorkspaceSession(t, svc, tok, t.TempDir(), true)
+			code, out, raw := postRun(t, svc, tok, map[string]any{"session": sess, "agent": tc.agent, "prompt": "hi"})
 			msg, _ := out["error"].(string)
 			if code != http.StatusBadRequest ||
 				!strings.HasPrefix(msg, "agent "+tc.agent+" cannot start: the program "+tc.agent+" is not on the service's PATH.") ||
 				!strings.Contains(msg, tc.product) || strings.Contains(raw, "PATH-MARK") {
 				t.Fatalf("%d %s, want 400 naming the agent, its program and how to install it", code, raw)
 			}
-			if evs := storedEvents(t, svc.store); len(evs) != 0 {
-				t.Fatalf("events %+v, want none stored", evs)
+			// The refused turn stores nothing in its session's record but the
+			// agent it asked for, which the session's first turn on an agent
+			// gives it: the session.created and the session.agent remain.
+			if evs := storedEvents(t, svc.store); len(evs) != 2 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" {
+				t.Fatalf("events %+v, want only the session.created and session.agent", evs)
 			}
 			log := waitLog(t, home, "run.refused agent="+tc.agent+" program="+tc.agent+" reason=not_on_path")
 			if strings.Contains(log, "PATH-MARK") {
@@ -81,7 +250,7 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 
 // A run whose child cannot start (an executable whose interpreter is missing
 // passes lookup but fails to start) left its session registered with no
-// closing event. session.opened is written before the child starts, so it
+// closing event. run.started is written before the child starts, so it
 // must be closed, with the reason.
 func TestRunThatCannotStartIsClosed(t *testing.T) {
 	home := t.TempDir()
@@ -91,7 +260,7 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	}
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
 		lookPath: func(string) (string, error) { return bad, nil }})
@@ -100,14 +269,17 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	}
 	t.Cleanup(svc.stop)
 	tok := readToken(t, home)
-	code, _, _ := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
+	// Direct: in a Copy workspace the wall's launcher is the child that
+	// starts, and the harness's failure ends the turn when it exits.
+	sess := newWorkspaceSession(t, svc, tok, t.TempDir(), false)
+	code, _, _ := postRun(t, svc, tok, map[string]any{"session": sess, "agent": "claude", "prompt": "hi"})
 	if code < 500 {
 		t.Fatalf("status %d, want a server error for a child that cannot start", code)
 	}
 	evs := storedEvents(t, svc.store)
-	if len(evs) != 4 || evs[0].Kind != "session.opened" || evs[1].Kind != "turn.started" || evs[2].Kind != "context.added" ||
-		evs[3].Kind != "session.closed" || evs[0].Hold == "" || evs[3].Hold != evs[0].Hold || evs[3].Error == "" {
-		t.Fatalf("events %+v, want session.opened, turn.started, context.added, then its session.closed with the reason", evs)
+	if len(evs) != 6 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" || evs[2].Kind != "run.started" || evs[3].Kind != "turn.started" || evs[4].Kind != "context.added" ||
+		evs[5].Kind != "run.ended" || evs[2].Hold == "" || evs[5].Hold != evs[2].Hold || evs[5].Error == "" {
+		t.Fatalf("events %+v, want session.created, session.agent, run.started, turn.started, context.added, then its run.ended with the reason", evs)
 	}
 	if snap, err := svc.store.Snapshot(); err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].Open {
 		t.Fatalf("snapshot %+v, %v; want one closed session", snap.Sessions, err)

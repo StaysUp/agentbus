@@ -13,6 +13,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // resumableEnv is an API with a whole stack, whose engine's Wire calls wire,
@@ -23,9 +24,10 @@ func resumableEnv(t *testing.T, wire run.Wire) *env {
 	return stackEnv(t, stack{wire: wire, before: func(st *store.Store) {
 		code := 0
 		now := time.Now().UTC()
+		seedWorkspace(t, st, "s1", folder, false)
 		for _, e := range []event.Event{
-			{ID: "evt_2", Kind: event.SessionOpened, Time: now, Session: "s1", Hold: "hold_1", Harness: "claude", Folder: folder},
-			{ID: "evt_3", Kind: event.SessionClosed, Time: now, Session: "s1", Hold: "hold_1", ExitCode: &code, ResumeID: "abc-1"},
+			{ID: "evt_2", Kind: event.RunStarted, Time: now, Session: "s1", Hold: "hold_1", Harness: "claude", Folder: folder},
+			{ID: "evt_3", Kind: event.RunEnded, Time: now, Session: "s1", Hold: "hold_1", ExitCode: &code, ResumeID: "abc-1"},
 		} {
 			if _, _, err := st.Append(e); err != nil {
 				t.Fatal(err)
@@ -42,11 +44,13 @@ func postNext(t *testing.T, e *env) (int, string) {
 
 // A turn sent while the session's turn is starting is queued behind it, not
 // refused and not started beside it: the reply says queued at once, with one
-// turn ahead, and the job runs once the first has ended.
+// turn ahead, and the job runs once the first has ended. Its prompt is over
+// the note limit, so it is a queued turn, never a message offered as a note
+// (TestSteerHidesTheMessage).
 func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
-	// Only the first caller waits; the queued one is refused at once (its
-	// binary is not found) when its turn comes.
+	// Only the first start waits; the queued one is refused at once (its
+	// binary is not found) when its turn comes. POST answers at once for both.
 	var once sync.Once
 	var starts atomic.Int32
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
@@ -61,50 +65,50 @@ func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 	var releaseOnce sync.Once
 	free := func() { releaseOnce.Do(func() { close(release) }) }
 	t.Cleanup(free)
-	first := make(chan int)
-	go func() { code, _ := postNext(t, e); first <- code }()
-	<-entered
 	code, body := postNext(t, e)
+	var head Started
+	if code != http.StatusAccepted || json.Unmarshal([]byte(body), &head) != nil || head.State != "submitted" || head.Ahead != 0 {
+		t.Fatalf("first turn: %d %s, want 202 queued at once with none ahead", code, body)
+	}
+	<-entered
+	long := strings.Repeat("next ", queue.MaxNote/5+1)
+	resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"agent":"claude","session":"s1","prompt":"`+long+`"}`)))
+	code = resp.StatusCode
 	var out Started
-	if err := json.Unmarshal([]byte(body), &out); err != nil || code != http.StatusAccepted || out.State != "queued" || out.Ahead != 1 ||
-		out.Turn == "" || out.Session != "s1" || out.BaseURL != "" {
+	if err := json.Unmarshal([]byte(body), &out); err != nil || code != http.StatusAccepted || out.State != "submitted" || out.Ahead != 1 ||
+		out.Turn == "" || out.Session != "s1" || out.BaseURL != "" || out.Steer != queue.SteerTooLong {
 		t.Fatalf("second turn while the first starts: %d %s, want 202 queued with ahead 1 and its turn id", code, body)
 	}
 	// The queued turn is known by its id from now on, and listed first.
 	var one OneTurn
 	if resp, b := do(t, e.req(t, "GET", "/api/v0/turns/"+out.Turn, nil)); resp.StatusCode != 200 || json.Unmarshal([]byte(b), &one) != nil ||
-		one.Turn.State != "queued" || one.Turn.Session != "s1" || one.Turn.Prompt != "next" || one.Turn.Ahead != 1 || one.Turn.Kind != "turn" || one.Turn.Asked == nil {
+		one.Turn.State != "submitted" || one.Turn.Session != "s1" || one.Turn.Prompt != long || one.Turn.Ahead != 1 || one.Turn.Kind != "turn" || one.Turn.Asked == nil {
 		t.Fatalf("GET the queued turn: %d %s", resp.StatusCode, b)
 	}
 	var list TurnList
 	if resp, b := do(t, e.req(t, "GET", "/api/v0/turns?session=s1", nil)); resp.StatusCode != 200 || json.Unmarshal([]byte(b), &list) != nil ||
-		len(list.Turns) == 0 || list.Turns[0].ID != out.Turn || list.Turns[0].State != "queued" {
+		len(list.Turns) == 0 || list.Turns[0].ID != out.Turn || list.Turns[0].State != "submitted" {
 		t.Fatalf("GET /turns: %d %s, want the queued turn first", resp.StatusCode, b)
 	}
 	if n := starts.Load(); n != 1 {
 		t.Fatalf("%d starts while the first runs, want 1", n)
 	}
 	free()
-	if code := <-first; code != http.StatusBadRequest {
-		t.Fatalf("first turn: %d, want 400 (its binary was not found)", code)
+	if got := endedTurn(t, e, head.Turn); got.State != "failed" {
+		t.Fatalf("first turn: %+v, want failed (its binary was not found)", got)
 	}
 	// The queued job runs next, and is refused the same way.
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		j, err := e.q.JobByTurn(queue.DefaultTeam, out.Turn)
+	var j queue.Job
+	testwait.Until(t, "the queued job to end", func() bool {
+		var err error
+		j, err = e.q.JobByTurn(queue.DefaultTeam, out.Turn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.Ended != nil {
-			if j.State != queue.Failed || j.Reason != queue.ReasonSetup {
-				t.Fatalf("queued job ended %s %s, want failed setup", j.State, j.Reason)
-			}
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("queued job still %s", j.State)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return j.Ended != nil
+	})
+	if j.State != queue.Failed || j.Reason != queue.ReasonSetup {
+		t.Fatalf("queued job ended %s %s, want failed setup", j.State, j.Reason)
 	}
 	if n := starts.Load(); n != 2 {
 		t.Fatalf("%d starts, want 2", n)
@@ -114,9 +118,14 @@ func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 		one.Turn.State != "failed" || one.Turn.Error == "" || one.Turn.Ended == nil {
 		t.Fatalf("GET the refused turn: %d %s", resp.StatusCode, b)
 	}
-	// Nothing is ahead now: a third turn waits for its own start.
-	if code, body := postNext(t, e); code != http.StatusBadRequest {
-		t.Fatalf("after both ended: %d %s, want 400 again", code, body)
+	// Nothing is ahead now: a third turn is queued with none ahead, and is
+	// refused the same way when it starts.
+	var third Started
+	if code, body := postNext(t, e); code != http.StatusAccepted || json.Unmarshal([]byte(body), &third) != nil || third.Ahead != 0 {
+		t.Fatalf("after both ended: %d %s, want 202 with none ahead", code, body)
+	}
+	if got := endedTurn(t, e, third.Turn); got.State != "failed" {
+		t.Fatalf("third turn: %+v, want failed", got)
 	}
 }
 
@@ -124,7 +133,7 @@ func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 // process did not start (such as one stored just before a restart).
 func TestNextTurnRefusedWhileAChildIsOpen(t *testing.T) {
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
-	if _, _, err := e.store.Append(event.Event{ID: "evt_4", Kind: event.SessionOpened, Time: time.Now().UTC(),
+	if _, _, err := e.store.Append(event.Event{ID: "evt_4", Kind: event.RunStarted, Time: time.Now().UTC(),
 		Session: "s1", Hold: "hold_2"}); err != nil {
 		t.Fatal(err)
 	}
@@ -213,5 +222,64 @@ func TestSingleTurnWholePromptAndReply(t *testing.T) {
 	if one.Turn.Prompt != prompt || one.Turn.Reply != reply {
 		t.Errorf("single turn prompt %d bytes, reply %d bytes; want %d and %d",
 			len(one.Turn.Prompt), len(one.Turn.Reply), len(prompt), len(reply))
+	}
+}
+
+// A session AgentBus created whose only turn ran no model (a person's "!"
+// line) is resumable, and POST /api/v0/turns takes its next turn: AgentBus
+// builds each turn's context from its own record, so no vendor resume id is
+// needed (0.6.10: every session started with "!" was stuck). A session first
+// seen from a terminal, with no session.created and no resume id, is not
+// resumable, and its turn is still queued.
+func TestSessionWhoseOnlyTurnIsAShellLineTakesTheNext(t *testing.T) {
+	folder := t.TempDir()
+	e := stackEnv(t, stack{wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound },
+		before: func(st *store.Store) {
+			code, no := 0, false
+			now := time.Now().UTC()
+			seedWorkspace(t, st, "s1", folder, false)
+			for _, ev := range []event.Event{
+				{ID: "evt_1", Kind: event.RunStarted, Time: now, Session: "s1", Turn: "t_1", Hold: "hold_1", Harness: "shell", Folder: folder, Continuity: run.ByNone},
+				{ID: "evt_2", Kind: event.TurnStarted, Time: now, Session: "s1", Turn: "t_1", Harness: "shell", Folder: folder, Workspace: "s1", Text: "ls", Continuity: run.ByNone},
+				{ID: "evt_3", Kind: event.RunEnded, Time: now, Session: "s1", Turn: "t_1", Hold: "hold_1", ExitCode: &code},
+				// From a terminal: a run with no resume id, no session.created
+				// (its workspace is its own id, as a migrated session's).
+				{ID: "wc_term", Kind: event.WorkspaceCreated, Time: now, Workspace: "term", Folder: folder, Sandbox: &no},
+				{ID: "evt_4", Kind: event.RunStarted, Time: now, Session: "term", Hold: "hold_2", Harness: "claude", Folder: folder},
+				{ID: "evt_5", Kind: event.RunEnded, Time: now, Session: "term", Hold: "hold_2", ExitCode: &code},
+			} {
+				if _, _, err := st.Append(ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}})
+	resumable := func(id string) bool {
+		t.Helper()
+		resp, body := do(t, e.req(t, "GET", "/api/v0/sessions/"+id, nil))
+		var v struct {
+			Session struct {
+				Resumable bool `json:"resumable"`
+			} `json:"session"`
+		}
+		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(body), &v) != nil {
+			t.Fatalf("GET session %s: %d %s", id, resp.StatusCode, body)
+		}
+		return v.Session.Resumable
+	}
+	if !resumable("s1") {
+		t.Fatal("a session AgentBus created, whose only turn was a shell line, is not resumable")
+	}
+	if resumable("term") {
+		t.Fatal("a terminal session with no resume id is resumable")
+	}
+	if code, body := postNext(t, e); code != http.StatusAccepted {
+		t.Fatalf("the next turn after a shell line: %d %s", code, body)
+	}
+	// POST /api/v0/turns queues the terminal session's turn too: a turn that
+	// cannot start ends failed with its reason, on the record
+	// (notmade_integration_test.go), never refused before it is queued.
+	resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"agent":"claude","session":"term","prompt":"next"}`)))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("a terminal session with no resume id: %d %s, want 202", resp.StatusCode, body)
 	}
 }

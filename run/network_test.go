@@ -3,6 +3,7 @@ package run
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -10,22 +11,9 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
-	"github.com/staysup/agentbus/netjail"
-	"github.com/staysup/agentbus/sandbox"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
-
-func TestReach(t *testing.T) {
-	fwd, pass := reach("http://127.0.0.1:8790", "http://127.0.0.1:8790", "http://localhost:9000/x",
-		"http://host.lima.internal:8797", "https://control.example", "http://[::1]:7")
-	if want := []string{"127.0.0.1:8790", "127.0.0.1:9000", "[::1]:7"}; !slices.Equal(fwd, want) {
-		t.Errorf("forward %v, want %v", fwd, want)
-	}
-	if want := []string{"host.lima.internal:8797", "control.example:443"}; !slices.Equal(pass, want) {
-		t.Errorf("pass %v, want %v", pass, want)
-	}
-}
 
 func TestSetEnv(t *testing.T) {
 	got := setEnv([]string{"A=1", "HTTPS_PROXY=old", "B=2", "https_proxy=old"}, []string{"HTTPS_PROXY=new", "https_proxy=new"})
@@ -34,78 +22,8 @@ func TestSetEnv(t *testing.T) {
 	}
 }
 
-// A policy that leaves contain out runs the agent open, on every machine:
-// "off" is the default for a runner too.
-func TestContainMissingRunsOpen(t *testing.T) {
-	p, err := settings.ParsePolicy([]byte("[network]\nallow = [\"github.com\"]\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if on, why := (&Engine{}).contained(p); on || why != "" {
-		t.Fatalf("contained = %v %q, want open", on, why)
-	}
-}
-
-// contain = "on" on a machine that cannot close an agent off refuses the
-// turn with why, before anything is stored. Where it can, the turn runs.
-func TestContainOnRefusedWhereItCannot(t *testing.T) {
-	path := filepath.Join(t.TempDir(), settings.PolicyFile)
-	writePerm(t, path, "[network]\ncontain = \"on\"\n")
-	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
-		Wire: func(agent, baseURL string, _ Access) (Launch, error) {
-			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
-		}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Prompt: "hi"})
-	// This engine has no homes, so on macOS the wall contain needs cannot
-	// be built either (TestContainOnBuildsWall has homes).
-	cannot := !netjail.Supported || netjail.Check() != nil
-	if !cannot {
-		if err != nil {
-			t.Fatalf("Start: %v", err)
-		}
-		<-turn.Done()
-		return
-	}
-	var r *Refusal
-	if !errors.As(err, &r) || r.Status != 400 || !strings.Contains(r.Msg, "so the turn did not start") {
-		t.Fatalf("Start: %v, want a 400 refusal", err)
-	}
-	if needsWall(settings.Policy{Network: settings.Network{Contain: settings.ContainOn}}) {
-		if !strings.Contains(r.Msg, "Network contain is on in Settings, which on this machine needs the session's sandbox") ||
-			!strings.Contains(r.Msg, "turn Network contain off") || strings.Contains(r.Msg, "turn Sandbox off") {
-			t.Errorf("refusal: %s", r.Msg)
-		}
-	} else if !netjail.Supported && !strings.Contains(r.Msg, "neither") {
-		t.Errorf("refusal: %s", r.Msg)
-	}
-	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
-		t.Errorf("%d sessions stored, want none", len(snap.Sessions))
-	}
-}
-
-// The wall is built for contain on only where netjail is not and the
-// sandbox is (macOS); the sandbox's own switch, and contain off, never ask
-// for it.
-func TestNeedsWall(t *testing.T) {
-	on := settings.Policy{Network: settings.Network{Contain: settings.ContainOn}}
-	if got, want := needsWall(on), !netjail.Supported && sandbox.Supported; got != want {
-		t.Errorf("contain on: %t, want %t", got, want)
-	}
-	if needsWall(settings.Policy{Network: settings.Network{Contain: settings.ContainOff}, Sandbox: settings.Sandbox{Mode: settings.SandboxOn}}) {
-		t.Error("contain off asks for the wall")
-	}
-}
-
 // A setting the harness cannot keep refuses the turn with why, before
-// anything is stored: agy with forbid.
+// anything is stored: agy with forbid, in Sandbox, the one mode with rules.
 func TestHarnessRefusesSetting(t *testing.T) {
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "forbid = [\"git push\"]\n")
@@ -117,11 +35,14 @@ func TestHarnessRefusesSetting(t *testing.T) {
 	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
-		}})
+		},
+		// agy runs in a home of the session's in a wall.
+		Homes: t.TempDir(),
+		Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.Start(Request{Harness: "agy", Folder: t.TempDir(), Prompt: "hi"})
+	_, err = e.Start(Request{Harness: "agy", Folder: t.TempDir(), Copy: true, Temp: t.TempDir(), Sandbox: true, Prompt: "hi"})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Status != 400 || !strings.Contains(r.Msg, "agy") {
 		t.Fatalf("Start: %v, want a 400 refusal", err)
@@ -132,8 +53,9 @@ func TestHarnessRefusesSetting(t *testing.T) {
 }
 
 // agy cannot turn its own subagents off. With subagents off, the default
-// from 0.5.2, its turn runs, and its turn.started says plainly that the
-// setting was not kept. claude keeps it, and records nothing.
+// from 0.5.2, its Sandbox turn runs, and its turn.started says plainly that
+// the setting was not kept. claude keeps it, and records nothing. (Only a
+// Sandbox turn runs under rules, so only it has a setting to keep.)
 func TestHarnessUnkeptSettingRecorded(t *testing.T) {
 	for _, h := range []string{"agy", "claude"} {
 		st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
@@ -144,11 +66,14 @@ func TestHarnessUnkeptSettingRecorded(t *testing.T) {
 		e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(t.TempDir()),
 			Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
-			}})
+			},
+			// agy runs in a home of the session's in a wall.
+			Homes: t.TempDir(),
+			Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
 		if err != nil {
 			t.Fatal(err)
 		}
-		turn, err := e.Start(Request{Harness: h, Folder: t.TempDir(), Prompt: "hi"})
+		turn, err := e.Start(Request{Harness: h, Folder: t.TempDir(), Copy: true, Temp: t.TempDir(), Sandbox: true, Prompt: "hi"})
 		if err != nil {
 			t.Fatalf("%s: Start: %v", h, err)
 		}

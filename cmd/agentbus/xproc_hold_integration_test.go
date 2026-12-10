@@ -2,7 +2,7 @@
 
 package main
 
-// H1 across real processes: a sandboxed turn's model reply asks to run an Ask
+// H1 across real processes: a Sandbox turn's model reply asks to run an Ask
 // command, the runner's own gateway HOLDS the streamed reply (it does not
 // refuse it inline), and learns the decision by polling control through the
 // runner protocol (GET /api/v0/runner/attempts/{id}/decision). An answer on
@@ -32,20 +32,29 @@ import (
 // tool call runs a Bash command the policy holds for a person (ask).
 func askStreamUpstream(t *testing.T) *httptest.Server {
 	t.Helper()
-	const stream = "event: message_start\n" +
-		`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[],"stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n" +
-		"event: content_block_start\n" +
-		`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}}` + "\n\n" +
-		"event: content_block_delta\n" +
-		`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"git push\"}"}}` + "\n\n" +
-		"event: content_block_stop\n" +
-		`data: {"type":"content_block_stop","index":0}` + "\n\n" +
-		"event: message_delta\n" +
-		`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":1}}` + "\n\n" +
-		"event: message_stop\n" +
-		`data: {"type":"message_stop"}` + "\n\n"
+	return bashStreamUpstream(t, func() string { return "git push" })
+}
+
+// bashStreamUpstream is a fake vendor that streams an Anthropic reply whose one
+// tool call runs the Bash command command returns when the request comes.
+func bashStreamUpstream(t *testing.T, command func() string) *httptest.Server {
+	t.Helper()
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body)
+		input, _ := json.Marshal(map[string]string{"command": command()})
+		partial, _ := json.Marshal(string(input))
+		stream := "event: message_start\n" +
+			`data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-x","content":[],"stop_reason":null,"usage":{"input_tokens":5,"output_tokens":1}}}` + "\n\n" +
+			"event: content_block_start\n" +
+			`data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}}` + "\n\n" +
+			"event: content_block_delta\n" +
+			`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":` + string(partial) + `}}` + "\n\n" +
+			"event: content_block_stop\n" +
+			`data: {"type":"content_block_stop","index":0}` + "\n\n" +
+			"event: message_delta\n" +
+			`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":1}}` + "\n\n" +
+			"event: message_stop\n" +
+			`data: {"type":"message_stop"}` + "\n\n"
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		io.WriteString(w, stream)
@@ -75,8 +84,9 @@ func setAskRule(t *testing.T, x *xproc) {
 
 // xEvent is one event of a session's record, kind and text.
 type xEvent struct {
-	Kind string `json:"kind"`
-	Text string `json:"text"`
+	Kind     string `json:"kind"`
+	Text     string `json:"text"`
+	Exchange string `json:"exchange"`
 }
 
 func (x *xproc) events(session string) []xEvent {
@@ -141,12 +151,12 @@ func TestXProcHoldReleasedByAnswer(t *testing.T) {
 
 	x := startServerUpstream(t, upstream.URL, "claude")
 	setAskRule(t, x)
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1")
 	x.addRunner("far", folder)
 	fs := x.folders()
 
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}
@@ -162,13 +172,13 @@ func TestXProcHoldReleasedByAnswer(t *testing.T) {
 	}
 	// Prove the hold RELEASED on the allow, by a signal after the hold, not the
 	// relay's pre-hold tool.requested. The agent's model call blocks inside the
-	// hold until it ends; the turn's session.closed cannot land until that call
+	// hold until it ends; the turn's run.ended cannot land until that call
 	// returns and the agent finishes. The hold here is the full 60 s (no
-	// AGENTBUS_TEST_HOLD_MS), so a session.closed within seconds can ONLY mean
+	// AGENTBUS_TEST_HOLD_MS), so a run.ended within seconds can ONLY mean
 	// the decision poll reached control and the allow released the reply — a
 	// broken poll would hold until the 60 s timeout and fail this wait.
 	waitFor(t, "the released turn finished", func() bool {
-		return hasKind(x.recordKinds(st.Session), "session.closed")
+		return hasKind(x.recordKinds(st.Session), "run.ended")
 	})
 	if a := x.listedApproval(); a != "" {
 		t.Fatalf("the answered approval still lists: %s", a)
@@ -207,12 +217,12 @@ func TestXProcHoldTimesOutReachesControl(t *testing.T) {
 	x := startServerUpstream(t, upstream.URL, "claude")
 	setAskRule(t, x)
 	// Shorten the hold on the runner, and make one model call.
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1", "AGENTBUS_TEST_HOLD_MS=600")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1", "AGENTBUS_TEST_HOLD_MS=600")
 	x.addRunner("far", folder)
 	fs := x.folders()
 
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
-		"machine": fs[0].Machine, "prompt": "do a thing", "isolate": false})
+		"machine": fs[0].Machine, "prompt": "do a thing", "mode": "sandbox"})
 	if code/100 != 2 || st.Session == "" {
 		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 	}

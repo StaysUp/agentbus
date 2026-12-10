@@ -8,6 +8,7 @@ package workspace
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -38,10 +39,10 @@ type entry struct {
 	hash    string
 }
 
-// Racy: a file whose modification time is this close to when a Snapshot
-// was taken may change again without its time changing, since a file clock
-// ticks coarsely (every few milliseconds on Linux). The next Walk hashes it
-// again rather than trust its size and time.
+// Racy: a file whose modification or change time is this close to when a
+// Snapshot was taken may change again without its time changing, since a file
+// clock ticks coarsely (every few milliseconds on Linux). The next Walk
+// hashes it again rather than trust its size and time.
 const Racy = 2 * time.Second
 
 // Snapshot is a workspace's files, by slash-separated path from its root.
@@ -57,7 +58,16 @@ type Snapshot struct {
 type Hasher func(rel, path string, info fs.FileInfo) (string, error)
 
 // Hash is the Hasher Walk uses by default: a file's content, a link's target.
-func Hash(_, path string, info fs.FileInfo) (string, error) {
+func Hash(rel, path string, info fs.FileInfo) (string, error) {
+	return HashContext(context.Background(), rel, path, info)
+}
+
+// HashContext is Hash that stops with ctx's error when ctx ends, within one
+// piece of a big file.
+func HashContext(ctx context.Context, _, path string, info fs.FileInfo) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 	if info.Mode()&fs.ModeSymlink != 0 {
 		target, err := os.Readlink(path)
 		if err != nil {
@@ -65,24 +75,31 @@ func Hash(_, path string, info fs.FileInfo) (string, error) {
 		}
 		return hashBytes([]byte("link:" + target)), nil
 	}
-	return hashFile(path)
+	return hashFile(ctx, path)
 }
 
-// Walk records every file under root. A file whose size, modification time
-// and mode match prev's keeps prev's hash, even an empty one, unless its time
-// was within Racy of when prev was taken; every other file is passed to hash.
-// A nil hash is Hash. The root's .git, a folder in a repo or a file in a
-// worktree, is skipped. A symbolic link is recorded by its target, never
-// followed.
+// Walk records every file under root. A file that Keeps says is still the one
+// prev records keeps prev's hash, even an empty one; every other file is
+// passed to hash. A nil hash is Hash. Every .git, at any depth (a folder in
+// a repo, a file in a worktree or a submodule), is skipped. A symbolic link is recorded by its target,
+// never followed. A folder it could not list is a *NotListed, as List says,
+// with the snapshot of everything else.
 func Walk(root string, prev *Snapshot, hash Hasher) (*Snapshot, error) {
+	return WalkLeave(root, prev, hash, nil)
+}
+
+// WalkLeave is Walk that leaves out each path leave holds, with all it
+// holds, as List does.
+func WalkLeave(root string, prev *Snapshot, hash Hasher, leave Leave) (*Snapshot, error) {
 	if hash == nil {
 		hash = Hash
 	}
 	s := &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()}
-	list, truncated, err := List(root, true, MaxSnapshotFiles)
-	if err != nil {
+	list, truncated, err := List(root, true, MaxSnapshotFiles, leave)
+	if err != nil && !errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
+	unlisted := err
 	// The files past the limit are a matter of which folder was read first:
 	// a truncated snapshot is never applied.
 	s.truncated = truncated
@@ -96,10 +113,13 @@ func Walk(root string, prev *Snapshot, hash Hasher) (*Snapshot, error) {
 			break
 		}
 		e := entry{size: info.Size(), mode: info.Mode(), modTime: info.ModTime().UnixNano()}
-		if old, ok := prevEntry(prev, it.Rel); ok && old.size == e.size && old.modTime == e.modTime && old.mode == e.mode && !prev.racy(old.modTime) {
-			e.hash = old.hash
+		if old, ok := prevFile(prev, it.Rel); ok && Keeps(old, info, prev.taken) {
+			e.hash = old.Hash
 		} else {
 			h, err := hash(it.Rel, it.Path, info)
+			if Stopped(err) {
+				return nil, err // a stop fails the walk: no file is left out for it
+			}
 			if err != nil {
 				continue // unreadable: left out
 			}
@@ -107,13 +127,14 @@ func Walk(root string, prev *Snapshot, hash Hasher) (*Snapshot, error) {
 		}
 		s.files[it.Rel] = e
 	}
-	return s, nil
+	return s, unlisted
 }
 
 // WalkParallel is Walk with the hashes taken on several goroutines at once,
 // at most workers (0: one per CPU): reading a file costs more than hashing
 // it, and a disk answers several reads at once. hash must be safe to call
-// from several goroutines.
+// from several goroutines. A folder it could not list is a *NotListed, as
+// in Walk.
 func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snapshot, error) {
 	if hash == nil {
 		hash = Hash
@@ -122,16 +143,18 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 		workers = runtime.GOMAXPROCS(0)
 	}
 	s := &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()}
-	list, truncated, err := List(root, true, MaxSnapshotFiles)
-	if err != nil {
+	list, truncated, err := List(root, true, MaxSnapshotFiles, nil)
+	if err != nil && !errors.Is(err, ErrNotListed) {
 		return nil, err
 	}
+	unlisted := err
 	s.truncated = truncated
 	type job struct {
 		rel, path string
 		info      fs.FileInfo
 		e         entry
 		ok        bool
+		err       error
 	}
 	var todo []*job
 	for _, it := range list {
@@ -144,8 +167,8 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 			break
 		}
 		e := entry{size: info.Size(), mode: info.Mode(), modTime: info.ModTime().UnixNano()}
-		if old, ok := prevEntry(prev, it.Rel); ok && old.size == e.size && old.modTime == e.modTime && old.mode == e.mode && !prev.racy(old.modTime) {
-			e.hash = old.hash
+		if old, ok := prevFile(prev, it.Rel); ok && Keeps(old, info, prev.taken) {
+			e.hash = old.Hash
 			s.files[it.Rel] = e
 			continue
 		}
@@ -160,6 +183,8 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 			for j := range next {
 				if h, err := hash(j.rel, j.path, j.info); err == nil {
 					j.e.hash, j.ok = h, true
+				} else {
+					j.err = err
 				}
 			}
 		}()
@@ -170,11 +195,20 @@ func WalkParallel(root string, prev *Snapshot, hash Hasher, workers int) (*Snaps
 	close(next)
 	wg.Wait()
 	for _, j := range todo {
+		if Stopped(j.err) {
+			return nil, j.err
+		}
 		if j.ok {
 			s.files[j.rel] = j.e
 		}
 	}
-	return s, nil
+	return s, unlisted
+}
+
+// Stopped says whether err is a stop (a context ended), which fails a walk,
+// rather than a file that could not be read, which a walk leaves out.
+func Stopped(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 // FormatTimes is each file's modification time, one "<unix nanoseconds>
@@ -258,14 +292,21 @@ func (s *Snapshot) DeleteUnder(dir string) {
 // Empty is a snapshot with no files, to fill with Set, taken now.
 func Empty() *Snapshot { return &Snapshot{files: map[string]entry{}, taken: time.Now().UnixNano()} }
 
-// Racy says whether a file of s modified at mtime (Unix nanoseconds) may have
-// changed since without its time changing: its time is within Racy of when
-// s was taken, or after. A snapshot whose time is not known trusts every
-// time, as one written before it was recorded.
-func (s *Snapshot) Racy(mtime int64) bool { return s.racy(mtime) }
-
-func (s *Snapshot) racy(mtime int64) bool {
-	return s.taken != 0 && mtime >= s.taken-int64(Racy)
+// Keeps says whether the file of info is still the file old records in a
+// snapshot taken at taken (Unix nanoseconds), so it keeps old's hash: its
+// size, modification time and mode are old's, and neither its modification
+// time nor its change time is within Racy of taken, or after. A write, a
+// rename, a link or a change of mode sets the change time to now, which no
+// program can set back, so a file moved over a twin of the same size and
+// time, or edited with its time put back (touch -r, cp -p, rsync -t), is not
+// kept. Where the system keeps no change time the modification time stands
+// for it. A snapshot whose time is not known (taken 0) trusts every time, as
+// one written before it was recorded.
+func Keeps(old File, info fs.FileInfo, taken int64) bool {
+	if info.Size() != old.Size || info.Mode() != old.Mode || info.ModTime().UnixNano() != old.ModTime {
+		return false
+	}
+	return taken == 0 || max(old.ModTime, changeTime(info)) < taken-int64(Racy)
 }
 
 // SetTaken sets when s was taken, as Walk does when it begins.
@@ -343,18 +384,17 @@ func HashOf(p string) (string, fs.FileMode, error) {
 		}
 		return hashBytes([]byte("link:" + target)), info.Mode(), nil
 	case info.Mode().IsRegular():
-		h, err := hashFile(p)
+		h, err := hashFile(context.Background(), p)
 		return h, info.Mode(), err
 	}
 	return "", info.Mode(), errors.New("not a file")
 }
 
-func prevEntry(prev *Snapshot, rel string) (entry, bool) {
+func prevFile(prev *Snapshot, rel string) (File, bool) {
 	if prev == nil {
-		return entry{}, false
+		return File{}, false
 	}
-	e, ok := prev.files[rel]
-	return e, ok
+	return prev.File(rel)
 }
 
 func hashBytes(b []byte) string {
@@ -362,15 +402,27 @@ func hashBytes(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func hashFile(p string) (string, error) {
+// hashPiece is how much of a file hashFile reads between two looks at ctx.
+const hashPiece = 32 << 20
+
+func hashFile(ctx context.Context, p string) (string, error) {
 	f, err := os.Open(p)
 	if err != nil {
 		return "", err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		n, err := io.CopyN(h, f, hashPiece)
+		if err == io.EOF || (err == nil && n < hashPiece) {
+			break
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
@@ -507,4 +559,96 @@ func (c *Changes) Fit(max int) {
 // isText: valid UTF-8 with no NUL byte.
 func isText(b []byte) bool {
 	return bytes.IndexByte(b, 0) < 0 && utf8.Valid(b)
+}
+
+// Join is the changes of several segments of one turn, oldest first, as
+// one: a turn whose agent took in the folder's changes while it ran has its
+// own edits before and after each merge, and only those are its changes.
+// A path in several segments is one change, read from where it stood at its
+// first segment's start and its last one's end, with each segment's diff in
+// order: added when it was not there at the start and is at the end,
+// deleted when it was there at the start and is not at the end, modified
+// when it is there at both. A path there at neither end (added, then
+// removed) is no change. A deleted file's size and hash are the start's:
+// the start's hash is always known, its size only when its first segment
+// removed it, else from startSize (nil: the last size seen).
+//
+// Count is every change: those listed, and those a truncated segment left
+// out, each counted as its own (a path left out of two segments counts
+// twice). Files holds at most MaxChanges of them, and Truncated says when
+// any were left out.
+func Join(parts []Changes, startSize func(path string) (int64, bool)) Changes {
+	out := Changes{Kind: KindSnapshot, Files: []Change{}}
+	type span struct {
+		first, last Change
+		diff        *string
+		diffOut     bool
+	}
+	spans := map[string]*span{}
+	omitted := 0
+	for _, p := range parts {
+		out.Truncated = out.Truncated || p.Truncated
+		out.Partial = out.Partial || p.Partial
+		out.ContentLeftOut = out.ContentLeftOut || p.ContentLeftOut
+		out.DiffsCut = out.DiffsCut || p.DiffsCut
+		if out.Error == "" {
+			out.Error = p.Error
+		}
+		if p.Count > len(p.Files) {
+			omitted += p.Count - len(p.Files)
+		}
+		for _, c := range p.Files {
+			sp, seen := spans[c.Path]
+			if !seen {
+				spans[c.Path] = &span{first: c, last: c, diff: c.Diff, diffOut: c.DiffLeftOut}
+				continue
+			}
+			sp.last = c
+			switch {
+			case sp.diff != nil && c.Diff != nil && !sp.diffOut:
+				d := *sp.diff + *c.Diff
+				sp.diff = &d
+			default:
+				sp.diff, sp.diffOut = nil, true
+			}
+		}
+	}
+	for path, sp := range spans {
+		atStart := sp.first.Change != "added"
+		atEnd := sp.last.Change != "deleted"
+		startHash := sp.first.SHA256Before
+		if sp.first.Change == "deleted" && startHash == "" {
+			startHash = sp.first.SHA256
+		}
+		c := sp.last
+		c.Diff, c.DiffLeftOut = sp.diff, sp.diffOut
+		switch {
+		case !atStart && !atEnd:
+			continue
+		case !atStart:
+			c.Change, c.SHA256Before = "added", ""
+		case atEnd:
+			c.Change, c.SHA256Before = "modified", startHash
+		default:
+			c.Change, c.SHA256, c.SHA256Before, c.Content = "deleted", startHash, startHash, nil
+			switch {
+			case sp.first.Change == "deleted":
+				c.Size = sp.first.Size
+			case startSize != nil:
+				if n, ok := startSize(path); ok {
+					c.Size = n
+				}
+			}
+		}
+		out.Files = append(out.Files, c)
+	}
+	sort.Slice(out.Files, func(i, j int) bool { return out.Files[i].Path < out.Files[j].Path })
+	out.Count = len(out.Files) + omitted
+	if len(out.Files) > MaxChanges {
+		out.Files, out.Truncated = out.Files[:MaxChanges], true
+	}
+	if out.Count > len(out.Files) {
+		out.Truncated = true
+	}
+	return out
 }

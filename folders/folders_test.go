@@ -179,3 +179,187 @@ func TestOpenFoldsOldConnectorKey(t *testing.T) {
 		t.Fatalf("reopen from machine key: %q %v", r2.Machine(), err)
 	}
 }
+
+// Expand reads a leading ~ or ~/ as the given home and leaves every other
+// path for CheckShape; with no home, a ~ path is refused in plain words.
+func TestExpand(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "u")
+	cases := []struct {
+		path, home, want string
+		err              error
+	}{
+		{"~", home, home, nil},
+		{"~/", home, home, nil},
+		{"~/Sites/project", home, filepath.Join(home, "Sites", "project"), nil},
+		{"/abs/path", home, "/abs/path", nil},
+		{"relative", home, "relative", nil},
+		{"~root/x", home, "~root/x", nil},
+		{"~/x", "", "", ErrNoHome},
+	}
+	for _, c := range cases {
+		got, err := Expand(c.path, c.home)
+		if got != c.want || err != c.err {
+			t.Errorf("Expand(%q, %q) = %q, %v; want %q, %v", c.path, c.home, got, err, c.want, c.err)
+		}
+	}
+	// What Expand leaves relative, CheckShape refuses.
+	for _, p := range []string{"relative", "~root/x"} {
+		got, _ := Expand(p, home)
+		if CheckShape(got) != ErrNotAbsolute {
+			t.Errorf("CheckShape(Expand(%q)) accepted a relative path", p)
+		}
+	}
+}
+
+// agentbus up and its runner, two processes, open one folders.json: each sees
+// what the other registered, and neither write drops the other's folders.
+func TestRegistrySharedByTwo(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "folders.json")
+	a, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Machine() != b.Machine() {
+		t.Fatalf("two machine ids: %s %s", a.Machine(), b.Machine())
+	}
+	one, err := a.Register("/work/one")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := b.Path(one); !ok || got != "/work/one" {
+		t.Fatalf("the other process sees %q %v", got, ok)
+	}
+	two, err := b.Register("/work/two")
+	if err != nil {
+		t.Fatal(err)
+	}
+	three, err := a.Register("/work/three")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{one, two, three} {
+		if _, ok := c.Path(ref); !ok {
+			t.Fatalf("%s lost from the file", ref)
+		}
+	}
+}
+
+// Paths fails while the file another process changed cannot be read, so no
+// wall is built from a list that misses a folder, and reads it again once it
+// can: a failed read does not mark the change seen (found in review
+// 2026-11-28).
+func TestPathsFailsOnAnUnreadableFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "folders.json")
+	a, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	one, two := t.TempDir(), t.TempDir()
+	if _, err := a.Register(one); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.Paths(); err != nil || len(got) != 1 {
+		t.Fatalf("paths: %q %v", got, err)
+	}
+	if _, err := a.Register(two); err != nil {
+		t.Fatal(err)
+	}
+	good, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.Paths(); err == nil {
+		t.Fatalf("an unreadable list gave %q", got)
+	}
+	// The same bytes back, at the same size: the stamp may match the
+	// unreadable one's, and the read must still happen.
+	if err := os.WriteFile(path, good, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := b.Paths()
+	if err != nil || len(got) != 2 {
+		t.Fatalf("after the file was readable again: %q %v, want both folders", got, err)
+	}
+}
+
+// Paths leaves out only what is inside this machine's own copy folders,
+// never a folder by its name: a project under a folder named like a 0.2
+// copy is the person's, and a wall must deny it (found in review 2026-11-29,
+// t_e8a630f24993fbbf). List still leaves the 0.2 shape out of what is shown.
+func TestPathsKeepsAProjectNamedLikeAnOldCopy(t *testing.T) {
+	root := t.TempDir()
+	r, err := Open(filepath.Join(root, "folders.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies := filepath.Join(root, "copies")
+	project := filepath.Join(root, "projects", "worktrees", "job_0123456789abcdef", "app")
+	inCopies := filepath.Join(copies, "ws_a")
+	for _, d := range []string{project, inCopies} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Register(d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.CopiesIn(copies)
+	got, err := r.Paths()
+	if err != nil || len(got) != 1 || filepath.Base(got[0]) != "app" {
+		t.Fatalf("paths %q %v, want the project alone", got, err)
+	}
+}
+
+// Paths leaves a folder out by its real path, never by how it is spelled: a
+// registered path inside a copy folder that is a link to a project elsewhere
+// is that project, and stays on the list; a path spelled elsewhere that
+// leads into a copy folder is left out (found in review 2026-11-29,
+// t_8e7ced2f1ed6cddd).
+func TestPathsComparesRealPaths(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Open(filepath.Join(root, "folders.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies, project := filepath.Join(root, "copies"), filepath.Join(root, "project")
+	for _, d := range []string{filepath.Join(copies, "ws_a"), filepath.Join(copies, "ws_b"), project} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linked, into := filepath.Join(copies, "ws_a", "source"), filepath.Join(root, "into")
+	if err := os.Symlink(project, linked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(copies, "ws_b"), into); err != nil {
+		t.Fatal(err)
+	}
+	// As the file holds them, however they came to be registered.
+	r.mu.Lock()
+	r.folders[Ref(linked)] = entry{Path: linked}
+	r.folders[Ref(into)] = entry{Path: into}
+	r.mu.Unlock()
+	r.CopiesIn(copies)
+	got, err := r.Paths()
+	if err != nil || len(got) != 1 || got[0] != linked {
+		t.Fatalf("paths %q %v, want the link to the project alone", got, err)
+	}
+}

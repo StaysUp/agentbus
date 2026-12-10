@@ -2,7 +2,7 @@ package settings
 
 // The policy says what a turn may do without a person to ask: folders it may
 // read beyond its own, commands it may run, commands it may never run, where
-// it may edit, whether it may start subagents, the limits on work agents ask
+// it may edit, the limits on work agents ask
 // for, and what a turn's own token may call. The file store keeps it in
 // permissions.toml. A key left out holds its default. run/permissions.go says
 // what each list becomes for each agent.
@@ -18,159 +18,57 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
 
-// PolicyStarter is what the file store writes when permissions.toml is
-// missing. Its lists are empty, and every other value is written out at its
-// default, so a new file changes nothing. A key left out of a file reads as
-// its default too. FormatPolicy writes a policy in this same layout.
-const PolicyStarter = `# What AgentBus turns may do without asking. Read at the start of every turn,
-# and by the API for each request a turn's token sends: an edit applies at once.
-# A key left out reads as the default written here. Folders may start with ~.
-#
-# allow: commands and tools agents may run without asking.
-# ask: commands and tools that wait for a person. The gateway holds
-# a matching call and records it; a person answers once (run it this turn only),
-# always (move it to allow and continue the session) or refuse. forbid wins over
-# ask, ask wins over allow.
-# forbid: commands and tools agents may never run. The gateway refuses them.
-# It reads the command text, so it cannot see a command built at run time or
-# run from a script. For a hard rule, also leave out what the command needs.
-# unlisted: what the gateway does with a command on none of the lists:
-# "ask" (the default) holds it for a person like an ask entry; "refuse" refuses
-# it. The gateway decides every shell command this way, for claude and codex
-# alike: forbid, then ask, then allow, then this default for what is left.
+// PolicyStarter is the layout FormatPolicy writes a policy in: every key at
+// its default. A permissions.toml is read once, by the upgrade into
+// settings.db (upgrade.go); nothing writes one for a person since. The
+// comments say only what holds for every build that reads it.
+const PolicyStarter = `# What AgentBus turns may do. A key left out reads as its default.
+# Read once, by the upgrade into the settings database.
 
-allow = ["tool:*", "tool:edit"]
+allow = ["*", "tool:*"]
 ask = []
-forbid = ["tool:subagent"]
-unlisted = "ask"    # "ask" or "refuse": what a command on no list gets
+forbid = []
 
-# isolation: where a new session's turns run.
-#   "auto"     the fastest copy this machine can make: on macOS "copy" (one
-#              APFS clone of the folder); on Linux "overlay" where the runner
-#              can mount one, else "copy".
-#   "overlay"  Linux: an overlay mount over a read-only copy of the folder,
-#              shared by every session made from it. Needs root or
-#              CAP_SYS_ADMIN; without it, "copy", and the log says why.
-#   "copy"     a copy of the session's folder, exactly as it is now,
-#              uncommitted edits included. Copy-on-write where the disk has it
-#              (APFS, btrfs, xfs); a plain copy elsewhere, such as ext4, is
-#              slow for a big folder.
-#   "git"      in a git repo, a git worktree at HEAD with the folder's
-#              uncommitted edits carried in (ignored files are not);
-#              elsewhere, a copy.
-#   "none"     the folder itself: turns change your files directly.
-# Your folder is not changed until a change is applied. A session started
-# with isolate false always uses the folder itself.
-isolation = "auto"
+home_files = []
 
-# home_files: files or folders under your home, such as "~/.aws/config",
-# copied into each session's own home at the start of each turn, at the same
-# place. Every session has a home of its own, so it sees nothing else of
-# yours there. A folder's files go at any depth. A file the session has is
-# replaced when the original is newer. ~/.claude.json gives its MCP servers
-# only. Vendor sign-in files never go.
-home_files = []      # e.g. ["~/.aws/config"]
-
-# Work agents ask other agents for. A request tree is the person's session and
-# every session work asked for from it, at any depth. A limit reached refuses
-# the request and says which limit.
 [limits]
-max_depth = 2                # levels of asking below the person's turn
-max_jobs_per_turn = 10       # turns and reviews one turn may ask for
-max_jobs_per_tree = 30       # turns and reviews one request tree may ask for in all
-max_cost_usd_per_tree = 0.0  # USD one request tree may cost before asking stops; 0 is off
+max_cost_usd_per_tree = 0.0  # USD one request tree may cost; 0 is off
 
-# What a turn's own token may call.
 [agent_api]
-apply = false        # apply a turn's changes to the person's folder, for a turn in its tree;
-                     # off by default: only the main token applies
+apply = false
 
-# What a turn's agent may reach on the network. Linux closes an agent off in
-# a network namespace; macOS has none, so there the runner builds the
-# session's sandbox for it, sandbox on or off.
-# contain: whether each agent runs closed off from the network.
-#   "off"   the default: agents reach any host.
-#   "on"    an agent reaches only its runner's gateway, the server's API,
-#           and the hosts in allow, through a proxy. Anything else is
-#           refused and recorded (network.refused). A runner that can
-#           close the network off neither way refuses the turn.
-# allow: host names an agent may reach, on any port, such as "github.com".
-# "*.example.com" also allows every name under example.com.
-[network]
-contain = "off"
-allow = []           # e.g. ["github.com", "registry.npmjs.org"]
+[context]
+history_budget = 0.4         # the share of the model's window a turn's history is kept within
 
-# A wall around each session, built by the runner around the agent's whole
-# process. A proof of concept: off by default.
-# mode: "off" (the default) or "on". On, a session reads and writes only its
-# own folder and its own home; it reads the system folders and the agent's
-# own program; nothing else of your home and no other session. Its network
-# goes only through the runner's proxy: the public internet when contain is
-# "off" (this machine and its networks only by [network] allow), the allow
-# list when "on". macOS uses Seatbelt,
-# Linux bubblewrap inside the network namespace. A runner that cannot build
-# the wall refuses the turn, and a runner with no home per session (agentbus
-# up) cannot build it. The home_files are in the session's home, so it reads
-# them inside the wall too. On macOS, [network] contain = "on" builds the wall
-# even with mode "off": it is the only way there to close an agent off.
-[sandbox]
-mode = "off"
+[workspaces]
+put_away_after_minutes = 30  # minutes a settled copy stays quiet before it is put away; 0 is off
 `
 
-// Unlisted values: what the gateway does with a command on none of the lists.
-const (
-	UnlistedAsk    = "ask"
-	UnlistedRefuse = "refuse"
-)
-
-// StarterAllow is the small read-only allow list a new install starts with, so
-// a first session is not a card for every command. Each is a command that
-// reads, never one that changes anything. A tool is decided by its name against
-// this one list, the same as a shell command (his decision, 2026-11-18,
-// DESIGN_0_6_tools.md #9); the apps that do something, such as ask_agent, carry
-// no rule and are asked by default. Reading the record is the API's own routes,
-// reached with agentbus-api, not tools (read-only turns and the read-tool
-// copies retired in 0.6, B12), so none is listed here.
-var StarterAllow = []string{
-	"tool:*", "tool:edit",
-	"ls", "cat", "head", "tail", "grep", "find", "wc",
-	"git status", "git diff", "git log", "git show",
-}
-
-var defaultAllow = []string{"tool:*", "tool:edit"}
-var defaultForbid = []string{"tool:subagent"}
-
-// Isolation values: where a new session's turns run.
-const (
-	IsolationAuto    = "auto"
-	IsolationOverlay = "overlay"
-	IsolationCopy    = "copy"
-	IsolationGit     = "git"
-	IsolationNone    = "none"
-)
-
-// Contain values of [network]: whether a turn's agent runs closed off from
-// the network.
-const (
-	ContainOff = "off"
-	ContainOn  = "on"
-)
-
-// Mode values of [sandbox]: whether each session runs inside a wall.
-const (
-	SandboxOff = "off"
-	SandboxOn  = "on"
-)
+// defaultAllow is the allow list of a person who changed nothing: "*" (every
+// command) and "tool:*" (every tool), so nothing is held by default. A person
+// narrows it to hold or refuse what they choose. A command or tool on none of
+// the lists is still held for a person, so emptying allow holds everything.
+// defaultForbid is empty: the harness's own subagents, the one thing it held
+// before 0.6.11, are off on every turn without a rule (harness.Info.AlwaysOff,
+// his call, 2026-12-02).
+var defaultAllow = []string{"*", "tool:*"}
+var defaultForbid = []string{}
 
 // The defaults, as the starter file writes them.
 const (
-	DefaultMaxDepth       = 2
-	DefaultMaxJobsPerTurn = 10
-	DefaultMaxJobsPerTree = 30
+	// DefaultHistoryBudget is AgentBus's own history budget: half of the
+	// lowest compaction point (Gemini CLI's 0.7) would be 0.35, Claude Code's
+	// 0.8 halved 0.4. 0.4 leaves a turn the other half of the window before
+	// any harness compacts (his call, 2026-11-26: start at 40%).
+	DefaultHistoryBudget = 0.40
+	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
+	// before its copy is put away (his call, 2026-11-26).
+	DefaultPutAwayAfterMinutes = 30
 )
 
 // Policy is the policy as written: folders as the person wrote them, ~ and
@@ -178,54 +76,67 @@ const (
 // Once read from a store every value is filled: a key left out holds its
 // default, and a list is empty, never null.
 type Policy struct {
-	Allow     []string `toml:"allow" json:"allow" doc:"Commands and tools agents may run without asking, for claude and codex alike: a command or tool:<name>. Absent in a PUT: default allow rules."`
-	Ask       []string `toml:"ask" json:"ask" doc:"Commands and tools that wait for a person before an agent runs them, for claude and codex alike. The gateway holds a matching call and records it for a person; an \"always\" moves the entry to allow and continues the session so the agent can run it, \"once\" lets it run that continuation turn only, a refusal records the decision. Forbid wins over ask; ask wins over allow."`
-	Forbid    []string `toml:"forbid" json:"forbid" doc:"Commands and tools agents may never run. The gateway refuses them."`
-	Unlisted  string   `toml:"unlisted" json:"unlisted,omitempty" doc:"What the gateway does with a command on none of the lists: ask (the default; it holds the command and records it for a person) or refuse (it refuses the command). Forbid, ask and allow are matched first; this decides only what is left. Absent in a PUT: ask."`
-	Isolation string   `toml:"isolation" json:"isolation,omitempty" doc:"Where a new session's turns run: auto (copy on macOS; overlay on Linux where the runner can mount one, else copy), overlay, copy (a copy of its folder as it is now), git (a git worktree with the folder's uncommitted edits, in a repo) or none (the folder itself). On ext4, copy and the overlay's snapshot copy every byte: use xfs, btrfs, git or none for a big folder. Absent in a PUT: auto."`
-	HomeFiles []string `toml:"home_files" json:"home_files" doc:"Files or folders under the home folder, each starting with ~/, copied into each session's own home at the same place at the start of each turn, such as ~/.aws/config."`
-	Limits    Limits   `toml:"limits" json:"limits" doc:"The limits on work agents ask for."`
-	AgentAPI  AgentAPI `toml:"agent_api" json:"agent_api" doc:"What a turn's own token may call."`
-	Network   Network  `toml:"network" json:"network" doc:"What a turn's agent may reach on the network (on Linux by its network namespace, on macOS by the session's sandbox)."`
-	Sandbox   Sandbox  `toml:"sandbox" json:"sandbox" doc:"A wall around each session's agent (a proof of concept)."`
+	Allow      []string   `toml:"allow" json:"allow" doc:"Commands and tools agents may run without asking, for claude and codex alike: a command or tool:<name>. Absent in a PUT: default allow rules. The agent's own subagents are off in every mode whatever the lists say: a tool:subagent rule is kept and changes nothing."`
+	Ask        []string   `toml:"ask" json:"ask" doc:"Commands and tools that wait for a person before an agent runs them, for claude and codex alike. The gateway holds a matching call and records it for a person. \"once\" lets the held call run; \"always\" also adds an allow entry for what was approved (tool:<name> for a tool) and takes the same entry out of ask, never a wildcard such as * or tool:*, and never a bare name for a tool, since it also names a shell command; a refusal records the decision. Forbid wins over ask; ask wins over allow, except that a named allow entry wins over a wildcard ask (* or tool:*), and a tool:<name> allow wins over a bare-name ask, which still holds the shell command. A guard against mistakes, not a security boundary: a program that runs other code can get past it."`
+	Forbid     []string   `toml:"forbid" json:"forbid" doc:"Commands and tools agents may never run. The gateway refuses a call it reads as one. A guard against mistakes, not a security boundary: a program that runs other code (an interpreter with inline code, a shell reading a file, an option that names a command) can get past it. The wall and Apply are the boundary."`
+	HomeFiles  []string   `toml:"home_files" json:"home_files" doc:"Files or folders under the home folder, each starting with ~/, copied into each session's own home at the same place at the start of each turn, such as ~/.aws/config."`
+	Limits     Limits     `toml:"limits" json:"limits" doc:"The limits on work agents ask for."`
+	AgentAPI   AgentAPI   `toml:"agent_api" json:"agent_api" doc:"What a turn's own token may call."`
+	Context    Context    `toml:"context" json:"context" doc:"What each turn's context holds."`
+	Workspaces Workspaces `toml:"workspaces" json:"workspaces" doc:"How AgentBus looks after the copies sessions run in."`
 
 	// where and fix say, in a turn's refusal, where the policy came from and
 	// what to do: set by the store that read it (Error).
 	where, fix string
+}
 
-	legacyTools     *bool
-	legacySubagents *bool
-	legacyEdit      *string
+// Context says what each turn's context holds ([context]). A pointer is a key
+// left out; once read from a store each is set.
+type Context struct {
+	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice. Absent in a PUT: 0.4."`
 }
 
 // AgentAPI says what a turn token may call ([agent_api]). A pointer is a key
-// left out; once read from a store each is set. Within its request tree a
-// turn token may always read, list agents, start, review, stop and rename
-// (0.5.2 retired the switches for those: upgradeSteps).
+// left out; once read from a store each is set. Within its authority a turn
+// token may always read, list agents, start, review, stop and rename (0.5.2
+// retired the switches for those: upgradeSteps).
 type AgentAPI struct {
-	Apply *bool `toml:"apply" json:"apply" doc:"Apply a turn's changes to the person's folder, for a turn of a session in its request tree. Off by default: only the main token applies. Absent in a PUT: false."`
+	Apply *bool `toml:"apply" json:"apply" doc:"Lets a Direct turn's token apply a workspace in its reach that its session did not make. A Direct turn applies a workspace its session made with it off too; a Copy or Sandbox turn never applies, whatever it says. Off by default. Absent in a PUT: false."`
+}
+
+// Workspaces says how AgentBus looks after the copies sessions run in
+// ([workspaces]). A pointer is a key left out; once read from a store each is
+// set.
+type Workspaces struct {
+	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself, in Copy and Sandbox alike. A copy with work not applied is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
+}
+
+// HistoryBudget is the share of the model's window own replay keeps a turn's
+// history within ([context] history_budget).
+func (p Policy) HistoryBudget() float64 {
+	if v := p.Context.HistoryBudget; v != nil {
+		return *v
+	}
+	return DefaultHistoryBudget
+}
+
+// PutAwayAfter is how long a settled workspace stays quiet before its copy is
+// put away; false when putting copies away is off.
+func (p Policy) PutAwayAfter() (time.Duration, bool) {
+	m := DefaultPutAwayAfterMinutes
+	if v := p.Workspaces.PutAwayAfterMinutes; v != nil {
+		m = *v
+	}
+	return time.Duration(m) * time.Minute, m > 0
 }
 
 // Limits are the caps on work agents ask for ([limits]). A pointer is a key
-// left out; once read from a store each is set.
+// left out; once read from a store each is set. The three count limits
+// (max_depth, max_jobs_per_turn, max_jobs_per_tree) retired in 0.6.11, and
+// max_delegated_at_once moved to each machine's row on control
+// (upgradeSteps).
 type Limits struct {
-	MaxDepth          *int     `toml:"max_depth" json:"max_depth,omitempty" doc:"Levels of asking below the person's turn. Absent in a PUT: 2."`
-	MaxJobsPerTurn    *int     `toml:"max_jobs_per_turn" json:"max_jobs_per_turn,omitempty" doc:"Turns and reviews one turn may ask for. Absent in a PUT: 10."`
-	MaxJobsPerTree    *int     `toml:"max_jobs_per_tree" json:"max_jobs_per_tree,omitempty" doc:"Turns and reviews one request tree may ask for in all. Absent in a PUT: 30."`
-	MaxCostUSDPerTree *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD one request tree may cost before asking stops; 0 is off. Absent in a PUT: 0."`
-}
-
-// Network says what a turn's agent may reach ([network]). Read by the
-// runner that starts the agent (netjail).
-type Network struct {
-	Contain string   `toml:"contain" json:"contain,omitempty" doc:"Whether each agent runs closed off from the network: off (the default; agents reach any host) or on. On, it reaches only its runner's gateway, the server's API and the hosts in allow; anything else is refused and recorded as network.refused. Linux closes an agent off in a network namespace; on macOS the runner builds the session's sandbox for it, even with [sandbox] off, so a turn there needs a home of its own. A runner that can do neither refuses the turn with why. Host names are checked, not addresses. Absent in a PUT: off."`
-	Allow   []string `toml:"allow" json:"allow" doc:"Host names a closed-off agent may reach, on any port, such as github.com. *.example.com also allows every name under example.com. Absent in a PUT: none."`
-}
-
-// Sandbox says whether each session runs inside a wall ([sandbox]). Read by
-// the runner that starts the agent (package sandbox).
-type Sandbox struct {
-	Mode string `toml:"mode" json:"mode,omitempty" doc:"off (the default) or on. On, a session's agent reads and writes only the session's folder and home (home_files included), read the system folders and the agent's program, and reach the network only through the runner's proxy. A runner that cannot build it refuses the turn. On macOS, [network] contain on builds it even with mode off. macOS uses sandbox-exec and Linux bwrap. The copy's .git stays writable. Absent in a PUT: off."`
+	MaxCostUSDPerTree *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
 }
 
 // DefaultPolicy is the policy of a missing or empty file.
@@ -235,63 +146,37 @@ func DefaultPolicy() Policy {
 	return p
 }
 
-// FirstInstallPolicy is the policy a new install's permissions.toml starts
-// with: the defaults, plus the small read-only StarterAllow list, so a first
-// session is not a card for every command. A person who wants none clears the
-// allow list. A missing or hand-emptied file is the plain DefaultPolicy.
-func FirstInstallPolicy() Policy {
-	p := DefaultPolicy()
-	p.Allow = append([]string(nil), StarterAllow...)
-	return p
-}
-
 // fill sets every value left out to its default.
 func (p *Policy) fill() {
 	if p.Allow == nil {
 		p.Allow = append([]string(nil), defaultAllow...)
 	}
 	if p.Forbid == nil {
-		if !slices.Contains(p.Allow, "tool:subagent") {
-			p.Forbid = append([]string(nil), defaultForbid...)
-		} else {
-			p.Forbid = []string{}
-		}
+		p.Forbid = append([]string{}, defaultForbid...)
 	}
 	if p.Ask == nil {
 		p.Ask = []string{}
 	}
-	for _, l := range []*[]string{&p.HomeFiles, &p.Network.Allow} {
-		if *l == nil {
-			*l = []string{}
-		}
-	}
-	if p.Unlisted == "" {
-		p.Unlisted = UnlistedAsk
-	}
-	if p.Isolation == "" {
-		p.Isolation = IsolationAuto
+	if p.HomeFiles == nil {
+		p.HomeFiles = []string{}
 	}
 	setInt := func(v **int, d int) {
 		if *v == nil {
 			*v = &d
 		}
 	}
-	setInt(&p.Limits.MaxDepth, DefaultMaxDepth)
-	setInt(&p.Limits.MaxJobsPerTurn, DefaultMaxJobsPerTurn)
-	setInt(&p.Limits.MaxJobsPerTree, DefaultMaxJobsPerTree)
+	setInt(&p.Workspaces.PutAwayAfterMinutes, DefaultPutAwayAfterMinutes)
 	if p.Limits.MaxCostUSDPerTree == nil {
 		off := 0.0
 		p.Limits.MaxCostUSDPerTree = &off
 	}
-	if p.Network.Contain == "" {
-		p.Network.Contain = ContainOff
-	}
-	if p.Sandbox.Mode == "" {
-		p.Sandbox.Mode = SandboxOff
-	}
 	if p.AgentAPI.Apply == nil {
 		off := false
 		p.AgentAPI.Apply = &off
+	}
+	if p.Context.HistoryBudget == nil {
+		b := DefaultHistoryBudget
+		p.Context.HistoryBudget = &b
 	}
 }
 
@@ -299,34 +184,14 @@ func (p *Policy) fill() {
 // checks the folders' shape only: whether each exists is for the machine
 // that runs the turn (Resolve).
 func (p *Policy) Check() error {
-	if p.Unlisted != "" && p.Unlisted != UnlistedAsk && p.Unlisted != UnlistedRefuse {
-		return fmt.Errorf("unlisted must be %q or %q", UnlistedAsk, UnlistedRefuse)
+	if b := p.Context.HistoryBudget; b != nil && (*b != *b || *b <= 0 || *b > 1) {
+		return errors.New("[context] history_budget must be above 0 and at most 1 (a share of the window, such as 0.4)")
 	}
-	switch p.Isolation {
-	case "", IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit, IsolationNone:
-	default:
-		return fmt.Errorf("isolation must be %q, %q, %q, %q or %q", IsolationAuto, IsolationOverlay, IsolationCopy, IsolationGit, IsolationNone)
-	}
-	for _, l := range []struct {
-		name string
-		v    *int
-	}{{"max_depth", p.Limits.MaxDepth}, {"max_jobs_per_turn", p.Limits.MaxJobsPerTurn}, {"max_jobs_per_tree", p.Limits.MaxJobsPerTree}} {
-		if l.v != nil && *l.v < 0 {
-			return fmt.Errorf("[limits] %s must be 0 or more", l.name)
-		}
+	if v := p.Workspaces.PutAwayAfterMinutes; v != nil && *v < 0 {
+		return errors.New("[workspaces] put_away_after_minutes must be 0 (off) or more")
 	}
 	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || *c != *c) {
 		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or more")
-	}
-	switch p.Network.Contain {
-	case "", ContainOff, ContainOn:
-	default:
-		return fmt.Errorf("[network] contain must be %q or %q", ContainOff, ContainOn)
-	}
-	switch p.Sandbox.Mode {
-	case "", SandboxOff, SandboxOn:
-	default:
-		return fmt.Errorf("[sandbox] mode must be %q or %q", SandboxOff, SandboxOn)
 	}
 	for _, f := range p.HomeFiles {
 		if err := grantShape(f); err != nil {
@@ -334,11 +199,6 @@ func (p *Policy) Check() error {
 		}
 		if what := SignInFile(f); what != "" {
 			return fmt.Errorf("home_files entry %s is %s; vendor sign-ins stay with control and never go into a session's home", strconv.Quote(f), what)
-		}
-	}
-	for _, h := range p.Network.Allow {
-		if !hostShape(h) {
-			return fmt.Errorf("[network] allow entry %s must be a host name, such as \"github.com\" or \"*.github.com\": no scheme, port or path", strconv.Quote(h))
 		}
 	}
 	for _, list := range []struct {
@@ -396,7 +256,7 @@ func parsePolicy(b []byte) (Policy, error) {
 		return false
 	})
 	if len(extra) > 0 {
-		return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, unlisted, isolation, home_files, [limits], [agent_api], [network] and [sandbox] (see the README)", strconv.Quote(extra[0].String()))
+		return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, home_files, [limits], [agent_api], [context] and [workspaces]", strconv.Quote(extra[0].String()))
 	}
 	if err := p.Check(); err != nil {
 		return Policy{}, err
@@ -406,7 +266,7 @@ func parsePolicy(b []byte) (Policy, error) {
 
 // wrongTypeTOML is a permissions.toml's error for a value of the wrong type.
 const wrongTypeTOML = "a value has the wrong type: allow, ask, forbid and home_files are lists of strings, such as [\"go test\"]; " +
-	"unlisted, isolation, contain and mode are strings; [network] allow is a list of strings; the [limits] are numbers; the [agent_api] switches are true or false"
+	"the [limits] are numbers; the [agent_api] switches are true or false"
 
 // over is p, read with the keys it leaves out unset, on top of base: each key
 // p leaves out takes base's value, and the result is filled.
@@ -415,12 +275,7 @@ func (p Policy) over(base Policy) (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
-	res, err := applyOverlay(base, set)
-	if err != nil {
-		return Policy{}, err
-	}
-	res.applyLegacy(p.legacyTools, p.legacySubagents, p.legacyEdit)
-	return res, nil
+	return applyOverlay(base, set)
 }
 
 // setKeys are the keys p sets, by dotted name, read with the keys it leaves
@@ -502,39 +357,7 @@ func DecodePolicy(b []byte) (Policy, error) {
 		return Policy{}, err
 	}
 	p.fill()
-	p.applyLegacy(p.legacyTools, p.legacySubagents, p.legacyEdit)
 	return p, nil
-}
-
-func (p *Policy) applyLegacy(tools *bool, subagents *bool, edit *string) {
-	if tools != nil {
-		if *tools {
-			p.Allow = addRule(p.Allow, "tool:*")
-			p.Forbid = removeRule(p.Forbid, "tool:*")
-		} else {
-			p.Forbid = addRule(p.Forbid, "tool:*")
-			p.Allow = removeRule(p.Allow, "tool:*")
-		}
-	}
-	if subagents != nil {
-		if *subagents {
-			p.Allow = addRule(p.Allow, "tool:subagent")
-			p.Forbid = removeRule(p.Forbid, "tool:subagent")
-		} else {
-			p.Forbid = addRule(p.Forbid, "tool:subagent")
-			p.Allow = removeRule(p.Allow, "tool:subagent")
-		}
-	}
-	if edit != nil {
-		if *edit == "session" {
-			p.Allow = addRule(p.Allow, "tool:edit")
-			p.Ask = removeRule(p.Ask, "tool:edit")
-			p.Forbid = removeRule(p.Forbid, "tool:edit")
-		} else if *edit == "none" {
-			p.Ask = addRule(p.Ask, "tool:edit")
-			p.Allow = removeRule(p.Allow, "tool:edit")
-		}
-	}
 }
 
 // DecodePolicyChange reads a change of the policy sent as JSON, as PATCH
@@ -546,11 +369,9 @@ func DecodePolicyChange(b []byte) (Policy, error) {
 	if t := bytes.TrimLeft(b, " \t\r\n"); len(t) == 0 || t[0] != '{' {
 		return Policy{}, errors.New("the body must be one JSON object: the policy")
 	}
+	// A retired key, the old switches agent_api.tools, subagents and edit
+	// among them, is left out: it changes no other key (A15).
 	moved, err := withMoved(b)
-	if err != nil {
-		return Policy{}, err
-	}
-	legTools, legSubagents, legEdit, err := extractLegacySwitches(moved)
 	if err != nil {
 		return Policy{}, err
 	}
@@ -563,11 +384,11 @@ func DecodePolicyChange(b []byte) (Policy, error) {
 		switch {
 		case errors.As(err, &te) && te.Field != "":
 			return Policy{}, fmt.Errorf("%s has the wrong type: allow, ask, forbid and home_files are lists of strings; "+
-				"unlisted, isolation, contain and mode are strings; network.allow is a list of strings; the limits are numbers", te.Field)
+				"the limits and history_budget are numbers", te.Field)
 		case errors.As(err, &se):
 			return Policy{}, errors.New("the body is not valid JSON")
 		case strings.HasPrefix(err.Error(), "json: unknown field "):
-			return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, unlisted, isolation, home_files, limits, agent_api, network and sandbox",
+			return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, home_files, limits, agent_api, context and workspaces",
 				strings.TrimPrefix(err.Error(), "json: unknown field "))
 		}
 		return Policy{}, errors.New("the body must be one JSON object: the policy")
@@ -575,9 +396,6 @@ func DecodePolicyChange(b []byte) (Policy, error) {
 	if d.More() {
 		return Policy{}, errors.New("the body must be one JSON object: the policy")
 	}
-	p.legacyTools = legTools
-	p.legacySubagents = legSubagents
-	p.legacyEdit = legEdit
 	if err := p.Check(); err != nil {
 		return Policy{}, err
 	}
@@ -594,13 +412,12 @@ var starterLine = regexp.MustCompile(`^([a-z_]+) = (.*?)((?: {2,}|\t+)#.*)?$`)
 func FormatPolicy(p Policy) []byte {
 	p.fill()
 	values := map[string]any{
-		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid, "unlisted": p.Unlisted, "isolation": p.Isolation,
-		"home_files":       p.HomeFiles,
-		"limits.max_depth": *p.Limits.MaxDepth, "limits.max_jobs_per_turn": *p.Limits.MaxJobsPerTurn,
-		"limits.max_jobs_per_tree": *p.Limits.MaxJobsPerTree, "limits.max_cost_usd_per_tree": *p.Limits.MaxCostUSDPerTree,
-		"agent_api.apply": *p.AgentAPI.Apply,
-		"network.contain": p.Network.Contain, "network.allow": p.Network.Allow,
-		"sandbox.mode": p.Sandbox.Mode,
+		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid,
+		"home_files":                        p.HomeFiles,
+		"limits.max_cost_usd_per_tree":      *p.Limits.MaxCostUSDPerTree,
+		"agent_api.apply":                   *p.AgentAPI.Apply,
+		"context.history_budget":            *p.Context.HistoryBudget,
+		"workspaces.put_away_after_minutes": *p.Workspaces.PutAwayAfterMinutes,
 	}
 	var out bytes.Buffer
 	section := ""
@@ -681,7 +498,7 @@ func folderShape(f string) error {
 	return nil
 }
 
-// grantShape refuses a [sandbox] read entry that is not a path under the
+// grantShape refuses a home_files entry that is not a path under the
 // home folder: it starts with ~/, names something below it, and never
 // climbs out with "..".
 func grantShape(f string) error {
@@ -753,34 +570,34 @@ func checkCommand(c string) error {
 		}
 		return nil
 	}
+	if c == "*" {
+		return nil // every command
+	}
 	switch {
 	case strings.HasPrefix(c, "-"):
 		return errors.New("starts with -")
 	case strings.Contains(c, "*"):
-		return errors.New("has a star; write the command alone, such as \"go test\"")
+		return errors.New("has a star; write * for every command, or the command alone, such as \"go test\"")
 	}
 	return nil
 }
 
 func isControl(r rune) bool { return r < 0x20 || r == 0x7f }
 
-// hostShape accepts a host name or an IPv4 address, optionally starting
-// with "*." for every name under it: letters, digits, dots and dashes, each
-// label 1 to 63 characters.
-func hostShape(h string) bool {
-	h = strings.TrimPrefix(h, "*.")
-	if h == "" || len(h) > 253 {
-		return false
-	}
-	for _, l := range strings.Split(h, ".") {
-		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
-			return false
-		}
-		for _, r := range l {
-			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-') {
-				return false
-			}
-		}
-	}
-	return true
+// NoRules are p as a turn with no permission rules runs under it, and their
+// version: every turn but a Sandbox one. Permission rules apply only in
+// Sandbox (his design, DESIGN_one_wall.md: Direct and Copy have none; his
+// call 2026-11-30 for Direct). Copy's one promise, the person's code changed
+// only through review and Apply, is the wall's to keep; Direct promises
+// nothing. So nothing waits for a person's yes. Every command ("*", which agy
+// and OpenCode read for their own shell) and every tool (tool:*: edits,
+// subagents, the tool server) is allowed. The agent's API rules, the limits
+// and the rest stay. Control pins these on such a turn's attempt and the
+// runner starts the turn with them, so the gateway and control's tool gate
+// decide by the same rules (found in review 2026-11-28: the gate read the
+// person's rules while the runner had dropped them).
+func NoRules(p Policy) (Policy, Version) {
+	// Empty, not nil: a nil list reads back as the default one.
+	p.Allow, p.Ask, p.Forbid = []string{"*", "tool:*"}, []string{}, []string{}
+	return p, policyVersion(p)
 }

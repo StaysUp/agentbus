@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"errors"
+	"github.com/staysup/agentbus/ids"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -27,21 +28,37 @@ func (c *clock) add(d time.Duration) {
 func open(t *testing.T) (*Queue, *clock) {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
+	withRecord(t, q)
 	return q, c
 }
 
+// testWall is the wall report of a current runner: it builds the Copy wall,
+// so it takes a Copy workspace's turns.
+func testWall() *WallReport { return &WallReport{Engine: "srt", Levels: []string{WallCopy}} }
+
+// runner enrolls a runner whose machine's turns at once is capacity.
 func runner(t *testing.T, q *Queue, capacity int) Runner {
 	t.Helper()
-	r, err := q.RegisterRunner(DefaultTeam, "r", []string{"agent:claude"}, capacity, HashToken(NewID("tok_")), nil)
+	r, err := q.RegisterRunner(DefaultTeam, "r", []string{"agent:claude"}, HashToken(NewID("tok_")), &Capabilities{Wall: testWall()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r
+	return setAtOnce(t, q, r, capacity)
+}
+
+// setAtOnce sets r's machine's turns at once to n, as the API's route does.
+func setAtOnce(t *testing.T, q *Queue, r Runner, n int) Runner {
+	t.Helper()
+	got, err := q.SetTurnsAtOnce(DefaultTeam, r.ID, &n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 func job(t *testing.T, q *Queue, key string) Job {
@@ -55,7 +72,7 @@ func job(t *testing.T, q *Queue, key string) Job {
 
 func take(t *testing.T, q *Queue, r Runner) (Job, Attempt) {
 	t.Helper()
-	j, a, ok, _, err := q.Take(r.ID, lease, false)
+	j, a, ok, err := takeEither(q, r)
 	if err != nil || !ok {
 		t.Fatalf("take: ok %v err %v", ok, err)
 	}
@@ -65,7 +82,7 @@ func take(t *testing.T, q *Queue, r Runner) (Job, Attempt) {
 // takeFolder is take of a folder job, in one of the runner's folder places.
 func takeFolder(t *testing.T, q *Queue, r Runner) (Job, Attempt) {
 	t.Helper()
-	j, a, ok, _, err := q.Take(r.ID, lease, true)
+	j, a, ok, _, err := q.Take(r.ID, lease, LaneFolders)
 	if err != nil || !ok {
 		t.Fatalf("take a folder job: ok %v err %v", ok, err)
 	}
@@ -117,8 +134,19 @@ func TestStates(t *testing.T) {
 }
 
 func takeAny(q *Queue, r Runner) (Attempt, bool, error) {
-	_, a, ok, _, err := q.Take(r.ID, lease, false)
+	_, a, ok, err := takeEither(q, r)
 	return a, ok, err
+}
+
+// takeEither takes the next job of the interactive lane, or else of the
+// delegated one, as a runner's two turn takes would between them.
+func takeEither(q *Queue, r Runner) (Job, Attempt, bool, error) {
+	j, a, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
+	if err != nil || ok {
+		return j, a, ok, err
+	}
+	j, a, ok, _, err = q.Take(r.ID, lease, LaneDelegated)
+	return j, a, ok, err
 }
 
 // A finish sent twice answers the same; a different finish of the same
@@ -236,6 +264,58 @@ func TestLeaseLostWhileRunning(t *testing.T) {
 	}
 }
 
+// Control away longer than a lease: when it starts again it renews every
+// running lease (RenewLeases), so a runner still working keeps its attempt and
+// its next heartbeat and finish are taken; one that never answers loses the
+// attempt a lease later.
+func TestRenewLeasesAfterControlAway(t *testing.T) {
+	q, c := open(t)
+	r := runner(t, q, 2)
+	j := job(t, q, "a")
+	_, a := take(t, q, r)
+	if _, _, err := q.Start(r.ID, a.ID, 1, lease); err != nil {
+		t.Fatal(err)
+	}
+	gone := job(t, q, "b")
+	_, b := take(t, q, r)
+	if _, _, err := q.Start(r.ID, b.ID, 1, lease); err != nil {
+		t.Fatal(err)
+	}
+	taken := job(t, q, "c")
+	_, tk := take(t, q, r) // taken, its start not sent before control went
+	c.add(time.Minute)     // control was away a minute: every lease ran out
+	if n, err := q.RenewLeases(lease); err != nil || n != 2 {
+		t.Fatalf("renew: %d %v", n, err)
+	}
+	if n, err := q.Sweep(); err != nil || n != 0 {
+		t.Fatalf("sweep right after the renewal: %d %v", n, err)
+	}
+	// The taken one is queued again at once, and its start is refused.
+	if got := state(t, q, taken.ID); got.State != Queued {
+		t.Fatalf("the taken attempt's job after the renewal: %+v", got)
+	}
+	if _, _, err := q.Start(r.ID, tk.ID, 1, lease); err == nil {
+		t.Fatal("the start of an attempt queued again was taken")
+	}
+	c.add(lease / 2)
+	if _, _, err := q.Heartbeat(r.ID, a.ID, 1, lease); err != nil {
+		t.Fatalf("heartbeat after the renewal: %v", err)
+	}
+	c.add(lease * 3 / 4)
+	if n, err := q.Sweep(); err != nil || n != 1 {
+		t.Fatalf("sweep a lease after: %d %v", n, err)
+	}
+	if got := state(t, q, gone.ID); got.State != Failed || got.Reason != ReasonRunnerLost {
+		t.Fatalf("the attempt no runner answered for: %+v", got)
+	}
+	if _, err := q.End(r.ID, a.ID, 1, Finish{Status: Finished}); err != nil {
+		t.Fatalf("finish of the attempt that kept working: %v", err)
+	}
+	if got := state(t, q, j.ID); got.Attempts[0].Reason == "lease_expired" {
+		t.Fatalf("the working attempt expired: %+v", got)
+	}
+}
+
 // A lease that runs out while taken is settled by the call that finds it, not
 // only by Sweep: the expiry is the control plane's clock.
 func TestLeaseLostWhileTakenSettledOnCall(t *testing.T) {
@@ -309,12 +389,13 @@ func TestCancel(t *testing.T) {
 	}
 }
 
-// A runner holds at most its capacity of taken and running attempts.
+// A runner holds at most its machine's turns at once of taken and running
+// delegated turns.
 func TestCapacity(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 3)
 	for range 5 {
-		job(t, q, "")
+		delegated(t, q)
 	}
 	var held []Attempt
 	for range 3 {
@@ -337,7 +418,7 @@ func TestCapacity(t *testing.T) {
 	q2, _ := open(t)
 	r2 := runner(t, q2, 3)
 	for range 10 {
-		job(t, q2, "")
+		delegated(t, q2)
 	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
@@ -452,7 +533,7 @@ func TestSessionAffinityAndClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, att, ok, _, err := q.Take(a.ID, lease, false)
+	_, att, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
 	if err != nil || !ok || att.Job != first.ID {
 		t.Fatalf("take: %v %v", ok, err)
 	}
@@ -464,15 +545,15 @@ func TestSessionAffinityAndClose(t *testing.T) {
 	if err != nil || done.Workspace == nil || done.Workspace.Runner != a.ID || done.Workspace.Folder != "/w/job_1" {
 		t.Fatalf("first: %+v %v", done.Workspace, err)
 	}
-	next, _, _ := q.Create(DefaultTeam, KindTurn, "", Spec{Session: s1, Prompt: "two"}, Links{})
-	if _, _, ok, _, _ := q.Take(b.ID, lease, false); ok {
+	next, _, _ := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(s1), Prompt: "two"}, Links{})
+	if _, _, ok, _, _ := q.Take(b.ID, lease, LaneInteractive); ok {
 		t.Fatal("another runner took the session's job")
 	}
-	j, att2, ok, _, err := q.Take(a.ID, lease, false)
+	j, att2, ok, _, err := q.Take(a.ID, lease, LaneInteractive)
 	if err != nil || !ok || j.ID != next.ID || j.Workspace == nil || j.Workspace.Folder != "/w/job_1" {
 		t.Fatalf("the session's runner: %+v %v %v", j.Workspace, ok, err)
 	}
-	if _, err := q.CloseSession(DefaultTeam, s1); !errors.Is(err, ErrSessionBusy) {
+	if _, err := q.CloseSession(DefaultTeam, ids.WorkspaceID(s1)); !errors.Is(err, ErrSessionBusy) {
 		t.Fatalf("close while a job is open: %v", err)
 	}
 	if _, _, err := q.Start(a.ID, att2.ID, 1, lease); err != nil {
@@ -483,19 +564,19 @@ func TestSessionAffinityAndClose(t *testing.T) {
 		Workspace: &Workspace{Kind: WorkspaceFolder, Folder: "/elsewhere"}}); err != nil {
 		t.Fatal(err)
 	}
-	w, err := q.CloseSession(DefaultTeam, s1)
+	w, err := q.CloseSession(DefaultTeam, ids.WorkspaceID(s1))
 	if err != nil || w.Closed == nil || w.Folder != "/w/job_1" {
 		t.Fatalf("close: %+v %v", w, err)
 	}
-	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: s1, Prompt: "three"}, Links{}); !errors.Is(err, ErrSessionClosed) {
+	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(s1), Prompt: "three"}, Links{}); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("a job for a closed session: %v", err)
 	}
 	// Delete-on-close is retired: Take hands no cleanup, to this runner or any
 	// other, so the closed session's copy is kept, not removed.
-	if _, _, _, c, err := q.Take(b.ID, lease, false); err != nil || c != nil {
+	if _, _, _, c, err := q.Take(b.ID, lease, LaneInteractive); err != nil || c != nil {
 		t.Fatalf("another runner got a cleanup: %+v %v", c, err)
 	}
-	if _, _, _, c, err := q.Take(a.ID, lease, false); err != nil || c != nil {
+	if _, _, _, c, err := q.Take(a.ID, lease, LaneInteractive); err != nil || c != nil {
 		t.Fatalf("the session's runner got a cleanup: %+v %v", c, err)
 	}
 	// The row stays closed with its copy present: nothing was removed.
@@ -503,7 +584,7 @@ func TestSessionAffinityAndClose(t *testing.T) {
 	if len(list) != 1 || list[0].Closed == nil || list[0].Removed != nil {
 		t.Fatalf("the closed session keeps its copy: %+v", list)
 	}
-	if _, err := q.CloseSession("team_other", s1); !errors.Is(err, ErrNotFound) {
+	if _, err := q.CloseSession("team_other", ids.WorkspaceID(s1)); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("another team's close: %v", err)
 	}
 }
@@ -513,7 +594,7 @@ func TestUnknownSessionAnyRunner(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 1)
 	j, _, _ := q.Create(DefaultTeam, KindTurn, "", Spec{Session: "outside", Prompt: "x"}, Links{})
-	got, _, ok, _, err := q.Take(r.ID, lease, false)
+	got, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive)
 	if err != nil || !ok || got.ID != j.ID || got.Workspace != nil {
 		t.Fatalf("%+v %v %v", got, ok, err)
 	}
@@ -592,7 +673,7 @@ func TestTurnsAhead(t *testing.T) {
 	first := job(t, q, "")
 	mk := func() Job {
 		c.add(time.Millisecond)
-		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: first.Session, Prompt: "next"}, Links{}, Limits{}, nil)
+		j, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}, Limits{}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -625,11 +706,30 @@ func TestTurnsAhead(t *testing.T) {
 	}
 	// One at a time: the runner takes the first, and not the third beside it.
 	r := runner(t, q, 4)
-	if j, _ := take(t, q, r); j.ID != first.ID {
-		t.Fatalf("took %s, want the first", j.ID)
+	fj, fa := take(t, q, r)
+	if fj.ID != first.ID {
+		t.Fatalf("took %s, want the first", fj.ID)
 	}
 	if _, ok, err := takeAny(q, r); ok || err != nil {
 		t.Fatalf("took a second turn of the session beside the first: %v %v", ok, err)
+	}
+	// TurnsAhead is Take's own rule (laneTake), not a second copy of it: what it
+	// shows waiting ahead is what Take waits for. The running first is ahead of
+	// the third; once it ends, nothing is, and the third is what Take hands out.
+	if got := ids(third); len(got) != 1 || got[0] != first.ID {
+		t.Fatalf("ahead of the third while the first runs: %v", got)
+	}
+	if _, _, err := q.Start(r.ID, fa.ID, fa.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.End(r.ID, fa.ID, fa.Number, Finish{Status: Finished, Session: fj.Session, Workspace: &Workspace{Kind: WorkspaceCopy, Space: fj.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := ids(third); len(got) != 0 {
+		t.Fatalf("ahead of the third after the first ended: %v", got)
+	}
+	if j, _ := take(t, q, r); j.ID != third.ID {
+		t.Fatalf("took %s, want the third", j.ID)
 	}
 }
 

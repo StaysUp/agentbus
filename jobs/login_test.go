@@ -29,11 +29,11 @@ func (c *clock) add(d time.Duration) {
 // loginEnv is a jobs server on a queue file at path, with a clock.
 func loginEnv(t *testing.T, path string, c *clock) (*httptest.Server, *Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(path, c.now)
+	q, err := queue.Open(path, c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 50 * time.Millisecond})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,8 +51,7 @@ func startLogin(t *testing.T, srv *httptest.Server) LoginStarted {
 	t.Helper()
 	var l LoginStarted
 	body := EnrollRequest{Name: "laptop", Capacity: 2, Protocol: ProtocolVersion, Capabilities: &queue.Capabilities{OS: "linux",
-		Connector: testConnector, Folders: []queue.FolderInfo{{Ref: "fld_0123456789abcdef", Name: "app"}},
-		Sandbox: &queue.SandboxReport{Can: false, Why: "bwrap is missing"}}}
+		Connector: testConnector, Folders: []queue.FolderInfo{{Ref: "fld_0123456789abcdef", Name: "app"}}}}
 	if code := send(t, srv, "", "POST", "/api/v0/runner/login", body, &l); code != 201 {
 		t.Fatalf("login: %d", code)
 	}
@@ -97,7 +96,7 @@ func TestLoginNeedsApproval(t *testing.T) {
 		t.Fatalf("a waiting machine's folders are listed: %v", fs)
 	}
 	pend, _ := q.PendingLogins(queue.DefaultTeam)
-	if len(pend) != 1 || pend[0].Name != "laptop" || pend[0].Caps == nil || pend[0].Caps.Sandbox == nil || pend[0].Caps.Sandbox.Why != "bwrap is missing" {
+	if len(pend) != 1 || pend[0].Name != "laptop" || pend[0].Caps == nil || pend[0].Caps.MachineID() != testConnector {
 		t.Fatalf("pending: %+v", pend)
 	}
 
@@ -117,7 +116,7 @@ func TestLoginNeedsApproval(t *testing.T) {
 		t.Fatalf("approved state: %+v", st)
 	}
 	var tw TakenWork
-	if code := send(t, srv, l.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion}, &tw); code != 200 || tw.Job == nil {
+	if code := send(t, srv, l.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &tw); code != 200 || tw.Job == nil {
 		t.Fatalf("take once approved: %d %+v", code, tw)
 	}
 	if _, err := s.ApproveLogin(l.Login, l.Code); !errors.Is(err, queue.ErrBadState) {
@@ -143,7 +142,7 @@ func TestLoginRefusedOrExpired(t *testing.T) {
 	if _, err := s.ApproveLogin(a.Login, a.Code); !errors.Is(err, queue.ErrBadState) {
 		t.Fatalf("approve after refuse: %v", err)
 	}
-	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion}, nil); code != 401 {
+	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, nil); code != 401 {
 		t.Fatalf("take after refuse: %d", code)
 	}
 	c.add(queue.LoginTTL)
@@ -194,7 +193,7 @@ func TestLoginSurvivesRestart(t *testing.T) {
 	q.Close()
 
 	srv2, s2, _ := loginEnv(t, path, c)
-	if code := send(t, srv2, l.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1}, nil); code != 200 {
+	if code := send(t, srv2, l.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 1}, nil); code != 200 {
 		t.Fatalf("heartbeat after restart: %d", code)
 	}
 	// One still waiting waits on, and can be approved after the restart.
@@ -227,7 +226,7 @@ func TestRemoveRunner(t *testing.T) {
 		t.Fatalf("removed twice: %v", err)
 	}
 	for _, tok := range []string{e.Token, l.Token} {
-		if code := send(t, srv, tok, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1}, nil); code != 401 {
+		if code := send(t, srv, tok, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 1}, nil); code != 401 {
 			t.Fatalf("heartbeat after removal: %d", code)
 		}
 	}
@@ -248,7 +247,7 @@ func TestEnrollTokenStillWorks(t *testing.T) {
 	e := enroll(t, srv, 1)
 	makeJob(t, q, queue.Spec{Harness: "claude", Prompt: "hi"})
 	var tw TakenWork
-	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion}, &tw); code != 200 || tw.Job == nil {
+	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &tw); code != 200 || tw.Job == nil {
 		t.Fatalf("take: %d", code)
 	}
 	if code := send(t, srv, e.Token, "GET", "/api/v0/runner/login", nil, nil); code != 401 {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/staysup/agentbus/queue"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,6 +210,92 @@ func TestApplyAllOrNothing(t *testing.T) {
 	}
 }
 
+// A changeset from a copy with more files than a checkpoint holds lists only
+// part of the changes, so applying it would write part of the turn and say
+// applied. Apply and its preview refuse it, whichever end is cut, the first
+// apply from the base included, and write nothing.
+func TestApplyRefusesATruncatedChangeset(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"a.txt": "one\n"})
+	c, ref := newConnector(t, folder)
+	files := []workspace.FileChange{{Path: "a.txt", Base: fileOf("one\n", 0o644), Now: fileOf("A\n", 0o644)}}
+	whole := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "t1", Files: files},
+		map[string]string{"a": "A\n"})
+	cut := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "t2", Files: files, Truncated: true}, nil)
+	for _, tc := range []struct{ name, from, to string }{
+		{"to a cut checkpoint from the base", "", cut},
+		{"to a cut checkpoint from a whole one", whole, cut},
+		{"from a cut checkpoint", cut, whole},
+	} {
+		if _, err := c.Apply(context.Background(), ref, tc.from, tc.to); !errors.Is(err, ErrTruncated) {
+			t.Errorf("apply %s: %v, want ErrTruncated", tc.name, err)
+		}
+		if _, err := c.Preview(context.Background(), ref, tc.from, tc.to); !errors.Is(err, ErrTruncated) {
+			t.Errorf("preview %s: %v, want ErrTruncated", tc.name, err)
+		}
+		if got := text(t, filepath.Join(folder, "a.txt")); got != "one\n" {
+			t.Fatalf("apply %s wrote: a.txt is %q", tc.name, got)
+		}
+	}
+}
+
+// A mode the person changed in the folder is a local change, as a content
+// change is: an apply reports it instead of writing the turn's mode over it,
+// and its preview reports the same conflict. The turn's own chmod still
+// lands on a file the person left alone, and an apply over a file already
+// at the target does nothing.
+func TestApplyConflictingPermissions(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"s.sh": "x\n"})
+	c, ref := newConnector(t, folder)
+	base := fileOf("x\n", 0o644)
+	cs := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "t1", Files: []workspace.FileChange{
+		{Path: "s.sh", Base: base, Now: fileOf("x\n", 0o755)},
+	}}, map[string]string{"s": "x\n"})
+
+	// The file is as the base left it: only the copy changed its mode, and
+	// the apply's chmod lands.
+	if _, err := c.Apply(context.Background(), ref, "", cs); err != nil {
+		t.Fatalf("apply over an untouched file: %v", err)
+	}
+	if fi, _ := os.Lstat(filepath.Join(folder, "s.sh")); fi.Mode().Perm() != 0o755 {
+		t.Fatalf("mode %v, want the turn's 0755", fi.Mode().Perm())
+	}
+	// Applied again there is nothing to do.
+	if got, err := c.Apply(context.Background(), ref, "", cs); err != nil || len(got.Files) != 0 {
+		t.Fatalf("apply over the target state: %+v %v", got, err)
+	}
+
+	// Back at the base but for the person's own chmod: the turn wants 0755
+	// over the local 0600, and that is a conflict, not a write over it.
+	write(t, folder, map[string]string{"s.sh": "x\n"})
+	os.Chmod(filepath.Join(folder, "s.sh"), 0o600)
+	_, err := c.Apply(context.Background(), ref, "", cs)
+	var cf *Conflict
+	if !errors.As(err, &cf) || len(cf.Files) != 1 || cf.Files[0].Path != "s.sh" || cf.Files[0].Why != WhyChanged {
+		t.Fatalf("apply over a local chmod: %v", err)
+	}
+	if fi, _ := os.Lstat(filepath.Join(folder, "s.sh")); fi.Mode().Perm() != 0o600 {
+		t.Fatalf("a refused apply chmod'ed to %v", fi.Mode().Perm())
+	}
+	p, err := Jobs{Connector: c}.PreviewJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+	if err != nil || len(p.Conflicts) != 1 || p.Conflicts[0].Path != "s.sh" || p.Conflicts[0].Why != WhyChanged {
+		t.Fatalf("preview over a local chmod: conflicts %+v err %v", p.Conflicts, err)
+	}
+
+	// The same for new content: a file still holding the base's bytes but
+	// the person's mode is changed, and the apply does not lose it.
+	both := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "t2", Files: []workspace.FileChange{
+		{Path: "s.sh", Base: base, Now: fileOf("y\n", 0o644)},
+	}}, map[string]string{"s2": "y\n"})
+	if _, err := c.Apply(context.Background(), ref, "", both); !errors.As(err, &cf) || cf.Files[0].Why != WhyChanged {
+		t.Fatalf("apply of new content over a local chmod: %v", err)
+	}
+	if text(t, filepath.Join(folder, "s.sh")) != "x\n" {
+		t.Fatal("a refused apply wrote")
+	}
+}
+
 // Lend reads a file only while it is as the copy's base recorded it.
 func TestLend(t *testing.T) {
 	folder := t.TempDir()
@@ -215,7 +303,7 @@ func TestLend(t *testing.T) {
 	c, ref := newConnector(t, folder)
 	fi, _ := os.Lstat(filepath.Join(folder, "a.txt"))
 	f := workspace.File{Size: fi.Size(), Mode: fi.Mode(), ModTime: fi.ModTime().UnixNano()}
-	r, same, ok := c.Lend(ref, "a.txt", f)
+	r, same, ok := c.Lend(ref, "a.txt", f, time.Now().Add(time.Minute).UnixNano())
 	if !ok {
 		t.Fatal("not lent")
 	}
@@ -224,13 +312,13 @@ func TestLend(t *testing.T) {
 		t.Fatal("not the same")
 	}
 	write(t, folder, map[string]string{"a.txt": "two!\n"})
-	if _, _, ok := c.Lend(ref, "a.txt", f); ok {
+	if _, _, ok := c.Lend(ref, "a.txt", f, time.Now().Add(time.Minute).UnixNano()); ok {
 		t.Fatal("lent a changed file")
 	}
-	if _, _, ok := c.Lend("fld_0000000000000000", "a.txt", f); ok {
+	if _, _, ok := c.Lend("fld_0000000000000000", "a.txt", f, time.Now().Add(time.Minute).UnixNano()); ok {
 		t.Fatal("lent from a folder it does not own")
 	}
-	if _, _, ok := c.Lend(ref, "../a.txt", f); ok {
+	if _, _, ok := c.Lend(ref, "../a.txt", f, time.Now().Add(time.Minute).UnixNano()); ok {
 		t.Fatal("lent from outside the folder")
 	}
 }
@@ -267,5 +355,158 @@ func TestStoppedJobsStop(t *testing.T) {
 		{Path: "a.txt", Base: fileOf("one\n", 0o644), Now: fileOf("two\n", 0o644)}}}, map[string]string{"a": "two\n"})
 	if _, err := c.Apply(ctx, ref, "", cs); err == nil || text(t, filepath.Join(folder, "a.txt")) != "one\n" {
 		t.Fatalf("a stopped apply: %v, a.txt %q", err, text(t, filepath.Join(folder, "a.txt")))
+	}
+}
+
+// A file that still holds the markers an update's merge left is refused, as a
+// conflict with why, and nothing is written -- whatever its path, so a file the
+// person renamed after the merge is caught too (review finding, 2026-11-24).
+// git's own markers, as a doc shows them, are not the merge's and apply. Once
+// the agent combined the file, the same apply writes it.
+func TestApplyRefusesMergeMarkers(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"a.txt": "one\n", "doc.md": "d\n"})
+	c, ref := newConnector(t, folder)
+	j := Jobs{Connector: c}
+	ours := "<<<<<<< this session\nOURS\n=======\nTHEIRS\n>>>>>>> your folder\n"
+	gits := "<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> main\n"
+	base := map[string]*workspace.File{"a.txt": fileOf("one\n", 0o644), "doc.md": fileOf("d\n", 0o644)}
+	marked := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "m", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: base["a.txt"]},
+		{Path: "renamed.txt", Now: fileOf(ours, 0o644)},
+		{Path: "doc.md", Base: base["doc.md"], Now: fileOf(gits, 0o644)},
+	}}, map[string]string{"m": ours, "g": gits})
+	p, err := j.PreviewJob(context.Background(), []workspace.Place{{Ref: ref}}, "", marked, true)
+	if err != nil || len(p.Conflicts) != 1 || p.Conflicts[0].Path != "renamed.txt" || p.Conflicts[0].Why != WhyMarkers || !p.Conflicts[0].Markers {
+		t.Fatalf("preview with markers: conflicts %+v err %v, want renamed.txt %q", p.Conflicts, err, WhyMarkers)
+	}
+	_, conflicts, _, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", marked, true)
+	if err != nil || len(conflicts) != 1 || conflicts[0].Path != "renamed.txt" || !conflicts[0].Markers {
+		t.Fatalf("apply with markers: conflicts %+v err %v, want renamed.txt refused", conflicts, err)
+	}
+	if text(t, filepath.Join(folder, "a.txt")) != "one\n" || text(t, filepath.Join(folder, "doc.md")) != "d\n" ||
+		text(t, filepath.Join(folder, "renamed.txt")) != "<missing>" {
+		t.Fatal("an apply refused for markers wrote the folder")
+	}
+	resolved := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "r", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: base["a.txt"]},
+		{Path: "renamed.txt", Now: fileOf("OURS\nTHEIRS\n", 0o644)},
+		{Path: "doc.md", Base: base["doc.md"], Now: fileOf(gits, 0o644)},
+	}}, map[string]string{"r": "OURS\nTHEIRS\n", "g": gits})
+	files, conflicts, _, err := j.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", resolved, true)
+	if err != nil || len(conflicts) != 0 || len(files) != 3 {
+		t.Fatalf("apply once resolved: files %v conflicts %+v err %v", files, conflicts, err)
+	}
+	if text(t, filepath.Join(folder, "renamed.txt")) != "OURS\nTHEIRS\n" || text(t, filepath.Join(folder, "doc.md")) != gits {
+		t.Fatal("the combined file, or the doc showing git's markers, was not written")
+	}
+}
+
+// A file past any read bound still applies: the marker check reads it as a
+// stream (review finding, 2026-11-24: a 64 MiB bound refused a valid file).
+func TestApplyLargeFileReadForMarkers(t *testing.T) {
+	folder := t.TempDir()
+	c, ref := newConnector(t, folder)
+	big := strings.Repeat("0123456789abcdef", (65<<20)/16) + "\n"
+	cs := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "b", Files: []workspace.FileChange{
+		{Path: "big.txt", Now: fileOf(big, 0o644)},
+	}}, map[string]string{"b": big})
+	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, true)
+	if err != nil || len(conflicts) != 0 || len(files) != 1 {
+		t.Fatalf("apply of a 65 MiB file: files %v conflicts %+v err %v", files, conflicts, err)
+	}
+}
+
+// In a workspace with no merge pending, nothing is read for markers: a file
+// that shows AgentBus's own marker lines (a guide) applies (review finding,
+// 2026-11-24).
+func TestApplyWithoutMergeIgnoresMarkers(t *testing.T) {
+	folder := t.TempDir()
+	c, ref := newConnector(t, folder)
+	guide := "<<<<<<< this session\nOURS\n=======\nTHEIRS\n>>>>>>> your folder\n"
+	cs := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "g", Files: []workspace.FileChange{
+		{Path: "guide.md", Now: fileOf(guide, 0o644)},
+	}}, map[string]string{"g": guide})
+	files, conflicts, _, err := Jobs{Connector: c}.ApplyJob(context.Background(), []workspace.Place{{Ref: ref}}, "", cs, false)
+	if err != nil || len(conflicts) != 0 || len(files) != 1 {
+		t.Fatalf("apply of a guide with no merge pending: files %v conflicts %+v err %v", files, conflicts, err)
+	}
+}
+
+// A path an update's write left as it was is refused by Apply's own check,
+// as a file with a merge's markers is (review t_684236f439a9624e P1: the
+// copy at such a path is not the merge's, so the difference was applied as
+// the session's work: an incoming file became a removal in the person's
+// folder). It is refused while the copy still holds what the update left
+// there: a file with that content, or no file where it held none. A path a
+// turn changed since is applied, and so is one the list does not name.
+func TestApplyRefusesWhatAnUpdateLeft(t *testing.T) {
+	folder := t.TempDir()
+	write(t, folder, map[string]string{"a.txt": "one\n", "cache": "the person's\n", "b.txt": "b\n", "gone.txt": "g\n"})
+	c, ref := newConnector(t, folder)
+	j := Jobs{Connector: c}
+	places := []workspace.Place{{Ref: ref}}
+	base := map[string]*workspace.File{"a.txt": fileOf("one\n", 0o644), "cache": fileOf("the person's\n", 0o644),
+		"b.txt": fileOf("b\n", 0o644), "gone.txt": fileOf("g\n", 0o644)}
+	const joined = "one\nfrom a command\n"
+	left := []queue.LeftFile{{Path: "cache"}, {Path: "a.txt", Hash: fileOf(joined, 0o644).Hash}, {Path: "b.txt", Hash: "00"}}
+	// The copy as the update left it: no file at cache, a.txt as joined,
+	// and two edits of the turn's own, one of them a removal.
+	asLeft := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "l", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: base["a.txt"], Now: fileOf(joined, 0o644)},
+		{Path: "cache", Base: base["cache"]},
+		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("B\n", 0o644)},
+		{Path: "gone.txt", Base: base["gone.txt"]},
+	}}, map[string]string{"j": joined, "b": "B\n"})
+	p, err := j.PreviewJob(context.Background(), places, "", asLeft, true, left...)
+	if err != nil || len(p.Conflicts) != 2 || p.Conflicts[0].Path != "a.txt" || p.Conflicts[1].Path != "cache" ||
+		p.Conflicts[0].Why != WhyLeft || p.Conflicts[1].Why != WhyLeft || !p.Conflicts[0].Markers {
+		t.Fatalf("preview: conflicts %+v err %v, want a.txt and cache, %q", p.Conflicts, err, WhyLeft)
+	}
+	_, conflicts, _, err := j.ApplyJob(context.Background(), places, "", asLeft, true, left...)
+	if err != nil || len(conflicts) != 2 || conflicts[0].Path != "a.txt" || conflicts[1].Path != "cache" || !conflicts[1].Markers || conflicts[1].Why != WhyLeft {
+		t.Fatalf("apply: conflicts %+v err %v, want a.txt and cache refused", conflicts, err)
+	}
+	if text(t, filepath.Join(folder, "cache")) != "the person's\n" || text(t, filepath.Join(folder, "a.txt")) != "one\n" ||
+		text(t, filepath.Join(folder, "b.txt")) != "b\n" || text(t, filepath.Join(folder, "gone.txt")) != "g\n" {
+		t.Fatal("an apply refused for what an update left wrote the folder")
+	}
+	// A turn changed both paths: the same apply writes them.
+	resolved := putChangeset(t, c, workspace.Changeset{Space: "job_1", Checkpoint: "r", Files: []workspace.FileChange{
+		{Path: "a.txt", Base: base["a.txt"], Now: fileOf("one\ncombined\n", 0o644)},
+		{Path: "cache", Base: base["cache"], Now: fileOf("the agent's\n", 0o644)},
+		{Path: "b.txt", Base: base["b.txt"], Now: fileOf("B\n", 0o644)},
+		{Path: "gone.txt", Base: base["gone.txt"]},
+	}}, map[string]string{"c": "one\ncombined\n", "a": "the agent's\n", "b": "B\n"})
+	if _, conflicts, _, err := j.ApplyJob(context.Background(), places, "", resolved, true, left...); err != nil || len(conflicts) != 0 {
+		t.Fatalf("apply once the agent changed them: conflicts %+v err %v", conflicts, err)
+	}
+	if text(t, filepath.Join(folder, "cache")) != "the agent's\n" || text(t, filepath.Join(folder, "a.txt")) != "one\ncombined\n" ||
+		text(t, filepath.Join(folder, "b.txt")) != "B\n" || text(t, filepath.Join(folder, "gone.txt")) != "<missing>" {
+		t.Fatal("the resolved apply did not write the folder")
+	}
+}
+
+// The person's folder may hold a folder this process cannot list, such as a
+// container's data. A snapshot only reads, so it leaves that folder out and
+// names it, rather than refuse every session on the folder.
+func TestSnapshotLeavesOutAFolderItCannotList(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"a.txt": "a", "pgdata/base": "b"})
+	locked := filepath.Join(dir, "pgdata")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(locked, 0o755)
+	if _, err := os.ReadDir(locked); err == nil {
+		t.Skip("this process lists every folder")
+	}
+	c, ref := newConnector(t, dir)
+	taken, err := c.Snapshot(context.Background(), ref)
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	if taken.Files != 1 || len(taken.Opaque) != 1 || taken.Opaque[0] != "pgdata" {
+		t.Fatalf("snapshot of %d files, opaque %v: want a.txt alone, pgdata opaque", taken.Files, taken.Opaque)
 	}
 }

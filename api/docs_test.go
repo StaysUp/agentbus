@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/docs"
 )
 
 func getNoToken(t *testing.T, e *env, path, host string) (*http.Response, string) {
@@ -25,7 +27,6 @@ func TestDocsServedWithoutToken(t *testing.T) {
 	e := newEnv(t)
 	emit(t, e.store, "turn.started", "secret-session")
 	desc, _ := spec()
-	guide, _ := os.ReadFile("../docs/llms.txt")
 	viewer, _ := os.ReadFile("viewer/redoc.standalone.js")
 	for _, tc := range []struct {
 		path, ctype string
@@ -33,7 +34,7 @@ func TestDocsServedWithoutToken(t *testing.T) {
 	}{
 		{"/api/v0/openapi.json", "application/json", desc},
 		{"/docs", "text/html; charset=utf-8", nil},
-		{"/docs/llms.txt", "text/markdown; charset=utf-8", guide},
+		{"/docs/llms.txt", "text/markdown; charset=utf-8", guide()},
 		{"/docs/redoc.standalone.js", "text/javascript; charset=utf-8", viewer},
 	} {
 		resp, body := getNoToken(t, e, tc.path, "")
@@ -148,4 +149,88 @@ func TestReservedDocs(t *testing.T) {
 			t.Errorf("Reserved(%s) = %v, want %v", p, got, want)
 		}
 	}
+}
+
+// The served guide lists exactly the client API's routes: a new route without
+// its line fails here, and a line for a removed route does too. Every route
+// the page names anywhere, in its hand-written opening too, is one this
+// service serves (#177: the guide named POST /api/v0/turns/{id}/review after
+// the route was removed). A placeholder segment (T, S, W or {name}) matches
+// any id; a query is ignored.
+func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
+	e := newEnv(t)
+	resp, body := getNoToken(t, e, "/docs/llms.txt", "")
+	if resp.StatusCode != 200 {
+		t.Fatalf("/docs/llms.txt: %d", resp.StatusCode)
+	}
+	want := map[string]bool{}
+	for _, rt := range routes {
+		if !rt.self && !removedRoute(rt) {
+			want[rt.method+" "+rt.path] = true
+		}
+	}
+	listed := map[string]bool{}
+	for _, m := range regexp.MustCompile("(?m)^\\| `([A-Z]+ /[^`]*)` \\|").FindAllStringSubmatch(body, -1) {
+		if listed[m[1]] {
+			t.Errorf("the table lists %s twice", m[1])
+		}
+		listed[m[1]] = true
+	}
+	for r := range want {
+		if !listed[r] {
+			t.Errorf("the served guide has no line for %s", r)
+		}
+	}
+	for r := range listed {
+		if !want[r] {
+			t.Errorf("the served guide lists %s, which the service does not serve", r)
+		}
+	}
+	// A row carries what a call needs, from the route's own fields: the
+	// body, the query and the answer; a person-only route sits apart.
+	for _, frag := range []string{
+		"| `POST /api/v0/turns` | Start a turn. `{session,agent?,prompt",
+		"`?session",
+		"| `POST /api/v0/workspaces/{id}/apply` |",
+		" → 202 `{",
+	} {
+		if !strings.Contains(body, frag) {
+			t.Errorf("the served guide lacks %q", frag)
+		}
+	}
+	person := body[strings.Index(body, "### Person only"):]
+	if !strings.Contains(person, "`PUT /api/v0/settings/permissions`") || strings.Contains(body[:len(body)-len(person)], "`PUT /api/v0/settings/permissions`") {
+		t.Error("a route a turn token never holds is not listed under Person only, or is listed above it")
+	}
+	if strings.Contains(body, "/api/v0/commands") {
+		t.Error("a removed route is in the guide")
+	}
+	if !strings.HasPrefix(body, string(docs.LLMsIntro)) {
+		t.Error("the served guide does not open with the hand-written intro")
+	}
+	served := map[string]bool{}
+	for _, rt := range routes {
+		served[rt.method+" "+routeShape(rt.path)] = true
+	}
+	named := regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE) "?(/api/v0/[^\s`+"`"+`|"?]*)`).FindAllStringSubmatch(body, -1)
+	if len(named) < 20 {
+		t.Fatalf("the guide names %d routes; the pattern no longer reads it", len(named))
+	}
+	for _, m := range named {
+		if !served[m[1]+" "+routeShape(strings.TrimRight(m[2], ",.;:)"))] {
+			t.Errorf("the guide names %s %s, which the service does not serve", m[1], m[2])
+		}
+	}
+}
+
+// routeShape is path with each id segment as {}: a {name} of the routes, or
+// the guide's one-letter T, S, W or E.
+func routeShape(path string) string {
+	segs := strings.Split(strings.TrimRight(path, "/"), "/")
+	for i, s := range segs {
+		if (strings.HasPrefix(s, "{") && strings.HasSuffix(s, "}")) || (len(s) == 1 && s[0] >= 'A' && s[0] <= 'Z') {
+			segs[i] = "{}"
+		}
+	}
+	return strings.Join(segs, "/")
 }

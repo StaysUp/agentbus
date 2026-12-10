@@ -80,24 +80,24 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 			}
 		}
 		return s, nil
+	} else if errors.Is(err, ErrOldGit) {
+		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	if why := overlayWhy(r.Workdir); why != "" {
 		return nil, &Unavailable{Overlay, why}
 	}
 	s := &Space{ID: r.ID, Backend: Overlay, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID),
-		Workdir: r.Workdir, Method: MethodOverlay}
+		Workdir: r.Workdir, Method: MethodOverlay, NoGitBelow: true, stop: ctxOf(r)}
 	s.Dir = s.Root
 	if r.Snapshot != nil {
-		s.Snapshot = r.Snapshot.ID
+		s.Snapshot, s.Opaque = r.Snapshot.ID, topmost(append([]string(nil), r.Snapshot.Opaque...))
 	}
-	// What a failed attempt left, with no record, is this job's own.
+	// What a failed attempt or a failed close left, with no record, is this
+	// job's own: it is moved aside, never used (remove.go).
 	if err := unmountAll(s.Root); err != nil {
 		return nil, err
 	}
-	if err := removeAll(s.Root); err != nil {
-		return nil, err
-	}
-	if err := removeState(s); err != nil {
+	if err := retire(s); err != nil {
 		return nil, err
 	}
 	rootMode := fs.FileMode(0o755)
@@ -119,7 +119,7 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 		if err := lowerFromSnapshot(ctxOf(r), s, r.Snapshot); err != nil {
 			return fail(err)
 		}
-	} else if err := snapshot(s, filepath.Clean(r.Folder), time.Now()); err != nil {
+	} else if err := snapshot(ctxOf(r), s, filepath.Clean(r.Folder), s.readNow()); err != nil {
 		return fail(err)
 	}
 	// The upper layer's own folder is the copy's top folder: it has the
@@ -134,13 +134,14 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 	if err := os.Mkdir(filepath.Join(s.state(), "w"), 0o700); err != nil {
 		return fail(err)
 	}
-	if err := s.save(); err != nil {
-		return fail(err)
-	}
 	if err := mountSpace(s); err != nil {
 		return fail(err)
 	}
 	if _, err := checkpoint(s, Base, overlayBackend{}); err != nil {
+		return fail(err)
+	}
+	// The record last, once the copy is mounted and its Base taken (remove.go).
+	if err := s.record(); err != nil {
 		return fail(err)
 	}
 	return s, nil
@@ -149,25 +150,31 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 // snapshot copies the person's folder into s's lower layer, a reflink per
 // file where the disk has them, and records it. Its record is read from the
 // copy, so it says what the layer holds, whatever changed in the folder
-// meanwhile. A .git file at the top is left out, as the copy backend leaves
-// it out.
-func snapshot(s *Space, source string, start time.Time) error {
+// meanwhile. As on the copy backend, the top gets a repo of its own in place
+// of the person's .git (standalone.go), and below the top no .git is kept
+// (nestedgit.go): the overlay's record is every file, so one there would be
+// the work.
+func snapshot(ctx context.Context, s *Space, source string, start time.Time) error {
 	dir := s.lowerDir()
-	if _, err := copyTree(source, dir); err != nil {
-		return err
-	}
-	if fi, err := os.Lstat(filepath.Join(dir, ".git")); err == nil && !fi.IsDir() {
-		if err := os.Remove(filepath.Join(dir, ".git")); err != nil {
-			return err
-		}
-	}
-	files, err := scan(dir, baseHasher(start, s.objectDir()))
+	_, opaque, err := copyTree(ctx, source, dir)
 	if err != nil {
 		return err
 	}
-	// The Base leaves .git out, as workspace.Walk does.
-	files.Delete(".git")
-	files.DeleteUnder(".git")
+	s.Opaque = opaque
+	if err := leaveOutNestedGit(ctx, source, dir, nil, s.nestedGitDir); err != nil {
+		return err
+	}
+	if err := standaloneGit(ctx, source, dir, s.gitScratch()); err != nil {
+		return err
+	}
+	files, err := scan(dir, baseHasher(ctx, start, s.objectDir()))
+	if nl := (*workspace.NotListed)(nil); errors.As(err, &nl) {
+		// The Base could not see it: opaque, as what copyTree left out.
+		s.Opaque, err = topmost(append(s.Opaque, nl.Folders...)), nil
+	}
+	if err != nil {
+		return err
+	}
 	t := s.trees()
 	st, n, err := t.fromSnapshot(nil, nil, files)
 	if err != nil {
@@ -185,6 +192,11 @@ func snapshot(s *Space, source string, start time.Time) error {
 func lowerFromSnapshot(ctx context.Context, s *Space, snap *Snapshot) error {
 	files, err := materialise(ctx, snap, s.lowerDir(), 0o755)
 	if err != nil {
+		return err
+	}
+	// The snapshot's .git is the person's: the copy's own repo is built
+	// from it (standalone.go).
+	if err := standaloneGit(ctx, s.lowerDir(), s.lowerDir(), s.gitScratch()); err != nil {
 		return err
 	}
 	t := s.trees()
@@ -228,6 +240,20 @@ func (overlayBackend) Diff(s *Space, from, to string) (workspace.Changes, error)
 	return diff(s, from, to)
 }
 
+// RestoreTo is not built for the overlay backend yet (W3.4 follow-up: reset the
+// upper layer to the checkpoint's snapshot, then remount).
+func (overlayBackend) RestoreTo(s *Space, name string) error { return ErrNoRestore }
+
+// UpdateFrom is not built for the overlay backend: it keeps no private shadow
+// repo, so there is no three-way merge to run.
+func (overlayBackend) UpdateInTurn(*Space, string, FolderPaths) (UpdateResult, error) {
+	return UpdateResult{}, ErrNoUpdate
+}
+
+func (overlayBackend) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
+	return UpdateResult{}, ErrNoUpdate
+}
+
 func (overlayBackend) Close(s *Space) error {
 	if s.Root != filepath.Join(s.Workdir, s.ID) {
 		return ErrOutside
@@ -235,10 +261,8 @@ func (overlayBackend) Close(s *Space) error {
 	if err := unmountAll(s.Root); err != nil {
 		return err
 	}
-	if err := removeAll(s.Root); err != nil {
-		return err
-	}
-	if err := removeState(s); err != nil {
+	// The record before any file (remove.go).
+	if err := retire(s); err != nil {
 		return err
 	}
 	return removeOldLayers(s.Workdir)
@@ -289,27 +313,40 @@ func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.H
 	taken := time.Now().UnixNano()
 	ed := t.edit(rec.Tree.Root, rec.Files)
 	upper := filepath.Join(s.state(), "u")
+	leave := workspace.LeaveOf(s.Opaque)
 	err = filepath.WalkDir(upper, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p != upper {
+			return nil // gone during the walk
+		}
 		if err != nil {
+			// A folder of the layer that cannot be listed would leave the
+			// snapshot's files, or none, where the turn's are.
 			if p == upper {
 				return err
 			}
-			return nil
+			return errNotRead
 		}
 		rel, _ := filepath.Rel(upper, p)
 		if rel == "." {
 			return nil
 		}
 		rel = filepath.ToSlash(rel)
-		if rel == ".git" || strings.HasPrefix(rel, ".git/") {
+		if isDotGit(d.Name()) || leave[rel] {
+			// A .git, at any depth, is no file of the work (nestedgit.go): a
+			// turn's git init or an edit to a repo's hooks is never recorded.
+			// An opaque folder is never touched, whatever a turn put there
+			// (Space.Opaque).
 			if d.IsDir() {
 				return filepath.SkipDir
 			}
 			return nil
 		}
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // gone during the walk
+		}
 		if err != nil {
-			return nil
+			return errNotRead
 		}
 		mode := info.Mode()
 		switch {
@@ -322,12 +359,12 @@ func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.H
 			return ed.removeFile(rel)
 		case mode.IsRegular() || mode&fs.ModeSymlink != 0:
 			f := workspace.File{Size: info.Size(), Mode: mode, ModTime: info.ModTime().UnixNano()}
-			if old, ok := t.lookup(prev.Root, rel); ok && old.Size == f.Size && old.ModTime == f.ModTime && old.Mode == f.Mode && !racy(prev.Taken, old.ModTime) {
+			if old, ok := t.lookup(prev.Root, rel); ok && workspace.Keeps(old, info, prev.Taken) {
 				f.Hash = old.Hash
 			} else {
 				h, err := save(rel, p, info)
 				if err != nil {
-					return ed.remove(rel)
+					return err // a stop, or a file that could not be read
 				}
 				f.Hash = h
 			}
@@ -577,12 +614,16 @@ func probe(workdir string) string {
 	}
 	err := mountIn(dir, m, "lowerdir=l,upperdir=u,workdir=w,"+overlayOptions)
 	switch {
-	case err == unix.EPERM || err == unix.EACCES:
+	case err == unix.EPERM:
 		why := fmt.Sprintf("mounting an overlay needs root or CAP_SYS_ADMIN, and this runner runs as uid %d", os.Geteuid())
 		if no, _ := noNamespace.Load().(string); no != "" {
 			why += " outside a user namespace of its own: " + no
 		}
 		return why
+	case err == unix.EACCES:
+		// The kernel makes the mount's work folder with mode 0, so a runner
+		// with CAP_SYS_ADMIN but not CAP_DAC_OVERRIDE is refused here.
+		return fmt.Sprintf("mounting an overlay was refused access to its own folders: it needs CAP_DAC_OVERRIDE as well as CAP_SYS_ADMIN, and this runner (uid %d) lacks one", os.Geteuid())
 	case err == unix.ENODEV:
 		return "this kernel has no overlay filesystem"
 	case err == unix.EINVAL:
@@ -619,27 +660,108 @@ func isWhiteout(fi fs.FileInfo) bool {
 }
 
 // scan is a folder's files, by size, modification time, mode and what hash
-// answers, .git's included. A .git file at the top is left out, as the copy
-// backend leaves it out.
+// answers. Every .git, at any depth, is left out, as the copy backend leaves
+// it out (nestedgit.go). A folder it cannot list is a *workspace.NotListed,
+// with the files of everything else.
 func scan(root string, hash workspace.Hasher) (*workspace.Snapshot, error) {
 	files := workspace.Empty()
-	list, truncated, err := workspace.List(root, false, workspace.MaxSnapshotFiles)
-	if err != nil {
+	list, truncated, err := workspace.List(root, true, workspace.MaxSnapshotFiles, nil)
+	if err != nil && !errors.Is(err, workspace.ErrNotListed) {
 		return nil, err
 	}
+	unlisted := err
 	if truncated {
 		files.SetTruncated()
 	}
 	for _, it := range list {
 		info := it.Info
-		if info.IsDir() || it.Rel == ".git" || (info.Mode()&fs.ModeSymlink == 0 && !info.Mode().IsRegular()) {
+		if info.IsDir() || (info.Mode()&fs.ModeSymlink == 0 && !info.Mode().IsRegular()) {
 			continue
 		}
 		h, err := hash(it.Rel, it.Path, info)
+		if workspace.Stopped(err) {
+			return nil, err // a stop fails the scan: no file is left out for it
+		}
 		if err != nil {
 			continue
 		}
 		files.Set(it.Rel, workspace.File{Size: info.Size(), Mode: info.Mode(), ModTime: info.ModTime().UnixNano(), Hash: h})
 	}
-	return files, nil
+	return files, unlisted
+}
+
+// unmountLeft unmounts an overlay left at p, so a copy with no record can be
+// moved aside.
+func unmountLeft(p string) error { return unmountAll(p) }
+
+// overlayCleanOld cleans an overlay made before 0.6.11 (leaveOutOldGit)
+// through its mount, so each removal is a whiteout over what the snapshot
+// holds and nothing of either layer is changed by hand: every .git below the
+// top goes, and the top's .git is replaced by a repo of the copy's own, built
+// from it as the mount shows it (the turns' commits kept). The new repo is
+// built first and kept in the copy's state (pending) until it is written in
+// place, so a failure or a crash part way never loses both: the next call
+// writes the kept one again. A repo that cannot be built is an error and the
+// old one stays (ErrOldGit).
+func overlayCleanOld(ctx context.Context, s *Space) error {
+	if err := mountSpace(s); err != nil {
+		return err
+	}
+	if err := leaveOutGitBelow(ctx, s.Root, s.Root, nil, s.nestedGitDir, s.oldNestedGit()); err != nil {
+		return err
+	}
+	top := filepath.Join(s.Root, ".git")
+	pending := filepath.Join(s.state(), "git-pending-top")
+	if !exists(pending) {
+		fi, err := os.Lstat(top)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return err
+		case !fi.IsDir():
+			return os.Remove(top)
+		}
+		if err := os.MkdirAll(s.gitScratch(), 0o700); err != nil {
+			return err
+		}
+		scratch, err := os.MkdirTemp(s.gitScratch(), "top-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(scratch)
+		common := commonDir(top)
+		if hasAlternates(filepath.Join(common, "objects")) {
+			return errStandalone
+		}
+		if err := buildStandalone(ctx, s.Root, top, common, filepath.Join(scratch, ".git"), false); err != nil {
+			return gitOr(ctx, errStandalone)
+		}
+		if err := os.Rename(scratch, pending); err != nil {
+			return err
+		}
+	}
+	// The old repo is kept, out of the work: its reflogs and stashes are not
+	// carried into the new one.
+	if err := keepAside(ctx, top, s.oldTopGit(s.Root)); err != nil {
+		return err
+	}
+	// pending stays until the copy is whole: a failure, or a folder the copy
+	// left out, leaves it for the next call to write again.
+	if _, _, err := copyTree(context.WithValue(ctx, strictCopy{}, true), filepath.Join(pending, ".git"), top); err != nil {
+		return err
+	}
+	// Renamed first, so a removal that stops part way is never read as a
+	// whole pending repo.
+	done := filepath.Join(s.gitScratch(), "done-top")
+	if err := os.MkdirAll(s.gitScratch(), 0o700); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(done); err != nil {
+		return err
+	}
+	if err := os.Rename(pending, done); err != nil {
+		return err
+	}
+	return os.RemoveAll(done)
 }

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,96 +14,118 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
-	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
-// A turn whose folder is on a machine other than this control plane's own
-// (a remote runner): control holds the folder by reference only and no path
-// of it. askChecks must still let a sub-agent name the session's own folder
-// by reference (no path check needed), filling in the folder's machine; a
-// request that needs a path check on that machine is refused here, since
-// control cannot answer it.
-func TestAskChecksRemoteFolderByReference(t *testing.T) {
+// reachStore is a record and a queue with seedReach's workspaces.
+//
+// seedReach is a record with two machines: a Copy workspace ws_a with the
+// asker's session s_asker, a session it opened (s_mine) and a sibling's
+// (s_sib); ws_made, which s_asker made; ws_other, the person's other copy; a
+// Direct workspace ws_d (s_d) and a copy ws_e (s_e), on machine reachM1 with
+// ws_a; and ws_f (s_f) on reachM2.
+func reachStore(t *testing.T) (*store.Store, *queue.Queue) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil)
+	t.Cleanup(func() { st.Close() })
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer q.Close()
-	// Control's own folders are on a different machine than the session's.
-	fp := filepath.Join(dir, "folders.json")
-	if err := os.WriteFile(fp, []byte(`{"connector":"con_0123456789abcdef","folders":{}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fr, err := folders.Open(fp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const remote = "con_aaaaaaaaaaaaaaaa" // the session's machine, not control's own
-	const sessRef = "fld_fedcba9876543210"
-	lim := queue.Limits{MaxDepth: 2, MaxPerTurn: 10, MaxPerTree: 30}
-	j, _, err := q.CreateTurnLinked(queue.DefaultTeam, "",
-		queue.Spec{Harness: "claude", FolderRef: sessRef, Machine: remote, Prompt: "hi", Isolate: true}, queue.Links{}, lim, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	a := &API{cfg: Config{Queue: q, Store: st, Folders: fr}}
-	g := run.Grant{Session: j.Session, Root: j.Session, Turn: j.Turn}
-	perm := settings.DefaultPolicy()
-	// check runs askChecks for a new sub-session and returns the refusal
-	// status (0 when allowed) and the body the request was filled with.
-	check := func(body *TurnRequest) (int, *TurnRequest) {
-		w := httptest.NewRecorder()
-		if _, ok := a.askChecks(w, g, perm, body, false); ok {
-			return 0, body
-		}
-		return w.Code, body
-	}
-
-	// The session's own folder by reference, on its machine: allowed, kept.
-	if code, b := check(&TurnRequest{FolderRef: sessRef, Machine: remote, Prompt: "go"}); code != 0 ||
-		b.FolderRef != sessRef || b.Machine != remote {
-		t.Fatalf("same ref on the remote runner refused: %d (ref %q, connector %q)", code, b.FolderRef, b.Machine)
-	}
-	// Its reference without a connector: allowed, the folder's machine filled in.
-	if code, b := check(&TurnRequest{FolderRef: sessRef, Prompt: "go"}); code != 0 || b.Machine != remote {
-		t.Fatalf("ref without connector: %d, connector %q, want %q", code, b.Machine, remote)
-	}
-	// No folder at all: the session's own folder by reference, on its machine.
-	if code, b := check(&TurnRequest{Prompt: "go"}); code != 0 || b.FolderRef != sessRef || b.Machine != remote {
-		t.Fatalf("no folder: %d (ref %q, connector %q)", code, b.FolderRef, b.Machine)
-	}
-	// A reference on another machine than the session's: refused.
-	if code, _ := check(&TurnRequest{FolderRef: sessRef, Machine: "con_bbbbbbbbbbbbbbbb", Prompt: "go"}); code != http.StatusForbidden {
-		t.Fatalf("a folder on another machine was not refused: %d", code)
-	}
-	// A path, which only the folder's machine can check: refused here, since
-	// the folder is remote and control holds no path of it.
-	if code, _ := check(&TurnRequest{Folder: dir, Prompt: "go"}); code != http.StatusForbidden {
-		t.Fatalf("a path on the remote runner was not refused: %d", code)
-	}
+	t.Cleanup(func() { q.Close() })
+	seedReach(t, st)
+	return st, q
 }
 
-// A turn whose child cannot start leaves no token behind.
-func TestTurnTokenRevokedWhenChildDoesNotStart(t *testing.T) {
-	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
-		return run.Launch{Path: filepath.Join(t.TempDir(), "missing")}, nil
-	})
-	resp, out := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"agent":"claude","folder":"`+t.TempDir()+`","prompt":"x"}`)))
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("%d %s", resp.StatusCode, out)
+// The two machines of seedReach.
+const (
+	reachM1 = "con_00000000000000a1"
+	reachM2 = "con_00000000000000a2"
+)
+
+// seedReach records reachStore's workspaces and sessions in st.
+func seedReach(t *testing.T, st *store.Store) {
+	t.Helper()
+	ws := func(id, machine string, sandbox bool, maker string) {
+		sb := sandbox
+		e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: time.Now().UTC(), Workspace: id,
+			Folder: "/f/" + id, FolderRef: "fld_" + id, Machine: machine, Sandbox: &sb}
+		if maker != "" {
+			e.Origin = &event.Origin{Kind: event.OriginAsked, Session: maker, Turn: "t_" + maker}
+		}
+		if _, err := st.AppendOnce(e); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if n := e.eng.LiveTokens(); n != 0 {
-		t.Errorf("%d live tokens after a child that did not start", n)
+	sess := func(session, workspace, asker string) {
+		e := event.Event{ID: "sc_" + session, Kind: event.SessionCreated, Session: session, Workspace: workspace, Time: time.Now().UTC()}
+		if asker != "" {
+			e.Origin = &event.Origin{Kind: event.OriginAsked, Session: asker, Turn: "t_" + asker}
+		}
+		if _, err := st.AppendOnce(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws("ws_a", reachM1, true, "")
+	sess("s_asker", "ws_a", "")
+	sess("s_mine", "ws_a", "s_asker")
+	sess("s_sib", "ws_a", "s_elsewhere")
+	ws("ws_made", reachM1, true, "s_asker")
+	sess("s_made", "ws_made", "s_asker")
+	ws("ws_other", reachM1, true, "")
+	sess("s_other", "ws_other", "")
+	ws("ws_d", reachM1, false, "")
+	sess("s_d", "ws_d", "")
+	ws("ws_dmade", reachM1, true, "s_d") // a copy the Direct session made
+	ws("ws_e", reachM1, true, "")
+	sess("s_e", "ws_e", "")
+	ws("ws_f", reachM2, true, "")
+	sess("s_f", "ws_f", "")
+}
+
+// O2.3, limit 1: a turn token starts a turn in any session of its reach, its
+// own and one it already ran in too. A Copy session's reach is its own
+// workspace and those its session made; a Direct session's is its machine.
+// Outside it, or with no session, it is refused.
+func TestAskChecksSessionInReach(t *testing.T) {
+	st, q := reachStore(t)
+	a := &API{cfg: Config{Queue: q, Store: st}}
+	check := func(g run.Grant, session string) int {
+		w := httptest.NewRecorder()
+		if _, ok := a.askChecks(w, g, &TurnRequest{Session: session, Agent: "claude", Prompt: "go"}); ok {
+			return 0
+		}
+		return w.Code
+	}
+	copyAgent := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Mode: settings.ModeCopy})
+	direct := run.ForTurn(run.Grant{Session: "s_d", Root: "s_d", Turn: "t2", Mode: settings.ModeDirect})
+	for _, c := range []struct {
+		name    string
+		g       run.Grant
+		session string
+		want    int
+	}{
+		{"copy: a session it opened", copyAgent, "s_mine", 0},
+		{"copy: its own session", copyAgent, "s_asker", 0},
+		{"copy: a sibling's session in its workspace", copyAgent, "s_sib", 0},
+		{"copy: a session in a workspace it made", copyAgent, "s_made", 0},
+		{"copy: the person's other copy", copyAgent, "s_other", http.StatusForbidden},
+		{"copy: another machine", copyAgent, "s_f", http.StatusForbidden},
+		{"copy: no session", copyAgent, "", http.StatusForbidden},
+		{"direct: its machine's sessions", direct, "s_e", 0},
+		{"direct: a copy on its machine", direct, "s_asker", 0},
+		{"direct: another machine", direct, "s_f", http.StatusForbidden},
+	} {
+		if got := check(c.g, c.session); got != c.want {
+			t.Errorf("%s: %d, want %d", c.name, got, c.want)
+		}
 	}
 }
 
@@ -141,6 +162,33 @@ func TestSearchRoute(t *testing.T) {
 	if code, res, _ := get("?q=haystack"); code != 200 || len(res.Hits) != 0 || res.NextBefore != nil {
 		t.Errorf("no match: %d %+v", code, res)
 	}
+}
+
+// TestSearchUnknownAndWorkspaceID: GET /api/v0/sessions/{id}/search answers
+// 404 no such session for an unknown id or a workspace id, and stays 200 for
+// a known session with no turns yet.
+func TestSearchUnknownAndWorkspaceID(t *testing.T) {
+	e := newEnv(t)
+	now := time.Now().UTC()
+	yes := true
+	const wsID = "ws_1234567890abcdef"
+	if _, _, err := e.store.Append(event.Event{ID: "wc-1", Kind: event.WorkspaceCreated,
+		Time: now, Workspace: wsID, Sandbox: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.store.Append(event.Event{ID: "sc-1", Kind: event.SessionCreated,
+		Time: now, Session: "s_empty", Workspace: wsID}); err != nil {
+		t.Fatal(err)
+	}
+	doc := loadSpec(t)
+	for _, id := range []string{"nobody", wsID} {
+		out := check(t, doc, e, "GET", "/api/v0/sessions/"+id+"/search?q=needle", "", true, 404)
+		if !strings.Contains(string(out), "no such session") {
+			t.Errorf("%s: body = %s, want no such session", id, out)
+		}
+	}
+	check(t, doc, e, "GET", "/api/v0/sessions/nobody/search", "", true, 400)
+	check(t, doc, e, "GET", "/api/v0/sessions/s_empty/search?q=needle", "", true, 200)
 }
 
 // inTurn stores the turn's turn.started and a model.requested of the call in
@@ -243,3 +291,6 @@ func TestCallPieceExposesHeadersToAnyOrigin(t *testing.T) {
 		t.Fatalf("%d %v", resp.StatusCode, resp.Header)
 	}
 }
+
+// ptr is a pointer to v.
+func ptr[T any](v T) *T { return &v }

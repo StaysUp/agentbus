@@ -36,12 +36,22 @@ const WhereControl = "control"
 //   - app: an Arazzo workflow, several API operations in order, outputs passed
 //     forward (B15). An api tool is the one-step case; an app is the many-step
 //     case, and nothing else about the record differs.
+//   - call: one call on the AgentBus API that the call itself names: its
+//     method, its path and its body are inputs (CallInputs), so one tool
+//     reaches every route the caller's own token may (call_api, 0.6.12).
+//     The run holds no other field.
 //
 // mcp and script come later (B4, B5).
 const (
-	RunAPI = "api"
-	RunApp = "app"
+	RunAPI  = "api"
+	RunApp  = "app"
+	RunCall = "call"
 )
+
+// CallInputs are the inputs a call tool's run reads: the method, the path
+// under /api/v0/ and an optional JSON body. Its inputs schema must have each
+// as a property.
+var CallInputs = []string{"method", "path", "body"}
 
 // MaxSteps bounds how many steps an app's workflow may have.
 const MaxSteps = 32
@@ -74,7 +84,7 @@ type Tool struct {
 // AgentBus API, built from these fields and the call's arguments.
 type Run struct {
 	// Kind is api.
-	Kind string `json:"kind" doc:"api: a call on the AgentBus API."`
+	Kind string `json:"kind" doc:"api: a call on the AgentBus API. app: several calls in order (app). call: one call whose method, path and body are the call's own inputs."`
 	// Method and Path are the API request the call makes. Path may hold {id}.
 	Method string `json:"method" doc:"The API method, such as GET or POST."`
 	Path   string `json:"path" doc:"The API path, such as /api/v0/turns/{id}/diff. {id} is filled from id_input."`
@@ -171,8 +181,10 @@ func Check(t *Tool) string {
 		why = checkAPIRun(t)
 	case RunApp:
 		why = checkAppRun(t)
+	case RunCall:
+		why = checkCallRun(t)
 	default:
-		return "run kind must be api or app"
+		return "run kind must be api, app or call"
 	}
 	if why != "" {
 		return why
@@ -207,6 +219,22 @@ func checkAPIRun(t *Tool) string {
 	for _, q := range t.Run.Query {
 		if _, ok := props[q]; !ok {
 			return "every run query input must be one of the inputs (a property of inputs)"
+		}
+	}
+	return ""
+}
+
+// checkCallRun validates a call tool's run: it holds no other field, and its
+// inputs are the method, the path and the body (CallInputs).
+func checkCallRun(t *Tool) string {
+	r := t.Run
+	if r.Method != "" || r.Path != "" || r.IDInput != "" || r.OwnSession || len(r.Query) > 0 || r.Body || r.App != nil {
+		return "a call tool's run is its kind only: the call names its method, path and body as inputs"
+	}
+	props, _ := t.Inputs["properties"].(map[string]any)
+	for _, in := range CallInputs {
+		if _, ok := props[in]; !ok {
+			return "a call tool's inputs must have method, path and body"
 		}
 	}
 	return ""
@@ -271,14 +299,27 @@ func checkAppRun(t *Tool) string {
 	return ""
 }
 
-// Expression grammar for an app's workflow (Arazzo's, with one addition):
+// Expression grammar for an app's workflow (Arazzo's, with two additions):
 //   - $inputs.<name>              a tool-call argument
 //   - $steps.<stepId>.outputs.<name>  an earlier step's declared output
-//   - $caller.session             the calling turn's session (the addition)
+//   - $caller.session             the calling turn's session (an addition)
 //   - $response.body#/<pointer>   a value in a step's own reply (step outputs only)
 //
 // A request value is a literal, a full expression (the whole string is one
 // $... reference), or a string with {$...} references embedded in text.
+//
+// A value may also be a conditional (the second addition): an object
+//
+//	{"if_present": <value>, "then": <value>, "else": <value>}
+//
+// that resolves to "then" when "if_present" resolves to a non-empty string and
+// to "else" otherwise. It lets one app answer a call that gives an optional
+// input and one that omits it (review_turn: a named turn, or the workspace's
+// whole unapplied set). "then" and "else" are themselves values, so each may
+// embed its own {$...} references. A plain object with no "if_present" key
+// holds values: each of its fields is resolved as a value (0.6.8, so an app can
+// send POST /api/v0/ons a filter naming the session an earlier step made), and
+// a field that resolves to nothing is left out.
 var (
 	stepIDShape    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	operationShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
@@ -352,9 +393,25 @@ func Interpolate(s string, resolve func(expr string) string) string {
 // A reference to $response, or to a later/own step, is refused. A literal
 // (non-string, or a string with no expression) is always fine.
 func checkValueExpr(v any, props map[string]any, seen map[string]bool, outs map[string]map[string]bool, self string) string {
+	if c, ok := AsConditional(v); ok {
+		for _, part := range []any{c["if_present"], c["then"], c["else"]} {
+			if why := checkValueExpr(part, props, seen, outs, self); why != "" {
+				return why
+			}
+		}
+		return ""
+	}
+	if m, ok := v.(map[string]any); ok {
+		for _, part := range m {
+			if why := checkValueExpr(part, props, seen, outs, self); why != "" {
+				return why
+			}
+		}
+		return ""
+	}
 	s, ok := v.(string)
 	if !ok {
-		return "" // a literal number, bool, object or array
+		return "" // a literal number, bool or array
 	}
 	if IsFullExpr(s) {
 		return checkRef(s, props, seen, outs, self)
@@ -365,6 +422,21 @@ func checkValueExpr(v any, props map[string]any, seen map[string]bool, outs map[
 		}
 	}
 	return "" // a plain literal string
+}
+
+// AsConditional reports whether v is a conditional value: an object with an
+// "if_present" key (see the grammar above). It returns the object so the caller
+// reads its "if_present", "then" and "else" parts. A map without "if_present"
+// is an object of values, not a conditional.
+func AsConditional(v any) (map[string]any, bool) {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	if _, has := m["if_present"]; !has {
+		return nil, false
+	}
+	return m, true
 }
 
 // checkRef validates a single reference used in a request value.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -55,8 +56,8 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	svc := runServiceWith(t, home, nil, 0, upstream.URL, false)
 	tok := readToken(t, home)
 
-	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
-	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
+	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+	id, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
 	var first string
 	for _, e := range turnEvents(t, svc.store, id) {
 		if e.Kind == "turn.started" {
@@ -65,15 +66,15 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}
 
 	report := t.TempDir() + "/report"
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
-	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("which word?"))
+	t.Setenv("ABTEST_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("which word?"))
 	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "which word?"})
 	if code != http.StatusAccepted {
 		t.Fatalf("next: %d %s", code, raw)
 	}
 	waitClosedN(t, svc, id, 2)
 	r := readReport(t, report)
-	if got := argsOf(t, r.Args, id); got != "-p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT -- which word?" {
+	if got := argsOf(t, r.Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- which word?" {
 		t.Errorf("args %q, want a fresh claude with no --resume", got)
 	}
 	recs, err := svc.store.After(0, store.Filter{Session: id, Only: true}, 1000)
@@ -96,6 +97,10 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}
 	if c, _ := continuityOf(t, svc, id, out["turn"].(string)); c != "replay" {
 		t.Errorf("turn 2's continuity %q, want replay", c)
+	}
+	// A replayed turn records the history budget own replay fits it by.
+	if b, ok, err := svc.store.TurnBudget(id, out["turn"].(string)); err != nil || !ok || b != 0.4 {
+		t.Errorf("turn 2's history budget %v (found %v, %v), want 0.4", b, ok, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -124,11 +129,11 @@ func TestReplayedClaudeTurn(t *testing.T) {
 
 	// codex with no stored call, in the same service with replay on, falls
 	// back to its own resume.
-	t.Setenv("AGENTBUS_FAKE_BODY", "")
-	t.Setenv("AGENTBUS_FAKE_OUT", "")
-	cid, _ := startRun(t, svc, tok, "codex", codexEventsA)
+	t.Setenv("ABTEST_FAKE_BODY", "")
+	t.Setenv("ABTEST_FAKE_OUT", "")
+	cid, _ := startRunDirect(t, svc, tok, "codex", codexEventsA)
 	report2 := t.TempDir() + "/report"
-	t.Setenv("AGENTBUS_FAKE_OUT", report2)
+	t.Setenv("ABTEST_FAKE_OUT", report2)
 	if code, _, raw := postMessage(t, svc, tok, cid, map[string]any{"prompt": "next"}); code != http.StatusAccepted {
 		t.Fatalf("codex next: %d %s", code, raw)
 	}
@@ -138,39 +143,158 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}
 }
 
+// A fresh OpenCode request in 1.19.6's Chat Completions layout (synthetic):
+// the system message, then the person's prompt as a user message.
+func freshOpencodeBody(prompt string) string {
+	p, _ := json.Marshal(prompt)
+	return `{"model":"z-ai/glm-5.3-flash","messages":[{"role":"system","content":"You are opencode."},` +
+		`{"role":"user","content":` + string(p) + `}],"tools":[{"type":"function","function":{"name":"bash","parameters":{"type":"object"}}}],` +
+		`"stream":true,"stream_options":{"include_usage":true}}`
+}
+
+const opencodeStreamedReply = "data: {\"id\":\"gen-1\",\"object\":\"chat.completion.chunk\",\"model\":\"z-ai/glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"Noted: kiwi.\"},\"finish_reason\":null}]}\n\n" +
+	"data: {\"id\":\"gen-1\",\"object\":\"chat.completion.chunk\",\"model\":\"z-ai/glm-5.3-flash\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n" +
+	"data: {\"id\":\"gen-1\",\"object\":\"chat.completion.chunk\",\"model\":\"z-ai/glm-5.3-flash\",\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3,\"total_tokens\":15,\"prompt_tokens_details\":{\"cached_tokens\":0}}}\n\n" +
+	"data: [DONE]\n\n"
+
+// Own replay end to end for opencode: the second turn starts with no
+// --session, its turn.started names the first turn in replay_from, and
+// OpenRouter receives its request with the first turn's history in front,
+// the first reply rebuilt from the stream.
+func TestReplayedOpencodeTurn(t *testing.T) {
+	const keyValue = "test-key-value-replay-oc"
+	t.Setenv("AB_TEST_OR_KEY", keyValue)
+	var mu sync.Mutex
+	var bodies []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(b))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, opencodeStreamedReply)
+	}))
+	t.Cleanup(upstream.Close)
+	home := t.TempDir()
+	svc := openRouterServiceReplay(t, home, upstream.URL+"/api")
+	tok := readToken(t, home)
+
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
+		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %v", code, ag)
+	}
+
+	t.Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))
+	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "one"})
+	if code != http.StatusAccepted {
+		t.Fatalf("turn 1: %d %s", code, raw)
+	}
+	id := out["session"].(string)
+	waitClosed(t, svc.store, id)
+	var first string
+	for _, e := range turnEvents(t, svc.store, id) {
+		if e.Kind == "turn.started" {
+			first = e.Turn
+		}
+	}
+
+	report := t.TempDir() + "/report"
+	t.Setenv("ABTEST_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("which word?"))
+	code, out, raw = postMessage(t, svc, tok, id, map[string]any{"prompt": "which word?"})
+	if code != http.StatusAccepted {
+		t.Fatalf("next: %d %s", code, raw)
+	}
+	waitClosedN(t, svc, id, 2)
+	r := readReport(t, report)
+	if strings.Contains(strings.Join(r.Args, " "), "--session") {
+		t.Errorf("args %q, want a fresh opencode with no --session", r.Args)
+	}
+	if c, from := continuityOf(t, svc, id, out["turn"].(string)); c != "replay" || from != first {
+		t.Errorf("turn 2 continuity %q replay_from %q, want replay and %q", c, from, first)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("upstream got %d requests, want 2", len(bodies))
+	}
+	var sent struct{ Messages []json.RawMessage }
+	if err := json.Unmarshal([]byte(bodies[1]), &sent); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		`{"role":"system","content":"You are opencode."}`,
+		`{"role":"user","content":"one"}`,
+		`{"role":"assistant","content":"Noted: kiwi."}`,
+		`{"role":"user","content":"which word?"}`,
+	}
+	var got []string
+	for _, m := range sent.Messages {
+		got = append(got, string(m))
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("turn 2 sent\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // A claude session from before replies were stored (no stored reply, a
 // resume_id, never replayed) still continues, by --resume, and its
-// turn.started says so. A session that did use replay is refused: its
-// resume_id names only its last turn.
+// turn.started says so. A session that did use replay never goes back to its
+// resume_id, which names only its last turn: with nothing to replay, it gets
+// the earlier turns as text.
 func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
 	home := t.TempDir()
 	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, "http://127.0.0.1:1", false)
 	tok := readToken(t, home)
-	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
+	id, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
 	report := t.TempDir() + "/report"
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_OUT", report)
 	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
 	if code != http.StatusAccepted {
 		t.Fatalf("%d %s, want 202 by resume", code, raw)
 	}
 	waitClosedN(t, svc, id, 2)
-	if got := argsOf(t, readReport(t, report).Args, id); got != "-p --output-format json --append-system-prompt HINT --resume "+idA+" --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT -- next" {
+	if got := argsOf(t, readReport(t, report).Args, id); got != "--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume "+idA+" --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- next" {
 		t.Errorf("args %q, want --resume", got)
 	}
 	if c, from := continuityOf(t, svc, id, out["turn"].(string)); c != "resume" || from != "" {
 		t.Errorf("continuity %q replay_from %q, want resume and none", c, from)
 	}
-
-	// A session that used replay, now with nothing to replay: 409.
-	id2, _ := startRun(t, svc, tok, "claude", claudeResultA)
-	if _, _, err := svc.store.Append(event.Event{ID: "evt_r", Kind: event.TurnStarted, Time: time.Now(), Session: id2,
-		Turn: "t_replayed", Text: "x", ReplayFrom: "t_old", Continuity: "replay"}); err != nil {
-		t.Fatal(err)
+	// Own replay builds no history for it, so it records no history budget:
+	// the context view must not draw a budget that never applied.
+	if b, ok, err := svc.store.TurnBudget(id, out["turn"].(string)); err != nil || ok || b != 0 {
+		t.Errorf("a resumed turn recorded history budget %v (found %v, %v), want none", b, ok, err)
 	}
-	code, _, raw = postMessage(t, svc, tok, id2, map[string]any{"prompt": "next"})
-	if code != http.StatusConflict || !strings.Contains(raw, "this session cannot be continued from here: turn t_replayed made no model call and has not ended") {
-		t.Errorf("%d %s, want 409", code, raw)
+
+	// A session that used replay, now with nothing to replay: the earlier
+	// turns as text.
+	id2, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
+	appendBoth(t, svc, event.Event{ID: "evt_r", Kind: event.TurnStarted, Time: time.Now(), Session: id2,
+		Turn: "t_replayed", Text: "x", ReplayFrom: "t_old", Continuity: "replay"})
+	code, out, raw = postMessage(t, svc, tok, id2, map[string]any{"prompt": "next"})
+	if code != http.StatusAccepted {
+		t.Fatalf("%d %s, want 202 by transcript", code, raw)
+	}
+	waitClosedN(t, svc, id2, 2)
+	if c, from := continuityOf(t, svc, id2, out["turn"].(string)); c != "transcript" || from != "" {
+		t.Errorf("continuity %q replay_from %q, want transcript and none", c, from)
+	}
+	if b, ok, err := svc.store.TurnBudget(id2, out["turn"].(string)); err != nil || ok || b != 0 {
+		t.Errorf("a transcript turn recorded history budget %v (found %v, %v), want none", b, ok, err)
+	}
+}
+
+// appendBoth stores e in control's record and in up's built-in runner's,
+// which judges a session's continuation from its own (builtin.go): a past
+// turn a test writes by hand must be in both, as a real one is.
+func appendBoth(t *testing.T, svc *service, e event.Event) {
+	t.Helper()
+	for _, st := range []*store.Store{svc.store, svc.inRunner.store} {
+		if _, _, err := st.Append(e); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -193,40 +317,49 @@ func continuityOf(t *testing.T, svc *service, session, turn string) (continuity,
 	return "", ""
 }
 
-// A turn's session.closed is stored only after Settle returns, so a reader
+// A turn's run.ended is stored only after Settle returns, so a reader
 // that sees the turn closed sees all of its calls.
-func TestSessionClosedWaitsForSettle(t *testing.T) {
+func TestRunEndedWaitsForSettle(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, "http://127.0.0.1:1", false)
 	tok := readToken(t, home)
 	settled := make(chan bool, 1)
-	svc.eng.SetSettle(func(session, turn string) bool {
-		closedYet := len(closedEvents(runEvents(t, svc.store, session))) > 0
-		time.Sleep(50 * time.Millisecond)
+	// The engine and the record it writes run.ended to are the built-in
+	// runner's (builtin.go).
+	run := svc.inRunner
+	run.eng.SetSettle(func(session, turn string) bool {
+		closedYet := len(closedEvents(runEvents(t, run.store, session))) > 0
 		settled <- closedYet
 		return true
 	})
 	startRun(t, svc, tok, "claude", claudeResultA)
 	if closedYet := <-settled; closedYet {
-		t.Error("session.closed was stored before Settle returned")
+		t.Error("run.ended was stored before Settle returned")
 	}
 }
 
-// A session continued by own replay is refused on a service with replay
-// off, never put on the vendor's resume, whose transcript holds only its
-// last turn. A session that never used replay still resumes there.
-func TestReplayedSessionRefusedWithReplayOff(t *testing.T) {
+// A session continued by own replay is never put on the vendor's resume on a
+// service with replay off: its resume_id holds only its last turn. It gets the
+// earlier turns as text instead, and takes the turn (it was refused before
+// 0.6.10, while resumable said so too). A session that never used replay
+// still resumes there.
+func TestReplayedSessionNeverResumesWithReplayOff(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0) // replay off
 	tok := readToken(t, home)
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
-	if _, _, err := svc.store.Append(event.Event{ID: "evt_r", Kind: event.TurnStarted, Time: time.Now(), Session: id,
-		Turn: "t_replayed", Text: "x", ReplayFrom: "t_old", Continuity: "replay"}); err != nil {
-		t.Fatal(err)
+	appendBoth(t, svc, event.Event{ID: "evt_r", Kind: event.TurnStarted, Time: time.Now(), Session: id,
+		Turn: "t_replayed", Text: "x", ReplayFrom: "t_old", Continuity: "replay"})
+	if !snapSession(t, svc, tok, id)["resumable"].(bool) {
+		t.Error("a replayed session is not resumable")
 	}
-	code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
-	if code != http.StatusConflict || !strings.Contains(raw, "continued by own replay") {
-		t.Errorf("%d %s, want 409 naming own replay", code, raw)
+	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
+	if code != http.StatusAccepted {
+		t.Fatalf("a replayed session, replay off: %d %s, want 202", code, raw)
+	}
+	waitClosedN(t, svc, id, 2)
+	if s := ranStarted(t, svc.store, out["turn"].(string)); s.Continuity != engine.ByTranscript || s.Context == "" {
+		t.Errorf("a replayed session, replay off: continuity %q, context %q", s.Continuity, s.Context)
 	}
 	plain, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	if code, _, raw := postMessage(t, svc, tok, plain, map[string]any{"prompt": "next"}); code != http.StatusAccepted {
@@ -275,14 +408,14 @@ func TestReplayedCodexTurn(t *testing.T) {
 	svc := runServiceVendors(t, home, nil, 0, "http://127.0.0.1:1", chatgpt.URL, false)
 	tok := readToken(t, home)
 
-	t.Setenv("AGENTBUS_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
-	t.Setenv("AGENTBUS_FAKE_THREAD", th1)
+	t.Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
+	t.Setenv("ABTEST_FAKE_THREAD", th1)
 	id, _ := startRun(t, svc, tok, "codex", codexEventsA)
 
-	t.Setenv("AGENTBUS_FAKE_CODEX_BODY", freshCodexBody(th2, "next"))
-	t.Setenv("AGENTBUS_FAKE_THREAD", th2)
+	t.Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th2, "next"))
+	t.Setenv("ABTEST_FAKE_THREAD", th2)
 	report := t.TempDir() + "/report"
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_OUT", report)
 	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
 	if code != http.StatusAccepted {
 		t.Fatalf("next: %d %s", code, raw)

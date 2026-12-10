@@ -96,7 +96,7 @@ func TestUpstreamFailureIsLogged(t *testing.T) {
 			if resp.StatusCode != http.StatusBadGateway || strings.TrimSpace(string(body)) != c.reply {
 				t.Errorf("reply: %d %q, want 502 %q", resp.StatusCode, body, c.reply)
 			}
-			waitFor(t, mem, 3)
+			waitFor(t, mem, 2)
 			mu.Lock()
 			defer mu.Unlock()
 			if len(lines) != 1 || !strings.HasPrefix(lines[0], "gateway.upstream_failed vendor=anthropic ") ||

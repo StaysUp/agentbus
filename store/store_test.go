@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 var t0 = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-func open(t *testing.T, path string) *Store {
+func open(t testing.TB, path string) *Store {
 	t.Helper()
 	s, err := Open(path)
 	if err != nil {
@@ -73,6 +74,57 @@ func TestSeqGaplessAndIDKeptAcrossReopen(t *testing.T) {
 	other := newStore(t)
 	if other.ID() == id {
 		t.Fatal("two store files share an id")
+	}
+}
+
+// A store from before 0.6.5 keeps its run events under the old names
+// (session.opened, session.closed). Opening it renames them once, in the kind
+// column the folds read and in the stored JSON the events API serves, to
+// run.started and run.ended.
+func TestOldRunEventsRenamedOnOpen(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	s := open(t, path)
+	o := hold(event.Kind("session.opened"), "s", "h1")
+	o.Turn, o.Harness, o.Folder = "t1", "claude", "/x"
+	mustAppend(t, s, o)
+	c := hold(event.Kind("session.closed"), "s", "h1")
+	c.Turn = "t1"
+	code := 0
+	c.ExitCode = &code
+	mustAppend(t, s, c)
+	s.Close()
+
+	s2 := open(t, path)
+	rs, err := s2.After(0, Filter{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kinds []string
+	for _, r := range rs {
+		var e event.Event
+		if err := json.Unmarshal(r.Data, &e); err != nil {
+			t.Fatal(err)
+		}
+		kinds = append(kinds, string(e.Kind))
+	}
+	// The stored JSON (what the events API serves) now reads the new names.
+	if got := strings.Join(kinds, " "); got != "run.started run.ended" {
+		t.Fatalf("after open, served kinds %q, want %q", got, "run.started run.ended")
+	}
+	// The kind column the folds read is renamed too: the hold's run.started
+	// and run.ended pair, so nothing is left looking open.
+	holds, err := s2.OpenHolds(s2.Last())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(holds) != 0 {
+		t.Fatalf("open holds after rename: %+v, want none", holds)
+	}
+	// Opening again renames nothing: no old-named rows remain.
+	s2.Close()
+	s3 := open(t, path)
+	if h, err := s3.OpenHolds(s3.Last()); err != nil || len(h) != 0 {
+		t.Fatalf("second open holds %+v err %v, want none", h, err)
 	}
 }
 
@@ -305,26 +357,26 @@ func hold(kind event.Kind, session, id string) event.Event {
 func TestOpenCountsHoldsByID(t *testing.T) {
 	s := newStore(t)
 	open := func() bool { snap, _ := s.Snapshot(); return session(t, snap, "s").Open }
-	opened := hold(event.SessionOpened, "s", "h1")
+	opened := hold(event.RunStarted, "s", "h1")
 	opened.Harness, opened.Folder = "claude", "/x"
 	mustAppend(t, s, opened)
 	if !open() {
 		t.Fatal("open hold h1, session closed")
 	}
 	// A next turn's child can start before the store has its previous
-	// child's session.closed: each opened is closed by its own hold.
-	mustAppend(t, s, hold(event.SessionOpened, "s", "h2"))
-	mustAppend(t, s, hold(event.SessionClosed, "s", "h1"))
+	// child's run.ended: each opened is closed by its own hold.
+	mustAppend(t, s, hold(event.RunStarted, "s", "h2"))
+	mustAppend(t, s, hold(event.RunEnded, "s", "h1"))
 	if !open() {
 		t.Fatal("h2 is still open, but the session reads closed: holds must be counted by id")
 	}
-	mustAppend(t, s, hold(event.SessionClosed, "s", "h2"))
+	mustAppend(t, s, hold(event.RunEnded, "s", "h2"))
 	if open() {
 		t.Fatal("every hold closed, session still open")
 	}
 	snap, _ := s.Snapshot()
-	if x := session(t, snap, "s"); x.Harness != "claude" || x.Folder != "/x" {
-		t.Fatalf("agent %q folder %q", x.Harness, x.Folder)
+	if x := session(t, snap, "s"); x.Folder != "/x" {
+		t.Fatalf("folder %q", x.Folder)
 	}
 }
 
@@ -351,9 +403,11 @@ func agentEvent(kind event.Kind, session, agent, folder string) event.Event {
 	return e
 }
 
-// Agent and folder come from the session's latest turn.started or run that
-// names them. A turn with neither (a session pointed at the gateway by hand)
-// changes nothing, and an older store's session.registered still counts.
+// The next turn's agent and folder come from the session's latest turn.started
+// or run that names them, and the row's folder with them. A turn with neither (a
+// session pointed at the gateway by hand) changes nothing, and an older
+// store's session.registered still counts. The row's agent is the session's
+// own (TestSessionRowReadsItsOwnAgent), never a turn's: none is set here.
 func TestAgentAndFolderFromTurns(t *testing.T) {
 	s := newStore(t)
 	read := func(id string) (string, string) {
@@ -367,16 +421,16 @@ func TestAgentAndFolderFromTurns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Harness != x.Harness || c.Folder != x.Folder {
+		if x.Harness != "" || c.Folder != x.Folder {
 			t.Fatalf("%s: the snapshot says %q %q, the next turn would use %q %q", id, x.Harness, x.Folder, c.Harness, c.Folder)
 		}
-		return x.Harness, x.Folder
+		return c.Harness, x.Folder
 	}
 
 	// A run's child started and has not reached a model call yet.
-	mustAppend(t, s, agentEvent(event.SessionOpened, "run", "codex", "/a"))
+	mustAppend(t, s, agentEvent(event.RunStarted, "run", "codex", "/a"))
 	if a, f := read("run"); a != "codex" || f != "/a" {
-		t.Fatalf("from session.opened: %q %q", a, f)
+		t.Fatalf("from run.started: %q %q", a, f)
 	}
 	mustAppend(t, s, agentEvent(event.TurnStarted, "run", "codex", "/a"))
 	mustAppend(t, s, agentEvent(event.TurnStarted, "run", "", ""))
@@ -405,9 +459,9 @@ func TestAgentAndFolderFromTurns(t *testing.T) {
 func TestRestartClosesStaleHolds(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.db")
 	s := open(t, path)
-	mustAppend(t, s, hold(event.SessionOpened, "s", "h1"))
-	mustAppend(t, s, hold(event.SessionOpened, "s", "h2"))
-	mustAppend(t, s, hold(event.SessionClosed, "s", "h2"))
+	mustAppend(t, s, hold(event.RunStarted, "s", "h1"))
+	mustAppend(t, s, hold(event.RunStarted, "s", "h2"))
+	mustAppend(t, s, hold(event.RunEnded, "s", "h2"))
 	s.Close()
 
 	s2 := open(t, path)
@@ -422,7 +476,7 @@ func TestRestartClosesStaleHolds(t *testing.T) {
 	}
 	rs, _ := s2.After(3, Filter{}, 10)
 	var e event.Event
-	if len(rs) != 1 || json.Unmarshal(rs[0].Data, &e) != nil || e.Kind != event.SessionClosed || e.Hold != "h1" {
+	if len(rs) != 1 || json.Unmarshal(rs[0].Data, &e) != nil || e.Kind != event.RunEnded || e.Hold != "h1" {
 		t.Fatalf("stored after restart: %+v", rs)
 	}
 }
@@ -456,11 +510,7 @@ func TestNotifySignalsAfterWrite(t *testing.T) {
 	ch, cancel := s.Notify()
 	defer cancel()
 	mustAppend(t, s, ev(event.ModelRequested, "a"))
-	select {
-	case <-ch:
-	case <-time.After(time.Second):
-		t.Fatal("no signal")
-	}
+	testwait.Recv(t, "the signal of an append", ch)
 }
 
 func TestSecondOpenOnOneFolderFails(t *testing.T) {
@@ -599,6 +649,11 @@ func TestSnapshotCost(t *testing.T) {
 	mustAppend(t, s, costed("named", 1, true))
 	mustAppend(t, s, dropped([]string{"named"}, false))
 	mustAppend(t, s, ev(event.TurnStarted, "nocalls"))
+	// #94: a call no one has a price for. Its cost is unknown, and so is the
+	// session's: never $0.
+	unpriced := responded("unpriced", &event.Usage{InputTokens: 1})
+	unpriced.CostComplete = &f
+	mustAppend(t, s, unpriced)
 
 	snap, err := s.Snapshot()
 	if err != nil {
@@ -606,19 +661,20 @@ func TestSnapshotCost(t *testing.T) {
 	}
 	for _, c := range []struct {
 		id       string
-		usd      float64
+		usd      string
 		complete bool
 	}{
-		{"full", 0.75, true},
-		{"partial", 0.375, false},
-		{"uncosted", 0.25, false},
-		{"nousage", 1, false},
-		{"named", 1, false},
-		{"nocalls", 0, true},
+		{"full", "0.75", true},
+		{"partial", "0.375", false},
+		{"uncosted", "0.25", false},
+		{"nousage", "1", false},
+		{"named", "1", false},
+		{"nocalls", "0", true},
+		{"unpriced", "unknown", false},
 	} {
 		x := session(t, snap, c.id)
-		if x.CostUSD != c.usd || x.CostComplete != c.complete {
-			t.Errorf("%s: cost_usd %v complete %v, want %v %v", c.id, x.CostUSD, x.CostComplete, c.usd, c.complete)
+		if usdOf(x.CostUSD) != c.usd || x.CostComplete != c.complete {
+			t.Errorf("%s: cost_usd %v complete %v, want %v %v", c.id, usdOf(x.CostUSD), x.CostComplete, c.usd, c.complete)
 		}
 	}
 
@@ -639,11 +695,13 @@ func TestSnapshotSumsCacheWriteLifetimes(t *testing.T) {
 	s := newStore(t)
 	mustAppend(t, s, responded("a", &event.Usage{CacheWriteTokens: 30, CacheWrite5mTokens: 10, CacheWrite1hTokens: 20}))
 	mustAppend(t, s, responded("a", &event.Usage{CacheWriteTokens: 5, CacheWrite1hTokens: 5}))
+	// OpenAI's lifetimes are summed too, each kept apart from Anthropic's.
+	mustAppend(t, s, responded("a", &event.Usage{CacheWriteTokens: 7, CacheWrite30mTokens: 3, CacheWrite12hTokens: 4}))
 	snap, err := s.Snapshot()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := event.Usage{CacheWriteTokens: 35, CacheWrite5mTokens: 10, CacheWrite1hTokens: 25}
+	want := event.Usage{CacheWriteTokens: 42, CacheWrite5mTokens: 10, CacheWrite1hTokens: 25, CacheWrite30mTokens: 3, CacheWrite12hTokens: 4}
 	if x := session(t, snap, "a"); x.Usage == nil || !reflect.DeepEqual(*x.Usage, want) {
 		t.Errorf("usage = %+v, want %+v", x.Usage, want)
 	}
@@ -752,5 +810,53 @@ func TestSessionsPaging(t *testing.T) {
 	p2, err := s.Sessions(p1.Seq, *p1.NextBefore, 2)
 	if err != nil || ids(p2.Sessions) != "s1" || p2.NextBefore != nil {
 		t.Fatalf("page two pinned: %q next %v err %v", ids(p2.Sessions), p2.NextBefore, err)
+	}
+}
+
+// CopyTo copies the record whole into a new file the copy opens as a store,
+// numbering on from the copied events.
+func TestCopyTo(t *testing.T) {
+	dir := t.TempDir()
+	s := open(t, filepath.Join(dir, "events.db"))
+	if _, _, err := s.Append(event.Event{ID: "evt_1", Kind: event.TurnStarted, Session: "s1", Turn: "t1", Time: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "runner", "events.db")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CopyTo(p); err != nil {
+		t.Fatal(err)
+	}
+	c := open(t, p)
+	recs, _, err := c.Page(0, Filter{}, 10, 1<<20)
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("copy holds %d events, %v", len(recs), err)
+	}
+	e, _, err := c.Append(event.Event{ID: "evt_2", Kind: event.TurnStarted, Session: "s1", Turn: "t2", Time: time.Now()})
+	if err != nil || e.Seq != 2 {
+		t.Fatalf("the copy numbers on: %d %v", e.Seq, err)
+	}
+}
+
+// A hold ends once: a second run.ended for it, from whoever, is not stored.
+func TestOneRunEndedPerHold(t *testing.T) {
+	s := newStore(t)
+	now, exit := time.Now(), 0
+	for _, e := range []event.Event{
+		{ID: "evt_s", Kind: event.RunStarted, Session: "s1", Turn: "t1", Hold: "hold_1", Time: now},
+		{ID: "evt_e1", Kind: event.RunEnded, Session: "s1", Turn: "t1", Hold: "hold_1", Time: now, ExitCode: &exit},
+	} {
+		if _, stored, err := s.Append(e); err != nil || !stored {
+			t.Fatalf("%s: %v %v", e.ID, stored, err)
+		}
+	}
+	if _, stored, err := s.Append(event.Event{ID: "evt_e2", Kind: event.RunEnded, Session: "s1", Turn: "t1", Hold: "hold_1",
+		Time: now, Unsettled: true}); err != nil || stored {
+		t.Fatalf("a second run.ended of the hold: stored %v, %v", stored, err)
+	}
+	if _, stored, err := s.Append(event.Event{ID: "evt_e3", Kind: event.RunEnded, Session: "s2", Turn: "t1", Hold: "hold_1",
+		Time: now}); err != nil || !stored {
+		t.Fatalf("another session's hold of the same name: stored %v, %v", stored, err)
 	}
 }

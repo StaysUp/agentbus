@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/staysup/agentbus/racetest"
 )
 
 // The overlay round trip in a user and mount namespace, as a runner that is
@@ -42,8 +44,9 @@ func TestOverlayInUserNamespace(t *testing.T) {
 	if major < 5 || (major == 5 && minor < 11) {
 		t.Skip("overlay in a user namespace needs Linux 5.11")
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^TestOverlayRoundTrip$", "-test.v", "-test.count=1")
-	cmd.Env = append(os.Environ(), "AGENTBUS_TEST_USERNS=1")
+	cmd := exec.Command(os.Args[0], "-test.run=^(TestOverlayRoundTrip|TestForkOfAnOverlayIsFrozenAtTheCall|TestOverlayWorktreeHasItsOwnRepo|TestOverlayWorktreeSubmoduleGetsNoRepo|TestOverlayNestedWorktreeLeavesThePersonsRepo|TestOverlayTurnGitBelowTheTopStaysOut|TestForkOfAnOverlayKeepsNestedRules|TestOverlayOldCopyCleanedOnLoad|TestOverlayOfACloneHasItsOwnRepo|TestOverlayForkRebuildsAFrozenTop)$", "-test.v", "-test.count=1")
+	// The child skips the race exit pause (racetest).
+	cmd.Env = racetest.Env(append(os.Environ(), "AGENTBUS_TEST_USERNS=1"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -53,12 +56,14 @@ func TestOverlayInUserNamespace(t *testing.T) {
 	if err != nil && cmd.ProcessState == nil {
 		t.Skipf("no user namespace here: %v", err)
 	}
-	if err == nil && strings.Contains(string(out), "needs root or CAP_SYS_ADMIN") {
-		// Made, but with no capabilities: AppArmor's restriction, as on
-		// Ubuntu 24.04 without a profile for this binary.
-		t.Skip("the user namespace here has no capabilities")
+	if err == nil && strings.Contains(string(out), overlayRefused) {
+		// Made, but the namespace cannot mount an overlay: AppArmor's
+		// restriction, as on Ubuntu 24.04 without a profile for this binary.
+		// The child's own probe said so; its reason is in out.
+		t.Skipf("the user namespace here cannot mount an overlay:\n%s", out)
 	}
-	if err != nil || !strings.Contains(string(out), "--- PASS: TestOverlayRoundTrip") {
-		t.Fatalf("the round trip in a user namespace: %v\n%s", err, out)
+	if err != nil || !strings.Contains(string(out), "--- PASS: TestOverlayRoundTrip") ||
+		!strings.Contains(string(out), "--- PASS: TestForkOfAnOverlayIsFrozenAtTheCall") {
+		t.Fatalf("the round trip and the frozen fork in a user namespace: %v\n%s", err, out)
 	}
 }

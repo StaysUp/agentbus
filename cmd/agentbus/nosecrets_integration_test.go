@@ -3,13 +3,14 @@
 package main
 
 // A runner that holds no secret (agentbus runner, -gateway server by
-// default): its agent gets the turn's token, minted by the server, as its
-// model credential and as its API token; the server's relay swaps the real
-// credential in on the way out. The turn's record reaches the server while
-// it runs. Every credential here is fake.
+// default): an agent on a key gets a stand-in, minted by the server, as its
+// model credential, and the server's relay swaps the key in on the way out;
+// an agent on its tool's own login (a plan turn) uses that login on the
+// runner's machine, and the runner's gateway sends its calls to the vendor.
+// The turn's record reaches the server while it runs. Every credential here
+// is fake.
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -22,13 +23,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
-	"github.com/staysup/agentbus/netjail"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -106,7 +104,7 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	t.Setenv("CODEX_HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
@@ -127,7 +125,7 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	}
 	ns.server, err = start(config{mode: modeServer, listen: "127.0.0.1:0", home: ns.serverHome, upstream: mustURL(ns.anth.URL),
 		chatgpt: mustURL(ns.chat.URL), openrouter: mustURL(ns.or.URL), cloudCode: mustURL(ns.cc.URL), apiKeys: apiKeys, getenv: serverEnv, logf: t.Logf,
-		heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,11 +138,11 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 		t.Fatal(err)
 	}
 	ns.ref, ns.connector = folders.Ref(folder), fr.Machine()
-	// The runner's upstreams name nothing: with no secrets it sends every
-	// call to the server's relay.
+	// The runner's own upstreams are the vendors a turn on its tool's own
+	// login reaches; every other call goes to the server's relay.
 	signInRunner(t, "http://"+ns.server.addr, ns.tok, runnerHome, "far")
-	ns.runner, err = start(config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
-		chatgpt: mustURL("http://127.0.0.1:1"), openrouter: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
+	ns.runner, err = start(config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL(ns.anth.URL),
+		chatgpt: mustURL(ns.chat.URL), cloudCode: mustURL(ns.cc.URL), openrouter: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
 		getenv: func(k string) string { return os.Getenv(k) },
 		server: "http://" + ns.server.addr, runnerName: "far", folders: []string{folder}})
 	if err != nil {
@@ -153,54 +151,20 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	t.Cleanup(ns.runner.stop)
 	dir := t.TempDir()
 	ns.report, ns.release = filepath.Join(dir, "report.json"), filepath.Join(dir, "release")
-	t.Setenv("AGENTBUS_FAKE_OUT", ns.report)
-	t.Setenv("AGENTBUS_FAKE_CALL", "1")
+	t.Setenv("ABTEST_FAKE_OUT", ns.report)
+	t.Setenv("ABTEST_FAKE_CALL", "1")
 	return ns
 }
 
-// Under contain = "on" a runner's agent runs closed off: its model call still reaches the
-// vendor through the runner's gateway and the server's relay, a host not in
-// [network] allow is refused, and the refusal is in the server's record.
-func TestRunnerAgentClosedOff(t *testing.T) {
-	if !netjail.Supported {
-		t.Skip("network control is Linux-only")
+// reportOf is the fake agent's report.
+func reportOf(t *testing.T, report string) fakeReport {
+	t.Helper()
+	var rep fakeReport
+	b, err := os.ReadFile(report)
+	if err != nil || json.Unmarshal(b, &rep) != nil {
+		t.Fatalf("no report: %v", err)
 	}
-	if err := netjail.Check(); err != nil {
-		t.Skipf("this machine cannot close an agent off: %v", err)
-	}
-	ns := startNoSecrets(t)
-	putPolicy(t, ns.server, ns.tok, "[network]\ncontain = \"on\"\n")
-	t.Setenv("AGENTBUS_FAKE_NET", "http://blocked.example/")
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
-		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
-	if code != http.StatusCreated {
-		t.Fatalf("create: %d %v", code, ag)
-	}
-	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": ag["id"], "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
-	jj := waitJob(t, ns.server, ns.tok, j.ID)
-	if jj.State != queue.Finished {
-		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
-	}
-	if env := envOf(t, ns.report); !strings.HasPrefix(env["HTTPS_PROXY"], "http://127.0.0.1:") || env["NO_PROXY"] == "" {
-		t.Fatalf("the agent's proxy: %q %q", env["HTTPS_PROXY"], env["NO_PROXY"])
-	}
-	if got := ns.or.seen(); len(got) != 1 {
-		t.Fatalf("OpenRouter saw %v", got)
-	}
-	turn := jj.Turn
-	waitFor(t, "network.refused in the server's record", func() bool {
-		recs, _ := ns.server.store.After(0, store.Filter{Turn: turn}, 1000)
-		for _, r := range recs {
-			var e struct{ Host, Error string }
-			if r.Kind == "network.refused" && json.Unmarshal(r.Data, &e) == nil {
-				if e.Host != "blocked.example:80" || !strings.Contains(e.Error, "not in Allow hosts") {
-					t.Fatalf("network.refused: %+v", e)
-				}
-				return true
-			}
-		}
-		return false
-	})
+	return rep
 }
 
 func envOf(t *testing.T, report string) map[string]string {
@@ -218,15 +182,42 @@ func envOf(t *testing.T, report string) map[string]string {
 	return env
 }
 
+// settingsEnvOf is envOf overlaid with the env block AgentBus now passes to
+// Claude Code in a --settings argument (the gateway URL and the Connect
+// stand-in travel there, not in a process env var; VERIFY_copy_level.md). The
+// settings value wins, as it does in the real Claude Code.
+func settingsEnvOf(t *testing.T, report string) map[string]string {
+	t.Helper()
+	out := envOf(t, report)
+	var rep fakeReport
+	if b, err := os.ReadFile(report); err == nil {
+		_ = json.Unmarshal(b, &rep)
+	}
+	for i := 0; i+1 < len(rep.Args); i++ {
+		if rep.Args[i] != "--settings" {
+			continue
+		}
+		var s struct {
+			Env map[string]string `json:"env"`
+		}
+		if json.Unmarshal([]byte(rep.Args[i+1]), &s) == nil {
+			for k, v := range s.Env {
+				out[k] = v
+			}
+		}
+	}
+	return out
+}
+
 func TestRunnerHoldsNoKey(t *testing.T) {
 	ns := startNoSecrets(t)
 	// A resume id, so the session can take a next turn.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-2"}`+"\n")
-	t.Setenv("AGENTBUS_FAKE_WAIT", ns.release)
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-2"}`+"\n")
+	t.Setenv("ABTEST_FAKE_WAIT", ns.release)
 	// Spaces and <, > and &, which JSON's own encoding would change on the
 	// way to control's record.
-	t.Setenv("AGENTBUS_FAKE_BODY", `{"model": "claude-x", "messages": [{"role": "user", "content": "fake turn <system-reminder> & more"}]}`)
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	t.Setenv("ABTEST_FAKE_BODY", `{"model": "claude-x", "messages": [{"role": "user", "content": "fake turn <system-reminder> & more"}]}`)
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -257,19 +248,26 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 		t.Fatalf("the job is %s while its turn waits", st.State)
 	}
 	// The running turn's token is a turn token: it never reads the
-	// subscriptions or the settings.
-	for _, path := range []string{"/api/v0/subscriptions", "/api/v0/settings/permissions"} {
-		if code, _ := getAPI(t, ns.server, envOf(t, ns.report)["AGENTBUS_TOKEN"], path); code != http.StatusForbidden {
-			t.Fatalf("a turn token on %s: %d", path, code)
-		}
+	// subscriptions. It may read the policy, its owner's brakes, but never
+	// change it (O2.3, limit 3).
+	agentTok := reportOf(t, ns.report).ToolsToken
+	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusForbidden {
+		t.Fatalf("a turn token on /api/v0/subscriptions: %d", code)
 	}
-	// The vendor got the server's key; the agent never had it.
-	env := envOf(t, ns.report)
+	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings/permissions"); code != http.StatusOK {
+		t.Fatalf("a turn token reading the policy: %d", code)
+	}
+	// The vendor got the server's key; the agent never had it. On this relayed
+	// OpenRouter turn ANTHROPIC_AUTH_TOKEN is pinned in --settings (a stand-in);
+	// AB_TEST_OR_KEY stays in env. settingsEnvOf has both.
+	env := settingsEnvOf(t, ns.report)
 	placeholder := env["ANTHROPIC_AUTH_TOKEN"]
-	turnTok := env["AGENTBUS_TOKEN"]
+	rep := reportOf(t, ns.report)
+	turnTok := rep.ToolsToken
 	if !strings.HasPrefix(placeholder, jobs.StandInPrefix) || env["AB_TEST_OR_KEY"] != placeholder ||
-		!strings.HasPrefix(turnTok, jobs.TokenPrefix) || env["AGENTBUS_URL"] != "http://"+ns.server.addr {
-		t.Fatalf("the agent's credential and API: %q %q %q %q", placeholder, env["AB_TEST_OR_KEY"], env["AGENTBUS_TOKEN"], env["AGENTBUS_URL"])
+		!strings.HasPrefix(turnTok, jobs.TokenPrefix) || rep.ToolsBase != "http://"+ns.server.addr || env["AGENTBUS_TOKEN"] != turnTok || env["AGENTBUS_URL"] != "" {
+		t.Fatalf("the agent's credential and API: stand-in %v, tool server %q, its key is the turn's %v, AGENTBUS_URL %q",
+			strings.HasPrefix(placeholder, jobs.StandInPrefix) && env["AB_TEST_OR_KEY"] == placeholder, rep.ToolsBase, env["AGENTBUS_TOKEN"] == turnTok && turnTok != "", env["AGENTBUS_URL"])
 	}
 	b, _ := os.ReadFile(ns.report)
 	if strings.Contains(string(b), "fake-openrouter-key-for-tests") {
@@ -346,7 +344,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	resp.Body.Close()
 	// A next turn names its agent, and gets that saved agent's key.
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", "")
 	code, out, raw := postRun(t, ns.server, ns.tok, map[string]any{"session": j.Session, "agent": j.Spec.AgentID, "prompt": "again"})
 	if code != 202 {
 		t.Fatalf("next turn: %d %s", code, raw)
@@ -358,70 +356,124 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	// The whole turn is in the server's record, without the runner's path.
 	if list, _ := ns.server.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Folder != "" ||
-		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "finished" {
+		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "completed" {
 		t.Fatalf("the server's record of the turn: %+v", list.Turns)
 	}
 }
 
-// A subscription connected on control is used for a turn on an approved
-// runner, with no setting: every runner is the person's own. With nothing
-// connected the relay refuses, and the vendor sees nothing.
-func TestRunnerUsesConnectedSubscription(t *testing.T) {
+// runnerLogin is the login the server reads for harness on the runner named
+// name, from GET /api/v0/runners: yes, no, unknown, or "" before any report.
+func runnerLogin(t *testing.T, svc *service, tok, name, harness string) string {
+	t.Helper()
+	var list struct {
+		Runners []struct {
+			Name string `json:"name"`
+			CLIs []struct {
+				Name  string `json:"name"`
+				Login string `json:"login"`
+			} `json:"harnesses"`
+		} `json:"runners"`
+	}
+	if code := callAPI(t, svc, tok, "GET", "/api/v0/runners", nil, &list); code != 200 {
+		t.Fatalf("runners: %d", code)
+	}
+	for _, r := range list.Runners {
+		if r.Name != name {
+			continue
+		}
+		for _, c := range r.CLIs {
+			if c.Name == harness {
+				return c.Login
+			}
+		}
+	}
+	return ""
+}
+
+// A plan turn on a runner whose report says its tool is not logged in there
+// ends failed before the agent starts, with a sentence that names the tool,
+// the machine and the tool's own login command. A token file a Connect kept
+// on the server before 0.6.11 is present, and plays no part: it is not read,
+// and it stays. The vendor sees nothing.
+func TestRunnerPlanTurnNotLoggedIn(t *testing.T) {
 	ns := startNoSecrets(t)
-	run := func() queue.Job {
-		j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
-		return waitJob(t, ns.server, ns.tok, j.ID)
+	t.Setenv("ABTEST_FAKE_LOGIN_EXIT", "1")
+	subs := subscriptionStore(ns.serverHome)
+	os.MkdirAll(subs.Dir, 0o700)
+	left := filepath.Join(subs.Dir, "codex.json")
+	stored := []byte(`{"token":"FAKE-stored-codex-token-0123456789","connected_at":"2026-11-20T08:00:00Z","expires_at":"2099-01-01T00:00:00Z"}`)
+	if err := os.WriteFile(left, stored, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	// Nothing connected: refused before the agent starts, in plain words.
-	if j := run(); j.State != queue.Failed || !strings.Contains(string(j.Result), `"refused":"connect your claude subscription in Settings"`) {
-		t.Fatalf("with nothing connected: job %s %s", j.State, j.Result)
+	waitFor(t, "the runner's report says codex is not logged in", func() bool {
+		return runnerLogin(t, ns.server, ns.tok, "far", "codex") == "no"
+	})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	jj := waitJob(t, ns.server, ns.tok, j.ID)
+	const want = "Codex isn't logged in on far. Run `codex login` there, or give this agent a key."
+	if jj.State != queue.Failed || !strings.Contains(string(jj.Result), want) {
+		t.Fatalf("job %s %s", jj.State, jj.Result)
 	}
-	if got := ns.anth.seen(); len(got) != 0 {
-		t.Fatalf("with nothing connected the vendor saw %v", got)
+	waitFor(t, "the refused turn's error", func() bool {
+		code, raw := getAPI(t, ns.server, ns.tok, "/api/v0/turns/"+jj.Turn)
+		return code == 200 && strings.Contains(raw, `"state":"failed"`) && strings.Contains(raw, "isn't logged in on far")
+	})
+	if got := ns.chat.seen(); len(got) != 0 {
+		t.Fatalf("the vendor saw %v", got)
+	}
+	if b, err := os.ReadFile(left); err != nil || string(b) != string(stored) {
+		t.Fatalf("the stored token file changed: %v", err)
 	}
 	var list struct {
 		Subscriptions []struct {
 			Harness   string
 			Connected bool
+			LeftAt    *time.Time `json:"left_at"`
 		}
 	}
-	if code := callAPI(t, ns.server, ns.tok, "GET", "/api/v0/subscriptions", nil, &list); code != 200 ||
-		len(list.Subscriptions) != 3 || list.Subscriptions[0].Harness != "agy" || list.Subscriptions[0].Connected ||
-		list.Subscriptions[1].Harness != "claude" || list.Subscriptions[1].Connected ||
-		list.Subscriptions[2].Harness != "codex" || list.Subscriptions[2].Connected {
-		t.Fatalf("subscriptions: %d %+v", code, list)
+	if code := callAPI(t, ns.server, ns.tok, "GET", "/api/v0/subscriptions", nil, &list); code != 200 {
+		t.Fatalf("subscriptions: %d", code)
 	}
-	// Connected: the vendor gets the person's token, the agent a placeholder.
-	subs := &credentials.Subscriptions{Dir: filepath.Join(ns.serverHome, subscriptionsDir)}
-	if err := subs.Put("claude", "fake-subscription-token-for-tests", time.Hour); err != nil {
-		t.Fatal(err)
+	codexRow := false
+	for _, s := range list.Subscriptions {
+		if s.Connected || (s.Harness == "codex") != (s.LeftAt != nil) {
+			t.Fatalf("subscriptions: %+v", list)
+		}
+		codexRow = codexRow || s.Harness == "codex"
 	}
-	if j := run(); j.State != queue.Finished {
-		t.Fatalf("job %s %s", j.State, j.Result)
-	}
-	if got := ns.anth.seen(); len(got) != 1 || got[0] != "/v1/messages Bearer fake-subscription-token-for-tests" {
-		t.Fatalf("the vendor saw %v", got)
-	}
-	env := envOf(t, ns.report)
-	if !strings.HasPrefix(env["CLAUDE_CODE_OAUTH_TOKEN"], jobs.StandInPrefix) {
-		t.Fatalf("the agent's sign-in: %q", env["CLAUDE_CODE_OAUTH_TOKEN"])
-	}
-	b, _ := os.ReadFile(ns.report)
-	if strings.Contains(string(b), "fake-subscription-token-for-tests") {
-		t.Fatal("the agent's environment holds the token")
-	}
-	if code := callAPI(t, ns.server, ns.tok, "GET", "/api/v0/subscriptions", nil, &list); code != 200 || list.Subscriptions[1].Harness != "claude" || !list.Subscriptions[1].Connected {
-		t.Fatalf("subscriptions: %d %+v", code, list)
+	if !codexRow {
+		t.Fatalf("subscriptions list no codex row for the token left on disk: %+v", list)
 	}
 }
 
-// codex on its ChatGPT sign-in, connected on the server: the runner's codex
-// gets a placeholder as its key and the runner's gateway as its provider; the
-// relay sends chatgpt.com the sign-in's token and account. The sign-in goes
-// to its own vendor only: the same turn's token on the Anthropic path gets
-// nothing. chatgpt.com streams its reply with no Content-Type, and the
-// relay passes it on so: the runner's gateway records the reply's text.
-func TestRunnerUsesConnectedCodexSubscription(t *testing.T) {
+// A plan turn of agy on a runner whose agy usage says Google refuses the
+// account (agy 1.5.25's shape, harness/agy_test.go) ends failed before the
+// agent starts, saying so. The vendor sees nothing.
+func TestRunnerPlanTurnIneligible(t *testing.T) {
+	ns := startNoSecrets(t)
+	t.Setenv("ABTEST_FAKE_USAGE_EXIT", "1")
+	t.Setenv("ABTEST_FAKE_USAGE_STDERR", "Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n\nPlease verify your account in your browser to continue:\nhttps://example.invalid/verify\n")
+	waitFor(t, "the runner's report says agy's account is not eligible", func() bool {
+		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "ineligible"
+	})
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	jj := waitJob(t, ns.server, ns.tok, j.ID)
+	const want = "Antigravity is logged in on far with an account it says is not eligible. Log in there with another account, or give this agent a key."
+	if jj.State != queue.Failed || !strings.Contains(string(jj.Result), want) {
+		t.Fatalf("job %s %s", jj.State, jj.Result)
+	}
+	if got := ns.cc.seen(); len(got) != 0 {
+		t.Fatalf("the vendor saw %v", got)
+	}
+}
+
+// codex on its own login on the runner: no stand-in, no provider of ours,
+// codex's own home (CODEX_HOME as the runner's), and its call goes from the
+// runner's gateway to chatgpt.com with codex's own token. The streamed reply
+// reaches the server's record from the runner. The relay adds nothing to a
+// plan call: the turn's path there is refused.
+func TestRunnerCodexOwnLogin(t *testing.T) {
+	loginFake(t)
 	ns := startNoSecrets(t)
 	sample, err := os.ReadFile(filepath.Join("..", "..", "adapter", "openai", "testdata", "plain_response.sse"))
 	if err != nil {
@@ -430,62 +482,32 @@ func TestRunnerUsesConnectedCodexSubscription(t *testing.T) {
 	ns.chat.mu.Lock()
 	ns.chat.stream = sample
 	ns.chat.mu.Unlock()
-	t.Setenv("AGENTBUS_FAKE_CALL", "")
-	t.Setenv("AGENTBUS_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
-	t.Setenv("AGENTBUS_FAKE_THREAD", "fake-thread-1")
-	t.Setenv("AGENTBUS_FAKE_WAIT", ns.release)
-	run := func() queue.Job {
-		j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
-		return j
-	}
-	// Not connected: refused before codex starts, in control's words, and
-	// the vendor sees nothing.
-	os.WriteFile(ns.release, nil, 0o600)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
-	refused := waitJob(t, ns.server, ns.tok, run().ID)
-	if got := ns.chat.seen(); len(got) != 0 {
-		t.Fatalf("with nothing connected the vendor saw %v", got)
-	}
-	waitFor(t, "the refused turn's error", func() bool {
-		code, raw := getAPI(t, ns.server, ns.tok, "/api/v0/turns/"+refused.Turn)
-		return code == 200 && strings.Contains(raw, `"state":"failed"`) && strings.Contains(raw, `connect your codex subscription in Settings`)
+	t.Setenv("ABTEST_FAKE_CALL", "")
+	t.Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
+	t.Setenv("ABTEST_FAKE_THREAD", "fake-thread-1")
+	waitFor(t, "the runner's report says codex is logged in", func() bool {
+		return runnerLogin(t, ns.server, ns.tok, "far", "codex") == "yes"
 	})
-	t.Setenv("AGENTBUS_FAKE_EXIT", "")
-	os.Remove(ns.release)
-	os.Remove(ns.report)
-	subs := subscriptionStore(ns.serverHome)
-	if err := subs.Keep("codex", credentials.Signin{Token: "fake-chatgpt-access-for-tests", Refresh: "fake-chatgpt-refresh-for-tests",
-		Account: "fake-account-1", Expires: time.Now().Add(time.Hour)}); err != nil {
-		t.Fatal(err)
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "codex", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
+	jj := waitJob(t, ns.server, ns.tok, j.ID)
+	if jj.State != queue.Finished {
+		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
-	j := run()
-	waitFor(t, "the codex call at the vendor", func() bool { return len(ns.chat.seen()) == 1 })
-	if got := ns.chat.seen(); got[0] != "/backend-api/codex/responses Bearer fake-chatgpt-access-for-tests" || ns.chat.accounts[0] != "fake-account-1" {
-		t.Fatalf("the vendor saw %v %v", got, ns.chat.accounts)
+	if got := ns.chat.seen(); len(got) != 1 || got[0] != "/backend-api/codex/responses Bearer "+fakeSubscription {
+		t.Fatalf("the vendor saw %v", got)
 	}
-	// The agent writes its report after its call, before it waits.
-	waitFor(t, "the running turn's report", func() bool { _, err := os.Stat(ns.report); return err == nil })
 	env := envOf(t, ns.report)
-	placeholder := env["AGENTBUS_CODEX_TOKEN"]
-	if !strings.HasPrefix(placeholder, jobs.StandInPrefix) {
-		t.Fatalf("the agent's key: %q", placeholder)
+	if env["AGENTBUS_CODEX_TOKEN"] != "" || env["CODEX_HOME"] != os.Getenv("CODEX_HOME") || env["HOME"] != os.Getenv("HOME") {
+		t.Fatalf("the agent's key %q, CODEX_HOME %q, HOME %q", env["AGENTBUS_CODEX_TOKEN"], env["CODEX_HOME"], env["HOME"])
 	}
-	// codex runs in the session's own home, and no sign-in file is put
-	// there: its key is the placeholder in its environment.
-	if want := filepath.Join(ns.runnerHome, homesDir, j.Session, ".codex"); env["CODEX_HOME"] != want {
-		t.Fatalf("CODEX_HOME %q, want %q", env["CODEX_HOME"], want)
-	}
-	if _, err := os.Stat(filepath.Join(env["CODEX_HOME"], "auth.json")); !os.IsNotExist(err) {
-		t.Fatalf("a sign-in file in the session's codex home: %v", err)
-	}
+	var rep fakeReport
 	b, _ := os.ReadFile(ns.report)
-	if strings.Contains(string(b), "fake-chatgpt") || strings.Contains(string(b), "fake-account-1") {
-		t.Fatal("the agent's environment or arguments hold the sign-in")
+	json.Unmarshal(b, &rep)
+	if a := strings.Join(rep.Args, " "); strings.Contains(a, "model_providers.") || !strings.Contains(a, `-c model_provider="openai"`) {
+		t.Fatalf("an own-login turn's provider: want codex's built-in openai pinned, no provider of ours: %q", rep.Args)
 	}
-	// The streamed reply is in the server's record: its text, its usage,
-	// and the turn's reply.
 	waitFor(t, "the codex reply in the server's record", func() bool {
-		recs, _ := ns.server.store.After(0, store.Filter{Turn: j.Turn}, 1000)
+		recs, _ := ns.server.store.After(0, store.Filter{Turn: jj.Turn}, 1000)
 		for _, r := range recs {
 			var e event.Event
 			if r.Kind == "model.responded" && json.Unmarshal(r.Data, &e) == nil {
@@ -497,170 +519,55 @@ func TestRunnerUsesConnectedCodexSubscription(t *testing.T) {
 		}
 		return false
 	})
-	waitFor(t, "the turn's reply", func() bool {
-		code, raw := getAPI(t, ns.server, ns.tok, "/api/v0/turns/"+j.Turn)
-		return code == 200 && strings.Contains(raw, `"reply":"pong"`)
-	})
-	// The running turn's token on the Anthropic path: refused, nothing sent.
-	req, _ := http.NewRequest("POST", "http://"+ns.server.addr+"/relay/anthropic/v1/messages", strings.NewReader(`{}`))
-	req.Header.Set("Authorization", "Bearer "+placeholder)
+	// A plan call sent to the relay gets nothing: control holds no login.
+	req, _ := http.NewRequest("POST", "http://"+ns.server.addr+"/relay/chatgpt/backend-api/codex/responses", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+fakeSubscription)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden || len(ns.anth.seen()) != 0 {
-		t.Fatalf("a codex turn's token on the Anthropic path: %d, %v", resp.StatusCode, ns.anth.seen())
-	}
-	// The refusal is in the server's record, as a call of the turn: the
-	// relay records every call a running turn's token makes.
-	waitFor(t, "the refused call in the server's record", func() bool {
-		recs, _ := ns.server.store.After(0, store.Filter{Turn: j.Turn}, 1000)
-		for _, r := range recs {
-			var e event.Event
-			if r.Kind == "model.responded" && json.Unmarshal(r.Data, &e) == nil && e.Vendor == "anthropic" {
-				return e.Status == http.StatusForbidden && strings.Contains(e.Error, "control adds its subscription to no call on this path")
-			}
-		}
-		return false
-	})
-	os.WriteFile(ns.release, nil, 0o600)
-	jj := waitJob(t, ns.server, ns.tok, j.ID)
-	if jj.State != queue.Finished {
-		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
-	}
-	var list struct {
-		Subscriptions []struct {
-			Harness           string
-			Connected, Renews bool
-		}
-	}
-	if code := callAPI(t, ns.server, ns.tok, "GET", "/api/v0/subscriptions", nil, &list); code != 200 || len(list.Subscriptions) != 3 ||
-		list.Subscriptions[2].Harness != "codex" || !list.Subscriptions[2].Connected || !list.Subscriptions[2].Renews {
-		t.Fatalf("subscriptions: %d %+v", code, list)
+	if resp.StatusCode/100 != 4 || len(ns.chat.seen()) != 1 {
+		t.Fatalf("a plan call at the relay: %d, %v", resp.StatusCode, ns.chat.seen())
 	}
 }
 
-// agy on its Google sign-in, connected on the server: agy's own home there
-// holds it, and the relay adds its access token to the runner's Code Assist
-// calls. The runner's agy starts signed in on a placeholder file in the
-// session's own home; its call carries the placeholder, and the vendor sees
-// the person's token. Only Code Assist's methods are relayed, and the
-// sign-in goes to its own vendor only.
-func TestRunnerUsesConnectedAgySubscription(t *testing.T) {
+// agy on its own Google login on the runner: agy reads its own login file in
+// the runner's real home, and its Code Assist call goes from the runner's
+// gateway to the vendor with that token. agy has no status command, so its
+// row reads unknown, and the turn starts.
+func TestRunnerAgyOwnLogin(t *testing.T) {
+	loginFake(t)
+	file := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	os.MkdirAll(filepath.Dir(file), 0o700)
+	if err := os.WriteFile(file, []byte(`{"token":{"access_token":"fake-agy-own-access","expiry":"2099-01-01T00:00:00Z"},"auth_method":"consumer"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ns := startNoSecrets(t)
 	ns.cc.mu.Lock()
 	ns.cc.stream = []byte(`data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"pong"}]},"finishReason":"STOP"}],` +
 		`"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4},"modelVersion":"gemini-3.8-flash","responseId":"r1"}}` + "\r\n\r\n")
 	ns.cc.mu.Unlock()
-	t.Setenv("AGENTBUS_FAKE_CALL", "")
-	t.Setenv("AGENTBUS_FAKE_AGY_BODY", `{"model":"gemini-3.8-flash","project":"p","requestId":"q","request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`)
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}`+"\n")
-	t.Setenv("AGENTBUS_FAKE_WAIT", ns.release)
-	run := func() queue.Job {
-		return queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
-	}
-	// Not connected: refused, and the vendor sees nothing.
-	os.WriteFile(ns.release, nil, 0o600)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
-	refused := waitJob(t, ns.server, ns.tok, run().ID)
-	if got := ns.cc.seen(); len(got) != 0 {
-		t.Fatalf("with nothing connected the vendor saw %v", got)
-	}
-	waitFor(t, "the refused turn's error", func() bool {
-		code, raw := getAPI(t, ns.server, ns.tok, "/api/v0/turns/"+refused.Turn)
-		return code == 200 && strings.Contains(raw, `"state":"failed"`) && strings.Contains(raw, `connect your agy subscription in Settings`)
+	t.Setenv("ABTEST_FAKE_CALL", "")
+	t.Setenv("ABTEST_FAKE_AGY_BODY", `{"model":"gemini-3.8-flash","project":"p","requestId":"q","request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`)
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}`+"\n")
+	waitFor(t, "the runner's report of agy", func() bool {
+		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "unknown"
 	})
-	t.Setenv("AGENTBUS_FAKE_EXIT", "")
-	os.Remove(ns.release)
-	os.Remove(ns.report)
-	// Connected, as agy acp --login leaves it: a folder of control's own
-	// that holds agy's file.
-	subs := subscriptionStore(ns.serverHome)
-	os.MkdirAll(subs.Dir, 0o700)
-	login, err := os.MkdirTemp(subs.Dir, ".login-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	file := filepath.Join(login, ".gemini", "antigravity-cli", "antigravity-oauth-token")
-	os.MkdirAll(filepath.Dir(file), 0o700)
-	os.WriteFile(file, []byte(`{"token":{"access_token":"fake-agy-access-for-tests","refresh_token":"fake-agy-refresh-for-tests",`+
-		`"expiry":"`+time.Now().Add(time.Hour).UTC().Format(time.RFC3339)+`"},"auth_method":"consumer"}`), 0o600)
-	if err := subs.Keep("agy", credentials.Signin{Home: login}); err != nil {
-		t.Fatal(err)
-	}
-	j := run()
-	waitFor(t, "the agy call at the vendor", func() bool { return len(ns.cc.seen()) == 1 })
-	if got := ns.cc.seen(); got[0] != "/v1internal:streamGenerateContent Bearer fake-agy-access-for-tests" {
-		t.Fatalf("the vendor saw %v", got)
-	}
-	waitFor(t, "the running turn's report", func() bool { _, err := os.Stat(ns.report); return err == nil })
-	env := envOf(t, ns.report)
-	home := filepath.Join(ns.runnerHome, homesDir, j.Session)
-	if env["HOME"] != home || !strings.HasSuffix(env["CLOUD_CODE_URL"], "/s/"+j.Session+"/t/"+j.Turn) {
-		t.Fatalf("HOME %q, CLOUD_CODE_URL %q", env["HOME"], env["CLOUD_CODE_URL"])
-	}
-	// The session's home holds the placeholder sign-in, readable by its
-	// owner only: the turn's token, no refresh token.
-	fi, err := os.Stat(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("the placeholder file: %v %v", err, fi)
-	}
-	b, _ := os.ReadFile(filepath.Join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"))
-	var ph struct {
-		Token  map[string]string `json:"token"`
-		Method string            `json:"auth_method"`
-	}
-	if json.Unmarshal(b, &ph) != nil || !strings.HasPrefix(ph.Token["access_token"], jobs.StandInPrefix) || ph.Token["refresh_token"] != "" || ph.Method != "consumer" {
-		t.Fatalf("the placeholder file: %s", b)
-	}
-	rb, _ := os.ReadFile(ns.report)
-	if strings.Contains(string(rb), "fake-agy") || strings.Contains(string(b), "fake-agy") {
-		t.Fatal("the agent's environment, arguments or home hold the sign-in")
-	}
-	placeholder := ph.Token["access_token"]
-	for _, tc := range []struct{ path, why string }{
-		{"/relay/cloudcode/v1/projects", "a path outside Code Assist's methods"},
-		{"/relay/anthropic/v1/messages", "the Anthropic path"},
-	} {
-		req, _ := http.NewRequest("POST", "http://"+ns.server.addr+tc.path, strings.NewReader(`{}`))
-		req.Header.Set("Authorization", "Bearer "+placeholder)
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode/100 != 4 || len(ns.cc.seen()) != 1 || len(ns.anth.seen()) != 0 {
-			t.Fatalf("%s: %d, %v %v", tc.why, resp.StatusCode, ns.cc.seen(), ns.anth.seen())
-		}
-	}
-	os.WriteFile(ns.release, nil, 0o600)
+	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "agy", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
 	jj := waitJob(t, ns.server, ns.tok, j.ID)
 	if jj.State != queue.Finished {
 		t.Fatalf("job %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
-	waitFor(t, "the agy reply in the server's record", func() bool {
-		recs, _ := ns.server.store.After(0, store.Filter{Turn: jj.Turn}, 1000)
-		for _, r := range recs {
-			var e event.Event
-			if r.Kind == "model.responded" && json.Unmarshal(r.Data, &e) == nil {
-				if e.Error != "" || e.Text != "pong" {
-					t.Fatalf("the agy reply recorded as %s", r.Data)
-				}
-				return true
-			}
-		}
-		return false
-	})
-	var list struct {
-		Subscriptions []struct {
-			Harness           string
-			Connected, Renews bool
-		}
+	if got := ns.cc.seen(); len(got) != 1 || got[0] != "/v1internal:streamGenerateContent Bearer fake-agy-own-access" {
+		t.Fatalf("the vendor saw %v", got)
 	}
-	if code := callAPI(t, ns.server, ns.tok, "GET", "/api/v0/subscriptions", nil, &list); code != 200 || len(list.Subscriptions) != 3 ||
-		list.Subscriptions[0].Harness != "agy" || !list.Subscriptions[0].Connected || !list.Subscriptions[0].Renews {
-		t.Fatalf("subscriptions: %d %+v", code, list)
+	env := envOf(t, ns.report)
+	if env["HOME"] != os.Getenv("HOME") || !strings.HasSuffix(env["CLOUD_CODE_URL"], "/s/"+jj.Session+"/t/"+jj.Turn) {
+		t.Fatalf("HOME %q, CLOUD_CODE_URL %q", env["HOME"], env["CLOUD_CODE_URL"])
+	}
+	if _, err := os.Stat(filepath.Join(homesOf(ns.runnerHome), jj.Session)); !os.IsNotExist(err) {
+		t.Fatalf("a home of the session's own was made: %v", err)
 	}
 }
 
@@ -669,13 +576,13 @@ func TestRunnerUsesConnectedAgySubscription(t *testing.T) {
 // back to the asking session as its next turn, all in the server's record.
 func TestRunnerAgentAsksAnother(t *testing.T) {
 	ns := startNoSecrets(t)
-	connectFake(t, ns.serverHome, "claude")
-	t.Setenv("AGENTBUS_FAKE_CALL", "")
+	loginFake(t)
+	t.Setenv("ABTEST_FAKE_CALL", "")
 	asked := filepath.Join(t.TempDir(), "asked")
-	t.Setenv("AGENTBUS_FAKE_ASK", `{"agent":"claude","prompt":"answer me"}`)
-	t.Setenv("AGENTBUS_FAKE_ASKED", asked)
+	t.Setenv("ABTEST_FAKE_ASK", `{"agent":"claude","prompt":"answer me"}`)
+	t.Setenv("ABTEST_FAKE_ASKED", asked)
 	// A resume id, so the asking session can take its next turn.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "ask someone"})
 	j = waitJob(t, ns.server, ns.tok, j.ID)
 	b, err := os.ReadFile(asked)
@@ -728,9 +635,9 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 // already: what its start wrote is sent at once.
 func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 	ns := startNoSecrets(t)
-	connectFake(t, ns.serverHome, "claude")
-	t.Setenv("AGENTBUS_FAKE_CALL", "")
-	t.Setenv("AGENTBUS_FAKE_WAIT", ns.release)
+	loginFake(t)
+	t.Setenv("ABTEST_FAKE_CALL", "")
+	t.Setenv("ABTEST_FAKE_WAIT", ns.release)
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
 	waitFor(t, "the waiting turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
@@ -738,27 +645,27 @@ func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 			return false
 		}
 		list, _ := ns.server.store.Turns(store.TurnQuery{Turn: jj.Turn, Limit: 1})
-		return len(list.Turns) == 1 && list.Turns[0].State == "running"
+		return len(list.Turns) == 1 && list.Turns[0].State == "working"
 	})
 	os.WriteFile(ns.release, nil, 0o600)
 	waitJob(t, ns.server, ns.tok, j.ID)
 }
 
-// A runner that holds no secrets runs each session in a home of its own:
-// a session's next turn finds what its first left there, another session
-// finds nothing of it, the runner user's own home gets nothing, and the
-// home goes when the session is closed.
+// A runner that holds no secrets runs each session of an agent on a key in
+// a home of its own: a session's next turn finds what its first left there,
+// another session finds nothing of it, and the runner user's own home gets
+// nothing. (A plan turn runs in the runner user's real home, where its
+// tool's login is: TestRunnerCodexOwnLogin.)
 func TestRunnerHomePerSession(t *testing.T) {
 	realHome := t.TempDir()
 	t.Setenv("HOME", realHome)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(realHome, ".claude"))
 	ns := startNoSecrets(t)
-	connectFake(t, ns.serverHome, "claude")
-	t.Setenv("AGENTBUS_FAKE_HOME", "1")
+	t.Setenv("ABTEST_FAKE_HOME", "1")
 	// A resume id, so a session can take a next turn: the runner continues
 	// by the vendor's resume, which reads the transcript in the home.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -788,13 +695,13 @@ func TestRunnerHomePerSession(t *testing.T) {
 	first["prompt"] = "first of A"
 	a, repA := turn(first)
 	homeA := homeOf(repA)
-	if homeA != filepath.Join(ns.runnerHome, homesDir, a.Session) || len(repA.Seen) != 0 {
+	if homeA != filepath.Join(homesOf(ns.runnerHome), a.Session) || len(repA.Seen) != 0 {
 		t.Fatalf("session A's home %q, seen %q", homeA, repA.Seen)
 	}
 	if env := envOf(t, ns.report); env["CLAUDE_CONFIG_DIR"] != filepath.Join(homeA, ".claude") {
 		t.Fatalf("claude's config folder: %q", env["CLAUDE_CONFIG_DIR"])
 	}
-	_, repA2 := turn(map[string]any{"session": a.Session, "agent": "claude", "prompt": "second of A"})
+	_, repA2 := turn(map[string]any{"session": a.Session, "agent": ag["id"], "prompt": "second of A"})
 	if homeOf(repA2) != homeA || strings.Join(repA2.Seen, ",") != "first of A" {
 		t.Fatalf("A's next turn: home %q, seen %q", homeOf(repA2), repA2.Seen)
 	}
@@ -818,27 +725,5 @@ func TestRunnerHomePerSession(t *testing.T) {
 	}
 	if _, err := os.Stat(homeOf(repB)); err != nil {
 		t.Fatalf("session B's home: %v", err)
-	}
-}
-
-// putPolicy replaces the server's policy, given as TOML, through the API:
-// control reads no settings file once it has started.
-func putPolicy(t *testing.T, svc *service, tok, policy string) {
-	t.Helper()
-	p, err := settings.ParsePolicy([]byte(policy))
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, _ := json.Marshal(p)
-	req, _ := http.NewRequest("PUT", "http://"+svc.addr+"/api/v0/settings/permissions", bytes.NewReader(b))
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("If-Match", "*")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("PUT the policy: %d", resp.StatusCode)
 	}
 }

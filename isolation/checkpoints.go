@@ -18,6 +18,7 @@ package isolation
 // <seq>-<name>.snap.json, is turned into a tree when first read (migrate).
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -78,9 +79,6 @@ func (st treeState) snapshot() *workspace.Snapshot {
 	}
 	return snap
 }
-
-// racy is workspace.Snapshot.Racy for a checkpoint taken at taken.
-func racy(taken, mtime int64) bool { return taken != 0 && mtime >= taken-int64(workspace.Racy) }
 
 // locks keeps one change of a space at a time, in this process.
 var locks sync.Map // state folder -> *sync.Mutex
@@ -244,10 +242,10 @@ func checkpoints(s *Space) ([]Checkpoint, error) {
 type keeper interface {
 	// take records the space's files now as a tree in t, and answers it and
 	// the count of its files: prev is the latest checkpoint, or nil for the
-	// Base. A file whose size, modification time and mode match prev's
-	// keeps prev's hash; any other is passed to save, which saves it and
-	// answers its hash. The Base may leave hashes empty (not hashed), and
-	// saves only what it passes to save.
+	// Base. A file prev's hash is kept for (workspace.Keeps) keeps it; any
+	// other is passed to save, which saves it and answers its hash. The Base
+	// may leave hashes empty (not hashed), and saves only what it passes to
+	// save.
 	take(s *Space, t *trees, prev *treeState, save workspace.Hasher) (treeState, int, error)
 	// learn hashes rel as the Base holds it, f, when that content can still
 	// be read as it was; save it too when it is small. ok is false when it
@@ -261,9 +259,12 @@ type keeper interface {
 // changing); any other file is recorded by size, modification time and mode
 // only. Each link is saved too, under objects, as a link costs nothing to
 // keep: an apply that puts a link back as the Base had it reads it there.
-func baseHasher(start time.Time, objects string) workspace.Hasher {
+func baseHasher(ctx context.Context, start time.Time, objects string) workspace.Hasher {
 	since := start.Add(-workspace.Racy).UnixNano()
 	return func(rel, p string, info fs.FileInfo) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if info.Mode()&fs.ModeSymlink != 0 {
 			if err := os.MkdirAll(objects, 0o700); err != nil {
 				return "", err
@@ -273,7 +274,7 @@ func baseHasher(start time.Time, objects string) workspace.Hasher {
 		if info.ModTime().UnixNano() < since {
 			return "", nil
 		}
-		return workspace.Hash(rel, p, info)
+		return workspace.HashContext(ctx, rel, p, info)
 	}
 }
 
@@ -310,14 +311,26 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 		return Checkpoint{}, err
 	}
 	var saved []string
+	unread := false
 	save := func(_, p string, _ fs.FileInfo) (string, error) {
-		h, err := saveObject(p, s.objectDir())
-		if err == nil {
-			saved = append(saved, h)
+		if err := s.stopCtx().Err(); err != nil {
+			return "", err
 		}
-		return h, err
+		h, err := saveObject(p, s.objectDir())
+		if workspace.Stopped(err) {
+			return "", err
+		}
+		if err != nil {
+			unread = true
+			return "", errNotRead
+		}
+		saved = append(saved, h)
+		return h, nil
 	}
 	cur, files, err := k.take(s, t, prev, save)
+	if err == nil && unread && prev != nil {
+		err = errNotRead
+	}
 	if err != nil {
 		return Checkpoint{}, err
 	}
@@ -325,6 +338,21 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 		changed, err := t.diff(prev.Root, cur.Root, nil)
 		if err != nil {
 			return Checkpoint{}, err
+		}
+		if err := removedOnly(s.Dir, cur, changed); err != nil {
+			return Checkpoint{}, err
+		}
+		// A truncated prev may lack a file it could not read, which no
+		// check above then sees: hold cur to the latest whole checkpoint
+		// too, as an apply may start there.
+		if whole := lastWhole(list); prev.Truncated && whole != nil {
+			since, err := t.diff(whole.Root, cur.Root, nil)
+			if err != nil {
+				return Checkpoint{}, err
+			}
+			if err := removedOnly(s.Dir, cur, since); err != nil {
+				return Checkpoint{}, err
+			}
 		}
 		learned, err := learnBase(s, k, changed)
 		if err != nil {
@@ -371,6 +399,55 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 		return Checkpoint{}, err
 	}
 	return h.Checkpoint, nil
+}
+
+// One rule holds every backend's later checkpoint to what it could read,
+// so a backend cannot get it wrong on its own. A file is recorded as
+// removed only when it is gone from the copy; one that could not be read is
+// never taken as removed, as an apply would carry that out in the person's
+// folder. Two checks hold it, here rather than in each take:
+//
+//   - every file a take passes to save is read here. One that cannot be
+//     read (save's error is errNotRead) fails the checkpoint, whatever the
+//     backend made of the error;
+//   - a take may not visit a file at all, such as one in a folder it could
+//     not list. What the Base could not list is opaque (Space.Opaque):
+//     left out of the Base and every later checkpoint, whatever is put
+//     there, so no apply touches it. Any other folder a later walk cannot
+//     list was seen before, and fails the checkpoint (Space.walk): a file
+//     in it that no checkpoint saw since is a removal from the Base's side,
+//     which removedOnly cannot catch, as it compares with the previous
+//     checkpoint only. removedOnly checks each file the checkpoint would
+//     record as removed against the copy itself.
+//
+// A Base (no prev) removes nothing, so neither applies there. After a
+// truncated checkpoint, removals are checked against the latest whole one
+// as well, since the truncated one may lack a file it could not read.
+
+// removedOnly fails with errNotRead when a file changed records as removed
+// may still be in the copy at dir (stillThere). A truncated tree is never
+// applied, so it is not checked.
+func removedOnly(dir string, cur treeState, changed []fileDiff) error {
+	if cur.Truncated {
+		return nil
+	}
+	for _, d := range changed {
+		if d.inA && !d.inB && stillThere(dir, d.rel) {
+			return errNotRead
+		}
+	}
+	return nil
+}
+
+// lastWhole is the tree of the latest checkpoint in list whose walk was
+// not truncated, or nil.
+func lastWhole(list []header) *treeState {
+	for i := len(list) - 1; i >= 0; i-- {
+		if tr := list[i].Tree; tr != nil && !tr.Truncated {
+			return tr
+		}
+	}
+	return nil
 }
 
 // learnBase hashes the Base content of each file in changed that the
@@ -629,8 +706,7 @@ func diff(s *Space, from, to string) (workspace.Changes, error) {
 
 // readEnd reads the file rel as a checkpoint holds it, f, at most max
 // bytes: its saved copy, or the file in the space's folder while it still
-// has f's hash. A folder used as it is (none) saves nothing, so there it is
-// always read from the folder.
+// has f's hash.
 func readEnd(objects, dir *os.Root, rel string, f workspace.File, max int) ([]byte, bool) {
 	if f.Mode&fs.ModeSymlink != 0 || f.Hash == "" {
 		return nil, false
@@ -663,17 +739,33 @@ func readRegular(rt *os.Root, name string, max int) ([]byte, bool) {
 	return b, true
 }
 
-// removeState removes s's record.
-func removeState(s *Space) error { return removeAll(s.state()) }
+// removeState removes s's record, its own cache folder and its temp folders.
+func removeState(s *Space) error {
+	if err := removeAll(s.state()); err != nil {
+		return err
+	}
+	if err := removeAll(CacheDir(s)); err != nil {
+		return err
+	}
+	return removeAll(TempDir(s))
+}
 
 // removeAll is os.RemoveAll that also removes what a read-only folder holds,
-// as a copied module cache has.
+// as a copied module cache has, and a file or folder locked on macOS (Finder's
+// Locked, which a clone keeps): p is always the runner's own, a copy or a
+// space's record, never the person's folder.
 func removeAll(p string) error {
 	if err := os.RemoveAll(p); err == nil {
 		return nil
 	}
 	_ = filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
-		if err == nil && d.IsDir() {
+		if err != nil {
+			return nil
+		}
+		// A link is unlocked itself (a clone keeps Finder's Locked on a link
+		// too), never chmodded: chmod follows it.
+		unlock(q)
+		if d.IsDir() {
 			_ = os.Chmod(q, 0o700)
 		}
 		return nil

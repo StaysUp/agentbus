@@ -2,13 +2,88 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
+
+func TestNotPackedLine(t *testing.T) {
+	got := notPackedLine("127.0.0.1:8787")
+	for _, want := range []string{
+		"The cockpit is not packed in this build",
+		"serve the API only",
+		"http://127.0.0.1:8787/docs",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	// It ends with the one command that adds the cockpit (#147), the same
+	// line the README gives for the install script.
+	if !strings.HasSuffix(got, ": "+installCommand) {
+		t.Errorf("want it to end with the install command, got %q", got)
+	}
+	readme, err := os.ReadFile(filepath.Join(root(t), "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), "\n"+installCommand+"\n") {
+		t.Errorf("the README does not give the install command %q", installCommand)
+	}
+	if strings.Contains(got, "\n") {
+		t.Errorf("want one line, got %q", got)
+	}
+}
+
+func TestListenErrorInUse(t *testing.T) {
+	got := listenError("127.0.0.1:8787", syscall.EADDRINUSE).Error()
+	for _, want := range []string{"-listen 127.0.0.1:8787", "is in use", "pick another port"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %q", want, got)
+		}
+	}
+	if strings.Contains(got, "bind:") || strings.Contains(got, "address already") {
+		t.Errorf("leaked Go's message: %q", got)
+	}
+}
+
+func TestListenErrorOther(t *testing.T) {
+	got := listenError("127.0.0.1:8787", errors.New("permission denied")).Error()
+	if !strings.Contains(got, "could not be bound") {
+		t.Errorf("got %q", got)
+	}
+	if strings.Contains(got, "permission denied") {
+		t.Errorf("leaked Go's message: %q", got)
+	}
+}
+
+func TestStartRefusesAPortInUse(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	home := t.TempDir()
+	up, _ := url.Parse("http://127.0.0.1:1")
+	_, err = start(config{listen: ln.Addr().String(), home: home, upstream: up, chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
+	if err == nil {
+		t.Fatal("started on a port already in use")
+	}
+	got := err.Error()
+	if !strings.Contains(got, "is in use") {
+		t.Fatalf("%q", got)
+	}
+	if strings.Contains(got, "bind:") || strings.Contains(got, "address already") {
+		t.Fatalf("leaked Go's message: %q", got)
+	}
+}
 
 func TestCheckListen(t *testing.T) {
 	type want struct{ ok, loopback bool }
@@ -77,13 +152,15 @@ func TestRouteOpenRouter(t *testing.T) {
 	}
 	keyed := map[string]http.Handler{apiKeyPrefix("claude"): gw("key-claude"), apiKeyPrefix("codex"): gw("key-codex"), apiKeyPrefix("agy"): gw("key-agy")}
 	h := route(nil, vendors{anthropic: gw("anthropic"), openai: gw("openai"), openrouterAnth: gw("or-anthropic"), openrouterResps: gw("or-responses"),
-		gemini: gw("gemini"), keyed: keyed}, false)
+		openrouterChat: gw("or-chat"), gemini: gw("gemini"), keyed: keyed}, false)
 	for path, want := range map[string]string{
 		"/s/abc/t/t_1/v1/messages":                         "anthropic",
 		"/s/abc/t/t_1/backend-api/codex/responses":         "openai",
 		"/s/abc/t/t_1/openrouter/v1/messages":              "or-anthropic",
 		"/s/abc/t/t_1/openrouter/v1/messages/count_tokens": "or-anthropic",
 		"/s/abc/t/t_1/openrouter/v1/responses":             "or-responses",
+		"/s/abc/t/t_1/openrouter/v1/chat/completions":      "or-chat",
+		"/s/abc/t/t_1/openrouter/v1/chat/completionsx":     "or-anthropic",
 		"/s/abc/t/t_1/openrouter/v1/models":                "or-anthropic",
 		"/s/abc/t/t_1/v1internal:streamGenerateContent":    "gemini",
 		"/v1internal:loadCodeAssist":                       "gemini",

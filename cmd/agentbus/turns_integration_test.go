@@ -8,9 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -60,11 +58,11 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_CALL", "2")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultA)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
-	b, _ := json.Marshal(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "first words"})
-	code, out, raw := postAPI(t, svc, tok, turnsPath, b)
+	waitFirstReport(t, svc)
+	t.Setenv("ABTEST_FAKE_CALL", "2")
+	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultA)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "first words"})
 	if code != http.StatusAccepted {
 		t.Fatalf("start %d %s", code, raw)
 	}
@@ -80,6 +78,9 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		t.Errorf("the reply %s has no turn id", raw)
 	}
 	for _, e := range evs {
+		if e.Kind == "session.created" || e.Kind == "session.agent" {
+			continue // a session-level event, not a turn's: it carries no turn id
+		}
 		if e.Turn == "" || e.Turn != turn {
 			t.Errorf("%s carries turn %q, want the reply's %q", e.Kind, e.Turn, turn)
 		}
@@ -94,8 +95,8 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	}
 
 	// The session's next turn gets a new id of its own.
-	t.Setenv("AGENTBUS_FAKE_CALL", "1")
-	b, _ = json.Marshal(map[string]any{"session": session, "agent": "claude", "prompt": "second words"})
+	t.Setenv("ABTEST_FAKE_CALL", "1")
+	b, _ := json.Marshal(map[string]any{"session": session, "agent": "claude", "prompt": "second words"})
 	code, out, raw = postAPI(t, svc, tok, turnsPath, b)
 	if code != http.StatusAccepted || out["session"] != session {
 		t.Fatalf("next %d %s", code, raw)
@@ -115,6 +116,9 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	})
 	seen := map[string]int{}
 	for _, e := range evs {
+		if e.Turn == "" {
+			continue // the session.created of the session, not a turn's event
+		}
 		seen[e.Turn]++
 	}
 	if len(seen) != 2 || seen[turn] == 0 || seen[second] == 0 {
@@ -124,8 +128,9 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		t.Errorf("%d turn.started over two runs, want 2", n)
 	}
 
-	// Traffic by hand, with no turn's token, is refused in agentbus up and
-	// recorded nowhere, so it never shows among the turns below.
+	// Traffic by hand, with no turn's token, is refused in agentbus up (its
+	// control serves no model path) and recorded nowhere, so it never shows
+	// among the turns below.
 	resp, err := http.Post("http://"+svc.addr+"/s/byhand/v1/messages", "application/json",
 		strings.NewReader(`{"model":"claude-x","messages":[{"role":"user","content":"by hand"}]}`))
 	if err != nil {
@@ -133,7 +138,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	}
 	io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusUnauthorized || len(turnEvents(t, svc.store, "byhand")) != 0 {
+	if resp.StatusCode != http.StatusNotFound || len(turnEvents(t, svc.store, "byhand")) != 0 {
 		t.Fatalf("a hand-pointed call: %d, %d events", resp.StatusCode, len(turnEvents(t, svc.store, "byhand")))
 	}
 
@@ -144,17 +149,11 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	// is not among the session's events above, but it moves the store seq. Wait
 	// for both turns' turn.ended, or the seq read below races the one that is
 	// still being appended.
-	for deadline := time.Now().Add(jobs.TurnEndedGrace + 10*time.Second); ; {
+	waitFor(t, "both turns' turn.ended in the record", func() bool {
 		a, _ := svc.store.TurnEnded(turn)
 		b, _ := svc.store.TurnEnded(second)
-		if a && b {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("timed out waiting for both turns' turn.ended in the record")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return a && b
+	})
 
 	// GET /turns: newest first, with state and cost, filtered by session.
 	var list store.TurnList
@@ -164,7 +163,7 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 	}
 	if a, b := list.Turns[0], list.Turns[1]; a.ID != second || b.ID != turn || a.Session != session ||
 		a.Harness != "claude" ||
-		a.State != store.TurnFinished || b.State != store.TurnFinished || a.Ended == nil {
+		a.State != store.TurnCompleted || b.State != store.TurnCompleted || a.Ended == nil {
 		t.Fatalf("turns %+v", list.Turns)
 	}
 	// The list carries no prompt; the single turn serves the whole text.
@@ -175,9 +174,9 @@ func TestRunTurnIDOnEveryEvent(t *testing.T) {
 		t.Fatalf("first turn text %q: %v", p, err)
 	}
 	// The replies came from an upstream that cannot be reached: no usage, so
-	// the cost is a lower bound.
-	if b := list.Turns[1]; b.CostUSD != 0 || b.CostComplete || b.Usage != nil {
-		t.Errorf("first turn's cost %v complete %v usage %v, want 0, incomplete, null", b.CostUSD, b.CostComplete, b.Usage)
+	// no one knows the cost. It is unknown (null), never $0 (#94).
+	if b := list.Turns[1]; b.CostUSD != nil || b.CostComplete || b.Usage != nil {
+		t.Errorf("first turn's cost known %v complete %v usage %v, want unknown, incomplete, null", b.CostUSD != nil, b.CostComplete, b.Usage)
 	}
 	getJSON(t, svc, tok, turnsPath, &list)
 	if len(list.Turns) != 2 || list.Turns[0].Session != session {

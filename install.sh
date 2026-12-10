@@ -6,10 +6,13 @@
 # Settings, all optional:
 #   AGENTBUS_VERSION      a version such as 0.1.0; the latest release when unset
 #   AGENTBUS_INSTALL_DIR  where to put the binary; ~/.local/bin when unset
+#   AGENTBUS_RELEASE_URL  the folder holding the tarball and checksums.txt, such
+#                         as file:///tmp/dist for a local build; needs
+#                         AGENTBUS_VERSION. The GitHub release when unset.
 #
 # On Linux systems that restrict unprivileged user namespaces (Ubuntu 24.04
-# and later), agentbus needs an AppArmor profile for the session wall,
-# [network] contain and overlay copies without root. A profile is given only
+# and later), agentbus needs an AppArmor profile for a Copy session's command
+# wall, its network allow-list and overlay copies without root. A profile is given only
 # to a binary that only root can change, so it is never written for one in
 # ~/.local/bin. Installing as root on such a system puts the binary in
 # /usr/local/bin (unless AGENTBUS_INSTALL_DIR says otherwise), offers the
@@ -24,6 +27,17 @@
 #
 # To take it away: sudo apparmor_parser -R /etc/apparmor.d/agentbus && sudo rm /etc/apparmor.d/agentbus
 #
+# AgentBus brings its own tools: the wall around a turn's processes (srt and
+# the Node.js it runs on, and on Linux bwrap, socat and ripgrep) and the git
+# its copies keep their checkpoints with. They come in the release tarball,
+# pinned, and go beside the binary as
+# <install dir>/../libexec/agentbus-tools/<bundle>, where agentbus looks for
+# them. Nothing needs to be installed on the machine. A release without them
+# (an older AGENTBUS_VERSION) needs bwrap, socat and ripgrep on Linux: as root
+# install.sh installs them; otherwise it prints the command. A missing piece
+# never stops the install: the runner probes the wall and reports what is
+# missing. AGENTBUS_WALL=no skips that Linux step.
+#
 set -eu
 
 repo="staysup/agentbus"
@@ -31,6 +45,31 @@ dir="${AGENTBUS_INSTALL_DIR:-$HOME/.local/bin}"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'agentbus install: %s\n' "$*" >&2; exit 1; }
+
+# path_hint prints the line to add for this user's shell. It only prints:
+# install.sh never edits a profile file.
+path_hint() {
+  case "$(basename "${SHELL:-}")" in
+    zsh)
+      say "  echo 'export PATH=\"$1:\$PATH\"' >> ~/.zshrc"
+      say "  Then open a new terminal, or run: source ~/.zshrc"
+      ;;
+    bash)
+      # Keep the tilde literal in the printed line. An expanded absolute path
+      # is correct but harder to recognise and copy on another machine.
+      profile='~/.bashrc'
+      if [ "$(uname -s)" = Darwin ]; then profile='~/.bash_profile'; fi
+      say "  echo 'export PATH=\"$1:\$PATH\"' >> $profile"
+      say "  Then open a new terminal, or run: source $profile"
+      ;;
+    fish)
+      say "  fish_add_path $1"
+      ;;
+    *)
+      say "  Add $1 to your shell's PATH."
+      ;;
+  esac
+}
 
 # needs_apparmor: this system lets a program make an unprivileged user
 # namespace only under an AppArmor profile that allows it.
@@ -85,13 +124,96 @@ $home/.local/bin/agentbus"
   done
 }
 
+# linux_wall_tools installs bwrap, socat and ripgrep as root with the
+# system's package manager, or prints the command.
+linux_wall_tools() {
+  missing=
+  for t in bwrap socat rg; do command -v "$t" >/dev/null 2>&1 || missing="$missing $t"; done
+  [ -n "$missing" ] || return 0
+  if command -v apt-get >/dev/null 2>&1; then cmd="apt-get install -y bubblewrap socat ripgrep"
+  elif command -v dnf >/dev/null 2>&1; then cmd="dnf install -y bubblewrap socat ripgrep"
+  elif command -v pacman >/dev/null 2>&1; then cmd="pacman -S --noconfirm bubblewrap socat ripgrep"
+  else
+    say "The wall needs bwrap, socat and ripgrep, missing here:$missing. Install them with your package manager."
+    return 0
+  fi
+  if [ "$(id -u)" = 0 ]; then
+    say "Installing bwrap, socat and ripgrep for the wall"
+    $cmd >/dev/null || say "Could not install them; run: $cmd"
+  else
+    say "The wall needs bwrap, socat and ripgrep, missing here:$missing. Install them once:"
+    say "  sudo $cmd"
+  fi
+}
+
+# install_tools puts AgentBus's tools bundle (pinned) from the unpacked
+# release in $tmp beside the binary's folder $1, as
+# $1/../libexec/agentbus-tools/<bundle>, where agentbus looks for it. Each
+# bundle has a folder of its own, by its number, and no other bundle's folder
+# is touched: an agentbus still running keeps its own tools under its turns.
+# A bundle already there and the same is left as it is; one that differs is
+# copied in under another name and then renamed, so a stopped install leaves
+# the old bundle whole. It sets tools_installed, says what failed and
+# returns, never fails.
+tools_installed=
+install_tools() {
+  if [ ! -d "$tmp/libexec/agentbus-tools" ]; then
+    say "agentbus $version carries no tools bundle; its wall looks for its tools on PATH."
+    return 0
+  fi
+  # Absolute and links resolved, as agentbus finds its own folder.
+  bindir=$(cd "$1" && pwd -P) || { say "Cannot read $1; the wall's tools are not installed."; return 0; }
+  libexec="$(dirname "$bindir")/libexec"
+  if ! mkdir -p "$libexec" 2>/dev/null || [ ! -w "$libexec" ]; then
+    say "Cannot write to $libexec; the wall's tools are not installed."
+    return 0
+  fi
+  tools="$libexec/agentbus-tools"
+  if ! mkdir -p "$tools" 2>/dev/null || [ ! -w "$tools" ]; then
+    say "Cannot write to $tools; the wall's tools are not installed."
+    return 0
+  fi
+  for b in "$tmp/libexec/agentbus-tools"/*; do
+    [ -d "$b" ] || continue
+    n=$(basename "$b")
+    dest="$tools/$n"
+    if [ -d "$dest" ] && diff -r "$b" "$dest" >/dev/null 2>&1; then
+      tools_installed=yes
+      continue
+    fi
+    rm -rf "$tools/.$n.new" "$tools/.$n.old"
+    if ! cp -R "$b" "$tools/.$n.new"; then
+      rm -rf "$tools/.$n.new"
+      say "Could not copy AgentBus's tools into $tools; they are not installed."
+      return 0
+    fi
+    if [ -e "$dest" ]; then
+      mv "$dest" "$tools/.$n.old"
+    fi
+    mv "$tools/.$n.new" "$dest"
+    rm -rf "$tools/.$n.old"
+    tools_installed=yes
+  done
+  [ -n "${tools_installed:-}" ] && say "Installed AgentBus's tools in $tools"
+  return 0
+}
+
+# glibc says this Linux has the C library the tools are built for: glibc's
+# dynamic loader is there. A musl system (Alpine) has none.
+glibc() {
+  case $arch in
+    amd64) [ -e /lib64/ld-linux-x86-64.so.2 ] ;;
+    arm64) [ -e /lib/ld-linux-aarch64.so.1 ] ;;
+  esac
+}
+
 # apparmor_profile prints the profile for the binary at $1: the profile in
 # packaging/apparmor/agentbus, with its path.
 apparmor_profile() {
   cat <<PROFILE
 # AppArmor profile for agentbus, written by its install.sh: lets it make
-# user namespaces, for the session wall, [network] contain and overlay
-# copies without root. Its path must be one only root can change.
+# user namespaces, for a Copy session's command wall, its network allow-list
+# and overlay copies without root. Its path must be one only root can change.
 
 abi <abi/4.0>,
 include <tunables/global>
@@ -158,6 +280,7 @@ case "$(uname -m)" in
   *) fail "unsupported machine $(uname -m); amd64 and arm64 only" ;;
 esac
 
+[ -z "${AGENTBUS_RELEASE_URL:-}" ] || [ -n "${AGENTBUS_VERSION:-}" ] || fail "AGENTBUS_RELEASE_URL needs AGENTBUS_VERSION"
 if [ -n "${AGENTBUS_VERSION:-}" ]; then
   version="${AGENTBUS_VERSION#v}"
 else
@@ -172,7 +295,7 @@ else
 fi
 
 archive="agentbus_${version}_${os}_${arch}.tar.gz"
-base="https://github.com/$repo/releases/download/v$version"
+base="${AGENTBUS_RELEASE_URL:-https://github.com/$repo/releases/download/v$version}"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -192,13 +315,16 @@ else
 fi
 [ "$got" = "$want" ] || fail "checksum mismatch for $archive; nothing installed"
 
-tar -xzf "$tmp/$archive" -C "$tmp" agentbus || fail "could not unpack $archive"
+tar -xzf "$tmp/$archive" -C "$tmp" || fail "could not unpack $archive"
+[ -f "$tmp/agentbus" ] || fail "$archive holds no agentbus"
 
 if ! mkdir -p "$dir" 2>/dev/null || [ ! -w "$dir" ]; then
   fail "cannot write to $dir. Run again with AGENTBUS_INSTALL_DIR set to a folder you own, or with sudo for /usr/local/bin:
   curl -fsSL https://raw.githubusercontent.com/$repo/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh"
 fi
 
+# The tools first: a new binary checks its bundle, an old one never looks.
+install_tools "$dir"
 # Copy then rename, so a running agentbus is never half overwritten.
 cp "$tmp/agentbus" "$dir/.agentbus.new"
 chmod 755 "$dir/.agentbus.new"
@@ -209,7 +335,7 @@ profiled=
 if [ "$os" = linux ] && needs_apparmor; then
   say ""
   say "This system's AppArmor allows user namespaces only to a program with a profile. Without one,"
-  say "agentbus cannot build the session wall or [network] contain, and a copy is a plain copy."
+  say "agentbus cannot build a Copy session's command wall or its network allow-list, and a copy is a plain copy."
   # The path checked, printed and given the profile is one: the binary's
   # own, links resolved, so a command printed here is the one that passed.
   bin=$(readlink -f "$dir/agentbus" 2>/dev/null) || bin=
@@ -232,13 +358,28 @@ if [ "$os" = linux ] && needs_apparmor; then
   fi
   [ -z "$profiled" ] || other_binaries "$profiled"
 fi
+if [ "$os" = linux ] && ! glibc; then
+  say ""
+  say "This system's C library is not supported: AgentBus's tools need glibc (musl, as on Alpine, is not supported)."
+  say "agentbus runs, but Copy turns are refused here."
+elif [ "${AGENTBUS_WALL:-yes}" != no ] && [ -z "${tools_installed:-}" ]; then
+  [ "$os" != linux ] || { say ""; linux_wall_tools; }
+fi
 case ":$PATH:" in
   *":$dir:"*) ;;
-  *) say "Note: $dir is not on your PATH. Add it, or run $dir/agentbus directly." ;;
+  *)
+    say "Note: $dir is not on your PATH. Add the line below, or run $dir/agentbus directly."
+    path_hint "$dir"
+    ;;
 esac
 say ""
 if [ -n "$profiled" ]; then
-  say "Next: $profiled up"
+  say "Next: $profiled up -open"
 else
-  say "Next: agentbus up"
+  # The binary just installed, by its full path, quoted for the shell: a bare
+  # agentbus may be another one earlier on PATH, or none at all.
+  next_dir=$(CDPATH= cd -P "$dir" && pwd -P)
+  quoted_bin=$(printf '%s' "$next_dir/agentbus" | sed "s/'/'\\\\''/g")
+  say "Next: '$quoted_bin' up -open"
 fi
+say "It opens the cockpit in your browser, signed in."

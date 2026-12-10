@@ -1,16 +1,17 @@
 package jobs
 
 // Turn tokens for runners' turns, minted by control. A runner gets one with
-// each turn or review it starts (AttemptStarted.Token), and its agent uses it
-// as AGENTBUS_TOKEN, to call control's API (read its request tree, ask other
+// each turn or review it starts (AttemptStarted.Token), and its agent's tool
+// server client sends it from the CLI's environment (harness.ToolsKeyEnv), to
+// call control's API through tools (read its request tree, ask other
 // agents). The runner never names what the token is for: it names the
 // attempt control assigned, and control reads the job's session, request
 // tree and access from its own queue.
 //
-// A token is the runner, the attempt and its number, signed with a key
-// derived from the main token, so control keeps none of them: it works while
-// that attempt is current (taken, not ended, its lease not run out), and stops
-// with it, across a restart of control too.
+// A token is the runner, the attempt and its number, signed with control's
+// turn key (TurnKeys), so control keeps none of them: it works while
+// that attempt is current (taken, not ended, its lease not run out) and the
+// turn's child runs, across a restart of control too.
 //
 // The agent's model calls carry a stand-in instead (AttemptStarted.StandIn),
 // never the turn token: the stand-in is what sits in the agent's sign-in, its
@@ -22,10 +23,11 @@ package jobs
 // for the real credential on the turn's own model calls (relay.go). It is
 // refused on control's API, and the turn token is refused on the relay.
 //
-// A stand-in is the same runner, attempt and number, sealed with another key
-// derived from the main token, behind a random nonce: it reads as random
+// A stand-in is the same runner, attempt and number, sealed with control's
+// other key (TurnKeys.StandIn), behind a random nonce: it reads as random
 // bytes, names nothing to whoever gets it, and lives exactly as long as the
-// turn token: while the attempt is current, across a restart of control.
+// turn token: while the attempt is current and the turn's child runs, across a
+// restart of control.
 
 import (
 	"crypto/aes"
@@ -37,12 +39,14 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
 
-// TokenPrefix marks a turn token control minted.
-const TokenPrefix = "abr_"
+// TokenPrefix marks a turn token control minted. It is the gateway's, which
+// never sends a token with it to a vendor (gateway/own.go).
+const TokenPrefix = gateway.TokenPrefix
 
 func (s *Server) sign(msg string) string {
 	m := hmac.New(sha256.New, s.tokenKey[:])
@@ -53,7 +57,9 @@ func (s *Server) sign(msg string) string {
 // mint is the token of attempt number of attemptID, taken by runnerID.
 func (s *Server) mint(runnerID, attemptID string, number int) string {
 	msg := runnerID + "." + attemptID + "." + strconv.Itoa(number)
-	return TokenPrefix + msg + "." + s.sign(msg)
+	tok := TokenPrefix + msg + "." + s.sign(msg)
+	knownToken(tok)
+	return tok
 }
 
 // turnJob is the job of a token's attempt while it is current, and what the
@@ -67,7 +73,11 @@ func (s *Server) turnJob(tok string) (queue.Job, run.Grant, bool) {
 	if i < 0 || !hmac.Equal([]byte(rest[i+1:]), []byte(s.sign(rest[:i]))) {
 		return queue.Job{}, run.Grant{}, false
 	}
-	return s.attemptJob(rest[:i])
+	j, g, ok := s.attemptJob(rest[:i])
+	if ok {
+		knownToken(tok)
+	}
+	return j, g, ok
 }
 
 // attemptJob is the job of the attempt msg names (runner.attempt.number)
@@ -81,7 +91,7 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	if err != nil {
 		return queue.Job{}, run.Grant{}, false
 	}
-	j, err := s.cfg.Queue.Current(parts[0], parts[1], number)
+	j, a, err := s.cfg.Queue.CurrentAttempt(parts[0], parts[1], number)
 	if err != nil {
 		return queue.Job{}, run.Grant{}, false
 	}
@@ -89,20 +99,64 @@ func (s *Server) attemptJob(msg string) (queue.Job, run.Grant, bool) {
 	if session == "" {
 		return queue.Job{}, run.Grant{}, false
 	}
-	g := run.Grant{Session: session, Turn: j.Turn, Root: session, Harness: j.Spec.Harness}
-	if c := j.Links.Chain; c != nil {
-		g.Root, g.Depth = c.Root, c.Depth
+	// The attempt stays current from the child's exit until the runner reports
+	// it finished, which it does only after uploading the turn's changes (a
+	// large changeset takes seconds). The token and the stand-in must not
+	// outlive the child: the engine stores the turn's run.ended once the child
+	// has exited and its output is in, before the runner finishes the attempt,
+	// so from then on a process the child left behind holds neither. A record
+	// read error keeps the turn working, so a transient error never ends a
+	// live one.
+	if s.cfg.Record != nil {
+		if closed, err := s.cfg.Record.TurnClosed(session, j.Turn); err == nil && closed {
+			return queue.Job{}, run.Grant{}, false
+		}
 	}
-	return j, g, true
+	// Everything the grant says of the turn is read from its job and attempt,
+	// the one copy, by the one function that builds a turn's grant: its owner,
+	// its mode, its place in the request tree (the tree the job recorded when
+	// it was made, the same fact the caps count by), and the rules it took
+	// when it started.
+	return j, TurnGrant(j, a), true
 }
 
-// StandInPrefix marks a turn's stand-in credential.
-const StandInPrefix = "abs_"
+// StandInPrefix marks a turn's stand-in credential. It is the gateway's,
+// which never sends a token with it to a vendor (gateway/own.go).
+const StandInPrefix = gateway.StandInPrefix
 
-// standInSealer seals stand-ins with a key derived from the main token, never
-// the key that signs turn tokens.
-func standInSealer(mainToken string) cipher.AEAD {
-	key := sha256.Sum256([]byte("agentbus runner stand-ins\x00" + mainToken))
+// TurnKeys are control's two secrets for turns: Turn signs turn tokens, StandIn
+// seals stand-ins. The data folder keeps them (cmd/agentbus, turnKeysFile),
+// apart from every API key: they sign what control hands a turn, and no key may
+// stand in for them (0.6.15).
+type TurnKeys struct {
+	Turn, StandIn [32]byte
+}
+
+func (k TurnKeys) zero() bool { return k == TurnKeys{} }
+
+// TurnKeysOf are keys derived from seed, the same each time: for tests,
+// which need control and its runners to agree. Control itself uses
+// NewTurnKeys, derived from no key (cmd/agentbus, loadTurnKeys).
+func TurnKeysOf(mainToken string) TurnKeys {
+	return TurnKeys{
+		Turn:    sha256.Sum256([]byte("agentbus runner turn tokens\x00" + mainToken)),
+		StandIn: sha256.Sum256([]byte("agentbus runner stand-ins\x00" + mainToken)),
+	}
+}
+
+// NewTurnKeys are two random keys.
+func NewTurnKeys() (TurnKeys, error) {
+	var k TurnKeys
+	if _, err := rand.Read(k.Turn[:]); err != nil {
+		return k, err
+	}
+	_, err := rand.Read(k.StandIn[:])
+	return k, err
+}
+
+// standInSealer seals stand-ins with key, never the key that signs turn
+// tokens.
+func standInSealer(key [32]byte) cipher.AEAD {
 	b, err := aes.NewCipher(key[:])
 	if err != nil {
 		panic("jobs: AES with a 32-byte key: " + err.Error())
@@ -116,18 +170,21 @@ func standInSealer(mainToken string) cipher.AEAD {
 
 // standIn is the stand-in credential of attempt number of attemptID, taken
 // by runnerID: a fresh one each call, every one good while the attempt is
-// current. Empty when no random nonce could be read.
+// current and the turn's child runs. Empty when no random nonce could be read.
 func (s *Server) standIn(runnerID, attemptID string, number int) string {
 	nonce := make([]byte, s.sealer.NonceSize(), s.sealer.NonceSize()+64)
 	if _, err := rand.Read(nonce); err != nil {
 		return ""
 	}
 	msg := runnerID + "." + attemptID + "." + strconv.Itoa(number)
-	return StandInPrefix + hex.EncodeToString(s.sealer.Seal(nonce, nonce, []byte(msg), []byte(StandInPrefix)))
+	tok := StandInPrefix + hex.EncodeToString(s.sealer.Seal(nonce, nonce, []byte(msg), []byte(StandInPrefix)))
+	knownToken(tok)
+	return tok
 }
 
-// standInJob is the job of a stand-in's attempt while it is current. A turn
-// token, an ended attempt's stand-in, or one control did not seal is not one.
+// standInJob is the job of a stand-in's attempt while it is current and the
+// turn's child runs. A turn token, an ended attempt's stand-in, or one control
+// did not seal is not one.
 func (s *Server) standInJob(tok string) (queue.Job, bool) {
 	rest, ok := strings.CutPrefix(tok, StandInPrefix)
 	if !ok {
@@ -143,11 +200,15 @@ func (s *Server) standInJob(tok string) (queue.Job, bool) {
 		return queue.Job{}, false
 	}
 	j, _, ok := s.attemptJob(string(msg))
+	if ok {
+		knownToken(tok)
+	}
 	return j, ok
 }
 
-// TurnTokenEnded says tok is a turn token control minted whose attempt is
-// no longer current: its turn ended, or another attempt replaced it.
+// TurnTokenEnded says tok is a turn token control minted that no longer
+// works: its turn's child exited, its turn ended, or another attempt replaced
+// it.
 func (s *Server) TurnTokenEnded(tok string) bool {
 	rest, ok := strings.CutPrefix(tok, TokenPrefix)
 	if !ok {
@@ -162,7 +223,8 @@ func (s *Server) TurnTokenEnded(tok string) bool {
 }
 
 // TurnGrant says what a runner turn's token may do on the API, while its
-// attempt is current. ok is false for any other token.
+// attempt is current and the turn's child runs. ok is false for any other
+// token.
 func (s *Server) TurnGrant(tok string) (run.Grant, bool) {
 	_, g, ok := s.turnJob(tok)
 	return g, ok

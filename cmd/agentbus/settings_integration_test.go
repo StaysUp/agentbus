@@ -17,7 +17,7 @@ import (
 	"github.com/staysup/agentbus/store"
 )
 
-// A data folder of 0.4: control's first start copies it beside itself, then
+// A data folder of 0.4: control's first start copies it into itself, then
 // imports its settings files, and the import's changes are in the record.
 // The next start copies and imports nothing, and a hand edit of a file is
 // never read.
@@ -57,8 +57,10 @@ func TestStartUpgradesSettings(t *testing.T) {
 	if code := callAPI(t, s, tok, "GET", "/api/v0/settings/permissions", nil, &p); code != 200 || !slices.Contains(p.Forbid, "git push") {
 		t.Fatalf("policy: %d %+v", code, p)
 	}
+	// Three changes from the import, and one from the 0.6.15 upgrade that
+	// gives the imported agent its mode (agents.Store.GiveModes).
 	var in api.SettingsInfo
-	if code := callAPI(t, s, tok, "GET", "/api/v0/settings", nil, &in); code != 200 || in.Version != 3 || in.Imported == nil ||
+	if code := callAPI(t, s, tok, "GET", "/api/v0/settings", nil, &in); code != 200 || in.Version != 4 || in.Imported == nil ||
 		strings.Join(in.ImportedFiles, ",") != "permissions.toml,instructions.md,agents.json" {
 		t.Fatalf("settings: %d %+v", code, in)
 	}
@@ -82,7 +84,8 @@ func TestStartUpgradesSettings(t *testing.T) {
 			}
 		}
 	}
-	if strings.Join(files, ",") != "permissions.toml,instructions.md,agents.json" {
+	// The upgrade's change names no file: it was no import.
+	if strings.Join(files, ",") != "permissions.toml,instructions.md,agents.json," {
 		t.Fatalf("settings.changed files %v", files)
 	}
 	s.stop()
@@ -96,10 +99,10 @@ func TestStartUpgradesSettings(t *testing.T) {
 	if code := callAPI(t, s, tok, "GET", "/api/v0/settings/permissions", nil, &p); code != 200 || p.Forbid[0] != "git push" {
 		t.Fatalf("after the second start: %d %+v", code, p)
 	}
-	if code := callAPI(t, s, tok, "GET", "/api/v0/settings", nil, &in); code != 200 || in.Version != 3 {
+	if code := callAPI(t, s, tok, "GET", "/api/v0/settings", nil, &in); code != 200 || in.Version != 4 {
 		t.Fatalf("settings after the second start: %d %+v", code, in)
 	}
-	m, _ := filepath.Glob(filepath.Join(filepath.Dir(home), "*"+settings.CopySuffix+"*"))
+	m, _ := filepath.Glob(filepath.Join(home, "*"+settings.CopySuffix+"*"))
 	if len(m) != 1 {
 		t.Fatalf("copies %v", m)
 	}

@@ -20,6 +20,13 @@ const settingsTurnsToken = "turns-THIS-MUST-NEVER-APPEAR-0123456789"
 // recorded in the store as control records them.
 func settingsEnv(t *testing.T) (*env, *settings.DB) {
 	t.Helper()
+	return settingsEnvWith(t, nil)
+}
+
+// settingsEnvWith is settingsEnv with the API's store made by wrap from the
+// database, when wrap is not nil.
+func settingsEnvWith(t *testing.T, wrap func(*settings.DB) settings.Store) (*env, *settings.DB) {
+	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -32,8 +39,12 @@ func settingsEnv(t *testing.T) (*env, *settings.DB) {
 	db.SetSink(RecordSettings(st), t.Logf)
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, TurnsToken: settingsTurnsToken, Port: port, BaseURL: "http://127.0.0.1:" + port,
-		Settings: db})
+	var cfgSettings settings.Store = db
+	if wrap != nil {
+		cfgSettings = wrap(db)
+	}
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
+		Settings: cfgSettings})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,11 +105,11 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 
 	// Nothing changed yet: every default.
 	resp, out := send(t, e, "GET", "/api/v0/settings/permissions", "", "")
-	if resp.StatusCode != 200 || !strings.Contains(out, `"tool:edit"`) {
+	if resp.StatusCode != 200 || !strings.Contains(out, `"tool:*"`) {
 		t.Fatalf("GET with nothing changed: %d %s", resp.StatusCode, out)
 	}
 	v0 := resp.Header.Get("ETag")
-	if v0 == "" || resp.Header.Get("Access-Control-Expose-Headers") != "ETag" {
+	if v0 == "" || resp.Header.Get("Access-Control-Expose-Headers") != "ETag, Settings-Version" {
 		t.Fatal("no ETag, or not exposed to a page on another origin")
 	}
 	// A cockpit on another origin may send If-Match.
@@ -115,11 +126,10 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 	// A value out of range names its key.
 	for _, tc := range []struct{ body, want string }{
-		{`{"isolation":"everywhere"}`, "isolation must be"},
-		{`{"limits":{"max_depth":-1}}`, "max_depth must be 0 or more"},
+		{`{"limits":{"max_cost_usd_per_tree":-1}}`, "max_cost_usd_per_tree must be 0"},
+		{`{"context":{"history_budget":0}}`, "history_budget must be above 0"},
 		{`{"forbid":"git push"}`, "forbid has the wrong type"},
 		{`{"allow":["go test:*"]}`, `allow entry "go test:*" has a star`},
-		{`{"unlisted":"yes"}`, "unlisted must be"},
 		{`{"allowed":[]}`, `unknown key "allowed"`},
 		{`[]`, "one JSON object"},
 		{`null`, "one JSON object"},
@@ -137,9 +147,9 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 
 	// A good write: the reply is the policy as stored, with a new version.
-	resp, out = send(t, e, "PUT", "/api/v0/settings/permissions", v0, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_depth":1}}`)
-	if resp.StatusCode != 200 || !strings.Contains(out, `"forbid":["git push"]`) || !strings.Contains(out, `"max_depth":1`) ||
-		!strings.Contains(out, `"max_jobs_per_turn":10`) || !strings.Contains(out, `"ask":["git pull"]`) {
+	resp, out = send(t, e, "PUT", "/api/v0/settings/permissions", v0, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_cost_usd_per_tree":1}}`)
+	if resp.StatusCode != 200 || !strings.Contains(out, `"forbid":["git push"]`) || !strings.Contains(out, `"max_cost_usd_per_tree":1`) ||
+		!strings.Contains(out, `"ask":["git pull"]`) || strings.Contains(out, "max_depth") || strings.Contains(out, "max_delegated_at_once") {
 		t.Fatalf("PUT: %d %s", resp.StatusCode, out)
 	}
 	v1 := resp.Header.Get("ETag")
@@ -151,7 +161,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	}
 	// The change is in the record when the reply comes: keys, not values.
 	evs := settingsEvents(t, e.store)
-	if len(evs) != 1 || evs[0].Setting != "permissions" || strings.Join(evs[0].Keys, ",") != "ask,forbid,limits.max_depth" ||
+	if len(evs) != 1 || evs[0].Setting != "permissions" || strings.Join(evs[0].Keys, ",") != "ask,forbid,limits.max_cost_usd_per_tree" ||
 		evs[0].SettingsVersion != 1 || evs[0].Session != "" {
 		t.Fatalf("events %+v", evs)
 	}
@@ -167,7 +177,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 		t.Fatalf("PUT with a stale version: %d %s", resp.StatusCode, out)
 	}
 	// The same policy again changes nothing: no event, no new version.
-	if resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", v1, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_depth":1}}`); resp.StatusCode != 200 || resp.Header.Get("ETag") != v1 {
+	if resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", v1, `{"ask":["git pull"],"forbid":["git push"],"limits":{"max_cost_usd_per_tree":1}}`); resp.StatusCode != 200 || resp.Header.Get("ETag") != v1 {
 		t.Fatalf("the same PUT: %d %s", resp.StatusCode, resp.Header.Get("ETag"))
 	}
 	if evs := settingsEvents(t, e.store); len(evs) != 1 {
@@ -176,6 +186,19 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	// * replaces whatever is there.
 	if resp, out := send(t, e, "PUT", "/api/v0/settings/permissions", "*", `{"allow":["go test"]}`); resp.StatusCode != 200 || !strings.Contains(out, `"allow":["go test"]`) {
 		t.Fatalf("PUT with *: %d %s", resp.StatusCode, out)
+	}
+	// A typed tool:subagent is accepted with no word about it and stored
+	// like any rule (his call, 2026-12-02). No reader acts on it: the
+	// agent's own subagents are off in every mode (run's
+	// TestSubagentRuleChangesNothing).
+	body := `{"allow":["go test","tool:subagent"],"ask":["tool:subagent"],"forbid":["tool:subagent"]}`
+	resp, out = send(t, e, "PUT", "/api/v0/settings/permissions", "*", body)
+	if resp.StatusCode != 200 || !strings.Contains(out, `"allow":["go test","tool:subagent"]`) ||
+		!strings.Contains(out, `"ask":["tool:subagent"]`) || !strings.Contains(out, `"forbid":["tool:subagent"]`) {
+		t.Fatalf("PUT with tool:subagent: %d %s", resp.StatusCode, out)
+	}
+	if resp, out := send(t, e, "GET", "/api/v0/settings/permissions", "", ""); !strings.Contains(out, `"forbid":["tool:subagent"]`) {
+		t.Fatalf("GET after tool:subagent: %d %s", resp.StatusCode, out)
 	}
 }
 
@@ -269,8 +292,8 @@ func TestSettingsDefaultsApplyOff(t *testing.T) {
 	}
 }
 
-// The turns token, which may only start, stop, review and read turns, never reads or
-// writes settings. (A turn's own token: TestAskPolicyFromPermissions.)
+// The turns token retired in 0.6.15: one an older build made gets 401, and
+// never reads or writes settings. (A turn's own token: TestAskPolicyFromPermissions.)
 func TestSettingsTurnsTokenRefused(t *testing.T) {
 	e, db := settingsEnv(t)
 	for _, r := range [][2]string{
@@ -282,7 +305,7 @@ func TestSettingsTurnsTokenRefused(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+settingsTurnsToken)
 		req.Header.Set("If-Match", "*")
 		resp, out := do(t, req)
-		if resp.StatusCode != 403 || strings.Contains(out, settingsTurnsToken) {
+		if resp.StatusCode != 401 || strings.Contains(out, settingsTurnsToken) {
 			t.Errorf("%s %s with the turns token: %d %s", r[0], r[1], resp.StatusCode, out)
 		}
 	}
@@ -300,12 +323,12 @@ func TestSettingsPolicyPatch(t *testing.T) {
 	}
 	resp, _ := send(t, e, "PUT", "/api/v0/settings/permissions", "*", `{"forbid":["git push"]}`)
 	v1 := resp.Header.Get("ETag")
-	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"isolation":"everywhere"}`); resp.StatusCode != 400 || !strings.Contains(out, "isolation") {
+	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"context":{"history_budget":2}}`); resp.StatusCode != 400 || !strings.Contains(out, "history_budget") {
 		t.Fatalf("PATCH out of range: %d %s", resp.StatusCode, out)
 	}
-	resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"network":{"allow":["github.com"]}}`)
+	resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"home_files":["~/.aws/config"]}`)
 	if resp.StatusCode != 200 || !strings.Contains(out, `"forbid":["git push"]`) ||
-		!strings.Contains(out, `"allow":["github.com"]`) || !strings.Contains(out, `"contain":"off"`) || !strings.Contains(out, `"max_depth":2`) {
+		!strings.Contains(out, `"home_files":["~/.aws/config"]`) || !strings.Contains(out, `"history_budget":0.4`) {
 		t.Fatalf("PATCH: %d %s", resp.StatusCode, out)
 	}
 	if resp, _ := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"unlisted":"ask"}`); resp.StatusCode != 412 {

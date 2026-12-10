@@ -36,11 +36,13 @@ const (
 	KeyAnthropic = "anthropic"
 	KeyOpenAI    = "openai"
 	KeyGemini    = "gemini"
+	// KeyXAI is the xAI provider's key (harness.Providers).
+	KeyXAI = "xai"
 )
 
 // KeyNames are every key that can be set in Settings. No other name has a
 // file.
-var KeyNames = []string{AccessOpenRouter, KeyAnthropic, KeyOpenAI, KeyGemini}
+var KeyNames = []string{AccessOpenRouter, KeyAnthropic, KeyOpenAI, KeyGemini, KeyXAI}
 
 // MaxKeyLen bounds a key's length. OpenRouter's are about 73 characters,
 // Anthropic's about 108, OpenAI's up to about 170, Gemini's 39.
@@ -85,6 +87,7 @@ func (s *Subscriptions) SetKey(access, key string) error {
 	if err != nil {
 		return err
 	}
+	known(key)
 	b, err := json.Marshal(keptKey{Key: key, SetAt: s.now().UTC()})
 	if err != nil {
 		return errors.New("credentials: the key could not be kept")
@@ -128,6 +131,7 @@ func (s *Subscriptions) readKey(access string) (keptKey, error) {
 	if json.Unmarshal(b, &k) != nil || k.Key == "" {
 		return keptKey{}, errors.New("credentials: the key's file cannot be used; set the key again")
 	}
+	known(k.Key)
 	return k, nil
 }
 
@@ -170,7 +174,7 @@ func (k KeyFirst) Credential(n Need) (Cred, error) {
 		case err == nil:
 			return Cred{Token: kk.Key}, nil
 		case !errors.Is(err, ErrNotConnected):
-			return Cred{}, &Missing{Why: "the " + n.Access + " key kept on control cannot be read; set it again in Settings"}
+			return Cred{}, &Missing{Why: "the " + n.Access + " key kept on control cannot be read; set it again in Settings (Keys)"}
 		}
 	}
 	c, err := k.Env.Credential(n)
@@ -178,9 +182,9 @@ func (k KeyFirst) Credential(n Need) (Cred, error) {
 		return c, err
 	}
 	if EnvNameOK(n.KeyEnv) {
-		return Cred{}, &Missing{Why: "set your OpenRouter key in Settings, or set " + n.KeyEnv + " where control runs and restart agentbus"}
+		return Cred{}, &Missing{Why: "set your OpenRouter key in Settings (Keys), or set " + n.KeyEnv + " where control runs and restart agentbus"}
 	}
-	return Cred{}, &Missing{Why: "set your OpenRouter key in Settings"}
+	return Cred{}, &Missing{Why: "set your OpenRouter key in Settings (Keys)"}
 }
 
 // Ready: as Credential, which reads only files and the environment.
@@ -221,15 +225,46 @@ func (k APIKeys) Credential(n Need) (Cred, error) {
 	kk, err := k.Kept.readKey(v.Name)
 	switch {
 	case errors.Is(err, ErrNotConnected):
-		return Cred{}, &Missing{Why: "set your " + v.Label + " in Settings"}
+		return Cred{}, &Missing{Why: "set your " + v.Label + " in Settings (Keys)"}
 	case err != nil:
-		return Cred{}, &Missing{Why: "the " + v.Label + " kept on control cannot be read; set it again in Settings"}
+		return Cred{}, &Missing{Why: "the " + v.Label + " kept on control cannot be read; set it again in Settings (Keys)"}
 	}
 	return Cred{Token: kk.Key, Header: v.Header}, nil
 }
 
 // Ready: as Credential, which reads only files.
 func (k APIKeys) Ready(n Need) string {
+	if _, err := k.Credential(n); err != nil {
+		return err.Error()
+	}
+	return ""
+}
+
+// ProviderKey gives an agent on a provider (harness.Providers) its key: the
+// one set in Settings by the name Key. There is no variable to fall back on.
+type ProviderKey struct {
+	Kept  *Subscriptions
+	Key   string // the key's name in Settings (KeyNames)
+	Label string // its name for the person, such as xAI API key
+}
+
+// Credential is the provider's key set in Settings.
+func (k ProviderKey) Credential(Need) (Cred, error) {
+	if k.Kept == nil {
+		return Cred{}, &Missing{Why: "set your " + k.Label + " in Settings (Keys)"}
+	}
+	kk, err := k.Kept.readKey(k.Key)
+	switch {
+	case errors.Is(err, ErrNotConnected):
+		return Cred{}, &Missing{Why: "set your " + k.Label + " in Settings (Keys)"}
+	case err != nil:
+		return Cred{}, &Missing{Why: "the " + k.Label + " kept on control cannot be read; set it again in Settings (Keys)"}
+	}
+	return Cred{Token: kk.Key}, nil
+}
+
+// Ready: as Credential, which reads only files.
+func (k ProviderKey) Ready(n Need) string {
 	if _, err := k.Credential(n); err != nil {
 		return err.Error()
 	}

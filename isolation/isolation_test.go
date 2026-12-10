@@ -1,6 +1,7 @@
 package isolation
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/staysup/agentbus/connector"
@@ -136,6 +137,67 @@ func TestCopyRoundTrip(t *testing.T) {
 	}
 	if err := b.Close(s); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// RestoreTo resets the copy to a checkpoint through its private git repo: a
+// file changed since goes back, one added since is removed, one deleted since
+// returns, and a base file survives. The copy's own .git is not tracked or
+// removed, and an ignored folder (node_modules) is left alone. The person's
+// folder is never touched, and a reset to a checkpoint that is not there fails
+// cleanly without changing the copy.
+func TestCopyRestoreToViaGit(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{
+		"a.txt": "a1", "keep.txt": "k",
+		"node_modules/pkg/i.js": "n1",
+	})
+	// A real repo with no commit: the copy's top gets a repo of its own
+	// built from it (standalone.go), and a repo git cannot read gets none.
+	gitDo(t, src, "init", "-q", "-b", "main")
+	b, s := open(t, Copy, src)
+
+	// Turn 1 -- the applied point.
+	fixture(t, s.Dir, map[string]string{"a.txt": "a2", "new/c.txt": "c1"})
+	if _, err := b.Checkpoint(s, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	// Unapplied turn 2 -- what Discard drops.
+	fixture(t, s.Dir, map[string]string{"a.txt": "a3", "extra.txt": "e1", "node_modules/pkg/i.js": "n2"})
+	os.Remove(filepath.Join(s.Dir, "new", "c.txt"))
+	os.Remove(filepath.Join(s.Dir, "keep.txt")) // a base file, deleted in t2
+	if _, err := b.Checkpoint(s, "t2"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := b.RestoreTo(s, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"a.txt":                 "a2",                     // reverted from a3
+		"new/c.txt":             "c1",                     // deleted in t2, back
+		"keep.txt":              "k",                      // a base file, back
+		"extra.txt":             "<missing>",              // added in t2, gone
+		".git/HEAD":             "ref: refs/heads/main\n", // the copy's git repo is kept
+		"node_modules/pkg/i.js": "n2",                     // ignored: a discard leaves it as it is
+	}
+	for p, w := range want {
+		if got := read(t, filepath.Join(s.Dir, filepath.FromSlash(p))); got != w {
+			t.Fatalf("copy %s = %q, want %q", p, got, w)
+		}
+	}
+	// The person's folder is untouched.
+	if read(t, filepath.Join(src, "a.txt")) != "a1" || read(t, filepath.Join(src, "new", "c.txt")) != "<missing>" {
+		t.Fatal("the discard reached the person's folder")
+	}
+
+	// A reset to a checkpoint that is not there fails cleanly: the copy stays at
+	// t1, nothing half reset.
+	if err := b.RestoreTo(s, "nosuch"); err == nil {
+		t.Fatal("restore to a missing checkpoint did not fail")
+	}
+	if read(t, filepath.Join(s.Dir, "a.txt")) != "a2" {
+		t.Fatal("a failed restore changed the copy")
 	}
 }
 
@@ -336,7 +398,7 @@ func TestCopyTreeByFiles(t *testing.T) {
 	fixture(t, src, map[string]string{"x/y.sh": "#!/bin/sh", "z": "z"})
 	os.Chmod(filepath.Join(src, "x", "y.sh"), 0o755)
 	os.Symlink("../z", filepath.Join(src, "x", "l"))
-	method, err := copyTree(src, dst)
+	method, _, err := copyTree(context.Background(), src, dst)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +459,14 @@ func TestCheckpointRootIsTheSnapshotID(t *testing.T) {
 	fixture(t, a, map[string]string{"x.txt": "1", "d/y.txt": "2"})
 	ba, sa := open(t, Copy, a)
 	bb, sb := open(t, Copy, a)
+	if sa.hasShadow() {
+		// A content-addressed snapshot id is a property of a Merkle copy whose
+		// base hashes every file: a clone copy (preserved mtimes give two copies
+		// the same id) and a snapshot-built copy. A git-backed copy keeps its
+		// checkpoints as git commits with no snapshot id, the local fast path's
+		// empty Root, so this no longer applies to it.
+		t.Skip("a git-backed copy has no content-addressed snapshot id")
+	}
 	ca, err1 := ba.Checkpoint(sa, Base)
 	cb, err2 := bb.Checkpoint(sb, Base)
 	if err1 != nil || err2 != nil || len(ca.Root) != 64 || ca.Root != cb.Root {
@@ -410,5 +480,70 @@ func TestCheckpointRootIsTheSnapshotID(t *testing.T) {
 	list, err := ba.Checkpoints(sa)
 	if err != nil || len(list) != 2 || list[0].Root != ca.Root || list[1].Root != c1.Root {
 		t.Fatalf("read back: %+v %v", list, err)
+	}
+}
+
+// A Copy session's own cache (CacheDir) is beside the copies, outside the
+// copy and outside the space's state: what a build keeps there is never a
+// change of the session, the state (its checkpoints) is never on the way to a
+// folder a Copy turn writes, and Close removes it with the rest, read-only
+// folders too (Go's module cache makes them).
+func TestCacheDirGoesWithClose(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "a1"})
+	b, s := open(t, Copy, src)
+	c := CacheDir(s)
+	if rel, err := filepath.Rel(s.state(), c); err == nil && !strings.HasPrefix(rel, "..") {
+		t.Fatalf("CacheDir %s is inside the space's state %s", c, s.state())
+	}
+	if rel, err := filepath.Rel(s.Root, c); err == nil && !strings.HasPrefix(rel, "..") {
+		t.Fatalf("CacheDir %s is inside the copy %s", c, s.Root)
+	}
+	if err := os.MkdirAll(filepath.Join(c, "go-build", "ro"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fixture(t, c, map[string]string{"go-build/ro/x": "x"})
+	os.Chmod(filepath.Join(c, "go-build", "ro"), 0o555)
+	cp, err := b.Checkpoint(s, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := b.Diff(s, Base, cp.Name); err != nil || len(ch.Files) != 0 {
+		t.Fatalf("the cache showed up as changes: %+v %v", ch.Files, err)
+	}
+	if err := Close(s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(c); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the cache %s is left after Close: %v", c, err)
+	}
+}
+
+// A walled turn's own temp folders (TempDir) sit beside the caches, outside
+// the copy and the space's state, so a scratch file is never a change of the
+// session; Close removes them with the rest.
+func TestTempDirGoesWithClose(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "a1"})
+	b, s := open(t, Copy, src)
+	d := TempDir(s)
+	for _, in := range []string{s.state(), s.Root, CacheDir(s)} {
+		if rel, err := filepath.Rel(in, d); err == nil && !strings.HasPrefix(rel, "..") {
+			t.Fatalf("TempDir %s is inside %s", d, in)
+		}
+	}
+	fixture(t, d, map[string]string{"s_a/scratch": "x"})
+	cp, err := b.Checkpoint(s, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := b.Diff(s, Base, cp.Name); err != nil || len(ch.Files) != 0 {
+		t.Fatalf("a scratch file showed up as changes: %+v %v", ch.Files, err)
+	}
+	if err := Close(s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(d); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the temp folders %s are left after Close: %v", d, err)
 	}
 }

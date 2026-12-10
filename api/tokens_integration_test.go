@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // childEnv starts an API whose turns run a shell that writes its environment
@@ -23,8 +25,8 @@ import (
 func childEnv(t *testing.T) (*env, string) {
 	t.Helper()
 	dir := t.TempDir()
-	script := `n=0; while [ -e "$D/env-$n" ]; do n=$((n+1)); done; env > "$D/env-$n.tmp"; mv "$D/env-$n.tmp" "$D/env-$n"; ` +
-		`i=0; while [ ! -e "$D/release" ] && [ $i -lt 1000 ]; do sleep 0.02; i=$((i+1)); done`
+	script := `n=0; while [ -e "$D/env-$n" ]; do n=$((n+1)); done; ` + copyTools("tools-$n") + `env > "$D/env-$n.tmp"; mv "$D/env-$n.tmp" "$D/env-$n"; ` +
+		holdUntil(`$D/release`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		// The service's own environment, as the real Wire passes it, with
 		// the main token in it as a person might have exported it.
@@ -57,16 +59,11 @@ func childVars(t *testing.T, dir string, n int) map[string]string {
 	t.Helper()
 	p := filepath.Join(dir, "env-"+string(rune('0'+n)))
 	var b []byte
-	for deadline := time.Now().Add(10 * time.Second); ; {
+	testwait.Until(t, fmt.Sprintf("child %d to write its environment", n), func() bool {
 		var err error
-		if b, err = os.ReadFile(p); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("child %d wrote no environment", n)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		b, err = os.ReadFile(p)
+		return err == nil
+	})
 	if strings.Contains(string(b), token) {
 		t.Fatal("the main token reached the child")
 	}
@@ -75,7 +72,72 @@ func childVars(t *testing.T, dir string, n int) map[string]string {
 		k, v, _ := strings.Cut(kv, "=")
 		vars[k] = v
 	}
+	noTurnVars(t, vars)
 	return vars
+}
+
+// noTurnVars fails when a turn's environment holds a variable AgentBus gave a
+// turn before 0.6.12 but its key (harness.ToolsKeyEnv, which every agent's
+// CLI gets): an agent reaches AgentBus through tools only.
+func noTurnVars(t *testing.T, vars map[string]string) {
+	t.Helper()
+	for _, k := range []string{"AGENTBUS_URL", "AGENTBUS_ASKED_BY_SESSION", "AGENTBUS_ASKED_BY_TURN"} {
+		if _, ok := vars[k]; ok {
+			t.Errorf("the turn's environment holds %s", k)
+		}
+	}
+	if strings.Contains(vars["PATH"], "agentbus") {
+		t.Errorf("the turn's PATH holds a folder of AgentBus's: %s", vars["PATH"])
+	}
+}
+
+// copyTools is shell that writes a claude turn's --mcp-config, the turn's own
+// tool server config, to $D/<name> with ${AGENTBUS_TOKEN} filled in from its
+// environment, as Claude Code fills it: a fake agent's record of how it
+// reaches AgentBus.
+func copyTools(name string) string {
+	return `q_=; for a_ do [ "$q_" = --mcp-config ] && printf '%s' "$a_" | sed "s/\${AGENTBUS_TOKEN}/$AGENTBUS_TOKEN/" > "$D/` + name + `"; q_=$a_; done; `
+}
+
+// toolsOf waits for the tool server config a fake agent copied to path and
+// returns its token and the tool server's address.
+func toolsOf(t *testing.T, path string) (tok, url string) {
+	t.Helper()
+	// The fake agent writes this config before it renames its environment
+	// file into place, and every caller waits for that file first.
+	var b []byte
+	testwait.Until(t, "the tool server config at "+path, func() bool {
+		var err error
+		b, err = os.ReadFile(path)
+		return err == nil
+	})
+	var cfg struct {
+		MCPServers map[string]struct {
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(b, &cfg); err != nil {
+		t.Fatalf("the tool server config: %v", err)
+	}
+	// One server, under the turn's own name (harness.NewToolsName).
+	for name, s := range cfg.MCPServers {
+		if len(cfg.MCPServers) != 1 || !strings.HasPrefix(name, "agentbus_") || len(name) != len("agentbus_")+8 {
+			t.Fatalf("the tool server config names %v", cfg.MCPServers)
+		}
+		return strings.TrimPrefix(s.Headers["Authorization"], "Bearer "), s.URL
+	}
+	t.Fatalf("no tool server in the config at %s", path)
+	return "", ""
+}
+
+// childToken waits for the n-th child's tool server config and returns its
+// token.
+func childToken(t *testing.T, dir string, n int) string {
+	t.Helper()
+	childVars(t, dir, n)
+	tok, _ := toolsOf(t, filepath.Join(dir, "tools-"+string(rune('0'+n))))
+	return tok
 }
 
 func startTurn(t *testing.T, e *env, body string) Started {
@@ -113,33 +175,34 @@ func as(t *testing.T, e *env, tok, method, path, body string) (int, string) {
 	return resp.StatusCode, out
 }
 
-func waitSessionClosed(t *testing.T, st *store.Store, session string) {
+func waitRunEnded(t *testing.T, st *store.Store, session string) {
 	t.Helper()
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	testwait.Until(t, "run.ended", func() bool {
 		recs, err := st.After(0, store.Filter{Session: session, Only: true}, 1000)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, r := range recs {
-			if r.Kind == event.SessionClosed {
-				return
+			if r.Kind == event.RunEnded {
+				return true
 			}
 		}
-	}
-	t.Fatal("no session.closed")
+		return false
+	})
 }
 
 // A turn's child gets its own token and the service's address. The token reads
 // its own session on the read routes and nothing else, and stops working once
-// the turn's session.closed is written. The main token is unaffected.
+// the turn's run.ended is written. The main token is unaffected.
 func TestTurnToken(t *testing.T) {
 	e, dir := childEnv(t)
 	folder := t.TempDir()
-	s := startTurn(t, e, `{"agent":"claude","folder":"`+folder+`","prompt":"the first needle"}`)
+	sess := e.newSession(t, folder, true)
+	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"the first needle"}`)
 	vars := childVars(t, dir, 0)
-	tok := vars["AGENTBUS_TOKEN"]
-	if vars["AGENTBUS_URL"] != e.srv.URL || !strings.HasPrefix(tok, "abt_") || len(tok) != len("abt_")+64 {
-		t.Fatalf("child AGENTBUS_URL %q, AGENTBUS_TOKEN of %d bytes", vars["AGENTBUS_URL"], len(tok))
+	tok, url := toolsOf(t, filepath.Join(dir, "tools-0"))
+	if url != e.srv.URL+"/api/v0/mcp" || !strings.HasPrefix(tok, "abr_") {
+		t.Fatalf("the tool server %q, a token of %d bytes", url, len(tok))
 	}
 	if vars["ANTHROPIC_BASE_URL"] != e.srv.URL+"/s/"+s.Session+"/t/"+s.Turn {
 		t.Errorf("child ANTHROPIC_BASE_URL %q", vars["ANTHROPIC_BASE_URL"])
@@ -163,7 +226,9 @@ func TestTurnToken(t *testing.T) {
 		{"GET", "/api/v0/turns", "", 200},
 		{"GET", "/api/v0/turns?session=" + own, "", 200},
 		{"GET", "/api/v0/turns?session=" + other, "", 403},
-		{"GET", "/api/v0/turns?session=" + own + "&session=" + other, "", 403},
+		// The query's shape is 400 for every token (O2.3 review P2), before
+		// any reach is asked.
+		{"GET", "/api/v0/turns?session=" + own + "&session=" + other, "", 400},
 		{"GET", "/api/v0/turns/" + s.Turn, "", 200},
 		{"GET", "/api/v0/turns/t_other", "", 403},
 		{"GET", "/api/v0/turns/t_other?session=" + other, "", 403},
@@ -186,22 +251,37 @@ func TestTurnToken(t *testing.T) {
 		{"GET", "/api/v0/turns/" + s.Turn + "/calls/x-none/pieces/0", "", 404},
 		{"GET", "/api/v0/openapi.json", "", 200},
 		{"GET", "/docs/llms.txt", "", 200},
-		// The writes it may not make, and every read beyond its request
-		// tree. Asking other agents is tested in asked_integration_test.go.
-		{"POST", "/api/v0/turns", `{"agent":"claude","session":"` + own + `","prompt":"again"}`, 403},
+		// What it may do as its owner may (O2.3), and the limits that hold.
+		// Continuing its own session and stopping its own turn are allowed too
+		// (TestAskTokenContinuesTheAskedSession, TestTurnTokenReadsItsAuthority);
+		// they are left out here so this turn runs to its end.
 		{"POST", "/api/v0/turns", `{"agent":"claude","session":"` + other + `","prompt":"again"}`, 403},
-		{"POST", "/api/v0/turns", `{"agent":"claude","folder":"` + t.TempDir() + `","prompt":"new"}`, 403},
-		{"POST", "/api/v0/events", `{"kind":"x.a.b","session":"` + own + `","text":"hi"}`, 403},
-		// Not even its own turn: it stops only work its tree asked for.
-		{"POST", "/api/v0/turns/" + s.Turn + "/stop", "", 403},
-		{"GET", "/api/v0/sessions", "", 403},
-		{"GET", "/api/v0/events?session=" + own, "", 403},
-		{"GET", "/api/v0/version", "", 403},
+		{"POST", "/api/v0/events", `{"kind":"x.a.b","session":"` + own + `","text":"hi"}`, 201},
+		{"POST", "/api/v0/events", `{"kind":"x.a.b","session":"` + other + `","text":"hi"}`, 403},
+		{"GET", "/api/v0/sessions", "", 200},
+		{"GET", "/api/v0/events?session=" + other, "", 403},
+		{"GET", "/api/v0/version", "", 200},
+		// Limit 3: it never changes its own brakes.
 		{"POST", "/api/v0/agents", `{"harness":"claude","access":"subscription","name":"x"}`, 403},
-		// Only the person closes a session.
-		{"PATCH", "/api/v0/sessions/" + own, `{"closed":true}`, 403},
+		// It archives only a session it may read.
+		{"PATCH", "/api/v0/sessions/" + other, `{"archived":true}`, 403},
+		// It lists the workspaces in its authority. It makes a workspace
+		// only within its own authority (workspace_grant_integration_test.go):
+		// this one runs in a copy, so a typed path is refused. It opens a session
+		// in its own workspace (the default) or one its session made, never in
+		// another (0.6.6: it was silently its own before, which would have run a
+		// builder in the wrong place).
+		{"GET", "/api/v0/workspaces", "", 200},
+		{"POST", "/api/v0/workspaces", `{"folder":"/tmp"}`, 403},
+		{"POST", "/api/v0/sessions", `{"workspace":"ws_0123456789abcdef"}`, 403},
+		{"POST", "/api/v0/sessions", `{}`, 201},
+		// A turn token previews or applies only its OWN workspace's changes
+		// (changesWorkspaceTok / applyWorkspaceTok). A workspace that is not the
+		// token's own is refused, so a review_turn reviewer cannot read another
+		// workspace's changes.
+		{"GET", "/api/v0/workspaces/ws_0123456789abcdef/changes", "", 403},
+		{"POST", "/api/v0/workspaces/ws_0123456789abcdef/apply", "{}", 403},
 		// Gone from the API.
-		{"GET", "/api/v0/workspaces", "", 404},
 		{"GET", "/api/v0/jobs", "", 404},
 		// Reads that hold no session's data.
 		{"GET", "/api/v0/agents", "", 200},
@@ -230,21 +310,19 @@ func TestTurnToken(t *testing.T) {
 
 	// The session's next turn gets a token of its own.
 	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
-	waitSessionClosed(t, e.store, own)
-	// The refused stop stopped nothing.
+	waitRunEnded(t, e.store, own)
+	// Nothing above stopped the turn: it ended by itself.
 	if end, err := e.store.TurnEnd(own, s.Turn); err != nil || end.Stopped || end.ExitCode == nil || *end.ExitCode != 0 {
 		t.Errorf("the turn after a turn token's stop: %+v %v, want exit 0, not stopped", end, err)
 	}
 	// The 401 says the token ended with its turn.
 	if code, out := as(t, e, tok, "GET", "/api/v0/sessions/"+own+"/events", ""); code != http.StatusUnauthorized || !strings.Contains(out, turnTokenEnded) {
-		t.Fatalf("the token after session.closed: %d %s, want 401 that says it ended", code, out)
-	}
-	if n := e.eng.LiveTokens(); n != 0 {
-		t.Errorf("%d live tokens after the turn", n)
+		t.Fatalf("the token after run.ended: %d %s, want 401 that says it ended", code, out)
 	}
 	os.Remove(filepath.Join(dir, "release"))
-	s2 := startTurn(t, e, `{"agent":"claude","folder":"`+folder+`","prompt":"second"}`)
-	tok2 := childVars(t, dir, 1)["AGENTBUS_TOKEN"]
+	sess2 := e.newSession(t, folder, true)
+	s2 := startTurn(t, e, `{"session":"`+sess2+`","agent":"claude","prompt":"second"}`)
+	tok2 := childToken(t, dir, 1)
 	if tok2 == "" || tok2 == tok {
 		t.Fatal("the second turn did not get a new token")
 	}
@@ -259,37 +337,34 @@ func TestTurnToken(t *testing.T) {
 	}
 }
 
-// The token stops working when the child's own process exits, even while a
-// process it left behind holds its output open, which keeps the turn from
-// closing.
-func TestTurnTokenRevokedAtProcessExitNotPipeClose(t *testing.T) {
+// A turn's token is control's (0.6.15: the engine's own token retired), and
+// it stops working once the turn's run.ended is stored: once the child has
+// exited and its output is in, or the output grace ran out. A process the
+// child left behind that holds its output open keeps neither the turn open
+// nor the token working past that grace.
+func TestTurnTokenEndsAtRunEndedNotPipeClose(t *testing.T) {
 	dir := t.TempDir()
-	script := `sleep 3 & env > "$D/env-0.tmp"; mv "$D/env-0.tmp" "$D/env-0"; exit 0`
-	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
+	// The child leaves a process behind that holds its output open until
+	// the test lets it go.
+	script := `(` + holdUntil(`$D/release`) + `) & ` + copyTools("tools-0") + `env > "$D/env-0.tmp"; mv "$D/env-0.tmp" "$D/env-0"; exit 0`
+	e := stackEnv(t, stack{outputGrace: 50 * time.Millisecond, wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
-	})
-	s := startTurn(t, e, `{"agent":"claude","folder":"`+t.TempDir()+`","prompt":"x"}`)
-	tok := childVars(t, dir, 0)["AGENTBUS_TOKEN"]
-	revoked := false
-	for deadline := time.Now().Add(1500 * time.Millisecond); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if code, _ := as(t, e, tok, "GET", "/api/v0/sessions/"+s.Session+"/events", ""); code == http.StatusUnauthorized {
-			revoked = true
-			break
-		}
+	}})
+	releaseAllAtEnd(t, dir)
+	sess := e.newSession(t, t.TempDir(), true)
+	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"x"}`)
+	tok := childToken(t, dir, 0)
+	if !strings.HasPrefix(tok, "abr_") {
+		t.Fatalf("the turn's token is not control's: %d bytes", len(tok))
 	}
-	if !revoked {
-		t.Fatal("the token still works 1.5s after the child exited")
+	// The left-behind process still holds the output: run.ended is stored
+	// once the grace runs out, and the token ends with it.
+	waitRunEnded(t, e.store, s.Session)
+	if code, out := as(t, e, tok, "GET", "/api/v0/sessions/"+s.Session+"/events", ""); code != http.StatusUnauthorized || !strings.Contains(out, turnTokenEnded) {
+		t.Fatalf("the token after run.ended: %d %s, want 401 that says it ended", code, out)
 	}
-	// The left-behind sleep still holds the output, so the turn is not
-	// closed yet: the token ended with the process, not with the pipes.
-	recs, err := e.store.After(0, store.Filter{Session: s.Session, Only: true}, 100)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
+		t.Fatal("the left-behind process was let go; the test no longer holds the pipes open")
 	}
-	for _, r := range recs {
-		if r.Kind == event.SessionClosed {
-			t.Fatal("session.closed already stored; the test no longer holds the pipes open")
-		}
-	}
-	waitSessionClosed(t, e.store, s.Session)
+	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
 }

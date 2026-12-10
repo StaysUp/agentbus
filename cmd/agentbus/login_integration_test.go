@@ -16,10 +16,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // agentbus login shows a code, waits for the person to approve it, then
@@ -37,7 +37,7 @@ func TestLoginApproved(t *testing.T) {
 	}()
 	code := waitCode(t, &out)
 	pend, _ := q.PendingLogins(queue.DefaultTeam)
-	if len(pend) != 1 || pend[0].Name != "box" || pend[0].Caps.Sandbox == nil || pend[0].Caps.Sandbox.Why != "bwrap is missing" {
+	if len(pend) != 1 || pend[0].Name != "box" || pend[0].Caps == nil || pend[0].Caps.OS != "linux" {
 		t.Fatalf("pending: %+v", pend)
 	}
 	if signedIn(home) {
@@ -47,13 +47,8 @@ func TestLoginApproved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case c := <-done:
-		if c != 0 {
-			t.Fatalf("exit %d: %s", c, errb.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("login did not see the approval")
+	if c := testwait.Recv(t, "login to see the approval", done); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb.String())
 	}
 	if !signedIn(home) {
 		t.Fatal("no identity saved")
@@ -201,7 +196,7 @@ func TestLoginOneAtATime(t *testing.T) {
 	code1 := waitCode(t, &out1)
 	var b bytes.Buffer
 	if c := runLogin([]string{srv.URL, "-name", "two"}, "data", &b, &b, testDeps(srv, context.Background())); c != 1 ||
-		!strings.Contains(b.String(), "another login is running here") {
+		!strings.Contains(b.String(), "another agentbus join is running here") {
 		t.Fatalf("second: %d %s", c, b.String())
 	}
 	pend, _ := q.PendingLogins(queue.DefaultTeam)
@@ -261,7 +256,7 @@ func TestLoginPutsTheOldIdentityBack(t *testing.T) {
 	failing := testDeps(srv, context.Background())
 	failing.save = func(string, queue.Runner, string, int64, int64) error { return errors.New("disk full") }
 	c, o := login(failing)
-	if c != 1 || !strings.Contains(o, "The sign-in that was there is back in place.") {
+	if c != 1 || !strings.Contains(o, "The identity that was there is back in place.") {
 		t.Fatalf("failed write: %d %s", c, o)
 	}
 	if now, err := os.ReadFile(statePath); err != nil || !bytes.Equal(now, before) {

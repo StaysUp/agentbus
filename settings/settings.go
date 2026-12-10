@@ -83,6 +83,12 @@ type Snapshot struct {
 	// Revision is the settings version: it moves up by one with every
 	// change of the settings. 0 for a store that keeps none, such as files.
 	Revision int64
+	// HistoryBudget is the history budget own replay keeps the turn's
+	// history within, a share of the model's window, read at the same
+	// moment: the policy's context.history_budget, or what a runner's
+	// server sent on its own (RunnerSettings.Budget). The turn records it
+	// on its turn.started, and own replay fits by that record.
+	HistoryBudget float64
 }
 
 // snapshotter is a store that reads every setting at one moment.
@@ -104,7 +110,64 @@ func Read(s Store) (Snapshot, error) {
 	if out.Instructions, out.InstructionsVersion, err = s.Instructions(); err != nil {
 		return Snapshot{}, err
 	}
+	out.HistoryBudget = out.Policy.HistoryBudget()
 	return out, nil
+}
+
+// ruleKeeper is a store that keeps the rules each turn took (DB.KeepRules).
+type ruleKeeper interface {
+	KeepRules(p Policy, v Version) error
+	Rules(v Version) (Policy, bool, error)
+}
+
+// Keep keeps p, the policy a turn takes at its start, under its version v, so
+// everything the turn does later is decided by the same rules (RulesOf). A
+// store that keeps no history keeps nothing: its turns can be held only to the
+// rules while the policy is still at v.
+func Keep(s Store, p Policy, v Version) error {
+	if k, ok := s.(ruleKeeper); ok {
+		return k.KeepRules(p, v)
+	}
+	return nil
+}
+
+// RulesOf is the policy a turn took at its start under version v: as s kept
+// it (Keep), or s's policy while it is still at v. found is false when s has
+// neither: the turn's rules are not known, and nothing may be decided by
+// other rules in their place.
+func RulesOf(s Store, v Version) (p Policy, found bool, err error) {
+	if k, ok := s.(ruleKeeper); ok {
+		if p, found, err = k.Rules(v); err != nil || found {
+			return p, found, err
+		}
+	}
+	p, cur, err := s.Policy()
+	if err != nil || cur != v {
+		return Policy{}, false, err
+	}
+	return p, true, nil
+}
+
+// FromRunner is the snapshot rs carries, checked as a runner checks what the
+// server sent it: a policy or instructions it refuses are an *Error.
+func FromRunner(rs RunnerSettings) (Snapshot, error) {
+	p := rs.Permissions
+	p.fill() // first: a retired value an older server sends reads as the one that holds now
+	if err := p.Check(); err != nil {
+		return Snapshot{}, &Error{Setting: "permissions", Where: remoteWhere, Why: "the server sent a policy this runner refuses: " + err.Error(), Fix: remoteFix}
+	}
+	p.where, p.fix = folderWhere, folderFix
+	if err := CheckInstructions([]byte(rs.Instructions)); err != nil {
+		return Snapshot{}, &Error{Setting: "instructions", Where: remoteWhere, Why: "the server sent instructions this runner refuses: " + err.Error(), Fix: remoteFix}
+	}
+	// The budget the server sent on its own first: a server from 0.6.7 to
+	// 0.6.10 sends it there only, and its policy reads as the default.
+	budget := rs.Budget
+	if budget <= 0 || budget > 1 {
+		budget = p.HistoryBudget()
+	}
+	return Snapshot{Policy: p, PolicyVersion: rs.PermissionsVersion, Instructions: rs.Instructions,
+		InstructionsVersion: rs.InstructionsVersion, Revision: rs.SettingsVersion, HistoryBudget: budget}, nil
 }
 
 // Version names one state of a setting, for an ETag. It changes whenever the
@@ -150,14 +213,17 @@ const (
 	// the person added and the built-ins they removed. A turn that could edit
 	// it would change the tools served, so it is a protected file.
 	ToolsFile = "tools.json"
-	// APIClient is the API client a turn's agent calls, under bin/.
-	APIClient = "agentbus-api"
 )
 
 // dataFiles are the data folder's own files, which no turn may edit: a turn
-// that could would raise its own limits, or read a token.
-var dataFiles = []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turns_token",
-	"enroll_token", "events.db", "jobs.db", DBFile, "runner.json", "folders.json", filepath.Join("bin", APIClient)}
+// that could would raise its own limits, or read a token, or point agentbus
+// open at a listener of its own (address). up's built-in
+// runner keeps its record and the build it runs as under runner/
+// (cmd/agentbus/builtin.go): a turn that edited them could rewrite a turn's
+// record or retire the runner.
+var dataFiles = []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turn_keys", "ab.sock", "turns_token",
+	"enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "runner.json", "folders.json", "address",
+	filepath.Join("runner", "events.db"), filepath.Join("runner", "build")}
 
 // protected is dataFiles under dir.
 func protected(dir string) []string {

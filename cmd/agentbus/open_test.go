@@ -1,0 +1,83 @@
+package main
+
+import (
+	"bytes"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runOpenTest(home string, env map[string]string, args ...string) (int, string, string) {
+	var out, errb bytes.Buffer
+	code := runOpen(append([]string{"-print"}, args...), home, func(k string) string { return env[k] }, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+// fakeOpen serves a socket in a short data folder whose link counts the
+// codes made.
+func fakeOpen(t *testing.T) (home string, codes *int) {
+	t.Helper()
+	home = shortHome(t)
+	n := new(int)
+	var log sockLog
+	self := func(net.Conn) (int, error) { return os.Getuid(), nil }
+	s, say := listenOpenSocket(home, self, func() string { *n++; return "http://127.0.0.1:1/?t=abc" }, log.logf)
+	if say != "" {
+		t.Fatalf("no socket: %s", say)
+	}
+	t.Cleanup(s.close)
+	return home, n
+}
+
+// open asks the data folder's socket and prints the link; with no service
+// on the data folder it says so and prints nothing.
+func TestOpenAsksTheDataFoldersSocket(t *testing.T) {
+	home, codes := fakeOpen(t)
+	if code, out, errb := runOpenTest(home, nil); code != 0 || !strings.Contains(out, "http://127.0.0.1:1/?t=abc") || *codes != 1 {
+		t.Fatalf("open: %d %q %q (%d codes)", code, out, errb, *codes)
+	}
+	empty := shortHome(t)
+	if code, out, errb := runOpenTest(empty, nil); code != 1 || out != "" || !strings.Contains(errb, "no AgentBus service answers on data folder") {
+		t.Fatalf("no service: %d %q %q", code, out, errb)
+	}
+}
+
+// Inside a turn, open refuses and asks nothing: the link would reach the
+// turn's output and the record.
+func TestOpenRefusesInsideATurn(t *testing.T) {
+	home, codes := fakeOpen(t)
+	code, out, errb := runOpenTest(home, map[string]string{"AGENTBUS_TOKEN": "abr_x"})
+	if code != 2 || out != "" || errb != openInTurn+"\n" {
+		t.Fatalf("inside a turn: %d %q %q", code, out, errb)
+	}
+	if *codes != 0 {
+		t.Fatal("open asked for a code from inside a turn")
+	}
+}
+
+// -listen is retired: open finds the service by its data folder.
+func TestOpenListenIsRetired(t *testing.T) {
+	home, codes := fakeOpen(t)
+	if code, out, errb := runOpenTest(home, nil, "-listen", "127.0.0.1:8787"); code != 2 || out != "" || errb != openListenRetired+"\n" || *codes != 0 {
+		t.Fatalf("-listen: %d %q %q", code, out, errb)
+	}
+}
+
+// A stop removes only the address it wrote: a later start's file stays.
+func TestRemoveAddressKeepsALaterStartsFile(t *testing.T) {
+	home := t.TempDir()
+	first, err := writeAddress(home, "127.0.0.1:1111")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeAddress(home, "127.0.0.1:2222"); err != nil {
+		t.Fatal(err)
+	}
+	removeAddress(home, first)
+	b, err := os.ReadFile(filepath.Join(home, addressFile))
+	if err != nil || strings.TrimSpace(string(b)) != "http://127.0.0.1:2222" {
+		t.Fatalf("a later start's address file: %q %v", b, err)
+	}
+}

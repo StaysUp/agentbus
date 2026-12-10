@@ -89,10 +89,41 @@ func getToolDef(t *testing.T, e *env, name string) toolreg.Tool {
 // B3's done-when: a built-in removed and re-added as a custom tool behaves the
 // same. The tool's list entry (schema, annotations, description) and a call's
 // result are byte-identical before removing it and after re-adding it.
+// A folder tool persisted in the registry from before 0.6.5 (removed and
+// re-added as a custom tool) is dropped on serve: its route is gone (the file
+// routes were removed, his call 2026-11-25), so resolveServed rejects it the
+// same way createTool rejects a new one. Without this an upgraded install
+// would keep serving read_file.
+func TestPersistedFolderToolNotServed(t *testing.T) {
+	e := mcpEnv(t)
+	// Inject it straight into the registry, as a stored overlay would, past the
+	// createTool check that now refuses it.
+	if _, err := e.api.registry.Add(toolreg.Tool{
+		Name:        "read_file",
+		Description: "Read a file outside the session copy.",
+		Inputs: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"path": map[string]any{"type": "string"}},
+			"required":   []any{"path"},
+		},
+		Where: toolreg.WhereControl,
+		Run:   toolreg.Run{Kind: toolreg.RunAPI, Method: "POST", Path: "/api/v0/files/read", Body: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	e.api.rebuildTools()
+	if _, ok := e.api.servedByName("read_file"); ok {
+		t.Error("a persisted read_file tool is still served after rebuild")
+	}
+	if got := len(listToolSummaries(t, e)); got != 5 {
+		t.Errorf("%d served tools, want 5 (the persisted folder tool must not show)", got)
+	}
+}
+
 func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	e := mcpEnv(t)
-	// The built-in apps: ask_agent and folder access tools (read_file,
-	// list_folder, write_file) in B8.
+	// The built-in tools are the four apps, ask_agent, review_turn,
+	// run_command and update_files, and call_api.
 	if got := len(listToolSummaries(t, e)); got != 5 {
 		t.Fatalf("%d built-in tools, want 5", got)
 	}
@@ -230,11 +261,17 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 	if resp, _ := do(t, e.req(t, "DELETE", "/api/v0/tools/no_such", nil)); resp.StatusCode != 404 {
 		t.Errorf("remove missing: %d", resp.StatusCode)
 	}
-	// A turn token cannot manage tools: the route is the main token's.
+	// A turn token reads the tools but never adds or removes one: a tool's
+	// name is what the rules match, so a new one could lift a brake (O2.3).
 	r := e.req(t, "GET", "/api/v0/tools", nil)
 	r.Header.Set("Authorization", "Bearer "+mcpWriteTok)
-	if resp, _ := do(t, r); resp.StatusCode == 200 {
-		t.Errorf("turn token reached /api/v0/tools: %d", resp.StatusCode)
+	if resp, _ := do(t, r); resp.StatusCode != 200 {
+		t.Errorf("turn token read /api/v0/tools: %d", resp.StatusCode)
+	}
+	r = e.req(t, "DELETE", "/api/v0/tools/my_tool", nil)
+	r.Header.Set("Authorization", "Bearer "+mcpWriteTok)
+	if resp, _ := do(t, r); resp.StatusCode != 403 {
+		t.Errorf("turn token removed a tool: %d", resp.StatusCode)
 	}
 }
 
@@ -304,6 +341,42 @@ func TestConcurrentToolChangesAllLand(t *testing.T) {
 	for _, l := range letters {
 		if !slices.Contains(served, "tool_name_"+l) {
 			t.Errorf("tool_name_%s missing from served set %v", l, served)
+		}
+	}
+}
+
+// update_files states its two accepted limits to the agent: no other
+// process of the turn changes files while it runs (review
+// t_b45feab93536ff97, findings 1 to 3), and a process that still holds a
+// file open keeps writing to the old file (review t_7b7c2e9633cc2ce5 P1).
+func TestUpdateFilesStatesItsLimits(t *testing.T) {
+	d := updateFilesApp().Description
+	if strings.Contains(d, "several folders get no note") {
+		t.Errorf("update_files' description still says several folders get no note:\n%s", d)
+	}
+	for _, want := range []string{
+		"This expects that no other process of yours changes files while it runs",
+		"A process you started that still holds a file open can keep writing to the old file",
+		"stop your background processes before you call this",
+	} {
+		if !strings.Contains(d, want) {
+			t.Errorf("update_files' description lacks %q:\n%s", want, d)
+		}
+	}
+}
+
+// Agents get no exposure to git (plans/DESIGN_one_writer.md): what an agent
+// reads of update_files, its description, its answer and its route's text,
+// never says the word.
+func TestUpdateFilesNeverSaysGit(t *testing.T) {
+	texts := map[string]string{"description": updateFilesApp().Description, "answer": updateAskedText,
+		"refusals": updateOnlyTurns + updateNoTurn + updateNoCopy + updateNoBase}
+	for _, r := range updateRoutes {
+		texts["route "+r.op] = r.summary + " " + r.doc
+	}
+	for name, text := range texts {
+		if strings.Contains(strings.ToLower(text), "git") {
+			t.Errorf("update_files' %s says git:\n%s", name, text)
 		}
 	}
 }

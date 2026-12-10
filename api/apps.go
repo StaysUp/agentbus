@@ -15,7 +15,7 @@ package api
 //     and says which. Nothing waits: these steps are quick, fire-and-return.
 //
 // An app reaches nothing the caller could not: each step is the HTTP request the
-// caller could make by hand, authorized by its own route (allowTurn), recorded
+// caller could make by hand, authorized by its own route (allow), recorded
 // like any call. Control holds no app-specific knowledge beyond this runner.
 
 import (
@@ -40,71 +40,171 @@ import (
 // default. They are built in code, but checkApp validates them at New so an
 // edit to a route they step through cannot leave a default app unservable.
 func defaultApps() []toolreg.Tool {
-	return []toolreg.Tool{askAgentApp(), reviewTurnApp()}
+	return []toolreg.Tool{askAgentApp(), reviewTurnApp(), runCommandApp(), updateFilesApp()}
 }
 
-// reviewTurnApp is review_turn: ask another agent to review a turn, then deliver
-// its reply (B15). Review is ask_agent with a review prompt; the verdict IS the
-// delivered reply — core parses nothing. The reviewer runs as a normal asked
-// turn and reads the reviewed turn and its diff through agentbus-api, rather
-// than running in a copy of that turn's workspace: a review is a turn, not a
-// second kind of turn.
-func reviewTurnApp() toolreg.Tool {
+// runCommandApp is run_command: hand a long shell command to AgentBus, so the
+// turn ends when it answers and the command's end comes back as a new turn.
+// It is ask_agent with the agent fixed to shell (harness/shell.go), in a
+// workspace made from the asking turn's copy as it is at the call
+// (plans/DESIGN_one_writer.md section 2): the asker's copy keeps one writer.
+// Three steps over the public API, as data: the workspace (its checkpoint taken
+// inside this call), a session in it whose agent is shell (a command session), which reports each of its turns' ends to
+// the asker because the asker's turn opened it (reportToOpener, on.go), then
+// the shell turn, which POST /api/v0/turns holds to what the asking turn may
+// do. Its reply is the command's id (the shell turn's) and its
+// state, as before.
+func runCommandApp() toolreg.Tool {
 	return toolreg.Tool{
-		Name: "review_turn",
-		Description: "Ask a saved AgentBus agent (any vendor) to review a turn. " +
-			"The reviewer reads the turn and its diff through agentbus-api and replies with its findings. " +
-			"The reply comes back to your session as a later turn: do not wait or poll for it. " +
-			"Review with a different vendor than wrote the turn, so a reviewer does not share the author's blind spots.",
+		Name: "run_command",
+		Description: "Hand a long shell command (such as a 10 to 15 minute make gate) to AgentBus, so your turn can end while it runs. " +
+			"Use it instead of a background shell command or nohup: those keep your turn running, or run where nothing records them. " +
+			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it, under your command rules; what it writes stays in that copy. " +
+			"In a Copy session it runs in the same kind of wall as your turn. " +
+			"It never gets more than your turn may do, so it is refused, saying why, when your turn may not edit or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
+			"The reply names the command at once; when it ends, its exit code and the end of its output come back to your session as a later turn: end your turn, and do not wait or poll for it. " +
+			"Stop it with call_api POST /api/v0/turns/{id}/stop. It does not give the command your turn's token.",
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"turn":  map[string]any{"type": "string", "description": "The turn to review (its id)."},
-				"agent": map[string]any{"type": "string", "description": "The saved agent to review it (from GET /api/v0/agents)."},
+				"command":         map[string]any{"type": "string", "description": "The shell command line, run by /bin/sh -c in your workspace's folder, such as make gate."},
+				"timeout_minutes": map[string]any{"type": "integer", "description": "Optional. The most minutes it may run, 1 to 240; past it the command is stopped. Absent: 30.", "minimum": 1, "maximum": MaxCommandMinutes},
 			},
-			"required":             []any{"turn", "agent"},
+			"required":             []any{"command"},
 			"additionalProperties": false,
 		},
 		Where: toolreg.WhereControl,
 		Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{
 			Steps: []toolreg.Step{
-				// ONE step (his call (a), 2026-11-19): startTurn records the delivery
-				// on in the same write (delivery=$caller.session), so start and deliver
-				// are atomic under one authorization — no separate registerOn step to
-				// lose. wait=false returns once the turn is recorded.
+				// from with no checkpoint: the asking turn's own copy, recorded now.
+				{StepID: "workspace", OperationID: "createWorkspace",
+					RequestBody: map[string]any{"from": map[string]any{}},
+					Outputs:     map[string]string{"workspace": "$response.body#/workspace"}},
+				{StepID: "session", OperationID: "createSession",
+					RequestBody: map[string]any{"workspace": "$steps.workspace.outputs.workspace", "agent": "shell"},
+					Outputs:     map[string]string{"session": "$response.body#/session"}},
 				{StepID: "start", OperationID: "startTurn",
-					Parameters: map[string]any{"wait": "false"},
-					RequestBody: map[string]any{
-						"agent":    "$inputs.agent",
-						"delivery": "$caller.session",
-						"prompt": "Review a change another agent made in turn {$inputs.turn}. Read the turn at " +
-							"GET /api/v0/turns/{$inputs.turn} and its diff at GET /api/v0/turns/{$inputs.turn}/diff through " +
-							"agentbus-api (its base URL is $AGENTBUS_URL, its token $AGENTBUS_TOKEN). " +
-							"Reply with your findings, most serious first, and say plainly whether the change is safe to apply.",
-					},
-					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session"}},
+					RequestBody: map[string]any{"session": "$steps.session.outputs.session", "agent": "shell",
+						"prompt": "$inputs.command", "timeout_minutes": "$inputs.timeout_minutes"},
+					Outputs: map[string]string{"command": "$response.body#/turn", "state": "$response.body#/state"}},
 			},
-			Outputs: map[string]string{"turn": "$steps.start.outputs.turn", "session": "$steps.start.outputs.session"},
+			Outputs: map[string]string{"command": "$steps.start.outputs.command", "state": "$steps.start.outputs.state"},
 		}},
 	}
 }
 
-// askAgentApp is ask_agent: start a turn on another agent, then register the on
-// that delivers its reply to the asking session. Two steps over the public API,
-// what the old route-plus-auto-on did, now as data.
+// reviewTurnApp is review_turn: ask another agent to review a turn, then deliver
+// its reply (B15). Review is ask_agent with a review prompt; the verdict IS the
+// delivered reply — core parses nothing. The reviewer runs as a normal asked
+// turn and reads the reviewed turn and its diff through its call_api tool,
+// rather than running in a copy of that turn's workspace: a review is a turn,
+// not a second kind of turn.
+func reviewTurnApp() toolreg.Tool {
+	return toolreg.Tool{
+		Name: "review_turn",
+		Description: "Ask a saved AgentBus agent (any vendor) to review your changes. " +
+			"With no turn it reviews your workspace's whole unapplied set (every change applying would write to the person's folder, across turns) — this is what you want for \"review my changes\". " +
+			"With a turn (its id) it reviews that one turn's diff instead. " +
+			"The reviewer reads the changes through its call_api tool and replies with its findings, so pick an agent whose harness takes AgentBus's tools (GET /api/v0/harnesses says which). " +
+			"It may read that turn, or your unapplied set, and nothing else of yours beyond its own reach. A reviewer whose mode is narrower than your workspace's reviews from a workspace of its own mode, as ask_agent's asked agent does, and its writes stay there. " +
+			"A turn you may not read yourself is refused. " +
+			"The reply comes back to your session as a later turn: do not wait or poll for it. " +
+			"Review with a different vendor than wrote the work, so a reviewer does not share the author's blind spots.",
+		Inputs: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"turn":  map[string]any{"type": "string", "description": "Optional. One turn to review (its id). Omit to review your workspace's whole unapplied set."},
+				"agent": map[string]any{"type": "string", "description": "The saved agent to review it (from GET /api/v0/agents)."},
+			},
+			"required":             []any{"agent"},
+			"additionalProperties": false,
+		},
+		Where: toolreg.WhereControl,
+		Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{
+			Steps: []toolreg.Step{
+				// Two calls in sequence over the public API (his rules,
+				// 2026-11-21 and 2026-11-27, no shortcuts): a session in the
+				// reviewer's workspace (the asker's, by the grant), then a turn in
+				// it. Opening the session registers the on that delivers each of
+				// its turns' replies to the asker (reportToOpener, on.go), before
+				// any turn, so no reply can be missed, and it stays: whoever
+				// watches the asker's session hears the result in turn. The reviewer reads the changes through
+				// its call_api tool, not a copy. The session step hands on its
+				// workspace (the asker's own, by the grant) so the no-turn prompt
+				// can name it.
+				// It names the reviewer, so a reviewer whose mode is narrower
+				// than the asker's workspace reviews from a workspace of its own
+				// mode (askedWorkspace), and what it reviews, so its token may
+				// read that turn, or the asker's unapplied set, and nothing more
+				// of the asker's (reviewReads).
+				{StepID: "session", OperationID: "createSession",
+					RequestBody: map[string]any{"agent": "$inputs.agent",
+						"reviews": map[string]any{"if_present": "$inputs.turn", "then": "$inputs.turn", "else": ReviewsChanges}},
+					Outputs: map[string]string{"session": "$response.body#/session", "workspace": "$response.body#/workspace",
+						"reviews_workspace": "$response.body#/reviews_workspace"}},
+				{StepID: "start", OperationID: "startTurn",
+					RequestBody: map[string]any{
+						"session": "$steps.session.outputs.session",
+						"agent":   "$inputs.agent",
+						// A named turn reviews that turn's diff; no turn reviews the
+						// workspace's whole unapplied set (the same GET the Apply panel
+						// shows). The reviewer's token may read its own workspace's
+						// changes (atWorkspace), and its workspace is the asker's.
+						"prompt": map[string]any{
+							"if_present": "$inputs.turn",
+							"then": "Review a change another agent made in turn {$inputs.turn}. Read the turn at " +
+								"GET /api/v0/turns/{$inputs.turn} and its diff at GET /api/v0/turns/{$inputs.turn}/diff with " +
+								"your call_api tool (a large diff is cut: read its files one by one at GET /api/v0/turns/{$inputs.turn}/changes). " +
+								"If the ended turn's diff has files null, it ran in a direct workspace: " + reviewDirect +
+								"Reply with your findings, most serious first, and say plainly whether the change is safe to apply.",
+							"else": "Review the changes another agent made in your workspace and has not applied yet — " +
+								"the whole set applying would write to the person's folder. Read them at " +
+								"GET /api/v0/workspaces/{$steps.session.outputs.reviews_workspace}/changes with " +
+								"your call_api tool: " +
+								"each changed file with its diff, across every unapplied turn. " +
+								"If it answers isolated false, the workspace is direct: " + reviewDirect +
+								"Reply with your findings, most serious first, and say plainly whether the changes are safe to apply.",
+						},
+					},
+					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message"}},
+			},
+			Outputs: map[string]string{"turn": "$steps.start.outputs.turn", "session": "$steps.start.outputs.session", "workspace": "$steps.session.outputs.workspace", "message": "$steps.start.outputs.message"},
+		}},
+	}
+}
+
+// reviewDirect is the review prompt's word on a direct workspace (sandbox
+// false): its turns change the person's folder in place and AgentBus keeps no
+// record of those changes, so there is no diff to read from it.
+const reviewDirect = "AgentBus keeps no record of its changes and gives you no diff. " +
+	"The changes are already in the folder you run in, so find them there yourself. "
+
+// askAgentApp is ask_agent: open a session, which reports its turns' ends to
+// the asking session because the asking turn opened it (reportToOpener,
+// on.go), then start a turn on another agent in it. Two steps over the public
+// API, as data.
 func askAgentApp() toolreg.Tool {
 	return toolreg.Tool{
 		Name: "ask_agent",
 		Description: "Ask a saved AgentBus agent (from GET /api/v0/agents, any vendor) to do work. " +
-			"It starts a new session on that agent, in its own copy of your folder. " +
-			"The reply names the new turn and session at once; its result comes back to your session as a later turn: do not wait or poll for it. " +
+			"It starts a new session on that agent, in your workspace (the same folder or copy your turn runs in). " +
+			"When the agent's mode is narrower than your workspace's, it runs instead in a new workspace of its own mode, made for you: " +
+			"a copy agent asked from a direct workspace gets a copy of the same folder, which holds your work; " +
+			"a sandbox agent asked from a copy gets a copy made from yours as it is now, your unapplied changes included, and its own changes there are kept in the record and never applied. " +
+			"Either way the agent sees your work as it was when you asked, and its writes stay in its own workspace. " +
+			"The reply names that workspace; its copy is put away once a turn of it ends with nothing left to apply. " +
+			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when the asked work is done: if the agent asks for a review or runs a command, you hear its last turn after it has read those, not each step. Do not wait or poll for it. " +
+			"report every sends you each of its turns instead; report none sends nothing, and you read its session through call_api. " +
 			"This is not your harness's own subagent: it is recorded, and can be another vendor. " +
+			"Its result names your ask's message id in origin.reply_to, so you can tell which ask it answers. " +
 			"Each ask is a new session: to follow up, ask again with what the result said.",
 		Inputs: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"agent":  map[string]any{"type": "string", "description": "The saved agent to ask (its id, from GET /api/v0/agents)."},
+				"agent":  map[string]any{"type": "string", "description": "The saved agent to ask: its id (not its name or harness), from GET /api/v0/agents."},
 				"prompt": map[string]any{"type": "string", "description": "What to ask it to do."},
+				"report": map[string]any{"type": "string", "enum": []any{"done", "every", "none"},
+					"description": "Optional. When you hear back: done (the default), once when its work is done; every, after each of its turns; none, never."},
 			},
 			"required":             []any{"agent", "prompt"},
 			"additionalProperties": false,
@@ -112,16 +212,26 @@ func askAgentApp() toolreg.Tool {
 		Where: toolreg.WhereControl,
 		Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{
 			Steps: []toolreg.Step{
-				// ONE step (his call (a), 2026-11-19): startTurn records the delivery
-				// on in the same write (delivery=$caller.session), so start and deliver
-				// are atomic under one authorization — no separate registerOn step to
-				// lose. wait=false returns once the turn is recorded.
+				// Two calls in sequence over the public API (his rules,
+				// 2026-11-21 and 2026-11-27, no shortcuts): create a session in
+				// the asker's workspace, then run a turn in it. A turn token's
+				// createSession takes the workspace from the grant, so the asked
+				// session shares the asker's copy, and registers the on that
+				// delivers each of its turns' replies to the asker, before the
+				// turn, so no reply can be missed; a failed step stops the app
+				// before the turn starts.
+				// The session names the asked agent, so an agent whose mode is
+				// narrower than the asker's workspace opens in a new workspace
+				// of its own mode on the same folders (askedWorkspace).
+				{StepID: "session", OperationID: "createSession",
+					RequestBody: map[string]any{"report": "$inputs.report", "agent": "$inputs.agent"},
+					Outputs:     map[string]string{"session": "$response.body#/session", "workspace": "$response.body#/workspace"}},
 				{StepID: "start", OperationID: "startTurn",
-					Parameters:  map[string]any{"wait": "false"},
-					RequestBody: map[string]any{"agent": "$inputs.agent", "prompt": "$inputs.prompt", "delivery": "$caller.session"},
-					Outputs:     map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session"}},
+					RequestBody: map[string]any{"session": "$steps.session.outputs.session",
+						"agent": "$inputs.agent", "prompt": "$inputs.prompt"},
+					Outputs: map[string]string{"turn": "$response.body#/turn", "session": "$response.body#/session", "message": "$response.body#/message"}},
 			},
-			Outputs: map[string]string{"turn": "$steps.start.outputs.turn", "session": "$steps.start.outputs.session"},
+			Outputs: map[string]string{"turn": "$steps.start.outputs.turn", "session": "$steps.start.outputs.session", "workspace": "$steps.session.outputs.workspace", "message": "$steps.start.outputs.message"},
 		}},
 	}
 }
@@ -185,7 +295,7 @@ func (a *API) checkApp(def toolreg.Tool) string {
 		if rt == nil {
 			return "step " + strconv.Quote(s.StepID) + ": no API operation named " + s.OperationID
 		}
-		if rt.public || rt.self || rt.turn == mainOnly {
+		if rt.public || rt.self || rt.at == atControl || !run.TurnActions.Has(rt.action) {
 			return "step " + strconv.Quote(s.StepID) + ": operation " + s.OperationID + " cannot be called with a turn's own token"
 		}
 		// The app runtime fills only {id} in a path. An operation with another
@@ -243,21 +353,19 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	if why := validateArgs(st.def.Inputs, args); why != "" {
 		return toolFail(why)
 	}
-	g := grantOf(r)
+	c := callerOf(r)
+	g := &c.Grant
 	// Apps are for agents only (his call, 2026-11-19): an app's steps need a
-	// turn's folder and session, which only a turn token carries. A call with no
-	// turn grant (the main token, the turns token) is refused here as well as
-	// hidden from the list, so neither can run one.
-	if g == nil || g.Turn == "" {
+	// turn's folder and session, which only a turn token carries. A call that
+	// names no turn (an API key) is refused here as well as hidden from
+	// the list, so it cannot run one.
+	if g.Turn == "" {
 		return toolFail("this app runs only for an agent's turn; use the AgentBus API directly instead")
 	}
-	if ok, result := a.gateAppCall(r, g, st, args); !ok {
+	if ok, result := a.gateAppCall(r, c, st, args); !ok {
 		return result
 	}
-	caller := ""
-	if g != nil {
-		caller = g.Session
-	}
+	caller := g.Session
 	stepOut := map[string]map[string]any{}
 	for _, s := range st.def.Run.App.Steps {
 		rt := a.byOp[s.OperationID]
@@ -327,20 +435,18 @@ func validateArgs(inputs, args map[string]any) string {
 // the per-route authorize the single-operation gate does: an app has no one
 // route, and each step authorizes itself through its own route when it runs. A
 // call that is not an agent's own (no turn token) is not gated here.
-func (a *API) gateAppCall(r *http.Request, g *run.Grant, st servedTool, args map[string]any) (bool, toolResult) {
-	if g == nil || g.Turn == "" {
+func (a *API) gateAppCall(r *http.Request, c *caller, st servedTool, args map[string]any) (bool, toolResult) {
+	if !c.limits.gated() {
 		return true, toolResult{}
 	}
-	rules, err := a.toolRules()
-	if err != nil {
-		return false, toolFail("the call could not be decided; try again")
-	}
+	g := &c.Grant
+	rules := c.toolRules()
 	switch dec, rule := gateway.DecideTool(rules, st.def.Name); dec {
 	case gateway.Refuse:
-		a.recordToolRefused(g, st, args, rule)
+		a.recordToolRefused(g, st.def.Name, args, rule)
 		return false, toolFail(refusedToolText(rule))
 	case gateway.Ask:
-		return a.holdToolCall(r, g, st, args, rules.Ask)
+		return a.holdToolCall(r, g, st.def.Name, args)
 	default:
 		return true, toolResult{}
 	}
@@ -382,6 +488,35 @@ func (a *API) resolveStep(s toolreg.Step, args map[string]any, caller string, st
 // that is one whole expression resolves to that expression's value (any type);
 // a string with {$...} parts has each substituted as text.
 func resolveValue(v any, args map[string]any, caller string, stepOut map[string]map[string]any) (any, string) {
+	// A conditional value chooses "then" or "else" by whether "if_present"
+	// resolves to a non-empty string (toolreg's grammar). review_turn uses it:
+	// a named turn picks the turn's diff, an absent one the workspace's whole
+	// unapplied set.
+	if c, ok := toolreg.AsConditional(v); ok {
+		cond, why := resolveValue(c["if_present"], args, caller, stepOut)
+		if why != "" {
+			return nil, why
+		}
+		if s, ok := cond.(string); ok && s != "" {
+			return resolveValue(c["then"], args, caller, stepOut)
+		}
+		return resolveValue(c["else"], args, caller, stepOut)
+	}
+	// An object holds values: each field is resolved, and one that resolves
+	// to nothing is left out, as a body field is (resolveStep).
+	if m, ok := v.(map[string]any); ok {
+		out := make(map[string]any, len(m))
+		for k, part := range m {
+			rv, why := resolveValue(part, args, caller, stepOut)
+			if why != "" {
+				return nil, k + ": " + why
+			}
+			if rv != nil {
+				out[k] = rv
+			}
+		}
+		return out, ""
+	}
 	s, ok := v.(string)
 	if !ok {
 		return v, ""

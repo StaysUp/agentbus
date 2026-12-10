@@ -124,7 +124,7 @@ func turnStarted(t *testing.T, st *store.Store, session, turn string) startedTur
 // fresh request for prompt, and returns the turn id.
 func nextTurn(t *testing.T, svc *service, tok, session, prompt string) string {
 	t.Helper()
-	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody(prompt))
+	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody(prompt))
 	code, out, raw := postMessage(t, svc, tok, session, map[string]any{"prompt": prompt})
 	if code != http.StatusAccepted {
 		t.Fatalf("%q: %d %s", prompt, code, raw)
@@ -159,7 +159,8 @@ var pidOf = regexp.MustCompile(`message\.start session=\S+ agent=claude turn=(\S
 
 func childPID(t *testing.T, home, turn string) int {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(home, "logs", "service.log"))
+	// up's built-in runner, which starts the agents, writes runner.log.
+	b, err := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,13 +222,13 @@ func killedInToolLoop(t *testing.T, restart bool) {
 	svc := runServiceWith(t, home, nil, 0, url, false)
 	tok := readToken(t, home)
 
-	t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 	// Turn 2 asks for a tool, then its agent waits, as while the tool runs.
 	v.set("tool")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-	t.Setenv("AGENTBUS_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
+	t.Setenv("ABTEST_FAKE_STDOUT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
 	t2 := nextTurn(t, svc, tok, id, "run the tests")
 	respondedIn(t, svc.store, id, t2)
 	if restart {
@@ -240,7 +241,7 @@ func killedInToolLoop(t *testing.T, restart bool) {
 		}
 	}
 	waitClosedN(t, svc, id, 2)
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", "")
 
 	v.set("ok")
 	t3 := nextTurn(t, svc, tok, id, "what happened?")
@@ -265,17 +266,17 @@ func TestRecoverAfterFailedLastCall(t *testing.T) {
 			home := t.TempDir()
 			svc := runServiceWith(t, home, nil, 0, url, false)
 			tok := readToken(t, home)
-			t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 			id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 			v.set(status)
-			t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+			t.Setenv("ABTEST_FAKE_STDOUT", "")
+			t.Setenv("ABTEST_FAKE_EXIT", "1")
 			t2 := nextTurn(t, svc, tok, id, "do it")
 			waitClosedN(t, svc, id, 2)
 
 			v.set("ok")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
 			t3 := nextTurn(t, svc, tok, id, "what happened?")
 			waitClosedN(t, svc, id, 3)
 			m3 := checkRecovered(t, v, svc, id, t2, t3,
@@ -295,9 +296,9 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, url, false)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_BODY", "")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+	t.Setenv("ABTEST_FAKE_BODY", "")
+	t.Setenv("ABTEST_FAKE_STDOUT", "")
+	t.Setenv("ABTEST_FAKE_EXIT", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "fix the parser"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -305,7 +306,7 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 	id, t1 := out["session"].(string), out["turn"].(string)
 	waitClosedN(t, svc, id, 1)
 
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	t2 := nextTurn(t, svc, tok, id, "what happened?")
 	waitClosedN(t, svc, id, 2)
 	ts := turnStarted(t, svc.store, id, t2)
@@ -313,8 +314,12 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 	if ts.ReplayFrom != t1 || ts.RecoveredFrom != t1 || ts.RecoveredReason != want {
 		t.Errorf("turn 2's turn.started %+v", ts)
 	}
+	// No call of turn 1 reached the model, so no history holds Claude Code's
+	// standing context: turn 2's fresh copy goes into the session's first
+	// message, in front of its words, where Claude Code puts it (before
+	// 0.6.8 it was dropped, and the turn ran without CLAUDE.md or AGENTS.md).
 	m2 := v.last(t)
-	if len(m2) < 3 || m2[0] != `{"role":"user","content":"fix the parser"}` ||
+	if len(m2) < 3 || m2[0] != `{"role":"user","content":[{"type":"text","text":"<system-reminder>r</system-reminder>"},{"type":"text","text":"fix the parser"}]}` ||
 		!strings.Contains(m2[1], "The message above was not acted on: it ended before the model was called (its agent process exited with code 1).") {
 		t.Errorf("turn 2 sent\n%s", strings.Join(m2, "\n"))
 	}
@@ -336,17 +341,17 @@ func TestRecoverAfterIncompleteStream(t *testing.T) {
 			home := t.TempDir()
 			svc := runServiceWith(t, home, nil, 0, url, false)
 			tok := readToken(t, home)
-			t.Setenv("AGENTBUS_FAKE_BODY", freshClaudeBody("one"))
+			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 			id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 			v.set(mode)
-			t.Setenv("AGENTBUS_FAKE_STDOUT", "")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+			t.Setenv("ABTEST_FAKE_STDOUT", "")
+			t.Setenv("ABTEST_FAKE_EXIT", "1")
 			t2 := nextTurn(t, svc, tok, id, "do it")
 			waitClosedN(t, svc, id, 2)
 
 			v.set("ok")
-			t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+			t.Setenv("ABTEST_FAKE_EXIT", "0")
 			t3 := nextTurn(t, svc, tok, id, "what happened?")
 			waitClosedN(t, svc, id, 3)
 			m3 := checkRecovered(t, v, svc, id, t2, t3,

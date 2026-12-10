@@ -83,7 +83,7 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	t.Helper()
 	// Control holds the sign-in every turn uses (0.5.1).
 	if args[0] == "up" || args[0] == "server" {
-		connectFake(t, home)
+		loginFake(t)
 	}
 	p := &proc{log: filepath.Join(t.TempDir(), "out.log"), done: make(chan struct{})}
 	logf, err := os.Create(p.log)
@@ -109,12 +109,7 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	go func() { p.cmd.Wait(); logf.Close(); close(p.done) }()
 	t.Cleanup(func() {
 		_ = p.cmd.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-p.done:
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-p.cmd.Process.Pid, syscall.SIGKILL)
-			<-p.done
-		}
+		<-p.done // a service that does not stop on SIGTERM waits here
 		if t.Failed() {
 			b, _ := os.ReadFile(p.log)
 			t.Logf("%s:\n%s", strings.Join(args, " "), b)
@@ -128,31 +123,31 @@ type client struct {
 	t     *testing.T
 	base  string
 	token string
+	// ws maps a session this client created to its workspace, so apply can
+	// reach the workspace route (apply moved from the turn to the workspace).
+	ws map[string]string
 }
 
 // waitService waits for the service at addr with data folder home to answer.
 func waitService(t *testing.T, p *proc, addr, home string) *client {
 	t.Helper()
 	c := &client{t: t, base: "http://" + addr}
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+	waitFor(t, "the service to answer", func() bool {
 		select {
 		case <-p.done:
 			b, _ := os.ReadFile(p.log)
 			t.Fatalf("the service ended at start:\n%s", b)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the service did not answer within 30 seconds")
-		}
-		b, err := os.ReadFile(filepath.Join(home, "token"))
+		tok, err := mainTokenOf(home)
 		if err != nil {
-			continue
+			return false
 		}
-		c.token = strings.TrimSpace(string(b))
-		if code, _ := c.call("GET", "/api/v0/version", nil, nil); code == 200 {
-			return c
-		}
-	}
+		c.token = tok
+		code, _ := c.call("GET", "/api/v0/version", nil, nil)
+		return code == 200
+	})
+	return c
 }
 
 func (c *client) call(method, path string, body, out any) (int, string) {
@@ -166,7 +161,7 @@ func (c *client) call(method, path string, body, out any) (int, string) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := (&http.Client{Timeout: 2 * time.Minute}).Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return 0, err.Error()
 	}
@@ -182,15 +177,79 @@ type started struct {
 	Session, Turn string
 }
 
+// newWorkspaceSession creates a workspace from body's folder/folder_ref/machine
+// and sandbox mode (isolate), and a session in it, returning the session id:
+// the first two of the three calls a turn now needs.
+func (c *client) newWorkspaceSession(body map[string]any) string {
+	c.t.Helper()
+	wsBody := map[string]any{"sandbox": true}
+	if v, ok := body["isolate"].(bool); ok {
+		wsBody["sandbox"] = v
+	}
+	for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine", "connector": "machine"} {
+		if v, ok := body[from]; ok {
+			wsBody[to] = v
+		}
+	}
+	var ws struct {
+		Workspace string `json:"workspace"`
+	}
+	if code, out := c.postWorkspace(wsBody, &ws); code != http.StatusCreated || ws.Workspace == "" {
+		c.t.Fatalf("POST /api/v0/workspaces %v: %d %s", wsBody, code, out)
+	}
+	var sc struct {
+		Session string `json:"session"`
+	}
+	if code, out := c.call("POST", "/api/v0/sessions", map[string]any{"workspace": ws.Workspace}, &sc); code/100 != 2 || sc.Session == "" {
+		c.t.Fatalf("POST /api/v0/sessions: %d %s", code, out)
+	}
+	if c.ws == nil {
+		c.ws = map[string]string{}
+	}
+	c.ws[sc.Session] = ws.Workspace
+	return sc.Session
+}
+
+// postWorkspace posts a workspace body with a fresh idempotency_key, again
+// with it until the answer is not 202: a typed folder is checked on its
+// machine first, and the workspace is made once it is registered (201), or
+// the key's retry answers the check's refusal (400). A machine not online
+// yet (503) is waited for too.
+func (c *client) postWorkspace(body map[string]any, out any) (int, string) {
+	c.t.Helper()
+	with := map[string]any{"idempotency_key": testKey(c.t)}
+	for k, v := range body {
+		with[k] = v
+	}
+	var code int
+	var raw string
+	waitFor(c.t, "the workspace made", func() bool {
+		code, raw = c.call("POST", "/api/v0/workspaces", with, out)
+		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
+	})
+	return code, raw
+}
+
 // turn starts a turn and waits for it to end, finished, with its changes
-// recorded.
+// recorded. A first turn (a folder, no session) runs the 3-call flow first.
 func (c *client) turn(body map[string]any) started {
 	c.t.Helper()
+	if body["session"] == nil && (body["folder"] != nil || body["folder_ref"] != nil) {
+		nb := map[string]any{"session": c.newWorkspaceSession(body)}
+		for k, v := range body {
+			switch k {
+			case "folder", "folder_ref", "machine", "connector", "isolate", "read_only":
+			default:
+				nb[k] = v
+			}
+		}
+		body = nb
+	}
 	var s started
 	if code, out := c.call("POST", "/api/v0/turns", body, &s); code/100 != 2 || s.Turn == "" {
 		c.t.Fatalf("POST /api/v0/turns %v: %d %s", body, code, out)
 	}
-	for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+	waitFor(c.t, "turn "+s.Turn+" to end", func() bool {
 		var one struct {
 			Turn struct {
 				State, Error string
@@ -198,21 +257,19 @@ func (c *client) turn(body map[string]any) started {
 		}
 		c.call("GET", "/api/v0/turns/"+s.Turn, nil, &one)
 		switch one.Turn.State {
-		case "finished":
+		case "completed":
 			// The record says finished as the agent exits; the turn's
 			// changes are known once its job has ended too: its diff's
 			// files are null until then, and an apply is refused.
 			var d struct{ Files *struct{} }
-			if c.call("GET", "/api/v0/turns/"+s.Turn+"/diff", nil, &d); d.Files != nil {
-				return s
-			}
-		case "failed", "stopped":
+			c.call("GET", "/api/v0/turns/"+s.Turn+"/diff", nil, &d)
+			return d.Files != nil
+		case "failed", "canceled":
 			c.t.Fatalf("turn %s ended %s: %s", s.Turn, one.Turn.State, one.Turn.Error)
 		}
-		if time.Now().After(deadline) {
-			c.t.Fatalf("turn %s did not end", s.Turn)
-		}
-	}
+		return false
+	})
+	return s
 }
 
 // diffFiles is a turn's changes, path to change and the unified diff: its
@@ -256,10 +313,31 @@ type applyAnswer struct {
 	Error     string
 }
 
-func (c *client) apply(turn string) (int, applyAnswer) {
+func (c *client) apply(s started) (int, applyAnswer) {
 	var a applyAnswer
-	code, _ := c.call("POST", "/api/v0/turns/"+turn+"/apply", nil, &a)
+	ws := c.ws[s.Session]
+	if ws == "" {
+		c.t.Fatalf("apply: no workspace known for session %s", s.Session)
+	}
+	code, out := c.call("POST", "/api/v0/workspaces/"+ws+"/apply", map[string]any{"turn": s.Turn}, &a)
+	if code != http.StatusAccepted {
+		return code, a
+	}
+	// Queued at once: the answer is the outcome the reply named, on the record.
+	e := awaitAction(c.t, c.get, ws, code, []byte(out))
+	if ap := e.Applied; ap != nil {
+		a = applyAnswer{State: ap.Result, Files: ap.Files, Error: ap.Error}
+		for _, f := range ap.Conflicts {
+			a.Conflicts = append(a.Conflicts, struct{ Path, Why string }{f.Path, f.Why})
+		}
+	}
 	return code, a
+}
+
+// get sends GET path with the main token, as xproc.get does.
+func (c *client) get(path string) (int, []byte) {
+	code, out := c.call("GET", path, nil, nil)
+	return code, []byte(out)
 }
 
 func fileText(t *testing.T, p string) string {
@@ -298,20 +376,20 @@ func filesFlow(t *testing.T, c *client, folder string, body map[string]any) {
 	}; !equalMaps(got, want) {
 		t.Fatalf("second turn's diff %q, want %q", got, want)
 	}
-	if code, a := c.apply(t1.Turn); code != 200 || a.State != "applied" || strings.Join(a.Files, ",") != "a.txt,new.txt" {
+	if code, a := c.apply(t1); code != http.StatusAccepted || a.State != "applied" || strings.Join(a.Files, ",") != "a.txt,new.txt" {
 		t.Fatalf("apply of the first turn: %d %+v", code, a)
 	}
 	if got := fileText(t, filepath.Join(folder, "a.txt")) + fileText(t, filepath.Join(folder, "new.txt")); got != "one\np1\np1\n" {
 		t.Fatalf("after the first apply: %q", got)
 	}
-	if code, a := c.apply(t2.Turn); code != 200 || a.State != "applied" || strings.Join(a.Files, ",") != "a.txt,new.txt" {
+	if code, a := c.apply(t2); code != http.StatusAccepted || a.State != "applied" || strings.Join(a.Files, ",") != "a.txt,new.txt" {
 		t.Fatalf("apply of the second turn: %d %+v", code, a)
 	}
 	if got := fileText(t, filepath.Join(folder, "a.txt")) + fileText(t, filepath.Join(folder, "new.txt")); got != "one\np1\np2\n<missing>" {
 		t.Fatalf("after the second apply: %q", got)
 	}
 	// Asked again: the same apply, and nothing written.
-	if code, a := c.apply(t2.Turn); code != 200 || !a.Already {
+	if code, a := c.apply(t2); code != 200 || !a.Already {
 		t.Fatalf("apply asked again: %d %+v", code, a)
 	}
 	// A new session; the person changes a.txt before applying it: refused,
@@ -320,8 +398,8 @@ func filesFlow(t *testing.T, c *client, folder string, body map[string]any) {
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("mine\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	code, a := c.apply(t3.Turn)
-	if code != http.StatusConflict || a.State != "refused" || len(a.Conflicts) != 1 || a.Conflicts[0].Path != "a.txt" ||
+	code, a := c.apply(t3)
+	if code != http.StatusAccepted || a.State != "refused" || len(a.Conflicts) != 1 || a.Conflicts[0].Path != "a.txt" ||
 		a.Conflicts[0].Why != "changed in your folder since the checkpoint" {
 		_, d := c.call("GET", "/api/v0/turns/"+t3.Turn+"/diff", nil, nil)
 		_, ss := c.call("GET", "/api/v0/sessions/"+t3.Session, nil, nil)
@@ -338,11 +416,11 @@ func filesFlow(t *testing.T, c *client, folder string, body map[string]any) {
 func restoreFlow(t *testing.T, c *client, folder string, body map[string]any) {
 	t.Helper()
 	t1 := c.turn(merge(body, map[string]any{"agent": "claude", "prompt": "p1"}))
-	if code, a := c.apply(t1.Turn); code != 200 || a.State != "applied" {
+	if code, a := c.apply(t1); code != http.StatusAccepted || a.State != "applied" {
 		t.Fatalf("apply of the first turn: %d %+v", code, a)
 	}
 	t2 := c.turn(map[string]any{"session": t1.Session, "agent": "claude", "prompt": "restore"})
-	if code, a := c.apply(t2.Turn); code != 200 || a.State != "applied" {
+	if code, a := c.apply(t2); code != http.StatusAccepted || a.State != "applied" {
 		t.Fatalf("apply of the turn that puts a.txt back: %d %+v", code, a)
 	}
 	if got := fileText(t, filepath.Join(folder, "a.txt")); got != "one\n" {
@@ -394,6 +472,14 @@ func standInDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(pinStandIn), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The wall's stand-in, so a runner's Copy turns run (wall_standin_test.go).
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStandIn(dir, self); err != nil {
 		t.Fatal(err)
 	}
 	return dir
@@ -462,11 +548,11 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
 	// The copies were made on A, from the folder; B made none and holds no
 	// session's home.
-	if n := countFiles(t, filepath.Join(homeA, copiesDir)); n == 0 {
+	if n := countFiles(t, newCopies(homeA)); n == 0 {
 		t.Errorf("no copy on machine A")
 	}
-	for _, dir := range []string{copiesDir, homesDir, cacheDir} {
-		if n := countFiles(t, filepath.Join(homeB, dir)); n != 0 {
+	for _, dir := range []string{newCopies(homeB), homesOf(homeB), filepath.Join(homeB, cacheDir)} {
+		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}
 	}
@@ -480,7 +566,7 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	}
 	for _, se := range ss.Sessions {
 		code, out := c.call("GET", "/api/v0/sessions/"+se.ID+"/events?after=0&limit=1000&store="+ss.Store, nil, nil)
-		if code != 200 || strings.Contains(out, homeB) || !strings.Contains(out, "turn.started") || !strings.Contains(out, "session.closed") {
+		if code != 200 || strings.Contains(out, homeB) || !strings.Contains(out, "turn.started") || !strings.Contains(out, "run.ended") {
 			t.Fatalf("the server's record of %s: %d %s", se.ID, code, out)
 		}
 	}

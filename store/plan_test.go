@@ -46,3 +46,40 @@ func TestPlanUsageLatestPerWindow(t *testing.T) {
 		}
 	}
 }
+
+// One account on two runners is one reading, the latest of either; a reading
+// with no account key is its runner's, so two runners of an account no tool
+// names show apart (PLAN_0_6_11 section 10; review t_bdc2e8b26a83de87 P2).
+func TestPlanUsageOneAccountOnTwoRunnersShowsOnce(t *testing.T) {
+	s := newStore(t)
+	acct := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	plan := func(sub, account, runner string, used float64) event.Event {
+		e := ev(event.PlanUsage, "")
+		e.Vendor = "anthropic"
+		e.Plan = &event.Plan{Subscription: sub, Account: account, Runner: runner, Window: "7d", UsedPercent: used}
+		return e
+	}
+	mustAppend(t, s, plan("claude", acct, "run_a", 10))
+	mustAppend(t, s, plan("claude", acct, "run_b", 20))
+	mustAppend(t, s, plan("codex", "", "run_a", 30))
+	mustAppend(t, s, plan("codex", "", "run_b", 40))
+	got, err := s.PlanUsage()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var claude, codex []float64
+	for _, e := range got {
+		switch e.Plan.Subscription {
+		case "claude":
+			claude = append(claude, e.Plan.UsedPercent)
+		case "codex":
+			codex = append(codex, e.Plan.UsedPercent)
+		}
+	}
+	if len(claude) != 1 || claude[0] != 20 {
+		t.Errorf("claude readings %v, want one, the latest (20)", claude)
+	}
+	if len(codex) != 2 {
+		t.Errorf("codex readings %v, want one per runner", codex)
+	}
+}

@@ -1,0 +1,68 @@
+package main
+
+// agentbus open: a new one-time sign-in link for the agentbus up or server
+// that is running on this data folder, with no restart. It is only a
+// shortcut: it asks the service through its socket in the data folder
+// (opensock.go), which needs no key, prints the link and opens it in this
+// desktop's browser. With every API key revoked, it is the way back in.
+//
+// It refuses to run inside a turn (AGENTBUS_TOKEN set, as every agent's CLI
+// has it): the link trades for a key of the person's, and a turn's output
+// goes into the record.
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/staysup/agentbus/harness"
+)
+
+// openTimeout bounds the one call to the service.
+const openTimeout = 15 * time.Second
+
+// Fixed wording.
+const (
+	// openInTurn is the refusal inside a turn.
+	openInTurn = "agentbus open: not inside a turn: a sign-in link would reach the turn's output and the record. Run it in your own terminal"
+	// openListenRetired: open finds the service by its data folder.
+	openListenRetired = "agentbus open: -listen is retired: open asks the service through its socket in the data folder; set AGENTBUS_HOME to pick the service"
+)
+
+func runOpen(args []string, home string, getenv func(string) string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("open", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	listen := fl.String("listen", "", "retired: open asks the service through its socket in the data folder")
+	printOnly := fl.Bool("print", false, "print the link only; do not open a browser")
+	if err := fl.Parse(args); err != nil {
+		return 2
+	}
+	if fl.NArg() > 0 {
+		fmt.Fprintf(stderr, "agentbus open: unexpected argument %q\n", fl.Arg(0))
+		return 2
+	}
+	if getenv(harness.ToolsKeyEnv) != "" {
+		fmt.Fprintln(stderr, openInTurn)
+		return 2
+	}
+	if *listen != "" {
+		fmt.Fprintln(stderr, openListenRetired)
+		return 2
+	}
+	got, err := askOpenSocket(home)
+	switch {
+	case errors.Is(err, errNoSocket):
+		fmt.Fprintf(stderr, "agentbus open: no AgentBus service answers on data folder %s. Start agentbus up, or set AGENTBUS_HOME to its data folder\n", home)
+		return 1
+	case err != nil:
+		fmt.Fprintf(stderr, "agentbus open: the service on data folder %s gave no link\n", home)
+		return 1
+	}
+	fmt.Fprint(stdout, signInLines(got.Link))
+	if !*printOnly {
+		openBrowser(home, got.Link, getenv)
+	}
+	return 0
+}

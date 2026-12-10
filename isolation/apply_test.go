@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +13,8 @@ import (
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/connector"
 	"github.com/staysup/agentbus/folders"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/workspace"
 )
 
 // applyIn applies s's changes from the checkpoint from to to into folder,
@@ -21,6 +22,46 @@ import (
 // name in a store, and the connector applies from there. from Base is the
 // copy's base.
 func applyIn(t testing.TB, s *Space, folder, from, to string) (connector.Applied, error) {
+	t.Helper()
+	dir, st, fromSet, toSet := storeChangesets(t, s, from, to)
+	reg, err := folders.Open(filepath.Join(dir, "folders.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := reg.Register(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &connector.Connector{Folders: reg, Store: st, State: filepath.Join(dir, "connector")}
+	return c.Apply(context.Background(), ref, fromSet, toSet)
+}
+
+// applyPlacesIn applies a copy of several folders into dirs, one per folder
+// of s in order, as applyIn does one.
+func applyPlacesIn(t testing.TB, s *Space, dirs []string, from, to string) {
+	t.Helper()
+	dir, st, fromSet, toSet := storeChangesets(t, s, from, to)
+	reg, err := folders.Open(filepath.Join(dir, "folders.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var places []workspace.Place
+	for i, d := range dirs {
+		ref, err := reg.Register(d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		places = append(places, workspace.Place{Name: ids.FolderName(s.Folders[i].Name), Ref: ref})
+	}
+	c := &connector.Connector{Folders: reg, Store: st, State: filepath.Join(dir, "connector")}
+	if _, err := c.ApplyPlaces(context.Background(), places, fromSet, toSet, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// storeChangesets puts s's changesets from and to, and the files they name,
+// in a new store, as the runner publishes them.
+func storeChangesets(t testing.TB, s *Space, from, to string) (string, *blobs.Store, string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := blobs.Open(filepath.Join(dir, "blobs"))
@@ -66,17 +107,7 @@ func applyIn(t testing.TB, s *Space, folder, from, to string) (connector.Applied
 	if from != Base {
 		fromSet = put(from)
 	}
-	toSet := put(to)
-	reg, err := folders.Open(filepath.Join(dir, "folders.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ref, err := reg.Register(folder)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := &connector.Connector{Folders: reg, Store: st, State: filepath.Join(dir, "connector")}
-	return c.Apply(context.Background(), ref, fromSet, toSet)
+	return dir, st, fromSet, put(to)
 }
 
 // lenderFor is the folder side of folder, as a runner on the connector's
@@ -180,6 +211,41 @@ func TestCopyFromSnapshot(t *testing.T) {
 	}
 }
 
+// A turn that puts a copy of a folder where a link to it was applies as its
+// checkpoint has it, and the next turn's changes apply over that.
+func TestApplyReplacesALink(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"v1/a": "a", "v1/b": "b"})
+	os.Symlink("v1", filepath.Join(src, "cur"))
+	b, s := open(t, Copy, src)
+	if err := os.Remove(filepath.Join(s.Dir, "cur")); err != nil {
+		t.Fatal(err)
+	}
+	fixture(t, s.Dir, map[string]string{"cur/a": "a", "cur/b": "b"})
+	b.Checkpoint(s, "t1")
+	fixture(t, s.Dir, map[string]string{"cur/a": "a2"})
+	b.Checkpoint(s, "t2")
+	same := func(want map[string]string) {
+		t.Helper()
+		for p, w := range want {
+			if got := read(t, filepath.Join(src, filepath.FromSlash(p))); got != w {
+				t.Errorf("%s: %q, want %q", p, got, w)
+			}
+		}
+	}
+	if _, err := applyIn(t, s, src, Base, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	if fi, err := os.Lstat(filepath.Join(src, "cur")); err != nil || !fi.IsDir() {
+		t.Fatalf("cur is not a folder: %v %v", fi, err)
+	}
+	same(map[string]string{"cur/a": "a", "cur/b": "b", "v1/a": "a", "v1/b": "b"})
+	if _, err := applyIn(t, s, src, "t1", "t2"); err != nil {
+		t.Fatal(err)
+	}
+	same(map[string]string{"cur/a": "a2", "cur/b": "b", "v1/a": "a", "v1/b": "b"})
+}
+
 // A turn that puts a file and a link back as the Base had them, after an
 // earlier turn's change was applied, applies: the Base's content of each is
 // kept (a link always, a file read through the connector).
@@ -244,7 +310,7 @@ func TestSnapshotCarriesGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close(s)
-	if out, err := exec.Command("git", "-C", s.Dir, "status", "--porcelain").CombinedOutput(); err != nil || len(out) != 0 {
+	if out, err := gitCmd("-C", s.Dir, "status", "--porcelain").CombinedOutput(); err != nil || len(out) != 0 {
 		t.Fatalf("git in the copy: %v %s", err, out)
 	}
 	if c, _ := b.Checkpoints(s); len(c) != 1 || c[0].Files != 1 {
@@ -254,7 +320,7 @@ func TestSnapshotCarriesGit(t *testing.T) {
 
 func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+	if out, err := gitCmd(append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 }
@@ -309,7 +375,7 @@ func TestSnapshotOfANewRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close(s)
-	if out, err := exec.Command("git", "-C", s.Dir, "status", "--porcelain").CombinedOutput(); err != nil || !strings.Contains(string(out), "a.txt") {
+	if out, err := gitCmd("-C", s.Dir, "status", "--porcelain").CombinedOutput(); err != nil || !strings.Contains(string(out), "a.txt") {
 		t.Fatalf("git in the copy: %v %s", err, out)
 	}
 }

@@ -3,18 +3,22 @@ package queue
 // The on primitive: a standing instruction on control, "when this event
 // happens, do this". It is a row (the ons table) plus the control loop's
 // existing check (FireOns, called where Deliver was); nothing waits on
-// control. B13 has one event and one action:
+// control. An on has an event and an action:
 //
-//	on turn.completed -> start a turn in a session with the subject turn's reply.
+//	on turn.completed in a session -> start a turn in another session with
+//	   each ended turn's reply (watchon.go): the public on, POST /api/v0/ons.
+//	on turn.completed of one turn, or command.ended of one command -> the
+//	   same, once (this file): control's own since 0.6.8, a command's delivery.
+//	on <a kind on the record> -> queue a job (recordon.go), such as the
+//	   built-in put-away of a workspace whose work was applied or discarded.
 //
 // This is what today's delivery already does (asked.go, Deliver); the on row
 // generalises it so later events (apply, a timer, before-apply) are the same
 // primitive with another event, not another mechanism.
 //
-// A turn.completed on is one-shot: it fires once, when its subject turn ends,
-// and is then off. So it has a definite end, which is how "an on cannot set
-// itself off forever" holds for B13 (there is no repeating on yet; a repeating
-// one, C3, must carry an end or be ended by off). A fire is recorded in
+// An on over one turn is one-shot: it fires once, when its subject turn ends,
+// and is then off. An on over a session repeats until it is removed, and may
+// not deliver in a circle (watchon.go). A fire is recorded in
 // on_fires, keyed by the subject turn, so a second sweep or a control restart
 // never fires it twice: the same safety the deliveries table gives delivery.
 
@@ -24,10 +28,24 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/staysup/agentbus/workspace"
 )
 
-// OnTurnCompleted is B13's only event: the subject turn has ended.
+// OnTurnCompleted is the turn's event: the subject turn has ended. Its action
+// is to deliver the turn's reply. The other events an on may watch are kinds
+// on the record (RecordEvents, recordon.go), whose action is to queue a job.
 const OnTurnCompleted = "turn.completed"
+
+// OnCommandEnded is a command's event: the subject command (an exec job, by
+// its c_ id) has ended. Its action is to deliver the command's result, its
+// exit code and the end of its output, as a turn.completed on delivers a
+// turn's reply. Only POST /api/v0/commands records one, in the job's own write.
+const OnCommandEnded = "command.ended"
+
+// Delivers says an on of event delivers a result to a session (a turn's or a
+// command's), as opposed to one over a kind on the record, which queues a job.
+func Delivers(event string) bool { return event == OnTurnCompleted || event == OnCommandEnded }
 
 // ErrUnknownEvent: RegisterOn was given an event it does not know. Caught at
 // registration so a typo cannot become an on that never fires.
@@ -45,9 +63,9 @@ type Maker struct {
 // transaction as the turn: when the turn completes, its reply is delivered to
 // Session, run on Maker.Turn's agent. Start and deliver are then one write under
 // the one authorization that starts the turn (his call (a), 2026-11-19), so no
-// later, separately-authorized step can be lost — closing the two-step app's
-// token-lifetime window found across three review rounds. The ask_agent and
-// review_turn apps set it; POST /api/v0/ons stays for every other case.
+// later, separately-authorized step can be lost. Since 0.6.8 only POST
+// /api/v0/commands sets it (a command's result); a turn's delivery is an on
+// over its session, registered before the turn (watchon.go).
 type Delivery struct {
 	Session string
 	Maker   Maker
@@ -75,26 +93,30 @@ type On struct {
 	Session string `json:"session"`
 	Maker   Maker  `json:"maker"`
 	Created int64  `json:"created"`
+	// Action is what the on does when it fires. The zero Action delivers the
+	// subject turn's reply to Session (turn.completed).
+	Action Action `json:"action"`
+	// Filter, on an on over a session (watchon.go), names the session whose
+	// turns it watches; Subject is then empty. Zero on an on over one turn.
+	Filter OnFilter `json:"filter"`
+	// Report, on an on over a session, is when it delivers: OnReportDone or
+	// OnReportEvery (watchon.go). Empty on an on over one turn.
+	Report string `json:"report,omitempty"`
 }
 
-// B15 (his call (a), 2026-11-19): a turn create MAY record its delivery on in
-// the same transaction, when POST /api/v0/turns is given a delivery (see
-// create and Delivery). That is how the ask_agent and review_turn apps deliver,
-// in one atomic write. RegisterOn below is the separate, public path POST
-// /api/v0/ons uses for every other case.
-
-// RegisterOn stores an on and returns it. event must be known; subject (the
-// turn watched) and session (where the action starts its turn) are required.
+// RegisterOn stores a one-shot on over one turn (or one command) and returns
+// it. It is control's own since 0.6.8: the public API registers ons over a
+// session (RegisterWatchOn, watchon.go), and a command's on is recorded with
+// its job (create's Delivery). event must be known; subject (the turn watched)
+// and session (where the action starts its turn) are required.
 //
 // Dedup is by idempotency_key ONLY, the SAME mechanism POST /api/v0/turns uses
 // (his call, 2026-11-19): a non-empty key already used returns the on it made
-// (same subject and session), so an app's registerOn step, run with a key
-// derived from the tool call, is a no-op on a retry; a reused key with other
-// fields is ErrKeyConflict. There is no one-on-per-subject rule — several ons
-// may watch one turn — so a key is never left unbound by a subject collision
-// (the round-3 finding). A keyless on is always a new registration.
+// (same subject and session); a reused key with other fields is
+// ErrKeyConflict. A keyless on is always a new registration. An on counts as
+// no asked work (0.6.8): it delivers a result, it is not new work.
 func (q *Queue) RegisterOn(team, event, subject, session, key string, maker Maker) (On, error) {
-	if event != OnTurnCompleted {
+	if !Delivers(event) {
 		return On{}, fmt.Errorf("%w: %q", ErrUnknownEvent, event)
 	}
 	if subject == "" || session == "" {
@@ -105,34 +127,36 @@ func (q *Queue) RegisterOn(team, event, subject, session, key string, maker Make
 		return On{}, fmt.Errorf("queue: register on: %w", err)
 	}
 	o := On{ID: NewID("on_"), Team: team, Event: event, Subject: subject, Session: session, Maker: maker, Created: nanos(q.now())}
-	// The insert and the dedup are ONE atomic statement: ON CONFLICT on the key
-	// index, not a read-then-insert. Two concurrent requests with the same key
-	// then both land here, one inserts and the other does nothing (never a
-	// uniqueness error, the round-4 finding). A keyless on never conflicts (the
-	// index is partial on idem_key != '') and is always new.
-	res, err := q.db.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created) VALUES(?,?,?,?,?,?,?,?)
-		ON CONFLICT(team, idem_key) WHERE idem_key != '' DO NOTHING`,
-		o.ID, o.Team, o.Event, o.Subject, o.Session, string(mk), key, o.Created)
-	if err != nil {
-		return On{}, fmt.Errorf("queue: register on: %w", err)
-	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return o, nil // inserted: a new on, or a keyless one
-	}
-	// The key was already used: return that on when it is the same registration
-	// (same subject and session, so a retry is a no-op), else a conflict — the
-	// rule POST /api/v0/turns applies to a key with other fields.
-	existing, err := q.onByKey(team, key)
+	err = q.tx(func(tx *sql.Tx) error {
+		// The insert and the dedup are ONE atomic statement: ON CONFLICT on the
+		// key index, not a read-then-insert. A keyless on never conflicts (the
+		// index is partial on idem_key != '') and is always new.
+		res, err := tx.Exec(`INSERT INTO ons(id, team, event, subject, session, maker, idem_key, created) VALUES(?,?,?,?,?,?,?,?)
+			ON CONFLICT(team, idem_key) WHERE idem_key != '' DO NOTHING`,
+			o.ID, o.Team, o.Event, o.Subject, o.Session, string(mk), key, o.Created)
+		if err != nil {
+			return fmt.Errorf("queue: register on: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil // inserted: a new on, or a keyless one
+		}
+		existing, err := onByKey(tx, team, key)
+		if err != nil {
+			return err
+		}
+		if existing.Subject != subject || existing.Session != session {
+			return ErrKeyConflict
+		}
+		o = existing
+		return nil
+	})
 	if err != nil {
 		return On{}, err
 	}
-	if existing.Subject != subject || existing.Session != session {
-		return On{}, ErrKeyConflict
-	}
-	return existing, nil
+	return o, nil
 }
 
-// EndedTurns lists turn jobs that ended at or before atOrBefore, oldest end
+// EndedTurns lists turn and exec jobs that ended at or before atOrBefore, oldest end
 // first, from after (nil to start at the first), up to limit. The sweep's
 // reconciler (jobs.RecordTurnEnds) walks them to record each turn's end in the
 // record. atOrBefore is how the reconciler gives the finisher a head start: a
@@ -147,8 +171,8 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 		ended, id = nanos(*after.Ended), after.ID
 	}
 	rows, err := q.db.Query(`SELECT `+jobCols+` FROM jobs
-		WHERE kind = ? AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?))
-		ORDER BY ended, id LIMIT ?`, KindTurn, nanos(atOrBefore), ended, ended, id, limit)
+		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?)) AND NOT `+hiddenSQL+`
+		ORDER BY ended, id LIMIT ?`, KindTurn, KindExec, nanos(atOrBefore), ended, ended, id, limit)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ended turns: %w", err)
 	}
@@ -164,36 +188,61 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 	return out, rows.Err()
 }
 
-// onByKey reads the on registered with idempotency key, or ErrNotFound.
-func (q *Queue) onByKey(team, key string) (On, error) {
+// onByKey reads the on idempotency key names, or ErrNotFound: the on it made,
+// or the on it was bound to when it returned one already live (on_keys).
+func onByKey(tx *sql.Tx, team, key string) (On, error) {
 	o := On{Team: team}
 	var mk string
-	switch err := q.db.QueryRow(`SELECT id, event, subject, session, maker, created FROM ons WHERE team = ? AND idem_key = ?`,
-		team, key).Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created); {
+	var act string
+	var filter, report string
+	switch err := tx.QueryRow(`SELECT id, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons
+		WHERE team = ?1 AND (idem_key = ?2 OR id = (SELECT on_id FROM on_keys WHERE team = ?1 AND key = ?2)) ORDER BY idem_key = ?2 DESC LIMIT 1`,
+		team, key).Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); {
 	case errors.Is(err, sql.ErrNoRows):
 		return On{}, ErrNotFound
 	case err != nil:
 		return On{}, fmt.Errorf("queue: read on: %w", err)
 	}
-	if err := json.Unmarshal([]byte(mk), &o.Maker); err != nil {
-		return On{}, fmt.Errorf("queue: read on: %w", err)
+	if err := readOn(&o, mk, act, filter, report); err != nil {
+		return On{}, err
 	}
 	return o, nil
+}
+
+// readOn fills o's maker, action, filter and report from their stored
+// columns. An on over a session stored with no report (made before 0.6.11)
+// reports every turn, as it did when it was made (storedReport).
+func readOn(o *On, maker, action, filter, report string) error {
+	if filter != "" {
+		if err := json.Unmarshal([]byte(filter), &o.Filter); err != nil {
+			return fmt.Errorf("queue: read on: %w", err)
+		}
+		o.Report = storedReport(report)
+	}
+	if err := json.Unmarshal([]byte(maker), &o.Maker); err != nil {
+		return fmt.Errorf("queue: read on: %w", err)
+	}
+	if action != "" {
+		if err := json.Unmarshal([]byte(action), &o.Action); err != nil {
+			return fmt.Errorf("queue: read on: %w", err)
+		}
+	}
+	return nil
 }
 
 // GetOn reads an on by id, off or not; ErrNotFound if none.
 func (q *Queue) GetOn(team, id string) (On, error) {
 	o := On{ID: id, Team: team}
-	var mk string
-	switch err := q.db.QueryRow(`SELECT event, subject, session, maker, created FROM ons WHERE id = ? AND team = ?`,
-		id, team).Scan(&o.Event, &o.Subject, &o.Session, &mk, &o.Created); {
+	var mk, act, filter, report string
+	switch err := q.db.QueryRow(`SELECT event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons WHERE id = ? AND team = ?`,
+		id, team).Scan(&o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); {
 	case errors.Is(err, sql.ErrNoRows):
 		return On{}, ErrNotFound
 	case err != nil:
 		return On{}, fmt.Errorf("queue: read on: %w", err)
 	}
-	if err := json.Unmarshal([]byte(mk), &o.Maker); err != nil {
-		return On{}, fmt.Errorf("queue: read on: %w", err)
+	if err := readOn(&o, mk, act, filter, report); err != nil {
+		return On{}, err
 	}
 	return o, nil
 }
@@ -211,6 +260,9 @@ func (q *Queue) GetOn(team, id string) (On, error) {
 // inside the delivery's own transaction and give up the crash-safe re-delivery
 // the sweep relies on (deliver-first, deduped by on_fires, survives a restart).
 func (q *Queue) RemoveOn(team, id string) error {
+	q.watchMu.Lock()
+	defer q.watchMu.Unlock()
+
 	res, err := q.db.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
 	if err != nil {
 		return fmt.Errorf("queue: remove on: %w", err)
@@ -231,7 +283,7 @@ func (q *Queue) RemoveOn(team, id string) error {
 
 // ListOns returns the team's live (not off) ons, oldest first.
 func (q *Queue) ListOns(team string) ([]On, error) {
-	rows, err := q.db.Query(`SELECT id, event, subject, session, maker, created FROM ons
+	rows, err := q.db.Query(`SELECT id, event, subject, session, maker, created, COALESCE(action, ''), COALESCE(filter, ''), COALESCE(report, '') FROM ons
 		WHERE team = ? AND off IS NULL ORDER BY created, id`, team)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ons: %w", err)
@@ -240,12 +292,12 @@ func (q *Queue) ListOns(team string) ([]On, error) {
 	var out []On
 	for rows.Next() {
 		o := On{Team: team}
-		var mk string
-		if err := rows.Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created); err != nil {
+		var mk, act, filter, report string
+		if err := rows.Scan(&o.ID, &o.Event, &o.Subject, &o.Session, &mk, &o.Created, &act, &filter, &report); err != nil {
 			return nil, fmt.Errorf("queue: list ons: %w", err)
 		}
-		if err := json.Unmarshal([]byte(mk), &o.Maker); err != nil {
-			return nil, fmt.Errorf("queue: list ons: %w", err)
+		if err := readOn(&o, mk, act, filter, report); err != nil {
+			return nil, err
 		}
 		out = append(out, o)
 	}
@@ -270,7 +322,24 @@ func (q *Queue) ListOns(team string) ([]On, error) {
 // deliveries. on_fires remains the idempotency key: a replay or a second tick
 // fires each (on, subject) once. Reading the subject's job for its reply
 // (deliverResult) stays: that is the delivered content, not the ended trigger.
-func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), name func(id string) string, agent AgentOf) (int, error) {
+// DeliverTo is where a delivery runs: the receiving session's workspace, from
+// the record, so a delivered turn carries the same folder, machine and mode as
+// any turn of that session. The caller (control) resolves it from the store; it
+// is false for a session the record places in no workspace.
+type DeliverTo struct {
+	Workspace, FolderRef, Machine string
+	// Folders, in place of FolderRef, for a workspace with several folders.
+	Folders []workspace.Place
+	Isolate bool
+	// Mode is the workspace's Spec.Mode: ModeSandbox for a Sandbox one.
+	Mode string
+	// Fork: the workspace is made from another workspace's copy (Spec.Fork).
+	Fork *Fork
+	// Asked: AgentBus made the workspace for an asked session.
+	Asked bool
+}
+
+func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {
 	if ended == nil {
 		return 0, nil // nothing can be known to have ended
 	}
@@ -279,18 +348,21 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), name
 	// and starve a newer on whose subject has ended (review P2, 2026-11-19). The
 	// set is small — a delivery on goes off as soon as it fires — and each ended
 	// check is an indexed lookup.
-	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker FROM ons o
-		WHERE o.team = ? AND o.event = ? AND o.off IS NULL
+	rows, err := q.db.Query(`SELECT o.id, o.subject, o.session, o.maker, o.limits FROM ons o
+		WHERE o.team = ? AND o.event IN (?, ?) AND o.subject != '' AND o.off IS NULL
 		AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = o.subject)
-		ORDER BY o.created, o.id`, team, OnTurnCompleted)
+		ORDER BY o.created, o.id`, team, OnTurnCompleted, OnCommandEnded)
 	if err != nil {
 		return 0, fmt.Errorf("queue: list ons: %w", err)
 	}
-	type pending struct{ id, subject, session, maker string }
+	type pending struct {
+		id, subject, session, maker string
+		limits                      sql.NullString
+	}
 	var ps []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.id, &p.subject, &p.session, &p.maker); err != nil {
+		if err := rows.Scan(&p.id, &p.subject, &p.session, &p.maker, &p.limits); err != nil {
 			rows.Close()
 			return 0, fmt.Errorf("queue: list ons: %w", err)
 		}
@@ -326,11 +398,17 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), name
 		case !done:
 			continue
 		}
-		j, err := q.JobByTurn(team, p.subject)
+		// The subject is a turn's or a command's job; ended has read its end
+		// from the record either way.
+		j, err := q.jobBySubject(team, p.subject, "1")
 		if err != nil {
 			return n, err
 		}
-		did, why, err := q.deliverResult(team, p.id, p.session, mk.Turn, j, name, agent)
+		budget, err := limitsOf(p.limits)
+		if err != nil {
+			return n, err
+		}
+		did, why, err := q.deliverResult(team, p.id, p.session, mk.Turn, j, to, name, agent, budget, nil)
 		if errors.Is(err, ErrFull) {
 			return n, nil // the queue is full: try again later, the on is still live
 		}
@@ -340,6 +418,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), name
 		if why == "" {
 			n++
 		}
+		q.reportRefused(p.id, p.session, j, why)
 		if _, err := q.db.Exec(`INSERT INTO on_fires(on_id, key, job, error, created) VALUES(?,?,?,?,?) ON CONFLICT DO NOTHING`,
 			p.id, p.subject, did, why, nanos(q.now())); err != nil {
 			return n, fmt.Errorf("queue: write on fire: %w", err)

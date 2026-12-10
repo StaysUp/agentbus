@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/adapter/anthropic"
+	"github.com/staysup/agentbus/applied"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
@@ -20,17 +22,26 @@ import (
 // calls is a record that knows some calls: their session and turn.
 type calls map[string][2]string
 
-func (c calls) AppendOnce(event.Event) (bool, error)            { return true, nil }
-func (c calls) ApprovalEvents() ([]event.Event, error)          { return nil, nil }
-func (c calls) KeepReply(body.Reply) error                      { return nil }
-func (c calls) Continuation(string) (store.Continuation, error) { return store.Continuation{}, nil }
-func (c calls) CallSession(x string) (string, bool, error)      { v, ok := c[x]; return v[0], ok, nil }
+func (c calls) OpenHoldsOfTurn(string) ([]store.OpenHold, error)        { return nil, nil }
+func (c calls) Made(string) (bool, error)                               { return false, nil }
+func (c calls) AppendOnce(event.Event) (bool, error)                    { return true, nil }
+func (c calls) ApprovalEvents() ([]event.Event, error)                  { return nil, nil }
+func (c calls) Applied(ids.WorkspaceID) (applied.State, error)          { return applied.Empty(), nil }
+func (c calls) CostOfTurns([]string) (float64, error)                   { return 0, nil }
+func (c calls) WorkspaceUsedAfter(ids.WorkspaceID, int64) (bool, error) { return false, nil }
+func (c calls) KeepReply(body.Reply) error                              { return nil }
+func (c calls) Continuation(string) (store.Continuation, error)         { return store.Continuation{}, nil }
+func (c calls) CallSession(x string) (string, bool, error)              { v, ok := c[x]; return v[0], ok, nil }
+func (c calls) Workspace(ids.WorkspaceID) (store.Workspace, bool, error) {
+	return store.Workspace{}, false, nil
+}
 func (c calls) TurnText(string, string) (string, string, bool, error) {
 	return "", "", false, nil
 }
 func (c calls) EventByID(string, string, string) (event.Event, bool, error) {
 	return event.Event{}, false, nil
 }
+func (c calls) TurnClosed(string, string) (bool, error) { return false, nil }
 func (c calls) OtherTurns(x, session, turn string) (bool, error) {
 	v, ok := c[x]
 	return ok && v[0] == session && v[1] != turn, nil
@@ -108,21 +119,6 @@ func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	}
 }
 
-// A subscription's credential names its harness and its connect, so the
-// gateway stores the reply's plan usage under that sign-in.
-func TestSubscriptionCredentialNamesItsHarness(t *testing.T) {
-	src := credentials.Plug{credentials.AccessSubscription: fixedKey{"codex": {Token: "fake-chatgpt", Connection: "2026-11-14T09:00:00Z"}}}
-	s := &Server{cfg: Config{Credentials: src}}
-	job := queue.Job{Spec: queue.Spec{Harness: "codex", Access: "subscription"}}
-	_, sub, refused := s.turnCredential(job, Upstream{Access: credentials.AccessSubscription, Harness: "codex"})
-	if refused != nil {
-		t.Fatalf("refused: %s", refused.Body)
-	}
-	if sub != (gateway.Signin{Subscription: "codex", Connection: "2026-11-14T09:00:00Z"}) {
-		t.Fatalf("signin %+v, want codex and its connect", sub)
-	}
-}
-
 // fixedKey gives each harness its key.
 type fixedKey map[string]credentials.Cred
 
@@ -133,3 +129,11 @@ func (f fixedKey) Credential(n credentials.Need) (credentials.Cred, error) {
 	}
 	return c, nil
 }
+
+func (c calls) InTurn(string, string, string) (bool, error) { return false, nil }
+func (c calls) KeepCall(body.Call) error                    { return nil }
+func (c calls) PieceBytes(string) ([]byte, bool, error)     { return nil, false, nil }
+
+func (c calls) ExchangeElsewhere(string, string, string) (bool, error) { return false, nil }
+func (c calls) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
+func (c calls) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }

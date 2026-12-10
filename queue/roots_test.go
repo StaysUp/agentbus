@@ -2,6 +2,7 @@ package queue
 
 import (
 	"encoding/json"
+	"github.com/staysup/agentbus/ids"
 	"slices"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 func TestBlobRoots(t *testing.T) {
 	q, _ := open(t)
 	const con, ref = "con_0123456789abcdef", "fld_0123456789abcdef"
-	conn, err := q.RegisterRunner(DefaultTeam, "c", nil, 2, HashToken(NewID("tok_")), &Capabilities{Connector: con,
+	conn, err := q.RegisterRunner(DefaultTeam, "c", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Connector: con,
 		Folders: []FolderInfo{{Ref: ref, Name: "p"}}})
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +56,7 @@ func TestBlobRoots(t *testing.T) {
 			}
 		}
 	}
-	if _, err := q.CloseSession(DefaultTeam, s1); err != nil {
+	if _, err := q.CloseSession(DefaultTeam, ids.WorkspaceID(s1)); err != nil {
 		t.Fatal(err)
 	}
 	roots, _ = q.BlobRoots()
@@ -74,7 +75,7 @@ func TestBlobRoots(t *testing.T) {
 // makes one now.
 func storedSnapshot(t *testing.T, q *Queue, attempt string, taken SnapshotTaken) {
 	t.Helper()
-	j, _, err := q.create(DefaultTeam, "snapshot", "snapshot/"+attempt, Spec{}, Links{}, Limits{}, "", nil)
+	j, _, err := q.create(DefaultTeam, "snapshot", "snapshot/"+attempt, Spec{}, Links{}, nil, "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

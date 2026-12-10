@@ -11,7 +11,7 @@ import (
 func TestErrorLine(t *testing.T) {
 	agy := `error: invalid model selection (--model "gemini-2.5-flash-preview-tts" --effort ""): model gemini-2.5-flash-preview-tts is not recognized as a known model or custom model in settings` +
 		"\nAvailable models:\n  Gemini 4 Argon (Medium)\n  Gemini 3.8 Flash (Low)\n  Gemini 3.1 Pro (Low)\n"
-	long := "Error: " + strings.Repeat("é", ErrorLineMax)
+	long := "Error: " + strings.Repeat("éé ", ErrorLineMax)
 	for _, c := range []struct{ in, want string }{
 		{agy, strings.SplitN(agy, "\n", 2)[0]},
 		{"starting\nError: Eligibility check failed: request failed with status 401\n", "Error: Eligibility check failed: request failed with status 401"},
@@ -31,5 +31,14 @@ func TestErrorLine(t *testing.T) {
 	got := ErrorLine(long)
 	if len(got) > ErrorLineMax || !strings.HasSuffix(got, "…") || strings.ContainsRune(got, '�') || !strings.HasPrefix(got, "Error: é") {
 		t.Fatalf("a long line: %d bytes %q", len(got), got)
+	}
+	// The cut is at white space: no part of a word, which may be a key, is
+	// kept.
+	if strings.HasSuffix(got, "é…") && !strings.HasSuffix(got, "éé…") {
+		t.Fatalf("cut inside a word: %q", got)
+	}
+	key := "FAKEunprefixedKey0123456789abcdef"
+	if got := ErrorLine("Error: " + strings.Repeat("x ", 140) + key); strings.Contains(got, "FAKE") {
+		t.Fatalf("a cut kept part of a word: %q", got)
 	}
 }

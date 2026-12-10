@@ -31,11 +31,11 @@ func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(
 // loginControl is a control's runner protocol, on a queue of its own.
 func loginControl(t *testing.T) (*httptest.Server, *jobs.Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	js, err := jobs.New(jobs.Config{Queue: q, Token: "abm_main", EnrollToken: "abe_enroll"})
+	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf("abm_main"), EnrollToken: "abe_enroll"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func loginControl(t *testing.T) (*httptest.Server, *jobs.Server, *queue.Queue) {
 func testDeps(srv *httptest.Server, ctx context.Context) loginDeps {
 	return loginDeps{http: srv.Client(), self: "/opt/agentbus/agentbus", poll: 20 * time.Millisecond,
 		caps: func() *queue.Capabilities {
-			return &queue.Capabilities{OS: "linux", Sandbox: &queue.SandboxReport{Can: false, Why: "bwrap is missing"}}
+			return &queue.Capabilities{OS: "linux"}
 		},
 		signals: func(context.Context) (context.Context, context.CancelFunc) { return context.WithCancel(ctx) }}
 }
@@ -57,14 +57,12 @@ var shownCode = regexp.MustCompile(`\n    ([A-Z]{4}-[A-Z]{4})\n`)
 // waitCode waits for agentbus login to show its code.
 func waitCode(t *testing.T, out *syncBuf) string {
 	t.Helper()
-	for range 200 {
-		if m := shownCode.FindStringSubmatch(out.String()); m != nil {
-			return m[1]
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatalf("no code shown: %q", out.String())
-	return ""
+	var m []string
+	waitFor(t, "agentbus login to show its code", func() bool {
+		m = shownCode.FindStringSubmatch(out.String())
+		return m != nil
+	})
+	return m[1]
 }
 
 // What agentbus login refuses before it asks control anything.
@@ -156,5 +154,41 @@ func signInRunner(t *testing.T, base, mainToken, home, name string) {
 	}
 	if err := runner.SaveIdentity(filepath.Join(home, runnerState), *st.Runner, started.Token, st.Heartbeat, st.Lease); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// agentbus join is the documented name (0.6.11) and agentbus login its name
+// before: both run the same command, with the same answers. Each line here
+// stops before anything is sent: no address, or a control's data folder.
+func TestJoinAndLoginAreOne(t *testing.T) {
+	control := t.TempDir()
+	os.WriteFile(filepath.Join(control, "jobs.db"), nil, 0o600)
+	for _, c := range []struct {
+		args []string
+		home string
+		code int
+		want string
+	}{
+		{nil, t.TempDir(), 2, "agentbus join needs control's address, such as agentbus join http://"},
+		{[]string{"http://127.0.0.1:1"}, control, 1, "agentbus join: " + control + " is a control's data folder"},
+	} {
+		var got []string
+		for _, name := range []string{"join", "login"} {
+			env := func(k string) string {
+				if k == "AGENTBUS_HOME" {
+					return c.home
+				}
+				return ""
+			}
+			var b bytes.Buffer
+			code := run(append([]string{name}, c.args...), env, &b, &b)
+			if code != c.code || !strings.Contains(b.String(), c.want) {
+				t.Errorf("agentbus %s %v: exit %d, %q; want %d and %q", name, c.args, code, b.String(), c.code, c.want)
+			}
+			got = append(got, b.String())
+		}
+		if got[0] != got[1] {
+			t.Errorf("join and login answer differently:\n%s\n%s", got[0], got[1])
+		}
 	}
 }

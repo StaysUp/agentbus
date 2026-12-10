@@ -4,6 +4,7 @@ package api
 
 import (
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,15 +12,16 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // diffEnv starts an API whose turns run a shell that edits its folder by
@@ -33,54 +35,161 @@ func diffEnv(t *testing.T, perm string) (*env, string) {
 		`case "$p" in ` +
 		`edit1) printf 'one\nTWO\n' > a.txt; echo new > b.txt; rm -f gone.txt;; ` +
 		`edit2) printf 'one\nthree\n' > a.txt;; ` +
-		`hold) env > "$D/env-hold.tmp"; mv "$D/env-hold.tmp" "$D/env-hold"; ` +
-		`i=0; while [ ! -e "$D/release-hold" ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done;; ` +
+		`hold) ` + copyTools("tools-hold") + `env > "$D/env-hold.tmp"; mv "$D/env-hold.tmp" "$D/env-hold"; ` +
+		holdUntil(`$D/release-hold`) + `;; ` +
 		`esac`
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 	}
-	return stackEnv(t, stack{wire: wire, permissions: perm}), dir
+	e := stackEnv(t, stack{wire: wire, permissions: perm})
+	releaseAllAtEnd(t, dir)
+	return e, dir
 }
 
 // outcomeKept waits for the turn's job to end and its changes to move to
 // the record (jobs/outcome.go).
 func outcomeKept(t *testing.T, e *env, turn string) queue.Job {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		j := waitEnded(t, e, turn)
-		if res, _ := queue.ReadResult(j.Result); res.ChangesEvent != "" || res.Changes == nil {
-			return j
-		}
-	}
-	t.Fatalf("turn %s: its changes did not move to the record", turn)
-	return queue.Job{}
+	var j queue.Job
+	testwait.Until(t, "turn "+turn+"'s changes to move to the record", func() bool {
+		j = waitEnded(t, e, turn)
+		res, _ := queue.ReadResult(j.Result)
+		return res.ChangesEvent != "" || res.Changes == nil
+	})
+	return j
 }
 
 // waitEnded waits for the turn's job to end.
 func waitEnded(t *testing.T, e *env, turn string) queue.Job {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-		j, err := e.q.JobByTurn(queue.DefaultTeam, turn)
+	var j queue.Job
+	testwait.Until(t, "turn "+turn+" to end", func() bool {
+		var err error
+		j, err = e.q.JobByTurn(queue.DefaultTeam, turn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.Ended != nil {
-			return j
-		}
-	}
-	t.Fatalf("turn %s did not end", turn)
-	return queue.Job{}
+		return j.Ended != nil
+	})
+	return j
 }
 
+// wsOfTurn is the workspace a turn runs in, from the record.
+func wsOfTurn(t *testing.T, e *env, turn string) string {
+	t.Helper()
+	j, err := e.q.JobByTurn(queue.DefaultTeam, turn)
+	if err != nil {
+		t.Fatalf("job of %s: %v", turn, err)
+	}
+	ws, found, err := e.store.WorkspaceOf(ids.SessionID(j.Session))
+	if err != nil || !found {
+		t.Fatalf("workspace of %s: found=%v err=%v", turn, found, err)
+	}
+	return string(ws)
+}
+
+// applyAs applies turn's workspace up to turn, through POST
+// /api/v0/workspaces/{ws}/apply, as tok.
 func applyAs(t *testing.T, e *env, tok, turn string) (int, ApplyState) {
 	t.Helper()
-	code, out := as(t, e, tok, "POST", "/api/v0/turns/"+turn+"/apply", "")
+	return applyWS(t, e, tok, wsOfTurn(t, e, turn), `{"turn":"`+turn+`"}`)
+}
+
+// applyWS posts an apply of ws with the given body (which may be empty). The
+// route answers 202 before the apply runs (async by default); on a 202 it waits
+// for the outcome the reply named and answers that, read from GET
+// /api/v0/workspaces/{ws} as a caller does.
+func applyWS(t *testing.T, e *env, tok, ws, body string) (int, ApplyState) {
+	t.Helper()
+	code, out := as(t, e, tok, "POST", "/api/v0/workspaces/"+ws+"/apply", body)
 	var st ApplyState
 	if err := json.Unmarshal([]byte(out), &st); err != nil {
-		t.Fatalf("apply %s: %d %s", turn, code, out)
+		t.Fatalf("apply %s: %d %s", ws, code, out)
+	}
+	if code == http.StatusAccepted {
+		if st.State != "queued" && st.State != "running" || st.Event == "" {
+			t.Fatalf("apply %s: 202 %s, want queued with its event", ws, out)
+		}
+		return code, appliedState(awaitOutcome(t, e, ws, st.Event))
 	}
 	return code, st
+}
+
+// awaitOutcome waits for the outcome of a workspace action the route answered
+// 202 for: the event the reply named, read from GET /api/v0/workspaces/{ws}/outcome: the read the
+// route docs give every caller.
+func awaitOutcome(t *testing.T, e *env, ws, evt string) event.Event {
+	t.Helper()
+	var out event.Event
+	testwait.Until(t, "workspace "+ws+"'s outcome "+evt+" on the record", func() bool {
+		out = event.Event{}
+		code := getJSON(t, e, "/api/v0/workspaces/"+ws+"/outcome?event="+evt, &out)
+		return code == 200 && out.ID == evt
+	})
+	return out
+}
+
+// appliedState is an apply's outcome event as ApplyState shows an apply.
+func appliedState(e event.Event) ApplyState {
+	st := ApplyState{Turn: e.Turn, Session: e.Session, Event: e.ID}
+	if a := e.Applied; a != nil {
+		st.State, st.Turns, st.By, st.Error = a.Result, a.Turns, a.By, a.Error
+		st.Files, st.Count, st.Truncated, st.Pruned = a.Files, a.Count, a.Truncated, a.Pruned
+		for _, c := range a.Conflicts {
+			st.Conflicts = append(st.Conflicts, queue.ApplyConflict{Path: c.Path, Why: c.Why, Markers: c.Markers})
+		}
+	}
+	return st
+}
+
+// The workspace apply route: an empty body applies the head turn resolved from
+// the queue's appliable cursor (not store.HeadTurn); a turn of another
+// workspace is 404; an unknown workspace is 404; a direct workspace is 400; a
+// malformed body is 400.
+func TestWorkspaceApplyRoute(t *testing.T) {
+	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
+	folder := t.TempDir()
+	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
+	first := e.firstTurn(t, folder, "claude", "edit1", true)
+	waitEnded(t, e, first.Turn)
+	ws := wsOfTurn(t, e, first.Turn)
+
+	// An empty body applies the workspace's head turn (from the queue cursor).
+	if code, st := applyWS(t, e, token, ws, "{}"); code != 202 || st.State != "applied" || len(st.Files) == 0 {
+		t.Fatalf("empty-body apply: %d %+v", code, st)
+	}
+	// A second empty-body apply has nothing to do: 200 already.
+	if code, st := applyWS(t, e, token, ws, ""); code != 200 || !st.Already {
+		t.Fatalf("second empty-body apply: %d %+v", code, st)
+	}
+
+	// A turn of another workspace is refused here, never applied.
+	other := e.firstTurn(t, t.TempDir(), "claude", "edit2", true)
+	waitEnded(t, e, other.Turn)
+	if code, _ := applyWS(t, e, token, ws, `{"turn":"`+other.Turn+`"}`); code != 404 {
+		t.Fatalf("apply a turn of another workspace: %d, want 404", code)
+	}
+
+	// A malformed or non-object body is 400, not an apply of the head.
+	for _, bad := range []string{"null", "[]", "{}}", `{"turn":"x"}}`, `{"nope":1}`} {
+		if code, _ := applyWS(t, e, token, ws, bad); code != 400 {
+			t.Errorf("malformed body %q: %d, want 400", bad, code)
+		}
+	}
+
+	// An unknown workspace is 404.
+	if code, _ := applyWS(t, e, token, "ws_0000000000000000", "{}"); code != 404 {
+		t.Fatalf("unknown workspace apply: %d, want 404", code)
+	}
+
+	// A direct (non-sandbox) workspace has nothing to apply: 400.
+	direct := e.firstTurn(t, t.TempDir(), "claude", "edit3", false)
+	waitEnded(t, e, direct.Turn)
+	dws := wsOfTurn(t, e, direct.Turn)
+	if code, out := as(t, e, token, "POST", "/api/v0/workspaces/"+dws+"/apply", "{}"); code != 400 || !strings.Contains(out, "folder as it is") {
+		t.Fatalf("direct workspace apply: %d %s, want 400", code, out)
+	}
 }
 
 func diffOf(t *testing.T, e *env, turn string) TurnDiff {
@@ -132,7 +241,7 @@ func TestTurnDiffAndApply(t *testing.T) {
 		return string(b)
 	}
 
-	first := startTurn(t, e, `{"agent":"claude","folder":"`+folder+`","prompt":"edit1"}`)
+	first := startTurn(t, e, `{"session":"`+e.newSession(t, folder, true)+`","agent":"claude","prompt":"edit1"}`)
 	waitEnded(t, e, first.Turn)
 	if read("a.txt") != "one\ntwo\n" || read("b.txt") != "<missing>" {
 		t.Fatal("the turn's edits reached the person's folder before an apply")
@@ -185,12 +294,12 @@ func TestTurnDiffAndApply(t *testing.T) {
 			t.Errorf("%s: %q, want %q", p, diffs[p], w)
 		}
 	}
-	if d.Agent != "claude" || d.State != "finished" || d.DurationMS == nil || d.Apply.State != "none" {
+	if d.Agent != "claude" || d.State != "completed" || d.DurationMS == nil || d.Apply.State != "none" {
 		t.Errorf("diff header: agent %q state %q duration %v apply %+v", d.Agent, d.State, d.DurationMS, d.Apply)
 	}
 
 	code, st := applyAs(t, e, token, first.Turn)
-	if code != 200 || st.State != "applied" || st.Already || !slices.Equal(st.Files, []string{"a.txt", "b.txt", "gone.txt"}) {
+	if code != 202 || st.State != "applied" || st.Already || !slices.Equal(st.Files, []string{"a.txt", "b.txt", "gone.txt"}) {
 		t.Fatalf("apply: %d %+v", code, st)
 	}
 	if st.By == nil || st.By.Kind != "person" || !slices.Equal(st.Turns, []string{first.Turn}) {
@@ -212,7 +321,7 @@ func TestTurnDiffAndApply(t *testing.T) {
 	waitEnded(t, e, second.Turn)
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("mine\n"), 0o644)
 	code, st = applyAs(t, e, token, second.Turn)
-	if code != 409 || st.State != "refused" || len(st.Conflicts) != 1 || st.Conflicts[0].Path != "a.txt" ||
+	if code != 202 || st.State != "refused" || len(st.Conflicts) != 1 || st.Conflicts[0].Path != "a.txt" ||
 		st.Conflicts[0].Why != "changed in your folder since the checkpoint" || !strings.Contains(st.Error, "a.txt") {
 		t.Fatalf("apply over the person's edit: %d %+v", code, st)
 	}
@@ -220,33 +329,56 @@ func TestTurnDiffAndApply(t *testing.T) {
 		t.Fatalf("a refused apply wrote a.txt: %q", read("a.txt"))
 	}
 
-	// Resolved, and applied by a turn of the session with its own token.
-	// With apply off in [agent_api], the token is refused first.
+	// Resolved, and applied by an agent's turn with its own token. Its mode
+	// decides (0.6.15): a Direct turn applies, here a copy its session did not
+	// make, so the Agents may apply switch must be on when it starts; a Copy
+	// turn never applies, whatever the switch says.
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\nTWO\n"), 0o644)
-	third := startTurn(t, e, `{"agent":"claude","session":"`+first.Session+`","prompt":"hold"}`)
-	tok := tokenOf(t, dir, "hold")
 	os.WriteFile(perm, []byte("[agent_api]\napply = false\n"), 0o600)
-	if code, out := as(t, e, tok, "POST", "/api/v0/turns/"+second.Turn+"/apply", ""); code != 403 || !strings.Contains(out, "Agents may apply is off in Settings") {
+	dsess := e.newSession(t, t.TempDir(), false)
+	nextHold := func(session string) Started {
+		t.Helper()
+		os.Remove(filepath.Join(dir, "env-hold"))
+		return startTurn(t, e, `{"agent":"claude","session":"`+session+`","prompt":"hold"}`)
+	}
+	held := nextHold(dsess)
+	tok := tokenOf(t, dir, "hold")
+	ws := wsOfTurn(t, e, first.Turn)
+	if code, out := as(t, e, tok, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, "Agents may apply is off in Settings") {
 		t.Fatalf("apply switched off: %d %s", code, out)
 	}
-	// Off by default too: the person turns it on.
-	os.WriteFile(perm, nil, 0o600)
-	if code, out := as(t, e, tok, "POST", "/api/v0/turns/"+second.Turn+"/apply", ""); code != 403 || !strings.Contains(out, "Agents may apply is off in Settings") {
-		t.Fatalf("apply by default: %d %s", code, out)
-	}
+	// The person turns it on while the turn runs: that reaches the next turn,
+	// never the running one (O2.4).
 	os.WriteFile(perm, []byte("[agent_api]\napply = true\n"), 0o600)
+	if code, out := as(t, e, tok, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, "Agents may apply is off in Settings") {
+		t.Fatalf("apply switched on mid-turn reached the running turn: %d %s", code, out)
+	}
+	release(dir, "hold")
+	waitEnded(t, e, held.Turn)
+	os.Remove(filepath.Join(dir, "release-hold"))
+	// A turn of the copy's own session is a Copy turn: refused with the switch
+	// on. It keeps running, for the running-turn check below.
+	third := nextHold(first.Session)
+	if code, out := as(t, e, tokenOf(t, dir, "hold"), "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+second.Turn+`"}`); code != 403 || !strings.Contains(out, turnApplyWalled) {
+		t.Fatalf("a Copy turn's apply with the switch on: %d %s", code, out)
+	}
+	direct := nextHold(dsess)
+	tok = tokenOf(t, dir, "hold")
+	// apply is not in the workspace lane (it reads finished checkpoints and the
+	// folder, never the live copy), so a turn token applies an earlier turn's
+	// changes while a turn of the workspace runs, at once.
 	code, st = applyAs(t, e, tok, second.Turn)
-	if code != 200 || st.State != "applied" || !slices.Equal(st.Files, []string{"a.txt"}) || read("a.txt") != "one\nthree\n" {
+	if code != 202 || st.State != "applied" || !slices.Equal(st.Files, []string{"a.txt"}) || read("a.txt") != "one\nthree\n" {
 		t.Fatalf("apply by a turn token: %d %+v, a.txt %q", code, st, read("a.txt"))
 	}
-	if st.By == nil || st.By.Kind != "agent" || st.By.Session != first.Session || st.By.Turn != third.Turn ||
+	if st.By == nil || st.By.Kind != "agent" || st.By.Session != dsess || st.By.Turn != direct.Turn ||
 		!slices.Equal(st.Turns, []string{second.Turn}) {
 		t.Fatalf("apply by a turn token: by %+v, turns %v", st.By, st.Turns)
 	}
 	// Each apply is in the record once, as turn.applied, and the diff
 	// reads it from there.
 	var applied []event.Applied
-	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+	testwait.Until(t, "three turn.applied on the record", func() bool {
 		recs, err := e.store.After(0, store.Filter{Session: first.Session, Only: true}, 1000)
 		if err != nil {
 			t.Fatal(err)
@@ -254,14 +386,12 @@ func TestTurnDiffAndApply(t *testing.T) {
 		applied = applied[:0]
 		for _, r := range recs {
 			var ev event.Event
-			if r.Kind == event.TurnApplied && json.Unmarshal(r.Data, &ev) == nil && ev.Applied != nil {
+			if r.Kind == event.WorkspaceApplied && json.Unmarshal(r.Data, &ev) == nil && ev.Applied != nil {
 				applied = append(applied, *ev.Applied)
 			}
 		}
-		if len(applied) >= 3 {
-			break
-		}
-	}
+		return len(applied) >= 3
+	})
 	if len(applied) != 3 || applied[0].Result != "applied" || applied[1].Result != "refused" || len(applied[1].Conflicts) != 1 ||
 		applied[2].Result != "applied" || applied[2].By.Kind != "agent" {
 		t.Fatalf("turn.applied events: %+v", applied)
@@ -270,50 +400,37 @@ func TestTurnDiffAndApply(t *testing.T) {
 		t.Errorf("diff after the agent's apply: %+v", d.Apply)
 	}
 	// A running turn cannot be applied.
-	if code, out := as(t, e, token, "POST", "/api/v0/turns/"+third.Turn+"/apply", ""); code != 400 || !strings.Contains(out, applyNotEnded) {
+	if code, out := as(t, e, token, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"`+third.Turn+`"}`); code != 400 || !strings.Contains(out, applyNotEnded) {
 		t.Errorf("apply of a running turn: %d %s", code, out)
 	}
 	release(dir, "hold")
 	waitEnded(t, e, third.Turn)
-	if code, out := as(t, e, token, "POST", "/api/v0/turns/t_0000000000000000/apply", ""); code != 404 {
+	if code, out := as(t, e, token, "POST", "/api/v0/workspaces/"+ws+"/apply", `{"turn":"t_0000000000000000"}`); code != 404 {
 		t.Errorf("apply of an unknown turn: %d %s", code, out)
 	}
 }
 
-// A turn's changes have one source, its checkpoints, whatever the isolation
-// setting: the job's result holds what the backend's Diff of the turn's
+// A turn's changes have one source, its checkpoints, whatever backend made
+// the copy: the job's result holds what the backend's Diff of the turn's
 // start and end checkpoints answers, and GET /turns/{id}/diff shows the
-// same. In a folder used as it is (none), the folder changes in place and
-// the changes cannot be applied. None of it runs git: git here is a program
-// that only notes it was run, first on the runner's PATH.
+// same. In a folder used as it is (a direct workspace), the folder changes in
+// place and AgentBus keeps no record of the changes (0.6.5): no turn.changed,
+// and the diff's files are null. (The copy's private git repo tracks the copy
+// for Discard; it never touches the person's folder -- TestDiscardLeavesThePersonsRepo.)
 func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
-	bin := t.TempDir()
-	mark := filepath.Join(t.TempDir(), "git-ran")
-	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\necho \"$@\" >> "+mark+"\nexit 1\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	for _, setting := range []string{settings.IsolationCopy, settings.IsolationOverlay, settings.IsolationNone} {
-		t.Run(setting, func(t *testing.T) {
-			// Where no overlay can be mounted, the setting falls back to
-			// copy, which the copy subtest already covers.
-			if setting == settings.IsolationOverlay {
-				if why := isolation.OverlayWhy(t.TempDir()); why != "" {
-					t.Skip("no overlay can be mounted here, so the setting would fall back to copy: " + why)
-				}
-			}
-			perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-			if err := os.WriteFile(perm, []byte("isolation = \""+setting+"\"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			e, _ := diffEnv(t, perm)
+	for _, mode := range []string{"copy", "folder"} {
+		t.Run(mode, func(t *testing.T) {
+			e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 			folder := t.TempDir()
 			for p, c := range map[string]string{"a.txt": "one\ntwo\n", "gone.txt": "bye\n"} {
 				if err := os.WriteFile(filepath.Join(folder, p), []byte(c), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
-			first := startTurn(t, e, `{"agent":"claude","folder":"`+folder+`","prompt":"edit1"}`)
+			// The sandbox is the switch for copy-or-folder; AgentBus picks the
+			// backend (isolation.Pick).
+			sandbox := mode == "copy"
+			first := startTurn(t, e, `{"session":"`+e.newSession(t, folder, sandbox)+`","agent":"claude","prompt":"edit1"}`)
 			waitEnded(t, e, first.Turn)
 			second := startTurn(t, e, `{"agent":"claude","session":"`+first.Session+`","prompt":"edit2"}`)
 			waitEnded(t, e, second.Turn)
@@ -323,6 +440,16 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 			}{{first, 3}, {second, 1}} {
 				j := outcomeKept(t, e, c.st.Turn)
 				res, err := queue.ReadResult(j.Result)
+				if !sandbox {
+					changed, cerr := jobs.Changes(e.store, j)
+					if err != nil || res.Changes != nil || res.ChangesEvent != "" || res.Changeset != "" || changed != nil || cerr != nil {
+						t.Fatalf("turn %s in the folder recorded changes: %s, %+v, %v", c.st.Turn, j.Result, changed, cerr)
+					}
+					if d := diffOf(t, e, c.st.Turn); d.Files != nil {
+						t.Fatalf("turn %s in the folder: the diff has files %+v", c.st.Turn, d.Files)
+					}
+					continue
+				}
 				if err != nil || res.Changes != nil || res.ChangesEvent == "" {
 					t.Fatalf("turn %s: the job keeps more than a pointer: %s", c.st.Turn, j.Result)
 				}
@@ -332,12 +459,6 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 				}
 				if d := diffOf(t, e, c.st.Turn); !reflect.DeepEqual(d.Files, filesSummary(changed)) {
 					t.Fatalf("turn %s: the diff %+v is not the record's %+v", c.st.Turn, d.Files, changed)
-				}
-				if setting == settings.IsolationNone {
-					if changed.From != "" || changed.To != "" || res.Folder != "" {
-						t.Fatalf("turn %s in the folder: %+v in %s", c.st.Turn, changed, res.Folder)
-					}
-					continue
 				}
 				// The copy is at <workdir>/<id>, named by its space: the
 				// backend diffs the turn's checkpoints again, and answers what
@@ -349,8 +470,8 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if s.Backend != setting || s.Fallback != "" {
-					t.Fatalf("turn %s ran in a %s copy (%s), not %s", c.st.Turn, s.Backend, s.Fallback, setting)
+				if want := isolation.Pick().Name(); s.Backend != want && s.Fallback == "" {
+					t.Fatalf("turn %s ran in a %s copy, not %s, and says no fallback", c.st.Turn, s.Backend, want)
 				}
 				b, _ := isolation.Get(s.Backend)
 				want, err := b.Diff(s, changed.From, changed.To)
@@ -358,12 +479,24 @@ func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
 					t.Fatalf("turn %s: the record %+v is not the checkpoints' diff %+v (%v)", c.st.Turn, changed, want, err)
 				}
 			}
-			if b, err := os.ReadFile(filepath.Join(folder, "a.txt")); setting == settings.IsolationNone && string(b) != "one\nthree\n" {
+			if b, err := os.ReadFile(filepath.Join(folder, "a.txt")); !sandbox && string(b) != "one\nthree\n" {
 				t.Fatalf("the folder used as it is has a.txt %q, %v", b, err)
 			}
 		})
 	}
-	if b, err := os.ReadFile(mark); err == nil {
-		t.Fatalf("git ran: %s", b)
+}
+
+// actWS posts a discard, update or close of ws, which answers 202 with the
+// event its outcome will be, and waits for that outcome on the record.
+func actWS(t *testing.T, e *env, tok, ws, action, body string) event.Event {
+	t.Helper()
+	code, out := as(t, e, tok, "POST", "/api/v0/workspaces/"+ws+"/"+action, body)
+	var st struct {
+		State string `json:"state"`
+		Event string `json:"event"`
 	}
+	if err := json.Unmarshal([]byte(out), &st); err != nil || code != http.StatusAccepted || st.State != "queued" || st.Event == "" {
+		t.Fatalf("%s %s: %d %s, want 202 queued with its event", action, ws, code, out)
+	}
+	return awaitOutcome(t, e, ws, st.Event)
 }

@@ -16,7 +16,7 @@ import (
 // A runner's turn reaches the control plane's record once, without the
 // runner's path, and only for the runner's own current attempt.
 func TestRecordRoute(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,8 +24,7 @@ func TestRecordRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, _ := testFolders(t)
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Folders: fr, Record: st})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +34,7 @@ func TestRecordRoute(t *testing.T) {
 	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
 	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
-	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion}, &taken); code != 200 {
+	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
 	}
 	turn, session := taken.Job.Turn, taken.Job.Session
@@ -45,11 +44,13 @@ func TestRecordRoute(t *testing.T) {
 	path := "/api/v0/runner/attempts/" + taken.Attempt.ID + "/record"
 	evIn := func(id string, kind event.Kind, session, turn string) json.RawMessage {
 		b, _ := json.Marshal(event.Event{ID: id, Kind: kind, Time: time.Now().UTC(), Session: session, Turn: turn,
-			Folder: "/runner/worktrees/job_1", FolderRef: "fld_0123456789abcdef", Text: "p1"})
+			Folder: "/runner/worktrees/job_1", FolderRef: "fld_0123456789abcdef", Text: "p1",
+			AgentID: "a_sender", Origin: &event.Origin{Kind: event.OriginAsked, Turn: "t_sender"},
+			From: &event.Caller{Kind: event.CallerAgent, ID: "a_sender"}, To: "a_sender", For: &event.Owner{ID: "own_sender"}})
 		return b
 	}
 	ev := func(id string, kind event.Kind, turn string) json.RawMessage { return evIn(id, kind, session, turn) }
-	batch := RecordBatch{Number: 1, Events: []json.RawMessage{ev("evt_1", event.TurnStarted, turn), ev("evt_2", event.SessionClosed, turn)}}
+	batch := RecordBatch{Number: 1, Events: []json.RawMessage{ev("evt_1", event.TurnStarted, turn), ev("evt_2", event.RunEnded, turn)}}
 	var ack RecordAck
 	if code := send(t, srv, a.Token, "POST", path, batch, &ack); code != 200 || ack.Stored != 2 {
 		t.Fatalf("record: %d %+v", code, ack)
@@ -70,6 +71,9 @@ func TestRecordRoute(t *testing.T) {
 		json.Unmarshal(r.Data, &e)
 		if e.Folder != "" || e.FolderRef == "" {
 			t.Fatalf("stored %s", r.Data)
+		}
+		if e.To != "" || e.From == nil || e.From.Kind != event.CallerPerson || string(e.From.ID) != st.Owner() || e.For == nil || string(e.For.ID) != st.Owner() {
+			t.Fatalf("sender's identity was kept: from=%+v to=%s for=%+v", e.From, e.To, e.For)
 		}
 	}
 	for name, c := range map[string]struct {
@@ -92,14 +96,8 @@ func TestRecordRoute(t *testing.T) {
 	}
 }
 
-// Control BINDS every runner-written approval id to the authenticated attempt
-// (scopeToAttempt), so a runner can only ever own its own attempt's approvals
-// and a runner never records an allow. A forged or foreign id is bound to the
-// SENDER's attempt, not the one it named, so the round 1-3 cases stay
-// impossible; a legacy raw id is bound rather than rejected, so an old runner's
-// batch still stores (the P2 fix). Each case maps to an earlier finding.
-func TestRunnerApprovalDecisionOwnership(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+func TestRunnerIdentityBeforeStart(t *testing.T) {
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,8 +105,64 @@ func TestRunnerApprovalDecisionOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, _ := testFolders(t)
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Folders: fr, Record: st})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Record: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
+	startFinisher(t, s)
+	runner := enroll(t, srv, 1)
+	makeJob(t, q, queue.Spec{Harness: "claude", AgentID: "a_target", Folder: "/x", Prompt: "hi"})
+	var taken TakenWork
+	if code := send(t, srv, runner.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
+		t.Fatalf("take: %d", code)
+	}
+	if _, _, err := st.Append(event.Event{ID: "other-start", Kind: event.TurnStarted,
+		Session: "other-session", Turn: "other-turn", AgentID: "a_other"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(event.Event{ID: "before-start", Kind: event.ModelRequested,
+		Session: taken.Job.Session, Turn: taken.Job.Turn, AgentID: "a_sender",
+		Origin: &event.Origin{Kind: event.OriginAsked, Session: "other-session", Turn: "other-turn"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v0/runner/attempts/" + taken.Attempt.ID + "/record"
+	var ack RecordAck
+	if code := send(t, srv, runner.Token, "POST", path, RecordBatch{Number: 1, Events: []json.RawMessage{raw}}, &ack); code != 200 || ack.Stored != 1 {
+		t.Fatalf("record: %d %+v", code, ack)
+	}
+	records, err := st.After(0, store.Filter{Turn: taken.Job.Turn}, 10)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("recorded events: %d %v", len(records), err)
+	}
+	var e event.Event
+	if err := json.Unmarshal(records[0].Data, &e); err != nil {
+		t.Fatal(err)
+	}
+	if e.From == nil || e.From.Kind != event.CallerPerson || string(e.From.ID) != st.Owner() ||
+		e.To != "a_target" || e.AgentID != "a_target" || e.Origin != nil || e.For == nil || string(e.For.ID) != st.Owner() {
+		t.Fatalf("identity before start: from=%+v to=%s for=%+v agent=%s origin=%+v", e.From, e.To, e.For, e.AgentID, e.Origin)
+	}
+}
+
+// Control BINDS every runner-written approval id to the authenticated attempt
+// (scopeToAttempt), so a runner can only ever own its own attempt's approvals
+// and a runner never records an allow. A forged or foreign id is bound to the
+// SENDER's attempt, not the one it named, so the round 1-3 cases stay
+// impossible; a legacy raw id is bound rather than rejected, so an old runner's
+// batch still stores (the P2 fix). Each case maps to an earlier finding.
+func TestRunnerApprovalDecisionOwnership(t *testing.T) {
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +172,7 @@ func TestRunnerApprovalDecisionOwnership(t *testing.T) {
 	a := enroll(t, srv, 1)
 	makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
 	var taken TakenWork
-	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion}, &taken); code != 200 {
+	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
 		t.Fatalf("take: %d", code)
 	}
 	session, turn := taken.Job.Session, taken.Job.Turn
@@ -181,12 +235,12 @@ func TestRunnerApprovalDecisionOwnership(t *testing.T) {
 	if state, err := s.approvalState(taken.Attempt.ID + "-ap-legacy"); err != nil || state != DecisionPending {
 		t.Fatalf("the legacy approval bound state: %q %v, want pending (stored)", state, err)
 	}
-	// A whole legacy batch — a raw-id request AND the turn's session.closed —
+	// A whole legacy batch — a raw-id request AND the turn's run.ended —
 	// stores (both events new), so an old protocol-5 runner is not stuck after
 	// an Ask (the P2): binding scoped the raw id rather than rejecting the batch.
 	legacy := RecordBatch{Number: 1, Events: []json.RawMessage{
 		ev("evt_legacy2", event.ApprovalRequested, session, turn, "ap-legacy2", "git push"),
-		ev("evt_legacy_close", event.SessionClosed, session, turn, "", ""),
+		ev("evt_legacy_close", event.RunEnded, session, turn, "", ""),
 	}}
 	var ack RecordAck
 	if code := send(t, srv, a.Token, "POST", path, legacy, &ack); code != 200 || ack.Stored != 2 {
@@ -203,7 +257,7 @@ func TestRunnerApprovalDecisionOwnership(t *testing.T) {
 // running keeps its hold.
 func TestCloseLost(t *testing.T) {
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now })
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +266,7 @@ func TestCloseLost(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close(); st.Close() })
-	rn, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, 2, queue.HashToken("tok"), nil)
+	rn, err := q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken("tok"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,14 +277,14 @@ func TestCloseLost(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, false)
+		_, a, ok, _, err := q.Take(rn.ID, 30*time.Second, queue.LaneInteractive)
 		if err != nil || !ok {
 			t.Fatalf("take: %v %v", ok, err)
 		}
 		if _, _, err := q.Start(rn.ID, a.ID, a.Number, 30*time.Second); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := st.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.SessionOpened, Time: now, Session: j.Session, Turn: j.Turn}); err != nil {
+		if _, _, err := st.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunStarted, Time: now, Session: j.Session, Turn: j.Turn}); err != nil {
 			t.Fatal(err)
 		}
 		attempts = append(attempts, a.ID)
@@ -259,6 +313,14 @@ func TestCloseLost(t *testing.T) {
 	}
 	if n, _ := CloseLost(q, st, now); n != 0 {
 		t.Fatalf("closed again: %d", n)
+	}
+}
+
+// A runner records the writes a turn's wall refused, in the batch that
+// carries the turn's run.ended.
+func TestRunnerKindsHasWallRefused(t *testing.T) {
+	if !RunnerKinds[event.WallRefused] {
+		t.Fatal("wall.refused is not an event a runner may send")
 	}
 }
 

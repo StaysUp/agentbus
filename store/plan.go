@@ -8,13 +8,18 @@ import (
 )
 
 // PlanUsage is the latest plan.usage stored per vendor, subscription,
-// connect and window, in the record's order. The gateway stores a
+// connect, whose plan it is and window, in the record's order. Whose plan is
+// the account key when the reading has one, so one account on two machines
+// is one reading (the latest), else the runner that read it (PLAN_0_6_11
+// section 10). The gateway stores a
 // reading only when it changes or goes stale (gateway/plan.go), so these
 // are few.
 func (s *Store) PlanUsage() ([]event.Event, error) {
 	rows, err := s.r.Query(`SELECT data, MAX(seq) FROM events WHERE kind = 'plan.usage'
 		GROUP BY json_extract(data, '$.vendor'), json_extract(data, '$.plan.subscription'),
-			json_extract(data, '$.plan.connection'), json_extract(data, '$.plan.window')
+			json_extract(data, '$.plan.connection'),
+			COALESCE(NULLIF(json_extract(data, '$.plan.account'), ''), 'runner:' || COALESCE(json_extract(data, '$.plan.runner'), '')),
+			json_extract(data, '$.plan.window')
 		ORDER BY MAX(seq)`)
 	if err != nil {
 		return nil, fmt.Errorf("store: read plan usage: %w", err)

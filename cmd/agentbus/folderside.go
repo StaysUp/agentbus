@@ -10,6 +10,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"time"
@@ -55,19 +56,26 @@ func sweepCache(ctx context.Context, st *blobs.Store, logf func(string, ...any))
 }
 
 // folderSide is this machine's folder side, for its runner to do its folder
-// jobs and lend from (runner.Config.FolderSide, Lender). store, in agentbus
-// up, is the control plane's own: nothing is sent over HTTP. Otherwise it
-// is the runner's own store, and the control plane's is set as its Remote
-// once the runner has its token.
+// jobs and lend from (runner.Config.FolderSide, Lender). store is the
+// runner's own, up's built-in one's too, and the control plane's is set as
+// its Remote once the runner has its token.
 func folderSide(home string, fr *folders.Registry, store *blobs.Store) *connector.Connector {
 	c := &connector.Connector{Folders: fr, Store: store, State: filepath.Join(home, "connector"), Link: isolation.Clone}
 	// A folder inside a session's overlay copy on this machine (a session
 	// started in another's copy) is mounted again before it is read or
 	// written: after a restart the copy's mount is gone.
 	c.Prepare = func(path string) error {
-		for _, dir := range []string{copiesDir, oldCopiesDir} {
-			if s, err := isolation.Load(filepath.Join(home, dir), path); err == nil {
+		workdir, old := copyDirs(home)
+		for _, dir := range append([]string{workdir}, old...) {
+			// The folder as the disk finds it, a link into a copy followed.
+			s, err := isolation.LoadFolder(dir, path)
+			switch {
+			case err == nil:
 				return isolation.Remount(s)
+			case errors.Is(err, isolation.ErrNoSpace), errors.Is(err, isolation.ErrOutside):
+				continue
+			default:
+				return err // a copy not cleaned of an old .git, or unread: nothing is written there
 			}
 		}
 		return nil // not in a copy

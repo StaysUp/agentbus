@@ -1,8 +1,8 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/agentbus-logo-dark.svg">
-  <img alt="AgentBus" src="docs/assets/agentbus-logo-light.svg" width="360">
+  <source media="(prefers-color-scheme: dark)" srcset="assets/agentbus-logo-dark.svg">
+  <img alt="AgentBus" src="assets/agentbus-logo-light.svg" width="360">
 </picture>
 
 **Control every AI agent in a single place.**
@@ -11,27 +11,33 @@
 [![Latest release](https://img.shields.io/github/v/release/staysup/agentbus)](https://github.com/staysup/agentbus/releases)
 [![CI](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml/badge.svg)](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml)
 
-[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/user-attachments/assets/674686dc-394d-4431-9e0b-a48ef3d8ef9d) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
+[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Principles](DESIGN_PRINCIPLES.md) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
 
 </div>
 
-[![AgentBus 0.5.9: Codex reviews Claude Code's change and finds a P1; every model call with its cost. Click to watch the 2-minute demo.](docs/assets/cockpit-059.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.5.9)
+[![AgentBus 0.6.15: a CTO agent hands work to an engineer, a reviewer in a sandbox finds real bugs, and the map shows who asked whom, live. Click to watch the 1-minute demo.](assets/cockpit-0615.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15)
 
-AgentBus sits between your coding agents and every model vendor. It runs the agents you already
-have (Claude Code, Codex, Antigravity or any OpenRouter model) and tracks every step.
+AgentBus runs the coding agents you already have: Claude Code, Codex, Antigravity, OpenCode or any
+OpenRouter model. It sits between them and the model vendors, and it records every step.
 
 - **Your agents work together.** Claude can ask Codex, or any agent from any vendor, to answer a
-  question, take on a task or check its work. The answer comes back into the same session.
-- **You see every model call**, and what it cost: exactly what each model was sent, piece by piece,
+  question, take on a task or check its work. The answer comes back into the same session. The
+  map shows who asked whom, live.
+- **Talk to a busy agent.** A message reaches it while it works, at its next step. You don't wait
+  for the turn to end.
+- **You see every model call** and what it cost: exactly what each model was sent, piece by piece,
   and what it answered.
-- **Your folder stays as it is.** Each session works in its own copy. You review the changes and
-  apply them to your folder. Turn on the sandbox to make the copy a hard wall.
-- **Everything stays on your machine.** Your sessions, every model call and reply, and your sign-ins
-  and keys are kept in AgentBus's data folder on your machine.
+- **Copy: the agent can only change its own copy; your code changes only through Apply.**
+  Sandbox is Copy with your permission rules on.
+- **Everything stays on your machine.** Your sessions, every model call and reply, and your keys
+  are kept in AgentBus's data folder on your machine. Each tool's login stays where the tool keeps
+  it.
+
+Want AgentBus hosted for your team? [Ask for early access](https://staysup.io/teams).
 
 ## Install
 
-You need macOS or Linux, and `claude`, `codex` or `agy` installed. Use **one** of these:
+You need macOS or Linux, and `claude`, `codex`, `agy` or `opencode` installed. Use **one** of these:
 
 **Install script** (puts the binary in `~/.local/bin`):
 
@@ -45,127 +51,121 @@ curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | 
 brew install staysup/tap/agentbus
 ```
 
-**From source** (Go 1.27.1 or later):
+**From source** (Go 1.27.1 or later). A source build serves the API only; `agentbus up` then prints
+the one command that adds the cockpit.
 
 ```sh
 go install github.com/staysup/agentbus/cmd/agentbus@latest
 ```
 
-The install script takes `AGENTBUS_INSTALL_DIR` (another folder) and `AGENTBUS_VERSION` (another
-release). Check the install with `agentbus version`.
+Check the install with `agentbus version`. The script never edits your shell profile. If
+`~/.local/bin` is not on your PATH, it prints the line to add for zsh, bash or fish. Set
+`AGENTBUS_INSTALL_DIR` for another folder, or `AGENTBUS_VERSION` for another release.
 
 ## Quickstart
 
-A first run, from nothing to two vendors talking about the same work. You need `claude` and `codex`
-installed, and a Claude and a ChatGPT subscription.
+From nothing to two vendors talking about the same work. You need `claude` and `codex` installed,
+and a Claude and a ChatGPT subscription.
 
-1. **Start AgentBus.**
-
-   ```sh
-   agentbus up -open
-   ```
-
-   It prints a sign-in link, `http://127.0.0.1:8787/?t=…`, and with `-open` opens it in your
-   browser. Without `-open` (on a server, say) it only prints the link. The cockpit comes with
-   `agentbus up`: nothing else to install. The link works once, for 10 minutes. The link expired?
-   Stop `agentbus up` (Ctrl-C) and start it again for a new one.
-
-   In another tab or browser, paste your token on the connect screen instead. The token is the file
-   `token` in the data folder that `agentbus up` prints when it starts (`$AGENTBUS_HOME`, by default
-   `~/.local/share/agentbus`). Copy it
-   without showing it: `pbcopy < ~/.local/share/agentbus/token` on a Mac, or
-   `xclip -sel c < ~/.local/share/agentbus/token` on Linux. Anyone with the token controls your
-   agents, so keep it to yourself.
-
-2. **Add your agents.** A new AgentBus starts with no agents. Press **+ Agent** at the top of the
-   Agents column, pick Claude Code, and press **Create agent**. Do the same for Codex.
-
-3. **Connect your subscriptions.** Open **Settings** (at the foot of the Agents column), then
-   **Subscriptions**. Press **Connect** next to Claude Code and sign in as it asks. Do the same for
-   Codex. You do this once.
-
-4. **Bring your setup (optional).** In **Settings**, **Config**, press **Use my config**, look over
-   the list and save. Your settings, skills, MCP servers and logins such as `gh` and `aws` then come
-   into every session.
-
-5. **Ask Claude something.** Press **+ Session**, pick Claude Code, type the path of a project
-   folder, write a first message such as "what does this project do?", and press **Start**.
-
-6. **Ask Codex about it.** In the same session, switch the agent beside Send to Codex, and send
-   "what do you think about the answer above?". Codex reads Claude's answer and gives its own.
+1. **Start AgentBus.** Run `agentbus up -open`. It opens the cockpit in your browser. The cockpit
+   comes with `agentbus up`: nothing else to install. If the link has expired, run
+   `agentbus open`.
+2. **Add your agents.** A new AgentBus has no agents. Press **+ New** at the top of the Agents
+   column, pick Claude Code, and press **Create agent**. Do the same for Codex.
+3. **Log in to your tools.** If you have not yet, run `claude auth login` and `codex login` on
+   this machine. AgentBus uses each tool's own login, so you do this once per machine. The
+   Machines page shows whether each tool is logged in.
+4. **Ask Claude something.** Press **+ New** at the top of the Sessions column, pick Claude Code,
+   type the path of a project folder and press **Start**. Send a first message, such as "what
+   does this project do?".
+5. **Ask Codex about it.** In the same session, send "ask Codex what it thinks of your answer".
+   Claude asks Codex, and Codex's answer comes back into the session.
 
 Every turn and every model call is now in the record, with its cost.
-By default (`-replay`), `agentbus up`, `server` and `runner` continue Claude and Codex sessions by sending the earlier turns' history through the gateway. Pass `-replay=false` when you want to use the vendor's own session resume instead.
 
-### Sign-ins and keys
+## Modes: Direct, Copy, Sandbox
 
-Every turn uses the sign-in connected in Settings. A tool's own sign-in on your machine
-(`~/.claude`, `~/.codex`) is not used: each session runs in a home of its own. A turn whose tool is
-not connected is refused with "connect your claude subscription in Settings".
+Each agent has a mode, set when you create or edit it. The mode is how much you trust the agent
+with your folder. A session works the way its agent does.
 
-An agent can also use an API key instead of a subscription. Paste the key once in Settings,
-Subscriptions: an OpenRouter key for any OpenRouter model, or the vendor's own key (Anthropic for
-Claude Code, OpenAI for Codex, Gemini for Antigravity). AgentBus keeps it, adds it only to that
-vendor's model calls, and never shows it again or gives it to an agent. **Replace** and **Remove**
-change it.
+- **Direct** works in your folder itself, like your terminal. Use it for agents you trust fully,
+  such as a coordinator that manages the others.
+- **Copy** (the default) works in its own copy of your folder. Your code changes only when you
+  **Apply**. Several agents can work on the same code at once without stepping on each other.
+- **Sandbox** is Copy with your permission rules on: Allow, Ask and Forbid decide every command
+  and tool. The rules guard against mistakes. The wall and Apply are the boundary.
 
-An agent reaches its model in one of three ways, its **access**:
+How it works: in Copy and Sandbox, AgentBus runs the whole agent inside a wall (srt). The agent can
+write only its copy and its own temp and cache folders. Copy protects your code, not your secrets:
+the agent reads what your terminal reads. Details, the full table and what each agent gets:
+[Modes and agents in detail](docs/MODES_AND_AGENTS.md).
 
-- `subscription`: the subscription connected in Settings. The model is optional.
-- `openrouter`: an OpenRouter key. The model is required and is written in OpenRouter's naming.
-- `api`: the vendor's own API key set in Settings (Anthropic for Claude Code, OpenAI for Codex, Gemini
-  for Antigravity). The model is optional.
+## Review and Apply
 
-## Settings
+A Copy or Sandbox session holds its changes for you. Open the session, read what each turn changed,
+and press **Review** to have another model check it. Then **Apply** writes the changes into your
+folder, or **Discard** drops them.
 
-Settings apply to every session, from the next turn. Change them on the cockpit's Settings page, or
-through the API (`/api/v0/settings/permissions` and `/api/v0/settings/instructions`; the keys and
-their defaults are in `/docs`, under Settings).
+## Agents can run AgentBus too
 
-- **Permissions:** whether an agent may apply its own changes (off by default; you always may), then
-  two lists by name, each in three parts: **Commands** and **Tools**. **Allow** runs without asking,
-  **Ask** holds the call, and **Refuse** never runs it. Starting subagents and editing files are
-  tools too (`subagent`, `edit`), so they are ruled like any other. On **Ask** the call is held for
-  up to 60 seconds while a card above the message box waits for you: **Allow once** runs it in the
-  same turn, **Always allow** runs it and allows it from then on, and **Refuse** or no answer in time
-  returns a plain refusal. Refuse wins over Ask, Ask over Allow. **Anything else** decides a call on
-  none of the lists. Agents reach the record, and apply and stop a turn, through `agentbus-api`.
-- **Config:** files from your home copied into each session's own home at each turn: your
-  settings, skills, MCP servers and logins. **Use my config** fills the list. Sign-ins are never
-  copied.
-- **Isolation:** each session works in its own copy of your folder, cloned copy-on-write where the
-  disk supports it, so a big `node_modules` costs nothing to copy. To reach a file outside its copy,
-  an agent uses an app that asks you once per folder (**Always for this folder** grants it from then
-  on). The sandbox walls each session to its folder and its home, and network contain lets agents
-  reach only the hosts you list. Both are off by default.
-- **Limits:** how much work one message may cause: how deep agents may ask each other, how many
-  turns, and the cost.
+Everything the cockpit does goes through one API, and every agent gets it as a tool. An agent can
+start sessions, ask other agents, review their work, stop turns and read the record. A Direct agent
+can do this across your machine; a Copy or Sandbox agent only within its own work. Settings, saved
+agents and approvals stay yours. So a coordinator agent can run a team of agents, and the cockpit is
+where you watch, not where you have to be.
+
+## Logins and keys
+
+- **Your tools' logins.** A turn on a subscription uses the tool's own login on the machine that
+  runs it (`claude auth login`, `codex login`, or `agy`). The Machines page shows each login.
+- **Vendor keys.** An agent can use an API key instead: paste it once in Settings, Keys
+  (OpenRouter, Anthropic, OpenAI or Gemini). With an OpenRouter key, Claude Code can run on any
+  model OpenRouter offers.
+- **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
+  your first key and saves it in the data folder's `token` file. Make more with
+  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your
+  agents.
+- **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
+  `agentbus open`. It also gets you back in if you revoke every key.
+
+Agents can also run on other machines (early): see `agentbus join --help`.
+
+## Upgrading
+
+Install again the way you installed, then restart `agentbus up`:
+
+- **Install script:** run the same `curl ... | sh` line. It replaces the binary.
+- **Homebrew:** `brew upgrade staysup/tap/agentbus`.
+
+Your data folder, sessions and settings stay as they are. If you run runners on other machines,
+upgrade them too: control refuses a runner on an older protocol.
+
+From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): Connect is gone. Log in to your tools on each machine that runs plan turns.
 
 ## Known limits
 
-- Ask works for plain commands such as `git push origin main`. A Claude Code command chained with `;`
-  or `&&`, or started with environment variables, is checked by Claude Code's own rules too, which
-  can block it even after you allow it. AgentBus runs every command and tool call through one rules
-  list, by name; the vendor's own rules still apply on top.
-- On Ubuntu 24.04 and later, AppArmor allows user namespaces only to a program with a profile, so
-  the sandbox and network contain need one. The install script offers it when it installs into a
-  folder only root can change: `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`.
-  The profile is `packaging/apparmor/agentbus`, also in each release archive. AgentBus says what is
-  missing. The fallback is `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`, which turns
-  the rule off for every program, so the profile is the better choice.
-- On ext4 a copy is a full copy. A clone (APFS) or a reflink (xfs, btrfs) is used where the disk can
-  make one.
-- MCP servers in your config load on every turn, reviews included. On a Mac, a server that
-  signs in with OAuth keeps its token in the Keychain, and macOS asks to let the session read it;
-  deny it to keep that server off. What a server does is outside AgentBus's record.
-- Antigravity cannot start with the sandbox on, on macOS: it opens a local port, and the macOS sandbox cannot
-  limit a port to this machine, so AgentBus does not allow it. Turn the sandbox off to use Antigravity on a Mac.
-  Linux runners are not affected. A fix that keeps the sandbox is planned.
-- Claude's browser (Chrome) cannot run in AgentBus sessions: it needs the tool's own sign-in.
-- Antigravity: use it with a Gemini API key (Settings, Subscriptions). Its Google sign-in does not
-  work through AgentBus yet: before any work it checks your account with Google directly, outside
-  AgentBus, and that check fails. It gets no instructions from AgentBus, a turn with forbidden
-  commands set is refused on it, and it cannot turn off its own subagents.
+- **Windows** is not supported yet.
+- **Ubuntu 24.04 and later:** Copy is slow until AgentBus's AppArmor profile is installed. This
+  install puts it in place:
+  `curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sudo AGENTBUS_INSTALL_DIR=/usr/local/bin sh`
+- **Copy protects your code, not your secrets.** Agents read what your terminal reads:
+  `~/.aws`, `~/.ssh`, git credentials, a `.env`.
+- **In Copy, a tool that writes outside its own folders is refused.** A cache or state folder
+  AgentBus does not know yet fails with a refused write. Install plugins and tools from your own
+  terminal.
+- **On Linux, a copy made as an overlay has no Discard or Update yet.** Apply works.
+- **Docker can write your folder from Copy and Sandbox.** That change skips Review and Apply. Use
+  Direct for Docker work.
+- **Forbid and Ask guard against mistakes, not a determined agent.** They read the command the
+  agent writes. An interpreter with inline code, a shell reading a file, or an option that names a
+  command can run what a rule names.
+- **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
+  AgentBus yet.
+- **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
+  the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
+  long turn is running.
+
+Every deeper case of the wall is in [SECURITY.md](SECURITY.md#limits-of-the-wall).
 
 ## Docs
 
@@ -176,11 +176,14 @@ The running service describes its own API, without the token or the internet:
   Generate a client from it in any language.
 - `http://127.0.0.1:8787/docs/llms.txt`: one short page for coding agents.
 
-Running agents on more than one machine is in [docs/RUNNER_PROTOCOL.md](docs/RUNNER_PROTOCOL.md). Third-party
+How the modes, the wall and each agent work in detail: [docs/MODES_AND_AGENTS.md](docs/MODES_AND_AGENTS.md).
+
+Running agents on more than one machine is described at `/api/v0/runner/openapi.json`. Third-party
 code in the binary is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 
-To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md), the [ROADMAP.md](ROADMAP.md), and
-[SECURITY.md](SECURITY.md) for reporting a vulnerability.
+To contribute, read [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md) first, then
+[CONTRIBUTING.md](CONTRIBUTING.md) and the [ROADMAP.md](ROADMAP.md). See [SECURITY.md](SECURITY.md)
+for reporting a vulnerability.
 
 ## License
 

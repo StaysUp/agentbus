@@ -26,7 +26,7 @@ type TurnChangesPage struct {
 	DiffsCut       bool         `json:"diffs_cut,omitempty" doc:"Some text files have no diff: all the turn's diffs together passed 1 MiB and the later ones were left out, each marked diff_left_out."`
 	ContentLeftOut bool         `json:"content_left_out,omitempty" doc:"Some small text files have no content, to keep the result small."`
 	Error          string       `json:"error,omitempty" doc:"The workspace could not be read at the end of the turn."`
-	Changes        []FileChange `json:"changes" doc:"A page of the turn's changed files, sorted by path."`
+	Changes        []FileChange `json:"changes" doc:"A page of the turn's changed files, sorted by path. Empty for a turn in a direct workspace (sandbox false): its changes go straight into the person's folder and are not recorded."`
 	NextBefore     *int64       `json:"next_before" doc:"The before for the next, earlier page, or null when the page reaches the first file."`
 }
 
@@ -48,27 +48,27 @@ type TurnToolsPage struct {
 	NextBefore *int64     `json:"next_before" doc:"The before for the next, earlier page, or null when the page reaches the first tool call."`
 }
 
-// turnByID resolves the turn id (and an optional ?session=) to the recorded
-// turn, writing the 404 or 400 when it cannot.
+// turnByID finds the turn id (and an optional ?session=) as
+// GET /api/v0/turns/{id} does, writing the 404 or 400 when it cannot. A turn
+// that has not started (queued, or ended before it started) is the turn its
+// job describes: it has no started time, no calls and no changes, so the
+// routes under it answer it with empty lists. Its state is the one
+// GET /api/v0/turns/{id} shows, held calls included (Codex review, 0.6.14:
+// /diff and /record read working while the turn read waiting-for-approval).
 func (a *API) turnByID(w http.ResponseWriter, r *http.Request, id string) (store.Turn, bool) {
-	tq := store.TurnQuery{Turn: id, Limit: 1}
-	if q := r.URL.Query(); q.Has("session") {
-		tq.Session = q.Get("session")
-		if !sessionID.MatchString(tq.Session) {
-			writeError(w, http.StatusBadRequest, "session must match "+sessionID.String())
-			return store.Turn{}, false
-		}
+	rec, j, ok := a.findTurn(w, r, id)
+	if !ok {
+		return store.Turn{}, false
 	}
-	list, err := a.cfg.Store.Turns(tq)
+	held, err := a.cfg.Store.HeldTurns()
 	if err != nil {
 		a.internal(w)
 		return store.Turn{}, false
 	}
-	if len(list.Turns) == 0 {
-		writeError(w, http.StatusNotFound, noTurn)
-		return store.Turn{}, false
+	if rec == nil {
+		return a.waiting(*j, held).Turn, true
 	}
-	return list.Turns[0], true
+	return a.view(*rec, j, held).Turn, true
 }
 
 // turnRecordChanges reads a turn's file changes from the record, or nil when

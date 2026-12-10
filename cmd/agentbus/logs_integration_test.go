@@ -73,8 +73,8 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 	tok := readToken(t, home)
 	const prompt = "PROMPT-MARK-7f3a"
 	const failure = "Error: not signed in; run claude login\n"
-	t.Setenv("AGENTBUS_FAKE_STDERR", failure)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+	t.Setenv("ABTEST_FAKE_STDERR", failure)
+	t.Setenv("ABTEST_FAKE_EXIT", "1")
 
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": prompt})
 	if code != http.StatusAccepted {
@@ -106,7 +106,7 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 	}
 	// The output stays out of the events too, but for the last stderr
 	// lines of an agent that failed and its error line, on its
-	// session.closed (error_tail and error).
+	// run.ended (error_tail and error).
 	recs, err := svc.store.After(0, store.Filter{}, 10000)
 	if err != nil {
 		t.Fatal(err)
@@ -124,19 +124,19 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 		if json.Unmarshal(r.Data, &e) == nil {
 			rest = strings.Replace(strings.Replace(string(r.Data), e.ErrorTail, "", 1), e.Error, "", 1)
 		}
-		if e.Kind != event.SessionClosed || !strings.Contains(e.ErrorTail, "not signed in") || strings.Contains(rest, "not signed in") {
-			t.Errorf("an event holds the child's stderr outside session.closed's error_tail and error: %s", r.Data)
+		if e.Kind != event.RunEnded || !strings.Contains(e.ErrorTail, "not signed in") || strings.Contains(rest, "not signed in") {
+			t.Errorf("an event holds the child's stderr outside run.ended's error_tail and error: %s", r.Data)
 		}
 		tails++
 	}
 	if tails != 1 {
-		t.Errorf("%d events hold the failed agent's last stderr lines, want its session.closed", tails)
+		t.Errorf("%d events hold the failed agent's last stderr lines, want its run.ended", tails)
 	}
 
 	// A second turn of the session appends under its own header.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
-	t.Setenv("AGENTBUS_FAKE_STDERR", "second turn\n")
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_STDERR", "second turn\n")
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "x"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -164,9 +164,9 @@ func TestRunLogKeepsOnlyTheLastMiB(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_STDERR", strings.Repeat("x", 1023)+"\n")
-	t.Setenv("AGENTBUS_FAKE_STDERR_REPEAT", "1600") // 1.6 MiB
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_STDERR", strings.Repeat("x", 1023)+"\n")
+	t.Setenv("ABTEST_FAKE_STDERR_REPEAT", "1600") // 1.6 MiB
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "p"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -179,5 +179,40 @@ func TestRunLogKeepsOnlyTheLastMiB(t *testing.T) {
 	}
 	if fi.Size() > 1<<20 || fi.Size() < 1<<19 {
 		t.Errorf("run log is %d bytes, want at most 1 MiB and most of it kept", fi.Size())
+	}
+}
+
+// A run that ends with its harness's error end (claude's result with
+// is_error) fails with that result's text as its error, over what its
+// stderr held: the 0.6.12 first run showed "the agent exited with code 1
+// and wrote no reason to its error output" for an expired Claude login.
+func TestRunErrorFromItsErrorEnd(t *testing.T) {
+	home := t.TempDir()
+	svc := runService(t, home, nil, 0)
+	tok := readToken(t, home)
+	const why = "Failed to authenticate: OAuth token has expired. Run `claude auth login`"
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","is_error":true,"result":"`+why+`","session_id":"61f68158-eab5-46b8-ae9c-3417fb19b695"}`)
+	t.Setenv("ABTEST_FAKE_STDERR", "Reading additional input from stdin...\n")
+	t.Setenv("ABTEST_FAKE_EXIT", "1")
+	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
+	if code != http.StatusAccepted {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	c := waitClosed(t, svc.store, out["session"].(string))
+	if c.State != "failed" || c.Error != why || !strings.Contains(c.ErrorTail, "Reading additional input") {
+		t.Fatalf("run.ended %+v, want failed with %q", c, why)
+	}
+	// The turn's own error says it too.
+	turn := out["turn"].(string)
+	waitEnded(t, svc, turn)
+	var v struct {
+		Turn struct {
+			State string `json:"state"`
+			Error string `json:"error"`
+		} `json:"turn"`
+	}
+	getJSON(t, svc, tok, "/api/v0/turns/"+turn, &v)
+	if v.Turn.State != "failed" || v.Turn.Error != why {
+		t.Fatalf("GET /turns/%s: %+v, want failed with %q", turn, v.Turn, why)
 	}
 }

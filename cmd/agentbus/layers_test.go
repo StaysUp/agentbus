@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -74,6 +75,11 @@ func TestPackageLayers(t *testing.T) {
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "jobs", "runner"}},
 		{[]string{"isolation", "run"}, []string{"folders", "connector"}},
 		{[]string{"runner"}, []string{"connector"}},
+		// applied, a workspace's applied state and its fold, uses nothing of
+		// the module: the record folds it, the queue holds it, and the folder
+		// side, which uses the queue's types, must not reach the record.
+		{[]string{"applied"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "ids"}, jobSide...)},
 		// credentials, where control's gateway gets a credential, uses
 		// nothing of the module.
 		{[]string{"credentials"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
@@ -86,12 +92,31 @@ func TestPackageLayers(t *testing.T) {
 		// nothing of the module.
 		{[]string{"netjail"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials"}, jobSide...)},
-		// sandbox, which builds a wall around a session, uses netjail and
-		// nothing else of the module.
-		{[]string{"sandbox"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
-			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials"}, jobSide...)},
+		// homefiles, which copies the policy's home_files into a session's
+		// home, uses nothing of the module.
+		{[]string{"homefiles"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail"}, jobSide...)},
 		{[]string{"blobs"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector"}, jobSide...)},
+		// wall, the wall around a turn's processes, uses nothing of the
+		// module, and only the runner side uses it: control knows a wall by
+		// its level and the runner's report, never builds one.
+		{[]string{"wall"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
+			"homefiles", "applied", "models", "ids"}, jobSide...)},
+		{controlSide, []string{"wall"}},
+		// testwait, the one way a test waits, proctest, how a test reads a
+		// process's state, and racetest, the race setting of a test's
+		// children, use nothing of the module, so every package's tests may
+		// use them.
+		{[]string{"testwait", "proctest", "racetest"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
+			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact"}, jobSide...)},
+		// redact, the one redactor of secrets in text, uses nothing of the
+		// module, so every package may use it.
+		{[]string{"redact"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
+			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools"}, jobSide...)},
 	} {
 		for _, top := range c.pkgs {
 			pkgs := packagesUnder(t, top)
@@ -134,45 +159,23 @@ var touchCalls = map[string][]string{
 // may touch files: each reads or writes the control plane's own data
 // folder, never a person's.
 var controlAllowed = []string{
-	// The vendor's own login, which prints a subscription's token, and the
-	// folder control keeps those tokens in.
-	"credentials/connect.go Manager.Connect exec.Command",
-	// The terminal the login runs in: a device, not a folder.
-	"credentials/pty_darwin.go openPty os.OpenFile",
-	"credentials/pty_darwin.go openPty unix.Open",
-	"credentials/pty_linux.go openPty os.OpenFile",
-	"credentials/pty_linux.go openPty unix.Open",
-	// A login that keeps its sign-in in a file gets a folder of its own
-	// inside the subscriptions folder, read and removed when it ends; one a
-	// stopped control left is removed when control starts again.
-	"credentials/connect.go removeHome os.RemoveAll",
-	"credentials/signin.go Login.home os.MkdirAll",
-	"credentials/signin.go Manager.RemoveLeftLogins os.ReadDir",
-	"credentials/signin.go Manager.RemoveLeftLogins os.RemoveAll",
-	"credentials/signin.go Login.home os.MkdirTemp",
-	"credentials/signin.go Login.signin os.ReadFile",
+	// The subscriptions folder: the keys set in Settings, written whole,
+	// read and removed; and the token files a Connect kept before 0.6.11,
+	// which are listed by their folder entry (Lstat), never opened or
+	// removed.
 	"credentials/subscriptions.go Subscriptions.writeFile os.CreateTemp",
 	"credentials/subscriptions.go Subscriptions.writeFile os.MkdirAll",
 	"credentials/subscriptions.go Subscriptions.writeFile os.Remove",
 	"credentials/subscriptions.go Subscriptions.writeFile os.Rename",
-	// The OpenRouter key set in Settings, in the same folder.
 	"credentials/keys.go Subscriptions.RemoveKey os.Remove",
 	"credentials/keys.go Subscriptions.readKey os.ReadFile",
-	"credentials/subscriptions.go Subscriptions.Remove os.Remove",
-	"credentials/subscriptions.go Subscriptions.read os.ReadFile",
-	// A harness that renews its own sign-in (agy) keeps it in a home inside
-	// the subscriptions folder: control moves the login's folder there,
-	// reads the access token and its expiry, runs the harness there to
-	// renew it, and removes the home on a disconnect.
-	"credentials/own.go Subscriptions.ownSignin os.ReadFile",
-	"credentials/own.go Subscriptions.keepHome os.Lstat",
-	"credentials/own.go Subscriptions.keepHome os.MkdirTemp",
-	"credentials/own.go Subscriptions.keepHome os.Rename",
-	"credentials/own.go Subscriptions.keepHome os.Remove",
-	"credentials/own.go Subscriptions.keepHome os.RemoveAll",
-	"credentials/own.go Subscriptions.removeOwnHome os.RemoveAll",
-	"credentials/own.go Subscriptions.runOwnArgs exec.CommandContext",
-	// The upgrade to settings.db: it copies the data folder beside itself
+	"credentials/subscriptions.go Subscriptions.Left os.Lstat",
+	// The person's Remove of a token file Connect left in control's
+	// subscriptions folder, and agy's home beside it.
+	"credentials/subscriptions.go Subscriptions.RemoveStoredToken os.Lstat",
+	"credentials/subscriptions.go Subscriptions.RemoveStoredToken os.Remove",
+	"credentials/subscriptions.go Subscriptions.RemoveStoredToken os.RemoveAll",
+	// The upgrade to settings.db: it copies the data folder into itself
 	// and reads its settings files once.
 	"settings/upgrade.go DB.importFiles os.ReadFile",
 	"settings/upgrade.go realPath filepath.EvalSymlinks",
@@ -201,20 +204,45 @@ var controlAllowed = []string{
 	"settings/files.go readFile os.Lstat",
 	"settings/files.go readFile os.ReadFile",
 	"store/store.go Open os.OpenFile",
-	// B8 folder access tools: read_file, list_folder, write_file
-	"api/fdpath_linux.go fdPath os.Readlink",
-	"api/files.go API.openFolderAccess filepath.EvalSymlinks",
-	"api/files.go API.openFolderAccess os.OpenRoot",
-	"api/files.go API.openFolderAccess os.Stat",
-	"api/files.go resolveSymlinkPath filepath.EvalSymlinks",
-	"api/files.go resolveSymlinkPathBounded os.Lstat",
-	"api/files.go resolveSymlinkPathBounded os.Readlink",
 }
 
 // Control never touches a person's folder: no control package calls a
 // function that reads or writes files or starts a program, but those its
 // own data folder needs (controlAllowed). An import rule cannot see an
 // os.Stat on a folder; this reads every call.
+// Only tests use racetest: no product package imports it, directly or
+// through another, and no product file names GORACE, so the race setting a
+// test gives its children never reaches a real agent's environment.
+// walltest, which only tests import, starts a test binary with it.
+func TestOnlyTestsUseRacetest(t *testing.T) {
+	const racetest = module + "/racetest"
+	for _, pkg := range packagesUnder(t, ".") {
+		if pkg == racetest || pkg == module+"/wall/walltest" {
+			continue
+		}
+		if slices.Contains(deps(t, pkg), racetest) {
+			t.Errorf("%s uses racetest, which is for tests only", pkg)
+		}
+		dir := filepath.Join(root(t), filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(pkg, module), "/")))
+		bp, err := gobuild.ImportDir(dir, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", pkg, err)
+		}
+		for _, name := range slices.Concat(bp.GoFiles, bp.CgoFiles, bp.IgnoredGoFiles) {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), "GORACE") {
+				t.Errorf("%s/%s names GORACE: only tests set it, through racetest", pkg, name)
+			}
+		}
+	}
+}
+
 func TestControlTouchesNoFolder(t *testing.T) {
 	seen := map[string]bool{}
 	allowed := map[string]bool{}

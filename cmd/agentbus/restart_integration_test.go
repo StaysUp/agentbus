@@ -1,0 +1,528 @@
+//go:build integration
+
+package main
+
+// A restart of agentbus up mid-turn, across real processes: up is the built
+// binary, its built-in runner the process up starts, the agent the fake one.
+// The turn runs while up is stopped and started again, briefly or for longer
+// than a lease, and must finish normally with its result in control's record;
+// a turn whose agent ends while up is away must finish too, its model call
+// made in the gap held until control is back. (TODO-detail "Restart control
+// mid-turn", 2026-11-25: before 0.6.7 every running turn ended with exit 143,
+// runner_stopped.)
+
+import (
+	"bufio"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// upProc is one agentbus up process.
+type upProc struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+// startUp starts agentbus up from bin on addr and waits until it listens.
+func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) *upProc {
+	t.Helper()
+	cmd := exec.Command(bin, append([]string{"up", "-listen", addr}, args...)...)
+	cmd.Env = env
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd.Stdout = io.Discard
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	p := &upProc{cmd: cmd, done: make(chan struct{})}
+	ready := make(chan struct{}, 1)
+	go func() {
+		defer close(p.done)
+		sc := bufio.NewScanner(stderr)
+		for sc.Scan() {
+			t.Logf("[%s] %s", tag, sc.Text())
+			if reListening.MatchString(sc.Text()) {
+				select {
+				case ready <- struct{}{}:
+				default:
+				}
+			}
+		}
+	}()
+	t.Cleanup(func() { p.stop(t) })
+	select {
+	case <-ready:
+	case <-p.done:
+		t.Fatalf("%s exited before it listened", tag)
+	}
+	return p
+}
+
+// stop sends SIGTERM, as Ctrl-C or a restart does, and waits for up to exit.
+func (p *upProc) stop(t *testing.T) {
+	if p.cmd.ProcessState != nil {
+		return
+	}
+	_ = p.cmd.Process.Signal(syscall.SIGTERM)
+	<-p.done // an up that does not stop on SIGTERM waits here
+	_ = p.cmd.Wait()
+}
+
+// turnOf is GET /api/v0/turns/{id}: its state and error.
+func (x *xproc) turnOf(id string) (state, errText string) {
+	x.t.Helper()
+	code, b := x.get("/api/v0/turns/" + id)
+	if code != 200 {
+		return "", ""
+	}
+	var v struct {
+		Turn struct {
+			State string `json:"state"`
+			Error string `json:"error"`
+		} `json:"turn"`
+	}
+	_ = json.Unmarshal(b, &v)
+	return v.Turn.State, v.Turn.Error
+}
+
+// runnerLock is the lock up's built-in runner holds while it runs.
+func runnerLock(home string) string { return filepath.Join(home, builtinDir, "events.db.lock") }
+
+// waitRunnerGone waits for up's built-in runner to leave, as it does once up
+// is stopped and it runs nothing.
+func waitRunnerGone(t *testing.T, home string) {
+	t.Helper()
+	waitFor(t, "the built-in runner leaves", func() bool { return !held(runnerLock(home)) })
+}
+
+type restartCase struct {
+	down     time.Duration // how long up is away, as control's clock sees it
+	endsAway bool          // the agent ends, after one model call, while up is away
+	newBuild bool          // up comes back from another build
+}
+
+func runRestart(t *testing.T, rc restartCase) {
+	bin := agentbusBinary(t)
+	home := t.TempDir()
+	v, vendorURL := newVendor(t)
+	scratch := t.TempDir()
+	release := filepath.Join(scratch, "go")
+	callOut, ran := filepath.Join(scratch, "call"), filepath.Join(scratch, "ran")
+	env := append(os.Environ(),
+		"AGENTBUS_HOME="+home,
+		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
+		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"ABTEST_FAKE_AGENT=1",
+		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
+		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
+		"ABTEST_FAKE_WAIT="+release,
+		"ABTEST_FAKE_STDOUT=done",
+		// The turn's own prompt, so own replay can continue the session.
+		"ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
+		"ABTEST_FAKE_CALL_OUT="+callOut,
+		"ABTEST_FAKE_MARK="+ran,
+	)
+	addr := freeAddr(t)
+	up1 := startUp(t, bin, "up1", addr, env)
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	t.Cleanup(func() { waitRunnerGone(t, home) })
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
+				b, _ := os.ReadFile(filepath.Join(home, "logs", f))
+				t.Logf("%s:\n%s", f, b)
+			}
+		}
+	})
+
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": false})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("start: %d %+v", code, st)
+	}
+	waitFor(t, "the turn runs", func() bool { s, _ := x.turnOf(st.Turn); return s == "working" })
+	// The agent itself runs: the turn reads running from its start in
+	// control's record, before the agent (run.Request.Recorded).
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
+
+	up1.stop(t)
+	if !held(runnerLock(home)) {
+		t.Fatal("the built-in runner left with up: its turn was stopped")
+	}
+	if rc.endsAway {
+		// The agent makes its model call while up is away.
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The runner's gateway has the call: its own record holds the
+		// call's model.requested, written as the call came in, while up is
+		// still away.
+		waitFor(t, "the agent's model call at the runner while up is away", func() bool {
+			return runnerHasCall(t, home, st.Turn)
+		})
+	}
+	// up was away rc.down: control's clock moves that far on, in place of
+	// waiting it out.
+	env2 := append(env[:len(env):len(env)], fmt.Sprintf("AGENTBUS_TEST_CLOCK_SKEW_MS=%d", rc.down.Milliseconds()))
+
+	upBin := bin
+	if rc.newBuild {
+		// Another build: the same program with one byte more, so its content,
+		// which names a build, differs.
+		upBin = filepath.Join(t.TempDir(), "agentbus")
+		b, err := os.ReadFile(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(upBin, append(b, 0), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startUp(t, upBin, "up2", addr, env2)
+	if !rc.endsAway {
+		if err := os.WriteFile(release, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var state, why string
+	waitFor(t, "the turn ends", func() bool {
+		state, why = x.turnOf(st.Turn)
+		return state != "working" && state != "submitted" && state != ""
+	})
+	if state != "completed" {
+		t.Fatalf("the turn ended %s (%s), want finished", state, why)
+	}
+	if b, _ := os.ReadFile(callOut); string(b) != "200" {
+		t.Fatalf("the agent's model call got %q, want 200", b)
+	}
+	kinds := x.recordKinds(st.Session)
+	for _, k := range []string{"turn.started", "model.responded", "run.ended"} {
+		if !hasKind(kinds, k) {
+			t.Fatalf("control's record of the session lacks %s: %v", k, kinds)
+		}
+	}
+	reached := false
+	v.mu.Lock()
+	bodies := append([]string(nil), v.bodies...)
+	v.mu.Unlock()
+	for _, b := range bodies {
+		reached = reached || strings.Contains(b, `"text":"hello"`)
+	}
+	if !reached {
+		t.Fatal("the call made around the restart never reached the vendor")
+	}
+
+	if rc.newBuild {
+		// The runner of the earlier build retired once its turn was done; the
+		// next turn runs on one up started from its own build.
+		waitFor(t, "the earlier runner retires", func() bool {
+			b, _ := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
+			return strings.Contains(string(b), "runner.retiring why=new_build")
+		})
+	}
+	// The session goes on after the restart.
+	{
+		code, st2 := x.startTurnX(map[string]any{"session": st.Session, "agent": "claude", "prompt": "again"})
+		if code/100 != 2 || st2.Turn == "" {
+			t.Fatalf("second turn: %d %+v", code, st2)
+		}
+		waitFor(t, "the second turn ends", func() bool {
+			state, why = x.turnOf(st2.Turn)
+			return state != "working" && state != "submitted" && state != ""
+		})
+		if state != "completed" {
+			t.Fatalf("the second turn ended %s (%s), want finished", state, why)
+		}
+	}
+}
+
+// up away 5 seconds while the agent works: the turn goes on.
+func TestRestartUpShort(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	runRestart(t, restartCase{down: 5 * time.Second})
+}
+
+// up away a minute, two leases: the turn goes on, and control does not call
+// it lost when it is back (queue.RenewLeases).
+func TestRestartUpMinute(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	runRestart(t, restartCase{down: 60 * time.Second})
+}
+
+// The agent ends while up is away, after a model call made in the gap: the
+// call waits for control, and the turn's end reaches the record once up is
+// back, never left running.
+func TestRestartUpEndsAway(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	runRestart(t, restartCase{down: 10 * time.Second, endsAway: true})
+}
+
+// The same for longer than a lease.
+func TestRestartUpEndsAwayLong(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	runRestart(t, restartCase{down: 40 * time.Second, endsAway: true})
+}
+
+// up comes back from another build, as an upgrade: the running turn finishes
+// on the earlier build's runner, which then retires, and the next turn runs on
+// the new build's.
+func TestRestartUpNewBuild(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	runRestart(t, restartCase{down: 3 * time.Second, newBuild: true})
+}
+
+// upFixture is one agentbus up's data folder and environment, the fake agent
+// on its PATH waiting for release.
+type upFixture struct {
+	bin, home, addr, release string
+	env                      []string
+}
+
+func newUpFixture(t *testing.T, extra ...string) *upFixture {
+	t.Helper()
+	f := &upFixture{bin: agentbusBinary(t), home: t.TempDir(), addr: freeAddr(t)}
+	_, vendorURL := newVendor(t)
+	f.release = filepath.Join(t.TempDir(), "go")
+	f.env = append(append(os.Environ(),
+		"AGENTBUS_HOME="+f.home,
+		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
+		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"ABTEST_FAKE_AGENT=1",
+		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
+		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
+		"ABTEST_FAKE_WAIT="+f.release,
+		"ABTEST_FAKE_STDOUT=done"), extra...)
+	t.Cleanup(func() { waitRunnerGone(t, f.home) })
+	t.Cleanup(func() {
+		if t.Failed() {
+			for _, n := range []string{"service.log", "runner.log", "runner.out"} {
+				b, _ := os.ReadFile(filepath.Join(f.home, "logs", n))
+				t.Logf("%s:\n%s", n, b)
+			}
+		}
+	})
+	return f
+}
+
+func (f *upFixture) up(t *testing.T, tag string, args ...string) (*upProc, *xproc) {
+	t.Helper()
+	return f.upEnv(t, tag, nil, args...)
+}
+
+// upEnv is up with more environment for this start only.
+func (f *upFixture) upEnv(t *testing.T, tag string, env []string, args ...string) (*upProc, *xproc) {
+	t.Helper()
+	p := startUp(t, f.bin, tag, f.addr, append(f.env[:len(f.env):len(f.env)], env...), args...)
+	return p, &xproc{t: t, bin: f.bin, serverHome: f.home, base: "http://" + f.addr, tok: readToken(t, f.home)}
+}
+
+// runnerHasCall says whether up's built-in runner's own record holds a
+// model.requested of turn: its gateway took the agent's call.
+func runnerHasCall(t *testing.T, home, turn string) bool {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(home, builtinDir, "events.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events WHERE turn = ? AND kind = 'model.requested'`, turn).Scan(&n); err != nil {
+		return false // not made yet
+	}
+	return n > 0
+}
+
+// firstAttemptEnded says whether control ended turn's first attempt, read
+// from its queue as it is now.
+func (f *upFixture) firstAttemptEnded(t *testing.T, turn string) bool {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(f.home, "jobs.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM attempts a JOIN jobs j ON a.job = j.id
+		WHERE j.turn = ? AND a.number = 1 AND a.ended IS NOT NULL`, turn).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
+}
+
+func (f *upFixture) runnerLog() string {
+	b, _ := os.ReadFile(filepath.Join(f.home, "logs", "runner.log"))
+	return string(b)
+}
+
+// kept counts the turns' ends waiting on disk for control.
+func (f *upFixture) kept() int {
+	n := 0
+	es, _ := os.ReadDir(filepath.Join(f.home, finishesDir))
+	for _, e := range es {
+		if strings.HasSuffix(e.Name(), ".json") {
+			n++
+		}
+	}
+	return n
+}
+
+func waitEndedState(t *testing.T, x *xproc, turn string) (state, why string) {
+	t.Helper()
+	waitFor(t, "the turn ends", func() bool {
+		state, why = x.turnOf(turn)
+		return state != "working" && state != "submitted" && state != ""
+	})
+	return state, why
+}
+
+// up stopped for good, not restarted: its turn's agent ends while up is away,
+// and the built-in runner leaves at once, its end kept on disk, so a stopped
+// up leaves no process behind. When up is started again, the next runner
+// sends the end and the turn reads finished. (Review evt_69f6f1c76f03b195 P1:
+// the runner waited in the finish for control, so it never left.)
+func TestStopUpLeavesNoRunner(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	ran := filepath.Join(t.TempDir(), "ran")
+	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
+	up1, x := f.up(t, "up1")
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("start: %d %+v", code, st)
+	}
+	// The agent itself runs: the turn reads running from its start in
+	// control's record, before the agent (run.Request.Recorded).
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
+	up1.stop(t)
+	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the runner leaves with up stopped", func() bool { return !held(runnerLock(f.home)) })
+	if n := f.kept(); n != 1 {
+		t.Fatalf("%d ends kept on disk, want 1", n)
+	}
+	_, x = f.up(t, "up2")
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
+		t.Fatalf("the turn ended %s (%s), want finished", state, why)
+	}
+	waitFor(t, "the kept end is sent", func() bool { return f.kept() == 0 })
+	if !strings.Contains(f.runnerLog(), "sending the end a runner before kept") {
+		t.Fatal("the end did not come from the kept file")
+	}
+}
+
+// A turn taken in the moment before up stops, with up back a minute later,
+// longer than a lease: the turn runs as soon as up is back. Nothing was spent
+// on the taken attempt, so control queues it again when it starts
+// (queue.RenewLeases), and a runner takes it at once. (Review P2: the turn
+// waited for that attempt's lease to run out on control, 30 s, before a
+// runner took it again.)
+func TestRestartUpBetweenTakeAndStart(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	hold := filepath.Join(t.TempDir(), "start")
+	f := newUpFixture(t, "AGENTBUS_TEST_START_HOLD="+hold)
+	up1, x := f.up(t, "up1")
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("start: %d %+v", code, st)
+	}
+	waitFor(t, "the runner takes the turn", func() bool { return strings.Contains(f.runnerLog(), "test.start_hold") })
+	up1.stop(t)
+	// Back a minute later, as control's clock sees it.
+	_, x = f.upEnv(t, "up2", []string{"AGENTBUS_TEST_CLOCK_SKEW_MS=60000"})
+	// up queued the turn again as it started, before it served: the taken
+	// attempt is ended, not left to its lease.
+	if !f.firstAttemptEnded(t, st.Turn) {
+		t.Fatal("the taken attempt still holds its lease after up is back")
+	}
+	// The held start goes on now, and control answers it as stale.
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
+		t.Fatalf("the turn ended %s (%s), want finished", state, why)
+	}
+}
+
+// up stopped for good between a turn's take and its start: the built-in
+// runner drops the start it could not send and leaves, and when up is started
+// again control queues the turn again at once (queue.RenewLeases), so it runs
+// then. (Found merging onto H1, 2026-11-27: the runner retried the start for
+// as long as up was away, so it never left.)
+func TestStopUpBetweenTakeAndStartLeavesNoRunner(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	hold := filepath.Join(t.TempDir(), "start")
+	f := newUpFixture(t, "AGENTBUS_TEST_START_HOLD="+hold)
+	up1, x := f.up(t, "up1")
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("start: %d %+v", code, st)
+	}
+	waitFor(t, "the runner takes the turn", func() bool { return strings.Contains(f.runnerLog(), "test.start_hold") })
+	up1.stop(t)
+	// The held start goes on now, with up away: the runner drops it.
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the runner leaves with up stopped", func() bool { return !held(runnerLock(f.home)) })
+	_, x = f.up(t, "up2")
+	// up queued the turn again as it started, before it served: the taken
+	// attempt is ended at once, while its lease still had most of its time
+	// (Review P2: the turn waited 30 s for that lease to run out).
+	if !f.firstAttemptEnded(t, st.Turn) {
+		t.Fatal("the taken attempt still holds its lease after up is back: the turn waits for it")
+	}
+	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
+		t.Fatalf("the turn ended %s (%s), want finished", state, why)
+	}
+}
+
+// up started again, the same build, with another option for its runner
+// (-replay=false): the runner it finds, kept by a running turn, finishes that
+// turn and retires, and up starts one with the new option. (Review
+// t_f1724c4b98986fcb P2: the runner kept replay.)
+func TestRestartUpNewOptions(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	ran := filepath.Join(t.TempDir(), "ran")
+	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
+	up1, x := f.up(t, "up1")
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("start: %d %+v", code, st)
+	}
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
+	up1.stop(t)
+	_, x = f.up(t, "up2", "-replay=false")
+	waitFor(t, "the earlier runner retires for the new options", func() bool {
+		return strings.Contains(f.runnerLog(), "runner.retiring why=new_build")
+	})
+	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
+		t.Fatalf("the turn ended %s (%s), want finished", state, why)
+	}
+	log := func() string { b, _ := os.ReadFile(filepath.Join(f.home, "logs", "service.log")); return string(b) }
+	waitFor(t, "a runner of the new options runs", func() bool {
+		return strings.Count(log(), "runner.spawned pid=") >= 2 && held(runnerLock(f.home))
+	})
+	if b, _ := os.ReadFile(filepath.Join(f.home, builtinDir, buildFile)); !strings.HasSuffix(string(b), "+replay=false") {
+		t.Fatalf("the build up wants: %q", b)
+	}
+}

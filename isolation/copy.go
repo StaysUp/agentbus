@@ -1,11 +1,14 @@
 package isolation
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/staysup/agentbus/workspace"
@@ -22,15 +25,22 @@ const (
 )
 
 // copyBackend copies the person's folder, whatever it is: in a git repo or
-// not, a repo's top or a folder inside one. A .git folder at the top is
-// copied with it, so git works in the copy and a commit there stays there.
-// A .git file at the top (a linked worktree's, or a submodule's) is left
-// out: it names the person's own repo, which git in the copy would change.
+// not, a repo's top or a folder inside one. The copy holds no .git of the
+// person's at any depth: its top gets a repo of its own in place of the
+// person's .git, folder or file (standalone.go), so git works in the copy
+// and a commit there stays there, and below the top no .git is kept
+// (nestedgit.go).
 type copyBackend struct{}
 
 func (copyBackend) Name() string { return Copy }
 
 func (copyBackend) Open(r Request) (*Space, error) {
+	if r.From != nil {
+		return openFork(r)
+	}
+	if len(r.Places) > 0 {
+		return openPlaces(r)
+	}
 	if r.Snapshot != nil {
 		return openSnapshot(r)
 	}
@@ -39,39 +49,60 @@ func (copyBackend) Open(r Request) (*Space, error) {
 	}
 	if s, err := Load(r.Workdir, filepath.Join(r.Workdir, r.ID)); err == nil {
 		return s, nil // a retry of the job that made it
+	} else if errors.Is(err, ErrOldGit) {
+		return nil, err // a copy of its own, never moved aside for a new one
 	}
-	source := filepath.Clean(r.Folder)
-	s := &Space{ID: r.ID, Backend: Copy, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir}
+	// The folder's real path: a folder named through a link is copied, never
+	// the link, which would point the copy into the person's folder.
+	source, err := filepath.EvalSymlinks(filepath.Clean(r.Folder))
+	if err != nil {
+		return nil, &Refusal{"the folder is not an existing directory"}
+	}
+	s := &Space{ID: r.ID, Backend: Copy, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir, stop: ctxOf(r)}
 	s.Dir = s.Root
-	// What a failed attempt left, with no record, is this job's own.
-	if err := removeAll(s.Root); err != nil {
-		return nil, err
-	}
-	if err := removeState(s); err != nil {
+	// What a failed attempt or a failed close left, with no record, is this
+	// job's own: it is moved aside, never used (remove.go).
+	if err := retire(s); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(r.Workdir, 0o700); err != nil {
 		return nil, err
 	}
 	s.start = time.Now()
-	method, err := cloneTree(source, s.Root)
+	s.BaseTaken = s.start.UnixNano()
+	method, opaque, err := cloneTree(ctxOf(r), source, s.Root)
 	if err != nil {
-		removeAll(s.Root)
+		retire(s)
 		return nil, err
 	}
-	s.Method = method
-	if fi, err := os.Lstat(filepath.Join(s.Root, ".git")); err == nil && !fi.IsDir() {
-		if err := os.Remove(filepath.Join(s.Root, ".git")); err != nil {
-			removeAll(s.Root)
-			return nil, err
-		}
-	}
-	if err := s.save(); err != nil {
-		removeAll(s.Root)
-		removeState(s)
+	s.Method, s.Opaque = method, opaque
+	// A worktree's or a submodule's repo, read from the person's folder before
+	// its .git file goes (gitwork.go).
+	if err := saveFolderGit(source, s.folderGitDir("")); err != nil {
+		retire(s)
 		return nil, err
 	}
-	if _, err := checkpoint(s, Base, copyBackend{}); err != nil {
+	if err := leaveOutNestedGit(ctxOf(r), source, s.Root, nil, s.nestedGitDir); err != nil {
+		retire(s)
+		return nil, err
+	}
+	// At the top, a repo of the copy's own in place of the person's
+	// (standalone.go).
+	if err := standaloneGit(ctxOf(r), source, s.Root, s.gitScratch()); err != nil {
+		retire(s)
+		return nil, err
+	}
+	// The copy's private git repo is the one mechanism for its checkpoints: its
+	// first commit (Base) is the copy as opened. space.json is written only
+	// after the repo and its Base are made, so a copy with a record always has
+	// a working shadow, and a crash before then is remade from scratch.
+	s.Nested, s.NoGitBelow = true, true
+	if err := s.initShadow(ctxOf(r)); err != nil {
+		copyBackend{}.Close(s)
+		return nil, err
+	}
+	s.Shadow = true
+	if err := s.record(); err != nil {
 		copyBackend{}.Close(s)
 		return nil, err
 	}
@@ -79,7 +110,128 @@ func (copyBackend) Open(r Request) (*Space, error) {
 }
 
 func (b copyBackend) Checkpoint(s *Space, name string) (Checkpoint, error) {
+	if s.hasShadow() {
+		return s.gitCheckpoint(context.Background(), name)
+	}
 	return checkpoint(s, name, b)
+}
+
+// openPlaces makes the copy of a workspace with several folders: each folder
+// cloned under the copy's top in a folder of its name, as one folder's copy is
+// made.
+func openPlaces(r Request) (*Space, error) {
+	if err := checkOpen(r); err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for i, p := range r.Places {
+		if err := checkFolder(Request{ID: r.ID, Workdir: r.Workdir, Folder: p.Folder}); err != nil {
+			return nil, err
+		}
+		if p.Name == "" || p.Name == "." || p.Name == ".." || strings.ContainsAny(p.Name, "/\\\x00") ||
+			strings.EqualFold(p.Name, ".git") || names[strings.ToLower(p.Name)] {
+			return nil, &Refusal{"each folder of the workspace needs its own name"}
+		}
+		names[strings.ToLower(p.Name)] = true
+		for _, q := range r.Places[:i] {
+			if inside(p.Folder, q.Folder) || inside(q.Folder, p.Folder) {
+				return nil, &Refusal{refusedNested}
+			}
+		}
+	}
+	if s, err := Load(r.Workdir, filepath.Join(r.Workdir, r.ID)); err == nil {
+		return s, nil // a retry of the job that made it
+	} else if errors.Is(err, ErrOldGit) {
+		return nil, err // a copy of its own, never moved aside for a new one
+	}
+	s := &Space{ID: r.ID, Backend: Copy, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir, stop: ctxOf(r)}
+	s.Dir = s.Root
+	// What a failed attempt or a failed close left, with no record, is this
+	// job's own: it is moved aside, never used (remove.go).
+	if err := retire(s); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.Root, 0o700); err != nil {
+		return nil, err
+	}
+	s.start = time.Now()
+	s.BaseTaken = s.start.UnixNano()
+	for _, p := range r.Places {
+		dst := filepath.Join(s.Root, p.Name)
+		// The folder's real path, never a link into the person's folder.
+		src, err := filepath.EvalSymlinks(filepath.Clean(p.Folder))
+		if err != nil {
+			retire(s)
+			return nil, &Refusal{"a folder of the workspace is not an existing directory"}
+		}
+		method, opaque, err := cloneTree(ctxOf(r), src, dst)
+		if err != nil {
+			retire(s)
+			return nil, err
+		}
+		for _, o := range opaque {
+			s.Opaque = append(s.Opaque, p.Name+"/"+o)
+		}
+		// The slowest way any folder was copied names the copy's method.
+		if s.Method == "" || method == MethodCopy || (method == MethodReflink && s.Method == MethodClone) {
+			s.Method = method
+		}
+		if err := saveFolderGit(src, s.folderGitDir(p.Name)); err != nil {
+			retire(s)
+			return nil, err
+		}
+		name := p.Name
+		if err := leaveOutNestedGit(ctxOf(r), src, dst, nil, func(rel string) string { return s.nestedGitDir(name + "/" + rel) }); err != nil {
+			retire(s)
+			return nil, err
+		}
+		if err := standaloneGit(ctxOf(r), src, dst, s.gitScratch()); err != nil {
+			retire(s)
+			return nil, err
+		}
+		s.Folders = append(s.Folders, SpaceFolder{Name: p.Name, Ref: p.Ref})
+	}
+	// One private git for the whole copy, its work tree the copy's top: each
+	// folder's files, a repo's among them (nested.go), and what a turn puts
+	// beside the folders are recorded in one history.
+	s.Nested, s.NoGitBelow = true, true
+	if err := s.initShadow(ctxOf(r)); err != nil {
+		copyBackend{}.Close(s)
+		return nil, err
+	}
+	s.Shadow = true
+	if err := s.record(); err != nil {
+		copyBackend{}.Close(s)
+		return nil, err
+	}
+	return s, nil
+}
+
+// refusedNested: one folder of a workspace is inside another.
+const refusedNested = "one folder of the workspace is inside another; name the outer folder alone, or folders side by side"
+
+// inside says whether folder a is b or inside b, by the folders' identity on
+// disk (os.SameFile), so a link, a case variant on a disk that ignores case,
+// or a Unicode variant of one name is the same folder.
+func inside(a, b string) bool {
+	bi, err := os.Stat(b)
+	if err != nil {
+		return false
+	}
+	d, err := filepath.EvalSymlinks(a)
+	if err != nil {
+		return false
+	}
+	for {
+		if di, err := os.Stat(d); err == nil && os.SameFile(di, bi) {
+			return true
+		}
+		p := filepath.Dir(d)
+		if p == d {
+			return false
+		}
+		d = p
+	}
 }
 
 // checkFolder checks what a copy of r.Folder needs.
@@ -99,20 +251,67 @@ func checkFolder(r Request) error {
 	return nil
 }
 
-func (copyBackend) Checkpoints(s *Space) ([]Checkpoint, error) { return checkpoints(s) }
+func (copyBackend) Checkpoints(s *Space) ([]Checkpoint, error) {
+	if s.hasShadow() {
+		// The lock, as the other shadow reads take it, so a list never races a
+		// checkpoint or a restore moving the refs.
+		unlock := lock(s)
+		defer unlock()
+		return s.shadowCheckpoints(context.Background())
+	}
+	return checkpoints(s)
+}
 
 func (copyBackend) Diff(s *Space, from, to string) (workspace.Changes, error) {
+	if s.hasShadow() {
+		return s.gitDiff(context.Background(), from, to)
+	}
 	return diff(s, from, to)
 }
 
+// RestoreTo resets the copy's working files to checkpoint name through the
+// copy's private git repo (reset --hard, then clean, then the restrictive modes
+// git cannot store). Only the copy under s.Dir is touched, never the person's
+// real folder. A failed reset leaves the copy as it was; a clean that fails
+// after the reset (which the chmod-first guards against) could leave it part
+// way, so a failed RestoreTo keeps the dropped turns un-discarded and control
+// may retry. A copy without a shadow repo (a snapshot copy, or one made before
+// this) cannot be reset, and its Discard is refused.
+func (copyBackend) RestoreTo(s *Space, name string) error {
+	if s.hasShadow() {
+		return s.restoreShadow(context.Background(), name)
+	}
+	return ErrNoRestore
+}
+
+// UpdateFrom brings the person's folder into the copy by a three-way merge in
+// the copy's private git repo (gitupdate.go). Only a shadow copy can do it; a
+// snapshot-built or legacy copy has no private git and is refused.
+func (copyBackend) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
+	if s.hasShadow() {
+		return s.updateFromFolder(context.Background(), base, folders, merge)
+	}
+	return UpdateResult{}, ErrNoUpdate
+}
+
+// UpdateInTurn is a running turn's own update (inturn.go). Only a shadow
+// copy can do it.
+func (copyBackend) UpdateInTurn(s *Space, base string, folders FolderPaths) (UpdateResult, error) {
+	if s.hasShadow() {
+		return s.updateInTurn(context.Background(), base, folders)
+	}
+	return UpdateResult{}, ErrNoUpdate
+}
+
+// Close takes the space's record away before any file of the copy goes
+// (retire). A close that cannot move the copy out of its place puts the
+// record back, so the copy stays whole and loads; once the copy is moved, no
+// part of it is ever loaded again.
 func (copyBackend) Close(s *Space) error {
 	if s.Root != filepath.Join(s.Workdir, s.ID) {
 		return ErrOutside
 	}
-	if err := removeAll(s.Root); err != nil {
-		return err
-	}
-	if err := removeState(s); err != nil {
+	if err := retire(s); err != nil {
 		return err
 	}
 	// Remove any legacy shared copy this close leaves unreferenced. No new copy
@@ -136,13 +335,30 @@ func (copyBackend) take(s *Space, t *trees, prev *treeState, save workspace.Hash
 		if start.IsZero() {
 			start = time.Now()
 		}
-		snap, err := workspace.Walk(s.Dir, nil, baseHasher(start, s.objectDir()))
+		snap, err := s.walk(nil, baseHasher(s.stopCtx(), start, s.objectDir()))
 		if err != nil {
 			return treeState{}, 0, err
 		}
 		return t.fromSnapshot(nil, nil, snap)
 	}
 	return walkAgainst(s, t, prev, save)
+}
+
+// walk walks the copy, leaving out its Opaque folders. Against no prev it
+// takes the Base: a folder it cannot list joins Opaque, as what the Base
+// could not see is never touched. Against a prev, a folder it cannot list
+// that is not opaque was seen before, so the walk fails with errNotRead
+// rather than take its files as removed.
+func (s *Space) walk(prev *workspace.Snapshot, hash workspace.Hasher) (*workspace.Snapshot, error) {
+	snap, err := workspace.WalkLeave(s.Dir, prev, hash, workspace.LeaveOf(s.Opaque))
+	if nl := (*workspace.NotListed)(nil); errors.As(err, &nl) {
+		if prev != nil {
+			return nil, errNotRead
+		}
+		s.Opaque = topmost(append(s.Opaque, nl.Folders...))
+		return snap, nil
+	}
+	return snap, err
 }
 
 // walkAgainst walks the space's folder with prev's files, so only a file
@@ -154,11 +370,41 @@ func walkAgainst(s *Space, t *trees, prev *treeState, save workspace.Hasher) (tr
 		return treeState{}, 0, err
 	}
 	old.SetTaken(time.Unix(0, prev.Taken))
-	snap, err := workspace.Walk(s.Dir, old, save)
+	snap, err := s.walk(old, save)
 	if err != nil {
 		return treeState{}, 0, err
 	}
+	// The walk leaves out a file it cannot read, and fails over a folder it
+	// cannot list that is not opaque; checkpoint fails over either rather
+	// than take it as removed.
 	return t.fromSnapshot(prev, old, snap)
+}
+
+// stillThere says whether rel, a file a walk of root did not list, may
+// still be there: a regular file or a link at that path, reached through
+// real folders, or a folder above it that cannot be searched. A path with
+// nothing at it, or with a folder, or under what is no longer a folder, is
+// gone.
+func stillThere(root, rel string) bool {
+	p := root
+	parts := strings.Split(rel, "/")
+	for i, c := range parts {
+		p = filepath.Join(p, c)
+		fi, err := os.Lstat(p)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return false
+		case err != nil:
+			return true
+		case i < len(parts)-1:
+			if !fi.IsDir() {
+				return false
+			}
+		default:
+			return fi.Mode().IsRegular() || fi.Mode()&fs.ModeSymlink != 0
+		}
+	}
+	return false
 }
 
 // learn reads the Base content of rel from the person's folder, through the
@@ -178,14 +424,14 @@ func openSnapshot(r Request) (*Space, error) {
 	}
 	if s, err := Load(r.Workdir, filepath.Join(r.Workdir, r.ID)); err == nil {
 		return s, nil // a retry of the job that made it
+	} else if errors.Is(err, ErrOldGit) {
+		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	s := &Space{ID: r.ID, Backend: Copy, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir,
-		Method: MethodSnapshot, Snapshot: r.Snapshot.ID}
+		Method: MethodSnapshot, Snapshot: r.Snapshot.ID, Opaque: topmost(append([]string(nil), r.Snapshot.Opaque...)),
+		NoGitBelow: true, stop: ctxOf(r)}
 	s.Dir = s.Root
-	if err := removeAll(s.Root); err != nil {
-		return nil, err
-	}
-	if err := removeState(s); err != nil {
+	if err := retire(s); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(r.Workdir, 0o700); err != nil {
@@ -193,16 +439,27 @@ func openSnapshot(r Request) (*Space, error) {
 	}
 	files, err := materialise(ctxOf(r), r.Snapshot, s.Root, 0o755)
 	if err != nil {
+		retire(s)
 		return nil, err
 	}
-	if err := s.save(); err != nil {
-		removeAll(s.Root)
+	// The snapshot's .git is the person's: the copy's own repo is built
+	// from it (standalone.go).
+	if err := standaloneGit(ctxOf(r), s.Root, s.Root, s.gitScratch()); err != nil {
+		retire(s)
 		return nil, err
 	}
+	// The record last, once the Base is written (remove.go).
 	if err := writeBase(s, files); err != nil {
-		copyBackend{}.Close(s)
+		retire(s)
 		return nil, err
 	}
+	if err := s.record(); err != nil {
+		retire(s)
+		return nil, err
+	}
+	// A copy built from a snapshot keeps its checkpoints the Merkle way and has
+	// no shadow repo: its runner is remote, where a discard is not offered yet,
+	// so RestoreTo refuses and nothing resets it.
 	return s, nil
 }
 
@@ -224,14 +481,37 @@ func writeBase(s *Space, files *workspace.Snapshot) error {
 // copyTree copies the folder src to dst, which must not exist: folders,
 // files and symbolic links, with their modes and modification times. A file
 // it cannot read, a socket or a device, is left out, as a Snapshot leaves it
-// out. Each file is a reflink where the disk has them.
-func copyTree(src, dst string) (string, error) {
+// out. Each file is a reflink where the disk has them. It stops with ctx's
+// error when ctx ends, within one entry or one chunk of a file, and leaves
+// what it copied for its caller to remove (#95).
+func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 	files, linked := 0, 0
+	var opaque []string
+	// A folder it cannot list, or one holding an entry it cannot look at, is
+	// left out with all it holds, and named (Space.Opaque).
+	// Under a strict context (strictCopy) anything left out, a folder or a
+	// file, fails the copy instead.
+	strict, missed := ctx.Value(strictCopy{}) != nil, false
+	leave := func(dir string) {
+		missed = true
+		rel, _ := filepath.Rel(src, dir)
+		opaque = append(opaque, filepath.ToSlash(rel))
+	}
 	err := filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if cerr := ctx.Err(); cerr != nil {
+			return cerr
+		}
 		if err != nil {
-			if p == src {
+			switch {
+			case p == src:
 				return err
+			case errors.Is(err, fs.ErrNotExist):
+				return nil // gone during the walk
+			case d != nil && d.IsDir():
+				leave(p) // its listing failed
+				return fs.SkipDir
 			}
+			missed = true
 			return nil
 		}
 		rel, err := filepath.Rel(src, p)
@@ -240,8 +520,15 @@ func copyTree(src, dst string) (string, error) {
 		}
 		to := filepath.Join(dst, rel)
 		info, err := d.Info()
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // gone during the walk
+		}
 		if err != nil {
-			return nil
+			if p == src || filepath.Dir(p) == src {
+				return err // the root, or the root cannot be searched
+			}
+			leave(filepath.Dir(p)) // its folder cannot be searched
+			return fs.SkipDir
 		}
 		switch {
 		case d.IsDir():
@@ -252,14 +539,16 @@ func copyTree(src, dst string) (string, error) {
 		case info.Mode()&fs.ModeSymlink != 0:
 			target, err := os.Readlink(p)
 			if err != nil {
+				missed = true
 				return nil
 			}
 			if err := os.Symlink(target, to); err != nil {
 				return err
 			}
 		case info.Mode().IsRegular():
-			ok, err := copyFile(p, to, info.Mode().Perm(), true)
+			ok, err := copyFile(ctx, p, to, info.Mode().Perm(), true)
 			if errors.Is(err, errUnreadable) {
+				missed = true
 				return nil
 			}
 			if err != nil {
@@ -270,11 +559,23 @@ func copyTree(src, dst string) (string, error) {
 				linked++
 			}
 			_ = os.Chtimes(to, info.ModTime(), info.ModTime())
+			if files == 1 && ctx.Value(holdCopy{}) != nil {
+				<-ctx.Done()
+				return ctx.Err()
+			}
 		}
 		return nil
 	})
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	// A folder left out may have been made, and partly filled, before it
+	// failed: it is not in the copy at all, as it is not in a snapshot.
+	opaque = topmost(opaque)
+	for _, rel := range opaque {
+		if err := removeMade(dst, rel); err != nil {
+			return "", nil, err
+		}
 	}
 	// Folder modes, deepest first, now that nothing more is written in them.
 	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
@@ -287,19 +588,54 @@ func copyTree(src, dst string) (string, error) {
 		}
 		return nil
 	})
-	if files > 0 && linked == files {
-		return MethodReflink, nil
+	if strict && missed {
+		return "", nil, errNotRead
 	}
-	return MethodCopy, nil
+	if files > 0 && linked == files {
+		return MethodReflink, opaque, nil
+	}
+	return MethodCopy, opaque, nil
+}
+
+// topmost is folders, sorted, without any that is one of the others or
+// inside one. Sorting alone does not put a folder next to what it holds
+// ("a-b" sorts between "a" and "a/b"), so each is checked against all kept.
+func topmost(folders []string) []string {
+	sort.Strings(folders)
+	var out []string
+	for _, f := range folders {
+		if !underAny(f, out) {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// removeMade removes what copyTree made at rel under dst, made writable
+// first, as its folder modes are set only after.
+func removeMade(dst, rel string) error {
+	p := filepath.Join(dst, filepath.FromSlash(rel))
+	_ = filepath.WalkDir(p, func(q string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(q, 0o700)
+		}
+		return nil
+	})
+	return os.RemoveAll(p)
 }
 
 var errUnreadable = errors.New("isolation: unreadable")
 
+// copyChunk is how much of a file copyFile copies between two looks at its
+// context: a stop waits for one chunk at most. io.CopyN keeps the kernel's
+// own copy (copy_file_range, sendfile) for each chunk.
+const copyChunk = 32 << 20
+
 // copyFile copies the file src to dst, which must not exist, with mode
-// perm: a reflink when tryReflink and the disk has them, else byte by byte.
-// It answers whether it was a reflink. A src it cannot open is
-// errUnreadable.
-func copyFile(src, dst string, perm fs.FileMode, tryReflink bool) (bool, error) {
+// perm: a reflink when tryReflink and the disk has them, else byte by byte,
+// until ctx ends. It answers whether it was a reflink. A src it cannot open
+// is errUnreadable.
+func copyFile(ctx context.Context, src, dst string, perm fs.FileMode, tryReflink bool) (bool, error) {
 	in, err := os.Open(src)
 	if err != nil {
 		return false, errUnreadable
@@ -315,7 +651,17 @@ func copyFile(src, dst string, perm fs.FileMode, tryReflink bool) (bool, error) 
 		}
 		return true, os.Chmod(dst, perm)
 	}
-	_, err = io.Copy(out, in)
+	for err == nil {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		var n int64
+		n, err = io.CopyN(out, in, copyChunk)
+		if err == io.EOF || (err == nil && n < copyChunk) {
+			err = nil
+			break
+		}
+	}
 	if cerr := out.Close(); err == nil {
 		err = cerr
 	}
@@ -328,3 +674,8 @@ func copyFile(src, dst string, perm fs.FileMode, tryReflink bool) (bool, error) 
 // Clone makes dst, which must not exist, a copy of the file src: a
 // copy-on-write clone where the disk has one, a plain copy otherwise.
 func Clone(src, dst string) error { return cloneFile(src, dst, 0o600) }
+
+// strictCopy marks a context whose copyTree fails on anything it would leave
+// out (a folder it cannot list, a file or a link it cannot read), where what
+// is copied stands in for an original that goes next (keepAside).
+type strictCopy struct{}

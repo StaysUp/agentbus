@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/redact"
 )
 
 const callsSchema = `
@@ -38,6 +39,13 @@ CREATE TABLE IF NOT EXISTS calls (
 	pieces   TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS calls_session ON calls(session, time);
+-- A piece a runner sent whose bytes changed when control hid its own
+-- credentials in them: the hash it was sent under, and the hash of the
+-- bytes kept (KeepPiece). PieceBytes reads the kept bytes by either.
+CREATE TABLE IF NOT EXISTS piece_aliases (
+	sent TEXT PRIMARY KEY,
+	kept TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS replies (
 	exchange TEXT    PRIMARY KEY,
 	hash     TEXT    NOT NULL,
@@ -56,7 +64,19 @@ type pieceRef struct {
 
 // KeepCall stores a call's top-level fields and piece list, and each piece
 // not stored yet. A second call with the same exchange is ignored.
+//
+// Every credential this process handled is hidden in what is kept, as in
+// events (redact.Known): in every string of the pieces and the top fields,
+// keys included, and in each piece's label. A request carries the
+// conversation, whose tool output can quote one. A piece is named by its
+// bytes as kept.
 func (s *Store) KeepCall(c body.Call) error {
+	c.Pieces = append([]body.Piece(nil), c.Pieces...)
+	for i := range c.Pieces {
+		c.Pieces[i].JSON, _ = redact.Known.HideJSON(c.Pieces[i].JSON, nil)
+		c.Pieces[i].Label = redact.Known.Hide(c.Pieces[i].Label)
+	}
+	c.Top, _ = redact.Known.HideJSON(c.Top, nil)
 	refs := make([]pieceRef, len(c.Pieces))
 	for i, p := range c.Pieces {
 		refs[i] = pieceRef{Hash: p.Hash(), Kind: p.Kind, Label: p.Label}
@@ -100,7 +120,12 @@ func (s *Store) KeepCall(c body.Call) error {
 
 // KeepReply stores a call's rebuilt reply: the message as one piece, and the
 // row naming it. A second reply for the same exchange is ignored.
+//
+// Every credential this process handled is hidden in it and its stop word, as
+// in KeepCall.
 func (s *Store) KeepReply(r body.Reply) error {
+	r.Message, _ = redact.Known.HideJSON(r.Message, nil)
+	r.Stop = redact.Known.Hide(r.Stop)
 	p := body.Piece{Kind: body.Message, Label: "assistant", JSON: r.Message}
 	h := p.Hash()
 	s.mu.Lock()
@@ -126,6 +151,58 @@ func (s *Store) KeepReply(r body.Reply) error {
 		return fmt.Errorf("store: write a reply: %w", err)
 	}
 	return nil
+}
+
+// KeepPiece keeps a piece a runner sent (jobs.RecordPart), when its bytes,
+// as sent, are what hash names: so the check is of the runner's bytes, not
+// of what control makes of them. Every credential this process handled is
+// then hidden in it, as in KeepCall, and the hidden bytes are kept under
+// their own hash; when that differs, hash is noted as naming them, so a body
+// that names hash reads the hidden bytes (Codex t_a95d6b80727ee643 P2: a
+// credential only control knew changed the hash, and the body was not kept).
+// kept is false only for bytes that are not what hash names.
+func (s *Store) KeepPiece(hash string, b []byte) (kept bool, err error) {
+	if (body.Piece{JSON: b}).Hash() != hash {
+		return false, nil
+	}
+	hidden, _ := redact.Known.HideJSON(b, nil)
+	kh := body.Piece{JSON: hidden}.Hash()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false, ErrClosed
+	}
+	tx, err := s.w.Begin()
+	if err != nil {
+		return false, fmt.Errorf("store: write a piece: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, ?)
+		ON CONFLICT(hash) DO NOTHING`, kh, hidden, len(hidden), time.Now().UnixNano()); err != nil {
+		return false, fmt.Errorf("store: write a piece: %w", err)
+	}
+	if kh != hash {
+		if _, err := tx.Exec(`INSERT INTO piece_aliases(sent, kept) VALUES(?, ?) ON CONFLICT(sent) DO NOTHING`, hash, kh); err != nil {
+			return false, fmt.Errorf("store: write a piece: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: write a piece: %w", err)
+	}
+	return true, nil
+}
+
+// PieceBytes reads a kept piece by its hash, or by the hash a runner sent it
+// under (KeepPiece). found is false when no piece of that hash is kept.
+func (s *Store) PieceBytes(hash string) (b []byte, found bool, err error) {
+	err = s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = COALESCE((SELECT kept FROM piece_aliases WHERE sent = ?), ?)`, hash, hash).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("store: read a piece: %w", err)
+	}
+	return b, true, nil
 }
 
 // Reply reads a call's kept reply. found is false when none is kept.
@@ -159,7 +236,7 @@ type CallContext struct {
 	// StopReason and Reply: the reply the adapter rebuilt, when one is kept.
 	StopReason string          `json:"stop_reason,omitempty" doc:"The vendor's stop reason of the kept reply."`
 	Reply      *Piece          `json:"reply,omitempty" doc:"The model's reply as the harness sends it back next, rebuilt from the stream. Anthropic: the assistant message, every block in full, thinking signatures included. OpenAI (codex): the list of response.completed's output items, each as the vendor sent it, encrypted reasoning included. Absent when none is kept: a reply that failed, was cut off, or came from an adapter that does not rebuild replies."`
-	Request    json.RawMessage `json:"request" doc:"Every other top-level field of the request, such as model and max_tokens, in the request's order, values unchanged."`
+	Request    json.RawMessage `json:"request" doc:"Every other top-level field of the request, such as model and max_tokens, in the request's order, values unchanged except that each credential AgentBus handled is replaced by [hidden]."`
 	Pieces     []Piece         `json:"pieces" doc:"The pieces in the request's order."`
 }
 
@@ -168,9 +245,9 @@ type Piece struct {
 	Kind         string          `json:"kind" doc:"system, tool, message (Anthropic), instructions, tool, input_item (OpenAI Responses)."`
 	Label        string          `json:"label,omitempty" doc:"A tool's name, a message's role, an input item's role or type, a system block's type."`
 	Hash         string          `json:"hash" doc:"The SHA-256 of the piece's bytes, in hex. The same piece in two calls has one hash and is stored once."`
-	Size         int             `json:"size" doc:"The piece's length in bytes, as the request carried it."`
+	Size         int             `json:"size" doc:"The piece's length in bytes, as kept."`
 	ApproxTokens int             `json:"approx_tokens" doc:"A rough token count: size / 2.66, measured on one Claude Code request; off by up to 15%. Not the vendor's tokenizer."`
-	JSON         json.RawMessage `json:"json,omitempty" doc:"The piece, byte for byte as the request carried it: not re-encoded, not compacted, not escaped, so its SHA-256 is hash and its length is size. Read it as raw text to check that. Absent with full=false."`
+	JSON         json.RawMessage `json:"json,omitempty" doc:"The piece, byte for byte as the request carried it, except that each credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden]: not re-encoded, not compacted, not escaped, so its SHA-256 is hash and its length is size. Read it as raw text to check that. Absent with full=false."`
 }
 
 // CallContext reads a stored call. found is false when no request body is
@@ -245,6 +322,23 @@ func (s *Store) OtherTurns(exchange, session, turn string) (bool, error) {
 	var n int
 	err := s.r.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM events WHERE session = ? AND turn <> ? AND kind IN ('model.requested', 'model.responded')
 		AND json_extract(data, '$.exchange') = ? LIMIT 1)`, session, turn, exchange).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("store: read a call: %w", err)
+	}
+	return n > 0, nil
+}
+
+// exchangeElsewhereSQL is ExchangeElsewhere's read, of the call's one claim.
+const exchangeElsewhereSQL = `SELECT COUNT(*) FROM call_turns WHERE exchange = ? AND NOT (session = ? AND turn = ?)`
+
+// ExchangeElsewhere says a model call event of a turn other than turn of
+// session carries exchange, in any session: the call is that turn's. A
+// runner's record of a turn on its tool's own login may name only its own
+// turn's calls (jobs.record), so a reply it sends is never kept under
+// another turn's call.
+func (s *Store) ExchangeElsewhere(exchange, session, turn string) (bool, error) {
+	var n int
+	err := s.r.QueryRow(exchangeElsewhereSQL, exchange, session, turn).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("store: read a call: %w", err)
 	}

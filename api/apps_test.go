@@ -37,11 +37,14 @@ func askApp() toolreg.Tool {
 		Where: toolreg.WhereControl,
 		Run: toolreg.Run{Kind: toolreg.RunApp, App: &toolreg.App{
 			Steps: []toolreg.Step{
-				{StepID: "start", OperationID: "startTurn",
-					RequestBody: map[string]any{"agent": "$inputs.agent", "prompt": "$inputs.prompt"},
-					Outputs:     map[string]string{"turn": "$response.body#/turn"}},
+				{StepID: "session", OperationID: "createSession",
+					RequestBody: map[string]any{},
+					Outputs:     map[string]string{"session": "$response.body#/session"}},
 				{StepID: "deliver", OperationID: "registerOn",
-					RequestBody: map[string]any{"turn": "$steps.start.outputs.turn", "session": "$caller.session"}},
+					RequestBody: map[string]any{"event": "turn.completed", "filter": map[string]any{"session": "$steps.session.outputs.session"}, "session": "$caller.session"}},
+				{StepID: "start", OperationID: "startTurn",
+					RequestBody: map[string]any{"session": "$steps.session.outputs.session", "agent": "$inputs.agent", "prompt": "$inputs.prompt"},
+					Outputs:     map[string]string{"turn": "$response.body#/turn"}},
 			},
 			Outputs: map[string]string{"turn": "$steps.start.outputs.turn"},
 		}},
@@ -94,7 +97,7 @@ func TestCheckAppRefusesMainOnly(t *testing.T) {
 	a := &API{byOp: opIndex()}
 	var mainOp string
 	for op, rt := range a.byOp {
-		if rt.turn == mainOnly && !rt.public && !rt.self {
+		if rt.at == atControl && !rt.public && !rt.self {
 			mainOp = op
 			break
 		}
@@ -159,6 +162,72 @@ func TestResolveValue(t *testing.T) {
 	if out, why := resolveValue("A={$inputs.a}; B={$inputs.b}", twoArg, caller, steps); why != "" || out != "A={$inputs.b}; B=value" {
 		t.Fatalf("interpolation re-scanned a substituted value: %q %q", out, why)
 	}
+
+	// A conditional value: "then" when if_present resolves to a non-empty
+	// string, "else" otherwise, each branch interpolated. review_turn uses it so
+	// one app answers a call with a turn and one without.
+	cond := map[string]any{
+		"if_present": "$inputs.turn",
+		"then":       "turn {$inputs.turn}",
+		"else":       "workspace {$steps.start.outputs.turn}",
+	}
+	if out, why := resolveValue(cond, args, caller, steps); why != "" || out != "turn t_1" {
+		t.Fatalf("conditional with a present input: %q %q, want %q", out, why, "turn t_1")
+	}
+	if out, why := resolveValue(cond, map[string]any{"turn": ""}, caller, steps); why != "" || out != "workspace t_9" {
+		t.Fatalf("conditional with an empty input: %q %q, want %q", out, why, "workspace t_9")
+	}
+	if out, why := resolveValue(cond, map[string]any{}, caller, steps); why != "" || out != "workspace t_9" {
+		t.Fatalf("conditional with an absent input: %q %q, want %q", out, why, "workspace t_9")
+	}
+	// A plain object with no if_present key stays a literal, not a conditional.
+	lit := map[string]any{"k": "v"}
+	if out, why := resolveValue(lit, args, caller, steps); why != "" || !reflect.DeepEqual(out, lit) {
+		t.Fatalf("a plain object was not kept as a literal: %v %q", out, why)
+	}
+}
+
+// The review_turn app's prompt adapts to its input: a named turn points the
+// reviewer at that turn's diff; no turn points it at the workspace's whole
+// unapplied set, named by the session step's workspace output.
+func TestReviewTurnAppPrompt(t *testing.T) {
+	a := &API{}
+	var start toolreg.Step
+	for _, s := range reviewTurnApp().Run.App.Steps {
+		if s.StepID == "start" {
+			start = s
+		}
+	}
+	if start.StepID == "" {
+		t.Fatal("review_turn has no start step")
+	}
+	// The session step hands on the asker's workspace, which the no-turn prompt
+	// names: the one it reviews, whichever workspace the reviewer runs in.
+	stepOut := map[string]map[string]any{"session": {"session": "s_rev", "workspace": "ws_own", "reviews_workspace": "ws_abc"}}
+
+	withTurn, _, why := a.resolveStep(start, map[string]any{"turn": "t_7", "agent": "codex"}, "s_caller", stepOut)
+	if why != "" {
+		t.Fatalf("resolve with a turn: %s", why)
+	}
+	if p, _ := withTurn["prompt"].(string); !strings.Contains(p, "GET /api/v0/turns/t_7/diff") || strings.Contains(p, "/workspaces/") {
+		t.Fatalf("with a turn, the prompt should read the turn diff, not the workspace: %q", p)
+	}
+
+	noTurn, _, why := a.resolveStep(start, map[string]any{"agent": "codex"}, "s_caller", stepOut)
+	if why != "" {
+		t.Fatalf("resolve with no turn: %s", why)
+	}
+	if p, _ := noTurn["prompt"].(string); !strings.Contains(p, "GET /api/v0/workspaces/ws_abc/changes") || strings.Contains(p, "/api/v0/turns/") {
+		t.Fatalf("with no turn, the prompt should read the workspace's unapplied set, not a turn: %q", p)
+	}
+	// A direct workspace keeps no record of its changes (0.6.5): neither prompt
+	// promises a diff without saying so.
+	for _, p := range []any{withTurn["prompt"], noTurn["prompt"]} {
+		if s, _ := p.(string); !strings.Contains(s, "direct workspace") && !strings.Contains(s, "the workspace is direct") ||
+			!strings.Contains(s, "keeps no record of its changes") {
+			t.Fatalf("the prompt should say a direct workspace has no diff: %q", s)
+		}
+	}
 }
 
 func TestJSONPointer(t *testing.T) {
@@ -205,5 +274,27 @@ func TestDeriveKey(t *testing.T) {
 	}
 	if !idempotencyKey.MatchString(k1) {
 		t.Fatalf("derived key %q does not fit the idempotency key pattern", k1)
+	}
+}
+
+// An object in a step's body holds values (0.6.8): ask_agent sends POST
+// /api/v0/ons a filter naming the session its first step made. Each field is
+// resolved, one that resolves to nothing is left out, and a bad reference
+// inside an object is refused at save as one outside it is.
+func TestStepObjectValuesResolve(t *testing.T) {
+	a := &API{byOp: opIndex()}
+	s := toolreg.Step{StepID: "on", OperationID: "registerOn", RequestBody: map[string]any{
+		"filter": map[string]any{"session": "$steps.session.outputs.session", "gone": "$inputs.none"}}}
+	body, _, why := a.resolveStep(s, map[string]any{}, "s_me", map[string]map[string]any{"session": {"session": "s_new"}})
+	if why != "" {
+		t.Fatal(why)
+	}
+	if f, ok := body["filter"].(map[string]any); !ok || len(f) != 1 || f["session"] != "s_new" {
+		t.Fatalf("the filter resolved to %#v, want session s_new only", body["filter"])
+	}
+	tool := askApp()
+	tool.Run.App.Steps[1].RequestBody["filter"] = map[string]any{"session": "$steps.later.outputs.session"}
+	if why := toolreg.Check(&tool); why == "" {
+		t.Fatal("a reference to a later step inside an object was accepted")
 	}
 }

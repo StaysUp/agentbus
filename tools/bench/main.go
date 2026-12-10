@@ -276,6 +276,9 @@ func startService(bin, dir string, port int) (*service, error) {
 	}
 	s := &service{base: "http://" + addr, home: filepath.Join(dir, "home"), bin: filepath.Join(dir, "bin"),
 		done: make(chan struct{}), client: &http.Client{Timeout: 2 * time.Minute}}
+	// A plan turn uses its tool's own login on the machine (0.6.11): the
+	// stand-in says it is logged in (auth status exits 0) and makes no model
+	// call.
 	logf, err := os.Create(filepath.Join(dir, "up.log"))
 	if err != nil {
 		return nil, err
@@ -423,13 +426,18 @@ func (s *service) session(folder, tag string) (runResult, error) {
 	}
 	d0, f0 := s.disk(), free(s.home)
 	stopSampling := s.sample(&r.RSSPeakKB)
-	first, session, err := s.turn(map[string]any{"agent": "claude", "folder": folder, "prompt": tag + " turn 1"}, &r.Method)
+	session, err := s.newSession(folder)
+	if err != nil {
+		stopSampling()
+		return r, err
+	}
+	first, _, err := s.turn(map[string]any{"session": session, "agent": "claude", "prompt": tag + " turn 1"}, &r.Method)
 	if err != nil {
 		stopSampling()
 		return r, fmt.Errorf("first turn: %w", err)
 	}
 	d1 := s.disk()
-	later, _, err := s.turn(map[string]any{"session": session, "prompt": tag + " turn 2"}, nil)
+	later, _, err := s.turn(map[string]any{"session": session, "agent": "claude", "prompt": tag + " turn 2"}, nil)
 	stopSampling()
 	if err != nil {
 		return r, fmt.Errorf("later turn: %w", err)
@@ -453,18 +461,23 @@ func (s *service) session(folder, tag string) (runResult, error) {
 			return r, fmt.Errorf("diff of %s: %d %v, no changed files", t.id, code, err)
 		}
 	}
+	if first.ws == "" || later.ws == "" {
+		return r, errors.New("the turn events carried no workspace id, so the apply cannot run")
+	}
+	// Apply is a workspace operation now (the per-turn apply route was removed):
+	// POST /api/v0/workspaces/{id}/apply with {turn} applies up to that turn.
+	// Both turns share the session's one workspace, so each apply writes just
+	// its own turn's changes — the first turn first, then the later one.
 	for _, t := range []struct {
-		id   string
+		ws   string
+		turn string
 		appl *time.Duration
-	}{{first.id, &r.ApplyFirst}, {later.id, &r.ApplyLater}} {
-		var ap struct {
-			State string `json:"state"`
-		}
+	}{{first.ws, first.id, &r.ApplyFirst}, {later.ws, later.id, &r.ApplyLater}} {
 		t0 := time.Now()
-		code, err := s.call("POST", "/api/v0/turns/"+t.id+"/apply", nil, &ap)
+		result, err := s.apply(t.ws, t.turn)
 		*t.appl = time.Since(t0)
-		if err != nil || code != 200 || ap.State != "applied" {
-			return r, fmt.Errorf("apply of %s: %d %v, state %q", t.id, code, err, ap.State)
+		if err != nil || result != "applied" {
+			return r, fmt.Errorf("apply of %s (workspace %s): %v, result %q", t.turn, t.ws, err, result)
 		}
 	}
 	// The stand-in added bench-new.txt in the first turn and removed it in
@@ -475,9 +488,71 @@ func (s *service) session(folder, tag string) (runResult, error) {
 	return r, nil
 }
 
+// apply asks for an apply of ws up to turn and waits for it to run. The route
+// answers 202 at once with the event its outcome will be; GET
+// /api/v0/workspaces/{id}/outcome?event= reads it once it has run. It answers
+// the apply's result: applied, refused or failed.
+func (s *service) apply(ws, turn string) (string, error) {
+	var q struct {
+		State string `json:"state"`
+		Event string `json:"event"`
+	}
+	code, err := s.call("POST", "/api/v0/workspaces/"+ws+"/apply", map[string]any{"turn": turn}, &q)
+	if err != nil || code != http.StatusAccepted || q.Event == "" {
+		return "", fmt.Errorf("apply: %d %v, state %q", code, err, q.State)
+	}
+	for deadline := time.Now().Add(5 * time.Minute); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
+		var e struct {
+			Applied *struct {
+				Result string `json:"result"`
+			} `json:"applied"`
+		}
+		code, err := s.call("GET", "/api/v0/workspaces/"+ws+"/outcome?event="+q.Event, nil, &e)
+		if err != nil || (code != 200 && code != 404) {
+			return "", fmt.Errorf("outcome: %d %v", code, err)
+		}
+		if code == 200 && e.Applied != nil {
+			return e.Applied.Result, nil
+		}
+	}
+	return "", errors.New("the apply did not run within 5 minutes")
+}
+
 type turnDone struct {
 	id    string
+	ws    string // the workspace the turn ran in, for the apply
 	times turnTimes
+}
+
+// newSession makes a Copy workspace on folder and a session in it, the first
+// two of a first turn's three calls (POST /api/v0/workspaces, POST
+// /api/v0/sessions, then POST /api/v0/turns). A turn names its session; the
+// folder and the mode are its workspace's.
+func (s *service) newSession(folder string) (string, error) {
+	var ws struct {
+		Workspace string `json:"workspace"`
+		Error     string `json:"error"`
+	}
+	// A typed folder is checked on its machine first: 202 with the check,
+	// then the same request, by its key, answers the workspace (201).
+	body := map[string]any{"folder": folder, "sandbox": true, "idempotency_key": fmt.Sprintf("bench-%d", time.Now().UnixNano())}
+	code, err := s.call("POST", "/api/v0/workspaces", body, &ws)
+	for deadline := time.Now().Add(30 * time.Second); err == nil && code == http.StatusAccepted && time.Now().Before(deadline); {
+		time.Sleep(50 * time.Millisecond)
+		code, err = s.call("POST", "/api/v0/workspaces", body, &ws)
+	}
+	if err != nil || code != http.StatusCreated || ws.Workspace == "" {
+		return "", fmt.Errorf("POST /workspaces: %d %v %s", code, err, ws.Error)
+	}
+	var sess struct {
+		Session string `json:"session"`
+		Error   string `json:"error"`
+	}
+	code, err = s.call("POST", "/api/v0/sessions", map[string]any{"workspace": ws.Workspace}, &sess)
+	if err != nil || code != http.StatusCreated || sess.Session == "" {
+		return "", fmt.Errorf("POST /sessions: %d %v %s", code, err, sess.Error)
+	}
+	return sess.Session, nil
 }
 
 // turn starts a turn and waits for its job to end.
@@ -494,7 +569,10 @@ func (s *service) turn(body map[string]any, method *string) (turnDone, string, e
 		return turnDone{}, "", fmt.Errorf("POST /turns: %d %v %s", code, err, st.Error)
 	}
 	if s.queue == nil {
-		if s.queue, err = queue.Open(filepath.Join(s.home, "jobs.db"), nil); err != nil {
+		// The bench only reads the service's jobs and makes none, so the
+		// owner it opens the queue with is never written to a job. Every
+		// job the service made already names its owner.
+		if s.queue, err = queue.Open(filepath.Join(s.home, "jobs.db"), nil, "own_0123456789abcdef"); err != nil {
 			return turnDone{}, "", err
 		}
 	}
@@ -523,6 +601,10 @@ func (s *service) turn(body map[string]any, method *string) (turnDone, string, e
 	}
 	when := map[string]time.Time{}
 	files := 0
+	// The workspace the turn ran in (ws_ and 16 hex digits), for the apply
+	// (POST /api/v0/workspaces/{id}/apply). It is the job's spec.workspace,
+	// the same key apply scopes a copy's turns on (queue/apply.go jobWorkspace).
+	ws := string(job.Spec.Workspace)
 	for _, e := range list {
 		when[e.Kind] = e.Time
 		// What the turn changed is in the record (turn.changed); its count
@@ -554,7 +636,7 @@ func (s *service) turn(body map[string]any, method *string) (turnDone, string, e
 		t.Copy, startFrom = ready.Sub(when["attempt.started"]), ready
 	}
 	t.Start = when["turn.created"].Sub(startFrom)
-	return turnDone{id: st.Turn, times: t}, st.Session, nil
+	return turnDone{id: st.Turn, ws: ws, times: t}, st.Session, nil
 }
 
 // rss is the resident memory of the service's own processes, in KB: the one

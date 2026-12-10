@@ -16,11 +16,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
@@ -86,14 +89,6 @@ func (g *Gateway) Credentialed(method, path string) bool {
 	return ok && !c.NoCredential
 }
 
-// ListsModels says whether a call of method on path is the harness's own
-// list-models call (adapter.Call Models), the one call of a listing of
-// models that gets a credential of control's.
-func (g *Gateway) ListsModels(method, path string) bool {
-	c, ok := adapter.Find(g.adapter, method, path)
-	return ok && c.Models
-}
-
 // Names says whether exchange is an id this gateway gave, so a relay never
 // lets a runner name a call with an id of control's own.
 func (g *Gateway) Names(exchange string) bool { return strings.HasPrefix(exchange, "x-"+g.run+"-") }
@@ -121,6 +116,7 @@ func (g *Gateway) ServeRelayed(w http.ResponseWriter, r *http.Request, rl Relaye
 		if rl.Prepare != nil {
 			rl.Prepare(&rl)
 		}
+		rememberSet(r, rl.Header)
 	})()
 	if refused != "" {
 		g.refuseCall(w, r, rl.Session, rl.Turn, true, refused)
@@ -216,18 +212,24 @@ type Credential struct {
 	// vendor's place, which is recorded with the call. It may be slow (a
 	// renewal), so it is read with the turn held open (holdThenRead).
 	Read func(r *http.Request) (header func(http.Header), signin Signin, refuse *Refusal)
+	// Own says the session and turn a call's path names are a turn running
+	// now on its tool's own login, and whose plan that is. Such a call is
+	// sent to the vendor SetOwnLogin named, with the agent's own credential,
+	// and recorded by this gateway; Turn and Read are not asked (own.go).
+	// Nil: no call is.
+	Own func(session, turn string) (Signin, bool)
 }
 
-// Signin is the subscription of control's a call's credential is, for its
-// reply's plan usage (plan.go). The zero value is no subscription: a key,
-// or no credential of control's.
+// Signin is whose plan a call is on, for its reply's plan usage (plan.go):
+// the tool's own login of a runner's turn (Credential.Own). The zero value
+// is no plan: a key.
 type Signin struct {
-	// Subscription is the harness whose subscription it is, such as claude.
+	// Subscription is the harness whose own login it is, such as claude.
+	// Its registry entry lists the headers and the call read (harness.Plan).
 	Subscription string
-	// Connection names the connect the credential came from
-	// (credentials.Cred.Connection): a reading is shown only while that
-	// connect is the subscription's current one.
-	Connection string
+	// Account is the one-way key of the account of the tool's own login,
+	// from the runner's probe (harness.AccountKey), or "".
+	Account string
 }
 
 // SetCredential makes every call get its credential from c: the agent's
@@ -246,4 +248,55 @@ type credCall struct {
 func credOf(ctx context.Context) *credCall {
 	c, _ := ctx.Value(credKey{}).(*credCall)
 	return c
+}
+
+// SetUpstreamWait holds a call whose next hop cannot be reached at all (the
+// connection is refused, so nothing was sent) for up to d, trying again each
+// second, before the error goes on. A runner's gateway sets it on the paths
+// to control's relay: control restarting (an upgrade of agentbus up) is back
+// in seconds, and the agent then sees a slow reply instead of a failed call.
+// Call it before serving.
+func (g *Gateway) SetUpstreamWait(d time.Duration) { g.upWait = d }
+
+// waitUp is the transport under refuser that holds a call while its next hop
+// refuses the connection (SetUpstreamWait). Only a failed dial is tried again:
+// a call that reached the hop, whatever its answer, is never sent twice.
+type waitUp struct {
+	g    *Gateway
+	next http.RoundTripper
+}
+
+func (t waitUp) RoundTrip(req *http.Request) (*http.Response, error) {
+	if _, own := ownOf(req.Context()); t.g.upWait <= 0 || own {
+		return t.next.RoundTrip(req)
+	}
+	// The gateway holds the whole body in memory already (ServeHTTP): each try
+	// sends it from the start.
+	var body []byte
+	if req.Body != nil {
+		var err error
+		body, err = io.ReadAll(req.Body)
+		_ = req.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	until := time.Now().Add(t.g.upWait)
+	for {
+		try := req
+		if req.Body != nil {
+			try = req.Clone(req.Context())
+			try.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		resp, err := t.next.RoundTrip(try)
+		var op *net.OpError
+		if err == nil || !errors.As(err, &op) || op.Op != "dial" || !time.Now().Before(until) {
+			return resp, err
+		}
+		select {
+		case <-req.Context().Done():
+			return nil, err
+		case <-time.After(time.Second):
+		}
+	}
 }

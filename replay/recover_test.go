@@ -326,7 +326,10 @@ func TestRecoverTurnWithNoCall(t *testing.T) {
 	if plan.Turn != "t1" {
 		t.Fatalf("plan %+v", plan)
 	}
-	want := `{"role":"user","content":"remember the word kiwi"},` +
+	// No earlier turn reached the model, so the history holds none of
+	// Claude Code's context either: the fresh process's goes into its first
+	// message, in front of the person's words.
+	want := `{"role":"user","content":[` + reminder + `,{"type":"text","text":"remember the word kiwi"}]},` +
 		`{"role":"assistant","content":[{"type":"text","text":"[Note from AgentBus, not written by the model] The message above was not acted on: it ended before the model was called (the agent could not be started)."}]}`
 	if got := stripped(t, m2[0]) + "," + stripped(t, m2[1]); got != want {
 		t.Errorf("history\n got %s\nwant %s", got, want)
@@ -389,7 +392,8 @@ func TestRefusalsSayWhy(t *testing.T) {
 	src.turns["t1"] = fakeTurn{prompt: ft.prompt}
 	src.addCall(t, "t1", "x-c", `{"model":"claude-x","messages":[{"role":"user","content":"Summary: a word."},{"role":"system","content":"`+sys1+`"}],`+top+`}`, t1Reply, "end_turn")
 	src.turns["t1"] = fakeTurn{prompt: ft.prompt, exchanges: append(src.turns["t1"].exchanges, ft.exchanges...)}
-	if _, err := r.Base("s"); !errors.As(err, &no) || !strings.Contains(no.Why, "turn t1's last main-thread request x-c no longer carries the turn's prompt") {
+	// A compacted last request is rebuilt from the record (compactedHistory).
+	if _, err := r.Base("s"); err != nil {
 		t.Errorf("err %v", err)
 	}
 }
@@ -465,7 +469,7 @@ func TestUnknownLayoutIsNotNotActedOn(t *testing.T) {
 	}
 }
 
-// A turn the person stopped (session.closed's stopped) continues like one
+// A turn the person stopped (run.ended's stopped) continues like one
 // stopped any other way, and its note says the person stopped it.
 func TestRecoverStoppedByThePerson(t *testing.T) {
 	src, r := twoTurns(t)

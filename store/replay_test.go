@@ -60,6 +60,9 @@ func TestReplayQueries(t *testing.T) {
 		{ID: "8", Kind: event.ModelResponded, Session: "s", Turn: "t1", Exchange: "x-3", Status: 529, Error: "overloaded"},
 		{ID: "9", Kind: event.ModelResponded, Session: "s", Turn: "t1", Exchange: "x-1", Status: 200, StopReason: "max_tokens"},
 		{ID: "10", Kind: event.ModelRequested, Session: "s", Turn: "t1", Exchange: "x-5"}, // its reply event lost
+		// The gateway's verdict on x-4: compacted (another turn's does not count).
+		{ID: "10a", Kind: event.HistoryCompacted, Session: "s", Turn: "t1", Exchange: "x-4"},
+		{ID: "10b", Kind: event.HistoryCompacted, Session: "s", Turn: "t2", Exchange: "x-1"},
 		{ID: "11", Kind: event.TurnStarted, Session: "s", Turn: "t2", Text: "second", ReplayFrom: "t1"},
 		{ID: "12", Kind: event.TurnStarted, Session: "other", Turn: "t9", Text: "elsewhere"},
 	} {
@@ -82,8 +85,8 @@ func TestReplayQueries(t *testing.T) {
 	// is still listed.
 	// A reply's error is carried, so a reply that did not arrive whole is
 	// never read as finished from its stop reason alone.
-	want := []Call{{"x-5", false, 0, "", ""}, {"x-4", true, 200, "end_turn", ""}, {"x-3", true, 529, "", "overloaded"},
-		{"x-1", true, 200, "max_tokens", ""}}
+	want := []Call{{"x-5", false, 0, "", "", false}, {"x-4", true, 200, "end_turn", "", true}, {"x-3", true, 529, "", "overloaded", false},
+		{"x-1", true, 200, "max_tokens", "", false}}
 	if got, err := s.TurnCalls("s", "t1"); err != nil || !reflect.DeepEqual(got, want) {
 		t.Errorf("calls %v %v\nwant %v", got, err, want)
 	}
@@ -96,7 +99,7 @@ func TestReplayQueries(t *testing.T) {
 	if closed, err := s.TurnClosed("s", "t1"); err != nil || closed {
 		t.Errorf("t1 closed %v %v, want false", closed, err)
 	}
-	if _, _, err := s.Append(event.Event{ID: "13", Kind: event.SessionClosed, Session: "s", Turn: "t1", Time: now}); err != nil {
+	if _, _, err := s.Append(event.Event{ID: "13", Kind: event.RunEnded, Session: "s", Turn: "t1", Time: now}); err != nil {
 		t.Fatal(err)
 	}
 	if closed, err := s.TurnClosed("s", "t1"); err != nil || !closed {
@@ -105,7 +108,7 @@ func TestReplayQueries(t *testing.T) {
 }
 
 // A drop naming the session after the turn started, a drop for every
-// session, or an unsettled session.closed make a turn incomplete; a drop
+// session, or an unsettled run.ended make a turn incomplete; a drop
 // before the turn or for another session does not.
 func TestTurnIncomplete(t *testing.T) {
 	now := time.Unix(1793858039, 0)
@@ -122,7 +125,7 @@ func TestTurnIncomplete(t *testing.T) {
 		"drop after, every session": {[]event.Event{{ID: "a", Kind: event.TurnStarted, Session: "s", Turn: "t1"},
 			{ID: "d", Kind: event.EventsDropped, Dropped: 1, AllSessions: true}}, true},
 		"unsettled": {[]event.Event{{ID: "a", Kind: event.TurnStarted, Session: "s", Turn: "t1"},
-			{ID: "c", Kind: event.SessionClosed, Session: "s", Turn: "t1", Unsettled: true}}, true},
+			{ID: "c", Kind: event.RunEnded, Session: "s", Turn: "t1", Unsettled: true}}, true},
 	} {
 		s := open(t, filepath.Join(t.TempDir(), "events.db"))
 		evs := tc.evs
@@ -141,13 +144,13 @@ func TestTurnIncomplete(t *testing.T) {
 	}
 }
 
-// TurnEnd reads stopped from the turn's newest session.closed.
+// TurnEnd reads stopped from the turn's newest run.ended.
 func TestTurnEndStopped(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "events.db"))
 	code := 143
 	for _, e := range []event.Event{
-		{ID: "c1", Kind: event.SessionClosed, Time: time.Unix(1, 0), Session: "s", Turn: "t_a", ExitCode: &code, Stopped: true},
-		{ID: "c2", Kind: event.SessionClosed, Time: time.Unix(2, 0), Session: "s", Turn: "t_b", ExitCode: &code},
+		{ID: "c1", Kind: event.RunEnded, Time: time.Unix(1, 0), Session: "s", Turn: "t_a", ExitCode: &code, Stopped: true},
+		{ID: "c2", Kind: event.RunEnded, Time: time.Unix(2, 0), Session: "s", Turn: "t_b", ExitCode: &code},
 	} {
 		if _, _, err := s.Append(e); err != nil {
 			t.Fatal(err)
@@ -161,5 +164,31 @@ func TestTurnEndStopped(t *testing.T) {
 	}
 	if e, err := s.TurnEnd("s", "t_none"); err != nil || e.Stopped || e.Closed {
 		t.Errorf("t_none %+v %v", e, err)
+	}
+}
+
+// TurnBudget reads the history budget a turn's first turn.started records:
+// none for a turn that records none (one from before 0.6.14), none for a
+// turn not in the record, and never a later turn.started's.
+func TestTurnBudget(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	now := time.Now().UTC()
+	for _, e := range []event.Event{
+		{ID: "1", Kind: event.TurnStarted, Session: "s", Turn: "t1", Text: "first", HistoryBudget: 0.3},
+		{ID: "2", Kind: event.TurnStarted, Session: "s", Turn: "t1", Text: "first", HistoryBudget: 0.9}, // a later one
+		{ID: "3", Kind: event.TurnStarted, Session: "s", Turn: "t2", Text: "older"},
+	} {
+		e.Time = now
+		if _, _, err := s.Append(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if b, ok, err := s.TurnBudget("s", "t1"); err != nil || !ok || b != 0.3 {
+		t.Errorf("t1 budget %v %v %v, want 0.3", b, ok, err)
+	}
+	for _, turn := range []string{"t2", "t9"} {
+		if b, ok, err := s.TurnBudget("s", turn); err != nil || ok || b != 0 {
+			t.Errorf("%s budget %v %v %v, want none", turn, b, ok, err)
+		}
 	}
 }

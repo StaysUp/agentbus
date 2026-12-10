@@ -28,15 +28,20 @@ import (
 // FolderSide is what a runner does to its machine's folders (connector.Jobs).
 // Its errors are in fixed wording for the person: they name no path.
 type FolderSide interface {
-	// ApplyJob makes the folder ref as the changeset blob to holds it, from
-	// as the changeset from holds it ("": the copy's base). conflicts, when
-	// not empty, refused it: nothing was written. partial: not every file
-	// could be put in place, and files are those that were.
-	ApplyJob(ctx context.Context, ref, from, to string) (files []string, conflicts []queue.ApplyConflict, partial bool, err error)
+	// ApplyJob makes each folder of places as its part of the changeset blob
+	// to holds it, from as the changeset from holds it ("": the copy's base).
+	// conflicts, when not empty, refused it in every folder: nothing was
+	// written. partial: not every file could be put in place, and files are
+	// those that were. Paths are the changesets' own. checkMarkers: a merge
+	// left conflict markers in the copy (queue.Spec.CheckMarkers), so a file to
+	// write that still holds them is a conflict, never written. left: the
+	// paths an update left as they were (queue.Spec.CheckLeft); a file to
+	// write or remove that the copy still holds so is a conflict too.
+	ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error)
 	// PreviewJob is ApplyJob's dry run, by the same code: what it would
 	// write, each file's diff against the folder now, and the conflicts
 	// that would refuse it. It writes nothing in the folder.
-	PreviewJob(ctx context.Context, ref, from, to string) (queue.PreviewResult, error)
+	PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error)
 	// FolderJob checks the folder at path, a folder a person typed, and
 	// registers it: it answers the folder's reference, or why it cannot
 	// be used, in one sentence.
@@ -79,35 +84,57 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 		return refuse("this runner is not on the machine of the job's folder", nil)
 	}
 	if at.job.Kind == queue.KindFolder {
-		if sp.Folder == "" {
-			// Control keeps a typed path in memory only: it restarted since.
-			return refuse("the folder's path is no longer known; send the turn again", nil)
+		paths := sp.TypedFolders
+		if len(paths) == 0 && sp.Folder != "" {
+			paths = []string{sp.Folder}
 		}
-		ref, err := r.cfg.FolderSide.FolderJob(ctx, sp.Folder)
-		if err != nil {
-			return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: err.Error(), Status: http.StatusBadRequest})}
+		if len(paths) == 0 {
+			// Control keeps a typed path in memory only, and hands it out
+			// once: it restarted since, or an earlier attempt took it.
+			return refuse("the folder's path is no longer known; send it again", nil)
 		}
-		// Reported before the job ends, so GET /api/v0/folders lists it
-		// by the time the turn that typed it is answered.
-		r.beat(ctx)
-		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{FolderRef: ref})}
+		// One folder that cannot be used refuses the whole job. Those
+		// checked before it stay registered on this machine, as any typed
+		// folder does.
+		refs := make([]string, 0, len(paths))
+		for _, p := range paths {
+			ref, err := r.cfg.FolderSide.FolderJob(ctx, p)
+			if err != nil {
+				return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+					Result: mustJSON(queue.Result{Refused: err.Error(), Status: http.StatusBadRequest})}
+			}
+			refs = append(refs, ref)
+		}
+		// Reported before the job ends, so GET /api/v0/folders lists them
+		// by the time the job's result says they are registered.
+		r.beat(ctx, false)
+		res := queue.Result{FolderRef: refs[0]}
+		if len(refs) > 1 {
+			res.FolderRef, res.FolderRefs = "", refs
+		}
+		return queue.Finish{Status: queue.Finished, Result: mustJSON(res)}
 	}
-	if _, ok := r.cfg.Folders.Path(sp.FolderRef); !ok {
+	places := sp.Places()
+	if len(places) == 0 {
 		return refuse(folderUnknown, nil)
+	}
+	for _, p := range places {
+		if _, ok := r.cfg.Folders.Path(p.Ref); !ok {
+			return refuse(folderUnknown, nil)
+		}
 	}
 	if !blobs.Valid(sp.ApplyTo) || (sp.ApplyFrom != "" && !blobs.Valid(sp.ApplyFrom)) {
 		return refuse("this apply was asked for before this build; ask for it again", nil)
 	}
 	if at.job.Kind == queue.KindPreview {
-		p, err := r.cfg.FolderSide.PreviewJob(ctx, sp.FolderRef, sp.ApplyFrom, sp.ApplyTo)
+		p, err := r.cfg.FolderSide.PreviewJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
 		if err != nil {
 			return refuse(err.Error()+"; nothing was written", nil)
 		}
 		p.Fit(jobs.MaxBody - finishMargin - 1024)
 		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Preview: &p})}
 	}
-	files, conflicts, partial, err := r.cfg.FolderSide.ApplyJob(ctx, sp.FolderRef, sp.ApplyFrom, sp.ApplyTo)
+	files, conflicts, partial, err := r.cfg.FolderSide.ApplyJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
 	switch {
 	case len(conflicts) > 0:
 		msg := fmt.Sprintf("apply refused: %d file(s) in your folder changed since the checkpoint", len(conflicts))
@@ -149,7 +176,7 @@ func (r *Runner) publish(ctx context.Context, s *isolation.Space, name string) (
 	}
 	cs, err := isolation.ChangesetOf(s, name)
 	if err != nil {
-		return "", err
+		return "", localErr(err)
 	}
 	// The file as the turn left it, and as the Base had it: an apply from a
 	// later turn may put it back.
@@ -194,6 +221,9 @@ func (r *Runner) publish(ctx context.Context, s *isolation.Space, name string) (
 	for _, h := range missing {
 		if p, ok := isolation.BlobPath(s, h); ok && local != nil {
 			if _, err := local.PutFile(p, h, isolation.Clone); err != nil {
+				if own != nil {
+					err = localErr(err) // the runner's own store
+				}
 				return "", err
 			}
 			staged = append(staged, h)
@@ -212,11 +242,14 @@ func (r *Runner) publish(ctx context.Context, s *isolation.Space, name string) (
 				// is refused then, and writes nothing.
 				continue
 			}
-			return "", fmt.Errorf("the copy keeps no file %s", h)
+			return "", localErr(fmt.Errorf("the copy keeps no file %s", h))
 		}
 		if local != nil {
 			err = local.Put(ctx, h, rc)
 			staged = append(staged, h)
+			if err != nil && own != nil {
+				err = localErr(err) // the runner's own store
+			}
 		} else {
 			err = r.cfg.BlobSink.Put(ctx, h, rc)
 		}

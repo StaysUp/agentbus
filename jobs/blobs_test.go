@@ -23,13 +23,12 @@ import (
 // only, each checked against its hash.
 func TestBlobPacks(t *testing.T) {
 	ctx := context.Background()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, _ := testFolders(t)
 	st, _ := blobs.Open(t.TempDir())
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Folders: fr, Blobs: st})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Blobs: st})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +66,7 @@ func TestBlobPacks(t *testing.T) {
 	csh, _ := st.PutBytes(csb)
 	makeJob(t, q, queue.Spec{Harness: "claude", Prompt: "p", Session: "s_1"})
 	var taken TakenWork
-	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion}, &taken); code != 200 || taken.Job == nil {
+	if code := send(t, srv, e.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 || taken.Job == nil {
 		t.Fatalf("take: %d", code)
 	}
 	base := "/api/v0/runner/attempts/" + taken.Attempt.ID

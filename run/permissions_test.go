@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -64,10 +65,10 @@ func TestTurnArgsPermissions(t *testing.T) {
 		// codex writes, with network, only with the edit rule; edit = "none" (no
 		// edit rule) runs the read-only sandbox with no network.
 		{"codex edits", "codex", "", "", edit, perm, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "workspace-write",
-			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "hi"}},
-		{"codex, no edit rule", "codex", "", "", Writes{}, perm, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "hi"}},
+			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "hi"}},
+		{"codex, no edit rule", "codex", "", "", Writes{}, perm, []string{"exec", "--skip-git-repo-check", "--json", "--sandbox", "read-only", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "--", "hi"}},
 		{"codex resume and model", "codex", "r-1", "gpt-5", edit, perm, []string{"exec", "--skip-git-repo-check", "--sandbox", "workspace-write",
-			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "--disable", "multi_agent", "--disable", "multi_agent_v2", "resume", "--json", "--model", "gpt-5", "--", "r-1", "hi"}},
+			"-c", "sandbox_workspace_write.network_access=true", "--disable", "apps", "--disable", "plugins", "-c", "agents.enabled=false", "--disable", "multi_agent", "--disable", "multi_agent_v2", "resume", "--json", "--model", "gpt-5", "--", "r-1", "hi"}},
 	} {
 		got := turnArgs(hn(tc.agent), "", tc.resume, tc.model, tc.w, tc.perm, "hi")
 		if !slices.Equal(got, tc.want) {
@@ -183,7 +184,7 @@ func TestUnknownAccessHoldsNoSlot(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", MaxRuns: 1,
+	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1",
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) { return Launch{}, ErrNotFound }})
 	if err != nil {
 		t.Fatal(err)
@@ -230,5 +231,79 @@ func TestUnreachableSettingsRefuseTurn(t *testing.T) {
 	}
 	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
 		t.Errorf("%d sessions stored, want none", len(snap.Sessions))
+	}
+}
+
+// A folder reached through a symlink has two names; both are listed. A file
+// that does not exist yet gets its folder's real path.
+func TestAppendReal(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if got := appendReal([]string{"x"}, link); !slices.Equal(got, []string{"x", link, real}) {
+		t.Errorf("symlinked folder: %v, want both names after x", got)
+	}
+	if got := appendReal(nil, real); !slices.Equal(got, []string{real}) {
+		t.Errorf("plain folder: %v, want one name", got)
+	}
+	// Missing file: its folder's real path joins the name.
+	missing := filepath.Join(link, "new.txt")
+	if got := appendReal(nil, missing); !slices.Equal(got, []string{missing, filepath.Join(real, "new.txt")}) {
+		t.Errorf("missing file: %v", got)
+	}
+}
+
+// A typed tool:subagent changes nothing (his call, 2026-12-02): with it in
+// Allow, in Ask or in Forbid, each harness's turn in Direct, Copy and Sandbox
+// has the same command line, the same run config, the same refusal and the
+// same unkept sentences as with none. Its own subagents are off in all of
+// them (harness.Info.AlwaysOff).
+func TestSubagentRuleChangesNothing(t *testing.T) {
+	base := settings.Policy{Allow: []string{"*", "tool:*", "go test"}, Ask: []string{"tool:edit"}, Forbid: []string{"tool:x"}}
+	with := map[string]func(settings.Policy) settings.Policy{
+		"allow": func(p settings.Policy) settings.Policy {
+			p.Allow = append(slices.Clone(p.Allow), "tool:subagent")
+			return p
+		},
+		"ask": func(p settings.Policy) settings.Policy {
+			p.Ask = append(slices.Clone(p.Ask), "tool:subagent")
+			return p
+		},
+		"forbid": func(p settings.Policy) settings.Policy {
+			p.Forbid = append(slices.Clone(p.Forbid), "tool:subagent")
+			return p
+		},
+	}
+	modes := map[string]func(*harness.Turn){
+		"direct":  func(*harness.Turn) {},
+		"copy":    func(t *harness.Turn) { t.InWall, t.NoChecks = true, true },
+		"sandbox": func(t *harness.Turn) { t.InWall = true },
+	}
+	w := Writes{Edit: []string{"/work"}}
+	launch := func(h harness.Harness, perm settings.Policy, mode func(*harness.Turn)) string {
+		spec := turnSpec("", "", "", w, perm, "hi")
+		mode(&spec)
+		env, _ := h.WireOpenRouter(harness.OpenRouterWire{Base: "http://b/openrouter", KeyEnv: "K", Model: "m"})
+		return strings.Join(h.Args(spec), "\x00") + "\x01" + strings.Join(harness.TurnEnv(h, spec, env), "\x00") +
+			"\x01" + h.Refuse(spec) + "\x01" + strings.Join(harness.Unkept(h), "\x00")
+	}
+	for _, h := range harness.All() {
+		for mode, m := range modes {
+			want := launch(h, base, m)
+			for list, add := range with {
+				if got := launch(h, add(base), m); got != want {
+					t.Errorf("%s %s, tool:subagent in %s:\n got %q\nwant %q", h.Info().Name, mode, list, got, want)
+				}
+			}
+		}
 	}
 }

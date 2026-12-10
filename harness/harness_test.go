@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -14,43 +15,57 @@ func TestRegistry(t *testing.T) {
 	}
 	for _, h := range All() {
 		i := h.Info()
-		// StatusArgs may be empty: agy has no offline status command.
-		if i.Name == "" || i.Label == "" || i.Product == "" || i.OwnEndpointEnv == "" {
+		// StatusArgs may be empty: agy has no offline status command. A
+		// harness with no model has no endpoint to be sent elsewhere.
+		if i.Name == "" || i.Label == "" || i.Product == "" || (i.OwnEndpointEnv == "" && !i.NoModel) {
 			t.Errorf("%q: incomplete info %+v", i.Name, i)
+		}
+		if !i.NoModel && i.Install == "" {
+			t.Errorf("%q: Install (the vendor's command) is empty: %q", i.Name, i.Install)
 		}
 		if seen[i.Name] {
 			t.Errorf("%q registered twice", i.Name)
 		}
 		seen[i.Name] = true
-		if len(i.Access) == 0 || i.Access[0].Kind != Subscription {
+		if i.NoModel {
+			if len(i.Access) != 1 || i.Access[0].Kind != None || i.Program == "" {
+				t.Errorf("%q: a harness with no model has access none only, and its program: %+v", i.Name, i)
+			}
+		} else if len(i.Access) == 0 || i.Access[0].Kind != Subscription {
 			t.Errorf("%q: access %+v does not start with its subscription", i.Name, i.Access)
 		}
-		if i.Replay != "" && i.Replay != FormatAnthropic && i.Replay != FormatOpenAI {
+		if i.Replay != "" && i.Replay != FormatAnthropic && i.Replay != FormatOpenAI && i.Replay != FormatChatCompletions {
 			t.Errorf("%q: replay format %q is not one own replay knows", i.Name, i.Replay)
 		}
 		if g, ok := Get(i.Name); !ok || g.Info().Name != i.Name {
 			t.Errorf("Get(%q) = %v %t", i.Name, g, ok)
 		}
-		// The prompt is always last, after "--" or joined to its flag by
-		// "=", so it is never read as a flag.
+		// The prompt is last, after "--" or joined to its flag by "=", so
+		// it is never read as a flag; or on stdin (StdinPrompter), and then
+		// in no argument.
 		a := h.Args(Turn{Prompt: "-p"})
 		last := a[len(a)-1]
-		if !(len(a) >= 2 && last == "-p" && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "=-p")) {
+		if in, ok := StdinPrompt(h, Turn{Prompt: "-p"}); ok {
+			if in != "-p" || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, "-p") }) {
+				t.Errorf("%q: stdin %q and args %q: the prompt goes on stdin only", i.Name, in, a)
+			}
+		} else if !(len(a) >= 2 && last == "-p" && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "=-p")) {
 			t.Errorf("%q: args %q do not end in -- and the prompt", i.Name, a)
 		}
 	}
-	if _, ok := Get("opencode"); ok {
-		t.Error("a planned harness can start turns")
+	for _, p := range Planned() {
+		if _, ok := Get(p.Name); ok {
+			t.Errorf("planned harness %q can start turns", p.Name)
+		}
 	}
-	// A planned harness is shown by its product's own name, as the others
-	// are (Claude Code, Codex, Antigravity).
-	if p := Planned(); len(p) != 1 || p[0].Name != "opencode" || p[0].Label != "OpenCode" {
+	// opencode, once planned, is registered; nothing is planned now.
+	if p := Planned(); len(p) != 0 {
 		t.Errorf("Planned = %+v", p)
 	}
-	if got := PlannedList(); got != "opencode" {
+	if got := PlannedList(); got != "" {
 		t.Errorf("PlannedList = %q", got)
 	}
-	if got := NameList(); got != "claude, codex or agy" {
+	if got := NameList(); got != "claude, codex, agy, opencode or shell" {
 		t.Errorf("NameList = %q", got)
 	}
 }
@@ -98,5 +113,23 @@ func TestOffers(t *testing.T) {
 		if got := Offers(info, c.kind); got != c.want {
 			t.Errorf("Offers(%q) = %t, want %t", c.kind, got, c.want)
 		}
+	}
+}
+
+func TestOpenRouterModels(t *testing.T) {
+	// The first id is the example the agent form and API docs name.
+	if len(OpenRouterModels) == 0 || OpenRouterModels[0] != "deepseek/deepseek-v4.1-flash" {
+		t.Fatalf("OpenRouterModels = %v, want deepseek/deepseek-v4.1-flash first", OpenRouterModels)
+	}
+	seen := map[string]bool{}
+	for _, id := range OpenRouterModels {
+		vendor, model, ok := strings.Cut(id, "/")
+		if !ok || vendor == "" || model == "" || strings.ContainsAny(id, " :") {
+			t.Errorf("%q is not an OpenRouter id of the form vendor/model with no variant", id)
+		}
+		if seen[id] {
+			t.Errorf("%q is listed twice", id)
+		}
+		seen[id] = true
 	}
 }

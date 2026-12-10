@@ -2,15 +2,18 @@ package run
 
 // The policy a turn runs under comes from the settings store
 // (settings.Store), read at the start of every turn, so an edit applies to
-// the next turn without a restart. A policy that cannot be used stops the
-// turn: a turn never runs without the policy the person wrote.
+// the next turn without a restart. A turn of control's takes it as control
+// read it when the turn's attempt started (Request.Settings), so its commands
+// and tools here and its calls to control's API are decided by one rule set.
+// A policy that cannot be used stops the turn: a turn never runs without the
+// policy the person wrote.
 //
 // What each list becomes, per harness (the flags are built in harness/):
 //
-//	allow/ask/forbid/unlisted  the gateway decides every shell command of the
+//	allow/ask/forbid  the gateway decides every shell command of the
 //	                  turn from these lists, for claude and codex alike
 //	                  (gateway/guard.go): forbid refused, ask held, allow run, a
-//	                  command on no list held (or refused when unlisted = refuse).
+//	                  command on no list held for a person.
 //	                  claude's own Bash check must not refuse one first, so an
 //	                  edit turn is given the whole Bash tool (--allowedTools Bash)
 //	                  and the gateway is the gate; agy, whose format the guard
@@ -18,7 +21,10 @@ package run
 //	edit = "session"  claude: --allowedTools Edit(//<folder>/**), and a deny Edit(//<file>) on each data folder file;
 //	                  codex: --sandbox workspace-write -c sandbox_workspace_write.network_access=true
 //	edit = "none"     claude: --disallowedTools Edit,Write,NotebookEdit; codex: --sandbox read-only (no network)
-//	subagents = false claude: --disallowedTools Task,Agent,Workflow; codex: --disable multi_agent --disable multi_agent_v2
+//
+// No rule turns the harness's own subagents on or off: they are off on every
+// turn, in every mode, through each harness's own deny list
+// (harness.Info.AlwaysOff). A tool:subagent rule is kept and changes nothing.
 //
 // A forbid wins over an allow and over the person's own settings. Each turn's flags are
 // in its header line in logs/runs/<session>.log.
@@ -50,9 +56,31 @@ func (e *Engine) policy() (settings.Policy, error) {
 // its folders resolved as policy resolves them, the instructions before
 // {session} is filled in, and the settings version. No store gives every
 // default, at version 0.
+// settingsFor is the settings turn t runs under: the ones control took for it
+// when its attempt started, or, for a turn whose token this engine mints,
+// its own settings read now. Either way the folders are resolved here.
+func (e *Engine) settingsFor(t turn) (settings.Snapshot, error) {
+	switch {
+	case t.rulesErr != nil:
+		return settings.Snapshot{}, t.rulesErr
+	case t.settings == nil:
+		return e.settingsNow()
+	}
+	s, err := settings.FromRunner(*t.settings)
+	if err != nil {
+		return settings.Snapshot{}, err
+	}
+	home, _ := os.UserHomeDir()
+	if s.Policy, err = s.Policy.Resolve(home); err != nil {
+		return settings.Snapshot{}, err
+	}
+	return s, nil
+}
+
 func (e *Engine) settingsNow() (settings.Snapshot, error) {
 	if e.cfg.Settings == nil {
-		return settings.Snapshot{Policy: settings.DefaultPolicy(), Instructions: settings.DefaultInstructions}, nil
+		return settings.Snapshot{Policy: settings.DefaultPolicy(), Instructions: settings.DefaultInstructions,
+			HistoryBudget: settings.DefaultHistoryBudget}, nil
 	}
 	s, err := settings.Read(e.cfg.Settings)
 	if err != nil {

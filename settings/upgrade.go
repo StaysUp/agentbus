@@ -4,7 +4,7 @@ package settings
 // keeps settings in settings.db, control:
 //
 //  1. takes the data folder's lock, so no other service writes it;
-//  2. makes a copy of the data folder beside its real path (links
+//  2. makes a copy of the data folder inside it (its real path, links
 //     followed), named with the date and "before-settings-db" (CopyName),
 //     unless the folder is new;
 //  3. imports permissions.toml, instructions.md and agents.json into the
@@ -36,6 +36,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/BurntSushi/toml"
 )
 
 // CopySuffix ends the name of the copy of the data folder.
@@ -75,13 +77,29 @@ type Report struct {
 	Moved    []string // the policy keys it wrote a retired key's value into
 }
 
-// CopyName is the copy of the data folder dir made at t: beside it, its name
-// with the date and CopySuffix, such as ~/.agentbus-2026-11-12-before-settings-db.
-// dir is the folder's real path (realPath): a sibling in its real parent is
-// never inside it.
+// CopyName is the copy of the data folder dir made at t: inside it, its name
+// with the date and CopySuffix, such as
+// ~/.agentbus/.agentbus-2026-11-12-before-settings-db. dir is the folder's
+// real path (realPath).
 func CopyName(dir string, t time.Time) string {
 	dir = filepath.Clean(dir)
-	return filepath.Join(filepath.Dir(dir), filepath.Base(dir)+"-"+t.Format("2006-01-02")+"-"+CopySuffix)
+	return filepath.Join(dir, filepath.Base(dir)+"-"+t.Format("2006-01-02")+"-"+CopySuffix)
+}
+
+// IsCopy says name is a copy that CopyName names for a data folder named
+// base, whole or .partial.
+func IsCopy(base, name string) bool {
+	name = strings.TrimSuffix(name, ".partial")
+	date, ok := strings.CutPrefix(name, base+"-")
+	if !ok {
+		return false
+	}
+	date, ok = strings.CutSuffix(date, "-"+CopySuffix)
+	if !ok {
+		return false
+	}
+	_, err := time.Parse("2006-01-02", date)
+	return err == nil
 }
 
 // realPath is dir absolute, with every link in it followed: the folder
@@ -125,7 +143,7 @@ func (u Upgrade) Run() (*DB, Report, error) {
 		// One rule for where the copy comes from and where it goes: the
 		// data folder's real path, however it was named (relative, or
 		// through links). The walk starts at the folder itself, and the copy
-		// is its sibling in its real parent, which is never inside it.
+		// is in it, left out of the walk with every other copy (IsCopy).
 		src, err := realPath(u.Dir)
 		if err != nil {
 			return nil, rep, fmt.Errorf("settings: the data folder %s could not be found: %w", u.Dir, err)
@@ -250,7 +268,42 @@ func (d *DB) writeSteps() (kept, removed, moved []string, err error) {
 			st := upgradeSteps[idx]
 			_, set := o[st.Key]
 			switch {
+			case st.Drop != "":
+				// A list the person never set holds the default, which has
+				// no such rule.
+				for _, key := range ruleLists {
+					if _, ok := o[key]; !ok {
+						continue
+					}
+					list := getRuleList(o, key, nil)
+					if out := removeRule(slices.Clone(list), st.Drop); len(out) != len(list) {
+						putRuleList(o, key, out)
+						if !slices.Contains(modified, key) {
+							modified = append(modified, key)
+						}
+					}
+				}
+			case st.From != "":
+				// A value from another document: written unless the person
+				// set the key here, or the document holds none it can use.
+				if set {
+					continue
+				}
+				v, ok, err := storedValue(tx, st.From, st.FromKey, st.Key)
+				if err != nil {
+					return fail(err)
+				}
+				if ok {
+					o[st.Key] = v
+					moved = append(moved, st.Key)
+				}
 			case st.Retired && set:
+				if st.Keep {
+					if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING`,
+						retiredPrefix+st.Key, string(o[st.Key])); err != nil {
+						return fail(err)
+					}
+				}
 				if _, taken := o[st.MovedTo]; st.MovedTo != "" && !taken {
 					o[st.MovedTo] = o[st.Key]
 					moved = append(moved, st.MovedTo)
@@ -285,6 +338,53 @@ func (d *DB) writeSteps() (kept, removed, moved []string, err error) {
 	return kept, removed, moved, nil
 }
 
+// retiredPrefix names, in the meta table, the value a Keep step removed.
+const retiredPrefix = "retired."
+
+// Retired is the value an upgrade step removed from the stored policy and
+// kept (upgradeStep.Keep), and whether there was one: a key the person had
+// set before it retired. A key they never set has none.
+func (d *DB) Retired(key string) (json.RawMessage, bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, err := meta(d.db, retiredPrefix+key)
+	if err != nil {
+		return nil, false, fmt.Errorf("settings: %w", err)
+	}
+	if v == "" {
+		return nil, false, nil
+	}
+	return json.RawMessage(v), true, nil
+}
+
+// storedValue is key of the stored settings document name, when the document
+// is there, can be read, and holds a value the policy takes at its key to.
+// ok is false otherwise: a value that cannot be used is not carried over,
+// and the document stays as it is.
+func storedValue(q querier, name, key, to string) (json.RawMessage, bool, error) {
+	var raw string
+	switch err := q.QueryRow(`SELECT value FROM settings WHERE name = ?`, name).Scan(&raw); {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, false, nil
+	case err != nil:
+		return nil, false, err
+	}
+	var doc map[string]json.RawMessage
+	if json.Unmarshal([]byte(raw), &doc) != nil {
+		return nil, false, nil
+	}
+	v, found := doc[key]
+	if !found || string(v) == "null" {
+		return nil, false, nil
+	}
+	// The value must be one the policy takes at its new key, checked as a
+	// stored policy is read.
+	if _, err := applyOverlay(defaultPolicy(), flat{to: v}); err != nil {
+		return nil, false, nil
+	}
+	return v, true, nil
+}
+
 // lockDir takes the lock at path, refusing when another service holds it.
 func lockDir(path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
@@ -294,7 +394,8 @@ func lockDir(path string) (func(), error) {
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return nil, errors.New("another agentbus service uses this data folder")
+			return nil, errors.New("another agentbus service uses this data folder, " + filepath.Dir(path) +
+				". Stop it, or start this one on its own data folder by setting AGENTBUS_HOME")
 		}
 		return nil, fmt.Errorf("settings: lock: %w", err)
 	}
@@ -312,7 +413,8 @@ func newFolder(dir string) bool {
 	return true
 }
 
-// copyFolder copies dir to dst, leaving out the names in skip at its top.
+// copyFolder copies dir to dst, leaving out the names in skip at its top
+// and every copy of dir (IsCopy), dst among them.
 // It copies into dst.partial and renames it when whole. A dst there already
 // is a copy an earlier start made whole today: it is kept, and nothing is
 // copied.
@@ -340,7 +442,7 @@ func copyFolder(dir, dst string, skip []string) (string, error) {
 		if err != nil {
 			return err
 		}
-		if rel != "." && !strings.Contains(rel, string(filepath.Separator)) && skipped[rel] {
+		if rel != "." && !strings.Contains(rel, string(filepath.Separator)) && (skipped[rel] || IsCopy(filepath.Base(dir), rel)) {
 			if e.IsDir() {
 				return filepath.SkipDir
 			}
@@ -446,23 +548,22 @@ func (d *DB) importFiles(dir string, readAgents func([]byte) ([]AgentRow, error)
 		if err := putSetting(tx, SettingPermissions, overlayOf(defaultPolicy(), p), now); err != nil {
 			return nil, false, err
 		}
+		// A key the file set that a Keep step retires is kept, as the step
+		// keeps it from a stored policy: the steps are marked done below, so
+		// they never see it.
+		if err := keepRetiredFromFile(tx, filepath.Join(dir, PolicyFile)); err != nil {
+			return fail(PolicyFile, err)
+		}
 		if err := setUpgradesDone(tx); err != nil {
 			return nil, false, err
 		}
 		files = append(files, PolicyFile)
 		cs = append(cs, Change{Setting: SettingPermissions, Keys: changedKeys(defaultPolicy(), p), File: PolicyFile})
-	} else if fresh {
-		// A fresh install with no permissions.toml: seed the small read-only
-		// starter allow list, so a first session is not a card for every
-		// command (FirstInstallPolicy). The stored overlay holds only the allow
-		// list; every other key stays at its default. Upgrade steps are already
-		// marked done for a fresh database (openDB in Run).
-		first := FirstInstallPolicy()
-		if err := putSetting(tx, SettingPermissions, overlayOf(defaultPolicy(), first), now); err != nil {
-			return nil, false, err
-		}
-		cs = append(cs, Change{Setting: SettingPermissions, Keys: changedKeys(defaultPolicy(), first), File: ""})
 	}
+	// A fresh install with no permissions.toml needs no seed: the defaults
+	// allow every command and tool (DefaultPolicy), so a first session is not a
+	// card for every command and nothing is stored. (fresh is still taken for
+	// the signature the caller uses.)
 	if exists(filepath.Join(dir, InstructionsFile)) {
 		text, _, err := old.Instructions()
 		if err != nil {
@@ -477,7 +578,7 @@ func (d *DB) importFiles(dir string, readAgents func([]byte) ([]AgentRow, error)
 		}
 		files = append(files, InstructionsFile)
 		keys := []string{}
-		if text != DefaultInstructions {
+		if !IsDefaultInstructions(text) {
 			keys = []string{"text"}
 		}
 		cs = append(cs, Change{Setting: SettingInstructions, Keys: keys, File: InstructionsFile})
@@ -530,4 +631,37 @@ func (d *DB) importFiles(dir string, readAgents func([]byte) ([]AgentRow, error)
 func exists(path string) bool {
 	_, err := os.Lstat(path)
 	return err == nil
+}
+
+// keepRetiredFromFile keeps, in the meta table, the value file sets for each
+// key a Keep step retires (upgradeStep.Keep), as the step keeps it from a
+// stored policy. A key the file leaves out keeps nothing.
+func keepRetiredFromFile(tx *sql.Tx, file string) error {
+	b, _, err := readFile(file)
+	if err != nil {
+		return err
+	}
+	var doc map[string]any
+	if _, err := toml.Decode(string(b), &doc); err != nil {
+		return err
+	}
+	for _, st := range upgradeSteps {
+		if !st.Keep {
+			continue
+		}
+		section, key, _ := strings.Cut(st.Key, ".")
+		tbl, _ := doc[section].(map[string]any)
+		v, ok := tbl[key]
+		if !ok {
+			continue
+		}
+		raw, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING`, retiredPrefix+st.Key, string(raw)); err != nil {
+			return err
+		}
+	}
+	return nil
 }

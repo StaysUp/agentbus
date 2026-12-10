@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/redact"
 )
 
 type Adapter struct{}
@@ -73,14 +74,27 @@ type usage struct {
 	// ServerToolUse counts the tools Anthropic ran itself, such as
 	// web_search_requests. Kept whole: new counts appear as new tools do.
 	ServerToolUse map[string]int `json:"server_tool_use"`
-	// Cost is OpenRouter's charge for the call, in US dollars (its credits).
-	// cost_details next to it splits the upstream cost and is not read.
-	// Seen 2026-11-13 on OpenRouter replies (TODO fw 0.5.6).
-	Cost             *float64 `json:"cost"`
+	// OpenRouterCost is OpenRouter's charge for the call: cost, is_byok and
+	// cost_details. Seen 2026-11-13 on OpenRouter replies.
+	adapter.OpenRouterCost
+	// Iterations lists the server-side passes billed in one call (such as
+	// "compaction" and "message"). When present, Anthropic's top-level
+	// counts leave out compaction, so the total billed is the sum across all
+	// entries.
+	Iterations       []iteration `json:"iterations"`
 	outputIncomplete bool
 	// unknown holds the field names this adapter does not know, for
 	// schema.unexpected.
 	unknown []event.Unexpected
+}
+
+type iteration struct {
+	Type                     string         `json:"type"`
+	InputTokens              int            `json:"input_tokens"`
+	OutputTokens             int            `json:"output_tokens"`
+	CacheReadInputTokens     int            `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens int            `json:"cache_creation_input_tokens"`
+	CacheCreation            *cacheCreation `json:"cache_creation"`
 }
 
 // UnmarshalJSON reads usage and notes any field name not in knownUsage, and
@@ -94,10 +108,22 @@ func (u *usage) UnmarshalJSON(b []byte) error {
 	*u = usage(p)
 	u.unknown = adapter.UnknownFields(b, "usage", knownUsage, nil)
 	var raw struct {
-		CacheCreation json.RawMessage `json:"cache_creation"`
+		CacheCreation json.RawMessage   `json:"cache_creation"`
+		Iterations    []json.RawMessage `json:"iterations"`
 	}
-	if json.Unmarshal(b, &raw) == nil && len(raw.CacheCreation) > 0 {
-		u.unknown = adapter.UnknownFields(raw.CacheCreation, "usage.cache_creation", knownCacheCreation, u.unknown)
+	if json.Unmarshal(b, &raw) == nil {
+		if len(raw.CacheCreation) > 0 {
+			u.unknown = adapter.UnknownFields(raw.CacheCreation, "usage.cache_creation", knownCacheCreation, u.unknown)
+		}
+		for _, it := range raw.Iterations {
+			u.unknown = adapter.UnknownFields(it, "usage.iterations[]", knownIteration, u.unknown)
+			var itRaw struct {
+				CacheCreation json.RawMessage `json:"cache_creation"`
+			}
+			if json.Unmarshal(it, &itRaw) == nil && len(itRaw.CacheCreation) > 0 {
+				u.unknown = adapter.UnknownFields(itRaw.CacheCreation, "usage.iterations[].cache_creation", knownCacheCreation, u.unknown)
+			}
+		}
 	}
 	return nil
 }
@@ -140,11 +166,15 @@ var (
 	knownReplyRoles = adapter.Names("assistant")
 	// knownUsage: seen in message_start and message_delta, plus
 	// server_tool_use (read). iterations and output_tokens_details are seen
-	// and not read.
+	// and not read. cost and cost_details are OpenRouter's (seen), is_byok
+	// too (documented, adapter.OpenRouterCost).
 	knownUsage = adapter.Names("input_tokens", "output_tokens", "cache_creation_input_tokens",
 		"cache_read_input_tokens", "cache_creation", "service_tier", "speed", "inference_geo",
-		"server_tool_use", "iterations", "output_tokens_details", "cost", "cost_details")
+		"server_tool_use", "iterations", "output_tokens_details", "cost", "cost_details", "is_byok")
 	knownCacheCreation = adapter.Names("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+	knownIteration     = adapter.Names("type", "input_tokens", "output_tokens",
+		"cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation")
+	knownIterations = adapter.Names("message", "compaction")
 )
 
 // blockTypes reads only the type of each block in a content field. A string
@@ -180,6 +210,54 @@ func checkUsage(u *adapter.Unknowns, us *usage) {
 	for _, x := range us.unknown {
 		u.Admit(x)
 	}
+	for _, it := range us.Iterations {
+		checkName(u, knownIterations, "usage.iterations[].type", it.Type)
+	}
+}
+
+// totals returns the token counts to record for u. When u.Iterations is
+// present, Anthropic's top-level counts leave out compaction passes, so it
+// sums across all iterations instead; unknown iteration types mark the cost
+// partial.
+func (u *usage) totals() (in, out, cacheRead, cacheWrite, write5m, write1h int, unknownIter bool) {
+	if len(u.Iterations) == 0 {
+		if u.CacheCreation != nil {
+			write5m = u.CacheCreation.Ephemeral5m
+			write1h = u.CacheCreation.Ephemeral1h
+		}
+		return u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens, write5m, write1h, false
+	}
+	for _, it := range u.Iterations {
+		if !knownIterations.Has(it.Type) {
+			unknownIter = true
+		}
+		in += it.InputTokens
+		out += it.OutputTokens
+		cacheRead += it.CacheReadInputTokens
+		cacheWrite += it.CacheCreationInputTokens
+		if it.CacheCreation != nil {
+			write5m += it.CacheCreation.Ephemeral5m
+			write1h += it.CacheCreation.Ephemeral1h
+		}
+	}
+	return in, out, cacheRead, cacheWrite, write5m, write1h, unknownIter
+}
+
+// contextTokens is the effective prompt of the call: input plus cache reads
+// and writes of the final message pass. Nil when there are no iterations, so
+// readers fall back to the top-level counts. Without a message pass (on-demand
+// compaction that produced no reply) it is zero, not the pre-compaction history.
+func (u *usage) contextTokens() *int {
+	if len(u.Iterations) == 0 {
+		return nil
+	}
+	n := 0
+	for _, it := range u.Iterations {
+		if it.Type == "message" {
+			n = it.InputTokens + it.CacheReadInputTokens + it.CacheCreationInputTokens
+		}
+	}
+	return &n
 }
 
 type reply struct {
@@ -494,13 +572,11 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 // maxError bounds a vendor error message kept in an event.
 const maxError = 1024
 
-// shortError keeps at most maxError bytes of a vendor error, cut on a rune
-// boundary, as a fresh copy: a substring would keep the whole reply in memory.
+// shortError keeps at most maxError bytes of a vendor error, cut at a space,
+// as a fresh copy: a substring would keep the whole reply in memory.
 func shortError(msg string) string {
-	if len(msg) > maxError {
-		msg = strings.ToValidUTF8(msg[:maxError], "") + " (cut)"
-	}
-	return strings.Clone(msg)
+	// Cut at a space, never inside a word: no part of a key is kept.
+	return strings.Clone(redact.Cut(msg, maxError))
 }
 
 func (Adapter) ResponseEvents(status int, contentType string, body []byte) ([]event.Event, error) {
@@ -567,21 +643,24 @@ func fromReply(r reply, status int, problem string) []event.Event {
 	// A reply without usage keeps Usage nil: absent is not the same as zero,
 	// and a cost built on zeros would claim the call was free.
 	if u := r.Usage; u != nil {
+		in, out, cacheRead, cacheWrite, write5m, write1h, unknownIter := u.totals()
 		resp.Usage = &event.Usage{
-			InputTokens:      u.InputTokens,
-			OutputTokens:     u.OutputTokens,
-			CacheReadTokens:  u.CacheReadInputTokens,
-			CacheWriteTokens: u.CacheCreationInputTokens,
-			OutputIncomplete: u.outputIncomplete,
-			ServiceTier:      u.ServiceTier,
-			Speed:            u.Speed,
-			InferenceGeo:     u.InferenceGeo,
-			ServerToolUse:    u.ServerToolUse,
-			CostUSD:          u.Cost,
+			InputTokens:        in,
+			OutputTokens:       out,
+			CacheReadTokens:    cacheRead,
+			CacheWriteTokens:   cacheWrite,
+			ContextTokens:      u.contextTokens(),
+			CacheWrite5mTokens: write5m,
+			CacheWrite1hTokens: write1h,
+			OutputIncomplete:   u.outputIncomplete,
+			ServiceTier:        u.ServiceTier,
+			Speed:              u.Speed,
+			InferenceGeo:       u.InferenceGeo,
+			ServerToolUse:      u.ServerToolUse,
 		}
-		if cc := u.CacheCreation; cc != nil {
-			resp.Usage.CacheWrite5mTokens = cc.Ephemeral5m
-			resp.Usage.CacheWrite1hTokens = cc.Ephemeral1h
+		resp.Usage.CostUSD, resp.Usage.CostPartial = u.Charge()
+		if unknownIter {
+			resp.Usage.CostPartial = true
 		}
 	}
 	evs := []event.Event{resp}
@@ -749,13 +828,18 @@ func readStream(body []byte, u *adapter.Unknowns) (reply, string, error) {
 				if u.ServerToolUse != nil {
 					r.Usage.ServerToolUse = u.ServerToolUse
 				}
+				// message_delta's cost replaces message_start's whole, with
+				// its is_byok and cost_details.
 				if u.Cost != nil {
-					r.Usage.Cost = u.Cost
+					r.Usage.OpenRouterCost = u.OpenRouterCost
 				}
 				// Like the counts above, a zero split here does not replace
 				// message_start's.
 				if cc := u.CacheCreation; cc != nil && cc.Ephemeral5m+cc.Ephemeral1h != 0 {
 					r.Usage.CacheCreation = cc
+				}
+				if len(u.Iterations) > 0 {
+					r.Usage.Iterations = u.Iterations
 				}
 			}
 		case "message_stop":

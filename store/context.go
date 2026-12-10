@@ -44,13 +44,18 @@ type SessionContext struct {
 // perCall selects a session's model.responded events (those with a turn), up to
 // the read's seq, as columns turn, seq, time, has_usage (1 when a usage object
 // is present) and the four usage figures i (input), o (output), r (cache read)
-// and w (cache write), each defaulting to 0.
+// and w (cache write), each defaulting to 0, and p, the call's context: the
+// reported context_tokens, else i + r + w.
 const perCall = `SELECT turn, seq, time,
 		(json_type(data, '$.usage') = 'object') AS has_usage,
 		COALESCE(json_extract(data, '$.usage.input_tokens'), 0) AS i,
 		COALESCE(json_extract(data, '$.usage.output_tokens'), 0) AS o,
 		COALESCE(json_extract(data, '$.usage.cache_read_tokens'), 0) AS r,
-		COALESCE(json_extract(data, '$.usage.cache_write_tokens'), 0) AS w
+		COALESCE(json_extract(data, '$.usage.cache_write_tokens'), 0) AS w,
+		COALESCE(json_extract(data, '$.usage.context_tokens'),
+			COALESCE(json_extract(data, '$.usage.input_tokens'), 0)
+			+ COALESCE(json_extract(data, '$.usage.cache_read_tokens'), 0)
+			+ COALESCE(json_extract(data, '$.usage.cache_write_tokens'), 0)) AS p
 	FROM events
 	WHERE session = ? AND seq <= ? AND kind = 'model.responded' AND turn <> ''`
 
@@ -58,7 +63,7 @@ const perCall = `SELECT turn, seq, time,
 // call's seq and time, its usage-bearing call count, the peak context and the
 // summed cache, fresh and output.
 const perTurn = `SELECT turn, MIN(seq) AS first_seq, MIN(time) AS started, SUM(has_usage) AS calls,
-		MAX(i + r + w) AS ctx, SUM(r) AS cache_read, SUM(i) + SUM(w) AS fresh, SUM(o) AS output
+		MAX(p) AS ctx, SUM(r) AS cache_read, SUM(i) + SUM(w) AS fresh, SUM(o) AS output
 	FROM call GROUP BY turn HAVING SUM(has_usage) > 0`
 
 // TurnContextTokens is one turn's token figures, every one read in a single
@@ -82,7 +87,11 @@ func (s *Store) TurnContextTokens(session, turn string) (TurnContextTokens, erro
 			COALESCE(json_extract(data, '$.usage.input_tokens'), 0),
 			COALESCE(json_extract(data, '$.usage.output_tokens'), 0),
 			COALESCE(json_extract(data, '$.usage.cache_read_tokens'), 0),
-			COALESCE(json_extract(data, '$.usage.cache_write_tokens'), 0)
+			COALESCE(json_extract(data, '$.usage.cache_write_tokens'), 0),
+			COALESCE(json_extract(data, '$.usage.context_tokens'),
+				COALESCE(json_extract(data, '$.usage.input_tokens'), 0)
+				+ COALESCE(json_extract(data, '$.usage.cache_read_tokens'), 0)
+				+ COALESCE(json_extract(data, '$.usage.cache_write_tokens'), 0))
 		FROM events
 		WHERE session = ? AND turn = ? AND kind = 'model.responded'
 			AND json_type(data, '$.usage') = 'object'`, session, turn)
@@ -92,16 +101,16 @@ func (s *Store) TurnContextTokens(session, turn string) (TurnContextTokens, erro
 	defer rows.Close()
 	for rows.Next() {
 		var ex string
-		var i, o, r, w int
-		if err := rows.Scan(&ex, &i, &o, &r, &w); err != nil {
+		var i, o, r, w, p int
+		if err := rows.Scan(&ex, &i, &o, &r, &w, &p); err != nil {
 			return out, fmt.Errorf("store: turn context: %w", err)
 		}
 		out.Calls++
 		out.CacheRead += r
 		out.Fresh += i + w
 		out.Output += o
-		if ctx := i + r + w; ctx > out.Peak {
-			out.Peak, out.Exchange = ctx, ex
+		if out.Exchange == "" || p > out.Peak {
+			out.Peak, out.Exchange = p, ex
 		}
 	}
 	if err := rows.Err(); err != nil {

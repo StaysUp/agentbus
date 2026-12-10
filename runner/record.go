@@ -5,14 +5,22 @@ package runner
 // pieces and replies, so a cockpit on control shows the turn live, and an
 // agent's request tree is known to control when the agent asks another. The
 // same is sent once more when the turn ends; what control holds already is
-// not stored twice.
+// not stored twice. What control has not taken stays in the runner's own
+// store, and the outbox (outbox.go) sends it later: after the turn ended, or
+// from the next runner of the machine.
 //
-// A runner that holds no secret (Config.NoSecrets) sends none of its model
-// calls: each went through control's relay, which recorded it from its own
-// copy (jobs/relay.go). It sends what only it sees: the turn's own events,
-// and of a call's events only those its gateway made itself (relayOnly). A
-// call that never reached control reached no vendor: it stays in the
-// runner's own record and log.
+// Who records a call is the gateway that sends it to the vendor
+// (jobs/own.go). A turn on its tool's own login (queue.Attempt.OwnLogin, as
+// control's start pinned it) sent its calls to the vendor from this runner's
+// gateway, which recorded them: the runner sends all of them, their plan
+// readings and its agent's probes (no turn, the run named as run) too, with
+// the turn. Of any other turn, a runner that holds
+// no secret (Config.NoSecrets) sends none of its model calls: each went
+// through control's relay, which recorded it from its own copy
+// (jobs/relay.go). It sends what only it sees: the turn's own events, and of
+// a call's events only those its gateway made itself (relayOnly). A call that
+// never reached control reached no vendor: it stays in the runner's own
+// record and log.
 
 import (
 	"context"
@@ -27,37 +35,25 @@ import (
 )
 
 // relayOnly are the kinds of a call's events (those with an exchange) that
-// the runner's gateway makes and control's relay cannot: own replay's refusal,
-// the guard's, and a call the runner's gateway refused on its own, before it
+// the runner's gateway makes and control's relay cannot: own replay's refusal
+// and its history steps (history.shortened, history.compacted), the notes it
+// added (context.added), the guard's, and a call the runner's gateway refused on its own, before it
 // reached control's relay (refuseCall, for an unrecorded path or a bad header:
 // no credential is added and the call is sent nowhere, so the relay never sees
 // it). Every other event of a relayed call control records itself.
-var relayOnly = map[event.Kind]bool{event.ReplayFailed: true, event.ToolRefused: true,
-	event.ApprovalRequested: true, event.ApprovalDecided: true, event.CallRefused: true}
+var relayOnly = map[event.Kind]bool{event.ReplayFailed: true, event.HistoryShortened: true, event.HistoryCompacted: true, event.ToolRefused: true,
+	event.ApprovalRequested: true, event.ApprovalDecided: true, event.CallRefused: true,
+	// A note own replay added to the call (replay/notes.go): control's
+	// relay sees the call with it, but only this gateway knows it was a note.
+	event.ContextAdded: true}
 
 // relayedCall is true for a call's event that control's relay records itself, so
 // a runner that holds no secret leaves it out of what it writes to control's
 // record: it carries an exchange and is not one of the few only a gateway makes
-// (relayOnly). The forwarding (forward, below) and agentbus up's built-in-runner
-// sink (SuppressRelayed) share this one rule, so it cannot drift between them.
+// (relayOnly). Every runner forwards by it (forward, below), agentbus up's
+// built-in one too, a process of its own since 0.6.7.
 func relayedCall(kind event.Kind, hasExchange bool) bool {
 	return hasExchange && !relayOnly[kind]
-}
-
-// SuppressRelayed wraps next so it drops the call events control's relay records
-// (relayedCall), keeping only the few a gateway alone makes. agentbus up's
-// built-in runner shares control's record with the relay; without this, both
-// would record each call. A runner on another machine does the same by not
-// forwarding those events.
-func SuppressRelayed(next event.Sink) event.Sink { return relaySuppress{next} }
-
-type relaySuppress struct{ next event.Sink }
-
-func (r relaySuppress) Emit(e event.Event) {
-	if relayedCall(e.Kind, e.Exchange != "") {
-		return
-	}
-	r.next.Emit(e)
 }
 
 // LiveEvery is how often a running turn's new record goes to control, at
@@ -67,6 +63,20 @@ const LiveEvery = 300 * time.Millisecond
 // sent is what of an attempt's record control holds.
 type sent struct {
 	after int64 // the runner's seq of the last event sent
+	// owed are the calls of a turn on its tool's own login whose bodies
+	// control does not hold yet, by exchange (bodies.go).
+	owed map[string]owe
+	// held are the pieces control said it holds: a call or reply naming
+	// only these can go. next is, for a piece being sent, the part to send
+	// next; refused are pieces control will never hold. None is kept on
+	// disk: a runner that starts next asks again, and control's answer to
+	// its first part says where each piece stands (bodies.go).
+	held    map[string]bool
+	next    map[string]int
+	refused map[string]bool
+	// naming is, for each body of the batch in flight ("call x", "reply
+	// x"), the pieces it names: one control lacks keeps the body owed.
+	naming map[string][]string
 }
 
 // live sends the turn's record as it grows, until done closes.
@@ -94,34 +104,47 @@ func (at *attempt) live(ctx context.Context, done <-chan struct{}) {
 	}
 }
 
-// forward sends what control lacks of the turn's events in session, a batch at
+// forward sends what control lacks of the turn's events in session, and says
+// whether control holds them all now (true when nothing is forwarded: the
+// runner writes control's own record), and whether control answered every
+// batch it was sent: taken, or refused, which control decided. It sends a batch at
 // a time, from the runner's own record. A batch that cannot be sent waits for
-// the next time; at the end (final) each is tried a few times, then given up:
-// the job still finishes, and the turn stays in the runner's record. A runner
+// the next time; at the end (final) each is tried while the attempt is live,
+// as the finish is (untilAnswered), so a turn that ended while control was
+// away is whole in its record once it is back. A runner
 // holds no secret, so each of its model calls went through control's relay,
 // which recorded the call from its own copy; the runner sends only the events
 // the relay cannot (relayedCall), never the calls themselves.
-func (at *attempt) forward(ctx context.Context, session string, final bool) {
+func (at *attempt) forward(ctx context.Context, session string, final bool) (took, answered bool) {
 	if !at.r.cfg.Forward || at.r.cfg.Store == nil || session == "" {
-		return
+		return true, true
 	}
 	at.fwdMu.Lock()
 	defer at.fwdMu.Unlock()
 	s := &at.sent
-	tries := 1
-	if final {
-		tries = 3
-	}
-	filter := store.Filter{Turn: at.job.Turn, TurnSession: session}
+	// The run's own events, and its probes' (no turn, run set): every
+	// call the run's agent made, as its gateway recorded it.
+	filter := store.Filter{Turn: at.job.Turn, TurnSession: session, Run: true}
 	for range 10000 {
+		if !final && ctx.Err() != nil {
+			// The runner stops or retires: what is not sent stays for the
+			// outbox (outbox.go). A post under way is not cut (post). A
+			// final forward goes on: the finish waits on it (deliver), and
+			// ctx is the runner's, which a shutdown ends (Codex
+			// t_0348f68d5c0c5b80).
+			return false, false
+		}
 		recs, more, err := at.r.cfg.Store.Page(s.after, filter, jobs.MaxBatch, MaxRecordBatch)
-		if err != nil || len(recs) == 0 {
+		if err != nil {
+			return false, true // the runner's own record: nothing to ask control
+		}
+		if len(recs) == 0 {
 			break
 		}
 		b := jobs.RecordBatch{Number: at.a.Number}
 		size, last, taken := 0, s.after, 0
 		for _, rec := range recs {
-			if at.r.cfg.NoSecrets && relayedCall(rec.Kind, hasExchange(rec.Data)) {
+			if at.r.cfg.NoSecrets && !at.isOwnLogin() && relayedCall(rec.Kind, hasExchange(rec.Data)) {
 				// The relay recorded it.
 				last, taken = rec.Seq, taken+1
 				continue
@@ -140,15 +163,43 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) {
 			size += len(rec.Data)
 			last, taken = rec.Seq, taken+1
 		}
-		if len(b.Events) > 0 && !at.send(ctx, "record", b, &jobs.RecordAck{}, tries) {
-			at.r.cfg.Logf("job %s: the turn's record could not be sent", at.job.ID)
-			return
+		// The bodies of the turn's calls go with its events, as far as the
+		// batch has room (bodies.go).
+		at.owe(recs[:taken])
+		size = at.attach(&b, size)
+		var ack jobs.RecordAck
+		if len(b.Events) > 0 || len(b.Parts)+len(b.Bodies) > 0 {
+			if took, answered, fived := at.send(ctx, "record", b, &ack, final); !took {
+				at.r.cfg.Logf("job %s: the turn's record could not be sent", at.job.ID)
+				at.mu.Lock()
+				if answered {
+					// Control's answer, not a failure to reach it: the
+					// outbox lets the attempt go on it (outbox.go).
+					at.refused = true
+				} else if fived {
+					// Control is there and failing: the outbox counts
+					// these and gives up after recordTries (outbox.go).
+					at.fived = true
+				}
+				at.mu.Unlock()
+				return false, answered
+			}
 		}
 		s.after = last
+		at.bodiesTaken(b, ack)
+		// Control holds the record up to here: the outbox's cursor moves,
+		// and a count of 5xx answers starts again.
+		at.mu.Lock()
+		at.fives = 0
+		at.mu.Unlock()
+		at.r.saveOutbox(at, session, last)
 		if !more && taken == len(recs) {
 			break
 		}
 	}
+	// What bodies are still owed and kept now go on their own: a body is
+	// kept after its call's events are (gateway/bodies.go).
+	return at.sendBodies(ctx, session, final)
 }
 
 // hasExchange says whether an event's data names a model call's exchange.
@@ -159,22 +210,42 @@ func hasExchange(data []byte) bool {
 	return json.Unmarshal(data, &e) == nil && e.Exchange != ""
 }
 
-// send posts body to the attempt's op, tries times at most while control
-// answers 5xx or is out of reach.
-func (at *attempt) send(ctx context.Context, op string, body, out any, tries int) bool {
-	for i := range tries {
-		status, err := call(ctx, at.r.short, at.path(op), at.r.token, body, out)
-		if err == nil && status == http.StatusOK {
-			return true
+// send posts body to the attempt's op: once, or when final until control
+// answers while the attempt is control's (untilAnswered). It says whether
+// control took it, whether control answered at all: a refusal is an
+// answer (control decided), no answer is not; and whether its last answer
+// was a 5xx.
+//
+// A 5xx answer is tried recordTries times, then counted as an answer: the
+// record is given up, the finish goes, and control closes the run whose end
+// it did not get (jobs.closeOpenRuns). That is Buildkite's rule for a job's
+// log chunks (agent/run_job.go: failed chunks are counted, the finish is not
+// held for them). Only no answer at all (control away, as in a restart) is
+// waited out like the finish.
+// recordTries is how many 5xx answers a final record batch takes before it
+// is given up (send).
+const recordTries = 3
+
+func (at *attempt) send(ctx context.Context, op string, body, out any, final bool) (took, answered, fived bool) {
+	fives := 0
+	try := func() bool {
+		status, err := at.post(ctx, op, body, out, nil)
+		took = err == nil && status == http.StatusOK
+		answered = err == nil && status < 500
+		fived = err == nil && status >= 500
+		if fived {
+			if fives++; fives >= recordTries {
+				answered = true
+			}
 		}
-		if err == nil && status < 500 {
-			return false
-		}
-		if i < tries-1 {
-			sleep(ctx, time.Duration(i+1)*time.Second)
-		}
+		return answered
 	}
-	return false
+	if final {
+		untilAnswered(ctx, at.r.cfg.Retire, at.gone, try)
+	} else {
+		try()
+	}
+	return took, answered, fived
 }
 
 // sessionOf is the turn's session at its end: the result's, or the one it
@@ -184,4 +255,13 @@ func (at *attempt) sessionOf(f queue.Finish) string {
 		return res.Session
 	}
 	return at.session
+}
+
+// isOwnLogin says the attempt's turn runs on its tool's own login, so its
+// calls are this runner's to send (queue.Attempt.OwnLogin, pinned by
+// control's start).
+func (at *attempt) isOwnLogin() bool {
+	at.mu.Lock()
+	defer at.mu.Unlock()
+	return at.a.OwnLogin
 }

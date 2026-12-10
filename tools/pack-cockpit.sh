@@ -33,7 +33,7 @@ case "$1" in
 	;;
 *)
 	[ $# -eq 1 ] || usage
-	tmp=$(mktemp -d)
+	tmp=$(mktemp -d "${TMPDIR:-/tmp}/agentbus-cockpit.XXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
 	echo "pack-cockpit: building the cockpit at $1 from $repo"
 	git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$1" "$repo" "$tmp/cockpit"

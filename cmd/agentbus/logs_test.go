@@ -29,7 +29,9 @@ func waitLog(t *testing.T, home string, want ...string) string {
 		if err != nil {
 			return false
 		}
-		s = string(b)
+		// up's built-in runner, a process of its own, writes runner.log.
+		r, _ := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
+		s = string(b) + string(r)
 		for _, w := range want {
 			if !strings.Contains(s, w) {
 				return false
@@ -44,7 +46,7 @@ func TestServiceLogRotatesBySize(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, logMax: 2000})
 	if err != nil {

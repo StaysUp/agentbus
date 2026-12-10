@@ -29,17 +29,16 @@ func defaultPolicy() Policy {
 	num := func(n int) *int { return &n }
 	cost := 0.0
 	off := false
+	budget := DefaultHistoryBudget
 	return Policy{
-		Allow:     append([]string(nil), defaultAllow...),
-		Ask:       []string{},
-		Forbid:    append([]string(nil), defaultForbid...),
-		Unlisted:  UnlistedAsk,
-		Isolation: IsolationAuto,
-		HomeFiles: []string{},
-		AgentAPI:  AgentAPI{Apply: &off},
-		Limits:    Limits{MaxDepth: num(2), MaxJobsPerTurn: num(10), MaxJobsPerTree: num(30), MaxCostUSDPerTree: &cost},
-		Network:   Network{Contain: ContainOff, Allow: []string{}},
-		Sandbox:   Sandbox{Mode: SandboxOff},
+		Allow:      append([]string(nil), defaultAllow...),
+		Ask:        []string{},
+		Forbid:     append([]string{}, defaultForbid...),
+		HomeFiles:  []string{},
+		AgentAPI:   AgentAPI{Apply: &off},
+		Limits:     Limits{MaxCostUSDPerTree: &cost},
+		Context:    Context{HistoryBudget: &budget},
+		Workspaces: Workspaces{PutAwayAfterMinutes: num(30)},
 	}
 }
 
@@ -48,13 +47,23 @@ func defaultPolicy() Policy {
 // key is gone from the policy: the step removes it from the stored policy,
 // and Old is not used. A retired step with MovedTo names the key that holds
 // its value now: the step writes the stored value there, unless the person
-// set that key, before it removes the old one. Convert transforms a retired
-// key's stored value into other policy keys (such as rules).
+// set that key, before it removes the old one. A step with From moves a value
+// in from another stored settings document: it reads key FromKey of the
+// document From and writes it to Key, unless the person set Key. The other
+// document is left on disk as it is, unread. A retired step with Keep keeps
+// the value it removes in the database's meta table (DB.Retired), in the same
+// transaction, for the store that now holds the fact to carry over.
 type upgradeStep struct {
 	Key     string
 	Old     json.RawMessage
 	Retired bool
 	MovedTo string
+	From    string
+	FromKey string
+	Keep    bool
+	// Drop is a rule the step takes out of each stored rule list (allow,
+	// ask, forbid); Key is not used. The person's other rules stay.
+	Drop string
 }
 
 // upgradeSteps are the changes of a default and the retired keys, oldest
@@ -63,15 +72,15 @@ type upgradeStep struct {
 // runs once.
 var upgradeSteps = []upgradeStep{
 	// 0.5: a turn's own token no longer applies a turn's changes to the
-	// person's folder; only the main token does, until the person turns it
+	// person's folder; only an API key does, until the person turns it
 	// on. 0.4 let it.
 	{Key: "agent_api.apply", Old: json.RawMessage("true")},
 	// 0.5: commands, the switch of the person's own "!" commands, is
 	// retired: a "!" is a message to the session's agent.
 	{Key: "commands", Retired: true},
 	// 0.5.1: subscriptions_on_runners is retired: a machine joins only when
-	// the person approves its code, so every runner is theirs, and a
-	// subscription connected on control is used on all of them.
+	// the person approves its code, so every runner is theirs. (Since 0.6.11
+	// a plan turn uses its tool's own login on each machine.)
 	{Key: "subscriptions_on_runners", Retired: true},
 	// 0.5.1: agent_api.continue is retired with the continue_session tool
 	// (his call, 2026-11-12): a turn's token never continues a session;
@@ -94,27 +103,72 @@ var upgradeSteps = []upgradeStep{
 	// the folder copy-on-write, so a big node_modules costs nothing to copy,
 	// and a turn may now write its own.
 	{Key: "share_read_only", Retired: true},
-	// 0.6: read_folders is retired with B8 folder access tools (read_file,
-	// list_folder, write_file). Access outside the sandbox is granted per
-	// folder on control, never through a machine-wide setting.
+	// 0.6: read_folders is retired. Its replacement, AgentBus's own file
+	// tools and their folder grants, was removed too (his call, 2026-11-25):
+	// an agent reaches files through its CLI's own tools.
 	{Key: "read_folders", Retired: true},
 	// 0.6: switches become rules (B16). agent_api.tools,
 	// subagents and edit become shipped default rules in the one list.
 	{Key: "agent_api.tools", Retired: true},
 	{Key: "subagents", Retired: true},
 	{Key: "edit", Retired: true},
+	// Copy level: the whole-process wall is retired (his call, 2026-11-22), so
+	// [sandbox] mode and [network] contain/allow are retired with it. A Copy
+	// turn runs in AgentBus's one wall (package wall, 0.6.9); a Direct turn
+	// runs open. An older permissions.toml or stored policy that still holds
+	// these keeps working, with the keys left out.
+	{Key: "sandbox.mode", Retired: true},
+	{Key: "network.contain", Retired: true},
+	{Key: "network.allow", Retired: true},
+	// 0.6.5: the unlisted setting is retired (his call, 2026-11-23). A command
+	// or tool on no list is always held for a person; the allow list, with "*"
+	// and "tool:*" by default, decides what runs without asking. A stored
+	// unlisted key is dropped on read, like the other retired keys.
+	{Key: "unlisted", Retired: true},
+	// 0.6.11: the three count limits retire (his call, 2026-12-03). From
+	// 11-23 to 12-01 every refusal they gave blocked real work and none
+	// stopped a loop; on 12-02 the tree limit stopped builders from getting
+	// their reviews. The cost per tree stays until budgets replace it.
+	{Key: "limits.max_depth", Retired: true},
+	{Key: "limits.max_jobs_per_turn", Retired: true},
+	{Key: "limits.max_jobs_per_tree", Retired: true},
+	// 0.6.11: the compaction document goes (his call, 2026-12-02). Its
+	// history budget becomes the policy key context.history_budget; its four
+	// per-vendor points retire, since they changed nothing and are not
+	// carried over. The document stays on disk, unread.
+	{Key: "context.history_budget", From: SettingCompaction, FromKey: "budget"},
+	// 0.6.11: turns at once has one owner, the machine (his call,
+	// 2026-12-03). The setting leaves the policy; its value is kept for the
+	// queue, which writes each machine's row from it once
+	// (queue.CarryTurnsAtOnce).
+	{Key: "limits.max_delegated_at_once", Retired: true, Keep: true},
+	// 0.6.11: the agent's own subagents are off on every turn, in every
+	// mode, without a rule (his call, 2026-12-02; harness.Info.AlwaysOff).
+	// A stored tool:subagent leaves the lists. One saved later is kept and
+	// changes nothing.
+	{Drop: "tool:subagent"},
+	// 0.6.12: the isolation setting retires (his call, 2026-12-03). AgentBus
+	// picks how a copy is made by itself, as auto did: a clone or reflinks,
+	// an overlay on Linux where it works, a plain copy otherwise. The git
+	// worktree method retires with it. A stored value leaves the policy;
+	// nothing else changes.
+	{Key: "isolation", Retired: true},
 }
+
+// ruleLists are the policy keys that hold rules, which a Drop step reads.
+var ruleLists = []string{"allow", "ask", "forbid"}
 
 const stepSwitchesToRules = 14
 
 func getRuleList(o flat, key string, def []string) []string {
+	// Never nil, so a list written back is [] and never null.
 	raw, ok := o[key]
 	if !ok {
-		return append([]string(nil), def...)
+		return append([]string{}, def...)
 	}
 	var list []string
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return append([]string(nil), def...)
+	if err := json.Unmarshal(raw, &list); err != nil || list == nil {
+		return append([]string{}, def...)
 	}
 	return list
 }
@@ -196,7 +250,15 @@ func convert06Switches(o flat) (modified, removed []string) {
 			if hasTools && !toolsVal {
 				allow = removeRule(allow, "tool:*")
 			}
-			if hasEdit && editVal == "none" {
+			// Editing kept its own rule across the switch-to-rules change: the
+			// old default allowed it (tool:edit), so a legacy edit of "session"
+			// (the default) stays allowed even when tools are off. Without this
+			// an upgrade of {"agent_api":{"tools":false}} forbids tool:* and
+			// leaves no tool:edit, so editing would be lost (the default no
+			// longer carries tool:edit).
+			if editVal == "session" {
+				allow = addRule(allow, "tool:edit")
+			} else if editVal == "none" {
 				allow = removeRule(allow, "tool:edit")
 				ask := getRuleList(o, "ask", []string{})
 				ask = addRule(ask, "tool:edit")
@@ -354,45 +416,6 @@ func withMoved(b []byte) ([]byte, error) {
 	return out, nil
 }
 
-// extractLegacySwitches extracts legacy switch settings (agent_api.tools,
-// subagents, edit) from JSON object b before they are retired.
-func extractLegacySwitches(b []byte) (tools *bool, subagents *bool, edit *string, err error) {
-	var top map[string]json.RawMessage
-	if json.Unmarshal(b, &top) != nil {
-		return nil, nil, nil, nil
-	}
-	if raw, ok := top["agent_api"]; ok && string(raw) != "null" {
-		var sub map[string]json.RawMessage
-		if json.Unmarshal(raw, &sub) == nil {
-			if tRaw, ok := sub["tools"]; ok && string(tRaw) != "null" {
-				var val bool
-				if err := json.Unmarshal(tRaw, &val); err != nil {
-					return nil, nil, nil, err
-				}
-				tools = &val
-			}
-		}
-	}
-	if raw, ok := top["subagents"]; ok && string(raw) != "null" {
-		var val bool
-		if err := json.Unmarshal(raw, &val); err != nil {
-			return nil, nil, nil, err
-		}
-		subagents = &val
-	}
-	if raw, ok := top["edit"]; ok && string(raw) != "null" {
-		var val string
-		if err := json.Unmarshal(raw, &val); err != nil {
-			return nil, nil, nil, err
-		}
-		if val != "session" && val != "none" {
-			return nil, nil, nil, errors.New("edit must be session or none")
-		}
-		edit = &val
-	}
-	return tools, subagents, edit, nil
-}
-
 // movedOver sets, in p decoded from the permissions.toml text b, each moved
 // key the file holds under its new name, unless the file sets the new name
 // too, and converts retired switch settings into equivalent rules.
@@ -530,7 +553,7 @@ func movedOver(p *Policy, b []byte, md toml.MetaData) error {
 func policyBefore(n int) Policy {
 	f := flatten(defaultPolicy())
 	for i := len(upgradeSteps) - 1; i >= n && i >= 0; i-- {
-		if !upgradeSteps[i].Retired {
+		if !upgradeSteps[i].Retired && upgradeSteps[i].From == "" && upgradeSteps[i].Drop == "" {
 			f[upgradeSteps[i].Key] = upgradeSteps[i].Old
 		}
 	}

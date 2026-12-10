@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/staysup/agentbus/applied"
+	"github.com/staysup/agentbus/ids"
 )
 
 // ErrNotApplicable: the turn's changes cannot be applied. Its job has not
@@ -25,9 +28,10 @@ func (q *Queue) Applies(team, turn string) ([]Job, error) {
 	return q.appliesWhere(team, `json_extract(links, '$.applies_turn') = ?`, turn)
 }
 
-// sessionApplies are the apply jobs of session, newest first.
-func (q *Queue) sessionApplies(team, session string) ([]Job, error) {
-	return q.appliesWhere(team, `session = ?`, session)
+// sessionApplies are the apply jobs of the workspace ws, newest first. The
+// caller resolves a session to its workspace first.
+func (q *Queue) sessionApplies(team string, ws ids.WorkspaceID) ([]Job, error) {
+	return q.appliesWhere(team, jobWorkspace+` = ?`, string(ws))
 }
 
 func (q *Queue) appliesWhere(team, where string, arg any) ([]Job, error) {
@@ -60,43 +64,27 @@ func (q *Queue) appliesWhere(team, where string, arg any) ([]Job, error) {
 	return out, nil
 }
 
-// sessionTurn is one turn of a session whose changes can be applied: the
-// turn and its changeset, in the session's order.
-type sessionTurn struct {
-	turn, changeset string
-}
+// jobWorkspace is the workspace a job runs in, for scoping a copy's jobs: its
+// spec workspace, or its session (its own workspace). Every session of one
+// workspace shares the one copy, so its jobs are scoped by this key, not by
+// session.
+const jobWorkspace = `COALESCE(NULLIF(json_extract(spec, '$.workspace'), ''), session)`
 
-// appliableTurns are the session's turns with a changeset, in the order
-// they ran: a session's turn jobs run one at a time, so the order they
-// ended in, which labels can make differ from the order they were made in.
-func (q *Queue) appliableTurns(team, session string) ([]sessionTurn, error) {
-	rows, err := q.db.Query(`SELECT turn, COALESCE(json_extract(result, '$.changeset'), '') FROM jobs
-		WHERE team = ? AND session = ? AND kind = 'turn' AND ended IS NOT NULL AND attempt IS NOT NULL
-		ORDER BY ended, rowid`, team, session)
-	if err != nil {
-		return nil, fmt.Errorf("queue: list turns: %w", err)
+// coveringApply is the finished apply job the record says went up to the
+// record's apply of turn at index at or later: the newest one whose turn the
+// record places at or after at. ok is false when the record holds no such
+// apply, or its job is not finished yet (the record is written a moment
+// before the job ends).
+func coveringApply(rec applied.State, applies []Job, at int) (Job, bool) {
+	if at < 0 || at > rec.Mark {
+		return Job{}, false
 	}
-	defer rows.Close()
-	var out []sessionTurn
-	for rows.Next() {
-		var turn, changeset string
-		if err := rows.Scan(&turn, &changeset); err != nil {
-			return nil, fmt.Errorf("queue: list turns: %w", err)
-		}
-		if changeset != "" {
-			out = append(out, sessionTurn{turn: turn, changeset: changeset})
+	for _, a := range applies { // newest first
+		if a.State == Finished && rec.Index(a.Links.AppliesTurn) >= at {
+			return a, true
 		}
 	}
-	return out, rows.Err()
-}
-
-func indexOf(turns []sessionTurn, turn string) int {
-	for i, t := range turns {
-		if t.turn == turn {
-			return i
-		}
-	}
-	return -1
+	return Job{}, false
 }
 
 // AppliedBy is the apply that put turn's changes in the folder: the newest
@@ -104,23 +92,26 @@ func indexOf(turns []sessionTurn, turn string) int {
 // apply up to a turn applies every turn before it. Else the newest apply of
 // turn, refused or not ended; ok is false when there is none.
 func (q *Queue) AppliedBy(team, turn string) (job Job, ok bool, err error) {
+	q.applyMu.Lock()
+	defer q.applyMu.Unlock()
 	j, err := q.JobByTurn(team, turn)
 	if err != nil {
 		return Job{}, false, err
 	}
-	turns, err := q.appliableTurns(team, j.Session)
+	ws, err := q.workspaceID(team, ids.SessionID(j.Session))
 	if err != nil {
 		return Job{}, false, err
 	}
-	at := indexOf(turns, turn)
-	applies, err := q.sessionApplies(team, j.Session)
+	rec, err := q.appliedState(ws)
 	if err != nil {
 		return Job{}, false, err
 	}
-	for _, a := range applies {
-		if a.State == Finished && at >= 0 && indexOf(turns, a.Links.AppliesTurn) >= at {
-			return a, true, nil
-		}
+	applies, err := q.sessionApplies(team, ws)
+	if err != nil {
+		return Job{}, false, err
+	}
+	if a, ok := coveringApply(rec, applies, rec.Index(turn)); ok {
+		return a, true, nil
 	}
 	for _, a := range applies {
 		if a.Links.AppliesTurn == turn {
@@ -150,6 +141,72 @@ func (q *Queue) ApplyAs(team, turn string, by *By) (job Job, created bool, err e
 	// two at once must not both start from the same last applied turn.
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
+	return q.applyLocked(team, turn, by)
+}
+
+// ApplyWorkspace applies the workspace's changes up to turn, or up to its
+// appliable head when turn is empty. The head is the record's (applied.State,
+// the same fold store.Workspace.HeadTurn shows), read under applyMu so the
+// target cannot move under the apply. A turn of another workspace is
+// ErrNotFound; a workspace
+// with nothing the queue can apply is ErrAllApplied, unless an apply or discard
+// is in flight (ErrApplyBusy) or the copy is closed (ErrSessionClosed).
+func (q *Queue) ApplyWorkspace(team string, ws ids.WorkspaceID, turn string, by *By) (job Job, created bool, err error) {
+	q.applyMu.Lock()
+	defer q.applyMu.Unlock()
+	if turn == "" {
+		head, _, ok, err := q.appliableCursor(team, ws)
+		if err != nil {
+			return Job{}, false, err
+		}
+		if !ok {
+			rec, err := q.appliedState(ws)
+			if err != nil {
+				return Job{}, false, err
+			}
+			if rec.ClosedAt != nil {
+				return Job{}, false, ErrSessionClosed
+			}
+			// Nothing the queue can apply up to. Report a closed copy or an
+			// apply-or-discard in flight the way an apply with a turn would, so
+			// an empty-body apply is not silently 200 while a discard runs.
+			if w, found, werr := q.Workspace(team, ws); werr != nil {
+				return Job{}, false, werr
+			} else if found && w.Closed != nil {
+				return Job{}, false, ErrSessionClosed
+			}
+			if busy, berr := q.jobsInFlight(team, ws, `'discard','update','close'`); berr != nil {
+				return Job{}, false, berr
+			} else if busy {
+				return Job{}, false, ErrApplyBusy
+			}
+			return Job{}, false, ErrAllApplied
+		}
+		turn = head
+	} else {
+		tws, werr := q.turnWorkspaceID(team, turn)
+		if werr != nil {
+			return Job{}, false, werr
+		}
+		if tws != ws {
+			return Job{}, false, ErrNotFound
+		}
+	}
+	return q.applyLocked(team, turn, by)
+}
+
+// turnWorkspaceID is the workspace a turn's job runs in. ErrNotFound when no
+// job of the team has the turn.
+func (q *Queue) turnWorkspaceID(team, turn string) (ids.WorkspaceID, error) {
+	j, err := q.JobByTurn(team, turn)
+	if err != nil {
+		return "", err
+	}
+	return q.workspaceID(team, ids.SessionID(j.Session))
+}
+
+// applyLocked plans and creates an apply of turn. The caller holds applyMu.
+func (q *Queue) applyLocked(team, turn string, by *By) (Job, bool, error) {
 	p, done, has, err := q.planApply(team, turn, by)
 	if err != nil {
 		return Job{}, false, err
@@ -165,7 +222,7 @@ func (q *Queue) ApplyAs(team, turn string, by *By) (job Job, created bool, err e
 	// The key counts the applies of turn that ended without applying, so
 	// requests at once make one job, and one after a refusal makes a new
 	// one. It holds a "/", which no key a caller sends may hold (ResultKey).
-	return q.create(team, KindApply, ApplyKey(turn, p.refused), p.spec, p.links, Limits{}, p.spec.Session, nil)
+	return q.create(team, KindApply, ApplyKey(turn, p.refused), p.spec, p.links, nil, string(p.spec.Session), nil)
 }
 
 // applyPlan is the apply job of a turn not applied yet: its spec (the
@@ -190,56 +247,93 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 	if j.Kind != KindTurn || j.Ended == nil || j.Attempt == "" {
 		return plan, Job{}, false, ErrNotApplicable
 	}
-	r, _ := ReadResult(j.Result)
-	if r.Changeset == "" || j.Workspace == nil || (j.Workspace.Kind != WorkspaceCopy && j.Workspace.Kind != WorkspaceWorktree) {
+	ws, err := q.workspaceID(team, ids.SessionID(j.Session))
+	if err != nil {
+		return plan, Job{}, false, err
+	}
+	// What is applied and what is appliable is the record's (applied.State);
+	// the job rows say only how each apply job stands.
+	rec, err := q.appliedState(ws)
+	if err != nil {
+		return plan, Job{}, false, err
+	}
+	if !rec.Changed(turn) || j.Workspace == nil || (j.Workspace.Kind != WorkspaceCopy && j.Workspace.Kind != WorkspaceWorktree) {
 		return plan, Job{}, false, ErrNotApplicable
 	}
 	if j.Workspace.Closed != nil {
 		return plan, Job{}, false, ErrSessionClosed
 	}
-	first, err := q.firstSpec(team, j.Session)
+	// Apply, discard and update all move the applied point or the copy, so one
+	// runs per workspace: an apply while a discard or an update is in flight is
+	// refused (ErrApplyBusy -> 409), the same way a discard is refused while an
+	// apply runs (his call, 2026-11-22).
+	if busy, err := q.jobsInFlight(team, ws, `'discard','update','close'`); err != nil {
+		return plan, Job{}, false, err
+	} else if busy {
+		return plan, Job{}, false, ErrApplyBusy
+	}
+	first, err := q.firstSpec(team, ws)
 	if err != nil {
 		return plan, Job{}, false, err
 	}
-	if first.FolderRef == "" || first.Machine == "" {
+	if len(first.Places()) == 0 || first.Machine == "" {
 		return plan, Job{}, false, ErrNotApplicable
 	}
-	turns, err := q.appliableTurns(team, j.Session)
-	if err != nil {
-		return plan, Job{}, false, err
-	}
-	at := indexOf(turns, turn)
+	at := rec.Index(turn)
 	if at < 0 {
 		return plan, Job{}, false, ErrNotApplicable
 	}
-	applies, err := q.sessionApplies(team, j.Session)
+	applies, err := q.sessionApplies(team, ws)
 	if err != nil {
 		return plan, Job{}, false, err
 	}
-	mark := -1
+	// An apply job not ended yet: the record has no outcome of it to read.
 	for _, a := range applies {
-		k := indexOf(turns, a.Links.AppliesTurn)
-		switch {
-		case a.Ended == nil && k >= at:
-			return plan, a, true, nil // being applied, by this apply or a later one
-		case a.Ended == nil:
+		if a.Ended == nil {
+			if rec.Index(a.Links.AppliesTurn) >= at {
+				return plan, a, true, nil // being applied, by this apply or a later one
+			}
 			return plan, Job{}, false, ErrApplyBusy
-		case a.State == Finished && k >= at:
-			return plan, a, true, nil // applied already
-		case a.State == Finished:
-			mark = max(mark, k)
-		case a.Links.AppliesTurn == turn:
+		}
+	}
+	if a, ok := coveringApply(rec, applies, at); ok {
+		return plan, a, true, nil // applied already
+	}
+	// A turn of the workspace that asked to take in the folder and has not
+	// ended: its merges reach the record only at its end, so an apply now
+	// would be recorded before a merge that may have read the folder
+	// without it (queue/turnupdate.go, #211).
+	if busy, err := q.turnUpdating(team, ws); err != nil {
+		return plan, Job{}, false, err
+	} else if busy {
+		return plan, Job{}, false, ErrUpdateInTurn
+	}
+	// The applies of turn that ended without applying, for the next one's key.
+	for _, a := range applies {
+		if a.State != Finished && a.Links.AppliesTurn == turn {
 			plan.refused++
 		}
 	}
-	from := ""
-	if mark >= 0 {
-		from = turns[mark].changeset
+	// The baseline the apply starts from is what the folder holds now: the
+	// latest successful apply's target changeset. An active update (one with no
+	// apply or discard after it) moved the copy to the folder's current state
+	// without touching the folder, so until the next apply the baseline is the
+	// update's recorded folder state (from), and applying up to the update's
+	// head turn writes the merge (to) rather than that turn's own changeset.
+	from := rec.AppliedTo
+	to := rec.Turns[at].Changeset
+	if upd := rec.Update; upd != nil {
+		from = upd.From
+		if turn == upd.HeadTurn {
+			to = upd.To
+		}
 	}
-	plan.spec = Spec{Session: j.Session, FolderRef: first.FolderRef, Machine: first.Machine, ApplyFrom: from, ApplyTo: r.Changeset}
-	carried := make([]string, 0, at-mark)
-	for _, t := range turns[mark+1 : at+1] {
-		carried = append(carried, t.turn)
+	plan.spec = Spec{Session: ids.SessionID(j.Session), Workspace: j.Spec.Workspace, FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, ApplyFrom: from, ApplyTo: to, CheckMarkers: rec.Markers, CheckLeft: rec.Left}
+	against := rec.Against()
+	plan.spec.Against = &against
+	carried := make([]string, 0, at-rec.Mark)
+	for _, t := range rec.Turns[rec.Mark+1 : at+1] {
+		carried = append(carried, t.Turn)
 	}
 	plan.links = Links{AppliesTurn: turn, AppliesJob: j.ID, AppliesTurns: carried, ApplyBy: by}
 	return plan, Job{}, false, nil
@@ -253,9 +347,7 @@ var ErrNotIsolated = errors.New("queue: the session does not run in an isolated 
 var ErrAllApplied = errors.New("queue: the session has no changes that are not applied")
 
 // ErrNoCopyYet: the session's first turn asked for an isolated copy and has
-// not ended, or ended without a workspace, so there is nothing to apply. The
-// isolation setting says whether the copy is isolated: none runs it in the
-// folder as it is.
+// not ended, or ended without a workspace, so there is nothing to apply.
 var ErrNoCopyYet = errors.New("queue: the session has no copy yet")
 
 // Preview makes the dry run (KindPreview) of the apply that an Apply of
@@ -269,27 +361,27 @@ var ErrNoCopyYet = errors.New("queue: the session has no copy yet")
 // ErrApplyBusy while an apply of the session has not ended, and
 // ErrMachineOffline. Each preview is a new job: the folder may have changed
 // since the last one.
-func (q *Queue) Preview(team, session string) (job Job, turn string, applies int, err error) {
+func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string, applies int, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
-	ws, ok, err := q.Workspace(team, session)
+	ws, ok, err := q.Workspace(team, wsID)
 	if err != nil {
 		return Job{}, "", 0, err
 	}
 	switch {
 	case !ok:
-		// The queue writes a session's row when its first turn ends: a
-		// session whose first turn has not ended has nothing to apply yet,
+		// The queue writes a workspace's copy row when its first turn ends: a
+		// workspace whose first turn has not ended has nothing to apply yet,
 		// and is isolated as that turn asked.
 		var n int
-		if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND session = ? AND kind = 'turn'`,
-			team, session).Scan(&n); err != nil {
-			return Job{}, "", 0, fmt.Errorf("queue: read session: %w", err)
+		if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind = 'turn'`,
+			team, string(wsID)).Scan(&n); err != nil {
+			return Job{}, "", 0, fmt.Errorf("queue: read workspace: %w", err)
 		}
 		if n == 0 {
 			return Job{}, "", 0, ErrNotFound
 		}
-		first, err := q.firstSpec(team, session)
+		first, err := q.firstSpec(team, wsID)
 		if err != nil {
 			return Job{}, "", 0, err
 		}
@@ -302,11 +394,18 @@ func (q *Queue) Preview(team, session string) (job Job, turn string, applies int
 	case ws.Closed != nil:
 		return Job{}, "", 0, ErrSessionClosed
 	}
-	// turn and applies are the session's appliable cursor, captured here under
+	rec, err := q.appliedState(wsID)
+	if err != nil {
+		return Job{}, "", 0, err
+	}
+	if rec.ClosedAt != nil {
+		return Job{}, "", 0, ErrSessionClosed
+	}
+	// turn and applies are the workspace's appliable cursor, captured here under
 	// applyMu so the preview this plans and the cursor the API records against
 	// it are of the same moment: a turn or apply that lands after cannot slip
 	// between them.
-	turn, applies, has, err := q.appliableCursor(team, session)
+	turn, applies, has, err := q.appliableCursor(team, wsID)
 	if err != nil {
 		return Job{}, "", 0, err
 	}
@@ -327,11 +426,12 @@ func (q *Queue) Preview(team, session string) (job Job, turn string, applies int
 	} else if !ok {
 		return Job{}, turn, applies, ErrMachineOffline
 	}
-	// A preview the API gave up on ended with nobody to read it.
-	if err := q.dropPreviews(team, `session = ? AND cancel = 1`, session); err != nil {
+	// A preview the API gave up on ended with nobody to read it. Preview jobs
+	// are keyed by the workspace (every session of it shares the one copy).
+	if err := q.dropPreviews(team, `session = ? AND cancel = 1`, string(wsID)); err != nil {
 		return Job{}, turn, applies, err
 	}
-	job, _, err = q.create(team, KindPreview, "", p.spec, p.links, Limits{}, session, nil)
+	job, _, err = q.create(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil)
 	return job, turn, applies, err
 }
 
@@ -348,29 +448,183 @@ func (q *Queue) Preview(team, session string) (job Job, turn string, applies int
 // changeset -- not ended, or its upload failed -- is not appliable and moves
 // neither number. ok is false when nothing is appliable. The caller holds
 // applyMu.
-func (q *Queue) appliableCursor(team, session string) (turn string, applies int, ok bool, err error) {
-	turns, err := q.appliableTurns(team, session)
+func (q *Queue) appliableCursor(team string, ws ids.WorkspaceID) (turn string, applies int, ok bool, err error) {
+	rec, err := q.appliedState(ws)
 	if err != nil {
 		return "", 0, false, err
 	}
-	if len(turns) == 0 {
+	if len(rec.Turns) == 0 {
 		return "", 0, false, nil
 	}
-	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND session = ? AND kind = 'apply'`,
-		team, session).Scan(&applies); err != nil {
+	// Count applies, discards and updates: each moves the folder's baseline or
+	// the copy, so a new one must retake a stored preview (the preview reuse
+	// cursor is this count).
+	if err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind IN ('apply','discard','update','close')`,
+		team, string(ws)).Scan(&applies); err != nil {
 		return "", 0, false, fmt.Errorf("queue: count applies: %w", err)
 	}
-	return turns[len(turns)-1].turn, applies, true, nil
+	return rec.Head(), applies, true, nil
+}
+
+// Discard queues a KindDiscard job that resets the workspace's copy to its
+// Restore point -- the last applied turn's end checkpoint, or the copy's base
+// when nothing was applied (Restore empty) -- on the runner holding the copy,
+// dropping the unapplied turns. One apply-or-discard runs per workspace: a
+// second apply or discard is refused at queue time with ErrApplyBusy (a plain
+// 409), so no copy reset happens without a record. A running TURN is NOT refused
+// -- the discard waits behind it in the lane, and WHAT it drops is computed when
+// it runs (DroppedTurns, at the finish), so a turn that ran while it waited is
+// dropped and marked too (his call, 2026-11-22). ErrAllApplied when nothing is
+// unapplied, ErrMachineOffline when the machine is not seen. The applied point
+// is stable while the discard is queued (no apply runs beside it), so Restore is
+// read here. The caller (the API) checked the workspace is a sandbox.
+func (q *Queue) Discard(team string, ws ids.WorkspaceID, machine string, by *By) (job Job, created bool, err error) {
+	q.applyMu.Lock()
+	defer q.applyMu.Unlock()
+	busy, err := q.jobsInFlight(team, ws, `'apply','discard','update','close'`)
+	if err != nil {
+		return Job{}, false, err
+	}
+	if busy {
+		return Job{}, false, ErrApplyBusy
+	}
+	rec, err := q.appliedState(ws)
+	if err != nil {
+		return Job{}, false, err
+	}
+	if rec.Mark == len(rec.Turns)-1 {
+		// No ended unapplied turn. But a turn in flight will leave unapplied
+		// changes in the copy, so the discard is not "nothing to do": it queues,
+		// waits for the turn in the lane, and drops it at the finish. Only with no
+		// turn in flight either is there truly nothing to discard.
+		if inflight, err := q.jobsInFlight(team, ws, `'turn'`); err != nil {
+			return Job{}, false, err
+		} else if !inflight {
+			return Job{}, false, ErrAllApplied
+		}
+	}
+	restore := ""
+	if rec.Mark >= 0 {
+		// Reset to the checkpoint whose content the folder's last apply wrote --
+		// which may be an update's merge, not the applied turn's own pre-merge
+		// checkpoint. Using the turn checkpoint would reset the copy behind the
+		// merge the folder holds, and a later turn + apply would then revert the
+		// folder's imported content.
+		if rec.Applied {
+			restore = rec.CheckpointOf(rec.AppliedTo)
+		}
+		if restore == "" {
+			// The applied content has no checkpoint to reset to. Refuse rather than
+			// let an empty Restore reset the copy all the way to base and drop
+			// changes that were applied.
+			return Job{}, false, ErrNotApplicable
+		}
+	}
+	// The discard runs on the runner holding the copy (copy affinity routes it),
+	// so its state -- not the folder machine's -- decides the discard, with the
+	// right reason: a closed workspace, a removed runner, or one offline. Fall
+	// back to the folder machine only when no copy row exists yet.
+	if closed, removed, fresh, hasCopy, name, err := q.copyRunner(team, ws); err != nil {
+		return Job{}, false, err
+	} else if hasCopy {
+		switch {
+		case closed:
+			return Job{}, false, ErrSessionClosed
+		case removed:
+			return Job{}, false, &RunnerRemovedError{Machine: name}
+		case !fresh:
+			return Job{}, false, ErrMachineOffline
+		}
+	} else if ok, err := q.MachineSeen(team, machine); err != nil {
+		return Job{}, false, err
+	} else if !ok {
+		return Job{}, false, ErrMachineOffline
+	}
+	spec := Spec{Workspace: ws, Machine: machine, Restore: restore}
+	// The job carries no session (a discard is a workspace op, not a session's),
+	// so events it produces name only the workspace. Its copy affinity keys by
+	// the workspace (CopyKey), so create still routes it to the copy's runner.
+	// AppliesTurns (the dropped turns) is filled at the finish, not here.
+	return q.create(team, KindDiscard, "", spec, Links{ApplyBy: by}, nil, "", nil)
+}
+
+// DroppedTurns are the unapplied turns a discard running now drops: the
+// workspace's appliable turns after its last applied one, as the record holds
+// them. Read when the discard RUNS, not when it is queued, so a turn that ran
+// while the discard waited in the lane is included. The caller is inside
+// Outcome.
+func (q *Queue) DroppedTurns(team string, ws ids.WorkspaceID) ([]string, error) {
+	rec, err := q.appliedState(ws)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rec.Turns)-rec.Mark-1)
+	for _, t := range rec.Turns[rec.Mark+1:] {
+		out = append(out, t.Turn)
+	}
+	return out, nil
+}
+
+// MarkDiscarded records on the discard job the turns it dropped, for the job's
+// own answer (GET of the discard). They stop being appliable through the
+// record's workspace.discarded, not through this. Called at the finish, once
+// the dropped turns are known -- a turn that ran while the discard waited is
+// among them.
+func (q *Queue) MarkDiscarded(team, jobID string, dropped []string) error {
+	b, err := json.Marshal(dropped)
+	if err != nil {
+		return fmt.Errorf("queue: mark discarded: %w", err)
+	}
+	if _, err := q.db.Exec(`UPDATE jobs SET links = json_set(COALESCE(links, '{}'), '$.applies_turns', json(?)), updated = ?
+		WHERE team = ? AND id = ? AND kind = 'discard'`, string(b), nanos(q.now()), team, jobID); err != nil {
+		return fmt.Errorf("queue: mark discarded: %w", err)
+	}
+	return nil
+}
+
+// copyRunner is the state of the runner holding the workspace's copy, in ONE
+// query with no filtering, so closed, removed and offline are distinguished (not
+// conflated into one "seen" flag): the discard runs on that runner, so its state
+// -- not the folder machine's -- decides the discard's fate, with the RIGHT
+// reason. hasCopy is false (and the rest zero) when no copy row exists yet.
+func (q *Queue) copyRunner(team string, ws ids.WorkspaceID) (closed, removed, fresh, hasCopy bool, name string, err error) {
+	var cl, rm, seen sql.NullInt64
+	var nm sql.NullString
+	err = q.db.QueryRow(`SELECT s.closed, r.removed, r.seen, r.name FROM copies s JOIN runners r ON r.id = s.runner
+		WHERE s.id = ? AND s.team = ?`, string(ws), team).Scan(&cl, &rm, &seen, &nm)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, false, false, "", nil
+	}
+	if err != nil {
+		return false, false, false, false, "", fmt.Errorf("queue: read copy runner: %w", err)
+	}
+	fresh = seen.Valid && seen.Int64 >= nanos(q.now().Add(-RunnerFresh))
+	return cl.Valid, rm.Valid, fresh, true, nm.String, nil
+}
+
+// jobsInFlight reports whether a job of one of kinds (an SQL list of quoted kind
+// names) is queued, taken or running (not ended) in the workspace. Apply and
+// discard both move the applied point, so at most one runs per workspace.
+func (q *Queue) jobsInFlight(team string, ws ids.WorkspaceID, kinds string) (bool, error) {
+	var n int
+	// A put-away a runner holds is a close in progress; one still queued is not
+	// busy work: it is decided when due and keeps the copy if anything happened.
+	err := q.db.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND `+jobWorkspace+` = ?
+		AND (kind IN (`+kinds+`) OR (kind = 'put_away' AND state IN ('taken','running'))) AND ended IS NULL`, team, string(ws)).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("queue: jobs in flight: %w", err)
+	}
+	return n > 0, nil
 }
 
 // AppliableCursor is the session's appliable cursor (the latest appliable turn
 // and the count of the session's apply jobs), read without planning or running
 // a preview: the API reuses a stored preview only while this still equals the
 // cursor it recorded.
-func (q *Queue) AppliableCursor(team, session string) (turn string, applies int, ok bool, err error) {
+func (q *Queue) AppliableCursor(team string, ws ids.WorkspaceID) (turn string, applies int, ok bool, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
-	return q.appliableCursor(team, session)
+	return q.appliableCursor(team, ws)
 }
 
 // DropPreview removes a preview job of team that has ended, with its
@@ -408,10 +662,10 @@ func (q *Queue) dropJobs(team, kind, where string, arg any) error {
 
 // firstSpec is the spec of the session's first turn job: the folder it
 // names.
-func (q *Queue) firstSpec(team, session string) (Spec, error) {
+func (q *Queue) firstSpec(team string, ws ids.WorkspaceID) (Spec, error) {
 	var raw string
-	err := q.db.QueryRow(`SELECT spec FROM jobs WHERE team = ? AND session = ? AND kind = 'turn' ORDER BY created, rowid LIMIT 1`,
-		team, session).Scan(&raw)
+	err := q.db.QueryRow(`SELECT spec FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind = 'turn' ORDER BY created, rowid LIMIT 1`,
+		team, string(ws)).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Spec{}, nil
 	}
@@ -426,3 +680,48 @@ func (q *Queue) firstSpec(team, session string) (Spec, error) {
 // ApplyKey is the idempotency key of the n-th apply job of turn. Like
 // ResultKey it holds a "/", so no caller's key can take it first.
 func ApplyKey(turn string, n int) string { return fmt.Sprintf("apply/%s/%d", turn, n) }
+
+// Outcome runs fn, which puts a job's outcome into the record and then ends the
+// job, as one step for every reader of the applied state: apply, preview,
+// discard and update read the record and the job rows under the same lock, so
+// none sees an outcome in the record whose job has not ended, or the reverse.
+// Control's finisher calls it for each job it ends.
+func (q *Queue) Outcome(fn func() error) error {
+	q.applyMu.Lock()
+	defer q.applyMu.Unlock()
+	return fn()
+}
+
+// OutcomeJobs are team's ended turn, apply, discard and update jobs, in the
+// order they ended: what the queue held of each workspace's applied state
+// before the record held it (0.6.6). Only the record's one-time snapshot of
+// that state reads them (jobs.MigrateApplied).
+func (q *Queue) OutcomeJobs(team string) ([]Job, error) {
+	rows, err := q.db.Query(`SELECT id FROM jobs WHERE team = ? AND kind IN ('turn','apply','discard','update','close')
+		AND ended IS NOT NULL ORDER BY ended, rowid`, team)
+	if err != nil {
+		return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
+	}
+	var jobIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
+		}
+		jobIDs = append(jobIDs, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: list outcome jobs: %w", err)
+	}
+	out := make([]Job, 0, len(jobIDs))
+	for _, id := range jobIDs {
+		j, err := q.Get(team, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, nil
+}

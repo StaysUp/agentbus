@@ -10,8 +10,8 @@ import (
 	"github.com/staysup/agentbus/event"
 )
 
-// TestWindowFor: current Claude models and Gemini hold 1M; Haiku 4.5 and older
-// Claude, an unrecognised model and an empty id take the 200k fallback (Claude
+// TestWindowFor: current Claude models and Gemini hold 1M; the 4.5 generation
+// and older Claude, an unrecognised model and an empty id take the 200k fallback (Claude
 // API model table, cached 2026-11-03).
 func TestWindowFor(t *testing.T) {
 	for _, c := range []struct {
@@ -42,13 +42,13 @@ func TestWindowFor(t *testing.T) {
 // full and, for a known harness, where it compacts with the point's source. No
 // usage is no window.
 func TestContextWindow(t *testing.T) {
-	a := &API{} // nil Settings: the built-in compaction defaults
+	a := &API{} // the points are facts, read from no store
 
-	if w := a.contextWindow("claude-opus-5-5", "claude", 0); w != nil {
+	if w := a.contextWindow("claude-opus-5-5", "claude", 0, 0); w != nil {
 		t.Errorf("used 0 should give no window, got %+v", w)
 	}
 
-	w := a.contextWindow("claude-opus-5-5", "claude", 100000)
+	w := a.contextWindow("claude-opus-5-5", "claude", 100000, 0)
 	if w == nil {
 		t.Fatal("no window for a used prompt")
 	}
@@ -64,14 +64,21 @@ func TestContextWindow(t *testing.T) {
 		t.Errorf("compaction = %v/%d/%s/default=%v, want 0.8/80/default/true", w.CompactionPoint, w.CompactionPct, w.CompactionSource, w.CompactionIsDefault)
 	}
 
-	// opencode's point is the vendor's own number.
-	w = a.contextWindow("claude-opus-5-5", "opencode", 10000)
+	// opencode's point is read from its own source (settings/context.go),
+	// labelled vendor.
+	w = a.contextWindow("claude-opus-5-5", "opencode", 10000, 0)
 	if w.CompactionPoint != 0.85 || w.CompactionSource != "vendor" {
 		t.Errorf("opencode compaction = %v/%s, want 0.85/vendor", w.CompactionPoint, w.CompactionSource)
 	}
 
-	// An unknown harness has no compaction mark, but still a window.
-	w = a.contextWindow("claude-opus-5-5", "", 10000)
+	// An unknown harness has no compaction mark, but still a window. So has
+	// one with no known point (A4: the old gemini point named no harness).
+	for _, h := range []string{"agy", "gemini"} {
+		if w := a.contextWindow("claude-opus-5-5", h, 10000, 0); w.CompactionPoint != 0 || w.CompactionSource != "" || w.CompactionIsDefault {
+			t.Errorf("%s carried a compaction mark: %+v", h, w)
+		}
+	}
+	w = a.contextWindow("claude-opus-5-5", "", 10000, 0)
 	if w.CompactionPoint != 0 || w.CompactionSource != "" {
 		t.Errorf("unknown harness carried a compaction mark: %+v", w)
 	}
@@ -80,19 +87,19 @@ func TestContextWindow(t *testing.T) {
 	}
 
 	// An unrecognised model takes the 200k fallback, assumed like the rest.
-	w = a.contextWindow("mystery", "claude", 10000)
+	w = a.contextWindow("mystery", "claude", 10000, 0)
 	if w.WindowTokens != defaultWindow || w.WindowKnown {
 		t.Errorf("unrecognised model = %d known %v, want %d assumed", w.WindowTokens, w.WindowKnown, defaultWindow)
 	}
 
 	// Haiku 4.5 is one of the older 200k Claude models.
-	w = a.contextWindow("claude-haiku-4-5", "claude", 10000)
+	w = a.contextWindow("claude-haiku-4-5", "claude", 10000, 0)
 	if w.WindowTokens != 200000 {
 		t.Errorf("haiku-4-5 window = %d, want 200000", w.WindowTokens)
 	}
 
 	// Gemini is 1M.
-	w = a.contextWindow("gemini-3-pro", "gemini", 100000)
+	w = a.contextWindow("gemini-3-pro", "gemini", 100000, 0)
 	if w.WindowTokens != 1000000 || w.PercentFull != 10 {
 		t.Errorf("gemini window/percent = %d/%d, want 1000000/10", w.WindowTokens, w.PercentFull)
 	}
@@ -138,44 +145,61 @@ func TestTurnContextWindowRoute(t *testing.T) {
 	}
 }
 
-// TestCompactionSettingsRoute: read the points, change one with If-Match, read
-// it back changed, and a share out of range is refused.
-func TestCompactionSettingsRoute(t *testing.T) {
+// TestTurnContextHistoryBudget: the window carries the history budget the
+// turn recorded on its turn.started, and none for a turn that recorded none
+// (one from before the field), even though a setting holds now.
+func TestTurnContextHistoryBudget(t *testing.T) {
+	e := newEnv(t)
+	if _, err := e.store.AppendOnce(event.Event{ID: "th-sb-tb", Kind: event.TurnStarted,
+		Time: time.Now().UTC(), Session: "sb", Turn: "tb", Harness: "claude", HistoryBudget: 0.25}); err != nil {
+		t.Fatal(err)
+	}
+	call(t, e, "sb", "tb", "xb", "claude-opus-5-5", event.Usage{InputTokens: 20000, OutputTokens: 100, CacheReadTokens: 80000},
+		piece(body.System, "", `{"type":"text","text":"you are a careful agent"}`))
+	turnWithHarness(t, e, "so", "to", "claude")
+	call(t, e, "so", "to", "xo", "claude-opus-5-5", event.Usage{InputTokens: 20000, OutputTokens: 100, CacheReadTokens: 80000},
+		piece(body.System, "", `{"type":"text","text":"you are a careful agent"}`))
+
+	read := func(turn string) (TurnContext, string) {
+		t.Helper()
+		resp, out := do(t, e.req(t, "GET", "/api/v0/turns/"+turn+"/context", nil))
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %s", turn, resp.StatusCode, out)
+		}
+		var tc TurnContext
+		if err := json.Unmarshal([]byte(out), &tc); err != nil {
+			t.Fatal(err)
+		}
+		if tc.Window == nil {
+			t.Fatalf("%s: window is null", turn)
+		}
+		return tc, out
+	}
+	tc, _ := read("tb")
+	if tc.Window.HistoryBudget != 0.25 || tc.Window.HistoryBudgetPct != 25 {
+		t.Errorf("recorded budget = %v/%d, want 0.25/25", tc.Window.HistoryBudget, tc.Window.HistoryBudgetPct)
+	}
+	tc, out := read("to")
+	if tc.Window.HistoryBudget != 0 || strings.Contains(out, "history_budget") {
+		t.Errorf("a turn that recorded no budget carried one: %s", out)
+	}
+}
+
+// TestCompactionRoutesGone: the compaction document went in 0.6.11, with its
+// two routes. The history budget is read and saved through the policy's
+// routes, like any key.
+func TestCompactionRoutesGone(t *testing.T) {
 	e, _ := settingsEnv(t)
-
-	resp, out := send(t, e, "GET", "/api/v0/settings/compaction", "", "")
-	if resp.StatusCode != 200 {
-		t.Fatalf("GET %d %s", resp.StatusCode, out)
+	for _, m := range []string{"GET", "PUT"} {
+		if resp, out := send(t, e, m, "/api/v0/settings/compaction", "*", `{"budget":0.3}`); resp.StatusCode != 404 {
+			t.Errorf("%s /api/v0/settings/compaction: %d %s, want 404", m, resp.StatusCode, out)
+		}
 	}
-	etag := resp.Header.Get("ETag")
-	if etag == "" {
-		t.Fatal("no ETag on the compaction points")
+	resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"context":{"history_budget":0.3}}`)
+	if resp.StatusCode != 200 || !strings.Contains(out, `"history_budget":0.3`) {
+		t.Fatalf("PATCH the history budget: %d %s", resp.StatusCode, out)
 	}
-	var c map[string]float64
-	if err := json.Unmarshal([]byte(out), &c); err != nil {
-		t.Fatal(err)
-	}
-	if c["opencode"] != 0.85 || c["claude"] != 0.80 {
-		t.Errorf("defaults = %+v, want opencode 0.85 claude 0.8", c)
-	}
-
-	// Out of range is refused.
-	if resp, _ := send(t, e, "PUT", "/api/v0/settings/compaction", etag, `{"claude":2}`); resp.StatusCode != 400 {
-		t.Errorf("out-of-range share: %d, want 400", resp.StatusCode)
-	}
-
-	// A valid change with the current ETag.
-	resp, out = send(t, e, "PUT", "/api/v0/settings/compaction", etag, `{"claude":0.6}`)
-	if resp.StatusCode != 200 {
-		t.Fatalf("PUT %d %s", resp.StatusCode, out)
-	}
-	if err := json.Unmarshal([]byte(out), &c); err != nil {
-		t.Fatal(err)
-	}
-	if c["claude"] != 0.6 || c["opencode"] != 0.85 {
-		t.Errorf("after change = %+v, want claude 0.6 opencode 0.85", c)
-	}
-	if !strings.Contains(out, "codex") {
-		t.Error("the reply should carry every vendor filled")
+	if resp, out := send(t, e, "GET", "/api/v0/settings/permissions", "", ""); resp.StatusCode != 200 || !strings.Contains(out, `"history_budget":0.3`) {
+		t.Fatalf("GET after: %d %s", resp.StatusCode, out)
 	}
 }
