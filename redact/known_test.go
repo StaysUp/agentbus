@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -8,6 +10,28 @@ import (
 )
 
 // Every value here is made up.
+
+// A value known by its SHA-256 sum only is hidden where it is a run of
+// exactly 64 hex digits; a longer or shorter run, or another value, is not.
+func TestPinHashHidesTheValueOnly(t *testing.T) {
+	const v = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	sum := sha256.Sum256([]byte(v))
+	var s Set
+	s.PinHash(hex.EncodeToString(sum[:]))
+	s.PinHash("not a sum")
+	for in, want := range map[string]string{
+		"key=" + v + ".":        "key=" + Marker + ".",
+		`{"k":"` + v + `"}`:     `{"k":"` + Marker + `"}`,
+		v + "0":                 v + "0",
+		v[1:]:                   v[1:],
+		strings.ToUpper(v):      strings.ToUpper(v),
+		"nothing to hide here.": "nothing to hide here.",
+	} {
+		if got := s.Hide(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
 
 // A known value is hidden wherever it is, whatever its shape, in plain text
 // and in JSON however it is escaped, and the JSON stays valid.

@@ -14,8 +14,9 @@
 // POST /api/v0/runner/login takes no token: anyone who reaches control may
 // ask to sign a machine in, and the person decides.
 //
-// The main token (Config.Token) is not taken here; it only keys the turn
-// tokens control signs for runners' turns (tokens.go).
+// An API key is not taken here, nor known: the turn tokens control signs
+// for runners' turns are keyed by control's turn keys (Config.TurnKeys,
+// tokens.go), which the data folder keeps apart from it.
 //
 // Tokens are compared by their SHA-256. A runner token is kept only as its
 // hash. Error replies use fixed wording and never quote the request.
@@ -206,8 +207,8 @@ const ProtocolVersion = 13
 // Config is what the server needs.
 type Config struct {
 	Queue       *queue.Queue
-	Token       string // the main token: it keys the turn tokens of runners' turns (tokens.go)
-	EnrollToken string // adds a runner
+	TurnKeys    TurnKeys // sign runners' turn tokens and seal their stand-ins (tokens.go)
+	EnrollToken string   // adds a runner
 	// Version is control's release, such as 0.6.0. It is told to a runner when
 	// it enrolls, so a runner newer than control refuses to start (upgrade
 	// control first). Empty is not told, and the runner skips the check.
@@ -245,14 +246,14 @@ type Config struct {
 
 // Server is the http.Handler.
 type Server struct {
-	cfg          Config
-	token, enrol [32]byte
-	tokenKey     [32]byte    // signs runners' turn tokens (tokens.go)
-	sealer       cipher.AEAD // seals their stand-in credentials (tokens.go)
-	mux          *http.ServeMux
-	reads        readScopes  // what each runner may read (blobscope.go)
-	fin          *finisher   // control's one ender of jobs, with a record (finisher.go)
-	parts        partUploads // pieces being joined from a runner's parts (parts.go)
+	cfg      Config
+	enrol    [32]byte
+	tokenKey [32]byte    // signs runners' turn tokens (tokens.go)
+	sealer   cipher.AEAD // seals their stand-in credentials (tokens.go)
+	mux      *http.ServeMux
+	reads    readScopes  // what each runner may read (blobscope.go)
+	fin      *finisher   // control's one ender of jobs, with a record (finisher.go)
+	parts    partUploads // pieces being joined from a runner's parts (parts.go)
 	// Logf writes one line to the service log for each runner that
 	// enrolls. Set before serving; nil: none.
 	Logf func(format string, args ...any)
@@ -260,8 +261,8 @@ type Server struct {
 
 // New returns the jobs.
 func New(cfg Config) (*Server, error) {
-	if cfg.Queue == nil || cfg.Token == "" || cfg.EnrollToken == "" || cfg.Token == cfg.EnrollToken {
-		return nil, errors.New("server: a queue and two different tokens are required")
+	if cfg.Queue == nil || cfg.TurnKeys.zero() || cfg.EnrollToken == "" {
+		return nil, errors.New("server: a queue, the turn keys and the enrollment token are required")
 	}
 	for name, up := range cfg.Relay {
 		if len(up.Gateways) == 0 {
@@ -340,8 +341,8 @@ func New(cfg Config) (*Server, error) {
 		_, on := p.PutAwayAfter()
 		return on
 	})
-	s := &Server{cfg: cfg, token: sha256.Sum256([]byte(cfg.Token)), enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(),
-		tokenKey: sha256.Sum256([]byte("agentbus runner turn tokens\x00" + cfg.Token)), sealer: standInSealer(cfg.Token)}
+	s := &Server{cfg: cfg, enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(),
+		tokenKey: cfg.TurnKeys.Turn, sealer: standInSealer(cfg.TurnKeys.StandIn)}
 	if cfg.Record != nil {
 		s.fin = newFinisher(cfg.Queue, cfg.Record)
 	}

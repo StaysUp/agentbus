@@ -137,7 +137,7 @@ type SessionRequest struct {
 	IdempotencyKey string      `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the session the key first created and makes nothing new."`
 	Agent          ids.AgentID `json:"agent,omitempty" doc:"Optional: the session's agent, set as the session is made (event session.agent), so its row shows it from the start. A saved agent's id (GET /api/v0/agents), or shell for a command session, as run_command makes. Without it, the session's first agent's turn sets it. Every agent turn in the session then runs on it, and a turn naming another is refused with 409; a ! line (agent shell) runs in any session and changes nothing. In a session whose agent is shell, a turn must name shell. A removed or unknown agent is refused with 400. For a turn token that leaves workspace out, it also picks the workspace: When that agent's mode is narrower than your workspace's, AgentBus makes a new workspace of the agent's mode, recorded as made by your turn and marked asked, and opens the session there, so the agent never runs with more room than its mode. From a workspace that works in the folder as it is (a copy or sandbox agent), it is a copy of the same folders as they are, which hold your work. From a copy (a sandbox agent), it is made from your copy as it is now, your unapplied changes included; like any workspace made from another's copy, its own changes are kept in the record and never applied. Its copy is put away when a turn of it ends with nothing left to apply. An agent whose mode AgentBus does not know is refused with 409 before anything is made. Otherwise the session opens in your workspace, as without it. ask_agent and review_turn send it."`
 	Reviews        string      `json:"reviews,omitempty" doc:"Optional, for a review session: a turn id, or changes for your own workspace's unapplied set. The session's turns may then read that turn (GET /api/v0/turns/{id}, its diff, changes and record), or your workspace's changes (GET /api/v0/workspaces/{id}/changes), even from a workspace of their own, and nothing else of yours beyond their own reach. A turn you may not read yourself is refused with 403; changes is for a turn token only. review_turn sends it."`
-	Report         string      `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). The main token's sessions report to no session whatever it says."`
+	Report         string      `json:"report,omitempty" doc:"For a session a turn token opens: when the opening turn's session hears back. done (the default): once, when this session's work is done, with its latest turn's reply; a turn that ends while this session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) reports nothing, and a turn that fails or is stopped with nothing in flight reports too. every: each turn's reply as it ends. none: never; read the record (GET /api/v0/turns?session=) or register an on (POST /api/v0/ons). An API key's sessions report to no session whatever it says."`
 }
 
 // ReportNone is SessionRequest.Report's choice to hear nothing: no on is made.
@@ -699,7 +699,7 @@ const applyNotSandbox = "this workspace works in your folder as it is, not in an
 
 // applyWorkspace serves POST /api/v0/workspaces/{id}/apply: put the workspace's
 // unapplied changes into the person's folder, up to the body's turn or the
-// workspace's head turn. Main token, or a Direct turn's token as mayApply
+// workspace's head turn. An API key, or a Direct turn's token as mayApply
 // says; a Copy or Sandbox turn's never.
 func (a *API) applyWorkspace(w http.ResponseWriter, r *http.Request, id string) {
 	if a.cfg.Queue == nil {
@@ -961,7 +961,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// The asker is part of the request: two turn tokens (or a turn token and the
-	// main token) reusing one idempotency_key and title in the same workspace are
+	// API key) reusing one idempotency_key and title in the same workspace are
 	// different asks, so the hash separates them (a shared key would otherwise
 	// hand the second caller the first's session, with the wrong asker).
 	askerSession := ""

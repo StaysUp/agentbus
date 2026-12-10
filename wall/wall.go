@@ -517,7 +517,7 @@ type Spec struct {
 	// by the allow-list.
 	Own []string
 	// Data is AgentBus's data folder: hidden whole, never carved, so what is
-	// made in it later is hidden too (found 2026-11-30: the owner token and
+	// made in it later is hidden too (found 2026-11-30: an API key and
 	// open.html's sign-in code were readable). No Dir, Keep or Read may be
 	// in it.
 	Data string

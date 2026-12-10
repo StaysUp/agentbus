@@ -44,7 +44,7 @@ func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *que
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: maxWait})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: maxWait})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestRunnerSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: settings.NewFiles(dir)})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: settings.NewFiles(dir)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &b}}, settings.Any); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: db})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: db})
 	if err != nil {
 		t.Fatal(err)
 	}

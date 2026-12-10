@@ -42,7 +42,7 @@ func recordOf(t *testing.T, st *store.Store, kind event.Kind) event.Event {
 // already readable, so the put-away goes rather than ending kept as "off".
 func TestPutAwaySettingReadFromTheStart(t *testing.T) {
 	e := newMigEnv(t)
-	if _, err := New(Config{Queue: e.q, Token: mainTok, EnrollToken: enrollTok, Record: e.st, Settings: settings.NewFiles(t.TempDir())}); err != nil {
+	if _, err := New(Config{Queue: e.q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Record: e.st, Settings: settings.NewFiles(t.TempDir())}); err != nil {
 		t.Fatal(err)
 	}
 	first := e.oldTurn("", "", "", false)

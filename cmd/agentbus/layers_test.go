@@ -7,6 +7,7 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -104,10 +105,11 @@ func TestPackageLayers(t *testing.T) {
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids"}, jobSide...)},
 		{controlSide, []string{"wall"}},
-		// testwait, the one way a test waits, and proctest, how a test reads
-		// a process's state, use nothing of the module, so every package's
-		// tests may use them.
-		{[]string{"testwait", "proctest"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+		// testwait, the one way a test waits, proctest, how a test reads a
+		// process's state, and racetest, the race setting of a test's
+		// children, use nothing of the module, so every package's tests may
+		// use them.
+		{[]string{"testwait", "proctest", "racetest"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact"}, jobSide...)},
 		// redact, the one redactor of secrets in text, uses nothing of the
@@ -208,6 +210,39 @@ var controlAllowed = []string{
 // function that reads or writes files or starts a program, but those its
 // own data folder needs (controlAllowed). An import rule cannot see an
 // os.Stat on a folder; this reads every call.
+// Only tests use racetest: no product package imports it, directly or
+// through another, and no product file names GORACE, so the race setting a
+// test gives its children never reaches a real agent's environment.
+// walltest, which only tests import, starts a test binary with it.
+func TestOnlyTestsUseRacetest(t *testing.T) {
+	const racetest = module + "/racetest"
+	for _, pkg := range packagesUnder(t, ".") {
+		if pkg == racetest || pkg == module+"/wall/walltest" {
+			continue
+		}
+		if slices.Contains(deps(t, pkg), racetest) {
+			t.Errorf("%s uses racetest, which is for tests only", pkg)
+		}
+		dir := filepath.Join(root(t), filepath.FromSlash(strings.TrimPrefix(strings.TrimPrefix(pkg, module), "/")))
+		bp, err := gobuild.ImportDir(dir, 0)
+		if err != nil {
+			t.Fatalf("%s: %v", pkg, err)
+		}
+		for _, name := range slices.Concat(bp.GoFiles, bp.CgoFiles, bp.IgnoredGoFiles) {
+			if strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			b, err := os.ReadFile(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), "GORACE") {
+				t.Errorf("%s/%s names GORACE: only tests set it, through racetest", pkg, name)
+			}
+		}
+	}
+}
+
 func TestControlTouchesNoFolder(t *testing.T) {
 	seen := map[string]bool{}
 	allowed := map[string]bool{}

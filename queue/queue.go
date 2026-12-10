@@ -666,6 +666,11 @@ type Links struct {
 	// Retry: AgentBus made this turn job to continue its session after a
 	// turn whose vendor could not be reached (retry.go).
 	Retry *Retry `json:"retry,omitempty"`
+	// KeyID and KeyName: the API key the person asked for this turn with,
+	// from control's table (api, run.KeyGrant). Control binds them to the
+	// turn's events (jobs/record.go), so its from names the key.
+	KeyID   string `json:"key_id,omitempty"`
+	KeyName string `json:"key_name,omitempty"`
 	// Message: the id of the message this turn job carries, made by control
 	// when the job is made (createAt), never by a caller: every turn job has
 	// one. A retry repeats the message of the turn it continues and keeps its
@@ -1069,6 +1074,9 @@ type By struct {
 	Session string      `json:"session,omitempty"`
 	Turn    string      `json:"turn,omitempty"`
 	Agent   ids.AgentID `json:"agent,omitempty"` // agent: the saved agent its token names
+	// person: the API key the person asked with, from control's table.
+	KeyID   string `json:"key_id,omitempty"`
+	KeyName string `json:"key_name,omitempty"`
 }
 
 // ChangesReader reads what a turn job changed, from where it is kept.
@@ -1196,7 +1204,7 @@ func Open(path string, now func() time.Time, owner ids.OwnerID) (*Queue, error) 
 			return nil, fmt.Errorf("queue: migrate sessions to copies: %w", err)
 		}
 	}
-	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema); err != nil {
+	if _, err := db.Exec(schema + loginsSchema + notesSchema + checkpointAsksSchema + updateAsksSchema + keysSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("queue: create tables: %w", err)
 	}

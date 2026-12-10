@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/racetest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -32,9 +33,15 @@ import (
 // ABTEST_FAKE_AUTH_EXIT or ABTEST_FAKE_LOGIN_EXIT, 1 when unset; asked
 // `usage --json` (agy) it answers with ABTEST_FAKE_USAGE_*.
 func TestMain(m *testing.M) {
+	// fakeLaunch records the environment it was given, before Setenv can
+	// change it: TestLaunchGolden checks each fake got the race setting
+	// from the launcher, and a launcher that dropped it must show.
 	if d := os.Getenv(launchDirEnv); d != "" {
 		fakeLaunch(d)
 	}
+	// Every other child this binary starts, and every child they start,
+	// skips the race exit pause (racetest).
+	racetest.Setenv()
 	// With ABTEST_FAKE_AGY_MODELS set, asked models it is agy's listing
 	// (models_integration_test.go).
 	if a := os.Args[1:]; os.Getenv("ABTEST_FAKE_AGY_MODELS") != "" && len(a) > 0 && a[len(a)-1] == "models" {
@@ -218,6 +225,13 @@ func fakeAgent() {
 		fmt.Print(os.Getenv("ABTEST_FAKE_USAGE_STDOUT"))
 		fmt.Fprint(os.Stderr, os.Getenv("ABTEST_FAKE_USAGE_STDERR"))
 		os.Exit(code)
+	}
+	// Started as opencode: its message last, as opencode reads it
+	// (fakeOpencodeMessage), so every check below of the last argument reads
+	// the prompt as the model would get it.
+	if a := os.Args[1:]; len(a) > 0 && a[0] == "run" && os.Getenv("OPENCODE_CONFIG_CONTENT") != "" {
+		flags, msg := fakeOpencodeMessage(a)
+		os.Args = append(append([]string{os.Args[0]}, flags...), msg)
 	}
 	// First, so a test that sees the report knows SIGTERM is already ignored.
 	if os.Getenv("ABTEST_FAKE_IGNORE_TERM") == "1" {
@@ -702,6 +716,35 @@ func fakeAgent() {
 	os.Exit(code)
 }
 
+// fakeOpencodeMessage is opencode run's arguments a without its message, and
+// the message as opencode 2.1.1 reads it, seen 2026-12-09 with a real
+// opencode 2.1.1 against a local stub server (harness/opencode.go,
+// StdinPrompt):
+//
+//   - with no message argument, stdin, in full, byte for byte;
+//   - with the message after "--", each word quoted when it holds a space or
+//     a quote, and all of them twice: "hello" reached the model as
+//     "hello hello", "count to three" as
+//     "\"count to three\" \"count to three\"".
+func fakeOpencodeMessage(a []string) (flags []string, msg string) {
+	for i, s := range a {
+		if s != "--" {
+			continue
+		}
+		words := make([]string, 0, len(a)-i-1)
+		for _, w := range a[i+1:] {
+			if strings.ContainsAny(w, " \t\n\"") {
+				w = `"` + strings.ReplaceAll(w, `"`, `\"`) + `"`
+			}
+			words = append(words, w)
+		}
+		once := strings.Join(words, " ")
+		return a[:i], once + " " + once
+	}
+	in, _ := io.ReadAll(os.Stdin)
+	return a, string(in)
+}
+
 // fakePrompted is b with @PROMPT@ made the turn's prompt, the last
 // argument, as a JSON string's inside.
 func fakePrompted(b string) string {
@@ -814,7 +857,10 @@ type fakeReport struct {
 	Args []string `json:"args"`
 	Env  []string `json:"env"`
 	Cwd  string   `json:"cwd"`
-	Seen []string `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
+	// Stdin is what the agent read on its stdin (fakeLaunch): the prompt,
+	// for a harness that reads it there (harness.StdinPrompter).
+	Stdin string   `json:"stdin,omitempty"`
+	Seen  []string `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
 	// ToolsBase and ToolsToken are the service's address and the turn's
 	// token as its harness was handed them for its tool server (fakeAPI).
 	ToolsBase  string `json:"tools_base,omitempty"`

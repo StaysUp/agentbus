@@ -43,7 +43,8 @@ func TestNoteTakenOnceAndGivenBack(t *testing.T) {
 // back and not one the runner gave itself.
 func TestMessageNoteSenderAndFinish(t *testing.T) {
 	at := &attempt{}
-	person := queue.Note{ID: 4, Text: "also the docs", Message: "m_0000000000000004", From: &queue.By{Kind: queue.SenderPerson}}
+	person := queue.Note{ID: 4, Text: "also the docs", Message: "m_0000000000000004",
+		From: &queue.By{Kind: queue.SenderPerson, KeyID: "key_0123456789abcdef", KeyName: "deploy script"}}
 	agent := queue.Note{ID: 5, Text: "stop after tests", Message: "m_0000000000000005",
 		From: &queue.By{Kind: queue.SenderAgent, Session: "s_c", Turn: "t_c", Agent: "a_coord"}}
 	result := queue.Note{ID: 6, Text: "[AgentBus] This message is from AgentBus", Message: "m_0000000000000006", From: &queue.By{Kind: queue.SenderAgentBus}}
@@ -69,6 +70,10 @@ func TestMessageNoteSenderAndFinish(t *testing.T) {
 	}
 	if got[1].From.Agent != "a_coord" || got[1].From.Kind != event.ByAgent {
 		t.Errorf("agent's piece from %+v", got[1].From)
+	}
+	// The person's message names the key it was sent with.
+	if got[0].From.KeyID != "key_0123456789abcdef" || got[0].From.KeyName != "deploy script" {
+		t.Errorf("the person's piece from %+v, want its key", got[0].From)
 	}
 	at.returnNotes(got[1:2])
 	back := at.takeNotes(nil)

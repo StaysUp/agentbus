@@ -28,7 +28,7 @@ func TestBlobPacks(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := blobs.Open(t.TempDir())
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Blobs: st})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Blobs: st})
 	if err != nil {
 		t.Fatal(err)
 	}

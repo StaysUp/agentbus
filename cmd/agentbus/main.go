@@ -267,6 +267,12 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 	}
 	defer removeAddress(home, recorded)
+	// agentbus open's socket (opensock.go): stopped with the service.
+	if c.mode != modeRunner {
+		if say := svc.listenOpen(home, kernelPeerUID); say != "" {
+			own.Printf("%s", say)
+		}
+	}
 	switch {
 	case c.mode == modeRunner:
 		// One line: a runner has nothing for the person to do at start. A
@@ -275,10 +281,17 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	case svc.loopback:
 		own.Printf("listening on http://%s, data folder %s", svc.addr, home)
 	default:
-		own.Printf("listening on http://%s, data folder %s; reachable from the network; the token guards the API; no HTTPS", svc.shown, home)
+		own.Printf("listening on http://%s, data folder %s; reachable from the network; API keys guard the API; no HTTPS", svc.shown, home)
 	}
 	if c.mode == modeUp {
 		fmt.Fprintf(stdout, "\n%s\n", svc.dataFolderLine(home, fresh))
+	}
+	// The first API key, shown once, on a terminal only: never in the
+	// service log, nor in a pipe or a file that may be one (docker logs, a
+	// service manager, up > up.log; found in review, 2026-12-09).
+	if svc.newKey != "" {
+		fmt.Fprint(stdout, firstKeyOutput(svc.newKey, filepath.Join(home, tokenFile), terminal(stdout)))
+		svc.newKey = ""
 	}
 	switch {
 	case c.mode == modeRunner:
@@ -341,6 +354,7 @@ type config struct {
 	// its own (harness.Providers). Tests point them at fakes.
 	providers map[string]*url.URL
 	logf      func(string, ...any)
+
 	// self is this program's path, which up starts its built-in runner as.
 	self string
 
@@ -481,6 +495,12 @@ type service struct {
 	log      *logfile.Log      // logs/service.log
 	done     chan error
 	once     sync.Once
+	// newKey is the first API key when this start made it, for run to show
+	// once.
+	newKey string
+	// openSock is agentbus open's socket in the data folder (opensock.go),
+	// or nil: a runner has none, nor a system with no peer check.
+	openSock *openSocket
 
 	// holdDecider is the Ask-hold Decider set on the guarded gateways before
 	// serving; startRunner fills in the runner that backs it once it is up
@@ -526,15 +546,20 @@ func start(c config) (*service, error) {
 	if err := os.Chmod(c.home, 0o700); err != nil {
 		return nil, fmt.Errorf("data folder %s could not be made private: %w", c.home, err)
 	}
-	token, err := loadToken(filepath.Join(c.home, "token"), "")
-	if err != nil {
-		return nil, err
-	}
-	// The main token has no prefix to know it by: only its value finds it
-	// in text, so the store hides it wherever it appears. The turns token
-	// (turns_token, abq_) retired in 0.6.15: no token of it works, and its
-	// file, where an older build made one, is left as it is.
-	redact.Known.Pin(token)
+	// Control's turn keys (firstkey.go). The person's API keys are kept, by
+	// hash, in the queue: the first is made below, once the queue opens. A
+	// runner keeps neither: its client API takes no key, so it answers no one
+	// (agents and the cockpit call control's). A key made before 0.6.15 has
+	// no prefix to know it by: a start that reads it pins it, so the store
+	// hides it wherever it appears. The turns token (turns_token, abq_)
+	// retired in 0.6.15: no token of it works, and its file, where an older
+	// build made one, is left as it is.
+	// They are read or made once the store below holds the data folder, so
+	// two starts on one folder never both write the file.
+	var turnKeys jobs.TurnKeys
+	// newKey is the first API key's value when this start made it: up shows
+	// it once (run), and keeps it nowhere else in memory after.
+	var newKey string
 	// The settings: the policy, the instructions every turn gets and the
 	// saved agents. up and server keep them in settings.db in the data
 	// folder, reached only through the API. The first start of this build
@@ -601,6 +626,13 @@ func start(c config) (*service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.mode != modeRunner {
+		// The turn keys are random and derive from no key (firstkey.go).
+		if turnKeys, err = loadTurnKeys(c.home); err != nil {
+			st.Close()
+			return nil, err
+		}
+	}
 	// The job queue, in its own file beside the record: the record knows
 	// nothing about jobs. Opened after the store, which refuses a second
 	// service on this folder.
@@ -663,6 +695,23 @@ func start(c config) (*service, error) {
 			now = func() time.Time { return time.Now().Add(skew) }
 		}
 		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), now, ids.OwnerID(st.Owner())); err != nil {
+			st.Close()
+			return nil, err
+		}
+		// The person's first API key: made at setup, or on an upgrade the
+		// token the data folder kept, so nothing breaks.
+		var say string
+		newKey, say, err = firstKey(c.home, q, st, time.Now())
+		if err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		if say != "" {
+			c.logf("%s", say)
+		}
+		if err := pinKeyHashes(q); err != nil {
+			closeQ()
 			st.Close()
 			return nil, err
 		}
@@ -827,7 +876,7 @@ func start(c config) (*service, error) {
 			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name}, chatcompletions.Adapter{})
 			creds[p.Name] = credentials.ProviderKey{Kept: subs, Key: p.Key, Label: p.KeyLabel}
 		}
-		js, err := jobs.New(jobs.Config{Queue: q, Token: token, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
+		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Settings: cfgStore,
 			Blobs: bs, Sweeper: blobSweep, Record: st, Relay: relay, Credentials: creds})
 		if err != nil {
@@ -1019,7 +1068,11 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 	}
-	acfg := api.Config{Store: st, Token: token, Port: port, AnyHost: !loopback,
+	var keys api.KeyStore
+	if q != nil {
+		keys = q
+	}
+	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
 		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
 		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
 		Tools: toolReg, Logf: svcLog.Printf}
@@ -1203,7 +1256,8 @@ func start(c config) (*service, error) {
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
 	s := &service{addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
-		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, guardedGws: guardedGws, done: make(chan error, 1)}
+		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, guardedGws: guardedGws, done: make(chan error, 1),
+		newKey: newKey}
 	sdbHanded = true
 	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
 	if c.hasQueue() {
@@ -2331,6 +2385,7 @@ func (s *service) stop() { s.once.Do(s.shutdown) }
 
 func (s *service) shutdown() {
 	s.log.Printf("service.stopping")
+	s.openSock.close()
 	// up stops watching its built-in runner, which keeps running: its turns
 	// go on and reach control when up is back (builtin.go). One in this
 	// process (a test) stops first, while the API still serves it.

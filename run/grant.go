@@ -36,9 +36,13 @@ const (
 	ActAdmin
 	// ActCopy discards, updates or closes a workspace's copy outside a turn.
 	ActCopy
+	// ActKeys makes, lists and revokes the person's API keys (api/keys.go).
+	// Every key holds it, and a Direct turn, which acts as the person; a
+	// Copy or Sandbox turn never does.
+	ActKeys
 
 	// AllActions is every class: the owner's.
-	AllActions = ActRead | ActRun | ActApply | ActSessionCreate | ActWorkspaceCreate | ActAdmin | ActCopy
+	AllActions = ActRead | ActRun | ActApply | ActSessionCreate | ActWorkspaceCreate | ActAdmin | ActCopy | ActKeys
 )
 
 // Has says a holds every class in b. The empty class is held by no one, so a
@@ -48,7 +52,7 @@ func (a Action) Has(b Action) bool { return b != 0 && a&b == b }
 // String names the classes in a, in the vocabulary's order.
 func (a Action) String() string {
 	var out []string
-	for i, n := range []string{"read", "run", "apply", "session.create", "workspace.create", "admin", "copy"} {
+	for i, n := range []string{"read", "run", "apply", "session.create", "workspace.create", "admin", "copy", "keys"} {
 		if a&(1<<i) != 0 {
 			out = append(out, n)
 		}
@@ -117,14 +121,14 @@ var EveryWorkspace Reach = everyWorkspace{}
 // takes to one (api/api.go, authorized), and every route asks it one question
 // at one door (May): may this action happen in this place.
 //
-// The owner token holds every action in every workspace, with no limits. An
+// An API key holds every action in every workspace, with no limits. An
 // agent turn's token holds the owner's actions but admin, in the reach its
 // mode leaves, and names the turn the owner acts through: its session and
 // turn, Root (the session the person's turn ran in) and Depth (how many agents
 // asked in a row before it). One function reads all of it from the turn's job
 // (jobs.TurnGrant).
 type Grant struct {
-	// Owner is the owner whose authority this is: the owner token's, or the
+	// Owner is the owner whose authority this is: an API key's, or the
 	// owner a turn's job records. The record names it beside the actor on
 	// every event.
 	Owner ids.OwnerID
@@ -134,13 +138,18 @@ type Grant struct {
 	// nothing.
 	Reach Reach
 
+	// The API key the owner acts with (queue.Key): its id and name, from
+	// control's table, never from the request. Both empty for a turn's job
+	// key.
+	KeyID, KeyName string
+
 	// The agent the owner acts through: the turn whose token this is. All
 	// empty when the owner acts with their own token.
 	Session, Turn string
 	Root          string
 	Depth         int
 	// Mode is the turn's mode, from its job: settings.ModeDirect, ModeCopy or
-	// ModeSandbox. Empty for the owner's own token. A turn grant with any
+	// ModeSandbox. Empty for an API key. A turn grant with any
 	// value but ModeDirect is held as a walled one: it reaches only its own
 	// copy and the copies its session made, and never applies.
 	Mode string
@@ -177,12 +186,13 @@ func (g Grant) May(act Action, w Where) (bool, error) {
 }
 
 // TurnActions are what an agent turn's own token may do: the owner's, but
-// admin. Admin stays the owner's so an agent can never lift the limits the
-// owner set (O2.3, limit 3). Where it may use them is its reach, and whether
-// it may apply is its mode (api/authority.go, mayApply).
-const TurnActions = AllActions &^ ActAdmin
+// admin and keys. Admin stays the owner's so an agent can never lift the
+// limits the owner set (O2.3, limit 3). Where it may use them is its reach,
+// and whether it may apply is its mode (api/authority.go, mayApply). A
+// Direct turn also holds keys (ForTurn): it acts as the person.
+const TurnActions = AllActions &^ ActAdmin &^ ActKeys
 
-// OwnerGrant is the owner token's grant: everything, everywhere, for owner.
+// OwnerGrant is an API key's grant: everything, everywhere, for owner.
 func OwnerGrant(owner ids.OwnerID) Grant {
 	return Grant{Owner: owner, Actions: AllActions, Reach: EveryWorkspace}
 }
@@ -193,5 +203,19 @@ func OwnerGrant(owner ids.OwnerID) Grant {
 // works it out at its door, once per request. Until then it reaches nowhere.
 func ForTurn(g Grant) Grant {
 	g.Actions, g.Reach = TurnActions, nil
+	if g.Direct() {
+		// His call, 2026-12-09: a Direct agent, acting for the person, may
+		// make and revoke keys, as any key may.
+		g.Actions |= ActKeys
+	}
+	return g
+}
+
+// KeyGrant is an API key's grant: the owner's authority, everything,
+// everywhere, acted with through the key named name (id). Every key is this
+// kind; none is special.
+func KeyGrant(owner ids.OwnerID, id, name string) Grant {
+	g := OwnerGrant(owner)
+	g.KeyID, g.KeyName = id, name
 	return g
 }

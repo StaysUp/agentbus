@@ -24,6 +24,7 @@ import (
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/connector"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/racetest"
 	"github.com/staysup/agentbus/testwait"
 
 	"github.com/staysup/agentbus/folders"
@@ -51,6 +52,8 @@ import (
 // While the file $RUNNER_FAKE_LOG.hold exists, every turn holds first, as
 // hold does: for a turn whose prompt the test does not write, a review's.
 func TestMain(m *testing.M) {
+	// Every fake agent skips the race exit pause (racetest).
+	racetest.Setenv()
 	if os.Getenv("RUNNER_FAKE_AGENT") == "1" {
 		fakeAgent()
 	}
@@ -197,7 +200,7 @@ func newWorld(t *testing.T, capacity int, record ...bool) *world {
 	//
 	// Control reads the same settings as the runner, as in agentbus up: a
 	// turn runs under the rules control pins on its attempt.
-	cfg := jobs.Config{Queue: q, Token: mainTok, EnrollToken: enrollTok,
+	cfg := jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(mainTok), EnrollToken: enrollTok,
 		Lease: jobs.Lease, Heartbeat: 50 * time.Millisecond, MaxWait: 200 * time.Millisecond, Blobs: bs,
 		Settings: set}
 	if withRecord {
@@ -786,7 +789,7 @@ func TestEnrollRefusesOlderControl(t *testing.T) {
 		t.Fatal(err)
 	}
 	enroll := func(controlVersion, runnerVersion, name, wt string) error {
-		s, err := jobs.New(jobs.Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Version: controlVersion})
+		s, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(mainTok), EnrollToken: enrollTok, Version: controlVersion})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -844,7 +847,7 @@ func TestSavedIdentityRefusesOlderControl(t *testing.T) {
 	}
 	// Control before 0.6 (sends no version): the heartbeat succeeds, then the
 	// runner refuses.
-	s, err := jobs.New(jobs.Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Version: ""})
+	s, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(mainTok), EnrollToken: enrollTok, Version: ""})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1216,7 +1219,7 @@ func TestSavedIdentityReplacesTheOldReport(t *testing.T) {
 	if err := SaveIdentity(stateFile, rn, tok, int64(50), int64(2000)); err != nil {
 		t.Fatal(err)
 	}
-	s, err := jobs.New(jobs.Config{Queue: q, Token: mainTok, EnrollToken: enrollTok})
+	s, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(mainTok), EnrollToken: enrollTok})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,7 @@ package api
 // event are saved in one transaction of the settings database, and the event
 // is stored in the record from there (RecordSettings).
 //
-// Only the main token writes settings (run.ActAdmin): an agent never changes
+// Only an API key writes settings (run.ActAdmin): an agent never changes
 // its own brakes (O2.3, limit 3). An agent's turn token may read them
 // (route.at atNothing).
 

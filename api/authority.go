@@ -104,7 +104,9 @@ func callerOf(r *http.Request) *caller {
 // the owner when c is the owner's own hand.
 func (c *caller) actor() *queue.By {
 	if c.Turn == "" {
-		return &queue.By{Kind: event.ByPerson}
+		// The person, through the API key named from control's table
+		// (never from the request).
+		return &queue.By{Kind: event.ByPerson, KeyID: c.KeyID, KeyName: c.KeyName}
 	}
 	return &queue.By{Kind: event.ByAgent, Session: c.Session, Turn: c.Turn, Agent: c.Agent}
 }
@@ -442,6 +444,7 @@ func refused(msg string) error { return &refusal{msg} }
 func (a *API) callerFor(g run.Grant) (*caller, error) {
 	c := &caller{Grant: g, rules: settings.DefaultPolicy(), limits: noLimits{}}
 	switch {
+
 	case g.Reach == nil:
 		p, err := a.rulesOf(g)
 		if err != nil {

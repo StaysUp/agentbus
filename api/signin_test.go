@@ -27,7 +27,7 @@ func signInEnv(t *testing.T) (*httptest.Server, *API, *atomic.Int64) {
 	clock.Store(time.Date(2026, 11, 13, 9, 0, 0, 0, time.UTC).UnixNano())
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, Now: func() time.Time { return time.Unix(0, clock.Load()) }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +61,7 @@ func TestSignInCodeWorksOnce(t *testing.T) {
 	code := a.NewSignInCode()
 	resp, body := trade(t, srv, code, srv.URL, map[string]string{"Sec-Fetch-Site": "same-origin"})
 	var got SignedIn
-	if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &got) != nil || got.Token != token {
+	if resp.StatusCode != 200 || json.Unmarshal([]byte(body), &got) != nil || !strings.HasPrefix(got.Token, "abp_") {
 		t.Fatalf("first use: %d %s", resp.StatusCode, body)
 	}
 	if resp.Header.Get("Cache-Control") != "no-store" || resp.Header.Get("Access-Control-Allow-Origin") != "" {
@@ -197,7 +197,7 @@ func TestSignInCodesTakeTheMainTokenOnly(t *testing.T) {
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
 	const turnTok = "abr_turn_for_the_signin_test"
-	a, err := New(Config{Store: st, Token: token, Port: port,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port,
 		RunnerTokens: fakeTurns(st, map[string]run.Grant{turnTok: {Session: "s1", Turn: "t1", Root: "s1"}})})
 	if err != nil {
 		t.Fatal(err)
