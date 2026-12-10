@@ -448,9 +448,8 @@ func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, cursor Prev
 	return job, cursor, err
 }
 
-// appliableCursor is the session's appliable state: the latest turn with a
-// changeset -- the one a preview or apply goes up to -- and how many apply
-// jobs the session has. It is what a stored preview stays valid against: a new
+// appliableCursor is the apply part of a workspace's preview revision: the
+// latest turn with a changeset and the number of workspace actions. A new
 // appliable turn moves the latest, and any apply moves the count. applies
 // counts every apply job, pending or ended, a refusal included, because any
 // apply may have changed the folder and its outcome is recorded in the store,
@@ -491,12 +490,12 @@ func workspaceActionCount(db querier, team string, ws ids.WorkspaceID) (int, err
 // All earlier work counts, including a delayed retry that may become due
 // before the discard runs. A finished job can have edited the copy even if
 // it kept no changeset, so its end sequence counts even with the same head.
-func discardWorkState(tx *sql.Tx, team string, ws ids.WorkspaceID) (int64, bool, error) {
+func discardWorkState(db querier, team string, ws ids.WorkspaceID) (int64, bool, error) {
 	var end int64
 	var pending int
 	// A queued put-away sees the discard ahead of execution and keeps the
 	// copy. One a runner already took must settle before a reset can queue.
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(end_seq) FILTER (WHERE kind IN ('turn','exec')), 0),
+	if err := db.QueryRow(`SELECT COALESCE(MAX(end_seq) FILTER (WHERE kind IN ('turn','exec')), 0),
 		COUNT(*) FILTER (WHERE ended IS NULL AND (kind IN ('turn','exec') OR state IN ('taken','running')))
 		FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind IN ('turn','exec','put_away')`, team, string(ws)).Scan(&end, &pending); err != nil {
 		return 0, false, fmt.Errorf("queue: read workspace work: %w", err)
@@ -692,14 +691,29 @@ func (q *Queue) jobsInFlight(team string, ws ids.WorkspaceID, kinds string) (boo
 	return n > 0, nil
 }
 
-// AppliableCursor is the session's appliable cursor (the latest appliable turn
-// and the count of the session's apply jobs), read without planning or running
-// a preview: the API reuses a stored preview only while this still equals the
-// cursor it recorded.
+// AppliableCursor reads the latest appliable turn and action count without
+// planning or running a preview.
 func (q *Queue) AppliableCursor(team string, ws ids.WorkspaceID) (turn string, applies int, ok bool, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
 	return q.appliableCursor(team, ws)
+}
+
+// CurrentPreviewCursor reads the revision of the workspace a preview would
+// represent, without running a preview. A turn that is taking in the folder
+// leaves no current preview until its update is recorded.
+func (q *Queue) CurrentPreviewCursor(team string, ws ids.WorkspaceID) (cursor PreviewCursor, ok bool, err error) {
+	q.applyMu.Lock()
+	defer q.applyMu.Unlock()
+	if updating, err := q.turnUpdating(team, ws); err != nil || updating {
+		return cursor, false, err
+	}
+	cursor.Turn, cursor.Applies, ok, err = q.appliableCursor(team, ws)
+	if err != nil || !ok {
+		return cursor, false, err
+	}
+	cursor.WorkEnd, _, err = discardWorkState(q.db, team, ws)
+	return cursor, err == nil, err
 }
 
 // DropPreview removes a preview job of team that has ended, with its

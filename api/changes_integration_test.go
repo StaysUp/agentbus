@@ -602,6 +602,88 @@ func TestSessionChangesNotReusedWhileATurnUpdates(t *testing.T) {
 	}
 }
 
+// Even when the apply cursor is unchanged, a preview must be retaken if it
+// predates the latest finished work or does not carry a work revision.
+func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
+	e, q, r, session, turn, _ := changesQueue(t)
+	path := "/api/v0/workspaces/" + session + "/changes"
+	result, err := json.Marshal(queue.Result{Preview: &queue.PreviewResult{
+		Files: []queue.PreviewFile{{Path: "a.txt", Change: "modified"}}, Count: 1,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Drive an ordinary GET and finish its preview job. If it wrongly reuses
+	// the cache, fail on its answer instead of waiting for a job indefinitely.
+	readNew := func() WorkspaceChangesPage {
+		t.Helper()
+		type response struct {
+			code int
+			body string
+		}
+		got := make(chan response, 1)
+		go func() {
+			code, body := getRaw(e, token, path)
+			got <- response{code, body}
+		}()
+		testwait.Until(t, "a new preview job queued", func() bool {
+			select {
+			case old := <-got:
+				t.Fatalf("GET returned without a new preview job: %d %s", old.code, old.body)
+			default:
+			}
+			jobs, err := q.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindPreview, Open: true}, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return len(jobs) != 0
+		})
+		endJob(t, q, r, true, queue.Finish{Status: queue.Finished, Result: result})
+		out := testwait.Recv(t, "the new preview response", got)
+		var p WorkspaceChangesPage
+		if out.code != 200 || json.Unmarshal([]byte(out.body), &p) != nil || p.Event == "" || p.Stale || p.Turn != turn || p.Count != 1 {
+			t.Fatalf("new preview of the same change: %d %s", out.code, out.body)
+		}
+		return p
+	}
+	checkStale := func(id string) {
+		t.Helper()
+		code, out := as(t, e, token, "GET", path+"?event="+id, "")
+		var p WorkspaceChangesPage
+		if code != 200 || json.Unmarshal([]byte(out), &p) != nil || p.Event != id || !p.Stale || len(p.Files) != 1 {
+			t.Fatalf("pinned preview should keep its files and be stale: %d %s", code, out)
+		}
+	}
+
+	first := readNew()
+	if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{
+		Harness: "claude", Session: ids.SessionID(session), Isolate: true, Prompt: "again",
+	}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	endJob(t, q, r, false, queue.Finish{Status: queue.Failed})
+	checkStale(first.Event)
+	second := readNew()
+	if second.Event == first.Event {
+		t.Fatal("GET reused the preview from before the failed turn")
+	}
+
+	// Simulate a stored preview from before the work revision was recorded.
+	old, found, err := e.store.PreviewByID(session, second.Event)
+	if err != nil || !found || old.Previewed == nil || old.Previewed.WorkEnd == nil {
+		t.Fatalf("stored preview with a work revision: found=%v err=%v event=%+v", found, err, old)
+	}
+	old.ID, old.Time, old.Previewed.WorkEnd = newEventID(), time.Now().UTC(), nil
+	if _, _, err := e.store.Append(old); err != nil {
+		t.Fatal(err)
+	}
+	checkStale(old.ID)
+	if fresh := readNew(); fresh.Event == old.ID {
+		t.Fatal("GET reused the preview without a work revision")
+	}
+}
+
 // A pinned page reports the same stale status as the first: once the session
 // moves off a preview (here an apply), paging it by its event id still says
 // stale, not only the first page. (Round-7 P1.2: the pinned path dropped it.)
