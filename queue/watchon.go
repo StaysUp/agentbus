@@ -783,14 +783,15 @@ func waits(db reader, team, session string) (bool, error) {
 //   - an on over a session that holds a result;
 //   - an on over a session that has a turn of it to read: one not ended, or
 //     one ended with no on_fires row of the on (unread; an on from before
-//     0.6.11, report NULL, counts only a turn not ended).
+//     0.6.11, report NULL, counts only a turn not ended). A message offered
+//     as a note that ended without running is no turn to read, as in unread.
 //
 // Every lookup goes through an index: ons_into by the session delivered
 // into (named: with no statistics SQLite picks ons_live, which reads every
 // live on of the event, for each session of tree; CROSS JOIN keeps tree
 // outside, which SQLite would otherwise scan once per on), jobs_session_latest by a session's turns, on_fires and jobs_turn by
 // key (TestWaitsUsesItsIndexes).
-const waitsSQL = `WITH RECURSIVE tree(s) AS (
+var waitsSQL = `WITH RECURSIVE tree(s) AS (
 		SELECT ?2
 		UNION
 		SELECT json_extract(o.filter, '$.session') FROM tree CROSS JOIN ons o INDEXED BY ons_into ON o.team = ?1 AND o.session = tree.s AND o.event = ?3
@@ -805,4 +806,5 @@ const waitsSQL = `WITH RECURSIVE tree(s) AS (
 			AND (COALESCE(o.held, '') != ''
 				OR EXISTS (SELECT 1 FROM jobs j WHERE j.team = ?1 AND j.kind = ?5 AND j.session = json_extract(o.filter, '$.session')
 					AND (j.ended IS NULL OR (o.report IS NOT NULL AND COALESCE(j.turn, '') != ''
+						AND NOT ` + hidden("j") + `
 						AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = o.id AND f.key = j.turn))))))`
