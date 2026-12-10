@@ -42,8 +42,8 @@ func TestXProcTurnSurvivesControlBeingAwayPastTheLease(t *testing.T) {
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn); state != "finished" {
-		t.Fatalf("the turn ended %s (%s) after control was away %s, want finished", state, why, away)
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
+		t.Fatalf("the turn ended %s (%s) after control was away %s, want completed", state, why, away)
 	}
 	if _, err := os.Stat(mark); err == nil {
 		t.Fatal("the runner stopped the agent of a turn control still held")

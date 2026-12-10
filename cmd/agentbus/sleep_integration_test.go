@@ -40,8 +40,8 @@ func TestTurnSurvivesControlBeingAway(t *testing.T) {
 			if err := os.WriteFile(f.release, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			if state, why := waitEndedState(t, x, st.Turn); state != "finished" {
-				t.Fatalf("the turn ended %s (%s) after control was away %s, want finished", state, why, tc.away)
+			if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
+				t.Fatalf("the turn ended %s (%s) after control was away %s, want completed", state, why, tc.away)
 			}
 		})
 	}
