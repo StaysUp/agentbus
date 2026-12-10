@@ -149,6 +149,9 @@ type Info struct {
 	// it. False: its turns cannot reach AgentBus, since an agent reaches it
 	// through tools only (0.6.12); their replies still reach whoever asked.
 	ToolServer bool
+	// Images says turns on this harness can receive image attachments
+	// (Turn.Attachments). False: turns with attachments are refused.
+	Images bool
 	// AlwaysOff is what of the harness's own AgentBus turns off on every
 	// turn, in every mode (Direct, Copy and Sandbox alike), as data: the
 	// harness's Args carries the deny of each one it keeps, and one it
@@ -473,10 +476,26 @@ type Turn struct {
 	// Subscription, OpenRouter or API. A harness whose flags differ by
 	// access reads it (agy's provider).
 	Access string
+	// Attachments are materialized image files attached to the turn's message,
+	// in the order sent. Each Path is an absolute path readable inside the
+	// turn's wall, outside the project copy.
+	Attachments []Attachment
 	// Prompt is always last, after "--" or joined to its flag with "=", so
 	// it is never read as a flag.
 	Prompt string
 }
+
+// Attachment is one materialized image file attached to a turn's message.
+type Attachment struct {
+	Path      string // absolute path to the materialized image file
+	MediaType string // verified MIME type: image/png, image/jpeg, image/gif or image/webp
+	Name      string // sanitized display filename, when given
+}
+
+// ImageOnlyPrompt is the text handed to a harness CLI when a turn carries
+// image attachments with an empty prompt text. The turn's turn.started keeps
+// the person's empty text.
+const ImageOnlyPrompt = "See the attached image."
 
 // ToolsHiddenWhy is why a turn with the tool server does not get the tools
 // of Info.ToolsHidden.

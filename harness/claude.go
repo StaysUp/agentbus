@@ -61,6 +61,7 @@ func (claude) Info() Info {
 			{Default: "Library/Caches", Paths: []string{"claude-cli-nodejs"}},
 		},
 		ToolServer: true,
+		Images:     true,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
 		// 2026-11-10). Claude Code 2.1.321 (2026-11-11, read from the tool

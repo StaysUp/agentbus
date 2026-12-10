@@ -84,6 +84,7 @@ func (opencode) Info() Info {
 		// The tool server comes in as a remote MCP server of the run's own
 		// config (TurnEnv), its key read from ToolsKeyEnv.
 		ToolServer: true,
+		Images:     true,
 	}
 }
 

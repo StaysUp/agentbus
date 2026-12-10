@@ -94,6 +94,7 @@ func (codex) Info() Info {
 		// listed models are read; nothing else of the file or the folder.
 		ModelsCache: "models_cache.json", ReadModelsCache: codexModels,
 		ToolServer: true,
+		Images:     true,
 		// OpenAI's API takes a key as "Authorization: Bearer"
 		// (platform.openai.com/docs/api-reference/authentication, read
 		// 2026-11-13).

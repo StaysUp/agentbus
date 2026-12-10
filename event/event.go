@@ -308,7 +308,7 @@ var Kinds = []KindInfo{
 	{WorkspaceClosed, "A sandbox workspace's copy was removed, by POST /api/v0/workspaces/{id}/close or by AgentBus putting it away. The record and turns stay. The next turn rebuilds from the folder. Resets all apply and update baselines of the removed copy. Stored once per close. put_away is present when AgentBus put the copy away by itself: the on and the event that queued it, when it was queued and when it came due.", []string{"workspace"}},
 	{WorkspaceFailed, "A discard, update or close of a sandbox workspace ended without doing its work (POST /api/v0/workspaces/{id}/discard, /update or /close): workspace names it, and failed holds the action (discard, update or close), why it failed (error), and who asked. The action may be sent again. It has the id the action's success event would have had, the event the route's 202 named, so one request has one outcome. A refused apply is not one: workspace.applied records it, with result refused and the files. Stored once per action. Show it as an error.", []string{"workspace", "failed"}},
 	{WorkspaceKept, "AgentBus came to put a sandbox workspace's copy away and kept it: workspace names it, and put_away holds the on and the event that queued the put-away, when it was queued, when it came due, and why it kept the copy (putting copies away was turned off, a put-away for a later event decides instead, other work waiting or running, the workspace used since, work not applied or discarded, no copy, or the record could not be read). Nothing was removed. Stored once per put-away.", []string{"workspace", "put_away"}},
-	{TurnStarted, "A person's message started a turn. Stored once per turn id; text holds their words; agent and folder name the run's agent and folder, empty when no run started the session (a record from before 0.6.10 only). A turn started by POST /api/v0/turns has its turn.started stored by the API, with the prompt as sent, before its agent starts. Since 0.6.10 only a run starts a turn: a model call never writes a turn.started.", nil},
+	{TurnStarted, "A person's message started a turn. Stored once per turn id; text holds their words and attachments holds metadata for any images attached to the message (never raw bytes); agent and folder name the run's agent and folder, empty when no run started the session (a record from before 0.6.10 only). A turn started by POST /api/v0/turns has its turn.started stored by the API, with the prompt as sent, before its agent starts. Since 0.6.10 only a run starts a turn: a model call never writes a turn.started.", nil},
 	{ModelRequested, "The harness sent a request to the model: model and tools_offered.", nil},
 	{ModelResponded, "The model replied: status, text, stop_reason, usage, latency_ms, cost_usd, or error.", nil},
 	{ToolRequested, "The model asked for a tool: tool_id, tool_name, tool_input.", []string{"tool_id"}},
@@ -484,15 +484,16 @@ type Event struct {
 	// when the turn was asked for (queue.Links.Message).
 	Message ids.MessageID `json:"message,omitempty" doc:"The id of the message this turn carries (m_ and 16 hex digits), made by control when the turn was asked for: the person's message, an agent's ask, or a result AgentBus delivered. A retry repeats its message and keeps its id. Repeated on every event of the turn, including probes linked by run. An answer delivered to the asker names it in origin.reply_to. Absent on events of no turn or run, and on events stored before 0.6.14."`
 
-	Model        string   `json:"model,omitempty" doc:"On model.requested: the model asked for. On a run's turn.started and run.started: the model the run was started with, absent for the harness's default; a session's next turn that names no agent and no model keeps it."`
-	Text         string   `json:"text,omitempty" doc:"The person's words on turn.started, the reply on model.responded, a program's text."`
-	ToolsOffered []string `json:"tools_offered,omitempty" doc:"On model.requested: the tools the harness offered."`
-	StopReason   string   `json:"stop_reason,omitempty" doc:"The vendor's own word for how the reply ended."`
-	Outcome      Outcome  `json:"outcome,omitempty" doc:"On turn.completed: how the turn ended, in the framework's words."`
-	Usage        *Usage   `json:"usage,omitempty" doc:"On model.responded: absent when the vendor sent none, never zeros."`
-	LatencyMS    *int64   `json:"latency_ms,omitempty"`
-	Status       int      `json:"status,omitempty" doc:"The HTTP status of the vendor's reply. Absent on a call the agent closed before the vendor replied, as when its turn is stopped."`
-	Error        string   `json:"error,omitempty" doc:"Why it failed or was refused, such as the vendor's own error message. Anything in it shaped like a credential (an API key, a token, a value named as a secret) is replaced by [hidden], as in every field that says why something ended. A credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden] in the vendor and tool text of every event too, the conversation included. A file's content and diff in a turn's changes are the person's own and may keep one (SECURITY.md)."`
+	Model        string       `json:"model,omitempty" doc:"On model.requested: the model asked for. On a run's turn.started and run.started: the model the run was started with, absent for the harness's default; a session's next turn that names no agent and no model keeps it."`
+	Text         string       `json:"text,omitempty" doc:"The person's words on turn.started, the reply on model.responded, a program's text."`
+	Attachments  []Attachment `json:"attachments,omitempty" doc:"On turn.started: metadata for images attached to the turn's message (never raw image bytes). GET /api/v0/attachments/{id} serves each image's bytes."`
+	ToolsOffered []string     `json:"tools_offered,omitempty" doc:"On model.requested: the tools the harness offered."`
+	StopReason   string       `json:"stop_reason,omitempty" doc:"The vendor's own word for how the reply ended."`
+	Outcome      Outcome      `json:"outcome,omitempty" doc:"On turn.completed: how the turn ended, in the framework's words."`
+	Usage        *Usage       `json:"usage,omitempty" doc:"On model.responded: absent when the vendor sent none, never zeros."`
+	LatencyMS    *int64       `json:"latency_ms,omitempty"`
+	Status       int          `json:"status,omitempty" doc:"The HTTP status of the vendor's reply. Absent on a call the agent closed before the vendor replied, as when its turn is stopped."`
+	Error        string       `json:"error,omitempty" doc:"Why it failed or was refused, such as the vendor's own error message. Anything in it shaped like a credential (an API key, a token, a value named as a secret) is replaced by [hidden], as in every field that says why something ended. A credential AgentBus handled (a key or token it sent, got or gave a turn) is replaced by [hidden] in the vendor and tool text of every event too, the conversation included. A file's content and diff in a turn's changes are the person's own and may keep one (SECURITY.md)."`
 	// Probe marks every event of an exchange that is the harness's own check,
 	// not a person's request, such as Claude Code's startup quota check. Such
 	// an exchange starts no turn and has no turn id. A cockpit may hide it.
@@ -766,6 +767,17 @@ type Event struct {
 	Data json.RawMessage `json:"data,omitempty" doc:"On a program's own event: the JSON object it sent."`
 
 	Unexpected *Unexpected `json:"unexpected,omitempty" doc:"On schema.unexpected: the unknown shape."`
+}
+
+// Attachment is one image attached to a turn's message. Its bytes live in
+// control's content-addressed blob store and are served at
+// GET /api/v0/attachments/{id}; only this metadata reaches the event log.
+type Attachment struct {
+	ID        string `json:"id" doc:"The attachment's id (att_ and 16 hex digits), from POST /api/v0/attachments. GET /api/v0/attachments/{id} serves its bytes."`
+	SHA256    string `json:"sha256" doc:"The hex SHA-256 of the image bytes in control's blob store."`
+	MediaType string `json:"media_type" doc:"The verified image MIME type: image/png, image/jpeg, image/gif or image/webp."`
+	Name      string `json:"name,omitempty" doc:"The sanitized filename, when given at upload."`
+	Size      int64  `json:"size" doc:"The image's size in bytes."`
 }
 
 // Command is one shell command the person ran in a session's copy

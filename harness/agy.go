@@ -91,6 +91,7 @@ func (agy) Info() Info {
 		// The tool server comes in as an MCP server of a folder of the
 		// turn's own, added to its workspace (ToolsFiles, Args).
 		ToolServer: true,
+		Images:     true,
 	}
 }
 

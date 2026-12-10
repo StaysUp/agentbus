@@ -46,7 +46,9 @@ var keptFields = map[string][]string{
 		"Updated.MergedCheckpoint", "Updated.By.Session", "Updated.By.Turn", "Updated.Left.Hash", "Updated.Left.Update",
 		"Previewed.Turn", "Previewed.Turns", "Origin.Session", "Origin.Turn", "Wall.Settings",
 		// An API key's id, wherever the record names who acted (0.6.15).
-		"KeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID"},
+		"KeyID", "From.KeyID", "By.KeyID", "By.Session", "By.Turn", "Applied.By.KeyID", "Discarded.By.KeyID", "Failed.By.KeyID", "Updated.By.KeyID", "Added.From.KeyID",
+		// Turn image attachment ids and blob hashes.
+		"Attachments.ID", "Attachments.SHA256"},
 	// Names and paths: of a model, a tool, a harness, a folder, a file, a
 	// setting, a policy entry, a call (method and path, never its query), a
 	// host, and the adapter's unknown shapes (names only, adapter.clean).
@@ -61,7 +63,9 @@ var keptFields = map[string][]string{
 		// key): matched, though they look like ids.
 		"ToolID", "IdempotencyKey",
 		// An API key's name, which the person chose: matched, never its value.
-		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName"},
+		"KeyName", "From.KeyName", "By.KeyName", "By.Agent", "Applied.By.KeyName", "Discarded.By.KeyName", "Failed.By.KeyName", "Updated.By.KeyName", "Added.From.KeyName",
+		// Uploaded attachment display filename: matched for accidental credentials.
+		"Attachments.Name"},
 	// AgentBus's own fixed words.
 	"fixed words": {"Kind", "Outcome", "History.From",
 		"From.Kind", "For.Kind",
@@ -70,7 +74,9 @@ var keptFields = map[string][]string{
 		"Failed.Action", "Failed.By.Kind", "Updated.Result", "Updated.By.Kind", "Previewed.Files.Change",
 		"Origin.Kind", "Origin.TurnKind", "By.Kind", "Added.From.Kind",
 		// Permission bits AgentBus writes as four octal digits.
-		"Previewed.Files.OldMode", "Previewed.Files.NewMode"},
+		"Previewed.Files.OldMode", "Previewed.Files.NewMode",
+		// Verified MIME type of an image attachment (one of AgentBus's fixed image types).
+		"Attachments.MediaType"},
 	// A vendor's own words, copied from its reply or the fixed list of its
 	// headers in its harness's registry entry (harness.Plan): matched like
 	// names.
