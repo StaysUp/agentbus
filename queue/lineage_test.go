@@ -149,7 +149,7 @@ func TestCloseResetsEveryBaselineAfterUpdate(t *testing.T) {
 	closeAndFinish(t, q, rn, ws)
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
 	reopened := runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
-	p, _, _, err := q.Preview(DefaultTeam, ws)
+	p, _, err := q.Preview(DefaultTeam, ws)
 	if err != nil || p.Spec.ApplyFrom != "" || p.Spec.ApplyTo != hexOf('2') {
 		t.Fatalf("preview after close: from %q to %q err %v", p.Spec.ApplyFrom, p.Spec.ApplyTo, err)
 	}
@@ -208,7 +208,7 @@ func TestCloseExcludesOtherWorkspaceOperations(t *testing.T) {
 	}
 	for name, request := range map[string]func() error{
 		"apply":   func() error { _, _, err := q.Apply(DefaultTeam, j.Turn); return err },
-		"preview": func() error { _, _, _, err := q.Preview(DefaultTeam, ws); return err },
+		"preview": func() error { _, _, err := q.Preview(DefaultTeam, ws); return err },
 		"discard": func() error { _, _, err := q.Discard(DefaultTeam, ws, conA, nil); return err },
 		"update":  func() error { _, _, err := q.Update(DefaultTeam, ws, conA, nil, false); return err },
 	} {

@@ -198,7 +198,7 @@ func TestApplyWaitsForATurnThatTookInTheFolder(t *testing.T) {
 	if _, _, err := q.ApplyWorkspace(DefaultTeam, ws, "", nil); !errors.Is(err, ErrUpdateInTurn) {
 		t.Fatalf("apply of the workspace: %v, want ErrUpdateInTurn", err)
 	}
-	if _, _, _, err := q.Preview(DefaultTeam, ws); !errors.Is(err, ErrUpdateInTurn) {
+	if _, _, err := q.Preview(DefaultTeam, ws); !errors.Is(err, ErrUpdateInTurn) {
 		t.Fatalf("preview: %v, want ErrUpdateInTurn", err)
 	}
 	b, _ := json.Marshal(Result{Changeset: hexOf('2')})
