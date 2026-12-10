@@ -170,13 +170,13 @@ for mode in direct copy sandbox; do
   while [ "$n" -lt 600 ]; do
     api GET "/api/v0/turns/$turn"
     state=$(field state)
-    case "$state" in finished | failed | stopped) break ;; esac
+    case "$state" in completed | failed | canceled) break ;; esac
     sleep 1
     n=$((n + 1))
   done
   inflight=
   reply=$(printf '%s' "$resp" | grep -o '"reply": *"[^"]*' | head -n 1 | sed 's/^"reply": *"//' | cut -c 1-160)
-  [ "$state" = finished ] || { say "FAIL $mode: turn $turn ended $state: $(field error)"; failed=yes; continue; }
+  [ "$state" = completed ] || { say "FAIL $mode: turn $turn ended $state: $(field error)"; failed=yes; continue; }
   # Every tool call the turn's model asked for, from the record.
   api GET "/api/v0/turns/$turn/tools?limit=500"
   [ "$code" = 200 ] || { say "FAIL $mode: GET /api/v0/turns/$turn/tools answered $code: $resp"; failed=yes; continue; }

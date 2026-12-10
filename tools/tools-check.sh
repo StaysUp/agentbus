@@ -175,7 +175,7 @@ wait_turn() {
     api GET "/api/v0/turns/$1"
     [ "$code" = 200 ] || { why="GET /api/v0/turns/$1 answered $code"; state=; break; }
     state=$(field state)
-    case "$state" in finished | failed | stopped) break ;; esac
+    case "$state" in completed | failed | canceled) break ;; esac
     [ "$(date +%s)" -lt "$until" ] || break
     IFS= read -r _ <&3 || { why="the event stream ended while turn $1 ran"; break; }
   done
@@ -251,7 +251,7 @@ check() {
   # still running.
   [ -z "$why" ] || say "note $h $mode: $why; stopping turn $turn"
   case "$state" in
-    finished | failed | stopped) ;;
+    completed | failed | canceled) ;;
     *)
       # Still running after 600 s, or its state unread: stop it, so it runs
       # no further on the person's plan, and wait for its end before the
@@ -262,14 +262,14 @@ check() {
       # A turn that runs on after its stop ends the whole check: the next
       # one would run beside it, and the exit's stop_up still names it.
       case "$state" in
-        finished | failed | stopped) ;;
+        completed | failed | canceled) ;;
         *) say "FAIL $h $mode: turn $turn still runs 60 s after its stop; ending the check"; exit 1 ;;
       esac
       ;;
   esac
   inflight=
   reply=$(printf '%s' "$resp" | grep -o '"reply": *"[^"]*' | head -n 1 | sed 's/^"reply": *"//' | cut -c 1-200)
-  [ "$state" = finished ] || { say "FAIL $h $mode: turn $turn ended $state: $(field error)"; failed=yes; return; }
+  [ "$state" = completed ] || { say "FAIL $h $mode: turn $turn ended $state: $(field error)"; failed=yes; return; }
   # The marker as the record keeps the command's output; never the reply
   # alone, which is the turn's own words.
   api GET "/api/v0/turns/$turn/record"
