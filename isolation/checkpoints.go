@@ -452,11 +452,11 @@ func lastWhole(list []header) *treeState {
 
 // learnBase hashes the Base content of each file in changed that the
 // earlier side holds unhashed, where it is needed: a file of the same size
-// (it may be only touched), or a small one (its diff shows the Base
-// content). Each hash learned is kept in the space's learned record, which
-// learnedFix lays over every checkpoint holding the file unhashed. A big
-// file whose size changed stays unhashed: it changed, and reading it would
-// cost a read of the whole file. It answers the saved files it made.
+// (it may be only touched), a small one (its diff shows the Base content),
+// or a big one the turn changed (the apply's conflict check reads its
+// Base hash; a stat cannot tell a twin). Each hash learned is kept in the
+// space's learned record, which learnedFix lays over every checkpoint
+// holding the file unhashed. It answers the saved files it made.
 func learnBase(s *Space, k keeper, changed []fileDiff) ([]string, error) {
 	var saved []string
 	var learned map[string]workspace.File
@@ -465,9 +465,11 @@ func learnBase(s *Space, k keeper, changed []fileDiff) ([]string, error) {
 		if !d.inA || p.Hash != "" || !p.Mode.IsRegular() {
 			continue
 		}
-		if p.Size > MaxFileDiff && !(d.inB && d.b.Size == p.Size) {
-			continue
-		}
+		// A big file the turn changed is hashed as its Base held it too:
+		// the apply's conflict check needs to know the person's file is
+		// still the Base's, and a recorded stat alone cannot tell a file
+		// changed with its size and time put back (the twin). It costs one
+		// read of the Base content, only for a changed big file.
 		if learned == nil {
 			learned = readLearned(s)
 		}
