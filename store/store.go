@@ -242,6 +242,9 @@ func (s *Store) init() error {
 	if _, err := tx.Exec(consumerSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
+	if _, err := tx.Exec(attachmentsSchema); err != nil {
+		return fmt.Errorf("store: create tables: %w", err)
+	}
 	// 0.6.5 renamed the run's two child events: session.opened became
 	// run.started and session.closed became run.ended, so their names no
 	// longer read as the session closing. A store from before keeps the old
@@ -413,10 +416,10 @@ func (s *Store) appendLocked(e event.Event) (out event.Event, stored bool, err e
 	if s.closed {
 		return e, false, ErrClosed
 	}
-	if !claims(e) {
+	if !claims(e) && !bindsAttachments(e) {
 		out, stored, err = s.appendIn(s.w, e)
 	} else {
-		// A call's claim and its event are one transaction.
+		// A call's claim or turn's attachment bindings and its event are one transaction.
 		tx, terr := s.w.Begin()
 		if terr != nil {
 			return e, false, fmt.Errorf("store: write %s: %w", e.Kind, terr)
@@ -560,6 +563,17 @@ func (s *Store) appendIn(x execer, e event.Event) (out event.Event, stored bool,
 	} else if n == 0 {
 		e.Seq = 0
 		return e, false, nil
+	}
+	if bindsAttachments(e) {
+		for _, att := range e.Attachments {
+			if att.ID == "" {
+				continue
+			}
+			if _, err := x.Exec(`INSERT INTO attachment_sessions(attachment, session) VALUES(?, ?) ON CONFLICT(attachment, session) DO NOTHING`,
+				att.ID, e.Session); err != nil {
+				return e, false, fmt.Errorf("store: bind attachment: %w", err)
+			}
+		}
 	}
 	s.last = e.Seq
 	return e, true, nil
