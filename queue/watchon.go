@@ -145,7 +145,7 @@ var ErrCycle = errors.New("queue: an on would deliver in a circle")
 // RegisterWatchOn stores an on over session filter.Session that delivers the
 // replies of its turns that end from now on to session to, as report says
 // (OnReportDone or OnReportEvery; "" is OnReportDone), run on maker's agent, the
-// delivered turn held to budget (nil for the main token's). from is the record
+// delivered turn held to budget (nil for an API key's). from is the record
 // seq it starts reading after: the record's end now.
 //
 // key makes it once, as POST /api/v0/turns: a key already used returns its on

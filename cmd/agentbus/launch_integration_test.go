@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +26,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/racetest"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -46,7 +48,8 @@ func fakeLaunch(dir string) {
 		}
 	}
 	cwd, _ := os.Getwd()
-	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd})
+	in, _ := io.ReadAll(os.Stdin)
+	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: string(in)})
 	p := filepath.Join(dir, strconv.Itoa(n)+".json")
 	os.WriteFile(p+".tmp", b, 0o600)
 	os.Rename(p+".tmp", p)
@@ -440,7 +443,10 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	for _, kv := range c.env {
 		envs = append(envs, strings.ReplaceAll(kv, "<home>", home))
 	}
-	environ := append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch}, envs...)
+	// The fakes skip the race exit pause (racetest): this environment is
+	// built by hand and inherits nothing. Each fake is checked for it, and
+	// it is left out of the golden.
+	environ := racetest.Env(append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch}, envs...))
 	getenv := func(k string) string {
 		for _, kv := range environ {
 			if n, v, _ := strings.Cut(kv, "="); n == k {
@@ -561,10 +567,21 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			for _, a := range rep.Args {
 				fmt.Fprintf(&b, "arg %s\n", mask(strconv.Quote(a)))
 			}
+			if rep.Stdin != "" {
+				fmt.Fprintf(&b, "stdin %s\n", mask(strconv.Quote(rep.Stdin)))
+			}
 			env := append([]string(nil), rep.Env...)
 			sort.Strings(env)
+			hasRaceEnv := false
 			for _, kv := range env {
+				if v, ok := strings.CutPrefix(kv, racetest.Var+"="); ok {
+					hasRaceEnv = racetest.Off(v)
+					continue
+				}
 				fmt.Fprintf(&b, "env %s\n", mask(strconv.Quote(kv)))
+			}
+			if !hasRaceEnv {
+				t.Errorf("%s: the fake agent did not get %s with atexit_sleep_ms=0", c.name, racetest.Var)
 			}
 			fmt.Fprintf(&b, "cwd %s\n", mask(rep.Cwd))
 			recs, err := st.After(0, store.Filter{}, 10000)

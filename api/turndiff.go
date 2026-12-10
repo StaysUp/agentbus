@@ -624,12 +624,12 @@ func (a *API) applyStateOf(j queue.Job) (ApplyState, error) {
 func applyHead(j queue.Job) ApplyState {
 	st := ApplyState{Turn: j.Links.AppliesTurn, Session: j.Session, Turns: j.Links.AppliesTurns, Event: jobs.OutcomeID(j)}
 	if b := j.Links.ApplyBy; b != nil {
-		st.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
+		st.By = jobs.EventBy(b)
 	}
 	return st
 }
 
 // askedBy is who sent request r, as an apply's turn.applied names it: an
 // agent (a turn's token, with its session and turn), else the person (the
-// main token). Never the token.
+// API key). Never the token.
 func askedBy(r *http.Request) *queue.By { return callerOf(r).actor() }

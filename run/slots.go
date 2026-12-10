@@ -152,7 +152,7 @@ func (lt *liveTurn) exit() (stopped bool, killAt time.Time) {
 // with none of AgentBus's own variables from the runner's environment
 // (AGENTBUS_*) and no GIT_* one (gitVar). The run sets the turn's own key
 // (harness.ToolsKeyEnv) after; an earlier value in the runner's environment,
-// such as a person's exported main token, never passes. A turn gets no
+// such as a person's exported API key, never passes. A turn gets no
 // address of the service, no PATH entry and no word of who asked in its
 // environment: an agent reaches AgentBus through tools (0.6.12). A command
 // line AgentBus runs gets no AGENTBUS_* variable at all (commandEnv).

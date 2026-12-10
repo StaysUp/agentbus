@@ -297,6 +297,9 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		e.Seq, e.Folder = 0, ""
 		// Identity comes from control's job even before a start arrives.
 		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
+		// The API key the person started the turn with, or none: never what
+		// the runner sent (the store names the person through it, from).
+		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {
 			e.Folder = folder
 		}

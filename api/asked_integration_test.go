@@ -1039,7 +1039,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 		{"PUT", "/api/v0/settings/permissions", `{"forbid":[]}`},
 		{"PUT", "/api/v0/settings/instructions", `{"text":"x"}`},
 	} {
-		if code, out := as(t, e, tok, r[0], r[1], r[2]); code != 403 || !strings.Contains(out, "main token") {
+		if code, out := as(t, e, tok, r[0], r[1], r[2]); code != 403 || !strings.Contains(out, "takes an API key") {
 			t.Errorf("%s %s: %d %s, want 403", r[0], r[1], code, out)
 		}
 	}

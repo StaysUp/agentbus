@@ -506,7 +506,7 @@ func toolGateEnv(t *testing.T, timeout time.Duration, max int, shape func(*setti
 	grants := map[string]run.Grant{
 		mcpWriteTok: {Session: "s1", Turn: "t_1", Root: "s1"},
 	}
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
 		Settings:        settings.NewFiles(dir),
 		ToolHoldTimeout: timeout, ToolHoldPoll: 5 * time.Millisecond, ToolHoldMax: max,
 		RunnerTokens: fakeTurns(st, grants)})
