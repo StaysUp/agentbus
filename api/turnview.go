@@ -26,9 +26,9 @@ type Turn struct {
 	// leaves them empty: it carries facts only.
 	Prompt string `json:"prompt,omitempty" doc:"Only on GET /api/v0/turns/{id}: the person's whole words from the turn's turn.started. Absent on the turn list, and absent here when the turn has no prompt text. For a queued turn it is the prompt it was asked with."`
 	Output string `json:"output,omitempty" doc:"Only on GET /api/v0/turns/{id}, for a turn with no model (agent shell) once it ended: the end of what its command line wrote to stdout and stderr together, at most 16 KiB, from its run.ended. output_bytes says how much it wrote in all. Absent on the turn list, and for any other turn."`
-	Reply  string `json:"reply,omitempty" doc:"Only on GET /api/v0/turns/{id}: the whole text of the reply to the turn's last model call, read from the record. Absent on the turn list, and absent here while that reply has not come, when it carried no text, or when the turn has no calls."`
+	Reply  string `json:"reply,omitempty" doc:"Only on GET /api/v0/turns/{id}: the whole text of the reply to the turn's last model call, read from the record. Absent on the turn list, when ?blind=true, and absent here while that reply has not come, when it carried no text, or when the turn has no calls."`
 	// Replies are every answer the turn gave, oldest first (store.TurnAnswers).
-	Replies []store.Answer `json:"replies,omitempty" doc:"Only on GET /api/v0/turns/{id}: every answer the turn gave, oldest first, each with its whole text and the time of its turn.completed. A turn can answer more than once, as when Claude Code resumes after its own background command ends; reply is the last answer's text once the turn has ended. Absent on the turn list, and absent here until the turn has answered."`
+	Replies []store.Answer `json:"replies,omitempty" doc:"Only on GET /api/v0/turns/{id}: every answer the turn gave, oldest first, each with its whole text and the time of its turn.completed. A turn can answer more than once, as when Claude Code resumes after its own background command ends; reply is the last answer's text once the turn has ended. Absent on the turn list, when ?blind=true, and absent here until the turn has answered."`
 	Kind    string         `json:"kind" doc:"turn. (B15: review is a normal turn — a review_turn app — not a kind of its own.)"`
 	Asked   *time.Time     `json:"asked,omitempty" doc:"When the turn was asked for. Absent for a turn this service did not run."`
 	Ahead   int            `json:"ahead,omitempty" doc:"For a queued turn: how many of its session's turns are before it."`
@@ -300,6 +300,15 @@ func (a *API) getTurn(w http.ResponseWriter, r *http.Request, id string) {
 // oneTurn reads turn id, as its session query picks it. It has answered when
 // err is set or found is false.
 func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, bool, error) {
+	blind := false
+	if q := r.URL.Query().Get("blind"); q != "" {
+		b, err := strconv.ParseBool(q)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "blind must be true or false")
+			return Turn{}, false, nil
+		}
+		blind = b
+	}
 	rec, j, ok := a.findTurn(w, r, id)
 	if !ok {
 		return Turn{}, false, nil
@@ -318,22 +327,28 @@ func (a *API) oneTurn(w http.ResponseWriter, r *http.Request, id string) (Turn, 
 	}
 	v := a.view(*rec, j, held)
 	// The single turn carries the whole prompt and reply, read from the
-	// record now; the list carries neither.
+	// record now; the list carries neither. With ?blind=true, reply and
+	// replies are omitted so a reviewer evaluates the work directly.
 	prompt, reply, found, err := a.cfg.Store.TurnText(v.Session, v.ID)
 	if err != nil {
 		a.internal(w)
 		return Turn{}, false, err
 	}
 	if found {
-		v.Prompt, v.Reply = prompt, reply
+		v.Prompt = prompt
+		if !blind {
+			v.Reply = reply
+		}
 	}
 	if v.Output, err = a.cfg.Store.TurnOutput(v.Session, v.ID); err != nil {
 		a.internal(w)
 		return Turn{}, false, err
 	}
-	if v.Replies, err = a.cfg.Store.TurnAnswers(v.Session, v.ID); err != nil {
-		a.internal(w)
-		return Turn{}, false, err
+	if !blind {
+		if v.Replies, err = a.cfg.Store.TurnAnswers(v.Session, v.ID); err != nil {
+			a.internal(w)
+			return Turn{}, false, err
+		}
 	}
 	return v, true, nil
 }

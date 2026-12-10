@@ -115,6 +115,7 @@ func reviewTurnApp() toolreg.Tool {
 			"properties": map[string]any{
 				"turn":  map[string]any{"type": "string", "description": "Optional. One turn to review (its id). Omit to review your workspace's whole unapplied set."},
 				"agent": map[string]any{"type": "string", "description": "The saved agent to review it (from GET /api/v0/agents)."},
+				"blind": map[string]any{"type": "boolean", "description": "Optional. When true for a named turn, withhold the author's reply (?blind=true) so the reviewer evaluates the diff and command outcomes directly against the original prompt."},
 			},
 			"required":             []any{"agent"},
 			"additionalProperties": false,
@@ -152,11 +153,19 @@ func reviewTurnApp() toolreg.Tool {
 						// changes (atWorkspace), and its workspace is the asker's.
 						"prompt": map[string]any{
 							"if_present": "$inputs.turn",
-							"then": "Review a change another agent made in turn {$inputs.turn}. Read the turn at " +
-								"GET /api/v0/turns/{$inputs.turn} and its diff at GET /api/v0/turns/{$inputs.turn}/diff with " +
-								"your call_api tool (a large diff is cut: read its files one by one at GET /api/v0/turns/{$inputs.turn}/changes). " +
-								"If the ended turn's diff has files null, it ran in a direct workspace: " + reviewDirect +
-								"Reply with your findings, most serious first, and say plainly whether the change is safe to apply.",
+							"then": map[string]any{
+								"if_present": "$inputs.blind",
+								"then": "Review a change another agent made in turn {$inputs.turn}. Read the turn prompt at " +
+									"GET /api/v0/turns/{$inputs.turn}?blind=true (the author's summary is withheld), its diff at GET /api/v0/turns/{$inputs.turn}/diff, and its executed tools and commands at GET /api/v0/turns/{$inputs.turn}/tools with " +
+									"your call_api tool (a large diff is cut: read its files one by one at GET /api/v0/turns/{$inputs.turn}/changes). " +
+									"If the ended turn's diff has files null, it ran in a direct workspace: " + reviewDirect +
+									"Reply with your findings, most serious first, and say plainly whether the change is safe to apply.",
+								"else": "Review a change another agent made in turn {$inputs.turn}. Read the turn at " +
+									"GET /api/v0/turns/{$inputs.turn}, its diff at GET /api/v0/turns/{$inputs.turn}/diff, and its executed tools and commands at GET /api/v0/turns/{$inputs.turn}/tools with " +
+									"your call_api tool (a large diff is cut: read its files one by one at GET /api/v0/turns/{$inputs.turn}/changes). " +
+									"If the ended turn's diff has files null, it ran in a direct workspace: " + reviewDirect +
+									"Reply with your findings, most serious first, and say plainly whether the change is safe to apply.",
+							},
 							"else": "Review the changes another agent made in your workspace and has not applied yet — " +
 								"the whole set applying would write to the person's folder. Read them at " +
 								"GET /api/v0/workspaces/{$steps.session.outputs.reviews_workspace}/changes with " +
@@ -493,15 +502,15 @@ func (a *API) resolveStep(s toolreg.Step, args map[string]any, caller string, st
 // a string with {$...} parts has each substituted as text.
 func resolveValue(v any, args map[string]any, caller string, stepOut map[string]map[string]any) (any, string) {
 	// A conditional value chooses "then" or "else" by whether "if_present"
-	// resolves to a non-empty string (toolreg's grammar). review_turn uses it:
-	// a named turn picks the turn's diff, an absent one the workspace's whole
-	// unapplied set.
+	// resolves to a non-empty string or true (toolreg's grammar). review_turn
+	// uses it: a named turn picks the turn's diff (with or without blind mode),
+	// an absent one the workspace's whole unapplied set.
 	if c, ok := toolreg.AsConditional(v); ok {
 		cond, why := resolveValue(c["if_present"], args, caller, stepOut)
 		if why != "" {
 			return nil, why
 		}
-		if s, ok := cond.(string); ok && s != "" {
+		if isPresent(cond) {
 			return resolveValue(c["then"], args, caller, stepOut)
 		}
 		return resolveValue(c["else"], args, caller, stepOut)
@@ -546,6 +555,16 @@ func resolveValue(v any, args map[string]any, caller string, stepOut map[string]
 		return nil, why
 	}
 	return out, ""
+}
+
+func isPresent(v any) bool {
+	switch x := v.(type) {
+	case string:
+		return x != ""
+	case bool:
+		return x
+	}
+	return false
 }
 
 // resolveRef resolves one $... reference to its value.

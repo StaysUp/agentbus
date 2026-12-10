@@ -247,7 +247,9 @@ var routes = slices.Concat([]route{
 			"A turn's state is A2A's task state (0.6.14 renamed them): submitted (asked for, no runner has started it; was queued), working (its agent runs; was running), waiting-for-approval (a call of it is held for a person, A2A's auth-required), completed (was finished), failed, or canceled (someone stopped it; was stopped). AgentBus sets every one itself, from its queue and the held calls; no agent sets a state, and an agent with a question asks it in its reply. A record from a 0.6.14 development build may hold an agent's input-required mark: it is not read, and the turn reads its job's state (completed once it ended well). A session has no state of its own: it shows its latest turn's.\n\n" +
 			"A turn can answer more than once (Claude Code resumes after its own background command ends): replies holds every answer, oldest first, with its text and time, and reply is the text of the last. " +
 			"Poll it to wait for a turn to end, or stream from its store and seq.",
-		query:     []param{{name: "session", doc: turnSessionDoc}},
+		query: []param{
+			{name: "session", doc: turnSessionDoc},
+			{name: "blind", doc: "true omits reply and replies so a reviewer checks the work without seeing the author's summary. false when absent."}},
 		replies:   []reply{ok(200, OneTurn{}, "The turn."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
 		wrappable: true,

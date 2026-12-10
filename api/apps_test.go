@@ -180,6 +180,13 @@ func TestResolveValue(t *testing.T) {
 	if out, why := resolveValue(cond, map[string]any{}, caller, steps); why != "" || out != "workspace t_9" {
 		t.Fatalf("conditional with an absent input: %q %q, want %q", out, why, "workspace t_9")
 	}
+	boolCond := map[string]any{"if_present": "$inputs.blind", "then": "blind", "else": "open"}
+	if out, why := resolveValue(boolCond, map[string]any{"blind": true}, caller, steps); why != "" || out != "blind" {
+		t.Fatalf("conditional with bool true: %q %q, want blind", out, why)
+	}
+	if out, why := resolveValue(boolCond, map[string]any{"blind": false}, caller, steps); why != "" || out != "open" {
+		t.Fatalf("conditional with bool false: %q %q, want open", out, why)
+	}
 	// A plain object with no if_present key stays a literal, not a conditional.
 	lit := map[string]any{"k": "v"}
 	if out, why := resolveValue(lit, args, caller, steps); why != "" || !reflect.DeepEqual(out, lit) {
@@ -209,8 +216,31 @@ func TestReviewTurnAppPrompt(t *testing.T) {
 	if why != "" {
 		t.Fatalf("resolve with a turn: %s", why)
 	}
-	if p, _ := withTurn["prompt"].(string); !strings.Contains(p, "GET /api/v0/turns/t_7/diff") || strings.Contains(p, "/workspaces/") {
-		t.Fatalf("with a turn, the prompt should read the turn diff, not the workspace: %q", p)
+	if p, _ := withTurn["prompt"].(string); !strings.Contains(p, "GET /api/v0/turns/t_7,") ||
+		!strings.Contains(p, "GET /api/v0/turns/t_7/diff") ||
+		!strings.Contains(p, "GET /api/v0/turns/t_7/tools") ||
+		strings.Contains(p, "?blind=true") ||
+		strings.Contains(p, "/workspaces/") {
+		t.Fatalf("with a turn, the prompt should read the turn, diff and tools, not blind or workspace: %q", p)
+	}
+
+	blindTurn, _, why := a.resolveStep(start, map[string]any{"turn": "t_7", "agent": "codex", "blind": true}, "s_caller", stepOut)
+	if why != "" {
+		t.Fatalf("resolve with blind turn: %s", why)
+	}
+	if p, _ := blindTurn["prompt"].(string); !strings.Contains(p, "GET /api/v0/turns/t_7?blind=true") ||
+		!strings.Contains(p, "GET /api/v0/turns/t_7/diff") ||
+		!strings.Contains(p, "GET /api/v0/turns/t_7/tools") ||
+		strings.Contains(p, "/workspaces/") {
+		t.Fatalf("with blind true, the prompt should read ?blind=true, diff and tools: %q", p)
+	}
+
+	openTurn, _, why := a.resolveStep(start, map[string]any{"turn": "t_7", "agent": "codex", "blind": false}, "s_caller", stepOut)
+	if why != "" {
+		t.Fatalf("resolve with blind false: %s", why)
+	}
+	if p, _ := openTurn["prompt"].(string); strings.Contains(p, "?blind=true") || !strings.Contains(p, "GET /api/v0/turns/t_7/tools") {
+		t.Fatalf("with blind false, the prompt should omit ?blind=true and keep /tools: %q", p)
 	}
 
 	noTurn, _, why := a.resolveStep(start, map[string]any{"agent": "codex"}, "s_caller", stepOut)

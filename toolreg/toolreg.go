@@ -312,14 +312,14 @@ func checkAppRun(t *Tool) string {
 //
 //	{"if_present": <value>, "then": <value>, "else": <value>}
 //
-// that resolves to "then" when "if_present" resolves to a non-empty string and
-// to "else" otherwise. It lets one app answer a call that gives an optional
-// input and one that omits it (review_turn: a named turn, or the workspace's
-// whole unapplied set). "then" and "else" are themselves values, so each may
-// embed its own {$...} references. A plain object with no "if_present" key
-// holds values: each of its fields is resolved as a value (0.6.8, so an app can
-// send POST /api/v0/ons a filter naming the session an earlier step made), and
-// a field that resolves to nothing is left out.
+// that resolves to "then" when "if_present" resolves to a non-empty string or
+// true, and to "else" otherwise. It lets one app answer a call that gives an
+// optional input and one that omits it (review_turn: a named turn, blind mode,
+// or the workspace's whole unapplied set). "then" and "else" are themselves
+// values, so each may embed its own {$...} references. A plain object with no
+// "if_present" key holds values: each of its fields is resolved as a value
+// (0.6.8, so an app can send POST /api/v0/ons a filter naming the session an
+// earlier step made), and a field that resolves to nothing is left out.
 var (
 	stepIDShape    = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 	operationShape = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
