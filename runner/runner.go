@@ -1475,14 +1475,32 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	}
 	req := r.request(ctx, at)
 	if len(at.job.Spec.Attachments) > 0 {
-		files, cleanup, err := r.materializeAttachments(ctx, at, req)
+		mctx, stopMat := attemptContext(ctx, at)
+		files, cleanup, err := r.materializeAttachments(mctx, at, req)
+		stopMat()
 		if err != nil {
+			if r.setupStopped(ctx, at) {
+				return
+			}
 			at.space = nil
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 				Result: mustJSON(queue.Result{Refused: "an attached image could not be loaded", Status: http.StatusInternalServerError})})
 			return
 		}
 		defer cleanup()
+		select {
+		case <-at.stale:
+			r.setupStopped(ctx, at)
+			return
+		case <-at.cancel:
+			r.setupStopped(ctx, at)
+			return
+		default:
+			if ctx.Err() != nil {
+				r.setupStopped(ctx, at)
+				return
+			}
+		}
 		req.Files = files
 	}
 	turn, err := r.cfg.Engine.Start(req)
