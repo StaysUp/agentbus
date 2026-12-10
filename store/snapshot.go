@@ -289,9 +289,17 @@ func decodeList(s string) []string {
 	return out
 }
 
+// ErrCostUnknown says a turn's cost is not fully known: at least one of its
+// model.responded events has no cost_usd, or a cost_complete that is false,
+// so a sum of cost_usd is a lower bound and not what the turn cost. A cost
+// cap must refuse rather than read the missing part as free.
+var ErrCostUnknown = errors.New("store: a call's cost is not fully known")
+
 // CostOfTurns sums cost_usd over the model.responded events of the turns
 // named, each counted once: what a request tree has cost, by its turns
-// (queue.CostReader). A session's other turns are not in it.
+// (queue.CostReader). A session's other turns are not in it. When any event's
+// cost is not fully known it returns ErrCostUnknown with the known part: the
+// sum is a lower bound, not the tree's cost.
 func (s *Store) CostOfTurns(turns []string) (float64, error) {
 	seen := map[string]bool{}
 	var args []any
@@ -308,12 +316,19 @@ func (s *Store) CostOfTurns(turns []string) (float64, error) {
 		part := args[:min(len(args), 500)]
 		args = args[len(part):]
 		var c float64
-		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0) FROM events
-			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c)
+		var unknown int
+		err := s.r.QueryRow(`SELECT COALESCE(SUM(json_extract(data, '$.cost_usd')), 0),
+			COALESCE(SUM(CASE WHEN json_extract(data, '$.cost_usd') IS NULL
+				OR COALESCE(json_extract(data, '$.cost_complete'), 0) <> 1 THEN 1 ELSE 0 END), 0)
+			FROM events
+			WHERE kind = 'model.responded' AND turn IN (?`+strings.Repeat(",?", len(part)-1)+`)`, part...).Scan(&c, &unknown)
 		if err != nil {
 			return 0, fmt.Errorf("store: sum cost: %w", err)
 		}
 		cost += c
+		if unknown > 0 {
+			return cost, ErrCostUnknown
+		}
 	}
 	return cost, nil
 }

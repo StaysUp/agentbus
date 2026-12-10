@@ -144,3 +144,18 @@ func TestCostCapWithoutReaderRefuses(t *testing.T) {
 		t.Fatal("a cost cap with no cost reader let the job through")
 	}
 }
+
+// A tree whose cost the record cannot know whole is not read as free: the
+// cap refuses asked work with the cost cap's own words (#309).
+func TestCostCapUnknownRefuses(t *testing.T) {
+	q, _ := open(t)
+	parent := job(t, q, "")
+	q.ReadCostWith(func([]string) (float64, error) { return 0, ErrCostUnknown })
+	lim := testLimits
+	lim.MaxCostUSD = 1
+	_, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: "more"},
+		asked(parent.Session, parent.Turn, parent.Session, 1), lim, nil)
+	if !isLimit(err, "not fully known") {
+		t.Fatalf("asked work on an unknown cost: %v, want the cost cap", err)
+	}
+}

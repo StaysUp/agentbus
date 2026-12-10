@@ -28,6 +28,7 @@ package queue
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -40,6 +41,11 @@ type Limits struct {
 	// it gets no more turns. 0 is off.
 	MaxCostUSD float64 `json:"max_cost_usd,omitempty"`
 }
+
+// ErrCostUnknown says the cost of a tree cannot be read whole: a call in it
+// has no known price. A cost cap must refuse such work rather than read the
+// unknown part as free (store.ErrCostUnknown travels as this through jobs).
+var ErrCostUnknown = errors.New("queue: the tree's cost is not fully known")
 
 // LimitError is a cap on asked work that was reached. Its text says which,
 // in fixed wording.
@@ -116,6 +122,9 @@ func (q *Queue) checkCost(tx *sql.Tx, team, tree string, max float64) error {
 		return fmt.Errorf("queue: list tree turns: %w", err)
 	}
 	cost, err := q.cost(turns)
+	if errors.Is(err, ErrCostUnknown) {
+		return &LimitError{fmt.Sprintf("work started from one session may cost at most $%.2f in all, and the cost of this tree is not fully known: one of its calls has no price, so the cap cannot be checked (Cost per request tree in Settings, Limits)", max)}
+	}
 	if err != nil {
 		return err
 	}

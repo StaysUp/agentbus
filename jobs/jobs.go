@@ -110,6 +110,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -300,8 +301,16 @@ func New(cfg Config) (*Server, error) {
 		// reads it there, never from its own job rows.
 		cfg.Queue.ReadAppliedWith(rec.Applied)
 		// What a request tree has cost is the record's, by its turns: the
-		// queue's cost cap reads it there when it makes a job.
-		cfg.Queue.ReadCostWith(rec.CostOfTurns)
+		// queue's cost cap reads it there when it makes a job. A cost the
+		// record cannot know whole becomes the queue's ErrCostUnknown, so the
+		// cap refuses instead of reading the tree as free.
+		cfg.Queue.ReadCostWith(func(turns []string) (float64, error) {
+			cost, err := rec.CostOfTurns(turns)
+			if errors.Is(err, store.ErrCostUnknown) {
+				return cost, queue.ErrCostUnknown
+			}
+			return cost, err
+		})
 		// Whether a workspace was used since the event that queued its
 		// put-away is the record's too (queue/putaway.go).
 		cfg.Queue.ReadActivityWith(rec.WorkspaceUsedAfter)
