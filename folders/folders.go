@@ -495,14 +495,16 @@ func (r *Registry) List(max int) []Folder {
 var ErrUnread = errors.New("folders: the list of folders could not be read")
 
 // Paths are the paths of every folder but those inside this machine's own
-// copy folders (CopiesIn) by its real path: the person's own folders, which
-// no Copy turn writes (package wall). A path is never left out by its name: a project
+// copy folders (CopiesIn) by its real path: the person's own folders. They
+// are for showing and tidying only: no wall reads them, since a walled turn
+// writes only its own folders, wherever the person's are. A path is never
+// left out by its name: a project
 // under a folder named like a 0.2 copy (worktrees/job_...) is a project, and
 // an old 0.2 copy still registered elsewhere counts as one too (found in
 // review 2026-11-29, t_e8a630f24993fbbf). It
 // reads the file again when another process changed it, and fails when that
-// read fails, so a wall is never built from a list missing a folder (found
-// in review 2026-11-28).
+// read fails, so a list missing a folder is never answered (found in review
+// 2026-11-28).
 func (r *Registry) Paths() ([]string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -510,9 +512,8 @@ func (r *Registry) Paths() ([]string, error) {
 		return nil, err
 	}
 	// By real paths, never by spelling: a registered path spelled inside a
-	// copy folder that is a link to a project elsewhere is that project,
-	// and a wall must deny it (found in review 2026-11-29,
-	// t_8e7ced2f1ed6cddd).
+	// copy folder that is a link to a project elsewhere is that project
+	// (found in review 2026-11-29, t_8e7ced2f1ed6cddd).
 	copies := make([]string, len(r.copies))
 	for i, d := range r.copies {
 		copies[i] = realPath(d)

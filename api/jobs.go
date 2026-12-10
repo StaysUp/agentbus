@@ -135,6 +135,15 @@ var runnerRoutes = []route{
 		body:    jobs.AttemptCall{},
 		replies: []reply{ok(200, jobs.AttemptBeat{}, "Renewed."), badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/attempts/{id}/notes/claim", op: "claimAttemptNotes",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Claim notes",
+		doc: "Claim, for the attempt's turn, the notes that carry a message (a note with message), before a model call carries them. The reply names the notes the turn holds: give only those, and drop the rest (their message was cancelled, or runs as a turn of its own). " +
+			"The finish settles each claim: delivered when it names the note in notes (a call that carried it got a 2xx), else released, and the message runs next. A turn that ends with no finish counts its claims as delivered.",
+		body:    jobs.NoteClaim{},
+		replies: []reply{ok(200, jobs.NoteClaim{}, "The notes the turn holds."), badRequest, noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/events", op: "addAttemptEvents",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
 		tag:     "Attempts",
@@ -177,6 +186,9 @@ var runnerRoutes = []route{
 			"it answers {\"state\": pending | allowed | refused} from control's record, the same for a built-in and a remote runner. The gateway polls about once a second. Scoped to the runner's own current attempt: an approval " +
 			"not scoped to this attempt reads pending, never another turn's answer. An allow releases the held call so the agent runs it in the same turn; a refusal, or no answer in 60 seconds, refuses it, and no continuation turn is started. " +
 			"Added in 0.6.1 without a protocol change: a runner refuses a control older than itself, so one that holds an Ask always meets a control that serves this read.",
+		query: []param{
+			{name: "number", required: true, integer: true, min: 1, doc: "The current attempt's number, from take."},
+			{name: "approval", required: true, doc: "The id of the held approval."}},
 		replies: []reply{ok(200, jobs.AttemptDecision{}, "The approval's state."), badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/blobs", op: "missingBlobs",

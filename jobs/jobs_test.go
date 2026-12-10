@@ -40,11 +40,11 @@ func newServerQ(t *testing.T) (*httptest.Server, *queue.Queue) {
 // newServerQWait is newServerQ with its own bound on a take's long poll.
 func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: maxWait})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: maxWait})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -273,12 +273,12 @@ func TestSessionRoutes(t *testing.T) {
 // call: a hand edit on the server is in the next read. A token that is not
 // a runner's is refused, and a broken file is 503 with why.
 func TestRunnerSettings(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: settings.NewFiles(dir)})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: settings.NewFiles(dir)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -316,7 +316,7 @@ func TestRunnerSettings(t *testing.T) {
 // turn on it records the version it ran under; and the history budget, so its
 // own replay keeps the person's.
 func TestRunnerSettingsVersion(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +331,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &b}}, settings.Any); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: db})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: db})
 	if err != nil {
 		t.Fatal(err)
 	}

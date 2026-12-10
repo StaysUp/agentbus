@@ -63,6 +63,29 @@ func (codex) Info() Info {
 		// codex keeps its config.toml, sign-in, sessions and memories
 		// under CODEX_HOME, which must exist.
 		ConfigEnv: "CODEX_HOME", ConfigDir: ".codex",
+		// What codex writes in the real home on a turn, measured with every
+		// other home write refused (2026-12-07, codex-cli 0.164.0, srt
+		// 0.0.83, macOS 13): without its databases it does not start. Each
+		// database's number is its schema's, so a pattern; .tmp* are the
+		// files it renames into place beside them. Left refused, and it
+		// works without: tmp (its arg0 aliases, put on the PATH of its later
+		// shells), config.toml, AGENTS.md, rules, auth.json.
+		// All in CODEX_HOME. Refused on purpose, seen in a live check of
+		// 0.164.0 in Copy (2026-12-07): queue_*.sqlite*, the thread queue,
+		// which a codex outside the wall reads and starts turns from;
+		// sessions, the rollouts a later resume outside the wall trusts
+		// (session_meta.base_instructions); shell_snapshots, shell code its
+		// later shells source; tmp, arg0 aliases put on PATH; memories_*,
+		// the memories a codex outside the wall puts in its later prompts;
+		// goals_*, the thread goals it puts in continuation prompts; state_*,
+		// whose threads.rollout_path picks the history a later resume reads
+		// (found in review 2026-12-07, t_3bf32ff75429c2f0). Allowing queue
+		// and sessions let a walled turn give a codex outside the wall
+		// instructions (t_09c6b42ad3d72648). codex 0.164.0 finished turns in
+		// Direct, Copy and Sandbox with all of these refused (live check
+		// t_3528ceba0e936fdf, 2026-12-07).
+		State: []StateDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"logs_*.sqlite*",
+			"thread-writer-locks", ".tmp*", "installation_id"}}},
 		// codex keeps the models its ChatGPT sign-in may use in
 		// $CODEX_HOME/models_cache.json, as {"models":[{"slug", "visibility",
 		// ...}]}, and hides those whose visibility is "hide" (the cache codex-cli

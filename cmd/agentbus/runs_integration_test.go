@@ -162,11 +162,6 @@ func waitIdle(t *testing.T, svc *service, session string) {
 		js, err := svc.queue.List(queue.DefaultTeam, queue.Filter{Session: session, Open: true}, 10)
 		return err == nil && len(js) == 0
 	})
-	// Each job's end commits the session's status with it; the record holds
-	// it once the queue's status changes are drained.
-	if err := svc.queue.DrainStatuses(); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func readReport(t *testing.T, path string) fakeReport {
@@ -222,14 +217,7 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	// the agent and folder, and the run stores its turn's turn.started.
 	// The turn ran in the folder itself (direct), so AgentBus keeps no record
 	// of what it changed (0.6.5): no turn.changed.
-	// The session's statuses are control's queue's, recorded after each
-	// commit in their own order beside these (0.6.14): left out here.
-	var evs []runEvent
-	for _, e := range runEvents(t, svc.store, id) {
-		if e.Kind != "session.status_changed" {
-			evs = append(evs, e)
-		}
-	}
+	evs := runEvents(t, svc.store, id)
 	kinds := make([]string, len(evs))
 	for i, e := range evs {
 		kinds[i] = e.Kind
@@ -303,10 +291,11 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 		}
 		id, _ := out["session"].(string)
 		c := waitClosed(t, svc.store, id)
-		want, wantErr, wantState := "", "", store.TurnFinished
+		// run.ended keeps the run's word; the turn reads A2A's.
+		want, wantErr, wantState, wantTurn := "", "", store.RunFinished, store.TurnCompleted
 		if exit == "1" {
 			want = "starting\nError: Eligibility check failed: request failed with status 401"
-			wantErr, wantState = "Error: Eligibility check failed: request failed with status 401", store.TurnFailed
+			wantErr, wantState, wantTurn = "Error: Eligibility check failed: request failed with status 401", store.RunFailed, store.TurnFailed
 		}
 		if c.ErrorTail != want || c.State != wantState || c.Error != wantErr {
 			t.Fatalf("exit %s: run.ended %+v, want error_tail %q, state %s, error %q", exit, c, want, wantState, wantErr)
@@ -315,7 +304,7 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 		if err != nil || len(list.Turns) != 1 {
 			t.Fatalf("turns: %+v %v", list, err)
 		}
-		if tr := list.Turns[0]; tr.State != wantState || tr.ErrorTail != want || tr.Error != wantErr {
+		if tr := list.Turns[0]; tr.State != wantTurn || tr.ErrorTail != want || tr.Error != wantErr {
 			t.Fatalf("turn %+v", tr)
 		}
 	}
@@ -575,7 +564,7 @@ func TestPersonsTurnsAreNotBounded(t *testing.T) {
 	waitFor(t, "nine turns running at once", func() bool {
 		for _, id := range turns {
 			code, one := sendAPI(t, svc, tok, "GET", "/api/v0/turns/"+id, nil)
-			if code != 200 || one["turn"].(map[string]any)["state"] != "running" {
+			if code != 200 || one["turn"].(map[string]any)["state"] != "working" {
 				return false
 			}
 		}

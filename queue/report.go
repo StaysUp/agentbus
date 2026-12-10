@@ -144,7 +144,7 @@ const (
 	// ReasonStale: the runner's report is older than StaleAfter intervals.
 	ReasonStale = "stale"
 	// ReasonOlderAgentBus: the runner speaks an older runner protocol, and
-	// control refuses its work (Runner.Protocol).
+	// control refuses its work (Runner.ProtocolAt).
 	ReasonOlderAgentBus = "older_agentbus"
 	// ReasonNotInstalled: the CLI is not installed there.
 	ReasonNotInstalled = "not_installed"
@@ -195,7 +195,7 @@ func (r Runner) Interval() time.Duration {
 // rule: every reading of a report goes through it.
 func (r Runner) ReportState(now time.Time) (reason string, since time.Time) {
 	switch {
-	case r.Protocol != 0:
+	case !r.ProtocolAt.IsZero():
 		return ReasonOlderAgentBus, r.ProtocolAt
 	case r.Reported.IsZero():
 		return ReasonNotReported, time.Time{}

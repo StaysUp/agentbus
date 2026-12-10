@@ -25,18 +25,20 @@ type Snapshot struct {
 
 // Session is one session in a snapshot.
 type Session struct {
-	ID      string    `json:"id"`
-	Harness string    `json:"agent" doc:"From the session's latest turn.started or run that names one, passing over a turn with no model (agent shell, continuity none). Empty for a session no such run started."`
+	ID      string `json:"id"`
+	Harness string `json:"agent" doc:"The harness of the session's own agent (session.agent), set when the session is made (POST /api/v0/sessions agent) or by its first agent's turn: shell for a command session (run_command), whatever its turns ran; a session of an agent stays that agent's, a ! line in it included. Empty only for a session with no agent set."`
+	// AgentID is the session's own agent, the fact Harness is read with.
+	AgentID string    `json:"agent_id,omitempty" doc:"The session's own agent (session.agent): a saved agent's id, a default agent's (its harness name), or shell for a command session. Absent for a session with no agent set."`
 	Client  string    `json:"client" doc:"The harness, from its latest event that named one."`
 	Folder  string    `json:"folder" doc:"From the session's latest turn.started or run that names one, passing over a turn with no model. Empty for a session no such run started."`
 	Started time.Time `json:"started"`
 	Last    time.Time `json:"last"`
 	Open    bool      `json:"open" doc:"A run's child for this session is running: a run.started without its run.ended."`
 	Turns   int       `json:"turns"`
-	// FirstAgent stays put when a later turn runs on another harness, so a
-	// list grouped by it keeps the session in one place.
-	FirstAgent   string `json:"first_agent,omitempty" doc:"The agent (harness) of the session's first turn.started or run that names one, passing over a turn with no model (agent shell). A later turn may run on another agent; agent is then that one's, and first_agent stays. Absent for a session no such run started."`
-	FirstAgentID string `json:"first_agent_id,omitempty" doc:"The saved agent's id from the same event as first_agent: the saved agent the session started on. Absent when that turn named a harness alone, or no run started the session."`
+	// FirstAgent and FirstAgentID are agent and agent_id, kept for clients
+	// from before 0.6.15: a session has one agent since 0.6.14.
+	FirstAgent   string `json:"first_agent,omitempty" doc:"The same as agent, kept for clients from before 0.6.15: a session has one agent. Absent for a session with no agent set."`
+	FirstAgentID string `json:"first_agent_id,omitempty" doc:"The same as agent_id, kept for clients from before 0.6.15. Absent for a session with no agent set."`
 	// Origin is the origin of the session's first turn: who started the session
 	// when the person did not. kind asked marks a session another agent's turn
 	// asked for (ask_agent). Absent for a session the person started. A view
@@ -70,11 +72,6 @@ type Session struct {
 	// it). Archive is only a view: it hides the session from the default list
 	// and removes nothing.
 	Archived *time.Time `json:"archived,omitempty" doc:"When the session was archived (PATCH archived:true); absent when not archived. Only a view: the list hides archived sessions unless archived=true, and the session still takes a turn."`
-	// Status is the session's latest session.status_changed: the state of
-	// its latest request. Empty for a session with none (one from before
-	// 0.6.14, or a store that does not write them). Control's API replaces
-	// it with the status its queue holds now (api.withStatus).
-	Status event.SessionStatus `json:"status,omitempty" doc:"The state of the session's latest request: working, waiting-for-approval, answered, input-required, failed, rejected or stopped, as GET /api/v0/sessions/{id}/status gives it. On control it is the status control's queue holds now, with status_seq; on a runner's service, the latest session.status_changed its record holds. Absent for a session that has none, such as one from before 0.6.14."`
 	// Workspace is where the session's turns run, and Sandbox is that
 	// workspace's mode, folded in so a list need not read each workspace. The
 	// workspace is the one the session's turn.started events name, or the
@@ -174,9 +171,6 @@ const (
 	// un-archive, which omits the field) means not.
 	latestArchived = `SELECT session, COALESCE(json_extract(data, '$.archived'), 0), time, MAX(seq) FROM events
 		WHERE kind = 'session.archived'`
-	// The session's latest session.status_changed: its status.
-	latestStatus = `SELECT session, COALESCE(json_extract(data, '$.session_status'), ''), MAX(seq) FROM events
-		WHERE kind = 'session.status_changed'`
 )
 
 // Rename stores e, a session.renamed, with OldTitle set to the session's title

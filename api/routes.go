@@ -54,9 +54,6 @@ type route struct {
 	// toolsSwitch marks the AgentBus tools (the tool server and the file
 	// tools): an agent's grant may not call them when tool:* is refused.
 	toolsSwitch bool
-	// turns says the turns token (Config.TurnsToken) may call the route. The
-	// zero value refuses it.
-	turns bool
 	// self routes check their own token: the runner protocol, which takes
 	// the enrollment token or a runner's own token (package jobs). ServeHTTP
 	// hands them to Config.Jobs before its own token check.
@@ -64,9 +61,6 @@ type route struct {
 	// versioned routes send the setting's version in ETag, and a write takes
 	// it back in If-Match (settings.go).
 	versioned bool
-	// etag, on a route that is not versioned, documents the ETag its 200
-	// sends; ifMatch documents the If-Match its write takes (status.go).
-	etag, ifMatch string
 	// deprecated marks the route deprecated in the spec: it still answers,
 	// and leaves the spec in a later release.
 	deprecated bool
@@ -85,6 +79,7 @@ type route struct {
 // param is one query parameter.
 type param struct {
 	name, doc string
+	required  bool
 	integer   bool
 	min, max  int // for an integer; max 0 means none
 }
@@ -121,13 +116,12 @@ var (
 	qStore = param{name: "store", doc: "The store id of your cursor. Sent with after, or neither is sent."}
 	qAfter = param{name: "after", doc: "The seq of your cursor: events after it are sent.", integer: true}
 
-	statusETagDoc = "The seq of the session's latest status, quoted. Send it in If-Match to set the status."
-	storeFailed   = fail(http.StatusInternalServerError, "The store could not be read or written.")
-	tooMany       = fail(http.StatusTooManyRequests, "Too many at once; close one, or wait, and retry.")
-	stopping      = fail(http.StatusServiceUnavailable, "The service is stopping.")
-	badRequest    = fail(http.StatusBadRequest, "The request is refused; error says why.")
-	noSession     = fail(http.StatusNotFound, "No such session.")
-	mismatch      = ok(http.StatusConflict, StoreMismatch{}, "The cursor belongs to another store. Start over from the snapshot.")
+	storeFailed = fail(http.StatusInternalServerError, "The store could not be read or written.")
+	tooMany     = fail(http.StatusTooManyRequests, "Too many at once; close one, or wait, and retry.")
+	stopping    = fail(http.StatusServiceUnavailable, "The service is stopping.")
+	badRequest  = fail(http.StatusBadRequest, "The request is refused; error says why.")
+	noSession   = fail(http.StatusNotFound, "No such session.")
+	mismatch    = ok(http.StatusConflict, StoreMismatch{}, "The cursor belongs to another store. Start over from the snapshot.")
 
 	// idempotentConflictReply is the 409 every store-backed create POST can
 	// give when an idempotency_key is reused with other fields.
@@ -171,10 +165,11 @@ var tags = []struct {
 	{name: "Sessions", doc: "A session is a conversation: its turns, in order. Read its history, search it, name it or close it. Create one in a workspace, then run its turns."},
 	{name: "Workspaces", doc: "A workspace is where turns run: it owns the folder, the machine and the mode (direct: the folder as it is; copy: a copy behind a wall; sandbox: a copy behind a wall, under the permission rules). Create one, then create a session in it, then run the session's turns. The folder and the mode are the workspace's; a session carries neither. A sandbox copy whose work is all applied or discarded is put away by itself after a quiet time; the next turn makes a fresh one."},
 	{name: "Agents", doc: "Saved agents: a harness, how it reaches its model, the model and a name. A turn names one. And the harnesses, runners and folders a turn can use."},
-	{name: "Tools", doc: "The tools control serves to agents: the built-in ones and the person's own, in one stored format. List, add and remove them. Only the main token adds or removes one: a tool's name is what the rules match."},
+	{name: "Tools", doc: "The tools control serves to agents: the built-in ones and the person's own, in one stored format. List, add and remove them. Only an API key adds or removes one: a tool's name is what the rules match."},
 	{name: "Reactions", doc: "An on is a standing instruction: when an event happens, do something. The on you register watches an event kind on the record with a filter: every turn.completed in one session, delivered to another session as its next turn. Register one, list it and remove it here. A session a turn opens (POST /api/v0/sessions with a turn token) gets one at its opening, delivering to the opening turn's session: that is how ask_agent, review_turn and run_command hear back. Control also keeps ons of its own: built-in ons that put a sandbox copy away once its work is applied or discarded and it has been quiet. A row on control; nothing waits."},
-	{name: "Settings", doc: "The policy and the instructions every turn gets, and the subscriptions control holds for runners. Only the main token changes them or reads a subscription; a turn token may read the rest, and each subscription's plan usage (GET /api/v0/plan-usage)."},
-	{name: "Approvals", doc: "The commands the gateway held for a person (an ask entry, or a command on none of the lists under the ask default): list them and answer one, once, always or refuse. Only the main token answers one."},
+	{name: "Settings", doc: "The policy and the instructions every turn gets, and the subscriptions control holds for runners. Only an API key changes them or reads a subscription; a turn token may read the rest, and each subscription's plan usage (GET /api/v0/plan-usage)."},
+	{name: "API keys", doc: "The person's API keys: every key is the same kind, with a name and the person's authority and no scopes. A key is shown once, only its hash is kept, and it works until revoked. Any key may be revoked, the last one too; agentbus open on the machine signs the person in again with no key. Every call made with one is recorded under its name. Where the person keeps a key is theirs: a password manager, the Keychain, an environment variable or a 0600 file. Any key, or a Direct agent's turn, makes, lists and revokes them."},
+	{name: "Approvals", doc: "The commands the gateway held for a person (an ask entry, or a command on none of the lists under the ask default): list them and answer one, once, always or refuse. Only an API key answers one."},
 	{name: "Events", doc: "The record as a live stream, for a cockpit, an export or a program, and a program's own events."},
 	{name: "Service", doc: "Which build this is, and this description."},
 	{name: "Runners", doc: "Register a runner, and take work.", runner: true},
@@ -194,24 +189,24 @@ var routes = slices.Concat([]route{
 		summary: "Start a turn",
 		doc: "Start the next turn of a session. The reply names the turn at once; every event of the turn carries its id.\n\n" +
 			"session, agent and prompt are required: the turn continues that session, in its workspace (the folder and the mode), on the agent named. " +
-			"A first turn takes three calls: POST /api/v0/workspaces, POST /api/v0/sessions, then this one. A turn token may continue any session it may read. " +
+			"A first turn takes two calls: POST /api/v0/sessions with the agent and the folder, where the agent's mode picks the workspace, then this one. Or three, naming a workspace made with POST /api/v0/workspaces. A turn token may continue any session it may read. " +
 			"The turn is queued before the reply; its turn.started, with the prompt, is stored once a runner starts it.\n\n" +
 			"A session runs on its workspace's machine for its whole life, and only that machine's runner takes its work: " +
 			"the machine is picked, and the folder typed or named, when the workspace is made.\n\n" +
-			"The reply comes at once, once the turn is recorded; it never waits for a runner. It answers 202 with state queued, even when a runner takes the turn at once: " +
-			"the turn runs once no turn runs in its workspace (one copy runs one turn at a time) and its session's earlier turns have ended, and GET /api/v0/turns/{id} follows it. A retry of a turn already running answers running; one of a turn that has ended answers how it ended.\n\n" +
-			"A turn the main token sends is the person's: it is not counted against any limit, and it goes ahead of delegated turns of its workspace that have not started, since those hold no copy yet. No job passes a discard, update or close of the workspace. A turn a turn token sends is delegated work: " +
+			"The reply comes at once, once the turn is recorded; it never waits for a runner. It answers 202 with state submitted, even when a runner takes the turn at once: " +
+			"the turn runs once no turn runs in its workspace (one copy runs one turn at a time) and its session's earlier turns have ended, and GET /api/v0/turns/{id} follows it. A retry of a turn already running answers working; one of a turn that has ended answers how it ended.\n\n" +
+			"A turn an API key sends is the person's: it is not counted against any limit, and it goes ahead of delegated turns of its workspace that have not started, since those hold no copy yet. No job passes a discard, update or close of the workspace. A turn a turn token sends is delegated work: " +
 			"one machine runs at most its turns at once of those at once (capacity in GET /api/v0/runners, which says how many are busy and waiting; by default what its runner reports), and the rest wait, oldest first.\n\n" +
 			"A session whose turn runs, or has turns waiting, is never refused: the new turn queues behind them and runs next, in order, " +
 			"and ahead says how many of the session's turns are before it.\n\n" +
 			"A session made by POST /api/v0/sessions can take its next turn whatever its turns ran (a shell turn alone too), unless it is closed: AgentBus builds each turn's context from its own record, by own replay or with the earlier turns as text before the prompt, never only from a vendor's resume id. The session's resumable says so. Its next turn can still end failed, with the reason: for one, when own replay waits for a model call of an earlier turn whose request or reply is not stored yet. " +
 			"A session first seen from a terminal (no POST /api/v0/sessions made it) continues only by the vendor's resume, once a run gave it a resume id. Until then its turn is still queued, and ends failed with the reason (this session cannot be continued from here), so the record says what was tried. A delivered result (an on) into such a session ends the same way.\n\n" +
-			"A session a turn token opened reports to the opening turn's session, whoever starts the turn: by default once on each final status (answered, input-required, failed, rejected, stopped) when it is set, with its turn's reply once that turn ends, even while a child is open, and with a quiet-unanswered notice when a turn ends with no status and no work of its own in flight (POST /api/v0/sessions, report); a turn here adds no second delivery. To have the reply delivered to another session too, register an on over its session first (POST /api/v0/ons, event turn.completed, filter.session). The delivery field was removed in 0.6.8: a body that sends it is 410.\n\n" +
+			"A session a turn token opened reports to the opening turn's session, whoever starts the turn: by default once, when the session has nothing of its own in flight, with its latest turn's reply (POST /api/v0/sessions, report); a turn here adds no second delivery. To have the reply delivered to another session too, register an on over its session first (POST /api/v0/ons, event turn.completed, filter.session). The delivery field was removed in 0.6.8: a body that sends it is 410.\n\n" +
 			"agent shell is no saved agent and has no model: its turn runs the prompt, and nothing else, as one shell command line (/bin/sh -c), from 1 byte to 16 KiB, in the session's workspace, with the runner's environment and home and no AgentBus variables, so no turn token. In Copy and Sandbox it runs in the workspace's copy, inside its wall; in Direct, in the folder as it is. When it exits, whatever it left running is ended too. The turn's output is the end of what it wrote (16 KiB) and the turn's exit_code how it ended; a non-zero exit ends it failed with reason exit. " +
 			"It gets no earlier turn (its turn.started says continuity none), and the session's agent stays the one its model turns ran on. It is still one of the session's turns: the session's next model turn is shown the line, its exit code and the end of its output (at most 4 KiB, with a note naming GET /api/v0/turns/{id} when that was cut), whatever its continuity: in its replayed history, or as text before its prompt when it is the agent's first turn or would resume a vendor conversation that lacks the line. What it writes in a copy is the workspace's work, reviewed and applied with the rest. Its time limit is 30 minutes unless timeout_minutes says otherwise.\n\n" +
-			"Two callers may send one. The main token, in any session: the person's own line (a \"!\" in a chat), queued behind the session's earlier turns like any turn; no command rule decides it, since the person typed it. " +
+			"Two callers may send one. An API key, in any session: the person's own line (a \"!\" in a chat), queued behind the session's earlier turns like any turn; no command rule decides it, since the person typed it. " +
 			"An agent's turn token, in a new session only (409 in a session that already has turns): run_command asks for one in a workspace made from the asking turn's copy (POST /api/v0/workspaces with from), and its result, delivered by an on, is the command, how it ended, its exit code and the end of its output. That one is held to its asking turn as a command always was: it never gets more than the turn may do (403, saying why), and the turn's command rules decide its line (a forbid rule refuses it, and one a person would have to answer is refused too). " +
-			"The turns token may send none (403).",
+			"No other token may send one.",
 		body: TurnRequest{},
 		at:   atBody,
 		// B15: ask_agent is no longer a tool on this route; it is a default app
@@ -222,13 +217,12 @@ var routes = slices.Concat([]route{
 		// may still build a custom tool (or app step) on it. Its delivery field
 		// was removed in 0.6.8 (410): no shortcuts in the API.
 		wrappable: true,
-		replies: []reply{ok(202, Started{}, "The turn: running, or queued behind the session's earlier turns, or, for delegated work, for a place."), turnRefused,
+		replies: []reply{ok(202, Started{}, "The turn: working, or submitted and waiting behind the session's earlier turns, or, for delegated work, for a place."), turnRefused,
 			fail(403, "A turn token's request is refused: error says why, such as a cap on asked work."),
 			fail(404, "This service keeps no queue, or the session sent has no events."),
-			fail(409, "The session sent is closed, it already has turns and an agent's turn token sent agent shell, its machine was removed, or the idempotency key names another turn. A session whose turn is running is not refused: the new turn waits behind it (queued)."),
+			fail(409, "The session sent is closed, it already has turns and an agent's turn token sent agent shell, its machine was removed, or the idempotency key names another turn; or the agent's mode gives it less room than the session's workspace (a copy or sandbox agent in a direct workspace, a sandbox agent in a copy one), when error names the agent, both modes and how to change the agent's mode. A session whose turn is running is not refused: the new turn waits behind it (queued)."),
 			fail(http.StatusGone, "The body sent delivery, removed in 0.6.8: register an on over the session (POST /api/v0/ons) instead."),
 			fail(http.StatusTooManyRequests, "Too many turns are waiting; wait for some to end."), turnFailed, stopping},
-		turns: true,
 		serve: plain((*API).run)},
 	{method: "GET", path: "/api/v0/turns", op: "listTurns", action: run.ActRead,
 		tag:     "Turns",
@@ -243,20 +237,19 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Turns per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies:   []reply{ok(200, TurnList{}, "A page of turns."), badRequest, storeFailed},
 		at:        atSessionQuery,
-		turns:     true,
 		wrappable: true,
 		serve:     plain((*API).turns)},
 	{method: "GET", path: "/api/v0/turns/{id}", op: "getTurn", action: run.ActRead,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",
 		summary: "Get a turn",
-		doc: "One turn, from the moment it is asked for: its state (queued, running, finished, failed or stopped), its agent, prompt and reply, and its cost. A review is a normal turn (the review_turn app): what it found is its reply.\n\n" +
+		doc: "One turn, from the moment it is asked for: its state, its agent, prompt and reply, and its cost. A review is a normal turn (the review_turn app): what it found is its reply.\n\n" +
+			"A turn's state is A2A's task state (0.6.14 renamed them): submitted (asked for, no runner has started it; was queued), working (its agent runs; was running), waiting-for-approval (a call of it is held for a person, A2A's auth-required), completed (was finished), failed, or canceled (someone stopped it; was stopped). AgentBus sets every one itself, from its queue and the held calls; no agent sets a state, and an agent with a question asks it in its reply. A record from a 0.6.14 development build may hold an agent's input-required mark: it is not read, and the turn reads its job's state (completed once it ended well). A session has no state of its own: it shows its latest turn's.\n\n" +
 			"A turn can answer more than once (Claude Code resumes after its own background command ends): replies holds every answer, oldest first, with its text and time, and reply is the text of the last. " +
 			"Poll it to wait for a turn to end, or stream from its store and seq.",
 		query:     []param{{name: "session", doc: turnSessionDoc}},
 		replies:   []reply{ok(200, OneTurn{}, "The turn."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).getTurn},
 	{method: "POST", path: "/api/v0/turns/{id}/stop", op: "stopTurn", action: run.ActRun,
@@ -265,26 +258,27 @@ var routes = slices.Concat([]route{
 		summary: "Stop a turn",
 		doc: "Stop a queued or running turn. A queued turn never starts. A running turn's agent and every process it started end, as when the service stops. A turn whose copy of the folder is still being made stops making it, and never starts; what was copied is never used.\n\n" +
 			"Its runner hears the stop within 2 seconds, sends SIGTERM to the turn's whole process tree, then SIGKILL after 5 seconds to what still runs. " +
-			"The reply comes at once; the turn reads stopped once the tree has ended. " +
+			"The reply comes at once; the turn reads canceled once the tree has ended. " +
 			"The session's next turn continues after it, and the model is told that the person stopped it. " +
-			"A second stop while it is stopping gets 202 again and sends nothing more. No body is read.",
+			"A second stop while it is stopping gets 202 again and sends nothing more. " +
+			"The turn id of a message offered as a note (steer offered, state pending) withdraws the message: it is never given and never runs, as DELETE /api/v0/sessions/{id}/messages/{message} does; 409 while the working turn is giving it to its model. No body is read.",
 		replies: []reply{ok(202, Stopping{}, "The turn is stopping."),
 			fail(404, "This service keeps no queue, or no turn has this id."),
 			fail(409, "The turn has ended, or it is not a turn of this service."),
 			storeFailed},
 		at:    atJob,
-		turns: true,
 		serve: (*API).stopTurn},
 	{method: "POST", path: "/api/v0/ons", op: "registerOn", action: run.ActRun,
 		tag:     "Reactions",
 		summary: "Register an on",
 		doc: "Register a standing instruction over an event kind on the record: turn.completed in the session filter.session names, from now on, has its reply delivered to a session as that session's next turn. " +
 			"For example, a coordinator watches a builder's session and hears when the builder's work is done.\n\n" +
-			"report says when. done (the default): the session's final statuses (answered, input-required, failed, rejected, stopped), each once, when it is set, with the reply of the turn it is tied to once that turn ends, even while a child of it is still open. Agents and the person set answered, input-required, failed or rejected with POST /api/v0/sessions/{id}/status. AgentBus sets stopped when a turn is stopped, failed when a turn fails while waiting for approval or ends failed with no status of its own, and input-required with unanswered=true (a quiet-unanswered notice) when a turn ends with no status and no work of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); one that ends with work in flight tells nothing yet. A status a later turn carries forward (a result or retry turn keeps an answer an agent or the person set) is not told again; the same status set again in a later turn is a new change, and is told. working and waiting-for-approval are recorded and shown, never told under done. Each asker receives notices once, in the record's order; a notice waiting for its turn's reply holds later notices to that asker only. " +
-			"every: each turn of the watched session that ends after it is registered is delivered, however it ended, and each of its status changes once, as it is recorded. " +
+			"report says when. done, the default: a turn of the watched session that ends while that session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) is held, not delivered; once nothing is in flight, the latest such turn's reply is delivered, once, however it ended, failed and stopped too. " +
+			"every: each turn of the watched session that ends after it is registered is delivered, however it ended. " +
+			"A message offered to a working turn as a note (steer offered) ends no turn when that turn is given it, or when it is withdrawn: only a message that runs as a turn of its own is a turn here, and an on over its turn id fires only then. " +
 			"Either way it stays until DELETE /api/v0/ons/{id} removes it. " +
 			"A turn token may watch a session it may read, its own too, and the replies go to a session it may read: its own when it leaves session out. " +
-			"The main token may watch any session and names the session to deliver to. " +
+			"An API key may watch any session and names the session to deliver to. " +
 			"Registering an on costs nothing. Each turn it delivers is a turn the registering turn asked for, in its request tree, and held to the cost cap (Settings, Limits). It stays at the registering turn's level (level 1 for the person's own turn), since depth counts asking, not hearing back. One delivery is free: the person's own turn hearing back in the session it started. A delivery past a cap is not made, and delivery.refused in the session it was for says why. " +
 			"An on may not deliver in a circle: the session it delivers to may not be the one it watches, nor one whose replies already reach the watched session through other ons (409). " +
 			"A second on with the same event, filter, session and report returns the first, so a reply is delivered once, and an idempotency_key sent with it is bound to that first on; one with another report is 409. " +
@@ -303,7 +297,7 @@ var routes = slices.Concat([]route{
 		tag:     "Reactions",
 		summary: "List ons",
 		doc: "The ons still waiting to react, oldest first: each one's id, its event, what it watches (filter.session for an on over a session; turn for an on over one turn or command, which control registers for a command, or was made before 0.6.8), the session it delivers to, and the turn that registered it. An on over one turn is gone once it has fired; any on is gone once removed. Control's built-in ons over the record (the put-away) are not listed.\n\n" +
-			"The main token lists every on. A turn token lists the ons it may remove with DELETE /api/v0/ons/{id}: those its own turn registered, and those that deliver to a session it may read. " +
+			"An API key lists every on. A turn token lists the ons it may remove with DELETE /api/v0/ons/{id}: those its own turn registered, and those that deliver to a session it may read. " +
 			"With session, only the ons that deliver to that session. No body is read.",
 		query:   []param{{name: "session", doc: "Only the ons that deliver to this session. Sent twice, empty or not a session id, it is refused (400)."}},
 		replies: []reply{ok(200, OnList{}, "The ons."), badRequest, storeFailed},
@@ -327,7 +321,6 @@ var routes = slices.Concat([]route{
 		query:     []param{{name: "session", doc: turnSessionDoc}},
 		replies:   []reply{ok(200, TurnDiff{}, "The turn's diff summary."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnDiff},
 	{method: "GET", path: "/api/v0/turns/{id}/changes", op: "turnChanges", action: run.ActRead,
@@ -342,7 +335,6 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Files per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies:   []reply{ok(200, TurnChangesPage{}, "A page of the turn's file changes."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnChanges},
 	{method: "GET", path: "/api/v0/turns/{id}/calls", op: "turnCalls", action: run.ActRead,
@@ -357,7 +349,6 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Calls per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies:   []reply{ok(200, TurnCallsPage{}, "A page of the turn's model calls."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnCalls},
 	{method: "GET", path: "/api/v0/turns/{id}/tools", op: "turnTools", action: run.ActRead,
@@ -372,7 +363,6 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Tool calls per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies:   []reply{ok(200, TurnToolsPage{}, "A page of the turn's tool calls."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnTools},
 	{method: "GET", path: "/api/v0/turns/{id}/record", op: "turnRecord", action: run.ActRead,
@@ -385,7 +375,6 @@ var routes = slices.Concat([]route{
 		query:     []param{{name: "session", doc: turnSessionDoc}},
 		replies:   []reply{ok(200, TurnRecord{}, "The turn's record."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnRecord},
 	{method: "GET", path: "/api/v0/turns/{id}/context", op: "turnContext", action: run.ActRead,
@@ -398,7 +387,6 @@ var routes = slices.Concat([]route{
 		query:     []param{{name: "session", doc: turnSessionDoc}},
 		replies:   []reply{ok(200, TurnContext{}, "The turn's context."), badRequest, fail(404, "No such turn."), storeFailed},
 		at:        atTurn,
-		turns:     true,
 		wrappable: true,
 		serve:     (*API).turnContext},
 	// Apply is a workspace operation, on POST /api/v0/workspaces/{id}/apply: a
@@ -461,7 +449,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
 		doc: "The outcome of one apply, discard, update or close of the workspace, by the event its 202 named: workspace.applied, workspace.discarded, workspace.updated, workspace.closed or workspace.failed, as the record holds it. " +
 			"404 until the action has run. Poll this to wait for your own action: last_action on GET /api/v0/workspaces/{id} is only the newest, so a later action can replace yours there before you read it. A turn token reads the outcomes of the workspaces in its authority, as it reads the workspace.",
-		query:   []param{{name: "event", doc: "The event a workspace action's 202 named (evt_...). Required, sent once."}},
+		query:   []param{{name: "event", required: true, doc: "The event a workspace action's 202 named (evt_...). Required, sent once."}},
 		replies: []reply{ok(200, event.Event{}, "The outcome."), badRequest, fail(404, "No such workspace, or no outcome with this event yet."), storeFailed},
 		at:      atWorkspace,
 		serve:   (*API).workspaceOutcome},
@@ -569,19 +557,18 @@ var routes = slices.Concat([]route{
 	{method: "POST", path: "/api/v0/sessions", op: "createSession", action: run.ActSessionCreate,
 		tag:     "Sessions",
 		summary: "Create a session",
-		doc: "Create a session in a workspace: a conversation whose turns run there. Send workspace (from POST /api/v0/workspaces) and optionally title. The reply names the session; run its turns with POST /api/v0/turns.\n\n" +
+		doc: "Create a session: a conversation whose turns run in one workspace. Send agent and the folder (folder_ref, or folder with idempotency_key), and optionally title. AgentBus picks the workspace from the agent's mode: a copy agent gets a new copy of the folder, a sandbox agent a new Sandbox copy, and a direct agent the folder itself, in the folder's direct workspace (the oldest, or one made the first time). The reply names the session and its workspace; run its turns with POST /api/v0/turns. " +
+			"A typed folder is checked by its machine's runner first: the answer is 202 with the folder check until it is registered, and the same request sent again then makes the session.\n\n" +
+			"Or name the workspace yourself (workspace, from POST /api/v0/workspaces). With agent too, a workspace that gives the agent more room than its mode (a direct one for a copy or sandbox agent, a copy one for a sandbox agent) is refused with 409, and nothing is recorded.\n\n" +
 			"A session owns only its title and its archived view; its folder and mode are its workspace's. With idempotency_key a retry returns the same session and makes nothing new.\n\n" +
-			"A session a turn token opens reports to that turn, whoever starts its turns (an ask, a follow-up POST /api/v0/turns, a result AgentBus delivers into it): a reply is delivered to the opening turn's session as its next turn. report chooses when. done (the default): the session's final statuses (answered, input-required, failed, rejected, stopped), each once, when it is set, with the reply of the turn it is tied to once that turn ends, even while a child of it is still open. Agents and the person set answered, input-required, failed or rejected with POST /api/v0/sessions/{id}/status. AgentBus sets stopped when a turn is stopped, failed when a turn fails while waiting for approval or ends failed with no status of its own, and input-required with unanswered=true (a quiet-unanswered notice) when a turn ends with no status and no work of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back); one that ends with work in flight tells nothing yet. A status a later turn carries forward (a result or retry turn keeps an answer an agent or the person set) is not told again; the same status set again in a later turn is a new change, and is told. working and waiting-for-approval are recorded and shown, never told under done. Each asker receives notices once, in the record's order; a notice waiting for its turn's reply holds later notices to that asker only. every: each status change once, as it is recorded, and each turn's reply as it ends. none: nothing; read the record or register an on yourself. An agent that wants to say something midway sends it itself. " +
-			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), held to that turn's caps as POST /api/v0/ons is, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session the main token opens reports to no session.",
+			"A session a turn token opens reports to that turn, whoever starts its turns (an ask, a follow-up POST /api/v0/turns, a result AgentBus delivers into it): a reply is delivered to the opening turn's session as its next turn. report chooses when. done, the default: once the session's work is done, the reply of its latest turn; a turn that ends while the session still has something of its own in flight (a turn queued or running, a result delivered into it and not yet read, an ask, review or command it started that has not come back) sends nothing, and a turn that fails or is stopped with nothing in flight is delivered too. every: each turn's reply as it ends. none: nothing; read the record or register an on yourself. An agent that wants to say something midway sends it itself. " +
+			"It is an on over the session (GET /api/v0/ons lists it, by the opening turn), held to that turn's caps as POST /api/v0/ons is, and that turn may remove it with DELETE /api/v0/ons/{id}. A retry with idempotency_key makes no second one. A session an API key opens reports to no session.",
 		body: SessionRequest{},
-		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), fail(404, "No such workspace."),
-			fail(403, "A turn token with no workspace to create a session in.")),
-		// A turns token may open a session in an EXISTING workspace (then run its
-		// turns), the same as an ask: choosing a folder and the Sandbox switch --
-		// POST /api/v0/workspaces -- stays with the main token (his ruling,
-		// 2026-11-22). The handler checks the named workspace exists (404).
+		replies: createReplies(ok(201, CreateSessionResponse{}, "The session."), ok(202, FolderCheck{}, "A session made from a typed folder: its machine's runner has not registered the folder yet. Send the same request again."), fail(404, "No such workspace, or this service keeps no queue."),
+			fail(403, "A turn token with no workspace to create a session in, or a workspace or folder outside its reach."), tooMany,
+			fail(503, "A typed folder's machine (the one named, or every machine) is offline: error says which. Send it again once the machine's runner runs.")),
+		// The handler checks the named workspace exists (404).
 		at:    atBody,
-		turns: true,
 		serve: plain((*API).createSession)},
 	{method: "GET", path: "/api/v0/sessions", op: "listSessions", action: run.ActRead,
 		at:      atList,
@@ -589,7 +576,7 @@ var routes = slices.Concat([]route{
 		summary: "List sessions",
 		doc: "A page of sessions, newest activity first, and the seq they were computed at.\n\n" +
 			"Page older sessions with before set to the next_before of the page before, and store and after set to the first page's store and seq: those pin the snapshot, so a session that gains activity meanwhile keeps its place and no page skips it. Stream from the list's store and seq to follow new events.\n\n" +
-			"Each session's status and status_seq are the status control's queue holds now, as GET /api/v0/sessions/{id}/status gives them, read for the whole page at once; not pinned by store and after. A session.status_changed on the stream with a higher status_seq replaces a row's status; one with a lower or equal status_seq is older and changes nothing.",
+			"Each session's state is its latest turn's state (the turn asked for last), read when the page is read: a session stores no state of its own. One read of the queue serves the whole page, never one per row, and store and after do not pin it. Follow a turn's events, or read the list again, to see it change.",
 		query: []param{
 			{name: "before", doc: "The previous page's next_before: it names that page's last session, and this page is the sessions after it.", integer: true, min: 1},
 			{name: "limit", doc: "Sessions per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit},
@@ -603,54 +590,43 @@ var routes = slices.Concat([]route{
 		summary: "Get a session",
 		doc: "One session, as GET /api/v0/sessions lists it, and its copy: the runner that holds the session's isolated copy of its folder, " +
 			"and whether it is archived, closed and removed. A session that runs in the person's folder as it is has no copy. " +
-			"Its status and status_seq are control's queue's now, as on the list and GET /api/v0/sessions/{id}/status.",
+			"Its state is its latest turn's, read now, as on the list.",
 		replies: []reply{ok(200, OneSession{}, "The session."), noSession, storeFailed},
 		at:      atSession,
 		serve:   (*API).getSession},
+	{method: "GET", path: "/api/v0/sessions/{id}/messages/{message}", op: "getMessage", action: run.ActRead,
+		tag:     "Sessions",
+		summary: "Get a message",
+		doc: "Where a message sent to this session is (the message POST /api/v0/turns named). state turn: it is, or was, a turn of its own, turn. " +
+			"state delivered: a turn of the session was working when it came, on the same agent, and was given it as a note at its next model call; delivered_to names that turn, whose record holds the note as a context.added piece with this message's id. " +
+			"No turn of the message's own ever runs or shows then. state pending: it was offered to the working turn as a note, which has not taken it yet; " +
+			"if that turn ends first, the message runs as the session's next turn and its state becomes turn. state withdrawn: it ended neither given nor run (DELETE on it, a stop of its turn id, or its session ended first). " +
+			"An on watching the turn id POST /api/v0/turns answered for it fires only if the message runs as a turn: a delivered or withdrawn message ends no turn.",
+		replies: []reply{ok(200, Message{}, "The message."), badRequest, fail(404, "No such message in this session.")},
+		at:      atSession,
+		serve:   (*API).getMessage},
+	{method: "DELETE", path: "/api/v0/sessions/{id}/messages/{message}", op: "withdrawMessage", action: run.ActRun,
+		tag:     "Sessions",
+		summary: "Withdraw a pending message",
+		doc: "Withdraw a message whose state is pending: it is never given to the working turn and never runs. Its state becomes withdrawn, and no turn of it shows. " +
+			"A stop of its turn id (POST /api/v0/turns/{id}/stop) does the same. " +
+			"409 when it is not pending (delivered, withdrawn, or a turn of its own: stop that turn), and when the working turn is giving it to its model at that moment: read it again, it becomes delivered or runs as a turn. No body is read.",
+		replies: []reply{ok(200, Message{}, "Withdrawn."), badRequest, fail(404, "No such message in this session."), fail(409, "Not pending, or being given to the working turn.")},
+		at:      atSession,
+		serve:   (*API).withdrawMessage},
 	{method: "PATCH", path: "/api/v0/sessions/{id}", op: "updateSession", action: run.ActRun,
 		tag:     "Sessions",
 		summary: "Rename or archive a session",
 		doc: "Give a session a name, or archive it. Send title, archived, closed, or a mix.\n\n" +
 			"title stores a session.renamed with the new name and the old one. GET /api/v0/sessions then names the session by its latest rename; without one, by its first message. " +
 			"Earlier names stay in the record, as the session's events. A rename does not change the session's last activity.\n\n" +
-			"archived true hides the session from the default list (archived=true shows it); false un-hides it. It is only a view, recorded as a session.archived event: the session keeps its copy, its history and its name, and can still take a turn. Nothing is removed; it is reversible. It works on any session the service knows -- through the record or, while its first turn is still queued, through the queue -- and is never refused for a running or queued turn. Only the main token archives a session.\n\n" +
+			"archived true hides the session from the default list (archived=true shows it); false un-hides it. It is only a view, recorded as a session.archived event: the session keeps its copy, its history and its name, and can still take a turn. Nothing is removed; it is reversible. It works on any session the service knows -- through the record or, while its first turn is still queued, through the queue -- and is never refused for a running or queued turn. Only an API key archives a session.\n\n" +
 			"closed is retired: close is gone. closed true now archives the session (hides it, removes nothing), so an old client keeps working; closed false is refused. Send archived instead.",
 		body: SessionUpdate{},
 		replies: []reply{ok(200, Renamed{}, "Done."), badRequest,
 			fail(403, "A turn token's request is refused: error says why."), noSession, storeFailed},
 		at:    atSession,
 		serve: (*API).updateSession},
-	{method: "GET", path: "/api/v0/sessions/{id}/status", op: "getSessionStatus", action: run.ActRead,
-		tag:     "Sessions",
-		summary: "Get a session's status",
-		doc: "How the session's latest request stands, as control's queue holds it: the status, the turn it is tied to, and seq, the number of the change that set it. " +
-			"ETag is that seq: send it back in If-Match to set the status (POST /api/v0/sessions/{id}/status). A session with no request yet, or from before 0.6.14, may have none: seq 0, no status.",
-		replies: []reply{ok(200, StatusNow{}, "The session's status."), noSession, storeFailed},
-		etag:    statusETagDoc,
-		at:      atSession,
-		serve:   (*API).getSessionStatus},
-	{method: "POST", path: "/api/v0/sessions/{id}/status", op: "setSessionStatus", action: run.ActRun,
-		tag:     "Sessions",
-		summary: "Set a session's status",
-		doc: "Say how the session's request stands: send status, one of working, answered, input-required, failed or rejected. Control's queue holds it, and records it as a session.status_changed once stored; GET /api/v0/sessions/{id}/status and GET /api/v0/sessions show the latest as the session's status. " +
-			"working means the request is in hand; answered means the agent has supplied its answer; input-required means it needs more information; failed means it could not complete the request; rejected means it declined the request. " +
-			"The same status for the same turn is stored once: a repeat changes nothing and answers changed false with the stored change's seq. The next turn of the session may set it again, and that is a new change.\n\n" +
-			"A write names the version it read: send If-Match with the ETag of GET /api/v0/sessions/{id}/status (or of this route's last answer), or * to set it whatever it is. Without If-Match the main token's write is 428; one based on a status that has changed since is 412, and nothing is stored. " +
-			"A turn token may leave If-Match out, since call_api sends no header: its status is tied to its own turn, and is refused with 409 once a later turn of the session has started, as the queue (not the record) says, so an agent may set its status before its turn's start has reached the record. A turn token that sends If-Match is held to it as well.\n\n" +
-			"An asker is told of each status once, when it is set, never because a later turn carried it forward. A done subscription is told only of final statuses (answered, input-required, failed, rejected, stopped), with the reply and changes once that status's turn ends, even when child work remains open. An every subscription is told of working and waiting-for-approval at once; each turn's reply already reaches it as the turn ends.\n\n" +
-			"AgentBus sets the rest itself, from control's queue, never from the order events reach the record: working when a runner takes a turn of the session (a turn that delivers a result or retries keeps answered, input-required, failed or rejected that an agent or the person set), waiting-for-approval while a call of that turn is held for a person, working again once every held call is answered. When the turn that ended last ends with no running turn after it: failed when it was waiting and failed, or failed with no status of its own; stopped when it was stopped (including a request stopped before it started); input-required, unanswered, when the session goes quiet after a finished turn with no status of its own, once nothing it asked for is still out. A request that fails or is stopped before it starts ends then, and gets its own status like any other: the status is always that of the request that ended last, so it only moves forward. waiting-for-approval and stopped are refused here.\n\n" +
-			"A turn token sets the status of its own session only, whatever else it may read. The main token may set any session's, tied to its latest started turn. The session must be known. Only control records statuses: a runner's own API answers 404.",
-		body: StatusRequest{},
-		replies: []reply{ok(200, StatusSet{}, "The session's status, stored now or already."), badRequest,
-			fail(403, "A turn token's request for a session other than its own."),
-			fail(404, "No such session, or this service is a runner, which records no status."),
-			fail(409, "A turn token's turn is not the session's latest started turn."),
-			fail(412, "The status changed since the version in If-Match was read: GET it again."),
-			fail(428, "If-Match is missing, or is not a status's ETag or *."), storeFailed},
-		etag:    statusETagDoc,
-		ifMatch: "The ETag of GET /api/v0/sessions/{id}/status, as it came, or * to set the status whatever it is. Required of the main token; a turn token may leave it out.",
-		at:      atSession,
-		serve:   (*API).setSessionStatus},
 	{method: "GET", path: "/api/v0/sessions/{id}/events", op: "sessionEvents", action: run.ActRead,
 		tag:     "Sessions",
 		summary: "Read a session's events",
@@ -663,14 +639,13 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Events per page. 1000 when absent.", integer: true, min: 1, max: maxLimit}},
 		replies: []reply{ok(200, Page{}, "A page."), badRequest, mismatch, storeFailed},
 		at:      atSession,
-		turns:   true,
 		serve:   (*API).sessionEvents},
 	{method: "GET", path: "/api/v0/sessions/{id}/search", op: "searchSession", action: run.ActRead,
 		tag:     "Sessions",
 		summary: "Search a session",
 		doc:     "Search one session's stored history for a piece of text, newest first.\n\n" + searchDoc,
 		query: []param{
-			{name: "q", doc: "The text to find: 1 to 256 bytes of UTF-8, no NUL byte. Case is ignored."},
+			{name: "q", required: true, doc: "The text to find: 1 to 256 bytes of UTF-8, no NUL byte. Case is ignored."},
 			{name: "before", doc: "The next_before of the previous page. Absent: start from the newest."},
 			{name: "limit", doc: "Hits per page. 20 when absent.", integer: true, min: 1, max: maxSearchLimit}},
 		replies:   []reply{ok(200, store.SearchResult{}, "A page of hits."), badRequest, noSession, storeFailed},
@@ -703,7 +678,9 @@ var routes = slices.Concat([]route{
 	{method: "POST", path: "/api/v0/agents", op: "createAgent", action: run.ActAdmin,
 		tag:     "Agents",
 		summary: "Save an agent",
-		doc: "Save a new agent: a harness, how it reaches its model, the model and a name. It gets a new id.\n\n" +
+		doc: "Save a new agent: a harness, how it reaches its model, the model, a name and its mode. It gets a new id.\n\n" +
+			"mode is required: direct, copy or sandbox. It is the room the agent gets, so the caller says it; there is no default. " +
+			"A body without mode, or with another word, is refused with 400 and the error mode must be direct, copy or sandbox, and nothing is saved.\n\n" +
 			"access subscription uses the person's subscription for the harness, connected once on control (GET /api/v0/subscriptions). access openrouter needs a model in OpenRouter's naming. Control adds its key to the agent's model calls: " +
 			"the key set in Settings (PUT /api/v0/subscriptions/openrouter/key), or, while none is set, the one in the environment variable key_env names where control runs (OPENROUTER_API_KEY when absent). " +
 			"The key itself is never sent to a runner or an agent, and never shown or logged. " +
@@ -725,7 +702,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Edit an agent",
-		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one. " +
+		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its mode. " +
 			"A session already started keeps the harness and access its turns recorded; its next turns use them, not the edit.",
 		body:    AgentRequest{},
 		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},
@@ -752,7 +729,7 @@ var routes = slices.Concat([]route{
 		tag:     "Tools",
 		summary: "Add a tool",
 		doc: "Add a custom tool in the stored format. A tool whose run kind is api names an AgentBus route by method and path; " +
-			"its call is made as that request, with the caller's own token. A name already served is refused; a built-in that was removed may be re-added as a custom tool, which then behaves as any custom tool does.",
+			"its call is made as that request, with the caller's own token. App steps cannot use streaming operations. A name already served is refused; a built-in that was removed may be re-added as a custom tool, which then behaves as any custom tool does.",
 		body:    toolreg.Tool{},
 		replies: []reply{ok(201, toolreg.Tool{}, "Added."), badRequest, fail(409, "A tool of that name already exists, or there are too many."), storeFailed},
 		serve:   plain((*API).createTool)},
@@ -780,9 +757,7 @@ var routes = slices.Concat([]route{
 			"and the access and models each offers, for a form that saves an agent. Each also lists what of its own AgentBus turns off on every turn, in every mode, " +
 			"and says which of those it cannot turn off. Each runner probes its own machine when it starts " +
 			"and once a minute after, and reports it; this service never runs an agent's program to answer. " +
-			"Just after a runner starts or restarts, the answer waits for its first report, up to 15 seconds. " +
-			"uses_login says whether a harness, and each of its access, uses the tool's own login: when false there is nothing to sign in to. " +
-			"for_agents is false for a harness no agent is saved on (the shell). A runner.reported event on GET /api/v0/events says when a runner's report changed.",
+			"Just after a runner starts, the answer waits for its first report, up to 15 seconds.",
 		replies: []reply{ok(200, HarnessList{}, "The harnesses."), badRequest},
 		at:      atNothing,
 		serve:   plain((*API).listHarnesses)},
@@ -793,7 +768,6 @@ var routes = slices.Concat([]route{
 		doc: "The runners control knows, one per machine, for a person: each one's name, id, machine, role, labels, whether it is online, " +
 			"when it was last seen, and its report: each CLI installed or not, its version and its login (yes, no, ineligible or unknown, with since and, for unknown, reason), its inventory, and its traits. Online means it asked for work in the last minute. " +
 			"The report's age is read by control's clock: once reported_at is 3 probe intervals old, every login reads unknown (reason stale) and the runner has no traits, whatever it said last. " +
-			"reported_at is absent while the runner has not reported its CLIs since it started: it is still checking them, which a client tells apart from a login reported unknown. A runner.reported event on GET /api/v0/events says when its report changed, so a client reads this list again then. " +
 			"A machine that runs an older AgentBus is listed with older_protocol, and its logins read unknown (reason older_agentbus): update AgentBus there. " +
 			"pending lists the machines that ran agentbus join and wait for the person's approval. " +
 			"capacity is each machine's turns at once: how many delegated turns it runs at once, set on its row (PUT /api/v0/runners/{id}/turns-at-once) or, when nobody set it, the default its runner reports (half its CPUs, 2 to 8). " +
@@ -808,7 +782,7 @@ var routes = slices.Concat([]route{
 		summary: "Approve a machine",
 		doc: "Let a machine that ran agentbus join become a runner of this control. Type the code the machine shows: the list never holds it, " +
 			"so only the person in front of that machine can approve it. Until approved, a machine takes no job and its token works for nothing else. " +
-			"Within 2 seconds the machine gets its runner credential and starts. Takes the main token only.",
+			"Within 2 seconds the machine gets its runner credential and starts. Takes an API key only.",
 		body: Approval{},
 		replies: []reply{ok(200, RunnerInfo{}, "Approved: the runner it now is."), badRequest, fail(404, "No machine waits by that id."),
 			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
@@ -817,7 +791,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A waiting machine's id (lgn_ and 16 hex digits), from pending in GET /api/v0/runners. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Refuse a machine",
-		doc:     "Refuse a machine that ran agentbus join: it never becomes a runner, and agentbus join on it says so. Takes the main token only. No body is read.",
+		doc:     "Refuse a machine that ran agentbus join: it never becomes a runner, and agentbus join on it says so. Takes an API key only. No body is read.",
 		replies: []reply{{status: 204, doc: "Refused.", empty: true}, badRequest, fail(404, "No machine waits by that id."),
 			fail(409, "It was approved or refused already, or waited longer than 15 minutes."), storeFailed},
 		serve: (*API).refuseMachine},
@@ -827,7 +801,7 @@ var routes = slices.Concat([]route{
 		summary: "Remove a runner",
 		doc: "Remove a machine that is offline: its runner token works no more, so it never takes work again, and it leaves the list. " +
 			"Its sessions, jobs and their events stay in the record, but its sessions take no more turns or reviews: a turn or review of one waiting now ends failed, and a new one gets 409, each saying the machine was removed. Their applies still go to the folder's machine. A runner.removed event is stored. " +
-			"An online runner is refused: stop it on its machine first. To add the machine again, run agentbus join on it. Takes the main token only. No body is read.",
+			"An online runner is refused: stop it on its machine first. To add the machine again, run agentbus join on it. Takes an API key only. No body is read.",
 		replies: []reply{{status: 204, doc: "Removed.", empty: true}, badRequest, fail(404, "No runner by that id."),
 			fail(409, "It is online."), storeFailed},
 		serve: (*API).removeRunner},
@@ -838,7 +812,7 @@ var routes = slices.Concat([]route{
 		doc: "Set how many delegated turns (turns agents started, and replies delivered into sessions agents started) this machine runs at once, 1 to 64, " +
 			"or send null to return to its default, which its runner works out (half its CPUs, at least 2 and at most 8) and reports. Nobody has to set it. " +
 			"The value is stored once, on the machine's row on control: a runner's beat never changes it, and the runner needs no restart. The next turn it takes holds to it. " +
-			"Delegated turns past it wait in the queue, oldest first; none is refused. Turns the person sends are not counted. Takes the main token only.",
+			"Delegated turns past it wait in the queue, oldest first; none is refused. Turns the person sends are not counted. Takes an API key only.",
 		body:    TurnsAtOnce{},
 		replies: []reply{ok(200, RunnerInfo{}, "The runner, with its new capacity."), badRequest, fail(404, "No runner by that id."), storeFailed},
 		serve:   (*API).setTurnsAtOnce},
@@ -907,7 +881,7 @@ var routes = slices.Concat([]route{
 		tag:     "Approvals",
 		summary: "Answer a command",
 		doc: "Answer a held command, once, always or refuse. The gateway is holding the model's reply at the command: once releases it so the agent runs these commands in the same turn and writes nothing to the settings; always releases them and also moves each matched entry to allow in the settings, for later turns; refuse refuses the held call. No continuation turn is started for any of them (an allow runs in the turn already held). (allow is the old name for always.) " +
-			"An approval.decided event records the answer. Takes the main token only.",
+			"An approval.decided event records the answer. Takes an API key only.",
 		body: Decision{},
 		replies: []reply{{status: 204, doc: "Answered.", empty: true}, badRequest, fail(404, "No command by that id."),
 			fail(409, "That command was answered already, or is being answered now."), storeFailed},
@@ -945,7 +919,6 @@ var routes = slices.Concat([]route{
 		body:    map[string]any{},
 		replies: []reply{{status: 200, doc: "The JSON-RPC answer.", raw: true}, {status: 202, doc: "A notification or a response, taken.", empty: true}, badRequest},
 		at:      atBody, toolsSwitch: true,
-		turns: true,
 		serve: plain((*API).mcp)},
 	{method: "GET", path: "/api/v0/version", op: "getVersion", action: run.ActRead,
 		at:      atNothing,
@@ -963,13 +936,14 @@ var routes = slices.Concat([]route{
 	{method: "POST", path: SignInPath, op: "signIn",
 		tag:     "Service",
 		summary: "Sign in with a code",
-		doc: "Trade a one-time sign-in code for the main token: how the cockpit that agentbus up serves signs in. " +
-			"agentbus up prints http://127.0.0.1:<port>/?t=<code> when it starts, and agentbus open prints and opens a new one for the running service; the page sends the code here once. " +
+		doc: "Trade a one-time sign-in code for an API key: how the cockpit that agentbus up serves signs in. " +
+			"agentbus up prints http://127.0.0.1:<port>/?t=<code> when it starts, and agentbus open prints and opens a new one for the running service, through its socket in the data folder; the page sends the code here once. " +
 			"A code works once, for 10 minutes. Takes no token. " +
+			"The reply is a new API key of the cockpit's own, the same kind as every other: it is named after the browser and the day, such as cockpit, Chrome, Dec 9 (the browser is one word of a fixed list, read from the User-Agent's product tokens; cockpit, Dec 9 when none is known). GET /api/v0/keys lists it and DELETE /api/v0/keys/{id} revokes it. Past 10 of the sign-in's keys, the one used longest ago is revoked. " +
 			"Only this service's own address may call it: a request whose Origin is another address, or that the browser marks cross-site, is refused with 403, " +
 			"the reply never carries Access-Control-Allow-Origin, and no preflight for it is answered. The body must be application/json.",
 		body: SignInRequest{},
-		replies: []reply{ok(200, SignedIn{}, "The main token."), badRequest,
+		replies: []reply{ok(200, SignedIn{}, "An API key."), badRequest,
 			fail(http.StatusUnauthorized, "The code is wrong, used or expired."),
 			fail(http.StatusUnsupportedMediaType, "The body is not application/json.")},
 		public: true},
@@ -978,10 +952,10 @@ var routes = slices.Concat([]route{
 		summary: "Make a sign-in code",
 		doc: "Make a new one-time sign-in code for the cockpit, with no restart: what agentbus open calls. " +
 			"The link is http://<this service's address>/?t=<code>; it works once, for 10 minutes, through POST /api/v0/signin. " +
-			"Takes the main token only: a turn token or the turns token gets 403, since the code trades for the main token. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
+			"Takes an API key. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no Copy or Sandbox turn can read, and which needs no key, so the person gets back in with every key revoked. A turn token gets 403, since the code trades for an API key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), []route{modelsRoute})
+}, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), apiKeyRoutes, []route{modelsRoute})
 
 // match reports whether p is rt's path, the id in it, and the values of its
 // other parameters, by name.
@@ -997,8 +971,8 @@ func (rt *route) match(p string) (id string, vals map[string]string, ok bool) {
 				return "", nil, false
 			}
 			id = got[i]
-		case w == "{call}" || w == "{n}":
-			if (w == "{call}" && !sessionID.MatchString(got[i])) || (w == "{n}" && !pieceNumber.MatchString(got[i])) {
+		case w == "{call}" || w == "{n}" || w == "{message}":
+			if (w != "{n}" && !sessionID.MatchString(got[i])) || (w == "{n}" && !pieceNumber.MatchString(got[i])) {
 				return "", nil, false
 			}
 			if vals == nil {
@@ -1018,9 +992,6 @@ func withValues(r *http.Request, vals map[string]string) {
 		r.SetPathValue(k, v)
 	}
 }
-
-// turnsRefused is the 403 for the turns token on a route it may not call.
-const turnsRefused = "the turns token may only start, stop, review and read turns; this route takes the main token"
 
 // route serves a request that has passed the Host, CORS and token checks, with
 // the grant its token carries. Every request is checked against its grant at

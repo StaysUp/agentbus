@@ -578,7 +578,7 @@ func (d *DB) importFiles(dir string, readAgents func([]byte) ([]AgentRow, error)
 		}
 		files = append(files, InstructionsFile)
 		keys := []string{}
-		if text != DefaultInstructions {
+		if !IsDefaultInstructions(text) {
 			keys = []string{"text"}
 		}
 		cs = append(cs, Change{Setting: SettingInstructions, Keys: keys, File: InstructionsFile})

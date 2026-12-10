@@ -349,62 +349,6 @@ func TestAskAgentAppDelivers(t *testing.T) {
 	}
 }
 
-// Status notices must remain AgentBus messages. The receiving agent reads
-// and ends each result turn before the shared workspace can run the next.
-// The asker itself has no done subscription.
-func TestStatusOutboxRepliesReleaseWorkspaceLane(t *testing.T) {
-	for _, explicit := range []bool{false, true} {
-		t.Run(fmt.Sprintf("explicit=%t", explicit), func(t *testing.T) {
-			perm := filepath.Join(t.TempDir(), settings.PolicyFile)
-			if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			e, dir := askEnvWith(t, perm)
-			root := e.firstTurn(t, gitRepo(t), "claude", "root", true)
-			tok := tokenOf(t, dir, "root")
-			var turns, sessions []string
-			for id := 1; id <= 2; id++ {
-				call := fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"ask_agent","arguments":{"agent":"claude","prompt":"quick"}}}`, id)
-				turn, session := callAskAgent(t, e, tok, call)
-				turns, sessions = append(turns, turn), append(sessions, session)
-			}
-			ons, err := e.q.ListOns(queue.DefaultTeam)
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, on := range ons {
-				if on.Filter.Session == root.Session {
-					t.Fatal("asker unexpectedly has a subscription")
-				}
-			}
-			release(dir, "root")
-			for i, turn := range turns {
-				waitEnded(t, e, turn)
-				if explicit {
-					code, _, raw := setStatus(t, e, token, sessions[i], "answered")
-					if code != 200 {
-						t.Fatalf("answered: %d %s", code, raw)
-					}
-				}
-			}
-			got := deliverUntil(t, e, root.Session, 2)
-			for _, turn := range got {
-				waitEnded(t, e, turn.ID)
-			}
-			files, err := filepath.Glob(filepath.Join(dir, "delivered-*"))
-			if err != nil || len(files) != 2 {
-				t.Fatalf("received result files: %d, %v", len(files), err)
-			}
-			for _, file := range files {
-				body, err := os.ReadFile(file)
-				if err != nil || !strings.HasPrefix(string(body), "[AgentBus]") || !strings.Contains(string(body), "Status: ") {
-					t.Fatalf("received notice: %q, %v", body, err)
-				}
-			}
-		})
-	}
-}
-
 // onWatches is what the ons delivering to session watch, as tok lists them:
 // the watched session, or the turn of an on over one turn.
 func onWatches(t *testing.T, e *env, tok, session string) []string {
@@ -595,8 +539,11 @@ func TestPersonsMessageGoesAheadOfAskedBuilders(t *testing.T) {
 		}
 	}
 	msg := startTurn(t, e, fmt.Sprintf(`{"session":%q,"agent":"claude","prompt":"next"}`, root.Session))
-	if msg.State != "queued" || msg.Ahead != 1 {
-		t.Fatalf("the person's message: %+v, want queued behind the coordinator's running turn only", msg)
+	// Same agent as the running turn: offered to it as a note (steer), and
+	// queued behind it only as the fallback. The fake agent makes no model
+	// call, so the note is never taken and the message runs as a turn.
+	if msg.State != queue.MessagePending || msg.Steer != queue.SteerOffered || msg.Ahead != 1 {
+		t.Fatalf("the person's message: %+v, want pending behind the coordinator's running turn only", msg)
 	}
 	release(dir, "root")
 	tokenOf(t, dir, "next")
@@ -979,7 +926,7 @@ func TestAskFanOutAndDeliver(t *testing.T) {
 		// The asked turn ran in the asker's copy (w == w0, checked above), and
 		// the delivered result names the asked turn, not any copy path.
 		if tn.Origin.Session != c.Session || tn.Origin.TurnKind != "turn" ||
-			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", finished") ||
+			!strings.HasPrefix(prompt, "[AgentBus]") || !strings.Contains(prompt, "Turn: "+c.Turn+", completed") ||
 			strings.Contains(prompt, "sessions/") || w != w0 {
 			t.Errorf("result of %s in %s: %+v\n%s", c.Turn, w, tn.Origin, prompt)
 		}
@@ -1085,14 +1032,14 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 		t.Errorf("rename in the tree: %d %s", code, out)
 	}
 	for _, r := range [][3]string{
-		{"POST", "/api/v0/agents", `{"name":"x","harness":"claude","access":"subscription"}`},
+		{"POST", "/api/v0/agents", `{"name":"x","harness":"claude","access":"subscription","mode":"copy"}`},
 		{"PUT", "/api/v0/agents/a_x", `{"name":"x","harness":"claude","access":"subscription"}`},
 		{"DELETE", "/api/v0/agents/a_x", ""},
 		// The settings: a turn token reads them but never writes them (O2.3).
 		{"PUT", "/api/v0/settings/permissions", `{"forbid":[]}`},
 		{"PUT", "/api/v0/settings/instructions", `{"text":"x"}`},
 	} {
-		if code, out := as(t, e, tok, r[0], r[1], r[2]); code != 403 || !strings.Contains(out, "main token") {
+		if code, out := as(t, e, tok, r[0], r[1], r[2]); code != 403 || !strings.Contains(out, "takes an API key") {
 			t.Errorf("%s %s: %d %s, want 403", r[0], r[1], code, out)
 		}
 	}
@@ -1222,7 +1169,7 @@ func TestAskAnswersAtOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		body := `{"session":"` + sc.Session + `","agent":"claude","prompt":"q"}`
-		if code, out := as(t, e, tok, "POST", path, body); code != 202 || !strings.Contains(out, `"state":"queued"`) {
+		if code, out := as(t, e, tok, "POST", path, body); code != 202 || !strings.Contains(out, `"state":"submitted"`) {
 			t.Errorf("%s: %d %s, want 202 queued", path, code, out)
 		}
 	}

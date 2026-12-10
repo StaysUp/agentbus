@@ -295,9 +295,11 @@ func closeOpenRuns(rec Recorder, a queue.AcceptedFinish) error {
 	if err != nil {
 		return err
 	}
-	state := queue.TurnState(a.Finish.Status)
-	if state == store.TurnFinished {
-		state = store.TurnFailed // it ended with no end of its agent's run
+	// run.ended's own words: stopped, else failed, since it ended with no
+	// end of its agent's run.
+	state := store.RunFailed
+	if a.Finish.Status == queue.Cancelled {
+		state = store.RunStopped
 	}
 	for _, h := range holds {
 		if _, err := rec.AppendOnce(event.Event{ID: "evt_runend_" + a.Attempt + "_" + h.Hold, Kind: event.RunEnded, Time: time.Now().UTC(),
