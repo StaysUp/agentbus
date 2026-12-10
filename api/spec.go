@@ -150,6 +150,8 @@ var turnTokenDoc = map[string]string{
 	"sessionEvents":    docSession,
 	"searchSession":    docSession,
 	"sessionContext":   docSession,
+	"uploadAttachment": "A turn token may call this too, to attach an image to a turn it starts.",
+	"getAttachment":    "A turn token may read an attachment only when it belongs to a session it may read; any other is 404 to it. " + turnReads,
 }
 
 // turnReads is the one rule for which sessions a turn token reads. The
@@ -625,6 +627,9 @@ func describe(runner bool) (*openapi3.T, error) {
 				return nil, err
 			}
 			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithJSONSchemaRef(ref)}
+		} else if len(rt.bodyTypes) > 0 {
+			content := openapi3.NewContentWithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}, rt.bodyTypes)
+			op.RequestBody = &openapi3.RequestBodyRef{Value: openapi3.NewRequestBody().WithRequired(!rt.bodyOpt).WithContent(content)}
 		}
 		for _, r := range rt.replies {
 			var resp *openapi3.ResponseRef
@@ -637,6 +642,9 @@ func describe(runner bool) (*openapi3.T, error) {
 				// Any JSON value: the bytes as stored, never re-encoded.
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).
 					WithContent(openapi3.NewContentWithJSONSchema(&openapi3.Schema{}))}
+			case len(r.binaryTypes) > 0:
+				content := openapi3.NewContentWithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Format: "binary"}, r.binaryTypes)
+				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc).WithContent(content)}
 			case r.empty:
 				resp = &openapi3.ResponseRef{Value: openapi3.NewResponse().WithDescription(r.doc)}
 			case r.body == nil && !(rt.versioned && r.status == http.StatusServiceUnavailable):
@@ -706,7 +714,9 @@ func replyKey(status int, doc string) string { return strconv.Itoa(status) + " "
 
 // errorOnly says r is an error reply described by its words alone, which
 // describe may share between operations.
-func (r reply) errorOnly() bool { return r.body == nil && !r.stream && !r.raw && !r.empty }
+func (r reply) errorOnly() bool {
+	return r.body == nil && !r.stream && !r.raw && !r.empty && len(r.binaryTypes) == 0
+}
 
 // accessReply is a reply every route of a kind gives: the 403 for a wrong
 // Host or token, and the 401. name is its entry in components.responses.

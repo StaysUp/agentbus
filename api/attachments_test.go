@@ -1,0 +1,296 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/store"
+)
+
+func testPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 0x22, G: 0x88, B: 0xee, A: 0xff})
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func testJPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
+	img.Set(0, 0, color.RGBA{R: 0xdd, G: 0x44, B: 0x11, A: 0xff})
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func testGIF(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewPaletted(image.Rect(0, 0, 2, 2), color.Palette{color.Black, color.White})
+	var buf bytes.Buffer
+	if err := gif.Encode(&buf, img, nil); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// minimal valid lossless WebP header + 1x1 VP8L payload.
+var testWebP = []byte{
+	'R', 'I', 'F', 'F', 0x1a, 0x00, 0x00, 0x00,
+	'W', 'E', 'B', 'P',
+	'V', 'P', '8', 'L', 0x0e, 0x00, 0x00, 0x00,
+	0x2f, 0x00, 0x00, 0x00, 0x00, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
+}
+
+func attachmentEnv(t *testing.T, grants map[string]run.Grant) (*env, *blobs.Store) {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bs, err := blobs.Open(filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	srv := httptest.NewUnstartedServer(nil)
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	cfg := Config{Store: st, Blobs: bs, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port}
+	if grants != nil {
+		cfg.RunnerTokens = fakeTurns(st, grants)
+	}
+	a, err := New(cfg)
+	if err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	srv.Config.Handler = a
+	srv.Start()
+	t.Cleanup(func() { srv.Close(); st.Close() })
+	return &env{srv: srv, api: a, store: st, port: port}, bs
+}
+
+func TestAttachmentsUploadAndDownload(t *testing.T) {
+	e, bs := attachmentEnv(t, nil)
+
+	cases := []struct {
+		label     string
+		body      []byte
+		sendCT    string
+		queryName string
+		wantType  string
+		wantName  string
+	}{
+		{"png", testPNG(t), "application/octet-stream", "../dir/screen shot.png", "image/png", "screen shot.png"},
+		{"jpeg", testJPEG(t), "text/plain", `photo"bad.jpg`, "image/jpeg", "photobad.jpg"},
+		{"gif", testGIF(t), "image/gif", "", "image/gif", "image.gif"},
+		{"webp", testWebP, "image/webp", ".../clip.webp", "image/webp", "clip.webp"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			url := e.srv.URL + "/api/v0/attachments"
+			if tc.queryName != "" {
+				req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(tc.body))
+				q := req.URL.Query()
+				q.Set("name", tc.queryName)
+				req.URL.RawQuery = q.Encode()
+				req.Header.Set("Authorization", "Bearer "+token)
+				req.Header.Set("Content-Type", tc.sendCT)
+				resp, raw := do(t, req)
+				if resp.StatusCode != http.StatusCreated {
+					t.Fatalf("upload status = %d %s", resp.StatusCode, raw)
+				}
+				verifyAttachment(t, e, raw, tc.body, tc.wantType, tc.wantName)
+				return
+			}
+			req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("Content-Type", tc.sendCT)
+			resp, raw := do(t, req)
+			if resp.StatusCode != http.StatusCreated {
+				t.Fatalf("upload status = %d %s", resp.StatusCode, raw)
+			}
+			verifyAttachment(t, e, raw, tc.body, tc.wantType, tc.wantName)
+		})
+	}
+
+	// Non-attachment blobs already in blobs.Store must never be downloadable via
+	// GET /api/v0/attachments/{id}.
+	secretHash, err := bs.PutBytes([]byte("workspace secret file"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/api/v0/attachments/"+secretHash, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	if resp, _ := do(t, req); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("GET non-attachment blob hash = %d, want 404", resp.StatusCode)
+	}
+}
+
+func verifyAttachment(t *testing.T, e *env, raw string, wantBody []byte, wantType, wantName string) {
+	t.Helper()
+	var att event.Attachment
+	if err := json.Unmarshal([]byte(raw), &att); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !strings.HasPrefix(att.ID, "att_") {
+		t.Errorf("id = %q, want att_ prefix", att.ID)
+	}
+	if att.MediaType != wantType {
+		t.Errorf("media_type = %q, want %q", att.MediaType, wantType)
+	}
+	if att.Name != wantName {
+		t.Errorf("name = %q, want %q", att.Name, wantName)
+	}
+	if att.Size != int64(len(wantBody)) {
+		t.Errorf("size = %d, want %d", att.Size, len(wantBody))
+	}
+	if !blobs.Valid(att.SHA256) {
+		t.Errorf("sha256 = %q, not valid blob hash", att.SHA256)
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, e.srv.URL+"/api/v0/attachments/"+att.ID, nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET attachment status = %d %s", resp.StatusCode, string(got))
+	}
+	if !bytes.Equal(got, wantBody) {
+		t.Fatalf("downloaded bytes differ: got %d bytes, want %d", len(got), len(wantBody))
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != wantType {
+		t.Errorf("Content-Type = %q, want %q", ct, wantType)
+	}
+	if nosniff := resp.Header.Get("X-Content-Type-Options"); nosniff != "nosniff" {
+		t.Errorf("X-Content-Type-Options = %q, want nosniff", nosniff)
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Errorf("Content-Security-Policy = %q, want sandbox", csp)
+	}
+}
+
+func TestAttachmentsRejectBadTypesAndOversize(t *testing.T) {
+	e, _ := attachmentEnv(t, nil)
+
+	// Empty body -> 400.
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	if resp, _ := do(t, req); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("empty upload status = %d, want 400", resp.StatusCode)
+	}
+
+	// Spoofed SVG / HTML with Content-Type: image/png -> 415.
+	for _, payload := range []string{
+		`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`,
+		`<html><body>hi</body></html>`,
+		"plain text",
+		"\x89PNG\r\n\x1a\nnot-a-valid-png",
+	} {
+		req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments", strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Content-Type", "image/png")
+		if resp, out := do(t, req); resp.StatusCode != http.StatusUnsupportedMediaType {
+			t.Errorf("payload %q status = %d (%s), want 415", payload[:min(12, len(payload))], resp.StatusCode, out)
+		}
+	}
+
+	// Oversize (> 5 MiB) -> 413.
+	big := make([]byte, MaxAttachmentBytes+1)
+	copy(big, testPNG(t))
+	req, _ = http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments", bytes.NewReader(big))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "image/png")
+	if resp, out := do(t, req); resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("oversize upload status = %d (%s), want 413", resp.StatusCode, out)
+	}
+
+	// Service without Blobs (e.g. a runner's own API) -> 404.
+	noBlobs := newEnv(t)
+	req, _ = http.NewRequest(http.MethodPost, noBlobs.srv.URL+"/api/v0/attachments", bytes.NewReader(testPNG(t)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	if resp, _ := do(t, req); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("upload without Blobs status = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestAttachmentsTurnTokenAuthority(t *testing.T) {
+	grants := map[string]run.Grant{
+		"abr_s1": {Session: "s1", Turn: "t1", Root: "s1"},
+		"abr_s2": {Session: "s2", Turn: "t2", Root: "s2"},
+	}
+	e, _ := attachmentEnv(t, grants)
+	pngBytes := testPNG(t)
+
+	// Owner uploads an image and binds it to s1 only.
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=a.png", bytes.NewReader(pngBytes))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, raw := do(t, req)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("owner upload = %d %s", resp.StatusCode, raw)
+	}
+	var att event.Attachment
+	if err := json.Unmarshal([]byte(raw), &att); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.BindAttachments([]string{att.ID}, "s1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// s1 turn token can read it; s2 turn token gets 404.
+	if code, _ := callAs(t, e, "abr_s1", http.MethodGet, "/api/v0/attachments/"+att.ID, ""); code != http.StatusOK {
+		t.Errorf("s1 GET attachment = %d, want 200", code)
+	}
+	if code, _ := callAs(t, e, "abr_s2", http.MethodGet, "/api/v0/attachments/"+att.ID, ""); code != http.StatusNotFound {
+		t.Errorf("s2 GET attachment = %d, want 404", code)
+	}
+
+	// s2 turn token uploads its own image: s2 can read it, s1 gets 404, owner can read it.
+	req, _ = http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=b.png", bytes.NewReader(pngBytes))
+	req.Header.Set("Authorization", "Bearer abr_s2")
+	resp, raw = do(t, req)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("s2 upload = %d %s", resp.StatusCode, raw)
+	}
+	var att2 event.Attachment
+	if err := json.Unmarshal([]byte(raw), &att2); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := callAs(t, e, "abr_s2", http.MethodGet, "/api/v0/attachments/"+att2.ID, ""); code != http.StatusOK {
+		t.Errorf("s2 GET own attachment = %d, want 200", code)
+	}
+	if code, _ := callAs(t, e, "abr_s1", http.MethodGet, "/api/v0/attachments/"+att2.ID, ""); code != http.StatusNotFound {
+		t.Errorf("s1 GET s2 attachment = %d, want 404", code)
+	}
+	if code, _ := callAs(t, e, token, http.MethodGet, "/api/v0/attachments/"+att2.ID, ""); code != http.StatusOK {
+		t.Errorf("owner GET s2 attachment = %d, want 200", code)
+	}
+}

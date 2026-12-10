@@ -1,0 +1,262 @@
+package api
+
+// Image attachments for turns: POST /api/v0/attachments stores validated image
+// bytes in control's blob store (Config.Blobs) and records metadata in
+// Config.Store. GET /api/v0/attachments/{id} streams the stored image back
+// with strict content-type and sandbox headers, serving only blobs registered
+// as attachments (never arbitrary workspace snapshot blobs).
+
+import (
+	"bytes"
+	"errors"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/run"
+)
+
+const (
+	// MaxAttachmentBytes bounds one uploaded image: 5 MiB, matching the
+	// tightest vendor per-image limit.
+	MaxAttachmentBytes = 5 << 20
+	// MaxTurnAttachments bounds how many images one turn may attach.
+	MaxTurnAttachments = 8
+	// AttachmentTimeout bounds how long an image upload body may take.
+	AttachmentTimeout = 60 * time.Second
+)
+
+var attachmentMediaTypes = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
+
+var attachmentRoutes = []route{
+	{method: "POST", path: "/api/v0/attachments", op: "uploadAttachment", action: run.ActRun,
+		at:        atNothing,
+		tag:       "Turns",
+		summary:   "Upload an image attachment",
+		doc:       "Store an image to attach to a turn. Send the raw image bytes as the request body (PNG, JPEG, GIF or WebP, up to 5 MiB); the image format is detected from the bytes themselves, not the Content-Type header. Pass the returned id in POST /api/v0/turns attachments.",
+		query:     []param{{name: "name", doc: "Optional display filename, such as screenshot.png. Control characters and directory segments are stripped."}},
+		bodyTypes: attachmentMediaTypes,
+		replies: []reply{
+			ok(http.StatusCreated, event.Attachment{}, "The stored attachment metadata, including its id for POST /api/v0/turns."),
+			badRequest,
+			fail(http.StatusNotFound, "This service keeps no attachments."),
+			fail(http.StatusRequestEntityTooLarge, "The image is larger than 5 MiB."),
+			fail(http.StatusUnsupportedMediaType, "Unsupported image type: send PNG, JPEG, GIF or WebP."),
+			storeFailed,
+		},
+		serve: plain((*API).uploadAttachment)},
+	{method: "GET", path: "/api/v0/attachments/{id}", op: "getAttachment", action: run.ActRead,
+		at:      atBody,
+		idDoc:   "An attachment id (att_ and 16 hex digits), from POST /api/v0/attachments or a turn's attachments. Another shape gets 404.",
+		tag:     "Turns",
+		summary: "Download an image attachment",
+		doc:     "Stream the raw bytes of a stored image attachment, with Content-Type set to its verified media type, X-Content-Type-Options: nosniff and Content-Security-Policy: default-src 'none'; sandbox. Only registered attachments are served, never workspace blobs. No body is read.",
+		replies: []reply{
+			{status: http.StatusOK, doc: "The image bytes.", binaryTypes: attachmentMediaTypes},
+			badRequest,
+			fail(http.StatusNotFound, "No such attachment."),
+			storeFailed,
+		},
+		serve: (*API).getAttachment},
+}
+
+func newAttachmentID() string { return "att_" + randomHex(8) }
+
+// POST /api/v0/attachments
+func (a *API) uploadAttachment(w http.ResponseWriter, r *http.Request) {
+	if a.cfg.Blobs == nil {
+		writeError(w, http.StatusNotFound, "this service keeps no attachments")
+		return
+	}
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeError(w, http.StatusRequestEntityTooLarge, "image is larger than 5 MiB")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "the request body could not be read")
+		return
+	}
+	if len(data) == 0 {
+		writeError(w, http.StatusBadRequest, "an image body is required")
+		return
+	}
+	if len(data) > MaxAttachmentBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, "image is larger than 5 MiB")
+		return
+	}
+	mediaType, ext, ok := detectImageType(data)
+	if !ok {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported image type: send PNG, JPEG, GIF or WebP")
+		return
+	}
+	hash, err := a.cfg.Blobs.PutBytes(data)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	att := event.Attachment{
+		ID:        newAttachmentID(),
+		SHA256:    hash,
+		MediaType: mediaType,
+		Name:      sanitizeAttachmentName(r.URL.Query().Get("name"), ext),
+		Size:      int64(len(data)),
+	}
+	session := ""
+	if c := callerOf(r); c.Turn != "" {
+		session = c.Session
+	}
+	if err := a.cfg.Store.SaveAttachment(att, session, a.cfg.Now()); err != nil {
+		a.internal(w)
+		return
+	}
+	writeJSON(w, http.StatusCreated, att)
+}
+
+// GET /api/v0/attachments/{id}
+func (a *API) getAttachment(w http.ResponseWriter, r *http.Request, id string) {
+	if !noBody(w, r) {
+		return
+	}
+	if a.cfg.Blobs == nil || !strings.HasPrefix(id, "att_") {
+		writeError(w, http.StatusNotFound, "no such attachment")
+		return
+	}
+	att, ok, err := a.cfg.Store.Attachment(id)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	if !ok {
+		writeError(w, http.StatusNotFound, "no such attachment")
+		return
+	}
+	if c := callerOf(r); !c.everywhere(run.ActRead) {
+		allowed, err := a.attachmentReadable(c, id)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if !allowed {
+			writeError(w, http.StatusNotFound, "no such attachment")
+			return
+		}
+	}
+	rc, err := a.cfg.Blobs.Open(r.Context(), att.SHA256)
+	if err != nil {
+		if errors.Is(err, blobs.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "no such attachment")
+			return
+		}
+		a.internal(w)
+		return
+	}
+	defer rc.Close()
+
+	h := w.Header()
+	h.Set("Content-Type", att.MediaType)
+	h.Set("Content-Length", strconv.FormatInt(att.Size, 10))
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	h.Set("Cache-Control", "private, max-age=31536000, immutable")
+	h.Set("Content-Disposition", `inline; filename="`+dispositionFilename(att.Name)+`"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, rc)
+}
+
+// attachmentReadable reports whether c's reach holds at least one session
+// associated with attachment id.
+func (a *API) attachmentReadable(c *caller, id string) (bool, error) {
+	sessions, err := a.cfg.Store.AttachmentSessions(id)
+	if err != nil {
+		return false, err
+	}
+	for _, sess := range sessions {
+		in, err := c.reaches(run.InSession(sess))
+		if err != nil {
+			return false, err
+		}
+		if in {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// detectImageType verifies data's magic bytes and image header without trusting
+// any request header or filename. Only PNG, JPEG, GIF and WebP are accepted.
+func detectImageType(data []byte) (mediaType, ext string, ok bool) {
+	switch {
+	case bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}):
+		if _, err := png.DecodeConfig(bytes.NewReader(data)); err == nil {
+			return "image/png", ".png", true
+		}
+	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
+		if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err == nil {
+			return "image/jpeg", ".jpg", true
+		}
+	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
+		if _, err := gif.DecodeConfig(bytes.NewReader(data)); err == nil {
+			return "image/gif", ".gif", true
+		}
+	case len(data) >= 16 && bytes.Equal(data[0:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
+		chunk := string(data[12:16])
+		if chunk == "VP8 " || chunk == "VP8L" || chunk == "VP8X" {
+			return "image/webp", ".webp", true
+		}
+	}
+	return "", "", false
+}
+
+// sanitizeAttachmentName strips directory separators, control characters and
+// quotes from raw, returning a safe display filename capped at 120 bytes.
+func sanitizeAttachmentName(raw, ext string) string {
+	// Keep only the last path component for both POSIX and Windows separators.
+	if i := strings.LastIndexAny(raw, `/\`); i >= 0 {
+		raw = raw[i+1:]
+	}
+	var b strings.Builder
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || unicode.IsControl(r) {
+			continue
+		}
+		if b.Len()+len(string(r)) > 120 {
+			break
+		}
+		b.WriteRune(r)
+	}
+	name := strings.TrimSpace(b.String())
+	name = strings.TrimLeft(name, ".")
+	if name == "" {
+		return "image" + ext
+	}
+	return name
+}
+
+// dispositionFilename produces a printable ASCII quoted-string filename for
+// Content-Disposition without quotes, backslashes or semicolons.
+func dispositionFilename(name string) string {
+	var b strings.Builder
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= 0x20 && c <= 0x7e && c != '"' && c != '\\' && c != ';' {
+			b.WriteByte(c)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	out := strings.TrimSpace(b.String())
+	if out == "" {
+		return "image"
+	}
+	return out
+}
