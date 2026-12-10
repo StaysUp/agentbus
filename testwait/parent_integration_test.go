@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"syscall"
 	"testing"
+
+	"github.com/staysup/agentbus/racetest"
 )
 
 // A fake agent's wait ends once the process that started it has gone, even
@@ -42,9 +44,11 @@ func TestWaitEndsWhenItsParentHasGone(t *testing.T) {
 	dir := t.TempDir()
 	at := func(n string) string { return filepath.Join(dir, n) }
 	middle := exec.Command(os.Args[0], "-test.run=^TestWaitEndsWhenItsParentHasGone$")
-	middle.Env = append(os.Environ(), "TESTWAIT_ROLE=middle", "TESTWAIT_PID="+at("pid"),
+	// The middle, and the waiter it starts with this environment, skip the
+	// race exit pause (racetest).
+	middle.Env = racetest.Env(append(os.Environ(), "TESTWAIT_ROLE=middle", "TESTWAIT_PID="+at("pid"),
 		"TESTWAIT_MIDDLE_GO="+at("middle"), "TESTWAIT_FIRST="+at("first"),
-		"TESTWAIT_NEVER="+at("never"), "TESTWAIT_DONE="+at("done"))
+		"TESTWAIT_NEVER="+at("never"), "TESTWAIT_DONE="+at("done")))
 	if err := middle.Start(); err != nil {
 		t.Fatal(err)
 	}

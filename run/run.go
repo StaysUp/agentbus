@@ -1349,10 +1349,11 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// process's known values from now on (redact.Known): the store hides
 	// them wherever the turn's record or its kept requests would quote them.
 	redact.Known.Remember(append(secretValues(cmd.Env), childTok)...)
-	// Stdin stays nil: the child reads an empty stdin. Stdout is read for the
-	// vendor's session id, the only thing from it that reaches an event; the
-	// work is in the events. Stdout and stderr together, their last
-	// RunOutputMax bytes, go to the run's own log and nowhere else.
+	// Stdin is empty (nil), but for a harness that reads its prompt there
+	// (below). Stdout is read for the vendor's session id, the only thing
+	// from it that reaches an event; the work is in the events. Stdout and
+	// stderr together, their last RunOutputMax bytes, go to the run's own
+	// log and nowhere else.
 	ids := &idScanner{harness: h}
 	out := &logfile.Tail{Max: RunOutputMax}
 	// The end of its stderr alone, for run.ended when it exits with
@@ -1432,6 +1433,34 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		return nil, storeFailed
 	}
 	cmd.Stdout, cmd.Stderr = pipes.outW, pipes.errW
+	// The prompt of a harness that reads it on stdin
+	// (harness.StdinPrompter), through a pipe of our own written by our own
+	// goroutine, so cmd.Wait does not wait on it either. Our copy of its
+	// read end closes when this returns; the child holds its own. Its write
+	// end closes when the child exits (below), so a write still blocked, as
+	// a process the child left holds stdin without reading it, ends then.
+	var stdinW *os.File
+	if p, ok := harness.StdinPrompt(h, spec); ok {
+		r, w, err := os.Pipe()
+		if err != nil {
+			pipes.closeWriters()
+			pipes.closeReaders()
+			closeHold()
+			return nil, storeFailed
+		}
+		defer r.Close()
+		stdinW = w
+		go func() {
+			_, _ = io.WriteString(w, p)
+			_ = w.Close()
+		}()
+		cmd.Stdin = r
+	}
+	closeStdin := func() {
+		if stdinW != nil {
+			_ = stdinW.Close()
+		}
+	}
 	// A process in a session of its own is found only through its parent,
 	// so the log says when the tree took one in: a stop from then on ends it.
 	joined := func(pid int) { e.cfg.Logf("run.tree session=%s turn=%s pid=%d joined", t.session, t.id, pid) }
@@ -1439,6 +1468,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	pipes.closeWriters() // the child holds its own copies
 	if code != 0 {
 		pipes.closeReaders()
+		closeStdin()
 		closeHoldWhy(msg)
 		return nil, refuse(code, msg)
 	}
@@ -1454,6 +1484,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	res := &Turn{Session: t.session, ID: t.id, BaseURL: baseURL, done: make(chan struct{})}
 	go func() {
 		err := cmd.Wait()
+		closeStdin()
 		e.turnRules.clear(t.session, t.id)
 		// From here a stop is refused: the child has exited. stopped says a
 		// stop came before that.
@@ -1681,7 +1712,8 @@ func (e *Engine) StopAll() {
 
 // turnArgs is what h runs, after the Launch's own arguments: a new
 // conversation when resumeID is empty, else the next turn of that one. The
-// prompt is always last, after "--", so it is never read as a flag. hint, when
+// prompt is last, after "--", so it is never read as a flag, or on stdin
+// for a harness that reads it there (harness.StdinPrompter). hint, when
 // not empty, goes in as an instruction of the agent's own, never inside the
 // prompt (historyHint). perm is the person's permissions.toml (permissions.go).
 func turnArgs(h harness.Harness, hint, resumeID, model string, w Writes, perm settings.Policy, prompt string) []string {

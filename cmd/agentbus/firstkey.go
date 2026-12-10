@@ -56,11 +56,12 @@ const firstKeyName = "first key"
 // one: the token file's value on an upgrade, else a new key written to the
 // token file. shown is the new key's value when this start made it, for up to
 // show once; on an upgrade the person has it already. say is what the
-// service log should tell the person, in fixed wording, or "". A queue whose
-// keys were all revoked gets no new one: agentbus open on this machine is the
-// way back in.
+// service log should tell the person while the token file exists, or "". A
+// queue whose keys were all revoked gets no new one: agentbus open on this
+// machine is the way back in.
 func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (shown, say string, err error) {
 	file := filepath.Join(home, tokenFile)
+	say = "your API key is saved in " + file + "; remove the file once you've saved it elsewhere"
 	has, err := q.HasKeys(queue.DefaultTeam)
 	if err != nil {
 		return "", "", err
@@ -68,7 +69,7 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 	_, statErr := os.Stat(file)
 	if has {
 		if statErr == nil {
-			return "", "the first API key's value is still in " + file + ": once you have saved it where you keep secrets, remove the file (SECURITY.md)", nil
+			return "", say, nil
 		}
 		return "", "", nil
 	}
@@ -88,9 +89,9 @@ func firstKey(home string, q *queue.Queue, st *store.Store, now time.Time) (show
 		return "", "", errors.New("the first key's record could not be stored")
 	}
 	if upgrade {
-		return "", "your token is now your first API key; it is still in " + file + ": once you have saved it where you keep secrets, remove the file (SECURITY.md)", nil
+		return "", say, nil
 	}
-	return tok, "your first API key was shown once on the terminal, and is in " + file + " until you remove it (SECURITY.md)", nil
+	return tok, say, nil
 }
 
 // pinKeyHashes pins the hash of every key control ever kept, revoked ones

@@ -1,1 +1,0 @@
-- **A folder with many subfolders is listed in less memory** (#113).

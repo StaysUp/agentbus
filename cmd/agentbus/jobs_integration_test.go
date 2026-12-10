@@ -314,7 +314,12 @@ func TestServerAndRunner(t *testing.T) {
 	// with the turn. Its workspace is the folder by reference.
 	sess2 := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "sandbox": false})
 	code, out, raw := postRun(t, server, tok, map[string]any{"session": sess2, "agent": "claude", "prompt": "again"})
-	if code != 202 || out["turn"] == "" || out["state"] != "working" {
+	// postRun asks again with the same idempotency_key while the turn is
+	// queued. On a slow machine the fake turn can end before that second
+	// ask, which then rightly answers the same turn as completed and
+	// existing (macOS CI, 2026-12-09, run 48405126427). Either answer shows
+	// the turn ran on the runner.
+	if st := out["state"]; code != 202 || out["turn"] == "" || (st != "working" && st != "completed") {
 		t.Fatalf("POST /api/v0/turns on the server: %d %s", code, raw)
 	}
 	// The runner reported its folder by reference and its name, never its path.
