@@ -767,3 +767,53 @@ func TestOpenAPIStreamsHaveExamples(t *testing.T) {
 		t.Fatal("no stream replies found; the test checks nothing")
 	}
 }
+
+// The policy's body takes any of its keys: a PUT gives a key left out its
+// default, a PATCH keeps what it holds. The document must say so, or a client
+// generated from it has to send all eight. Each body here is one the service
+// answers 200, and the reply still holds every key.
+func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
+	doc := loadSpec(t)
+	e, _ := settingsEnv(t)
+	const path = "/api/v0/settings/permissions"
+	item := doc.Paths.Value(path)
+	if item == nil {
+		t.Fatal(path + " is missing")
+	}
+	reply := doc.Components.Schemas["Policy"].Value
+	if len(reply.Required) != len(reply.Properties) {
+		t.Errorf("the reply requires %v of its %d keys, want all: every value is filled", reply.Required, len(reply.Properties))
+	}
+	for _, method := range []string{"PUT", "PATCH"} {
+		op := item.GetOperation(method)
+		if op == nil || op.RequestBody == nil {
+			t.Fatalf("%s %s has no body", method, path)
+		}
+		body := op.RequestBody.Value.Content.Get("application/json").Schema.Value
+		if len(body.Required) != 0 {
+			t.Errorf("%s body requires %v, want no key", method, body.Required)
+		}
+		if got, want := slices.Sorted(maps.Keys(body.Properties)), slices.Sorted(maps.Keys(reply.Properties)); !slices.Equal(got, want) {
+			t.Errorf("%s body has the keys %v, the reply has %v", method, got, want)
+		}
+		for _, in := range []string{`{}`, `{"ask":["git commit"],"forbid":["git push"]}`, `{"limits":{"max_cost_usd_per_tree":5}}`} {
+			var sent, got any
+			if err := json.Unmarshal([]byte(in), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if err := body.VisitJSON(sent); err != nil {
+				t.Errorf("%s %s: the body does not match the spec: %v", method, in, err)
+			}
+			resp, out := send(t, e, method, path, "*", in)
+			if resp.StatusCode != 200 {
+				t.Fatalf("%s %s: %d %s, want 200", method, in, resp.StatusCode, out)
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := reply.VisitJSON(got); err != nil {
+				t.Errorf("%s %s: the reply does not match the spec: %v\n%s", method, in, err, out)
+			}
+		}
+	}
+}

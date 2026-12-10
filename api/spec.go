@@ -188,6 +188,10 @@ var constraints = map[string]func(*openapi3.Schema){
 		s.Type = &openapi3.Types{"object"}
 	},
 
+	// The reply's type marks every key of the policy required. Its body
+	// may hold any of them (PolicyBody).
+	"PolicyBody": func(s *openapi3.Schema) { s.Required = nil },
+
 	"TurnRequest":         closed,
 	"TurnRequest.agent":   pattern(sessionID.String()),
 	"TurnRequest.prompt":  minLength(1),

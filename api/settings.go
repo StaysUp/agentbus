@@ -65,6 +65,12 @@ func RecordSettings(st *store.Store) func(settings.Change) error {
 // JSON.
 const MaxSettingsBody = 512 << 10
 
+// PolicyBody is the body PUT and PATCH /api/v0/settings/permissions take: the
+// keys of settings.Policy, none of them required. A key left out takes its
+// default in a PUT and keeps what it holds in a PATCH. The reply is
+// settings.Policy, where every value is filled.
+type PolicyBody settings.Policy
+
 // InstructionsBody is the body of GET and PUT /api/v0/settings/instructions.
 type InstructionsBody struct {
 	Text string `json:"text" doc:"The text every turn gets as an instruction of its agent's own, before {session} becomes the turn's session id. At most 64 KiB of UTF-8, with no NUL. Empty gives no instructions."`
@@ -119,7 +125,7 @@ var settingsRoutes = []route{
 			"A folder is checked for shape here, and for being there when a turn runs. " +
 			"A body from an older client that holds sandbox.read is read with that value as home_files, unless it sets home_files too. " +
 			"Any other retired key in a body is left out and changes nothing: the old switches agent_api.tools, subagents and edit write no rule.",
-		body: settings.Policy{},
+		body: PolicyBody{},
 		replies: []reply{ok(200, settings.Policy{}, "The policy, as stored."),
 			fail(http.StatusBadRequest, "A value is refused; error names the key."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
@@ -134,7 +140,7 @@ var settingsRoutes = []route{
 			"A key sent as null is no change: a key cannot be returned to the default here; PUT replaces the policy whole.\n\n" +
 			versionDoc + "The change and its settings.changed event, which names the keys sent whose stored value changed, are saved together. " +
 			"A PATCH that changes nothing makes no event and answers the current Settings-Version. A stored policy that cannot be used is refused here: replace it with PUT.",
-		body: settings.Policy{},
+		body: PolicyBody{},
 		replies: []reply{ok(200, settings.Policy{}, "The policy, as stored, every value filled."),
 			fail(http.StatusBadRequest, "A value is refused; error names the key."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
