@@ -84,6 +84,10 @@ func (a *API) sessionHasTurns(session string) (bool, error) {
 	return len(list.Turns) > 0, err
 }
 
+// betweenShellReads, when set (by a test only), runs between the early
+// check's first read and its second: a turn made then.
+var betweenShellReads func()
+
 // shellTurn checks a no-model turn's prompt, its caller and its time limit,
 // and answers the limit in seconds, or false once it has answered why not.
 func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (int64, bool) {
@@ -122,18 +126,27 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 	// This read answers early, and covers turns only the record holds; it
 	// does not hold for turns sent at once (#159), so the queue checks again
 	// in the write that makes the job (queue.CreateFirstTurn).
-	retry, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
+	// The session's turns are read first and the key after. Both only ever
+	// become true, and a turn's key is written with its job, before the
+	// record can hold the turn, so a request that finds a turn its own key
+	// made also finds that key. Read the other way round, a request could
+	// miss its key, then find the turn a request with the same key made
+	// between the two reads, and get 409 (review of #314, 2026-12-08).
+	earlier, err := a.sessionHasTurns(body.Session)
 	if err != nil {
 		a.internal(w)
 		return 0, false
 	}
-	if !retry {
-		earlier, err := a.sessionHasTurns(body.Session)
+	if betweenShellReads != nil {
+		betweenShellReads()
+	}
+	if earlier {
+		retry, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
 		if err != nil {
 			a.internal(w)
 			return 0, false
 		}
-		if earlier {
+		if !retry {
 			writeError(w, http.StatusConflict, shellNotFirst)
 			return 0, false
 		}
