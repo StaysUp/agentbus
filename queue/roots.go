@@ -97,6 +97,9 @@ func (out *BlobRoots) addJobs(rows *sql.Rows) error {
 		var sp Spec
 		if json.Unmarshal([]byte(spec), &sp) == nil {
 			out.Changesets = appendSet(out.Changesets, sp.ApplyFrom, sp.ApplyTo)
+			for _, att := range sp.Attachments {
+				out.Blobs = appendSet(out.Blobs, att.SHA256)
+			}
 		}
 		if result == nil {
 			continue

@@ -132,3 +132,55 @@ func mustStore(t *testing.T) *blobs.Store {
 	}
 	return st
 }
+
+func TestRunnerReadsOwnTurnAttachmentBlob(t *testing.T) {
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := mustStore(t)
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Blobs: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	t.Cleanup(func() { srv.Close(); q.Close() })
+
+	attHash, err := st.PutBytes([]byte("attached-image-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokA := enroll(t, srv, 1).Token
+	tokB := enroll(t, srv, 1).Token
+
+	makeJob(t, q, queue.Spec{
+		Harness: "claude",
+		Prompt:  "see image",
+		Session: ids.SessionID("s_img"),
+		Attachments: []queue.Attachment{{
+			ID: "att_01", SHA256: attHash, MediaType: "image/png", Name: "shot.png", Size: 20,
+		}},
+	})
+	var taken TakenWork
+	if code := send(t, srv, tokA, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 || taken.Job == nil {
+		t.Fatalf("take: %d", code)
+	}
+	get := func(tok, h string) int {
+		t.Helper()
+		req, _ := http.NewRequest("GET", srv.URL+BlobPath+h, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := get(tokA, attHash); code != 200 {
+		t.Errorf("runner owning turn got %d for attachment blob, want 200", code)
+	}
+	if code := get(tokB, attHash); code != 403 {
+		t.Errorf("other runner got %d for attachment blob, want 403", code)
+	}
+}

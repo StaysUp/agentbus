@@ -822,6 +822,7 @@ func start(c config) (*service, error) {
 		}
 		bs.Clean(time.Hour)
 		blobSweep = jobs.NewSweeper(q, bs, nil) // logs once the log is open
+		blobSweep.KeepBlobs = st.AttachmentHashes
 		// Runners' model calls get their credential here: an API key set
 		// in Settings, or else from this process's environment by its
 		// variable's name, or the person's own subscription, connected

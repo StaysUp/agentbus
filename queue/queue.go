@@ -387,6 +387,16 @@ type GapError struct{ Next int64 }
 
 func (e *GapError) Error() string { return fmt.Sprintf("queue: events must start at %d", e.Next) }
 
+// Attachment is one image attached to a turn job, carried on Spec so the
+// runner pulls its blob and records it on turn.started.
+type Attachment struct {
+	ID        string `json:"id"`
+	SHA256    string `json:"sha256"`
+	MediaType string `json:"media_type"`
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+}
+
 // Spec is what a turn job asks for. It is frozen when the job is made. A
 // session's first job names its workspace: Repo and Base (a git worktree the
 // runner makes), or Folder (used as it is, or with Isolate an isolated copy
@@ -435,9 +445,10 @@ type Spec struct {
 	// control plane from the record, never by the caller, so it is stripped
 	// for the idempotency hash (asked). An asked turn runs in the asker's
 	// workspace, so its workspace is not its own session's id.
-	Workspace ids.WorkspaceID `json:"workspace,omitempty"`
-	Prompt    string          `json:"prompt"`
-	Model     string          `json:"model,omitempty"`
+	Workspace   ids.WorkspaceID `json:"workspace,omitempty"`
+	Prompt      string          `json:"prompt"`
+	Attachments []Attachment    `json:"attachments,omitempty"`
+	Model       string          `json:"model,omitempty"`
 	// ModelFromAgent: Model came from the saved agent, not the request. It
 	// is never stored; it only keeps the request's hash what was asked.
 	ModelFromAgent bool `json:"-"`

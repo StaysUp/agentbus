@@ -245,7 +245,7 @@ func addSteer(tx *sql.Tx, team, session, turn, id string, spec Spec, links Links
 		return "", nil
 	}
 	h, ok := harness.Get(spec.Harness)
-	if !ok || h.Info().Replay == "" || h.Info().NoModel {
+	if !ok || h.Info().Replay == "" || h.Info().NoModel || len(spec.Attachments) > 0 {
 		return SteerNotSupported, nil
 	}
 	text, ok := noteText(spec.Prompt)
