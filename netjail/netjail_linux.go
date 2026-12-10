@@ -91,6 +91,13 @@ func helper(fdText string) {
 		}
 		fail(why)
 	}
+	// A root agent would get CAP_SYS_ADMIN back on execve and could undo the
+	// mask, so the cap leaves the bounding set before the agent starts. The
+	// helper's own effective cap stays until it execs; the agent gets none.
+	if err := unix.Prctl(unix.PR_CAPBSET_DROP, unix.CAP_SYS_ADMIN, 0, 0, 0); err != nil &&
+		!errors.Is(err, unix.EINVAL) { // EINVAL: it is not in the set already
+		fail("the agent's capability bounding set could not be reduced (" + errnoText(err) + ")")
+	}
 	var fds []int
 	if listen != "" {
 		for _, addr := range strings.Split(listen, ",") {
@@ -129,8 +136,11 @@ func helper(fdText string) {
 // in the filesystem namespace and stays reachable: on a host whose
 // nsswitch.conf lists resolve, a jailed agent resolves names, and could
 // send a query out through the host's resolver, while the jail reports no
-// DNS. A private mount namespace with an empty tmpfs over each socket's
-// folder closes that way, and nothing of the agent's own files changes.
+// DNS. A private mount namespace with an empty, read-only tmpfs over each
+// socket's folder closes that way, and nothing of the agent's own files
+// changes. A resolver socket made after the agent starts, under a folder
+// that did not exist then, is not covered; this closes the resolver the
+// host had at launch.
 func hideHostResolvers() error {
 	if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
 		return err
@@ -139,16 +149,30 @@ func hideHostResolvers() error {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return err
 	}
+	seen := map[string]bool{}
 	for _, dir := range []string{"/run/systemd/resolve", "/run/nscd", "/var/run/nscd"} {
 		real, err := filepath.EvalSymlinks(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue // this host has no such resolver at launch
+		}
 		if err != nil {
-			continue // this host has no such resolver
+			return err // there is one; do not run the agent without hiding it
 		}
 		fi, err := os.Stat(real)
-		if err != nil || !fi.IsDir() {
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err := unix.Mount("tmpfs", real, "tmpfs", 0, ""); err != nil {
+		if err != nil {
+			return err
+		}
+		if !fi.IsDir() || seen[real] {
+			continue
+		}
+		seen[real] = true
+		// Read-only and noexec: nothing runs or is written there, and an
+		// empty folder is all the agent sees.
+		if err := unix.Mount("tmpfs", real, "tmpfs",
+			unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
 			return err
 		}
 	}
@@ -254,9 +278,10 @@ func (j *Jail) Start(cmd *exec.Cmd) error {
 	sys.GidMappingsEnableSetgroups = false
 	// The helper is not root inside when the runner is not: it keeps these
 	// across its exec, to bring loopback up, to listen on a port below 1024,
-	// and to hide the host's resolver sockets, and clears them before it
-	// becomes the agent.
-	sys.AmbientCaps = []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_BIND_SERVICE, unix.CAP_SYS_ADMIN}
+	// to hide the host's resolver sockets, and to drop CAP_SYS_ADMIN from the
+	// agent's bounding set, and clears them before it becomes the agent.
+	sys.AmbientCaps = []uintptr{unix.CAP_NET_ADMIN, unix.CAP_NET_BIND_SERVICE, unix.CAP_SYS_ADMIN,
+		unix.CAP_SETPCAP}
 	err = cmd.Start()
 	theirs.Close()
 	if err != nil {
