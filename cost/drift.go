@@ -70,8 +70,13 @@ func diffTiers(model, prefix string, have, theirs map[Tier]Rates) []Drift {
 
 // same reports whether two rates are equal once the rounding of a per-token
 // price scaled to per million tokens is allowed for: 3e-06 * 1e6 is
-// 2.9999999999999996, not 3.
+// 2.9999999999999996, not 3. A rate that is not finite, such as a per-token
+// price that overflows when scaled, never matches: with an infinity on either
+// side, both sides of the comparison are +Inf.
 func same(a, b float64) bool {
+	if math.IsNaN(a) || math.IsNaN(b) || math.IsInf(a, 0) || math.IsInf(b, 0) {
+		return false
+	}
 	return math.Abs(a-b) <= 1e-9*math.Max(math.Abs(a), math.Abs(b))
 }
 

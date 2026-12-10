@@ -30,6 +30,9 @@ import (
 // liteLLMURL is LiteLLM's price file on its main branch.
 const liteLLMURL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 
+// maxPriceFile bounds a fetched price file. LiteLLM's is a few MiB.
+var maxPriceFile int64 = 32 << 20
+
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
@@ -67,6 +70,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	theirs, err := cost.LoadLiteLLM(path)
 	if err != nil {
 		fmt.Fprintln(stderr, "pricecheck:", err)
+		return 2
+	}
+	// Valid JSON in another shape, such as {} or an error object, loads as an
+	// empty table; comparing against it would report no drift.
+	if len(theirs.Models()) == 0 {
+		fmt.Fprintf(stderr, "pricecheck: %s has no model prices; is it a LiteLLM price file?\n", path)
 		return 2
 	}
 
@@ -115,6 +124,9 @@ func fetch(url, path string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(f, resp.Body)
+	n, err := io.Copy(f, io.LimitReader(resp.Body, maxPriceFile+1))
+	if err == nil && n > maxPriceFile {
+		err = fmt.Errorf("fetch price file: larger than %d bytes", maxPriceFile)
+	}
 	return errors.Join(err, f.Close())
 }

@@ -1,6 +1,7 @@
 package cost
 
 import (
+	"math"
 	"slices"
 	"testing"
 )
@@ -55,6 +56,28 @@ func TestDiff(t *testing.T) {
 	}
 	if !slices.Equal(missing, []string{"openai/gpt-gone"}) {
 		t.Errorf("missing = %v, want [openai/gpt-gone]", missing)
+	}
+}
+
+func TestSame(t *testing.T) {
+	inf, nan := math.Inf(1), math.NaN()
+	for _, c := range []struct {
+		a, b float64
+		want bool
+	}{
+		{3, 3e-06 * 1e6, true},
+		{0, 0, true},
+		{0, 4, false},
+		{0, 1e-18, false},
+		{4, inf, false},
+		{inf, 4, false},
+		{inf, inf, false},
+		{-inf, inf, false},
+		{4, nan, false},
+	} {
+		if got := same(c.a, c.b); got != c.want {
+			t.Errorf("same(%g, %g) = %v, want %v", c.a, c.b, got, c.want)
+		}
 	}
 }
 

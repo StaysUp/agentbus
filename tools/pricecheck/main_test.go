@@ -139,6 +139,48 @@ func TestFetch(t *testing.T) {
 	}
 }
 
+// A per-token price that overflows to +Inf once scaled is drift, not a match.
+func TestOverflowingRateIsDrift(t *testing.T) {
+	code, out, _ := check(t, "-file", priceFile(t, map[string]float64{"input_cost_per_token": 1e308}))
+	if code != 1 || !strings.Contains(out, "standard input") || !strings.Contains(out, "+Inf") {
+		t.Errorf("code %d, stdout %q; want 1 and the input rate as +Inf", code, out)
+	}
+}
+
+// Valid JSON with no LiteLLM entries is refused rather than reported as clean.
+func TestFileWithoutPricesIsRefused(t *testing.T) {
+	for _, body := range []string{`{}`, `{"error": "moved"}`} {
+		path := filepath.Join(t.TempDir(), "prices.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, errOut := check(t, "-file", path); code != 2 || out != "" || !strings.Contains(errOut, "no model prices") {
+			t.Errorf("%s: code %d, stdout %q, stderr %q; want 2 and an error", body, code, out, errOut)
+		}
+	}
+}
+
+func TestFetchTooLarge(t *testing.T) {
+	body, err := os.ReadFile(priceFile(t, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write(body)
+	}))
+	defer srv.Close()
+
+	defer func(n int64) { maxPriceFile = n }(maxPriceFile)
+	maxPriceFile = int64(len(body)) - 1
+	if code, _, errOut := check(t, "-url", srv.URL); code != 2 || !strings.Contains(errOut, "larger than") {
+		t.Errorf("code %d, stderr %q; want 2 and a size error", code, errOut)
+	}
+	maxPriceFile = int64(len(body))
+	if code, _, errOut := check(t, "-url", srv.URL); code != 0 {
+		t.Errorf("file of exactly the limit: code %d, stderr %q; want 0", code, errOut)
+	}
+}
+
 func TestUnreadableFile(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "none.json")
 	if code, _, errOut := check(t, "-file", missing); code != 2 || errOut == "" {
