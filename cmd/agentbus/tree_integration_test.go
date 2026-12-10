@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,18 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/proctest"
 	"github.com/staysup/agentbus/store"
 )
 
 // alive says pid names a running process. A zombie is not running: kill(2)
-// still reaches it, so its state is read with ps.
-func alive(pid int) bool {
-	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-		return false
-	}
-	out, err := exec.Command("ps", "-o", "stat=", "-p", fmt.Sprint(pid)).Output()
-	return err == nil && len(out) > 0 && out[0] != 'Z'
-}
+// still reaches it, so its state is read from the kernel (proctest), never
+// with ps, which a Copy turn's wall does not allow.
+func alive(pid int) bool { return proctest.Alive(pid) }
 
 // startToolRun starts a run whose fake agent starts a tool that outlives it,
 // and returns the session, the agent's pid and the tool's pid. An unrelated

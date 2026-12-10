@@ -183,7 +183,15 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			if calls != 1 {
 				t.Fatalf("the wall was built %d times, want once", calls)
 			}
-			if gotArgv[0] != "/bin/sh" || !strings.HasSuffix(gotArgv[len(gotArgv)-1], "hi") {
+			// The prompt is the last argument, or on stdin for a harness
+			// that reads it there (harness.StdinPrompter), and then nowhere
+			// in the command line.
+			wantArgv := []string{"/bin/sh", "-c", `pwd > ran; printf '%s\n' "$@" > args; env > env`, "sh"}
+			if _, stdin := harness.StdinPrompt(h, harness.Turn{}); stdin {
+				if len(gotArgv) < len(wantArgv) || !slices.Equal(gotArgv[:len(wantArgv)], wantArgv) || slices.Contains(gotArgv, "hi") {
+					t.Fatalf("the wall was handed %q, want the harness's whole command line, no prompt", gotArgv)
+				}
+			} else if gotArgv[0] != "/bin/sh" || !strings.HasSuffix(gotArgv[len(gotArgv)-1], "hi") {
 				t.Fatalf("the wall was handed %q, want the harness's whole command line", gotArgv)
 			}
 			tmp := filepath.Join(temps, turn.Session)

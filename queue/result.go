@@ -54,6 +54,9 @@ type Result struct {
 	// plane's store, of what the copy holds at the turn's end that differs
 	// from its base (workspace.Changeset). An apply reads it.
 	Changeset string `json:"changeset,omitempty"`
+	// DeliveredTo, for a turn job that ended with ReasonDelivered: the turn
+	// of its session that was given its message as a note (notes.go).
+	DeliveredTo string `json:"delivered_to,omitempty"`
 	// Update, for an update job: the outcome of merging the person's folder
 	// into the copy (From/To changesets on a clean merge, Conflicts on a
 	// conflict). The runner fills it at the finish.

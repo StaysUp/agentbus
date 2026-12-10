@@ -145,7 +145,7 @@ var ErrCycle = errors.New("queue: an on would deliver in a circle")
 // RegisterWatchOn stores an on over session filter.Session that delivers the
 // replies of its turns that end from now on to session to, as report says
 // (OnReportDone or OnReportEvery; "" is OnReportDone), run on maker's agent, the
-// delivered turn held to budget (nil for the main token's). from is the record
+// delivered turn held to budget (nil for an API key's). from is the record
 // seq it starts reading after: the record's end now.
 //
 // key makes it once, as POST /api/v0/turns: a key already used returns its on
@@ -731,10 +731,14 @@ func done(db reader, team, onID, session string) (busy bool, err error) {
 // (old) has no such marks, so for it only a turn not ended counts: a turn it
 // has yet to read may then reach the session after the session's result was
 // sent, one message more, never one lost. A turn job with no turn id gets no
-// turn.ended, so it counts only while it runs.
+// turn.ended, so it counts only while it runs. A message offered as a note
+// that ended without running (delivered, or withdrawn) is no turn and gets
+// no turn.ended either: the turn that was given it is read (Codex review
+// t_fce357b6dda49306, P2). One still pending counts: it may yet run.
 func unread(db reader, team, onID, session string, old bool) (bool, error) {
 	var one int
 	err := db.QueryRow(`SELECT 1 FROM jobs j WHERE j.team = ? AND j.kind = ? AND j.session = ?
+		AND NOT (j.ended IS NOT NULL AND `+hidden("j")+`)
 		AND (j.ended IS NULL OR (? = 0 AND COALESCE(j.turn, '') != ''
 			AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = ? AND f.key = j.turn)))
 		LIMIT 1`, team, KindTurn, session, old, onID).Scan(&one)

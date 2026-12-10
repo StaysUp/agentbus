@@ -387,3 +387,41 @@ func TestMigratePopulatesMachineAndRealFolder(t *testing.T) {
 		t.Fatalf("folder_ref %q", w.FolderRef)
 	}
 }
+
+// The applied state counts a turn's files only from a whole list: a turn
+// whose list was cut or partial counts as changing files, and a cut or
+// partial flag reads back whole (true, false or absent), never as an error.
+// So an asked workspace is put away (applied.State.NothingToApply) only when every
+// unapplied turn changed no file.
+func TestAppliedCountsFilesFromAWholeList(t *testing.T) {
+	base := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name  string
+		ch    event.TurnChanges
+		empty bool
+	}{
+		{"no files, whole", event.TurnChanges{Isolated: true, From: "c0", To: "c0", Count: 0}, true},
+		{"no files, truncated false", event.TurnChanges{Isolated: true, From: "c0", To: "c0", Count: 0, Truncated: false}, true},
+		{"a file", event.TurnChanges{Isolated: true, From: "c0", To: "c1", Count: 1}, false},
+		{"no files, cut", event.TurnChanges{Isolated: true, From: "c0", To: "c0", Count: 0, Truncated: true}, false},
+		{"no files, partial", event.TurnChanges{Isolated: true, From: "c0", To: "c0", Count: 0, Partial: true}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newStore(t)
+			wsStarted(t, s, "s1", "t1", "/src/app", "fld_aaaaaaaaaaaaaaaa", base)
+			if _, err := s.MigrateWorkspaces([]WorkspaceSeed{{Session: "s1", Sandbox: true}}); err != nil {
+				t.Fatal(err)
+			}
+			ch := c.ch
+			mustAppend(t, s, event.Event{ID: "c1", Kind: event.TurnChanged, Session: "s1", Turn: "t1",
+				Changes: &ch, Changeset: "cs_t1", Time: base.Add(time.Minute)})
+			st, err := s.Applied("s1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if st.Settled() || st.NothingToApply() != c.empty {
+				t.Fatalf("settled %v, empty %v, want not settled and empty %v", st.Settled(), st.NothingToApply(), c.empty)
+			}
+		})
+	}
+}

@@ -31,11 +31,11 @@ func (s *syncBuf) String() string              { s.mu.Lock(); defer s.mu.Unlock(
 // loginControl is a control's runner protocol, on a queue of its own.
 func loginControl(t *testing.T) (*httptest.Server, *jobs.Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	js, err := jobs.New(jobs.Config{Queue: q, Token: "abm_main", EnrollToken: "abe_enroll"})
+	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf("abm_main"), EnrollToken: "abe_enroll"})
 	if err != nil {
 		t.Fatal(err)
 	}

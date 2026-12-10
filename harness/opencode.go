@@ -377,7 +377,7 @@ func (opencode) ResumeID(line []byte, current string) string {
 
 // Args: opencode run, its events as JSON lines, as the run's own agent
 // (TurnEnv). The model is the run's config's (WireOpenRouter). The prompt
-// comes after "--", so it is never read as a flag.
+// is on stdin (StdinPrompt), never on the command line.
 //
 // --standalone: since opencode 2, run hands the turn to a background service
 // shared by every opencode of the user, on one fixed port, started with
@@ -392,5 +392,21 @@ func (opencode) Args(t Turn) []string {
 	if t.ResumeID != "" {
 		a = append(a, "--session", t.ResumeID)
 	}
-	return append(a, "--", t.Prompt)
+	return a
 }
+
+// StdinPrompt: the prompt, as opencode run reads it when no message argument
+// is given: stdin in full, byte for byte (cli/src/run/run.ts, readStdin,
+// opencode 54b4698).
+//
+// Not as an argument. opencode 2.1.1 changes a message given after "--"
+// (seen 2026-12-09, a real opencode 2.1.1 against a local stub server):
+// "hello" reached the model as "hello hello", and "count to three" as
+// "\"count to three\" \"count to three\"". Without "--" it is quoted once
+// when it holds a space, and one that starts with "-" is read as a flag. So
+// the model read every prompt twice, and own replay never found the turn's
+// prompt in its requests, so it never knew the turn's main thread: no call
+// was given a note, and the next turn continued by opencode's own resume
+// (live, 2026-12-09: a steer to turn t_9521bc69b6b7c5f3 reached none of its
+// 61 calls).
+func (opencode) StdinPrompt(t Turn) string { return t.Prompt }

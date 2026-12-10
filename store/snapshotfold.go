@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 )
 
 // The session list is a fold of the record, kept as it goes. Every fact a
@@ -130,10 +131,11 @@ type sessionFold struct {
 	usage                                event.Usage
 	outputIncomplete                     bool
 	cost                                 float64
-	client                               atSeq[string] // the latest that named one
-	agent                                atSeq[[2]string]
-	firstAgent                           atSeq[[2]string] // agent, saved agent id
-	turnOrigin                           atSeq[string]    // the first turn.started's
+	client                               atSeq[string]            // the latest that named one
+	agent                                atSeq[[2]string]         // the latest model turn's harness and folder; only the folder is read
+	own                                  atSeq[[2]string]         // the session's agent (session.agent): its id, its harness
+	ran                                  map[string]atSeq[string] // by saved agent id: the harness of the latest turn on it
+	turnOrigin                           atSeq[string]            // the first turn.started's
 	createdOrigin                        atSeq[*event.Origin]
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
@@ -168,6 +170,12 @@ func (f *fold) merge(g *fold) *fold {
 		for k, v := range x.holds {
 			c.holds[k] = v
 		}
+		if x.ran != nil {
+			c.ran = make(map[string]atSeq[string], len(x.ran))
+			for k, v := range x.ran {
+				c.ran[k] = v
+			}
+		}
 		out.sessions[id] = &c
 	}
 	for id, y := range g.sessions {
@@ -191,7 +199,15 @@ func (f *fold) merge(g *fold) *fold {
 		x.cost += y.cost
 		x.client.later(y.client)
 		x.agent.later(y.agent)
-		x.firstAgent.earlier(y.firstAgent)
+		x.own.earlier(y.own)
+		for k, v := range y.ran {
+			c := x.ran[k]
+			c.later(v)
+			if x.ran == nil {
+				x.ran = map[string]atSeq[string]{}
+			}
+			x.ran[k] = c
+		}
 		x.turnOrigin.earlier(y.turnOrigin)
 		x.createdOrigin.earlier(y.createdOrigin)
 		x.firstText.earlier(y.firstText)
@@ -323,8 +339,13 @@ func (f *fold) snapshot(store string) Snapshot {
 			u.OutputIncomplete = y.outputIncomplete
 			x.Usage = &u
 		}
-		x.Harness, x.Folder = y.agent.v[0], y.agent.v[1]
-		x.FirstAgent, x.FirstAgentID = y.firstAgent.v[0], y.firstAgent.v[1]
+		// The session's own agent decides agent, agent_id and first_agent:
+		// shell for a command session, never a turn's. The folder is still the
+		// latest model turn's.
+		x.Folder = y.agent.v[1]
+		x.AgentID = y.own.v[0]
+		x.Harness = ownHarness(y.own.v[0], y.own.v[1], y.ran)
+		x.FirstAgent, x.FirstAgentID = x.Harness, x.AgentID
 		// The first turn.started's origin wins; without one, the first
 		// session.created that names one (an asked session before its turn).
 		if y.turnOrigin.v != "" {
@@ -523,16 +544,36 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// The first that names an agent gives first_agent, and its saved agent
-	// first_agent_id, both from one event.
-	if err := each(`SELECT session, json_extract(data, '$.agent'), COALESCE(json_extract(data, '$.agent_id'), ''), MIN(seq)
-		FROM events WHERE `+inRange+` AND `+agentFrom+` AND `+withModel+` GROUP BY session`, func(rows *sql.Rows) error {
+	// The session's agent: its one session.agent, the first stored (store's
+	// SessionAgent reads the same one). It names the agent's harness since
+	// 0.6.15.
+	if err := each(`SELECT session, COALESCE(json_extract(data, '$.agent_id'), ''), COALESCE(json_extract(data, '$.agent'), ''), MIN(seq)
+		FROM events WHERE `+inRange+` AND kind = 'session.agent' GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
 		var v atSeq[[2]string]
 		if err := rows.Scan(&id, &v.v[0], &v.v[1], &v.seq); err != nil {
 			return err
 		}
-		f.session(id).firstAgent = v
+		f.session(id).own = v
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	// The harness each saved agent ran on in the session, for a session.agent
+	// from 0.6.14, which names only the agent's id (ownHarness).
+	if err := each(`SELECT session, json_extract(data, '$.agent_id'), json_extract(data, '$.agent'), MAX(seq)
+		FROM events WHERE `+inRange+` AND kind = 'turn.started' AND COALESCE(json_extract(data, '$.agent_id'), '') <> ''
+		AND COALESCE(json_extract(data, '$.agent'), '') <> '' GROUP BY session, json_extract(data, '$.agent_id')`, func(rows *sql.Rows) error {
+		var id, agentID string
+		var v atSeq[string]
+		if err := rows.Scan(&id, &agentID, &v.v, &v.seq); err != nil {
+			return err
+		}
+		y := f.session(id)
+		if y.ran == nil {
+			y.ran = map[string]atSeq[string]{}
+		}
+		y.ran[agentID] = v
 		return nil
 	}); err != nil {
 		return nil, err
@@ -687,4 +728,22 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// ownHarness is the harness of a session's agent id: the one its session.agent
+// names (h, from 0.6.15 on); else the id itself when it is a harness name (a
+// default agent, or shell); else, for a saved agent of a session.agent from
+// 0.6.14, the harness of the session's latest turn on that agent (ran). ""
+// for a session with no agent.
+func ownHarness(id, h string, ran map[string]atSeq[string]) string {
+	switch {
+	case id == "":
+		return ""
+	case h != "":
+		return h
+	}
+	if _, ok := harness.Get(id); ok {
+		return id
+	}
+	return ran[id].v
 }

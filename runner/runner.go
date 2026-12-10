@@ -743,11 +743,15 @@ type attempt struct {
 	// started, or rulesErr why it has none (jobs.AttemptStarted).
 	settings              *settings.RunnerSettings
 	rulesErr              *settings.Error
+	agent                 *jobs.TurnAgent // the turn's saved agent (jobs.AttemptStarted.Agent)
 	cancelOnce, staleOnce sync.Once
 	// notes are the notes of the turn's session control has sent and the
 	// turn has not been given yet; given, those it was given (notes.go).
 	notes []queue.Note
-	given map[int64]bool
+	given map[int64]queue.Note
+	// confirmed: the notes of given a call carried that the vendor
+	// accepted, which the finish names (givenNotes).
+	confirmed map[int64]bool
 	// The asks of the turn's agent for its copy to take in the folder that
 	// control sent (updAsks) and the runner answered (updDone), the base
 	// control named for a first merge, and the last id of a note the runner
@@ -966,6 +970,10 @@ func (at *attempt) agentEnded() {
 
 // post calls the attempt's op on control.
 func (at *attempt) post(ctx context.Context, op string, body, out, errOut any) (int, error) {
+	if c, ok := body.(jobs.AttemptCall); ok {
+		c.Protocol = jobs.ProtocolVersion
+		body = c
+	}
 	status, err := callErr(context.WithoutCancel(ctx), at.r.short, at.path(op), at.r.token, body, out, errOut)
 	if err == nil && status == http.StatusOK && (op == "heartbeat" || op == "start") {
 		at.r.down.heard()
@@ -1044,6 +1052,13 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 	// sent, which waits for control and is kept on disk meanwhile.
 	at.agentEnded()
 	at.localChanges()
+	// The notes the turn was given go with its end, so control ends their
+	// messages' queued jobs before the lane frees (queue/notes.go). Its
+	// calls have settled by now: each was answered, or handed its notes
+	// back (gateway Rewrite.Replied, 0 when the agent closed the call).
+	if at.job.Kind == queue.KindTurn {
+		f.Notes = at.givenNotes()
+	}
 	at.r.keep(at, f)
 	if at.deliver(ctx, f) || at.gone() {
 		at.r.unkeep(at)
@@ -1336,6 +1351,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	at.mu.Lock()
 	at.token, at.standIn, at.signin, at.a.OwnLogin = st.Token, st.StandIn, st.Signin, st.Attempt.OwnLogin
 	at.settings = st.Settings
+	at.agent = st.Agent
 	if st.AgentNames != nil {
 		r.namesMu.Lock()
 		r.names = st.AgentNames
@@ -1577,14 +1593,18 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 			req.Temp = isolation.TempDir(at.space)
 		}
 	}
-	// The agent's token for the API is control's: a runner of a server's
-	// always, and in up too. Its model calls carry the stand-in, not the token.
-	if (r.cfg.Forward || r.cfg.NoSecrets) && at.token != "" {
+	// The agent's token for the API is control's, always: the engine makes
+	// none of its own (0.6.15). Its model calls carry the stand-in, not the
+	// token.
+	if at.token != "" {
 		req.Token, req.APIURL = at.token, r.cfg.Queue
 		// The rules control took for the turn with its token: the turn's
 		// commands and tools here are decided by the same rules as its calls
 		// to control's API.
 		req.Settings, req.RulesError = at.settings, at.rulesErr
+	}
+	if at.agent != nil {
+		req.AgentName, req.AgentDescription = at.agent.Name, at.agent.Description
 	}
 	// The turn's start is in control's record before its child starts: the
 	// child may ask control at once for what control decides by that start (a
@@ -1663,6 +1683,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo}
 	case l.Chain != nil && l.Chain.By != "":
 		req.Origin = &event.Origin{Kind: event.OriginAsked, Session: l.Chain.BySession, Turn: l.Chain.By}
+		req.AskedApart = sp.Asked
 	}
 	return req
 }
@@ -1760,6 +1781,21 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 		case !w.CopyClosed:
 			r.logGone(w.Space, at.job.ID)
 			return &queue.Result{Refused: copyGone, Status: http.StatusGone}
+		}
+	}
+	// A fork once made never needs its source again (2026-12-09). When its own
+	// copy was made and later removed (a put-away or a close, CopyClosed), its
+	// next turn makes it again from the source's checkpoint while the source's
+	// copy on this runner still holds it. When that copy is gone, or holds the
+	// checkpoint no more (a discard pruned it, or the copy was made again
+	// under its id), it makes a fresh copy of its folders, as any copy
+	// workspace's next turn does after a close: the source went only once its
+	// work was applied or discarded, or by the person. A source whose record
+	// or checkpoints cannot be read is not taken as gone, and its fork's turn
+	// is refused below as before. A fork never made still needs its source.
+	if sp.Fork != nil {
+		if w := at.job.Workspace; w != nil && w.CopyClosed && !r.sourceHolds(*sp.Fork) {
+			sp.Fork = nil
 		}
 	}
 	switch {
@@ -1883,6 +1919,34 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 // worktreeRetired: a first job asked for a worktree of a repo at a commit, a
 // method retired in 0.6.12.
 const worktreeRetired = "AgentBus no longer makes a git worktree of a repo at a commit; start the session on a folder"
+
+// sourceHolds says whether the copy a fork is made from is on this runner
+// and holds the fork's checkpoint. Only a copy known gone, or known to hold
+// no such checkpoint, answers false: one that cannot be read answers true,
+// so the fork's turn is refused as it was rather than made from the folder.
+func (r *Runner) sourceHolds(f queue.Fork) bool {
+	src, err := r.loadSpace(queue.Workspace{Space: string(f.Workspace)})
+	if errors.Is(err, isolation.ErrNoSpace) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	b, ok := isolation.Get(src.Backend)
+	if !ok {
+		return true
+	}
+	list, err := b.Checkpoints(src)
+	if err != nil {
+		return true
+	}
+	for _, c := range list {
+		if c.Name == f.Checkpoint {
+			return true
+		}
+	}
+	return false
+}
 
 // forkNoSource: a workspace made from another's copy found no copy of the
 // source on this runner: it was closed or put away before the first turn ran.

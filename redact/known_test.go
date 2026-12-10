@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -8,6 +10,28 @@ import (
 )
 
 // Every value here is made up.
+
+// A value known by its SHA-256 sum only is hidden where it is a run of
+// exactly 64 hex digits; a longer or shorter run, or another value, is not.
+func TestPinHashHidesTheValueOnly(t *testing.T) {
+	const v = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	sum := sha256.Sum256([]byte(v))
+	var s Set
+	s.PinHash(hex.EncodeToString(sum[:]))
+	s.PinHash("not a sum")
+	for in, want := range map[string]string{
+		"key=" + v + ".":        "key=" + Marker + ".",
+		`{"k":"` + v + `"}`:     `{"k":"` + Marker + `"}`,
+		v + "0":                 v + "0",
+		v[1:]:                   v[1:],
+		strings.ToUpper(v):      strings.ToUpper(v),
+		"nothing to hide here.": "nothing to hide here.",
+	} {
+		if got := s.Hide(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
 
 // A known value is hidden wherever it is, whatever its shape, in plain text
 // and in JSON however it is escaped, and the JSON stays valid.
@@ -59,6 +83,24 @@ func TestHideJSONByRule(t *testing.T) {
 	// Not JSON: matched as text.
 	if out, _ := s.HideJSON([]byte(`{"cut FAKEvalue0123456789`), nil); string(out) != `{"cut [hidden]` {
 		t.Fatalf("not JSON: %s", out)
+	}
+}
+
+// A header's credential is remembered whatever white space parts it from its
+// scheme: a space, a tab, or several of them.
+func TestRememberHeaderAnySpace(t *testing.T) {
+	for _, header := range []string{
+		"Bearer FAKEbearer0123456789",
+		"Bearer\tFAKEbearer0123456789",
+		"Bearer \t FAKEbearer0123456789",
+		"Basic\t\tFAKEbearer0123456789",
+		"Bearer FAKEbearer0123456789",
+	} {
+		var s Set
+		s.RememberHeader(header)
+		if got := s.Hide("sent FAKEbearer0123456789."); got != "sent [hidden]." {
+			t.Errorf("after RememberHeader(%q), Hide = %q", header, got)
+		}
 	}
 }
 

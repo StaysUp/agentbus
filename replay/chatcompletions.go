@@ -287,10 +287,10 @@ func (c chatCompletions) fresh(req request, prompt string) bool {
 }
 
 // isNote says m is a user message the gateway added for a note: its content
-// is a string that starts with event.NotePrefix.
+// is a string that starts with event.NoteMark.
 func isNote(m json.RawMessage) bool {
 	var s string
-	return json.Unmarshal(field(m, "content"), &s) == nil && strings.HasPrefix(s, event.NotePrefix)
+	return json.Unmarshal(field(m, "content"), &s) == nil && strings.HasPrefix(s, event.NoteMark)
 }
 
 func (chatCompletions) freshRule() string {

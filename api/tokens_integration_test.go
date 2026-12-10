@@ -201,7 +201,7 @@ func TestTurnToken(t *testing.T) {
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"the first needle"}`)
 	vars := childVars(t, dir, 0)
 	tok, url := toolsOf(t, filepath.Join(dir, "tools-0"))
-	if url != e.srv.URL+"/api/v0/mcp" || !strings.HasPrefix(tok, "abt_") || len(tok) != len("abt_")+64 {
+	if url != e.srv.URL+"/api/v0/mcp" || !strings.HasPrefix(tok, "abr_") {
 		t.Fatalf("the tool server %q, a token of %d bytes", url, len(tok))
 	}
 	if vars["ANTHROPIC_BASE_URL"] != e.srv.URL+"/s/"+s.Session+"/t/"+s.Turn {
@@ -319,9 +319,6 @@ func TestTurnToken(t *testing.T) {
 	if code, out := as(t, e, tok, "GET", "/api/v0/sessions/"+own+"/events", ""); code != http.StatusUnauthorized || !strings.Contains(out, turnTokenEnded) {
 		t.Fatalf("the token after run.ended: %d %s, want 401 that says it ended", code, out)
 	}
-	if n := e.eng.LiveTokens(); n != 0 {
-		t.Errorf("%d live tokens after the turn", n)
-	}
 	os.Remove(filepath.Join(dir, "release"))
 	sess2 := e.newSession(t, folder, true)
 	s2 := startTurn(t, e, `{"session":"`+sess2+`","agent":"claude","prompt":"second"}`)
@@ -340,37 +337,34 @@ func TestTurnToken(t *testing.T) {
 	}
 }
 
-// The token stops working when the child's own process exits, even while a
-// process it left behind holds its output open, which keeps the turn from
-// closing.
-func TestTurnTokenRevokedAtProcessExitNotPipeClose(t *testing.T) {
+// A turn's token is control's (0.6.15: the engine's own token retired), and
+// it stops working once the turn's run.ended is stored: once the child has
+// exited and its output is in, or the output grace ran out. A process the
+// child left behind that holds its output open keeps neither the turn open
+// nor the token working past that grace.
+func TestTurnTokenEndsAtRunEndedNotPipeClose(t *testing.T) {
 	dir := t.TempDir()
 	// The child leaves a process behind that holds its output open until
-	// the test lets it go, and the run waits for the output as long as it
-	// takes: nothing but the process's exit can end the token.
+	// the test lets it go.
 	script := `(` + holdUntil(`$D/release`) + `) & ` + copyTools("tools-0") + `env > "$D/env-0.tmp"; mv "$D/env-0.tmp" "$D/env-0"; exit 0`
-	e := stackEnv(t, stack{outputGrace: time.Hour, wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
+	e := stackEnv(t, stack{outputGrace: 50 * time.Millisecond, wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}, Env: []string{"PATH=/usr/bin:/bin", "D=" + dir}}, nil
 	}})
 	releaseAllAtEnd(t, dir)
 	sess := e.newSession(t, t.TempDir(), true)
 	s := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"x"}`)
 	tok := childToken(t, dir, 0)
-	testwait.Until(t, "the token to end with the child's exit", func() bool {
-		code, _ := as(t, e, tok, "GET", "/api/v0/sessions/"+s.Session+"/events", "")
-		return code == http.StatusUnauthorized
-	})
-	// The left-behind process still holds the output, so the turn is not
-	// closed yet: the token ended with the process, not with the pipes.
-	recs, err := e.store.After(0, store.Filter{Session: s.Session, Only: true}, 100)
-	if err != nil {
-		t.Fatal(err)
+	if !strings.HasPrefix(tok, "abr_") {
+		t.Fatalf("the turn's token is not control's: %d bytes", len(tok))
 	}
-	for _, r := range recs {
-		if r.Kind == event.RunEnded {
-			t.Fatal("run.ended already stored; the test no longer holds the pipes open")
-		}
+	// The left-behind process still holds the output: run.ended is stored
+	// once the grace runs out, and the token ends with it.
+	waitRunEnded(t, e.store, s.Session)
+	if code, out := as(t, e, tok, "GET", "/api/v0/sessions/"+s.Session+"/events", ""); code != http.StatusUnauthorized || !strings.Contains(out, turnTokenEnded) {
+		t.Fatalf("the token after run.ended: %d %s, want 401 that says it ended", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "release")); err == nil {
+		t.Fatal("the left-behind process was let go; the test no longer holds the pipes open")
 	}
 	os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
-	waitRunEnded(t, e.store, s.Session)
 }

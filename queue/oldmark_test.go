@@ -15,7 +15,7 @@ import (
 // it ended.
 func TestAnOldInputRequiredMarkIsNotRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "queue.db")
-	q, err := Open(path, nil)
+	q, err := Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +38,7 @@ func TestAnOldInputRequiredMarkIsNotRead(t *testing.T) {
 		}
 	}
 	q.Close()
-	q, err = Open(path, nil)
+	q, err = Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

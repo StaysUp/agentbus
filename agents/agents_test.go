@@ -246,6 +246,8 @@ func TestImportRows(t *testing.T) {
 	}
 	// An agent stored before owners reads as the store's owner's.
 	changed.Owner, added.Owner = testOwner, testOwner
+	// One stored with no mode reads as DefaultMode.
+	changed, added = withMode(changed), withMode(added)
 	l := s.List()
 	if len(l) != 3 || l[0].ID != Claude || l[1] != changed || l[2] != added {
 		t.Fatalf("listed %+v", l)

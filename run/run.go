@@ -240,11 +240,10 @@ type Config struct {
 
 // Engine starts and stops turns. It is safe for concurrent use.
 type Engine struct {
-	cfg        Config
-	runs       runs
-	turnTokens turnTokens // the live turns' own tokens (tokens.go)
-	turnRules  turnRules  // the live turns' forbid entries, for the gateway (slots.go)
-	models     seenModels // what each harness's own models cache held (models.go)
+	cfg       Config
+	runs      runs
+	turnRules turnRules  // the live turns' forbid entries, for the gateway (slots.go)
+	models    seenModels // what each harness's own models cache held (models.go)
 }
 
 // New returns the engine. It closes every turn's hold that the service's
@@ -372,9 +371,19 @@ type Request struct {
 	// AgentModel is the named agent's model, for a next turn that names no
 	// Model: the turn runs with it.
 	AgentModel string
+	// AgentName and AgentDescription are the turn's saved agent as control
+	// held it when the turn started (jobs.AttemptStarted.Agent). The turn is
+	// told its agent's name and description (agentText). An empty AgentName
+	// tells it nothing.
+	AgentName, AgentDescription string
 	// Origin, when set, is stored on turn.started: who started the turn
 	// when the person did not.
 	Origin *event.Origin
+	// AskedApart: an asked turn runs in a workspace AgentBus made for the ask,
+	// apart from its asker's (queue.Spec.Asked), so its folder holds the
+	// asker's work as it was at the ask and its token does not reach the
+	// asker's session.
+	AskedApart bool
 	// Root and Depth place the turn in a request tree, for its token (Grant):
 	// Root is the session the person's turn ran in, Depth how many agents
 	// asked in a row before it. Empty Root means the turn's own session.
@@ -382,7 +391,8 @@ type Request struct {
 	Depth int
 	// Token is the turn's own token when control minted it, for a runner of
 	// a server: the child calls control's API at APIURL with it, and with
-	// nothing else. Empty Token mints one here, for this service's API.
+	// nothing else. The engine makes no token of its own: a turn with no
+	// Token gets no AgentBus tools.
 	Token, APIURL string
 	// StandIn, when set, is the child's model credential in place of a
 	// sign-in or key of this machine's: control minted it with Token
@@ -550,7 +560,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	}
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
-		agentID: req.AgentID, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, root: req.Root, depth: req.Depth,
+		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError})
 }
@@ -752,7 +762,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
-		agentID: agentID, access: access, keyEnv: keyEnv, origin: req.Origin, root: req.Root, depth: req.Depth,
+		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError}
 	if continuity != ByResume {
@@ -861,9 +871,12 @@ type turn struct {
 	context                  string      // put before prompt: the earlier turns as text (ByTranscript)
 	key                      string      // the caller's idempotency key, or ""
 	agentID                  ids.AgentID // the saved agent
+	agentName                string      // its name (Request.AgentName)
+	agentDescription         string      // its description (Request.AgentDescription)
 	access                   string      // how it reaches its model
 	keyEnv                   string      // for openrouter: the name of the key's variable
 	origin                   *event.Origin
+	askedApart               bool
 	root                     string // the request tree's root session; "" for this one
 	depth                    int
 	token, apiURL            string                     // control's token for the turn and its API (Request.Token)
@@ -902,10 +915,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		runContinuity = ByNone
 	}
 	started := false
-	var tok string // the turn's own token, once minted
 	defer func() {
 		if !started {
-			e.turnTokens.revoke(tok)
 			e.turnRules.clear(t.session, t.id)
 			e.runs.release(nil, t.session)
 		}
@@ -934,7 +945,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		snap.Policy, snap.PolicyVersion = settings.NoRules(snap.Policy)
 	}
 	perm := snap.Policy
-	hint := e.fillInstructions(snap.Instructions, t.session)
+	// Its saved agent's name and description head the instructions, so
+	// they reach the agent wherever the instructions do.
+	hint := joinText(agentText(t.agentName, t.agentDescription), e.fillInstructions(snap.Instructions, t.session))
 	baseURL := e.cfg.BaseURL + "/s/" + t.session + "/t/" + t.id
 	if e.cfg.Wire == nil {
 		return nil, refuse(http.StatusNotFound, "this service starts no turns")
@@ -960,32 +973,13 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.refused agent=%s access=%s reason=signin", t.harness, t.access)
 		return nil, refuse(http.StatusBadRequest, t.signin)
 	}
-	// The turn's own token (api/tokens.go says what it may do). It goes into
-	// the child's environment only, beside the service's address; the main
-	// token never does.
-	root := t.root
-	if root == "" {
-		root = t.session
-	}
-	// A token control minted is control's to end; one minted here ends
-	// when the child exits.
-	apiURL, childTok := e.cfg.BaseURL, t.token
-	if t.token != "" {
-		apiURL = t.apiURL
-	} else {
-		// The rules this turn took are kept, so the API decides its calls by
-		// them too, as the gateway decides its commands and tools.
-		if e.cfg.Settings != nil {
-			if err := settings.Keep(e.cfg.Settings, snap.Policy, snap.PolicyVersion); err != nil {
-				return nil, storeFailed
-			}
-		}
-		if tok, err = e.turnTokens.mint(Grant{Session: t.session, Turn: t.id, Root: root, Depth: t.depth, Agent: t.agentID, Harness: t.harness,
-			Rules: snap.PolicyVersion, RulesAt: e.cfg.Now().UTC()}); err != nil {
-			return nil, storeFailed
-		}
-		childTok = tok
-	}
+	// The turn's own token is control's, made for this attempt of the turn's
+	// job (jobs/tokens.go; api/tokens.go says what it may do), and ends with
+	// it. It goes into the child's environment only, beside control's
+	// address; an API key never does. The engine makes no token of its
+	// own (the abt_ kind retired in 0.6.15): a turn handed none has no
+	// AgentBus tools.
+	apiURL, childTok := t.apiURL, t.token
 	cmd := exec.Command(l.Path)
 	asked := askedBy(t.origin)
 	cmd.Env = turnEnv(l.Env, os.Environ())
@@ -1102,7 +1096,8 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// that allows one tool only (tool:call_api:GET) still reaches that tool,
 	// and an asked one is held for the person (review P2, 2026-12-06).
 	toolDec, _ := gateway.DecideTool(rules, "tool:*")
-	tools := h.Info().ToolServer && toolDec != gateway.Refuse
+	// A turn control handed no token cannot call it, so it gets no tools.
+	tools := h.Info().ToolServer && toolDec != gateway.Refuse && childTok != ""
 	var toolsName string
 	var toolsDir toolsFolder
 	if tools {
@@ -1113,16 +1108,18 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		}
 	}
 	toolsURL := strings.TrimSuffix(apiURL, "/") + ToolPath
-	// The turn may apply as its token may: agent_api.apply is on. A review's
-	// own changes stay in its copy; it never applies them automatically.
-	apply := perm.AgentAPI.Apply != nil && *perm.AgentAPI.Apply
-	// The workspace to apply: the turn's, or its session's id when the turn
-	// carries none (a migrated or direct session is its own workspace).
-	ws := t.workspace
-	if ws == "" {
-		ws = t.session
+	// The turn is told the mode of the workspace it runs in, from its wall,
+	// not its agent's saved mode: a Direct agent asked from a Copy session
+	// runs in the asker's copy. A session's workspace never changes, so
+	// neither does the text. Whether it may apply, the guide and call_api say.
+	mode := settings.ModeDirect
+	switch {
+	case t.sandbox:
+		mode = settings.ModeSandbox
+	case t.copy:
+		mode = settings.ModeCopy
 	}
-	hint = withTools(hint, t.session, ws, tools, apply)
+	hint = withTurn(hint, mode, tools)
 	// Every walled turn is told where its scratch files go: the shared /tmp
 	// is not writable in the wall, and its own temp folder is.
 	if t.copy {
@@ -1134,7 +1131,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	if why != "" {
 		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
-	askText := askedLine(asked, tools)
+	askText := askedLine(asked, tools, t.askedApart)
 	added := addedContext(doc, hint, askText)
 	hint = joinText(doc, hint, askText)
 	// The gateway decides every shell command of this turn: forbid refused,
@@ -1155,7 +1152,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	// The tool server gives its own instructions when the agent connects.
 	if tools {
-		text := settings.ToolServerInstructions(apply)
+		text := settings.ToolServerInstructions()
 		added = append(added, event.Added{Kind: event.AddedMCPInstructions, Bytes: len(text), Text: text})
 	}
 	w, why := writesFor(h, t.folder, perm, e.cfg.Protect)
@@ -1342,11 +1339,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// The turn's tokens and every key its environment carries are this
 	// process's known values from now on (redact.Known): the store hides
 	// them wherever the turn's record or its kept requests would quote them.
-	redact.Known.Remember(append(secretValues(cmd.Env), tok, childTok)...)
-	// Stdin stays nil: the child reads an empty stdin. Stdout is read for the
-	// vendor's session id, the only thing from it that reaches an event; the
-	// work is in the events. Stdout and stderr together, their last
-	// RunOutputMax bytes, go to the run's own log and nowhere else.
+	redact.Known.Remember(append(secretValues(cmd.Env), childTok)...)
+	// Stdin is empty (nil), but for a harness that reads its prompt there
+	// (below). Stdout is read for the vendor's session id, the only thing
+	// from it that reaches an event; the work is in the events. Stdout and
+	// stderr together, their last RunOutputMax bytes, go to the run's own
+	// log and nowhere else.
 	ids := &idScanner{harness: h}
 	out := &logfile.Tail{Max: RunOutputMax}
 	// The end of its stderr alone, for run.ended when it exits with
@@ -1426,6 +1424,34 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		return nil, storeFailed
 	}
 	cmd.Stdout, cmd.Stderr = pipes.outW, pipes.errW
+	// The prompt of a harness that reads it on stdin
+	// (harness.StdinPrompter), through a pipe of our own written by our own
+	// goroutine, so cmd.Wait does not wait on it either. Our copy of its
+	// read end closes when this returns; the child holds its own. Its write
+	// end closes when the child exits (below), so a write still blocked, as
+	// a process the child left holds stdin without reading it, ends then.
+	var stdinW *os.File
+	if p, ok := harness.StdinPrompt(h, spec); ok {
+		r, w, err := os.Pipe()
+		if err != nil {
+			pipes.closeWriters()
+			pipes.closeReaders()
+			closeHold()
+			return nil, storeFailed
+		}
+		defer r.Close()
+		stdinW = w
+		go func() {
+			_, _ = io.WriteString(w, p)
+			_ = w.Close()
+		}()
+		cmd.Stdin = r
+	}
+	closeStdin := func() {
+		if stdinW != nil {
+			_ = stdinW.Close()
+		}
+	}
 	// A process in a session of its own is found only through its parent,
 	// so the log says when the tree took one in: a stop from then on ends it.
 	joined := func(pid int) { e.cfg.Logf("run.tree session=%s turn=%s pid=%d joined", t.session, t.id, pid) }
@@ -1433,6 +1459,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	pipes.closeWriters() // the child holds its own copies
 	if code != 0 {
 		pipes.closeReaders()
+		closeStdin()
 		closeHoldWhy(msg)
 		return nil, refuse(code, msg)
 	}
@@ -1448,10 +1475,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	res := &Turn{Session: t.session, ID: t.id, BaseURL: baseURL, done: make(chan struct{})}
 	go func() {
 		err := cmd.Wait()
-		// The token stops working once the child's own process exits, before
-		// its output is collected and before the turn's run.ended is
-		// stored: nothing of the turn may read after it.
-		e.turnTokens.revoke(tok)
+		closeStdin()
 		e.turnRules.clear(t.session, t.id)
 		// From here a stop is refused: the child has exited. stopped says a
 		// stop came before that.
@@ -1493,7 +1517,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			state = store.RunFinished
 		default:
 			b, cut := errs.Lines()
-			hide := append(secretValues(cmd.Env), tok, childTok)
+			hide := append(secretValues(cmd.Env), childTok)
 			tail = errorTail(b, cut, hide...)
 			// The harness's own error end on its stdout says why first: its
 			// stderr may hold nothing (claude) or a line that is not the
@@ -1679,7 +1703,8 @@ func (e *Engine) StopAll() {
 
 // turnArgs is what h runs, after the Launch's own arguments: a new
 // conversation when resumeID is empty, else the next turn of that one. The
-// prompt is always last, after "--", so it is never read as a flag. hint, when
+// prompt is last, after "--", so it is never read as a flag, or on stdin
+// for a harness that reads it there (harness.StdinPrompter). hint, when
 // not empty, goes in as an instruction of the agent's own, never inside the
 // prompt (historyHint). perm is the person's permissions.toml (permissions.go).
 func turnArgs(h harness.Harness, hint, resumeID, model string, w Writes, perm settings.Policy, prompt string) []string {
@@ -1800,15 +1825,22 @@ func askedBy(o *event.Origin) *event.Origin {
 	return o
 }
 
-// askedLine tells an asked agent where it was asked from and, with tools,
-// how to read that session's changes through call_api, which its own folder
-// may not hold: a new session gets a copy of the person's folder. "" for a
-// turn nobody asked for. Its token may always read its own request tree.
-func askedLine(asked *event.Origin, tools bool) string {
+// askedLine tells an asked agent where it was asked from and what its folder
+// holds. In its asker's workspace, with tools, it says how to read that
+// session's changes through call_api. Apart (a workspace AgentBus made for
+// the ask, of the agent's own narrower mode), its folder holds the asker's
+// work as it was at the ask, and its token does not reach the asker's
+// session, so it names no read of it. "" for a turn nobody asked for.
+func askedLine(asked *event.Origin, tools, apart bool) string {
 	if asked == nil {
 		return ""
 	}
 	who := "Another agent asked for this work, from session " + asked.Session + ", turn " + asked.Turn + "."
+	if apart {
+		return who + " You run in a workspace of your own, which AgentBus made for this ask because your mode gives you less room than that agent's: " +
+			"your folder holds that agent's work as it was when it asked, its unapplied changes included. " +
+			"Read its work there: your token does not reach its session, beyond a turn your prompt names for you to review."
+	}
 	if !tools {
 		return who
 	}

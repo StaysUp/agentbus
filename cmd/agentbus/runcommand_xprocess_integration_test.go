@@ -30,7 +30,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 		t.Fatal(err)
 	}
 	x := startServer(t)
-	code, raw := x.post("/api/v0/agents", map[string]any{"name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
 		ID string `json:"id"`
