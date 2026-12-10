@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"math"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -247,10 +249,52 @@ func (agy) Args(t Turn) []string {
 	if t.Tools != "" && t.ToolsDir != "" {
 		a = append(a, "--add-dir", t.ToolsDir)
 	}
+	// Image attachments: agy's --input-format stream-json rejects image blocks
+	// (checked live on agy 1.5.28, 2026-12-10), so each materialized attachment
+	// folder is exposed via --add-dir and read_file(<dir>) in agySettings, and
+	// the prompt names the image path(s) for agy's multimodal read_file tool.
+	for _, dir := range attachmentDirs(t.Attachments) {
+		if dir != t.ToolsDir {
+			a = append(a, "--add-dir", dir)
+		}
+	}
+	prompt := t.Prompt
+	if len(t.Attachments) > 0 {
+		var note strings.Builder
+		if prompt != "" {
+			note.WriteString(prompt)
+			note.WriteString("\n\n")
+		}
+		note.WriteString("Attached image(s) (inspect with read_file):")
+		for _, att := range t.Attachments {
+			note.WriteString("\n- ")
+			note.WriteString(att.Path)
+			if att.Name != "" {
+				note.WriteString(" (")
+				note.WriteString(att.Name)
+				note.WriteString(")")
+			}
+		}
+		prompt = note.String()
+	}
 	// agy takes no argument after its flags (a stray one is an error), so
 	// the prompt is --print's value, joined with "=": it can never be read
 	// as a flag, and -p alone would take the next flag as its prompt.
-	return append(a, "--print="+t.Prompt)
+	return append(a, "--print="+prompt)
+}
+
+func attachmentDirs(atts []Attachment) []string {
+	var dirs []string
+	for _, att := range atts {
+		if att.Path == "" {
+			continue
+		}
+		d := filepath.Dir(att.Path)
+		if !slices.Contains(dirs, d) {
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
 }
 
 // agySettings is the --settings value of a turn: settings.json keys for this
@@ -275,6 +319,11 @@ func agySettings(t Turn) string {
 	// whose calls control's tool gate decides. Read-only turns retired in
 	// 0.6 (B12): a review runs like any turn, so it gets the mcp rule too.
 	allow = append(allow, "mcp(*)")
+	for _, dir := range attachmentDirs(t.Attachments) {
+		if ruleSafe(dir) {
+			allow = append(allow, "read_file("+dir+")")
+		}
+	}
 	for _, f := range t.Writes.Edit {
 		allow = append(allow, "write_file("+f+")", "edit_file("+f+")")
 	}

@@ -45,9 +45,9 @@ func TestRegistry(t *testing.T) {
 		// in no argument.
 		a := h.Args(Turn{Prompt: "-p"})
 		last := a[len(a)-1]
-		if in, ok := StdinPrompt(h, Turn{Prompt: "-p"}); ok {
-			if in != "-p" || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, "-p") }) {
-				t.Errorf("%q: stdin %q and args %q: the prompt goes on stdin only", i.Name, in, a)
+		if in, ok, err := StdinPrompt(h, Turn{Prompt: "-p"}); err != nil || ok {
+			if err != nil || in != "-p" || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, "-p") }) {
+				t.Errorf("%q: stdin %q (err=%v) and args %q: the prompt goes on stdin only", i.Name, in, err, a)
 			}
 		} else if !(len(a) >= 2 && last == "-p" && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "=-p")) {
 			t.Errorf("%q: args %q do not end in -- and the prompt", i.Name, a)

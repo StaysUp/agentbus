@@ -367,6 +367,11 @@ func (codex) Args(t Turn) []string {
 	if t.Model != "" {
 		a = append(a, "--model", t.Model)
 	}
+	// Image attachments: codex exec and codex exec resume both accept repeatable
+	// -i <path> before "--" (PNG, JPEG, GIF, WebP).
+	for _, att := range t.Attachments {
+		a = append(a, "-i", att.Path)
+	}
 	a = append(a, "--")
 	if t.ResumeID != "" {
 		// After "--" too, so an id can never be read as a flag.

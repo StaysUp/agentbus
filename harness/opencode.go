@@ -184,6 +184,36 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 		}
 		cfg["mcp"] = servers
 	}
+	// When image attachments are present, declare image input capability on
+	// the turn's custom provider model(s) so opencode run -f attaches the
+	// image bytes as image_url instead of refusing with "this model does not
+	// support image input" (checked live on opencode 1.19.5, 2026-12-10).
+	if len(t.Attachments) > 0 {
+		if providers, ok := cfg["provider"].(map[string]any); ok {
+			for _, pv := range providers {
+				pm, ok := pv.(map[string]any)
+				if !ok {
+					continue
+				}
+				models, ok := pm["models"].(map[string]any)
+				if !ok {
+					continue
+				}
+				for mk, mv := range models {
+					mm, ok := mv.(map[string]any)
+					if !ok {
+						mm = map[string]any{}
+					}
+					mm["attachment"] = true
+					mm["modalities"] = map[string]any{
+						"input":  []string{"text", "image"},
+						"output": []string{"text"},
+					}
+					models[mk] = mm
+				}
+			}
+		}
+	}
 	b, _ := json.Marshal(cfg)
 	return []string{opencodeConfigEnv + "=" + string(b)}
 }
@@ -393,6 +423,11 @@ func (opencode) Args(t Turn) []string {
 	if t.ResumeID != "" {
 		a = append(a, "--session", t.ResumeID)
 	}
+	// Image attachments: opencode run -f <path> attaches each file to the turn's
+	// user message (checked live on opencode 1.19.5, 2026-12-10).
+	for _, att := range t.Attachments {
+		a = append(a, "-f", att.Path)
+	}
 	return a
 }
 
@@ -410,4 +445,4 @@ func (opencode) Args(t Turn) []string {
 // was given a note, and the next turn continued by opencode's own resume
 // (live, 2026-12-09: a steer to turn t_9521bc69b6b7c5f3 reached none of its
 // 61 calls).
-func (opencode) StdinPrompt(t Turn) string { return t.Prompt }
+func (opencode) StdinPrompt(t Turn) (string, bool, error) { return t.Prompt, true, nil }

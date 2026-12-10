@@ -624,22 +624,22 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 	return nil
 }
 
-// StdinPrompter is a harness that reads a turn's prompt on its stdin, not on
-// its command line, where its own parsing would change it (opencode).
-// StdinPrompt is what the child reads there: all of it, then the end of the
-// file. Args then carries no prompt.
+// StdinPrompter is a harness that reads a turn's prompt on its stdin instead
+// of on its command line (opencode always; claude when images are attached).
+// StdinPrompt returns what the child reads on stdin, whether stdin is used for
+// this turn (false leaves stdin empty and passes the prompt in Args), and any
+// error preparing the payload (such as reading a materialized image file).
 type StdinPrompter interface {
-	StdinPrompt(t Turn) string
+	StdinPrompt(t Turn) (string, bool, error)
 }
 
 // StdinPrompt is what h's child reads on its stdin for t (StdinPrompter),
-// and whether it reads anything there. A harness that is not one reads an
-// empty stdin.
-func StdinPrompt(h Harness, t Turn) (string, bool) {
+// whether it reads anything there, and any error reading attached files.
+func StdinPrompt(h Harness, t Turn) (string, bool, error) {
 	if s, ok := h.(StdinPrompter); ok {
-		return s.StdinPrompt(t), true
+		return s.StdinPrompt(t)
 	}
-	return "", false
+	return "", false, nil
 }
 
 // ToolsKeyEnv is the variable that holds a turn's key in every agent's CLI

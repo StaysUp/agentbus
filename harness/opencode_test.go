@@ -164,8 +164,8 @@ func TestOpencodeArgs(t *testing.T) {
 		t.Errorf("args %q, want %q", got, want)
 	}
 	for _, p := range []string{"hi", "-p", "count to 30\n\"one\" per line"} {
-		if got, ok := StdinPrompt(h, Turn{Prompt: p}); !ok || got != p {
-			t.Errorf("stdin %q %t, want %q", got, ok, p)
+		if got, ok, err := StdinPrompt(h, Turn{Prompt: p}); err != nil || !ok || got != p {
+			t.Errorf("stdin %q %t %v, want %q", got, ok, err, p)
 		}
 	}
 }
