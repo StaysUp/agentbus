@@ -277,3 +277,45 @@ func (q *Queue) KeepTurnUpdates(team, id string, updates []UpdateResult) (kept b
 	})
 	return kept, err
 }
+
+// AttachmentSessions returns the distinct sessions of turn jobs in team whose
+// spec lists attachmentID. Control uses this to reconcile attachment read
+// authority for queued or canceled-before-start turns even if a store binding
+// write failed after the queue committed.
+func (q *Queue) AttachmentSessions(team, attachmentID string) ([]string, error) {
+	if attachmentID == "" {
+		return nil, nil
+	}
+	rows, err := q.db.Query(`SELECT DISTINCT session, spec FROM jobs WHERE team = ? AND kind = ? AND session <> '' AND instr(spec, ?) > 0`,
+		team, KindTurn, attachmentID)
+	if err != nil {
+		return nil, fmt.Errorf("queue: read attachment sessions: %w", err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	var out []string
+	for rows.Next() {
+		var sess, spec string
+		if err := rows.Scan(&sess, &spec); err != nil {
+			return nil, fmt.Errorf("queue: read attachment sessions: %w", err)
+		}
+		if seen[sess] {
+			continue
+		}
+		var sp Spec
+		if json.Unmarshal([]byte(spec), &sp) != nil {
+			continue
+		}
+		for _, att := range sp.Attachments {
+			if att.ID == attachmentID {
+				seen[sess] = true
+				out = append(out, sess)
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("queue: read attachment sessions: %w", err)
+	}
+	return out, nil
+}

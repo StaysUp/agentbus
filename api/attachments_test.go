@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -556,5 +557,113 @@ func TestKeyedImageTurnRetryAfterSavedAgentRemoved(t *testing.T) {
 	conflictBody := `{"session":"s_mine","agent":"` + string(custom.ID) + `","prompt":"other","attachments":["` + att.ID + `"],"idempotency_key":"img-retry-1"}`
 	if cCode, cOut := callAs(t, e, token, http.MethodPost, "/api/v0/turns", conflictBody); cCode != http.StatusConflict {
 		t.Fatalf("conflicting retry = %d %s, want 409", cCode, cOut)
+	}
+}
+
+func TestAttachmentBindingFailureReportedAndReconciled(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "events.db")
+	st, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bs, err := blobs.Open(filepath.Join(dir, "blobs"))
+	if err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	grants := map[string]run.Grant{
+		"abr_mine":  {Session: "s_mine", Turn: "t_mine", Root: "s_mine"},
+		"abr_other": {Session: "s_other", Turn: "t_other", Root: "s_other"},
+	}
+	srv := httptest.NewUnstartedServer(nil)
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	a, err := New(Config{
+		Store:        st,
+		Blobs:        bs,
+		Queue:        q,
+		Keys:         keysOf(token),
+		RunnerTokens: fakeTurns(st, grants),
+		Port:         port,
+		BaseURL:      "http://127.0.0.1:" + port,
+	})
+	if err != nil {
+		st.Close()
+		q.Close()
+		t.Fatal(err)
+	}
+	srv.Config.Handler = a
+	srv.Start()
+	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
+	e := &env{srv: srv, api: a, store: st, port: port}
+	seedReach(t, st)
+
+	// Upload an attachment as the owner (not yet bound to any session).
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v0/attachments?name=queued.png", bytes.NewReader(testPNG(t)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, raw := do(t, req)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload = %d %s", resp.StatusCode, raw)
+	}
+	var att event.Attachment
+	if err := json.Unmarshal([]byte(raw), &att); err != nil {
+		t.Fatal(err)
+	}
+
+	// Inject a write failure on attachment_sessions so BindAttachments fails
+	// after CreateTurnLinked commits the job.
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+	if _, err := rawDB.Exec(`CREATE TRIGGER fail_bind BEFORE INSERT ON attachment_sessions BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	// POST /api/v0/turns must NOT report 202 when BindAttachments fails.
+	turnBody := `{"session":"s_mine","agent":"claude","prompt":"look","attachments":["` + att.ID + `"],"idempotency_key":"bind-fail-1"}`
+	if code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns", turnBody); code != http.StatusInternalServerError {
+		t.Fatalf("POST /turns with failing BindAttachments = %d %s, want 500", code, out)
+	}
+
+	if _, err := rawDB.Exec(`DROP TRIGGER fail_bind`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cancel the queued turn before start (so turn.started never runs).
+	list, err := q.List(queue.DefaultTeam, queue.Filter{Session: "s_mine", Kind: queue.KindTurn}, 10)
+	if err != nil || len(list) != 1 {
+		t.Fatalf("queued jobs = %d, err = %v", len(list), err)
+	}
+	if _, err := q.Cancel(queue.DefaultTeam, list[0].ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Even without attachment_sessions having a row, a restricted reader of s_mine
+	// can still read the image listed on its turn (reconciled via the queue),
+	// while an unrelated session's token still receives 404.
+	if code, _ := callAs(t, e, "abr_mine", http.MethodGet, "/api/v0/attachments/"+att.ID, ""); code != http.StatusOK {
+		t.Errorf("s_mine GET attachment after canceled unbound turn = %d, want 200", code)
+	}
+	if code, _ := callAs(t, e, "abr_other", http.MethodGet, "/api/v0/attachments/"+att.ID, ""); code != http.StatusNotFound {
+		t.Errorf("s_other GET attachment = %d, want 404", code)
+	}
+
+	// Mentioning the attachment ID in another session's prompt text must NOT grant access.
+	if _, _, err := q.CreateTurnLinked(queue.DefaultTeam, "", queue.Spec{
+		Harness: "claude",
+		Session: "s_other",
+		Prompt:  "try to read " + att.ID,
+	}, queue.Links{}, queue.Limits{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := callAs(t, e, "abr_other", http.MethodGet, "/api/v0/attachments/"+att.ID, ""); code != http.StatusNotFound {
+		t.Errorf("s_other GET attachment after mentioning id in prompt = %d, want 404", code)
 	}
 }

@@ -22,6 +22,7 @@ import (
 
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
 
@@ -175,7 +176,8 @@ func (a *API) getAttachment(w http.ResponseWriter, r *http.Request, id string) {
 }
 
 // attachmentReadable reports whether c's reach holds at least one session
-// associated with attachment id.
+// associated with attachment id (in the event store's binding table or on any
+// turn job queued for that session).
 func (a *API) attachmentReadable(c *caller, id string) (bool, error) {
 	sessions, err := a.cfg.Store.AttachmentSessions(id)
 	if err != nil {
@@ -188,6 +190,21 @@ func (a *API) attachmentReadable(c *caller, id string) (bool, error) {
 		}
 		if in {
 			return true, nil
+		}
+	}
+	if a.cfg.Queue != nil {
+		qsessions, err := a.cfg.Queue.AttachmentSessions(queue.DefaultTeam, id)
+		if err != nil {
+			return false, err
+		}
+		for _, sess := range qsessions {
+			in, err := c.reaches(run.InSession(sess))
+			if err != nil {
+				return false, err
+			}
+			if in {
+				return true, nil
+			}
 		}
 	}
 	return false, nil

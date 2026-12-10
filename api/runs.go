@@ -342,7 +342,10 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(body.Attachments) > 0 {
-		_ = a.cfg.Store.BindAttachments(body.Attachments, body.Session)
+		if err := a.cfg.Store.BindAttachments(body.Attachments, body.Session); err != nil {
+			a.internal(w)
+			return
+		}
 	}
 	if created {
 		a.answerCreated(w, job)
