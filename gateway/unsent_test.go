@@ -9,9 +9,7 @@ import (
 	"github.com/staysup/agentbus/event"
 )
 
-// The cost cap reads a call as free only when the gateway itself marks it
-// unsent (event.Event Unsent), never from the error text, which can be a
-// vendor's own (reviews of #315).
+// lastResponded is the last event mem holds, a model.responded.
 func lastResponded(t *testing.T, mem *event.Memory) event.Event {
 	t.Helper()
 	evs := waitFor(t, mem, 2)
@@ -22,6 +20,9 @@ func lastResponded(t *testing.T, mem *event.Memory) event.Event {
 	return last
 }
 
+// The cost cap reads a call as free only when the gateway itself marks it
+// unsent (event.Event Unsent), never from the error text, which can be a
+// vendor's own (reviews of #315).
 func TestUnsentIsMarkedOnACallNoVendorGot(t *testing.T) {
 	// A failed dial.
 	down := httptest.NewServer(http.NotFoundHandler())

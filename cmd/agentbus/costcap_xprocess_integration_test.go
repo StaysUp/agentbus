@@ -51,7 +51,8 @@ func (x *xproc) responded(session string) []event.Event {
 func TestXProcCostCapLetsAnUnsentCallThroughAndRefusesAnUnpricedOne(t *testing.T) {
 	folder := t.TempDir()
 	dir := t.TempDir()
-	asked, gate, recorded := filepath.Join(dir, "asked"), filepath.Join(dir, "gate"), filepath.Join(dir, "recorded")
+	asked, gate := filepath.Join(dir, "asked"), filepath.Join(dir, "gate")
+	dialed, recorded := filepath.Join(dir, "dialed"), filepath.Join(dir, "recorded")
 	v := newAwayVendor(t, "")
 	v.down() // nothing listens: the first call fails on the dial
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + v.url()}, "claude")
@@ -74,7 +75,9 @@ func TestXProcCostCapLetsAnUnsentCallThroughAndRefusesAnUnpricedOne(t *testing.T
 		`ABTEST_FAKE_ASK={"agent":"claude","prompt":"follow up"}`,
 		"ABTEST_FAKE_ASK_BARE=1",
 		"ABTEST_FAKE_ASKED="+asked,
-		// The work asks again only once its call is on control's record.
+		// Each ask is made only once the call before it is on control's
+		// record.
+		"ABTEST_FAKE_ASK_WAIT="+dialed,
 		"ABTEST_FAKE_FOLLOWUP_WAIT="+recorded,
 		"ABTEST_FAKE_BODIES="+string(bodies),
 		"ABTEST_FAKE_STEPS="+string(steps),
@@ -83,9 +86,7 @@ func TestXProcCostCapLetsAnUnsentCallThroughAndRefusesAnUnpricedOne(t *testing.T
 	asker := startAsker(t, x, folder)
 
 	// The first call failed on the dial and control's record marks it unsent,
-	// as the gateway made it; the asked work was let through.
-	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
-	work, _ := askedSession(t, asked)
+	// as the gateway made it; the work asked after that is let through.
 	var dial event.Event
 	waitFor(t, "the failed dial on control's record", func() bool {
 		for _, e := range x.responded(asker) {
@@ -97,6 +98,11 @@ func TestXProcCostCapLetsAnUnsentCallThroughAndRefusesAnUnpricedOne(t *testing.T
 	if !dial.Unsent || dial.Status != http.StatusBadGateway || dial.Error == "" || dial.Usage != nil || dial.CostComplete == nil || *dial.CostComplete {
 		t.Fatalf("the failed dial on control's record: %+v, want unsent, 502, no usage, cost not complete", dial)
 	}
+	if err := os.WriteFile(dialed, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the ask", func() bool { _, err := os.Stat(asked); return err == nil })
+	work, _ := askedSession(t, asked)
 
 	// The vendor is back: the work calls it, and its answer has no complete
 	// cost, so its own ask is refused.
