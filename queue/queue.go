@@ -355,6 +355,14 @@ CREATE TABLE IF NOT EXISTS attempt_events (
 	data    TEXT NOT NULL,
 	PRIMARY KEY (attempt, seq)
 );
+CREATE TABLE IF NOT EXISTS job_attachments (
+	job        TEXT NOT NULL REFERENCES jobs(id),
+	team       TEXT NOT NULL,
+	session    TEXT NOT NULL,
+	attachment TEXT NOT NULL,
+	PRIMARY KEY (job, attachment)
+);
+CREATE INDEX IF NOT EXISTS job_attachments_team_att ON job_attachments(team, attachment, session);
 `
 
 // Errors the protocol answers with.
@@ -1779,6 +1787,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, idem_key, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
+		}
+		if kind == KindTurn && session != "" {
+			if err := recordJobAttachments(tx, job.ID, team, session, spec.Attachments); err != nil {
+				return err
+			}
 		}
 		// Atomic delivery (his call (a), 2026-11-19): record the on in the SAME
 		// transaction as the turn, so start and deliver are one write under one

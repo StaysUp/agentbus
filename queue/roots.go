@@ -278,41 +278,45 @@ func (q *Queue) KeepTurnUpdates(team, id string, updates []UpdateResult) (kept b
 	return kept, err
 }
 
+// recordJobAttachments writes the indexed job_attachments rows inside the same
+// transaction that inserts a turn job so queued and canceled turns carry
+// attachment-session membership atomically without a post-commit store write.
+func recordJobAttachments(tx *sql.Tx, jobID, team, session string, atts []Attachment) error {
+	if jobID == "" || session == "" || len(atts) == 0 {
+		return nil
+	}
+	for _, att := range atts {
+		if att.ID == "" {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT INTO job_attachments(job, team, session, attachment) VALUES(?, ?, ?, ?)
+			ON CONFLICT(job, attachment) DO NOTHING`, jobID, team, session, att.ID); err != nil {
+			return fmt.Errorf("queue: write job attachments: %w", err)
+		}
+	}
+	return nil
+}
+
 // AttachmentSessions returns the distinct sessions of turn jobs in team whose
-// spec lists attachmentID. Control uses this to reconcile attachment read
-// authority for queued or canceled-before-start turns even if a store binding
-// write failed after the queue committed.
+// spec lists attachmentID, read from the indexed job_attachments table written
+// atomically with each turn job.
 func (q *Queue) AttachmentSessions(team, attachmentID string) ([]string, error) {
 	if attachmentID == "" {
 		return nil, nil
 	}
-	rows, err := q.db.Query(`SELECT DISTINCT session, spec FROM jobs WHERE team = ? AND kind = ? AND session <> '' AND instr(spec, ?) > 0`,
-		team, KindTurn, attachmentID)
+	rows, err := q.db.Query(`SELECT DISTINCT session FROM job_attachments WHERE team = ? AND attachment = ? ORDER BY session`,
+		team, attachmentID)
 	if err != nil {
 		return nil, fmt.Errorf("queue: read attachment sessions: %w", err)
 	}
 	defer rows.Close()
-	seen := map[string]bool{}
 	var out []string
 	for rows.Next() {
-		var sess, spec string
-		if err := rows.Scan(&sess, &spec); err != nil {
+		var sess string
+		if err := rows.Scan(&sess); err != nil {
 			return nil, fmt.Errorf("queue: read attachment sessions: %w", err)
 		}
-		if seen[sess] {
-			continue
-		}
-		var sp Spec
-		if json.Unmarshal([]byte(spec), &sp) != nil {
-			continue
-		}
-		for _, att := range sp.Attachments {
-			if att.ID == attachmentID {
-				seen[sess] = true
-				out = append(out, sess)
-				break
-			}
-		}
+		out = append(out, sess)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("queue: read attachment sessions: %w", err)

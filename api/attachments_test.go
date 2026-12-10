@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"image"
@@ -560,10 +559,9 @@ func TestKeyedImageTurnRetryAfterSavedAgentRemoved(t *testing.T) {
 	}
 }
 
-func TestAttachmentBindingFailureReportedAndReconciled(t *testing.T) {
+func TestQueuedTurnAttachmentAccessAtomicAndIndexed(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "events.db")
-	st, err := store.Open(dbPath)
+	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -615,25 +613,11 @@ func TestAttachmentBindingFailureReportedAndReconciled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Inject a write failure on attachment_sessions so BindAttachments fails
-	// after CreateTurnLinked commits the job.
-	rawDB, err := sql.Open("sqlite", dbPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rawDB.Close()
-	if _, err := rawDB.Exec(`CREATE TRIGGER fail_bind BEFORE INSERT ON attachment_sessions BEGIN SELECT RAISE(ABORT, 'injected'); END`); err != nil {
-		t.Fatal(err)
-	}
-
-	// POST /api/v0/turns must NOT report 202 when BindAttachments fails.
-	turnBody := `{"session":"s_mine","agent":"claude","prompt":"look","attachments":["` + att.ID + `"],"idempotency_key":"bind-fail-1"}`
-	if code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns", turnBody); code != http.StatusInternalServerError {
-		t.Fatalf("POST /turns with failing BindAttachments = %d %s, want 500", code, out)
-	}
-
-	if _, err := rawDB.Exec(`DROP TRIGGER fail_bind`); err != nil {
-		t.Fatal(err)
+	// Queue a turn with the attachment: job_attachments is written atomically
+	// in the queue transaction without a separate store.BindAttachments write.
+	turnBody := `{"session":"s_mine","agent":"claude","prompt":"look","attachments":["` + att.ID + `"],"idempotency_key":"bind-atomic-1"}`
+	if code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns", turnBody); code != http.StatusAccepted {
+		t.Fatalf("POST /turns = %d %s, want 202", code, out)
 	}
 
 	// Cancel the queued turn before start (so turn.started never runs).
@@ -645,11 +629,10 @@ func TestAttachmentBindingFailureReportedAndReconciled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Even without attachment_sessions having a row, a restricted reader of s_mine
-	// can still read the image listed on its turn (reconciled via the queue),
+	// A restricted reader of s_mine can read the image via indexed job_attachments,
 	// while an unrelated session's token still receives 404.
 	if code, _ := callAs(t, e, "abr_mine", http.MethodGet, "/api/v0/attachments/"+att.ID, ""); code != http.StatusOK {
-		t.Errorf("s_mine GET attachment after canceled unbound turn = %d, want 200", code)
+		t.Errorf("s_mine GET attachment after canceled turn = %d, want 200", code)
 	}
 	if code, _ := callAs(t, e, "abr_other", http.MethodGet, "/api/v0/attachments/"+att.ID, ""); code != http.StatusNotFound {
 		t.Errorf("s_other GET attachment = %d, want 404", code)
