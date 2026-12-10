@@ -461,6 +461,40 @@ func TestCopyTreeKeepsHardLinks(t *testing.T) {
 	}
 }
 
+// A file with three names, one of them replaced by a rename after the walk
+// looked at it and before it was copied, as an editor saves: the new file's
+// bytes stay on its own name, and the other two keep their own (review of
+// #111, 2026-12-05).
+func TestCopyTreeFileReplacedDuringTheWalk(t *testing.T) {
+	src, dst := t.TempDir(), filepath.Join(t.TempDir(), "c")
+	fixture(t, src, map[string]string{"a.txt": "old"})
+	for _, name := range []string{"b.txt", "c.txt"} {
+		if err := os.Link(filepath.Join(src, "a.txt"), filepath.Join(src, name)); err != nil {
+			t.Skip("no hard links here")
+		}
+	}
+	saved := filepath.Join(t.TempDir(), "saved")
+	if err := os.WriteFile(saved, []byte("new"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.WithValue(context.Background(), beforeCopy{}, func(p string) {
+		if filepath.Base(p) == "a.txt" {
+			if err := os.Rename(saved, p); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	if _, _, err := copyTree(ctx, src, dst); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"a.txt": "new", "b.txt": "old", "c.txt": "old"}
+	for name, body := range want {
+		if got := read(t, filepath.Join(dst, name)); got != body {
+			t.Errorf("%s holds %q, want %q", name, got, body)
+		}
+	}
+}
+
 // A write in place through one name of a hard-linked file: in a byte copy
 // the names are one file, as in the folder, so the write shows on both and
 // the diff lists both. Where the copy keeps them apart (a clone, a reflink

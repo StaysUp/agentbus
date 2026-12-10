@@ -27,7 +27,7 @@ func TestCopyTreeStopsWithItsContext(t *testing.T) {
 		t.Fatalf("a stopped copy wrote %s: %v", dst, err)
 	}
 	// One file is copied in chunks, and a stop is seen between two.
-	if _, err := copyFile(ctx, filepath.Join(src, "a.txt"), filepath.Join(t.TempDir(), "a"), 0o644, false); !errors.Is(err, context.Canceled) {
+	if _, _, err := copyFile(ctx, filepath.Join(src, "a.txt"), filepath.Join(t.TempDir(), "a"), 0o644, false); !errors.Is(err, context.Canceled) {
 		t.Fatalf("copyFile after a stop: %v", err)
 	}
 }
