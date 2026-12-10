@@ -500,3 +500,61 @@ func TestTurnWithAttachmentsValidationAndView(t *testing.T) {
 		t.Errorf("busy session image turn steer = %q, want %q", st2.Steer, queue.SteerNotSupported)
 	}
 }
+
+func TestKeyedImageTurnRetryAfterSavedAgentRemoved(t *testing.T) {
+	e, _ := attachmentEnv(t, nil)
+	seedReach(t, e.store)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	e.api.cfg.Queue = q
+	withAgents(t, e)
+
+	custom := saveAgent(t, e, http.MethodPost, "/api/v0/agents", `{"name":"Vision","harness":"claude","access":"subscription"}`)
+
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=shot.png", bytes.NewReader(testPNG(t)))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, raw := do(t, req)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload status = %d %s", resp.StatusCode, raw)
+	}
+	var att event.Attachment
+	if err := json.Unmarshal([]byte(raw), &att); err != nil {
+		t.Fatal(err)
+	}
+
+	turnBody := `{"session":"s_mine","agent":"` + string(custom.ID) + `","prompt":"check","attachments":["` + att.ID + `"],"idempotency_key":"img-retry-1"}`
+	code, out1 := callAs(t, e, token, http.MethodPost, "/api/v0/turns", turnBody)
+	if code != http.StatusAccepted {
+		t.Fatalf("initial image turn = %d %s, want 202", code, out1)
+	}
+	var st1 Started
+	if err := json.Unmarshal([]byte(out1), &st1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Remove the saved agent, then retry with the identical idempotency key.
+	delCode, delOut := callAs(t, e, token, http.MethodDelete, "/api/v0/agents/"+string(custom.ID), "")
+	if delCode/100 != 2 {
+		t.Fatalf("DELETE saved agent = %d %s", delCode, delOut)
+	}
+	code2, out2 := callAs(t, e, token, http.MethodPost, "/api/v0/turns", turnBody)
+	if code2 != http.StatusAccepted {
+		t.Fatalf("keyed retry after agent removal = %d %s, want 202", code2, out2)
+	}
+	var st2 Started
+	if err := json.Unmarshal([]byte(out2), &st2); err != nil {
+		t.Fatal(err)
+	}
+	if !st2.Existing || st2.Turn != st1.Turn {
+		t.Fatalf("retry returned %+v, want existing=true turn=%s", st2, st1.Turn)
+	}
+
+	// A conflicting retry with the same key still gets 409, not 400.
+	conflictBody := `{"session":"s_mine","agent":"` + string(custom.ID) + `","prompt":"other","attachments":["` + att.ID + `"],"idempotency_key":"img-retry-1"}`
+	if cCode, cOut := callAs(t, e, token, http.MethodPost, "/api/v0/turns", conflictBody); cCode != http.StatusConflict {
+		t.Fatalf("conflicting retry = %d %s, want 409", cCode, cOut)
+	}
+}

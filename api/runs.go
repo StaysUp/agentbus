@@ -261,8 +261,22 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode
 	if len(specAttachments) > 0 {
 		if h, ok := harness.Get(spec.Harness); !ok || !h.Info().Images {
-			writeError(w, http.StatusBadRequest, "this agent does not accept image attachments")
-			return
+			// A keyed retry after its saved agent was removed gets a stand-in
+			// whose harness is the agent's id (agents.Lookup); let a known key
+			// reach the queue so it returns the original job (or 409 on conflict).
+			known := false
+			if body.IdempotencyKey != "" {
+				var err error
+				known, err = a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
+				if err != nil {
+					a.internal(w)
+					return
+				}
+			}
+			if !known {
+				writeError(w, http.StatusBadRequest, "this agent does not accept image attachments")
+				return
+			}
 		}
 	}
 	spec.TimeLimit = timeLimit
