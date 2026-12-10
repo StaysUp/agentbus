@@ -4,8 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
-    # labeled: adding ci-macos to an open pull request starts the macOS job.
-    types: [opened, synchronize, reopened, labeled]
+    # ready_for_review: starts CI once a draft pull request is marked ready.
+    # converted_to_draft: cancels an in-flight run via the concurrency group.
+    # labeled: adding ci-macos to a ready pull request starts the macOS job.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled]
 
 permissions:
   contents: read
@@ -18,13 +20,16 @@ jobs:
   # GitHub runs only a few macOS jobs at once on this plan, and a job that
   # waits 15 minutes for a machine is cancelled (2026-12-07: three such
   # cancels on main and pull requests, each with no runner and no step). So
-  # Ubuntu runs on every pull request, and macOS runs on every push to main
-  # and on a pull request labelled ci-macos (one that touches Mac-only code:
-  # the wall, the Keychain). Merges land one at a time with main's CI
-  # watched, so a macOS break shows on the merge that made it. The two jobs
-  # keep the names the branch rule requires; a skipped job counts as passed.
+  # Ubuntu runs on every ready pull request, and macOS runs on every push to
+  # main and on a ready pull request labelled ci-macos (one that touches
+  # Mac-only code: the wall, the Keychain). Draft pull requests skip every
+  # job until marked ready for review. Merges land one at a time with main's
+  # CI watched, so a macOS break shows on the merge that made it. The two
+  # jobs keep the names the branch rule requires; a skipped job counts as
+  # passed.
   test:
     name: CI (ubuntu-latest)
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       # actions/checkout v7.0.1
@@ -46,7 +51,7 @@ jobs:
 
   test-macos:
     name: CI (macos-latest)
-    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
+    if: github.event_name == 'push' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci-macos'))
     runs-on: macos-latest
     steps:
       # actions/checkout v7.0.1
@@ -74,6 +79,7 @@ jobs:
   # AGENTBUS_TEST_WALL=required, so a skip fails.
   apparmor:
     name: Network jail under AppArmor (ubuntu-24.04)
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
       # actions/checkout v7.0.1
