@@ -156,6 +156,8 @@ var turnTokenDoc = map[string]string{
 	"sessionEvents":    docSession,
 	"searchSession":    docSession,
 	"sessionContext":   docSession,
+
+	"discardWorkspacePreview": docCopy,
 }
 
 // turnReads is the one rule for which sessions a turn token reads. The
@@ -222,6 +224,9 @@ var constraints = map[string]func(*openapi3.Schema){
 		}
 	},
 	"NewAgent.mode": modeEnum,
+
+	"DiscardPreviewRequest":               closed,
+	"DiscardPreviewRequest.preview_event": pattern(discardPreviewEventID.String()),
 
 	"EventRequest":         closed,
 	"EventRequest.kind":    pattern(customKind.String()),
@@ -659,13 +664,10 @@ func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewQueryParameter(q.name).
 				WithRequired(q.required).WithDescription(q.doc).WithSchema(s)})
 		}
-		match, matchRequired := rt.ifMatch, rt.versioned && rt.method != http.MethodGet
-		if matchRequired {
-			match = "The ETag of your GET, as it came, or * to replace whatever is there."
-		}
-		if match != "" {
-			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter("If-Match").WithRequired(matchRequired).
-				WithDescription(match).WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
+		if rt.versioned && rt.method != http.MethodGet {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter("If-Match").WithRequired(true).
+				WithDescription("The ETag of your GET, as it came, or * to replace whatever is there.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}})})
 		}
 		if rt.body != nil {
 			ref, err := c.ref(rt.body)

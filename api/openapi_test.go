@@ -513,8 +513,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/folder-lists, POST /api/v0/folder-makes and GET
 	// /api/v0/folder-checks/{id}, and with GET /api/v0/runners/{id} (0.7.0):
 	// one route asks a machine to act, and starts no turn.
-	if len(ops) != 89 {
-		t.Errorf("%d endpoints, want 89: %v", len(ops), ops)
+	// 90 with POST /api/v0/workspaces/{id}/discard-preview, which queues a
+	// discard of a confirmed workspace revision and starts no turn.
+	if len(ops) != 90 {
+		t.Errorf("%d endpoints, want 90: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -923,9 +925,19 @@ func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
 
 func TestOpenAPIDiscardPreviewPrecondition(t *testing.T) {
 	doc := loadSpec(t)
-	op := doc.Paths.Find("/api/v0/workspaces/{id}/discard").Post
-	match := op.Parameters.GetByInAndName("header", "If-Match")
-	if match == nil || match.Required || op.Responses.Status(412) == nil {
-		t.Fatalf("discard must describe its optional If-Match header and 412 response: %+v", op)
+	const workspace = "/api/v0/workspaces/{id}"
+	guarded := doc.Paths.Find(workspace + "/discard-preview").Post
+	if guarded.RequestBody == nil || !guarded.RequestBody.Value.Required ||
+		guarded.Responses.Status(http.StatusBadRequest) == nil || guarded.Responses.Status(http.StatusPreconditionFailed) == nil {
+		t.Fatalf("discard-preview must document its required body and 400 and 412 replies: %+v", guarded)
+	}
+	req := guarded.RequestBody.Value.Content["application/json"].Schema.Value
+	if !slices.Equal(req.Required, []string{"preview_event"}) || req.Properties["preview_event"].Value.Pattern != discardPreviewEventID.String() {
+		t.Fatalf("discard-preview must describe its required preview event id: %+v", req)
+	}
+	legacy := doc.Paths.Find(workspace + "/discard").Post
+	if legacy.RequestBody != nil || legacy.Parameters.GetByInAndName("header", "If-Match") != nil ||
+		legacy.Responses.Status(http.StatusPreconditionFailed) != nil {
+		t.Fatalf("legacy discard has no preview precondition: %+v", legacy)
 	}
 }
