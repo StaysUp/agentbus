@@ -69,3 +69,7 @@ One line each, with a short reason where it helps.
 24. **If a design can't be said in a few lines, it isn't understood yet.**
     Simplify it before building. A design that needs long explanations is
     usually mixing two things that want an edge between them.
+25. **The README is for the user, and easy to read.** It says what AgentBus does
+    for them and how to start, in the fewest words that are true. Details live
+    in `docs/` and the API reference, one link away. One header level, one
+    command per copy block, and no section that only says "see elsewhere".

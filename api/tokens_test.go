@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -34,7 +35,7 @@ func reachStore(t *testing.T) (*store.Store, *queue.Queue) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +83,7 @@ func seedReach(t *testing.T, st *store.Store) {
 	sess("s_other", "ws_other", "")
 	ws("ws_d", reachM1, false, "")
 	sess("s_d", "ws_d", "")
+	ws("ws_dmade", reachM1, true, "s_d") // a copy the Direct session made
 	ws("ws_e", reachM1, true, "")
 	sess("s_e", "ws_e", "")
 	ws("ws_f", reachM2, true, "")
@@ -102,8 +104,8 @@ func TestAskChecksSessionInReach(t *testing.T) {
 		}
 		return w.Code
 	}
-	copyAgent := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1"}, "")
-	direct := run.ForTurn(run.Grant{Session: "s_d", Root: "s_d", Turn: "t2"}, "")
+	copyAgent := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Mode: settings.ModeCopy})
+	direct := run.ForTurn(run.Grant{Session: "s_d", Root: "s_d", Turn: "t2", Mode: settings.ModeDirect})
 	for _, c := range []struct {
 		name    string
 		g       run.Grant
@@ -124,24 +126,6 @@ func TestAskChecksSessionInReach(t *testing.T) {
 		if got := check(c.g, c.session); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
-	}
-}
-
-// A turn whose child cannot start leaves no token behind.
-func TestTurnTokenRevokedWhenChildDoesNotStart(t *testing.T) {
-	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
-		return run.Launch{Path: filepath.Join(t.TempDir(), "missing")}, nil
-	})
-	resp, out := e.startFlow(t, t.TempDir(), "claude", "x")
-	var st Started
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(out), &st) != nil {
-		t.Fatalf("%d %s", resp.StatusCode, out)
-	}
-	if got := endedTurn(t, e, st.Turn); got.State != "failed" {
-		t.Fatalf("a child that did not start: %+v, want failed", got)
-	}
-	if n := e.eng.LiveTokens(); n != 0 {
-		t.Errorf("%d live tokens after a child that did not start", n)
 	}
 }
 

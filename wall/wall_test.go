@@ -3,6 +3,7 @@ package wall
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -318,6 +319,79 @@ func TestStartIsExecveAlone(t *testing.T) {
 	if code := start([]string{"/bin/sh"}, env, func() error { return syscall.EBADF }, refuse(nil)); code != 126 || len(calls) != 0 {
 		t.Errorf("no output to take: exit %d, execve calls %q", code, calls)
 	}
+}
+
+// The starter takes only descriptors handed to it through exec. Ones this
+// process opened itself are close-on-exec, as Go's runtime poller is when it
+// holds 3 and 4 before main: they are left as they were, and nothing is
+// said. Handed ones go on the targets, and the status pipe gets its byte.
+func TestMoveOutputTakesOnlyHanded(t *testing.T) {
+	dir := t.TempDir()
+	open := func(name string) *os.File {
+		f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	ino := func(fd int) uint64 {
+		var st syscall.Stat_t
+		if err := syscall.Fstat(fd, &st); err != nil {
+			t.Fatalf("fd %d: %v", fd, err)
+		}
+		return uint64(st.Ino)
+	}
+	// Stand-ins for stdout and stderr, and the files a run would hand.
+	stdout, stderr := open("stdout"), open("stderr")
+	out, errOut := open("out"), open("err")
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close(); w.Close() })
+
+	// The process's own: open, but close-on-exec.
+	own := []int{int(out.Fd()), int(errOut.Fd()), int(w.Fd())}
+	was := []uint64{ino(int(stdout.Fd())), ino(int(stderr.Fd()))}
+	if err := moveOutput(own[0], own[1], own[2], int(stdout.Fd()), int(stderr.Fd())); err == nil {
+		t.Error("took descriptors this process opened itself")
+	}
+	if ino(int(stdout.Fd())) != was[0] || ino(int(stderr.Fd())) != was[1] {
+		t.Error("stdout or stderr was replaced by a descriptor that was not handed")
+	}
+	for _, fd := range own {
+		if !openFD(fd) {
+			t.Errorf("fd %d, the process's own, was closed", fd)
+		}
+	}
+
+	// Handed: what an exec leaves open, which is not close-on-exec.
+	var handedFDs []int
+	for _, fd := range own {
+		d, err := syscall.Dup(fd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handedFDs = append(handedFDs, d)
+	}
+	if err := moveOutput(handedFDs[0], handedFDs[1], handedFDs[2], int(stdout.Fd()), int(stderr.Fd())); err != nil {
+		t.Fatalf("handed descriptors were not taken: %v", err)
+	}
+	if ino(int(stdout.Fd())) != ino(own[0]) || ino(int(stderr.Fd())) != ino(own[1]) {
+		t.Error("the handed output is not on stdout and stderr")
+	}
+	// The read ends only when every write end is closed: moveOutput closed
+	// the handed one.
+	w.Close()
+	if b, _ := io.ReadAll(r); string(b) != "\x01" {
+		t.Errorf("status pipe got %q, want one byte 1", b)
+	}
+}
+
+func openFD(fd int) bool {
+	var st syscall.Stat_t
+	return syscall.Fstat(fd, &st) == nil
 }
 
 // The wall's own Node.js starts with a short fixed list of variables and no

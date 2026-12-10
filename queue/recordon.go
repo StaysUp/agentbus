@@ -33,10 +33,11 @@ import (
 var RecordEvents = []string{"workspace.applied", "workspace.discarded", putAwayOnEnd}
 
 // putAwayOnEnd: a put-away queued by a turn's end is for a workspace made from
-// another's copy only. Its changes are never applied, so its copy has nothing
-// left to wait for once its turn ends, and it goes with no quiet time: no one
-// continues in it. Any other workspace keeps its copy until its work is
-// applied or discarded.
+// another's copy, or one AgentBus made for an asked session (0.6.15). A
+// fork's changes are never applied, so its copy has nothing left to wait for
+// once its turn ends. An asked workspace's copy goes once its turn ends with
+// nothing unapplied (putAwayWhy). Either goes with no quiet time. Any other
+// workspace keeps its copy until its work is applied or discarded.
 const putAwayOnEnd = "turn.ended"
 
 // QueueKinds are the job kinds an on's action may queue.
@@ -205,12 +206,12 @@ func (q *Queue) fireRecordOn(team, on, kind string, action Action, e RecordEvent
 	}
 	due := e.Time.Add(wait)
 	if kind == putAwayOnEnd {
-		if to.Fork == nil {
-			return "", "only a workspace made from another's copy is put away when its turn ends", nil
+		if to.Fork == nil && !to.Asked {
+			return "", "only a workspace made from another's copy, or for an asked session, is put away when its turn ends", nil
 		}
 		due = e.Time
 	}
-	spec := Spec{Workspace: ids.WorkspaceID(to.Workspace), Machine: to.Machine, Fork: to.Fork}
+	spec := Spec{Workspace: ids.WorkspaceID(to.Workspace), Machine: to.Machine, Fork: to.Fork, Asked: to.Asked}
 	links := Links{Because: &Because{On: on, Event: e.ID, Seq: e.Seq}}
 	// The key is the on and the event, so the job is queued once even when the
 	// fire's own row was not written (a stop between the two). A '/' keeps it

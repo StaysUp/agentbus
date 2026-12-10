@@ -605,6 +605,24 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 	return nil
 }
 
+// StdinPrompter is a harness that reads a turn's prompt on its stdin, not on
+// its command line, where its own parsing would change it (opencode).
+// StdinPrompt is what the child reads there: all of it, then the end of the
+// file. Args then carries no prompt.
+type StdinPrompter interface {
+	StdinPrompt(t Turn) string
+}
+
+// StdinPrompt is what h's child reads on its stdin for t (StdinPrompter),
+// and whether it reads anything there. A harness that is not one reads an
+// empty stdin.
+func StdinPrompt(h Harness, t Turn) (string, bool) {
+	if s, ok := h.(StdinPrompter); ok {
+		return s.StdinPrompt(t), true
+	}
+	return "", false
+}
+
 // ToolsKeyEnv is the variable that holds a turn's key in every agent's CLI
 // environment, whatever the CLI: one rule for every agent (his call,
 // 2026-12-05). Each harness's client reads it there for the tool server;

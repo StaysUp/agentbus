@@ -178,6 +178,9 @@ func record(t *testing.T, path string, n int, share float64) float64 {
 			t.Fatal(err)
 		}
 	}
+	// The session's agent, as every session has one since 0.6.14: measure
+	// reads the replay format from it.
+	add(event.Event{Kind: event.SessionAgent, AgentID: "claude", Harness: "claude", Time: t0})
 	tok := func(b []byte) int { return int(float64(len(b)) / 2.66) }
 	var prev []byte // the previous request as sent
 	from := ""

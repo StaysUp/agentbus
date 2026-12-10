@@ -50,6 +50,11 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-first.Done()
+	// The session's agent, as POST /api/v0/turns records it at its first
+	// agent's turn; the engine below the API records none.
+	if _, err := st.SetSessionAgent("s1", "claude", "claude", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	tn, err := eng.Start(engine.Request{Session: "s1", Turn: "t_2", Harness: "shell", Access: "none", Prompt: "echo only-this"})
 	if err != nil {
 		t.Fatal(err)

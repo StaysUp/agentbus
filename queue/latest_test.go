@@ -14,7 +14,11 @@ import (
 func TestLatestTurns(t *testing.T) {
 	q, _ := open(t)
 	first := job(t, q, "")
-	second, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Session: ids.SessionID(first.Session), Prompt: "again"}, Links{})
+	// The second is a shell line: a message to a session with a turn not
+	// ended is offered to it as a note when its harness can take one, and is
+	// then no turn (TestSteerFallbackIsNeverTheLatestTurn). A shell line is
+	// always a turn.
+	second, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "shell", Folder: "/x", Session: ids.SessionID(first.Session), Prompt: "again"}, Links{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +61,10 @@ func TestLatestTurnsUseTheirIndex(t *testing.T) {
 		plan = append(plan, detail)
 	}
 	all := strings.Join(plan, " | ")
-	if !strings.Contains(all, "USING COVERING INDEX jobs_session_latest (team=? AND session=? AND kind=?)") ||
+	// Not a covering index since 0.6.15: the search reads each row's steer
+	// fields to step past a hidden job (latestTurnsSQL), newest first, so it
+	// still stops at the first turn it finds.
+	if !strings.Contains(all, "USING INDEX jobs_session_latest (team=? AND session=? AND kind=?)") ||
 		!strings.Contains(all, "USING INTEGER PRIMARY KEY (rowid=?)") || strings.Contains(all, "SCAN jobs") {
 		t.Fatalf("plan %q: want one search of jobs_session_latest per session, and jobs read by rowid", all)
 	}

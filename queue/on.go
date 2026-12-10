@@ -171,7 +171,7 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 		ended, id = nanos(*after.Ended), after.ID
 	}
 	rows, err := q.db.Query(`SELECT `+jobCols+` FROM jobs
-		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?))
+		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?)) AND NOT `+hiddenSQL+`
 		ORDER BY ended, id LIMIT ?`, KindTurn, KindExec, nanos(atOrBefore), ended, ended, id, limit)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ended turns: %w", err)
@@ -335,6 +335,8 @@ type DeliverTo struct {
 	Mode string
 	// Fork: the workspace is made from another workspace's copy (Spec.Fork).
 	Fork *Fork
+	// Asked: AgentBus made the workspace for an asked session.
+	Asked bool
 }
 
 func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {

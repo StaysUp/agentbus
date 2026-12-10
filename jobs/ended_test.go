@@ -16,7 +16,7 @@ const testLease = 30 * time.Second
 
 func openQS(t *testing.T) (*queue.Queue, *store.Store) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

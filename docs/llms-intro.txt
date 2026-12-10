@@ -6,7 +6,7 @@
 
 ## Three nouns
 
-- **Agent**: a saved setup: a harness (claude, codex, agy, opencode), its model, a name. `GET /api/v0/agents`.
+- **Agent**: a saved setup: a harness (claude, codex, agy, opencode), its model, a name, and its mode (direct, copy or sandbox), which its sessions take. `GET /api/v0/agents`.
 - **Session**: one conversation: its turns, in order.
 - **Turn**: one message, its reply and its changes. Every action is on a turn.
 
@@ -60,11 +60,15 @@ hex digits), from `GET /api/v0/workspaces`.
 
 Your token may do what the person may, narrowed by three things only:
 
-1. **Where you work.** Working in the person's folder as it is (a Direct workspace), every
-   workspace on your machine. Working in a copy, your own workspace and the workspaces your
-   session made. You read, list, ask in, continue, stop, rename and archive their sessions, and
-   discard, update, close and apply their workspaces. You read a turn of those by its id alone.
-2. **The person's brakes.** Agents may apply (off by default), the command and tool rules (in a
+1. **Your mode.** A Direct turn (the person's folder as it is) reaches every workspace on your
+   machine. A Copy or Sandbox turn reaches your own workspace and the workspaces your session
+   made. You read, list, ask in, continue, stop, rename and archive their sessions, and discard,
+   update and close their workspaces. You read a turn of those by its id alone. Only a Direct
+   turn applies; a Copy or Sandbox turn's work lands when the person, or a Direct agent,
+   applies it. A Copy or Sandbox agent always works in a copy: asking one in a workspace that
+   gives it more room (the folder as it is, or a Copy one for a Sandbox agent) is refused.
+2. **The person's brakes.** Agents may apply (off by default; it lets a Direct turn apply a
+   workspace its session did not make), the command and tool rules (in a
    Sandbox session only; Direct and Copy have none), and the cost limit per request tree.
 3. **Never your own brakes.** You never change the settings, the saved agents or the tools,
    never see a token or a sign-in, and never answer an approval.

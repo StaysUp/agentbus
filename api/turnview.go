@@ -378,7 +378,8 @@ func (a *API) findTurn(w http.ResponseWriter, r *http.Request, id string) (rec *
 		}
 		return &list.Turns[0], j, true
 	}
-	if j != nil {
+	// A message offered as a note is no turn until it runs (queue.Job.Hidden).
+	if j != nil && !j.Hidden() {
 		return nil, j, true
 	}
 	writeError(w, http.StatusNotFound, noTurn)

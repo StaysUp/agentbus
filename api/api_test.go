@@ -172,7 +172,7 @@ func newEnvOrigin(t *testing.T, dbPath, allow string) *env {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
 		Origin: allow, Ping: 50 * time.Millisecond, BodyTimeout: 300 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -256,10 +256,10 @@ func TestTokenRequiredAndNeverEchoed(t *testing.T) {
 		}
 		noToken(t, resp, body)
 	}
-	// A token of a turn's shape that is not live ended with its turn, and
-	// the 401 says so; any other wrong token gets the plain 401.
+	// A wrong token gets the plain 401: an engine's own turn token (abt_)
+	// retired in 0.6.15, so one of its shape is no turn's that ended.
 	for auth, ended := range map[string]bool{
-		"Bearer abt_" + strings.Repeat("0a", 32): true,
+		"Bearer abt_" + strings.Repeat("0a", 32): false,
 		"Bearer abt_" + strings.Repeat("0a", 31): false,
 		"Bearer abt_" + strings.Repeat("zz", 32): false,
 		"Bearer abr_r.a.1.wrong":                 false,
@@ -324,7 +324,7 @@ func TestAnyHost(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, AnyHost: true, BaseURL: "http://127.0.0.1:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, AnyHost: true, BaseURL: "http://127.0.0.1:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,10 +356,10 @@ func TestMoreHosts(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	if _, err := New(Config{Store: st, Token: token, Port: port, Hosts: []string{"vm.lan:1"}}); err == nil {
+	if _, err := New(Config{Store: st, Keys: keysOf(token), Port: port, Hosts: []string{"vm.lan:1"}}); err == nil {
 		t.Fatal("a host with a port was taken")
 	}
-	a, err := New(Config{Store: st, Token: token, Port: port, Hosts: []string{"host.lima.internal"}, BaseURL: "http://127.0.0.1:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, Hosts: []string{"host.lima.internal"}, BaseURL: "http://127.0.0.1:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,7 +732,7 @@ func TestHostIPv6Loopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://[::1]:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://[::1]:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -876,21 +876,15 @@ func TestCustomEventStoredAndStreamed(t *testing.T) {
 	if seq != e.store.Last() || !strings.HasPrefix(evID, "evt_") {
 		t.Fatalf("reply %s, store last %d", raw, e.store.Last())
 	}
-	var got []string
-	for len(got) < 3 {
-		l, ok := <-s.lines
-		if !ok {
-			t.Fatalf("stream gave %q and ended", got)
-		}
-		if l != "" {
-			got = append(got, l)
-		}
-	}
-	if got[0] != fmt.Sprintf("id: %s/%d", e.store.ID(), seq) || got[1] != "event: x.review.finding" {
-		t.Fatalf("stream frame %q", got)
+	// next skips comments: the stream opened before the event was posted, so
+	// a ping (every 50ms here) can come first on a slow machine (macOS CI,
+	// 2026-12-08, run 48148878144).
+	gotID, gotKind, data := s.next(t)
+	if gotID != fmt.Sprintf("%s/%d", e.store.ID(), seq) || gotKind != "x.review.finding" {
+		t.Fatalf("stream frame id %q event %q", gotID, gotKind)
 	}
 	var ev event.Event
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(got[2], "data: ")), &ev); err != nil {
+	if err := json.Unmarshal([]byte(data), &ev); err != nil {
 		t.Fatal(err)
 	}
 	if ev.Seq != seq || ev.ID != evID || ev.Kind != "x.review.finding" || ev.Session != id || ev.Turn != "t1" ||

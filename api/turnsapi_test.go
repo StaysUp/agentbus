@@ -26,11 +26,11 @@ func appendAll(t *testing.T, st *store.Store, evs ...event.Event) {
 	}
 }
 
-// turnsEnv is an API with a whole stack and a turns token, whose engine's
+// turnsEnv is an API with a whole stack, whose engine's
 // Wire answers wire.
 func turnsEnv(t *testing.T, wire run.Wire) *env {
 	t.Helper()
-	return stackEnv(t, stack{wire: wire, turnsToken: true})
+	return stackEnv(t, stack{wire: wire})
 }
 
 func asTok(t *testing.T, e *env, tok, method, path, body string) (int, string) {
@@ -49,30 +49,22 @@ func asTok(t *testing.T, e *env, tok, method, path, body string) (int, string) {
 	return resp.StatusCode, out
 }
 
-// A turns token may open a session in an existing workspace (then run its
-// turns), the same as an ask, but it may not create a workspace: choosing a
-// folder and the Sandbox switch stays with the main token (his ruling,
-// 2026-11-22).
-func TestTurnsTokenCreatesSessionNotWorkspace(t *testing.T) {
+// The turns token (abq_, the file turns_token) retired in 0.6.15: one an
+// older build made gets 401 on every route it could call, never a reply of
+// the route. A turn's token and the main token are the only kinds.
+func TestTurnsTokenRetired(t *testing.T) {
 	e := turnsEnv(t, nil)
-	ref, machine := e.folderRef(t, t.TempDir())
-	ws := e.makeWorkspace(t, ref, machine, true) // the main token chose the folder and sandbox
-
-	code, out := asTok(t, e, turnsTok, "POST", "/api/v0/sessions", `{"workspace":"`+ws+`"}`)
-	if code != http.StatusCreated {
-		t.Fatalf("turns token create session in an existing workspace: %d %s", code, out)
-	}
-	var sc SessionCreated
-	if json.Unmarshal([]byte(out), &sc) != nil || sc.Session == "" || sc.Workspace != ws {
-		t.Fatalf("session: %s", out)
-	}
-	// Only an EXISTING workspace: an unknown one is 404, never created.
-	if code, out := asTok(t, e, turnsTok, "POST", "/api/v0/sessions", `{"workspace":"ws_0000000000000000"}`); code != http.StatusNotFound {
-		t.Fatalf("turns token session in an unknown workspace: %d %s, want 404", code, out)
-	}
-	// It cannot create a workspace: that route is the main token's.
-	if code, out := asTok(t, e, turnsTok, "POST", "/api/v0/workspaces", `{"folder_ref":"`+ref+`","machine":"`+machine+`"}`); code != http.StatusForbidden {
-		t.Fatalf("turns token create workspace: %d %s, want 403", code, out)
+	for _, c := range []struct{ method, path, body string }{
+		{"GET", "/api/v0/turns", ""},
+		{"GET", "/api/v0/turns/t_a", ""},
+		{"POST", "/api/v0/turns/t_a/stop", ""},
+		{"POST", "/api/v0/turns", `{"session":"s1","agent":"claude","prompt":"x"}`},
+		{"POST", "/api/v0/sessions", `{"workspace":"ws_0000000000000000"}`},
+		{"GET", "/api/v0/sessions", ""},
+	} {
+		if got, out := asTok(t, e, turnsTok, c.method, c.path, c.body); got != 401 {
+			t.Errorf("%s %s with an older build's turns token: %d %s, want 401", c.method, c.path, got, out)
+		}
 	}
 }
 
@@ -126,60 +118,6 @@ func TestGetTurn(t *testing.T) {
 	}
 	if status, _ = get("/api/v0/turns/t_a?session=a%20b"); status != 400 {
 		t.Errorf("a bad session: %d, want 400", status)
-	}
-}
-
-// The turns token starts, stops, reviews and reads turns, and their events,
-// and gets 403 everywhere else.
-// A wrong token still gets 401.
-func TestTurnsTokenScope(t *testing.T) {
-	e := turnsEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
-	appendAll(t, e.store,
-		event.Event{ID: "e1", Kind: event.TurnStarted, Time: time.Now().UTC(), Session: "s1", Turn: "t_a", Text: "hi"})
-	for _, c := range []struct {
-		method, path, body string
-		want               int
-	}{
-		{"GET", "/api/v0/turns", "", 200},
-		{"GET", "/api/v0/turns?session=s1", "", 200},
-		{"GET", "/api/v0/turns/t_a", "", 200},
-		{"GET", "/api/v0/sessions/s1/events?turn=t_a", "", 200},
-		{"GET", "/api/v0/sessions/s1/events", "", 200},
-		{"POST", "/api/v0/turns/t_a/stop", "", 409},
-		// Reached the handler: the agent is not found, so 400 and nothing stored.
-		{"POST", "/api/v0/turns", `{"agent":"claude","folder":"` + t.TempDir() + `","prompt":"x"}`, 400},
-		{"GET", "/api/v0/sessions", "", 403},
-		{"GET", "/api/v0/sessions/s1/search?q=hi", "", 403},
-		{"GET", "/api/v0/events", "", 403},
-		{"POST", "/api/v0/events", `{"kind":"x.p.n","session":"s1"}`, 403},
-		{"GET", "/api/v0/agents", "", 403},
-		{"GET", "/api/v0/version", "", 403},
-		{"GET", "/api/v0/turns/t_a/calls/x1", "", 403},
-		{"POST", "/api/v0/workspaces/ws_a/apply", "", 403},
-		{"PATCH", "/api/v0/sessions/s1", `{"closed":true}`, 403},
-	} {
-		got, out := asTok(t, e, turnsTok, c.method, c.path, c.body)
-		if got != c.want {
-			t.Errorf("%s %s: %d %s, want %d", c.method, c.path, got, out, c.want)
-		}
-		if c.want == 403 && !strings.Contains(out, turnsRefused) {
-			t.Errorf("%s %s: %s, want the turns token's refusal", c.method, c.path, out)
-		}
-	}
-	if got, _ := asTok(t, e, turnsTok+"x", "GET", "/api/v0/turns", ""); got != 401 {
-		t.Errorf("a wrong turns token: %d, want 401", got)
-	}
-}
-
-// Without TurnsToken there is no second token; the same token as the main one
-// is refused at New.
-func TestTurnsTokenOff(t *testing.T) {
-	e := newEnv(t)
-	if got, _ := asTok(t, e, turnsTok, "GET", "/api/v0/turns", ""); got != 401 {
-		t.Errorf("no turns token configured: %d, want 401", got)
-	}
-	if _, err := New(Config{Store: e.store, Token: token, TurnsToken: token, Port: e.port}); err == nil {
-		t.Error("a turns token equal to the main token was accepted")
 	}
 }
 

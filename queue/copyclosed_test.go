@@ -14,7 +14,7 @@ func TestWorkspaceSaysWhenItsCopyWasClosed(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	head := func(wantClosed bool, wantFrom string) {
 		t.Helper()
@@ -34,7 +34,7 @@ func TestWorkspaceSaysWhenItsCopyWasClosed(t *testing.T) {
 	// The next turn makes a fresh copy and records its changes: from then on
 	// that copy must be found.
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-	run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	head(false, "cp2")
 
 	// A put-away that kept the copy did not remove it.

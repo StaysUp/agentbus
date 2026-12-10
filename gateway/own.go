@@ -32,24 +32,31 @@ import (
 
 // The prefixes of the tokens AgentBus mints, owned here: each place that
 // mints one names its constant, so tokenPrefixes is every one. None is ever
-// a vendor's credential, so none is ever sent to one (vendorGuard). The main
-// token has no prefix, so vendorGuard cannot tell it from a vendor's key; it
-// is never handed to a turn (a limit, SECURITY.md).
+// a vendor's credential, so none is ever sent to one (vendorGuard). A main
+// token made before 0.6.15 has no prefix, so vendorGuard cannot tell it from
+// a vendor's key; it is never handed to a turn (a limit, SECURITY.md).
 const (
 	// TokenPrefix: a turn's token for control (jobs/tokens.go) and a
 	// runner's token (jobs/jobs.go).
 	TokenPrefix = "abr_"
 	// StandInPrefix: a turn's stand-in credential (jobs/tokens.go).
 	StandInPrefix = "abs_"
-	// TurnTokenPrefix: a turn's own token (run/slots.go).
+	// TurnTokenPrefix: the engine's own turn token, retired in 0.6.15. Kept so
+	// one an older build made is still never sent to a vendor.
 	TurnTokenPrefix = "abt_"
-	// TurnsTokenPrefix: the turns token (cmd/agentbus).
+	// TurnsTokenPrefix: the turns token, retired in 0.6.15. Kept as above.
 	TurnsTokenPrefix = "abq_"
 	// EnrollTokenPrefix: the enrollment token (cmd/agentbus).
 	EnrollTokenPrefix = "abe_"
+	// PersonTokenPrefix: the person's API keys since 0.6.15 (api/keys.go),
+	// the first one a new install makes (cmd/agentbus) included.
+	PersonTokenPrefix = "abp_"
+	// OpenProofPrefix: agentbus open's proof for the socket in the data
+	// folder (cmd/agentbus, opensock.go).
+	OpenProofPrefix = "abo_"
 )
 
-var tokenPrefixes = []string{TokenPrefix, StandInPrefix, TurnTokenPrefix, TurnsTokenPrefix, EnrollTokenPrefix}
+var tokenPrefixes = []string{TokenPrefix, StandInPrefix, TurnTokenPrefix, TurnsTokenPrefix, EnrollTokenPrefix, PersonTokenPrefix, OpenProofPrefix}
 
 // IsAgentBusToken says v is a token AgentBus minted: it starts with one of
 // tokenPrefixes.
@@ -90,8 +97,8 @@ const (
 // control's key on the relay):
 //
 //   - no credential value holds a token of AgentBus with one of
-//     tokenPrefixes, or it is sent nowhere (the main token has none, so it
-//     is not seen);
+//     tokenPrefixes, or it is sent nowhere (a main token made before
+//     0.6.15 has none, so it is not seen);
 //   - where AgentBus answers for the credential (the tool's own login, the
 //     relay, a credential of control's) and the call takes one, it carries
 //     one, or it is sent nowhere;
