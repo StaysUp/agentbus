@@ -243,3 +243,33 @@ func TestKnownPrefixOfALongerKey(t *testing.T) {
 		t.Fatalf("Error = %q, %v", e.Error, err)
 	}
 }
+
+// No credential AgentBus handled survives in the serialized event, in any
+// field: the reason fields, the conversation, and nested structs. The exact
+// value is hidden everywhere but AgentBus's own fields. Tests the secret's
+// absence, not that the code looks like it redacted. Made up.
+func TestNoKnownCredentialSurvivesClean(t *testing.T) {
+	const secret = "FAKEknown0123456789abcdef0123"
+	redact.Known.Remember(secret)
+	e := Event{
+		ID: "e1", Kind: ModelResponded,
+		Error:       "failed with " + secret,
+		ErrorTail:   "tail " + secret,
+		Text:        "you sent " + secret,
+		ToolOutput:  "printed " + secret,
+		Changes:     &TurnChanges{Error: secret},
+		Applied:     &Applied{Error: secret, Conflicts: []RefusedFile{{Path: "a", Why: secret}}},
+		ToolsHidden: []HiddenTool{{Name: "x", Why: secret}},
+	}
+	c, err := e.Clean()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(c)
+	if strings.Contains(string(b), secret) {
+		t.Fatalf("known credential survived Clean: %s", b)
+	}
+	if !strings.Contains(string(b), "[hidden]") {
+		t.Fatalf("nothing was hidden: %s", b)
+	}
+}
