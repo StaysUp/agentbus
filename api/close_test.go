@@ -4,12 +4,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 )
 
 // The P1 that replaced the close mechanism: POST /workspaces/{id}/close used to
@@ -27,7 +29,7 @@ func TestCloseQueuesWhileTheRecordSaysClosed(t *testing.T) {
 
 	// A runner of the folder's machine is seen, so a close can be queued for it.
 	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(
-		`{"name":"r","capacity":1,"protocol":13,"capabilities":{"connector":"`+machine+`"}}`))
+		fmt.Sprintf(`{"name":"r","capacity":1,"protocol":%d,"capabilities":{"connector":"%s"}}`, jobs.ProtocolVersion, machine)))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)
