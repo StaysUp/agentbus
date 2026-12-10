@@ -133,7 +133,7 @@ func noteXCases() []noteXCase {
 			againSummary: 2,
 			note:         func(s string) string { return `{"role":"user","content":` + quoteJSON(event.NotePrefix+s) + `}` },
 			agent: func(x *xproc) string {
-				code, b := x.post("/api/v0/agents", map[string]any{"name": "GLM", "harness": "opencode",
+				code, b := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 					"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 				var ag struct {
 					ID string `json:"id"`
@@ -293,7 +293,7 @@ func TestXProcNoteLife(t *testing.T) {
 			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
 
 			// Control attaches the note: internal plumbing, no route.
-			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil)
+			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -305,7 +305,7 @@ func TestXProcNoteLife(t *testing.T) {
 			if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "finished" })
+			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "completed" })
 
 			// The calls before the runner heard of the note do not carry it;
 			// every call from the refused one on carries it at its place.
@@ -382,7 +382,7 @@ func TestXProcNoteLife(t *testing.T) {
 			if code/100 != 2 || st2.Turn == "" {
 				t.Fatalf("turn 2: %d %+v", code, st2)
 			}
-			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "finished" })
+			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "completed" })
 			two := seen()[before:]
 			if len(two) != 1 || two[0].status != 200 {
 				t.Fatalf("turn 2 made %d calls, want one accepted", len(two))
@@ -469,7 +469,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
 			}
 			waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
-			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil)
+			q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -485,7 +485,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "finished" })
+			waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "completed" })
 
 			// Every compacted call: the notes right after its summary.
 			first, later := c.note(noteXFirst), c.note(noteXMid)
@@ -532,7 +532,7 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 			if code/100 != 2 || st2.Turn == "" {
 				t.Fatalf("turn 2: %d %+v", code, st2)
 			}
-			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "finished" })
+			waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "completed" })
 			two := seen()[before:]
 			if len(two) != 1 {
 				t.Fatalf("turn 2 made %d calls, want 1", len(two))

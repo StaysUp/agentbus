@@ -28,6 +28,8 @@ func foldEvents() []event.Event {
 	}
 	add(event.Event{Kind: event.WorkspaceCreated, Workspace: "ws_a", Sandbox: &yes})
 	add(event.Event{Kind: event.SessionCreated, Session: "a", Workspace: "ws_a", Title: "named at birth", Origin: asked})
+	// a's agent as 0.6.14 stored it, its id alone: the harness is its turns' on it.
+	add(event.Event{Kind: event.SessionAgent, Session: "a", AgentID: "agt_1"})
 	add(event.Event{Kind: event.TurnStarted, Session: "a", Turn: "t1", Harness: "claude", AgentID: "agt_1", Folder: "/f", Workspace: "ws_a", Text: "first\nwords", Client: "claude-cli/2.1"})
 	add(event.Event{Kind: event.RunStarted, Session: "a", Turn: "t1", Hold: "h1", Harness: "claude", Folder: "/f"})
 	add(event.Event{Kind: event.ModelResponded, Session: "a", Turn: "t1", Usage: &event.Usage{InputTokens: 10, OutputTokens: 3, CacheReadTokens: 7, CacheWrite5mTokens: 2}, CostUSD: cost(0.1), CostComplete: &yes, Client: "claude-cli/2.1"})
@@ -50,6 +52,7 @@ func foldEvents() []event.Event {
 	// run ended with no resume_id.
 	add(event.Event{Kind: event.WorkspaceCreated, Workspace: "ws_d", Sandbox: &no})
 	add(event.Event{Kind: event.SessionCreated, Session: "d", Workspace: "ws_d"})
+	add(event.Event{Kind: event.SessionAgent, Session: "d", AgentID: "shell", Harness: "shell"})
 	add(event.Event{Kind: event.RunStarted, Session: "d", Turn: "t6", Hold: "h3", Harness: "shell", Folder: "/d", Continuity: "none"})
 	add(event.Event{Kind: event.TurnStarted, Session: "d", Turn: "t6", Harness: "shell", Folder: "/d", Workspace: "ws_d", Text: "ls", Continuity: "none"})
 	add(event.Event{Kind: event.RunEnded, Session: "d", Turn: "t6", Hold: "h3"})
@@ -116,7 +119,7 @@ func TestSnapshotFoldMatchesAFoldFromTheStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	a := session(t, snap, "a")
-	if a.Title != "renamed" || a.Harness != "codex" || a.FirstAgent != "claude" || a.FirstAgentID != "agt_1" || a.Origin == nil ||
+	if a.Title != "renamed" || a.Harness != "claude" || a.AgentID != "agt_1" || a.FirstAgent != "claude" || a.FirstAgentID != "agt_1" || a.Origin == nil ||
 		a.Usage == nil || a.Usage.CacheWrite5mTokens != 2 || a.Turns != 2 || !a.Resumable || a.Workspace != "ws_a" || !a.Sandbox ||
 		a.Client != "claude-cli/2.1" || a.CostComplete || !a.EventsDropped {
 		t.Errorf("session a = %+v", a)
@@ -129,7 +132,7 @@ func TestSnapshotFoldMatchesAFoldFromTheStart(t *testing.T) {
 		t.Errorf("session c = %+v", c)
 	}
 	// Made by AgentBus, its only turn a shell line: it takes the next turn.
-	if d := session(t, snap, "d"); !d.Resumable || d.Open {
+	if d := session(t, snap, "d"); !d.Resumable || d.Open || d.Harness != "shell" || d.AgentID != "shell" {
 		t.Errorf("session d, whose only turn ran no model = %+v", d)
 	}
 	// From a terminal with no resume id: as before, it does not.

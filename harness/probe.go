@@ -151,8 +151,9 @@ type Report struct {
 	// Login is set when Installed, and absent when not.
 	Login LoginState `json:"login,omitempty"`
 	// Models are the model names the harness's own cache (Info.ModelsCache)
-	// held after the runner's latest turn of it, and ModelsAt when it was
-	// read. None: no turn yet, or no cache.
+	// held at the runner's latest read of it (after a turn, or in the
+	// machine's home on a probe), and ModelsAt since when it held them.
+	// None: no cache, or the harness is not installed.
 	Models   []string   `json:"models,omitempty"`
 	ModelsAt *time.Time `json:"models_at,omitempty"`
 	// Account is the one-way key of the account its status command names

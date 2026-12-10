@@ -7,16 +7,17 @@ import (
 	"testing"
 )
 
-// The Sandbox wall is built, and its settings are the Copy wall's today: the
-// same spec gives the same bytes at either level, so the checks on a Copy
-// wall hold for it. A level this build does not know is refused.
+// The Sandbox wall is built, and its settings are the Copy wall's: one write
+// rule for both, so the same spec gives the same bytes at either level and
+// the checks on a Copy wall hold for it. A level this build does not know is
+// refused.
 func TestSandboxWallIsCopysToday(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	mine, cp := filepath.Join(dir, "mine"), filepath.Join(dir, "copy")
-	for _, d := range []string{mine, cp} {
+	tmp, cp := filepath.Join(dir, "tmp"), filepath.Join(dir, "copy")
+	for _, d := range []string{tmp, cp} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -24,14 +25,12 @@ func TestSandboxWallIsCopysToday(t *testing.T) {
 	w := Wall{Node: "node", Lib: "index.js"}
 	sums := map[string]string{}
 	for _, level := range []string{Copy, Sandbox} {
-		spec := Spec{Level: level, Dir: cp, Deny: []string{mine}}
+		spec := Spec{Level: level, Dir: cp, Keep: []string{tmp}}
 		args, sum, err := w.Command(filepath.Join(dir, "wall-"+level), spec, []string{"/bin/true"})
 		if err != nil || len(args) < 2 || args[len(args)-2] != "--" || args[len(args)-1] != "/bin/true" {
 			t.Fatalf("%s: %q %v", level, args, err)
 		}
 		sums[level] = sum
-		// The two walls differ only in the folder that holds their files.
-		spec.Deny = append(spec.Deny, filepath.Join(dir, "wall"))
 		set, err := spec.Settings()
 		if err != nil {
 			t.Fatal(err)

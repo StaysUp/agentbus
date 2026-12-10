@@ -53,6 +53,10 @@ func (opencode) Info() Info {
 		// Own replay reads Chat Completions (replay.NewChatCompletions): a
 		// next turn starts fresh, without --session, and the OpenRouter
 		// gateway puts the earlier turn's history in front of each request.
+		// run --format json prints an error event, why in error.message,
+		// and exits 1 (cli/src/run/noninteractive.ts at 54b4698; opencode
+		// 2.1.1, 2026-12-07, a 401 from its provider: type provider.auth).
+		ErrorEnd:           &ErrorEnd{When: map[string]any{"type": "error"}, Text: "error.message"},
 		Replay:             FormatChatCompletions,
 		ReplayOnOpenRouter: true,
 		// OpenCode keeps its global config in $XDG_CONFIG_HOME/opencode, and
@@ -61,6 +65,22 @@ func (opencode) Info() Info {
 		// fall back under its HOME. No variable of its own moves the config
 		// folder (OPENCODE_CONFIG_DIR adds one; it does not replace it).
 		ConfigDir: ".config/opencode",
+		// Its state, per session in a wall (StateDir.Session): opencode
+		// 2.1.1 keeps it in $XDG_DATA_HOME/opencode (opencode.db with its
+		// sessions, permission rules and any login it imported from
+		// auth.json; log, repos, snapshots, tool output) and
+		// $XDG_STATE_HOME/opencode (its locks), each ~/.local/... when the
+		// variable is unset (packages/util/src/global-roots.ts and
+		// global.ts, cli/src/database-path.ts, read at v2.1.1 on 2026-12-07).
+		// Both folders hold state only: its config is in XDG_CONFIG_HOME, and
+		// on a key it has no login file. So a walled turn sets both to the
+		// session's own state folder, and the person's opencode.db, which
+		// their own opencode trusts, is never written. Its cache is moved
+		// already (XDG_CACHE_HOME, run's cacheEnv).
+		State: []StateDir{
+			{Env: "XDG_DATA_HOME", Default: ".local/share", Paths: []string{"opencode"}, Session: true},
+			{Env: "XDG_STATE_HOME", Default: ".local/state", Paths: []string{"opencode"}, Session: true},
+		},
 		// The tool server comes in as a remote MCP server of the run's own
 		// config (TurnEnv), its key read from ToolsKeyEnv.
 		ToolServer: true,
@@ -357,7 +377,7 @@ func (opencode) ResumeID(line []byte, current string) string {
 
 // Args: opencode run, its events as JSON lines, as the run's own agent
 // (TurnEnv). The model is the run's config's (WireOpenRouter). The prompt
-// comes after "--", so it is never read as a flag.
+// is on stdin (StdinPrompt), never on the command line.
 //
 // --standalone: since opencode 2, run hands the turn to a background service
 // shared by every opencode of the user, on one fixed port, started with
@@ -372,5 +392,21 @@ func (opencode) Args(t Turn) []string {
 	if t.ResumeID != "" {
 		a = append(a, "--session", t.ResumeID)
 	}
-	return append(a, "--", t.Prompt)
+	return a
 }
+
+// StdinPrompt: the prompt, as opencode run reads it when no message argument
+// is given: stdin in full, byte for byte (cli/src/run/run.ts, readStdin,
+// opencode 54b4698).
+//
+// Not as an argument. opencode 2.1.1 changes a message given after "--"
+// (seen 2026-12-09, a real opencode 2.1.1 against a local stub server):
+// "hello" reached the model as "hello hello", and "count to three" as
+// "\"count to three\" \"count to three\"". Without "--" it is quoted once
+// when it holds a space, and one that starts with "-" is read as a flag. So
+// the model read every prompt twice, and own replay never found the turn's
+// prompt in its requests, so it never knew the turn's main thread: no call
+// was given a note, and the next turn continued by opencode's own resume
+// (live, 2026-12-09: a steer to turn t_9521bc69b6b7c5f3 reached none of its
+// 61 calls).
+func (opencode) StdinPrompt(t Turn) string { return t.Prompt }

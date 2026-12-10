@@ -101,7 +101,7 @@ func TestOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("null was read as a protocol: %+v", rn)
 	}
 	code, body = raw(t, srv.URL, e.Token, "/api/v0/runner/take", `{"wait_ms":0,"protocol":8,"lane":"interactive"}`)
-	if code != 400 || !strings.Contains(body, "another runner protocol than control (12)") {
+	if code != 400 || !strings.Contains(body, "another runner protocol than control (13)") {
 		t.Fatalf("take of protocol 8: %d %s", code, body)
 	}
 	rn, err := q.GetRunner(queue.DefaultTeam, e.Runner.ID)

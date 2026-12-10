@@ -75,7 +75,7 @@ func TestFolderJob(t *testing.T) {
 func TestFolderPathNeverStored(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(dir, "jobs.db"), clk.now)
+	q, err := Open(filepath.Join(dir, "jobs.db"), clk.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

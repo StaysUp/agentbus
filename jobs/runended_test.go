@@ -65,7 +65,7 @@ func TestEndedTurnClosesItsHold(t *testing.T) {
 				}
 			}
 			// The finish the runner builds for an agent that exited 0 in its copy.
-			res, _ := json.Marshal(queue.Result{Session: j.Session, ExitCode: &exit, State: store.TurnFinished, Changeset: cs('1'),
+			res, _ := json.Marshal(queue.Result{Session: j.Session, ExitCode: &exit, State: store.RunFinished, Changeset: cs('1'),
 				Changes: &workspace.Changes{Kind: workspace.KindSnapshot, Count: 1, From: "base", To: j.Turn,
 					Files: []workspace.Change{{Path: "a_test.go", Change: "added", Size: 12, SHA256: cs('2')}}}})
 			fin := FinishCall{Number: 1, Status: queue.Finished, Result: res, Session: j.Session,
@@ -108,7 +108,7 @@ func TestEndedTurnClosesItsHold(t *testing.T) {
 			if c, err := e.st.Continuation(j.Session); err != nil || c.Open {
 				t.Errorf("the session reads open %v (%v)", c.Open, err)
 			}
-			want := store.TurnFinished
+			want := store.TurnCompleted
 			if !recorded {
 				want = store.TurnFailed
 			}

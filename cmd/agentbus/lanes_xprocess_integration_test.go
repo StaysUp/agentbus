@@ -99,7 +99,7 @@ func TestXProcPersonsTurnsStartAtOnce(t *testing.T) {
 			if code != 200 || json.Unmarshal(raw, &s) != nil {
 				t.Fatalf("turn %s: %d %s", id, code, raw)
 			}
-			if s.Turn.State == "running" {
+			if s.Turn.State == "working" {
 				n++
 			}
 		}

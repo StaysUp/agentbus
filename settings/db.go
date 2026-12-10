@@ -588,6 +588,50 @@ func (d *DB) SetAgent(r AgentRow, keys []string) error {
 	return err
 }
 
+// agentModesKey marks, in the meta table, that the 0.6.15 upgrade gave every
+// agent its mode (GiveAgentModes), and when.
+const agentModesKey = "agent_modes"
+
+// AgentModesGiven says the 0.6.15 upgrade that gives every agent its mode
+// has run on this database.
+func (d *DB) AgentModesGiven() (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	v, err := meta(d.db, agentModesKey)
+	return v != "", err
+}
+
+// GiveAgentModes stores rows, the agents with the mode the upgrade gave each,
+// and marks the upgrade done, in one transaction: a start that stops part
+// way gives none, and the next start gives them all. keys name what changed,
+// one change for them all. It answers false, and writes nothing, when the
+// upgrade had already run.
+func (d *DB) GiveAgentModes(rows []AgentRow, keys []string) (bool, error) {
+	given := false
+	_, err := d.change(func(tx *sql.Tx, _ state) ([]Change, error) {
+		if v, err := meta(tx, agentModesKey); err != nil || v != "" {
+			return nil, err
+		}
+		now := d.now()
+		for _, r := range rows {
+			if err := putAgent(tx, r, now); err != nil {
+				return nil, err
+			}
+		}
+		if _, err := tx.Exec(`INSERT INTO meta(key, value) VALUES (?, ?)`, agentModesKey, now.UTC().Format(time.RFC3339Nano)); err != nil {
+			return nil, fmt.Errorf("settings: the agents' modes could not be marked: %w", err)
+		}
+		given = true
+		if len(rows) == 0 {
+			// Nothing changed that a reader sees. The mark is written all the
+			// same: change commits only with a change, so one is returned.
+			return []Change{{Setting: SettingAgents, Keys: []string{}}}, nil
+		}
+		return []Change{{Setting: SettingAgents, Keys: keys}}, nil
+	})
+	return given, err
+}
+
 // Created is when the database was made: the time the default agents read
 // as made.
 func (d *DB) Created() time.Time {

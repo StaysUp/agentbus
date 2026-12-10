@@ -29,19 +29,20 @@ func (s *Store) WorkspaceUsedAfter(ws ids.WorkspaceID, after int64) (bool, error
 }
 
 // KindEvent is one event of a kind, as an on over the record reads it: its id,
-// seq, time, and the workspace and turn it names.
+// seq, time, and the workspace, turn and session it names.
 type KindEvent struct {
 	ID        string
 	Seq       int64
 	Time      time.Time
 	Workspace string
 	Turn      string
+	Session   string
 }
 
 // EventsOfKind reads the events of kind with seq after after, oldest first, at
 // most limit.
 func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, error) {
-	rows, err := s.r.Query(`SELECT seq, time, data FROM events WHERE kind = ? AND seq > ? ORDER BY seq LIMIT ?`, kind, after, limit)
+	rows, err := s.r.Query(`SELECT seq, time, session, data FROM events WHERE kind = ? AND seq > ? ORDER BY seq LIMIT ?`, kind, after, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: read events: %w", err)
 	}
@@ -51,7 +52,7 @@ func (s *Store) EventsOfKind(kind string, after int64, limit int) ([]KindEvent, 
 		var e KindEvent
 		var when int64
 		var data string
-		if err := rows.Scan(&e.Seq, &when, &data); err != nil {
+		if err := rows.Scan(&e.Seq, &when, &e.Session, &data); err != nil {
 			return nil, fmt.Errorf("store: read events: %w", err)
 		}
 		var head struct {
