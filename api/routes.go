@@ -678,7 +678,9 @@ var routes = slices.Concat([]route{
 	{method: "POST", path: "/api/v0/agents", op: "createAgent", action: run.ActAdmin,
 		tag:     "Agents",
 		summary: "Save an agent",
-		doc: "Save a new agent: a harness, how it reaches its model, the model and a name. It gets a new id.\n\n" +
+		doc: "Save a new agent: a harness, how it reaches its model, the model, a name and its mode. It gets a new id.\n\n" +
+			"mode is required: direct, copy or sandbox. It is the room the agent gets, so the caller says it; there is no default. " +
+			"A body without mode, or with another word, is refused with 400 and the error mode must be direct, copy or sandbox, and nothing is saved.\n\n" +
 			"access subscription uses the person's subscription for the harness, connected once on control (GET /api/v0/subscriptions). access openrouter needs a model in OpenRouter's naming. Control adds its key to the agent's model calls: " +
 			"the key set in Settings (PUT /api/v0/subscriptions/openrouter/key), or, while none is set, the one in the environment variable key_env names where control runs (OPENROUTER_API_KEY when absent). " +
 			"The key itself is never sent to a runner or an agent, and never shown or logged. " +
@@ -700,7 +702,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Edit an agent",
-		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one. " +
+		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its mode. " +
 			"A session already started keeps the harness and access its turns recorded; its next turns use them, not the edit.",
 		body:    AgentRequest{},
 		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},

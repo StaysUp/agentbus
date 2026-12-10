@@ -37,7 +37,7 @@ func TestDeliveredResultRunsOnTheSessionsAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gone, err := saved.Create(agents.Fields{Name: "Gone", Harness: "codex", Access: agents.Subscription})
+	gone, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Gone", Harness: "codex", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +89,7 @@ func TestDeliveredResultBindsAnUnboundSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asker, err := saved.Create(agents.Fields{Name: "Asker", Harness: "claude", Access: agents.Subscription})
+	asker, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Asker", Harness: "claude", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}

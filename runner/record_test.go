@@ -228,6 +228,27 @@ func TestOwnLoginTurnByPath(t *testing.T) {
 	}
 }
 
+// A turn's start reads its program's version from the latest probe (#347),
+// by the harness's name: none before the first probe, and none for a program
+// the probe did not find or that gave no version.
+func TestProgramVersionIsTheProbesReading(t *testing.T) {
+	r := &Runner{}
+	if v := r.ProgramVersion("opencode"); v != "" {
+		t.Errorf("before a probe: %q", v)
+	}
+	r.probed = []harness.Report{
+		{Name: "codex", Installed: true, Version: "0.174.0", Login: harness.LoginUnknown},
+		{Name: "opencode", Installed: true, Version: "1.19.6", Login: harness.LoginUnknown},
+		{Name: "agy", Installed: true, Login: harness.LoginUnknown},
+		{Name: "claude"},
+	}
+	for name, want := range map[string]string{"opencode": "1.19.6", "codex": "0.174.0", "agy": "", "claude": "", "shell": ""} {
+		if v := r.ProgramVersion(name); v != want {
+			t.Errorf("%s: %q, want %q", name, v, want)
+		}
+	}
+}
+
 // recordAndFinish is a control that keeps the event ids it is sent and
 // answers every other call, finish included.
 type recordAndFinish struct {

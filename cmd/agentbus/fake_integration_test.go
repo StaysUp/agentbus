@@ -28,7 +28,9 @@ import (
 // prints the base URL it sees and its arguments, marks that it ran, waits for
 // ABTEST_FAKE_WAIT to exist if that is set, and exits with
 // ABTEST_FAKE_EXIT. It prints ABTEST_FAKE_STDOUT to stdout, as an agent
-// prints its result, and ABTEST_FAKE_STDERR to stderr. Asked --version it prints ABTEST_FAKE_VERSION; asked
+// prints its result, and ABTEST_FAKE_STDERR to stderr. Asked --version it
+// prints ABTEST_FAKE_VERSION, and first adds its program's name as a line to
+// the file ABTEST_FAKE_VERSION_LOG names, when that is set; asked
 // `auth status` (claude) or `login status` (codex) it exits with
 // ABTEST_FAKE_AUTH_EXIT or ABTEST_FAKE_LOGIN_EXIT, 1 when unset; asked
 // `usage --json` (agy) it answers with ABTEST_FAKE_USAGE_*.
@@ -194,6 +196,19 @@ func claudeGatewayEnv(name string) string {
 
 func fakeAgent() {
 	if a := os.Args[1:]; len(a) == 1 && a[0] == "--version" {
+		if p := os.Getenv("ABTEST_FAKE_VERSION_LOG"); p != "" {
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			_, writeErr := fmt.Fprintln(f, filepath.Base(os.Args[0]))
+			closeErr := f.Close()
+			if writeErr != nil || closeErr != nil {
+				fmt.Fprintln(os.Stderr, "could not record fake version invocation")
+				os.Exit(2)
+			}
+		}
 		fmt.Println(os.Getenv("ABTEST_FAKE_VERSION"))
 		os.Exit(0)
 	} else if len(a) == 2 && a[1] == "status" && (a[0] == "auth" || a[0] == "login") {

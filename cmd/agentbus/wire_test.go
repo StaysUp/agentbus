@@ -36,7 +36,7 @@ func TestWireIgnoresServiceEndpointEnv(t *testing.T) {
 				return ""
 			}
 			return runWire(getenv, func() []string { return parent },
-				func(name string) (string, error) { return "/usr/bin/" + name, nil })
+				func(name string) (string, error) { return "/usr/bin/" + name, nil }, nil)
 		}
 		without, with := wireIn(plain), wireIn(append([]string{v + "=" + foreign}, plain...))
 		launched := 0
