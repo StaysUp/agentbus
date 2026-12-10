@@ -25,7 +25,7 @@ import (
 type WorkspaceChangesPage struct {
 	Workspace      string              `json:"workspace"`
 	Isolated       bool                `json:"isolated" doc:"The workspace works in an isolated copy of the person's folder, so its changes reach the folder only by an apply. false: it works in the folder as it is, there is nothing to apply, and why says so."`
-	DiscardIfMatch bool                `json:"discard_if_match,omitempty" doc:"True when the Discard route supports sending this preview event in If-Match. Refresh if the preview is stale."`
+	DiscardPreview bool                `json:"discard_preview,omitempty" doc:"True when POST /api/v0/workspaces/{id}/discard-preview supports this preview event. Refresh if the preview is stale."`
 	Unapplied      bool                `json:"unapplied" doc:"An apply would change the person's folder: files or conflicts is not empty. false when every change is applied, when the folder already holds them, or when nothing can be applied (why says why)."`
 	Turn           string              `json:"turn,omitempty" doc:"The workspace's latest ended turn with changes: the turn to name on POST /api/v0/workspaces/{id}/apply to apply everything. Also set when it is applied already. Absent when the workspace has none, or its first turn has not ended."`
 	Turns          []string            `json:"turns,omitempty" doc:"Every turn whose changes that apply would carry, oldest first."`
@@ -366,7 +366,7 @@ func (a *API) writePreviewPage(w http.ResponseWriter, key string, e event.Event,
 	if stale {
 		why = changesStale
 	}
-	writeJSON(w, http.StatusOK, WorkspaceChangesPage{Workspace: key, Isolated: true, DiscardIfMatch: e.ID != "",
+	writeJSON(w, http.StatusOK, WorkspaceChangesPage{Workspace: key, Isolated: true, DiscardPreview: e.ID != "",
 		Unapplied: p.Count > 0 || len(conflicts) > 0, Turn: p.Turn, Turns: p.Turns, PreviewedAt: &at,
 		Store: a.cfg.Store.ID(), Event: e.ID, Count: p.Count, Truncated: p.Truncated, DiffsCut: p.DiffsCut,
 		Files: files, Conflicts: conflicts, NextBefore: next, Stale: stale, Why: why})

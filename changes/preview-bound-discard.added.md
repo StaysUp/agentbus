@@ -1,2 +1,3 @@
 - Discard can require a current Changes preview, so it leaves the copy alone if
-  newer work is waiting, running or has finished since that preview.
+  newer work is waiting, running or has finished since that preview. Older
+  services refuse the request because they lack the dedicated preview route.
