@@ -107,7 +107,7 @@ func TestAttachmentsUploadAndDownload(t *testing.T) {
 		{"png", testPNG(t), "application/octet-stream", "../dir/screen shot.png", "image/png", "screen shot.png"},
 		{"jpeg", testJPEG(t), "text/plain", `photo"bad.jpg`, "image/jpeg", "photobad.jpg"},
 		{"gif", testGIF(t), "image/gif", "", "image/gif", "image.gif"},
-		{"webp", testWebP, "image/webp", ".../clip.webp", "image/webp", "clip.webp"},
+		{"webp", testWebP, "image/webp", ".../\u202eclip.webp", "image/webp", "clip.webp"},
 	}
 
 	for _, tc := range cases {
@@ -263,6 +263,21 @@ func TestAttachmentsRejectBadTypesAndOversize(t *testing.T) {
 		if resp, out := do(t, req); resp.StatusCode != http.StatusCreated {
 			t.Errorf("valid webp %s status = %d (%s), want 201", name, resp.StatusCode, out)
 		}
+	}
+
+	// Image exceeding 8000x8000 pixels -> 400 (VP8X canvas width 8001).
+	tooWideWebP := []byte{
+		'R', 'I', 'F', 'F', 0x2c, 0x00, 0x00, 0x00,
+		'W', 'E', 'B', 'P',
+		'V', 'P', '8', 'X', 0x0a, 0x00, 0x00, 0x00,
+		0x00, 0x00, 0x00, 0x00, 0x40, 0x1f, 0x00, 0x00, 0x00, 0x00, // width-1 = 0x1f40 = 8000 -> width = 8001
+		'V', 'P', '8', 'L', 0x0e, 0x00, 0x00, 0x00,
+		0x2f, 0x00, 0x00, 0x00, 0x00, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
+	}
+	req, _ = http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=wide.webp", bytes.NewReader(tooWideWebP))
+	req.Header.Set("Authorization", "Bearer "+token)
+	if resp, out := do(t, req); resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("oversize dimension webp status = %d (%s), want 400", resp.StatusCode, out)
 	}
 
 	// Oversize (> 5 MiB) -> 413.
@@ -649,4 +664,104 @@ func TestQueuedTurnAttachmentAccessAtomicAndIndexed(t *testing.T) {
 	if code, _ := callAs(t, e, "abr_other", http.MethodGet, "/api/v0/attachments/"+att.ID, ""); code != http.StatusNotFound {
 		t.Errorf("s_other GET attachment after mentioning id in prompt = %d, want 404", code)
 	}
+}
+
+func TestPerHarnessImageSizeLimitsAndDuplicates(t *testing.T) {
+	grants := map[string]run.Grant{
+		"abr_claude": {Session: "s_mine", Turn: "t_c", Root: "s_mine", Harness: "claude"},
+		"abr_codex":  {Session: "s_mine", Turn: "t_x", Root: "s_mine", Harness: "codex"},
+	}
+	e, _ := attachmentEnv(t, grants)
+	seedReach(t, e.store)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	e.api.cfg.Queue = q
+
+	// Build a valid PNG between Claude's 3.75 MiB raw cap (3,932,160 B) and the
+	// 5 MiB upload cap (~4.0 MiB raw): accepted on upload and for Codex, refused
+	// for Claude turns and Claude call_api reads.
+	overClaude := makeSizedPNG(t, 4<<20)
+	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=four.png", bytes.NewReader(overClaude))
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, raw := do(t, req)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload 4 MiB PNG = %d %s, want 201", resp.StatusCode, raw)
+	}
+	var bigAtt event.Attachment
+	if err := json.Unmarshal([]byte(raw), &bigAtt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Claude refuses the 4 MiB image (> 3,932,160 B raw -> > 5 MiB base64).
+	if code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns",
+		`{"session":"s_mine","agent":"claude","prompt":"look","attachments":["`+bigAtt.ID+`"]}`); code != http.StatusBadRequest || !strings.Contains(out, "per-image") {
+		t.Fatalf("claude 4 MiB image turn = %d %s, want 400 per-image limit", code, out)
+	}
+
+	// Codex accepts the 4 MiB image.
+	if code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns",
+		`{"session":"s_mine","agent":"codex","prompt":"look","attachments":["`+bigAtt.ID+`"]}`); code != http.StatusAccepted {
+		t.Fatalf("codex 4 MiB image turn = %d %s, want 202", code, out)
+	}
+
+	// call_api refuses returning the 4 MiB image to a Claude turn token, while
+	// returning it intact to a Codex turn token.
+	vClaude := callAPI(t, e, "abr_claude", http.MethodGet, "/api/v0/attachments/"+bigAtt.ID, "")
+	if dig(vClaude, "result", "isError") != true || !strings.Contains(resultText(vClaude), "per-image") {
+		t.Fatalf("claude call_api on 4 MiB image = %v, want per-image error", vClaude)
+	}
+	vCodex := callAPI(t, e, "abr_codex", http.MethodGet, "/api/v0/attachments/"+bigAtt.ID, "")
+	if dig(vCodex, "result", "isError") == true {
+		t.Fatalf("codex call_api on 4 MiB image = %v, want image block", vCodex)
+	}
+
+	// Five distinct 3.5 MiB images = 17.5 MiB total: each fits Claude's per-image
+	// cap, but together they exceed Claude's 15 MiB per-turn total cap.
+	underClaude := makeSizedPNG(t, 3500*1024)
+	ids := make([]string, 5)
+	for i := range ids {
+		r, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=part.png", bytes.NewReader(underClaude))
+		r.Header.Set("Authorization", "Bearer "+token)
+		rp, rw := do(t, r)
+		if rp.StatusCode != http.StatusCreated {
+			t.Fatalf("upload part %d = %d %s", i, rp.StatusCode, rw)
+		}
+		var a event.Attachment
+		if err := json.Unmarshal([]byte(rw), &a); err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = a.ID
+	}
+
+	// Duplicate attachment IDs are refused with 400 (s_other is a fresh session).
+	if code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns",
+		`{"session":"s_other","agent":"claude","prompt":"dup","attachments":["`+ids[0]+`","`+ids[0]+`"]}`); code != http.StatusBadRequest || !strings.Contains(out, "at most once") {
+		t.Fatalf("duplicate attachment ids = %d %s, want 400", code, out)
+	}
+
+	// Per-turn total > 15 MiB on Claude is refused with 400.
+	idJSON, _ := json.Marshal(ids)
+	if code, out := callAs(t, e, token, http.MethodPost, "/api/v0/turns",
+		`{"session":"s_other","agent":"claude","prompt":"many","attachments":`+string(idJSON)+`}`); code != http.StatusBadRequest || !strings.Contains(out, "per-turn") {
+		t.Fatalf("claude >15 MiB total turn = %d %s, want 400 per-turn limit", code, out)
+	}
+}
+
+func makeSizedPNG(t *testing.T, targetBytes int) []byte {
+	t.Helper()
+	// Uncompressed RGBA PNG is ~4 bytes per pixel + small header/chunk overhead.
+	side := 1
+	for side*side*4 < targetBytes {
+		side += 32
+	}
+	img := image.NewRGBA(image.Rect(0, 0, side, side))
+	var buf bytes.Buffer
+	enc := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := enc.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
 }

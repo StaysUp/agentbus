@@ -27,9 +27,16 @@ import (
 )
 
 const (
-	// MaxAttachmentBytes bounds one uploaded image: 5 MiB, matching the
-	// tightest vendor per-image limit.
+	// MaxAttachmentBytes bounds one uploaded image: 5 MiB raw. Individual
+	// harnesses may enforce a tighter per-image limit (harness.Info.MaxImageBytes,
+	// such as Claude's 3.75 MiB raw / 5 MiB base64 cap).
 	MaxAttachmentBytes = 5 << 20
+	// MaxTurnAttachmentBytes is the default total raw byte cap across all
+	// attachments on one turn when a harness sets no tighter MaxTurnImageBytes.
+	MaxTurnAttachmentBytes = 20 << 20
+	// MaxAttachmentDimension bounds image width and height in pixels (matching
+	// Anthropic's 8000 px per-side limit and guarding against pixel bombs).
+	MaxAttachmentDimension = 8000
 	// MaxTurnAttachments bounds how many images one turn may attach.
 	MaxTurnAttachments = 8
 	// AttachmentTimeout bounds how long an image upload body may take.
@@ -43,7 +50,7 @@ var attachmentRoutes = []route{
 		at:        atNothing,
 		tag:       "Turns",
 		summary:   "Upload an image attachment",
-		doc:       "Store an image to attach to a turn. Send the raw image bytes as the request body (PNG, JPEG, GIF or WebP, up to 5 MiB); the image format is detected from the bytes themselves, not the Content-Type header. Pass the returned id in POST /api/v0/turns attachments.",
+		doc:       "Store an image to attach to a turn. Send the raw image bytes as the request body (PNG, JPEG, GIF or WebP, up to 5 MiB and 8000x8000 pixels; individual harnesses may enforce a tighter per-image limit such as 3.75 MiB raw for Claude's 5 MiB base64 cap). The image format is detected from the bytes themselves, not the Content-Type header. Pass the returned id in POST /api/v0/turns attachments.",
 		query:     []param{{name: "name", doc: "Optional display filename, such as screenshot.png. Control characters and directory segments are stripped."}},
 		bodyTypes: attachmentMediaTypes,
 		replies: []reply{
@@ -96,9 +103,13 @@ func (a *API) uploadAttachment(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "image is larger than 5 MiB")
 		return
 	}
-	mediaType, ext, ok := detectImageType(data)
+	mediaType, ext, width, height, ok := detectImageType(data)
 	if !ok {
 		writeError(w, http.StatusUnsupportedMediaType, "unsupported image type: send PNG, JPEG, GIF or WebP")
+		return
+	}
+	if width <= 0 || height <= 0 || width > MaxAttachmentDimension || height > MaxAttachmentDimension {
+		writeError(w, http.StatusBadRequest, "image dimensions must be at most 8000x8000 pixels")
 		return
 	}
 	hash, err := a.cfg.Blobs.PutBytes(data)
@@ -212,80 +223,84 @@ func (a *API) attachmentReadable(c *caller, id string) (bool, error) {
 
 // detectImageType verifies data's magic bytes and image header without trusting
 // any request header or filename. Only PNG, JPEG, GIF and WebP are accepted.
-func detectImageType(data []byte) (mediaType, ext string, ok bool) {
+func detectImageType(data []byte) (mediaType, ext string, width, height int, ok bool) {
 	switch {
 	case bytes.HasPrefix(data, []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}):
-		if _, err := png.DecodeConfig(bytes.NewReader(data)); err == nil {
-			return "image/png", ".png", true
+		if cfg, err := png.DecodeConfig(bytes.NewReader(data)); err == nil {
+			return "image/png", ".png", cfg.Width, cfg.Height, true
 		}
 	case len(data) >= 3 && data[0] == 0xff && data[1] == 0xd8 && data[2] == 0xff:
-		if _, err := jpeg.DecodeConfig(bytes.NewReader(data)); err == nil {
-			return "image/jpeg", ".jpg", true
+		if cfg, err := jpeg.DecodeConfig(bytes.NewReader(data)); err == nil {
+			return "image/jpeg", ".jpg", cfg.Width, cfg.Height, true
 		}
 	case bytes.HasPrefix(data, []byte("GIF87a")) || bytes.HasPrefix(data, []byte("GIF89a")):
-		if _, err := gif.DecodeConfig(bytes.NewReader(data)); err == nil {
-			return "image/gif", ".gif", true
+		if cfg, err := gif.DecodeConfig(bytes.NewReader(data)); err == nil {
+			return "image/gif", ".gif", cfg.Width, cfg.Height, true
 		}
-	case validWebP(data):
-		return "image/webp", ".webp", true
+	default:
+		if w, h, valid := validWebP(data); valid {
+			return "image/webp", ".webp", w, h, true
+		}
 	}
-	return "", "", false
+	return "", "", 0, 0, false
 }
 
 // validWebP validates a WebP RIFF container and its image bitstream header
 // (RFC 9649): simple lossy (VP8 ), simple lossless (VP8L), or extended (VP8X)
 // containing at least one valid image chunk (VP8 , VP8L, or animated ANMF).
-func validWebP(data []byte) bool {
+func validWebP(data []byte) (width, height int, ok bool) {
 	if len(data) < 20 || !bytes.Equal(data[0:4], []byte("RIFF")) || !bytes.Equal(data[8:12], []byte("WEBP")) {
-		return false
+		return 0, 0, false
 	}
 	riffSize := uint64(binary.LittleEndian.Uint32(data[4:8]))
 	if riffSize < 12 || 8+riffSize > uint64(len(data)) {
-		return false
+		return 0, 0, false
 	}
 	end := int(8 + riffSize)
 	fourCC := string(data[12:16])
 	chunkSize := uint64(binary.LittleEndian.Uint32(data[16:20]))
 	if 20+chunkSize > uint64(end) {
-		return false
+		return 0, 0, false
 	}
 	payload := data[20 : 20+int(chunkSize)]
 	switch fourCC {
 	case "VP8 ":
-		return validVP8Header(payload)
+		return parseVP8Dimensions(payload)
 	case "VP8L":
-		return validVP8LHeader(payload)
+		return parseVP8LDimensions(payload)
 	case "VP8X":
 		if chunkSize != 10 {
-			return false
+			return 0, 0, false
 		}
 		// RFC 9649 §2.7: flags (4 bytes) with reserved bits zero, followed by
 		// 24-bit canvas width-1 and 24-bit canvas height-1.
 		if payload[0]&0xc1 != 0 || payload[1] != 0 || payload[2] != 0 || payload[3] != 0 {
-			return false
+			return 0, 0, false
 		}
+		w := (int(payload[4]) | int(payload[5])<<8 | int(payload[6])<<16) + 1
+		h := (int(payload[7]) | int(payload[8])<<8 | int(payload[9])<<16) + 1
 		animated := payload[0]&0x02 != 0
 		hasImage := false
 		for off := 20 + int(chunkSize); off < end; {
 			if off+8 > end {
-				return false
+				return 0, 0, false
 			}
 			cc := string(data[off : off+4])
 			sz := uint64(binary.LittleEndian.Uint32(data[off+4 : off+8]))
 			dataStart := off + 8
 			if uint64(dataStart)+sz > uint64(end) {
-				return false
+				return 0, 0, false
 			}
 			p := data[dataStart : dataStart+int(sz)]
 			switch cc {
 			case "VP8 ":
-				if !validVP8Header(p) {
-					return false
+				if _, _, valid := parseVP8Dimensions(p); !valid {
+					return 0, 0, false
 				}
 				hasImage = true
 			case "VP8L":
-				if !validVP8LHeader(p) {
-					return false
+				if _, _, valid := parseVP8LDimensions(p); !valid {
+					return 0, 0, false
 				}
 				hasImage = true
 			case "ANMF":
@@ -299,29 +314,42 @@ func validWebP(data []byte) bool {
 			}
 			off = dataStart + step
 		}
-		return hasImage
+		if !hasImage {
+			return 0, 0, false
+		}
+		return w, h, true
 	default:
-		return false
+		return 0, 0, false
 	}
 }
 
-func validVP8Header(p []byte) bool {
+func parseVP8Dimensions(p []byte) (int, int, bool) {
 	// RFC 6386 §9.1: 3-byte frame tag (bit 0 == 0 for keyframe),
 	// 3-byte start code 0x9d 0x01 0x2a, and non-zero 14-bit width/height.
 	if len(p) < 10 || p[0]&1 != 0 {
-		return false
+		return 0, 0, false
 	}
 	if p[3] != 0x9d || p[4] != 0x01 || p[5] != 0x2a {
-		return false
+		return 0, 0, false
 	}
-	w := binary.LittleEndian.Uint16(p[6:8]) & 0x3fff
-	h := binary.LittleEndian.Uint16(p[8:10]) & 0x3fff
-	return w > 0 && h > 0
+	w := int(binary.LittleEndian.Uint16(p[6:8]) & 0x3fff)
+	h := int(binary.LittleEndian.Uint16(p[8:10]) & 0x3fff)
+	if w <= 0 || h <= 0 {
+		return 0, 0, false
+	}
+	return w, h, true
 }
 
-func validVP8LHeader(p []byte) bool {
-	// RFC 9649 §4.1: signature byte 0x2f and 3-bit version == 0.
-	return len(p) >= 5 && p[0] == 0x2f && (p[4]>>5) == 0
+func parseVP8LDimensions(p []byte) (int, int, bool) {
+	// RFC 9649 §4.1: signature byte 0x2f, 14-bit width-1, 14-bit height-1,
+	// 1-bit alpha_is_used, and 3-bit version == 0.
+	if len(p) < 5 || p[0] != 0x2f || (p[4]>>5) != 0 {
+		return 0, 0, false
+	}
+	bits := binary.LittleEndian.Uint32(p[1:5])
+	w := int(bits&0x3fff) + 1
+	h := int((bits>>14)&0x3fff) + 1
+	return w, h, true
 }
 
 func validANMFChunk(p []byte) bool {
@@ -342,9 +370,11 @@ func validANMFChunk(p []byte) bool {
 		sub := p[dataStart : dataStart+int(sz)]
 		switch cc {
 		case "VP8 ":
-			return validVP8Header(sub)
+			_, _, ok := parseVP8Dimensions(sub)
+			return ok
 		case "VP8L":
-			return validVP8LHeader(sub)
+			_, _, ok := parseVP8LDimensions(sub)
+			return ok
 		}
 		step := int(sz)
 		if step%2 == 1 {
@@ -364,7 +394,7 @@ func sanitizeAttachmentName(raw, ext string) string {
 	}
 	var b strings.Builder
 	for _, r := range raw {
-		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || unicode.IsControl(r) {
+		if r < 0x20 || r == 0x7f || r == '"' || r == '\\' || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			continue
 		}
 		if b.Len()+len(string(r)) > 120 {

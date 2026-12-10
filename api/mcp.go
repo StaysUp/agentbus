@@ -108,6 +108,23 @@ func imageMediaType(ct string) (string, bool) {
 	return mt, true
 }
 
+func (a *API) callerMaxImageBytes(r *http.Request) int64 {
+	c := callerOf(r)
+	if c.Turn == "" {
+		return 0
+	}
+	name := c.Harness
+	if name == "" && c.Session != "" {
+		if cont, err := a.cfg.Store.Continuation(c.Session); err == nil {
+			name = cont.Harness
+		}
+	}
+	if h, ok := harness.Get(name); ok {
+		return h.Info().MaxImageBytes
+	}
+	return 0
+}
+
 type toolResult struct {
 	Content []toolContent `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
@@ -383,6 +400,9 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 		return fail(toolStatus(rec.code) + ": " + text)
 	}
 	if mt, ok := imageMediaType(rec.header.Get("Content-Type")); ok {
+		if limit := a.callerMaxImageBytes(r); limit > 0 && int64(rec.body.Len()) > limit {
+			return fail("image exceeds this agent's per-image size limit")
+		}
 		return toolResult{Content: []toolContent{imageBlock(mt, rec.body.Bytes())}}
 	}
 	text := strings.TrimSpace(rec.body.String())

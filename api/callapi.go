@@ -224,6 +224,11 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 			res.status = rec.code
 			return res
 		}
+		if limit := a.callerMaxImageBytes(r); limit > 0 && int64(rec.body.Len()) > limit {
+			res := toolFail("image exceeds this agent's per-image size limit")
+			res.status = rec.code
+			return res
+		}
 		return toolResult{Content: []toolContent{imageBlock(mt, rec.body.Bytes())}, status: rec.code}
 	}
 	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)

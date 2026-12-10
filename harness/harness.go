@@ -152,6 +152,16 @@ type Info struct {
 	// Images says turns on this harness can receive image attachments
 	// (Turn.Attachments). False: turns with attachments are refused.
 	Images bool
+	// MaxImageBytes, when non-zero, is the largest raw image attachment (in
+	// bytes) this harness's vendor accepts per image (for example, Anthropic
+	// enforces a 5 MiB cap on base64-encoded images, which is 3,932,160 raw
+	// bytes). Zero uses the API's upload cap.
+	MaxImageBytes int64
+	// MaxTurnImageBytes, when non-zero, bounds the total raw bytes of all
+	// image attachments on one turn for this harness so base64 expansion plus
+	// conversation history stay inside the vendor's request size cap. Zero
+	// uses the API's default per-turn cap.
+	MaxTurnImageBytes int64
 	// AlwaysOff is what of the harness's own AgentBus turns off on every
 	// turn, in every mode (Direct, Copy and Sandbox alike), as data: the
 	// harness's Args carries the deny of each one it keeps, and one it

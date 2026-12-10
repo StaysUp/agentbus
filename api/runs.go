@@ -49,8 +49,8 @@ const badRun = "the body must be one JSON object with session, agent and prompt 
 type TurnRequest struct {
 	Session     string      `json:"session" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Required."`
 	Agent       ids.AgentID `json:"agent,omitempty" doc:"A saved agent's id, from GET /api/v0/agents. A session has one agent, which answers every turn in it: the session's first turn on an agent names it (400 without it), and that agent becomes the session's (event session.agent). A later turn may leave agent out, or name the session's agent; naming another is refused with 409, which names the session's agent. Each turn runs on the session's agent as it is when the turn is asked for: its harness, access and model, so editing the agent changes every one of its sessions from the next turn. A command session (made with agent shell, as run_command makes it, or from before 0.6.15) has agent shell: a turn in it must name shell (400 without agent), and naming another agent is refused with 409. A removed agent, or a default one the person removed (claude, codex, agy), is refused with 400. A turn is held to its agent's mode: a copy or sandbox agent in a workspace that works in the folder as it is, or a sandbox agent in a copy one, is refused with 409, and a direct agent runs in any workspace, in that workspace's mode. shell, which is no saved agent, runs the prompt as a shell command line in the session's workspace (below) in any session, and gives the session no agent: a line the person typed after ! in a chat, with an API key, or run_command's with an agent's turn token. On the same harness as the latest turn the conversation continues by own replay, on a new model too; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
-	Prompt      string      `json:"prompt,omitempty" doc:"From 1 byte to 256 KiB, no NUL byte. May be empty when attachments is non-empty."`
-	Attachments []string    `json:"attachments,omitempty" doc:"Optional image attachment ids (up to 8), from POST /api/v0/attachments. Refused (400) for a harness whose images is false (such as shell). When present, prompt may be empty."`
+	Prompt      string      `json:"prompt,omitempty" doc:"From 1 byte to 256 KiB, no NUL byte. Required unless attachments is non-empty."`
+	Attachments []string    `json:"attachments,omitempty" doc:"Optional unique image attachment ids (up to 8), from POST /api/v0/attachments. Required unless prompt is non-empty. Refused (400) for a harness whose images is false (such as shell), or when an image or total exceeds the agent's per-image or per-turn size limit."`
 	Model       string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
@@ -139,11 +139,17 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "at most 8 attachments per turn")
 		return
 	}
+	seenAtt := make(map[string]bool, len(body.Attachments))
 	for _, id := range body.Attachments {
 		if !strings.HasPrefix(id, "att_") || !sessionID.MatchString(id) {
 			writeError(w, http.StatusBadRequest, "each attachment must be an attachment id from POST /api/v0/attachments")
 			return
 		}
+		if seenAtt[id] {
+			writeError(w, http.StatusBadRequest, "each attachment id may be listed at most once")
+			return
+		}
+		seenAtt[id] = true
 	}
 	if msg := run.CheckTurnInput(body.Prompt, body.Model, len(body.Attachments) > 0); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
@@ -241,6 +247,14 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Attachments: specAttachments, Model: body.Model, Session: ids.SessionID(body.Session),
 		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked}
+	// Check attachment capability and per-harness size limits before
+	// sessionTurnAgent binds an agent to a fresh session, so a refused first
+	// turn never leaves the session bound to an agent that could not run it.
+	if !shell && body.Agent != "" && len(specAttachments) > 0 {
+		if !a.checkTurnAttachments(w, named.Harness, specAttachments, body.IdempotencyKey) {
+			return
+		}
+	}
 	// A command line is no agent's: it runs in any session as named. Every
 	// other turn runs on the session's agent (DESIGN_roles, 2026-12-06), held
 	// to its mode in this session's workspace (spec).
@@ -259,24 +273,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentMode = ag.Harness, ag.ID, ag.Access, ag.KeyEnv, ag.Mode
-	if len(specAttachments) > 0 {
-		if h, ok := harness.Get(spec.Harness); !ok || !h.Info().Images {
-			// A keyed retry after its saved agent was removed gets a stand-in
-			// whose harness is the agent's id (agents.Lookup); let a known key
-			// reach the queue so it returns the original job (or 409 on conflict).
-			known := false
-			if body.IdempotencyKey != "" {
-				var err error
-				known, err = a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
-				if err != nil {
-					a.internal(w)
-					return
-				}
-			}
-			if !known {
-				writeError(w, http.StatusBadRequest, "this agent does not accept image attachments")
-				return
-			}
+	if len(specAttachments) > 0 && body.Agent == "" {
+		if !a.checkTurnAttachments(w, spec.Harness, specAttachments, body.IdempotencyKey) {
+			return
 		}
 	}
 	spec.TimeLimit = timeLimit
@@ -346,6 +345,53 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.answerStarted(w, job.ID, true)
+}
+
+// checkTurnAttachments verifies that harnessName supports images and that each
+// attachment and the turn total fit within the harness's declared limits.
+func (a *API) checkTurnAttachments(w http.ResponseWriter, harnessName string, atts []queue.Attachment, idempotencyKey string) bool {
+	h, ok := harness.Get(harnessName)
+	if !ok || !h.Info().Images {
+		// A keyed retry after its saved agent was removed gets a stand-in
+		// whose harness is the agent's id (agents.Lookup); let a known key
+		// reach the queue so it returns the original job (or 409 on conflict).
+		known := false
+		if idempotencyKey != "" {
+			var err error
+			known, err = a.cfg.Queue.HasKey(queue.DefaultTeam, idempotencyKey)
+			if err != nil {
+				a.internal(w)
+				return false
+			}
+		}
+		if !known {
+			writeError(w, http.StatusBadRequest, "this agent does not accept image attachments")
+			return false
+		}
+		return true
+	}
+	info := h.Info()
+	maxOne := info.MaxImageBytes
+	if maxOne <= 0 {
+		maxOne = MaxAttachmentBytes
+	}
+	maxTotal := info.MaxTurnImageBytes
+	if maxTotal <= 0 {
+		maxTotal = MaxTurnAttachmentBytes
+	}
+	var total int64
+	for _, att := range atts {
+		if att.Size > maxOne {
+			writeError(w, http.StatusBadRequest, "an attached image exceeds this agent's per-image size limit")
+			return false
+		}
+		total += att.Size
+	}
+	if total > maxTotal {
+		writeError(w, http.StatusBadRequest, "attached images exceed this agent's per-turn size limit")
+		return false
+	}
+	return true
 }
 
 // answerCreated answers the call that made the turn's job: queued, as it was

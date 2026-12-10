@@ -63,6 +63,12 @@ func (claude) Info() Info {
 		},
 		ToolServer: true,
 		Images:     true,
+		// Anthropic Messages API enforces a 5 MiB (5,242,880 B) cap on the
+		// base64-encoded image string (3,932,160 raw bytes) and a 32 MiB cap
+		// on the total request body. Capping one turn at 15 MiB raw (~20 MiB
+		// base64) leaves headroom for conversation history on own replay.
+		MaxImageBytes:     3_932_160,
+		MaxTurnImageBytes: 15 << 20,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
 		// 2026-11-10). Claude Code 2.1.321 (2026-11-11, read from the tool
