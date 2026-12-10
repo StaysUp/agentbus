@@ -101,7 +101,7 @@ func TestOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("null was read as a protocol: %+v", rn)
 	}
 	code, body = raw(t, srv.URL, e.Token, "/api/v0/runner/take", `{"wait_ms":0,"protocol":8,"lane":"interactive"}`)
-	if code != 400 || !strings.Contains(body, "another runner protocol than control (13)") {
+	if code != 400 || !strings.Contains(body, "another runner protocol than control (14)") {
 		t.Fatalf("take of protocol 8: %d %s", code, body)
 	}
 	rn, err := q.GetRunner(queue.DefaultTeam, e.Runner.ID)
@@ -114,5 +114,17 @@ func TestOlderRunnerRefused(t *testing.T) {
 	}
 	if rn, _ := q.GetRunner(queue.DefaultTeam, e.Runner.ID); rn.Protocol != 0 {
 		t.Fatalf("the refusal stayed: %+v", rn)
+	}
+}
+
+// A runner of protocol 13 is refused: it predates body.Unbuilt, and a control
+// of 14 is the only reader that knows the marker a 14 runner sends, so the
+// two never mix (protocol 14).
+func TestRunnerOf13Refused(t *testing.T) {
+	srv, _ := newServerQ(t)
+	e := enroll(t, srv, 1)
+	code, body := raw(t, srv.URL, e.Token, "/api/v0/runner/take", `{"wait_ms":0,"protocol":13,"lane":"interactive"}`)
+	if code != 400 || !strings.Contains(body, "another runner protocol than control (14)") {
+		t.Fatalf("take of protocol 13: %d %s", code, body)
 	}
 }

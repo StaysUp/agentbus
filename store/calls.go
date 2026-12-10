@@ -205,7 +205,8 @@ func (s *Store) PieceBytes(hash string) (b []byte, found bool, err error) {
 	return b, true, nil
 }
 
-// Reply reads a call's kept reply. found is false when none is kept.
+// Reply reads a call's kept reply. found is false when none is kept. A
+// reply the gateway could not rebuild is found, as body.Unbuilt.
 func (s *Store) Reply(exchange string) (r body.Reply, found bool, err error) {
 	var h string
 	var t int64
@@ -293,7 +294,9 @@ func (s *Store) CallContext(exchange string, full bool) (c CallContext, found bo
 	if err != nil {
 		return c, false, err
 	}
-	if ok {
+	// An Unbuilt reply is no message: the call shows none, as for a reply
+	// the gateway never kept.
+	if ok && !rep.Unbuilt() {
 		p := Piece{Kind: body.Message, Label: "assistant", Hash: body.Piece{JSON: rep.Message}.Hash(),
 			Size: len(rep.Message), ApproxTokens: body.ApproxTokens(len(rep.Message))}
 		if full {
@@ -388,7 +391,7 @@ func (s *Store) CallPiece(exchange string, n int, reply bool) (p Piece, count in
 	case reply:
 		var h string
 		err := s.r.QueryRow(`SELECT hash FROM replies WHERE exchange = ?`, exchange).Scan(&h)
-		if errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, sql.ErrNoRows) || (err == nil && h == body.UnbuiltHash) {
 			return p, count, ErrNoReply
 		}
 		if err != nil {

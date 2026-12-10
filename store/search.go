@@ -258,6 +258,9 @@ func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) 
 			rows.Close()
 			return nil, fmt.Errorf("store: search: %w", err)
 		}
+		if st.reply == body.UnbuiltHash {
+			st.reply = "" // no message (body.Unbuilt)
+		}
 		if st.m = calls[st.exchange]; st.m == nil || st.m.requested == 0 {
 			continue // no model.requested: no seq, no turn
 		}

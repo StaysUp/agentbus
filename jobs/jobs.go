@@ -201,8 +201,13 @@ const (
 // it (from, message), which the runner names in the text the agent gets. A
 // runner of 12 names none, so a message given as a note could also run, and
 // one of 13 under a control of 12 would have its finish refused for a key
-// that control does not know; each is refused.
-const ProtocolVersion = 13
+// that control does not know; each is refused. 14: a reply the runner's
+// gateway could not rebuild is sent as body.Unbuilt (a null message), which
+// says it will never be kept. A control of 13 would keep it as a message:
+// its replay would refuse the marker, where 14 leaves the reply out with a
+// note, and its call view and search would show null for a reply. So a
+// runner of 14 under a control of 13 is refused, and one of 13 too.
+const ProtocolVersion = 14
 
 // Config is what the server needs.
 type Config struct {
