@@ -139,7 +139,7 @@ func TestBraceExpansion(t *testing.T) {
 		{"rm {-rf,x}", Refuse},                   // rm -rf x
 		{"git {push,origin}", Refuse},            // git push origin
 		{"sudo {git,push}", Refuse},              // sudo git push
-		{"rm {-r,-f} x", Allow},                  // rm -r -f x: the entry names -rf
+		{"rm {-r,-f} x", Refuse},                 // rm -r -f x: same options as -rf (#351)
 		{"echo {a,b}{1..3}", Allow},              // ordinary
 		{"'{rm,-rf}' x", Allow},                  // quoted: no expansion, a command named {rm,-rf}
 		{"{rm} x", Allow},                        // no comma: no expansion

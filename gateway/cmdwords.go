@@ -521,13 +521,180 @@ func couldMatch(rule []string, c command) bool {
 		return true // the glob's next names may be any of the rule's words
 	}
 	rest := c.words[1:]
-	if path.Base(rule[0]) == "git" {
+	prog := path.Base(rule[0])
+	if prog == "git" {
 		var known bool
 		if rest, known = readGitOptions(rest, nil); !known {
 			return true // the subcommand is unknown: it could be the rule's
 		}
 	}
-	return seqCould(want, rest)
+	return optsCould(prog, want, rest)
+}
+
+// optionSetPrograms are programs whose Forbid and Ask entries with options
+// match by option set (#351): each of the entry's options may appear anywhere
+// before --, in any order, with short options split (-rf as -r -f). Allow
+// stays exactMatch. Other programs keep a strict word sequence.
+var optionSetPrograms = map[string]bool{"rm": true, "git": true}
+
+// optsCould says whether rest could be what want names. When want holds no
+// options, or the program is not one optionSetPrograms lists, it is seqCould.
+// Otherwise the entry's non-option words still come in order, and each of its
+// options must be among the command's options (aliases included).
+func optsCould(prog string, want []string, ws []word) bool {
+	if !optionSetPrograms[prog] {
+		return seqCould(want, ws)
+	}
+	wantOps, wantOpts := splitRuleOpts(want)
+	if len(wantOpts) == 0 {
+		return seqCould(want, ws)
+	}
+	haveOps, haveOpts, maybeMore := splitCmdOpts(prog, ws)
+	have := map[string]bool{}
+	for _, o := range haveOpts {
+		have[optionKey(prog, wantOps, o)] = true
+	}
+	missing := false
+	for _, o := range wantOpts {
+		if !have[optionKey(prog, wantOps, o)] {
+			missing = true
+			break
+		}
+	}
+	if !missing && seqCould(wantOps, haveOps) {
+		return true
+	}
+	// A word known only at run time could still be one of the entry's
+	// options; fall back to the sequence check so rm $FLAGS is refused
+	// under Forbid rm -rf, while rm -r ~ (a home path) is not.
+	if maybeMore {
+		return seqCould(want, ws)
+	}
+	return false
+}
+
+// splitRuleOpts separates an entry's words into non-option words in order and
+// its options as a flat list (short clusters split). A -- ends options: words
+// after it are non-options, even when they start with -.
+func splitRuleOpts(want []string) (ops []string, opts []string) {
+	optsDone := false
+	for _, w := range want {
+		if optsDone {
+			ops = append(ops, w)
+			continue
+		}
+		if w == "--" {
+			optsDone = true
+			continue
+		}
+		if strings.HasPrefix(w, "-") && w != "-" {
+			opts = append(opts, splitShortOpts(w)...)
+			continue
+		}
+		ops = append(ops, w)
+	}
+	return ops, opts
+}
+
+// splitCmdOpts reads a command's words the same way as splitRuleOpts. For git
+// push, a refspec that starts with + counts as --force (git's force push).
+// maybeMore is true when a word that is not exact could still be an option
+// (an unquoted $X, or a word that starts with -).
+func splitCmdOpts(prog string, ws []word) (ops []word, opts []string, maybeMore bool) {
+	optsDone := false
+	var sub string
+	for _, w := range ws {
+		if optsDone {
+			ops = append(ops, w)
+			continue
+		}
+		if w.kind != exactWord {
+			ops = append(ops, w)
+			// anyWords, a word that starts with -, or a wholly unknown
+			// oneWord (~, "$FLAGS") may still be an option; seqCould
+			// decides those, as it did before option-set matching.
+			switch {
+			case w.kind == anyWords, w.kind == globWord:
+				maybeMore = true
+			case w.text != "" && (w.text[0] == '-' || strings.Contains(w.text, nonLiteral)):
+				maybeMore = true
+			}
+			if sub == "" && prog == "git" && w.kind != anyWords {
+				sub = w.text
+			}
+			continue
+		}
+		if w.text == "--" {
+			optsDone = true
+			continue
+		}
+		if strings.HasPrefix(w.text, "-") && w.text != "-" {
+			opts = append(opts, splitShortOpts(w.text)...)
+			continue
+		}
+		ops = append(ops, w)
+		if sub == "" && prog == "git" {
+			sub = w.text
+		}
+	}
+	if prog == "git" && sub == "push" {
+		for _, w := range ops {
+			if w.kind == exactWord && strings.HasPrefix(w.text, "+") {
+				opts = append(opts, "--force")
+			}
+		}
+	}
+	return ops, opts, maybeMore
+}
+
+// splitShortOpts turns one option word into the short options it bundles:
+// -rf is -r and -f. A long option, or a short option that carries an attached
+// value (-oOUT), stays one word so a value is not read as more options.
+func splitShortOpts(o string) []string {
+	if strings.HasPrefix(o, "--") || o == "-" {
+		return []string{o}
+	}
+	if !strings.HasPrefix(o, "-") || len(o) < 3 {
+		return []string{o}
+	}
+	// Attached value: -ofile, -sKILL. Only pure flag clusters (-rf, -fr) split.
+	for i := 1; i < len(o); i++ {
+		c := o[i]
+		if c < 'a' || c > 'z' {
+			if c < 'A' || c > 'Z' {
+				return []string{o}
+			}
+		}
+	}
+	out := make([]string, 0, len(o)-1)
+	for i := 1; i < len(o); i++ {
+		out = append(out, "-"+o[i:i+1])
+	}
+	return out
+}
+
+// optionKey is the canonical name of opt for set matching on prog. sub is the
+// entry's leading non-option words (git's subcommand first). Only the aliases
+// people type for the usual Forbid entries are equated; every other option
+// matches only as itself.
+func optionKey(prog string, sub []string, opt string) string {
+	switch prog {
+	case "rm":
+		switch opt {
+		case "-r", "-R", "--recursive":
+			return "-r"
+		case "-f", "--force":
+			return "-f"
+		}
+	case "git":
+		if len(sub) > 0 && sub[0] == "push" {
+			switch opt {
+			case "-f", "--force":
+				return "--force"
+			}
+		}
+	}
+	return opt
 }
 
 // seqCould says whether the words could start with want. A glob may stand
