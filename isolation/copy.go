@@ -411,8 +411,8 @@ func stillThere(root, rel string) bool {
 // Lender, where the file still has the size, modification time and mode the
 // Base saw. A copy built from a snapshot hashed every file, so it never
 // needs to.
-func (copyBackend) learn(s *Space, rel string, f workspace.File) (string, bool, bool) {
-	return lend(s, rel, f, f.Size <= MaxFileDiff)
+func (copyBackend) learn(ctx context.Context, s *Space, rel string, f workspace.File) (string, bool, bool) {
+	return lend(ctx, s, rel, f, f.Size <= MaxFileDiff)
 }
 
 // openSnapshot makes a copy from r's snapshot: every file written from its

@@ -2,6 +2,7 @@ package isolation
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"io/fs"
@@ -104,6 +105,6 @@ func baseContent(s *Space, rel string, f workspace.File) bool {
 	if fromBlobs(s, f.Hash) {
 		return true
 	}
-	h, saved, ok := lend(s, rel, f, true)
+	h, saved, ok := lend(context.Background(), s, rel, f, true)
 	return ok && saved && h == f.Hash
 }
