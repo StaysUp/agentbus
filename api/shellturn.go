@@ -3,7 +3,7 @@ package api
 // A turn of a harness with no model (the shell, harness.Info.NoModel) runs
 // one command line. Two callers may ask for one:
 //
-//   - The person, with the main token: a "!" line in a session's chat. It is
+//   - The person, with an API key: a "!" line in a session's chat. It is
 //     a turn of that session, in its workspace, queued behind its earlier
 //     turns like any turn, so it sees the agent's edits and what it writes is
 //     the session's work to review and apply. The person typed the line, so no
@@ -41,7 +41,7 @@ const MaxCommandLine = 16 << 10
 
 // Refusals of a shell turn. Fixed wording.
 const (
-	commandOnlyTurns     = "only the main token runs a command line outside a turn: an agent's turn uses run_command"
+	commandOnlyTurns     = "only an API key runs a command line outside a turn: an agent's turn uses run_command"
 	commandBeyondTurn    = "AgentBus runs a command with no wall of its own yet, so it runs one only where it would get no more than your turn may do, and here it would: "
 	commandLimitUnknown  = "your turn's runner runs an agentbus from before commands, so its record does not say what a command of your turn may do, and the command does not run; run it in your own shell"
 	commandNoStart       = "control's record holds no start of your turn, so it cannot say what a command of your turn may do, and the command does not run"
@@ -96,7 +96,7 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 		// earlier turns: a turn with no model reads no conversation (run:
 		// ByNone), so none of it reaches the line. No
 		// command rule decides it, so only a grant that may change those
-		// rules (run.ActAdmin) may send one: the main token.
+		// rules (run.ActAdmin) may send one: an API key.
 		if !c.Actions.Has(run.ActAdmin) {
 			writeError(w, http.StatusForbidden, commandOnlyTurns)
 			return 0, false

@@ -97,7 +97,7 @@ func (q *Queue) SessionRoot(team, session string) (string, error) {
 // SessionChain is the request tree a session's own turns belong to: the root
 // and depth of its FIRST turn job, or ("", 0) when that job has no chain (a
 // session the person started, which has no tree) or the session has no job. A
-// delivered result the main token asked for joins the RECEIVING session's tree
+// delivered result an API key asked for joins the RECEIVING session's tree
 // with these; one a turn asked for joins the asking turn's tree instead
 // (deliverResult).
 //
@@ -156,7 +156,7 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // too; every turn names its agent, and control names this one. name gives a saved agent's name for the
 // prompt; nil names it by id. agent nil runs it on the asking turn's agent as
 // that turn was asked. budget is the caps the on recorded from the turn that
-// made it (nil for the main token's): the delivered turn is made under them,
+// made it (nil for an API key's): the delivered turn is made under them,
 // so a tree over its cost cap gets no more turns this way either. guard is
 // createAt's: a delivery it refuses is not made, and its error is returned.
 func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
@@ -224,7 +224,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 			cause.Root, cause.Depth = c.Root, c.Depth
 		}
 	} else if c := j.Links.Chain; j.Kind == KindExec && c != nil && c.By != "" {
-		// A command runs no agent of its own, so an on the main token made over
+		// A command runs no agent of its own, so an on an API key made over
 		// it delivers on the agent of the turn that asked for the command
 		// (review P2, 2026-11-27). Only the agent: its tree stays the receiving
 		// session's, as for any main-token on.
@@ -289,7 +289,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	// is the person's root-level turn and carries no chain, as the person's
 	// turns do.
 	//
-	// An on the main token registered has no asking turn and no tree that
+	// An on an API key registered has no asking turn and no tree that
 	// caused it, so the delivery joins the receiving session's own tree, or
 	// none for a session the person started: a main-token delivery never pulls
 	// an unrelated session into the subject's tree.

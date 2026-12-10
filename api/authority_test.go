@@ -34,7 +34,7 @@ func rulesEnv(t *testing.T, grants map[string]run.Grant) (*env, *settings.DB) {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port, Settings: db,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port, Settings: db,
 		RunnerTokens: fakeTurns(st, grants)})
 	if err != nil {
 		t.Fatal(err)
@@ -433,15 +433,16 @@ func TestAgentRefusalsAreTheThree(t *testing.T) {
 			t.Errorf("agentRefusals names %q, which is no refusal any more: remove it", site)
 		}
 	}
-	// The one class an agent lacks is admin: limit 3.
-	if run.TurnActions != run.AllActions&^run.ActAdmin {
-		t.Errorf("an agent's classes are %q: every class but admin", run.TurnActions)
+	// The classes an agent lacks are admin (limit 3) and keys, which only a
+	// Direct turn holds (run.ForTurn).
+	if run.TurnActions != run.AllActions&^run.ActAdmin&^run.ActKeys {
+		t.Errorf("an agent's classes are %q: every class but admin and keys", run.TurnActions)
 	}
 	for _, rt := range routes {
 		if rt.public || rt.self {
 			continue
 		}
-		if !run.TurnActions.Has(rt.action) && rt.action != run.ActAdmin {
+		if !run.TurnActions.Has(rt.action) && rt.action != run.ActAdmin && rt.action != run.ActKeys {
 			t.Errorf("%s %s: needs %q, which an agent lacks and is not admin", rt.method, rt.path, rt.action)
 		}
 		// atControl is every workspace, which no agent reaches: on a route an

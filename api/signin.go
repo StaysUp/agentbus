@@ -1,11 +1,16 @@
 package api
 
 // The one-time sign-in link. agentbus up prints
-// http://127.0.0.1:<port>/?t=<code>, and agentbus open prints and opens a new
-// one for the running service (POST /api/v0/signin/codes, main token only);
-// the cockpit, served from that same address, sends the code once to
-// POST /api/v0/signin and gets the main token back, so nobody pastes a token.
-// A code works once, for SignInTTL.
+// http://127.0.0.1:<port>/?t=<code>. agentbus open prints and opens a new one
+// for the running service, through its socket in the data folder
+// (cmd/agentbus, opensock.go), which needs no key. POST
+// /api/v0/signin/codes makes one with an API key. The cockpit, served from
+// that same address, sends the code once to POST /api/v0/signin and gets an
+// API key of its own back, so nobody pastes a key. Control keeps no key's
+// value (0.6.15), so each sign-in makes a key named after its browser and
+// the day (signInKeyName), the same kind as every other. Past
+// queue.MaxSignInKeys of the sign-in's keys, the one used longest ago is
+// revoked. A code works once, for SignInTTL.
 //
 // Only the cockpit's own origin may use it. The route is answered before
 // ServeHTTP's CORS step, so its reply never carries Access-Control-Allow-Origin
@@ -19,6 +24,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"net/http"
 	"net/url"
 	"strings"
@@ -26,13 +32,16 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/queue"
 )
 
-// SignInPath is the route that trades a sign-in code for the main token.
+// SignInPath is the route that trades a sign-in code for an API key.
 const SignInPath = "/api/v0/signin"
 
 // SignInCodesPath is the route that makes a new sign-in code, for
-// agentbus open. It takes the main token only.
+// a caller with an API key. agentbus open uses the service's socket instead
+// (NewRecordedSignInCode), which needs no key.
 const SignInCodesPath = "/api/v0/signin/codes"
 
 // SignInTTL is how long a sign-in code works.
@@ -48,7 +57,7 @@ type SignInRequest struct {
 
 // SignedIn is POST /api/v0/signin's reply.
 type SignedIn struct {
-	Token string `json:"token" doc:"The main token: send it as the bearer token on every other call."`
+	Token string `json:"token" doc:"The cockpit's own API key: send it as the bearer token on every other call. A key named after the browser and the day, such as cockpit, Chrome, Dec 9, with the person's authority, as every key has (GET /api/v0/keys lists it)."`
 }
 
 // SignInCode is POST /api/v0/signin/codes's reply.
@@ -59,11 +68,39 @@ type SignInCode struct {
 // signIns are the codes not yet used, by their SHA-256.
 type signIns struct {
 	mu    sync.Mutex
-	codes map[[32]byte]time.Time // when each expires
+	codes map[[32]byte]signInCode
 }
 
-// NewSignInCode makes a new one-time code. Only its hash is kept.
-func (a *API) NewSignInCode() string {
+// signInCode is a code's expiry and the API key that made it, by id and
+// name (empty for up and agentbus open's socket, which no key makes).
+type signInCode struct {
+	exp     time.Time
+	key     string
+	keyName string
+}
+
+// NewSignInCode makes a new one-time code that no key made. Only its hash is
+// kept.
+func (a *API) NewSignInCode() string { return a.newCode("", "") }
+
+// forgetCodesOf drops every code key made: a revoked key's codes trade for
+// nothing (found in review, 2026-12-09).
+func (a *API) forgetCodesOf(key string) {
+	if key == "" {
+		return
+	}
+	a.signin.mu.Lock()
+	defer a.signin.mu.Unlock()
+	for k, c := range a.signin.codes {
+		if c.key == key {
+			delete(a.signin.codes, k)
+		}
+	}
+}
+
+// newCode makes a new one-time code, made with key (named keyName). Only its
+// hash is kept.
+func (a *API) newCode(key, keyName string) string {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
 	code := hex.EncodeToString(b)
@@ -71,23 +108,23 @@ func (a *API) NewSignInCode() string {
 	a.signin.mu.Lock()
 	defer a.signin.mu.Unlock()
 	if a.signin.codes == nil {
-		a.signin.codes = map[[32]byte]time.Time{}
+		a.signin.codes = map[[32]byte]signInCode{}
 	}
 	var oldest [32]byte
 	var oldestAt time.Time
-	for k, exp := range a.signin.codes {
-		if !now.Before(exp) {
+	for k, c := range a.signin.codes {
+		if !now.Before(c.exp) {
 			delete(a.signin.codes, k)
 			continue
 		}
-		if oldestAt.IsZero() || exp.Before(oldestAt) {
-			oldest, oldestAt = k, exp
+		if oldestAt.IsZero() || c.exp.Before(oldestAt) {
+			oldest, oldestAt = k, c.exp
 		}
 	}
 	if len(a.signin.codes) >= maxCodes {
 		delete(a.signin.codes, oldest)
 	}
-	a.signin.codes[sha256.Sum256([]byte(code))] = now.Add(SignInTTL)
+	a.signin.codes[sha256.Sum256([]byte(code))] = signInCode{exp: now.Add(SignInTTL), key: key, keyName: keyName}
 	return code
 }
 
@@ -95,24 +132,44 @@ func (a *API) NewSignInCode() string {
 // makes at its start.
 func (a *API) newSignInCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	code := a.NewSignInCode()
-	// Recorded as every other admin change of control's state is: what
-	// happened, never the code.
-	a.changed(event.Event{Kind: event.SignInCodeMade}, "signin.code_made")
-	writeJSON(w, http.StatusOK, SignInCode{Code: code})
+	c := callerOf(r)
+	writeJSON(w, http.StatusOK, SignInCode{Code: a.recordedCode(c.KeyID, c.KeyName)})
 }
 
-// take uses up code: true once, while it has not expired.
-func (a *API) take(code string) bool {
+// NewRecordedSignInCode is NewSignInCode, recorded as every other admin
+// change of control's state is: what happened, never the code. agentbus
+// open's socket calls it (cmd/agentbus, opensock.go).
+func (a *API) NewRecordedSignInCode() string { return a.recordedCode("", "") }
+
+// recordedCode is newCode, recorded with the key that made it, so the key a
+// sign-in then makes traces back to it (found in review, 2026-12-09).
+func (a *API) recordedCode(key, keyName string) string {
+	code := a.newCode(key, keyName)
+	a.changed(event.Event{Kind: event.SignInCodeMade, By: jobs.EventBy(codeMaker(key, keyName))}, "signin.code_made")
+	return code
+}
+
+// codeMaker is who made a code: the person, through key, or nil when no key
+// made it (up at its start, agentbus open's socket).
+func codeMaker(key, keyName string) *queue.By {
+	if key == "" {
+		return nil
+	}
+	return &queue.By{Kind: event.ByPerson, KeyID: key, KeyName: keyName}
+}
+
+// take uses up code: true once, while it has not expired, with who made it
+// (codeMaker).
+func (a *API) take(code string) (*queue.By, bool) {
 	sum := sha256.Sum256([]byte(code))
 	a.signin.mu.Lock()
 	defer a.signin.mu.Unlock()
-	exp, ok := a.signin.codes[sum]
+	c, ok := a.signin.codes[sum]
 	if !ok {
-		return false
+		return nil, false
 	}
 	delete(a.signin.codes, sum)
-	return a.cfg.Now().Before(exp)
+	return codeMaker(c.key, c.keyName), a.cfg.Now().Before(c.exp)
 }
 
 // signIn answers POST /api/v0/signin. ServeHTTP calls it after the Host
@@ -137,11 +194,79 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be {\"code\": \"...\"}")
 		return
 	}
-	if !a.take(req.Code) {
+	maker, ok := a.take(req.Code)
+	if !ok {
 		writeError(w, http.StatusUnauthorized, "the sign-in code is wrong, used or expired; run agentbus open for a new link")
 		return
 	}
-	writeJSON(w, http.StatusOK, SignedIn{Token: a.cfg.Token})
+	if a.cfg.Keys == nil {
+		writeError(w, http.StatusServiceUnavailable, noKeysHere)
+		return
+	}
+	// The new key is the person's. by is the key that made the code, so a
+	// key made from a key's code traces back to it; absent when up or
+	// agentbus open's socket made the code (found in review, 2026-12-09).
+	made, err := a.makeKey(signInKeyName(r.Header.Get("User-Agent"), a.cfg.Now()), true, maker)
+	if errors.Is(err, queue.ErrMakerRevoked) {
+		// The key that made the code was revoked: its codes trade for
+		// nothing, one stored as the revoke landed included.
+		writeError(w, http.StatusUnauthorized, "the sign-in code is wrong, used or expired; run agentbus open for a new link")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, "the cockpit's key could not be made; revoke a key, or try again")
+		return
+	}
+	writeJSON(w, http.StatusOK, SignedIn{Token: made.Key})
+}
+
+// cockpitKeyName names the keys the cockpit's sign-in makes when no browser
+// is known.
+const cockpitKeyName = queue.SignInKeyWord
+
+// browsers are the browser names a sign-in's key may carry, in the order
+// they are looked for: Edge and Opera also name Chrome, and Chrome names
+// Safari. Only a word of this list leaves the header.
+var browsers = []struct{ token, name string }{
+	{"Edg", "Edge"}, {"OPR", "Opera"}, {"Firefox", "Firefox"}, {"Chrome", "Chrome"}, {"Safari", "Safari"},
+}
+
+// Every name a sign-in's key may get is a valid one.
+func init() {
+	for _, b := range browsers {
+		if !queue.ValidKeyName(cockpitKeyName + ", " + b.name + ", Sep 30") {
+			panic("api: a sign-in key's name is not a valid one")
+		}
+	}
+}
+
+// signInKeyName names a sign-in's key by its browser and the day: "cockpit,
+// Chrome, Dec 9", or "cockpit, Dec 9" when no browser of the list is named.
+// The browser is read from the User-Agent's product tokens (name/version,
+// outside parentheses) only, and only as a fixed word of browsers: nothing
+// of the header itself reaches the name.
+func signInKeyName(ua string, now time.Time) string {
+	day := now.Local().Format("Jan 2")
+	products := map[string]bool{}
+	depth := 0
+	for _, f := range strings.Fields(ua) {
+		open, closed := strings.Count(f, "("), strings.Count(f, ")")
+		if depth == 0 && open == 0 {
+			if name, _, ok := strings.Cut(f, "/"); ok {
+				products[name] = true
+			}
+		}
+		depth += open - closed
+		if depth < 0 {
+			depth = 0
+		}
+	}
+	for _, b := range browsers {
+		if products[b.token] {
+			return cockpitKeyName + ", " + b.name + ", " + day
+		}
+	}
+	return cockpitKeyName + ", " + day
 }
 
 // sameOrigin reports whether r comes from a page on this service's own

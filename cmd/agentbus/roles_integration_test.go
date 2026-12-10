@@ -139,11 +139,11 @@ func waitService(t *testing.T, p *proc, addr, home string) *client {
 			t.Fatalf("the service ended at start:\n%s", b)
 		default:
 		}
-		b, err := os.ReadFile(filepath.Join(home, "token"))
+		tok, err := mainTokenOf(home)
 		if err != nil {
 			return false
 		}
-		c.token = strings.TrimSpace(string(b))
+		c.token = tok
 		code, _ := c.call("GET", "/api/v0/version", nil, nil)
 		return code == 200
 	})

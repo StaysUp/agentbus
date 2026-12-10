@@ -49,7 +49,7 @@ import (
 
 // Refusals a turn token gets. Fixed wording: they never quote the request.
 const (
-	turnWriteRefused = "a turn token cannot call this route; it takes the main token. " +
+	turnWriteRefused = "a turn token cannot call this route; it takes an API key. " +
 		"A turn token reads the sessions and turns of the workspaces in its authority, lists agents, " +
 		"and asks for work with POST /api/v0/turns"
 	turnSessionRefused = "a turn token reads only the sessions of the workspaces in its authority: " +

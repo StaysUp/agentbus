@@ -138,7 +138,7 @@ func (at *attempt) takeNotes(claim func([]int64) ([]int64, error)) []event.Added
 		text := noteText(n)
 		a := event.Added{Kind: event.AddedNote, Bytes: len(text), Text: text, Note: n.ID, Message: n.Message}
 		if f := n.From; f != nil {
-			a.From = &event.By{Kind: f.Kind, Session: f.Session, Turn: f.Turn, Agent: f.Agent}
+			a.From = &event.By{Kind: f.Kind, Session: f.Session, Turn: f.Turn, Agent: f.Agent, KeyID: f.KeyID, KeyName: f.KeyName}
 		}
 		out = append(out, a)
 	}

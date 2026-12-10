@@ -35,7 +35,7 @@ func loginControl(t *testing.T) (*httptest.Server, *jobs.Server, *queue.Queue) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	js, err := jobs.New(jobs.Config{Queue: q, Token: "abm_main", EnrollToken: "abe_enroll"})
+	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf("abm_main"), EnrollToken: "abe_enroll"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ package api
 // (DELETE /api/v0/subscriptions/{id}). Each machine's login of each tool is
 // in its runner's report (GET /api/v0/runners). Plan
 // usage is read from the replies of turns on the tools' own logins, keyed by
-// account, else by runner. The main token only: a turn token never sees or
+// account, else by runner. An API key only: a turn token never sees or
 // changes these. No reply ever holds a token or a key. The one exception is
 // plan usage (GET /api/v0/plan-usage), which a turn token reads so an agent
 // can plan around a limit: numbers, times and the vendor's word, nothing else.

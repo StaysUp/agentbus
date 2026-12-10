@@ -172,7 +172,7 @@ func newEnvOrigin(t *testing.T, dbPath, allow string) *env {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
 		Origin: allow, Ping: 50 * time.Millisecond, BodyTimeout: 300 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -324,7 +324,7 @@ func TestAnyHost(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, AnyHost: true, BaseURL: "http://127.0.0.1:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, AnyHost: true, BaseURL: "http://127.0.0.1:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -356,10 +356,10 @@ func TestMoreHosts(t *testing.T) {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	if _, err := New(Config{Store: st, Token: token, Port: port, Hosts: []string{"vm.lan:1"}}); err == nil {
+	if _, err := New(Config{Store: st, Keys: keysOf(token), Port: port, Hosts: []string{"vm.lan:1"}}); err == nil {
 		t.Fatal("a host with a port was taken")
 	}
-	a, err := New(Config{Store: st, Token: token, Port: port, Hosts: []string{"host.lima.internal"}, BaseURL: "http://127.0.0.1:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, Hosts: []string{"host.lima.internal"}, BaseURL: "http://127.0.0.1:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,7 +732,7 @@ func TestHostIPv6Loopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://[::1]:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://[::1]:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}

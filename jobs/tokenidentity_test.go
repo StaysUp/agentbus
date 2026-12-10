@@ -7,7 +7,6 @@ import (
 
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
-	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -22,7 +21,7 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +47,7 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		g, live := s.TurnGrant(s.mint(rn.ID, a.ID, a.Number))
-		if !live || g.Agent != c.agent || g.Owner != owner || g.Actions != run.TurnActions || g.Reach != nil {
+		if !live || g.Agent != c.agent || g.Owner != owner || g.Actions != wantActions(g.Mode) || g.Reach != nil {
 			t.Fatalf("%s: live %v, agent %q, want %q, owner %q, actions %v", c.name, live, g.Agent, c.agent, g.Owner, g.Actions)
 		}
 		// The job is in the folder as it is: a Direct turn.
