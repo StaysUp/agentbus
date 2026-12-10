@@ -607,7 +607,25 @@ func fakeAgent() {
 	if p := os.Getenv("ABTEST_FAKE_OUT"); p != "" {
 		cwd, _ := os.Getwd()
 		base, tok := fakeAPI()
-		b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Seen: seen, ToolsBase: base, ToolsToken: tok})
+		var stdin string
+		if os.Getenv("ABTEST_FAKE_READ_STDIN") == "1" {
+			in, _ := io.ReadAll(os.Stdin)
+			stdin = string(in)
+		}
+		var flagFiles map[string][]byte
+		if flag := os.Getenv("ABTEST_FAKE_READ_FLAG"); flag != "" {
+			for i := 1; i+1 < len(os.Args); i++ {
+				if os.Args[i] == flag {
+					if data, err := os.ReadFile(os.Args[i+1]); err == nil {
+						if flagFiles == nil {
+							flagFiles = map[string][]byte{}
+						}
+						flagFiles[os.Args[i+1]] = data
+					}
+				}
+			}
+		}
+		b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: stdin, FlagFiles: flagFiles, Seen: seen, ToolsBase: base, ToolsToken: tok})
 		os.WriteFile(p+".tmp", b, 0o600)
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
@@ -857,10 +875,11 @@ type fakeReport struct {
 	Args []string `json:"args"`
 	Env  []string `json:"env"`
 	Cwd  string   `json:"cwd"`
-	// Stdin is what the agent read on its stdin (fakeLaunch): the prompt,
-	// for a harness that reads it there (harness.StdinPrompter).
-	Stdin string   `json:"stdin,omitempty"`
-	Seen  []string `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
+	// Stdin is what the agent read on its stdin (fakeLaunch or ABTEST_FAKE_READ_STDIN).
+	Stdin string `json:"stdin,omitempty"`
+	// FlagFiles maps paths passed after ABTEST_FAKE_READ_FLAG (e.g. -i) to their bytes.
+	FlagFiles map[string][]byte `json:"flag_files,omitempty"`
+	Seen      []string          `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
 	// ToolsBase and ToolsToken are the service's address and the turn's
 	// token as its harness was handed them for its tool server (fakeAPI).
 	ToolsBase  string `json:"tools_base,omitempty"`
