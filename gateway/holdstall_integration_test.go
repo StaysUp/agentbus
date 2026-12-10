@@ -16,6 +16,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // askGuard asks for git push on every turn, and lets anything else run.
@@ -30,21 +31,33 @@ func (askGuard) Unlisted(string, string) Decision  { return Allow }
 
 // stalledAgent is the agent's end of its connection once it stops reading
 // mid-hold: the reply up to the hold passes, and from the first ping on a
-// write waits as one into a full socket does, until the write deadline set
-// on it passes, or for good when none is set.
+// write waits as one into a full socket does: until the write deadline set
+// on it passes on the gateway's clock, or for good when none is set. It
+// records each deadline set.
 type stalledAgent struct {
 	http.ResponseWriter
-	mu       sync.Mutex
-	deadline time.Time
-	stalled  bool
-	gone     chan struct{} // closed by the test's cleanup
+	now       func() time.Time // the gateway's clock
+	mu        sync.Mutex
+	deadlines []time.Time
+	stalled   bool
+	failedAt  time.Time     // when a stalled write failed at its deadline
+	gone      chan struct{} // closed by the test's cleanup
 }
 
 func (a *stalledAgent) SetWriteDeadline(t time.Time) error {
 	a.mu.Lock()
-	a.deadline = t
+	a.deadlines = append(a.deadlines, t)
 	a.mu.Unlock()
 	return nil
+}
+
+func (a *stalledAgent) deadline() time.Time {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.deadlines) == 0 {
+		return time.Time{}
+	}
+	return a.deadlines[len(a.deadlines)-1]
 }
 
 func (a *stalledAgent) Write(p []byte) (int, error) {
@@ -55,26 +68,57 @@ func (a *stalledAgent) Write(p []byte) (int, error) {
 	if !stalled {
 		return a.ResponseWriter.Write(p)
 	}
-	for {
-		a.mu.Lock()
-		d := a.deadline
-		a.mu.Unlock()
-		if !d.IsZero() && !time.Now().Before(d) {
-			return 0, os.ErrDeadlineExceeded
-		}
-		select {
-		case <-a.gone:
-			return 0, io.ErrClosedPipe
-		case <-time.After(5 * time.Millisecond):
-		}
+	d := a.deadline()
+	if d.IsZero() {
+		<-a.gone // no deadline: the write waits as long as the agent stalls
+		return 0, io.ErrClosedPipe
 	}
+	// The kernel fails the write once its deadline passes. Each read of the
+	// gateway's clock moves it on, so it passes after a few reads.
+	now := a.now()
+	for now.Before(d) {
+		now = a.now()
+	}
+	a.mu.Lock()
+	a.failedAt = now
+	a.mu.Unlock()
+	return 0, os.ErrDeadlineExceeded
 }
 
 func (a *stalledAgent) Flush() { a.ResponseWriter.(http.Flusher).Flush() }
 
+// readingAgent reads everything, and calls seen on the first ping it reads.
+// It records each write deadline set on it.
+type readingAgent struct {
+	http.ResponseWriter
+	seen      func()
+	once      sync.Once
+	mu        sync.Mutex
+	deadlines []time.Time
+}
+
+func (a *readingAgent) SetWriteDeadline(t time.Time) error {
+	a.mu.Lock()
+	a.deadlines = append(a.deadlines, t)
+	a.mu.Unlock()
+	return nil
+}
+
+func (a *readingAgent) Write(p []byte) (int, error) {
+	n, err := a.ResponseWriter.Write(p)
+	if bytes.Contains(p, []byte(`"type": "ping"`)) {
+		a.once.Do(a.seen)
+	}
+	return n, err
+}
+
+func (a *readingAgent) Flush() { a.ResponseWriter.(http.Flusher).Flush() }
+
 // holdServer is a gateway that asks for git push, in front of a vendor that
-// streams a reply calling it, served to the agent through wrap.
-func holdServer(t *testing.T, d Decider, timeout time.Duration, wrap func(http.ResponseWriter) http.ResponseWriter) (*httptest.Server, *event.Memory) {
+// streams a reply calling it, served to the agent through wrap. Its clock
+// moves 5 ms each time it is read (tickingClock), so the hold polls, pings
+// and times out in one order however slow the machine is.
+func holdServer(t *testing.T, d Decider, timeout time.Duration, wrap func(*Gateway, http.ResponseWriter) http.ResponseWriter) (*httptest.Server, *event.Memory) {
 	t.Helper()
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
@@ -85,10 +129,11 @@ func holdServer(t *testing.T, d Decider, timeout time.Duration, wrap func(http.R
 	u, _ := url.Parse(vendor.URL)
 	mem := &event.Memory{}
 	g := New(u, anthropic.Adapter{}, mem)
+	g.now = tickingClock(5 * time.Millisecond)
 	g.SetGuard(askGuard{})
 	g.SetDecider(d)
-	g.SetHoldTiming(timeout, 20*time.Millisecond, 10*time.Millisecond)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { g.ServeHTTP(wrap(w), r) }))
+	g.SetHoldTiming(timeout, 30*time.Millisecond, 10*time.Millisecond)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { g.ServeHTTP(wrap(g, w), r) }))
 	t.Cleanup(func() { srv.Close(); g.Close() })
 	return srv, mem
 }
@@ -100,13 +145,14 @@ func holdServer(t *testing.T, d Decider, timeout time.Duration, wrap func(http.R
 // the hold's next step, so the approval stayed pending for as long as the
 // agent kept the connection open (#129).
 func TestHoldEndsOnTimeWhenTheAgentStopsReading(t *testing.T) {
-	const timeout = 400 * time.Millisecond
 	gone := make(chan struct{})
-	srv, mem := holdServer(t, &fakeDecider{}, timeout, func(w http.ResponseWriter) http.ResponseWriter {
-		return &stalledAgent{ResponseWriter: w, gone: gone}
+	var agent *stalledAgent
+	srv, mem := holdServer(t, &fakeDecider{}, 120*time.Millisecond, func(g *Gateway, w http.ResponseWriter) http.ResponseWriter {
+		agent = &stalledAgent{ResponseWriter: w, now: g.now, gone: gone}
+		return agent
 	})
-	// After holdServer's, so it runs first: the stalled write lets go, and
-	// the server can close.
+	// After holdServer's, so it runs first: a stalled write lets go, and the
+	// server can close.
 	t.Cleanup(func() { close(gone) })
 	go func() {
 		resp, err := http.Post(srv.URL+"/s/s1/t/t_1/v1/messages", "application/json", strings.NewReader(runBody))
@@ -115,42 +161,38 @@ func TestHoldEndsOnTimeWhenTheAgentStopsReading(t *testing.T) {
 			resp.Body.Close()
 		}
 	}()
-	var held time.Time
-	for limit := time.Now().Add(5 * time.Second); time.Now().Before(limit); time.Sleep(5 * time.Millisecond) {
-		req, dec, text := decisions(mem)
-		if req == 1 && held.IsZero() {
-			held = time.Now()
-		}
-		if dec == 1 {
-			if text != "no one answered in time" {
-				t.Fatalf("the hold ended with %q", text)
-			}
-			if took := time.Since(held); took > timeout+500*time.Millisecond {
-				t.Fatalf("the hold ended %v after it began, past its %v", took, timeout)
-			}
-			refused := 0
-			for _, e := range mem.Events() {
-				if e.Kind == event.ToolRefused && e.ToolID == "toolu_1" {
-					refused++
-				}
-			}
-			if refused != 1 {
-				t.Fatalf("%d tool.refused for the held call, want 1", refused)
-			}
-			return
+	testwait.Until(t, "the stalled hold to be decided", func() bool { _, dec, _ := decisions(mem); return dec == 1 })
+	if _, _, text := decisions(mem); text != "no one answered in time" {
+		t.Fatalf("the hold ended with %q", text)
+	}
+	agent.mu.Lock()
+	failedAt, set := agent.failedAt, append([]time.Time(nil), agent.deadlines...)
+	agent.mu.Unlock()
+	if len(set) == 0 || set[0].IsZero() || failedAt.IsZero() {
+		t.Fatalf("the hold set no write deadline the stalled ping failed at (deadlines %v)", set)
+	}
+	refused := 0
+	for _, e := range mem.Events() {
+		if e.Kind == event.ToolRefused && e.ToolID == "toolu_1" {
+			refused++
 		}
 	}
-	req, _, _ := decisions(mem)
-	t.Fatalf("the hold was still pending 5 s after the call (%d approval.requested)", req)
+	if refused != 1 {
+		t.Fatalf("%d tool.refused for the held call, want 1", refused)
+	}
 }
 
-// An agent that keeps reading gets the hold's pings and then the reply: the
-// hold's write deadline is cleared once it ends, so a person's allow passes
-// the call unchanged.
+// An agent that keeps reading gets the hold's pings and then the reply: a
+// person's allow, given once the agent has read a ping, passes the call
+// unchanged, and the hold's write deadline is cleared before the reply is
+// written, so it is written as any other.
 func TestHoldAllowReachesAReadingAgent(t *testing.T) {
 	d := &fakeDecider{}
-	srv, mem := holdServer(t, d, 2*time.Second, func(w http.ResponseWriter) http.ResponseWriter { return w })
-	time.AfterFunc(300*time.Millisecond, func() { d.set(true) })
+	var agent *readingAgent
+	srv, mem := holdServer(t, d, 10*time.Second, func(_ *Gateway, w http.ResponseWriter) http.ResponseWriter {
+		agent = &readingAgent{ResponseWriter: w, seen: func() { d.set(true) }}
+		return agent
+	})
 	resp, err := http.Post(srv.URL+"/s/s1/t/t_1/v1/messages", "application/json", strings.NewReader(runBody))
 	if err != nil {
 		t.Fatal(err)
@@ -166,5 +208,11 @@ func TestHoldAllowReachesAReadingAgent(t *testing.T) {
 	}
 	if _, dec, _ := decisions(mem); dec != 0 {
 		t.Fatalf("the gateway recorded %d decisions for a person's allow", dec)
+	}
+	agent.mu.Lock()
+	set := append([]time.Time(nil), agent.deadlines...)
+	agent.mu.Unlock()
+	if len(set) < 2 || set[0].IsZero() || !set[len(set)-1].IsZero() {
+		t.Fatalf("want the hold's write deadline set, then cleared before the reply; got %v", set)
 	}
 }
