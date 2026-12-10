@@ -348,50 +348,52 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 }
 
 // checkTurnAttachments verifies that harnessName supports images and that each
-// attachment and the turn total fit within the harness's declared limits.
+// attachment and the turn total fit within the harness's declared limits. A
+// retry with a known idempotency key bypasses current agent capability and size
+// checks so the queue can return the original job (or 409 on conflict), even if
+// the saved agent was removed or edited to a stricter harness.
 func (a *API) checkTurnAttachments(w http.ResponseWriter, harnessName string, atts []queue.Attachment, idempotencyKey string) bool {
+	why := ""
 	h, ok := harness.Get(harnessName)
 	if !ok || !h.Info().Images {
-		// A keyed retry after its saved agent was removed gets a stand-in
-		// whose harness is the agent's id (agents.Lookup); let a known key
-		// reach the queue so it returns the original job (or 409 on conflict).
-		known := false
-		if idempotencyKey != "" {
-			var err error
-			known, err = a.cfg.Queue.HasKey(queue.DefaultTeam, idempotencyKey)
-			if err != nil {
-				a.internal(w)
-				return false
+		why = "this agent does not accept image attachments"
+	} else {
+		info := h.Info()
+		maxOne := info.MaxImageBytes
+		if maxOne <= 0 {
+			maxOne = MaxAttachmentBytes
+		}
+		maxTotal := info.MaxTurnImageBytes
+		if maxTotal <= 0 {
+			maxTotal = MaxTurnAttachmentBytes
+		}
+		var total int64
+		for _, att := range atts {
+			if att.Size > maxOne {
+				why = "an attached image exceeds this agent's per-image size limit"
+				break
 			}
+			total += att.Size
 		}
-		if !known {
-			writeError(w, http.StatusBadRequest, "this agent does not accept image attachments")
-			return false
+		if why == "" && total > maxTotal {
+			why = "attached images exceed this agent's per-turn size limit"
 		}
+	}
+	if why == "" {
 		return true
 	}
-	info := h.Info()
-	maxOne := info.MaxImageBytes
-	if maxOne <= 0 {
-		maxOne = MaxAttachmentBytes
-	}
-	maxTotal := info.MaxTurnImageBytes
-	if maxTotal <= 0 {
-		maxTotal = MaxTurnAttachmentBytes
-	}
-	var total int64
-	for _, att := range atts {
-		if att.Size > maxOne {
-			writeError(w, http.StatusBadRequest, "an attached image exceeds this agent's per-image size limit")
+	if idempotencyKey != "" {
+		known, err := a.cfg.Queue.HasKey(queue.DefaultTeam, idempotencyKey)
+		if err != nil {
+			a.internal(w)
 			return false
 		}
-		total += att.Size
+		if known {
+			return true
+		}
 	}
-	if total > maxTotal {
-		writeError(w, http.StatusBadRequest, "attached images exceed this agent's per-turn size limit")
-		return false
-	}
-	return true
+	writeError(w, http.StatusBadRequest, why)
+	return false
 }
 
 // answerCreated answers the call that made the turn's job: queued, as it was

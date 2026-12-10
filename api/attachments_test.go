@@ -221,6 +221,10 @@ func TestAttachmentsRejectBadTypesAndOversize(t *testing.T) {
 		"RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00",
 		"RIFF\x16\x00\x00\x00WEBPVP8 \x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x01\x00",
 		"RIFF\x11\x00\x00\x00WEBPVP8L\x05\x00\x00\x00\x00\x00\x00\x00\x00",
+		// 1x1 VP8X canvas wrapping an inconsistent 8001x1 VP8L bitstream.
+		"RIFF\x2c\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00VP8L\x0e\x00\x00\x00\x2f\x40\x1f\x00\x00\x07\x10\x11\x11\x88\x88\xfe\x07\x00",
+		// 1x1 animated VP8X canvas wrapping a 2x1 ANMF frame out of canvas bounds.
+		"RIFF\x3c\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00\x00ANMF\x1e\x00\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\x00\x01\x00\x00\x00VP8L\x06\x00\x00\x00\x2f\x01\x00\x00\x00\x00",
 	} {
 		req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments", strings.NewReader(payload))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -265,14 +269,14 @@ func TestAttachmentsRejectBadTypesAndOversize(t *testing.T) {
 		}
 	}
 
-	// Image exceeding 8000x8000 pixels -> 400 (VP8X canvas width 8001).
+	// Image exceeding 8000x8000 pixels -> 400 (consistent 8001x1 VP8X+VP8L).
 	tooWideWebP := []byte{
 		'R', 'I', 'F', 'F', 0x2c, 0x00, 0x00, 0x00,
 		'W', 'E', 'B', 'P',
 		'V', 'P', '8', 'X', 0x0a, 0x00, 0x00, 0x00,
 		0x00, 0x00, 0x00, 0x00, 0x40, 0x1f, 0x00, 0x00, 0x00, 0x00, // width-1 = 0x1f40 = 8000 -> width = 8001
 		'V', 'P', '8', 'L', 0x0e, 0x00, 0x00, 0x00,
-		0x2f, 0x00, 0x00, 0x00, 0x00, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
+		0x2f, 0x40, 0x1f, 0x00, 0x00, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07, 0x00,
 	}
 	req, _ = http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=wide.webp", bytes.NewReader(tooWideWebP))
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -571,6 +575,49 @@ func TestKeyedImageTurnRetryAfterSavedAgentRemoved(t *testing.T) {
 	conflictBody := `{"session":"s_mine","agent":"` + string(custom.ID) + `","prompt":"other","attachments":["` + att.ID + `"],"idempotency_key":"img-retry-1"}`
 	if cCode, cOut := callAs(t, e, token, http.MethodPost, "/api/v0/turns", conflictBody); cCode != http.StatusConflict {
 		t.Fatalf("conflicting retry = %d %s, want 409", cCode, cOut)
+	}
+
+	// Changing a saved agent from Codex to Claude (tighter per-image limit) must
+	// still preserve identical keyed retries of an accepted 4 MiB turn and return
+	// 409 on conflicting retries.
+	coder := saveAgent(t, e, http.MethodPost, "/api/v0/agents", `{"name":"Coder","harness":"codex","access":"subscription"}`)
+	bigReq, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=big.png", bytes.NewReader(makeSizedPNG(t, 4<<20)))
+	bigReq.Header.Set("Authorization", "Bearer "+token)
+	bigResp, bigRaw := do(t, bigReq)
+	if bigResp.StatusCode != http.StatusCreated {
+		t.Fatalf("upload 4 MiB = %d %s", bigResp.StatusCode, bigRaw)
+	}
+	var bigAtt event.Attachment
+	if err := json.Unmarshal([]byte(bigRaw), &bigAtt); err != nil {
+		t.Fatal(err)
+	}
+	codexTurn := `{"session":"s_other","agent":"` + string(coder.ID) + `","prompt":"check","attachments":["` + bigAtt.ID + `"],"idempotency_key":"img-limit-retry-1"}`
+	code3, out3 := callAs(t, e, token, http.MethodPost, "/api/v0/turns", codexTurn)
+	if code3 != http.StatusAccepted {
+		t.Fatalf("initial codex 4 MiB turn = %d %s, want 202", code3, out3)
+	}
+	var st3 Started
+	if err := json.Unmarshal([]byte(out3), &st3); err != nil {
+		t.Fatal(err)
+	}
+	patchCode, patchOut := callAs(t, e, token, http.MethodPut, "/api/v0/agents/"+string(coder.ID), `{"name":"Coder","harness":"claude","access":"subscription"}`)
+	if patchCode/100 != 2 {
+		t.Fatalf("PUT saved agent to claude = %d %s", patchCode, patchOut)
+	}
+	retryCode, retryOut := callAs(t, e, token, http.MethodPost, "/api/v0/turns", codexTurn)
+	if retryCode != http.StatusAccepted {
+		t.Fatalf("keyed retry after switching agent to claude = %d %s, want 202", retryCode, retryOut)
+	}
+	var stRetry Started
+	if err := json.Unmarshal([]byte(retryOut), &stRetry); err != nil {
+		t.Fatal(err)
+	}
+	if !stRetry.Existing || stRetry.Turn != st3.Turn {
+		t.Fatalf("retry after harness switch = %+v, want existing=true turn=%s", stRetry, st3.Turn)
+	}
+	conflict3 := `{"session":"s_other","agent":"` + string(coder.ID) + `","prompt":"changed","attachments":["` + bigAtt.ID + `"],"idempotency_key":"img-limit-retry-1"}`
+	if c3, c3Out := callAs(t, e, token, http.MethodPost, "/api/v0/turns", conflict3); c3 != http.StatusConflict {
+		t.Fatalf("conflicting retry after harness switch = %d %s, want 409", c3, c3Out)
 	}
 }
 

@@ -294,19 +294,22 @@ func validWebP(data []byte) (width, height int, ok bool) {
 			p := data[dataStart : dataStart+int(sz)]
 			switch cc {
 			case "VP8 ":
-				if _, _, valid := parseVP8Dimensions(p); !valid {
+				iw, ih, valid := parseVP8Dimensions(p)
+				if animated || !valid || iw != w || ih != h {
 					return 0, 0, false
 				}
 				hasImage = true
 			case "VP8L":
-				if _, _, valid := parseVP8LDimensions(p); !valid {
+				iw, ih, valid := parseVP8LDimensions(p)
+				if animated || !valid || iw != w || ih != h {
 					return 0, 0, false
 				}
 				hasImage = true
 			case "ANMF":
-				if animated && validANMFChunk(p) {
-					hasImage = true
+				if !animated || !validANMFChunk(p, w, h) {
+					return 0, 0, false
 				}
+				hasImage = true
 			}
 			step := int(sz)
 			if step%2 == 1 {
@@ -352,9 +355,18 @@ func parseVP8LDimensions(p []byte) (int, int, bool) {
 	return w, h, true
 }
 
-func validANMFChunk(p []byte) bool {
-	// RFC 9649 §2.7.2: 16-byte frame header followed by frame sub-chunks.
+func validANMFChunk(p []byte, canvasW, canvasH int) bool {
+	// RFC 9649 §2.7.2: 16-byte frame header (x/2, y/2, width-1, height-1,
+	// duration, flags) followed by frame sub-chunks whose bitstream dimensions
+	// match the frame rectangle inside the VP8X canvas.
 	if len(p) < 16+8 {
+		return false
+	}
+	frameX := 2 * (int(p[0]) | int(p[1])<<8 | int(p[2])<<16)
+	frameY := 2 * (int(p[3]) | int(p[4])<<8 | int(p[5])<<16)
+	frameW := (int(p[6]) | int(p[7])<<8 | int(p[8])<<16) + 1
+	frameH := (int(p[9]) | int(p[10])<<8 | int(p[11])<<16) + 1
+	if frameX+frameW > canvasW || frameY+frameH > canvasH {
 		return false
 	}
 	for off := 16; off < len(p); {
@@ -370,11 +382,11 @@ func validANMFChunk(p []byte) bool {
 		sub := p[dataStart : dataStart+int(sz)]
 		switch cc {
 		case "VP8 ":
-			_, _, ok := parseVP8Dimensions(sub)
-			return ok
+			bw, bh, ok := parseVP8Dimensions(sub)
+			return ok && bw == frameW && bh == frameH
 		case "VP8L":
-			_, _, ok := parseVP8LDimensions(sub)
-			return ok
+			bw, bh, ok := parseVP8LDimensions(sub)
+			return ok && bw == frameW && bh == frameH
 		}
 		step := int(sz)
 		if step%2 == 1 {
