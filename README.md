@@ -208,6 +208,23 @@ To contribute, read [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md) first, then
 [CONTRIBUTING.md](CONTRIBUTING.md) and the [ROADMAP.md](ROADMAP.md). See [SECURITY.md](SECURITY.md)
 for reporting a vulnerability.
 
+## Test
+
+Run unit tests or the full gate locally or in Docker:
+
+```sh
+# Local test execution
+make test
+make gate
+
+# Run tests in Docker dev container
+docker run --rm -v $(pwd):/app -w /app agentbus:dev make test
+docker run --rm -v $(pwd):/app -w /app agentbus:dev make gate
+
+# Run tests via Docker Compose (from agentbus-cockpit directory)
+docker compose run --rm agentbus make test
+```
+
 ## License
 
 Free to use, change and run, including inside your business. You can't sell it as a competing product or service. Each release becomes Apache 2.0 two years after it is published.

@@ -31,7 +31,7 @@ ENV GOTOOLCHAIN=auto
 
 WORKDIR /app
 
-RUN apk add --no-cache git ca-certificates bash curl tzdata
+RUN apk add --no-cache git ca-certificates bash curl tzdata make
 
 COPY go.mod go.sum ./
 RUN go mod download
