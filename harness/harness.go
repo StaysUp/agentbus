@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -685,6 +686,27 @@ func envValue(env []string, key string) string {
 		}
 	}
 	return v
+}
+
+// stateEnvVars are the variables a harness reads to move its state folder
+// out of the home (StateDir.Env). A test that starts a turn with the
+// developer's own environment and expects the state of a bare home must
+// unset them first, or the wall grants the folder the variable names
+// (issue #408: CLAUDE_CONFIG_DIR, CODEX_HOME).
+var stateEnvVars = []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_DATA_HOME", "XDG_STATE_HOME"}
+
+// StateEnv returns env with each of stateEnvVars unset and every other
+// entry kept, so a caller can pin the environment a turn runs in to the
+// state of a bare home.
+func StateEnv(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if k, _, ok := strings.Cut(kv, "="); ok && slices.Contains(stateEnvVars, k) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // registry is every harness turns can start, in the order they are listed.
