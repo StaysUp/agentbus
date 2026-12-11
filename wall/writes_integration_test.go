@@ -184,7 +184,7 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	list, _ := Refusals(wallDir)
+	list := Refusals(wallDir)
 	paths := make([]string, len(list))
 	for i, r := range list {
 		paths[i] = r.Path

@@ -1067,7 +1067,7 @@ func start(c config) (*service, error) {
 			return []string{workdir}, c.home
 		}
 		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
 			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
@@ -1862,13 +1862,13 @@ func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]
 }
 
 // wallRefused reads the writes a turn's wall refused (wall.Refusals).
-func wallRefused(dir string) ([]engine.WallRefusal, int) {
-	list, more := wall.Refusals(dir)
+func wallRefused(dir string) []engine.WallRefusal {
+	list := wall.Refusals(dir)
 	out := make([]engine.WallRefusal, len(list))
 	for i, r := range list {
-		out[i] = engine.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process}
+		out[i] = engine.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process, Count: r.Count}
 	}
-	return out, more
+	return out
 }
 
 // wallError is why a wall was not built, in fixed words: a copy that

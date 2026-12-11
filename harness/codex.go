@@ -86,6 +86,12 @@ func (codex) Info() Info {
 		// t_3528ceba0e936fdf, 2026-12-07).
 		State: []StateDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"logs_*.sqlite*",
 			"thread-writer-locks", ".tmp*", "installation_id"}}},
+		// The writes above that the wall refuses on purpose, as the record
+		// labels them (Expected), with models_cache.json, which the record
+		// showed it rewrites (2026-12-08 to 12-11).
+		Expected: []ExpectedDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"sessions", "state_*", "memories_*", "goals_*",
+			"queue_*", "shell_snapshots", "tmp", "config.toml", "models_cache.json", "AGENTS.md", "rules", "auth.json"},
+			Why: "Codex's own files, refused on purpose: config, or files a codex outside the wall trusts. It works without them."}},
 		// codex keeps the models its ChatGPT sign-in may use in
 		// $CODEX_HOME/models_cache.json, as {"models":[{"slug", "visibility",
 		// ...}]}, and hides those whose visibility is "hide" (the cache codex-cli
