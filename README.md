@@ -221,8 +221,8 @@ make gate
 docker run --rm -v $(pwd):/app -w /app agentbus:dev make test
 docker run --rm -v $(pwd):/app -w /app agentbus:dev make gate
 
-# Run tests via Docker Compose (from agentbus-cockpit directory)
-docker compose run --rm agentbus make test
+# Run tests via Docker Compose dev file (from agentbus-cockpit directory)
+docker compose -f docker-compose.dev.yml run --rm agentbus make test
 ```
 
 ## License

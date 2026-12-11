@@ -72,5 +72,4 @@ VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD wget --no-verbose --tries=1 --spider http://127.0.0.1:8787/api/v0/openapi.json || exit 1
 
-ENTRYPOINT ["agentbus"]
-CMD ["up", "-listen", "0.0.0.0:8787"]
+CMD ["agentbus", "up", "-listen", "0.0.0.0:8787"]
