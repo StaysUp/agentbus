@@ -531,7 +531,7 @@ func TestKeyedImageTurnRetryAfterSavedAgentRemoved(t *testing.T) {
 	e.api.cfg.Queue = q
 	withAgents(t, e)
 
-	custom := saveAgent(t, e, http.MethodPost, "/api/v0/agents", `{"name":"Vision","harness":"claude","access":"subscription"}`)
+	custom := saveAgent(t, e, http.MethodPost, "/api/v0/agents", `{"name":"Vision","harness":"claude","access":"subscription","mode":"direct"}`)
 
 	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=shot.png", bytes.NewReader(testPNG(t)))
 	req.Header.Set("Authorization", "Bearer "+token)
@@ -580,7 +580,7 @@ func TestKeyedImageTurnRetryAfterSavedAgentRemoved(t *testing.T) {
 	// Changing a saved agent from Codex to Claude (tighter per-image limit) must
 	// still preserve identical keyed retries of an accepted 4 MiB turn and return
 	// 409 on conflicting retries.
-	coder := saveAgent(t, e, http.MethodPost, "/api/v0/agents", `{"name":"Coder","harness":"codex","access":"subscription"}`)
+	coder := saveAgent(t, e, http.MethodPost, "/api/v0/agents", `{"name":"Coder","harness":"codex","access":"subscription","mode":"direct"}`)
 	bigReq, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=big.png", bytes.NewReader(makeSizedPNG(t, 4<<20)))
 	bigReq.Header.Set("Authorization", "Bearer "+token)
 	bigResp, bigRaw := do(t, bigReq)

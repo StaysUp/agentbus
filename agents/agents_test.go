@@ -65,7 +65,7 @@ func TestOpenListsDefaults(t *testing.T) {
 func TestCreateUpdateRemove(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
-	a, err := s.Create(Fields{Name: "  DeepSeek ", Harness: Claude, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash"})
+	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "  DeepSeek ", Harness: Claude, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestCreateUpdateRemove(t *testing.T) {
 		t.Fatalf("created %+v", a)
 	}
 	var bad *Invalid
-	if _, err := s.Create(Fields{Name: "deepseek", Harness: Codex, Access: Subscription}); !errors.As(err, &bad) {
+	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "deepseek", Harness: Codex, Access: Subscription}); !errors.As(err, &bad) {
 		t.Fatalf("a taken name, ignoring case: %v", err)
 	}
 	u, err := s.Update(a.ID, Fields{Name: "DeepSeek", Harness: Codex, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash", KeyEnv: "MY_OR_KEY"})
@@ -299,7 +299,7 @@ func TestOwnerAndDescription(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
 	what := "Reviews Go changes"
-	a, err := s.Create(Fields{Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &what})
+	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &what})
 	if err != nil || a.Owner != testOwner || a.Description != what {
 		t.Fatalf("created %+v %v", a, err)
 	}
@@ -313,7 +313,7 @@ func TestOwnerAndDescription(t *testing.T) {
 	}
 	long := strings.Repeat("x", MaxDescription+1)
 	var bad *Invalid
-	if _, err := s.Create(Fields{Name: "Long", Harness: Codex, Access: Subscription, Description: &long}); !errors.As(err, &bad) {
+	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Long", Harness: Codex, Access: Subscription, Description: &long}); !errors.As(err, &bad) {
 		t.Fatalf("a description over %d bytes: %v", MaxDescription, err)
 	}
 	// A row stored before owners has none: it reads as the store's owner's.

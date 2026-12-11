@@ -196,17 +196,17 @@ var routes = slices.Concat([]route{
 			"A session runs on its workspace's machine for its whole life, and only that machine's runner takes its work: " +
 			"the machine is picked, and the folder typed or named, when the workspace is made.\n\n" +
 			"The reply comes at once, once the turn is recorded; it never waits for a runner. It answers 202 with state submitted, even when a runner takes the turn at once: " +
-			"the turn runs once no turn runs in its workspace (one copy runs one turn at a time) and its session's earlier turns have ended, and GET /api/v0/turns/{id} follows it. A retry of a turn already running answers working; one of a turn that has ended answers how it ended.\n\n" +
-			"A turn an API key sends is the person's: it is not counted against any limit, and it goes ahead of delegated turns of its workspace that have not started, since those hold no copy yet. No job passes a discard, update or close of the workspace. A turn a turn token sends is delegated work: " +
+			"the turn runs once no job is ahead of it in its workspace's lane (one copy runs one turn or workspace action at a time; a turn still holds that lane after its process exits, until its job ends on control) and a runner can take it, and GET /api/v0/turns/{id} follows it. A retry of a turn already running answers working; one of a turn that has ended answers how it ended.\n\n" +
+			"A turn an API key sends is the person's: it is not counted against any limit, and it goes ahead of delegated turns of its workspace that are still queued in the scheduler and hold no copy yet, except one a workspace action the lane is waiting on keeps in front, or one whose session has a queued person turn after it. A delegated turn a runner has taken stays ahead. No job passes a discard, update or close of the workspace. A turn a turn token sends is delegated work: " +
 			"one machine runs at most its turns at once of those at once (capacity in GET /api/v0/runners, which says how many are busy and waiting; by default what its runner reports), and the rest wait, oldest first.\n\n" +
-			"A session whose turn runs, or has turns waiting, is never refused: the new turn queues behind them and runs next, in order, " +
-			"and ahead says how many of the session's turns are before it.\n\n" +
+			"A session whose turn runs, or has turns waiting, is never refused: the new turn queues and runs once the workspace lane lets it. " +
+			"ahead says how many jobs are ahead of this turn in that lane. A turn counts until its job ends on control, including after its process exits, and another session's turn counts when it is ahead. A workspace action the lane is waiting on counts too (discard, update, close or put away), running or queued; a put away still in its quiet time holds nothing up, so it is not in ahead. A delegated turn a runner has taken is in ahead even though its turn has not started. One still queued in the scheduler is in a person's turn's ahead only when it was queued before that turn and either a workspace action the lane is waiting on is queued between them, or its session has a queued person turn after it, which keeps its queue position against person turns queued later. Otherwise a person's turn goes ahead of it, so it is not in ahead. Zero ahead does not promise a start: a runner must also be free to take it, and delegated work also waits for a place.\n\n" +
 			"A session made by POST /api/v0/sessions can take its next turn whatever its turns ran (a shell turn alone too), unless it is closed: AgentBus builds each turn's context from its own record, by own replay or with the earlier turns as text before the prompt, never only from a vendor's resume id. The session's resumable says so. Its next turn can still end failed, with the reason: for one, when own replay waits for a model call of an earlier turn whose request or reply is not stored yet. " +
 			"A session first seen from a terminal (no POST /api/v0/sessions made it) continues only by the vendor's resume, once a run gave it a resume id. Until then its turn is still queued, and ends failed with the reason (this session cannot be continued from here), so the record says what was tried. A delivered result (an on) into such a session ends the same way.\n\n" +
 			"A session a turn token opened reports to the opening turn's session, whoever starts the turn: by default once, when the session has nothing of its own in flight, with its latest turn's reply (POST /api/v0/sessions, report); a turn here adds no second delivery. To have the reply delivered to another session too, register an on over its session first (POST /api/v0/ons, event turn.completed, filter.session). The delivery field was removed in 0.6.8: a body that sends it is 410.\n\n" +
 			"agent shell is no saved agent and has no model: its turn runs the prompt, and nothing else, as one shell command line (/bin/sh -c), from 1 byte to 16 KiB, in the session's workspace, with the runner's environment and home and no AgentBus variables, so no turn token. In Copy and Sandbox it runs in the workspace's copy, inside its wall; in Direct, in the folder as it is. When it exits, whatever it left running is ended too. The turn's output is the end of what it wrote (16 KiB) and the turn's exit_code how it ended; a non-zero exit ends it failed with reason exit. " +
 			"It gets no earlier turn (its turn.started says continuity none), and the session's agent stays the one its model turns ran on. It is still one of the session's turns: the session's next model turn is shown the line, its exit code and the end of its output (at most 4 KiB, with a note naming GET /api/v0/turns/{id} when that was cut), whatever its continuity: in its replayed history, or as text before its prompt when it is the agent's first turn or would resume a vendor conversation that lacks the line. What it writes in a copy is the workspace's work, reviewed and applied with the rest. Its time limit is 30 minutes unless timeout_minutes says otherwise.\n\n" +
-			"Two callers may send one. An API key, in any session: the person's own line (a \"!\" in a chat), queued behind the session's earlier turns like any turn; no command rule decides it, since the person typed it. " +
+			"Two callers may send one. An API key, in any session: the person's own line (a \"!\" in a chat), queued in its workspace's lane like any turn; no command rule decides it, since the person typed it. " +
 			"An agent's turn token, in a new session only (409 in a session that already has turns): run_command asks for one in a workspace made from the asking turn's copy (POST /api/v0/workspaces with from), and its result, delivered by an on, is the command, how it ended, its exit code and the end of its output. That one is held to its asking turn as a command always was: it never gets more than the turn may do (403, saying why), and the turn's command rules decide its line (a forbid rule refuses it, and one a person would have to answer is refused too). " +
 			"No other token may send one.",
 		body: TurnRequest{},
@@ -219,10 +219,10 @@ var routes = slices.Concat([]route{
 		// may still build a custom tool (or app step) on it. Its delivery field
 		// was removed in 0.6.8 (410): no shortcuts in the API.
 		wrappable: true,
-		replies: []reply{ok(202, Started{}, "The turn: working, or submitted and waiting behind the session's earlier turns, or, for delegated work, for a place."), turnRefused,
+		replies: []reply{ok(202, Started{}, "The turn: working, or submitted and waiting behind jobs in its workspace's lane (ahead says how many), or, for delegated work, for a place."), turnRefused,
 			fail(403, "A turn token's request is refused: error says why, such as a cap on asked work."),
 			fail(404, "This service keeps no queue, or the session sent has no events."),
-			fail(409, "The session sent is closed, it already has turns and an agent's turn token sent agent shell, its machine was removed, or the idempotency key names another turn; or the agent's mode gives it less room than the session's workspace (a copy or sandbox agent in a direct workspace, a sandbox agent in a copy one), when error names the agent, both modes and how to change the agent's mode. A session whose turn is running is not refused: the new turn waits behind it (queued)."),
+			fail(409, "The session sent is closed, it already has turns and an agent's turn token sent agent shell, its machine was removed, or the idempotency key names another turn; or the agent's mode gives it less room than the session's workspace (a copy or sandbox agent in a direct workspace, a sandbox agent in a copy one), when error names the agent, both modes and how to change the agent's mode. A session whose turn is working is not refused: the new turn waits in the workspace lane (submitted)."),
 			fail(http.StatusGone, "The body sent delivery, removed in 0.6.8: register an on over the session (POST /api/v0/ons) instead."),
 			fail(http.StatusTooManyRequests, "Too many turns are waiting; wait for some to end."), turnFailed, stopping},
 		serve: plain((*API).run)},
@@ -680,14 +680,16 @@ var routes = slices.Concat([]route{
 	{method: "POST", path: "/api/v0/agents", op: "createAgent", action: run.ActAdmin,
 		tag:     "Agents",
 		summary: "Save an agent",
-		doc: "Save a new agent: a harness, how it reaches its model, the model and a name. It gets a new id.\n\n" +
+		doc: "Save a new agent: a harness, how it reaches its model, the model, a name and its mode. It gets a new id.\n\n" +
+			"mode is required: direct, copy or sandbox. It is the room the agent gets, so the caller says it; there is no default. " +
+			"A body without mode, or with another word, is refused with 400 and the error mode must be direct, copy or sandbox, and nothing is saved.\n\n" +
 			"access subscription uses the person's subscription for the harness, connected once on control (GET /api/v0/subscriptions). access openrouter needs a model in OpenRouter's naming. Control adds its key to the agent's model calls: " +
 			"the key set in Settings (PUT /api/v0/subscriptions/openrouter/key), or, while none is set, the one in the environment variable key_env names where control runs (OPENROUTER_API_KEY when absent). " +
 			"The key itself is never sent to a runner or an agent, and never shown or logged. " +
 			"access api uses the vendor's own API key, set once in Settings (PUT /api/v0/subscriptions/{name}/key: anthropic for claude, openai for codex, gemini for agy); control's relay adds it to the agent's calls, which carry only a placeholder, and a turn while none is set is refused with where to set it. " +
 			"access xai (a provider) needs a model in xAI's naming, such as grok-4.7; control's relay adds the xAI API key set in Settings (PUT /api/v0/subscriptions/xai/key) to the agent's calls, which carry only a placeholder, and a turn while none is set is refused. " +
 			"opencode runs on access openrouter or xai." + plannedRefused(),
-		body:    AgentRequest{},
+		body:    NewAgent{},
 		replies: []reply{ok(201, SavedAgent{}, "Saved."), badRequest, fail(404, "This service keeps no saved agents."), fail(409, "Too many agents."), storeFailed},
 		serve:   plain((*API).createSaved)},
 	{method: "GET", path: "/api/v0/agents/{id}", op: "getAgent", action: run.ActRead,
@@ -702,7 +704,7 @@ var routes = slices.Concat([]route{
 		idDoc:   "A saved agent's id. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Edit an agent",
-		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one. " +
+		doc: "Replace a saved agent's fields; its id stays. The same rules as saving one, but mode may be left out: then the agent keeps its mode. " +
 			"A session already started keeps the harness and access its turns recorded; its next turns use them, not the edit.",
 		body:    AgentRequest{},
 		replies: []reply{ok(200, SavedAgent{}, "Saved."), badRequest, fail(404, "No such agent."), storeFailed},

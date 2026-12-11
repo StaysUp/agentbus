@@ -4,6 +4,8 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -16,6 +18,19 @@ import (
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/queue"
 )
+
+// turnSuffix makes a test's turn ids its own: the process sweep stops every
+// process of this user that carries an ended turn's id (proctag), so two
+// tests that start real processes under one fixed id, in packages run side
+// by side or in two gates on one machine, would stop each other's.
+func turnSuffix(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return "-u" + hex.EncodeToString(b)
+}
 
 // oldCopyWorld is a repo with a worktree made inside it (.worktrees/x), and
 // a copy of it under workdir as a copy made before 0.6.11 holds it: the
@@ -71,8 +86,9 @@ func oldAttempt(r *Runner, j queue.Job) *attempt {
 // refusal; it ran with the worktree's .git file there. Load cleans the copy
 // first, so the command finds no .git file below the top.
 func TestCommandInAnOldCopyFindsNoGitBelow(t *testing.T) {
+	u := turnSuffix(t)
 	r, s, _ := oldCopyWorld(t)
-	at := oldAttempt(r, queue.Job{ID: "job_1", Kind: queue.KindExec, Turn: "t_1",
+	at := oldAttempt(r, queue.Job{ID: "job_1", Kind: queue.KindExec, Turn: "t_1" + u,
 		Spec:      queue.Spec{Command: "test ! -e .worktrees/x/.git"},
 		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: s.ID}})
 	f, ok := r.execWork(context.Background(), at)
@@ -108,6 +124,7 @@ func TestRemountFollowsALinkIntoAnOldCopy(t *testing.T) {
 // Codex review, P1 (2026-12-04): an old copy whose clean fails runs no job:
 // not a turn in it, not a Direct turn or a command naming its folder.
 func TestOldCopyThatCannotBeCleanedRunsNothing(t *testing.T) {
+	u := turnSuffix(t)
 	r, s, _ := oldCopyWorld(t)
 	// Walked before .worktrees, so the clean fails with the .git file there.
 	skipRoot(t)
@@ -124,7 +141,7 @@ func TestOldCopyThatCannotBeCleanedRunsNothing(t *testing.T) {
 	if res := r.isolate(context.Background(), at, b, isolation.Request{ID: s.ID}); res == nil || res.Refused != copyOldGit {
 		t.Fatalf("a turn in the old copy: %+v, want refused", res)
 	}
-	at = oldAttempt(r, queue.Job{ID: "job_2", Kind: queue.KindExec, Turn: "t_2",
+	at = oldAttempt(r, queue.Job{ID: "job_2", Kind: queue.KindExec, Turn: "t_2" + u,
 		Spec:      queue.Spec{Command: "true"},
 		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: s.ID}})
 	if f, _ := r.execWork(context.Background(), at); f.Status == queue.Finished {
@@ -138,6 +155,7 @@ func TestOldCopyThatCannotBeCleanedRunsNothing(t *testing.T) {
 // A later turn of a session in a Copy workspace (the workspace names the
 // copy) is refused too when its old copy cannot be cleaned.
 func TestLaterTurnInAnOldCopyThatCannotBeCleanedRefused(t *testing.T) {
+	u := turnSuffix(t)
 	r, s, _ := oldCopyWorld(t)
 	skipRoot(t)
 	locked := filepath.Join(s.Dir, "-locked")
@@ -145,7 +163,7 @@ func TestLaterTurnInAnOldCopyThatCannotBeCleanedRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.Chmod(locked, 0o700) })
-	at := oldAttempt(r, queue.Job{ID: "job_1", Kind: queue.KindTurn, Turn: "t_1",
+	at := oldAttempt(r, queue.Job{ID: "job_1", Kind: queue.KindTurn, Turn: "t_1" + u,
 		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: s.ID}})
 	if res := r.prepare(context.Background(), at); res == nil || res.Refused != copyOldGit {
 		t.Fatalf("a later turn in the old copy: %+v, want refused", res)
@@ -184,6 +202,7 @@ func skipRoot(t *testing.T) {
 // they named, the person's, from a clean copy. A command's git finds the
 // copy's own repo.
 func TestCommandIgnoresTheRunnersGitVariables(t *testing.T) {
+	u := turnSuffix(t)
 	r, s, main := oldCopyWorld(t)
 	if _, err := isolation.LoadID(r.cfg.Workdir, s.ID); err != nil { // cleaned
 		t.Fatal(err)
@@ -200,7 +219,7 @@ func TestCommandIgnoresTheRunnersGitVariables(t *testing.T) {
 	t.Setenv("GIT_DIR", filepath.Join(main, ".git"))
 	t.Setenv("GIT_WORK_TREE", main)
 	before := refs()
-	at := oldAttempt(r, queue.Job{ID: "job_1", Kind: queue.KindExec, Turn: "t_1",
+	at := oldAttempt(r, queue.Job{ID: "job_1", Kind: queue.KindExec, Turn: "t_1" + u,
 		Spec:      queue.Spec{Command: "git update-ref refs/heads/from-copy HEAD && git rev-parse --git-dir"},
 		Workspace: &queue.Workspace{Kind: queue.WorkspaceCopy, Space: s.ID}})
 	f, ok := r.execWork(context.Background(), at)

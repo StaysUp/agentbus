@@ -691,3 +691,14 @@ func TestHostedToolCallsCounted(t *testing.T) {
 		t.Errorf("usage = %+v, want two web_search_call", u)
 	}
 }
+
+func TestLocalShellCallAwaitsHarness(t *testing.T) {
+	body := `{"model":"m","status":"completed","output":[{"type":"local_shell_call","id":"lsh_1","call_id":"c1","status":"completed","action":{"type":"exec","command":["echo","hello"]}}],"usage":{"input_tokens":1000,"output_tokens":50}}`
+	events := reply(t, 200, "application/json", []byte(body))
+	if usage := events[0].Usage; usage == nil || len(usage.ServerToolUse) != 0 {
+		t.Errorf("local shell must not count as hosted usage: %+v", usage)
+	}
+	if len(events) != 2 || events[1].Kind != event.ToolRequested || events[1].ToolID != "c1" {
+		t.Fatalf("want model response and pending tool request, got %+v", events)
+	}
+}

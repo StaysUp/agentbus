@@ -93,7 +93,7 @@ type Policy struct {
 // Context says what each turn's context holds ([context]). A pointer is a key
 // left out; once read from a store each is set.
 type Context struct {
-	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice. Absent in a PUT: 0.4."`
+	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). On Claude, a step also leaves out the signed thinking after the first message it changed, which Claude checks each block against. Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice. Absent in a PUT: 0.4."`
 }
 
 // AgentAPI says what a turn token may call ([agent_api]). A pointer is a key

@@ -37,6 +37,7 @@ func TestPastDefaultInstructionsReadAsDefault(t *testing.T) {
 		}
 	}
 	// Set to a past default, the store keeps no text: the default it is.
+	storeInstructions(t, d, map[string]string{"text": "Be brief.\n"})
 	_, v, _ := d.Instructions()
 	if _, err := d.SetInstructions(pastDefaults[0], v); err != nil {
 		t.Fatal(err)
@@ -79,6 +80,51 @@ func TestUpgradeImportsPastDefaultInstructions(t *testing.T) {
 		if c.File == InstructionsFile && len(c.Keys) != 0 {
 			t.Errorf("change %+v", c)
 		}
+	}
+}
+
+// The version a save returns is the one the next save checks against. A past
+// default saved reads as today's default, so the save's version is the
+// default's: a client that sends it back can save its next edit, and the
+// edit is never refused as stale when nothing changed in between.
+func TestPastDefaultInstructionsVersionMatchesNextSave(t *testing.T) {
+	d := openTestDB(t, t.TempDir())
+	own := "Be brief.\n{tools}\n"
+
+	// Stored by an older release, read, then edited with the read version.
+	storeInstructions(t, d, map[string]string{"text": pastDefaults[0]})
+	_, readV, _ := d.Instructions()
+	if _, err := d.SetInstructions(own, readV); err != nil {
+		t.Fatalf("edit with the read version: %v", err)
+	}
+
+	// Saved by a client, then edited with the version the save returned.
+	_, v, _ := d.Instructions()
+	saved, err := d.SetInstructions(pastDefaults[0], v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, readV, _ := d.Instructions(); saved != readV {
+		t.Errorf("the save returned %s, a read returns %s", saved, readV)
+	}
+	if _, err := d.SetInstructions(own, saved); err != nil {
+		t.Fatalf("edit with the save's version: %v", err)
+	}
+	if text, _, _ := d.Instructions(); text != own {
+		t.Errorf("after the edit: %q", text)
+	}
+
+	// instructions.md: the version is the file's bytes, on a read and a save.
+	f := NewFiles(t.TempDir())
+	saved, err = f.SetInstructions(pastDefaults[0], Any)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, readV, _ := f.Instructions(); saved != readV {
+		t.Errorf("file: the save returned %s, a read returns %s", saved, readV)
+	}
+	if _, err := f.SetInstructions(own, saved); err != nil {
+		t.Fatalf("file: edit with the save's version: %v", err)
 	}
 }
 

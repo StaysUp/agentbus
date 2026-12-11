@@ -652,7 +652,7 @@ func fromResponse(r response, problem string) []event.Event {
 		default:
 			// Any other call the client must run (tool_search_call with
 			// execution "client", and new ones) is a tool request too.
-			if !strings.HasSuffix(it.Type, "_call") || it.Execution != "client" {
+			if !strings.HasSuffix(it.Type, "_call") || !runsInHarness(it) {
 				continue
 			}
 			calls++
@@ -917,16 +917,24 @@ func hasData(raw json.RawMessage) bool {
 	return true
 }
 
+// runsInHarness marks calls that need a client result. Legacy local shell
+// calls omit execution even though OpenAI does not run them.
+func runsInHarness(it item) bool {
+	switch it.Type {
+	case "function_call", "custom_tool_call", "local_shell_call":
+		return true
+	default:
+		return it.Execution == "client"
+	}
+}
+
 // hostedCalls counts the tool calls OpenAI ran itself (web_search_call,
 // file_search_call, code_interpreter_call, …) by item type. Some are charged
-// per use. function_call, custom_tool_call and any call with execution
-// "client" are run by the harness and are not counted. Nil when there are
-// none.
+// per use. Calls the harness runs are excluded. Nil when there are none.
 func hostedCalls(output []item) map[string]int {
 	var n map[string]int
 	for _, it := range output {
-		if !strings.HasSuffix(it.Type, "_call") || it.Type == "function_call" ||
-			it.Type == "custom_tool_call" || it.Execution == "client" {
+		if !strings.HasSuffix(it.Type, "_call") || runsInHarness(it) {
 			continue
 		}
 		if n == nil {

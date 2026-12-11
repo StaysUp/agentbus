@@ -27,6 +27,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/staysup/agentbus/proctag"
 )
 
 const (
@@ -320,7 +322,10 @@ func Environ(env []string) []string {
 		case !ok || name == "" || name == srtDebug:
 		case name == "TMPDIR":
 			out = append(out, heldEnv+kv)
-		case nodeEnv[name]:
+		case nodeEnv[name] || name == proctag.Turn || name == proctag.Workspace:
+			// The turn's tag passes as it is: the wall's own Node.js and srt
+			// are the turn's processes too, and its end stops them by it.
+			// Node.js reads neither name.
 			out = append(out, kv)
 		default:
 			out = append(out, heldEnv+kv)

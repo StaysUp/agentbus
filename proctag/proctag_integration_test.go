@@ -1,0 +1,132 @@
+//go:build integration && (darwin || linux)
+
+package proctag
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/staysup/agentbus/proctest"
+	"github.com/staysup/agentbus/testwait"
+)
+
+// holdEnv makes this test binary a holder: it runs until a signal ends it,
+// and with "ignore" it ignores SIGTERM. A Go binary, not one of Apple's:
+// macOS 13 (Darwin 22.1.0, 2026-12-10) leaves the environment of a
+// platform binary such as /bin/sleep out of KERN_PROCARGS2.
+const holdEnv = "PROCTAG_TEST_HOLD"
+
+func TestMain(m *testing.M) {
+	if how := os.Getenv(holdEnv); how != "" {
+		if how == "ignore" {
+			signal.Ignore(syscall.SIGTERM)
+		}
+		c := make(chan os.Signal, 1)
+		signal.Notify(c, syscall.SIGUSR2)
+		for {
+			<-c
+		}
+	}
+	os.Exit(m.Run())
+}
+
+// detached starts a holder that has left everything a process tree tracks:
+// the shell starts in a session of its own, starts the holder in the
+// background and exits, so the holder has parent 1 and a session whose
+// leader is gone. Only its environment still says whose it is. how is
+// "ignore" for a holder that ignores SIGTERM. It returns the holder's pid.
+func detached(t *testing.T, env []string, how string) int {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if how == "" {
+		how = "term"
+	}
+	env = append(env, holdEnv+"="+how)
+	pidFile := filepath.Join(t.TempDir(), "pid")
+	sh := exec.Command("/bin/sh", "-c", `(exec "$0") >/dev/null 2>&1 </dev/null & echo $! > `+pidFile+".new && mv "+pidFile+".new "+pidFile, exe)
+	var base []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "AGENTBUS_") {
+			base = append(base, kv)
+		}
+	}
+	sh.Env = append(base, env...)
+	sh.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := sh.Run(); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the pid file", func() bool { _, err := os.Stat(pidFile); return err == nil })
+	b, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	return pid
+}
+
+func id(t *testing.T, prefix string) string {
+	t.Helper()
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return prefix + hex.EncodeToString(b)
+}
+
+func listed(t *testing.T, pid int) (Proc, bool) {
+	t.Helper()
+	ps, err := List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range ps {
+		if p.PID == pid {
+			return p, true
+		}
+	}
+	return Proc{}, false
+}
+
+// A detached process is found by its tag and stopped; a process of another
+// turn is left alone. One that ignores SIGTERM gets SIGKILL after the grace.
+func TestListAndStopDetached(t *testing.T) {
+	turn, other, ws := id(t, "t_"), id(t, "t_"), id(t, "ws_")
+	mine := detached(t, Env(turn, ws), "")
+	stubborn := detached(t, Env(turn, ws), "ignore")
+	theirs := detached(t, Env(other, ""), "")
+	for _, pid := range []int{mine, stubborn} {
+		p, ok := listed(t, pid)
+		if !ok || p.Turn != turn || p.Workspace != ws {
+			t.Fatalf("pid %d listed %t as %+v, want turn %s workspace %s", pid, ok, p, turn, ws)
+		}
+	}
+	if p, ok := listed(t, theirs); !ok || p.Turn != other || p.Workspace != "" {
+		t.Fatalf("the other turn's process listed %t as %+v", ok, p)
+	}
+	if n := Stop(func(p Proc) bool { return p.Turn == turn }, 200*time.Millisecond); n != 2 {
+		t.Fatalf("Stop signalled %d, want 2", n)
+	}
+	for _, pid := range []int{mine, stubborn} {
+		testwait.Until(t, "the turn's process to end", func() bool { return !proctest.Alive(pid) })
+	}
+	if !proctest.Alive(theirs) {
+		t.Fatal("another turn's process was stopped")
+	}
+	if n := Stop(func(p Proc) bool { return p.Workspace == ws }, time.Second); n != 0 {
+		t.Fatalf("a second Stop signalled %d, want none", n)
+	}
+}

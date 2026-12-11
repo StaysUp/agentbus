@@ -4,6 +4,7 @@ package main
 // child's environment or arguments only, never the service's own.
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"slices"
@@ -13,12 +14,15 @@ import (
 	engine "github.com/staysup/agentbus/run"
 )
 
-// runWire is the service's engine.Wire, read from the service's environment. The
+// runWire defaults to wireAgent and is replaceable by test stand-ins. The
 // child gets the service's environment with the base URL set; the token is
 // never in it, since the service reads the token from its file.
 var runWire = wireAgent
 
-func wireAgent(getenv func(string) string, environ func() []string, lookPath func(string) (string, error)) engine.Wire {
+// wireAgent builds the service's engine.Wire from its environment and path
+// lookup. probed is the version the runner's latest probe read of a harness's
+// program, "" when it read none (runner.ProgramVersion). Nil checks no version.
+func wireAgent(getenv func(string) string, environ func() []string, lookPath func(string) (string, error), probed func(string) string) engine.Wire {
 	return func(agent, baseURL string, acc engine.Access) (engine.Launch, error) {
 		h, ok := harness.Get(agent)
 		if !ok {
@@ -105,8 +109,35 @@ func wireAgent(getenv func(string) string, environ func() []string, lookPath fun
 		// which each harness's key wire sends in place of a key of this
 		// machine's; a plan turn sends the tool's own login.
 		parent := withoutEnv(environ(), h.Info().OwnEndpointEnv)
+		// A program older than a turn runs on is refused with why, as a
+		// missing one is: opencode 1.x takes no --standalone and ended the
+		// turn with its own usage text (#347). The version is the one the
+		// runner's probe last read, so a turn starts no program but its
+		// agent. The program is asked itself only when the probe read no
+		// version of it, or one that says too old: a reading is up to a
+		// probe interval old, and a newer program installed since then
+		// counts at once. That question is asked in the environment the
+		// launch hands the turn, so the service's value of the endpoint
+		// variable reaches the program here no more than there.
+		if info := h.Info(); info.Oldest > 0 && probed != nil {
+			v := probed(agent)
+			if v == "" || harness.TooOld(info, v) {
+				v = harness.ProgramVersion(context.Background(), func() []string { return parent }, bin)
+			}
+			if harness.TooOld(info, v) {
+				return engine.Launch{}, engine.Refused(http.StatusBadRequest, oldProgram(agent, info, v))
+			}
+		}
 		return engine.Launch{Path: bin, Env: parent, SetEnv: env, Args: pre}, nil
 	}
+}
+
+// oldProgram is the fixed reply when agent's program is older than a turn
+// runs on. version is the program's own answer, shaped by
+// harness.VersionToken.
+func oldProgram(agent string, info harness.Info, version string) string {
+	return "agent " + agent + " cannot start: the " + agent + " on this machine is version " + version +
+		", and a turn needs " + info.Product + ". Install " + info.InstallHint() + ", then try again."
 }
 
 // openRouterPrefix is the path under a turn's base URL that the service

@@ -154,8 +154,10 @@ func (lt *liveTurn) exit() (stopped bool, killAt time.Time) {
 // (harness.ToolsKeyEnv) after; an earlier value in the runner's environment,
 // such as a person's exported API key, never passes. A turn gets no
 // address of the service, no PATH entry and no word of who asked in its
-// environment: an agent reaches AgentBus through tools (0.6.12). A command
-// line AgentBus runs gets no AGENTBUS_* variable at all (commandEnv).
+// environment: an agent reaches AgentBus through tools (0.6.12). The run
+// also sets the turn's tag (proctag) after: its own turn and workspace,
+// never its runner's. A command line AgentBus runs gets no AGENTBUS_*
+// variable but its tag (commandEnv).
 func turnEnv(env, parent []string) []string {
 	if env == nil {
 		env = parent

@@ -103,6 +103,12 @@ A command that takes minutes, such as a gate, belongs to AgentBus, not to your t
 with `run_command`, say so, and end your turn. Do not run it in the
 background: that keeps your turn running, and the person's messages wait behind it.
 
+Nothing runs hidden in the background. A long-lived process, such as a server, belongs in your
+turn or in a `run_command` turn. It lives as long as that turn. It shows in Waiting on, with Stop.
+When the turn ends, AgentBus stops the processes the turn started, detached ones too. This is
+best effort: a process that clears its own environment can slip past. A server you start with
+`&` or `nohup` stops when your turn ends. Closing a copy stops what still runs in it.
+
 It runs at once, on a copy of your workspace's files as they are when you call (in a direct
 workspace, in the folder itself), on the runner that holds it, under your command rules. What it
 writes stays in that copy. Stop it with `POST /api/v0/turns/{id}/stop`, the id it answered. A command your rules would hold for a person is refused, since no one is there to

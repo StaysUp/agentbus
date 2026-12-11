@@ -44,6 +44,7 @@ import (
 	"github.com/staysup/agentbus/homefiles"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/logfile"
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -1319,6 +1320,11 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// The settings the harness takes in its environment rather than its
 	// command line (harness.TurnEnver).
 	cmd.Env = setEnv(cmd.Env, harness.TurnEnv(h, spec, cmd.Env))
+	// The turn's tag: every process it starts carries its turn and workspace,
+	// even one that leaves its tree, so its end stops them all (proctag). Set
+	// after the runner's own AGENTBUS_ variables were dropped (turnEnv), so a
+	// turn carries its own and never its runner's.
+	cmd.Env = setEnv(cmd.Env, proctag.Env(t.id, t.workspace))
 	all := append(append([]string{}, l.Args...), args...)
 	// Fold any repeated --settings into one (Claude Code in Copy mode: the
 	// gateway env block from the wire and the sandbox-off block from Args).
@@ -1510,21 +1516,23 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		code := ExitCode(cmd.ProcessState, err)
 		ended := e.cfg.Now()
 		tree := lt.tree
-		// A stopped child (a signal's exit code, a stop, or the service
-		// stopping) ends its whole tree: a tool it started must not outlive
-		// it. A child that ended by itself keeps what it left running.
+		// The turn's end is the end of everything it started (0.6.16, the
+		// process sweep): nothing it started runs on hidden. Its tree goes
+		// first, then every process that still carries its tag, such as one
+		// that left the tree within one poll (proctag). A long-lived process
+		// belongs in a turn, or in a command AgentBus runs for it, and ends
+		// with that. Before 0.6.16 a child that ended by itself kept what it
+		// left running; test servers and runners from cut-off gates then
+		// ran on for days (found 2026-12-08 and 12-10).
 		tree.exited()
-		switch {
-		case stopped:
+		grace := e.cfg.RunGrace
+		if stopped {
 			// The stop's own deadline: no second grace period.
-			tree.end(max(0, time.Until(killAt)))
-		case stoppedBySignal(code) || e.runs.isStopping():
-			tree.end(e.cfg.RunGrace)
-		case noModel:
-			// A command line's end is the end of all it started, as a
-			// command AgentBus ran always was (review P2, 2026-11-28): what
-			// it left running would outlive its time limit and its stop.
-			tree.end(e.cfg.RunGrace)
+			grace = max(0, time.Until(killAt))
+		}
+		tree.end(grace)
+		if n := stopTagged(t.id, grace); n > 0 {
+			e.cfg.Logf("run.sweep session=%s turn=%s stopped=%d", t.session, t.id, n)
 		}
 		// A process the child left behind can keep its output open; the
 		// output is given up on that long after the child exits.
