@@ -28,6 +28,7 @@ package queue
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -48,8 +49,13 @@ type LimitError struct{ Msg string }
 func (e *LimitError) Error() string { return e.Msg }
 
 // CostReader sums what the turns named cost, from the record (the cost_usd of
-// their model.responded events).
+// their model.responded events). With ErrCostUnknown it returns the sum of
+// the costs it knows, a lower bound.
 type CostReader func(turns []string) (float64, error)
+
+// ErrCostUnknown is a CostReader saying that a call of the turns named has no
+// complete cost, so their cost is not fully known.
+var ErrCostUnknown = errors.New("queue: a call of these turns has no complete cost")
 
 // ReadCostWith sets how the queue reads what turns cost, for the cost cap.
 // Set it before the queue is used. A queue without one refuses any job a cost
@@ -116,11 +122,17 @@ func (q *Queue) checkCost(tx *sql.Tx, team, tree string, max float64) error {
 		return fmt.Errorf("queue: list tree turns: %w", err)
 	}
 	cost, err := q.cost(turns)
-	if err != nil {
+	unknown := errors.Is(err, ErrCostUnknown)
+	if err != nil && !unknown {
 		return err
 	}
 	if cost >= max {
 		return &LimitError{fmt.Sprintf("work started from one session may cost at most $%.2f in all, and it has cost $%.2f (Cost per request tree in Settings, Limits)", max, cost)}
+	}
+	// An unknown cost is not read as free: under the cap, asked work is
+	// refused because the cap cannot be checked (issue #309).
+	if unknown {
+		return &LimitError{fmt.Sprintf("work started from one session may cost at most $%.2f in all, and what it has cost is not fully known: a call of it has no complete cost (Cost per request tree in Settings, Limits)", max)}
 	}
 	return nil
 }

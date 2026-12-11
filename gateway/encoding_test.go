@@ -160,7 +160,7 @@ func TestUnreadableRequestIsRefusedNotForwarded(t *testing.T) {
 				t.Error("the vendor got a request the gateway could not read")
 			}
 			evs := waitFor(t, mem, 2)
-			if evs[1].Kind != event.ModelResponded || evs[1].Error != unreadableRequest {
+			if evs[1].Kind != event.ModelResponded || evs[1].Error != unreadableRequest || !evs[1].Unsent {
 				t.Errorf("events %+v, want the refusal recorded", evs)
 			}
 		})

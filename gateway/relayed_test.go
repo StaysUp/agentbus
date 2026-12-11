@@ -377,7 +377,7 @@ func TestRelayedCutRequestIsRecorded(t *testing.T) {
 	}
 	evs := mem.Events()
 	if len(evs) != 2 || evs[0].Kind != event.ModelRequested || evs[1].Kind != event.ModelResponded || evs[1].Error != RequestCut ||
-		evs[1].Exchange != "x-0123abcd-9" || evs[1].Turn != "t_1" || evs[1].Status != 0 {
+		evs[1].Exchange != "x-0123abcd-9" || evs[1].Turn != "t_1" || evs[1].Status != 0 || !evs[1].Unsent {
 		t.Fatalf("events %+v", evs)
 	}
 }

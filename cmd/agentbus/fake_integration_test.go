@@ -446,6 +446,12 @@ func fakeAgent() {
 		json.Unmarshal([]byte(b), &ask)
 		ask["session"] = sess.Session
 		bb, _ := json.Marshal(ask)
+		// ABTEST_FAKE_ASK_WAIT, when set, holds the ask until that file is
+		// there: the test has read the turn's model call off control's record
+		// by then.
+		if w := os.Getenv("ABTEST_FAKE_ASK_WAIT"); w != "" {
+			testwait.ForFile(w)
+		}
 		// An ask answers at once: the asked turn runs in the asker's workspace
 		// lane after the asker's turn ends.
 		req, _ := http.NewRequest("POST", url+"/api/v0/turns", strings.NewReader(string(bb)))
@@ -455,7 +461,10 @@ func fakeAgent() {
 			out, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" {
-				os.WriteFile(p, []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600)
+				// Whole or absent, never half written, as fakePost writes.
+				if err := os.WriteFile(p+".pending", []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600); err == nil {
+					os.Rename(p+".pending", p)
+				}
 			}
 		}
 	}
@@ -470,6 +479,12 @@ func fakeAgent() {
 			if _, j, ok := strings.Cut(string(b), " "); ok {
 				json.Unmarshal([]byte(j), &first)
 			}
+		}
+		// ABTEST_FAKE_FOLLOWUP_WAIT, when set, holds the follow-up until that
+		// file is there: the test has read the turn's model call off control's
+		// record by then.
+		if w := os.Getenv("ABTEST_FAKE_FOLLOWUP_WAIT"); w != "" {
+			testwait.ForFile(w)
 		}
 		fakePost("/api/v0/turns", `{"session":"`+first.Session+`","agent":"claude","prompt":"again"}`, p+".followup")
 	}
