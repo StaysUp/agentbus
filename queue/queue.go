@@ -668,7 +668,9 @@ type Links struct {
 	Retry *Retry `json:"retry,omitempty"`
 	// KeyID and KeyName: the API key the person asked for this turn with,
 	// from control's table (api, run.KeyGrant). Control binds them to the
-	// turn's events (jobs/record.go), so its from names the key.
+	// turn's events (jobs/record.go), so its from names the key. Not part of
+	// the request's identity (hashLinks): a retry through another of the
+	// person's keys finds the turn, which stays the first key's.
 	KeyID   string `json:"key_id,omitempty"`
 	KeyName string `json:"key_name,omitempty"`
 	// Message: the id of the message this turn job carries, made by control
@@ -1650,19 +1652,37 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	if deliver != nil {
 		deliverTo = deliver.Session
 	}
-	hash := hashOf(struct {
-		Kind     string          `json:"kind"`
-		Spec     json.RawMessage `json:"spec"`
-		Links    Links           `json:"links"`
-		Delivery string          `json:"delivery,omitempty"`
-	}{kind, specBytes, hashLinks(links), deliverTo})
+	// The request's hash over links l: hashLinks(links), and once more as
+	// 0.6.15 hashed them (below).
+	requestHash := func(l Links) string {
+		return hashOf(struct {
+			Kind     string          `json:"kind"`
+			Spec     json.RawMessage `json:"spec"`
+			Links    Links           `json:"links"`
+			Delivery string          `json:"delivery,omitempty"`
+		}{kind, specBytes, l, deliverTo})
+	}
+	hash := requestHash(hashLinks(links))
 	err = q.tx(func(tx *sql.Tx) error {
 		if key != "" {
-			var id, h string
-			err := tx.QueryRow(`SELECT id, request_hash FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id, &h)
+			var id, h, jobLinks string
+			err := tx.QueryRow(`SELECT id, request_hash, links FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id, &h, &jobLinks)
 			if err == nil {
 				if h != hash {
-					return ErrKeyConflict
+					// compat 0.6.15: drop the keyed hash. 0.6.15 hashed the API
+					// key a turn was asked with into its request (hashLinks
+					// left it in), and a job that build made keeps that hash.
+					// So a hash that differs is compared once more with the
+					// request as 0.6.15 hashed it: with the API key the job
+					// was made with, from its stored links, whichever one sent
+					// this retry. A request of other fields differs there too.
+					var first Links
+					_ = json.Unmarshal([]byte(jobLinks), &first)
+					keyed := hashLinks(links)
+					keyed.KeyID, keyed.KeyName = first.KeyID, first.KeyName
+					if h != requestHash(keyed) {
+						return ErrKeyConflict
+					}
 				}
 				job.ID = id
 				return nil
