@@ -60,6 +60,9 @@ go install github.com/staysup/agentbus/cmd/agentbus@latest
 
 **Docker** (runs as container from local git checkout):
 
+> [!NOTE]
+> Pass `--build` when running Docker Compose commands (or run `docker build -f docker/Dockerfile ...` first) on initial setup or after modifying Dockerfiles / dependency files (`go.mod`) to ensure images are updated.
+
 - **Production container**:
   ```sh
   docker build -f docker/Dockerfile -t agentbus:latest .
