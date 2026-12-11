@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -333,5 +334,56 @@ func TestSettingsPolicyPatch(t *testing.T) {
 	}
 	if resp, _ := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"unlisted":"ask"}`); resp.StatusCode != 412 {
 		t.Fatalf("PATCH with a stale version: %d", resp.StatusCode)
+	}
+}
+
+// A tool rule naming a tool AgentBus never decides is refused when it is
+// saved, with the names it does decide (#386): Claude Code's tool:Edit
+// never matched tool:edit, so the forbid was shown as held and changed
+// nothing. A rule already stored stays, so a save of anything else still
+// works on a policy that holds one.
+func TestSettingsPolicyUnknownTool(t *testing.T) {
+	e, db := settingsEnv(t)
+	for _, body := range []string{`{"forbid":["tool:Edit","tool:Write"]}`, `{"ask":["tool:Bash"]}`} {
+		resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", body)
+		if resp.StatusCode != 400 || !strings.Contains(out, "names a tool AgentBus never decides") ||
+			!strings.Contains(out, "tool:edit") || !strings.Contains(out, "tool:ask_agent") {
+			t.Fatalf("PATCH %s: %d %s", body, resp.StatusCode, out)
+		}
+	}
+	if resp, out := send(t, e, "PUT", "/api/v0/settings/permissions", "*", `{"forbid":["tool:Edit"]}`); resp.StatusCode != 400 {
+		t.Fatalf("PUT tool:Edit: %d %s", resp.StatusCode, out)
+	}
+	// Every tool served, and each method of call_api, is one AgentBus decides.
+	var served []string
+	for _, st := range e.api.toolSnap.Load().list {
+		served = append(served, strconv.Quote("tool:"+st.def.Name))
+	}
+	for _, m := range callMethods {
+		served = append(served, strconv.Quote("tool:"+CallAPITool+":"+m))
+	}
+	for _, body := range []string{
+		`{"forbid":["tool:edit","tool:subagent"]}`,
+		`{"forbid":[` + strings.Join(served, ",") + `]}`,
+		`{"ask":["tool:*","Edit"]}`, // a bare entry also names a shell command, so it is not a tool rule
+	} {
+		if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", body); resp.StatusCode != 200 {
+			t.Fatalf("PATCH %s: %d %s", body, resp.StatusCode, out)
+		}
+	}
+	// Stored before this check (an upgrade): it still loads, and a save
+	// that keeps it, or changes something else, is not refused.
+	p := settings.DefaultPolicy()
+	p.Forbid = []string{"tool:Edit"}
+	if _, _, err := db.SetPolicy(p, settings.Any); err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{`{"forbid":["tool:Edit","git push"]}`, `{"home_files":["~/.aws/config"]}`} {
+		if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", body); resp.StatusCode != 200 {
+			t.Fatalf("PATCH %s over a stored tool:Edit: %d %s", body, resp.StatusCode, out)
+		}
+	}
+	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"ask":["tool:Edit"]}`); resp.StatusCode != 400 {
+		t.Fatalf("PATCH tool:Edit into another list: %d %s", resp.StatusCode, out)
 	}
 }
