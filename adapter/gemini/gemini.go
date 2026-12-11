@@ -248,11 +248,11 @@ func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 		last := in.Contents[n-1]
 		if res := results(last); len(res) > 0 {
 			for _, fr := range res {
-				out := resultText(fr.Response)
-				if backgroundTask(out) != "" {
+				if backgroundTask(fr) != "" {
 					continue // still running: its result comes with the task's end (taskResults)
 				}
-				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: callID(fr.ID, fr.Name), ToolOutput: out})
+				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: callID(fr.ID, fr.Name),
+					ToolOutput: resultText(fr.Response)})
 			}
 		} else if last.Role == "user" {
 			if done := taskResults(in.Contents, text(last.Parts)); len(done) > 0 {
@@ -310,14 +310,21 @@ func callID(id, name string) string {
 //	</SYSTEM_MESSAGE>
 const (
 	backgroundPrefix = "Tool is running as a background task with task id: "
-	finishedPrefix   = "content=Task id \""
+	systemOpen       = "<SYSTEM_MESSAGE>\n"
+	systemClose      = "\n</SYSTEM_MESSAGE>"
+	messageStart     = "[Message] "
+	finishedID       = ` content=Task id "`
 	finishedSuffix   = "\" finished with result:\n"
 )
 
-// backgroundTask is the task id of agy's placeholder result for a command it
-// moved to the background, "" for any other result.
-func backgroundTask(out string) string {
-	rest, ok := strings.CutPrefix(out, backgroundPrefix)
+// backgroundTask is the task id of agy's placeholder for a run_command it
+// moved to the background, "" for any other result. Only a call with an id
+// of its own is deferred, so its later result pairs with no other call.
+func backgroundTask(fr *functionResult) string {
+	if fr.Name != "run_command" || fr.ID == "" {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(resultText(fr.Response), backgroundPrefix)
 	if !ok {
 		return ""
 	}
@@ -327,39 +334,45 @@ func backgroundTask(out string) string {
 
 // taskResults are the tool.completed events of the background commands whose
 // end s, the text of a content of role user, reports: each paired with its
-// call by the task id the call's placeholder named in cs. A task no call in
-// cs started (another kind of message) gives none.
+// call by the task id the call's placeholder named in cs. Only agy's own
+// report counts: a [Message] of a <SYSTEM_MESSAGE> block whose sender is the
+// task, in a content without the person's <USER_REQUEST>. The person's words
+// start a turn even when they quote a report. A task no call in cs started
+// gives none.
 func taskResults(cs []content, s string) []event.Event {
+	if strings.Contains(s, "<USER_REQUEST>") {
+		return nil
+	}
 	calls := map[string]string{} // task id -> call id
 	for _, c := range cs {
 		for _, fr := range results(c) {
-			if id := backgroundTask(resultText(fr.Response)); id != "" {
-				calls[id] = callID(fr.ID, fr.Name)
+			if id := backgroundTask(fr); id != "" {
+				calls[id] = fr.ID
 			}
 		}
 	}
 	var evs []event.Event
 	for {
-		i := strings.Index(s, finishedPrefix)
-		if i < 0 {
+		_, rest, ok := strings.Cut(s, systemOpen)
+		if !ok {
 			return evs
 		}
-		s = s[i+len(finishedPrefix):]
-		id, rest, ok := strings.Cut(s, finishedSuffix)
-		if !ok || strings.Contains(id, "\n") {
-			continue
-		}
-		// The result runs to the next message, or the end of the block.
-		end := len(rest)
-		for _, stop := range []string{"\n[Message] ", "\n</SYSTEM_MESSAGE>"} {
-			if j := strings.Index(rest, stop); j >= 0 && j < end {
-				end = j
+		block, after, _ := strings.Cut(rest, systemClose)
+		s = after
+		for _, m := range strings.Split("\n"+block, "\n"+messageStart)[1:] {
+			// m: timestamp=… sender=<task> priority=… content=Task id "<task>" finished with result:\n<result>
+			head, result, ok := strings.Cut(m, finishedSuffix)
+			if !ok || strings.Contains(head, "\n") {
+				continue
+			}
+			fields, id, ok := strings.Cut(head, finishedID)
+			if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
+				continue
+			}
+			if call, ok := calls[id]; ok {
+				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: call, ToolOutput: result})
 			}
 		}
-		if call, ok := calls[id]; ok {
-			evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: call, ToolOutput: rest[:end]})
-		}
-		s = rest[end:]
 	}
 }
 
