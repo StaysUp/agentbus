@@ -199,6 +199,11 @@ type Config struct {
 	// that already has one — gets one from Homes. A compute runner (Personal
 	// false) runs every turn in a clean per-session home.
 	Personal bool
+	// PassEnv names more variables of the service's own environment that a
+	// turn in a home of its own keeps, beyond the few every program needs
+	// (cleanEnv): such a turn gets no other of the service's variables, so
+	// none of this machine's secrets reach its agent unless named here.
+	PassEnv []string
 	// AgentName names a saved agent by its id in the transcript a turn on
 	// another harness gets; "" or a nil func names it by harness and model.
 	AgentName func(id string) string
@@ -1044,7 +1049,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	sessionHome := ""
 	if e.cfg.Homes != "" && needsCleanHome {
 		var made bool
-		cmd.Env, made, err = e.home(t.session, makeClean, h, cmd.Env)
+		// What the wiring set and the turn's key stay; of the runner's own
+		// variables only the allow list does (cleanEnv).
+		keep := append(envNames(l.SetEnv), harness.ToolsKeyEnv)
+		cmd.Env, made, err = e.home(t.session, makeClean, h, cmd.Env, keep)
 		// A home made for a turn that does not start goes again: no session
 		// owns it.
 		defer func() {

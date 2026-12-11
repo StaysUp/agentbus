@@ -103,6 +103,7 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 		env = append(env, kv)
 	}
 	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+os.Getenv("PATH"), "AGENTBUS_HOME="+home)
+	p.cmd.Args = append([]string{bin}, withPassEnv(args, p.cmd.Env)...)
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

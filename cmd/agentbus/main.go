@@ -372,6 +372,9 @@ type config struct {
 	// noReplay turns own replay off: claude's and codex's next turns use the
 	// vendor's resume. The zero value, replay on, is the default.
 	noReplay bool
+	// passEnv names more variables a turn in a home of its own keeps
+	// (-pass-env, engine.Config.PassEnv).
+	passEnv []string
 	// For tests: how often a runner heartbeats, and how long POST
 	// /api/v0/turns waits for a turn to start. Zero means the defaults.
 	heartbeat, turnWait time.Duration
@@ -1066,7 +1069,7 @@ func start(c config) (*service, error) {
 			workdir, _ := copyDirs(c.home)
 			return []string{workdir}, c.home
 		}
-		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
+		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil, PassEnv: c.passEnv,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
 			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {

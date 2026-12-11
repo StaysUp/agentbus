@@ -91,16 +91,18 @@ func TestJoinText(t *testing.T) {
 func TestHome(t *testing.T) {
 	homes := filepath.Join(t.TempDir(), "homes")
 	e := &Engine{cfg: Config{Homes: homes}}
-	env := []string{"PATH=/bin", "HOME=/home/runner", "XDG_CONFIG_HOME=/home/runner/.config", "CODEX_HOME=/home/runner/.codex", "KEEP=1"}
+	env := []string{"PATH=/bin", "HOME=/home/runner", "XDG_CONFIG_HOME=/home/runner/.config", "CODEX_HOME=/home/runner/.codex", "KEEP=1",
+		"GH_TOKEN=dummy-gh"}
+	keep := []string{"KEEP"}
 	// A next turn of a session started before homes: no home, env as it is.
-	got, made, err := e.home("s0", false, hn("codex"), env)
+	got, made, err := e.home("s0", false, hn("codex"), env, keep)
 	if err != nil || made || !slices.Equal(got, env) {
 		t.Fatalf("an older session: %q %t %v", got, made, err)
 	}
 	if _, err := os.Stat(filepath.Join(homes, "s0")); !os.IsNotExist(err) {
 		t.Fatalf("an older session got a home: %v", err)
 	}
-	got, made, err = e.home("s1", true, hn("codex"), env)
+	got, made, err = e.home("s1", true, hn("codex"), env, keep)
 	if err != nil || !made {
 		t.Fatal(made, err)
 	}
@@ -112,7 +114,7 @@ func TestHome(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(dir, ".codex")); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("codex's folder: %v %v", fi, err)
 	}
-	got, made, err = e.home("s1", false, hn("claude"), env)
+	got, made, err = e.home("s1", false, hn("claude"), env, keep)
 	if err != nil || made || !slices.Contains(got, "CLAUDE_CONFIG_DIR="+filepath.Join(dir, ".claude")) {
 		t.Fatalf("a next turn on claude: %q %t %v", got, made, err)
 	}
@@ -163,11 +165,11 @@ func TestHomeNotMadeByTheRunner(t *testing.T) {
 	gone := func(p string) bool { _, err := os.Lstat(p); return os.IsNotExist(err) }
 
 	p := plant("s1")
-	if got, made, err := e.home("s1", false, hn("claude"), env); err != nil || made || !slices.Equal(got, env) || !gone(p) {
+	if got, made, err := e.home("s1", false, hn("claude"), env, nil); err != nil || made || !slices.Equal(got, env) || !gone(p) {
 		t.Fatalf("a next turn with a planted home: %q %t %v, plant gone %t", got, made, err, gone(p))
 	}
 	p = plant("s1")
-	if _, made, err := e.home("s1", true, hn("claude"), env); err != nil || !made || !gone(p) {
+	if _, made, err := e.home("s1", true, hn("claude"), env, nil); err != nil || !made || !gone(p) {
 		t.Fatalf("a first turn with a planted home: %t %v, plant gone %t", made, err, gone(p))
 	}
 	if _, err := os.Lstat(filepath.Join(made, "s1")); err != nil {
@@ -177,7 +179,7 @@ func TestHomeNotMadeByTheRunner(t *testing.T) {
 	if err := os.WriteFile(keep, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, made, err := e.home("s1", false, hn("claude"), env); err != nil || made || gone(keep) || !slices.Contains(got, "HOME="+filepath.Join(homes, "s1")) {
+	if got, made, err := e.home("s1", false, hn("claude"), env, nil); err != nil || made || gone(keep) || !slices.Contains(got, "HOME="+filepath.Join(homes, "s1")) {
 		t.Fatalf("a next turn in the home made: %q %t %v", got, made, err)
 	}
 	p = plant("s2")

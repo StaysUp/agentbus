@@ -254,6 +254,28 @@ func (x *xproc) startRunner(server, name string, folders ...string) *exec.Cmd {
 	return cmd
 }
 
+// withPassEnv is args with a runner's -pass-env naming the test variables in
+// env, the runner process's environment: the fake agent's knobs (ABTEST_*). A
+// runner runs each session in a home of its own, which keeps only the
+// variables it is told to (run/env.go). Other modes' args are as they are.
+func withPassEnv(args, env []string) []string {
+	if len(args) == 0 || args[0] != "runner" {
+		return args
+	}
+	return append(slices.Clone(args), "-pass-env", fakePassEnv(env))
+}
+
+// fakePassEnv names the ABTEST_* variables in env, comma-separated.
+func fakePassEnv(env []string) string {
+	var pass []string
+	for _, kv := range env {
+		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "ABTEST_") && !slices.Contains(pass, k) {
+			pass = append(pass, k)
+		}
+	}
+	return strings.Join(pass, ",")
+}
+
 // setAgentEnv adds ABTEST_FAKE_* knobs that each later runner passes to its
 // agent. Call it before addRunner.
 func (x *xproc) setAgentEnv(kv ...string) { x.agentEnv = append(x.agentEnv, kv...) }
@@ -275,7 +297,7 @@ func (x *xproc) spawn(t *testing.T, tag string, args, env []string, ready *regex
 // spawnCmd is spawn that answers the process too.
 func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *regexp.Regexp) (string, *exec.Cmd) {
 	t.Helper()
-	cmd := exec.Command(x.bin, args...)
+	cmd := exec.Command(x.bin, withPassEnv(args, env)...)
 	cmd.Env = env
 	stderr, err := cmd.StderrPipe()
 	if err != nil {

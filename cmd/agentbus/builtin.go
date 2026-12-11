@@ -110,6 +110,9 @@ func runnerOptions(c config) string {
 		h := sha256.Sum256([]byte(strings.Join(c.folders, "\x00")))
 		out += "+folders=" + hex.EncodeToString(h[:8])
 	}
+	if len(c.passEnv) > 0 {
+		out += "+pass-env=" + strings.Join(c.passEnv, ",")
+	}
 	return out
 }
 
@@ -235,6 +238,9 @@ func (s *service) spawnRunner(rc config) error {
 	}
 	for _, f := range rc.folders {
 		args = append(args, "-folder", f)
+	}
+	if len(rc.passEnv) > 0 {
+		args = append(args, "-pass-env", strings.Join(rc.passEnv, ","))
 	}
 	cmd := exec.Command(rc.self, args...)
 	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+rc.home, builtinEnv+"="+rc.builtin.enroll+" "+rc.builtin.build)

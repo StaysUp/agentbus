@@ -31,7 +31,7 @@ func TestGrantsRecordNotWhereATurnWrites(t *testing.T) {
 	e := &Engine{cfg: Config{Homes: homes, HomesMade: made, Logf: func(string, ...any) {}}}
 	env := []string{"PATH=/bin", "HOME=/home/runner"}
 	for _, s := range []string{"s_a", "s_b"} {
-		if _, _, err := e.home(s, true, hn("claude"), env); err != nil {
+		if _, _, err := e.home(s, true, hn("claude"), env, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -81,7 +81,7 @@ func TestGrantsRecordALinkRefusesTheHome(t *testing.T) {
 		func(p string) error { return os.Symlink(token, p) },
 		func(p string) error { return os.Mkdir(p, 0o700) },
 	} {
-		if _, _, err := e.home("s_a", true, hn("claude"), env); err != nil {
+		if _, _, err := e.home("s_a", true, hn("claude"), env, nil); err != nil {
 			t.Fatal(err)
 		}
 		rec := filepath.Join(made, "s_a")

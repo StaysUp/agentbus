@@ -89,6 +89,11 @@ func wireAgent(getenv func(string) string, environ func() []string, lookPath fun
 			}
 			env, pre = h.WireOpenRouter(harness.OpenRouterWire{Base: baseURL + openRouterPrefix,
 				KeyEnv: acc.KeyEnv, Key: getenv(acc.KeyEnv), Model: acc.Model})
+			// The wiring sets the key's variable itself, as with a
+			// placeholder: opencode reads the key by that name ({env:NAME}),
+			// and a turn in a home of its own keeps none of this machine's
+			// variables but those the wiring set (run/env.go).
+			env = append(env, acc.KeyEnv+"="+getenv(acc.KeyEnv))
 		default:
 			return engine.Launch{}, engine.Refused(http.StatusBadRequest, "access must be subscription, openrouter, api or a provider (xai)")
 		}

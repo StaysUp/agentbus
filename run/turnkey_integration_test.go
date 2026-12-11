@@ -61,7 +61,10 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 	var mu sync.Mutex
 	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
-			return Launch{Path: agent, Env: append(os.Environ(), "D="+d)}, nil
+			// D is the test's own, set as a wire sets its variables: a turn
+			// in a home of its own (agy in a wall) keeps no other of the
+			// runner's (cleanEnv).
+			return Launch{Path: agent, Env: os.Environ(), SetEnv: []string{"D=" + d}}, nil
 		},
 		Wall: func(w Wall, argv []string) ([]string, string, error) {
 			mu.Lock()
@@ -156,7 +159,7 @@ func TestLaunchExplicitSettings(t *testing.T) {
 		wire := e.cfg.Wire
 		e.cfg.Wire = func(agent, base string, access Access) (Launch, error) {
 			launch, err := wire(agent, base, access)
-			launch.SetEnv = []string{"MODE=required", harness.ToolsKeyEnv + "="}
+			launch.SetEnv = append(launch.SetEnv, "MODE=required", harness.ToolsKeyEnv+"=")
 			return launch, err
 		}
 		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
