@@ -461,3 +461,56 @@ func TestSearchCodexReplyItemsOnce(t *testing.T) {
 		t.Errorf("stored reply changed: %v %v %s", ok, err, r.Message)
 	}
 }
+
+// A tool call's input is text of the work, whatever its keys are named: an
+// issue id, a status or a role the agent sent is found, as it is in a codex
+// call, whose arguments are one string. The keys of the block around it (its
+// own type and id) are still not searched.
+func TestSearchReadsAToolCallsWholeInput(t *testing.T) {
+	inputs := map[string]string{
+		"id":     `{"id":"ENG-4821"}`,
+		"status": `{"issue":"7","status":"ENG-4821"}`,
+		"role":   `{"user":"7","role":"ENG-4821"}`,
+		"data":   `{"data":{"title":"fix ENG-4821"}}`,
+		"typed":  `{"type":"bug","title":"ENG-4821"}`,
+		"nested": `{"filter":[{"type":"issue","id":"ENG-4821"}]}`,
+	}
+	for name, input := range inputs {
+		quoted, err := json.Marshal(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range []struct{ vendor, block, reply string }{
+			{"anthropic", "tool_use", `{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__tracker__call","input":` + input + `}]}`},
+			{"anthropic", "mcp_tool_use", `{"role":"assistant","content":[{"type":"mcp_tool_use","id":"toolu_1","name":"call","server_name":"tracker","input":` + input + `}]}`},
+			{"openai", "function_call", `[{"type":"function_call","call_id":"toolu_1","name":"call","arguments":` + string(quoted) + `}]`},
+		} {
+			t.Run(name+"/"+c.block, func(t *testing.T) {
+				s := open(t, filepath.Join(t.TempDir(), "events.db"))
+				now := time.Unix(1793858039, 0).UTC()
+				if err := s.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: c.vendor, Time: now,
+					Request: body.Request{Top: json.RawMessage(`{"model":"m"}`)}}); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.KeepReply(body.Reply{Exchange: "x-1", Status: 200, Time: now, Message: json.RawMessage(c.reply)}); err != nil {
+					t.Fatal(err)
+				}
+				for _, k := range []event.Kind{event.ModelRequested, event.ModelResponded} {
+					if _, _, err := s.Append(event.Event{ID: "evt_" + string(k), Time: now, Kind: k, Session: "s1", Turn: "t_1", Exchange: "x-1"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				res := search(t, s, SearchQuery{Q: "eng-4821"})
+				if len(res.Hits) != 1 {
+					t.Fatalf("%d hits, want the call: %+v", len(res.Hits), res.Hits)
+				}
+				if h := res.Hits[0]; h.Source != "reply" || h.Block != c.block {
+					t.Errorf("hit in %s block %q, want reply block %q", h.Source, h.Block, c.block)
+				}
+				if res := search(t, s, SearchQuery{Q: "toolu_1"}); len(res.Hits) != 0 {
+					t.Errorf("the call's own id was searched: %+v", res.Hits)
+				}
+			})
+		}
+	}
+}

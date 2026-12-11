@@ -23,8 +23,9 @@ package store
 //
 // Inside a piece only the string values are read, decoded from JSON, so an
 // escaped quote or é matches as the character it is. Ids, types, roles,
-// signatures, encrypted reasoning and base64 data are skipped. A match ignores
-// case, rune by rune (Unicode simple folding).
+// signatures, encrypted reasoning and base64 data are skipped, but not in a
+// tool call's input: its keys are the tool's, so an id there is what the agent
+// asked for. A match ignores case, rune by rune (Unicode simple folding).
 //
 // A call with no model.requested event stored for it (the event queue fell
 // behind) has no seq and no turn, so it is not searched.
@@ -442,6 +443,10 @@ var skipKeys = map[string]bool{
 	"signature": true, "encrypted_content": true, "data": true, "media_type": true, "cache_control": true,
 }
 
+// callBlocks are the Anthropic blocks whose input is a tool call's arguments
+// as JSON. OpenAI's calls carry theirs as one string, read whole.
+var callBlocks = map[string]bool{"tool_use": true, "server_tool_use": true, "mcp_tool_use": true}
+
 // matcher finds one query in text, ignoring case.
 type matcher struct {
 	q []rune
@@ -499,7 +504,7 @@ func (m *matcher) find(data []byte, c *candidate) (SearchHit, bool) {
 		return hit, ok
 	}
 	found := false
-	walk(v, "", func(text, block string) bool {
+	walk(v, "", false, func(text, block string) bool {
 		if snip, ok := m.snippet(text); ok {
 			hit.Snippet, hit.Block, found = snip, block, true
 			return true
@@ -510,31 +515,33 @@ func (m *matcher) find(data []byte, c *candidate) (SearchHit, bool) {
 }
 
 // walk calls f on every string value of v outside skipKeys, with the type of
-// the object nearest around it, until f returns true.
-func walk(v any, block string, f func(text, block string) bool) bool {
+// the object nearest around it, until f returns true. In a tool call's input
+// (input) no key is skipped, and the type stays the call's: a key named type
+// there is the tool's own.
+func walk(v any, block string, input bool, f func(text, block string) bool) bool {
 	switch x := v.(type) {
 	case string:
 		return f(x, block)
 	case []any:
 		for _, e := range x {
-			if walk(e, block, f) {
+			if walk(e, block, input, f) {
 				return true
 			}
 		}
 	case map[string]any:
-		if t, ok := x["type"].(string); ok {
+		if t, ok := x["type"].(string); ok && !input {
 			block = t
 		}
 		// In a fixed order, so the same piece always gives the same hit.
 		keys := make([]string, 0, len(x))
 		for k := range x {
-			if !skipKeys[k] {
+			if input || !skipKeys[k] {
 				keys = append(keys, k)
 			}
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if walk(x[k], block, f) {
+			if walk(x[k], block, input || k == "input" && callBlocks[block], f) {
 				return true
 			}
 		}
