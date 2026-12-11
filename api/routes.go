@@ -468,6 +468,20 @@ var routes = slices.Concat([]route{
 			tooMany, fail(503, "The runner holding the copy has not been seen for a minute. Nothing was discarded."), storeFailed},
 		at:    atWorkspace,
 		serve: (*API).discardWorkspace},
+	{method: "POST", path: "/api/v0/workspaces/{id}/discard-preview", op: "discardWorkspacePreview", action: run.ActCopy,
+		tag:     "Workspaces",
+		summary: "Discard using a preview",
+		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
+		doc: "Reset the sandbox copy to its last applied state or base if the confirmed Changes preview still matches the workspace. Send discard_preview_event from GET /api/v0/workspaces/{id}/changes as preview_event. The person's folder is never touched.\n\n" +
+			"A missing or malformed preview_event answers 400. An unknown, out-of-date or already used preview, or earlier workspace work still waiting or running, answers 412. Wait for earlier work to finish, then take a fresh preview before confirming again. Older services answer 404 because they have no guarded route.\n\n" +
+			"An accepted discard answers 202 with state queued and event. GET /api/v0/workspaces/{id}/outcome?event= reads its outcome once it has run.",
+		body: DiscardPreviewRequest{},
+		replies: []reply{ok(202, DiscardState{}, "Queued: event names the outcome the record will hold once the discard has run."),
+			badRequest, fail(404, "This service keeps no queue, or no such workspace."),
+			fail(http.StatusPreconditionFailed, "The preview is no longer current, or earlier work is waiting or running. Nothing was discarded. Refresh Changes after the work ends."),
+			tooMany, fail(503, "The runner holding the copy is unavailable. Nothing was discarded."), storeFailed},
+		at:    atWorkspace,
+		serve: (*API).discardWorkspacePreview},
 	{method: "POST", path: "/api/v0/workspaces/{id}/close", op: "closeWorkspace", action: run.ActCopy,
 		tag:     "Workspaces",
 		summary: "Close a workspace",
@@ -507,7 +521,7 @@ var routes = slices.Concat([]route{
 		summary: "Preview a workspace's changes",
 		idDoc:   "A workspace id (ws_ and 16 hex digits). Another shape gets 404.",
 		doc: "A page of what applying the workspace's changes would do to the person's folder now, without writing anything: a preview of POST /api/v0/workspaces/{id}/apply, which applies every turn not applied yet.\n\n" +
-			"The preview is made by the apply's own code, on the runner of the folder's machine, and stops before the apply would write. Control stores it as a changes.previewed event, the one source, and this route serves and pages that event. A later request reuses the stored preview until the workspace changes (a new turn or apply) or ?fresh=true asks for a new one; previewed_at says when it was taken. While a running turn of the workspace has taken in the folder (update_files), no stored preview is reused: the request answers 409 until that turn ends, and a page pinned by event says stale. An apply always re-checks the folder itself.\n\n" +
+			"The preview is made by the apply's own code, on the runner of the folder's machine, and stops before the apply would write. Control stores it as a changes.previewed event, the one source, and this route serves and pages that event. A later request reuses the stored preview until workspace work finishes, a workspace action is queued, or ?fresh=true asks for a new one; previewed_at says when it was taken. While a running turn of the workspace has taken in the folder (update_files), no stored preview is reused: the request answers 409 until that turn ends, and a page pinned by event says stale. An apply always re-checks the folder itself.\n\n" +
 			"files is a page, sorted by path: each file the apply would write or remove, with its change (added, modified or deleted) against the folder now, how many lines it adds and removes, and its unified diff for small text files; a file with no diff says diff_left_out. count is every file. Page the rest with before set to the previous page's next_before and event set to the event id, so every page is of the same preview. truncated is set only when the stored preview kept fewer files than count because they were too many to send (some are not in the record at all); that is distinct from a page simply holding fewer than count, which next_before continues. " +
 			"conflicts lists each file the apply would refuse, with why: a file in the folder that is neither as it was at the start of the changes nor already as they leave it. Those files are in files too. " +
 			"unapplied is true when files or conflicts is not empty; turn is the turn to apply. When every change is applied, or the folder already holds them, unapplied is false and files is empty. " +

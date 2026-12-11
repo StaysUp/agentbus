@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -42,6 +43,9 @@ func TestSessionChangesReportsTruncatedAndPagesPinned(t *testing.T) {
 	if p.Count != 5000 || !p.Truncated || len(p.Files) != 2 || p.Event != "evt_p" || p.PreviewedAt == nil || p.NextBefore == nil {
 		t.Fatalf("first page: %+v", p)
 	}
+	if p.DiscardPreview || p.DiscardPreviewEvent != "" {
+		t.Fatalf("a service without a queue cannot offer guarded discard: %+v", p)
+	}
 	// count minus the files a reader has seen is how many are left out: plain.
 	seen := len(p.Files)
 
@@ -57,5 +61,81 @@ func TestSessionChangesReportsTruncatedAndPagesPinned(t *testing.T) {
 	seen += len(p2.Files)
 	if seen != 3 {
 		t.Fatalf("paged %d of the %d kept files", seen, len(files))
+	}
+}
+
+func TestDiscardPreviewRequiresRefreshForStoredPreviewWithoutWorkRevision(t *testing.T) {
+	e := newJobsEnv(t)
+	e.q.ReadAppliedWith(e.store.Applied)
+	workspace := "ws_0123456789abcdef"
+	seedWorkspace(t, e.store, workspace, t.TempDir(), true)
+	preview := event.Event{ID: newEventID(), Kind: event.ChangesPreviewed, Time: time.Now().UTC(), Workspace: workspace,
+		Previewed: &event.Previewed{Turn: "t_first", Count: 1}}
+	if _, _, err := e.store.Append(preview); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v0/workspaces/" + workspace
+	var page WorkspaceChangesPage
+	if code := getJSON(t, e, path+"/changes?event="+preview.ID, &page); code != http.StatusOK ||
+		!page.DiscardPreview || page.DiscardPreviewEvent != "" || page.Event != preview.ID || !page.Stale {
+		t.Fatalf("older stored preview should keep its paging event but have no Discard confirmation: %d %+v", code, page)
+	}
+	body := strings.NewReader(fmt.Sprintf(`{"preview_event":%q}`, preview.ID))
+	r := e.req(t, "POST", path+"/discard-preview", body)
+	r.Header.Set("Content-Type", "application/json")
+	if resp, raw := do(t, r); resp.StatusCode != http.StatusPreconditionFailed {
+		t.Fatalf("discard using a preview from before the upgrade: %d %s, want 412", resp.StatusCode, raw)
+	}
+}
+
+func TestDiscardPreviewRequiresAnEvent(t *testing.T) {
+	e := newJobsEnv(t)
+	workspace := "ws_0123456789abcdef"
+	seedWorkspace(t, e.store, workspace, t.TempDir(), true)
+	other := "ws_aaaaaaaaaaaaaaaa"
+	seedWorkspace(t, e.store, other, t.TempDir(), true)
+	workEnd := int64(0)
+	otherPreview := event.Event{ID: newEventID(), Kind: event.ChangesPreviewed, Time: time.Now().UTC(), Workspace: other,
+		Previewed: &event.Previewed{Turn: "t_first", Count: 1, WorkEnd: &workEnd}}
+	if _, _, err := e.store.Append(otherPreview); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v0/workspaces/" + workspace + "/discard-preview"
+	for _, tc := range []struct {
+		name string
+		body string
+		want int
+	}{
+		{"no body", "", http.StatusBadRequest},
+		{"missing", `{}`, http.StatusBadRequest},
+		{"null", `{"preview_event":null}`, http.StatusBadRequest},
+		{"malformed JSON", `{"preview_event":`, http.StatusBadRequest},
+		{"unknown field", `{"preview_event":"evt_0123456789abcdef","other":true}`, http.StatusBadRequest},
+		{"wrong id shape", `{"preview_event":"evt_0123456789abcdeg"}`, http.StatusBadRequest},
+		{"quoted id", `{"preview_event":"\"evt_0123456789abcdef\""}`, http.StatusBadRequest},
+		{"unknown preview", `{"preview_event":"evt_0123456789abcdef"}`, http.StatusPreconditionFailed},
+		{"other workspace's preview", fmt.Sprintf(`{"preview_event":%q}`, otherPreview.ID), http.StatusPreconditionFailed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := e.req(t, "POST", path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			resp, raw := do(t, req)
+			if resp.StatusCode != tc.want {
+				t.Fatalf("discard preview: %d %s, want %d", resp.StatusCode, raw, tc.want)
+			}
+		})
+	}
+}
+
+func TestLegacyDiscardIgnoresPreviewHeader(t *testing.T) {
+	e := newJobsEnv(t)
+	e.q.ReadAppliedWith(e.store.Applied)
+	workspace := "ws_0123456789abcdef"
+	seedWorkspace(t, e.store, workspace, t.TempDir(), true)
+	r := e.req(t, "POST", "/api/v0/workspaces/"+workspace+"/discard", nil)
+	r.Header.Set("If-Match", `"evt_0123456789abcdef"`)
+	resp, raw := do(t, r)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(raw, `"already":true`) {
+		t.Fatalf("legacy discard: %d %s, want 200 with already", resp.StatusCode, raw)
 	}
 }

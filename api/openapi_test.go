@@ -420,8 +420,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// message is, which starts no turn. 85 with DELETE on it (0.6.15), which
 	// withdraws a pending message and starts no turn. 88 with POST, GET and
 	// DELETE /api/v0/keys (0.6.15): API keys, which start no turn.
-	if len(ops) != 88 {
-		t.Errorf("%d endpoints, want 88: %v", len(ops), ops)
+	// 89 with POST /api/v0/workspaces/{id}/discard-preview, which queues a
+	// discard of a confirmed workspace revision and starts no turn.
+	if len(ops) != 89 {
+		t.Errorf("%d endpoints, want 89: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -765,5 +767,30 @@ func TestOpenAPIStreamsHaveExamples(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no stream replies found; the test checks nothing")
+	}
+}
+
+func TestOpenAPIDiscardPreviewPrecondition(t *testing.T) {
+	doc := loadSpec(t)
+	const workspace = "/api/v0/workspaces/{id}"
+	guarded := doc.Paths.Find(workspace + "/discard-preview").Post
+	if guarded.RequestBody == nil || !guarded.RequestBody.Value.Required ||
+		guarded.Responses.Status(http.StatusBadRequest) == nil || guarded.Responses.Status(http.StatusPreconditionFailed) == nil {
+		t.Fatalf("discard-preview must document its required body and 400 and 412 replies: %+v", guarded)
+	}
+	req := guarded.RequestBody.Value.Content["application/json"].Schema.Value
+	if !slices.Equal(req.Required, []string{"preview_event"}) || req.Properties["preview_event"].Value.Pattern != discardPreviewEventID.String() {
+		t.Fatalf("discard-preview must describe its required preview event id: %+v", req)
+	}
+	page := doc.Components.Schemas["WorkspaceChangesPage"].Value
+	confirmation := page.Properties["discard_preview_event"]
+	if confirmation == nil || slices.Contains(page.Required, "discard_preview_event") ||
+		!strings.Contains(req.Properties["preview_event"].Value.Description, "discard_preview_event") {
+		t.Fatalf("a Changes page should describe its optional Discard confirmation separately from pagination: %+v", page)
+	}
+	legacy := doc.Paths.Find(workspace + "/discard").Post
+	if legacy.RequestBody != nil || legacy.Parameters.GetByInAndName("header", "If-Match") != nil ||
+		legacy.Responses.Status(http.StatusPreconditionFailed) != nil {
+		t.Fatalf("legacy discard has no preview precondition: %+v", legacy)
 	}
 }

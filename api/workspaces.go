@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -482,8 +483,7 @@ func (a *API) workspaceOutcome(w http.ResponseWriter, r *http.Request, id string
 	writeJSON(w, http.StatusOK, e)
 }
 
-// DiscardState is the answer to a workspace discard (POST
-// /api/v0/workspaces/{id}/discard): queued, or nothing to drop.
+// DiscardState is the answer to a workspace discard: queued, or nothing to drop.
 type DiscardState struct {
 	State   string `json:"state,omitempty" doc:"queued: the discard was queued, and the record's event named by event is its outcome once it has run. failed: refused, as error says (another apply, discard, update or close still waits)."`
 	Already bool   `json:"already,omitempty" doc:"Nothing was unapplied, so nothing was dropped and nothing was queued."`
@@ -491,10 +491,34 @@ type DiscardState struct {
 	Error   string `json:"error,omitempty" doc:"Why the discard was refused."`
 }
 
+// DiscardPreviewRequest names the Changes preview the person confirmed.
+type DiscardPreviewRequest struct {
+	PreviewEvent string `json:"preview_event" doc:"The discard_preview_event from GET /api/v0/workspaces/{id}/changes."`
+}
+
+var discardPreviewEventID = regexp.MustCompile(`^evt_[0-9a-fA-F]{16}$`)
+
+const discardPreviewChanged = "Changes are out of date or work is still running. Refresh Changes before discarding."
+
+// discardWorkspacePreview serves POST /api/v0/workspaces/{id}/discard-preview.
+// A service that predates the preview guard has no such route.
+func (a *API) discardWorkspacePreview(w http.ResponseWriter, r *http.Request, id string) {
+	var body DiscardPreviewRequest
+	if !decodeObject(r, &body) || !discardPreviewEventID.MatchString(body.PreviewEvent) {
+		writeError(w, http.StatusBadRequest, "send a JSON object with preview_event set to a Changes event id (evt_ and 16 hex digits)")
+		return
+	}
+	a.queueWorkspaceDiscard(w, r, id, &body)
+}
+
 // discardWorkspace serves POST /api/v0/workspaces/{id}/discard: drop the
 // workspace's unapplied changes, resetting its sandbox copy to the last applied
 // state (or base). The person's folder is never touched.
 func (a *API) discardWorkspace(w http.ResponseWriter, r *http.Request, id string) {
+	a.queueWorkspaceDiscard(w, r, id, nil)
+}
+
+func (a *API) queueWorkspaceDiscard(w http.ResponseWriter, r *http.Request, id string, confirmed *DiscardPreviewRequest) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
 		return
@@ -513,9 +537,25 @@ func (a *API) discardWorkspace(w http.ResponseWriter, r *http.Request, id string
 		writeError(w, http.StatusBadRequest, "this session works directly in your folder; only a sandbox copy can be discarded")
 		return
 	}
-	j, _, err := a.cfg.Queue.Discard(queue.DefaultTeam, wsID, ws.Machine, askedBy(r))
+	var preview *queue.PreviewCursor
+	if confirmed != nil {
+		e, found, err := a.cfg.Store.PreviewByID(id, confirmed.PreviewEvent)
+		if err != nil {
+			a.internal(w)
+			return
+		}
+		if !found || e.Previewed == nil || e.Previewed.WorkEnd == nil {
+			writeError(w, http.StatusPreconditionFailed, discardPreviewChanged)
+			return
+		}
+		preview = &queue.PreviewCursor{Turn: e.Previewed.Turn, Applies: e.Previewed.Applies, WorkEnd: *e.Previewed.WorkEnd}
+	}
+	j, _, err := a.cfg.Queue.DiscardPreview(queue.DefaultTeam, wsID, ws.Machine, askedBy(r), preview)
 	var removed *queue.RunnerRemovedError
 	switch {
+	case errors.Is(err, queue.ErrDiscardPreview), preview != nil && errors.Is(err, queue.ErrSessionClosed):
+		writeError(w, http.StatusPreconditionFailed, discardPreviewChanged)
+		return
 	case errors.Is(err, queue.ErrAllApplied):
 		writeJSON(w, http.StatusOK, DiscardState{Already: true})
 		return
