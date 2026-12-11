@@ -37,7 +37,7 @@ type SavedAgent struct {
 	Updated     time.Time   `json:"updated"`
 	// Spent is read from the record (store.Snapshot.Spent), only on the GET
 	// answers: a save answers the agent as saved.
-	Spent *store.AgentSpent `json:"spent,omitempty" doc:"Only on GET /api/v0/agents and GET /api/v0/agents/{id}: what the agent's turns cost, summed over every session it answered, read from the record at request time. A turn on no saved agent (asked by harness name, or a command line) is in no agent's spent, so the agents' sums can add up to less than every session's cost. Absent on the answer to a save, and for a caller whose reach is not every workspace (an agent turn's token): spent sums every session, and such a caller reads only some."`
+	Spent *store.AgentSpent `json:"spent,omitempty" doc:"Only on GET /api/v0/agents and GET /api/v0/agents/{id}: what the agent's turns cost, summed over every session it started turns in, read from the record at request time. A turn on no saved agent (asked by harness name, or a command line) is in no agent's spent, so the agents' sums can add up to less than every session's cost. Absent on the answer to a save, and for a caller whose reach is not every workspace (an agent turn's token): spent sums every session, and such a caller reads only some."`
 }
 
 // AgentRequest is the body of POST /api/v0/agents and PUT /api/v0/agents/{id}.

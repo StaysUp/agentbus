@@ -13,7 +13,7 @@ import (
 // with the next range's as a session's do, and no event is read twice.
 
 // AgentSpent is what one saved agent's turns cost, over every session it
-// answered. A turn on no saved agent (asked by harness name, or a command
+// started turns in. A turn on no saved agent (asked by harness name, or a command
 // line) names none, so it is in no agent's sum: the agents' sums add up to
 // less than the record's when such turns ran.
 type AgentSpent struct {
