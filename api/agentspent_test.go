@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/run"
 )
 
 // GET /api/v0/agents and /agents/{id} say what each agent spent, summed over
@@ -83,5 +84,40 @@ func TestAgentsSaySpent(t *testing.T) {
 	var one SavedAgent
 	if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil || one.Spent == nil || one.Spent.Turns != 2 || one.Spent.ModelCalls != 2 {
 		t.Fatalf("GET /api/v0/agents/%s: %d %s, want spent of 2 turns and 2 calls", priced.ID, resp.StatusCode, raw)
+	}
+}
+
+// spent sums every session, so an agent turn's token, whose reach holds only
+// some workspaces, gets the saved agents without it, as GET /api/v0/sessions
+// leaves out what its reach does not hold. The owner's token still gets it.
+func TestAgentsSpentIsTheWholeRecordsReaders(t *testing.T) {
+	grants := map[string]run.Grant{"abr_turn": {Session: "s_mine", Turn: "t_0000000000000001", Root: "s_mine"}}
+	e, _ := rulesEnv(t, grants)
+	withAgents(t, e)
+	ag := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Elsewhere","harness":"claude","access":"subscription","mode":"copy"}`)
+	yes := true
+	cost := 0.75
+	for i, ev := range []event.Event{
+		{Kind: event.TurnStarted, Session: "s_other", Turn: "t_other", Harness: "claude", AgentID: ag.ID},
+		{Kind: event.ModelResponded, Session: "s_other", Turn: "t_other", Usage: &event.Usage{InputTokens: 1}, CostUSD: &cost, CostComplete: &yes},
+	} {
+		ev.ID = "evt_reach_" + string(rune('a'+i))
+		ev.Time = time.Date(2026, 12, 11, 9, 0, i, 0, time.UTC)
+		if _, _, err := e.store.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/api/v0/agents", "/api/v0/agents/" + string(ag.ID)} {
+		code, out := callAs(t, e, "abr_turn", "GET", path, "")
+		if code != http.StatusOK || !strings.Contains(out, string(ag.ID)) {
+			t.Fatalf("GET %s as a turn: %d %s, want the agent", path, code, out)
+		}
+		if strings.Contains(out, `"spent"`) {
+			t.Errorf("GET %s as a turn carries spent from a session outside its reach: %s", path, out)
+		}
+		code, out = callAs(t, e, token, "GET", path, "")
+		if code != http.StatusOK || !strings.Contains(out, `"cost_usd":0.75`) {
+			t.Errorf("GET %s as the owner: %d %s, want spent of $0.75", path, code, out)
+		}
 	}
 }
