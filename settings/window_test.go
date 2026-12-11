@@ -29,6 +29,12 @@ func TestModelWindow(t *testing.T) {
 		{"claude-sonnet-4-0", 200000},
 		{"anthropic/claude-opus-4.1", 200000},
 		{"claude-3-5-sonnet-20241022", 200000},
+		// Claude 4 itself has no minor in its dated id or on OpenRouter.
+		{"claude-sonnet-4-20250514", 200000},
+		{"claude-opus-4-20250514", 200000},
+		{"anthropic/claude-sonnet-4", 200000},
+		{"anthropic/claude-opus-4", 200000},
+		{"claude-sonnet-4@20250514", 200000}, // Vertex AI's spelling
 		// 4.6 onward, and every 5.x: 1M, both spellings.
 		{"claude-opus-4-6", 1000000},
 		{"claude-sonnet-4-6", 1000000},
