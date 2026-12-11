@@ -1246,7 +1246,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			level = WallSandbox
 		}
 		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
-			State: harness.State(hostEnv), Home: envValue(cmd.Env, "HOME")}
+			State: harness.State(hostEnv), Make: harness.StateOf(h.Info(), cmd.Env), Home: envValue(cmd.Env, "HOME")}
 		// Two facts: the harness's own sandbox is off in any wall; its own
 		// permission checks are off in Copy only, which has no rules.
 		spec.InWall = true
@@ -1749,7 +1749,13 @@ type Wall struct {
 	Level, Dir, Folder, Data, Home string
 	Keep, Own, Read, Hide          []string
 	State                          []harness.StatePath
-	NoSockets                      bool
+	// Make is the turn's own harness's state where the turn's own
+	// environment puts it (its HOME, its CODEX_HOME), which the wall makes
+	// when it is not there and the wall lets the turn write it
+	// (wall.Spec.Make). State is read from the runner's environment, so in a
+	// home of the session's own no name of the person's home is made.
+	Make      []harness.StatePath
+	NoSockets bool
 }
 
 // sessionStateSuffix names a session's own state folder beside its temp

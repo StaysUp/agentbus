@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -719,6 +720,87 @@ func TestRegistryStateThroughALinkedConfigFolder(t *testing.T) {
 		}
 		if err := Check(b, protectedOf(s)); err == nil {
 			t.Errorf("%s a link: the check let the project be written", linked)
+		}
+	}
+}
+
+// Where srt binds only what is there (Linux), Command makes each missing
+// plain state name of the turn's own CLI first, as its kind, so the CLI can
+// write it: codex failed at start without installation_id and
+// thread-writer-locks (#325). It makes no other CLI's state, no pattern, nothing in a folder that is not there or is a link,
+// never through a link, and leaves what is there as it is. On macOS, where
+// the CLI makes the name itself, nothing is made.
+func TestCommandMakesMissingStateWhereSrtBindsOnlyWhatIsThere(t *testing.T) {
+	noMachine(t)
+	root := realTemp(t)
+	mkdirs(t, root, "home/.codex", "home/.claude/debug", "copy", "elsewhere")
+	home := filepath.Join(root, "home")
+	if err := os.Symlink(filepath.Join(root, "elsewhere"), filepath.Join(home, ".linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "elsewhere", "aimed"), filepath.Join(home, ".codex", "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".codex", "kept"), []byte("id"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state := []Rooted{
+		{Root: home, Rel: ".codex/installation_id", File: true},
+		{Root: home, Rel: ".codex/thread-writer-locks"},
+		{Root: home, Rel: ".codex/logs_*.sqlite*", File: true},
+		{Root: home, Rel: ".codex/kept", File: true},
+		{Root: home, Rel: ".codex/dangling", File: true},
+		{Root: home, Rel: ".gone/sessions"},
+		{Root: home, Rel: ".linked/sessions"},
+	}
+	was := bindsOnlyWhatIsThere
+	t.Cleanup(func() { bindsOnlyWhatIsThere = was })
+	for _, binds := range []bool{false, true} {
+		bindsOnlyWhatIsThere = binds
+		// Make is the turn's own CLI's: another CLI's state the wall allows
+		// is not made, nor a name the wall does not allow (found in review
+		// on #328).
+		// Nor one srt denies though the list allows it: ~/.claude/debug is
+		// srt's own, which the wall refuses (srtOwnWrites).
+		other, notAllowed := Rooted{Root: home, Rel: ".codex/other"}, Rooted{Root: home, Rel: ".codex/not-allowed", File: true}
+		denied := Rooted{Root: home, Rel: ".claude/debug/made", File: true}
+		s := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), Home: home, State: append(slices.Clone(state), other, denied), Make: append(slices.Clone(state), notAllowed, denied)}
+		if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, fmt.Sprint("w-", binds)), s, []string{"sh"}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := os.Lstat(filepath.Join(home, ".codex", "installation_id"))
+		if made := err == nil; made != binds {
+			t.Fatalf("bindsOnlyWhatIsThere %v: installation_id made %v", binds, made)
+		}
+	}
+	for rel, dir := range map[string]bool{".codex/installation_id": false, ".codex/thread-writer-locks": true} {
+		fi, err := os.Lstat(filepath.Join(home, rel))
+		if err != nil || fi.IsDir() != dir || fi.Mode()&fs.ModeSymlink != 0 || (!dir && fi.Size() != 0) {
+			t.Errorf("%s: %v %v, want made empty, folder %v", rel, fi, err, dir)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".codex", "kept")); err != nil || string(b) != "id" {
+		t.Errorf("kept: %q %v, want left as it was", b, err)
+	}
+	// A wall that is refused makes nothing: here its state is in AgentBus's
+	// data folder, which the wall hides whole (found in review on #328).
+	mkdirs(t, root, "data/.codex")
+	data := filepath.Join(root, "data")
+	inData := []Rooted{{Root: data, Rel: ".codex/installation_id", File: true}}
+	refused := Spec{Level: Copy, Dir: filepath.Join(root, "copy"), Data: data, State: inData, Make: inData}
+	if _, _, err := (Wall{Node: "node", Lib: "lib"}).Command(filepath.Join(root, "w-refused"), refused, []string{"sh"}); err == nil {
+		t.Error("a wall with state in the data folder was built")
+	}
+	if _, err := os.Lstat(filepath.Join(data, ".codex", "installation_id")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a refused wall made its state (%v)", err)
+	}
+	for _, rel := range []string{".codex/logs_*.sqlite*", ".codex/other", ".codex/not-allowed", ".claude/debug/made", ".gone", "elsewhere/aimed", "elsewhere/sessions"} {
+		base := home
+		if strings.HasPrefix(rel, "elsewhere") {
+			base = root
+		}
+		if _, err := os.Lstat(filepath.Join(base, rel)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s was made (%v)", rel, err)
 		}
 	}
 }

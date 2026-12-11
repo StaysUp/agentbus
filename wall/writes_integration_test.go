@@ -198,3 +198,38 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 		}
 	}
 }
+
+// Through the real wall, a CLI writes state its entry names that is not
+// there yet: a file and a folder, as codex makes installation_id and
+// thread-writer-locks on its first turn. srt 0.0.83 on Linux binds only
+// what is there, so codex failed at start, "Read-only file system", until
+// Command made them first (#325).
+func TestRealSrtLetsACLIWriteStateNotYetThere(t *testing.T) {
+	wl, here := realWall(t)
+	if !here {
+		return
+	}
+	w := newWorld(t)
+	state := []Rooted{{Root: w.home, Rel: ".codex/installation_id", File: true}, {Root: w.home, Rel: ".codex/thread-writer-locks"}}
+	spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: state, Make: state, Home: w.home, Own: []string{w.copies}, Data: w.data}
+	wallDir := filepath.Join(w.data, "walls", "w1")
+	if err := os.MkdirAll(filepath.Dir(wallDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// mkdir -p: on macOS the CLI makes the folder itself, as codex does.
+	sh := `echo id > "$HOME/.codex/installation_id" && mkdir -p "$HOME/.codex/thread-writer-locks" && echo lock > "$HOME/.codex/thread-writer-locks/t"`
+	args, _, err := wl.Command(wallDir, spec, []string{"/bin/sh", "-c", sh})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = w.copyDir, Environ(w.env())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the wall: %v %s", err, out)
+	}
+	for rel, want := range map[string]string{"installation_id": "id\n", "thread-writer-locks/t": "lock\n"} {
+		if b, err := os.ReadFile(filepath.Join(w.home, ".codex", rel)); err != nil || string(b) != want {
+			t.Errorf("%s: %q %v, want written", rel, b, err)
+		}
+	}
+}

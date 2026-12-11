@@ -712,9 +712,13 @@ func All() []Harness { return registry }
 // His rule (2026-12-07): a tool's state goes to a folder per session,
 // through the variable the tool itself reads; its login and config stay
 // where they are. A Session folder needs an Env, and is not in State.
+//
+// Files are names in the folder the harness keeps as files; every plain name
+// of Paths is a folder. Where the wall binds only what is there (Linux), it
+// makes a missing one empty before the turn, as the right kind.
 type StateDir struct {
 	Env, Default string
-	Paths        []string
+	Paths, Files []string
 	Session      bool
 }
 
@@ -736,8 +740,12 @@ func SessionStateEnv(info Info, dir string) []string {
 // StatePath is one path a walled turn may write outside its own folders:
 // Rel, below Root. Root is an anchor the person chose, HOME or a variable's
 // value, never a folder below one, so a link anywhere in Rel, the default
-// folder included, is checked (wall.Rooted).
-type StatePath struct{ Root, Rel string }
+// folder included, is checked (wall.Rooted). File says Rel is a file
+// (StateDir.Files).
+type StatePath struct {
+	Root, Rel string
+	File      bool
+}
 
 // State is every harness's State, each once, in the order listed: what a
 // walled turn may write of the person's. env is the runner's environment:
@@ -746,31 +754,55 @@ type StatePath struct{ Root, Rel string }
 func State(env []string) []StatePath {
 	var out []StatePath
 	seen := map[StatePath]bool{}
-	home := envValue(env, "HOME")
 	for _, h := range registry {
-		for _, d := range h.Info().State {
-			if d.Session {
+		for _, p := range stateOf(h.Info(), env, false) {
+			if !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	return out
+}
+
+// StateOf is info's own state where the harness itself writes it, by env:
+// what a walled turn of that harness makes when it is not there
+// (wall.Spec.Make). A folder whose variable env sets to a relative path is
+// left out: the harness then resolves it against its working folder, not
+// HOME (codex-cli 0.174.0 wrote below its working folder with CODEX_HOME=rel,
+// and in ~/.codex with it empty, measured 2026-12-09), so where it writes is
+// not known here. State keeps HOME's folder for it. So is a folder below a
+// relative HOME.
+func StateOf(info Info, env []string) []StatePath { return stateOf(info, env, true) }
+
+// stateOf is info's State by env, as State lists it; own leaves out a
+// folder whose variable is set to a relative path, and one not absolute
+// (StateOf).
+func stateOf(info Info, env []string, own bool) []StatePath {
+	var out []StatePath
+	home := envValue(env, "HOME")
+	for _, d := range info.State {
+		if d.Session {
+			continue
+		}
+		root, below := "", ""
+		if d.Env != "" {
+			v := envValue(env, d.Env)
+			if own && v != "" && !filepath.IsAbs(v) {
 				continue
 			}
-			root, below := "", ""
-			if d.Env != "" {
-				if v := envValue(env, d.Env); filepath.IsAbs(v) {
-					root = v
-				}
+			if filepath.IsAbs(v) {
+				root = v
 			}
-			if root == "" && home != "" {
-				root, below = home, d.Default
-			}
-			if root == "" {
-				continue
-			}
-			for _, rel := range d.Paths {
-				p := StatePath{Root: root, Rel: filepath.Join(below, rel)}
-				if !seen[p] {
-					seen[p] = true
-					out = append(out, p)
-				}
-			}
+		}
+		if root == "" && home != "" {
+			root, below = home, d.Default
+		}
+		if root == "" || own && !filepath.IsAbs(root) {
+			continue
+		}
+		for i, rel := range append(append([]string{}, d.Paths...), d.Files...) {
+			out = append(out, StatePath{Root: root, Rel: filepath.Join(below, rel), File: i >= len(d.Paths)})
 		}
 	}
 	return out

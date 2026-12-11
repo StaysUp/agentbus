@@ -33,7 +33,7 @@ func TestStateIsNeverConfig(t *testing.T) {
 		}
 	}
 	got := State([]string{"HOME=/h"})
-	for _, want := range []StatePath{{"/h", ".claude/sessions"}, {"/h", ".codex/logs_*.sqlite*"}} {
+	for _, want := range []StatePath{{"/h", ".claude/sessions", false}, {"/h", ".codex/logs_*.sqlite*", false}, {"/h", ".codex/installation_id", true}} {
 		if !slices.Contains(got, want) {
 			t.Errorf("State lacks %v: %v", want, got)
 		}
@@ -55,7 +55,7 @@ func stateRels(h Harness) []string {
 		if filepath.IsAbs(d.Default) || filepath.Clean(d.Default) != d.Default || strings.HasPrefix(d.Default, "..") {
 			out = append(out, d.Default)
 		}
-		for _, p := range d.Paths {
+		for _, p := range append(append([]string{}, d.Paths...), d.Files...) {
 			out = append(out, filepath.Join(d.Default, p))
 		}
 	}
@@ -69,8 +69,8 @@ func stateRels(h Harness) []string {
 // in the home. Empty or relative, a variable moves nothing.
 func TestStateFollowsItsVariable(t *testing.T) {
 	got := State([]string{"HOME=/h", "CODEX_HOME=/cx", "CLAUDE_CONFIG_DIR=/cc", "XDG_DATA_HOME=/xd"})
-	for _, want := range []StatePath{{"/cx", "logs_*.sqlite*"}, {"/cx", "installation_id"}, {"/cc", "sessions"},
-		{"/h", ".local/state/claude"}, {"/h", "Library/Caches/claude-cli-nodejs"}} {
+	for _, want := range []StatePath{{"/cx", "logs_*.sqlite*", false}, {"/cx", "installation_id", true}, {"/cc", "sessions", false},
+		{"/h", ".local/state/claude", false}, {"/h", "Library/Caches/claude-cli-nodejs", false}} {
 		if !slices.Contains(got, want) {
 			t.Errorf("State lacks %v: %v", want, got)
 		}
@@ -81,7 +81,7 @@ func TestStateFollowsItsVariable(t *testing.T) {
 		}
 	}
 	for _, v := range []string{"", "rel/dir"} {
-		if got := State([]string{"HOME=/h", "CODEX_HOME=" + v}); !slices.Contains(got, StatePath{"/h", ".codex/installation_id"}) {
+		if got := State([]string{"HOME=/h", "CODEX_HOME=" + v}); !slices.Contains(got, StatePath{"/h", ".codex/installation_id", true}) {
 			t.Errorf("CODEX_HOME=%q moved codex's state: %v", v, got)
 		}
 	}
@@ -212,5 +212,44 @@ func TestSessionStateIsNeverLoginOrConfig(t *testing.T) {
 				t.Errorf("%s: session state folder %s (%s) is its config", i.Name, d.Default, d.Env)
 			}
 		}
+	}
+}
+
+// A walled turn makes only its own harness's state (StateOf): codex's
+// installation_id is codex's, never claude's, and State is every harness's
+// StateOf (found in review on #328).
+func TestStateOfIsTheHarnessOwn(t *testing.T) {
+	env := []string{"HOME=/h"}
+	id := StatePath{Root: "/h", Rel: ".codex/installation_id", File: true}
+	var all []StatePath
+	for _, h := range All() {
+		own := StateOf(h.Info(), env)
+		if got := slices.Contains(own, id); got != (h.Info().Name == "codex") {
+			t.Errorf("%s: StateOf holds codex's installation_id %v", h.Info().Name, got)
+		}
+		for _, p := range own {
+			if !slices.Contains(all, p) {
+				all = append(all, p)
+			}
+		}
+	}
+	if got := State(env); !slices.Equal(got, all) {
+		t.Errorf("State %v, want every harness's StateOf %v", got, all)
+	}
+	// A relative CODEX_HOME is below codex's working folder, not HOME: its
+	// own state there is not known, so none is made, while State still
+	// lists HOME's (found in review on #328). An empty one is HOME's.
+	codex, _ := Get("codex")
+	if got := StateOf(codex.Info(), []string{"HOME=/h", "CODEX_HOME=rel"}); len(got) != 0 {
+		t.Errorf("StateOf codex with a relative CODEX_HOME: %v, want none", got)
+	}
+	if got := State([]string{"HOME=/h", "CODEX_HOME=rel"}); !slices.Contains(got, id) {
+		t.Errorf("State with a relative CODEX_HOME lacks %v: %v", id, got)
+	}
+	if got := StateOf(codex.Info(), []string{"HOME=h"}); len(got) != 0 {
+		t.Errorf("StateOf codex below a relative HOME: %v, want none", got)
+	}
+	if got := StateOf(codex.Info(), []string{"HOME=/h", "CODEX_HOME="}); !slices.Contains(got, id) {
+		t.Errorf("StateOf codex with an empty CODEX_HOME lacks %v: %v", id, got)
 	}
 }

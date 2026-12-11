@@ -59,7 +59,7 @@ func realSrt(t *testing.T) (func(Wall, []string) ([]string, string, error), func
 		if !walltest.From(found.Root) {
 			t.Errorf("the wall is from %q, want a bundle in %q", found.Root, walltest.Root())
 		}
-		return found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: rootedState(w.State), Home: w.Home,
+		return found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: rootedState(w.State), Make: rootedState(w.Make), Home: w.Home,
 			Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
 	}
 	return build, wall.Environ
@@ -69,7 +69,7 @@ func realSrt(t *testing.T) (func(Wall, []string) ([]string, string, error), func
 func rootedState(list []harness.StatePath) []wall.Rooted {
 	out := make([]wall.Rooted, len(list))
 	for i, p := range list {
-		out[i] = wall.Rooted{Root: p.Root, Rel: p.Rel}
+		out[i] = wall.Rooted{Root: p.Root, Rel: p.Rel, File: p.File}
 	}
 	return out
 }

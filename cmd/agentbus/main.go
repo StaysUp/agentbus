@@ -1853,7 +1853,7 @@ func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]
 		if err != nil {
 			return nil, "", err
 		}
-		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: wallState(w.State), Home: w.Home, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
+		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: wallState(w.State), Make: wallState(w.Make), Home: w.Home, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
 		if err != nil {
 			return nil, "", wallError(err)
 		}
@@ -2746,7 +2746,7 @@ func settingInt(raw []byte, n *int) bool {
 func wallState(list []harness.StatePath) []wall.Rooted {
 	out := make([]wall.Rooted, len(list))
 	for i, p := range list {
-		out[i] = wall.Rooted{Root: p.Root, Rel: p.Rel}
+		out[i] = wall.Rooted{Root: p.Root, Rel: p.Rel, File: p.File}
 	}
 	return out
 }
