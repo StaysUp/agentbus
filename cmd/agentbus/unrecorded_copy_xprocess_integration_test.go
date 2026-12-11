@@ -30,7 +30,10 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 )
 
 type unrecordedProcess struct {
@@ -449,6 +452,93 @@ func TestUnrecordedCopySurvivesPutAwayAndRestart(t *testing.T) {
 	}
 	if got["b.txt"] != "t2 work\n" {
 		t.Errorf("UNRECORDED_RECOVERY_LOSS: b.txt was lost before recovery: %v", got)
+	}
+}
+
+func TestUnrecordedCopySurvivesLegacySnapshot(t *testing.T) {
+	s := newUnrecordedCopy(t, true)
+	first := s.turn("t1", "completed")
+	failed := s.turn("t2", "failed")
+	applied := s.apply(first)
+
+	s.runner.stop()
+	s.server.stop()
+	// Seed the actual legacy snapshot shape in the control database: the
+	// applied baseline is known, but unrecorded does not exist in its JSON.
+	rec, err := store.Open(filepath.Join(s.x.serverHome, "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := rec.Applied(ids.WorkspaceID(s.workspace))
+	if err != nil {
+		rec.Close()
+		t.Fatal(err)
+	}
+	sn := state.Snapshot()
+	sn.Unrecorded = nil
+	_, err = rec.AppendOnce(event.Event{ID: "evt_ws_" + s.workspace, Kind: event.WorkspaceSnapshot,
+		Workspace: s.workspace, Snapshot: &sn, Time: time.Now().UTC()})
+	closeErr := rec.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("seed legacy snapshot: %v, close: %v", err, closeErr)
+	}
+	s.startServer(120000)
+	s.startRunner()
+	decision := s.putAway(applied)
+	if decision.Kind != event.WorkspaceKept || decision.PutAway.Kept != queue.KeptUnapplied ||
+		s.closed() || s.file(s.copyDir(), "b.txt") != "t2 work\n" {
+		t.Errorf("legacy snapshot lost the only copy of the failed turn: %+v", decision)
+	}
+	discard := s.x.act(s.workspace, "discard", nil)
+	if discard.Kind != event.WorkspaceDiscarded || discard.Discarded == nil ||
+		!slices.Contains(discard.Discarded.DroppedTurns, failed) || s.file(s.copyDir(), "b.txt") != "<absent>" {
+		t.Fatalf("legacy unrecorded work was not discarded: %+v", discard)
+	}
+}
+
+func TestUnrecordedCopyReportsPartialDiscard(t *testing.T) {
+	s := newUnrecordedCopy(t, false)
+	s.apply(s.turn("t1", "completed"))
+	failed := s.turn("t2", "failed")
+	if got := s.file(s.copyDir(), "b.txt"); got != "t2 work\n" {
+		t.Fatalf("unrecorded work before reset: %q", got)
+	}
+
+	// A malformed update record fails pruning after reset and clean. Store
+	// it in the private Git repo while the real runner is stopped.
+	s.runner.stop()
+	gitDir := filepath.Join(filepath.Dir(isolation.RecordPath(newCopies(s.runnerHome), s.workspace)), "git")
+	git := func(input string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"--git-dir=" + gitDir}, args...)...)
+		cmd.Stdin = strings.NewReader(input)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("prepare failed prune: %v %s", err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	ref := "refs/agentbus/updates/0123456789abcdef"
+	git("", "update-ref", ref, git("not an update record", "hash-object", "-w", "--stdin"))
+	s.startRunner()
+
+	e := s.x.act(s.workspace, "discard", nil)
+	if got := s.file(s.copyDir(), "b.txt"); got != "<absent>" {
+		t.Fatalf("fixture did not reach a destructive reset: b.txt = %q", got)
+	}
+	if e.Kind != event.WorkspaceFailed || e.Failed == nil || e.Failed.Action != "discard" ||
+		!strings.Contains(e.Failed.Error, "Some changes may already have been discarded") {
+		t.Errorf("failed reset did not report possible changes: %+v", e.Failed)
+	}
+	if got := s.file(s.folder, "a.txt"); got != "ours\n" || s.file(s.folder, "b.txt") != "<absent>" {
+		t.Fatalf("reset touched the person's folder: a.txt = %q", got)
+	}
+	// The failed outcome must leave the marker: a second discard can still
+	// queue a reset even though the first attempt removed the copy's file.
+	git("", "update-ref", "-d", ref)
+	e = s.x.act(s.workspace, "discard", nil)
+	if e.Kind != event.WorkspaceDiscarded || e.Discarded == nil || !slices.Contains(e.Discarded.DroppedTurns, failed) {
+		t.Fatalf("retry did not settle the failed turn: %+v", e)
 	}
 }
 

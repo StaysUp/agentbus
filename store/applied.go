@@ -43,9 +43,9 @@ const appliedSQL = `SELECT kind, time, data FROM (
 // workspace.applied, workspace.discarded and workspace.updated, and, for a
 // workspace migrated from a pre-workspace session, that session's
 // turn.applied. A workspace.snapshot (a workspace recorded before 0.6.6)
-// stands for everything before it. The record is the one owner of this state: the API reads it
-// here (Workspace) and so does the queue, for apply, preview, discard and
-// update.
+// stands for earlier outcomes, except work it could not represent. The record
+// is the one owner of this state: the API reads it here (Workspace) and so
+// does the queue, for apply, preview, discard and update.
 func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 	var f applied.Fold
 	rows, err := s.r.Query(appliedSQL, string(ws))

@@ -64,15 +64,43 @@ func TestUnrecordedWorkNeedsTheCopy(t *testing.T) {
 	}
 }
 
-func TestOldSnapshotHasNoUnrecordedWork(t *testing.T) {
-	var f Fold
-	f.NotKept("old-inline-turn")
+func TestLegacySnapshotKeepsUnrecordedWork(t *testing.T) {
 	var sn AppliedSnapshot
-	if err := json.Unmarshal([]byte(`{"turns":[{"turn":"t1","changeset":"cs1","checkpoint":"cp1"}],"mark":0,"applied":true,"applied_turn":"t1","applied_to":"cs1"}`), &sn); err != nil {
+	if err := json.Unmarshal([]byte(`{"turns":[{"turn":"t1","changeset":"cs1","checkpoint":"cp1"}],"mark":0}`), &sn); err != nil {
 		t.Fatal(err)
 	}
+	var f Fold
+	f.NotKept("t1") // The legacy queue recovered this turn's complete changeset.
+	f.NotKept("t2")
+	f.Restore(sn)
+	if s := f.State(); s.Settled() || !reflect.DeepEqual(s.Unrecorded, []string{"t2"}) {
+		t.Fatalf("restore lost the copy's unrecorded work: %+v", s)
+	}
+	f.Discarded(time.Unix(1, 0), []string{"t2"})
 	f.Restore(sn)
 	if s := f.State(); !s.Settled() || len(s.Unrecorded) != 0 {
-		t.Fatalf("old snapshot did not replace the preceding record: %+v", s)
+		t.Fatalf("restore revived work after a recorded discard: %+v", s)
+	}
+}
+
+func TestSnapshotWithExplicitEmptyUnrecordedReplacesEarlierState(t *testing.T) {
+	// Migration can see a completed reset whose outcome was kept only in its
+	// old job row. Persisted empty and absent must have different meanings.
+	raw, err := json.Marshal(Empty().Snapshot())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sn AppliedSnapshot
+	if err := json.Unmarshal(raw, &sn); err != nil {
+		t.Fatal(err)
+	}
+	if sn.Unrecorded == nil || len(sn.Unrecorded) != 0 {
+		t.Fatalf("clean snapshot did not record an empty list: %s", raw)
+	}
+	var f Fold
+	f.NotKept("t1")
+	f.Restore(sn)
+	if s := f.State(); !s.Settled() || len(s.Unrecorded) != 0 {
+		t.Fatalf("restore ignored the explicit empty list: %+v", s)
 	}
 }

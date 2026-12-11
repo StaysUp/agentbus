@@ -988,9 +988,8 @@ func (s *Space) gitDiff(ctx context.Context, from, to string) (workspace.Changes
 // restoreShadow resets the copy's work tree to the checkpoint name: dirs made
 // read-only by a turn (a module cache, say) are made writable first, then a
 // hard reset, then a clean of files and nested repos a dropped turn added.
-// reset and clean each either complete or leave the copy as it was; the
-// chmod-first makes the clean, which a read-only dir would otherwise stop
-// after the reset, able to finish.
+// The chmod first lets clean remove read-only directories. Failures after
+// the hard reset starts may leave the copy partially reset.
 func (s *Space) restoreShadow(ctx context.Context, name string) error {
 	unlock := lock(s)
 	defer unlock()
@@ -1009,17 +1008,21 @@ func (s *Space) restoreShadow(ctx context.Context, name string) error {
 // resetTo resets the copy's work tree to the checkpoint name and prunes the
 // checkpoints no longer reachable from it. The caller holds lock(s) and has
 // checked name is a valid target. Dirs made read-only by a turn are made
-// writable first, then a hard reset, then a clean; each either completes or
-// leaves the copy as it was. It is the shared body of restoreShadow (a discard)
-// and an update's rollback, so an update that fails after advancing the copy
-// resets it back to its prior head the same way a discard resets it.
-func (s *Space) resetTo(ctx context.Context, name string) error {
+// writable first, then a hard reset, then a clean. Discard and update
+// rollback both use this path.
+func (s *Space) resetTo(ctx context.Context, name string) (err error) {
 	if err := makeTreeWritable(s.Dir); err != nil {
 		return err
 	}
 	if err := s.guardRepos(ctx, name); err != nil {
 		return err
 	}
+	// From here even a failed git command may have changed working files.
+	defer func() {
+		if err != nil {
+			err = errors.Join(ErrPartialRestore, err)
+		}
+	}()
 	if _, err := s.shadowGit(ctx, "reset", "-q", "--hard", shadowRef(name), "--"); err != nil {
 		return err
 	}

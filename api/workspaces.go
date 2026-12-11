@@ -487,7 +487,7 @@ func (a *API) workspaceOutcome(w http.ResponseWriter, r *http.Request, id string
 type DiscardState struct {
 	State   string `json:"state,omitempty" doc:"queued: the discard was queued, and the record's event named by event is its outcome once it has run. failed: refused, as error says (another apply, discard, update or close still waits)."`
 	Already bool   `json:"already,omitempty" doc:"Nothing was unapplied, so nothing was dropped and nothing was queued."`
-	Event   string `json:"event,omitempty" doc:"On queued: the id the record gives the discard's outcome. workspace.discarded with it says what was dropped (dropped_turns); workspace.failed with it says why nothing was. GET /api/v0/workspaces/{id}/outcome?event= reads it once it has run."`
+	Event   string `json:"event,omitempty" doc:"On queued: the id the record gives the discard's outcome. workspace.discarded with it says what was dropped (dropped_turns); workspace.failed with it explains the failure, including when the copy may already have changed. GET /api/v0/workspaces/{id}/outcome?event= reads it once it has run."`
 	Error   string `json:"error,omitempty" doc:"Why the discard was refused."`
 }
 

@@ -272,11 +272,10 @@ func (copyBackend) Diff(s *Space, from, to string) (workspace.Changes, error) {
 // RestoreTo resets the copy's working files to checkpoint name through the
 // copy's private git repo (reset --hard, then clean, then the restrictive modes
 // git cannot store). Only the copy under s.Dir is touched, never the person's
-// real folder. A failed reset leaves the copy as it was; a clean that fails
-// after the reset (which the chmod-first guards against) could leave it part
-// way, so a failed RestoreTo keeps the dropped turns un-discarded and control
-// may retry. A copy without a shadow repo (a snapshot copy, or one made before
-// this) cannot be reset, and its Discard is refused.
+// real folder. A failure once the hard reset starts returns ErrPartialRestore
+// with its cause. Control keeps the unrecorded state so the person can retry.
+// A copy without a shadow repo (a snapshot copy, or one made before this)
+// cannot be reset, and its Discard is refused.
 func (copyBackend) RestoreTo(s *Space, name string) error {
 	if s.hasShadow() {
 		return s.restoreShadow(context.Background(), name)
