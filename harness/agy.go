@@ -204,6 +204,9 @@ func (agy) ResumeID(line []byte, current string) string {
 // could only be agy's own prefix rule, which a command in another shape
 // passes. Tool and API rules are checked elsewhere (control and tool gate).
 func (agy) Refuse(t Turn) string {
+	if t.NoRead {
+		return "tool:read off in the Sandbox tab (Settings > Sandbox) is not enforced for agy yet; allow it, or use claude"
+	}
 	hasShellRules := func(list []string) bool {
 		for _, r := range list {
 			f := strings.Fields(r)

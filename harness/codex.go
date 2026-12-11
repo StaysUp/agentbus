@@ -203,10 +203,16 @@ func (codex) WireAPI(w APIWire) (env, args []string) {
 }
 
 // Refuse: every setting of permissions.toml has a flag on codex, or the
-// gateway's guard, so nothing here refuses a turn before it starts. Read-only
+// gateway's guard, but forbidden edits in the wall and tool:read off, which
+// it cannot keep: those turns are refused before they start. Read-only
 // turns retired in 0.6 (B12); a review runs like any turn, with the person's
 // own MCP servers loaded, not turned off.
 func (codex) Refuse(t Turn) string {
+	// Codex has no read tool of its own to turn off: it reads files with
+	// shell commands. A turn whose rules keep reading off is refused.
+	if t.NoRead {
+		return codexNoRead
+	}
 	// Codex keeps edits forbidden only with its own read-only sandbox, which
 	// cannot start inside AgentBus's wall (Args). A walled turn that may not
 	// edit (a Sandbox turn whose rules forbid tool:edit) is refused rather
@@ -219,6 +225,9 @@ func (codex) Refuse(t Turn) string {
 
 // codexWalledNoEdit is why a walled codex turn that may not edit is refused.
 const codexWalledNoEdit = "codex cannot keep edits forbidden inside AgentBus's wall: its own read-only sandbox cannot start there; allow tool:edit in Sandbox, or use claude, opencode or agy"
+
+// codexNoRead is why a codex turn whose rules keep reading off is refused.
+const codexNoRead = "codex reads files only with shell commands, so it cannot keep tool:read off; allow tool:read in Sandbox, or use claude"
 
 // OwnServers are the names of the mcp_servers of codex's own config.toml in
 // the home the turn runs in: $CODEX_HOME/config.toml, which a session's home

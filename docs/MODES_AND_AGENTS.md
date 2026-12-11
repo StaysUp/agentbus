@@ -18,6 +18,10 @@ in your folder.
   Settings in the cockpit decide every command and tool, so a call can wait for you or be refused.
   The rules guard against mistakes. They are not a security boundary: a program that runs other
   code can get past them. The wall and Apply are the boundary.
+  `tool:edit` and `tool:read` turn the agent's own file tools off (`tool:*` turns off both). A
+  shell command still edits or reads unless a command rule stops it, and an `@file` in a prompt or
+  your own MCP servers can still read. Codex, OpenCode and Antigravity cannot turn reading off, so
+  a Sandbox turn of theirs with `tool:read` off is refused.
 
 Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](../README.md#known-limits).

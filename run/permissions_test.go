@@ -307,3 +307,33 @@ func TestSubagentRuleChangesNothing(t *testing.T) {
 		}
 	}
 }
+
+// tool:read is decided as tool:edit is (gateway.DecideTool): a forbid or ask
+// entry by its name or by tool:* keeps reading off; an allow entry, or no
+// rule at all, leaves it on.
+func TestReadsOff(t *testing.T) {
+	for _, c := range []struct {
+		name               string
+		allow, ask, forbid []string
+		want               bool
+	}{
+		{"default rules", []string{"*", "tool:*"}, nil, nil, false},
+		{"no rule at all", nil, nil, nil, false},
+		{"allow list without tool rules", []string{"go test"}, nil, nil, false},
+		{"forbid tool:read", []string{"*", "tool:*"}, nil, []string{"tool:read"}, true},
+		{"ask tool:read", []string{"*", "tool:*"}, []string{"tool:read"}, nil, true},
+		{"forbid tool:*", nil, nil, []string{"tool:*"}, true},
+		{"ask tool:*", nil, []string{"tool:*"}, nil, true},
+		{"ask tool:* but allow tool:read", []string{"tool:read"}, []string{"tool:*"}, nil, false},
+		{"forbid every command only", nil, nil, []string{"*"}, false},
+		{"forbid tool:edit only", []string{"*", "tool:*"}, nil, []string{"tool:edit"}, false},
+	} {
+		got := readsOff(settings.Policy{Allow: c.allow, Ask: c.ask, Forbid: c.forbid})
+		if got != c.want {
+			t.Errorf("%s: readsOff %v, want %v", c.name, got, c.want)
+		}
+		if spec := turnSpec("", "", "", Writes{}, settings.Policy{Allow: c.allow, Ask: c.ask, Forbid: c.forbid}, "p"); spec.NoRead != c.want {
+			t.Errorf("%s: turnSpec NoRead %v, want %v", c.name, spec.NoRead, c.want)
+		}
+	}
+}

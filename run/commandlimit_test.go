@@ -28,6 +28,8 @@ func TestCommandLimit(t *testing.T) {
 		{"opencode direct, may edit", "opencode", harness.Turn{Writes: edit}, ""},
 		{"opencode direct, edits forbidden", "opencode", harness.Turn{}, "may not edit"},
 		{"agy direct, may edit", "agy", harness.Turn{Writes: edit}, ""},
+		{"claude, tool:read off", "claude", harness.Turn{Writes: edit, NoRead: true}, "may not read"},
+		{"claude copy, tool:read off", "claude", harness.Turn{Writes: edit, InWall: true, NoRead: true}, "may not read"},
 	}
 	for _, h := range harness.All() {
 		cases = append(cases, struct {
