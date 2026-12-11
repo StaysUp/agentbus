@@ -180,8 +180,9 @@ type format interface {
 	// input (inputs true) longer than over bytes made the stub stub writes,
 	// and how many it made. A message it cannot read stays as it is.
 	shorten(m json.RawMessage, inputs bool, over int, stub func(kind string, size int, head string) string) (json.RawMessage, int)
-	// said is what m holds for a summary: the model's words and AgentBus's
-	// notes, and its tool calls, one line each (callLine).
+	// said is what m holds for a summary: the model's words, AgentBus's
+	// notes and the notes a working turn was given (event.NoteMark), and its
+	// tool calls, one line each (callLine).
 	said(m json.RawMessage) (texts, calls []string)
 	// summaryIn finds AgentBus's summary of earlier turns in m: its text,
 	// and m without it and without the harness's context (nil when m held

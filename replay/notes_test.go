@@ -8,6 +8,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -404,6 +405,117 @@ func TestNoNoteLeavesTheRequest(t *testing.T) {
 				if rw := r.Rewrite("s", "t1", []byte(req)); rw.Body != nil || rw.Replied != nil {
 					t.Fatalf("changed with no note: %s", rw.Body)
 				}
+			}
+		})
+	}
+}
+
+// A message sent to a session while its turn works is given to that turn as
+// a note, and no turn of its own runs (queue/notes.go): the note is the only
+// place the conversation holds it. Once the budget summarises the turn, its
+// log keeps the message, with who sent it in the note's own words, and
+// AgentBus's own notes to the turn, in each format. (Before, the log kept the
+// turn's own message only: what the person said while the turn worked left
+// the conversation, though the summary says each log keeps the person's words
+// and AgentBus's notes.)
+func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
+	const (
+		said    = "Keep the public API unchanged."
+		asked   = "Stop after the tests."
+		changed = "your folder changed: a.go"
+		given   = ". It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n"
+		budget  = 16000 // tokens
+	)
+	// The notes as the runner words them (runner/notes.go, noteText).
+	steer := event.NoteMark + " with a message from the person, sent to this session while you work (message m_0000000000000009)" + given + said
+	agent := event.NoteMark + " with a message from agent a_coord, not from the person (session s_c, turn t_c), sent to this session while you work (message m_000000000000000a)" + given + asked
+	own := event.NotePrefix + changed
+	// The model's words of turn 1: long, and nothing a stub can shorten, so
+	// the step summarises the turn.
+	long := strings.Repeat("The model explains its plan at length. ", 1600)
+
+	for _, c := range []struct {
+		name   string
+		f      format
+		newR   func(Source) *Replayer
+		model  string
+		prompt func(n int, text string) json.RawMessage
+		reply  func(text string) json.RawMessage
+	}{
+		{"claude", claude{}, New, "claude-x",
+			func(_ int, text string) json.RawMessage {
+				return json.RawMessage(`{"role":"user","content":[{"type":"text","text":` + jsonQuote(text) + `}]}`)
+			},
+			func(text string) json.RawMessage {
+				return json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":` + jsonQuote(text) + `}]}`)
+			}},
+		{"codex", codex{}, NewCodex, "gpt-x",
+			func(n int, text string) json.RawMessage { return json.RawMessage(prompt(string(rune('a'+n)), text)) },
+			func(text string) json.RawMessage {
+				return json.RawMessage(`{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + jsonQuote(text) + `}]}`)
+			}},
+		{"opencode", chatCompletions{}, NewChatCompletions, "glm",
+			func(_ int, text string) json.RawMessage { return json.RawMessage(chatUser(text)) },
+			func(text string) json.RawMessage {
+				return json.RawMessage(`{"role":"assistant","content":` + jsonQuote(text) + `}`)
+			}},
+	} {
+		// logOf is turn t1's log in the summary of a two-turn history whose
+		// first turn asked first and then held then.
+		logOf := func(t *testing.T, first string, then ...json.RawMessage) string {
+			t.Helper()
+			src := newSource()
+			src.addTurn("t1", first, "")
+			src.addTurn("t2", "Now run the tests.", "t1")
+			msgs := append([]json.RawMessage{c.prompt(1, first)}, then...)
+			msgs = append(msgs, c.prompt(2, "Now run the tests."), c.reply("They pass."))
+			share := float64(budget) / float64(settings.ModelWindow(c.model))
+			out, step := c.newR(src).fit("s", "t2", &history{model: c.model, messages: msgs}, c.model, share)
+			if step == nil || step.TurnsSummarised != 1 || step.TurnsLeftOut != 0 {
+				t.Fatalf("step %+v, want turn 1 summarised and its log kept", step)
+			}
+			for _, m := range out.messages {
+				if text, _, ok := c.f.summaryIn(m); ok {
+					_, logs := parseSummary(text)
+					for _, e := range logs {
+						if e.turn == "t1" {
+							return e.text
+						}
+					}
+				}
+			}
+			t.Fatalf("turn 1 has no log in the summary: %s", joinArray(out.messages))
+			return ""
+		}
+
+		t.Run(c.name, func(t *testing.T) {
+			log := logOf(t, "Refactor module X.", c.f.userNote(steer), c.f.userNote(agent), c.f.userNote(own), c.reply(long))
+			want := "Turn t1. The person wrote:\nRefactor module X." +
+				"\nA message from the person came while it worked:\n" + said +
+				"\nA message from agent a_coord, not from the person (session s_c, turn t_c) came while it worked:\n" + asked +
+				"\nAgentBus noted: " + changed +
+				"\nThe model's last words:\nThe model explains its plan at length."
+			if !strings.HasPrefix(log, want) {
+				t.Fatalf("turn 1's log:\n%s\nwant it to start:\n%s", clip(log, 900), want)
+			}
+			// How a note is handed over is for the turn that took it.
+			for _, gone := range []string{event.NoteMark, "it will not be sent again", "You decide whether"} {
+				if strings.Contains(log, gone) {
+					t.Errorf("turn 1's log keeps %q:\n%s", gone, clip(log, 900))
+				}
+			}
+		})
+
+		// Only a message the gateway added is a note. The turn's own message
+		// is the person's whatever it opens with, and so are the model's
+		// words: neither is logged as a message that came while it worked.
+		t.Run(c.name+"/a note's opening elsewhere", func(t *testing.T) {
+			log := logOf(t, steer, c.reply(agent), c.reply(long))
+			if !strings.HasPrefix(log, "Turn t1. The person wrote:\n"+steer+"\nThe model's last words:\n") {
+				t.Errorf("turn 1's log:\n%s\nwant the turn's own message, then the model's last words", clip(log, 900))
+			}
+			if strings.Contains(log, "came while it worked") || strings.Contains(log, "AgentBus noted") {
+				t.Errorf("turn 1's log takes the turn's own message or the model's words for a note:\n%s", clip(log, 900))
 			}
 		})
 	}

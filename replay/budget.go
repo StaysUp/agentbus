@@ -22,9 +22,10 @@ package replay
 //     first, oldest first, the newest recentTurns whole while that is
 //     enough: long tool results, then long tool-call inputs, become stubs
 //     that say what they were and where the agent fetches them back; then
-//     the oldest turns become AgentBus's own summary (the person's words
-//     and the model's last words, cut past 2,000 bytes, AgentBus's notes, a
-//     line per tool call; a turn's log, once written, stays word for word);
+//     the oldest turns become AgentBus's own summary (the person's words,
+//     the messages the turn was given while it worked and the model's last
+//     words, cut past 2,000 bytes, AgentBus's notes, a line per tool call; a
+//     turn's log, once written, stays word for word);
 //     then the summary's oldest logs are left out for one line naming how
 //     many turns and their range.
 //   - Still over the budget: the newest turn too, to within the budget (not
@@ -101,9 +102,10 @@ const (
 	callHead = 120
 	// summaryCalls is how many tool calls a summarised turn lists by name.
 	summaryCalls = 20
-	// logBytes bounds the person's words and the model's last words in a
-	// turn's log; noteBytes bounds each of AgentBus's notes in it. So a turn's
-	// log is a few KiB at most, whatever the turn held.
+	// logBytes bounds the person's words, each message the turn was given
+	// while it worked and the model's last words in a turn's log; noteBytes
+	// bounds each of AgentBus's notes in it. So a turn's log is a few KiB,
+	// and up to logBytes more for each such message, whatever the turn held.
 	logBytes  = 2000
 	noteBytes = 400
 	// imageTokens stands for one image: its base64 bytes say nothing of its
@@ -620,8 +622,9 @@ func standingTokens(f format, msgs []json.RawMessage, est []int, segs []segment)
 func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	var texts, calls []string
 	var notes, ran []string
-	for _, m := range msgs {
+	for i, m := range msgs {
 		t, c := f.said(m)
+		user := role(m) == "user"
 		for _, x := range t {
 			switch {
 			case strings.HasPrefix(x, summaryMark):
@@ -634,7 +637,16 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 			case x == notePrefix+ranSeen:
 				// Points at the entry above it, which ran keeps.
 			case strings.HasPrefix(x, notePrefix):
-				notes = append(notes, strings.TrimPrefix(x, notePrefix))
+				notes = append(notes, "AgentBus noted: "+clip(strings.TrimPrefix(x, notePrefix), noteBytes))
+			case user && strings.HasPrefix(x, event.NoteMark):
+				// A note the turn was given while it worked (notes.go). A
+				// message sent to the session then has no turn of its own,
+				// so this log is where the conversation keeps it. The turn's
+				// own message, msgs[0], is the segment's prompt whatever it
+				// opens with, and the model's words are never a note.
+				if i > 0 {
+					notes = append(notes, noteLog(x))
+				}
 			default:
 				texts = append(texts, x)
 			}
@@ -654,7 +666,7 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 		}
 	}
 	for _, n := range notes {
-		b.WriteString("\nAgentBus noted: " + clip(n, noteBytes))
+		b.WriteString("\n" + n)
 	}
 	if len(texts) > 0 {
 		b.WriteString("\nThe model's last words:\n" + clipLong(strings.TrimSpace(texts[len(texts)-1])))
@@ -663,6 +675,21 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 		b.WriteString("\nThen " + x)
 	}
 	return b.String()
+}
+
+// noteLog is a note a working turn was given, as its turn's log keeps it. A
+// message sent to the session meanwhile keeps who sent it, in the note's own
+// words, and its text, cut as the person's words are; how it was handed over
+// is left out. A note of AgentBus's own is kept as its other notes are.
+func noteLog(note string) string {
+	if who, text, ok := event.MessageOfNote(note); ok {
+		return "A message " + who + " came while it worked:\n" + clipLong(strings.TrimSpace(text))
+	}
+	own, ok := strings.CutPrefix(note, event.NotePrefix)
+	if !ok {
+		own = strings.TrimSpace(strings.TrimPrefix(note, event.NoteMark)) // a note worded by another build
+	}
+	return "AgentBus noted: " + clip(own, noteBytes)
 }
 
 // ranLog is a store.RanText entry in a turn's log: whole up to logBytes.

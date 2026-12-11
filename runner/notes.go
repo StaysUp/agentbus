@@ -53,7 +53,7 @@ func noteText(n queue.Note) string {
 	default:
 		who = "from AgentBus, not from the person"
 	}
-	return event.NoteMark + " with a message " + who + ", sent to this session while you work (message " + string(n.Message) +
+	return event.NoteMessage + who + event.NoteMessageSent + " (message " + string(n.Message) +
 		"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n" + n.Text
 }
 
