@@ -1,3 +1,5 @@
+name: agentbus-dev
+
 services:
   agentbus:
     image: agentbus:dev
