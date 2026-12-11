@@ -2273,7 +2273,16 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 			if err != nil {
 				return err
 			}
-			if !revoked {
+			if revoked {
+				continue
+			}
+			// Asked work whose tree spent its cost cap while it waited ends
+			// here, before it starts (capTx), and the next job is chosen.
+			capped, err := q.capTx(tx, id, now)
+			if err != nil {
+				return err
+			}
+			if !capped {
 				break
 			}
 		}

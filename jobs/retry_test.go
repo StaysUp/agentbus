@@ -273,13 +273,22 @@ func TestUnreachedAskedWorkHeldToTheCostCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRetryEnv(t)
 			e.q.ReadRetryLimitsWith(func() (queue.Limits, error) { return queue.Limits{MaxCostUSD: tc.cap}, nil })
-			e.q.ReadCostWith(func([]string) (float64, error) { return tc.spent, nil })
+			// The tree spends during the failed turn: nothing when it is
+			// taken, which reads the cap too (queue.capTx), tc.spent once it
+			// has run.
+			var spent atomic.Pointer[float64]
+			spent.Store(new(float64))
+			e.q.ReadCostWith(func([]string) (float64, error) { return *spent.Load(), nil })
 			chain := &queue.Chain{Root: "s_root", Depth: 1, By: "t_asker", BySession: "s_root"}
 			if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Prompt: "x"},
 				queue.Links{Chain: chain}); err != nil {
 				t.Fatal(err)
 			}
-			got := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
+			got := e.run(t, agentFailed, func(j queue.Job) {
+				s := tc.spent
+				spent.Store(&s)
+				e.call(t, j, 1, 502, gateway.Unreached)
+			})
 			if got.Reason != tc.want {
 				t.Fatalf("ended %s, want %s", got.Reason, tc.want)
 			}
