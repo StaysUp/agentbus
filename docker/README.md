@@ -1,0 +1,100 @@
+# AgentBus Docker Documentation
+
+This folder contains the Docker containerization files for **AgentBus**.
+
+## Overview
+
+AgentBus provides two container modes:
+- **Production (`prod`)**: Multi-stage build (`golang:alpine` -> `alpine:3.21`) producing a minimal static binary, running as non-root user `agentbus` (UID 10001) with volume persistence for `/data`.
+- **Development (`dev`)**: Live development environment with `golang:alpine` containing `make`, `gcc`, and CGO capabilities (`CGO_ENABLED=1`) for `-race` detector tests.
+
+---
+
+## Development Mode & Hot Reloading
+
+When running in development mode, the local repository directory is mounted directly into the container (`.:/app`).
+
+### No Rebuilds Required for Code Changes
+Because source code is mounted live into `/app`:
+- **Code Edits**: Any changes you make to Go source files on your host machine are immediately reflected inside the container.
+- **Test Runs**: Running `make test` or `make gate` executes against your latest local code changes instantly without needing to rebuild the container image.
+- **Restarting Service**: Standard `go run ./cmd/agentbus` compiles and runs your live mounted code.
+
+---
+
+## Quickstart Commands
+
+### 1. Development Mode
+
+#### Using Docker Compose (Recommended)
+```sh
+# Start AgentBus in dev mode
+docker compose -f docker-compose.dev.yml up -d
+
+# View logs
+docker compose -f docker-compose.dev.yml logs -f
+
+# Retrieve API token
+docker exec agentbus-dev cat /data/token
+
+# Stop container
+docker compose -f docker-compose.dev.yml down
+```
+
+#### Using Standalone Docker
+```sh
+# Build dev image (once)
+docker build -f docker/Dockerfile --target dev -t agentbus:dev .
+
+# Run container with live source mount
+docker run -it --rm -p 8787:8787 -v $(pwd):/app -v agentbus-data:/data agentbus:dev
+```
+
+---
+
+### 2. Production Mode
+
+#### Using Docker Compose
+```sh
+# Start AgentBus production container
+docker compose up -d
+
+# View logs
+docker compose logs -f
+
+# Stop container
+docker compose down
+```
+
+#### Using Standalone Docker
+```sh
+# Build production image
+docker build -f docker/Dockerfile -t agentbus:latest .
+
+# Run production container
+docker run -d --name agentbus -p 8787:8787 -v agentbus-data:/data agentbus:latest
+```
+
+---
+
+## Running Tests in Docker
+
+Run tests using the development environment (which includes Go toolchain, `make`, `gcc`, `musl-dev`, and `CGO_ENABLED=1` for race detection):
+
+### Fast Unit Tests
+```sh
+# Via Docker Compose (standalone agentbus repo)
+docker compose -f docker-compose.dev.yml run --rm agentbus make test
+
+# Via Standalone Docker
+docker run --rm -v $(pwd):/app -w /app agentbus:dev make test
+```
+
+### Full Gate Check (`gofmt`, `go vet`, `-race` tests, build)
+```sh
+# Via Docker Compose
+docker compose -f docker-compose.dev.yml run --rm agentbus make gate
+
+# Via Standalone Docker
+docker run --rm -v $(pwd):/app -w /app agentbus:dev make gate
+```

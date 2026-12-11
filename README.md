@@ -58,24 +58,19 @@ the one command that adds the cockpit.
 go install github.com/staysup/agentbus/cmd/agentbus@latest
 ```
 
-**Docker** (runs as container from local git checkout):
+**Docker** (runs as container from local git checkout; see [docker/README.md](docker/README.md) for full documentation):
 
-> [!NOTE]
-> Pass `--build` when running Docker Compose commands (or run `docker build -f docker/Dockerfile ...` first) on initial setup or after modifying Dockerfiles / dependency files (`go.mod`) to ensure images are updated.
-
-- **Production container**:
+- **Development mode**:
   ```sh
-  docker build -f docker/Dockerfile -t agentbus:latest .
-  docker run -d --name agentbus -p 8787:8787 -v agentbus-data:/data agentbus:latest
+  docker compose -f docker-compose.dev.yml up -d
   ```
-- **Development container**:
+- **Production mode**:
   ```sh
-  docker build -f docker/Dockerfile --target dev -t agentbus:dev .
-  docker run -it --rm -p 8787:8787 -v agentbus-data:/data agentbus:dev
+  docker compose up -d
   ```
-- **Docker Compose**:
+- **Read initial API token**:
   ```sh
-  docker compose up --build -d
+  docker exec agentbus-dev cat /data/token
   ```
 
 To read the initial API token from the container volume, run:
@@ -213,7 +208,7 @@ for reporting a vulnerability.
 
 ## Test
 
-Run unit tests or the full gate locally or in Docker:
+Run unit tests or the full gate check locally or in Docker (see [docker/README.md](docker/README.md)):
 
 ```sh
 # Local test execution
@@ -221,15 +216,8 @@ make test
 make gate
 
 # Run tests in Docker dev container
-docker run --rm -v $(pwd):/app -w /app agentbus:dev make test
-docker run --rm -v $(pwd):/app -w /app agentbus:dev make gate
-
-# Run tests via Docker Compose in agentbus repository
-docker compose -f docker-compose.dev.yml run --build --rm agentbus make test
-docker compose -f docker-compose.dev.yml run --build --rm agentbus make gate
-
-# Or from agentbus-cockpit repository
-docker compose -f docker-compose.dev.yml run --build --rm agentbus make test
+docker compose -f docker-compose.dev.yml run --rm agentbus make test
+docker compose -f docker-compose.dev.yml run --rm agentbus make gate
 ```
 
 ## License
