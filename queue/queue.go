@@ -492,6 +492,15 @@ type Spec struct {
 	// in order, handed to the runner that takes it and never stored (Folder
 	// holds the path of a job of one).
 	TypedFolders []string `json:"typed_folders,omitempty"`
+	// FolderOp, on a folder job: FolderList lists the folders inside one
+	// folder of the machine, FolderMake makes a new folder in one; empty
+	// checks and registers typed folders. The folder (and a make's name) ride
+	// FolderArgs, handed to the runner that takes the job and never stored,
+	// as typed paths are (folder.go). A runner of a build before it reads
+	// neither Folder nor TypedFolders on such a job, so it refuses the job
+	// rather than register the folder.
+	FolderOp   string   `json:"folder_op,omitempty"`
+	FolderArgs []string `json:"folder_args,omitempty"`
 	// MakeWorkspace, on a folder job: the workspace.created a request asked
 	// for on the typed folders, which control's finisher writes once the
 	// job succeeds, with each typed folder's reference filled in
@@ -1032,6 +1041,10 @@ type Queue struct {
 	// memory only, never in the file (folder.go).
 	typedMu sync.Mutex
 	typed   map[string]typedPaths
+	// shown holds what each folder list or make answered, by job id: in
+	// memory only, never in the file, for FolderKeep (folder.go).
+	shownMu sync.Mutex
+	shown   map[string]shownFolder
 	// changes reads a job's changes from the record (ReadChangesWith).
 	changes ChangesReader
 	// reply reads a turn's whole reply from the record (ReadReplyWith), in
@@ -2194,7 +2207,9 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 		// for the take that follows. One path goes in Folder, as a runner of any 0.6 build reads it;
 		// several in TypedFolders only, so a runner that knows only Folder
 		// refuses the job rather than check one of them.
-		if paths := q.takeTyped(job.ID); len(paths) == 1 {
+		if paths := q.takeTyped(job.ID); job.Spec.FolderOp != "" {
+			job.Spec.FolderArgs = paths
+		} else if len(paths) == 1 {
 			job.Spec.Folder = paths[0]
 		} else {
 			job.Spec.TypedFolders = paths
@@ -2680,6 +2695,7 @@ func (q *Queue) Accept(runnerID, attemptID string, number int, f Finish) (j Job,
 		f.Result = nil
 	}
 	f.Kept = nil
+	shown := splitShown(&f)
 	hash := hashOf(f)
 	rest := f
 	rest.Result = nil
@@ -2735,6 +2751,8 @@ func (q *Queue) Accept(runnerID, attemptID string, number int, f Finish) (j Job,
 		}
 		cur.Result = f.Result
 		j = cur
+		// The attempt's first finish only (folder.go, keepShown).
+		q.keepShown(cur.ID, shown)
 		return nil
 	})
 	return j, ended, err
@@ -2819,6 +2837,7 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 	if len(f.Result) == 0 {
 		f.Result = nil
 	}
+	shown := splitShown(&f)
 	hash := hashOf(f)
 	var team, jobID string
 	err := q.tx(func(tx *sql.Tx) error {
@@ -2841,7 +2860,9 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 			if ended {
 				return nil // a retry of the same finish
 			}
-			// Accepted already (Accept): end it now.
+			// Accepted already (Accept): end it now. Accept held its
+			// answer, if any (keepShown).
+			shown = nil
 		}
 		a, j, err := current(tx, now, runnerID, attemptID, number)
 		if err != nil {
@@ -2884,6 +2905,9 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 			f.Status, reason, result, nanos(now), nanos(now), j.ID); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
+		// Held before the end commits, and for the first finish only
+		// (folder.go, keepShown).
+		q.keepShown(j.ID, shown)
 		// A turn that ran in a copy records the copy for its WORKSPACE (one row
 		// per workspace, keyed by the workspace id), so apply and changes find
 		// the one copy every session of the workspace shares. The first turn of

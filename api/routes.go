@@ -839,12 +839,39 @@ var routes = slices.Concat([]route{
 		body:    FolderRegisterRequest{},
 		replies: []reply{ok(202, FolderCheck{}, "The check, queued."), badRequest, fail(403, "A turn token may not reach that machine."), fail(404, "This service keeps no queue."), fail(409, "idempotency_key already checked another folder."), tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
 		serve:   plain((*API).registerFolder)},
+	{method: "POST", path: "/api/v0/folder-lists", op: "listFolderContents", action: run.ActWorkspaceCreate,
+		at:      atBody,
+		tag:     "Agents",
+		summary: "List folders in a folder",
+		doc: "Queue a listing of the folders inside one folder of a machine, to pick a session's folder, and answer 202 at once with the check. " +
+			"That machine's runner lists the folder at path, or its own user's home when path is empty, and GET /api/v0/folder-checks/{id} reads the outcome: state listed with path (cleaned and absolute), parent (absent at the root), home and folders, or refused with the plain reason (the folder is not there, is a file, or cannot be read). " +
+			"To go down, list path joined with one of folders; to go up, list parent. Folders only, hidden ones included, names only: no file is listed or read, and the listing stays on that machine. " +
+			"Control never reads the folder and never stores its path or what the runner answered: it holds the answer in memory for 10 minutes, and a check read after that, or after control restarts, is refused, asking to list the folder again. " +
+			"The machine is the one named, or else the only machine online, as for a typed folder: 503 when it, or every machine, is offline, and 400 naming each when several are online and none is named. A listing its runner does not take within 15 seconds is refused. " +
+			"A turn token may call this only when its own workspace works in that machine's folders as they are, as for POST /api/v0/folders.",
+		body:    FolderListRequest{},
+		replies: []reply{ok(202, FolderCheck{}, "The listing, queued."), badRequest, fail(403, "A turn token may not reach that machine."), fail(404, "This service keeps no queue."), tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
+		serve:   plain((*API).listFolderContents)},
+	{method: "POST", path: "/api/v0/folder-makes", op: "makeFolder", action: run.ActWorkspaceCreate,
+		at:      atBody,
+		tag:     "Agents",
+		summary: "Make a folder",
+		doc: "Queue the making of a new folder, name, inside the folder at path on a machine, and answer 202 at once with the check. " +
+			"That machine's runner makes it with mode 0755 (under its umask), and GET /api/v0/folder-checks/{id} reads the outcome: state made with path, the new folder's absolute path, or refused with the plain reason. " +
+			"The folder at path must be there; it is never made. A name that is empty, . or .., holds /, or is longer than 255 bytes is refused with 400 before anything is queued. A file or folder already of that name is refused, never reused. " +
+			"It makes a folder and nothing more: it registers nothing and starts no session. To start a session in it, type path as folder in POST /api/v0/sessions or POST /api/v0/workspaces, as for any folder. " +
+			"The machine is the one named, or else the only machine online, as for a typed folder. A make its runner does not take within 15 seconds is refused, and makes nothing. " +
+			"A turn token may call this only when its own workspace works in that machine's folders as they are, as for POST /api/v0/folders.",
+		body:    FolderMakeRequest{},
+		replies: []reply{ok(202, FolderCheck{}, "The make, queued."), badRequest, fail(403, "A turn token may not reach that machine."), fail(404, "This service keeps no queue."), fail(409, "idempotency_key already checked or made another folder."), tooMany, fail(503, "The machine named, or every machine, is offline."), storeFailed},
+		serve:   plain((*API).makeFolder)},
 	{method: "GET", path: "/api/v0/folder-checks/{id}", op: "folderCheck", action: run.ActRead,
 		at:      atBody,
-		idDoc:   "A folder check's id (job_ and 16 hex digits), from the 202 of POST /api/v0/folders or POST /api/v0/workspaces. Another shape gets 404.",
+		idDoc:   "A folder check's id (job_ and 16 hex digits), from the 202 of POST /api/v0/folders, POST /api/v0/folder-lists, POST /api/v0/folder-makes or POST /api/v0/workspaces. Another shape gets 404.",
 		tag:     "Agents",
 		summary: "Get a folder check",
-		doc: "One check of typed folders: checking until the machine's runner answers, then registered with each folder's reference, or refused with why. A check from POST /api/v0/workspaces names the workspace it makes. " +
+		doc: "One check of folders on a machine: checking until the machine's runner answers, then its outcome, or refused with why. A check of typed folders ends registered with each folder's reference; one from POST /api/v0/workspaces names the workspace it makes. " +
+			"A listing (POST /api/v0/folder-lists) ends listed with path, parent, home and folders; a make (POST /api/v0/folder-makes) ends made with the new folder's path. What a listing or make answered is held in memory for 10 minutes, then the check reads refused, asking to list the folder again: a make read so may have made its folder. " +
 			"A turn token may read a check only when its own workspace works in the folder as it is, on the check's machine; any other is 404 to it. No body is read.",
 		replies: []reply{ok(200, FolderCheck{}, "The check."), fail(404, "No such folder check."), storeFailed},
 		serve:   (*API).folderCheck},

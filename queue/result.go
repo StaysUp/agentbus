@@ -81,6 +81,12 @@ type Result struct {
 	// Home, for a home job: the usual config files its machine's home
 	// holds. Names, kinds and sizes only.
 	Home []HomeFile `json:"home,omitempty"`
+	// Listing, for a folder list job, and Made, for a folder make job (the
+	// new folder's path): what the machine's runner answered. They name
+	// paths, so control keeps them in memory only (Queue.FolderShown), never
+	// in the job's stored result.
+	Listing *FolderListing `json:"listing,omitempty"`
+	Made    string         `json:"made,omitempty"`
 
 	// Pointers to the outcomes control keeps in its record, from 0.5 (the
 	// record holds every outcome once; the job only names it): the turn's
