@@ -5,8 +5,10 @@ This folder contains the Docker containerization files for **AgentBus**.
 ## Overview
 
 AgentBus provides two container modes:
-- **Production (`prod`)**: Multi-stage build (`golang:alpine` -> `alpine:3.21`) producing a minimal static binary, running as non-root user `agentbus` (UID 10001) with volume persistence for `/data`.
-- **Development (`dev`)**: Live development environment with `golang:alpine` containing `make`, `gcc`, and CGO capabilities (`CGO_ENABLED=1`) for `-race` detector tests.
+- **Production (`prod`)**: Multi-stage build (`golang:alpine` -> `alpine:3.21`) producing a minimal static binary, running as non-root user `agentbus` (UID 10001) with volume persistence for `/data` (`agentbus-prod-data`).
+- **Development (`dev`)**: Live development environment with `golang:alpine` containing `make`, `gcc`, and CGO capabilities (`CGO_ENABLED=1`) for `-race` detector tests with volume persistence for `/data` (`agentbus-dev-data`).
+
+> **Security Note**: All container ports are explicitly bound to `127.0.0.1` (loopback) to prevent exposing local API endpoints to external networks. Development and production environments use separate volumes (`agentbus-dev-data` and `agentbus-prod-data`) to prevent development runs from modifying production state.
 
 ---
 
@@ -34,7 +36,7 @@ docker compose -f docker-compose.dev.yml up -d
 # View logs
 docker compose -f docker-compose.dev.yml logs -f
 
-# Retrieve API token
+# Retrieve API token from development container
 docker exec agentbus-dev cat /data/token
 
 # Stop container
@@ -46,8 +48,8 @@ docker compose -f docker-compose.dev.yml down
 # Build dev image (once)
 docker build -f docker/Dockerfile --target dev -t agentbus:dev .
 
-# Run container with live source mount
-docker run -it --rm -p 8787:8787 -v $(pwd):/app -v agentbus-data:/data agentbus:dev
+# Run container with live source mount bound to loopback
+docker run -it --rm -p 127.0.0.1:8787:8787 -v $(pwd):/app -v agentbus-dev-data:/data agentbus:dev
 ```
 
 ---
@@ -62,6 +64,9 @@ docker compose up -d
 # View logs
 docker compose logs -f
 
+# Retrieve API token from production container
+docker exec agentbus cat /data/token
+
 # Stop container
 docker compose down
 ```
@@ -71,8 +76,8 @@ docker compose down
 # Build production image
 docker build -f docker/Dockerfile -t agentbus:latest .
 
-# Run production container
-docker run -d --name agentbus -p 8787:8787 -v agentbus-data:/data agentbus:latest
+# Run production container bound to loopback
+docker run -d --name agentbus -p 127.0.0.1:8787:8787 -v agentbus-prod-data:/data agentbus:latest
 ```
 
 ---

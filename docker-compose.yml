@@ -7,11 +7,11 @@ services:
     image: agentbus:latest
     container_name: agentbus
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
     environment:
       - AGENTBUS_HOME=/data
     volumes:
-      - agentbus-data:/data
+      - agentbus-prod-data:/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:8787/api/v0/openapi.json"]
@@ -21,4 +21,4 @@ services:
       start_period: 5s
 
 volumes:
-  agentbus-data:
+  agentbus-prod-data:

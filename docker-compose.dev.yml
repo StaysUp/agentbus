@@ -7,14 +7,14 @@ services:
       target: dev
     container_name: agentbus-dev
     ports:
-      - "8787:8787"
+      - "127.0.0.1:8787:8787"
     environment:
       - AGENTBUS_HOME=/data
       - CGO_ENABLED=1
     volumes:
       - .:/app
-      - agentbus-data:/data
+      - agentbus-dev-data:/data
     restart: unless-stopped
 
 volumes:
-  agentbus-data:
+  agentbus-dev-data:

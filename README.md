@@ -63,20 +63,13 @@ go install github.com/staysup/agentbus/cmd/agentbus@latest
 - **Development mode**:
   ```sh
   docker compose -f docker-compose.dev.yml up -d
+  docker exec agentbus-dev cat /data/token
   ```
 - **Production mode**:
   ```sh
   docker compose up -d
+  docker exec agentbus cat /data/token
   ```
-- **Read initial API token**:
-  ```sh
-  docker exec agentbus-dev cat /data/token
-  ```
-
-To read the initial API token from the container volume, run:
-```sh
-docker exec agentbus cat /data/token
-```
 
 Check the install with `agentbus version`. The script never edits your shell profile. If
 `~/.local/bin` is not on your PATH, it prints the line to add for zsh, bash or fish. Set
