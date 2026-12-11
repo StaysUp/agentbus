@@ -235,7 +235,8 @@ func canon(raw json.RawMessage) (any, error) {
 
 // RequestEvents: a request whose last content carries tool results continues
 // a turn and reports each result. One whose last content is the person's
-// words starts a turn.
+// words starts a turn. A command agy moved to the background reports its
+// result when agy says the task finished, not with its placeholder.
 func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 	r, err := decodeRequest(b)
 	if err != nil {
@@ -247,11 +248,18 @@ func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 		last := in.Contents[n-1]
 		if res := results(last); len(res) > 0 {
 			for _, fr := range res {
-				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: callID(fr.ID, fr.Name),
-					ToolOutput: resultText(fr.Response)})
+				out := resultText(fr.Response)
+				if backgroundTask(out) != "" {
+					continue // still running: its result comes with the task's end (taskResults)
+				}
+				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: callID(fr.ID, fr.Name), ToolOutput: out})
 			}
 		} else if last.Role == "user" {
-			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
+			if done := taskResults(in.Contents, text(last.Parts)); len(done) > 0 {
+				evs = append(evs, done...)
+			} else {
+				evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
+			}
 		}
 	}
 	tools := []string{}
@@ -277,6 +285,82 @@ func callID(id, name string) string {
 		return id
 	}
 	return name
+}
+
+// agy runs a command that outlasts its WaitMsBeforeAsync in the background
+// (agy 1.5.29, 2026-12-11, measured through the gateway): run_command's
+// result is then only a placeholder naming the task,
+//
+//	Tool is running as a background task with task id: <conv>/task-8
+//	Task logs are available at: file:///…/task-8.log
+//	…
+//
+// and once the command ends, agy sends the model a content of role user
+// holding a system message with the real result:
+//
+//	<SYSTEM_MESSAGE>
+//	[Message] timestamp=… sender=<conv>/task-8 priority=… content=Task id "<conv>/task-8" finished with result:
+//	Duration: 14s
+//	Command exited with code 3.
+//
+//	Command output:
+//	slow-done
+//
+//	Log: file:///…/task-8.log
+//	</SYSTEM_MESSAGE>
+const (
+	backgroundPrefix = "Tool is running as a background task with task id: "
+	finishedPrefix   = "content=Task id \""
+	finishedSuffix   = "\" finished with result:\n"
+)
+
+// backgroundTask is the task id of agy's placeholder result for a command it
+// moved to the background, "" for any other result.
+func backgroundTask(out string) string {
+	rest, ok := strings.CutPrefix(out, backgroundPrefix)
+	if !ok {
+		return ""
+	}
+	id, _, _ := strings.Cut(rest, "\n")
+	return strings.TrimSpace(id)
+}
+
+// taskResults are the tool.completed events of the background commands whose
+// end s, the text of a content of role user, reports: each paired with its
+// call by the task id the call's placeholder named in cs. A task no call in
+// cs started (another kind of message) gives none.
+func taskResults(cs []content, s string) []event.Event {
+	calls := map[string]string{} // task id -> call id
+	for _, c := range cs {
+		for _, fr := range results(c) {
+			if id := backgroundTask(resultText(fr.Response)); id != "" {
+				calls[id] = callID(fr.ID, fr.Name)
+			}
+		}
+	}
+	var evs []event.Event
+	for {
+		i := strings.Index(s, finishedPrefix)
+		if i < 0 {
+			return evs
+		}
+		s = s[i+len(finishedPrefix):]
+		id, rest, ok := strings.Cut(s, finishedSuffix)
+		if !ok || strings.Contains(id, "\n") {
+			continue
+		}
+		// The result runs to the next message, or the end of the block.
+		end := len(rest)
+		for _, stop := range []string{"\n[Message] ", "\n</SYSTEM_MESSAGE>"} {
+			if j := strings.Index(rest, stop); j >= 0 && j < end {
+				end = j
+			}
+		}
+		if call, ok := calls[id]; ok {
+			evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: call, ToolOutput: rest[:end]})
+		}
+		s = rest[end:]
+	}
 }
 
 // resultText is a functionResponse's output: the "output" string agy puts in

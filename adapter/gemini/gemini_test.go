@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -82,6 +83,67 @@ func TestRequestToolResult(t *testing.T) {
 	}
 	if evs[0].ToolID != "call_18" || evs[0].ToolOutput != "The code is 7731.\r\n" {
 		t.Errorf("tool.completed %+v", evs[0])
+	}
+}
+
+// A command agy moved to the background, agy 1.5.29 through Code Assist,
+// measured 2026-12-11 (ids, paths and long text shortened): run_command's
+// result is a placeholder, and the real one comes later in a system message.
+const bgHead = `{"model":"gemini-4-hydrogen-high","request":{"contents":[` +
+	`{"role":"user","parts":[{"text":"<USER_REQUEST>\nRun sleep 12; echo slow-done; exit 3\n</USER_REQUEST>"}]},` +
+	`{"role":"model","parts":[{"functionCall":{"id":"call_74","name":"run_command","args":{"CommandLine":"sleep 12; echo slow-done; exit 3","WaitMsBeforeAsync":1000}},"thoughtSignature":"SIG"}]},` +
+	`{"role":"model","parts":[{"functionResponse":{"id":"call_74","name":"run_command","response":{"output":"Tool is running as a background task with task id: f32e/task-8\nTask logs are available at: file:///b/f32e/tasks/task-8.log\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS: ... DO NOTHING ELSE."}}}]}`
+
+const bgTail = `],"tools":[{"functionDeclarations":[{"name":"run_command"}]}]}}`
+
+const bgPlaceholderReq = bgHead + bgTail
+
+const bgResult = "Duration: 14s\nCommand exited with code 3.\n\nCommand output:\nslow-done\r\n\nLog: file:///b/f32e/tasks/task-8.log"
+
+func bgFinishedReq(task string) string {
+	msg := "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n" +
+		"[Message] timestamp=2026-12-11T18:49:50Z sender=" + task + " priority=MESSAGE_PRIORITY_HIGH content=Task id \"" + task + "\" finished with result:\n" +
+		bgResult + "\n</SYSTEM_MESSAGE>"
+	m, _ := json.Marshal(msg)
+	return bgHead + `,{"role":"model","parts":[{"text":"Started the command in the background. Waiting for it to finish."}]}` +
+		`,{"role":"user","parts":[{"text":` + string(m) + `}]}` + bgTail
+}
+
+// The placeholder is no result: the command still runs, so nothing completes.
+func TestRequestBackgroundPlaceholder(t *testing.T) {
+	evs, err := Adapter{}.RequestEvents([]byte(bgPlaceholderReq))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Kind != event.ModelRequested {
+		t.Fatalf("events %v, want only model.requested", kinds(evs))
+	}
+}
+
+// The task's end is the command's result, paired with its call by task id.
+func TestRequestBackgroundFinished(t *testing.T) {
+	evs, err := Adapter{}.RequestEvents([]byte(bgFinishedReq("f32e/task-8")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 || evs[0].Kind != event.ToolCompleted || evs[1].Kind != event.ModelRequested {
+		t.Fatalf("events %v", kinds(evs))
+	}
+	if evs[0].ToolID != "call_74" || evs[0].ToolOutput != bgResult {
+		t.Errorf("tool.completed %q %q, want call_74 with the task's result", evs[0].ToolID, evs[0].ToolOutput)
+	}
+}
+
+// A system message about a task no call in the request started is no result.
+func TestRequestBackgroundUnknownTask(t *testing.T) {
+	evs, err := Adapter{}.RequestEvents([]byte(bgFinishedReq("other/task-1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evs {
+		if e.Kind == event.ToolCompleted {
+			t.Fatalf("tool.completed %+v for a task no call started", e)
+		}
 	}
 }
 
