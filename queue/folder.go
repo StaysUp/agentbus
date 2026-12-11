@@ -59,6 +59,102 @@ type FolderRequest struct {
 	// Paths; control fills them in and names the workspace by the job
 	// (WorkspaceOfJob).
 	Make json.RawMessage
+	// Op is FolderList or FolderMake for a job that browses the machine's
+	// folders (Spec.FolderOp); empty to check and register Paths. A list's
+	// Paths is the folder to list ("~" for the home); a make's, the folder
+	// to make it in and the new folder's name.
+	Op string
+}
+
+// Folder jobs that browse a machine's folders (Spec.FolderOp).
+const (
+	FolderList = "list"
+	FolderMake = "make"
+)
+
+// FolderKeep bounds how long control holds what a folder list or make
+// answered, in memory, for GET /api/v0/folder-checks/{id} to read.
+const FolderKeep = 10 * time.Minute
+
+// FolderListing is what a folder list job answers: the folder listed, as
+// a cleaned absolute path, its parent ("" at the root), the home of the user
+// the machine's runner runs as, and the names of the folders inside it,
+// sorted. More: there were more than MaxListed, and the rest are left out.
+type FolderListing struct {
+	Path    string   `json:"path"`
+	Parent  string   `json:"parent"`
+	Home    string   `json:"home"`
+	Folders []string `json:"folders"`
+	More    bool     `json:"more,omitempty"`
+}
+
+// MaxListed and MaxListedBytes bound the folder names one listing answers:
+// at most MaxListed names, whose JSON strings take at most MaxListedBytes in
+// all, so its finish fits the runner protocol's body (2 MiB) whatever the
+// names hold.
+const (
+	MaxListed      = 5000
+	MaxListedBytes = 1 << 20
+)
+
+// shownFolder is what control holds in memory of one folder list or make:
+// what its runner answered, and when.
+type shownFolder struct {
+	listing *FolderListing
+	made    string
+	at      time.Time
+}
+
+// splitShown takes a folder list's or make's answer out of f's result, so
+// the path it names is never written, and answers it (nil when f has
+// none). It runs before f is hashed, so the runner's finish and control's
+// later End of the same finish hash alike.
+func splitShown(f *Finish) *shownFolder {
+	if len(f.Result) == 0 {
+		return nil
+	}
+	var res Result
+	if err := json.Unmarshal(f.Result, &res); err != nil || (res.Listing == nil && res.Made == "") {
+		return nil
+	}
+	s := &shownFolder{listing: res.Listing, made: res.Made}
+	res.Listing, res.Made = nil, ""
+	b, err := json.Marshal(res)
+	if err != nil {
+		return nil
+	}
+	f.Result = b
+	return s
+}
+
+// keepShown holds s, what folder job id answered, for FolderKeep. Accept and
+// End call it inside the write that ends the job, before it commits, and
+// only for a job's first finish: no reader sees the job ended before its
+// answer is held, and a later finish of the attempt never replaces it. A
+// write that does not commit leaves an answer no reader reads (the job has
+// not ended), which goes after FolderKeep. It takes shownMu alone, never
+// typedMu, which RegisterFolder holds across a write.
+func (q *Queue) keepShown(id string, s *shownFolder) {
+	if s == nil || id == "" {
+		return
+	}
+	q.shownMu.Lock()
+	defer q.shownMu.Unlock()
+	if q.shown == nil {
+		q.shown = map[string]shownFolder{}
+	}
+	s.at = q.now()
+	q.shown[id] = *s
+}
+
+// FolderShown is what folder list or make job id answered: the listing, or
+// the new folder's path. ok is false once control no longer holds it
+// (FolderKeep passed, or control restarted).
+func (q *Queue) FolderShown(id string) (listing *FolderListing, made string, ok bool) {
+	q.shownMu.Lock()
+	defer q.shownMu.Unlock()
+	s, ok := q.shown[id]
+	return s.listing, s.made, ok
 }
 
 // ErrTypedCount: a folder job checks 1 to MaxTyped paths.
@@ -83,7 +179,7 @@ func (q *Queue) RegisterFolder(team string, r FolderRequest) (Job, bool, error) 
 	}
 	// The paths are in the request's hash (Typed is never stored), so a retry
 	// that types other folders under the same key is a conflict.
-	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine}
+	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine, FolderOp: r.Op}
 	job, created, err := q.create(team, KindFolder, key, spec, Links{}, nil, "", nil)
 	if err != nil || !created {
 		return job, created, err
@@ -108,14 +204,22 @@ func (q *Queue) takeTyped(id string) []string {
 	return t.paths
 }
 
-// forgetTyped drops every path held longer than FolderWait: its job was
-// ended by the sweep (endFoldersTx), or taken and lost.
+// forgetTyped drops every path held longer than FolderWait (its job was
+// ended by the sweep, endFoldersTx, or taken and lost), and every listing or
+// make answer held longer than FolderKeep.
 func (q *Queue) forgetTyped(now time.Time) {
 	q.typedMu.Lock()
-	defer q.typedMu.Unlock()
 	for id, t := range q.typed {
 		if now.Sub(t.made) > FolderWait {
 			delete(q.typed, id)
+		}
+	}
+	q.typedMu.Unlock()
+	q.shownMu.Lock()
+	defer q.shownMu.Unlock()
+	for id, s := range q.shown {
+		if now.Sub(s.at) > FolderKeep {
+			delete(q.shown, id)
 		}
 	}
 }
