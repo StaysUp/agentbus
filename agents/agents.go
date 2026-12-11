@@ -80,12 +80,18 @@ type Fields struct {
 	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings)."`
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
-	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. On a create, absent is copy. On an update, absent keeps the agent's mode."`
+	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
 }
 
-// DefaultMode is the mode of an agent made with none: Copy, which works in
-// its own copy, so its work reaches the folder only when it is applied.
+// DefaultMode is the mode of an agent stored with none: one saved before
+// 0.6.15 with no session (GiveModes), or a default agent with no stored row
+// (withMode). Copy works in its own copy, so its work reaches the folder only
+// when it is applied. A new agent never takes it: Create needs a mode.
 const DefaultMode = settings.ModeCopy
+
+// BadMode is why a mode is refused: absent on a create, or a word that names
+// no mode. The cockpit matches this text, so keep it fixed.
+const BadMode = "mode must be direct, copy or sandbox"
 
 // validMode says m names a mode.
 func validMode(m string) bool {
@@ -119,7 +125,7 @@ func Check(f *Fields) string {
 	f.Name = strings.TrimSpace(f.Name)
 	switch {
 	case f.Mode != "" && !validMode(f.Mode):
-		return "mode must be direct, copy or sandbox"
+		return BadMode
 	case f.Name == "" || len(f.Name) > MaxName || !utf8.ValidString(f.Name) || strings.ContainsAny(f.Name, "\x00\r\n"):
 		return "name must be 1 to 100 bytes of text on one line"
 	case planned(f.Harness):
@@ -399,8 +405,13 @@ func (s *Store) Get(id ids.AgentID) (Agent, error) {
 	return Agent{}, ErrNotFound
 }
 
-// Create saves a new agent. Fields it refuses come back as *Invalid.
+// Create saves a new agent. Fields it refuses come back as *Invalid. Its
+// mode is required: the mode is the room the agent gets, so whoever makes it
+// says which, and no default stands in for it (his call, 2026-12-10).
 func (s *Store) Create(f Fields) (Agent, error) {
+	if f.Mode == "" {
+		return Agent{}, &Invalid{BadMode}
+	}
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
 	}
@@ -413,7 +424,7 @@ func (s *Store) Create(f Fields) (Agent, error) {
 		return Agent{}, &Invalid{why}
 	}
 	now := s.now().UTC()
-	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Mode: DefaultMode, Created: now, Updated: now}
+	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Created: now, Updated: now}
 	a.set(f)
 	if err := s.put(a, []string{string(a.ID)}); err != nil {
 		return Agent{}, err

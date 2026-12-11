@@ -266,8 +266,8 @@ func (s state) policyOf() (Policy, Version, error) {
 func (s state) instructionsOf() (string, Version, error) {
 	// A past default an older release stored reads as today's.
 	text := DefaultInstructions
-	if s.instructions != nil && !IsDefaultInstructions(*s.instructions) {
-		text = *s.instructions
+	if s.instructions != nil {
+		text = instructionsReadAs(*s.instructions)
 	}
 	v := versionOf([]byte(text))
 	if err := CheckInstructions([]byte(text)); err != nil {
@@ -529,7 +529,9 @@ func (d *DB) SetInstructionsAt(text string, match Version) (Version, int64, erro
 	if err := CheckInstructions([]byte(text)); err != nil {
 		return "", NoRevision, &Invalid{Why: "text: " + err.Error()}
 	}
-	v := versionOf([]byte(text))
+	// The version of the text as a read will return it, so the next save
+	// that sends it back matches.
+	v := versionOf([]byte(instructionsReadAs(text)))
 	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		_, curV, _ := s.instructionsOf()
 		if match != Any && match != curV {

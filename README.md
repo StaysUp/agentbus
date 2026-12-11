@@ -85,12 +85,13 @@ Every turn and every model call is now in the record, with its cost.
 
 ## Modes: Direct, Copy, Sandbox
 
-Each agent has a mode, set when you create or edit it. The mode is how much you trust the agent
-with your folder. A session works the way its agent does.
+Each agent has a mode. You choose it when you make the agent, and you can change it later. The
+New agent dialog starts on Direct. The mode is how much you trust the agent with your folder. A
+session works the way its agent does.
 
 - **Direct** works in your folder itself, like your terminal. Use it for agents you trust fully,
   such as a coordinator that manages the others.
-- **Copy** (the default) works in its own copy of your folder. Your code changes only when you
+- **Copy** works in its own copy of your folder. Your code changes only when you
   **Apply**. Several agents can work on the same code at once without stepping on each other.
 - **Sandbox** is Copy with your permission rules on: Allow, Ask and Forbid decide every command
   and tool. The rules guard against mistakes. The wall and Apply are the boundary.

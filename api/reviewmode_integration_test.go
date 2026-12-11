@@ -128,15 +128,40 @@ func TestReviewOfATurnTheAskerMayNotReadIsRefused(t *testing.T) {
 	direct := e.firstTurn(t, t.TempDir(), string(lead.ID), "first", false)
 	copied := e.firstTurn(t, gitRepo(t), string(rev.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
+	// The two turns are two jobs, started in no set order: the record lists a
+	// turn once its runner starts it. Wait for both, so a third is the only
+	// thing the count below can find (macOS CI, 2026-12-10: the direct turn
+	// was still starting when the count was read).
+	listed := func() []string {
+		n, err := e.store.Turns(store.TurnQuery{Limit: 50})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, x := range n.Turns {
+			ids = append(ids, x.ID)
+		}
+		return ids
+	}
+	testwait.Until(t, "both turns to be listed", func() bool { return len(listed()) == 2 })
+	jobs := func() int {
+		all, err := e.q.List(queue.DefaultTeam, queue.Filter{}, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(all)
+	}
+	before := jobs()
 	code, out := as(t, e, tok, "POST", "/api/v0/mcp", reviewCall(1, fmt.Sprintf(`{"turn":%q,"agent":%q}`, direct.Turn, rev.ID)))
 	if code != http.StatusOK || !strings.Contains(out, `"isError":true`) || !strings.Contains(out, "reviews only a turn you may read yourself") {
 		t.Fatalf("a review of an unreadable turn: %d %s", code, out)
 	}
-	n, err := e.store.Turns(store.TurnQuery{Limit: 50})
-	if err != nil {
-		t.Fatal(err)
+	if ids := listed(); len(ids) != 2 {
+		t.Fatalf("the refused review started a turn: %v, want only %s and %s", ids, direct.Turn, copied.Turn)
 	}
-	if len(n.Turns) != 2 {
-		t.Fatalf("the refused review started a turn: %d turns (%s %s)", len(n.Turns), direct.Turn, copied.Turn)
+	// A third turn queued but not yet started is not listed: the queue
+	// holds it from the moment it is asked for.
+	if after := jobs(); after != before {
+		t.Fatalf("the refused review queued work: %d jobs, %d before", after, before)
 	}
 }

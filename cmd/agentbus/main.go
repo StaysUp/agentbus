@@ -432,6 +432,30 @@ func (l *lazyDecider) Decided(ctx context.Context, turn, approval string) (bool,
 	return d.Decided(ctx, turn, approval)
 }
 
+// lazyVersions gives a turn's start (wireAgent) the version the runner's
+// latest probe read of a harness's program (runner.ProgramVersion), once that
+// runner is enrolled (startRunner). Before that there is no reading.
+type lazyVersions struct {
+	mu sync.RWMutex
+	rn *runner.Runner
+}
+
+func (l *lazyVersions) set(rn *runner.Runner) {
+	l.mu.Lock()
+	l.rn = rn
+	l.mu.Unlock()
+}
+
+func (l *lazyVersions) read(name string) string {
+	l.mu.RLock()
+	rn := l.rn
+	l.mu.RUnlock()
+	if rn == nil {
+		return ""
+	}
+	return rn.ProgramVersion(name)
+}
+
 // lazyNotes gives own replay a running turn's notes (replay.Notes) from the
 // runner that runs it, once that runner is enrolled (startRunner). Before
 // that no turn runs here, so there are none.
@@ -508,8 +532,11 @@ type service struct {
 	// startRunner can also give them the runner's approval-id scope.
 	holdDecider *lazyDecider
 	// notes backs own replay's notes (lazyNotes); nil without own replay.
-	notes      *lazyNotes
-	gate       *turnGate // the runner's gateways' turn check, set once it enrolled
+	notes *lazyNotes
+	gate  *turnGate // the runner's gateways' turn check, set once it enrolled
+	// versions backs a turn's start's reading of its program's version
+	// (lazyVersions).
+	versions   *lazyVersions
 	guardedGws []*gateway.Gateway
 
 	// The built-in runner, and the lease sweep: stopped before the API.
@@ -986,6 +1013,8 @@ func start(c config) (*service, error) {
 	// The runner's gateways' turn check, and the agents' names it was given:
 	// set once the runner enrolled (startRunner).
 	gate := &turnGate{}
+	// What that runner's probe last read of each agent's program.
+	versions := &lazyVersions{}
 	if c.hasEngine() {
 		// A turn on another harness than its session's latest names the
 		// earlier turns' agents by their saved names, where this process
@@ -1039,7 +1068,7 @@ func start(c config) (*service, error) {
 		}
 		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
-			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
+			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -1256,7 +1285,7 @@ func start(c config) (*service, error) {
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
 	s := &service{addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
-		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, guardedGws: guardedGws, done: make(chan error, 1),
+		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, versions: versions, guardedGws: guardedGws, done: make(chan error, 1),
 		newKey: newKey}
 	sdbHanded = true
 	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
@@ -1566,6 +1595,9 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	}
 	if s.notes != nil {
 		s.notes.set(rn)
+	}
+	if s.versions != nil {
+		s.versions.set(rn)
 	}
 	for _, g := range s.guardedGws {
 		g.SetApprovalScope(rn.ScopeApproval)

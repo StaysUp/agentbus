@@ -164,6 +164,20 @@ func (r *Runner) OwnLoginTurn(session, turn string) (harnessName, account string
 	return harnessName, account, true
 }
 
+// ProgramVersion is the version this runner's latest probe read of harness
+// name's program (harness.Report.Version): "" before the first probe, for a
+// program the probe did not find, and for one that gave no version.
+func (r *Runner) ProgramVersion(name string) string {
+	r.probeMu.Lock()
+	defer r.probeMu.Unlock()
+	for _, h := range r.probed {
+		if h.Name == name {
+			return h.Version
+		}
+	}
+	return ""
+}
+
 // CloseOwnLogin closes the vendor to the own-login turn session and turn
 // names: its agent has ended. Call it before the turn's calls are settled
 // (gateway.Settle): a call the gateway let through was held open before it

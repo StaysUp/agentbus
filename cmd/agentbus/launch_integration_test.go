@@ -469,7 +469,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	var mu sync.Mutex
 	var logs, replayAsked []string
 	lastTurn := map[string]string{}
-	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath),
+	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath, func(string) string { return "2.0.0" }),
 		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"),
 		Protect: []string{permPath, instrPath, filepath.Join(data, "agents.json")},
 		// The wall's stand-in runs the command line as it is, so the golden
