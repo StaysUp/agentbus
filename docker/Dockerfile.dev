@@ -1,0 +1,19 @@
+# Dedicated Development Dockerfile for AgentBus
+FROM golang:alpine
+
+ENV GOTOOLCHAIN=auto
+
+WORKDIR /app
+
+RUN apk add --no-cache git ca-certificates bash curl tzdata
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+ENV AGENTBUS_HOME=/data
+EXPOSE 8787
+VOLUME ["/data"]
+
+CMD ["go", "run", "./cmd/agentbus", "up", "-listen", "0.0.0.0:8787"]

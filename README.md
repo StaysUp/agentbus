@@ -58,6 +58,28 @@ the one command that adds the cockpit.
 go install github.com/staysup/agentbus/cmd/agentbus@latest
 ```
 
+**Docker** (runs as container from local git checkout):
+
+- **Production container**:
+  ```sh
+  docker build -f docker/Dockerfile -t agentbus:latest .
+  docker run -d --name agentbus -p 8787:8787 -v agentbus-data:/data agentbus:latest
+  ```
+- **Development container**:
+  ```sh
+  docker build -f docker/Dockerfile --target dev -t agentbus:dev .
+  docker run -it --rm -p 8787:8787 -v agentbus-data:/data agentbus:dev
+  ```
+- **Docker Compose**:
+  ```sh
+  docker compose up --build -d
+  ```
+
+To read the initial API token from the container volume, run:
+```sh
+docker exec agentbus cat /data/token
+```
+
 Check the install with `agentbus version`. The script never edits your shell profile. If
 `~/.local/bin` is not on your PATH, it prints the line to add for zsh, bash or fish. Set
 `AGENTBUS_INSTALL_DIR` for another folder, or `AGENTBUS_VERSION` for another release.
