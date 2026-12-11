@@ -32,7 +32,8 @@ ENV CGO_ENABLED=1
 
 WORKDIR /app
 
-RUN apk add --no-cache git ca-certificates bash curl tzdata make gcc musl-dev
+RUN apk add --no-cache git ca-certificates bash curl tzdata make gcc musl-dev && \
+    git config --system --add safe.directory /app
 
 # Create non-root user and group (UID 10001) matching prod stage
 RUN addgroup -g 10001 -S agentbus && \

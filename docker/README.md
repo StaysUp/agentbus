@@ -11,7 +11,7 @@ AgentBus provides two container modes:
 > **Security & Isolation Note**:
 > - All container ports are explicitly bound to `127.0.0.1` (loopback) to prevent exposing local API endpoints to external networks.
 > - Development and production environments use separate volume names (`agentbus-dev-data` and `agentbus-prod-data`) and run under UID 10001 to prevent volume permission clashes or development runs from modifying production state.
-> - **Runner & Agent Scope**: Container builds run the central AgentBus API control service. To execute turns using local tool logins (`claude`, `codex`), connect a host runner (`agentbus runner -server ...`). API key agents (e.g. OpenRouter) run directly on control inside the container.
+> - **Runner & Agent Scope**: Container builds run the central AgentBus API control service. To execute turns using local tool logins (`claude`, `codex`), join a host runner using `agentbus join http://127.0.0.1:8787` and approve it on the Runners page. API key agents (e.g. OpenRouter) run directly on control inside the container.
 
 ---
 
@@ -40,7 +40,7 @@ docker compose -f docker-compose.dev.yml up -d
 
 View logs:
 ```sh
-docker compose -f docker-compose.dev.yml logs -f
+docker compose -f docker-compose.dev.yml logs
 ```
 
 Retrieve API token from development container:
@@ -62,7 +62,7 @@ docker build -f docker/Dockerfile --target dev -t agentbus:dev .
 
 Run container in background bound to loopback:
 ```sh
-docker run -d --name agentbus-dev -p 127.0.0.1:8787:8787 -v $(pwd):/app -v agentbus-dev-data:/data agentbus:dev
+docker run -d --name agentbus-dev -p 127.0.0.1:8787:8787 -v "$(pwd):/app" -v agentbus-dev-data:/data agentbus:dev
 ```
 
 Retrieve API token:
@@ -83,7 +83,7 @@ docker compose up -d
 
 View logs:
 ```sh
-docker compose logs -f
+docker compose logs
 ```
 
 Retrieve API token from production container:
@@ -128,7 +128,7 @@ docker compose -f docker-compose.dev.yml run --rm agentbus make test
 
 Via Standalone Docker:
 ```sh
-docker run --rm -v $(pwd):/app -w /app agentbus:dev make test
+docker run --rm -v "$(pwd):/app" -w /app agentbus:dev make test
 ```
 
 ### Full Gate Check (`gofmt`, `go vet`, `-race` tests, build)
@@ -140,7 +140,7 @@ docker compose -f docker-compose.dev.yml run --rm agentbus make gate
 
 Via Standalone Docker:
 ```sh
-docker run --rm -v $(pwd):/app -w /app agentbus:dev make gate
+docker run --rm -v "$(pwd):/app" -w /app agentbus:dev make gate
 ```
 
 > **Tips for Integration Tests**:
