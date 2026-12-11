@@ -91,11 +91,11 @@ docker run --rm -v $(pwd):/app -w /app agentbus:dev make test
 ```
 
 ### Full Gate Check (`gofmt`, `go vet`, `-race` tests, build)
-> **Note**: `cmd/agentbus` contains extensive integration tests that spawn child processes and take several minutes. When testing multiple packages in parallel (`./...`), Go buffers output per package to avoid interleaved text. Pass `-e GOFLAGS="-v -p 1"` to run packages sequentially (`-p 1`) and stream `=== RUN <test_name>` unbuffered in real time as every single test starts.
+> **Note**: `cmd/agentbus` contains extensive integration tests that spawn child processes and take several minutes. When testing multiple packages in parallel (`./...`), Go buffers output per package to avoid interleaved text. Pass `-e GOFLAGS="-v -p=1"` to run packages sequentially (`-p=1`) and stream `=== RUN <test_name>` unbuffered in real time as every single test starts.
 
 ```sh
 # Stream live test execution instantly (unbuffered verbose mode)
-docker compose -f docker-compose.dev.yml run --rm -e GOFLAGS="-v -p 1" agentbus make gate
+docker compose -f docker-compose.dev.yml run --rm -e GOFLAGS="-v -p=1" agentbus make gate
 
 # Or run integration tests for a specific package with instant output
 docker compose -f docker-compose.dev.yml run --rm agentbus go test -v -race -tags integration ./cmd/agentbus

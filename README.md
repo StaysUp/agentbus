@@ -215,9 +215,9 @@ Run unit tests or the full gate check locally or in Docker (see [docker/README.m
 make test
 make gate
 
-# Run tests in Docker dev container (use -e GOFLAGS="-v -p 1" for instant unbuffered test output)
+# Run tests in Docker dev container (use -e GOFLAGS="-v -p=1" for instant unbuffered test output)
 docker compose -f docker-compose.dev.yml run --rm agentbus make test
-docker compose -f docker-compose.dev.yml run --rm -e GOFLAGS="-v -p 1" agentbus make gate
+docker compose -f docker-compose.dev.yml run --rm -e GOFLAGS="-v -p=1" agentbus make gate
 ```
 
 ## License
