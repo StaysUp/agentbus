@@ -68,6 +68,7 @@ func claudeIs200k(m string) bool {
 // claude4 matches the 4.0 generation written with no minor, as the Claude API
 // reports a dated id (claude-sonnet-4-20250514), Vertex AI writes it
 // (claude-sonnet-4@20250514) and OpenRouter names it (anthropic/claude-opus-4):
-// a "-4" that no one-digit minor follows. So claude-sonnet-4-6 is not matched,
-// and neither is claude-opus-14-5.
-var claude4 = regexp.MustCompile(`-4(?:$|[^0-9-]|-[0-9]{2,}|-[^0-9])`)
+// the family word, then a "-4" that no one-digit minor follows. So
+// claude-sonnet-4-6 is not matched, and neither is a 5.x id whose minor is 4
+// (claude-sonnet-5-4) nor claude-opus-14-5.
+var claude4 = regexp.MustCompile(`(?:claude|opus|sonnet|haiku)-4(?:$|[^0-9-]|-[0-9]{2,}|-[^0-9])`)
