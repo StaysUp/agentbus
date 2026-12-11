@@ -99,12 +99,14 @@ docker compose -f docker-compose.dev.yml run --rm agentbus make gate
 docker run --rm -v $(pwd):/app -w /app agentbus:dev make gate
 ```
 
-> **Tip**: `cmd/agentbus` contains extensive integration tests that take several minutes. To stream live unbuffered test progress as each test starts, pass `-e GOFLAGS="-v -p=1"`:
+> **Tips for Integration Tests**:
+> - **Stream Live Progress**: `cmd/agentbus` contains extensive integration tests. Pass `-e GOFLAGS="-v -p=1"` to stream unbuffered progress as each test starts.
+> - **Skip Long Process Tests**: To skip process-spawning tests (e.g. `TestXProc...`), pass `-e GOFLAGS="-skip TestXProc"` without editing test files.
 
 ```sh
-# Stream live test execution instantly (unbuffered verbose mode)
+# Stream live test execution instantly
 docker compose -f docker-compose.dev.yml run --rm -e GOFLAGS="-v -p=1" agentbus make gate
 
-# Or run integration tests for a specific package with instant output
-docker compose -f docker-compose.dev.yml run --rm agentbus go test -v -race -tags integration ./cmd/agentbus
+# Skip long xprocess integration tests
+docker compose -f docker-compose.dev.yml run --rm -e GOFLAGS="-skip TestXProc" agentbus make gate
 ```
