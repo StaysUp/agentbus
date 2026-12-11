@@ -296,7 +296,9 @@ func callID(id, name string) string {
 //	…
 //
 // and once the command ends, agy sends the model a content of role user
-// holding a system message with the real result:
+// holding a system message with the real result, the whole content:
+//
+//	The following is a <SYSTEM_MESSAGE> not actually sent by the user. …
 //
 //	<SYSTEM_MESSAGE>
 //	[Message] timestamp=… sender=<conv>/task-8 priority=… content=Task id "<conv>/task-8" finished with result:
@@ -310,16 +312,19 @@ func callID(id, name string) string {
 //	</SYSTEM_MESSAGE>
 const (
 	backgroundPrefix = "Tool is running as a background task with task id: "
+	backgroundLogs   = "Task logs are available at: "
+	reportOpen       = "The following is a <SYSTEM_MESSAGE> not actually sent by the user."
 	systemOpen       = "<SYSTEM_MESSAGE>\n"
 	systemClose      = "\n</SYSTEM_MESSAGE>"
-	messageStart     = "[Message] "
+	messageStart     = "[Message] timestamp="
 	finishedID       = ` content=Task id "`
 	finishedSuffix   = "\" finished with result:\n"
 )
 
 // backgroundTask is the task id of agy's placeholder for a run_command it
-// moved to the background, "" for any other result. Only a call with an id
-// of its own is deferred, so its later result pairs with no other call.
+// moved to the background: its first two lines, the task and its logs. ""
+// for any other result. Only a call with an id of its own is deferred, so its
+// later result pairs with no other call.
 func backgroundTask(fr *functionResult) string {
 	if fr.Name != "run_command" || fr.ID == "" {
 		return ""
@@ -328,20 +333,32 @@ func backgroundTask(fr *functionResult) string {
 	if !ok {
 		return ""
 	}
-	id, _, _ := strings.Cut(rest, "\n")
+	id, rest, _ := strings.Cut(rest, "\n")
+	if !strings.HasPrefix(rest, backgroundLogs) {
+		return ""
+	}
 	return strings.TrimSpace(id)
 }
 
 // taskResults are the tool.completed events of the background commands whose
 // end s, the text of a content of role user, reports: each paired with its
 // call by the task id the call's placeholder named in cs. Only agy's own
-// report counts: a [Message] of a <SYSTEM_MESSAGE> block whose sender is the
-// task, in a content without the person's <USER_REQUEST>. The person's words
-// start a turn even when they quote a report. A task no call in cs started
-// gives none.
+// report counts: a content that opens with agy's system-message line, and in
+// its block a message whose sender is the task. The person's words open with
+// <USER_REQUEST>, so they start a turn even when they quote a report. The
+// block ends at its last closing tag, so a command's output that holds one
+// is kept whole. A task no call in cs started gives none.
 func taskResults(cs []content, s string) []event.Event {
-	if strings.Contains(s, "<USER_REQUEST>") {
+	body, ok := strings.CutPrefix(s, reportOpen)
+	if !ok {
 		return nil
+	}
+	_, block, ok := strings.Cut(body, systemOpen)
+	if !ok {
+		return nil
+	}
+	if i := strings.LastIndex(block, systemClose); i >= 0 {
+		block = block[:i]
 	}
 	calls := map[string]string{} // task id -> call id
 	for _, c := range cs {
@@ -352,28 +369,21 @@ func taskResults(cs []content, s string) []event.Event {
 		}
 	}
 	var evs []event.Event
-	for {
-		_, rest, ok := strings.Cut(s, systemOpen)
-		if !ok {
-			return evs
+	for _, m := range strings.Split("\n"+block, "\n"+messageStart)[1:] {
+		// m: … sender=<task> priority=… content=Task id "<task>" finished with result:\n<result>
+		head, result, ok := strings.Cut(m, finishedSuffix)
+		if !ok || strings.Contains(head, "\n") {
+			continue
 		}
-		block, after, _ := strings.Cut(rest, systemClose)
-		s = after
-		for _, m := range strings.Split("\n"+block, "\n"+messageStart)[1:] {
-			// m: timestamp=… sender=<task> priority=… content=Task id "<task>" finished with result:\n<result>
-			head, result, ok := strings.Cut(m, finishedSuffix)
-			if !ok || strings.Contains(head, "\n") {
-				continue
-			}
-			fields, id, ok := strings.Cut(head, finishedID)
-			if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
-				continue
-			}
-			if call, ok := calls[id]; ok {
-				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: call, ToolOutput: result})
-			}
+		fields, id, ok := strings.Cut(head, finishedID)
+		if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
+			continue
+		}
+		if call, ok := calls[id]; ok {
+			evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: call, ToolOutput: result})
 		}
 	}
+	return evs
 }
 
 // resultText is a functionResponse's output: the "output" string agy puts in

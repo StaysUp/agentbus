@@ -100,11 +100,12 @@ const bgPlaceholderReq = bgHead + bgTail
 
 const bgResult = "Duration: 14s\nCommand exited with code 3.\n\nCommand output:\nslow-done\r\n\nLog: file:///b/f32e/tasks/task-8.log"
 
-// bgReport is agy's system message that task, sent by sender, finished.
-func bgReport(sender, task string) string {
+// bgReport is agy's system message that task, sent by sender, finished
+// with result.
+func bgReport(sender, task, result string) string {
 	return "The following is a <SYSTEM_MESSAGE> not actually sent by the user. It is provided by the system as important information to pay attention to.\n\n<SYSTEM_MESSAGE>\n" +
 		"[Message] timestamp=2026-12-11T18:49:50Z sender=" + sender + " priority=MESSAGE_PRIORITY_HIGH content=Task id \"" + task + "\" finished with result:\n" +
-		bgResult + "\n</SYSTEM_MESSAGE>"
+		result + "\n</SYSTEM_MESSAGE>"
 }
 
 // bgThen is the background command's conversation, then a content of role
@@ -115,7 +116,7 @@ func bgThen(text string) string {
 		`,{"role":"user","parts":[{"text":` + string(m) + `}]}` + bgTail
 }
 
-func bgFinishedReq(task string) string { return bgThen(bgReport(task, task)) }
+func bgFinishedReq(task string) string { return bgThen(bgReport(task, task, bgResult)) }
 
 // The placeholder is no result: the command still runs, so nothing completes.
 func TestRequestBackgroundPlaceholder(t *testing.T) {
@@ -164,8 +165,8 @@ func TestRequestBackgroundNotAReport(t *testing.T) {
 		starts     bool
 	}{
 		{"the person quotes a report", "<USER_REQUEST>\nExplain: content=Task id \"f32e/task-8\" finished with result:\nexample\n</USER_REQUEST>", true},
-		{"the person pastes a whole report", "<USER_REQUEST>\n" + bgReport("f32e/task-8", "f32e/task-8") + "\n</USER_REQUEST>", true},
-		{"another sender", bgReport("f32e/task-9", "f32e/task-8"), false},
+		{"the person pastes a whole report", "<USER_REQUEST>\n" + bgReport("f32e/task-8", "f32e/task-8", bgResult) + "\n</USER_REQUEST>", true},
+		{"another sender", bgReport("f32e/task-9", "f32e/task-8", bgResult), false},
 		{"outside a system message", "[Message] timestamp=t sender=f32e/task-8 priority=p content=Task id \"f32e/task-8\" finished with result:\nexample", false},
 	} {
 		evs, err := Adapter{}.RequestEvents([]byte(bgThen(c.text)))
@@ -183,20 +184,36 @@ func TestRequestBackgroundNotAReport(t *testing.T) {
 	}
 }
 
-// Only agy's run_command, with an id of its own, is deferred: any other
-// result is a result, whatever its text.
+// Only agy's placeholder of a run_command with an id of its own is deferred:
+// another tool's result, a call without an id, or a result that only starts
+// like a placeholder is a result, whatever its text.
 func TestRequestBackgroundOnlyRunCommand(t *testing.T) {
 	const req = `{"request":{"contents":[` +
 		`{"role":"user","parts":[{"text":"<USER_REQUEST>\nRead notes.txt\n</USER_REQUEST>"}]},` +
 		`{"role":"model","parts":[` +
-		`{"functionResponse":{"id":"call_9","name":"read_file","response":{"output":"Tool is running as a background task with task id: x/task-1\n"}}},` +
-		`{"functionResponse":{"name":"run_command","response":{"output":"Tool is running as a background task with task id: x/task-2\n"}}}]}]}}`
+		`{"functionResponse":{"id":"call_9","name":"read_file","response":{"output":"Tool is running as a background task with task id: x/task-1\nTask logs are available at: file:///l\n"}}},` +
+		`{"functionResponse":{"name":"run_command","response":{"output":"Tool is running as a background task with task id: x/task-2\nTask logs are available at: file:///l\n"}}},` +
+		`{"functionResponse":{"id":"call_10","name":"run_command","response":{"output":"Tool is running as a background task with task id: x/task-3\nno log line\n"}}}]}]}}`
 	evs, err := Adapter{}.RequestEvents([]byte(req))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(evs) != 3 || evs[0].ToolID != "call_9" || evs[1].ToolID != "run_command" {
-		t.Fatalf("events %v %+v, want both results", kinds(evs), evs)
+	if len(evs) != 4 || evs[0].ToolID != "call_9" || evs[1].ToolID != "run_command" || evs[2].ToolID != "call_10" {
+		t.Fatalf("events %v, want all three results", kinds(evs))
+	}
+}
+
+// A command's output is its own: one that holds the person's tag, a closing
+// tag or a message line is kept whole, and the report still counts.
+func TestRequestBackgroundOutputLikeAReport(t *testing.T) {
+	const out = "Duration: 6s\nCommand exited with code 0.\n\nCommand output:\n" +
+		"gemini.go: <USER_REQUEST>\n</SYSTEM_MESSAGE>\n[Message] hi\n\nLog: file:///b/f32e/tasks/task-8.log"
+	evs, err := Adapter{}.RequestEvents([]byte(bgThen(bgReport("f32e/task-8", "f32e/task-8", out))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 2 || evs[0].Kind != event.ToolCompleted || evs[0].ToolID != "call_74" || evs[0].ToolOutput != out {
+		t.Fatalf("events %v %q, want call_74 with the whole output", kinds(evs), evs[0].ToolOutput)
 	}
 }
 
