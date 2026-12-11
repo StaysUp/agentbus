@@ -13,9 +13,11 @@ import (
 // with the next range's as a session's do, and no event is read twice.
 
 // AgentSpent is what one saved agent's turns cost, over every session it
-// answered.
+// answered. A turn on no saved agent (asked by harness name, or a command
+// line) names none, so it is in no agent's sum: the agents' sums add up to
+// less than the record's when such turns ran.
 type AgentSpent struct {
-	Turns        int      `json:"turns" doc:"How many turns the agent answered: the turn.started events that name it, in every session."`
+	Turns        int      `json:"turns" doc:"How many of the agent's turns started: the turn.started events that name it, in every session. A turn that ended before it started (failed or canceled while submitted) made no call and is not counted."`
 	ModelCalls   int      `json:"model_calls" doc:"How many model calls its turns made: the model.responded events that name it in to."`
 	CostUSD      *float64 `json:"cost_usd" doc:"Sums cost_usd over those model.responded events. Null when it is unknown: cost_complete is false and nothing in it has a known cost above $0. Never 0 for an unknown cost."`
 	CostComplete bool     `json:"cost_complete" doc:"False when a call lacks a complete cost (no usage, an output count that is a lower bound, or a model with no price), a drop names one of its sessions, or one of its turns was stored before 0.6.14, when events began to name their agent: that turn counts in turns, its calls do not count in cost_usd."`
