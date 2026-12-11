@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -30,6 +31,21 @@ import (
 type upProc struct {
 	cmd  *exec.Cmd
 	done chan struct{}
+	mu   sync.Mutex
+	said []string // its own lines, as it wrote them
+}
+
+// says tells whether up wrote a line holding text. Read it once up has
+// stopped (done is closed): every line is in by then.
+func (p *upProc) says(text string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, l := range p.said {
+		if strings.Contains(l, text) {
+			return true
+		}
+	}
+	return false
 }
 
 // startUp starts agentbus up from bin on addr and waits until it listens.
@@ -52,6 +68,9 @@ func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) 
 		sc := bufio.NewScanner(stderr)
 		for sc.Scan() {
 			t.Logf("[%s] %s", tag, sc.Text())
+			p.mu.Lock()
+			p.said = append(p.said, sc.Text())
+			p.mu.Unlock()
 			if reListening.MatchString(sc.Text()) {
 				select {
 				case ready <- struct{}{}:
@@ -384,6 +403,45 @@ func waitEndedState(t *testing.T, x *xproc, turn string) (state, why string) {
 		return state != "working" && state != "submitted" && state != ""
 	})
 	return state, why
+}
+
+// up stopped while a turn runs says the turn is still running and how to stop
+// it: the built-in runner goes on with it, so without the line a Ctrl-C reads
+// as having stopped the agent. An up stopped with no turn running says
+// nothing of turns.
+func TestStopUpSaysItsTurnsStillRun(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	const line = "1 turn is still running: stopping agentbus up does not stop it"
+	ran := filepath.Join(t.TempDir(), "ran")
+	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
+	up0, _ := f.up(t, "up0")
+	up0.stop(t)
+	if up0.says("still running") {
+		t.Fatal("up stopped with no turn running and spoke of running turns")
+	}
+	up1, x := f.up(t, "up1")
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": false})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("start: %d %+v", code, st)
+	}
+	// Whatever this test finds, its agent is let go, so the runner leaves.
+	t.Cleanup(func() { _ = os.WriteFile(f.release, nil, 0o600) })
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
+	up1.stop(t)
+	if !up1.says(line) {
+		t.Fatalf("up stopped with a turn running and did not say %q", line)
+	}
+	if !held(runnerLock(f.home)) {
+		t.Fatal("the built-in runner left with up: its turn was stopped")
+	}
+	// The way the line names: up again, and the turn is there to stop.
+	_, x = f.up(t, "up2")
+	if code, b := x.post("/api/v0/turns/"+st.Turn+"/stop", nil); code != 202 {
+		t.Fatalf("stop the turn after up is back: %d %s", code, b)
+	}
+	if state, why := waitEndedState(t, x, st.Turn); state != "canceled" {
+		t.Fatalf("the turn ended %s (%s), want canceled", state, why)
+	}
 }
 
 // up stopped for good, not restarted: its turn's agent ends while up is away,

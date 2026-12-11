@@ -314,6 +314,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	select {
 	case <-sig:
+		// The built-in runner and its turns go on without up (builtin.go):
+		// a Ctrl-C that reads as having stopped them has not.
+		if say := stillRunning(svc.turnsLeftRunning()); say != "" {
+			own.Print(say)
+		}
 	case <-retired:
 		own.Printf("the built-in runner retired")
 	case err := <-svc.done:

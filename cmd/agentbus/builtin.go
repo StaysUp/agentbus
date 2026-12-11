@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,6 +38,7 @@ import (
 
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 )
 
@@ -212,6 +214,44 @@ func (s *service) superviseRunner(rc config, stop <-chan struct{}) {
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// stillRunning is what up says when a signal stops it while n turns run: its
+// built-in runner is a process of its own and goes on with them, so the stop
+// did not stop them, and nothing else said so. Fixed wording; "" for none.
+func stillRunning(n int) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n == 1:
+		return "1 turn is still running: stopping agentbus up does not stop it. Start agentbus up again to watch or stop it"
+	}
+	return strconv.Itoa(n) + " turns are still running: stopping agentbus up does not stop them. Start agentbus up again to watch or stop them"
+}
+
+// leftRunningMax bounds the one read turnsLeftRunning makes.
+const leftRunningMax = 1000
+
+// turnsLeftRunning counts the turns that go on when this up stops: the ones a
+// runner has taken and not ended, read from control's queue, never from a
+// runner. A queued turn is not one: no runner takes it while up is away. 0
+// when up's runner stops with it (a test of up in this process), and when the
+// queue cannot be read: the stop is not held up for a count.
+func (s *service) turnsLeftRunning() int {
+	if s.stopSupervise == nil || s.queue == nil {
+		return 0
+	}
+	open, err := s.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn, Open: true}, leftRunningMax)
+	if err != nil {
+		return 0
+	}
+	n := 0
+	for _, j := range open {
+		if j.State != queue.Queued {
+			n++
+		}
+	}
+	return n
 }
 
 // held says another process holds the lock at path.
