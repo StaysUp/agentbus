@@ -1,0 +1,20 @@
+services:
+  agentbus:
+    image: agentbus:dev
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: dev
+    container_name: agentbus-dev
+    ports:
+      - "8787:8787"
+    environment:
+      - AGENTBUS_HOME=/data
+    volumes:
+      - .:/app
+      - agentbus-data:/data
+    restart: unless-stopped
+
+volumes:
+  agentbus-data:
+    name: agentbus-data
