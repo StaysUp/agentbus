@@ -26,7 +26,7 @@ type SavedAgent struct {
 	Name        string      `json:"name" doc:"What the person calls it, such as Claude Code · sonnet. Unique, ignoring case."`
 	Description string      `json:"description,omitempty" doc:"What the agent is for, in a few words. Absent when none was given."`
 	Owner       event.Owner `json:"owner" doc:"Whose authority and subscription the agent uses: today the person who owns this record (kind person, and the id events carry in for)."`
-	Harness     string      `json:"harness" doc:"The program that runs the agent's loop: claude or codex."`
+	Harness     string      `json:"harness" doc:"The program that runs the agent's loop."`
 	Access      string      `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the key set in Settings, or else one from an environment variable) api (the vendor's API key set in Settings), or a provider: xai (the xAI API key set in Settings)."`
 	Model       string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default."`
 	KeyEnv      string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. GET /api/v0/subscriptions env_keys says whether it is set. Never the key."`
