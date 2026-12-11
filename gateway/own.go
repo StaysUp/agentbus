@@ -170,7 +170,8 @@ func vendorRefused(req *http.Request, needsCredential bool) string {
 // credentialValues is every value h and rawQuery carry as a credential: each
 // value of a header secretName marks, whole, its scheme and a cookie's name
 // too, so no token passes as either (review r4); each cookie's value besides,
-// for Cookie; and each value of a query parameter secretName marks. The query is read from its
+// for Cookie and Set-Cookie (only the cookie-pair before the first ';', never
+// Set-Cookie attributes); and each value of a query parameter secretName marks. The query is read from its
 // raw text, split at '&' and ';', name and value decoded at every valid
 // escape (unescapeLayers), so a part url.Query would drop is read too.
 func credentialValues(h http.Header, rawQuery string) (out []string, readable bool) {
@@ -189,11 +190,26 @@ func credentialValues(h http.Header, rawQuery string) (out []string, readable bo
 			for _, l := range layers {
 				out = append(out, valueForms(l)...)
 			}
-			if name == "Cookie" {
+			switch name {
+			case "Cookie":
 				// Each cookie's value, for redaction; quoted per RFC 6265.
 				for _, c := range strings.Split(v, ";") {
-					_, cv, _ := strings.Cut(c, "=")
-					out = append(out, strings.Trim(strings.TrimSpace(cv), `"`))
+					if _, cv, ok := strings.Cut(c, "="); ok {
+						if cv = strings.Trim(strings.TrimSpace(cv), `"`); cv != "" {
+							cvLayers, _ := unescapeLayers(cv)
+							out = append(out, cvLayers...)
+						}
+					}
+				}
+			case "Set-Cookie":
+				// Only the cookie-pair before the first ';': later parts are
+				// attributes (Path, Domain, Expires, SameSite), not credentials.
+				pair, _, _ := strings.Cut(v, ";")
+				if _, cv, ok := strings.Cut(pair, "="); ok {
+					if cv = strings.Trim(strings.TrimSpace(cv), `"`); cv != "" {
+						cvLayers, _ := unescapeLayers(cv)
+						out = append(out, cvLayers...)
+					}
 				}
 			}
 		}

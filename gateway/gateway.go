@@ -134,8 +134,9 @@ func secretName(name string) bool {
 // process's known values (redact.Known), in memory only, so what it records
 // has them hidden. Every credential a call carries is remembered before
 // anything of the call is kept or recorded: serve does what the agent sent
-// first, and rememberSet what control's credential puts in its place as soon
-// as it is read. Rewrite does what goes on to the vendor again, at no cost.
+// first, rememberSet what control's credential puts in its place as soon
+// as it is read, Rewrite what goes on to the vendor, and modifyResponse
+// what the vendor's reply headers return (such as Set-Cookie).
 // It reads the same list vendorGuard does, so a call the guard refuses never
 // has a token kept that redaction did not learn first.
 func rememberCredentials(h http.Header, rawQuery string) {
@@ -798,6 +799,10 @@ func turnID(session string, basis []byte) string {
 }
 
 func (g *Gateway) modifyResponse(resp *http.Response) error {
+	// Every credential header the vendor returns (Set-Cookie, X-Api-Key,
+	// Authorization, etc.) is remembered before anything of the reply is
+	// read, kept or recorded — on unwatched and service paths too.
+	rememberCredentials(resp.Header, "")
 	// chatgpt.com streams codex's reply with no Content-Type. Go's server
 	// would then add one it guessed from the first bytes, "text/plain;
 	// charset=utf-8", and the runner's gateway would read the stream as one

@@ -445,3 +445,224 @@ func TestOrdinaryHeaderValueNotRemembered(t *testing.T) {
 		t.Fatalf("the kept request lost an ordinary link:\n%s", got)
 	}
 }
+
+// A credential header a vendor returns in its reply (Set-Cookie, an auth
+// token header, Authorization) is remembered before the reply is read, kept
+// or turned into events, so an echo of it in the reply or in a later turn
+// never reaches the record or kept bodies. Set-Cookie attributes and ordinary
+// response headers are not remembered. Every value here is made up.
+func TestResponseCredentialHeadersHiddenInRecord(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		headers http.Header
+		secret  string
+		keep    string // non-secret text that must remain untouched
+		status  int
+		reply   string
+	}{
+		{
+			name: "Set-Cookie with attributes on 200 reply",
+			headers: http.Header{
+				"Set-Cookie": {"session=FAKErespCookieA0123456789abcdef; Path=/; Domain=api.example.com; HttpOnly; Secure; SameSite=Strict"},
+			},
+			secret: "FAKErespCookieA0123456789abcdef",
+			keep:   "api.example.com",
+			status: 200,
+			reply:  `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"host api.example.com cookie FAKErespCookieA0123456789abcdef"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`,
+		},
+		{
+			name: "quoted Set-Cookie on 401 refusal",
+			headers: http.Header{
+				"Set-Cookie": {`session="FAKErespCookieB0123456789abcdef"; Path=/; HttpOnly`},
+			},
+			secret: "FAKErespCookieB0123456789abcdef",
+			status: 401,
+			reply:  `{"type":"error","error":{"type":"authentication_error","message":"rejected FAKErespCookieB0123456789abcdef"}}`,
+		},
+		{
+			name: "X-Session-Token response header on 200 reply",
+			headers: http.Header{
+				"X-Session-Token": {"FAKErespTokenC0123456789abcdef"},
+			},
+			secret: "FAKErespTokenC0123456789abcdef",
+			status: 200,
+			reply:  `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"issued FAKErespTokenC0123456789abcdef"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`,
+		},
+		{
+			name: "Authorization Bearer response header on 200 reply",
+			headers: http.Header{
+				"Authorization": {"Bearer FAKErespBearerD0123456789abcdef"},
+			},
+			secret: "FAKErespBearerD0123456789abcdef",
+			status: 200,
+			reply:  `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"bearer FAKErespBearerD0123456789abcdef"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`,
+		},
+		{
+			name: "multiple Set-Cookie headers hide secret and keep ordinary value",
+			headers: http.Header{
+				"Set-Cookie": {
+					"lang=en-US; Path=/",
+					"sid=FAKErespSecondE0123456789abcdef; Path=/; HttpOnly",
+				},
+			},
+			secret: "FAKErespSecondE0123456789abcdef",
+			keep:   "en-US",
+			status: 200,
+			reply:  `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"lang en-US sid FAKErespSecondE0123456789abcdef"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`,
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.ReadAll(r.Body)
+				for k, vs := range c.headers {
+					for _, v := range vs {
+						w.Header().Add(k, v)
+					}
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(c.status)
+				io.WriteString(w, c.reply)
+			}))
+			defer upstream.Close()
+			st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			u, _ := url.Parse(upstream.URL)
+			g := New(u, anthropic.Adapter{}, st)
+			g.KeepBodies(st)
+			gw := httptest.NewServer(g)
+			defer gw.Close()
+
+			resp, err := rawClient().Post(gw.URL+"/v1/messages", "application/json", strings.NewReader(okRequest))
+			if err != nil {
+				t.Fatal(err)
+			}
+			io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			var all strings.Builder
+			testwait.Until(t, "the reply kept", func() bool {
+				recs, err := st.After(0, store.Filter{}, 100)
+				if err != nil {
+					t.Fatal(err)
+				}
+				all.Reset()
+				exchange, responded := "", false
+				for _, r := range recs {
+					all.Write(r.Data)
+					all.WriteByte('\n')
+					var e event.Event
+					json.Unmarshal(r.Data, &e)
+					exchange = e.Exchange
+					responded = responded || e.Kind == event.ModelResponded
+				}
+				if !responded || exchange == "" {
+					return false
+				}
+				if c.status == 200 {
+					r, found, _ := st.Reply(exchange)
+					if !found {
+						return false
+					}
+					b, _ := json.Marshal(r)
+					all.Write(b)
+				}
+				return true
+			})
+			if strings.Contains(all.String(), c.secret) {
+				t.Errorf("the record or kept reply holds the response credential %q:\n%s", c.secret, all.String())
+			}
+			if !strings.Contains(all.String(), "[hidden]") {
+				t.Errorf("no [hidden] in the record:\n%s", all.String())
+			}
+			if c.keep != "" && !strings.Contains(all.String(), c.keep) {
+				t.Errorf("ordinary text %q was hidden:\n%s", c.keep, all.String())
+			}
+		})
+	}
+}
+
+// A Set-Cookie returned on an unwatched path (such as a health or auth call)
+// is still remembered, so a later model call whose tool output quotes it
+// stores no part of the cookie. An ordinary response header is not remembered.
+func TestResponseCredentialOnUnwatchedPathAndOrdinaryHeader(t *testing.T) {
+	const (
+		secret = "FAKErespUnwatchedF0123456789abcdef"
+		link   = "https://example.com/RespOrdinary2026"
+	)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.ReadAll(r.Body)
+		if r.URL.Path == "/v1/health" {
+			w.Header().Add("Set-Cookie", "sid="+secret+"; Path=/; HttpOnly")
+			w.Header().Set("X-Auth-Request-Redirect", link)
+			w.WriteHeader(http.StatusOK)
+			io.WriteString(w, "ok")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":3,"output_tokens":2}}`)
+	}))
+	defer upstream.Close()
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	u, _ := url.Parse(upstream.URL)
+	g := New(u, anthropic.Adapter{}, st)
+	g.KeepBodies(st)
+	gw := httptest.NewServer(g)
+	defer gw.Close()
+
+	resp, err := rawClient().Get(gw.URL + "/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	reqBody := `{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"cookie ` + secret + ` link ` + link + `"}]}]}`
+	resp, err = rawClient().Post(gw.URL+"/v1/messages", "application/json", strings.NewReader(reqBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	var kept string
+	testwait.Until(t, "the model call kept", func() bool {
+		recs, err := st.After(0, store.Filter{}, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exchange, responded := "", false
+		for _, r := range recs {
+			var e event.Event
+			json.Unmarshal(r.Data, &e)
+			exchange = e.Exchange
+			responded = responded || e.Kind == event.ModelResponded
+		}
+		if !responded || exchange == "" {
+			return false
+		}
+		cc, found, err := st.CallContext(exchange, true)
+		if err != nil || !found {
+			return false
+		}
+		b, _ := json.Marshal(cc)
+		kept = string(b)
+		return true
+	})
+	if strings.Contains(kept, secret) {
+		t.Fatalf("the kept request holds the unwatched response cookie:\n%s", kept)
+	}
+	if !strings.Contains(kept, "[hidden]") {
+		t.Fatalf("no [hidden] in the kept request:\n%s", kept)
+	}
+	if !strings.Contains(kept, link) {
+		t.Fatalf("ordinary response header link was hidden:\n%s", kept)
+	}
+}
