@@ -10,6 +10,7 @@ services:
       - "8787:8787"
     environment:
       - AGENTBUS_HOME=/data
+      - CGO_ENABLED=1
     volumes:
       - .:/app
       - agentbus-data:/data
