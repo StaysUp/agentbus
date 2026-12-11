@@ -564,7 +564,7 @@ func indexText(data []byte) string {
 		return foldText(string(data))
 	}
 	var b strings.Builder
-	walk(v, "", func(text, _ string) bool {
+	walk(v, "", false, func(text, _ string) bool {
 		foldInto(&b, text)
 		b.WriteRune(indexSep)
 		return false
