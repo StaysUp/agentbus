@@ -17,4 +17,3 @@ services:
 
 volumes:
   agentbus-data:
-    name: agentbus-data

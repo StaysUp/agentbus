@@ -2,10 +2,11 @@
 FROM golang:alpine
 
 ENV GOTOOLCHAIN=auto
+ENV CGO_ENABLED=1
 
 WORKDIR /app
 
-RUN apk add --no-cache git ca-certificates bash curl tzdata make
+RUN apk add --no-cache git ca-certificates bash curl tzdata make gcc musl-dev
 
 COPY go.mod go.sum ./
 RUN go mod download

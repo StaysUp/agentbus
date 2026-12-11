@@ -28,10 +28,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /app/bin/agentbus ./cm
 FROM golang:alpine AS dev
 
 ENV GOTOOLCHAIN=auto
+ENV CGO_ENABLED=1
 
 WORKDIR /app
 
-RUN apk add --no-cache git ca-certificates bash curl tzdata make
+RUN apk add --no-cache git ca-certificates bash curl tzdata make gcc musl-dev
 
 COPY go.mod go.sum ./
 RUN go mod download
