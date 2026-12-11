@@ -34,10 +34,22 @@ WORKDIR /app
 
 RUN apk add --no-cache git ca-certificates bash curl tzdata make gcc musl-dev
 
+# Create non-root user and group (UID 10001) matching prod stage
+RUN addgroup -g 10001 -S agentbus && \
+    adduser -u 10001 -S agentbus -G agentbus
+
+# Create persistent data directory with proper ownership
+RUN mkdir -p /data && chown -R agentbus:agentbus /data
+
 COPY go.mod go.sum ./
 RUN go mod download
 
 COPY . .
+
+# Grant permissions for agentbus user
+RUN chown -R agentbus:agentbus /app /data /go
+
+USER agentbus:agentbus
 
 ENV AGENTBUS_HOME=/data
 EXPOSE 8787

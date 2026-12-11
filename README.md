@@ -203,13 +203,23 @@ for reporting a vulnerability.
 
 Run unit tests or the full gate check locally or in Docker (see [docker/README.md](docker/README.md)):
 
+Local unit tests:
 ```sh
-# Local test execution
 make test
-make gate
+```
 
-# Run tests in Docker dev container
+Local gate check:
+```sh
+make gate
+```
+
+Docker dev container unit tests:
+```sh
 docker compose -f docker-compose.dev.yml run --rm agentbus make test
+```
+
+Docker dev container gate check:
+```sh
 docker compose -f docker-compose.dev.yml run --rm agentbus make gate
 ```
 

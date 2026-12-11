@@ -6,9 +6,12 @@ This folder contains the Docker containerization files for **AgentBus**.
 
 AgentBus provides two container modes:
 - **Production (`prod`)**: Multi-stage build (`golang:alpine` -> `alpine:3.21`) producing a minimal static binary, running as non-root user `agentbus` (UID 10001) with volume persistence for `/data` (`agentbus-prod-data`).
-- **Development (`dev`)**: Live development environment with `golang:alpine` containing `make`, `gcc`, and CGO capabilities (`CGO_ENABLED=1`) for `-race` detector tests with volume persistence for `/data` (`agentbus-dev-data`).
+- **Development (`dev`)**: Live development environment with `golang:alpine` running as non-root user `agentbus` (UID 10001) containing `make`, `gcc`, and CGO capabilities (`CGO_ENABLED=1`) for `-race` detector tests with volume persistence for `/data` (`agentbus-dev-data`).
 
-> **Security Note**: All container ports are explicitly bound to `127.0.0.1` (loopback) to prevent exposing local API endpoints to external networks. Development and production environments use separate volumes (`agentbus-dev-data` and `agentbus-prod-data`) to prevent development runs from modifying production state.
+> **Security & Isolation Note**:
+> - All container ports are explicitly bound to `127.0.0.1` (loopback) to prevent exposing local API endpoints to external networks.
+> - Development and production environments use separate volume names (`agentbus-dev-data` and `agentbus-prod-data`) and run under UID 10001 to prevent volume permission clashes or development runs from modifying production state.
+> - **Runner Isolation Scope**: Container builds run the AgentBus API control service and direct agent turns. For Copy or Sandbox turns requiring host `srt` wall isolation, connect a host runner (`agentbus runner -server ...`).
 
 ---
 
@@ -48,8 +51,11 @@ docker compose -f docker-compose.dev.yml down
 # Build dev image (once)
 docker build -f docker/Dockerfile --target dev -t agentbus:dev .
 
-# Run container with live source mount bound to loopback
-docker run -it --rm -p 127.0.0.1:8787:8787 -v $(pwd):/app -v agentbus-dev-data:/data agentbus:dev
+# Run container in background bound to loopback
+docker run -d --name agentbus-dev -p 127.0.0.1:8787:8787 -v $(pwd):/app -v agentbus-dev-data:/data agentbus:dev
+
+# Retrieve API token
+docker exec agentbus-dev cat /data/token
 ```
 
 ---
@@ -78,6 +84,9 @@ docker build -f docker/Dockerfile -t agentbus:latest .
 
 # Run production container bound to loopback
 docker run -d --name agentbus -p 127.0.0.1:8787:8787 -v agentbus-prod-data:/data agentbus:latest
+
+# Retrieve API token
+docker exec agentbus cat /data/token
 ```
 
 ---
