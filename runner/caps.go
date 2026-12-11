@@ -153,11 +153,14 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 // it had in last when the reading is the same and that ReadAt is less than
 // harness.PlanRefresh old, else now. So the report changes only when a
 // reading does, or once per PlanRefresh, and control records each ReadAt
-// once (jobs.recordPlans). It returns the readings stamped, by harness and
-// window, for the next probe, with those of last still that fresh which this
-// probe did not read: one failed read of a usage forgets nothing.
-func stampPlans(hs []harness.Report, last map[[2]string]harness.PlanReading, now time.Time) map[[2]string]harness.PlanReading {
-	next := map[[2]string]harness.PlanReading{}
+// once (jobs.recordPlans). It returns the readings stamped, by planKey, for
+// the next probe, with those of last still that fresh which this probe did
+// not read: one failed read of a usage forgets nothing. The key holds the
+// account, as the record does, so a reading of another account on the same
+// harness never takes the ReadAt of the one before, also across a probe that
+// read no plan in between (logged out, then in as another account).
+func stampPlans(hs []harness.Report, last map[planKey]harness.PlanReading, now time.Time) map[planKey]harness.PlanReading {
+	next := map[planKey]harness.PlanReading{}
 	for k, was := range last {
 		if now.Sub(was.ReadAt) < harness.PlanRefresh {
 			next[k] = was
@@ -166,7 +169,7 @@ func stampPlans(hs []harness.Report, last map[[2]string]harness.PlanReading, now
 	for i := range hs {
 		for j := range hs[i].Plan {
 			p := &hs[i].Plan[j]
-			k := [2]string{hs[i].Name, p.Window}
+			k := planKey{Harness: hs[i].Name, Account: hs[i].Account, Window: p.Window}
 			if was, ok := last[k]; ok && samePlanReading(was, *p) && now.Sub(was.ReadAt) < harness.PlanRefresh {
 				p.ReadAt = was.ReadAt
 			} else {
@@ -176,6 +179,12 @@ func stampPlans(hs []harness.Report, last map[[2]string]harness.PlanReading, now
 		}
 	}
 	return next
+}
+
+// planKey is what a plan reading is stamped by: the harness, the account
+// its status names (harness.Report.Account, "" when none) and the window.
+type planKey struct {
+	Harness, Account, Window string
 }
 
 // samePlanReading says a and b say the same of their window, whenever read.
