@@ -11,7 +11,7 @@ AgentBus provides two container modes:
 > **Security & Isolation Note**:
 > - All container ports are explicitly bound to `127.0.0.1` (loopback) to prevent exposing local API endpoints to external networks.
 > - Development and production environments use separate volume names (`agentbus-dev-data` and `agentbus-prod-data`) and run under UID 10001 to prevent volume permission clashes or development runs from modifying production state.
-> - **Runner Isolation Scope**: Container builds run the AgentBus API control service and direct agent turns. For Copy or Sandbox turns requiring host `srt` wall isolation, connect a host runner (`agentbus runner -server ...`).
+> - **Runner & Agent Scope**: Container builds run the central AgentBus API control service. To execute turns using local tool logins (`claude`, `codex`), connect a host runner (`agentbus runner -server ...`). API key agents (e.g. OpenRouter) run directly on control inside the container.
 
 ---
 
@@ -32,29 +32,41 @@ Because source code is mounted live into `/app`:
 ### 1. Development Mode
 
 #### Using Docker Compose (Recommended)
+
+Start AgentBus in dev mode:
 ```sh
-# Start AgentBus in dev mode
 docker compose -f docker-compose.dev.yml up -d
+```
 
-# View logs
+View logs:
+```sh
 docker compose -f docker-compose.dev.yml logs -f
+```
 
-# Retrieve API token from development container
+Retrieve API token from development container:
+```sh
 docker exec agentbus-dev cat /data/token
+```
 
-# Stop container
+Stop container:
+```sh
 docker compose -f docker-compose.dev.yml down
 ```
 
 #### Using Standalone Docker
+
+Build dev image (once):
 ```sh
-# Build dev image (once)
 docker build -f docker/Dockerfile --target dev -t agentbus:dev .
+```
 
-# Run container in background bound to loopback
+Run container in background bound to loopback:
+```sh
 docker run -d --name agentbus-dev -p 127.0.0.1:8787:8787 -v $(pwd):/app -v agentbus-dev-data:/data agentbus:dev
+```
 
-# Retrieve API token
+Retrieve API token:
+```sh
 docker exec agentbus-dev cat /data/token
 ```
 
@@ -63,29 +75,41 @@ docker exec agentbus-dev cat /data/token
 ### 2. Production Mode
 
 #### Using Docker Compose
+
+Start AgentBus production container:
 ```sh
-# Start AgentBus production container
 docker compose up -d
+```
 
-# View logs
+View logs:
+```sh
 docker compose logs -f
+```
 
-# Retrieve API token from production container
+Retrieve API token from production container:
+```sh
 docker exec agentbus cat /data/token
+```
 
-# Stop container
+Stop container:
+```sh
 docker compose down
 ```
 
 #### Using Standalone Docker
+
+Build production image:
 ```sh
-# Build production image
 docker build -f docker/Dockerfile -t agentbus:latest .
+```
 
-# Run production container bound to loopback
+Run production container bound to loopback:
+```sh
 docker run -d --name agentbus -p 127.0.0.1:8787:8787 -v agentbus-prod-data:/data agentbus:latest
+```
 
-# Retrieve API token
+Retrieve API token:
+```sh
 docker exec agentbus cat /data/token
 ```
 
@@ -96,20 +120,26 @@ docker exec agentbus cat /data/token
 Run tests using the development environment (which includes Go toolchain, `make`, `gcc`, `musl-dev`, and `CGO_ENABLED=1` for race detection):
 
 ### Fast Unit Tests
-```sh
-# Via Docker Compose (standalone agentbus repo)
-docker compose -f docker-compose.dev.yml run --rm agentbus make test
 
-# Via Standalone Docker
+Via Docker Compose:
+```sh
+docker compose -f docker-compose.dev.yml run --rm agentbus make test
+```
+
+Via Standalone Docker:
+```sh
 docker run --rm -v $(pwd):/app -w /app agentbus:dev make test
 ```
 
 ### Full Gate Check (`gofmt`, `go vet`, `-race` tests, build)
-```sh
-# Via Docker Compose
-docker compose -f docker-compose.dev.yml run --rm agentbus make gate
 
-# Via Standalone Docker
+Via Docker Compose:
+```sh
+docker compose -f docker-compose.dev.yml run --rm agentbus make gate
+```
+
+Via Standalone Docker:
+```sh
 docker run --rm -v $(pwd):/app -w /app agentbus:dev make gate
 ```
 
@@ -117,10 +147,12 @@ docker run --rm -v $(pwd):/app -w /app agentbus:dev make gate
 > - **Stream Live Progress**: `cmd/agentbus` contains extensive integration tests. Pass `-e GOFLAGS="-v -p=1"` to stream unbuffered progress as each test starts.
 > - **Skip Long Process Tests**: To skip process-spawning tests (e.g. `TestXProc...`), pass `-e GOFLAGS="-skip=TestXProc"` without editing test files.
 
+Stream live test execution instantly:
 ```sh
-# Stream live test execution instantly
 docker compose -f docker-compose.dev.yml run --rm -e GOFLAGS="-v -p=1" agentbus make gate
+```
 
-# Skip long xprocess integration tests
+Skip long xprocess integration tests:
+```sh
 docker compose -f docker-compose.dev.yml run --rm -e GOFLAGS="-skip=TestXProc" agentbus make gate
 ```

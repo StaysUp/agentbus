@@ -61,13 +61,21 @@ go install github.com/staysup/agentbus/cmd/agentbus@latest
 **Docker** (runs as container from local git checkout; see [docker/README.md](docker/README.md) for full documentation):
 
 - **Development mode**:
+  Start container:
   ```sh
   docker compose -f docker-compose.dev.yml up -d
+  ```
+  Read API token:
+  ```sh
   docker exec agentbus-dev cat /data/token
   ```
 - **Production mode**:
+  Start container:
   ```sh
   docker compose up -d
+  ```
+  Read API token:
+  ```sh
   docker exec agentbus cat /data/token
   ```
 
