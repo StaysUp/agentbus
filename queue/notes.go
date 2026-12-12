@@ -225,8 +225,15 @@ const sameAgentSQL = `COALESCE(json_extract(nj.spec, '$.agent_id'), '') = ? AND 
 // discard would act on a message sent after the discard, which then drops
 // that work. Such a message waits for the barrier, as its turn does, and
 // runs after it.
+//
+// A note of alias n that the turn already holds a claim on stays its to
+// give, whatever has come due since (a put-away made before the message):
+// the claim was made while no barrier stood before the message, and a call
+// the vendor refused may carry the note again. Refusing the turn its own
+// claim would have its runner drop a note control still counts as claimed.
+// Its three arguments are the running job's agent, harness and turn.
 func givenSQL(now int64) string {
-	return sameAgentSQL + ` AND ` + barriersBefore("nj", now) + ` = 0`
+	return sameAgentSQL + ` AND (n.claimed = ? OR ` + barriersBefore("nj", now) + ` = 0)`
 }
 
 // noteText is text as a note keeps it, and whether it can be one.
@@ -361,7 +368,7 @@ func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 		return nil, nil
 	}
 	return readNotes(tx, `n.team = ? AND n.session = ? AND `+pendingNote("n", givenSQL(now)),
-		j.Team, j.Session, string(j.Spec.AgentID), j.Spec.Harness)
+		j.Team, j.Session, string(j.Spec.AgentID), j.Spec.Harness, j.Turn)
 }
 
 // readNotes reads the notes where says, oldest first.
@@ -486,7 +493,7 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 			var got int64
 			err := tx.QueryRow(`UPDATE notes AS n SET claimed = ? WHERE n.id = ? AND n.team = ? AND n.session = ? AND n.job IS NOT NULL
 				AND (n.claimed IS NULL OR n.claimed = ?) AND `+pendingNote("n", givenSQL(nanos(now)))+` RETURNING id`,
-				j.Turn, id, j.Team, j.Session, j.Turn, string(j.Spec.AgentID), j.Spec.Harness).Scan(&got)
+				j.Turn, id, j.Team, j.Session, j.Turn, string(j.Spec.AgentID), j.Spec.Harness, j.Turn).Scan(&got)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}

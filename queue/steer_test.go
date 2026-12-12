@@ -713,3 +713,33 @@ func TestSteerBeforeABarrierIsGiven(t *testing.T) {
 		t.Fatalf("the working turn hears of %+v, %v; want none once the put-away is due", notes, err)
 	}
 }
+
+// A claim outlives a put-away that comes due after it. The turn claimed the
+// note while no barrier stood before the message, so the note stays its to
+// give: a call the vendor refused can carry it again, and the runner still
+// hears of it. (Refusing the turn's own claim made the runner drop the note
+// while control still counted it claimed, and a runner lost after that left
+// the message marked delivered though no call ever carried it.)
+func TestSteerClaimOutlivesAPutAwayComingDue(t *testing.T) {
+	q, c := open(t)
+	r, at, _, send := barred(t, q)
+	later := c.now().Add(lease / 3) // within the attempt's lease
+	if _, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil, &later, nil); err != nil {
+		t.Fatal(err)
+	}
+	msg := send("also fix the README")
+	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil || len(notes) != 1 || notes[0].Message != msg.Links.Message {
+		t.Fatalf("the working turn hears of %+v, %v; want the message", notes, err)
+	}
+	if got := claim(t, q, r, at, notes[0].ID); len(got) != 1 {
+		t.Fatalf("the first claim: %v", got)
+	}
+	c.add(lease / 2) // the put-away is due now
+	if got := claim(t, q, r, at, notes[0].ID); len(got) != 1 {
+		t.Fatalf("the turn's own claim was refused once the put-away came due: %v", got)
+	}
+	if again, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(again) != 1 || again[0].ID != notes[0].ID {
+		t.Fatalf("the working turn hears of %+v, %v; want the note it holds the claim on", again, err)
+	}
+}
