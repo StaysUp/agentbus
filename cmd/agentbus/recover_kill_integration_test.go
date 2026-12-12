@@ -46,9 +46,8 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			t.Setenv("CLAUDE_CONFIG_DIR", "")
 			bins, home := fakeAgentDir(t, "claude"), t.TempDir()
 			start := func() (*proc, *client) {
-				addr := freeAddr(t)
-				p := startProc(t, bin, home, bins, "up", "-listen", addr)
-				return p, waitService(t, p, addr, home)
+				p := startProc(t, bin, home, bins, "up", "-listen", "127.0.0.1:0")
+				return p, waitService(t, p, home)
 			}
 			p, c := start()
 			session := c.newWorkspaceSession(map[string]any{"folder": personFolder(t), "isolate": false})

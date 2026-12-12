@@ -30,9 +30,11 @@ import (
 type upProc struct {
 	cmd  *exec.Cmd
 	done chan struct{}
+	addr string // the address the child itself bound and reported
 }
 
-// startUp starts agentbus up from bin on addr and waits until it listens.
+// startUp waits for up to report the address it bound. The first start
+// uses port zero so no other process can take the port before up does.
 func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) *upProc {
 	t.Helper()
 	cmd := exec.Command(bin, append([]string{"up", "-listen", addr}, args...)...)
@@ -46,15 +48,15 @@ func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) 
 		t.Fatal(err)
 	}
 	p := &upProc{cmd: cmd, done: make(chan struct{})}
-	ready := make(chan struct{}, 1)
+	ready := make(chan string, 1)
 	go func() {
 		defer close(p.done)
 		sc := bufio.NewScanner(stderr)
 		for sc.Scan() {
 			t.Logf("[%s] %s", tag, sc.Text())
-			if reListening.MatchString(sc.Text()) {
+			if m := reListening.FindStringSubmatch(sc.Text()); m != nil {
 				select {
-				case ready <- struct{}{}:
+				case ready <- m[1]:
 				default:
 				}
 			}
@@ -62,7 +64,7 @@ func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) 
 	}()
 	t.Cleanup(func() { p.stop(t) })
 	select {
-	case <-ready:
+	case p.addr = <-ready:
 	case <-p.done:
 		t.Fatalf("%s exited before it listened", tag)
 	}
@@ -133,9 +135,8 @@ func runRestart(t *testing.T, rc restartCase) {
 		"ABTEST_FAKE_CALL_OUT="+callOut,
 		"ABTEST_FAKE_MARK="+ran,
 	)
-	addr := freeAddr(t)
-	up1 := startUp(t, bin, "up1", addr, env)
-	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	up1 := startUp(t, bin, "up1", "127.0.0.1:0", env)
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up1.addr, tok: readToken(t, home)}
 	t.Cleanup(func() { waitRunnerGone(t, home) })
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -188,7 +189,7 @@ func runRestart(t *testing.T, rc restartCase) {
 			t.Fatal(err)
 		}
 	}
-	startUp(t, upBin, "up2", addr, env2)
+	startUp(t, upBin, "up2", up1.addr, env2)
 	if !rc.endsAway {
 		if err := os.WriteFile(release, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -291,7 +292,7 @@ type upFixture struct {
 
 func newUpFixture(t *testing.T, extra ...string) *upFixture {
 	t.Helper()
-	f := &upFixture{bin: agentbusBinary(t), home: t.TempDir(), addr: freeAddr(t)}
+	f := &upFixture{bin: agentbusBinary(t), home: t.TempDir(), addr: "127.0.0.1:0"}
 	_, vendorURL := newVendor(t)
 	f.release = filepath.Join(t.TempDir(), "go")
 	f.env = append(append(os.Environ(),
@@ -324,6 +325,7 @@ func (f *upFixture) up(t *testing.T, tag string, args ...string) (*upProc, *xpro
 func (f *upFixture) upEnv(t *testing.T, tag string, env []string, args ...string) (*upProc, *xproc) {
 	t.Helper()
 	p := startUp(t, f.bin, tag, f.addr, append(f.env[:len(f.env):len(f.env)], env...), args...)
+	f.addr = p.addr // Restarts must listen where the runner expects control.
 	return p, &xproc{t: t, bin: f.bin, serverHome: f.home, base: "http://" + f.addr, tok: readToken(t, f.home)}
 }
 
@@ -524,5 +526,25 @@ func TestRestartUpNewOptions(t *testing.T) {
 	})
 	if b, _ := os.ReadFile(filepath.Join(f.home, builtinDir, buildFile)); !strings.HasSuffix(string(b), "+replay=false") {
 		t.Fatalf("the build up wants: %q", b)
+	}
+}
+
+// The first up must bind its own port. A port reserved and then released by
+// the test can be taken before up starts. A restart must reuse the address
+// the first up reported, so its runner and existing clients can reconnect.
+func TestStartUpPicksItsOwnPort(t *testing.T) {
+	t.Parallel()
+	f := newUpFixture(t)
+	up, x := f.up(t, "up1")
+	if got := up.cmd.Args[3]; got != "127.0.0.1:0" {
+		t.Fatalf("first up got -listen %s, want 127.0.0.1:0", got)
+	}
+	if code, _ := x.get("/api/v0/version"); code != 200 {
+		t.Fatalf("first up at %s returned %d", x.base, code)
+	}
+	up.stop(t)
+	f.up(t, "up2")
+	if code, _ := x.get("/api/v0/version"); code != 200 {
+		t.Fatalf("restarted up at %s returned %d", x.base, code)
 	}
 }

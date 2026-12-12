@@ -47,11 +47,10 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 		"ABTEST_FAKE_CALL_OUT="+callOut,
 		"ABTEST_FAKE_OUT="+report,
 	)
-	addr := freeAddr(t)
 	// Cleanups run last first: up stops (startUp's), then its runner leaves.
 	t.Cleanup(func() { waitRunnerGone(t, home) })
-	startUp(t, bin, "up", addr, env)
-	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	up := startUp(t, bin, "up", "127.0.0.1:0", env)
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up.addr, tok: readToken(t, home)}
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
