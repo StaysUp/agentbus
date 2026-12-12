@@ -71,7 +71,11 @@ func MigrateApplied(rec Recorder, q *queue.Queue) (int, error) {
 		if !short {
 			continue
 		}
-		state, err := replay(rec, byWS[ws])
+		before, err := rec.Applied(ws)
+		if err != nil {
+			return n, err
+		}
+		state, err := replay(rec, byWS[ws], before.Unrecorded)
 		if err != nil {
 			return n, err
 		}
@@ -190,12 +194,24 @@ func recordShort(rec Recorder, jobs []queue.Job) (bool, error) {
 // wrote its spec's apply_to; a finished
 // discard dropped its links' turns; a finished clean update folded its links'
 // turns, its head its links' turn.
-func replay(rec Finder, jobs []queue.Job) (applied.State, error) {
+func replay(rec Finder, jobs []queue.Job, unrecorded []string) (applied.State, error) {
 	var f applied.Fold
+	// Control's record owns the unresolved work. A lost runner clears its
+	// job's Attempt; that is not evidence that the turn never wrote files.
+	// Fold each known obligation at its job, so a later whole changeset,
+	// Discard or Close still resolves it in the same outcome order.
+	unseen := make(map[string]bool, len(unrecorded))
+	for _, turn := range unrecorded {
+		unseen[turn] = true
+	}
 	for _, j := range jobs {
 		res, _ := queue.ReadResult(j.Result)
 		switch j.Kind {
 		case queue.KindTurn:
+			if unseen[j.Turn] {
+				f.NotKept(j.Turn)
+				delete(unseen, j.Turn)
+			}
 			if j.Attempt == "" {
 				continue
 			}
@@ -231,6 +247,14 @@ func replay(rec Finder, jobs []queue.Job) (applied.State, error) {
 					TheirsCheckpoint: res.Update.TheirsCheckpoint, MergedCheckpoint: res.Update.MergedCheckpoint},
 					j.Links.AppliesTurns, len(res.Update.Unresolved) > 0, res.Update.Left)
 			}
+		}
+	}
+	// A started turn may not have ended yet, so OutcomeJobs cannot name it.
+	// No later job in its workspace lane can have resolved its work. Keep
+	// the record's obligation rather than publishing an invented empty list.
+	for _, turn := range unrecorded {
+		if unseen[turn] {
+			f.NotKept(turn)
 		}
 	}
 	return f.State(), nil

@@ -2127,7 +2127,7 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 		if errors.Is(err, isolation.ErrNoRestore) {
 			return refuse(err.Error(), http.StatusBadRequest)
 		}
-		if errors.Is(err, isolation.ErrRepoInTheWay) {
+		if errors.Is(err, isolation.ErrRepoInTheWay) || errors.Is(err, isolation.ErrDiscardEntry) {
 			return refuse(err.Error(), http.StatusConflict)
 		}
 		if errors.Is(err, isolation.ErrDiscardRecovery) {

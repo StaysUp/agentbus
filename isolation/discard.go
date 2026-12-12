@@ -24,6 +24,10 @@ import (
 // cannot yet be rolled back. Its originals remain in the private backup.
 var ErrDiscardRecovery = errors.New("isolation: the interrupted discard could not be recovered; the original copy is still saved")
 
+// ErrDiscardEntry names a prerequisite a retry alone cannot fix. Discard
+// refuses entries it cannot preserve rather than silently omitting them.
+var ErrDiscardEntry = errors.New("the copy contains a socket, device, or other special file that Discard cannot preserve; remove that entry and retry")
+
 var errDiscardStage = errors.New("isolation: a safe replacement for discard could not be prepared")
 
 func (s *Space) discardShadow(ctx context.Context, name string) error {
@@ -84,6 +88,9 @@ func (s *Space) stageDiscard(ctx context.Context, name string) error {
 	for _, pair := range [][2]string{{s.Root, candidate.Root}, {s.state(), candidate.state()}} {
 		if err := discardClone(ctx, pair[0], pair[1]); err != nil {
 			s.retireDiscard()
+			if errors.Is(err, ErrDiscardEntry) {
+				return err
+			}
 			return errDiscardStage
 		}
 	}
@@ -119,7 +126,7 @@ func discardClone(ctx context.Context, from, to string) error {
 			return err
 		}
 		if !info.IsDir() && !info.Mode().IsRegular() && info.Mode()&fs.ModeSymlink == 0 {
-			return errDiscardStage
+			return ErrDiscardEntry
 		}
 		return ctx.Err()
 	}); err != nil {

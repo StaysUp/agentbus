@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,9 +34,13 @@ type migEnv struct {
 }
 
 func newMigEnv(t *testing.T) *migEnv {
+	return newMigEnvClock(t, nil)
+}
+
+func newMigEnvClock(t *testing.T, now func() time.Time) *migEnv {
 	t.Helper()
 	dir := t.TempDir()
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +294,7 @@ func TestReplayKeepsWhatAnUpdateLeft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state, err := replay(nil, []queue.Job{{Kind: queue.KindUpdate, State: queue.Finished, Result: res}})
+	state, err := replay(nil, []queue.Job{{Kind: queue.KindUpdate, State: queue.Finished, Result: res}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +346,93 @@ func TestMigrateAppliedKeepsUnrecordedWork(t *testing.T) {
 			if st, err := e.st.Applied(ws); err != nil || st.Settled() || st.Mark != 0 {
 				t.Fatalf("older apply settled unrecorded work: %+v, %v", st, err)
 			}
+		})
+	}
+}
+
+// Migration imports missing outcomes; it cannot infer that recorded work is
+// absent from an empty Attempt or a job not yet ended. CodeRabbit's review
+// of #383 found that a fresh snapshot could erase the lost-turn protection.
+func TestMigrateAppliedKeepsInterruptedCopy(t *testing.T) {
+	for _, outcome := range []string{"lost", "running", "never-started", "changeset", "discard", "close"} {
+		t.Run(outcome, func(t *testing.T) {
+			now := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+			e := newMigEnvClock(t, func() time.Time { return now })
+			t1 := e.oldTurn("", cs('1'), "cp1", false)
+			ws := ids.WorkspaceID(t1.Session)
+			copy := true
+			e.append(event.Event{ID: "workspace", Kind: event.WorkspaceCreated,
+				Workspace: string(ws), Sandbox: &copy, FolderRef: migRef})
+			now = now.Add(time.Second)
+			j, _, err := e.q.CreateTurnLinked(queue.DefaultTeam, "",
+				queue.Spec{Session: ids.SessionID(t1.Session), Prompt: "next"},
+				queue.Links{}, queue.Limits{}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "never-started" {
+				if _, err := e.q.Cancel(queue.DefaultTeam, j.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				j, _ = e.take(false)
+				e.append(event.Event{ID: "s2", Kind: event.TurnStarted,
+					Session: j.Session, Turn: j.Turn, Workspace: string(ws)})
+				if st, err := e.st.Applied(ws); err != nil || !slices.Contains(st.Unrecorded, j.Turn) {
+					t.Fatalf("start evidence missing before migration: %+v %v", st, err)
+				}
+				if outcome != "running" {
+					now = now.Add(2 * time.Minute)
+					if n, err := e.q.Sweep(); err != nil || n != 1 {
+						t.Fatalf("expire lost runner: %d %v", n, err)
+					}
+					lost, err := e.q.Get(queue.DefaultTeam, j.ID)
+					if err != nil || lost.Attempt != "" || lost.Reason != queue.ReasonRunnerLost {
+						t.Fatalf("lost job: %+v %v", lost, err)
+					}
+				}
+			}
+			now = now.Add(time.Second)
+			switch outcome {
+			case "changeset":
+				e.oldTurn(ids.SessionID(t1.Session), cs('3'), "cp3", false)
+			case "discard", "close":
+				kind := queue.KindDiscard
+				if outcome == "close" {
+					kind = queue.KindClose
+				}
+				if _, _, err := e.q.Create(queue.DefaultTeam, kind, "",
+					queue.Spec{Workspace: ws, Machine: migCon},
+					queue.Links{AppliesTurns: []string{t1.Turn, j.Turn}}); err != nil {
+					t.Fatal(err)
+				}
+				e.oldEnd(false, queue.Finish{Status: queue.Finished})
+			}
+			if n, err := MigrateApplied(e.st, e.q); err != nil || n != 1 {
+				t.Fatalf("migrate: %d %v", n, err)
+			}
+			e.append(event.Event{ID: "apply_t1", Kind: event.WorkspaceApplied, Workspace: string(ws),
+				Turn: t1.Turn, Applied: &event.Applied{Result: "applied", To: cs('1')}})
+			st, err := e.st.Applied(ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if outcome == "lost" || outcome == "running" {
+				if !slices.Equal(st.Unrecorded, []string{j.Turn}) || st.Settled() {
+					t.Fatalf("snapshot erased interrupted work: %+v", st)
+				}
+				// Lease expiry also aged the runner's presence. It reports
+				// itself again when it returns, before Discard can run there.
+				if err := e.q.RunnerSeen(e.r.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, queued, err := e.q.Discard(queue.DefaultTeam, ws, migCon, nil); err != nil || !queued {
+					t.Fatalf("Discard did not queue a reset: %v %v", queued, err)
+				}
+			} else if len(st.Unrecorded) != 0 {
+				t.Fatalf("%s retained resolved or never-started work: %+v", outcome, st)
+			}
+			t.Logf("migration=%s unrecorded=%v", outcome, st.Unrecorded)
 		})
 	}
 }

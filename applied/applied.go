@@ -250,8 +250,8 @@ func (f *Fold) Started(turn string) {
 }
 
 // NotKept records work still in the copy but absent from any changeset. A
-// bare or Direct turn is not evidence of such work; the caller must have the
-// copy's failed outcome. Repeating the same outcome adds no second entry.
+// bare or Direct turn is not evidence of such work; the caller must establish
+// an unresolved Copy turn from the record. Repeating it adds no second entry.
 func (f *Fold) NotKept(turn string) {
 	f.init()
 	if !f.s.changed[turn] && !slices.Contains(f.s.Unrecorded, turn) {
