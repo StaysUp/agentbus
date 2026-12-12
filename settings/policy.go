@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -121,13 +122,14 @@ func (p Policy) HistoryBudget() float64 {
 }
 
 // PutAwayAfter is how long a settled workspace stays quiet before its copy is
-// put away; false when putting copies away is off.
+// put away; false when putting copies away is off. A larger number than a
+// Duration holds (about 292 years) is that longest wait, not an overflow.
 func (p Policy) PutAwayAfter() (time.Duration, bool) {
 	m := DefaultPutAwayAfterMinutes
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil {
 		m = *v
 	}
-	return time.Duration(m) * time.Minute, m > 0
+	return time.Duration(min(int64(m), math.MaxInt64/int64(time.Minute))) * time.Minute, m > 0
 }
 
 // Limits are the caps on work agents ask for ([limits]). A pointer is a key

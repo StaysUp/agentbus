@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"path/filepath"
 	"strconv"
@@ -1330,7 +1331,16 @@ func hashOf(v any) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func nanos(t time.Time) int64 { return t.UnixNano() }
+// nanos is t in unix nanoseconds. A time past what an int64 holds (the year
+// 2262) is the last one, not a wrapped negative that reads as already due.
+func nanos(t time.Time) int64 {
+	if t.After(lastNano) {
+		return math.MaxInt64
+	}
+	return t.UnixNano()
+}
+
+var lastNano = time.Unix(0, math.MaxInt64)
 
 func fromNanos(n int64) time.Time { return time.Unix(0, n).UTC() }
 
