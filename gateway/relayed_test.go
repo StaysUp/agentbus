@@ -302,6 +302,110 @@ func TestExchangeHeaderOnlyToRelay(t *testing.T) {
 	}
 }
 
+// How many messages own replay put in front of a runner's call reaches
+// control's record of it: the runner's gateway sends the count to the relay
+// in ReplayedHeader, and control's model.requested says it (#43). The vendor
+// never gets the header, and an agent that sends one itself sets nothing.
+func TestRelayedCallRecordsReplayed(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		replayed int    // what the runner's rewriter put in front
+		agent    string // ReplayedHeader as the agent sent it
+		want     int
+	}{
+		{name: "replayed", replayed: 2, want: 2},
+		{name: "no history", want: 0},
+		{name: "the agent's own header", agent: "99", want: 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var vendorSaw []string
+			var mu sync.Mutex
+			vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.Copy(io.Discard, r.Body)
+				mu.Lock()
+				vendorSaw = append(vendorSaw, r.Header.Get(ReplayedHeader))
+				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"m","content":[],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+			}))
+			defer vendor.Close()
+			// Control: its relay reads the count as jobs/relay.go does.
+			vu, _ := url.Parse(vendor.URL)
+			mem := &event.Memory{}
+			control := New(vu, anthropic.Adapter{}, mem)
+			defer control.Close()
+			relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				control.ServeRelayed(w, r, Relayed{Session: "s1", Turn: "t_1", Exchange: r.Header.Get(ExchangeHeader),
+					Path: strings.TrimPrefix(r.URL.Path, "/relay/anthropic"), Replayed: ReplayedOf(r.Header),
+					Header: func(h http.Header) { h.Set("Authorization", "Bearer "+secret) }})
+			}))
+			defer relay.Close()
+			// The runner: own replay, its calls sent on to the relay.
+			ru, _ := url.Parse(relay.URL + "/relay/anthropic")
+			runner := New(ru, anthropic.Adapter{}, &event.Memory{})
+			defer runner.Close()
+			runner.SendExchange()
+			runner.SetRewriter(rewriteFunc(func(_, _ string, b []byte) Rewrite {
+				if c.replayed == 0 {
+					return Rewrite{}
+				}
+				return Rewrite{Body: b, Replayed: c.replayed}
+			}))
+			gw := httptest.NewServer(runner)
+			defer gw.Close()
+			req, _ := http.NewRequest("POST", gw.URL+"/s/s1/t/t_1/v1/messages", strings.NewReader(okRequest))
+			req.Header.Set("Content-Type", "application/json")
+			if c.agent != "" {
+				req.Header.Set(ReplayedHeader, c.agent)
+			}
+			resp, err := rawClient().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status %d: %s", resp.StatusCode, body)
+			}
+			if !control.Settle("s1", "t_1", 2*time.Second) {
+				t.Fatal("control's record of the call did not settle")
+			}
+			mu.Lock()
+			if len(vendorSaw) != 1 || vendorSaw[0] != "" {
+				t.Errorf("the vendor got %s %q", ReplayedHeader, vendorSaw)
+			}
+			mu.Unlock()
+			requested := 0
+			for _, e := range mem.Events() {
+				if e.Kind != event.ModelRequested {
+					continue
+				}
+				requested++
+				if e.Replayed != c.want {
+					t.Errorf("control's model.requested replayed %d, want %d", e.Replayed, c.want)
+				}
+			}
+			if requested != 1 {
+				t.Fatalf("control recorded %d model.requested, want 1", requested)
+			}
+		})
+	}
+}
+
+// ReplayedOf takes a count of messages only: anything else, a negative or
+// a word, reads as none.
+func TestReplayedOf(t *testing.T) {
+	for v, want := range map[string]int{"": 0, "3": 3, "0": 0, "-1": 0, "two": 0, "1e3": 0, " 4": 0} {
+		h := http.Header{}
+		if v != "" {
+			h.Set(ReplayedHeader, v)
+		}
+		if got := ReplayedOf(h); got != want {
+			t.Errorf("%q: %d, want %d", v, got, want)
+		}
+	}
+}
+
 // A relayed call holds its turn open from its arrival, while control reads
 // its credential: a turn's end waits for it.
 func TestRelayedCallHoldsTurnWhilePrepared(t *testing.T) {
