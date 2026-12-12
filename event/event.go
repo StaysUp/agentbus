@@ -809,10 +809,14 @@ type ChangedFile struct {
 	Size   int64  `json:"size" doc:"The file at the end; for a deleted file, at the start."`
 	SHA256 string `json:"sha256" doc:"The file's SHA-256 at the end; for a deleted file, at the start."`
 	// SHA256Before is the file at the start; empty for an added file.
-	SHA256Before string  `json:"sha256_before,omitempty" doc:"The file's SHA-256 at the turn's start. Absent for an added file."`
-	Diff         *string `json:"diff,omitempty" doc:"The file's unified diff, from the turn's start to its end, for small text files whose earlier content is kept."`
-	DiffLeftOut  bool    `json:"diff_left_out,omitempty" doc:"The content changed and no diff is here: a binary file, a link, a file over 256 KiB, past the 1 MiB of all diffs, or its earlier content is no longer kept."`
-	Content      *string `json:"content,omitempty" doc:"The whole file at the end, when it is small UTF-8 text."`
+	SHA256Before  string  `json:"sha256_before,omitempty" doc:"The file's SHA-256 at the turn's start. Absent for an added file."`
+	Diff          *string `json:"diff,omitempty" doc:"The file's unified diff, from the turn's start to its end, for small text files whose earlier content is kept."`
+	DiffLeftOut   bool    `json:"diff_left_out,omitempty" doc:"The content changed and no diff is here: a binary file, a link, a file over 256 KiB, past the 1 MiB of all diffs, or its earlier content is no longer kept."`
+	Content       *string `json:"content,omitempty" doc:"The whole file at the end, when it is small UTF-8 text."`
+	Kind          string  `json:"kind,omitempty" doc:"file or link at the turn's end, when either side is a symbolic link."`
+	OldKind       string  `json:"old_kind,omitempty" doc:"file or link at the turn's start, when either side is a symbolic link."`
+	LinkTarget    string  `json:"link_target,omitempty" doc:"Where the symbolic link points at the turn's end (at most 64 KiB), when kind is link."`
+	OldLinkTarget string  `json:"old_link_target,omitempty" doc:"Where the symbolic link pointed at the turn's start (at most 64 KiB), when old_kind is link."`
 }
 
 // Plan is one reading of a subscription's plan usage in one window, from a
@@ -935,14 +939,18 @@ type Previewed struct {
 
 // PreviewedFile is one file an apply would change (changes.previewed).
 type PreviewedFile struct {
-	Path        string  `json:"path"`
-	Change      string  `json:"change" doc:"added, modified or deleted, against the folder now."`
-	Added       int     `json:"added" doc:"Lines the change adds. 0 when no diff could be made."`
-	Removed     int     `json:"removed" doc:"Lines the change removes. 0 when no diff could be made."`
-	Diff        *string `json:"diff,omitempty" doc:"The unified diff from the folder now to what the apply would write, for small text on both sides."`
-	DiffLeftOut bool    `json:"diff_left_out,omitempty" doc:"The content changes and no diff is here: binary, a link, over 256 KiB, or past the 1 MiB of all diffs."`
-	OldMode     string  `json:"old_mode,omitempty" doc:"The file's permission bits in the folder now, in octal such as 0644, when the apply changes them; with new_mode."`
-	NewMode     string  `json:"new_mode,omitempty" doc:"The permission bits the apply leaves, in octal such as 0755, when they change; with old_mode."`
+	Path          string  `json:"path"`
+	Change        string  `json:"change" doc:"added, modified or deleted, against the folder now."`
+	Added         int     `json:"added" doc:"Lines the change adds. 0 when no diff could be made."`
+	Removed       int     `json:"removed" doc:"Lines the change removes. 0 when no diff could be made."`
+	Diff          *string `json:"diff,omitempty" doc:"The unified diff from the folder now to what the apply would write, for small text on both sides."`
+	DiffLeftOut   bool    `json:"diff_left_out,omitempty" doc:"The content changes and no diff is here: binary, a link, over 256 KiB, or past the 1 MiB of all diffs."`
+	OldMode       string  `json:"old_mode,omitempty" doc:"The file's permission bits in the folder now, in octal such as 0644, when the apply changes them; with new_mode."`
+	NewMode       string  `json:"new_mode,omitempty" doc:"The permission bits the apply leaves, in octal such as 0755, when they change; with old_mode."`
+	Kind          string  `json:"kind,omitempty" doc:"file or link as the apply leaves the path, when either side is a symbolic link."`
+	OldKind       string  `json:"old_kind,omitempty" doc:"file or link in the folder now, when either side is a symbolic link."`
+	LinkTarget    string  `json:"link_target,omitempty" doc:"Where the symbolic link the apply would write points (at most 64 KiB), when kind is link."`
+	OldLinkTarget string  `json:"old_link_target,omitempty" doc:"Where the symbolic link in the folder now points (at most 64 KiB), when old_kind is link."`
 }
 
 // By says who asked for something, by the kind of token it came with. Never

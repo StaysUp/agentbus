@@ -1,0 +1,1 @@
+- **Apply preview and turn changes show when a file becomes a symbolic link and where it points** (#317).

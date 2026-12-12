@@ -95,9 +95,14 @@ func TestTurnChangedKeptOnce(t *testing.T) {
 	}
 	j, base := e.take(t, queue.KindTurn)
 	diff := "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+two\n"
-	changes := &workspace.Changes{Kind: workspace.KindSnapshot, Count: 2, From: "cp1", To: j.Turn, DiffsCut: true, Files: []workspace.Change{
+	changes := &workspace.Changes{Kind: workspace.KindSnapshot, Count: 3, From: "cp1", To: j.Turn, DiffsCut: true, Files: []workspace.Change{
 		{Path: "a.txt", Change: "modified", Size: 4, SHA256: "h2", SHA256Before: "h1", Diff: &diff},
-		{Path: "img.png", Change: "added", Size: 9000, SHA256: "h3", DiffLeftOut: true}}}
+		{Path: "img.png", Change: "added", Size: 9000, SHA256: "h3", DiffLeftOut: true},
+		{Path: "link", Change: "modified", Size: 10, SHA256: "h5", SHA256Before: "h4", DiffLeftOut: true,
+			Kind: "link", OldKind: "link", LinkTarget: "new-target", OldLinkTarget: "old-target"}}}
+	if back := WorkspaceChanges(EventChanges(changes)); !reflect.DeepEqual(back, changes) {
+		t.Fatalf("EventChanges/WorkspaceChanges round-trip mismatch:\n%#v\nwant:\n%#v", back, changes)
+	}
 	// A runner's own turn.changed is refused: it is control's.
 	forged, _ := json.Marshal(event.Event{ID: changedID(j), Kind: event.TurnChanged, Session: j.Session, Turn: j.Turn,
 		Changes: &event.TurnChanges{Count: 99}})

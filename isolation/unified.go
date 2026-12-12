@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -45,6 +46,20 @@ func addFileDiffs(s *Space, end func(rel string, f workspace.File, max int) ([]b
 	budget := MaxFileDiffs
 	for i := range c.Files {
 		ch := &c.Files[i]
+		if ch.OldKind == "link" {
+			if fa, ok := a.File(ch.Path); ok {
+				if target, ok := readLinkTarget(s, ch.Path, fa); ok {
+					ch.OldLinkTarget = target
+				}
+			}
+		}
+		if ch.Kind == "link" {
+			if fb, ok := b.File(ch.Path); ok {
+				if target, ok := readLinkTarget(s, ch.Path, fb); ok {
+					ch.LinkTarget = target
+				}
+			}
+		}
 		var old, cur []byte
 		ok := true
 		if ch.Change != "added" {
@@ -106,4 +121,28 @@ func baseContent(s *Space, rel string, f workspace.File) bool {
 	}
 	h, saved, ok := lend(s, rel, f, true)
 	return ok && saved && h == f.Hash
+}
+
+const maxLinkTarget = 64 << 10
+
+// readLinkTarget returns the target of symbolic link f (at most 64 KiB) from
+// s's saved objects or s.Blobs via BaseBlob.
+func readLinkTarget(s *Space, rel string, f workspace.File) (string, bool) {
+	if s == nil || f.Mode&fs.ModeSymlink == 0 || f.Size > maxLinkTarget {
+		return "", false
+	}
+	rc, err := BaseBlob(s, rel, f)
+	if err != nil {
+		return "", false
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, maxLinkTarget+int64(len("link:"))+1))
+	if err != nil {
+		return "", false
+	}
+	t, ok := workspace.LinkTarget(b)
+	if !ok || len(t) > maxLinkTarget {
+		return "", false
+	}
+	return t, true
 }

@@ -58,14 +58,18 @@ type FilesSummary struct {
 
 // FileChange is one changed file.
 type FileChange struct {
-	Path        string  `json:"path"`
-	Change      string  `json:"change" doc:"added, modified or deleted."`
-	Size        int64   `json:"size" doc:"The file at the end; for a deleted file, at the start."`
-	SHA256      string  `json:"sha256" doc:"At the end; for a deleted file, at the start."`
-	SHA256Prior string  `json:"sha256_before,omitempty" doc:"At the turn's start. Absent for an added file, and for turns from before 0.5."`
-	Diff        *string `json:"diff,omitempty" doc:"The file's unified diff, from the turn's start to its end, for small text files whose earlier content is kept."`
-	DiffLeftOut bool    `json:"diff_left_out,omitempty" doc:"The content changed and no diff is here: a binary file, a link, a file over 256 KiB, past the 1 MiB of all diffs (512 KiB before 0.5), or its earlier content is no longer kept."`
-	Content     *string `json:"content,omitempty" doc:"The whole file at the end, when it is small UTF-8 text."`
+	Path          string  `json:"path"`
+	Change        string  `json:"change" doc:"added, modified or deleted."`
+	Size          int64   `json:"size" doc:"The file at the end; for a deleted file, at the start."`
+	SHA256        string  `json:"sha256" doc:"At the end; for a deleted file, at the start."`
+	SHA256Prior   string  `json:"sha256_before,omitempty" doc:"At the turn's start. Absent for an added file, and for turns from before 0.5."`
+	Diff          *string `json:"diff,omitempty" doc:"The file's unified diff, from the turn's start to its end, for small text files whose earlier content is kept."`
+	DiffLeftOut   bool    `json:"diff_left_out,omitempty" doc:"The content changed and no diff is here: a binary file, a link, a file over 256 KiB, past the 1 MiB of all diffs (512 KiB before 0.5), or its earlier content is no longer kept."`
+	Content       *string `json:"content,omitempty" doc:"The whole file at the end, when it is small UTF-8 text."`
+	Kind          string  `json:"kind,omitempty" doc:"file or link at the turn's end, when either side is a symbolic link."`
+	OldKind       string  `json:"old_kind,omitempty" doc:"file or link at the turn's start, when either side is a symbolic link."`
+	LinkTarget    string  `json:"link_target,omitempty" doc:"Where the symbolic link points at the turn's end (at most 64 KiB), when kind is link."`
+	OldLinkTarget string  `json:"old_link_target,omitempty" doc:"Where the symbolic link pointed at the turn's start (at most 64 KiB), when old_kind is link."`
 }
 
 // CallsSummary is a turn's model calls in summary. The list is at
@@ -333,7 +337,8 @@ func fileChanges(c *event.TurnChanges) ([]FileChange, bool, bool, bool, string) 
 	out := make([]FileChange, len(c.Files))
 	for i, ch := range c.Files {
 		out[i] = FileChange{Path: ch.Path, Change: ch.Change, Size: ch.Size, SHA256: ch.SHA256, SHA256Prior: ch.SHA256Before,
-			Diff: ch.Diff, DiffLeftOut: ch.DiffLeftOut, Content: ch.Content}
+			Diff: ch.Diff, DiffLeftOut: ch.DiffLeftOut, Content: ch.Content,
+			Kind: ch.Kind, OldKind: ch.OldKind, LinkTarget: ch.LinkTarget, OldLinkTarget: ch.OldLinkTarget}
 	}
 	return out, c.Truncated, c.DiffsCut, c.ContentLeftOut, c.Error
 }

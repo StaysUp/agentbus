@@ -68,6 +68,11 @@ func TestOverlayRoundTrip(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("diff %v, want %v", got, want)
 	}
+	for _, f := range c.Files {
+		if f.Path == "link" && (f.OldKind != "link" || f.OldLinkTarget != "a.txt" || f.Kind != "link" || f.LinkTarget != "new/c.txt") {
+			t.Fatalf("overlay link change: %+v", f)
+		}
+	}
 	if _, err := applyIn(t, s, src, Base, "t1"); err != nil {
 		t.Fatal(err)
 	}

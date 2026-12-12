@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/workspace"
 )
 
@@ -54,6 +55,7 @@ func (r *Runner) keep(at *attempt, f queue.Finish) {
 	if at.space != nil {
 		k.Space = at.space.ID
 	}
+	hideKept(&k)
 	b, err := json.Marshal(k)
 	if err == nil {
 		err = os.MkdirAll(r.cfg.Finishes, 0o700)
@@ -67,6 +69,43 @@ func (r *Runner) keep(at *attempt, f queue.Finish) {
 	if err != nil {
 		r.cfg.Logf("job %s: the turn's end could not be kept on disk", at.job.ID)
 	}
+}
+
+// hideKept hides credentials this runner handled in the review and event
+// fields saved for replay, while leaving checkpoint names and the workspace
+// copy needed for Apply untouched.
+func hideKept(k *kept) {
+	k.Finish.Reason = redact.Known.Hide(k.Finish.Reason)
+	if len(k.Finish.Result) > 0 {
+		k.Finish.Result, _ = redact.Known.HideJSON(k.Finish.Result, wireJSON)
+	}
+	for i := range k.Events {
+		k.Events[i].Data, _ = redact.Known.HideJSON(k.Events[i].Data, wireJSON)
+	}
+	if k.Changes == nil {
+		return
+	}
+	c := *k.Changes
+	c.Error = redact.Known.Hide(c.Error)
+	if c.Files != nil {
+		files := make([]workspace.Change, len(c.Files))
+		for i, ch := range c.Files {
+			ch.Path = redact.Known.Hide(ch.Path)
+			ch.LinkTarget = redact.Known.Hide(ch.LinkTarget)
+			ch.OldLinkTarget = redact.Known.Hide(ch.OldLinkTarget)
+			if ch.Content != nil {
+				s := redact.Known.Hide(*ch.Content)
+				ch.Content = &s
+			}
+			if ch.Diff != nil {
+				s := redact.Known.Hide(*ch.Diff)
+				ch.Diff = &s
+			}
+			files[i] = ch
+		}
+		c.Files = files
+	}
+	k.Changes = &c
 }
 
 // unkeep removes the attempt's kept end: control has it, or the attempt is

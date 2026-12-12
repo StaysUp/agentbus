@@ -529,7 +529,8 @@ func EventChanges(c *workspace.Changes) *event.TurnChanges {
 		Files: make([]event.ChangedFile, len(c.Files))}
 	for i, f := range c.Files {
 		out.Files[i] = event.ChangedFile{Path: f.Path, Change: f.Change, Size: f.Size, SHA256: f.SHA256,
-			SHA256Before: f.SHA256Before, Diff: f.Diff, DiffLeftOut: f.DiffLeftOut, Content: f.Content}
+			SHA256Before: f.SHA256Before, Diff: f.Diff, DiffLeftOut: f.DiffLeftOut, Content: f.Content,
+			Kind: f.Kind, OldKind: f.OldKind, LinkTarget: f.LinkTarget, OldLinkTarget: f.OldLinkTarget}
 	}
 	return out
 }
@@ -545,7 +546,8 @@ func WorkspaceChanges(c *event.TurnChanges) *workspace.Changes {
 		Files: make([]workspace.Change, len(c.Files))}
 	for i, f := range c.Files {
 		out.Files[i] = workspace.Change{Path: f.Path, Change: f.Change, Size: f.Size, SHA256: f.SHA256,
-			SHA256Before: f.SHA256Before, Diff: f.Diff, DiffLeftOut: f.DiffLeftOut, Content: f.Content}
+			SHA256Before: f.SHA256Before, Diff: f.Diff, DiffLeftOut: f.DiffLeftOut, Content: f.Content,
+			Kind: f.Kind, OldKind: f.OldKind, LinkTarget: f.LinkTarget, OldLinkTarget: f.OldLinkTarget}
 	}
 	return out
 }
