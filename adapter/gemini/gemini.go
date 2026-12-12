@@ -235,7 +235,8 @@ func canon(raw json.RawMessage) (any, error) {
 
 // RequestEvents: a request whose last content carries tool results continues
 // a turn and reports each result. One whose last content is the person's
-// words starts a turn.
+// words starts a turn. A command agy moved to the background reports its
+// result when agy says the task finished, not with its placeholder.
 func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 	r, err := decodeRequest(b)
 	if err != nil {
@@ -247,11 +248,18 @@ func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 		last := in.Contents[n-1]
 		if res := results(last); len(res) > 0 {
 			for _, fr := range res {
+				if backgroundTask(fr) != "" {
+					continue // still running: its result comes with the task's end (taskResults)
+				}
 				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: callID(fr.ID, fr.Name),
 					ToolOutput: resultText(fr.Response)})
 			}
 		} else if last.Role == "user" {
-			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
+			if done := taskResults(in.Contents, text(last.Parts)); len(done) > 0 {
+				evs = append(evs, done...)
+			} else {
+				evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
+			}
 		}
 	}
 	tools := []string{}
@@ -277,6 +285,95 @@ func callID(id, name string) string {
 		return id
 	}
 	return name
+}
+
+// agy runs a command that outlasts its WaitMsBeforeAsync in the background
+// (agy 1.5.29, 2026-12-11, measured through the gateway): run_command's
+// result is then only a placeholder naming the task,
+//
+//	Tool is running as a background task with task id: <conv>/task-8
+//	Task logs are available at: file:///…/task-8.log
+//	…
+//
+// and once the command ends, agy sends the model a content of role user
+// holding a system message with the real result:
+//
+//	<SYSTEM_MESSAGE>
+//	[Message] timestamp=… sender=<conv>/task-8 priority=… content=Task id "<conv>/task-8" finished with result:
+//	Duration: 14s
+//	Command exited with code 3.
+//
+//	Command output:
+//	slow-done
+//
+//	Log: file:///…/task-8.log
+//	</SYSTEM_MESSAGE>
+const (
+	backgroundPrefix = "Tool is running as a background task with task id: "
+	systemOpen       = "<SYSTEM_MESSAGE>\n"
+	systemClose      = "\n</SYSTEM_MESSAGE>"
+	messageStart     = "[Message] "
+	finishedID       = ` content=Task id "`
+	finishedSuffix   = "\" finished with result:\n"
+)
+
+// backgroundTask is the task id of agy's placeholder for a run_command it
+// moved to the background, "" for any other result. Only a call with an id
+// of its own is deferred, so its later result pairs with no other call.
+func backgroundTask(fr *functionResult) string {
+	if fr.Name != "run_command" || fr.ID == "" {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(resultText(fr.Response), backgroundPrefix)
+	if !ok {
+		return ""
+	}
+	id, _, _ := strings.Cut(rest, "\n")
+	return strings.TrimSpace(id)
+}
+
+// taskResults are the tool.completed events of the background commands whose
+// end s, the text of a content of role user, reports: each paired with its
+// call by the task id the call's placeholder named in cs. Only agy's own
+// report counts: a [Message] of a <SYSTEM_MESSAGE> block whose sender is the
+// task, in a content without the person's <USER_REQUEST>. The person's words
+// start a turn even when they quote a report. A task no call in cs started
+// gives none.
+func taskResults(cs []content, s string) []event.Event {
+	if strings.Contains(s, "<USER_REQUEST>") {
+		return nil
+	}
+	calls := map[string]string{} // task id -> call id
+	for _, c := range cs {
+		for _, fr := range results(c) {
+			if id := backgroundTask(fr); id != "" {
+				calls[id] = fr.ID
+			}
+		}
+	}
+	var evs []event.Event
+	for {
+		_, rest, ok := strings.Cut(s, systemOpen)
+		if !ok {
+			return evs
+		}
+		block, after, _ := strings.Cut(rest, systemClose)
+		s = after
+		for _, m := range strings.Split("\n"+block, "\n"+messageStart)[1:] {
+			// m: timestamp=… sender=<task> priority=… content=Task id "<task>" finished with result:\n<result>
+			head, result, ok := strings.Cut(m, finishedSuffix)
+			if !ok || strings.Contains(head, "\n") {
+				continue
+			}
+			fields, id, ok := strings.Cut(head, finishedID)
+			if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
+				continue
+			}
+			if call, ok := calls[id]; ok {
+				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: call, ToolOutput: result})
+			}
+		}
+	}
 }
 
 // resultText is a functionResponse's output: the "output" string agy puts in
