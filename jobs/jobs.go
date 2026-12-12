@@ -269,6 +269,10 @@ type Server struct {
 	reads    readScopes  // what each runner may read (blobscope.go)
 	fin      *finisher   // control's one ender of jobs, with a record (finisher.go)
 	parts    partUploads // pieces being joined from a runner's parts (parts.go)
+	// storing, when set, runs in the record route after its attempt check
+	// and before it stores the batch: a test's hook, to lose the turn in
+	// between.
+	storing func()
 	// Logf writes one line to the service log for each runner that
 	// enrolls. Set before serving; nil: none.
 	Logf func(format string, args ...any)

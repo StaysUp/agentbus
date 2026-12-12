@@ -1415,6 +1415,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 		defer t.Stop()
 		var presence jobs.Presence
 		var endedCursor *queue.Job // walks ended turn jobs for RecordTurnEnds
+		var lost jobs.LostCloser   // reads the turns lost since it last looked
 		tick := 0
 		for {
 			select {
@@ -1428,7 +1429,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				}
 				// A remote turn whose runner was lost: its hold in the
 				// record is closed, so the session takes its next turn.
-				if n, err := jobs.CloseLost(s.queue, s.store, time.Now().UTC()); err != nil {
+				if n, err := lost.Close(s.queue, s.store, time.Now().UTC()); err != nil {
 					svcLog.Printf("record.close_lost_failed")
 				} else if n > 0 {
 					svcLog.Printf("record.lost_turns_closed n=%d", n)
