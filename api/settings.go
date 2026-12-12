@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/toolreg"
 	"io"
 	"net/http"
 	"path"
@@ -338,7 +339,7 @@ func (a *API) patchPermissions(w http.ResponseWriter, r *http.Request) {
 
 // toolRuleDoc is what PUT and PATCH say of tool rules (checkToolRules).
 const toolRuleDoc = "A tool rule the body adds (tool:<name>) must name a tool AgentBus decides: tool:*, tool:edit, a tool it serves, " +
-	"or call_api:<METHOD>; the error lists them. A tool rule the same stored list already holds is kept. "
+	"or a call tool and its method, such as call_api:<METHOD>; the error lists them. A tool rule the same stored list already holds is kept. "
 
 // checkToolRules refuses a tool rule p adds that names a tool AgentBus never
 // decides, such as Claude Code's tool:Edit, which never matches tool:edit and
@@ -352,9 +353,11 @@ func (a *API) checkToolRules(p settings.Policy) error {
 		"subagent": true} // tool:subagent is kept and changes nothing (run/permissions.go)
 	for _, st := range a.toolSnap.Load().list {
 		known[st.def.Name] = true
-	}
-	for _, m := range callMethods {
-		known[CallAPITool+":"+m] = true
+		if st.def.Run.Kind == toolreg.RunCall { // decideCall reads <tool>:<METHOD> too
+			for _, m := range callMethods {
+				known[st.def.Name+":"+m] = true
+			}
+		}
 	}
 	for _, list := range []struct {
 		name      string

@@ -386,4 +386,16 @@ func TestSettingsPolicyUnknownTool(t *testing.T) {
 	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"ask":["tool:Edit"]}`); resp.StatusCode != 400 {
 		t.Fatalf("PATCH tool:Edit into another list: %d %s", resp.StatusCode, out)
 	}
+	// A registered call tool is decided by its method too (decideCall), as call_api is.
+	custom := callAPITool()
+	custom.Name = "custom_api"
+	if _, err := e.api.registry.Add(custom); err != nil {
+		t.Fatal(err)
+	}
+	e.api.rebuildTools()
+	for _, m := range []string{"PUT", "PATCH"} {
+		if resp, out := send(t, e, m, "/api/v0/settings/permissions", "*", `{"forbid":["tool:custom_api:GET"]}`); resp.StatusCode != 200 {
+			t.Fatalf("%s tool:custom_api:GET: %d %s", m, resp.StatusCode, out)
+		}
+	}
 }
