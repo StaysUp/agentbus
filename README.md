@@ -62,6 +62,10 @@ Check the install with `agentbus version`. The script never edits your shell pro
 `~/.local/bin` is not on your PATH, it prints the line to add for zsh, bash or fish. Set
 `AGENTBUS_INSTALL_DIR` for another folder, or `AGENTBUS_VERSION` for another release.
 
+Before the first run, `agentbus doctor` checks the machine: the agents on your PATH and whether
+each is logged in, your keys, whether Copy and Sandbox turns can run here, free disk, and the
+cockpit. Each failed check says how to fix it. It needs no service running.
+
 ## Quickstart
 
 From nothing to two vendors talking about the same work. You need `claude` and `codex` installed,
