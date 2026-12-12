@@ -229,6 +229,104 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 	}
 }
 
+// A credential after Bearer/Basic is hidden whatever its length: no minimum
+// length exempts it (#252). Lengths 1 to 7, mixed letters and digits, and
+// lowercase-only values of every length. "Bearer abc" is a credential here,
+// not safe prose: after a capitalized scheme the next token is the value.
+func TestSchemeHidesShortCredentials(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Bearer a", "Bearer " + Marker},
+		{"Bearer abc", "Bearer " + Marker},
+		{"Bearer a1b2c3d", "Bearer " + Marker},
+		{"Basic  a1", "Basic  " + Marker},
+		{"Bearer abcdefghij", "Bearer " + Marker},
+		{"Bearer abcdefghijklmno", "Bearer " + Marker},
+		{"Bearer abcdefghijklmnop", "Bearer " + Marker},
+		{"refused Bearer MixedCase0123 and more", "refused Bearer " + Marker + " and more"},
+		{"Bearer abc123secret failed, please check", "Bearer " + Marker + " failed, please check"},
+	} {
+		got := String(c.in)
+		if got != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
+		}
+	}
+}
+
+// The prose exception covers only the case forms diagnostics write: small
+// letters, or a capital first. Other casings were hidden before #252 and stay
+// hidden, so a credential spelled AUTHENTICATION does not pass through.
+func TestSchemeProseCaseForms(t *testing.T) {
+	for in, want := range map[string]string{
+		"Bearer AUTHENTICATION":         "Bearer " + Marker,
+		"Bearer aUTHENTICATION":         "Bearer " + Marker,
+		"Bearer TOKENS are disabled":    "Bearer " + Marker + " are disabled",
+		"Basic Authentication required": "Basic Authentication required",
+		"Bearer Credentials expired":    "Bearer Credentials expired",
+	} {
+		if got := String(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Ordinary diagnostics stay readable: the scheme's own nouns after a
+// capitalized scheme, and ordinary English after a lowercase basic/bearer.
+func TestSchemeKeepsProse(t *testing.T) {
+	for _, s := range []string{
+		"Basic authentication failed for this user",
+		"Basic authorization failed",
+		"Bearer authorization header is missing",
+		"Basic credentials are invalid",
+		"Bearer tokens are disabled",
+		"Bearer tokens and Basic authentication are both refused",
+		"Basic auth required",
+		"Bearer token expired",
+		"a basic requirement was not met",
+		"the basic configuration is missing",
+		"basic validation failed for field email",
+		"Bearer",
+		"Bearer ",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed %q to %q", s, got)
+		}
+	}
+}
+
+// A credential after a prose word is still hidden, and only that credential:
+// "Basic authentication <credential>" hides the credential, while the
+// English after a prose word (failed, are, required) stays whole.
+func TestSchemeHidesAfterProseWord(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"Basic authentication dXNlcjpwYXNzd29yZA==", "Basic authentication " + Marker},
+		{"Bearer credentials sk1234567890abcdef", "Bearer credentials " + Marker},
+		{"Basic authentication a1b2c3d", "Basic authentication " + Marker},
+		{"Bearer authorization FAKEtoken0123456789 was rejected", "Bearer authorization " + Marker + " was rejected"},
+	} {
+		got := String(c.in)
+		if got != c.want {
+			t.Errorf("%q: got %q, want %q", c.in, got, c.want)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%q: a second pass changed %q to %q", c.in, got, again)
+		}
+	}
+	// The English after a prose word is not the credential.
+	for _, s := range []string{
+		"Basic authentication failed",
+		"Bearer credentials are invalid",
+		"Basic authentication required",
+		"Bearer authorization header is missing",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed %q to %q", s, got)
+		}
+	}
+}
+
 // A value the caller knows is secret is hidden wherever it is, but not one
 // too short to tell from a word.
 func TestHidesKnownValues(t *testing.T) {

@@ -199,7 +199,12 @@ There, also hidden:
 - **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
   `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two. As after a label,
   the rest of the text is hidden.
-- **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
+- **The word after `Bearer` or `Basic`** (as a header writes them, capitalized), whatever its
+  length, unless it is one of `auth`, `authentication`, `authorization`, `authorisation`,
+  `credential`, `credentials`, `token` or `tokens` in small letters or with a capital first.
+  A credential-like word after one of those prose words, on the same line, is hidden too.
+  A lowercase `bearer` or `basic` is ordinary English ("a basic requirement") and is left as
+  it is, unless a label says a value follows.
 - **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
   user to the last `@` before the host, as Go's `url.Parse` splits it.
 
