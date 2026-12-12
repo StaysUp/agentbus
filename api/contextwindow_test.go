@@ -145,6 +145,46 @@ func TestTurnContextWindowRoute(t *testing.T) {
 	}
 }
 
+// TestTurnContextWindowNoKeptBody: the gemini adapter keeps no request body,
+// so an agy turn's peak call has none, but its replies name the model (the
+// shapes in adapter/gemini's tests). The window is that model's, Gemini's 1M,
+// not the 200k fallback for a call that names none.
+func TestTurnContextWindowNoKeptBody(t *testing.T) {
+	e := newEnv(t)
+	turnWithHarness(t, e, "sg", "tg", "agy")
+	now := time.Now().UTC()
+	for _, ev := range []event.Event{
+		{ID: "req-xg", Kind: event.ModelRequested, Model: "gemini-3.8-flash-medium"},
+		{ID: "res-xg", Kind: event.ModelResponded, Model: "gemini-3.8-flash-n", Status: 200,
+			Usage: &event.Usage{InputTokens: 240000, CacheReadTokens: 60000, OutputTokens: 100}},
+	} {
+		ev.Time, ev.Session, ev.Turn, ev.Exchange, ev.Vendor = now, "sg", "tg", "xg", "gemini"
+		if _, _, err := e.store.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, out := do(t, e.req(t, "GET", "/api/v0/turns/tg/context", nil))
+	if resp.StatusCode != 200 {
+		t.Fatalf("%d %s", resp.StatusCode, out)
+	}
+	var tc TurnContext
+	if err := json.Unmarshal([]byte(out), &tc); err != nil {
+		t.Fatal(err)
+	}
+	if tc.Window == nil {
+		t.Fatal("window is null")
+	}
+	// used = 240000 + 60000 = 300000 of Gemini's 1M: 30%, not 150% of 200k.
+	if tc.Window.Model != "gemini-3.8-flash-n" || tc.Window.WindowTokens != 1000000 || tc.Window.PercentFull != 30 {
+		t.Errorf("window model=%q tokens=%d percent=%d, want gemini-3.8-flash-n/1000000/30",
+			tc.Window.Model, tc.Window.WindowTokens, tc.Window.PercentFull)
+	}
+	// The turn's own model stays the request's: none is kept.
+	if tc.Model != "" {
+		t.Errorf("model = %q, want empty: no request body is kept", tc.Model)
+	}
+}
+
 // TestTurnContextHistoryBudget: the window carries the history budget the
 // turn recorded on its turn.started, and none for a turn that recorded none
 // (one from before the field), even though a setting holds now.
