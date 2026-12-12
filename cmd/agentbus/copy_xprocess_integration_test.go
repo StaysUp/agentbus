@@ -166,6 +166,16 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 			if n, all := entriesIn(copyDir), entriesIn(folder)-1; n >= all {
 				t.Fatalf("the copy was made whole (%d of %d entries) before the stop", n, all)
 			}
+			// #333: the runner has the turn and is making its copy. The turn
+			// list shows it, as GET /turns/{id} reads it; it was in neither
+			// the queued turns nor the started ones.
+			var list struct {
+				Turns []struct{ ID, State string }
+			}
+			if code, raw := x.get("/api/v0/turns?session=" + turn.Session); code != 200 || json.Unmarshal(raw, &list) != nil ||
+				len(list.Turns) != 1 || list.Turns[0].ID != turn.Turn || list.Turns[0].State != "working" {
+				t.Fatalf("the turn list while the copy is made: %d %s, want the turn, working", code, raw)
+			}
 			switch how {
 			case "stop":
 				if code, raw := x.post("/api/v0/turns/"+turn.Turn+"/stop", nil); code != 202 {

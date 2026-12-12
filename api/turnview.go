@@ -203,6 +203,7 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 		a.internal(w)
 		return
 	}
+	var wait []queue.Job
 	if a.cfg.Queue != nil && tq.Before == 0 {
 		waiting, err := a.cfg.Queue.Waiting(queue.DefaultTeam)
 		if err != nil {
@@ -210,9 +211,25 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, j := range waiting {
-			if !started(j) && (tq.Session == "" || turnSession(j) == tq.Session) {
-				out.Turns = append(out.Turns, a.waiting(j, held))
+			if started(j) || (tq.Session != "" && turnSession(j) != tq.Session) {
+				continue
 			}
+			// A running job waits here until its turn starts. Its turn.created
+			// and its record reach control apart, so the record decides, as
+			// in findTurn: a turn it holds is listed from it, once. A turn
+			// that started after the page was read (list.Seq) is not on the
+			// page, so it stays here.
+			if j.State == queue.Running {
+				rec, err := a.cfg.Store.Turns(store.TurnQuery{Turn: j.Turn, Limit: 1})
+				if err != nil {
+					a.internal(w)
+					return
+				}
+				if len(rec.Turns) > 0 && rec.Turns[0].StartedSeq <= list.Seq {
+					continue
+				}
+			}
+			wait = append(wait, j)
 		}
 	}
 	jobs := map[string]queue.Job{}
@@ -230,6 +247,17 @@ func (a *API) turns(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		a.internal(w)
 		return
+	}
+	// A job that ended between the two queue reads is in both: it is listed
+	// once, as ended.
+	ended := map[string]bool{}
+	for _, j := range never {
+		ended[j.ID] = true
+	}
+	for _, j := range wait {
+		if !ended[j.ID] {
+			out.Turns = append(out.Turns, a.waiting(j, held))
+		}
 	}
 	for _, t := range list.Turns {
 		// A turn that ended before it started goes where it was asked for,

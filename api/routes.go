@@ -228,7 +228,7 @@ var routes = slices.Concat([]route{
 		tag:     "Turns",
 		summary: "List turns",
 		doc: "The turns, newest first, and the seq they were computed at.\n\n" +
-			"The first page starts with the turns still queued, then the turns that started, newest first. " +
+			"The first page starts with the turns that have not started, then the turns that started, newest first. A turn has not started while it is queued (submitted), and while its runner makes the session's copy (working, with no started). " +
 			"A turn that ended before it started, such as one stopped while queued, is listed among them where it was asked for, on one page only. " +
 			"Page older turns with before set to the next_before of the page before. Stream from the list's store and seq to follow new events.",
 		query: []param{

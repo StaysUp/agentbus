@@ -96,3 +96,33 @@ func TestNeverStartedUsesItsIndex(t *testing.T) {
 		t.Fatalf("plan %q: want a search of jobs_ended_created from the page's time, in order", all)
 	}
 }
+
+// Every turn list reads the jobs whose turn has not started (Waiting). It
+// searches jobs_queue for the three states a job can wait in, never every
+// turn job the team ever had: read by kind through jobs_message it took
+// 45 ms at 200,000 ended jobs, and 0.5 ms this way (Rhymer-Lcy's review of
+// #333, 2026-12-10). The + on kind and the state list are both needed.
+func TestWaitingUsesItsIndex(t *testing.T) {
+	q, _ := open(t)
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+waitingSQL, DefaultTeam, MaxQueued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(plan, " | ")
+	if !strings.Contains(all, "SEARCH jobs USING INDEX jobs_queue (team=? AND state=?)") {
+		t.Fatalf("plan %q: want a search of jobs_queue by state", all)
+	}
+}

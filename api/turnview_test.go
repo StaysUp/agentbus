@@ -74,6 +74,56 @@ func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 	}
 }
 
+// 2026-12-09 (#333): a runner starts its attempt before it makes the
+// session's copy. For that stretch GET /turns/{id} read the turn working
+// and GET /turns left it out. The list shows it as the single turn reads
+// it, and once: when the record holds the turn it is listed from the
+// record, whether the queue has heard turn.created or not.
+func TestTurnIsListedWhileItsCopyIsMade(t *testing.T) {
+	e := newJobsEnv(t)
+	sess := e.newSession(t, "/tmp", true)
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"copy first"}`)))
+	var st Started
+	if resp.StatusCode != 202 || json.Unmarshal([]byte(raw), &st) != nil || st.Turn == "" {
+		t.Fatalf("POST /turns: %d %s", resp.StatusCode, raw)
+	}
+	r, err := e.q.RegisterRunner(queue.DefaultTeam, "r", nil, queue.HashToken(queue.NewID("tok_")),
+		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallSandbox}}, Connector: e.fr.Machine()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The runner has the turn and has started its attempt: the copy is next.
+	_, at, ok, _, err := e.q.Take(r.ID, 30*time.Second, queue.LaneInteractive)
+	if err != nil || !ok {
+		t.Fatalf("take: %v %v", ok, err)
+	}
+	if _, _, err := e.q.Start(r.ID, at.ID, at.Number, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	var one OneTurn
+	if code := getJSON(t, e, "/api/v0/turns/"+st.Turn, &one); code != 200 || one.Turn.State != "working" || !one.Turn.Started.IsZero() {
+		t.Fatalf("GET the turn while its copy is made: %d %+v", code, one.Turn)
+	}
+	var list TurnList
+	listed := func(when string, started bool) {
+		t.Helper()
+		for _, path := range []string{"/api/v0/turns", "/api/v0/turns?session=" + st.Session} {
+			if code := getJSON(t, e, path, &list); code != 200 || len(list.Turns) != 1 || list.Turns[0].ID != st.Turn ||
+				list.Turns[0].State != "working" || list.Turns[0].Started.IsZero() == started {
+				t.Fatalf("GET %s %s: %d %+v, want the turn once, working", path, when, code, list.Turns)
+			}
+		}
+	}
+	listed("while its copy is made", false)
+	appendAll(t, e.store, event.Event{ID: "e1", Kind: event.TurnStarted, Time: time.Now().UTC(), Session: st.Session, Turn: st.Turn, Text: "copy first"})
+	listed("once the record holds the turn", true)
+	if _, _, err := e.q.AddEvents(r.ID, at.ID, at.Number, 1, []queue.AttemptEvent{{Seq: 1, Time: time.Now(), Kind: "turn.created",
+		Data: json.RawMessage(`{"session":"` + st.Session + `","turn":"` + st.Turn + `"}`)}}); err != nil {
+		t.Fatal(err)
+	}
+	listed("once the queue heard turn.created", true)
+}
+
 // A turn stopped while queued never started, so the record holds none: the
 // list shows it where it was asked for, among the turns that started, on
 // exactly one page.
