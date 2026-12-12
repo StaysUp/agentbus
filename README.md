@@ -58,6 +58,27 @@ the one command that adds the cockpit.
 go install github.com/staysup/agentbus/cmd/agentbus@latest
 ```
 
+**Docker** (runs as container from local git checkout; see [docker/README.md](docker/README.md) for full documentation):
+
+- **Development mode**:
+  Start container:
+  ```sh
+  docker compose -f docker-compose.dev.yml up -d
+  ```
+  Read API token:
+  ```sh
+  docker exec agentbus-dev cat /data/token
+  ```
+- **Production mode**:
+  Start container:
+  ```sh
+  docker compose up -d
+  ```
+  Read API token:
+  ```sh
+  docker exec agentbus cat /data/token
+  ```
+
 Check the install with `agentbus version`. The script never edits your shell profile. If
 `~/.local/bin` is not on your PATH, it prints the line to add for zsh, bash or fish. Set
 `AGENTBUS_INSTALL_DIR` for another folder, or `AGENTBUS_VERSION` for another release.
@@ -185,6 +206,30 @@ code in the binary is listed in [THIRD_PARTY.md](THIRD_PARTY.md).
 To contribute, read [DESIGN_PRINCIPLES.md](DESIGN_PRINCIPLES.md) first, then
 [CONTRIBUTING.md](CONTRIBUTING.md) and the [ROADMAP.md](ROADMAP.md). See [SECURITY.md](SECURITY.md)
 for reporting a vulnerability.
+
+## Test
+
+Run unit tests or the full gate check locally or in Docker (see [docker/README.md](docker/README.md)):
+
+Local unit tests:
+```sh
+make test
+```
+
+Local gate check:
+```sh
+make gate
+```
+
+Docker dev container unit tests:
+```sh
+docker compose -f docker-compose.dev.yml run --rm agentbus make test
+```
+
+Docker dev container gate check:
+```sh
+docker compose -f docker-compose.dev.yml run --rm agentbus make gate
+```
 
 ## License
 

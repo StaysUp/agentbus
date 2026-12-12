@@ -1,0 +1,33 @@
+# Dedicated Development Dockerfile for AgentBus
+FROM golang:alpine
+
+ENV GOTOOLCHAIN=auto
+ENV CGO_ENABLED=1
+
+WORKDIR /app
+
+RUN apk add --no-cache git ca-certificates bash curl tzdata make gcc musl-dev && \
+    git config --system --add safe.directory /app
+
+# Create non-root user and group (UID 10001)
+RUN addgroup -g 10001 -S agentbus && \
+    adduser -u 10001 -S agentbus -G agentbus
+
+# Create persistent data directory with proper ownership
+RUN mkdir -p /data && chown -R agentbus:agentbus /data
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+# Grant permissions for agentbus user
+RUN chown -R agentbus:agentbus /app /data /go
+
+USER agentbus:agentbus
+
+ENV AGENTBUS_HOME=/data
+EXPOSE 8787
+VOLUME ["/data"]
+
+CMD ["go", "run", "./cmd/agentbus", "up", "-listen", "0.0.0.0:8787"]
