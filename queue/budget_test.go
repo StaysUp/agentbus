@@ -2,8 +2,10 @@ package queue
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/ids"
 )
@@ -142,5 +144,104 @@ func TestCostCapWithoutReaderRefuses(t *testing.T) {
 	if _, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: "x"},
 		asked(parent.Session, parent.Turn, parent.Session, 1), lim, nil); err == nil {
 		t.Fatal("a cost cap with no cost reader let the job through")
+	}
+}
+
+// #392: the cost cap was read only when asked work was made, so asks
+// accepted one after another under the cap all ran, each after the one
+// before had spent the tree past it. A queued ask is held to the policy's cap
+// again when it is taken: one whose tree spent the cap ends failed with the
+// cap's message, before it starts, and the next job is taken in its place.
+// The person's own turn is held to no cap.
+func TestQueuedAskPastTheCostCapEndsAtTake(t *testing.T) {
+	q, c := open(t)
+	r := runner(t, q, 3)
+	parent := job(t, q, "")
+	_, pa := take(t, q, r)
+	spent := map[string]float64{parent.Turn: 0.9}
+	q.ReadCostWith(costs(spent))
+	lim := testLimits
+	lim.MaxCostUSD = 1
+	q.ReadRetryLimitsWith(func() (Limits, error) { return lim, nil })
+
+	// $0.90 of $1.00: all three asks are accepted.
+	var asks []Job
+	for _, p := range []string{"a1", "a2", "a3"} {
+		c.add(time.Second) // taken in the order asked
+		a, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: p},
+			asked(parent.Session, parent.Turn, parent.Session, 1), lim, nil)
+		if err != nil {
+			t.Fatalf("ask %s under the cap: %v", p, err)
+		}
+		asks = append(asks, a)
+	}
+	if _, err := q.End(r.ID, pa.ID, pa.Number, Finish{Status: Finished}); err != nil {
+		t.Fatal(err)
+	}
+
+	// a1 starts under the cap, and takes the tree to $1.40.
+	if got, _ := take(t, q, r); got.ID != asks[0].ID {
+		t.Fatalf("took %s (%q), want a1 %s", got.ID, got.Spec.Prompt, asks[0].ID)
+	}
+	spent[asks[0].Turn] = 0.5
+
+	// The next take of the asks' places starts neither: a2 and a3 end on the
+	// way, and nothing is left to take.
+	if j, _, ok, _, err := q.Take(r.ID, lease, LaneDelegated); err != nil || ok {
+		t.Fatalf("took %q past the cap: %v", j.Spec.Prompt, err)
+	}
+	for _, a := range asks[1:] {
+		j := state(t, q, a.ID)
+		var res Result
+		if j.Result != nil {
+			_ = json.Unmarshal(j.Result, &res)
+		}
+		if j.State != Failed || j.Reason != ReasonSetup || j.Attempt != "" ||
+			!strings.Contains(res.Refused, "$1.00 in all") || !strings.Contains(res.Refused, "$1.40") || res.Status != 403 {
+			t.Errorf("ask %s past the cap: state %s reason %q attempt %q result %s", j.Spec.Prompt, j.State, j.Reason, j.Attempt, j.Result)
+		}
+	}
+	// The person's own turn is held to no cap.
+	c.add(time.Second)
+	mine := job(t, q, "")
+	if got, _ := take(t, q, r); got.ID != mine.ID {
+		t.Fatalf("took %s, want the person's own turn %s", got.ID, mine.ID)
+	}
+}
+
+// A queue that cannot read the policy's caps leaves a queued ask to the check
+// create made: it starts. The policy's cap at the take is read only to end a
+// job; a reader that fails never stops the runner's takes (seen as a hang of
+// every asked turn in a stack with no settings, in this change's first gate).
+func TestQueuedAskWithoutCapsReadStarts(t *testing.T) {
+	q, _ := open(t)
+	r := runner(t, q, 3)
+	parent := job(t, q, "")
+	_, pa := take(t, q, r)
+	spent := map[string]float64{parent.Turn: 0.9}
+	q.ReadCostWith(costs(spent))
+	lim := testLimits
+	lim.MaxCostUSD = 1
+	a, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: "a1"},
+		asked(parent.Session, parent.Turn, parent.Session, 1), lim, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.End(r.ID, pa.ID, pa.Number, Finish{Status: Finished}); err != nil {
+		t.Fatal(err)
+	}
+	spent[parent.Turn] = 5
+	if got, _ := take(t, q, r); got.ID != a.ID {
+		t.Fatalf("took %s, want the ask %s", got.ID, a.ID)
+	}
+	// Nor does a policy that cannot be read now stop the take.
+	q.ReadRetryLimitsWith(func() (Limits, error) { return Limits{}, errors.New("no settings") })
+	b, _, err := q.CreateTurnLinked(DefaultTeam, "", Spec{Harness: "claude", Folder: "/x", Prompt: "a2"},
+		asked(parent.Session, parent.Turn, parent.Session, 1), Limits{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := take(t, q, r); got.ID != b.ID {
+		t.Fatalf("took %s, want the ask %s", got.ID, b.ID)
 	}
 }

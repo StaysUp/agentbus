@@ -9,7 +9,9 @@ package queue
 // it. It is checked in one place, create (checkBudget), which every job goes
 // through: work a turn asks for, a reply delivered to it, a reply an on it
 // registered delivers, a turn continuing another session. So no path can make
-// a job and skip it.
+// a job and skip it. Asked work is held to it again when it is taken (capTx)
+// and when it is retried (retry.go), with the policy's cap as it is then: a
+// job waits, and what its tree spent while it waited counts.
 //
 // The three count caps (depth, turns per turn, turns per tree) retired in
 // 0.6.11 (his call, 2026-12-03): from 11-23 to 12-01 every refusal they gave
@@ -28,7 +30,9 @@ package queue
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
 )
 
 // Limits are the caps on asked work: [limits] as the asking turn's rules say,
@@ -123,6 +127,47 @@ func (q *Queue) checkCost(tx *sql.Tx, team, tree string, max float64) error {
 		return &LimitError{fmt.Sprintf("work started from one session may cost at most $%.2f in all, and it has cost $%.2f (Cost per request tree in Settings, Limits)", max, cost)}
 	}
 	return nil
+}
+
+// capTx ends job id, queued, failed with the cost cap's message when it is
+// work an agent asked for and its tree has spent the cap the policy sets now:
+// true when it ended it. create checked the cap when the job was made, but a
+// job waits behind its session's turns, and asks accepted one after another
+// all pass before any of them has spent anything (#392). So the cap is read
+// again here, as a retry reads it (retry.go), before the job takes a place.
+// A queue that cannot read the policy's caps (no ReadRetryLimitsWith, or a
+// policy that cannot be read now) leaves it to create's check, which held the
+// job to the asking turn's caps: an error here would stop every take of the
+// runner, not only this job's.
+func (q *Queue) capTx(tx *sql.Tx, id string, now time.Time) (bool, error) {
+	if q.retryLimits == nil {
+		return false, nil
+	}
+	j, err := scanJob(tx.QueryRow(`SELECT `+jobCols+` FROM jobs WHERE id = ?`, id))
+	if err != nil {
+		return false, fmt.Errorf("queue: read job: %w", err)
+	}
+	if c := j.Links.Chain; c == nil || c.By == "" || (j.Kind != KindTurn && j.Kind != KindExec) {
+		return false, nil
+	}
+	lim, err := q.retryLimits()
+	if err != nil {
+		return false, nil
+	}
+	var le *LimitError
+	switch err := q.checkBudget(tx, j.Team, j.Tree, j.Links, &lim); {
+	case errors.As(err, &le):
+	case errors.Is(err, ErrBadState):
+		return false, nil
+	default:
+		return false, err
+	}
+	res, _ := json.Marshal(Result{Refused: le.Msg, Status: 403}) // 403 Forbidden, as the API answers a new ask past the cap
+	if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ? WHERE id = ? AND state = 'queued'`,
+		Failed, ReasonSetup, string(res), nanos(now), nanos(now), id); err != nil {
+		return false, fmt.Errorf("queue: write job: %w", err)
+	}
+	return true, nil
 }
 
 // limitsColumn is budget as an on keeps it: NULL for none.

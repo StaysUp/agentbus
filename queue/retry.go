@@ -73,8 +73,10 @@ var DefaultRetry = RetryPolicy{First: time.Minute, Most: 8 * time.Minute, Tries:
 func (q *Queue) SetRetry(p RetryPolicy) { q.retry = p }
 
 // ReadRetryLimitsWith sets how the queue reads the caps asked work is held
-// to (the policy's), when it continues such a turn. Without it, asked work
-// is not continued: a cap is never read as off.
+// to (the policy's), when it continues such a turn and when it takes a
+// queued one (capTx). Without it, or when it cannot read them, asked work is
+// not continued (a cap is never read as off), and a queued one is held to the
+// check made when it was asked for.
 func (q *Queue) ReadRetryLimitsWith(r func() (Limits, error)) { q.retryLimits = r }
 
 // ReadRetryAgentWith sets how the queue reads the agent a continuing turn
