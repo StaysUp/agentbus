@@ -953,7 +953,11 @@ func (b *guardBody) matchedAsk(line string) []string {
 	var out []string
 	eachCommand(line, 0, func(c command, _ bool) bool {
 		for _, r := range named(b.rules.Ask) {
-			if exactMatch(strings.Fields(r), c) && !containsRule(out, r) {
+			// allowMatch, not couldMatch: an Ask entry that holds a known
+			// option spelling (rm -fr under Ask rm -rf) appears on the
+			// approval so "always" can move it, but a command known only at
+			// run time (rm $FLAGS) records nothing (#351 review on #352).
+			if allowMatch(strings.Fields(r), c) && !containsRule(out, r) {
 				out = append(out, r)
 			}
 		}
