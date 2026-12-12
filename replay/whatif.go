@@ -104,6 +104,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 	off.SetBudget(func() float64 { return 0 })
 	on := newReplayer(r.src, r.f)
 	on.SetBudget(func() float64 { return share })
+	on.maxReqBytes, on.reqHeadroom = r.maxReqBytes, r.reqHeadroom
 
 	// What each arm holds after a turn: the history the next turn fits, and
 	// the previous request's messages, for the cache prefix.
@@ -176,6 +177,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 		at := map[string]int{} // exchange: index of the person's message
 		var last, realHist []json.RawMessage
 		lastAt := -1
+		firstReqBytes, hasFirstReq := 0, false
 		for j := len(calls) - 1; j >= 0; j-- {
 			c, ok, err := r.src.CallContext(calls[j].Exchange, true)
 			if err != nil {
@@ -206,6 +208,23 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 				if !fresh {
 					for _, m := range hm[:k] {
 						wc.HistoryTokens += approxTokens(m)
+					}
+				}
+				if !hasFirstReq {
+					hasFirstReq = true
+					firstReqBytes = len(c.Request)
+					for _, p := range c.Pieces {
+						if p.Kind != body.Message && p.Kind != body.InputItem {
+							firstReqBytes += max(p.Size, len(p.JSON))
+						}
+					}
+					for idx, m := range msgs[k:] {
+						if idx == 0 {
+							if _, rest, ok := r.f.summaryIn(m); ok && rest != nil {
+								m = rest
+							}
+						}
+						firstReqBytes += len(m)
 					}
 				}
 				if w.Model == "" {
@@ -278,11 +297,11 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 			case have && prev.full != nil:
 				maxBytes := 0
 				if a.r.budgetShare() > 0 {
-					ownFirst := 0
-					if len(own) > 0 {
-						ownFirst = len(own[0])
+					reqBytes := firstReqBytes
+					if !hasFirstReq && len(own) > 0 {
+						reqBytes = len(own[0])
 					}
-					maxBytes = a.r.historyByteBudget(ownFirst)
+					maxBytes = a.r.historyByteBudget(reqBytes)
 				}
 				carried, a.got.Step = a.r.fit(session, ti.from, prev.full, w.Model, a.r.budgetShare(), maxBytes)
 			default:

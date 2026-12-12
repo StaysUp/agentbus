@@ -287,8 +287,14 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 			total, totalBytes = sum.totals(r.f, msgs, est, size, segs, summarised)
 		}
 	}
-	target := budget / 2
-	targetBytes := maxBytes / 2
+	target := budget
+	if budget > 0 && total > budget {
+		target = budget / 2
+	}
+	targetBytes := maxBytes
+	if byteTriggered {
+		targetBytes = maxBytes / 2
+	}
 	for keep := recentTurns; keep >= 1 && over(target, targetBytes); keep-- {
 		last := len(segs) - keep // the first segment kept whole
 		if last <= summarised+1 {

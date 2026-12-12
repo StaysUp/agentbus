@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -537,6 +538,61 @@ func TestClaudeReplayImageRequestByteCap(t *testing.T) {
 		}
 		if !strings.Contains(string(rw2.Body), "KEEP1_0_") {
 			t.Fatalf("text follow-up dropped t1 images")
+		}
+	})
+
+	t.Run("WhatIf accounts for tools and system size matching live byte cap", func(t *testing.T) {
+		src := newSource()
+		r := newScaled(src)
+		// Scaled 32 KiB cap / 6 KiB headroom -> 26 KiB ceiling.
+		// Turn 1 has 24 KiB of images; Turn 2 has a small text prompt + 3 KiB
+		// of tool definitions, so history (24 KiB) + tools/system/prompt (>3 KiB)
+		// > 26 KiB ceiling. Both live Rewrite and WhatIf's on arm must trim t1,
+		// while WhatIf's off arm keeps t1 untouched.
+		bigTools := fmt.Sprintf(`[{"name":"t","description":%q,"input_schema":{"type":"object"}}]`, strings.Repeat("d", 3<<10))
+		freshWithTools := func(prompt, tag string, count, imgBytes int) string {
+			var blocks strings.Builder
+			blocks.WriteString(`{"type":"text","text":"<system-reminder>standing rules</system-reminder>"}`)
+			for i := 0; i < count; i++ {
+				prefix := fmt.Sprintf("%s_%d_", tag, i)
+				data := prefix + strings.Repeat("A", max(0, imgBytes-len(prefix)))
+				fmt.Fprintf(&blocks, `,{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}`, data)
+			}
+			fmt.Fprintf(&blocks, `,{"type":"text","text":%q}`, prompt)
+			return fmt.Sprintf(`{"model":"claude-sonnet-4-6","system":[{"type":"text","text":"sys"}],"tools":%s,"messages":[{"role":"user","content":[%s]},{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}]}`, bigTools, blocks.String())
+		}
+
+		src.addTurn("t1", "inspect large image", "")
+		recordTurn(t, src, "t1", "ex1", freshWithTools("inspect large image", "WI1", 4, 6<<10), "reply 1")
+
+		src.addTurn("t2", "short follow-up", "t1")
+		req2 := freshWithTools("short follow-up", "", 0, 0)
+		rw2 := r.Rewrite("s", "t2", []byte(req2))
+		if rw2.Refuse != nil || rw2.Body == nil {
+			t.Fatalf("t2 rewrite failed: refuse=%v events=%+v", rw2.Refuse, rw2.Events)
+		}
+		liveStep := findStep(rw2.Events)
+		if liveStep == nil || liveStep.BudgetBytes <= 0 || liveStep.TurnsSummarised != 1 {
+			t.Fatalf("live t2 want byte-cap summary step, got %+v", liveStep)
+		}
+		recordTurn(t, src, "t2", "ex2", string(rw2.Body), "reply 2")
+
+		turns, err := r.WhatIf("s", settings.DefaultHistoryBudget)
+		if err != nil {
+			t.Fatalf("WhatIf: %v", err)
+		}
+		if len(turns) != 2 {
+			t.Fatalf("WhatIf turns = %d, want 2", len(turns))
+		}
+		w2 := turns[1]
+		if w2.Off.Step != nil {
+			t.Fatalf("WhatIf off arm should never fit, got %+v", w2.Off.Step)
+		}
+		if w2.On.Step == nil || w2.On.Step.BudgetBytes <= 0 || w2.On.Step.TurnsSummarised != 1 {
+			t.Fatalf("WhatIf on arm missed byte-cap shortening with large tools: %+v", w2.On.Step)
+		}
+		if w2.On.Tokens >= w2.Off.Tokens {
+			t.Fatalf("WhatIf on arm (%d tokens) did not shrink vs off arm (%d tokens)", w2.On.Tokens, w2.Off.Tokens)
 		}
 	})
 }
