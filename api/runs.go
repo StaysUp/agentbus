@@ -433,9 +433,9 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 	}
 	if turn := startedTurn(j); turn != "" {
 		if j.Ended != nil {
-			// A retry of a turn that ran and ended says how it ended, as GET
-			// /api/v0/turns/{id} does, never running (review of dd2dcb1).
-			writeJSON(w, http.StatusAccepted, Started{Session: j.Session, Turn: turn, State: a.endedState(j, turn), Existing: existing, Message: j.Links.Message})
+			// As in GET /api/v0/turns/{id}, the job decides how the turn
+			// ended. Saving the changes can fail after the agent exits.
+			writeJSON(w, http.StatusAccepted, Started{Session: j.Session, Turn: turn, State: queue.TurnState(j.State), Existing: existing, Message: j.Links.Message})
 			return
 		}
 		st := a.startedRunning(j, turn, existing)
@@ -469,17 +469,6 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 		}
 	}
 	writeJSON(w, http.StatusAccepted, st)
-}
-
-// endedState is how a started turn whose job has ended ended: the record's
-// state, as GET /api/v0/turns/{id} reads it, or the job's when the record
-// holds no end (a server whose runner keeps its own record).
-func (a *API) endedState(j queue.Job, turn string) string {
-	list, err := a.cfg.Store.Turns(store.TurnQuery{Turn: turn, Limit: 1})
-	if err == nil && len(list.Turns) == 1 && list.Turns[0].State != store.TurnWorking {
-		return list.Turns[0].State
-	}
-	return queue.TurnState(j.State)
 }
 
 // turnsAhead is how many jobs are ahead of this one in its workspace lane
