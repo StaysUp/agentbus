@@ -121,6 +121,43 @@ func TestGetTurn(t *testing.T) {
 	}
 }
 
+func TestGetTurnBlind(t *testing.T) {
+	e := turnsEnv(t, nil)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	code := 0
+	appendAll(t, e.store,
+		event.Event{ID: "e1", Kind: event.RunStarted, Time: now, Session: "s1", Turn: "t_1", Hold: "h1", Harness: "claude", Folder: "/x"},
+		event.Event{ID: "e2", Kind: event.TurnStarted, Time: now, Session: "s1", Turn: "t_1", Text: "fix Add", Harness: "claude", Folder: "/x"},
+		event.Event{ID: "e2b", Kind: event.ModelRequested, Time: now, Session: "s1", Turn: "t_1", Exchange: "x1"},
+		event.Event{ID: "e3", Kind: event.ModelResponded, Time: now, Session: "s1", Turn: "t_1", Exchange: "x1", Status: 200, Text: "Everything works."},
+		event.Event{ID: "e4", Kind: event.TurnCompleted, Time: now, Session: "s1", Turn: "t_1", Exchange: "x1", Outcome: "completed"},
+		event.Event{ID: "e5", Kind: event.RunEnded, Time: now.Add(time.Second), Session: "s1", Turn: "t_1", Hold: "h1", ExitCode: &code},
+	)
+	get := func(path string) (int, OneTurn) {
+		t.Helper()
+		resp, out := do(t, e.req(t, "GET", path, nil))
+		var one OneTurn
+		if resp.StatusCode == 200 {
+			if err := json.Unmarshal([]byte(out), &one); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return resp.StatusCode, one
+	}
+	if status, one := get("/api/v0/turns/t_1"); status != 200 || one.Turn.Prompt != "fix Add" || one.Turn.Reply != "Everything works." || len(one.Turn.Replies) != 1 {
+		t.Fatalf("normal getTurn: %d %+v", status, one.Turn)
+	}
+	if status, one := get("/api/v0/turns/t_1?blind=true"); status != 200 || one.Turn.Prompt != "fix Add" || one.Turn.Reply != "" || len(one.Turn.Replies) != 0 {
+		t.Fatalf("blind=true getTurn: %d %+v", status, one.Turn)
+	}
+	if status, one := get("/api/v0/turns/t_1?blind=false"); status != 200 || one.Turn.Reply != "Everything works." || len(one.Turn.Replies) != 1 {
+		t.Fatalf("blind=false getTurn: %d %+v", status, one.Turn)
+	}
+	if status, _ := get("/api/v0/turns/t_1?blind=maybe"); status != 400 {
+		t.Fatalf("bad blind query: %d, want 400", status)
+	}
+}
+
 // endedTurn polls GET /api/v0/turns/{id} until the turn has ended, and
 // returns it. POST /api/v0/turns answers at once, so a turn the runner refuses
 // shows its refusal here.

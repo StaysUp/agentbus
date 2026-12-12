@@ -73,14 +73,15 @@ func TestDirectCoordinatorReviewsWithACopyReviewer(t *testing.T) {
 		t.Fatalf("the review's workspace %+v, want an asked copy of %s", w, home.FolderRef)
 	}
 	rtok := tokenOf(t, dir, "review")
-	for _, path := range []string{"/api/v0/turns/" + first.Turn, "/api/v0/turns/" + first.Turn + "/diff",
-		"/api/v0/turns/" + first.Turn + "/changes", "/api/v0/turns/" + first.Turn + "/record"} {
+	for _, path := range []string{"/api/v0/turns/" + first.Turn, "/api/v0/turns/" + first.Turn + "?blind=true",
+		"/api/v0/turns/" + first.Turn + "/diff", "/api/v0/turns/" + first.Turn + "/changes",
+		"/api/v0/turns/" + first.Turn + "/tools", "/api/v0/turns/" + first.Turn + "/record"} {
 		if code, out := as(t, e, rtok, "GET", path, ""); code != http.StatusOK {
 			t.Errorf("the reviewer reads %s: %d %s", path, code, out)
 		}
 	}
 	for _, path := range []string{"/api/v0/turns/" + root.Turn, "/api/v0/turns/" + root.Turn + "/diff",
-		"/api/v0/workspaces/" + home.ID + "/changes", "/api/v0/workspaces/" + home.ID} {
+		"/api/v0/turns/" + root.Turn + "/tools", "/api/v0/workspaces/" + home.ID + "/changes", "/api/v0/workspaces/" + home.ID} {
 		if code, out := as(t, e, rtok, "GET", path, ""); code != http.StatusForbidden {
 			t.Errorf("the reviewer reads %s: %d %s, want 403", path, code, out)
 		}

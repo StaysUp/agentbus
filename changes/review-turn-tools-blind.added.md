@@ -1,0 +1,1 @@
+- **`review_turn` now surfaces `/tools`** and accepts `blind: true` (`?blind=true`).

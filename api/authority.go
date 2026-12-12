@@ -586,7 +586,7 @@ func (a *API) within(w http.ResponseWriter, r *http.Request, rt *route, id strin
 // reviewRoutes are the reads a review session's turns hold of what it
 // reviews beyond their own reach: the one turn, or the one workspace's
 // unapplied set (SessionRequest.Reviews).
-var reviewRoutes = map[string]bool{"getTurn": true, "turnDiff": true, "turnChanges": true, "turnRecord": true, "workspaceChanges": true}
+var reviewRoutes = map[string]bool{"getTurn": true, "turnDiff": true, "turnChanges": true, "turnTools": true, "turnRecord": true, "workspaceChanges": true}
 
 // reviewReads says c's turn may read id through rt because its session
 // reviews it: rt is one of reviewRoutes, and id is the turn its
