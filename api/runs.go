@@ -236,7 +236,13 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never refused for a busy session: the job waits behind the session's turns
 	// that have not ended, as a delivered result does.
-	job, created, err := a.cfg.Queue.CreateTurnLinked(queue.DefaultTeam, body.IdempotencyKey, spec, links, queueLimits(who.rules), nil)
+	var job queue.Job
+	var created bool
+	if shell && firstOnly(who) {
+		job, created, err = a.cfg.Queue.CreateFirstTurn(queue.DefaultTeam, body.IdempotencyKey, spec, links, queueLimits(who.rules))
+	} else {
+		job, created, err = a.cfg.Queue.CreateTurnLinked(queue.DefaultTeam, body.IdempotencyKey, spec, links, queueLimits(who.rules), nil)
+	}
 	var limit *queue.LimitError
 	var removed *queue.RunnerRemovedError
 	var refused *queue.ModeRefused
@@ -258,6 +264,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, queue.ErrSessionEnded):
 		writeError(w, http.StatusConflict, queue.SessionEnded)
+		return
+	case errors.Is(err, queue.ErrSessionHasTurns):
+		writeError(w, http.StatusConflict, shellNotFirst)
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many turns are waiting; wait for some to end and retry")

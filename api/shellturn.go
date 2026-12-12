@@ -69,6 +69,10 @@ func quoteRule(rule string) string {
 // turns.
 const shellNotFirst = "an agent's turn runs agent shell only in a new session: this session already has turns. Call run_command, which makes one in a copy of your workspace"
 
+// firstOnly says a shell turn of caller c must be its session's first: an
+// agent's (it has a turn) must, and the person's own line runs in any session.
+func firstOnly(c *caller) bool { return c.Turn != "" }
+
 // sessionHasTurns says the session has a turn, queued, running or ended, in
 // the queue or in the record.
 func (a *API) sessionHasTurns(session string) (bool, error) {
@@ -79,6 +83,10 @@ func (a *API) sessionHasTurns(session string) (bool, error) {
 	list, err := a.cfg.Store.Turns(store.TurnQuery{Session: session, Limit: 1})
 	return len(list.Turns) > 0, err
 }
+
+// betweenShellReads, when set (by a test only), runs between the early
+// check's first read and its second: a turn made then.
+var betweenShellReads func()
 
 // shellTurn checks a no-model turn's prompt, its caller and its time limit,
 // and answers the limit in seconds, or false once it has answered why not.
@@ -91,7 +99,7 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 	if minutes == 0 {
 		minutes = DefaultCommandMinutes
 	}
-	if c.Turn == "" {
+	if !firstOnly(c) {
 		// The person's own line, in any session the grant reaches, after its
 		// earlier turns: a turn with no model reads no conversation (run:
 		// ByNone), so none of it reaches the line. No
@@ -115,18 +123,30 @@ func (a *API) shellTurn(w http.ResponseWriter, c *caller, body *TurnRequest) (in
 	// A retry (its key already made a turn) is not a second turn: the queue
 	// answers it with the first, or 409 when its fields differ (review P2,
 	// 2026-11-28: checked first, a retry was refused by the turn it had made).
-	retry, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
+	// This read answers early, and covers turns only the record holds; it
+	// does not hold for turns sent at once (#159), so the queue checks again
+	// in the write that makes the job (queue.CreateFirstTurn).
+	// The session's turns are read first and the key after. Both only ever
+	// become true, and a turn's key is written with its job, before the
+	// record can hold the turn, so a request that finds a turn its own key
+	// made also finds that key. Read the other way round, a request could
+	// miss its key, then find the turn a request with the same key made
+	// between the two reads, and get 409 (review of #314, 2026-12-08).
+	earlier, err := a.sessionHasTurns(body.Session)
 	if err != nil {
 		a.internal(w)
 		return 0, false
 	}
-	if !retry {
-		earlier, err := a.sessionHasTurns(body.Session)
+	if betweenShellReads != nil {
+		betweenShellReads()
+	}
+	if earlier {
+		retry, err := a.cfg.Queue.HasKey(queue.DefaultTeam, body.IdempotencyKey)
 		if err != nil {
 			a.internal(w)
 			return 0, false
 		}
-		if earlier {
+		if !retry {
 			writeError(w, http.StatusConflict, shellNotFirst)
 			return 0, false
 		}
