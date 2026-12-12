@@ -29,9 +29,10 @@ import (
 // tool is one tool a route is. It carries no effect: nothing about a tool is
 // trusted, and a call is decided by its NAME against the one rules list (his
 // decision, 2026-11-18, DESIGN_0_6_tools.md #9). AgentBus still knows which of
-// its OWN routes only read — a GET — and ships those tools as allow rules and
-// reads their MCP read-only hint off the method, but that is AgentBus's
-// knowledge of its routes, not a field on the tool format.
+// its OWN routes only read — a GET — and reads their MCP read-only hint off the
+// method (annotations, mcp.go), but that is AgentBus's knowledge of its routes,
+// not a field on the tool format: the hint is for the agent's harness, and the
+// gate never reads it (toolgate.go).
 type tool struct {
 	// name is stable: <verb>_<noun>. A model and a recorded tool call name
 	// it, so a rename breaks both. No agentbus_ prefix: each harness puts
