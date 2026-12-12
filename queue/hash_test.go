@@ -3,6 +3,7 @@ package queue
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -125,6 +126,53 @@ func TestIdempotencyKeyFindsATurn0615Made(t *testing.T) {
 			sum := sha256.Sum256([]byte(`{"kind":"turn","spec":{"agent":"claude","folder":"/x","prompt":"hi"},` +
 				`"links":{"key_id":"` + laptop.KeyID + `","key_name":"laptop"}}`))
 			if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ? WHERE id = ?`, hex.EncodeToString(sum[:]), first.ID); err != nil {
+				t.Fatal(err)
+			}
+			retry := laptop
+			if !sameKey {
+				retry = keyLinks(t, q, "deploy script")
+			}
+			retried(t, q, first, spec, retry)
+		})
+	}
+}
+
+// A turn that waited for its workspace was asked with no folders, and a build
+// before this change hashed its API key in too. Its retry comes once the
+// workspace is made, names the folders, and may come through another key:
+// the request is matched as that build hashed it, with both, and still finds
+// the turn. (Before, the key's comparison hashed the folders the retry named,
+// so neither comparison matched and the retry got 409.)
+func TestIdempotencyKeyFindsAKeyedTurnThatAwaitedItsWorkspace(t *testing.T) {
+	spec := Spec{Harness: "claude", FolderRef: "fld_0123456789abcdef", Prompt: "hi"}
+	for _, sameKey := range []bool{true, false} {
+		name := map[bool]string{true: "retried with the same key", false: "retried with another of the person's keys"}[sameKey]
+		t.Run(name, func(t *testing.T) {
+			q, _ := open(t)
+			laptop := keyLinks(t, q, "laptop")
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, testLimits, nil)
+			if err != nil || !created {
+				t.Fatalf("first: created %v, %v", created, err)
+			}
+			// The job as that build left it: asked while the workspace was
+			// made (no folders, the key in the hash), then settled
+			// (awaits.go): its folders filled in and the check it awaited
+			// kept.
+			asked := spec
+			asked.Awaits = "job_check"
+			sb, err := asked.asked().hashBytes()
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyed := hashLinks(laptop)
+			keyed.KeyID, keyed.KeyName = laptop.KeyID, laptop.KeyName
+			h := hashOf(struct {
+				Kind     string          `json:"kind"`
+				Spec     json.RawMessage `json:"spec"`
+				Links    Links           `json:"links"`
+				Delivery string          `json:"delivery,omitempty"`
+			}{KindTurn, sb, keyed, ""})
+			if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ?, spec = json_set(spec, '$.awaited', 'job_check') WHERE id = ?`, h, first.ID); err != nil {
 				t.Fatal(err)
 			}
 			retry := laptop

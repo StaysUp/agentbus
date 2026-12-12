@@ -1722,11 +1722,12 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		if key != "" {
 			var id, h, awaited, jobLinks string
 			err := tx.QueryRow(`SELECT id, request_hash, COALESCE(json_extract(spec, '$.awaited'), ''), links FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id, &h, &awaited, &jobLinks)
+			// was is the request as the key's job was asked.
+			was := spec
 			if err == nil && h != hash && awaited != "" && spec.Awaits == "" {
 				// The key's turn waited for its workspace, so it was asked
 				// with no folders; this retry comes once the workspace is
 				// made, and names them (awaits.go).
-				was := spec
 				was.Awaits = awaited
 				if hash, err = hashFor(was, hashLinks(links)); err != nil {
 					return err
@@ -1736,20 +1737,21 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 				if h != hash {
 					// compat 0.6.15: drop the keyed hash. 0.6.15 hashed the API
 					// key a turn was asked with into its request (hashLinks
-					// left it in), and a job that build made keeps that hash.
-					// So a hash that differs is compared once more with the
-					// request as 0.6.15 hashed it: with the API key the job
-					// was made with, from its stored links, whichever one sent
-					// this retry. A request of other fields differs there too.
+					// left it in), and a job a build before this change made
+					// keeps that hash. So a hash that differs is compared once
+					// more with the request as such a build hashed it: was,
+					// with the API key the job was made with, from its stored
+					// links, whichever one sent this retry. A request of other
+					// fields differs there too.
 					var first Links
 					_ = json.Unmarshal([]byte(jobLinks), &first)
 					keyed := hashLinks(links)
 					keyed.KeyID, keyed.KeyName = first.KeyID, first.KeyName
-					was, err := hashFor(spec, keyed)
+					old, err := hashFor(was, keyed)
 					if err != nil {
 						return err
 					}
-					if h != was {
+					if h != old {
 						return ErrKeyConflict
 					}
 				}
