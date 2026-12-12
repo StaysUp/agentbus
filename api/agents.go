@@ -11,6 +11,8 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/store"
 )
 
 // AgentList is the answer to GET /api/v0/agents.
@@ -33,6 +35,9 @@ type SavedAgent struct {
 	Mode        string      `json:"mode" doc:"What the agent may do, and every session of it: direct (acts as you: works where it is pointed, the folder as it is too, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: a turn of it in a workspace that gives more room (one that works in the folder as it is, or a copy one for a sandbox agent) is refused with 409. Whoever opens a session never picks it. An agent saved before 0.6.15 took the mode of its latest session, or copy when it had none."`
 	Created     time.Time   `json:"created"`
 	Updated     time.Time   `json:"updated"`
+	// Spent is read from the record (store.Snapshot.Spent), only on the GET
+	// answers: a save answers the agent as saved.
+	Spent *store.AgentSpent `json:"spent,omitempty" doc:"Only on GET /api/v0/agents and GET /api/v0/agents/{id}: what the agent's turns cost, summed over every session it started turns in, read from the record at request time. A turn on no saved agent (asked by harness name, or a command line) is in no agent's spent, so the agents' sums can add up to less than every session's cost. Absent on the answer to a save, and for a caller whose reach is not every workspace (an agent turn's token): spent sums every session, and such a caller reads only some."`
 }
 
 // AgentRequest is the body of PUT /api/v0/agents/{id}. Leaving mode out, or
@@ -64,10 +69,14 @@ func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, AgentList{[]SavedAgent{}})
 		return
 	}
+	snap, ok := a.spentFor(w, r)
+	if !ok {
+		return
+	}
 	list := a.cfg.Agents.List()
 	out := make([]SavedAgent, 0, len(list))
 	for _, ag := range list {
-		out = append(out, a.saved(ag))
+		out = append(out, withSpent(a.saved(ag), snap))
 	}
 	writeJSON(w, http.StatusOK, AgentList{out})
 }
@@ -85,7 +94,39 @@ func (a *API) getSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgent)
 		return
 	}
-	writeJSON(w, http.StatusOK, a.saved(ag))
+	snap, ok := a.spentFor(w, r)
+	if !ok {
+		return
+	}
+	writeJSON(w, http.StatusOK, withSpent(a.saved(ag), snap))
+}
+
+// spentFor is the snapshot the agents' spent is read from, or nil when r's
+// caller does not read every workspace: spent sums every session, so a turn
+// token, whose reach holds only some, gets the agents without it (O2.3, as
+// GET /api/v0/sessions leaves out what its reach does not hold). ok is false
+// once it has answered a failed read.
+func (a *API) spentFor(w http.ResponseWriter, r *http.Request) (*store.Snapshot, bool) {
+	if !callerOf(r).everywhere(run.ActRead) {
+		return nil, true
+	}
+	snap, err := a.cfg.Store.Snapshot()
+	if err != nil {
+		a.internal(w)
+		return nil, false
+	}
+	return &snap, true
+}
+
+// withSpent is s with what its agent spent as of snap; s as it is for a nil
+// snap.
+func withSpent(s SavedAgent, snap *store.Snapshot) SavedAgent {
+	if snap == nil {
+		return s
+	}
+	sp := snap.Spent(s.ID)
+	s.Spent = &sp
+	return s
 }
 
 func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {

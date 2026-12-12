@@ -72,6 +72,9 @@ type fold struct {
 	// these.
 	dropAll bool
 	dropped map[string]bool
+	// agents is what each saved agent spent, by the agent its events name
+	// (agentspent.go).
+	agents map[string]*agentFold
 }
 
 // atSeq is a value and the seq of the event it came from; seq 0 is none.
@@ -148,7 +151,8 @@ type sessionFold struct {
 }
 
 func newFold(hi int64) *fold {
-	return &fold{hi: hi, sessions: map[string]*sessionFold{}, sandbox: map[string]atSeq[string]{}, dropped: map[string]bool{}}
+	return &fold{hi: hi, sessions: map[string]*sessionFold{}, sandbox: map[string]atSeq[string]{}, dropped: map[string]bool{},
+		agents: map[string]*agentFold{}}
 }
 
 func (f *fold) session(id string) *sessionFold {
@@ -236,6 +240,7 @@ func (f *fold) merge(g *fold) *fold {
 	for id := range g.dropped {
 		out.dropped[id] = true
 	}
+	mergeAgents(out, f, g)
 	return out
 }
 
@@ -316,7 +321,7 @@ func (k *folds) keep(f *fold) {
 
 // snapshot is the sessions f describes.
 func (f *fold) snapshot(store string) Snapshot {
-	snap := Snapshot{Store: store, Seq: f.hi, Sessions: make([]Session, 0, len(f.sessions))}
+	snap := Snapshot{Store: store, Seq: f.hi, Sessions: make([]Session, 0, len(f.sessions)), spent: f.spent()}
 	for id, y := range f.sessions {
 		if !y.lastAll.Valid {
 			continue // named by an event without a session's activity row
@@ -725,6 +730,10 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		f.sandbox[ws] = atSeq[string]{seq, modeOf(sandbox != 0, mode)}
 		return nil
 	}); err != nil {
+		return nil, err
+	}
+	// What each saved agent spent, by the agent its events name.
+	if err := foldSpent(f, each); err != nil {
 		return nil, err
 	}
 	return f, nil
