@@ -18,6 +18,9 @@ The basic direction. Not a dated plan. Each issue sits in a milestone, so you ca
 - **A finished turn leaves nothing running** on your machine.
 - **Fewer surprises inside the wall** for the tools an agent runs.
 - **Agents that run AgentBus:** a Direct agent can manage it as you can. Approvals stay yours.
+- **Agents that build a team:** an agent starts another agent in its own workspace, and hears back when the work
+  is done.
+- **Pick or make a folder** for a session, from the cockpit or the API.
 - **AgentBus under other tools:** another tool can drive your agents with its own key, and its own approval before
   anything is applied.
 
@@ -40,7 +43,8 @@ code; **design first** means: post a short plan in the issue before writing code
 
 - **Usage reports:** use AgentBus on your own work and tell us what got in the way (see CONTRIBUTING.md).
 - **More model routes:** local OpenAI-compatible endpoints (Ollama, LM Studio), the OpenAI Chat Completions format.
-- **More harnesses:** the Gemini CLI.
+- **More harnesses:** the Gemini CLI, Muse Code.
+- **Roles:** start an agent from a role file, such as the ones in agency-agents.
 - **The first-run path:** clearer messages, the install script, the README.
 - **Prices that stay current:** where the built-in price table drifts from a public source.
 - **Testing:** the first ten minutes (UI and UX rough edges), and security holes.

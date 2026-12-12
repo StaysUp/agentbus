@@ -318,11 +318,22 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		e.Seq, e.Folder = 0, ""
 		// Identity comes from control's job even before a start arrives.
 		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
-		// The API key the person started the turn with, or none: never what
-		// the runner sent (the store names the person through it, from).
+		// The API key the turn's request was started with (carried down the
+		// tree, queue/keyof.go), or none: never what the runner sent.
 		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
+		// The turn's policy, from its job (PolicyOf), never the runner's.
+		e.Policy = PolicyOf(j).Mode
+		// A call is priced by control at API prices, a call on the tool's
+		// own login (a subscription) too: the runner's cost is not taken.
+		s.prices.Stamp(&e)
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {
 			e.Folder = folder
+		}
+		// Why the turn runs its model is the job's (queue.ModelSourceOf),
+		// on its start only, never the runner's word.
+		e.ModelSource = ""
+		if e.Kind == event.TurnStarted {
+			e.ModelSource = queue.ModelSourceOf(j)
 		}
 		evs = append(evs, e)
 	}

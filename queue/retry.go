@@ -252,6 +252,11 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
+	// It carries the key of the turn it continues (keyof.go), after the hash.
+	if links.KeyID, links.KeyName, err = keyOf(tx, j.Team, links); err != nil {
+		return "", err
+	}
+	lb, _ = json.Marshal(stored(links))
 	at := nanos(now)
 	// The go-on turn acts for the owner the ended one did.
 	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)

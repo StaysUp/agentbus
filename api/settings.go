@@ -18,6 +18,7 @@ package api
 // token may read them (route.at atNothing).
 
 import (
+	"encoding/json"
 	"errors"
 	"github.com/staysup/agentbus/run"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -47,8 +49,25 @@ type settingsDB interface {
 
 // SettingsEvent is the settings.changed event of a change.
 func SettingsEvent(c settings.Change) event.Event {
-	return event.Event{ID: c.ID, Kind: event.SettingsChanged, Time: c.Time.UTC(), Setting: c.Setting,
+	e := event.Event{ID: c.ID, Kind: event.SettingsChanged, Time: c.Time.UTC(), Setting: c.Setting,
 		Keys: c.Keys, File: c.File, SettingsVersion: c.Version}
+	// Who made it, stored with the change (settings.Acting). A by that does
+	// not read as one names nobody, as AgentBus's own changes do.
+	if len(c.By) > 0 {
+		var by event.By
+		if json.Unmarshal(c.By, &by) == nil && by.Kind != "" {
+			e.By = &by
+		}
+	}
+	return e
+}
+
+// actorOf is who r acts as, as the record's by in JSON, for a settings
+// change it makes (settings.As): the person through the key control named,
+// or the agent's turn.
+func actorOf(r *http.Request) json.RawMessage {
+	b, _ := json.Marshal(jobs.EventBy(askedBy(r)))
+	return b
 }
 
 // RecordSettings is the settings database's sink (settings.DB.SetSink): it
@@ -291,7 +310,7 @@ func (a *API) putPermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p, v, rev, err := settings.SetPolicyAt(a.cfg.Settings, p, match)
+	p, v, rev, err := settings.SetPolicyAt(settings.As(a.cfg.Settings, actorOf(r)), p, match)
 	if err != nil {
 		a.settingsWrite(w, err)
 		return
@@ -317,7 +336,7 @@ func (a *API) patchPermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p, v, rev, err := settings.ChangePolicyAt(a.cfg.Settings, change, match)
+	p, v, rev, err := settings.ChangePolicyAt(settings.As(a.cfg.Settings, actorOf(r)), change, match)
 	if err != nil {
 		a.settingsWrite(w, err)
 		return
@@ -354,7 +373,7 @@ func (a *API) putInstructions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be one JSON object with text")
 		return
 	}
-	v, rev, err := settings.SetInstructionsAt(a.cfg.Settings, body.Text, match)
+	v, rev, err := settings.SetInstructionsAt(settings.As(a.cfg.Settings, actorOf(r)), body.Text, match)
 	if err != nil {
 		a.settingsWrite(w, err)
 		return

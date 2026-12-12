@@ -64,6 +64,10 @@ type Change struct {
 	Keys    []string // such as limits.max_cost_usd_per_tree, or an agent id
 	File    string   // on an import: the file the setting came from
 	Version int64    // the settings version after the change
+	// By is who made the change, as the record's event.By in JSON (the
+	// package imports nothing of the module, so it keeps the bytes). Empty
+	// for AgentBus's own changes (an import, an upgrade) and before 0.6.16.
+	By json.RawMessage
 }
 
 // AgentRow is a saved agent as the database keeps it: Data is the agent as
@@ -106,7 +110,8 @@ CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, ord INTEGER NOT NULL, data TEXT, removed INTEGER NOT NULL DEFAULT 0, updated TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, time TEXT NOT NULL,
-	setting TEXT NOT NULL, keys TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, published TEXT);
+	setting TEXT NOT NULL, keys TEXT NOT NULL, file TEXT NOT NULL DEFAULT '', version INTEGER NOT NULL, published TEXT,
+	actor TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS changes_unpublished ON changes(seq) WHERE published IS NULL;
 CREATE TABLE IF NOT EXISTS rules(version TEXT PRIMARY KEY, policy TEXT NOT NULL, kept TEXT NOT NULL);
 `
@@ -135,6 +140,10 @@ func openDB(path string, now func() time.Time, done int) (*DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
+	}
+	if err := addActorColumn(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("settings: the database %s could not be made: %w", path, err)
 	}
@@ -423,13 +432,19 @@ func (d *DB) SetPolicy(p Policy, match Version) (Policy, Version, error) {
 // belongs to: the one its change made, or the current one when nothing
 // changed.
 func (d *DB) SetPolicyAt(p Policy, match Version) (Policy, Version, int64, error) {
+	return Acting{DB: d}.SetPolicyAt(p, match)
+}
+
+// SetPolicyAt is DB.SetPolicyAt, its change made by w's actor.
+func (w Acting) SetPolicyAt(p Policy, match Version) (Policy, Version, int64, error) {
+	d := w.DB
 	if err := p.Check(); err != nil {
 		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
 	}
 	p.fill()
 	var out Policy
 	var v Version
-	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		cur, curV, err := s.policyOf()
 		if err != nil {
 			cur = defaultPolicy()
@@ -467,6 +482,12 @@ func (d *DB) ChangePolicy(change Policy, match Version) (Policy, Version, error)
 // ChangePolicyAt is ChangePolicy with the settings version the policy it
 // stored belongs to, as SetPolicyAt.
 func (d *DB) ChangePolicyAt(change Policy, match Version) (Policy, Version, int64, error) {
+	return Acting{DB: d}.ChangePolicyAt(change, match)
+}
+
+// ChangePolicyAt is DB.ChangePolicyAt, its change made by w's actor.
+func (w Acting) ChangePolicyAt(change Policy, match Version) (Policy, Version, int64, error) {
+	d := w.DB
 	if err := change.Check(); err != nil {
 		return Policy{}, "", NoRevision, &Invalid{Why: err.Error()}
 	}
@@ -476,7 +497,7 @@ func (d *DB) ChangePolicyAt(change Policy, match Version) (Policy, Version, int6
 	}
 	var out Policy
 	var v Version
-	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		_, curV, err := s.policyOf()
 		if err != nil {
 			return nil, &Invalid{Why: "the stored policy cannot be used, so it cannot be changed key by key: replace it whole with PUT"}
@@ -526,13 +547,19 @@ func (d *DB) SetInstructions(text string, match Version) (Version, error) {
 // SetInstructionsAt is SetInstructions with the settings version the text
 // it stored belongs to, as SetPolicyAt.
 func (d *DB) SetInstructionsAt(text string, match Version) (Version, int64, error) {
+	return Acting{DB: d}.SetInstructionsAt(text, match)
+}
+
+// SetInstructionsAt is DB.SetInstructionsAt, its change made by w's actor.
+func (w Acting) SetInstructionsAt(text string, match Version) (Version, int64, error) {
+	d := w.DB
 	if err := CheckInstructions([]byte(text)); err != nil {
 		return "", NoRevision, &Invalid{Why: "text: " + err.Error()}
 	}
 	// The version of the text as a read will return it, so the next save
 	// that sends it back matches.
 	v := versionOf([]byte(instructionsReadAs(text)))
-	rev, err := d.change(func(tx *sql.Tx, s state) ([]Change, error) {
+	rev, err := w.change(func(tx *sql.Tx, s state) ([]Change, error) {
 		_, curV, _ := s.instructionsOf()
 		if match != Any && match != curV {
 			return nil, ErrChanged
@@ -582,7 +609,13 @@ func readAgents(q querier) ([]AgentRow, error) {
 
 // SetAgent stores one agent's row, and its change with keys.
 func (d *DB) SetAgent(r AgentRow, keys []string) error {
-	_, err := d.change(func(tx *sql.Tx, _ state) ([]Change, error) {
+	return Acting{DB: d}.SetAgent(r, keys)
+}
+
+// SetAgent is DB.SetAgent, its change made by w's actor.
+func (w Acting) SetAgent(r AgentRow, keys []string) error {
+	d := w.DB
+	_, err := w.change(func(tx *sql.Tx, _ state) ([]Change, error) {
 		if err := putAgent(tx, r, d.now()); err != nil {
 			return nil, err
 		}
@@ -684,6 +717,12 @@ func putAgent(tx *sql.Tx, r AgentRow, now time.Time) error {
 // transaction: the last one a change made, or the one f read when nothing
 // changed.
 func (d *DB) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error) {
+	return Acting{DB: d}.change(f)
+}
+
+// change is DB.change, each change named as made by w's actor.
+func (w Acting) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error) {
+	d := w.DB
 	d.mu.Lock()
 	rev, err := func() (int64, error) {
 		tx, err := d.db.Begin()
@@ -698,6 +737,9 @@ func (d *DB) change(f func(tx *sql.Tx, s state) ([]Change, error)) (int64, error
 		cs, err := f(tx, s)
 		if err != nil || len(cs) == 0 {
 			return s.version, err
+		}
+		for i := range cs {
+			cs[i].By = w.by
 		}
 		if err := addChanges(tx, s.version, cs, d.now()); err != nil {
 			return 0, err
@@ -720,8 +762,8 @@ func addChanges(tx *sql.Tx, version int64, cs []Change, now time.Time) error {
 			c.Keys = []string{}
 		}
 		keys, _ := json.Marshal(c.Keys)
-		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version) VALUES (?, ?, ?, ?, ?, ?)`,
-			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version); err != nil {
+		if _, err := tx.Exec(`INSERT INTO changes(id, time, setting, keys, file, version, actor) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			newChangeID(), now.UTC().Format(time.RFC3339Nano), c.Setting, string(keys), c.File, version, string(c.By)); err != nil {
 			return fmt.Errorf("settings: the change could not be stored: %w", err)
 		}
 	}
@@ -819,7 +861,7 @@ func (d *DB) Publish() (waiting int) {
 func (d *DB) pending() ([]Change, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version FROM changes WHERE published IS NULL ORDER BY seq`)
+	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, actor FROM changes WHERE published IS NULL ORDER BY seq`)
 	if err != nil {
 		return nil, err
 	}
@@ -827,9 +869,12 @@ func (d *DB) pending() ([]Change, error) {
 	var out []Change
 	for rows.Next() {
 		var c Change
-		var t, keys string
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version); err != nil {
+		var t, keys, by string
+		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &by); err != nil {
 			return nil, err
+		}
+		if by != "" {
+			c.By = json.RawMessage(by)
 		}
 		c.Time, _ = time.Parse(time.RFC3339Nano, t)
 		_ = json.Unmarshal([]byte(keys), &c.Keys)
@@ -843,17 +888,20 @@ func (d *DB) pending() ([]Change, error) {
 func (d *DB) Changes() (cs []Change, published []bool, err error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL FROM changes ORDER BY seq`)
+	rows, err := d.db.Query(`SELECT id, time, setting, keys, file, version, published IS NOT NULL, actor FROM changes ORDER BY seq`)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var c Change
-		var t, keys string
+		var t, keys, by string
 		var pub bool
-		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub); err != nil {
+		if err := rows.Scan(&c.ID, &t, &c.Setting, &keys, &c.File, &c.Version, &pub, &by); err != nil {
 			return nil, nil, err
+		}
+		if by != "" {
+			c.By = json.RawMessage(by)
 		}
 		c.Time, _ = time.Parse(time.RFC3339Nano, t)
 		_ = json.Unmarshal([]byte(keys), &c.Keys)

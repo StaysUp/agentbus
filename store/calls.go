@@ -189,6 +189,7 @@ func (s *Store) KeepCall(c body.Call) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: write a call: %w", err)
 	}
+	s.wakeIndex()
 	return nil
 }
 
@@ -224,6 +225,7 @@ func (s *Store) KeepReply(r body.Reply) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: write a reply: %w", err)
 	}
+	s.wakeIndex()
 	return nil
 }
 
@@ -263,6 +265,7 @@ func (s *Store) KeepPiece(hash string, b []byte) (kept bool, err error) {
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("store: write a piece: %w", err)
 	}
+	s.wakeIndex()
 	return true, nil
 }
 

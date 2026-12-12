@@ -124,6 +124,18 @@ type Store struct {
 	// record: a test's hook, to hold one fold while another list reads.
 	foldStarts func(lo, hi int64)
 
+	// idx is the search index's feeder, once started (searchindex.go).
+	idx *indexer
+	// idxStopped: Close has stopped the feeder; none starts after.
+	idxStopped bool
+	// pieceRead, when set, is told of each piece Search reads: a test's
+	// hook, to see which pieces the search index let it skip.
+	pieceRead func(hash string)
+	// indexMatchRead, when set, is told of each match the search filter
+	// reads from the index: a test's hook, to see the reads stay in the
+	// session's span.
+	indexMatchRead func()
+
 	// OnError, if set, hears about an event Emit could not write. Emit has no
 	// way to return the error. Set it before the first Emit.
 	OnError func(error)
@@ -611,6 +623,7 @@ func (s *Store) Notify() (ch <-chan struct{}, cancel func()) {
 
 // Close stops writes and closes the file.
 func (s *Store) Close() error {
+	s.stopIndex() // it takes the lock for each batch
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {

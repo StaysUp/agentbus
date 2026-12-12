@@ -1121,6 +1121,11 @@ func start(c config) (*service, error) {
 		closeQ()
 		return nil, err
 	}
+	// Control's record serves search (GET /api/v0/sessions/{id}/search): its
+	// index fills in the background, and the store stops it on Close.
+	if c.mode != modeRunner {
+		st.StartSearchIndex(svcLog.Printf)
+	}
 	anthURL, chatURL, orURL, ccURL := c.upstream, c.chatgpt, c.openrouter, c.cloudCodeOr()
 	if orURL == nil {
 		orURL, _ = url.Parse(openrouter)

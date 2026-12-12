@@ -103,6 +103,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
@@ -264,9 +265,12 @@ type Server struct {
 	tokenKey [32]byte    // signs runners' turn tokens (tokens.go)
 	sealer   cipher.AEAD // seals their stand-in credentials (tokens.go)
 	mux      *http.ServeMux
-	reads    readScopes  // what each runner may read (blobscope.go)
-	fin      *finisher   // control's one ender of jobs, with a record (finisher.go)
-	parts    partUploads // pieces being joined from a runner's parts (parts.go)
+	reads    readScopes // what each runner may read (blobscope.go)
+	// prices is control's price table: every call a runner sends is priced
+	// by it (record.go), never by the runner's own.
+	prices *cost.Table
+	fin    *finisher   // control's one ender of jobs, with a record (finisher.go)
+	parts  partUploads // pieces being joined from a runner's parts (parts.go)
 	// storing, when set, runs in the record route after its attempt check
 	// and before it stores the batch: a test's hook, to lose the turn in
 	// between.
@@ -358,7 +362,7 @@ func New(cfg Config) (*Server, error) {
 		_, on := p.PutAwayAfter()
 		return on
 	})
-	s := &Server{cfg: cfg, enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(),
+	s := &Server{cfg: cfg, enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(), prices: cost.Default(),
 		tokenKey: cfg.TurnKeys.Turn, sealer: standInSealer(cfg.TurnKeys.StandIn)}
 	if cfg.Record != nil {
 		s.fin = newFinisher(cfg.Queue, cfg.Record)

@@ -687,10 +687,12 @@ type Links struct {
 	// turn whose vendor could not be reached (retry.go).
 	Retry *Retry `json:"retry,omitempty"`
 	// KeyID and KeyName: the API key the person asked for this turn with,
-	// from control's table (api, run.KeyGrant). Control binds them to the
-	// turn's events (jobs/record.go), so its from names the key. Not part of
-	// the request's identity (hashLinks): a retry through another of the
-	// person's keys finds the turn, which stays the first key's.
+	// from control's table (api, run.KeyGrant); on work below such a turn
+	// (asked, delivered, retried), the same key, carried down when the job
+	// is made (keyof.go). Control binds them to the turn's events
+	// (jobs/record.go). Not part of the request's identity (hashLinks): a
+	// retry through another of the person's keys finds the turn, which stays
+	// the first key's.
 	KeyID   string `json:"key_id,omitempty"`
 	KeyName string `json:"key_name,omitempty"`
 	// MadeBy: for a turn an on delivered, the on's maker: the turn that
@@ -1770,6 +1772,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			return err
 		}
 		if err := q.checkBudget(tx, team, tree, links, budget); err != nil {
+			return err
+		}
+		// The key is carried down the tree (keyof.go): after the hash, so
+		// it never changes what a retry of the request matches.
+		if links.KeyID, links.KeyName, err = keyOf(tx, team, links); err != nil {
 			return err
 		}
 		var open int
