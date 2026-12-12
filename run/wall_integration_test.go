@@ -192,7 +192,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			// that reads it there (harness.StdinPrompter), and then nowhere
 			// in the command line.
 			wantArgv := []string{"/bin/sh", "-c", `pwd > ran; printf '%s\n' "$@" > args; env > env`, "sh"}
-			if _, stdin := harness.StdinPrompt(h, harness.Turn{}); stdin {
+			if _, stdin, _ := harness.StdinPrompt(h, harness.Turn{}); stdin {
 				if len(gotArgv) < len(wantArgv) || !slices.Equal(gotArgv[:len(wantArgv)], wantArgv) || slices.Contains(gotArgv, "hi") {
 					t.Fatalf("the wall was handed %q, want the harness's whole command line, no prompt", gotArgv)
 				}

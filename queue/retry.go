@@ -247,10 +247,14 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	}
 	at := nanos(now)
 	// The go-on turn acts for the owner the ended one did.
+	retryID := NewID("job_")
 	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, NewID("job_"), j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, retryID, j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
 		session, at, at, tree, nanos(now.Add(p.wait(try))), string(j.Owner)); err != nil {
 		return "", fmt.Errorf("queue: write job: %w", err)
+	}
+	if err := recordJobAttachments(tx, retryID, j.Team, session, spec.Attachments); err != nil {
+		return "", err
 	}
 	return ReasonContinued, nil
 }

@@ -849,6 +849,7 @@ func start(c config) (*service, error) {
 		}
 		bs.Clean(time.Hour)
 		blobSweep = jobs.NewSweeper(q, bs, nil) // logs once the log is open
+		blobSweep.KeepBlobs = st.AttachmentHashes
 		// Runners' model calls get their credential here: an API key set
 		// in Settings, or else from this process's environment by its
 		// variable's name, or the person's own subscription, connected
@@ -1103,7 +1104,7 @@ func start(c config) (*service, error) {
 	}
 	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
 		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
-		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
+		Queue: q, Blobs: bs, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
 		Tools: toolReg, Logf: svcLog.Printf}
 	if q != nil {
 		acfg.Subscriptions = subs

@@ -83,6 +83,10 @@ type Replayer struct {
 	carried map[[2]string]bool
 	// budget gives the history budget, a share of the model's window.
 	budget func() float64
+	// maxReqBytes and reqHeadroom override the format's request-body cap and
+	// headroom in tests so large-image replay tests run quickly under -race.
+	maxReqBytes int
+	reqHeadroom int
 	// notes gives a running turn its waiting notes (notes.go); nil gives none.
 	// placed: (session, turn): notes a 2xx gave whose context.added the
 	// store may not hold yet.
@@ -206,6 +210,9 @@ type format interface {
 	// went out with, so the record keeps the turn one thread; h is the
 	// history the turn carried. nil sends the request as it came.
 	passOn(req request, h *history) ([]byte, func(http.Header))
+	// maxRequestBytes is the vendor's HTTP request-body cap in bytes, or 0
+	// when no byte cap applies to own replay (budget.go).
+	maxRequestBytes() int
 }
 
 // request is one model request as the splice reads it.
@@ -1352,7 +1359,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 		}
 		return nil, nil, 0, false, nil, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
 	}
-	h, evs, err := r.fitted(session, ti, req)
+	h, evs, err := r.fitted(session, ti, req, len(data))
 	if err != nil {
 		var miss *missing
 		if errors.As(err, &miss) {
@@ -1386,7 +1393,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 // turns. evs, on that first request only, record the step it took, if any.
 // The harness's standing context the history lacks is put in before the fit
 // (withStanding), so the budget counts it.
-func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, []event.Event, error) {
+func (r *Replayer) fitted(session string, ti turnInfo, req request, reqBytes int) (*history, []event.Event, error) {
 	model := requestModel(req.fields)
 	k := [2]string{session, ti.turn}
 	r.mu.Lock()
@@ -1406,7 +1413,7 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	if share <= 0 {
 		share = r.budgetShare()
 	}
-	h, step := r.fit(session, ti.from, full, model, share)
+	h, step := r.fit(session, ti.from, full, model, share, r.historyByteBudget(reqBytes))
 	own := *h
 	own.sent = new(sentHistory)
 	h = &own
@@ -1621,7 +1628,7 @@ func (claude) parse(data []byte) (request, bool) {
 }
 
 func (claude) fresh(req request, prompt string) bool {
-	_, _, ok := freshLayout(req.msgs, prompt)
+	_, _, _, ok := freshLayout(req.msgs, prompt)
 	return ok
 }
 
@@ -1638,7 +1645,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 			safeguards = f.Value
 		}
 	}
-	promptText, sys, _ := freshLayout(msgs, prompt)
+	promptText, images, sys, _ := freshLayout(msgs, prompt)
 	var err error
 
 	// The fresh process's first system message, cut to its hook texts and
@@ -1694,14 +1701,36 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// summary's block go first in the new prompt's message, where a later
 	// step finds them (context, summaryIn), and the request alternates as
 	// Claude Code's does.
+	var userBlocks []json.RawMessage
+	if len(images) > 0 {
+		for _, img := range images {
+			b, err := stripBlock(img)
+			if err != nil {
+				return nil, nil, err
+			}
+			userBlocks = append(userBlocks, b)
+		}
+		userBlocks = append(userBlocks, body.Object([]body.Field{
+			{Key: "type", Value: json.RawMessage(`"text"`)},
+			{Key: "text", Value: promptText},
+		}))
+	}
 	content := promptText
+	if len(userBlocks) > 0 {
+		content = joinArray(userBlocks)
+	}
 	if n := len(hist); n > 0 {
 		if text, rest, ok := (claude{}).summaryIn(hist[n-1]); ok && rest == nil {
 			ctx, _ := claude{}.context(hist[n-1])
 			hist = hist[:n-1]
-			content = joinArray(append(append([]json.RawMessage{}, ctx...),
-				body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: jsonString(text)}}),
-				body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: promptText}})))
+			parts := append(append([]json.RawMessage{}, ctx...),
+				body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: jsonString(text)}}))
+			if len(userBlocks) > 0 {
+				parts = append(parts, userBlocks...)
+			} else {
+				parts = append(parts, body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: promptText}}))
+			}
+			content = joinArray(parts)
 		}
 	}
 	// On the turn's first request only (the person's message and Claude
@@ -2061,27 +2090,66 @@ func identityOf(blocks []json.RawMessage) string {
 // freshLayout checks a fresh Claude Code request's layout: the person's
 // message, then a system message. The person's message is every user
 // message before that system message (personsMessage), and the last of
-// them is a list whose last block is the text of the turn's prompt. It
-// returns that text block's text value and the system message's index.
-func freshLayout(msgs []json.RawMessage, prompt string) (json.RawMessage, int, bool) {
+// them is a list whose last prompt block is the text of the turn's prompt
+// (skipping trailing "[Image: source: ...]" markers that Claude Code 2.1.339
+// appends after stream-json image blocks, observed 2026-12-10). It returns
+// that text block's text value, any image blocks in the person's message,
+// and the system message's index.
+func freshLayout(msgs []json.RawMessage, prompt string) (json.RawMessage, []json.RawMessage, int, bool) {
 	sys := personsMessage(msgs)
 	if sys < 1 {
-		return nil, 0, false
+		return nil, nil, 0, false
 	}
 	blocks, ok := body.Elements(field(msgs[sys-1], "content"))
 	if !ok || len(blocks) == 0 {
-		return nil, 0, false
+		return nil, nil, 0, false
 	}
-	last := blocks[len(blocks)-1]
+	idx := len(blocks) - 1
+	for idx > 0 && isClaudeImageSourceNote(blocks[idx]) && !blockMatchesPrompt(blocks[idx], prompt) {
+		idx--
+	}
+	last := blocks[idx]
 	if body.Label(last, "type") != "text" {
-		return nil, 0, false
+		return nil, nil, 0, false
 	}
 	text := field(last, "text")
 	var s string
 	if json.Unmarshal(text, &s) != nil || !samePrompt(s, prompt) {
-		return nil, 0, false
+		return nil, nil, 0, false
 	}
-	return text, sys, true
+	var images []json.RawMessage
+	for _, b := range blocks[:idx] {
+		if body.Label(b, "type") == "image" {
+			images = append(images, b)
+		}
+	}
+	return text, images, sys, true
+}
+
+func blockMatchesPrompt(block json.RawMessage, prompt string) bool {
+	if body.Label(block, "type") != "text" {
+		return false
+	}
+	var s string
+	if json.Unmarshal(field(block, "text"), &s) != nil {
+		return false
+	}
+	return samePrompt(s, prompt)
+}
+
+// isClaudeImageSourceNote identifies the trailing text block Claude Code
+// 2.1.339 (2026-12-10) appends after user content when images arrive over
+// --input-format stream-json: "[Image: source: /.../images/1.png]".
+func isClaudeImageSourceNote(block json.RawMessage) bool {
+	if body.Label(block, "type") != "text" {
+		return false
+	}
+	var s string
+	if json.Unmarshal(field(block, "text"), &s) != nil {
+		return false
+	}
+	s = strings.TrimSpace(s)
+	return strings.HasPrefix(s, "[Image: source: ") && strings.HasSuffix(s, "]")
 }
 
 // personsMessage is the index of a fresh request's first system message

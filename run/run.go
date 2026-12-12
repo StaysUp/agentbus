@@ -342,6 +342,8 @@ type Request struct {
 	// and its changes by workspace, not by session id.
 	Workspace      string
 	Prompt, Model  string
+	Attachments    []event.Attachment
+	Files          []harness.Attachment
 	IdempotencyKey string // stored on turn.started, as the caller's key
 	// Copy is Copy mode: the turn runs in the workspace's copy, and every
 	// process of it in a Copy wall (Config.Wall). Stamped on the job from the
@@ -494,8 +496,19 @@ func KnownHarness(name string) bool {
 func unknownHarness() string { return "agent must be " + harness.NameList() }
 
 // CheckPrompt says what is wrong with a prompt and a model, or "".
+// CheckPrompt validates a text-only turn's prompt and model.
 func CheckPrompt(prompt, model string) string {
-	if !PromptOK(prompt) {
+	return CheckTurnInput(prompt, model, false)
+}
+
+// CheckTurnInput validates a turn's prompt and model. When hasAttachments is
+// true, prompt may be empty; otherwise it must be 1 byte to MaxPrompt.
+func CheckTurnInput(prompt, model string, hasAttachments bool) string {
+	if hasAttachments {
+		if len(prompt) > MaxPrompt || strings.IndexByte(prompt, 0) >= 0 {
+			return "prompt must be at most 256 KiB, with no NUL byte"
+		}
+	} else if !PromptOK(prompt) {
 		return "prompt must be from 1 byte to 256 KiB, with no NUL byte"
 	}
 	if model != "" && !ModelShape.MatchString(model) {
@@ -513,7 +526,7 @@ func PromptOK(prompt string) bool {
 // returns once the turn's run.started and turn.started are stored and its
 // child has started, or a *Refusal saying why nothing ran.
 func (e *Engine) Start(req Request) (*Turn, error) {
-	if msg := CheckPrompt(req.Prompt, req.Model); msg != "" {
+	if msg := CheckTurnInput(req.Prompt, req.Model, len(req.Attachments) > 0 || len(req.Files) > 0); msg != "" {
 		return nil, refuse(http.StatusBadRequest, msg)
 	}
 	if req.Turn == "" {
@@ -565,7 +578,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 		}
 	}
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
-		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
+		model: model, prompt: req.Prompt, attachments: req.Attachments, files: req.Files, key: req.IdempotencyKey,
 		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError})
@@ -767,7 +780,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	}
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
-		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
+		prompt: req.Prompt, attachments: req.Attachments, files: req.Files, context: context, key: req.IdempotencyKey,
 		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError}
@@ -874,6 +887,8 @@ type turn struct {
 	continuity               string // a next turn: ByReplay or ByResume; empty for a first
 	model                    string
 	prompt                   string
+	attachments              []event.Attachment
+	files                    []harness.Attachment
 	context                  string      // put before prompt: the earlier turns as text (ByTranscript)
 	key                      string      // the caller's idempotency key, or ""
 	agentID                  ids.AgentID // the saved agent
@@ -1167,12 +1182,19 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	// A harness with no model runs its prompt as a command line: its own
 	// prompt alone, never the earlier conversation (t.context) ahead of it.
-	prompt := t.context + t.prompt
+	// An image-only turn records t.prompt as "" on turn.started while handing
+	// the harness harness.ImageOnlyPrompt so every CLI receives non-empty input.
+	userPrompt := t.prompt
+	if userPrompt == "" && len(t.files) > 0 {
+		userPrompt = harness.ImageOnlyPrompt
+	}
+	prompt := t.context + userPrompt
 	if noModel {
 		prompt = t.prompt
 	}
 	spec := turnSpec(hint, t.resumeID, t.model, w, perm, prompt)
 	spec.Access = t.access
+	spec.Attachments = t.files
 	// Copy mode: every process of the turn runs in one wall AgentBus builds
 	// (package wall), so the harness's own sandbox is off (Turn.InWall): one
 	// Seatbelt profile cannot hold a second (macOS), and a nested bwrap
@@ -1303,6 +1325,11 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// the command by.
 	commandLimit := commandLimit(h, spec)
 	args := h.Args(spec)
+	stdinPayload, hasStdin, err := harness.StdinPrompt(h, spec)
+	if err != nil {
+		e.cfg.Logf("run.refused agent=%s reason=stdin_prompt", t.harness)
+		return nil, refuse(http.StatusInternalServerError, "an attached image could not be read")
+	}
 	// The settings the harness takes in its environment rather than its
 	// command line (harness.TurnEnver).
 	cmd.Env = setEnv(cmd.Env, harness.TurnEnv(h, spec, cmd.Env))
@@ -1407,7 +1434,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// turn.started the gateway reads from the child's first model call is the
 	// same (session, turn), so the store keeps this one only.
 	if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.TurnStarted,
-		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Text: t.prompt, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef, Workspace: t.workspace,
+		Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Text: t.prompt, Attachments: t.attachments, Harness: t.harness, Folder: t.folder, FolderRef: t.folderRef, Workspace: t.workspace,
 		ReplayFrom: t.replayFrom, Continuity: t.continuity, RecoveredFrom: t.recoveredFrom,
 		RecoveredReason: t.recoveredWhy, IdempotencyKey: t.key, AgentID: t.agentID, Access: t.access, KeyEnv: t.keyEnv,
 		Context: t.context, Model: t.model, Origin: t.origin, SettingsVersion: snap.Revision, RulesVersion: string(snap.PolicyVersion), HistoryBudget: budget, Unkept: unkept,
@@ -1450,7 +1477,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// end closes when the child exits (below), so a write still blocked, as
 	// a process the child left holds stdin without reading it, ends then.
 	var stdinW *os.File
-	if p, ok := harness.StdinPrompt(h, spec); ok {
+	if hasStdin {
 		r, w, err := os.Pipe()
 		if err != nil {
 			pipes.closeWriters()
@@ -1461,7 +1488,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		defer r.Close()
 		stdinW = w
 		go func() {
-			_, _ = io.WriteString(w, p)
+			_, _ = io.WriteString(w, stdinPayload)
 			_ = w.Close()
 		}()
 		cmd.Stdin = r

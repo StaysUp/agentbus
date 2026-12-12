@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"os"
@@ -75,6 +76,15 @@ func (claude) Info() Info {
 				Why: "Claude Code's socket folder in the shared /tmp, refused on purpose. It works without it."},
 		},
 		ToolServer: true,
+		Images:     true,
+		// Anthropic Messages API enforces a 5 MiB (5,242,880 B) cap on the
+		// base64-encoded image string (3,932,160 raw bytes) and a 32 MiB cap
+		// on the total request body. Capping one turn at 15 MiB raw (~20 MiB
+		// base64) leaves headroom for system/tools and the turn's tool loop;
+		// own replay also trims earlier turns when history plus the current
+		// request would approach the 32 MiB limit (replay/budget.go).
+		MaxImageBytes:     3_932_160,
+		MaxTurnImageBytes: 15 << 20,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
 		// 2026-11-10). Claude Code 2.1.321 (2026-11-11, read from the tool
@@ -301,12 +311,20 @@ func (claude) ResumeID(line []byte, current string) string {
 
 func (claude) Args(t Turn) []string {
 	// --output-format json prints one result object with the session_id.
+	// When image attachments are present, Claude Code takes them as base64
+	// image blocks over --input-format stream-json, which requires
+	// --output-format stream-json and --verbose (checked live on claude
+	// 2.1.339, 2026-12-10); its final line is still the same type:result
+	// object carrying session_id and is_error.
 	// (No --setting-sources: it would also stop Claude Code reading the folder's
 	// CLAUDE.md / AGENTS.md, losing the project's instructions. A project
 	// settings.json cannot bypass the gateway anyway — claudeSettings pins every
 	// bypass key in --settings, which wins over the project and user settings.json
 	// alike by command-line precedence.)
 	a := []string{"-p", "--output-format", "json"}
+	if len(t.Attachments) > 0 {
+		a = []string{"-p", "--output-format", "stream-json", "--verbose", "--input-format", "stream-json"}
+	}
 	// In AgentBus's wall (Turn.InWall) Claude Code's own sandbox is off, as a
 	// second --settings the engine folds into the gateway one
 	// (CombineSettings): one Seatbelt profile cannot hold a second. The flag
@@ -416,7 +434,52 @@ func (claude) Args(t Turn) []string {
 	if t.Model != "" {
 		a = append(a, "--model", t.Model)
 	}
+	if len(t.Attachments) > 0 {
+		return a
+	}
 	return append(a, "--", t.Prompt)
+}
+
+// StdinPrompt encodes image attachments and the prompt as one stream-json
+// user message on stdin when attachments are present (checked live on claude
+// 2.1.339, 2026-12-10). Text-only turns leave stdin empty and keep -- <prompt>.
+func (claude) StdinPrompt(t Turn) (string, bool, error) {
+	if len(t.Attachments) == 0 {
+		return "", false, nil
+	}
+	blocks := make([]any, 0, len(t.Attachments)+1)
+	for _, att := range t.Attachments {
+		raw, err := os.ReadFile(att.Path)
+		if err != nil {
+			return "", false, err
+		}
+		blocks = append(blocks, map[string]any{
+			"type": "image",
+			"source": map[string]any{
+				"type":       "base64",
+				"media_type": att.MediaType,
+				"data":       base64.StdEncoding.EncodeToString(raw),
+			},
+		})
+	}
+	if t.Prompt != "" {
+		blocks = append(blocks, map[string]any{
+			"type": "text",
+			"text": t.Prompt,
+		})
+	}
+	msg := map[string]any{
+		"type": "user",
+		"message": map[string]any{
+			"role":    "user",
+			"content": blocks,
+		},
+	}
+	b, err := json.Marshal(msg)
+	if err != nil {
+		return "", false, err
+	}
+	return string(b) + "\n", true, nil
 }
 
 // claudeSubagentTools are the tools that start Claude Code's own subagents,
@@ -589,6 +652,7 @@ func (claude) CombineSettings(args []string) []string {
 // so CombineSettings skips that value when scanning for --settings flags.
 var claudeValueFlags = map[string]bool{
 	"--settings": true, "--append-system-prompt": true, "--output-format": true,
+	"--input-format": true, "--permission-mode": true,
 	"--resume": true, "--allowedTools": true, "--mcp-config": true,
 	"--disallowedTools": true, "--model": true,
 }

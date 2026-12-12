@@ -109,9 +109,13 @@ const MaxChangeset = 256 << 20
 type Sweeper struct {
 	Queue *queue.Queue
 	Store *blobs.Store
-	Grace time.Duration // zero: SweepGrace
-	Every time.Duration // zero: SweepEvery
-	Logf  func(string, ...any)
+	// KeepBlobs, when set, returns additional blob hashes to retain across
+	// every sweep regardless of workspace closure (such as turn image
+	// attachments in conversation history).
+	KeepBlobs func() ([]string, error)
+	Grace     time.Duration // zero: SweepGrace
+	Every     time.Duration // zero: SweepEvery
+	Logf      func(string, ...any)
 
 	kick chan struct{}
 }
@@ -137,6 +141,13 @@ func (s *Sweeper) Once(ctx context.Context) (kept, removed int, err error) {
 	roots, err := s.Queue.BlobRoots()
 	if err != nil {
 		return 0, 0, err
+	}
+	if s.KeepBlobs != nil {
+		extra, err := s.KeepBlobs()
+		if err != nil {
+			return 0, 0, err
+		}
+		roots.Blobs = append(roots.Blobs, extra...)
 	}
 	live, err := Live(ctx, s.Store, roots)
 	if err != nil {

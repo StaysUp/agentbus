@@ -42,6 +42,7 @@ type Harness struct {
 	// ForAgents is false for a harness with no model (Info.NoModel).
 	ForAgents bool `json:"for_agents" doc:"True when an agent can be saved on it. False for the shell, which reaches no model: a turn names it (run_command runs one), and a form that saves an agent does not offer it."`
 	Tools     bool `json:"tools" doc:"True when its turns get AgentBus's tools (ask_agent, review_turn, run_command, call_api), the only way an agent reaches AgentBus. False: its turns still answer and their replies reach whoever asked, but they cannot ask, review or read the record, so it cannot be a reviewer."`
+	Images    bool `json:"images" doc:"True when a turn on this harness accepts image attachments."`
 }
 
 // AlwaysOff is one thing of a harness's own that every turn has off.
@@ -100,7 +101,7 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 	for _, h := range harness.All() {
 		info := h.Info()
 		ag := Harness{Name: info.Name, Label: info.Label, Access: accessOptions(info), Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(info), Tools: info.ToolServer,
-			UsesLogin: harness.UsesLogin(info), ForAgents: !info.NoModel}
+			UsesLogin: harness.UsesLogin(info), ForAgents: !info.NoModel, Images: info.Images}
 		now := a.cfg.Now()
 		for _, rn := range runners {
 			for _, row := range rn.Caps.CLIs {
@@ -123,7 +124,7 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, p := range harness.Planned() {
 		list = append(list, Harness{Name: p.Name, Label: p.Label, Disabled: true, Access: []AccessOption{}, Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(p), Tools: p.ToolServer,
-			UsesLogin: harness.UsesLogin(p), ForAgents: !p.NoModel})
+			UsesLogin: harness.UsesLogin(p), ForAgents: !p.NoModel, Images: p.Images})
 	}
 	writeJSON(w, http.StatusOK, HarnessList{list})
 }

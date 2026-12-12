@@ -1489,6 +1489,35 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.wallNoSockets = noSockets
 	}
 	req := r.request(ctx, at)
+	if len(at.job.Spec.Attachments) > 0 {
+		mctx, stopMat := attemptContext(ctx, at)
+		files, cleanup, err := r.materializeAttachments(mctx, at, req)
+		stopMat()
+		if err != nil {
+			if r.setupStopped(ctx, at) {
+				return
+			}
+			at.space = nil
+			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+				Result: mustJSON(queue.Result{Refused: "an attached image could not be loaded", Status: http.StatusInternalServerError})})
+			return
+		}
+		defer cleanup()
+		select {
+		case <-at.stale:
+			r.setupStopped(ctx, at)
+			return
+		case <-at.cancel:
+			r.setupStopped(ctx, at)
+			return
+		default:
+			if ctx.Err() != nil {
+				r.setupStopped(ctx, at)
+				return
+			}
+		}
+		req.Files = files
+	}
 	turn, err := r.cfg.Engine.Start(req)
 	if err != nil {
 		// What the engine recorded of the refused start (its run.ended and
@@ -1594,6 +1623,18 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	sp := at.job.Spec
 	req := run.Request{Turn: at.job.Turn, Prompt: sp.Prompt, Model: sp.Model, Workspace: string(sp.Workspace),
 		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce}
+	if len(sp.Attachments) > 0 {
+		req.Attachments = make([]event.Attachment, len(sp.Attachments))
+		for i, att := range sp.Attachments {
+			req.Attachments[i] = event.Attachment{
+				ID:        att.ID,
+				SHA256:    att.SHA256,
+				MediaType: att.MediaType,
+				Name:      att.Name,
+				Size:      att.Size,
+			}
+		}
+	}
 	if r.copyTurn(at) {
 		req.Copy = true
 		req.WallNoSockets = at.wallNoSockets

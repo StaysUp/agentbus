@@ -84,6 +84,12 @@ func partsText(c json.RawMessage) string {
 
 // Claude Code: Anthropic Messages.
 
+// anthropicMaxRequestBytes is the Anthropic Messages API request-body cap
+// (32 MiB, matching harness/claude.go).
+const anthropicMaxRequestBytes = 32 << 20
+
+func (claude) maxRequestBytes() int { return anthropicMaxRequestBytes }
+
 func (claude) isPrompt(m json.RawMessage, prompt string) bool {
 	return role(m) == "user" && hasPrompt([]json.RawMessage{m}, prompt)
 }
@@ -322,6 +328,8 @@ func (claude) withSummary(ctx []json.RawMessage, first json.RawMessage, text str
 
 // codex: OpenAI Responses input items.
 
+func (codex) maxRequestBytes() int { return 0 }
+
 func (codex) isPrompt(m json.RawMessage, prompt string) bool {
 	if !openai.IsPrompt(m) {
 		return false
@@ -422,6 +430,8 @@ func (codex) withSummary(_ []json.RawMessage, first json.RawMessage, text string
 }
 
 // OpenCode: OpenAI Chat Completions.
+
+func (chatCompletions) maxRequestBytes() int { return 0 }
 
 func (chatCompletions) isPrompt(m json.RawMessage, prompt string) bool {
 	return role(m) == "user" && hasPrompt([]json.RawMessage{m}, prompt)

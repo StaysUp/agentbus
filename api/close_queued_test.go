@@ -2,11 +2,14 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/jobs"
 )
 
 // Close answers at once with the queued close, as POST /api/v0/turns does
@@ -21,7 +24,7 @@ func TestCloseAnswersQueuedAtOnce(t *testing.T) {
 	// A runner of the folder's machine is seen, so a close can be queued for
 	// it. Nothing takes the close.
 	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(
-		`{"name":"r","capacity":1,"protocol":13,"capabilities":{"connector":"`+machine+`"}}`))
+		fmt.Sprintf(`{"name":"r","capacity":1,"protocol":%d,"capabilities":{"connector":"%s"}}`, jobs.ProtocolVersion, machine)))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)

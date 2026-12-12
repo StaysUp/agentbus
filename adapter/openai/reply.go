@@ -208,6 +208,33 @@ func PromptText(raw json.RawMessage) (string, bool) {
 	return s, err == nil
 }
 
+// IsUserImage reports whether an input item is a user message carrying an
+// attached image (either marked user.image in content_item_kinds or containing
+// an input_image part).
+func IsUserImage(raw json.RawMessage) bool {
+	it, ok := parse(raw)
+	if !ok || !isPerson(it) {
+		return false
+	}
+	if hasKind(Kinds(raw), "user.image") {
+		return true
+	}
+	return hasInputImage(it.Content)
+}
+
+func hasInputImage(content json.RawMessage) bool {
+	els, ok := body.Elements(content)
+	if !ok {
+		return false
+	}
+	for _, el := range els {
+		if body.Label(el, "type") == "input_image" {
+			return true
+		}
+	}
+	return false
+}
+
 // ContextKey names an input item codex puts before the prompt, its context:
 // the tools item (additional_tools), or a developer or user message whose
 // content kinds codex set and are not the prompt's (base instructions,
@@ -226,7 +253,7 @@ func ContextKey(raw json.RawMessage) (key string, content json.RawMessage, ok bo
 	}
 	kinds := Kinds(raw)
 	if (it.Type != "message" && it.Type != "") || (it.Role != "developer" && it.Role != "user") ||
-		len(kinds) == 0 || hasKind(kinds, "user.text") {
+		len(kinds) == 0 || hasKind(kinds, "user.text") || hasKind(kinds, "user.image") || hasInputImage(it.Content) {
 		return "", nil, false
 	}
 	return it.Type + "|" + it.Role + "|" + strings.Join(kinds, ","), it.Content, true

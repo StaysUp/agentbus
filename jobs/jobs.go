@@ -203,16 +203,18 @@ const (
 // one of 13 under a control of 12 would have its finish refused for a key
 // that control does not know; each is refused. 14: a call manifest sends its
 // top split (CallManifest.TopParts), so control keeps the top once and a
-// large value it holds is not sent again. Control still takes a runner of
-// 13 (MinProtocol): its manifest names the whole top, which control reads
-// as before, and nothing else differs. A runner of 14 under a control of 13
-// is refused, as that control would refuse each of its call bodies.
-const ProtocolVersion = 14
+// large value it holds is not sent again. 15: a turn job's spec may carry
+// image attachments (Spec.Attachments) with an optional prompt, and runners
+// fetch those blobs from control, materialize them for the harness, and record
+// their metadata on turn.started. A runner of 14 ignores Spec.Attachments,
+// running text+image turns as text-only and failing image-only turns on an
+// empty prompt; one of 15 under a control of 14 would send turn.started
+// attachments control does not know; each is refused.
+const ProtocolVersion = 15
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
-// MinProtocol to ProtocolVersion speaks the same routes and fields; only
-// what a body piece holds differs, and control reads both.
-const MinProtocol = 13
+// MinProtocol to ProtocolVersion speaks the same routes and fields.
+const MinProtocol = 15
 
 // speaks says control takes a runner of protocol p.
 func speaks(p int) bool { return p >= MinProtocol && p <= ProtocolVersion }

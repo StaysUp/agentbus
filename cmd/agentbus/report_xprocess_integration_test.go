@@ -226,7 +226,7 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("login of protocol 8: %d %s", code, body)
 	}
 	// A machine that joined under this release, then ran an older one.
-	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":13}`)
+	code, body = post("/api/v0/runner/login", "", fmt.Sprintf(`{"name":"old","capacity":1,"protocol":%d}`, jobs.ProtocolVersion))
 	var started jobs.LoginStarted
 	if code != 201 || json.Unmarshal([]byte(body), &started) != nil {
 		t.Fatalf("login: %d %s", code, body)

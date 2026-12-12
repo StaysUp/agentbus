@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 )
 
 // TurnStart reads the turn.started of (session, turn): the prompt its agent
@@ -23,16 +24,21 @@ import (
 // when there is none.
 func (s *Store) TurnStart(session, turn string) (prompt, replayFrom string, transcript, found bool, err error) {
 	var p, r, c, k sql.NullString
+	var attCount int
 	err = s.r.QueryRow(`SELECT json_extract(data, '$.text'), json_extract(data, '$.replay_from'), json_extract(data, '$.context'),
-		json_extract(data, '$.continuity')
-		FROM events WHERE session = ? AND turn = ? AND kind = 'turn.started' ORDER BY seq LIMIT 1`, session, turn).Scan(&p, &r, &c, &k)
+		json_extract(data, '$.continuity'), COALESCE(json_array_length(json_extract(data, '$.attachments')), 0)
+		FROM events WHERE session = ? AND turn = ? AND kind = 'turn.started' ORDER BY seq LIMIT 1`, session, turn).Scan(&p, &r, &c, &k, &attCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", false, false, nil
 	}
 	if err != nil {
 		return "", "", false, false, fmt.Errorf("store: read a turn: %w", err)
 	}
-	return c.String + p.String, r.String, k.String == "transcript", true, nil
+	user := p.String
+	if user == "" && attCount > 0 {
+		user = harness.ImageOnlyPrompt
+	}
+	return c.String + user, r.String, k.String == "transcript", true, nil
 }
 
 // TurnBudget reads the history budget (session, turn) started under, from its

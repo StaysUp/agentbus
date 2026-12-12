@@ -297,7 +297,7 @@ func isToolApproval(id string) bool { return strings.HasPrefix(id, toolApprovalP
 
 // toolFail is a tool result that tells the agent the call did not run.
 func toolFail(msg string) toolResult {
-	return toolResult{Content: []textContent{{"text", msg}}, IsError: true}
+	return toolResult{Content: []toolContent{textBlock(msg)}, IsError: true}
 }
 
 // approvalWasAllowed classifies a recorded approval.decided as an allow, the

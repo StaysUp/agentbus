@@ -423,9 +423,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// POST /api/v0/folder-lists and POST /api/v0/folder-makes: folder jobs
 	// to a machine, which start no turn. 91 with GET
 	// /api/v0/turns/{id}/processes (0.6.16): a processes job to the turn's
-	// machine, which starts no turn.
-	if len(ops) != 91 {
-		t.Errorf("%d endpoints, want 91: %v", len(ops), ops)
+	// machine, which starts no turn. 93 with POST /api/v0/attachments and
+	// GET /api/v0/attachments/{id}: image attachments for turns, which start
+	// no turn.
+	if len(ops) != 93 {
+		t.Errorf("%d endpoints, want 93: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -458,9 +460,10 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	}
 	req := doc.Components.Schemas["TurnRequest"].Value
 	// agent is required only on a session's first turn on an agent: later
-	// turns run on the session's agent.
-	if !slices.Equal(req.Required, []string{"session", "prompt"}) {
-		t.Errorf("TurnRequest requires %v, want session and prompt: the folder and the mode come from the session's workspace, the agent from the session", req.Required)
+	// turns run on the session's agent. prompt may be empty when attachments
+	// are sent.
+	if !slices.Equal(req.Required, []string{"session"}) {
+		t.Errorf("TurnRequest requires %v, want session only: prompt may be empty when attachments are sent", req.Required)
 	}
 	e := newEnv(t)
 	if resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"prompt":"x"}`))); resp.StatusCode != http.StatusNotFound {

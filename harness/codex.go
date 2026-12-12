@@ -100,6 +100,7 @@ func (codex) Info() Info {
 		// listed models are read; nothing else of the file or the folder.
 		ModelsCache: "models_cache.json", ReadModelsCache: codexModels,
 		ToolServer: true,
+		Images:     true,
 		// OpenAI's API takes a key as "Authorization: Bearer"
 		// (platform.openai.com/docs/api-reference/authentication, read
 		// 2026-11-13).
@@ -371,6 +372,11 @@ func (codex) Args(t Turn) []string {
 	}
 	if t.Model != "" {
 		a = append(a, "--model", t.Model)
+	}
+	// Image attachments: codex exec and codex exec resume both accept repeatable
+	// -i <path> before "--" (PNG, JPEG, GIF, WebP).
+	for _, att := range t.Attachments {
+		a = append(a, "-i", att.Path)
 	}
 	a = append(a, "--")
 	if t.ResumeID != "" {

@@ -163,6 +163,19 @@ type Info struct {
 	// it. False: its turns cannot reach AgentBus, since an agent reaches it
 	// through tools only (0.6.12); their replies still reach whoever asked.
 	ToolServer bool
+	// Images says turns on this harness can receive image attachments
+	// (Turn.Attachments). False: turns with attachments are refused.
+	Images bool
+	// MaxImageBytes, when non-zero, is the largest raw image attachment (in
+	// bytes) this harness's vendor accepts per image (for example, Anthropic
+	// enforces a 5 MiB cap on base64-encoded images, which is 3,932,160 raw
+	// bytes). Zero uses the API's upload cap.
+	MaxImageBytes int64
+	// MaxTurnImageBytes, when non-zero, bounds the total raw bytes of all
+	// image attachments on one turn for this harness so base64 expansion plus
+	// conversation history stay inside the vendor's request size cap. Zero
+	// uses the API's default per-turn cap.
+	MaxTurnImageBytes int64
 	// AlwaysOff is what of the harness's own AgentBus turns off on every
 	// turn, in every mode (Direct, Copy and Sandbox alike), as data: the
 	// harness's Args carries the deny of each one it keeps, and one it
@@ -487,10 +500,26 @@ type Turn struct {
 	// Subscription, OpenRouter or API. A harness whose flags differ by
 	// access reads it (agy's provider).
 	Access string
+	// Attachments are materialized image files attached to the turn's message,
+	// in the order sent. Each Path is an absolute path readable inside the
+	// turn's wall, outside the project copy.
+	Attachments []Attachment
 	// Prompt is always last, after "--" or joined to its flag with "=", so
 	// it is never read as a flag.
 	Prompt string
 }
+
+// Attachment is one materialized image file attached to a turn's message.
+type Attachment struct {
+	Path      string // absolute path to the materialized image file
+	MediaType string // verified MIME type: image/png, image/jpeg, image/gif or image/webp
+	Name      string // sanitized display filename, when given
+}
+
+// ImageOnlyPrompt is the text handed to a harness CLI when a turn carries
+// image attachments with an empty prompt text. The turn's turn.started keeps
+// the person's empty text.
+const ImageOnlyPrompt = "See the attached image."
 
 // ToolsHiddenWhy is why a turn with the tool server does not get the tools
 // of Info.ToolsHidden.
@@ -619,22 +648,22 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 	return nil
 }
 
-// StdinPrompter is a harness that reads a turn's prompt on its stdin, not on
-// its command line, where its own parsing would change it (opencode).
-// StdinPrompt is what the child reads there: all of it, then the end of the
-// file. Args then carries no prompt.
+// StdinPrompter is a harness that reads a turn's prompt on its stdin instead
+// of on its command line (opencode always; claude when images are attached).
+// StdinPrompt returns what the child reads on stdin, whether stdin is used for
+// this turn (false leaves stdin empty and passes the prompt in Args), and any
+// error preparing the payload (such as reading a materialized image file).
 type StdinPrompter interface {
-	StdinPrompt(t Turn) string
+	StdinPrompt(t Turn) (string, bool, error)
 }
 
 // StdinPrompt is what h's child reads on its stdin for t (StdinPrompter),
-// and whether it reads anything there. A harness that is not one reads an
-// empty stdin.
-func StdinPrompt(h Harness, t Turn) (string, bool) {
+// whether it reads anything there, and any error reading attached files.
+func StdinPrompt(h Harness, t Turn) (string, bool, error) {
 	if s, ok := h.(StdinPrompter); ok {
-		return s.StdinPrompt(t), true
+		return s.StdinPrompt(t)
 	}
-	return "", false
+	return "", false, nil
 }
 
 // ToolsKeyEnv is the variable that holds a turn's key in every agent's CLI

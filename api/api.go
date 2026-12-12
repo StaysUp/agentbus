@@ -92,6 +92,10 @@ type Config struct {
 	// and a stop cancels the job. Nil turns starting turns off: POST
 	// /api/v0/turns answers 404.
 	Queue *queue.Queue
+	// Blobs is control's content-addressed blob store, used for turn image
+	// attachments alongside snapshots and turn changesets. Nil turns the
+	// attachment routes off (404), as on a runner's own service.
+	Blobs *blobs.Store
 	// TurnWait bounds how long a changes preview waits on its preview job,
 	// the one route that still waits for work (X3). Zero means DefaultTurnWait.
 	TurnWait time.Duration
@@ -320,6 +324,8 @@ func bodyLimit(r *http.Request) int64 {
 	case p == "/api/v0/turns" || p == "/api/v0/mcp":
 		// A tool call can carry a turn's prompt.
 		return MaxRunBody
+	case p == "/api/v0/attachments" && r.Method == http.MethodPost:
+		return MaxAttachmentBytes
 	case p == "/api/v0/events":
 		return MaxEventBody
 	case strings.HasPrefix(p, "/api/v0/settings/"):
@@ -374,6 +380,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		wait := a.cfg.BodyTimeout
 		if (r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, jobs.BlobPath)) || r.URL.Path == jobs.PackPath {
 			wait = BlobTimeout
+		} else if r.Method == http.MethodPost && r.URL.Path == "/api/v0/attachments" && AttachmentTimeout > wait {
+			wait = AttachmentTimeout
 		}
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(wait))
 	}
