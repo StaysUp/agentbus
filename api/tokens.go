@@ -272,7 +272,7 @@ func (a *API) inBranch(g run.Grant, session string) (bool, error) {
 	if err != nil || !found {
 		return false, err
 	}
-	w, found, err := a.cfg.Store.Workspace(ws)
+	w, _, _, found, err := a.workspaceOrPending(ws)
 	if err != nil || !found {
 		return false, err
 	}

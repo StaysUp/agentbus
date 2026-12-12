@@ -520,6 +520,21 @@ type Spec struct {
 	// It is an event.Event as JSON: the queue's types reach the folder side
 	// (connector), which uses nothing of the record.
 	MakeWorkspace json.RawMessage `json:"make_workspace,omitempty"`
+	// MakeHash: the hash of the request that asked for MakeWorkspace
+	// (FolderRequest.Hash). A retry is matched by it, not by
+	// MakeWorkspace (asked).
+	MakeHash string `json:"make_hash,omitempty"`
+	// Awaits, on a turn job: the folder check (a folder job with
+	// MakeWorkspace) that makes the turn's workspace, which the record does
+	// not hold yet. No runner takes the job while it is set; settleAwaitsTx
+	// fills in the workspace's folders and clears it once the check made the
+	// workspace, or ends the turn failed with the check's reason
+	// (awaits.go). Filled by control, never by a caller.
+	Awaits string `json:"awaits,omitempty"`
+	// Awaited: the folder check a turn waited for, kept once it is settled
+	// (Awaits cleared). A retry of the request sent while the workspace was
+	// still being made then hashes as that request did (createAt).
+	Awaited string `json:"awaited,omitempty"`
 	// Command and CommandTimeout, for an exec job: the shell command line
 	// (run by /bin/sh -c in the workspace's folder) and the most seconds it
 	// may run before the runner stops it.
@@ -648,11 +663,20 @@ func (spec Spec) asked() Spec {
 	// Workspace is derived from the session by the control plane, so it is not
 	// part of what the caller asked: a retry matches whatever the workspace is.
 	a.Workspace = ""
+	// A turn that waited for its workspace was asked with no folders: its
+	// folders are the workspace's, filled in once it is made (awaits.go).
+	if a.Awaits != "" {
+		a.FolderRef, a.Folders = "", nil
+	}
+	a.Awaits, a.Awaited = "", ""
 	if a.Typed != "" {
 		a.Folder, a.FolderRef, a.Machine = a.Typed, "", a.TypedMachine
 	}
 	if a.ModelFromAgent {
 		a.Model = ""
+	}
+	if a.MakeHash != "" {
+		a.MakeWorkspace = nil
 	}
 	return a
 }
@@ -1668,10 +1692,6 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			return job, false, err
 		}
 	}
-	specBytes, err := spec.asked().hashBytes()
-	if err != nil {
-		return job, false, err
-	}
 	// delivery is part of the request's identity (found in review 2026-11-19):
 	// a retry that names a different destination, or adds one, must not reuse the
 	// turn — it gets 409. omitempty keeps a turn with no delivery hashing exactly
@@ -1680,21 +1700,38 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 	if deliver != nil {
 		deliverTo = deliver.Session
 	}
-	// The request's hash over links l: hashLinks(links), and once more as
-	// 0.6.15 hashed them (below).
-	requestHash := func(l Links) string {
+	// The request's hash: spec as asked, with links l (hashLinks(links), or
+	// as 0.6.15 hashed them, below).
+	hashFor := func(spec Spec, l Links) (string, error) {
+		specBytes, err := spec.asked().hashBytes()
+		if err != nil {
+			return "", err
+		}
 		return hashOf(struct {
 			Kind     string          `json:"kind"`
 			Spec     json.RawMessage `json:"spec"`
 			Links    Links           `json:"links"`
 			Delivery string          `json:"delivery,omitempty"`
-		}{kind, specBytes, l, deliverTo})
+		}{kind, specBytes, l, deliverTo}), nil
 	}
-	hash := requestHash(hashLinks(links))
+	hash, err := hashFor(spec, hashLinks(links))
+	if err != nil {
+		return job, false, err
+	}
 	err = q.tx(func(tx *sql.Tx) error {
 		if key != "" {
-			var id, h, jobLinks string
-			err := tx.QueryRow(`SELECT id, request_hash, links FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id, &h, &jobLinks)
+			var id, h, awaited, jobLinks string
+			err := tx.QueryRow(`SELECT id, request_hash, COALESCE(json_extract(spec, '$.awaited'), ''), links FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id, &h, &awaited, &jobLinks)
+			if err == nil && h != hash && awaited != "" && spec.Awaits == "" {
+				// The key's turn waited for its workspace, so it was asked
+				// with no folders; this retry comes once the workspace is
+				// made, and names them (awaits.go).
+				was := spec
+				was.Awaits = awaited
+				if hash, err = hashFor(was, hashLinks(links)); err != nil {
+					return err
+				}
+			}
 			if err == nil {
 				if h != hash {
 					// compat 0.6.15: drop the keyed hash. 0.6.15 hashed the API
@@ -1708,7 +1745,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 					_ = json.Unmarshal([]byte(jobLinks), &first)
 					keyed := hashLinks(links)
 					keyed.KeyID, keyed.KeyName = first.KeyID, first.KeyName
-					if h != requestHash(keyed) {
+					was, err := hashFor(spec, keyed)
+					if err != nil {
+						return err
+					}
+					if h != was {
 						return ErrKeyConflict
 					}
 				}
@@ -1830,6 +1871,13 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
+		// A turn made after the check it waits for ended is settled now
+		// (awaits.go).
+		if spec.Awaits != "" {
+			if err := settleAwaitsTx(tx, team, spec.Awaits, now); err != nil {
+				return err
+			}
+		}
 		// Atomic delivery (his call (a), 2026-11-19): record the on in the SAME
 		// transaction as the turn, so start and deliver are one write under one
 		// authorization — no separate, later step that a stop or a lost token can
@@ -1939,6 +1987,19 @@ func scanAttempt(s scanner) (Attempt, error) {
 		a.Result = json.RawMessage(result.String)
 	}
 	return a, nil
+}
+
+// ByKey is the job team's key made, or ErrNotFound.
+func (q *Queue) ByKey(team, key string) (Job, error) {
+	var id string
+	err := q.db.QueryRow(`SELECT id FROM jobs WHERE team = ? AND idem_key = ?`, team, key).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, ErrNotFound
+	}
+	if err != nil {
+		return Job{}, fmt.Errorf("queue: read key: %w", err)
+	}
+	return q.Get(team, id)
 }
 
 // Get reads one job of team, with its attempts, oldest first.
@@ -2216,6 +2277,7 @@ func (q *Queue) Take(runnerID string, lease time.Duration, lane Lane) (job Job, 
 		for {
 			err = tx.QueryRow(`SELECT j.id FROM jobs j, runners r WHERE r.id = ? AND j.team = ? AND j.state = 'queued'
 				AND (j.not_before IS NULL OR j.not_before <= `+strconv.FormatInt(nanos(now), 10)+`)
+				AND json_extract(j.spec, '$.awaits') IS NULL
 				AND `+kinds+` AND COALESCE(json_extract(r.caps, '$.role'), '') = ''
 				AND (j.kind IN `+folderKinds+` OR `+jobCopyKey("j")+` IS NULL OR NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team)
 					OR EXISTS (SELECT 1 FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team AND s.runner = r.id AND s.closed IS NULL))
@@ -2431,6 +2493,11 @@ func sweepTx(tx *sql.Tx, now time.Time) (int, error) {
 	}
 	// A session whose runner was removed takes no more work (removed.go).
 	if err := endRemovedTx(tx, now); err != nil {
+		return 0, err
+	}
+	// A turn waiting for a folder check that ended without End (a stop, a
+	// lost runner, a wait that ran out) is settled (awaits.go).
+	if err := settleAllAwaitsTx(tx, nanos(now)); err != nil {
 		return 0, err
 	}
 	// Whatever ended a session's first turn, its queued turns end here,
@@ -3040,6 +3107,13 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 		if _, err := tx.Exec(`UPDATE jobs SET state = ?, reason = ?, result = ?, updated = ?, ended = ? WHERE id = ?`,
 			f.Status, reason, result, nanos(now), nanos(now), j.ID); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
+		}
+		// The turns waiting for the workspace this check made, in the
+		// same write that ends it (awaits.go).
+		if j.Kind == KindFolder && len(j.Spec.MakeWorkspace) > 0 {
+			if err := settleAwaitsTx(tx, j.Team, j.ID, nanos(now)); err != nil {
+				return err
+			}
 		}
 		// Held before the end commits, and for the first finish only
 		// (folder.go, keepShown).

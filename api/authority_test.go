@@ -409,6 +409,8 @@ var agentRefusals = map[string]string{
 	`API.registerFolder: agentPathRefused`:        limWhere,
 	`API.browse: agentPathRefused`:                limWhere, // a folder listed or made, as registerFolder
 	`API.createForkWorkspace: fromOutsideReach`:   limWhere,
+	`API.foldersOf: foldersOfOutside`:             limWhere, // start_agent: the folders of a workspace it may not read
+	`API.foldersOf: agentNoWorkspace`:             limWhere,
 	`API.workspaceAuthority: fromOutsideReach`:    limWhere,   // an asked workspace made from a copy it may not read
 	`API.sessionReviews: reviewsUnread`:           limWhere,   // a review grants nothing its asker does not hold
 	`API.createForkWorkspace: fromNowTurns`:       limNoAgent, // the main token has no turn whose copy to record

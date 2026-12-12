@@ -112,9 +112,21 @@ type WorkspaceRequest struct {
 	Folders []WorkspaceFolderRequest `json:"folders,omitempty" doc:"In place of folder and folder_ref: the folders of a workspace with several, 1 to 8, all on the machine named by machine. The workspace keeps each folder in order with a name: the last part of its path, in letters, digits, . _ and - (any other character becomes -), at most 64 bytes, and -2, -3 for a second of the same name. Its turns run at the top of one copy that holds each folder side by side under its name, and their changes name each file by its folder's name and its path inside the folder. Needs sandbox true."`
 	// From, in place of folder, folder_ref and folders: the workspace is made
 	// from another workspace's copy at one of its checkpoints.
-	From    *WorkspaceFromRequest `json:"from,omitempty" doc:"In place of folder, folder_ref and folders: make the workspace from another workspace's copy, as it was at one of its checkpoints. The new workspace has that workspace's folders, machine and sandbox mode (always true). Its first turn makes its copy on the runner that holds the other workspace's copy: the files the checkpoint recorded, and the ignored folders (node_modules, build caches) as the other copy holds them then. That turn ends failed when the other copy no longer holds the checkpoint, or is gone. Its turns' changes are recorded like any, but never applied or updated: apply and update refuse it. Once a turn of it ends, AgentBus puts its copy away, as [workspaces] put_away_after_minutes allows, without the quiet time."`
-	Sandbox *bool                 `json:"sandbox,omitempty" doc:"The switch from before mode, still read: true is mode copy, false is mode direct. Send mode instead. With mode, it must agree: false only with direct."`
-	Mode    string                `json:"mode,omitempty" doc:"The workspace's mode: direct, copy (the default) or sandbox. direct: turns run in the folder as it is, with no wall and no permission rules. copy: turns run in a copy of the folder behind the Copy wall, with no permission rules, and their changes are applied on request; it protects your code. sandbox: as copy, in the Sandbox wall, and every turn runs under the permission rules (allow, ask, forbid and the tool rules of the settings). The rules guard against mistakes; the wall and Apply are the boundary. A runner that cannot build the mode's wall refuses its turns, saying why. With from, leave it out or send the other workspace's mode."`
+	From *WorkspaceFromRequest `json:"from,omitempty" doc:"In place of folder, folder_ref and folders: make the workspace from another workspace's copy, as it was at one of its checkpoints. The new workspace has that workspace's folders, machine and sandbox mode (always true). Its first turn makes its copy on the runner that holds the other workspace's copy: the files the checkpoint recorded, and the ignored folders (node_modules, build caches) as the other copy holds them then. That turn ends failed when the other copy no longer holds the checkpoint, or is gone. Its turns' changes are recorded like any, but never applied or updated: apply and update refuse it. Once a turn of it ends, AgentBus puts its copy away, as [workspaces] put_away_after_minutes allows, without the quiet time."`
+	// FoldersOf, in place of folder, folder_ref, folders and from: a new
+	// workspace of another workspace's folders (start_agent's first step).
+	FoldersOf *WorkspaceFoldersOfRequest `json:"folders_of,omitempty" doc:"In place of folder, folder_ref, folders and from: make a new workspace of the same folders, on the same machine, as another workspace: the person's folders, never that workspace's copy, so the new copy starts from the folders as they are and holds none of that workspace's unapplied work. An empty object names your own turn's workspace; an API key must name one. A workspace you may not read is refused with 403."`
+	// Agent: the saved agent the workspace is for, whose mode is the
+	// default mode.
+	Agent   ids.AgentID `json:"agent,omitempty" doc:"Optional: the saved agent the workspace is made for (its id, from GET /api/v0/agents). With no mode and no sandbox, the workspace takes that agent's mode; for an agent's turn token, narrowed to its own when the agent's is wider (a Copy turn starting a Direct agent gets a copy). With mode, the mode must give the agent no more room than its own: 409 otherwise, and nothing is made. start_agent sends it."`
+	Sandbox *bool       `json:"sandbox,omitempty" doc:"The switch from before mode, still read: true is mode copy, false is mode direct. Send mode instead. With mode, it must agree: false only with direct."`
+	Mode    string      `json:"mode,omitempty" doc:"The workspace's mode: direct, copy (the default) or sandbox. direct: turns run in the folder as it is, with no wall and no permission rules. copy: turns run in a copy of the folder behind the Copy wall, with no permission rules, and their changes are applied on request; it protects your code. sandbox: as copy, in the Sandbox wall, and every turn runs under the permission rules (allow, ask, forbid and the tool rules of the settings). The rules guard against mistakes; the wall and Apply are the boundary. A runner that cannot build the mode's wall refuses its turns, saying why. With from, leave it out or send the other workspace's mode."`
+	// sentHash: the hash of a request that names an agent, over its fields
+	// as sent (agentKeyFirst). Its key is looked up before the agent's
+	// mode, which can change, fills a field in, and every path that makes
+	// its workspace records this hash, the folder check that makes one too.
+	// A request with no agent hashes its fields as resolved, as before.
+	sentHash string
 	// IdempotencyKey makes a retry safe: the same key returns the same workspace.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key returns the workspace the key first created and makes nothing new."`
 }
@@ -123,6 +135,11 @@ type WorkspaceRequest struct {
 type WorkspaceFolderRequest struct {
 	Folder    string `json:"folder,omitempty" doc:"An absolute path, or one starting with ~/, on the workspace's machine. One of folder or folder_ref is required."`
 	FolderRef string `json:"folder_ref,omitempty" doc:"A folder's reference (fld_ and 16 hex digits), from GET /api/v0/folders, in place of folder."`
+}
+
+// WorkspaceFoldersOfRequest is POST /api/v0/workspaces' folders_of.
+type WorkspaceFoldersOfRequest struct {
+	Workspace string `json:"workspace,omitempty" doc:"The workspace whose folders the new one has (ws_ and 16 hex digits). Absent, for an agent's turn token: your own turn's workspace."`
 }
 
 // MaxWorkspaceFolders bounds a workspace's folders.
@@ -172,6 +189,26 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
+	if body.Agent != "" && ((body.Sandbox != nil && body.Mode == "") || body.From != nil) {
+		// The agent's mode is the default and a mode sent may only narrow
+		// it, so the mode is named by mode alone; a fork keeps its source's
+		// mode, which is no agent's.
+		writeError(w, http.StatusBadRequest, agentWithSandboxOrFrom)
+		return
+	}
+	if body.Agent != "" {
+		// The key first: a retry gets what its key made, whatever the
+		// agent's mode is now (agentKeyFirst).
+		if a.agentKeyFirst(w, r, &body) {
+			return
+		}
+		if !a.agentMode(w, r, &body) {
+			return
+		}
+	}
+	if body.FoldersOf != nil && !a.foldersOf(w, r, &body) {
+		return
+	}
 	if body.From != nil {
 		a.createForkWorkspace(w, r, body)
 		return
@@ -213,7 +250,7 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sandbox := body.Sandbox == nil || *body.Sandbox
-	hash := requestHash(withMaker(withMode([]string{body.Folder, body.FolderRef, body.Machine, strconv.FormatBool(sandbox)}, body), maker)...)
+	hash := body.hashOr(requestHash(withMaker(withMode([]string{body.Folder, body.FolderRef, body.Machine, strconv.FormatBool(sandbox)}, body), maker)...))
 	if body.Folder != "" {
 		// A typed folder is checked on its machine first, as a job; the
 		// workspace is made once it is registered (typedfolder.go).
@@ -226,7 +263,7 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sb := sandbox
-		a.typedWorkspace(w, body.Machine, []string{body.Folder}, body.IdempotencyKey, hash,
+		a.typedWorkspace(w, body.Machine, []string{body.Folder}, body.IdempotencyKey, hash, body.sentHash,
 			event.Event{Sandbox: &sb, Mode: body.eventMode(), Origin: maker})
 		return
 	}
@@ -1016,13 +1053,20 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				}
 				wsID = ids.WorkspaceID(made)
 			}
-			ws, ok, err := a.cfg.Store.Workspace(wsID)
+			// A workspace still being made (its folder is being checked)
+			// takes the session: its turns wait for the workspace
+			// (pendingWorkspace). One whose check was refused does not.
+			ws, _, refused, ok, err := a.workspaceOrPending(wsID)
 			if err != nil {
 				a.internal(w)
 				return event.Event{}, false
 			}
 			if !ok {
 				writeError(w, http.StatusNotFound, "no such workspace")
+				return event.Event{}, false
+			}
+			if refused != "" {
+				writeError(w, http.StatusBadRequest, refused)
 				return event.Event{}, false
 			}
 			switch {

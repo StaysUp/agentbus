@@ -239,7 +239,11 @@ func (a *API) folderCheck(w http.ResponseWriter, r *http.Request, id string) {
 // in the order of paths), and the request answers 202 with the check. A
 // retry with the same key gets the workspace once it is made, or the
 // check's refusal.
-func (a *API) typedWorkspace(w http.ResponseWriter, machine string, paths []string, key, hash string, made event.Event) {
+//
+// sentHash, set for a request that names an agent (agentKeyFirst), is what
+// the check's key is matched by in place of the workspace it makes; a
+// request with no agent is matched by that workspace, as before.
+func (a *API) typedWorkspace(w http.ResponseWriter, machine string, paths []string, key, hash, sentHash string, made event.Event) {
 	if done := a.workspaceByKey(w, key, hash); done {
 		return
 	}
@@ -254,10 +258,17 @@ func (a *API) typedWorkspace(w http.ResponseWriter, machine string, paths []stri
 		a.internal(w)
 		return
 	}
-	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: paths, Key: key, Make: mb})
+	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: paths, Key: key, Make: mb, Hash: sentHash})
 	if !ok {
 		return
 	}
+	a.answerCheck(w, job, key)
+}
+
+// answerCheck answers POST /api/v0/workspaces with the folder check job
+// that makes its workspace: the workspace once made, the check's refusal,
+// or the check while it runs.
+func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
 	c := checkOf(job)
 	switch {
 	case c.State == CheckRefused && key != "":

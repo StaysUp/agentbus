@@ -59,6 +59,11 @@ type FolderRequest struct {
 	// Paths; control fills them in and names the workspace by the job
 	// (WorkspaceOfJob).
 	Make json.RawMessage
+	// Hash is the hash of the request that asked for Make (api's
+	// sentHash). The key's request is matched by it in place of Make,
+	// which holds what the request resolved to and can differ between a
+	// request and its retry (an agent's mode changed in between).
+	Hash string
 	// Op is FolderList or FolderMake for a job that browses the machine's
 	// folders (Spec.FolderOp); empty to check and register Paths. A list's
 	// Paths is the folder to list ("~" for the home); a make's, the folder
@@ -181,7 +186,7 @@ func (q *Queue) RegisterFolder(team string, r FolderRequest) (Job, bool, error) 
 	}
 	// The paths are in the request's hash (Typed is never stored), so a retry
 	// that types other folders under the same key is a conflict.
-	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine, FolderOp: r.Op}
+	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, MakeHash: r.Hash, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine, FolderOp: r.Op}
 	job, created, err := q.create(team, KindFolder, key, spec, Links{}, nil, "", nil)
 	if err != nil || !created {
 		return job, created, err
