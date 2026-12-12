@@ -171,7 +171,7 @@ wait_turn() {
   while [ "$n" -lt "$2" ]; do
     api GET "/api/v0/turns/$1"
     state=$(field state)
-    case "$state" in finished | failed | stopped) return 0 ;; esac
+    case "$state" in completed | failed | canceled) return 0 ;; esac
     sleep 1
     n=$((n + 1))
   done
@@ -196,7 +196,7 @@ run_turn() {
   inflight=$turn
   wait_turn "$turn" "$turn_wait" || { why="turn $turn did not end in ${turn_wait}s (state $state)"; return 1; }
   inflight=
-  [ "$state" = finished ] || { why="turn $turn ended $state: $(field error)"; return 1; }
+  [ "$state" = completed ] || { why="turn $turn ended $state: $(field error)"; return 1; }
 }
 
 # The fake claude. It runs no model: it does what the prompt's first words
