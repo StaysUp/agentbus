@@ -52,22 +52,24 @@ func TestIdempotencyHashStableAcrossMachineKey(t *testing.T) {
 // the retry.
 func TestIdempotencyHashLeavesOutTheAPIKey(t *testing.T) {
 	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
-	laptop := Links{KeyID: "key_0123456789abcdef", KeyName: "laptop"}
-	script := Links{KeyID: "key_fedcba9876543210", KeyName: "deploy script"}
 	for _, c := range []struct {
-		name         string
-		first, retry Links
+		name     string
+		firstKey string // "" for a turn made before 0.6.15, with no key
 	}{
-		{"a turn made before 0.6.15, retried after the upgrade", Links{}, laptop},
-		{"a retry sent with another of the person's keys", laptop, script},
+		{"a turn made before 0.6.15, retried after the upgrade", ""},
+		{"a retry sent with another of the person's keys", "laptop"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			q, _ := open(t)
-			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, c.first, testLimits, nil)
+			var firstLinks Links
+			if c.firstKey != "" {
+				firstLinks = keyLinks(t, q, c.firstKey)
+			}
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, firstLinks, testLimits, nil)
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
-			retried(t, q, first, spec, c.retry)
+			retried(t, q, first, spec, keyLinks(t, q, "deploy script"))
 		})
 	}
 }
@@ -78,29 +80,41 @@ func TestIdempotencyHashLeavesOutTheAPIKey(t *testing.T) {
 // leaving the key out would otherwise refuse, and sent with another.
 func TestIdempotencyKeyFindsATurn0615Made(t *testing.T) {
 	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
-	laptop := Links{KeyID: "key_0123456789abcdef", KeyName: "laptop"}
-	// What 0.6.15 hashed for this request, read off that release.
-	sum := sha256.Sum256([]byte(`{"kind":"turn","spec":{"agent":"claude","folder":"/x","prompt":"hi"},` +
-		`"links":{"key_id":"key_0123456789abcdef","key_name":"laptop"}}`))
-	for _, c := range []struct {
-		name  string
-		retry Links
-	}{
-		{"retried with the same key", laptop},
-		{"retried with another of the person's keys", Links{KeyID: "key_fedcba9876543210", KeyName: "deploy script"}},
-	} {
-		t.Run(c.name, func(t *testing.T) {
+	for _, sameKey := range []bool{true, false} {
+		name := map[bool]string{true: "retried with the same key", false: "retried with another of the person's keys"}[sameKey]
+		t.Run(name, func(t *testing.T) {
 			q, _ := open(t)
+			laptop := keyLinks(t, q, "laptop")
 			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, testLimits, nil)
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
+			// What 0.6.15 hashed for this request, in the layout read off
+			// that release, with the key's id and name.
+			sum := sha256.Sum256([]byte(`{"kind":"turn","spec":{"agent":"claude","folder":"/x","prompt":"hi"},` +
+				`"links":{"key_id":"` + laptop.KeyID + `","key_name":"laptop"}}`))
 			if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ? WHERE id = ?`, hex.EncodeToString(sum[:]), first.ID); err != nil {
 				t.Fatal(err)
 			}
-			retried(t, q, first, spec, c.retry)
+			retry := laptop
+			if !sameKey {
+				retry = keyLinks(t, q, "deploy script")
+			}
+			retried(t, q, first, spec, retry)
 		})
 	}
+}
+
+// keyLinks saves an API key named name in q and answers links that name it,
+// as a turn the person asked for with that key carries them. A key the queue
+// does not hold is no live key (live.go), so the tests use saved ones.
+func keyLinks(t *testing.T, q *Queue, name string) Links {
+	t.Helper()
+	k, _, err := q.CreateKey(DefaultTeam, name, false, "direct", "", "hash-"+name, q.now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Links{KeyID: k.ID, KeyName: k.Name}
 }
 
 // retried sends first's request again under its idempotency key, with links
