@@ -359,13 +359,13 @@ func TestProtocol13RunnerRefused(t *testing.T) {
 	t.Cleanup(func() { srv.Close(); q.Close() })
 
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register",
-		EnrollRequest{Name: "old", Capacity: 1, Protocol: 13}, nil); code != 400 {
-		t.Fatalf("register protocol 13 = %d, want 400", code)
+		EnrollRequest{Name: "old", Capacity: 1, Protocol: MinProtocol - 1}, nil); code != 400 {
+		t.Fatalf("register protocol %d = %d, want 400", MinProtocol-1, code)
 	}
 	a := enroll(t, srv, 1)
 	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take",
-		TakeRequest{Protocol: 13, Lane: queue.LaneInteractive}, nil); code != 400 {
-		t.Fatalf("take protocol 13 = %d, want 400", code)
+		TakeRequest{Protocol: MinProtocol - 1, Lane: queue.LaneInteractive}, nil); code != 400 {
+		t.Fatalf("take protocol %d = %d, want 400", MinProtocol-1, code)
 	}
 }
 
