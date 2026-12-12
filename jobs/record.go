@@ -87,12 +87,33 @@ type RecordBody struct {
 // CallManifest is a model call's kept request (store.CallContext), as the
 // runner's store holds it, every credential the runner handled hidden: its
 // top-level fields and its pieces, each a piece named by hash.
+//
+// A runner of protocol 13 names the whole top as one piece (Top). One of 14
+// sends it split (body.SplitTop) as TopParts: the skeleton's text between
+// placeholders, and the top's large values as pieces named by hash between
+// them. Control joins them, so it holds no piece of the whole top as well as
+// the call's row, and a large value it already holds is not sent again. The
+// manifest piece, one per call, still holds the skeleton's text and a hash
+// per large value.
 type CallManifest struct {
-	Vendor string        `json:"vendor"`
-	Time   time.Time     `json:"time"`
-	Size   int           `json:"size"`
-	Top    string        `json:"top"`
-	Pieces []RecordPiece `json:"pieces"`
+	Vendor   string        `json:"vendor"`
+	Time     time.Time     `json:"time"`
+	Size     int           `json:"size"`
+	Top      string        `json:"top,omitempty"`
+	TopParts []TopPart     `json:"top_parts,omitempty"`
+	Pieces   []RecordPiece `json:"pieces"`
+}
+
+// TopPart is one part of a CallManifest's top: text of its skeleton, or a
+// piece named by hash. Exactly one is set. Text is a JSON string, so control
+// hides its own credentials in it when it keeps the manifest
+// (store.KeepPiece), as it does in every other piece; base64 would hide
+// them from that (Fable t_22f2d2290ae8dee0 P2). A string carries only valid
+// UTF-8 byte for byte, so a runner sends a top whose text is not valid UTF-8
+// whole, in Top.
+type TopPart struct {
+	Text string `json:"text,omitempty"`
+	Hash string `json:"hash,omitempty"`
 }
 
 // RecordPiece is one piece of a CallManifest, by its hash.
@@ -500,11 +521,16 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 		switch bd.Kind {
 		case BodyCall:
 			var cm CallManifest
-			if json.Unmarshal(m[0], &cm) != nil || !validHash(cm.Top) {
+			if json.Unmarshal(m[0], &cm) != nil {
 				bad()
 				continue
 			}
-			hs := []string{cm.Top}
+			tops, ok := topHashes(cm)
+			if !ok {
+				bad()
+				continue
+			}
+			hs := slices.Clone(tops)
 			for _, p := range cm.Pieces {
 				hs = append(hs, p.Hash)
 			}
@@ -519,12 +545,23 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 			if !all {
 				continue
 			}
+			var top []byte
+			if cm.Top != "" {
+				top = got[0]
+			} else {
+				top = joinTopParts(cm.TopParts, got[:len(tops)])
+				if !json.Valid(top) {
+					bad()
+					continue
+				}
+			}
+			n := len(tops)
 			pieces := make([]body.Piece, len(cm.Pieces))
 			for i, p := range cm.Pieces {
-				pieces[i] = body.Piece{Kind: p.Kind, Label: p.Label, JSON: got[i+1]}
+				pieces[i] = body.Piece{Kind: p.Kind, Label: p.Label, JSON: got[n+i]}
 			}
 			if err := s.cfg.Record.KeepCall(body.Call{Exchange: bd.Exchange, Session: session, Vendor: cm.Vendor, Time: cm.Time, Size: cm.Size,
-				Request: body.Request{Top: got[0], Pieces: pieces}}); err != nil {
+				Request: body.Request{Top: top, Pieces: pieces}}); err != nil {
 				return ack, err
 			}
 		case BodyReply:
@@ -546,6 +583,45 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 		}
 	}
 	return ack, nil
+}
+
+// topHashes is the pieces a call manifest's top names, in order: the whole
+// top (protocol 13), or the pieces among its parts (14). ok is false for a
+// manifest that names neither or both, or a part that is both text and a
+// piece.
+func topHashes(cm CallManifest) (hs []string, ok bool) {
+	switch {
+	case cm.Top != "" && len(cm.TopParts) == 0:
+		return []string{cm.Top}, true
+	case cm.Top == "" && len(cm.TopParts) > 0:
+		for _, p := range cm.TopParts {
+			if p.Hash == "" {
+				continue
+			}
+			if p.Text != "" {
+				return nil, false
+			}
+			hs = append(hs, p.Hash)
+		}
+		return hs, true
+	}
+	return nil, false
+}
+
+// joinTopParts is the top a manifest's parts make: each part's text, or the
+// bytes of the piece it names, got in the order topHashes named them.
+func joinTopParts(parts []TopPart, got [][]byte) []byte {
+	var out []byte
+	k := 0
+	for _, p := range parts {
+		if p.Hash == "" {
+			out = append(out, p.Text...)
+			continue
+		}
+		out = append(out, got[k]...)
+		k++
+	}
+	return out
 }
 
 // RunnerLostText is what the person reads when a turn's runner stopped

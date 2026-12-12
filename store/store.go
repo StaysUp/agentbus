@@ -239,6 +239,9 @@ func (s *Store) init() error {
 	if _, err := tx.Exec(callsSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
+	if err := addTopPiecesColumn(tx); err != nil {
+		return fmt.Errorf("store: add calls.top_pieces: %w", err)
+	}
 	if _, err := tx.Exec(consumerSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}

@@ -201,8 +201,21 @@ const (
 // it (from, message), which the runner names in the text the agent gets. A
 // runner of 12 names none, so a message given as a note could also run, and
 // one of 13 under a control of 12 would have its finish refused for a key
-// that control does not know; each is refused.
-const ProtocolVersion = 13
+// that control does not know; each is refused. 14: a call manifest sends its
+// top split (CallManifest.TopParts), so control keeps the top once and a
+// large value it holds is not sent again. Control still takes a runner of
+// 13 (MinProtocol): its manifest names the whole top, which control reads
+// as before, and nothing else differs. A runner of 14 under a control of 13
+// is refused, as that control would refuse each of its call bodies.
+const ProtocolVersion = 14
+
+// MinProtocol is the oldest runner protocol control takes. A runner of
+// MinProtocol to ProtocolVersion speaks the same routes and fields; only
+// what a body piece holds differs, and control reads both.
+const MinProtocol = 13
+
+// speaks says control takes a runner of protocol p.
+func speaks(p int) bool { return p >= MinProtocol && p <= ProtocolVersion }
 
 // Config is what the server needs.
 type Config struct {
@@ -499,7 +512,7 @@ func decodeFrom(rd io.Reader, v any) bool {
 }
 
 // decodeRunner reads a runner's body, which names the runner protocol it
-// speaks, and decodes it strictly only when that is ProtocolVersion: the
+// speaks, and decodes it strictly only when control takes it (speaks): the
 // body of another protocol has that protocol's fields, and its refusal must
 // say the protocol, not the shape. ok is false for a body that is not one
 // JSON object of this protocol's fields.
@@ -516,7 +529,7 @@ func decodeRunner(r *http.Request, v any) (protocol int, ok bool) {
 	if json.Unmarshal(b, &p) != nil || p == nil {
 		return 0, false
 	}
-	if p.Protocol != ProtocolVersion {
+	if !speaks(p.Protocol) {
 		return p.Protocol, true
 	}
 	return p.Protocol, decodeFrom(bytes.NewReader(b), v)
@@ -527,7 +540,7 @@ func decodeRunner(r *http.Request, v any) (protocol int, ok bool) {
 // (queue.RunnerRefused). A newer one is refused only: the runner of a
 // release already refuses a control older than itself.
 func (s *Server) refuseProtocol(w http.ResponseWriter, rn queue.Runner, protocol int) {
-	if protocol < ProtocolVersion {
+	if protocol < MinProtocol {
 		if err := s.cfg.Queue.RunnerRefused(rn.ID, protocol); err != nil {
 			s.internal(w)
 			return
@@ -651,7 +664,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	case !ok:
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with protocol, generation and optionally labels and capabilities")
 		return
-	case protocol < ProtocolVersion:
+	case protocol < MinProtocol:
 		// A runner of an older build: its heartbeat still says the machine
 		// is there. Before 9 a heartbeat named no protocol, so this one says
 		// only that: its take, which names it, keeps the refusal on its row
@@ -663,7 +676,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 		}
 		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 		return
-	case protocol != ProtocolVersion:
+	case !speaks(protocol):
 		fail(w, http.StatusBadRequest, protocolWhy)
 		return
 	case b.Capacity < 0 || b.Capacity > MaxCapacity:
@@ -863,7 +876,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 
 // checkEnroll says what is wrong with an enroll or a sign-in's body, or "".
 func (s *Server) checkEnroll(b EnrollRequest) string {
-	if b.Protocol != ProtocolVersion {
+	if !speaks(b.Protocol) {
 		return protocolWhy
 	}
 	if b.Name == "" || len(b.Name) > 128 || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
@@ -941,7 +954,7 @@ type TakenWork struct {
 func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	var b TakeRequest
 	protocol, ok := decodeRunner(r, &b)
-	if ok && protocol != ProtocolVersion {
+	if ok && !speaks(protocol) {
 		s.refuseProtocol(w, rn, protocol)
 		return
 	}
