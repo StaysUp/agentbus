@@ -26,6 +26,7 @@ package redact
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -122,6 +123,31 @@ var (
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
 )
 
+// lineEscape is an escape that may write a space, a tab or a line break:
+// \n, \r, \t, \f and \v in JSON and in Go's %q, \uXXXX in JSON, and %XX
+// in a URL. spaceEscape says which of them really write one.
+var lineEscape = regexp.MustCompile(`\\[nrtfv]|\\u[0-9a-fA-F]{4}|%[0-9a-fA-F]{2}`)
+
+// spaceEscape is spaces as long as e when the escape e writes a space, and
+// "" when it does not. \n, \r, \t, \f and \v always do; for \uXXXX and %XX
+// unicode.IsSpace decides, so \u000a, \u00a0 and %0A count and \u201c and
+// %2F do not.
+func spaceEscape(e string) string {
+	blank := strings.Repeat(" ", len(e))
+	if len(e) == 2 {
+		return blank
+	}
+	hex := e[1:]
+	if e[0] == '\\' {
+		hex = e[2:]
+	}
+	n, err := strconv.ParseUint(hex, 16, 32)
+	if err != nil || !unicode.IsSpace(rune(n)) {
+		return ""
+	}
+	return blank
+}
+
 // String is s with every credential this process handled (Known), each of
 // known, and anything that looks like a secret replaced by Marker. Every rule
 // is matched on s as it is and the parts are replaced in one pass, so no rule
@@ -156,9 +182,27 @@ func String(s string, known ...string) string {
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
 	}
-	for _, sh := range Shapes {
-		for _, m := range sh.re.FindAllStringIndex(s, -1) {
-			sp.add(m[0], m[1])
+	// A key that began a line follows a letter or a digit where the line
+	// break is written as an escape (lineEscape), so a shape's \b does not
+	// match there. The shapes read s two ways: as it is, and with every
+	// escape that writes a space as spaces of the same length, so a part
+	// found there is the same part of s. As it is alone finds a key the
+	// escape's letter starts: a backslash, then npm_ or rk_live_.
+	texts := []string{s}
+	spaced := lineEscape.ReplaceAllStringFunc(s, func(e string) string {
+		if blank := spaceEscape(e); blank != "" {
+			return blank
+		}
+		return e
+	})
+	if spaced != s {
+		texts = append(texts, spaced)
+	}
+	for _, text := range texts {
+		for _, sh := range Shapes {
+			for _, m := range sh.re.FindAllStringIndex(text, -1) {
+				sp.add(m[0], m[1])
+			}
 		}
 	}
 	pemEnds(s, sp.add)

@@ -333,3 +333,91 @@ func TestLabelledValueLikeTheMarker(t *testing.T) {
 		t.Fatalf("String changed hidden values: %q", got)
 	}
 }
+
+// JSON and Go's %q write a line break as \n, and a URL as %0A: a key that
+// began a line follows a letter or a digit there. It is hidden as it is in
+// the same text unquoted. Ordinary escaped text is left as it is. Made up.
+func TestHidesAKeyAfterAnEscapedLineBreak(t *testing.T) {
+	for _, key := range []string{
+		"ghp_FAKEfake0123456789FAKEfake0123",
+		"sk-ant-api03-FAKEfake0123456789FAKEfake",
+		"sk-proj-FAKEfake0123456789FAKEfake",
+		"AKIAFAKEFAKEFAKE1234",
+		"AIzaFAKEfake0123456789FAKEfake01",
+		"xoxb-FAKE-fake0123456789",
+	} {
+		for _, in := range []string{
+			`{"detail":"Bad credentials\n` + key + `"}`,
+			`unexpected reply "Bad credentials\r\n` + key + `"`,
+			`"refused:\t` + key + `"`,
+			"GET https://example.com/?q=Bad%20credentials%0A" + key + " failed",
+			"GET https://example.com/?q=refused%20" + key + " failed",
+		} {
+			if got := String(in); strings.Contains(got, key) || !strings.Contains(got, Marker) {
+				t.Errorf("String(%q) = %q, want the key hidden", in, got)
+			}
+		}
+	}
+	for _, s := range []string{
+		`{"detail":"the token expired\nTry again"}`,
+		`unexpected reply "line one\r\nline two\tend"`,
+		"GET https://example.com/?q=a%20b%0Ac failed",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
+// JSON writes the same line break as \u000a, and a space as \u0020 or a
+// non-breaking \u00a0; Go's %q writes a form feed as \f. Every escape that
+// writes a space is read, and one that does not (\u201c, %2F, %3D) is not, so
+// ordinary text keeps its shape. Made up.
+func TestHidesAKeyAfterAnyEscapedSpace(t *testing.T) {
+	for _, key := range []string{
+		"ghp_FAKEfake0123456789FAKEfake0123",
+		"AKIAFAKEFAKEFAKE1234",
+	} {
+		for _, in := range []string{
+			`{"detail":"Bad credentials\u000a` + key + `"}`,
+			`{"detail":"Bad credentials\u000D` + key + `"}`,
+			`{"detail":"refused\u0009` + key + `"}`,
+			`{"detail":"refused\u0020` + key + `"}`,
+			`{"detail":"Bad credentials\u00a0` + key + `"}`,
+			`"refused:\f` + key + `"`,
+			`"refused:\v` + key + `"`,
+		} {
+			if got := String(in); strings.Contains(got, key) || !strings.Contains(got, Marker) {
+				t.Errorf("String(%q) = %q, want the key hidden", in, got)
+			}
+		}
+	}
+	for _, s := range []string{
+		`{"detail":"key \u201cexpired\u201d, try again"}`,
+		"GET https://example.com/a%2Fb?t=1%3D2 failed",
+		`{"detail":"read \u000a3 lines"}`,
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
+// A key the escape's own letter starts was hidden before the shapes read the
+// text a second way, and still is: a backslash, then an npm token or a
+// Stripe restricted key, as in a path. Made up.
+func TestStillHidesAKeyAfterABackslash(t *testing.T) {
+	for _, key := range []string{
+		"npm_FAKEfake0123456789FAKEfake0123456789",
+		"rk_live_FAKEfake0123456789FAKE",
+	} {
+		for _, in := range []string{
+			`open C:\cache\` + key + `: not found`,
+			`{"path":"C:\\cache\\` + key + `"}`,
+		} {
+			if got := String(in); strings.Contains(got, key) || !strings.Contains(got, Marker) {
+				t.Errorf("String(%q) = %q, want the key hidden", in, got)
+			}
+		}
+	}
+}
