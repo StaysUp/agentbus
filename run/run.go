@@ -217,9 +217,9 @@ type Config struct {
 	// read: they are refused because they are on no list, wherever they are.
 	WallFolders func() (own []string, data string)
 	// WallRefused reads the writes the wall in dir (Wall.Dir) refused, once
-	// the turn's command has ended: at most a few, each once, and how many
-	// more there were (wall.Refusals). Nil reads none.
-	WallRefused func(dir string) (list []WallRefusal, more int)
+	// the turn's command has ended: each once, a name with a random part
+	// counted once (wall.Refusals). Nil reads none.
+	WallRefused func(dir string) []WallRefusal
 	// WallFiles is the folder each Copy turn's wall files (the launcher and
 	// its settings) are made in: in the data folder, which WallFolders names, so
 	// no turn's processes write another turn's wall before it starts (found
@@ -229,6 +229,11 @@ type Config struct {
 	// WallEnv is the environment a walled turn's command line starts with,
 	// made from the turn's own (wall.Environ). Nil leaves it as it is.
 	WallEnv func([]string) []string
+	// WallPath are the machine's folders a walled turn's PATH holds just
+	// ahead of /usr/bin (wall.MachinePath, wallPath): on macOS the developer
+	// tools' programs, so no xcrun shim runs in the wall. Nil leaves PATH as
+	// it is.
+	WallPath []string
 	// Logf writes one line to the service log: a child starting and exiting.
 	// It is never given a token, a prompt or the child's output.
 	Logf func(format string, args ...any)
@@ -1173,6 +1178,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// Seatbelt profile cannot hold a second (macOS), and a nested bwrap
 	// weakens the outer one (Linux).
 	var walled *Wall
+	var expected []harness.ExpectedPath
 	if t.copy {
 		if e.cfg.Wall == nil {
 			e.cfg.Logf("run.refused agent=%s reason=no_wall", t.harness)
@@ -1204,6 +1210,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusInternalServerError, noTemp)
 		}
 		cmd.Env = setEnv(cmd.Env, tempVars(tmp))
+		if len(e.cfg.WallPath) > 0 {
+			cmd.Env = setEnv(cmd.Env, []string{"PATH=" + wallPath(e.cfg.WallPath, envValue(cmd.Env, "PATH"))})
+		}
 		// A harness whose state folders hold no login or config keeps them
 		// in a folder of the session's own, beside its temp folder, which
 		// Close removes with it (harness.StateDir.Session). The runner makes
@@ -1245,6 +1254,10 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		if t.sandbox {
 			level = WallSandbox
 		}
+		// The writes a wall refuses every harness on purpose, as this turn's
+		// home and the runner's name their folders: the record labels them
+		// (recordRefused). The wall reads none of it.
+		expected = harness.Expected(cmd.Env, hostEnv)
 		walled = &Wall{Level: level, Folder: t.folder, Keep: keep, Own: own, Data: data, Hide: hide, NoSockets: t.wallNoSockets,
 			State: harness.State(hostEnv), Home: envValue(cmd.Env, "HOME")}
 		// Two facts: the harness's own sandbox is off in any wall; its own
@@ -1553,7 +1566,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		// The writes its wall refused, before its end, so the record has
 		// them with the turn.
 		if walled != nil {
-			e.recordRefused(t, walled.Dir, ended)
+			e.recordRefused(t, walled.Dir, ended, expected)
 		}
 		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.RunEnded,
 			Time: ended.UTC(), Session: t.session, Turn: t.id, Hold: holdID, ExitCode: &code, ResumeID: ids.ID(),
@@ -1752,6 +1765,29 @@ type Wall struct {
 	NoSockets                      bool
 }
 
+// wallPath is path with the machine's folders (Config.WallPath) just ahead
+// of /usr/bin, where the xcrun shims are: what comes before it (Homebrew's
+// git or python3) still wins, and only a shim is replaced. A folder of them
+// already in path moves there. A path with no /usr/bin runs no shim, and is
+// left as it is.
+func wallPath(machine []string, path string) string {
+	list := filepath.SplitList(path)
+	at := slices.Index(list, "/usr/bin")
+	if at < 0 {
+		return path
+	}
+	out := make([]string, 0, len(list)+len(machine))
+	for i, d := range list {
+		if i == at {
+			out = append(out, machine...)
+		}
+		if !slices.Contains(machine, d) {
+			out = append(out, d)
+		}
+	}
+	return strings.Join(out, string(filepath.ListSeparator))
+}
+
 // sessionStateSuffix names a session's own state folder beside its temp
 // folder: the session's id and this, which no session id holds.
 const sessionStateSuffix = ".state"
@@ -1761,10 +1797,17 @@ const sessionStateSuffix = ".state"
 const noStateFolder = "the session's own state folder could not be made, so the turn did not start"
 
 // WallRefusal is one write a turn's wall refused (wall.Refusal): recorded as
-// wall.refused.
+// wall.refused. Count is how many refused writes it stands for (paths that
+// differ only in a random part of a name); 0 is one.
 type WallRefusal struct {
 	Path, Operation, Process string
+	Count                    int
 }
+
+// RefusalsKept is the most wall.refused a turn records that are not
+// expected (harness.Info.Expected); the last one's more says how many
+// refused writes were past them.
+const RefusalsKept = 20
 
 // WallCopy is the level of every Copy turn's wall, WallSandbox of every
 // Sandbox turn's. WallDirect is the level a turn with no wall records: one
@@ -1779,7 +1822,11 @@ const (
 const WallEngine = "srt"
 
 // WallScratchLine is the fixed line of every walled turn's instructions.
-const WallScratchLine = "Scratch files go in $TMPDIR, which is yours; /tmp is not writable."
+// macOS mktemp with no template, or with -t, writes the system's own temp
+// folder (/var/folders/.../T) whatever TMPDIR says (measured 2026-12-11,
+// macOS 13, in the wall and out), so the line says to give it one.
+const WallScratchLine = "Scratch files go in $TMPDIR, which is yours; /tmp and the system's temp folder are not writable. " +
+	"Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
 
 // wallHome says the harness named runs with HOME at the session's own home
 // in a wall (harness.Info.WallHome).
@@ -2216,34 +2263,95 @@ func writeToolsFiles(h harness.ToolsFiler, t harness.Turn, key, cache string) (t
 	return f, nil
 }
 
-// recordRefused records each write the wall in dir refused (Config.
-// WallRefused) as one wall.refused of turn t, the last carrying how many more
-// there were. A write under the shared /tmp is told where its turn's scratch
-// files go instead.
-func (e *Engine) recordRefused(t turn, dir string, at time.Time) {
+// recordRefused records the writes the wall in dir refused (Config.
+// WallRefused) as wall.refused of turn t. One that a harness lists as
+// refused on purpose (expected) is marked, says why, and is one event for
+// its listed path however many writes it stands for (count); those are not
+// counted toward RefusalsKept, so a Claude turn's dozen on start leave room
+// for what else it hit. Of the rest the first RefusalsKept are recorded,
+// and the last event says how many refused writes were past them (more). A
+// write under the shared /tmp or the system's temp folder is told where its
+// turn's scratch files go instead.
+func (e *Engine) recordRefused(t turn, dir string, at time.Time, expected []harness.ExpectedPath) {
 	if e.cfg.WallRefused == nil {
 		return
 	}
-	list, more := e.cfg.WallRefused(dir)
-	for i, r := range list {
-		ref := &event.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process}
-		if i == len(list)-1 {
-			ref.More = more
+	// The kernel names a real path (/private/tmp for /tmp), so each root is
+	// matched as given and as its real path.
+	roots := make([][]string, len(expected))
+	for i, x := range expected {
+		roots[i] = []string{x.Root}
+		if real, err := filepath.EvalSymlinks(x.Root); err == nil && real != x.Root {
+			roots[i] = append(roots[i], real)
 		}
-		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.WallRefused,
-			Time: at.UTC(), Session: t.session, Turn: t.id, Refused: ref, Text: refusedText(r.Path)}); err != nil {
+	}
+	match := func(p string) int {
+		for i, x := range expected {
+			for _, root := range roots[i] {
+				if x.Match(root, p) {
+					return i
+				}
+			}
+		}
+		return -1
+	}
+	var out []event.Event
+	byExpected := map[int]int{}
+	kept, more := 0, 0
+	for _, r := range e.cfg.WallRefused(dir) {
+		n := max(r.Count, 1)
+		ref := &event.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process, Count: n}
+		if i := match(r.Path); i >= 0 {
+			if j, ok := byExpected[i]; ok {
+				out[j].Refused.Count += n
+				continue
+			}
+			byExpected[i] = len(out)
+			ref.Expected = true
+			out = append(out, event.Event{Refused: ref, Text: expected[i].Why})
+			continue
+		}
+		if kept == RefusalsKept {
+			more += n
+			continue
+		}
+		kept++
+		out = append(out, event.Event{Refused: ref, Text: refusedText(r.Path)})
+	}
+	for i, ev := range out {
+		if ev.Refused.Count == 1 {
+			ev.Refused.Count = 0
+		}
+		if i == len(out)-1 {
+			ev.Refused.More = more
+		}
+		ev.ID, ev.Kind, ev.Time, ev.Session, ev.Turn = newEventID(), event.WallRefused, at.UTC(), t.session, t.id
+		if _, _, err := e.cfg.Store.Append(ev); err != nil {
 			e.cfg.Logf("run.refused_unrecorded session=%s turn=%s reason=store", t.session, t.id)
 			return
 		}
 	}
 }
 
-// refusedText says why the wall refused a write to p, in fixed words.
+// refusedText says why the wall refused a write to p, in fixed words. A
+// write under the shared /tmp, or under macOS's own per-user temp folder
+// (confstr's DARWIN_USER_TEMP_DIR, /private/var/folders/<x>/<id>/T, which
+// macOS mktemp and xcrun use whatever TMPDIR says), is told where its
+// turn's scratch files go instead.
 func refusedText(p string) string {
 	for _, tmp := range []string{"/tmp", "/private/tmp"} {
 		if p == tmp || strings.HasPrefix(p, tmp+"/") {
 			return "The wall refused a write to the shared /tmp, which is not writable: scratch files go in $TMPDIR, which is the turn's own."
 		}
 	}
+	if darwinUserTemp.MatchString(p) {
+		return "The wall refused a write to the system's temp folder, which is not writable: scratch files go in $TMPDIR, which is the turn's own. " +
+			"Give mktemp a template there: mktemp \"$TMPDIR/x.XXXXXX\"."
+	}
 	return "The wall refused a write outside the turn's own folders: it writes its copy, $TMPDIR, the session's cache and each agent's own state, nothing else."
 }
+
+// darwinUserTemp matches a path in macOS's per-user temp folder, as the
+// kernel names it: /private/var/folders/<x>/<id>/T or below. /var is a link
+// to /private/var, so /var/folders is matched too.
+var darwinUserTemp = regexp.MustCompile(`^(/private)?/var/folders/[^/]+/[^/]+/T(/|$)`)

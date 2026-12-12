@@ -620,7 +620,7 @@ func TestLauncherKeepsTheRefusedWrites(t *testing.T) {
 		t.Fatalf("the launcher: %v %s", err, out)
 	}
 	monitor, _ := os.ReadFile(seen)
-	list, more := Refusals(wallDir)
+	list := Refusals(wallDir)
 	if runtime.GOOS != "darwin" {
 		if string(monitor) != "false" || len(list) != 0 {
 			t.Fatalf("off macOS: monitor %s, refusals %v", monitor, list)
@@ -630,9 +630,9 @@ func TestLauncherKeepsTheRefusedWrites(t *testing.T) {
 	if string(monitor) != "true" {
 		t.Fatalf("the log monitor was not asked for: %s", monitor)
 	}
-	want := []Refusal{{Path: "/private/tmp/plant", Operation: "file-write-create", Process: "bash"}}
-	if !slices.Equal(list, want) || more != 0 {
-		t.Fatalf("refusals %v (%d more), want %v", list, more, want)
+	want := []Refusal{{Path: "/private/tmp/plant", Operation: "file-write-create", Process: "bash", Count: 1}}
+	if !slices.Equal(list, want) {
+		t.Fatalf("refusals %v, want %v", list, want)
 	}
 	// Only write denials are kept, so a turn's reads never use up the
 	// launcher's limit before its first refused write (found in review

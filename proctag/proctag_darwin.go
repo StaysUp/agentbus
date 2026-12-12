@@ -5,6 +5,7 @@ package proctag
 import (
 	"encoding/binary"
 	"os"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -30,12 +31,13 @@ func list() ([]Proc, error) {
 		if err != nil {
 			continue
 		}
-		turn, ws := tagOf(procArgsEnv(b))
+		args, env := procArgs(b)
+		turn, ws := tagOf(env)
 		if turn == "" && ws == "" {
 			continue
 		}
 		start := int64(k.Proc.P_starttime.Sec)*1e6 + int64(k.Proc.P_starttime.Usec)
-		out = append(out, Proc{PID: pid, Start: start, Turn: turn, Workspace: ws})
+		out = append(out, Proc{PID: pid, Start: start, Turn: turn, Workspace: ws, Args: args, Started: time.UnixMicro(start)})
 	}
 	return out, nil
 }
@@ -43,12 +45,19 @@ func list() ([]Proc, error) {
 // szomb is p_stat of a process that ended and was not reaped (sys/proc.h).
 const szomb = 5
 
-// procArgsEnv is the environment in a KERN_PROCARGS2 buffer: argc (a 32-bit
-// int), the executable's path and NUL padding, argc arguments, then the
-// environment, each NUL-terminated, up to an empty string or the end.
+// procArgsEnv is the environment in a KERN_PROCARGS2 buffer (procArgs).
 func procArgsEnv(b []byte) []string {
+	_, env := procArgs(b)
+	return env
+}
+
+// procArgs is the arguments and the environment in a KERN_PROCARGS2
+// buffer: argc (a 32-bit int), the executable's path and NUL padding, argc
+// arguments, then the environment, each NUL-terminated, up to an empty
+// string or the end.
+func procArgs(b []byte) (args, env []string) {
 	if len(b) < 4 {
-		return nil
+		return nil, nil
 	}
 	argc := int(binary.LittleEndian.Uint32(b))
 	b = b[4:]
@@ -63,21 +72,22 @@ func procArgsEnv(b []byte) []string {
 		return "", false
 	}
 	if _, ok := next(); !ok { // the executable's path
-		return nil
+		return nil, nil
 	}
 	for len(b) > 0 && b[0] == 0 {
 		b = b[1:]
 	}
 	for range argc {
-		if _, ok := next(); !ok {
-			return nil
+		a, ok := next()
+		if !ok {
+			return nil, nil
 		}
+		args = append(args, a)
 	}
-	var env []string
 	for {
 		s, ok := next()
 		if !ok || s == "" {
-			return env
+			return args, env
 		}
 		env = append(env, s)
 	}

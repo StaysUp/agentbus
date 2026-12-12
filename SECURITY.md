@@ -58,15 +58,18 @@ each of its turns says so.
 
 ## API keys
 
-Every API key is the same kind: a name and your authority, with no scopes. The first key is only
-the first. AgentBus shows a key once and keeps only its hash. `GET /api/v0/keys` lists names,
+Every API key has a name and a policy. A key is made with its maker's policy or a narrower one,
+and in this release every key is Direct: your authority. Each key records who made it: another
+key, or a Direct agent's turn, which acts as you. The first key is only the first. A key made
+before 0.6.16 is yours, made by no one, and stays Direct. AgentBus shows a key once and keeps only its hash. `GET /api/v0/keys` lists names,
 never a value. Every call a key makes is recorded under its name. Agents never get a key: each
 turn acts with its own job key.
 
 Any key can be revoked with `DELETE /api/v0/keys/{id}`, the first and the last too. So a leaked
-key can always be shut off. A revoke shuts off the key itself, not what was done with it. Among
-what stays: the turns it started keep running, and a Direct one can still make keys; the keys it
-made keep working; and so do the machines it approved and the triggers it registered. After a
+key can always be shut off. A revoke stops the key's whole tree: every key made below it, by it,
+by a Direct turn it started, or by a key such a turn made, and the cockpit sign-ins made from its
+codes; and the running turns those keys started, with every turn those turns asked. What stays:
+the machines it approved, the triggers it registered, and what its turns already did. After a
 leak, look for what the key did: the record names it on the turns it started and the keys it
 made, and the service log names it on every call it made.
 
@@ -81,8 +84,9 @@ and the day, such as `cockpit, Chrome, Dec 9`. It is in your list of keys and ca
 any other. Past ten of them, the one used longest ago is revoked.
 
 **A limit.** A Direct agent runs as your OS user, so it could use the socket too: Direct is you.
-A Direct agent can also make an API key, which has your full authority, and through it change your
-rules and answer its own approvals.
+A Direct agent holds your authority on the API too: it can change your rules, your saved agents
+and your keys, and answer its own approvals. Choose Direct only for an agent you trust as you.
+Copy and Sandbox agents act only on their own work, and make no keys.
 This is a guard, not a boundary. Copy and Sandbox agents also run as your OS user, and on macOS
 their wall cannot shut one socket path, so they can connect to `ab.sock`. They cannot read the data
 folder, so they never have the proof and get no link. `agentbus open` refuses to run inside a turn. Windows has no socket yet: use the link `up` prints.
@@ -236,8 +240,11 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
   and caches. A command an agent hands to AgentBus (`run_command`) runs in a copy made from the
   session's, inside the same kind of wall.
 - **A refused write is recorded on a Mac, as best effort.** Each one is a `wall.refused` event of
-  its turn, a few per turn. srt reads them from macOS's log and can miss one when two arrive
-  together. On Linux none is recorded yet.
+  its turn, up to 20 per turn. Names that differ only in a random part (`xcrun_db-XXXXXX`) are one
+  event with a count. A write refused on purpose (the list below, kept in each agent's registry
+  entry) is marked `expected`, one event per listed path, and does not count toward the 20. The
+  list only labels the record: the wall does not read it. srt reads refusals from macOS's log and
+  can miss one when two arrive together. On Linux none is recorded yet.
 - On Linux, a refused write in Copy is not recorded while Copy's Unix sockets are open; the write
   is still refused.
 - **Some writes the agents try in Copy are refused on purpose.** Each agent still works without

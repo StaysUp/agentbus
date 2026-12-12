@@ -13,9 +13,9 @@ package api
 // event are saved in one transaction of the settings database, and the event
 // is stored in the record from there (RecordSettings).
 //
-// Only an API key writes settings (run.ActAdmin): an agent never changes
-// its own brakes (O2.3, limit 3). An agent's turn token may read them
-// (route.at atNothing).
+// Only an API key or a Direct turn writes settings (run.ActAdmin): a Copy
+// or Sandbox agent never changes its own brakes (O2.3, limit 3). Its turn
+// token may read them (route.at atNothing).
 
 import (
 	"errors"

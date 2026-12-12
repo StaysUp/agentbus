@@ -95,6 +95,9 @@ func checkIdempotencyKey(key string) string {
 	return ""
 }
 
+// treeRevokedRefused: the work traces back to a revoked key (queue.ErrTreeRevoked).
+const treeRevokedRefused = "the key this work traces back to is revoked: its turns are stopped and start no more work"
+
 func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
@@ -258,6 +261,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, queue.ErrSessionEnded):
 		writeError(w, http.StatusConflict, queue.SessionEnded)
+		return
+	case errors.Is(err, queue.ErrTreeRevoked):
+		writeError(w, http.StatusForbidden, treeRevokedRefused)
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many turns are waiting; wait for some to end and retry")
