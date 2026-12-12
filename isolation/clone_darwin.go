@@ -24,6 +24,6 @@ func cloneFile(src, dst string, perm fs.FileMode) error {
 	if unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW) == nil {
 		return nil
 	}
-	_, err := copyFile(context.Background(), src, dst, perm, false)
+	_, _, err := copyFile(context.Background(), src, dst, perm, false)
 	return err
 }

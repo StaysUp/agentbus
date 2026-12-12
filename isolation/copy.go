@@ -481,11 +481,16 @@ func writeBase(s *Space, files *workspace.Snapshot) error {
 // copyTree copies the folder src to dst, which must not exist: folders,
 // files and symbolic links, with their modes and modification times. A file
 // it cannot read, a socket or a device, is left out, as a Snapshot leaves it
-// out. Each file is a reflink where the disk has them. It stops with ctx's
-// error when ctx ends, within one entry or one chunk of a file, and leaves
-// what it copied for its caller to remove (#95).
+// out. Each file is a reflink where the disk has them. Where it has none, a
+// file with several names is copied once and its later names are links to
+// that copy, so a write in place through one name shows on the others, as in
+// the folder. It stops with ctx's error when ctx ends, within one entry or
+// one chunk of a file, and leaves what it copied for its caller to remove
+// (#95).
 func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 	files, linked := 0, 0
+	// Where a file with several names was first copied, by disk and inode.
+	first := map[[2]uint64]string{}
 	var opaque []string
 	// A folder it cannot list, or one holding an entry it cannot look at, is
 	// left out with all it holds, and named (Space.Opaque).
@@ -546,7 +551,20 @@ func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 				return err
 			}
 		case info.Mode().IsRegular():
-			ok, err := copyFile(ctx, p, to, info.Mode().Perm(), true)
+			id, names, known := fileID(info)
+			shared := known && names > 1
+			if made, seen := first[id]; shared && seen {
+				// A path inside dst, so a turn writing through this name
+				// never reaches the person's folder. A refused link gets the bytes.
+				if err := os.Link(made, to); err == nil {
+					files++ // a link, not a reflink
+					return nil
+				}
+			}
+			if f, _ := ctx.Value(beforeCopy{}).(func(string)); f != nil {
+				f(p)
+			}
+			ok, opened, err := copyFile(ctx, p, to, info.Mode().Perm(), true)
 			if errors.Is(err, errUnreadable) {
 				missed = true
 				return nil
@@ -559,6 +577,13 @@ func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 				linked++
 			}
 			_ = os.Chtimes(to, info.ModTime(), info.ModTime())
+			// Only a byte copy is linked to: a reflink per name already
+			// shares the blocks and keeps each name its own file. And only
+			// the file the walk looked at: one renamed over this name since
+			// holds other bytes, which its other names never had.
+			if _, seen := first[id]; shared && !seen && !ok && os.SameFile(info, opened) {
+				first[id] = to
+			}
 			if files == 1 && ctx.Value(holdCopy{}) != nil {
 				<-ctx.Done()
 				return ctx.Err()
@@ -633,23 +658,25 @@ const copyChunk = 32 << 20
 
 // copyFile copies the file src to dst, which must not exist, with mode
 // perm: a reflink when tryReflink and the disk has them, else byte by byte,
-// until ctx ends. It answers whether it was a reflink. A src it cannot open
-// is errUnreadable.
-func copyFile(ctx context.Context, src, dst string, perm fs.FileMode, tryReflink bool) (bool, error) {
+// until ctx ends. It answers whether it was a reflink, and the info of the
+// file it opened, nil if it cannot say. A src it cannot open is
+// errUnreadable.
+func copyFile(ctx context.Context, src, dst string, perm fs.FileMode, tryReflink bool) (bool, fs.FileInfo, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return false, errUnreadable
+		return false, nil, errUnreadable
 	}
 	defer in.Close()
+	opened, _ := in.Stat()
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err != nil {
-		return false, err
+		return false, opened, err
 	}
 	if tryReflink && reflink(out, in) {
 		if err := out.Close(); err != nil {
-			return false, err
+			return false, opened, err
 		}
-		return true, os.Chmod(dst, perm)
+		return true, opened, os.Chmod(dst, perm)
 	}
 	for err == nil {
 		if err = ctx.Err(); err != nil {
@@ -668,8 +695,12 @@ func copyFile(ctx context.Context, src, dst string, perm fs.FileMode, tryReflink
 	if err == nil {
 		err = os.Chmod(dst, perm) // the umask narrowed it
 	}
-	return false, err
+	return false, opened, err
 }
+
+// beforeCopy, in a test's context, is called with a file's path just before
+// copyTree opens it.
+type beforeCopy struct{}
 
 // Clone makes dst, which must not exist, a copy of the file src: a
 // copy-on-write clone where the disk has one, a plain copy otherwise.
