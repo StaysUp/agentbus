@@ -147,6 +147,12 @@ const (
 	// sizes, never contents (folder.go). It starts no turn and records no
 	// event, and is removed once read.
 	KindHome = "home"
+	// KindProcesses lists the processes that still carry one turn's tag
+	// (proctag, Spec.ProcessesOf) on the machine named, on its runner
+	// (processes.go). It starts no turn and records no event, its answer is
+	// held in control's memory only, and it is removed once read. A runner
+	// of a build before it refuses it, as any kind it does not run.
+	KindProcesses = "processes"
 	// A "command" job (the person's "!" in 0.4) is retired: a "!" is now a
 	// message to the session's agent. One stored before is read as it is,
 	// and a runner refuses to run it.
@@ -501,6 +507,9 @@ type Spec struct {
 	// rather than register the folder.
 	FolderOp   string   `json:"folder_op,omitempty"`
 	FolderArgs []string `json:"folder_args,omitempty"`
+	// ProcessesOf, for a processes job: the turn whose processes the
+	// machine's runner lists (t_ and 16 hex digits).
+	ProcessesOf string `json:"processes_of,omitempty"`
 	// MakeWorkspace, on a folder job: the workspace.created a request asked
 	// for on the typed folders, which control's finisher writes once the
 	// job succeeds, with each typed folder's reference filled in

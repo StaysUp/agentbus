@@ -421,9 +421,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// withdraws a pending message and starts no turn. 88 with POST, GET and
 	// DELETE /api/v0/keys (0.6.15): API keys, which start no turn. 90 with
 	// POST /api/v0/folder-lists and POST /api/v0/folder-makes: folder jobs
-	// to a machine, which start no turn.
-	if len(ops) != 90 {
-		t.Errorf("%d endpoints, want 90: %v", len(ops), ops)
+	// to a machine, which start no turn. 91 with GET
+	// /api/v0/turns/{id}/processes (0.6.16): a processes job to the turn's
+	// machine, which starts no turn.
+	if len(ops) != 91 {
+		t.Errorf("%d endpoints, want 91: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",

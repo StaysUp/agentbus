@@ -39,6 +39,12 @@ type Proc struct {
 	// taken for the process that had it.
 	Start           int64
 	Turn, Workspace string
+	// Args is the command line it runs (argv), read with its tag: on macOS
+	// from the same read, on Linux between two reads of its start time
+	// that agree.
+	Args []string
+	// Started is when it started, on this machine's clock.
+	Started time.Time
 }
 
 // ErrUnsupported: this system's processes cannot be read.

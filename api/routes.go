@@ -365,6 +365,23 @@ var routes = slices.Concat([]route{
 		at:        atTurn,
 		wrappable: true,
 		serve:     (*API).turnTools},
+	{method: "GET", path: "/api/v0/turns/{id}/processes", op: "turnProcesses", action: run.ActRead,
+		idDoc:   turnIDDoc,
+		tag:     "Turns",
+		summary: "List a turn's processes",
+		doc: "The processes running now that the turn started: its agent and every process it started, detached ones too. Each has its pid, command line, start time and how long it has run.\n\n" +
+			"Control never reads a machine: the runner of the machine that ran the turn answers, from what its process sweep reads. Every process a turn starts carries the turn's id in its environment, and the turn's end stops every process that still carries it; the runner sweeps again every minute. A process is listed only while it runs and still carries that id, so a pid another process took since is never listed. A process that cleared its own environment is not found. A command handed to run_command carries its own id (c_), not the turn's, and is not listed.\n\n" +
+			"A turn still running lists what runs now. For a turn that has ended (ended true), every process listed outlived it: the sweep stops it within a minute, and one still listed after that is one the sweep could not stop. A process that ended, or that was stopped, is not listed: nothing is kept of it. A turn no runner has taken, or that this service did not run, lists none.\n\n" +
+			"The reply waits up to 15 seconds for that machine. The answer is kept nowhere: each request asks the machine again.",
+		query: []param{{name: "session", doc: turnSessionDoc}},
+		replies: []reply{ok(200, TurnProcesses{}, "The processes the turn started that run now."), badRequest,
+			fail(403, "The caller may not read this turn: a turn token reads the turns of the sessions in its authority, by the usual read rules."),
+			fail(404, "No such turn."),
+			fail(409, "The machine's runner could not list its processes, or it runs a build of AgentBus before this route; error says why."),
+			tooMany, fail(503, "The machine that ran the turn is offline: its runner has not been seen for a minute."),
+			fail(504, "The machine that ran the turn did not answer within 15 seconds."), storeFailed},
+		at:    atTurn,
+		serve: (*API).turnProcesses},
 	{method: "GET", path: "/api/v0/turns/{id}/record", op: "turnRecord", action: run.ActRead,
 		idDoc:   turnIDDoc,
 		tag:     "Turns",

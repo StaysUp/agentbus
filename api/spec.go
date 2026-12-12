@@ -112,6 +112,7 @@ var turnTokenDoc = map[string]string{
 	"turnChanges":      docTurn,
 	"turnCalls":        docTurn,
 	"turnTools":        docTurn,
+	"turnProcesses":    docTurn,
 	"turnRecord":       docTurn,
 	"turnContext":      docTurn,
 	"callContext":      docTurn,
