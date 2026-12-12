@@ -268,7 +268,15 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	if why := ModeRefusal(KindTurn, spec); why != "" {
 		return "", why, nil
 	}
-	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}
+	// A turn of a harness with no model runs a command line, not a model's
+	// turn (run_command), so its result names no message its caller was ever
+	// given: reply_to is absent for a command's result, as event.go documents
+	// (review, issue #306).
+	var replyTo ids.MessageID
+	if h, ok := harness.Get(j.Spec.Harness); !ok || !h.Info().NoModel {
+		replyTo = j.Answering()
+	}
+	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: replyTo}
 	links := Links{ResultOf: res}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
