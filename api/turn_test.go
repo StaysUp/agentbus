@@ -283,3 +283,119 @@ func TestSessionWhoseOnlyTurnIsAShellLineTakesTheNext(t *testing.T) {
 		t.Fatalf("a terminal session with no resume id: %d %s, want 202", resp.StatusCode, body)
 	}
 }
+
+// A job whose agent has exited still holds the workspace until the job ends
+// on control. ahead is Queue.TurnsAhead for that lane: the finishing job
+// counts, and so do another session's turn and a queued close. POST, the
+// turn detail and the turn list all read that one count.
+func TestAheadCountsAFinishingJob(t *testing.T) {
+	e := newJobsEnv(t)
+	// A close reads the workspace's applied state from the record, the same
+	// wiring the server gives the queue.
+	e.q.ReadAppliedWith(e.store.Applied)
+	ref, machine := e.folderRef(t, t.TempDir())
+	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")),
+		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := e.makeWorkspace(t, ref, machine, true)
+	sess := e.makeSession(t, ws)
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
+		`{"session":"`+sess+`","agent":"claude","prompt":"first"}`)))
+	var first Started
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil || first.Turn == "" {
+		t.Fatalf("first turn: %d %s", resp.StatusCode, raw)
+	}
+	j, a, ok, _, err := e.q.Take(r.ID, time.Minute, queue.LaneInteractive)
+	if err != nil || !ok || j.Turn != first.Turn {
+		t.Fatalf("take: ok=%v turn=%s err=%v", ok, j.Turn, err)
+	}
+	if _, _, err := e.q.Start(r.ID, a.ID, a.Number, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	// turn.created is what marks the attempt's turn started. With run.ended
+	// in the record, the old count dropped this job while it was still running.
+	if _, _, err := e.q.AddEvents(r.ID, a.ID, a.Number, 1, []queue.AttemptEvent{{
+		Seq: 1, Time: time.Now().UTC(), Kind: "turn.created",
+		Data: json.RawMessage(`{"session":"` + j.Session + `","turn":"` + j.Turn + `"}`),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	now, exit, hold := time.Now().UTC(), 0, "hold_"+strings.Repeat("ab", 8)
+	appendAll(t, e.store,
+		event.Event{ID: "evt_ahead_started", Kind: event.TurnStarted, Time: now, Session: sess, Turn: first.Turn,
+			Text: "first", Harness: "claude"},
+		event.Event{ID: "evt_ahead_run", Kind: event.RunStarted, Time: now, Session: sess, Turn: first.Turn,
+			Hold: hold, Harness: "claude"},
+		event.Event{ID: "evt_ahead_end", Kind: event.RunEnded, Time: now.Add(time.Second), Session: sess, Turn: first.Turn,
+			Hold: hold, ExitCode: &exit})
+
+	post := func(session, prompt string, want int) string {
+		t.Helper()
+		resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
+			`{"session":"`+session+`","agent":"claude","prompt":"`+prompt+`"}`)))
+		var out Started
+		if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &out) != nil ||
+			out.State != queue.TurnSubmitted || out.Ahead != want {
+			t.Fatalf("POST %q: %d %s, want 202 queued ahead %d", prompt, resp.StatusCode, raw, want)
+		}
+		resp, raw = do(t, e.req(t, "GET", "/api/v0/turns/"+out.Turn, nil))
+		var one OneTurn
+		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil ||
+			one.Turn.State != queue.TurnSubmitted || one.Turn.Ahead != want {
+			t.Fatalf("GET %s: %d %s, want queued ahead %d", out.Turn, resp.StatusCode, raw, want)
+		}
+		resp, raw = do(t, e.req(t, "GET", "/api/v0/turns?session="+session, nil))
+		var page TurnList
+		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &page) != nil {
+			t.Fatalf("list %s: %d %s", session, resp.StatusCode, raw)
+		}
+		found := false
+		for _, turn := range page.Turns {
+			if turn.ID == out.Turn {
+				found = true
+				if turn.State != queue.TurnSubmitted || turn.Ahead != want {
+					t.Fatalf("list %s: %+v, want queued ahead %d", out.Turn, turn, want)
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("list omitted %s: %s", out.Turn, raw)
+		}
+		return out.Turn
+	}
+	var running OneTurn
+	if resp, raw = do(t, e.req(t, "GET", "/api/v0/turns/"+first.Turn, nil)); resp.StatusCode != http.StatusOK ||
+		json.Unmarshal([]byte(raw), &running) != nil || running.Turn.State != queue.TurnWorking {
+		t.Fatalf("finishing turn: %d %s, want running until the job ends", resp.StatusCode, raw)
+	}
+	// Over the note limit, so this stays a submitted turn. A short prompt would
+	// be offered to the working turn as a note and would not enter the lane.
+	same := post(sess, strings.Repeat("n", queue.MaxNote+1), 1)
+	otherSess := e.makeSession(t, ws)
+	other := post(otherSess, "another session", 2)
+	resp, raw = do(t, e.req(t, "POST", "/api/v0/workspaces/"+ws+"/close", nil))
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("close: %d %s, want 202", resp.StatusCode, raw)
+	}
+	// The other session already has a turn waiting, so a short prompt would be
+	// a note. Over the limit, it is another submitted turn in the lane.
+	after := post(otherSess, strings.Repeat("a", queue.MaxNote+1), 4)
+
+	// The finishing job leaving the lane drops exactly one from each count.
+	if _, err := e.q.End(r.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		id   string
+		want int
+	}{{same, 0}, {other, 1}, {after, 3}} {
+		resp, raw = do(t, e.req(t, "GET", "/api/v0/turns/"+tc.id, nil))
+		var one OneTurn
+		if resp.StatusCode != http.StatusOK || json.Unmarshal([]byte(raw), &one) != nil ||
+			one.Turn.State != queue.TurnSubmitted || one.Turn.Ahead != tc.want {
+			t.Fatalf("after the job ended, %s: %d %s, want queued ahead %d", tc.id, resp.StatusCode, raw, tc.want)
+		}
+	}
+}

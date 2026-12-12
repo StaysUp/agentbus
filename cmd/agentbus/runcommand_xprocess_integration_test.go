@@ -16,7 +16,7 @@ import (
 // agent changes a file, calls run_command, and changes the file again before
 // its turn ends. The command runs as a shell turn in a copy made from the
 // asker's copy at the call: it sees the file as it was at the call, not after,
-// gets no AgentBus variable (so no turn token), and what it writes stays in
+// gets no AgentBus variable but its tag (proctag; so no turn token), and what it writes stays in
 // its own copy. Its exit code and the end of its output come back to the
 // asking session as a new turn, as a command's always did.
 //
@@ -39,7 +39,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 		t.Fatalf("create the opencode agent: %d %s", code, raw)
 	}
 	mcpOut := filepath.Join(t.TempDir(), "mcp-out")
-	line := `cat a.txt; echo "agentbus vars: $(env | grep -c '^AGENTBUS_')"; echo made > made-by-command.txt; exit 3`
+	line := `cat a.txt; echo "agentbus vars: $(env | grep '^AGENTBUS_' | grep -Ecv '^AGENTBUS_(TURN|WORKSPACE)=')"; echo made > made-by-command.txt; exit 3`
 	args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": line}})
 	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+mcpOut,
 		"ABTEST_FAKE_WRITE_FIRST=a.txt=at the call\n", "ABTEST_FAKE_WRITE=a.txt=after the call\n")

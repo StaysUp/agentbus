@@ -419,9 +419,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// /api/v0/sessions/{id}/messages/{message} (0.6.15), a read of where a
 	// message is, which starts no turn. 85 with DELETE on it (0.6.15), which
 	// withdraws a pending message and starts no turn. 88 with POST, GET and
-	// DELETE /api/v0/keys (0.6.15): API keys, which start no turn.
-	if len(ops) != 88 {
-		t.Errorf("%d endpoints, want 88: %v", len(ops), ops)
+	// DELETE /api/v0/keys (0.6.15): API keys, which start no turn. 90 with
+	// POST /api/v0/folder-lists and POST /api/v0/folder-makes: folder jobs
+	// to a machine, which start no turn.
+	if len(ops) != 90 {
+		t.Errorf("%d endpoints, want 90: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -536,6 +538,7 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 		"AccessOption":   reflect.TypeFor[AccessOption](),
 		"SavedAgent":     reflect.TypeFor[SavedAgent](),
 		"AgentRequest":   reflect.TypeFor[AgentRequest](),
+		"NewAgent":       reflect.TypeFor[NewAgent](),
 		"Page":           reflect.TypeFor[Page](),
 		"TurnRequest":    reflect.TypeFor[TurnRequest](),
 		"TurnList":       reflect.TypeFor[TurnList](),
@@ -765,5 +768,55 @@ func TestOpenAPIStreamsHaveExamples(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no stream replies found; the test checks nothing")
+	}
+}
+
+// The policy's body takes any of its keys: a PUT gives a key left out its
+// default, a PATCH keeps what it holds. The document must say so, or a client
+// generated from it has to send all eight. Each body here is one the service
+// answers 200, and the reply still holds every key.
+func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
+	doc := loadSpec(t)
+	e, _ := settingsEnv(t)
+	const path = "/api/v0/settings/permissions"
+	item := doc.Paths.Value(path)
+	if item == nil {
+		t.Fatal(path + " is missing")
+	}
+	reply := doc.Components.Schemas["Policy"].Value
+	if len(reply.Required) != len(reply.Properties) {
+		t.Errorf("the reply requires %v of its %d keys, want all: every value is filled", reply.Required, len(reply.Properties))
+	}
+	for _, method := range []string{"PUT", "PATCH"} {
+		op := item.GetOperation(method)
+		if op == nil || op.RequestBody == nil {
+			t.Fatalf("%s %s has no body", method, path)
+		}
+		body := op.RequestBody.Value.Content.Get("application/json").Schema.Value
+		if len(body.Required) != 0 {
+			t.Errorf("%s body requires %v, want no key", method, body.Required)
+		}
+		if got, want := slices.Sorted(maps.Keys(body.Properties)), slices.Sorted(maps.Keys(reply.Properties)); !slices.Equal(got, want) {
+			t.Errorf("%s body has the keys %v, the reply has %v", method, got, want)
+		}
+		for _, in := range []string{`{}`, `{"ask":["git commit"],"forbid":["git push"]}`, `{"limits":{"max_cost_usd_per_tree":5}}`} {
+			var sent, got any
+			if err := json.Unmarshal([]byte(in), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if err := body.VisitJSON(sent); err != nil {
+				t.Errorf("%s %s: the body does not match the spec: %v", method, in, err)
+			}
+			resp, out := send(t, e, method, path, "*", in)
+			if resp.StatusCode != 200 {
+				t.Fatalf("%s %s: %d %s, want 200", method, in, resp.StatusCode, out)
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := reply.VisitJSON(got); err != nil {
+				t.Errorf("%s %s: the reply does not match the spec: %v\n%s", method, in, err, out)
+			}
+		}
 	}
 }

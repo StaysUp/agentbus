@@ -58,7 +58,9 @@ func runCommandApp() toolreg.Tool {
 	return toolreg.Tool{
 		Name: "run_command",
 		Description: "Hand a long shell command (such as a 10 to 15 minute make gate) to AgentBus, so your turn can end while it runs. " +
-			"Use it instead of a background shell command or nohup: those keep your turn running, or run where nothing records them. " +
+			"Nothing runs hidden in the background. A long-lived process, such as a server, belongs in your turn or in a run_command. " +
+			"It lives as long as that turn, shows in Waiting on with Stop, and is stopped when the turn ends. AgentBus stops the processes the turn started, detached ones too, as best it can: a process that clears its own environment can slip past. " +
+			"So do not use a background shell command or nohup: it is stopped when your turn ends. " +
 			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it, under your command rules; what it writes stays in that copy. " +
 			"In a Copy session it runs in the same kind of wall as your turn. " +
 			"It never gets more than your turn may do, so it is refused, saying why, when your turn may not edit or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
@@ -297,6 +299,10 @@ func (a *API) checkApp(def toolreg.Tool) string {
 		}
 		if rt.public || rt.self || rt.at == atControl || !run.TurnActions.Has(rt.action) {
 			return "step " + strconv.Quote(s.StepID) + ": operation " + s.OperationID + " cannot be called with a turn's own token"
+		}
+		// App steps capture a complete response and cannot consume a stream.
+		if streams(rt) {
+			return "step " + strconv.Quote(s.StepID) + ": streaming operation " + s.OperationID + " cannot run as an app step"
 		}
 		// The app runtime fills only {id} in a path. An operation with another
 		// path parameter ({call}, {n}) would 404 at run time, so it is refused

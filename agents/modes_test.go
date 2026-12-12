@@ -119,13 +119,20 @@ func TestGiveModesKeepsNothingOnAReadError(t *testing.T) {
 	}
 }
 
-// A new agent gets the default mode, or the one asked; an update that names
-// none keeps it; a mode AgentBus does not know is refused.
+// A new agent needs a mode: one with none, or a word that names no mode, is
+// refused with BadMode and nothing is stored. An update that names none
+// keeps the agent's mode.
 func TestAgentModeOnCreateAndUpdate(t *testing.T) {
-	s, _ := openAt(t, t.TempDir())
-	a, err := s.Create(Fields{Name: "Plain", Harness: Claude, Access: Subscription})
-	if err != nil || a.Mode != DefaultMode || DefaultMode != settings.ModeCopy {
-		t.Fatalf("a new agent: %q %v, want copy", a.Mode, err)
+	s, db := openAt(t, t.TempDir())
+	listed := len(s.List())
+	for _, m := range []string{"", "admin"} {
+		var bad *Invalid
+		if _, err := s.Create(Fields{Name: "Plain", Harness: Claude, Access: Subscription, Mode: m}); !errors.As(err, &bad) || bad.Why != BadMode {
+			t.Fatalf("a new agent with mode %q: %v, want %q", m, err, BadMode)
+		}
+	}
+	if rows, _ := db.Agents(); len(rows) != 0 || len(s.List()) != listed {
+		t.Fatalf("a refused agent was saved: rows %+v, list %+v", rows, s.List())
 	}
 	b, err := s.Create(Fields{Name: "Lead", Harness: Claude, Access: Subscription, Mode: settings.ModeDirect})
 	if err != nil || b.Mode != settings.ModeDirect {
@@ -136,10 +143,6 @@ func TestAgentModeOnCreateAndUpdate(t *testing.T) {
 	}
 	if b, err = s.Update(b.ID, Fields{Name: "Lead two", Harness: Claude, Access: Subscription, Mode: settings.ModeSandbox}); err != nil || b.Mode != settings.ModeSandbox {
 		t.Fatalf("an update to sandbox: %q %v", b.Mode, err)
-	}
-	var bad *Invalid
-	if _, err := s.Create(Fields{Name: "Odd", Harness: Claude, Access: Subscription, Mode: "admin"}); !errors.As(err, &bad) {
-		t.Fatalf("mode admin: %v, want refused", err)
 	}
 }
 

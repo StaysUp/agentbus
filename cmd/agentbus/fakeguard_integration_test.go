@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/proctag"
 )
 
 // The test binary started as an agent with none of the fake's instructions
@@ -20,7 +22,7 @@ func TestFakeAgentWithNoInstructionsFailsFast(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self, "-p", "--output-format", "json", "hello")
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), guardChildEnv + "=1"}
+	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), guardChildEnv + "=1"}, proctag.From(os.Environ())...)
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 3 || !strings.Contains(string(out), "ABTEST_FAKE_AGENT") {

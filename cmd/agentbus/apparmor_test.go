@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/netjail"
+	"github.com/staysup/agentbus/proctag"
 )
 
 // install.sh writes the AppArmor profile from its own copy of
@@ -111,7 +112,7 @@ func TestInstallNamesOtherBinaries(t *testing.T) {
 	other, _ = filepath.EvalSymlinks(other)
 	run := func(profiled string) string {
 		cmd := exec.Command("sh", "-c", fn("say")+fn("other_binaries")+`other_binaries "$1"`, "sh", profiled)
-		cmd.Env = []string{"PATH=" + filepath.Dir(other) + ":/usr/bin:/bin"}
+		cmd.Env = append([]string{"PATH=" + filepath.Dir(other) + ":/usr/bin:/bin"}, proctag.From(os.Environ())...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)

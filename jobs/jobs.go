@@ -350,6 +350,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/login", s.loginStart)
 	s.mux.HandleFunc("GET /api/v0/runner/login", s.loginState)
 	s.mux.HandleFunc("POST /api/v0/runner/removed", s.runner(s.removed))
+	s.mux.HandleFunc("POST /api/v0/runner/ended", s.runner(s.ended))
 	s.mux.HandleFunc("POST /api/v0/runner/heartbeat", s.runner(s.runnerBeat))
 	s.mux.HandleFunc("GET /api/v0/runner/settings", s.runner(s.runnerSettings))
 	s.mux.HandleFunc("POST /api/v0/runner/take", s.runner(s.take))
@@ -552,6 +553,36 @@ func (s *Server) queueError(w http.ResponseWriter, err error) {
 	default:
 		s.internal(w)
 	}
+}
+
+// EndedAsk is the body of POST /api/v0/runner/ended: the turn ids (t_, or a
+// command's c_) the runner found on processes still running on its machine
+// (proctag), at most queue.MaxSweepTurns.
+type EndedAsk struct {
+	Turns []string `json:"turns"`
+}
+
+// EndedReply answers which of the turns asked about have ended on this
+// runner, by the record: it ran them and holds no live attempt of any.
+type EndedReply struct {
+	Ended []string `json:"ended"`
+}
+
+// ended answers a runner's process sweep: which of the turns its machine's
+// processes carry have ended on it. The runner stops what still runs of
+// those. A turn it did not run is never named, so it stops only its own.
+func (s *Server) ended(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
+	var b EndedAsk
+	if !decode(r, &b) || len(b.Turns) > queue.MaxSweepTurns {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with turns, at most "+strconv.Itoa(queue.MaxSweepTurns)+" ids")
+		return
+	}
+	got, err := s.cfg.Queue.EndedOn(rn.ID, b.Turns)
+	if err != nil {
+		s.internal(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, EndedReply{Ended: append([]string{}, got...)})
 }
 
 // RemovedReport is the body of POST /api/v0/runner/removed. Error says the

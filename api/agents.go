@@ -35,14 +35,20 @@ type SavedAgent struct {
 	Updated     time.Time   `json:"updated"`
 }
 
-// AgentRequest is the body of POST /api/v0/agents and PUT /api/v0/agents/{id}.
+// AgentRequest is the body of PUT /api/v0/agents/{id}. Leaving mode out, or
+// sending "" or null, keeps the agent's mode.
 type AgentRequest agents.Fields
 
+// NewAgent is the body of POST /api/v0/agents: the same fields, with mode
+// required.
+type NewAgent agents.Fields
+
 const (
-	noAgents   = "this service keeps no saved agents"
-	noAgent    = "no such agent"
-	badAgent   = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description and mode"
-	tooManyAgs = "too many agents; remove some first"
+	noAgents    = "this service keeps no saved agents"
+	noAgent     = "no such agent"
+	badNewAgent = "the body must be one JSON object with name, harness, access and mode, and optionally model, key_env and description"
+	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description and mode"
+	tooManyAgs  = "too many agents; remove some first"
 )
 
 func (a *API) saved(ag agents.Agent) SavedAgent {
@@ -87,9 +93,9 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, noAgents)
 		return
 	}
-	var f AgentRequest
+	var f NewAgent
 	if !decodeObject(r, &f) {
-		writeError(w, http.StatusBadRequest, badAgent)
+		writeError(w, http.StatusBadRequest, badNewAgent)
 		return
 	}
 	ag, err := a.cfg.Agents.Create(agents.Fields(f))

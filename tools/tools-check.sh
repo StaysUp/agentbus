@@ -225,7 +225,7 @@ prompt_tools="Do two things, then reply in one line. First, run this exact shell
 
 # agent NAME HARNESS ACCESS MODEL [KEY_ENV]: saves an agent, sets agent.
 agent() {
-  body="{\"name\":\"$1\",\"harness\":\"$2\",\"access\":\"$3\""
+  body="{\"mode\":\"direct\",\"name\":\"$1\",\"harness\":\"$2\",\"access\":\"$3\""
   [ -n "$4" ] && body="$body,\"model\":\"$4\""
   [ -n "${5:-}" ] && body="$body,\"key_env\":\"$5\""
   api POST /api/v0/agents "$body}"

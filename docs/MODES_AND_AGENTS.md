@@ -5,11 +5,13 @@ each agent gets, logins and keys. The code and [SECURITY.md](../SECURITY.md) are
 
 ## The three modes
 
-Each agent has a mode, set when you create or edit it. A session works the way its agent does: a
-Copy agent in a copy, a Direct agent in your folder.
+Each agent has a mode. You choose it when you make the agent, and you can change it later. The
+New agent dialog starts on Direct. There is no default: `POST /api/v0/agents` without `mode` is
+refused with 400. A session works the way its agent does: a Copy agent in a copy, a Direct agent
+in your folder.
 
 - **Direct.** The session works in your folder itself, like your terminal. No wall, no rules.
-- **Copy** (the default). The agent can only change its own copy; your code changes only through
+- **Copy.** The agent can only change its own copy; your code changes only through
   Apply. Several sessions can work on the same code at
   once. Copy has no permission rules, so nothing waits for you.
 - **Sandbox.** Copy, with your permission rules on. Allow, Ask and Forbid in
@@ -20,7 +22,7 @@ Copy agent in a copy, a Direct agent in your folder.
 Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](../README.md#known-limits).
 
-| | Direct | Copy (default) | Sandbox |
+| | Direct | Copy | Sandbox |
 |---|---|---|---|
 | Works in | your folder | its own copy | its own copy |
 | Wall around the agent | none | srt | srt |

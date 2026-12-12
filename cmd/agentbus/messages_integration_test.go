@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -74,14 +75,23 @@ func messageBody(t *testing.T, svc *service, session string, body map[string]any
 }
 
 // postRunning posts the turn body (postTurn) and returns the reply of a turn
-// that runs: 202 running, with session and turn, and as base_url the turn's
+// that started: 202, with session and turn, and as base_url the turn's
 // gateway, on the built-in runner (turnBase). Any other reply fails the test
-// with the reply as sent, never a panic on a missing field.
+// with the reply as sent and what the record holds of the turn, never a panic
+// on a missing field.
+//
+// Started is the turn's state working, or its turn.started in control's
+// record: an agent that exits at once can end its turn between two of
+// postTurn's reads, so the reply after it left queued may already say how it
+// ended (CI, 2026-12-10: 202 "failed" for a fake agent that exits 3). A test
+// that needs the turn still running holds its agent (ABTEST_FAKE_WAIT).
 func postRunning(t *testing.T, svc *service, tok string, body map[string]any) (map[string]any, string) {
 	t.Helper()
 	code, out, raw := postTurn(t, svc, tok, body)
-	if code != http.StatusAccepted || out["state"] != "working" {
-		t.Fatalf("turn: %d %s, want 202 running", code, raw)
+	s, _ := out["session"].(string)
+	tu, _ := out["turn"].(string)
+	if code != http.StatusAccepted || (out["state"] != "working" && !startedOnControl(t, svc.store, s, tu)) {
+		t.Fatalf("turn: %d %s, want 202 and the turn started; its record: %q", code, strings.TrimSpace(raw), turnRecord(t, svc.store, s, tu))
 	}
 	for _, f := range []string{"session", "turn"} {
 		if s, _ := out[f].(string); s == "" {
@@ -164,10 +174,10 @@ func waitClosedN(t *testing.T, svc *service, session string, n int) []runEvent {
 	return c
 }
 
-// startRun runs agent with the fake printing stdout, waits for it to close,
-// and returns the session id and base URL. The fake waits for a release until
-// the reply says running: one that exits at once can end its turn between
-// two of postTurn's polls, and the reply then says finished.
+// startRun runs agent with the fake printing stdout, waits for its record
+// and job to end, and returns the session id and base URL. The fake waits for
+// a release until the reply says running: one that exits at once can end its
+// turn between two of postTurn's polls, and the reply then says finished.
 func startRun(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
 	t.Helper()
 	return startRunIn(t, svc, tok, agent, stdout, true)
@@ -193,6 +203,23 @@ func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate b
 	t.Setenv("ABTEST_FAKE_WAIT", "")
 	id := out["session"].(string)
 	waitClosed(t, svc.store, id)
+	// run.ended can arrive while the runner's job still holds the workspace.
+	// A later turn's ahead counts that job until the public state is completed.
+	waitFor(t, "the seed turn's job to end", func() bool {
+		code, raw := getAPI(t, svc, tok, "/api/v0/turns/"+out["turn"].(string))
+		var reply struct {
+			Turn struct {
+				State string `json:"state"`
+			} `json:"turn"`
+		}
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &reply) != nil {
+			return false
+		}
+		if reply.Turn.State == "failed" || reply.Turn.State == "canceled" {
+			t.Fatalf("seed turn: %s, want completed", raw)
+		}
+		return reply.Turn.State == "completed"
+	})
 	return id, out["base_url"].(string)
 }
 
@@ -670,4 +697,54 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 	if n := len(closedEvents(runEvents(t, svc.store, id))); n != 3 {
 		t.Fatalf("%d run.ended, want 3", n)
 	}
+}
+
+// startedOnControl says control's record holds the turn's turn.started.
+func startedOnControl(t *testing.T, st *store.Store, session, turn string) bool {
+	t.Helper()
+	if session == "" || turn == "" {
+		return false
+	}
+	_, _, found, err := st.TurnText(session, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// turnRecord is what the record holds of one turn, each event's kind with
+// its error and exit code, for a test failure to say why a turn ended as it
+// did. No turn.started in it is a turn that never started.
+func turnRecord(t *testing.T, st *store.Store, session, turn string) []string {
+	t.Helper()
+	if session == "" || turn == "" {
+		return nil
+	}
+	recs, err := st.After(0, store.Filter{Session: session, Only: true}, 10000)
+	if err != nil {
+		return []string{"reading the record: " + err.Error()}
+	}
+	var out []string
+	for _, r := range recs {
+		var e struct {
+			Turn, Error string
+			ErrorTail   string `json:"error_tail"`
+			ExitCode    *int   `json:"exit_code"`
+		}
+		if json.Unmarshal(r.Data, &e) != nil || e.Turn != turn {
+			continue
+		}
+		line := string(r.Kind)
+		if e.ExitCode != nil {
+			line += fmt.Sprintf(" exit %d", *e.ExitCode)
+		}
+		if e.Error != "" {
+			line += ": " + e.Error
+		}
+		if e.ErrorTail != "" {
+			line += " (tail: " + e.ErrorTail + ")"
+		}
+		out = append(out, line)
+	}
+	return out
 }

@@ -262,7 +262,7 @@ func TestTurnToken(t *testing.T) {
 		{"GET", "/api/v0/events?session=" + other, "", 403},
 		{"GET", "/api/v0/version", "", 200},
 		// Limit 3: it never changes its own brakes.
-		{"POST", "/api/v0/agents", `{"harness":"claude","access":"subscription","name":"x"}`, 403},
+		{"POST", "/api/v0/agents", `{"harness":"claude","access":"subscription","name":"x","mode":"copy"}`, 403},
 		// It archives only a session it may read.
 		{"PATCH", "/api/v0/sessions/" + other, `{"archived":true}`, 403},
 		// It lists the workspaces in its authority. It makes a workspace

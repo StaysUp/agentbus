@@ -484,6 +484,13 @@ func (r *Runner) Run(ctx context.Context) {
 	var reports sync.WaitGroup
 	reports.Add(1)
 	go r.report(reportCtx, &reports)
+	// The process sweep from the record: at start, then every SweepEvery
+	// (procsweep.go).
+	reports.Add(1)
+	go func() {
+		defer reports.Done()
+		r.sweepLoop(reportCtx)
+	}()
 	defer reports.Wait()
 	defer stopReports()
 	var wg sync.WaitGroup
@@ -691,7 +698,12 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 // A copy whose record is there but cannot be read is never removed: it may
 // hold work, and nothing says what it is. remove then answers
 // isolation.ErrSpaceUnread and leaves the copy and its record as they are.
+//
+// First, every process that carries the workspace's tag is stopped (a copy's
+// id is its workspace's, w.Space): a close waits behind the workspace's
+// turns and commands, so what still runs there is left over.
 func (r *Runner) remove(w queue.Workspace) error {
+	r.sweepWorkspace(w.Space)
 	s, err := r.loadSpace(w)
 	switch {
 	case err == nil:

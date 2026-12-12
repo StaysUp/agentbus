@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -86,7 +87,8 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 const testTurnKey, testAPIURL = "abr_runner.attempt.1.sig", "http://127.0.0.1:2"
 
 // keyIn is the value of ToolsKeyEnv in env, and whether any other
-// AGENTBUS_ variable besides the turn's key, or the main token, is there.
+// AGENTBUS_ variable besides the turn's key and its tag (proctag), or the
+// main token, is there.
 func keyIn(t *testing.T, env string) string {
 	t.Helper()
 	key := ""
@@ -97,6 +99,7 @@ func keyIn(t *testing.T, env string) string {
 			t.Errorf("the turn's environment holds the person's main token, as %s", k)
 		case k == harness.ToolsKeyEnv:
 			key = v
+		case k == proctag.Turn || k == proctag.Workspace:
 		case strings.HasPrefix(k, "AGENTBUS_"):
 			t.Errorf("the turn's environment holds %s", k)
 		}
@@ -132,6 +135,10 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 			if key != testTurnKey {
 				t.Errorf("%s copy=%v: the turn's key %q", h, copied, key)
 				continue
+			}
+			// Its own tag, so its end stops what it started (proctag).
+			if !slices.Contains(strings.Split(string(env), "\n"), proctag.Turn+"="+turn.ID) {
+				t.Errorf("%s copy=%v: the turn's environment lacks its tag %s=%s", h, copied, proctag.Turn, turn.ID)
 			}
 			if strings.Contains(string(args), key) {
 				t.Errorf("%s copy=%v: the key is in an argument", h, copied)

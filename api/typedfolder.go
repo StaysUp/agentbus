@@ -26,19 +26,26 @@ import (
 
 // FolderCheck is a folder job: the check of typed folders on their machine.
 type FolderCheck struct {
-	Job       string   `json:"job" doc:"The folder check's id (job_ and 16 hex digits). Read it at GET /api/v0/folder-checks/{id}."`
-	Machine   string   `json:"machine" doc:"The machine whose runner checks the folders (con_ and 16 hex digits)."`
-	State     string   `json:"state" doc:"checking: the machine's runner has not answered yet. registered: every folder is registered, and folder_ref (or folder_refs) names it. refused: refused says why; nothing was made."`
-	FolderRef string   `json:"folder_ref,omitempty" doc:"With state registered, for one typed folder: its reference, to name as folder_ref with machine."`
-	Refs      []string `json:"folder_refs,omitempty" doc:"With state registered, for several typed folders: each one's reference, in the order they were typed."`
-	Workspace string   `json:"workspace,omitempty" doc:"When the check came from POST /api/v0/workspaces: the workspace it makes once every folder is registered. GET /api/v0/workspaces/{id} answers 404 until then, and stays 404 when the check is refused."`
-	Refused   string   `json:"refused,omitempty" doc:"With state refused: why, in one sentence that names no path."`
+	Job       string    `json:"job" doc:"The folder check's id (job_ and 16 hex digits). Read it at GET /api/v0/folder-checks/{id}."`
+	Machine   string    `json:"machine" doc:"The machine whose runner checks the folders (con_ and 16 hex digits)."`
+	State     string    `json:"state" doc:"checking: the machine's runner has not answered yet. registered: every folder is registered, and folder_ref (or folder_refs) names it. listed (a check from POST /api/v0/folder-lists): path, parent, home and folders say what the folder holds. made (a check from POST /api/v0/folder-makes): path is the new folder. refused: refused says why. A typed folder refused registered nothing. A listing or make whose answer control no longer holds reads refused too, and that make may have made its folder: list the folder to see."`
+	FolderRef string    `json:"folder_ref,omitempty" doc:"With state registered, for one typed folder: its reference, to name as folder_ref with machine."`
+	Refs      []string  `json:"folder_refs,omitempty" doc:"With state registered, for several typed folders: each one's reference, in the order they were typed."`
+	Workspace string    `json:"workspace,omitempty" doc:"When the check came from POST /api/v0/workspaces: the workspace it makes once every folder is registered. GET /api/v0/workspaces/{id} answers 404 until then, and stays 404 when the check is refused."`
+	Refused   string    `json:"refused,omitempty" doc:"With state refused: why, in one sentence that names no path."`
+	Path      string    `json:"path,omitempty" doc:"With state listed: the folder listed, as a cleaned absolute path on its machine (~ expanded). With state made: the new folder's absolute path, to type as folder in the routes that take one."`
+	Parent    string    `json:"parent,omitempty" doc:"With state listed: the folder above path, to list to go up. Absent at the root."`
+	Home      string    `json:"home,omitempty" doc:"With state listed: the home of the user the machine's runner runs as."`
+	Folders   *[]string `json:"folders,omitempty" doc:"With state listed: the names of the folders inside path, sorted, hidden ones (a name starting with .) included, and a link that leads to a folder listed as one. Names only: no file is listed or read. Empty when it holds none."`
+	More      bool      `json:"more,omitempty" doc:"With state listed: path holds more folders than one answer carries (5000 names, or 1 MiB of them), and folders has the first by name."`
 }
 
 // Folder check states (FolderCheck.State).
 const (
 	CheckChecking   = "checking"
 	CheckRegistered = "registered"
+	CheckListed     = "listed"
+	CheckMade       = "made"
 	CheckRefused    = "refused"
 )
 
@@ -223,7 +230,7 @@ func (a *API) folderCheck(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, "no such folder check")
 		return
 	}
-	writeJSON(w, http.StatusOK, checkOf(j))
+	writeJSON(w, http.StatusOK, a.anyCheckOf(j))
 }
 
 // typedWorkspace answers POST /api/v0/workspaces for a body that types one

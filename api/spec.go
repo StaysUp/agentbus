@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/agents"
 	"net/http"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/settings"
 )
 
 const specIntro = "agentbus runs on your machine, between your coding agents and their vendors. " +
@@ -188,18 +190,31 @@ var constraints = map[string]func(*openapi3.Schema){
 		s.Type = &openapi3.Types{"object"}
 	},
 
+	// The reply's type marks every key of the policy required. Its body
+	// may hold any of them (PolicyBody).
+	"PolicyBody": func(s *openapi3.Schema) { s.Required = nil },
+
 	"TurnRequest":         closed,
 	"TurnRequest.agent":   pattern(sessionID.String()),
 	"TurnRequest.prompt":  minLength(1),
 	"TurnRequest.model":   pattern(runModel.String()),
 	"TurnRequest.session": pattern(sessionID.String()),
 
-	"AgentRequest":         closed,
-	"AgentRequest.name":    func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
-	"AgentRequest.harness": func(s *openapi3.Schema) { s.Enum = harnessEnum() },
-	"AgentRequest.access":  func(s *openapi3.Schema) { s.Enum = accessEnum() },
-	"AgentRequest.model":   pattern(runModel.String()),
-	"AgentRequest.key_env": pattern(agents.KeyEnvShape()),
+	// AgentRequest (PUT) and NewAgent (POST) share the same field rules
+	// (registered once in init below); only mode differs.
+	"SavedAgent.mode": modeEnum,
+	"AgentRequest":    closed,
+	"AgentRequest.mode": func(s *openapi3.Schema) {
+		s.Type = &openapi3.Types{"string", "null"}
+		s.Enum = []any{"", settings.ModeDirect, settings.ModeCopy, settings.ModeSandbox, nil}
+	},
+	"NewAgent": func(s *openapi3.Schema) {
+		closed(s)
+		if !slices.Contains(s.Required, "mode") {
+			s.Required = append(s.Required, "mode")
+		}
+	},
+	"NewAgent.mode": modeEnum,
 
 	"EventRequest":         closed,
 	"EventRequest.kind":    pattern(customKind.String()),
@@ -213,6 +228,25 @@ var constraints = map[string]func(*openapi3.Schema){
 	},
 
 	"Page.events": func(s *openapi3.Schema) { s.Items = openapi3.NewSchemaRef("#/components/schemas/Event", nil) },
+}
+
+func modeEnum(s *openapi3.Schema) {
+	s.Enum = []any{settings.ModeDirect, settings.ModeCopy, settings.ModeSandbox}
+}
+
+func init() {
+	shared := map[string]func(*openapi3.Schema){
+		"name":    func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
+		"harness": func(s *openapi3.Schema) { s.Enum = harnessEnum() },
+		"access":  func(s *openapi3.Schema) { s.Enum = accessEnum() },
+		"model":   pattern(runModel.String()),
+		"key_env": pattern(agents.KeyEnvShape()),
+	}
+	for _, typ := range []string{"AgentRequest", "NewAgent"} {
+		for field, fn := range shared {
+			constraints[typ+"."+field] = fn
+		}
+	}
 }
 
 func minimum(n float64) func(*openapi3.Schema) { return func(s *openapi3.Schema) { s.Min = &n } }

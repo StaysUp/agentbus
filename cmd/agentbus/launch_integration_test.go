@@ -516,7 +516,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	var mu sync.Mutex
 	var logs, replayAsked []string
 	lastTurn := map[string]string{}
-	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath),
+	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath, func(string) string { return "2.0.0" }),
 		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"),
 		Protect: []string{permPath, instrPath, filepath.Join(data, "agents.json")},
 		// The wall's stand-in runs the command line as it is, so the golden
@@ -551,7 +551,10 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each turn id carries this run's suffix (turnSuffix), masked out below.
+	uniq := turnSuffix(t)
 	mask := func(s string) string {
+		s = strings.ReplaceAll(s, uniq, "")
 		s = tokenValue.ReplaceAllString(s, "$1=<token>")
 		s = anyToolsName.ReplaceAllString(s, "agentbus_<name>")
 		for _, r := range [][2]string{{self, "<bin>"}, {data, "<data>"}, {folder, "<folder>"}, {homes, "<homes>"}, {home, "<home>"},
@@ -589,6 +592,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		}
 		prev = req
 		logs, replayAsked = nil, nil
+		req.Turn += uniq
 		tn, err := eng.Start(req)
 		if err != nil {
 			var r *engine.Refusal
@@ -646,7 +650,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				switch ev.Kind {
 				case event.TurnStarted:
 					fmt.Fprintf(&b, "turn.started agent=%q continuity=%q replay_from=%q model=%q context=%s\n",
-						ev.Harness, ev.Continuity, ev.ReplayFrom, ev.Model, strconv.Quote(ev.Context))
+						ev.Harness, ev.Continuity, mask(ev.ReplayFrom), ev.Model, strconv.Quote(ev.Context))
 					// What the agent cannot turn off of what every turn has off
 					// (harness.Info.AlwaysOff), on its own line.
 					for _, u := range ev.Unkept {
