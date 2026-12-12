@@ -85,3 +85,58 @@ func TestStampPlansAccountSwitch(t *testing.T) {
 		t.Fatalf("b right after a: %+v", hs[0].Plan[0])
 	}
 }
+
+// A harness that names no account (agy, codex) keys every account the same,
+// so only the logged-out probe between two logins tells them apart.
+func TestStampPlansLogoutNoAccount(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	for _, name := range []string{"agy", "codex"} {
+		probe := func() []harness.Report {
+			return []harness.Report{{Name: name, Installed: true, Login: harness.LoginYes,
+				Plan: []harness.PlanReading{{Window: "weekly", UsedPercent: 0}}}}
+		}
+		// One account reads at 09:00, a probe at 09:01 says logged out,
+		// another account reads the same at 09:02.
+		last := stampPlans(probe(), nil, t0)
+		last = stampPlans([]harness.Report{{Name: name, Installed: true, Login: harness.LoginNo}}, last, t0.Add(time.Minute))
+		if len(last) != 0 {
+			t.Fatalf("%s: a logged-out probe kept %+v", name, last)
+		}
+		hs := probe()
+		stampPlans(hs, last, t0.Add(2*time.Minute))
+		if !hs[0].Plan[0].ReadAt.Equal(t0.Add(2 * time.Minute)) {
+			t.Fatalf("%s: second account after a logout: %+v", name, hs[0].Plan[0])
+		}
+	}
+
+	// A logout of one harness forgets nothing of another.
+	both := []harness.Report{
+		{Name: "agy", Installed: true, Login: harness.LoginYes, Plan: []harness.PlanReading{{Window: "weekly"}}},
+		{Name: "codex", Installed: true, Login: harness.LoginYes, Plan: []harness.PlanReading{{Window: "weekly"}}},
+	}
+	last := stampPlans(both, nil, t0)
+	last = stampPlans([]harness.Report{
+		{Name: "agy", Installed: true, Login: harness.LoginNo},
+		{Name: "codex", Installed: true, Login: harness.LoginYes},
+	}, last, t0.Add(time.Minute))
+	if _, ok := last[planKey{Harness: "codex", Window: "weekly"}]; !ok || len(last) != 1 {
+		t.Fatalf("agy logged out, codex kept: %+v", last)
+	}
+}
+
+// A status read that failed or timed out says unknown, not logged out: the
+// fix for #305 holds, and the readings are carried over it.
+func TestStampPlansUnknownKeeps(t *testing.T) {
+	t0 := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	probe := func() []harness.Report {
+		return []harness.Report{{Name: "agy", Installed: true, Login: harness.LoginYes,
+			Plan: []harness.PlanReading{{Window: "weekly", UsedPercent: 12}}}}
+	}
+	last := stampPlans(probe(), nil, t0)
+	last = stampPlans([]harness.Report{{Name: "agy", Installed: true, Login: harness.LoginUnknown}}, last, t0.Add(time.Minute))
+	hs := probe()
+	stampPlans(hs, last, t0.Add(2*time.Minute))
+	if !hs[0].Plan[0].ReadAt.Equal(t0) {
+		t.Fatalf("after an unknown probe: %+v", hs[0].Plan[0])
+	}
+}

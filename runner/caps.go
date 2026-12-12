@@ -17,6 +17,7 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"runtime"
 	"slices"
@@ -158,19 +159,30 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 // not read: one failed read of a usage forgets nothing. The key holds the
 // account, as the record does, so a reading of another account on the same
 // harness never takes the ReadAt of the one before, also across a probe that
-// read no plan in between (logged out, then in as another account).
+// read no plan in between. A harness whose status names no account (agy,
+// codex: Account "") keys both the same, so a probe that says it is logged
+// out (harness.LoginNo) forgets its readings: the next login may be another
+// account. A failed or timed-out status read is harness.LoginUnknown, not
+// no, and forgets nothing.
 func stampPlans(hs []harness.Report, last map[planKey]harness.PlanReading, now time.Time) map[planKey]harness.PlanReading {
-	next := map[planKey]harness.PlanReading{}
-	for k, was := range last {
-		if now.Sub(was.ReadAt) < harness.PlanRefresh {
-			next[k] = was
+	out := map[string]bool{}
+	for _, h := range hs {
+		if h.Login == harness.LoginNo {
+			out[h.Name] = true
 		}
 	}
+	kept := map[planKey]harness.PlanReading{}
+	for k, was := range last {
+		if now.Sub(was.ReadAt) < harness.PlanRefresh && !out[k.Harness] {
+			kept[k] = was
+		}
+	}
+	next := maps.Clone(kept)
 	for i := range hs {
 		for j := range hs[i].Plan {
 			p := &hs[i].Plan[j]
 			k := planKey{Harness: hs[i].Name, Account: hs[i].Account, Window: p.Window}
-			if was, ok := last[k]; ok && samePlanReading(was, *p) && now.Sub(was.ReadAt) < harness.PlanRefresh {
+			if was, ok := kept[k]; ok && samePlanReading(was, *p) {
 				p.ReadAt = was.ReadAt
 			} else {
 				p.ReadAt = now.UTC()
