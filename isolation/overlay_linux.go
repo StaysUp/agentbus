@@ -385,8 +385,8 @@ func (overlayBackend) take(s *Space, t *trees, prev *treeState, save workspace.H
 
 // learn reads rel's Base content from the snapshot: it never changes, so it
 // is always there.
-func (overlayBackend) learn(s *Space, rel string, f workspace.File) (string, bool, bool) {
-	return learnFrom(filepath.Join(s.lowerDir(), filepath.FromSlash(rel)), f, s.objectDir())
+func (overlayBackend) learn(ctx context.Context, s *Space, rel string, f workspace.File) (string, bool, bool) {
+	return learnFrom(ctx, filepath.Join(s.lowerDir(), filepath.FromSlash(rel)), f, s.objectDir())
 }
 
 // opaque says whether the upper folder p hides what the snapshot holds

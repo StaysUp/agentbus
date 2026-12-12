@@ -414,16 +414,17 @@ func BlobPath(s *Space, h string) (string, bool) {
 
 // lend reads the base content of rel, f, from the person's folder through
 // s's Lender: hashed, and saved when keep; ok false when the folder no
-// longer has it as f or there is no Lender.
-func lend(s *Space, rel string, f workspace.File, keep bool) (hash string, saved, ok bool) {
+// longer has it as f, there is no Lender, or ctx ended while it read.
+func lend(ctx context.Context, s *Space, rel string, f workspace.File, keep bool) (hash string, saved, ok bool) {
 	if s.Lender == nil || s.Ref == "" || !f.Mode.IsRegular() {
 		return "", false, false
 	}
-	r, same, ok := s.Lender.Lend(s.Ref, rel, f, s.BaseTaken)
+	lent, same, ok := s.Lender.Lend(s.Ref, rel, f, s.BaseTaken)
 	if !ok {
 		return "", false, false
 	}
-	defer r.Close()
+	defer lent.Close()
+	r := stopReader{ctx, lent}
 	if !keep {
 		h := sha256.New()
 		if _, err := io.Copy(h, r); err != nil || !same() {
@@ -508,8 +509,22 @@ func BaseBlob(s *Space, rel string, f workspace.File) (io.ReadCloser, error) {
 	if fromBlobs(s, f.Hash) {
 		return Blob(s, f.Hash)
 	}
-	if h, saved, ok := lend(s, rel, f, true); ok && saved && h == f.Hash {
+	if h, saved, ok := lend(context.Background(), s, rel, f, true); ok && saved && h == f.Hash {
 		return Blob(s, f.Hash)
 	}
 	return nil, ErrNoCheckpoint
+}
+
+// stopReader is r that stops with ctx's error once ctx ends, at its next
+// read.
+type stopReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (s stopReader) Read(p []byte) (int, error) {
+	if err := s.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return s.r.Read(p)
 }

@@ -411,8 +411,8 @@ func stillThere(root, rel string) bool {
 // Lender, where the file still has the size, modification time and mode the
 // Base saw. A copy built from a snapshot hashed every file, so it never
 // needs to.
-func (copyBackend) learn(s *Space, rel string, f workspace.File) (string, bool, bool) {
-	return lend(s, rel, f, f.Size <= MaxFileDiff)
+func (copyBackend) learn(ctx context.Context, s *Space, rel string, f workspace.File) (string, bool, bool) {
+	return lend(ctx, s, rel, f, f.Size <= MaxFileDiff)
 }
 
 // openSnapshot makes a copy from r's snapshot: every file written from its
@@ -477,6 +477,10 @@ func writeBase(s *Space, files *workspace.Snapshot) error {
 	}
 	return nil
 }
+
+// setTimes sets a copied file's times. It is os.Chtimes; a test makes it
+// keep whole seconds only, as some disks do.
+var setTimes = os.Chtimes
 
 // copyTree copies the folder src to dst, which must not exist: folders,
 // files and symbolic links, with their modes and modification times. A file
@@ -558,7 +562,7 @@ func copyTree(ctx context.Context, src, dst string) (string, []string, error) {
 			if ok {
 				linked++
 			}
-			_ = os.Chtimes(to, info.ModTime(), info.ModTime())
+			_ = setTimes(to, info.ModTime(), info.ModTime())
 			if files == 1 && ctx.Value(holdCopy{}) != nil {
 				<-ctx.Done()
 				return ctx.Err()
