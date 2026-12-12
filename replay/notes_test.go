@@ -2,6 +2,8 @@ package replay
 
 import (
 	"encoding/json"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -516,6 +518,32 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 			}
 			if strings.Contains(log, "came while it worked") || strings.Contains(log, "AgentBus noted") {
 				t.Errorf("turn 1's log takes the turn's own message or the model's words for a note:\n%s", clip(log, 900))
+			}
+		})
+
+		// However many messages a turn was given, its log keeps the newest
+		// that fit their bound and says how many earlier ones it left out:
+		// the log stays a few KiB, so the turn's log is kept and pushes no
+		// other turn's out of the summary. (Without the bound, forty long
+		// messages made turn 1's log too long for the summary, and it was
+		// left out whole: its person's words too.)
+		t.Run(c.name+"/many messages", func(t *testing.T) {
+			var then []json.RawMessage
+			for i := 1; i <= 40; i++ {
+				text := "MSG-" + strconv.Itoa(i) + " " + strings.Repeat("x", 1500)
+				then = append(then, c.f.userNote(event.NoteMark+" with a message from the person, sent to this session while you work (message m_"+
+					fmt.Sprintf("%016x", i)+")"+given+text))
+			}
+			log := logOf(t, "Refactor module X.", append(then, c.reply(long))...)
+			if !strings.HasPrefix(log, "Turn t1. The person wrote:\nRefactor module X.\n") || !strings.Contains(log, "\nMSG-40 ") || strings.Contains(log, "\nMSG-1 ") {
+				t.Errorf("turn 1's log:\n%s\nwant the person's words and the newest message, not the oldest", clip(log, 900))
+			}
+			kept := strings.Count(log, "came while it worked:\n")
+			if want := fmt.Sprintf("\n%d earlier messages that came while it worked are left out.\n", 40-kept); kept == 0 || !strings.Contains(log, want) {
+				t.Errorf("turn 1's log keeps %d messages and lacks %q:\n%s", kept, want, clip(log, 900))
+			}
+			if len(log) > 6*logBytes {
+				t.Errorf("turn 1's log is %d bytes, over %d", len(log), 6*logBytes)
 			}
 		})
 	}
