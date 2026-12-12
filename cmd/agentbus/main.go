@@ -228,6 +228,10 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		c.clockSkew = time.Duration(n) * time.Millisecond
 	}
+	// Env only, like the skew: a cross-process test moves the queue's clock on
+	// while control runs, by the milliseconds the file holds, as a machine that
+	// sleeps or a control that stalls does.
+	c.clockSkewFile = getenv("AGENTBUS_TEST_CLOCK_SKEW_FILE")
 	// Env only, like the start delay: a cross-process test holds a copy part
 	// made until the runner hears the stop, so it always stops a copy that is
 	// not whole.
@@ -386,6 +390,10 @@ type config struct {
 	// queue's clock, so a cross-process test moves control's time (a span
 	// up was away, past a lease) without waiting it out.
 	clockSkew time.Duration
+	// clockSkewFile, test only (AGENTBUS_TEST_CLOCK_SKEW_FILE): the queue's
+	// clock is moved on by the milliseconds this file holds as well, read at
+	// every reading, so a test moves it while control runs.
+	clockSkewFile string
 
 	// mode is up (the zero value), server or runner (modes.go).
 	mode string
@@ -718,8 +726,8 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 		var now func() time.Time
-		if skew := c.clockSkew; skew > 0 {
-			now = func() time.Time { return time.Now().Add(skew) }
+		if skew, file := c.clockSkew, c.clockSkewFile; skew > 0 || file != "" {
+			now = func() time.Time { return time.Now().Add(skew + skewFrom(file)) }
 		}
 		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), now, ids.OwnerID(st.Owner())); err != nil {
 			st.Close()
@@ -1320,6 +1328,9 @@ func start(c config) (*service, error) {
 			s.stop()
 			return nil, err
 		}
+		// And while it runs: a machine that sleeps, or a control that stalls,
+		// is control away too.
+		q.ExtendLeasesWhenAway(jobs.Lease)
 	}
 	go func() { s.done <- s.srv.Serve(ln) }()
 	if q != nil {
@@ -2696,6 +2707,24 @@ func checkOrigin(o string) error {
 		return fmt.Errorf("-origin %q is not an origin such as http://localhost:5173", o)
 	}
 	return nil
+}
+
+// skewFrom is the span the file at path holds, in milliseconds, for the queue's
+// clock (AGENTBUS_TEST_CLOCK_SKEW_FILE, test only): none when there is no path,
+// no file yet or no number in it.
+func skewFrom(path string) time.Duration {
+	if path == "" {
+		return 0
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	ms, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || ms < 0 {
+		return 0
+	}
+	return time.Duration(ms) * time.Millisecond
 }
 
 // handler is g as an http.Handler, or nil when there is no g: a nil

@@ -190,7 +190,7 @@ func (q *Queue) CurrentAttempt(runnerID, attemptID string, number int) (Job, Att
 	var a Attempt
 	err := q.tx(func(tx *sql.Tx) error {
 		var err error
-		a, j, err = current(tx, q.now(), runnerID, attemptID, number)
+		a, j, err = current(tx, q.txNow(), runnerID, attemptID, number)
 		return err
 	})
 	return j, a, err
