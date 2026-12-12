@@ -37,7 +37,7 @@ type HeldCall struct {
 	ToolID    string    `json:"tool_id,omitempty" doc:"The model's id for the tool call."`
 	ToolName  string    `json:"tool_name,omitempty" doc:"The shell tool's name, such as Bash."`
 	Commands  []string  `json:"commands" doc:"Every held command in the reply, in order: a cockpit shows one card with a row per command, joining them for a glance where it wants one line. One answer (once, always or refuse) covers them all."`
-	Rule      string    `json:"rule" doc:"An entry an \"always\" would add to the allow list: the ask entry the first command matched, or one suggested from a command on no list or held only by a wildcard (such as git push), or tool:<name> for a tool call. Never a wildcard. Empty when nothing clean can be suggested (a run-time command, or a line the shell cannot parse)."`
+	Rule      string    `json:"rule" doc:"An entry an \"always\" would add to the allow list: the ask entry the first command matched, or one suggested from a command on no list or held only by a wildcard (such as git push), or tool:<name> for a tool call. Never a wildcard. Empty when nothing clean can be suggested (a run-time command, a line the shell cannot parse, or a command held by an ask entry that spells its program in another case, such as GIT push under git push)."`
 	Requested time.Time `json:"requested" doc:"When the command was refused and recorded."`
 }
 
