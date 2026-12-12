@@ -38,9 +38,8 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 		"ABTEST_FAKE_STDOUT=done",
 	)
-	addr := freeAddr(t)
-	up1 := startUp(t, bin, "up1", addr, env)
-	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + addr, tok: readToken(t, home)}
+	up1 := startUp(t, bin, "up1", "127.0.0.1:0", env)
+	x := &xproc{t: t, bin: bin, serverHome: home, base: "http://" + up1.addr, tok: readToken(t, home)}
 	t.Cleanup(func() { waitRunnerGone(t, home) })
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -110,7 +109,7 @@ func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
 		}
 		st.Close()
 	}
-	startUp(t, bin, "up2", addr, env)
+	startUp(t, bin, "up2", up1.addr, env)
 
 	// Every reply of the made session is delivered into the terminal one.
 	if code, raw := x.post("/api/v0/ons", map[string]any{"event": "turn.completed",
