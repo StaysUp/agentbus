@@ -2145,6 +2145,9 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 		if errors.Is(err, isolation.ErrRepoInTheWay) {
 			return refuse(err.Error(), http.StatusConflict)
 		}
+		if errors.Is(err, isolation.ErrPartialRestore) {
+			return refuse("the copy could not be reset to the last applied state. Some changes may already have been discarded", http.StatusInternalServerError)
+		}
 		return refuse("the copy could not be reset to the last applied state, so nothing was discarded", http.StatusInternalServerError)
 	}
 	return queue.Finish{Status: queue.Finished}

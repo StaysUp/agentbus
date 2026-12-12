@@ -177,6 +177,9 @@ var ErrNoFolder = errors.New("isolation: a folder of the copy is not on this mac
 // Discard of a workspace on it is refused with a plain message for the person.
 var ErrNoRestore = errors.New("Discard is not available for this workspace yet")
 
+// ErrPartialRestore marks a reset error after the work tree may have changed.
+var ErrPartialRestore = errors.New("isolation: reset may have changed the copy")
+
 // ErrNoUpdate: this backend cannot update a copy from the folder (it keeps no
 // private git repo -- a snapshot-built or overlay copy, or one from before the
 // shadow landed), so an update of a workspace on it is refused with a plain

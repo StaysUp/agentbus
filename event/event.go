@@ -869,11 +869,11 @@ type PutAway struct {
 	Kept   string    `json:"kept,omitempty" doc:"On workspace.kept: why the copy was kept."`
 }
 
-// Failed is a workspace action that ended without doing its work
+// Failed is a workspace action that could not finish
 // (workspace.failed).
 type Failed struct {
 	Action string `json:"action" doc:"discard, update or close: the route the request came to."`
-	Error  string `json:"error" doc:"Why it did nothing, in plain words."`
+	Error  string `json:"error" doc:"Why it failed, in plain words, including when a discard may have changed the copy."`
 	By     *By    `json:"by,omitempty" doc:"Who asked, by the kind of token it came with. Never the token itself. Absent on a close AgentBus asked for itself."`
 }
 

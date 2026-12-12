@@ -36,7 +36,7 @@ var keptFields = map[string][]string{
 		"Snapshot.Turns.Turn", "Snapshot.Turns.Changeset", "Snapshot.Turns.Checkpoint", "Snapshot.AppliedTurn",
 		"Snapshot.AppliedTo", "Snapshot.Update.From", "Snapshot.Update.To", "Snapshot.Update.HeadTurn",
 		"Snapshot.Update.TheirsCheckpoint", "Snapshot.Update.MergedCheckpoint", "Snapshot.MarkedBy",
-		"Snapshot.Left.Hash", "Snapshot.Left.Update", "Snapshot.Changed",
+		"Snapshot.Left.Hash", "Snapshot.Left.Update", "Snapshot.Changed", "Snapshot.Unrecorded",
 		"Changes.From", "Changes.To", "Changes.Files.SHA256", "Changes.Files.SHA256Before",
 		"Applied.Turns", "Applied.From", "Applied.To", "Applied.By.Session", "Applied.By.Turn",
 		"Applied.Against.Update", "Applied.Against.Markers", "Applied.Against.Left.Hash", "Applied.Against.Left.Update",
