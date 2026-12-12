@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/workspace"
@@ -114,5 +115,46 @@ func TestApplyPlacesMarkers(t *testing.T) {
 	}
 	if text(t, filepath.Join(one, "a.txt")) != "a\n" {
 		t.Fatal("a refused apply wrote another folder")
+	}
+}
+
+// A preview of several folders says its diffs were cut when any one folder's
+// diffs were: here only folder two's run past the 1 MiB each folder's preview
+// holds, so one of its files is left out, and the preview as a whole says so.
+func TestPreviewPlacesSaysDiffsWereCutInOneFolder(t *testing.T) {
+	one, two := t.TempDir(), t.TempDir()
+	old, now := strings.Repeat("old line\n", 20000), strings.Repeat("new line\n", 20000)
+	write(t, one, map[string]string{"a.txt": "a\n"})
+	write(t, two, map[string]string{"b1.txt": old, "b2.txt": old, "b3.txt": old})
+	c, r1 := newConnector(t, one)
+	r2, err := c.Folders.Register(two)
+	if err != nil {
+		t.Fatal(err)
+	}
+	places := []workspace.Place{{Name: "one", Ref: r1}, {Name: "two", Ref: r2}}
+	// Each rewrite of a 180 KB file is a diff of about 400 KB: the third
+	// does not fit in what the first two leave of the 1 MiB.
+	big := func(name string) workspace.FileChange {
+		return workspace.FileChange{Path: "two/" + name, Base: fileOf(old, 0o644), Now: fileOf(now, 0o644)}
+	}
+	h := putChangeset(t, c, workspace.Changeset{Space: "ws_1", Checkpoint: "t1", Files: []workspace.FileChange{
+		{Path: "one/a.txt", Base: fileOf("a\n", 0o644), Now: fileOf("A\n", 0o644)},
+		big("b1.txt"), big("b2.txt"), big("b3.txt"),
+	}}, map[string]string{"a": "A\n", "b": now})
+	p, err := c.PreviewPlaces(context.Background(), places, "", h, false)
+	if err != nil || len(p.Files) != 4 {
+		t.Fatalf("preview: %+v %v", p, err)
+	}
+	var cut []string
+	for _, f := range p.Files {
+		if f.DiffLeftOut {
+			cut = append(cut, f.Path)
+		}
+	}
+	if p.Files[0].Path != "one/a.txt" || p.Files[0].Diff == nil || len(cut) != 1 || !strings.HasPrefix(cut[0], "two/") {
+		t.Fatalf("diffs left out of %v, want one file of folder two; one/a.txt diff %v", cut, p.Files[0].Diff)
+	}
+	if !p.DiffsCut {
+		t.Fatalf("a file's diff was left out for size in folder two, and the preview says diffs_cut false")
 	}
 }
