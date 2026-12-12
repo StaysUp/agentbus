@@ -1571,13 +1571,22 @@ const barrierKinds = `('discard','update','close','put_away')`
 // It is a total order, so two jobs of one workspace never both see the lane
 // free: of any two queued, exactly one comes first.
 func laneOrder(a string, now int64) string {
-	return `((SELECT COUNT(*) FROM jobs lb WHERE lb.team = ` + a + `.team AND lb.kind IN ` + barrierKinds + `
-		AND lb.state = 'queued' AND ` + due("lb", now) + ` AND ` + jobCopyKey("lb") + ` = ` + jobCopyKey(a) + ` AND lb.rowid < ` + a + `.rowid),
+	return `(` + barriersBefore(a, now) + `,
 	CASE WHEN ` + a + `.kind = '` + KindExec + `' THEN 1 WHEN ` + a + `.kind != 'turn' THEN 2 WHEN NOT ` + delegatedJob(a) + ` THEN 0
 		WHEN EXISTS (SELECT 1 FROM jobs lp WHERE lp.team = ` + a + `.team AND lp.kind = 'turn' AND lp.state = 'queued'
 			AND lp.session = ` + a + `.session AND lp.rowid > ` + a + `.rowid AND NOT ` + delegatedJob("lp") + `) THEN 0
 		ELSE 1 END,
 	` + a + `.rowid)`
+}
+
+// barriersBefore counts the barriers that stand before the queued lane job of
+// alias a: the due barriers (barrierKinds) of its workspace, still queued,
+// that were made before it. It is the job's segment in laneOrder, and the one
+// count of it: no job passes a barrier, in a runner's take or as a note to
+// the turn that works before the barrier (notes.go, givenSQL).
+func barriersBefore(a string, now int64) string {
+	return `(SELECT COUNT(*) FROM jobs lb WHERE lb.team = ` + a + `.team AND lb.kind IN ` + barrierKinds + `
+		AND lb.state = 'queued' AND ` + due("lb", now) + ` AND ` + jobCopyKey("lb") + ` = ` + jobCopyKey(a) + ` AND lb.rowid < ` + a + `.rowid)`
 }
 
 // SessionHasWork says the SESSION has a turn job that has not ended. It is kept

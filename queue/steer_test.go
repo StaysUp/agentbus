@@ -600,3 +600,146 @@ func TestSteerHeldToTheAgentsMode(t *testing.T) {
 		t.Fatalf("a Direct agent's message: steer %q, want offered", b.Links.Steer)
 	}
 }
+
+// barred is a session s_c of workspace ws_c whose first turn a runner has
+// started, and what the person sends to it next: next makes each, in order.
+func barred(t *testing.T, q *Queue) (r Runner, at Attempt, turn Job, send func(prompt string) Job) {
+	t.Helper()
+	r = runner(t, q, 64)
+	sp := Spec{Harness: "claude", AgentID: "a_builder", Workspace: "ws_c", Session: "s_c", Prompt: "build it"}
+	turn, _, err := q.Create(DefaultTeam, KindTurn, "", sp, Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, at = take(t, q, r)
+	if _, _, err := q.Start(r.ID, at.ID, at.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	return r, at, turn, func(prompt string) Job {
+		sp.Prompt = prompt
+		return message(t, q, "s_c", sp, Links{})
+	}
+}
+
+// A message never passes a discard, update, close or put-away of its
+// workspace (barrierKinds), as its turn never does. One made after a barrier
+// that waits behind the working turn is not that turn's to take: its runner
+// does not hear of the note, and a claim of it is refused. It runs after the
+// barrier, as a turn of its own. A note of AgentBus's own is no job of the
+// lane and is still given. (Before, the working turn was given the message.
+// A discard then dropped what the turn had done with it, and nothing ran
+// after the discard.)
+func TestSteerNeverPassesABarrier(t *testing.T) {
+	for _, kind := range []string{KindDiscard, KindUpdate, KindClose, KindPutAway} {
+		t.Run(kind, func(t *testing.T) {
+			q, _ := open(t)
+			r, at, turn, send := barred(t, q)
+			// The person asks for the barrier while the turn works, then
+			// sends the next message.
+			bar, _, err := q.create(DefaultTeam, kind, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			msg := send("start over, another way")
+			if state, _ := MessageState(msg); msg.Links.Steer != SteerOffered || state != MessagePending {
+				t.Fatalf("the message: steer %q, %s; want offered and pending", msg.Links.Steer, state)
+			}
+			own, err := q.AddNote(DefaultTeam, turn.Turn, "your folder changed")
+			if err != nil {
+				t.Fatal(err)
+			}
+			notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+			if err != nil || len(notes) != 1 || notes[0].ID != own.ID {
+				t.Fatalf("the working turn hears of %+v, %v; want AgentBus's own note only, not the message made after the %s", notes, err, kind)
+			}
+			waiting, err := q.PendingNotes(DefaultTeam, "s_c")
+			if err != nil || len(waiting) != 2 || waiting[0].Message != msg.Links.Message {
+				t.Fatalf("the session's waiting notes: %+v, %v; want the message's and AgentBus's own", waiting, err)
+			}
+			if got := claim(t, q, r, at, waiting[0].ID); len(got) != 0 {
+				t.Fatalf("the working turn claimed the message made after the %s", kind)
+			}
+			// The turn ends, the barrier runs, then the message, as a turn.
+			if _, err := q.End(r.ID, at.ID, at.Number, Finish{Status: Finished}); err != nil {
+				t.Fatal(err)
+			}
+			j, ba := take(t, q, r)
+			if j.ID != bar.ID {
+				t.Fatalf("after the turn a runner took %s, want the %s", j.ID, kind)
+			}
+			endJobOf(t, q, r, ba)
+			if j, _ := take(t, q, r); j.ID != msg.ID {
+				t.Fatalf("after the %s a runner took %s, want the message's turn", kind, j.ID)
+			}
+			if state, _ := MessageState(get(t, q, msg.ID)); state != MessageTurn {
+				t.Fatalf("the message after the %s: %s, want a turn of its own", kind, state)
+			}
+		})
+	}
+}
+
+// A message's place in its workspace's lane decides, as it does for its turn
+// (laneOrder): one made before the barrier is the working turn's to take,
+// and a put-away that is not due yet holds no place.
+func TestSteerBeforeABarrierIsGiven(t *testing.T) {
+	q, _ := open(t)
+	r, at, _, send := barred(t, q)
+	msg := send("also fix the README")
+	if _, _, err := q.create(DefaultTeam, KindDiscard, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil || len(notes) != 1 || notes[0].Message != msg.Links.Message {
+		t.Fatalf("the working turn hears of %+v, %v; want the message made before the discard", notes, err)
+	}
+	if got := claim(t, q, r, at, notes[0].ID); len(got) != 1 {
+		t.Fatalf("the claim of a message made before the discard: %v", got)
+	}
+
+	q, c := open(t)
+	r, at, _, send = barred(t, q)
+	later := c.now().Add(lease / 3) // within the attempt's lease
+	if _, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil, &later, nil); err != nil {
+		t.Fatal(err)
+	}
+	msg = send("also fix the README")
+	notes, err = q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil || len(notes) != 1 || notes[0].Message != msg.Links.Message {
+		t.Fatalf("the working turn hears of %+v, %v; want the message made while the put-away waits out its time", notes, err)
+	}
+	// Once the put-away is due it holds its place, before the message.
+	c.add(lease / 2)
+	if notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(notes) != 0 {
+		t.Fatalf("the working turn hears of %+v, %v; want none once the put-away is due", notes, err)
+	}
+}
+
+// A claim outlives a put-away that comes due after it. The turn claimed the
+// note while no barrier stood before the message, so the note stays its to
+// give: a call the vendor refused can carry it again, and the runner still
+// hears of it. (Refusing the turn's own claim made the runner drop the note
+// while control still counted it claimed, and a runner lost after that left
+// the message marked delivered though no call ever carried it.)
+func TestSteerClaimOutlivesAPutAwayComingDue(t *testing.T) {
+	q, c := open(t)
+	r, at, _, send := barred(t, q)
+	later := c.now().Add(lease / 3) // within the attempt's lease
+	if _, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil, &later, nil); err != nil {
+		t.Fatal(err)
+	}
+	msg := send("also fix the README")
+	notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true)
+	if err != nil || len(notes) != 1 || notes[0].Message != msg.Links.Message {
+		t.Fatalf("the working turn hears of %+v, %v; want the message", notes, err)
+	}
+	if got := claim(t, q, r, at, notes[0].ID); len(got) != 1 {
+		t.Fatalf("the first claim: %v", got)
+	}
+	c.add(lease / 2) // the put-away is due now
+	if got := claim(t, q, r, at, notes[0].ID); len(got) != 1 {
+		t.Fatalf("the turn's own claim was refused once the put-away came due: %v", got)
+	}
+	if again, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(again) != 1 || again[0].ID != notes[0].ID {
+		t.Fatalf("the working turn hears of %+v, %v; want the note it holds the claim on", again, err)
+	}
+}
