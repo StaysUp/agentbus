@@ -54,8 +54,8 @@ R = {
 SEED_ASK_TURN = "agentbus-api POST /api/v0/turns '{{\"agent\":\"{agent}\",\"prompt\":\"Run the shell command sleep 1800, then reply done.\"}}'"
 SEED_ASK_REVIEW = "agentbus-api POST /api/v0/turns/{turn}/review '{{\"agent\":\"{agent}\"}}'"
 
-ENDED = ("finished", "failed", "stopped")
-LIVE = ("queued", "running")
+ENDED = ("completed", "failed", "canceled")
+LIVE = ("submitted", "working", "waiting-for-approval")
 
 
 class Client:
@@ -241,7 +241,7 @@ def seed_agent(c):
 def seed(c, prompt, hid, session=None, folder=None):
     r = c.ask(prompt, agent=hid, model=SEED_MODEL, session=session, folder=folder)
     t = c.wait_turn(r["turn"], 600)
-    if not t or t.get("state") != "finished":
+    if not t or t.get("state") != "completed":
         raise RuntimeError(f"seed turn {r['turn']} did not finish: {t and t.get('state')}")
     return r
 
@@ -284,7 +284,7 @@ def setup(c, task, folder, hid):
         t0, long = time.time(), None
         while time.time() - t0 < 240:
             ts = [t for t in c.asked_by(session=sid) if t.get("kind") == "turn"]
-            if ts and ts[0].get("state") == "running":
+            if ts and ts[0].get("state") == "working":
                 d = c.get("turn_tools", id=ts[0]["id"])
                 if any("sleep" in " ".join(x.get("commands") or []) for x in d["calls"]):
                     long = ts[0]
@@ -348,7 +348,7 @@ def check(c, task, folder, tid, reply, facts):
     elif task == 4:
         t = c.get("turn", id=facts["long_turn"])["turn"]
         k.update(long_turn_state=t.get("state"))
-        k["done"] = t.get("state") == "stopped"
+        k["done"] = t.get("state") == "canceled"
     elif task == 5:
         cost = facts.get("review_cost_usd") or 0
         k["review_cost_usd"] = cost
