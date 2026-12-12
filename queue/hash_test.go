@@ -74,6 +74,37 @@ func TestIdempotencyHashLeavesOutTheAPIKey(t *testing.T) {
 	}
 }
 
+// Requests that differ only in which of the person's API keys sent them are
+// one request: their jobs store the same hash. This reads the stored hash
+// itself, since the 0.6.15 comparison in createAt would also find a job whose
+// hash still held the key, and hide a key left in the hash.
+func TestIdempotencyHashIsTheSameForEveryKey(t *testing.T) {
+	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
+	q, _ := open(t)
+	hashes := map[string]string{}
+	for _, c := range []struct {
+		idem  string
+		links Links
+	}{
+		{"k-none", Links{}},
+		{"k-laptop", keyLinks(t, q, "laptop")},
+		{"k-script", keyLinks(t, q, "deploy script")},
+	} {
+		j, created, err := q.CreateTurnLinked(DefaultTeam, c.idem, spec, c.links, testLimits, nil)
+		if err != nil || !created {
+			t.Fatalf("%s: created %v, %v", c.idem, created, err)
+		}
+		var h string
+		if err := q.db.QueryRow(`SELECT request_hash FROM jobs WHERE id = ?`, j.ID).Scan(&h); err != nil {
+			t.Fatal(err)
+		}
+		hashes[c.idem] = h
+	}
+	if hashes["k-none"] != hashes["k-laptop"] || hashes["k-laptop"] != hashes["k-script"] {
+		t.Fatalf("the same request sent with no key, laptop and deploy script hashes to %v; want one hash", hashes)
+	}
+}
+
 // compat 0.6.15: drop the keyed hash. A turn job 0.6.15 made is stored under
 // the hash of its request with the API key that asked. Its retry still finds
 // it now that the key is out of the hash: sent with the same API key, which
