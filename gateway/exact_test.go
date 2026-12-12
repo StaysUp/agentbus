@@ -1,6 +1,10 @@
 package gateway
 
-import "testing"
+import (
+	"runtime"
+	"strings"
+	"testing"
+)
 
 // The guard decides only what it reads exactly. A word known only at run time
 // in a place a rule compares is never allowed: it is held, or refused when a
@@ -441,5 +445,145 @@ func TestProbeShellSyntaxWithoutSpaces(t *testing.T) {
 	gitForbid := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
 	if dec, _ := classify(gitForbid, "ssh host '{git,push,origin,main}'"); dec != Refuse {
 		t.Errorf("classify(brace git push) = %v; want Refuse", dec)
+	}
+}
+
+// allocated is how many bytes f allocates.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// The work of one decision is bounded, whatever the line: each of these fits
+// the API's 16 KiB command line, and allocated from 1 GB to 1 TB when only an
+// expansion and the nesting were bounded. What is past the bound is not known.
+func TestWorkIsBounded(t *testing.T) {
+	forbid := Rules{Allow: []string{"*"}, Forbid: []string{"rm"}, Unlisted: Ask}
+	ask := Rules{Allow: []string{"*"}, Ask: []string{"git push"}, Unlisted: Ask}
+	const limit = 512 << 20
+	for _, tc := range []struct {
+		name  string
+		rules Rules
+		line  string
+		want  Decision
+	}{
+		{"many expansions in one command", forbid, "echo" + strings.Repeat(" {1..16384}", 1488), Allow},
+		{"an expansion in each command", forbid, strings.Repeat("echo {1..16384};", 1000), Allow},
+		{"many expansions in one word", forbid, "echo " + strings.Repeat("{1..9}", 2700), Allow},
+		{"braces that expand to nothing", forbid, "echo " + strings.Repeat("{", 8000) + "x" + strings.Repeat("}", 8000), Allow},
+		{"expansions as the name", forbid, strings.Repeat("{1..9}", 2700) + " x", Refuse},
+		{"eval of eval", ask, strings.Repeat("eval ", 300) + "y", Ask},
+		{"eval of comments", forbid, strings.Repeat(`eval \\# `, 500), Refuse},
+		{"xargs of xargs", forbid, "a" + strings.Repeat(" xargs b", 22), Refuse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dec Decision
+			n := allocated(func() { dec, _ = classify(tc.rules, tc.line) })
+			if dec != tc.want {
+				t.Errorf("decided %v; want %v", dec, tc.want)
+			}
+			if n > limit {
+				t.Errorf("allocated %d MiB; want at most %d", n>>20, limit>>20)
+			}
+		})
+	}
+}
+
+// Once a walk's work is spent, the commands after it are not read, so the line
+// is never allowed: not even when a probe, which alone never holds a line
+// under these rules, spent it. Nor does such a line suggest a rule.
+func TestSpentWorkNeverAllows(t *testing.T) {
+	spent := "a" + strings.Repeat(" xargs b", 22)
+	narrow := Rules{Allow: []string{"a"}, Unlisted: Ask}
+	if dec, _ := classify(narrow, "a xargs b; a"); dec != Allow {
+		t.Errorf("a short line decided %v; want Allow", dec)
+	}
+	if dec, _ := classify(narrow, spent+"; curl x"); dec != Ask {
+		t.Errorf("an unlisted command after spent work decided %v; want Ask", dec)
+	}
+	narrow.Unlisted = Refuse
+	if dec, _ := classify(narrow, spent+"; curl x"); dec != Refuse {
+		t.Errorf("a command refused as unlisted after spent work decided %v; want Refuse", dec)
+	}
+	if parsedThrough(spent) {
+		t.Error("a line not read to its end counts as parsed")
+	}
+}
+
+// Once a walk's brace expansion is spent, an expansion is any words: held or
+// refused in a place a rule compares, and nothing to the argument of a program
+// that runs none (ls). TestUnreadBracesAreProbed has the programs that may.
+func TestSpentBracesAreUnknownWords(t *testing.T) {
+	spent := "echo" + strings.Repeat(" {1..16384}", 10) + "; "
+	forbid := Rules{Allow: []string{"*"}, Forbid: []string{"rm -rf"}, Unlisted: Ask}
+	narrow := Rules{Allow: []string{"echo", "git status"}, Unlisted: Ask}
+	many := "{1..16384}" // costs more than is left
+	for _, tc := range []struct {
+		rules Rules
+		line  string
+		want  Decision
+	}{
+		{forbid, "rm {-rf,x}" + many, Refuse},
+		{forbid, "rm " + many + " -rf", Refuse},
+		{forbid, many + "{rm,-rf} x", Refuse},
+		{forbid, "ls " + many, Allow},
+		{narrow, "git status " + many, Allow},
+		{narrow, "git {status,x}" + many, Ask},
+	} {
+		if dec, _ := classify(tc.rules, spent+tc.line); dec != tc.want {
+			t.Errorf("after spent braces, %q decided %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// A brace expansion the guard did not make is written in the line, and a
+// program that runs its arguments may run it: it is probed as any command,
+// as an argument the guard reads would be. A value known only at run time
+// is still not probed.
+func TestUnreadBracesAreProbed(t *testing.T) {
+	spent := "echo" + strings.Repeat(" {1..16384}", 10) + "; "
+	forbid := Rules{Allow: []string{"*"}, Forbid: []string{"rm"}, Unlisted: Ask}
+	ask := Rules{Allow: []string{"*"}, Ask: []string{"git push"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		rules Rules
+		line  string
+		want  Decision
+	}{
+		{forbid, spent + "ssh host {'rm -rf /',x}", Refuse},
+		{ask, spent + "ssh host {'git push',x}", Ask},
+		{forbid, spent + "su -c {'rm -rf /',x}", Refuse},
+		{forbid, spent + "mytool --exec={rm,x}", Refuse},
+		{forbid, spent + "git log {--exec=rm,x}", Refuse},
+		{forbid, spent + "git -c {core.pager=rm,x} log", Refuse},
+		{forbid, spent + "ls {'rm -rf /',x}", Allow}, // ls runs none of its arguments
+		{forbid, "ssh host $X", Allow},
+	} {
+		if dec, _ := classify(tc.rules, tc.line); dec != tc.want {
+			t.Errorf("%q decided %v; want %v", strings.TrimPrefix(tc.line, spent), dec, tc.want)
+		}
+	}
+}
+
+// The bounds leave room for long lines of ordinary commands.
+func TestLongLinesAreReadWhole(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm"}, Unlisted: Ask}
+	for name, line := range map[string]string{
+		"a long script":        strings.Repeat("go test ./gateway/... -run 'TestA|TestB' && mkdir -p out/{a,b,c}\n", 5000),
+		"many arguments":       strings.Repeat("git add"+strings.Repeat(" a", 1000)+"\n", 8),
+		"many options":         "cc" + strings.Repeat(" -Ia=b", 1000),
+		"a long here-document": "cat > f <<'EOF'\n" + strings.Repeat("eval {1..9} $X\n", 50000) + "EOF\n",
+		// Reading a run of [ is one pass: in a pass for each [, this would
+		// not end before the test binary's -timeout.
+		"a run of brackets": "echo " + strings.Repeat("[", 4<<20),
+	} {
+		if dec, rule := classify(r, line); dec != Allow {
+			t.Errorf("%s decided %v (%q); want Allow", name, dec, rule)
+		}
+		if dec, _ := classify(r, line+"\nrm x"); dec != Refuse {
+			t.Errorf("%s, then rm, decided %v; want Refuse", name, dec)
+		}
 	}
 }
