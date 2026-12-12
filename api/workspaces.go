@@ -22,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
@@ -373,33 +374,36 @@ func (a *API) workspaceAuthority(w http.ResponseWriter, g run.Grant, body *Works
 		return refuse(agentNoWorkspace)
 	}
 	machine := a.machineOf(own)
+	if body.Machine == "" {
+		body.Machine = machine
+	}
+	// A Direct turn holds the person's grant, with no exception: it makes
+	// any workspace the person may (his call, 2026-12-10).
+	if g.Direct() {
+		return true
+	}
 	if body.From != nil && body.From.Workspace != string(ownID) {
 		// A workspace a turn makes from a copy, here, is made from its own
 		// (an asked workspace): its files are the turn's own.
 		return refuse(fromOutsideReach)
 	}
-	switch body.Machine {
-	case "":
-		body.Machine = machine
-	case machine:
-	default:
+	if body.Machine != machine {
 		return refuse(agentMachineRefused)
 	}
-	if g.Direct() {
-		return true
-	}
-	if body.Sandbox != nil && !*body.Sandbox {
-		return refuse(agentDirectRefused)
-	}
 	// A Sandbox turn makes only Sandbox workspaces, so the permission rules
-	// follow its work: one that names no mode gets it.
-	if g.Mode == settings.ModeSandbox {
-		switch body.Mode {
-		case "":
-			body.Mode = store.ModeSandbox
-		case store.ModeCopy:
-			return refuse(agentCopyRefused)
+	// follow its work: one that names neither mode nor sandbox gets it. A
+	// body that names sandbox keeps what it names (false is Direct), so the
+	// check below reads what would be made.
+	if g.Policy.Mode == policy.Sandbox && body.Mode == "" && body.Sandbox == nil {
+		body.Mode = store.ModeSandbox
+	}
+	// The new workspace's policy must be within the turn's: the one
+	// narrowing check (policy.Policy.Within).
+	if !policy.Of(body.mode()).Within(g.Policy) {
+		if body.mode() == store.ModeDirect {
+			return refuse(agentDirectRefused)
 		}
+		return refuse(agentCopyRefused)
 	}
 	if body.From != nil {
 		// Its folders are its maker's own.

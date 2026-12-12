@@ -47,12 +47,12 @@ func TestTurnTokenCarriesTheAgent(t *testing.T) {
 			t.Fatal(err)
 		}
 		g, live := s.TurnGrant(s.mint(rn.ID, a.ID, a.Number))
-		if !live || g.Agent != c.agent || g.Owner != owner || g.Actions != wantActions(g.Mode) || g.Reach != nil {
+		if !live || g.Agent != c.agent || g.Owner != owner || g.Actions != wantActions(g.Policy.Mode) || g.Reach != nil {
 			t.Fatalf("%s: live %v, agent %q, want %q, owner %q, actions %v", c.name, live, g.Agent, c.agent, g.Owner, g.Actions)
 		}
 		// The job is in the folder as it is: a Direct turn.
-		if g.Mode != settings.ModeDirect {
-			t.Fatalf("%s: mode %q, want direct", c.name, g.Mode)
+		if g.Policy.Mode != settings.ModeDirect {
+			t.Fatalf("%s: mode %q, want direct", c.name, g.Policy.Mode)
 		}
 		if _, err := q.End(rn.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished}); err != nil {
 			t.Fatal(err)

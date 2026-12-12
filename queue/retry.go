@@ -245,6 +245,13 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if j.Tree != "" {
 		tree = j.Tree
 	}
+	// A turn of a revoked key's tree is not continued: it ends as it would
+	// with no tries left.
+	if err := live(tx, j.Team, linkParents(links)); errors.Is(err, ErrTreeRevoked) {
+		return ReasonUnreachable, nil
+	} else if err != nil {
+		return "", err
+	}
 	at := nanos(now)
 	// The go-on turn acts for the owner the ended one did.
 	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)

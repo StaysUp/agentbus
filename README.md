@@ -111,9 +111,9 @@ folder, or **Discard** drops them.
 
 Everything the cockpit does goes through one API, and every agent gets it as a tool. An agent can
 start sessions, ask other agents, review their work, stop turns and read the record. A Direct agent
-can do this across your machine; a Copy or Sandbox agent only within its own work. Settings, saved
-agents and approvals stay yours. So a coordinator agent can run a team of agents, and the cockpit is
-where you watch, not where you have to be.
+can manage AgentBus as you can; Copy and Sandbox agents act only on their own work. So a
+coordinator agent can run a team of agents, and the cockpit is where you watch, not where you have
+to be.
 
 ## Logins and keys
 
@@ -124,8 +124,8 @@ where you watch, not where you have to be.
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
-  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your
-  agents.
+  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also revokes
+  the keys made below it and stops their running turns. Anyone with a key controls your agents.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 

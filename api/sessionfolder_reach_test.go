@@ -17,8 +17,9 @@ import (
 
 // An agent's turn token makes a session from a folder only within its own
 // reach: a walled turn of the folders its workspace holds and never a
-// direct workspace, found or made; any turn on its own machine only; and a
-// typed path only where its reach is the whole machine.
+// direct workspace, found or made, and on its own machine only; a Direct
+// turn as the person may; and a typed path only where its reach is the
+// whole machine.
 func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
@@ -68,8 +69,13 @@ func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":%q}`, direct.ID, other, machine), agentDirectRefused)
 	// No typed path.
 	refused("tok_copy", fmt.Sprintf(`{"agent":%q,"folder":"/etc","machine":%q,"idempotency_key":"k"}`, copier.ID, machine), agentPathRefused)
-	// A direct turn reaches its machine, never another.
-	refused("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":"con_ffffffffffffffff"}`, copier.ID, other), agentMachineRefused)
+	// A direct turn holds the person's grant, on every machine (his call,
+	// 2026-12-10).
+	if code, sc, raw := post("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q,"machine":"con_ffffffffffffffff"}`, copier.ID, other)); code != http.StatusCreated {
+		t.Fatalf("a direct turn's session on another machine: %d %s", code, raw)
+	} else if ws := workspaceRecord(t, e, sc.Workspace); ws.Machine != "con_ffffffffffffffff" {
+		t.Fatalf("its workspace is on %q, want the machine it named", ws.Machine)
+	}
 	// On its machine, a direct turn finds held's direct workspace.
 	if code, sc, raw := post("tok_direct", fmt.Sprintf(`{"agent":%q,"folder_ref":%q}`, direct.ID, held)); code != http.StatusCreated {
 		t.Fatalf("a direct turn's direct session: %d %s", code, raw)

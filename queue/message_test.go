@@ -108,7 +108,7 @@ func TestDeliveryRepliesToTheAsk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	did, why, err := q.deliverResult(DefaultTeam, "on_1", parent.Session, parent.Turn, child, nil, nil, nil, nil, nil)
+	did, why, err := q.deliverResult(DefaultTeam, "on_1", parent.Session, Maker{Session: parent.Session, Turn: parent.Turn}, child, nil, nil, nil, nil, nil)
 	if err != nil || why != "" || did == "" {
 		t.Fatalf("deliver: %q %q %v", did, why, err)
 	}

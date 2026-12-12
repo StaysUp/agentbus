@@ -198,9 +198,9 @@ func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
 			t.Errorf("the served guide lacks %q", frag)
 		}
 	}
-	person := body[strings.Index(body, "### Person only"):]
+	person := body[strings.Index(body, "### Person and Direct turns only"):]
 	if !strings.Contains(person, "`PUT /api/v0/settings/permissions`") || strings.Contains(body[:len(body)-len(person)], "`PUT /api/v0/settings/permissions`") {
-		t.Error("a route a turn token never holds is not listed under Person only, or is listed above it")
+		t.Error("an admin route is not listed under Person and Direct turns only, or is listed above it")
 	}
 	if strings.Contains(body, "/api/v0/commands") {
 		t.Error("a removed route is in the guide")

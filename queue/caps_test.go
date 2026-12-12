@@ -237,7 +237,8 @@ func TestFillTurnFromStartedAttempt(t *testing.T) {
 	// As an earlier build left it: the lease ran out, expiry cleared
 	// jobs.attempt, and there is no turn column.
 	for _, s := range []string{`UPDATE attempts SET state = 'lost'`, `UPDATE jobs SET attempt = NULL, state = 'failed', ended = 1 WHERE id = '` + j.ID + `'`,
-		`DROP INDEX jobs_turn`, `ALTER TABLE jobs DROP COLUMN turn`} {
+		`DROP INDEX jobs_turn`, `DROP INDEX jobs_maker_key`, `DROP INDEX jobs_maker_made_by`, `DROP INDEX jobs_maker_chain`,
+		`DROP INDEX jobs_maker_result`, `DROP INDEX jobs_maker_retry`, `ALTER TABLE jobs DROP COLUMN turn`} {
 		if _, err := q.db.Exec(s); err != nil {
 			t.Fatal(s, err)
 		}

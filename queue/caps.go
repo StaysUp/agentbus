@@ -423,6 +423,11 @@ func addColumns(db *sql.DB) error {
 		{"notes", "message", "TEXT"},
 		{"notes", "sender", "TEXT"},
 		{"notes", "claimed", "TEXT"},
+		// 0.6.16: a key's stored policy and who made it (keys.go). A key
+		// made before is the person's own: direct, made by no one, so an
+		// upgrade changes nothing it may do.
+		{"api_keys", "policy", "TEXT NOT NULL DEFAULT 'direct'"},
+		{"api_keys", "made_by", "TEXT"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -492,6 +497,19 @@ func addColumns(db *sql.DB) error {
 	// Whether a job was ever taken (Job.Taken, hidden): one search per job.
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS attempts_job ON attempts(job)`); err != nil {
 		return fmt.Errorf("queue: index attempts by job: %w", err)
+	}
+	// A key's tree (treeCTE, keys.go) is read down its maker links: each
+	// step is a search of these indexes, never a scan of every job's JSON.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS api_keys_made_by ON api_keys(team, made_by) WHERE made_by IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index keys by maker: %w", err)
+	}
+	for _, m := range []struct{ name, path string }{
+		{"key", "$.key_id"}, {"made_by", "$.made_by"}, {"chain", "$.chain.by"},
+		{"result", "$.result_of.turn"}, {"retry", "$.retry.of"},
+	} {
+		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_maker_` + m.name + ` ON jobs(json_extract(links, '` + m.path + `')) WHERE turn IS NOT NULL`); err != nil {
+			return fmt.Errorf("queue: index jobs by maker: %w", err)
+		}
 	}
 	// GET /api/v0/sessions/{id}/messages/{message} finds a message's job by its id (JobByMessage).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {

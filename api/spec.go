@@ -46,9 +46,11 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
 	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
-	"With it the agent may do what its owner may, narrowed by three things only: its mode, read from its turn's job (a Copy or Sandbox turn reaches its own workspace and the workspaces its session made, and never applies; a Direct turn, which works in the folders as they are, reaches its machine), " +
-	"the owner's brakes (Agents may apply, the command and tool rules, and the limits on depth, jobs and cost), and that it never changes its own brakes: " +
-	"it never changes the settings, the saved agents or the tools, never sees a token or a sign-in, and never answers an approval. Each operation says what a turn token may do there. " +
+	"What it may do is its policy, read from its turn's job: the same policy its wall comes from. A Direct turn acts as its owner, with no exception: it manages AgentBus as the owner does, the settings, saved agents, keys and approvals included, in every workspace; Agents may apply and the cost cap still hold it. " +
+	"A Copy or Sandbox turn may do what its owner may, narrowed by three things only: it reaches its own workspace and the workspaces its session made, and never applies; " +
+	"the owner's brakes (the command and tool rules, and the cost cap); and it never changes its own brakes: " +
+	"it never changes the settings, the saved agents or the tools, never makes or sees a key or a sign-in, and never answers an approval. " +
+	"Any turn sends work only to its own session and the sessions in its branch: those its session opened, and those below them. Each operation says what a turn token may do there. " +
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
 	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
 	"Its copy does not hold the asker's unapplied changes: read them through this API.\n" +
@@ -84,15 +86,15 @@ var (
 	docRename       = "A turn token may rename or archive a session it may read. " + turnReads
 	docWorkspace    = "A turn token may read a workspace in its authority. " + turnWorkspaces
 	docCopy         = "A turn token may call this for a workspace in its authority, such as a copy its session made. " + turnWorkspaces
-	docNewWorkspace = "A turn token may make a workspace within its own authority, on its own workspace's machine. " +
-		"When its own workspace works in the folder as it is, any workspace of that machine, sandbox true or false. " +
-		"When its own workspace is a copy, only a copy (sandbox true) of folders that workspace holds, named by folder_ref (GET /api/v0/workspaces/{id} of its own workspace lists them). " +
+	docNewWorkspace = "A turn token may make a workspace whose mode is within its own policy (direct, then copy, then sandbox). " +
+		"A Direct turn, which acts as its owner, any workspace on any machine, as an API key may. " +
+		"A Copy or Sandbox turn, on its own workspace's machine, only a copy of folders its own workspace holds, named by folder_ref (GET /api/v0/workspaces/{id} of its own workspace lists them), and a Sandbox turn only a sandbox one. " +
 		"Its session may then open sessions in the new workspace (POST /api/v0/sessions) and start their turns, read the new workspace's changes, " +
 		"and, for a Direct turn only, apply them."
 	docListSessions   = "A turn token may call this: it lists the sessions it may read. " + turnReads
 	docListWorkspaces = "A turn token may call this: it lists the workspaces in its authority. " + turnWorkspaces
 	docListApprovals  = "A turn token may call this: it lists the held calls of the sessions it may read. Only the owner answers one. " + turnReads
-	docListFolders    = "A turn token may call this: it lists the folders of its machine when its own workspace works in the folder as it is, else only its own workspace's folders."
+	docListFolders    = "A turn token may call this: a Direct agent's lists every folder, as an API key's does; a Copy or Sandbox agent's lists only its own workspace's folders."
 	docHomeFiles      = "A turn token may call this only when its own workspace works in the folder as it is, for a folder of that machine: a machine's home is outside every copy."
 	docStream         = "A turn token may stream a session it may read: without session, its own is used. " + turnReads
 	docWriteEvent     = "A turn token may write into a session it may read; the event's origin names its turn. " + turnReads
@@ -158,12 +160,12 @@ var turnTokenDoc = map[string]string{
 // turnReads is the one rule for which sessions a turn token reads. The
 // request tree bounds the caps on asked work only; it decides no read.
 const turnReads = "A turn token reads the sessions of the workspaces in its authority: " +
-	"when its own workspace works in the folder as it is (sandbox false), every workspace on that workspace's machine; " +
-	"when its own workspace is a copy, that workspace and each workspace its session made."
+	"a Direct turn's, which acts as its owner, is every workspace; " +
+	"a Copy or Sandbox turn's is its own workspace and each workspace its session made."
 
 // turnWorkspaces is the one rule for which workspaces a turn token works in.
-const turnWorkspaces = "A turn token's authority, when its own workspace works in the folder as it is (sandbox false), is every workspace on that workspace's machine; " +
-	"when its own workspace is a copy, that workspace and each workspace its session made."
+const turnWorkspaces = "A turn token's authority, for a Direct turn, which acts as its owner, is every workspace; " +
+	"for a Copy or Sandbox turn, its own workspace and each workspace its session made."
 
 // askCaps names the caps on asked work. A request past one gets 403 saying which.
 const askCaps = "[limits] in the settings (PUT /api/v0/settings/permissions): the cost cap max_cost_usd_per_tree, off by default. " +

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
@@ -35,8 +36,8 @@ func TestTurnGrantModeIsTheJobs(t *testing.T) {
 		j := queue.Job{Kind: queue.KindTurn, Session: "s1", Turn: "t_1", Tree: "s0", Owner: "own_0123456789abcdef", Spec: c.spec,
 			Links: queue.Links{Chain: &queue.Chain{Depth: 2}}}
 		g := TurnGrant(j, queue.Attempt{Rules: "v7"})
-		if g.Mode != c.mode || g.Direct() != (c.mode == settings.ModeDirect) {
-			t.Errorf("%s: grant mode %q, want %q", c.name, g.Mode, c.mode)
+		if g.Policy.Mode != c.mode || g.Direct() != (c.mode == settings.ModeDirect) {
+			t.Errorf("%s: grant policy %q, want %q", c.name, g.Policy.Mode, c.mode)
 		}
 		if w := queue.WallOf(j.Kind, j.Spec); w != c.wall {
 			t.Errorf("%s: wall %q, want %q", c.name, w, c.wall)
@@ -44,14 +45,14 @@ func TestTurnGrantModeIsTheJobs(t *testing.T) {
 		if r := queue.RulesApply(j.Kind, j.Spec); r != c.rules {
 			t.Errorf("%s: rules apply %v, want %v", c.name, r, c.rules)
 		}
-		if got := settings.MayApply(g.Mode, switchOn, false); got != c.mayApply {
+		if got := settings.MayApply(g.Policy.Mode, switchOn, false); got != c.mayApply {
 			t.Errorf("%s: may apply with the switch on: %v, want %v", c.name, got, c.mayApply)
 		}
-		if got := settings.MayApply(g.Mode, settings.DefaultPolicy(), true); got != c.madeApply {
+		if got := settings.MayApply(g.Policy.Mode, settings.DefaultPolicy(), true); got != c.madeApply {
 			t.Errorf("%s: may apply its own copy with the switch off: %v, want %v", c.name, got, c.madeApply)
 		}
 		if g.Owner != ids.OwnerID("own_0123456789abcdef") || g.Session != "s1" || g.Turn != "t_1" || g.Root != "s0" || g.Depth != 2 ||
-			g.Rules != "v7" || g.Actions != wantActions(g.Mode) || g.Reach != nil {
+			g.Rules != "v7" || g.Actions != wantActions(g.Policy.Mode) || g.Reach != nil {
 			t.Errorf("%s: grant %+v", c.name, g)
 		}
 	}
@@ -61,19 +62,56 @@ func TestTurnGrantModeIsTheJobs(t *testing.T) {
 	}
 }
 
-// The queue names the modes in its own words, since the folder side may not
-// import settings; they must be the same words.
+// The queue and the policy name the modes in the same words as settings:
+// the folder side, which uses the queue, may not import settings.
 func TestModeNamesAgree(t *testing.T) {
 	if queue.ModeDirect != settings.ModeDirect || queue.ModeCopy != settings.ModeCopy || queue.ModeSandbox != settings.ModeSandbox {
 		t.Fatal("queue's and settings' mode names differ")
 	}
+	if policy.Direct != settings.ModeDirect || policy.Copy != settings.ModeCopy || policy.Sandbox != settings.ModeSandbox {
+		t.Fatal("policy's and settings' mode names differ")
+	}
+	if policy.WallCopy != queue.WallCopy || policy.WallSandbox != queue.WallSandbox {
+		t.Fatal("policy's and queue's wall names differ")
+	}
 }
 
-// wantActions are a turn grant's classes by its mode: a Direct turn acts
-// for the person, so it also holds keys (run.ForTurn).
+// wantActions are a turn grant's classes by its policy: a Direct turn acts
+// as the person, so it holds every class, admin and keys included.
 func wantActions(mode string) run.Action {
 	if mode == settings.ModeDirect {
-		return run.TurnActions | run.ActKeys
+		return run.AllActions
 	}
-	return run.TurnActions
+	return run.AllActions &^ run.ActAdmin &^ run.ActKeys
+}
+
+// The wall and the grant come from the same policy, through the one
+// function (policy.LimitsOf): change the job's policy and both change with
+// it, the wall control stamps and routes by (queue.WallOf) and the grant's
+// classes (TurnGrant).
+func TestWallAndGrantChangeTogether(t *testing.T) {
+	spec := queue.Spec{Folder: "/x"}
+	for _, step := range []struct {
+		change func(*queue.Spec)
+		mode   string
+	}{
+		{func(*queue.Spec) {}, policy.Direct},
+		{func(s *queue.Spec) { s.Isolate = true }, policy.Copy},
+		{func(s *queue.Spec) { s.Mode = queue.ModeSandbox }, policy.Sandbox},
+	} {
+		step.change(&spec)
+		j := queue.Job{Kind: queue.KindTurn, Spec: spec}
+		p := PolicyOf(j)
+		if p.Mode != step.mode {
+			t.Fatalf("policy %q, want %q", p.Mode, step.mode)
+		}
+		l := policy.LimitsOf(p)
+		g := TurnGrant(j, queue.Attempt{})
+		if g.Actions != run.FromPolicy(p) || g.Actions.Has(run.ActAdmin) != l.Manage {
+			t.Errorf("%s: grant classes %q, limits %+v", step.mode, g.Actions, l)
+		}
+		if w := queue.WallOf(j.Kind, j.Spec); w != l.Wall {
+			t.Errorf("%s: wall %q, limits say %q", step.mode, w, l.Wall)
+		}
+	}
 }

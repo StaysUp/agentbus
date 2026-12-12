@@ -8,24 +8,27 @@ package api
 // (run.Grant.May), and the grant answers. No route branches on what kind of
 // token it was sent.
 //
-// The owner's own token holds every class everywhere and has no limits
-// (noLimits). An agent turn's own token holds the owner's classes but admin,
-// in the reach its mode leaves (agentLimits). The mode is the turn's job's
-// (jobs.TurnGrant): nothing else about a turn decides what it may do.
+// Every grant holds the classes its policy gives (run.FromPolicy, from
+// policy.LimitsOf, the function the turn's wall comes from too). The
+// person's keys are Direct: every class everywhere, and no limits
+// (noLimits). An agent turn's policy is its job's (jobs.TurnGrant): nothing
+// else about a turn decides what it may do. Its reach is worked out here
+// (agentLimits).
 //
-// An agent may do what its owner may, narrowed by three things only (O2.3, his
-// call 2026-11-25):
+// A Direct turn holds the person's grant, with no exception (his call,
+// 2026-12-10): every class, managing AgentBus included, in every workspace.
+// A Copy or Sandbox turn may do what its owner may, narrowed by three things
+// (O2.3, his call 2026-11-25):
 //
-//  1. Its mode: where it reaches (agentLimits.Holds) and whether it applies
+//  1. Its policy: where it reaches (agentLimits.Holds) and whether it applies
 //     (mayApply). A Copy or Sandbox turn reaches its own workspace and the
-//     workspaces its session made, and never applies. A Direct turn reaches
-//     what the owner reaches on that machine: every workspace there.
-//  2. The owner's brakes: the Agents may apply switch (on a Direct turn), the
-//     command and tool rules (with the folder grants a person gave by
-//     answering a hold), and the limits (depth, jobs, cost).
+//     workspaces its session made, and never applies.
+//  2. The owner's brakes: the command and tool rules (with the folder grants
+//     a person gave by answering a hold), and the cost cap.
+//     The Agents may apply switch and the limits hold a Direct turn too.
 //  3. It never changes its own brakes: no admin class (run.ActAdmin), so no
-//     writing the permissions, the settings, the instructions, the saved agents
-//     or the tools, no tokens or sign-ins, and no answering an approval.
+//     writing the permissions, the settings, the instructions, the saved
+//     agents or the tools, no keys or sign-ins, and no answering an approval.
 //
 // Every 403 an agent can get names one of the three; authority_test.go fails on
 // a refusal that does not (TestAgentRefusalsAreTheThree).
@@ -232,12 +235,15 @@ type agentLimits struct {
 // is in it when it is the agent's own or its workspace is (inAuthority). A
 // workspace is in it when it is in the agent's authority (readsWorkspace): for
 // a Copy or Sandbox turn its own workspace and those its session made, for a
-// Direct turn every workspace on its machine. Applying one also takes
-// mayApply. Every workspace is never in it.
+// Direct turn every workspace, as for the person. Applying one also takes
+// mayApply.
 func (l agentLimits) Holds(act run.Action, w run.Where) (bool, error) {
 	switch {
 	case w.Every():
-		return false, nil
+		// A Direct turn reaches every workspace, as the person does. An
+		// apply is decided per workspace, where the Agents may apply switch
+		// is read (mayApply).
+		return l.g.Direct() && act != run.ActApply, nil
 	case w.Workspace != "":
 		in, err := l.a.readsWorkspace(l.g, w.Workspace)
 		if err != nil || !in {
@@ -266,7 +272,7 @@ const turnApplyWalled = "a Copy or Sandbox turn never applies: its work reaches 
 // owner's own token always may.
 func mayApply(g run.Grant, rules settings.Policy, own int) string {
 	switch {
-	case g.Turn == "" || settings.MayApply(g.Mode, rules, own == madeBySession):
+	case g.Turn == "" || settings.MayApply(g.Policy.Mode, rules, own == madeBySession):
 		return ""
 	case !g.Direct():
 		return turnApplyWalled
@@ -359,9 +365,13 @@ func (a *API) agentOn(g run.Grant, on queue.On) (bool, error) {
 	return a.inAuthority(g, on.Session)
 }
 
-// machines: a Direct turn's machine is its reach; a Copy or Sandbox turn
-// reaches the folders of its own workspace only, never the machine's home.
+// machines: a Direct turn reaches every machine, as the person does; a Copy
+// or Sandbox turn reaches the folders of its own workspace only, never the
+// machine's home.
 func (l agentLimits) machines(a *API) (machineReach, error) {
+	if l.g.Direct() {
+		return machineReach{every: true}, nil
+	}
 	ownID, found, err := a.workspaceOf(l.g.Session)
 	if err != nil || !found {
 		return machineReach{}, err
@@ -369,9 +379,6 @@ func (l agentLimits) machines(a *API) (machineReach, error) {
 	own, found, err := a.cfg.Store.Workspace(ownID)
 	if err != nil || !found {
 		return machineReach{}, err
-	}
-	if l.g.Direct() {
-		return machineReach{machine: a.machineOf(own)}, nil
 	}
 	refs := map[string]bool{}
 	for _, f := range own.Folders {

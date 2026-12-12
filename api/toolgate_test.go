@@ -13,6 +13,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -326,7 +327,7 @@ func TestToolCallGatesBuiltinAndCustomAlike(t *testing.T) {
 // run the call, never record a second decision that refuses it.
 func TestHoldFinalizationHonorsAPersonsAnswer(t *testing.T) {
 	e := toolGateEnv(t, time.Hour, 0, nil)
-	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1"}))
+	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1", Policy: policy.Of(policy.Copy)}))
 	id := "ap-tool-race1"
 	// The approval was raised, then a person allowed it (as decideApproval does).
 	e.api.changed(event.Event{Kind: event.ApprovalRequested, Session: "s1", Turn: "t_1", Approval: id}, "")
@@ -344,7 +345,7 @@ func TestHoldFinalizationHonorsAPersonsAnswer(t *testing.T) {
 // With no answer, the timeout records exactly one decision and refuses.
 func TestHoldFinalizationRecordsTimeoutWhenUnanswered(t *testing.T) {
 	e := toolGateEnv(t, time.Hour, 0, nil)
-	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1"}))
+	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1", Policy: policy.Of(policy.Copy)}))
 	id := "ap-tool-race2"
 	e.api.changed(event.Event{Kind: event.ApprovalRequested, Session: "s1", Turn: "t_1", Approval: id}, "")
 	allow, res := e.api.endHeldCall(g, id, "no one answered in time", holdTimeoutToolText)

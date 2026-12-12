@@ -149,6 +149,11 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// An on a key registers is made by that key: what it delivers is made
+	// by it too, and goes with it when it is revoked (queue.Live).
+	if maker.Turn == "" {
+		maker.Key = c.KeyID
+	}
 	// Both sessions must exist, whoever asks: a session the record does not
 	// hold would make an on that can never fire, or never deliver.
 	for _, s := range []string{body.Filter.Session, to} {

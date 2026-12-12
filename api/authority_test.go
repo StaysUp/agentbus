@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -171,7 +172,7 @@ func TestGrantsAndEventsNameTheOwner(t *testing.T) {
 // until the door works out its reach.
 func TestGrantMay(t *testing.T) {
 	owner := run.OwnerGrant("own_x")
-	turn := run.ForTurn(run.Grant{Owner: "own_x", Session: "s1", Turn: "t_1"})
+	turn := run.ForTurn(run.Grant{Owner: "own_x", Session: "s1", Turn: "t_1", Policy: policy.Of(policy.Copy)})
 	for _, c := range []struct {
 		name string
 		g    run.Grant
@@ -235,7 +236,7 @@ func TestTurnTokenDocs(t *testing.T) {
 	for i := range routes {
 		rt := &routes[i]
 		ops[rt.op] = true
-		if rt.public || rt.self || rt.at == atControl || !run.TurnActions.Has(rt.action) || rt.toolsSwitch && rt.op != "mcp" {
+		if rt.public || rt.self || rt.at == atControl || !everyTurn.Has(rt.action) || rt.toolsSwitch && rt.op != "mcp" {
 			continue
 		}
 		if turnTokenDoc[rt.op] == "" && !strings.Contains(rt.doc, "turn token") {
@@ -381,8 +382,9 @@ var agentRefusals = map[string]string{
 	// Asking and its results.
 	`API.askChecks: msg`:                        limPass,
 	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
-	`API.askChecks: turnSessionRefused`:         limWhere,
+	`API.askChecks: turnBranchRefused`:          limWhere, // the tree rule: its own branch only
 	`API.run: limit.Msg`:                        limBrake, // depth, job and cost caps (queue/budget.go)
+	`API.run: treeRevokedRefused`:               limBrake, // the owner revoked the key its tree traces to
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
 	`API.writeEvent: turnSessionRefused`:        limWhere,
@@ -392,7 +394,10 @@ var agentRefusals = map[string]string{
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as registerFolder
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
 	`API.workspaceAuthority: msg`:                                              limPass,
-	`API.workspaceAuthority: agentDirectRefused`:                               limWhere,
+	// A key is made within its maker's policy: a Copy or Sandbox turn makes
+	// none, since it would take its own brakes off.
+	`API.createKey: keyWiderThanMaker`:           limOwn,
+	`API.workspaceAuthority: agentDirectRefused`: limWhere,
 	// A Sandbox agent that made a Copy workspace would work on without the
 	// person's permission rules: it would take its own brakes off.
 	`API.workspaceAuthority: agentCopyRefused`:    limOwn,
@@ -434,21 +439,22 @@ func TestAgentRefusalsAreTheThree(t *testing.T) {
 			t.Errorf("agentRefusals names %q, which is no refusal any more: remove it", site)
 		}
 	}
-	// The classes an agent lacks are admin (limit 3) and keys, which only a
-	// Direct turn holds (run.ForTurn).
-	if run.TurnActions != run.AllActions&^run.ActAdmin&^run.ActKeys {
-		t.Errorf("an agent's classes are %q: every class but admin and keys", run.TurnActions)
+	// The classes a Copy or Sandbox agent lacks are admin (limit 3) and keys,
+	// which only a Direct turn holds (run.FromPolicy).
+	if everyTurn != run.AllActions&^run.ActAdmin&^run.ActKeys {
+		t.Errorf("an agent's classes are %q: every class but admin and keys", everyTurn)
 	}
 	for _, rt := range routes {
 		if rt.public || rt.self {
 			continue
 		}
-		if !run.TurnActions.Has(rt.action) && rt.action != run.ActAdmin && rt.action != run.ActKeys {
+		if !everyTurn.Has(rt.action) && rt.action != run.ActAdmin && rt.action != run.ActKeys {
 			t.Errorf("%s %s: needs %q, which an agent lacks and is not admin", rt.method, rt.path, rt.action)
 		}
-		// atControl is every workspace, which no agent reaches: on a route an
-		// agent has the class for, it would refuse every agent outright.
-		if run.TurnActions.Has(rt.action) && rt.at == atControl {
+		// atControl is every workspace, which no Copy or Sandbox agent
+		// reaches: on a route such an agent has the class for, it would
+		// refuse it outright.
+		if everyTurn.Has(rt.action) && rt.at == atControl {
 			t.Errorf("%s %s: an agent holds %q but the route acts at control, so every agent is refused; say where it acts", rt.method, rt.path, rt.action)
 		}
 	}
@@ -495,8 +501,9 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	// What it may now do. Lists hold its reach.
 	lists(may("abr_copy", "GET", "/api/v0/sessions", ""), []string{"s_asker", "s_mine", "s_sib", "s_made"}, []string{"s_other", "s_d", "s_e", "s_f"})
 	lists(may("abr_copy", "GET", "/api/v0/workspaces", ""), []string{"ws_a", "ws_made"}, []string{"ws_other", "ws_d", "ws_e", "ws_f"})
-	lists(may("abr_direct", "GET", "/api/v0/sessions", ""), []string{"s_d", "s_e", "s_asker", "s_other"}, []string{"s_f"})
-	lists(may("abr_direct", "GET", "/api/v0/workspaces", ""), []string{"ws_d", "ws_e", "ws_a"}, []string{"ws_f"})
+	// A Direct agent reaches what the person reaches: every machine.
+	lists(may("abr_direct", "GET", "/api/v0/sessions", ""), []string{"s_d", "s_e", "s_asker", "s_other", "s_f"}, nil)
+	lists(may("abr_direct", "GET", "/api/v0/workspaces", ""), []string{"ws_d", "ws_e", "ws_a", "ws_f"}, nil)
 	// Discard, update and close of a copy its session made, and of any copy
 	// on a Direct agent's machine.
 	for _, op := range []string{"discard", "update", "close"} {
@@ -530,8 +537,8 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	// is. The body passes the door; what follows is the route's.
 	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/new","sandbox":false}`)
 
-	// Limit 1, where it works: a Copy agent reaches nothing past its copies,
-	// a Direct agent nothing past its machine.
+	// Limit 1, where it works: a Copy agent reaches nothing past its copies.
+	// A Direct agent holds the person's grant (his call, 2026-12-10).
 	refused("abr_copy", "POST", "/api/v0/workspaces/ws_other/discard", "", turnSessionRefused)
 	refused("abr_copy", "POST", "/api/v0/workspaces/ws_d/update", "", turnSessionRefused)
 	refused("abr_copy", "PATCH", "/api/v0/sessions/s_other", `{"archived":true}`, turnSessionRefused)
@@ -540,9 +547,9 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	refused("abr_copy", "POST", "/api/v0/sessions", `{"workspace":"ws_other"}`, turnWorkspaceRefused)
 	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder_ref":"fld_ws_a","sandbox":false}`, agentDirectRefused)
 	refused("abr_copy", "POST", "/api/v0/workspaces", `{"folder":"/f/x"}`, agentPathRefused)
-	refused("abr_direct", "POST", "/api/v0/workspaces/ws_f/close", "", turnSessionRefused)
-	refused("abr_direct", "GET", "/api/v0/sessions/s_f", "", turnSessionRefused)
-	refused("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/x","machine":"`+reachM2+`"}`, agentMachineRefused)
+	may("abr_direct", "POST", "/api/v0/workspaces/ws_f/close", "")
+	may("abr_direct", "GET", "/api/v0/sessions/s_f", "")
+	may("abr_direct", "POST", "/api/v0/workspaces", `{"folder":"/f/x","machine":"`+reachM2+`"}`)
 
 	// Limit 1, its mode, for apply (0.6.15): a Copy agent never applies, not
 	// even a copy its own session made. A Direct agent applies a copy its
@@ -572,7 +579,9 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 	refused("abr_notools", "POST", "/api/v0/mcp", toolsList, "AgentBus tools is off")
 
 	// Limit 3, never its own brakes: no settings, saved agents, tools,
-	// runners, keys, sign-ins or approvals, from either.
+	// runners, keys, sign-ins or approvals, from a Copy agent. A Direct
+	// agent holds the person's grant: each passes its door, and what follows
+	// is the route's.
 	for _, tok := range []string{"abr_copy", "abr_direct"} {
 		for _, c := range [][3]string{
 			{"PUT", "/api/v0/settings/permissions", "{}"},
@@ -586,6 +595,10 @@ func TestAgentMayWhatOwnerMay(t *testing.T) {
 			{"GET", "/api/v0/subscriptions", ""},
 			{"POST", "/api/v0/approvals/ap_1", `{"decision":"once"}`},
 		} {
+			if tok == "abr_direct" {
+				may(tok, c[0], c[1], c[2])
+				continue
+			}
 			refused(tok, c[0], c[1], c[2], turnWriteRefused)
 		}
 	}

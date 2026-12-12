@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 )
 
@@ -72,6 +73,11 @@ func allTools() []toolRoute {
 }
 
 // toolName is a tool's name: <verb>_<noun>, lower case.
+// everyTurn is what every turn's token holds, whatever its policy: the
+// classes of the narrowest one (run.FromPolicy). A tool or an app step is for
+// every agent, so it names a route every turn may call.
+var everyTurn = run.FromPolicy(policy.Of(policy.Sandbox))
+
 var toolName = regexp.MustCompile(`^[a-z]+(_[a-z]+)+$`)
 
 // checkTools refuses a tool table that cannot be served: a name used twice, or
@@ -85,7 +91,7 @@ func checkTools() error {
 			return fmt.Errorf("api: tool %s must be <verb>_<noun>, in lower case", t.name)
 		case seen[t.name]:
 			return fmt.Errorf("api: tool %s is named twice", t.name)
-		case rt.public || rt.self || rt.at == atControl || !run.TurnActions.Has(rt.action):
+		case rt.public || rt.self || rt.at == atControl || !everyTurn.Has(rt.action):
 			return fmt.Errorf("api: tool %s is on %s %s, which a turn token cannot call", t.name, rt.method, rt.path)
 		case strings.Contains(rt.path, "{id}") != (t.id != ""):
 			return fmt.Errorf("api: tool %s must name its {id} input, and only on a path with one", t.name)

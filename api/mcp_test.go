@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -158,7 +159,7 @@ func TestMCPToolListFollowsTheToken(t *testing.T) {
 func TestMCPToolListFollowsAgentAPI(t *testing.T) {
 	e := mcpEnv(t)
 	// A real turn token: it has a turn, so it may see the apps (listedApp).
-	g := run.ForTurn(run.Grant{Session: "s1", Root: "s1", Turn: "t_1"})
+	g := run.ForTurn(run.Grant{Session: "s1", Root: "s1", Turn: "t_1", Policy: policy.Of(policy.Copy)})
 	// Apps list to a turn token whose tool server is on; route tools follow the
 	// gateway rules (B16). Both read the same rules now.
 	names := func(rules gateway.Rules) []string {
@@ -243,12 +244,15 @@ func TestMCPCallSendsTheRoute(t *testing.T) {
 		return dig(v, "result", "isError") == true, c[0].(map[string]any)["text"].(string)
 	}
 	for params, want := range map[string]string{
-		`{"name":"ask_agent","arguments":{"prompt":"x"}}`:                              "agent is required",
-		`{"name":"ask_agent","arguments":{"agent":"a_x","prompt":"x","session":"s1"}}`: "no input of that name",
+		`{"name":"ask_agent","arguments":{"prompt":"x"}}`:                             "agent is required",
+		`{"name":"ask_agent","arguments":{"agent":"a_x","prompt":"x","folder":"/x"}}`: "no input of that name",
 		// No folder: the asking session's folder, always.
 		`{"name":"ask_agent","arguments":{"agent":"a_x","folder":"/x","prompt":"x"}}`: "no input of that name",
 		// read_only retired (B12): ask_agent no longer takes it.
 		`{"name":"ask_agent","arguments":{"agent":"a_x","prompt":"x","read_only":true}}`: "no input of that name",
+		// A session that is not a string is refused, never read as none
+		// (which would open a new session).
+		`{"name":"ask_agent","arguments":{"agent":"a_x","prompt":"x","session":42}}`: "session must be a string",
 	} {
 		if isErr, text := call(mcpWriteTok, params); !isErr || !strings.Contains(text, want) {
 			t.Errorf("%s: %v %q, want %q", params, isErr, text, want)

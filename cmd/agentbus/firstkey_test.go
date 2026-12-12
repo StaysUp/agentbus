@@ -103,7 +103,7 @@ func TestOldKeyHiddenByItsHash(t *testing.T) {
 	defer q.Close()
 	// Made up, and never pinned by value in this process.
 	const old = "0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9"
-	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, "", api.HashOf(old), time.Now())
+	k, _, err := q.CreateKey(queue.DefaultTeam, firstKeyName, false, "direct", "", api.HashOf(old), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
