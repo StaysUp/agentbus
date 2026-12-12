@@ -108,10 +108,20 @@ func TestListAndStopDetached(t *testing.T) {
 	mine := detached(t, Env(turn, ws), "")
 	stubborn := detached(t, Env(turn, ws), "ignore")
 	theirs := detached(t, Env(other, ""), "")
+	exe, _ := os.Executable()
 	for _, pid := range []int{mine, stubborn} {
 		p, ok := listed(t, pid)
 		if !ok || p.Turn != turn || p.Workspace != ws {
 			t.Fatalf("pid %d listed %t as %+v, want turn %s workspace %s", pid, ok, p, turn, ws)
+		}
+		// Its command line and start time come with its tag. The start is
+		// counted from a boot time in whole seconds on Linux, so it is checked
+		// to the second.
+		if len(p.Args) == 0 || filepath.Base(p.Args[0]) != filepath.Base(exe) {
+			t.Fatalf("pid %d's command line %q, want this test binary %s", pid, p.Args, exe)
+		}
+		if p.Started.IsZero() || p.Started.After(time.Now().Add(time.Second)) {
+			t.Fatalf("pid %d started %v, want a time before now", pid, p.Started)
 		}
 	}
 	if p, ok := listed(t, theirs); !ok || p.Turn != other || p.Workspace != "" {

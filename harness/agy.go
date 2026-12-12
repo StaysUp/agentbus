@@ -72,6 +72,17 @@ func (agy) Info() Info {
 		// srt 0.0.83, macOS 13; HOME moves agy's whole folder).
 		WallHome:  true,
 		HomeLinks: []string{agyLoginFile},
+		// What the record showed agy try in the person's home on 1.5.x
+		// (2026-12-08 to 12-11), refused on purpose (Expected): its
+		// self-update check, a file in ~/.local/bin, a folder on PATH; and
+		// its own folder, when agy runs outside its session's home (from
+		// another turn's shell).
+		Expected: []ExpectedDir{
+			{Default: ".local/bin", Paths: []string{".update_test*"},
+				Why: "agy checking whether it can update itself, refused on purpose: no folder on PATH is writable in the wall. It works without it."},
+			{Default: ".gemini", Paths: []string{"antigravity-cli"},
+				Why: "agy's own folder in the person's home, refused on purpose: a walled agy keeps its files in the session's own home."},
+		},
 		// agy has no login command: run agy and it asks for a Google
 		// sign-in. On macOS it keeps the login in the Keychain item
 		// "gemini"; on Linux in a file under ~/.gemini (slice 3 of 0.6.11,

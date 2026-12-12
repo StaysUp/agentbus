@@ -87,6 +87,11 @@ type Result struct {
 	// in the job's stored result.
 	Listing *FolderListing `json:"listing,omitempty"`
 	Made    string         `json:"made,omitempty"`
+	// Processes, for a processes job: the turn's processes its machine's
+	// runner found. Their command lines may hold what a person typed, so
+	// control keeps them in memory only (Queue.ProcessesShown), never in
+	// the job's stored result.
+	Processes *ProcessList `json:"processes,omitempty"`
 
 	// Pointers to the outcomes control keeps in its record, from 0.5 (the
 	// record holds every outcome once; the job only names it): the turn's

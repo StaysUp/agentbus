@@ -61,6 +61,20 @@ func (claude) Info() Info {
 			{Default: ".local/state", Paths: []string{"claude"}},
 			{Default: "Library/Caches", Paths: []string{"claude-cli-nodejs"}},
 		},
+		// The writes above that the wall refuses on purpose, as the record
+		// labels them (Expected), with what the record showed it writes
+		// besides on 2.1.333 and 2.1.341 (2026-12-08 to 12-11, about 3,000
+		// wall.refused): skills (its sync of marketplaces), state, and its
+		// socket folder in the shared /tmp, cc-socks-<uid>.
+		Expected: []ExpectedDir{
+			{Env: "CLAUDE_CONFIG_DIR", Default: ".claude", Paths: []string{"plugins", "skills", "shell-snapshots", "session-env",
+				"projects", "cache", "state", "settings.json", "debug"},
+				Why: "Claude Code's own files, refused on purpose: code, config or transcripts a claude outside the wall trusts. It works without them."},
+			{Env: "CLAUDE_CONFIG_DIR", Paths: []string{".claude.json", ".claude.json.*"},
+				Why: "Claude Code's config, refused on purpose. It works without writing it."},
+			{Default: "/private/tmp", Paths: []string{"cc-socks-*"},
+				Why: "Claude Code's socket folder in the shared /tmp, refused on purpose. It works without it."},
+		},
 		ToolServer: true,
 		Images:     true,
 		// Anthropic Messages API enforces a 5 MiB (5,242,880 B) cap on the

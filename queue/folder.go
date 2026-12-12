@@ -97,28 +97,30 @@ const (
 	MaxListedBytes = 1 << 20
 )
 
-// shownFolder is what control holds in memory of one folder list or make:
-// what its runner answered, and when.
+// shownFolder is what control holds in memory of one folder list or make,
+// or one processes job: what its runner answered, and when.
 type shownFolder struct {
-	listing *FolderListing
-	made    string
-	at      time.Time
+	listing   *FolderListing
+	made      string
+	processes *ProcessList
+	at        time.Time
 }
 
-// splitShown takes a folder list's or make's answer out of f's result, so
-// the path it names is never written, and answers it (nil when f has
-// none). It runs before f is hashed, so the runner's finish and control's
-// later End of the same finish hash alike.
+// splitShown takes a folder list's or make's answer, or a processes job's,
+// out of f's result, so the path or command line it names is never
+// written, and answers it (nil when f has none). It runs before f is
+// hashed, so the runner's finish and control's later End of the same
+// finish hash alike.
 func splitShown(f *Finish) *shownFolder {
 	if len(f.Result) == 0 {
 		return nil
 	}
 	var res Result
-	if err := json.Unmarshal(f.Result, &res); err != nil || (res.Listing == nil && res.Made == "") {
+	if err := json.Unmarshal(f.Result, &res); err != nil || (res.Listing == nil && res.Made == "" && res.Processes == nil) {
 		return nil
 	}
-	s := &shownFolder{listing: res.Listing, made: res.Made}
-	res.Listing, res.Made = nil, ""
+	s := &shownFolder{listing: res.Listing, made: res.Made, processes: res.Processes}
+	res.Listing, res.Made, res.Processes = nil, "", nil
 	b, err := json.Marshal(res)
 	if err != nil {
 		return nil
@@ -261,12 +263,12 @@ func (q *Queue) DropHome(team, id string) error {
 	return q.dropJobs(team, KindHome, `id = ?`, id)
 }
 
-// endFoldersTx ends every folder or home job still queued FolderWait after
-// it was made: its runner did not come for it in time, and a home job's
-// caller no longer waits.
+// endFoldersTx ends every folder, home or processes job still queued
+// FolderWait after it was made: its runner did not come for it in time, and
+// a home or processes job's caller no longer waits.
 func endFoldersTx(tx *sql.Tx, now time.Time) error {
-	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, updated = ?, ended = ? WHERE kind IN (?, ?) AND state = ? AND created <= ?`,
-		Cancelled, nanos(now), nanos(now), KindFolder, KindHome, Queued, nanos(now.Add(-FolderWait))); err != nil {
+	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, updated = ?, ended = ? WHERE kind IN (?, ?, ?) AND state = ? AND created <= ?`,
+		Cancelled, nanos(now), nanos(now), KindFolder, KindHome, KindProcesses, Queued, nanos(now.Add(-FolderWait))); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}
 	return nil

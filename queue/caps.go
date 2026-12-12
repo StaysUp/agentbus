@@ -220,7 +220,7 @@ const machineTake = `COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.
 // folderKinds are the jobs a runner does to its machine's folders, not in a
 // session's copy: they take a runner's folder places (Take), not its turn
 // places, so an apply never waits behind running turns.
-const folderKinds = `('apply','preview','folder','home')`
+const folderKinds = `('apply','preview','folder','home','processes')`
 
 // FolderCapacity is how many folder jobs (folderKinds) a runner of this
 // build runs at once, besides its turns, and reports as its

@@ -74,8 +74,9 @@ func rootedState(list []harness.StatePath) []wall.Rooted {
 	return out
 }
 
-// wallEngineEnv is wallEngine with env as its WallEnv (nil: none).
-func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]string, string, error), env func([]string) []string) (*Engine, *store.Store) {
+// wallEngineEnv is wallEngine with env as its WallEnv (nil: none), and
+// each of more applied to its Config before the engine is made.
+func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]string, string, error), env func([]string) []string, more ...func(*Config)) (*Engine, *store.Store) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
@@ -84,7 +85,7 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	cfg := Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
@@ -93,7 +94,11 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 			runLogMu.Lock()
 			runLog.Write(b)
 			runLogMu.Unlock()
-		}})
+		}}
+	for _, m := range more {
+		m(&cfg)
+	}
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,9 +243,12 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 				}
 			}
 			for _, v := range []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR", "GOTMPDIR", "CLAUDE_CODE_TMPDIR"} {
-				if !slices.Contains(strings.Split(string(env), "\n"), v+"="+tmp) {
-					t.Errorf("the turn's %s is not its own temp folder %s", v, tmp)
+				if !slices.Contains(strings.Split(string(env), "\n"), v+"="+tmp+"/") {
+					t.Errorf("the turn's %s is not its own temp folder %s/", v, tmp)
 				}
+			}
+			if !slices.Contains(strings.Split(string(env), "\n"), "TMPPREFIX="+filepath.Join(tmp, "zsh")) {
+				t.Errorf("the turn's TMPPREFIX is not in its own temp folder %s", tmp)
 			}
 			if fi, err := os.Stat(tmp); err != nil || !fi.IsDir() {
 				t.Errorf("the turn's own temp folder was not made: %v", err)
@@ -682,7 +690,7 @@ func TestRealSrtTestsWireTheRunnersTemp(t *testing.T) {
 	if node != strings.TrimSpace(os.TempDir()) {
 		t.Errorf("the wall's Node.js starts with TMPDIR %q, want the runner's own %q", node, os.TempDir())
 	}
-	if want := filepath.Join(temp, turn.Session); held != want {
+	if want := filepath.Join(temp, turn.Session) + "/"; held != want {
 		t.Errorf("the turn's TMPDIR held for its command is %q, want %q", held, want)
 	}
 }

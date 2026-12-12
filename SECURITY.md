@@ -236,8 +236,11 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
   and caches. A command an agent hands to AgentBus (`run_command`) runs in a copy made from the
   session's, inside the same kind of wall.
 - **A refused write is recorded on a Mac, as best effort.** Each one is a `wall.refused` event of
-  its turn, a few per turn. srt reads them from macOS's log and can miss one when two arrive
-  together. On Linux none is recorded yet.
+  its turn, up to 20 per turn. Names that differ only in a random part (`xcrun_db-XXXXXX`) are one
+  event with a count. A write refused on purpose (the list below, kept in each agent's registry
+  entry) is marked `expected`, one event per listed path, and does not count toward the 20. The
+  list only labels the record: the wall does not read it. srt reads refusals from macOS's log and
+  can miss one when two arrive together. On Linux none is recorded yet.
 - On Linux, a refused write in Copy is not recorded while Copy's Unix sockets are open; the write
   is still refused.
 - **Some writes the agents try in Copy are refused on purpose.** Each agent still works without

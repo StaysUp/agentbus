@@ -108,6 +108,8 @@ turn or in a `run_command` turn. It lives as long as that turn. It shows in Wait
 When the turn ends, AgentBus stops the processes the turn started, detached ones too. This is
 best effort: a process that clears its own environment can slip past. A server you start with
 `&` or `nohup` stops when your turn ends. Closing a copy stops what still runs in it.
+`GET /api/v0/turns/{id}/processes` lists what a turn started that still runs, with each pid and
+command line, in every mode.
 
 It runs at once, on a copy of your workspace's files as they are when you call (in a direct
 workspace, in the folder itself), on the runner that holds it, under your command rules. What it
