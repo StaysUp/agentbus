@@ -2036,27 +2036,8 @@ func systemIdentity(top []body.Field) string {
 	return ""
 }
 
-// identityOf names a system prompt from its blocks, as the request carried
-// them (the store keeps them as pieces, one per block, or the string as one).
-// A system string is named whole; a list by its blocks after the first.
-func identityOf(blocks []json.RawMessage) string {
-	if len(blocks) == 1 && body.IsString(blocks[0]) {
-		return string(blocks[0])
-	}
-	var b strings.Builder
-	for i, e := range blocks {
-		if i == 0 {
-			continue
-		}
-		if s, err := stripBlock(e); err == nil {
-			b.Write(s)
-		} else {
-			b.Write(e)
-		}
-		b.WriteByte('\n')
-	}
-	return b.String()
-}
+// identityOf: body.ClaudeIdentity.
+func identityOf(blocks []json.RawMessage) string { return body.ClaudeIdentity(blocks) }
 
 // freshLayout checks a fresh Claude Code request's layout: the person's
 // message, then a system message. The person's message is every user
@@ -2109,52 +2090,15 @@ func personsMessage(msgs []json.RawMessage) int {
 	return -1
 }
 
-// mainLayout reports whether a stored request has the main thread's layout: a
-// user message carries the turn's prompt and a role-system message is present.
-// It fixes the main thread's identity (the oldest such request) and checks
-// that the newest main call was not compacted; it never decides on its own
-// whether a call is the main thread's (isMain does).
+// mainLayout: body.ClaudeMainLayout.
 func mainLayout(msgs []json.RawMessage, prompt string) bool {
-	if !hasPrompt(msgs, prompt) {
-		return false
-	}
-	for _, m := range msgs {
-		if role(m) == "system" {
-			return true
-		}
-	}
-	return false
+	return body.ClaudeMainLayout(msgs, prompt)
 }
 
-func samePrompt(a, b string) bool { return strings.TrimSpace(a) == strings.TrimSpace(b) }
+func samePrompt(a, b string) bool { return body.SamePrompt(a, b) }
 
-// hasPrompt reports whether a user message carries the turn's prompt: its
-// content as a string, or one of its text blocks.
-func hasPrompt(msgs []json.RawMessage, prompt string) bool {
-	if strings.TrimSpace(prompt) == "" {
-		return false
-	}
-	for _, m := range msgs {
-		if role(m) != "user" {
-			continue
-		}
-		c := field(m, "content")
-		var s string
-		if json.Unmarshal(c, &s) == nil {
-			if samePrompt(s, prompt) {
-				return true
-			}
-			continue
-		}
-		blocks, _ := body.Elements(c)
-		for _, b := range blocks {
-			if body.Label(b, "type") == "text" && json.Unmarshal(field(b, "text"), &s) == nil && samePrompt(s, prompt) {
-				return true
-			}
-		}
-	}
-	return false
-}
+// hasPrompt: body.HasPrompt.
+func hasPrompt(msgs []json.RawMessage, prompt string) bool { return body.HasPrompt(msgs, prompt) }
 
 // cutMessage cuts a fresh first system message to its hook texts and what its
 // environment adds to prior (cutTurnSystem). Claude Code
@@ -2274,33 +2218,8 @@ func allText(blocks []json.RawMessage) bool {
 	return true
 }
 
-// stripBlock removes cache_control from a content block, and from the blocks
-// of a tool_result's content.
-func stripBlock(b json.RawMessage) (json.RawMessage, error) {
-	bf, err := body.Fields(b)
-	if err != nil {
-		return nil, err
-	}
-	toolResult := body.Label(b, "type") == "tool_result"
-	out := bf[:0]
-	for _, f := range bf {
-		if f.Key == "cache_control" {
-			continue
-		}
-		if toolResult && f.Key == "content" {
-			if inner, ok := body.Elements(f.Value); ok {
-				for k, ib := range inner {
-					if inner[k], err = stripBlock(ib); err != nil {
-						return nil, err
-					}
-				}
-				f.Value = joinArray(inner)
-			}
-		}
-		out = append(out, f)
-	}
-	return body.Object(out), nil
-}
+// stripBlock: body.StripCache.
+func stripBlock(b json.RawMessage) (json.RawMessage, error) { return body.StripCache(b) }
 
 // breakpointOnLast puts bp on the last content block of a message.
 func breakpointOnLast(m json.RawMessage, bp json.RawMessage) (json.RawMessage, error) {
@@ -2471,33 +2390,11 @@ func hasKey(fs []body.Field, k string) bool {
 }
 
 // field reads one top-level field of a JSON object; nil when absent.
-func field(raw json.RawMessage, key string) json.RawMessage {
-	fs, err := body.Fields(raw)
-	if err != nil {
-		return nil
-	}
-	for _, f := range fs {
-		if f.Key == key {
-			return f.Value
-		}
-	}
-	return nil
-}
+func field(raw json.RawMessage, key string) json.RawMessage { return body.Value(raw, key) }
 
 func role(m json.RawMessage) string { return body.Label(m, "role") }
 
-func joinArray(els []json.RawMessage) json.RawMessage {
-	var b strings.Builder
-	b.WriteByte('[')
-	for i, e := range els {
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.Write(e)
-	}
-	b.WriteByte(']')
-	return json.RawMessage(b.String())
-}
+func joinArray(els []json.RawMessage) json.RawMessage { return body.Array(els) }
 
 // jsonString encodes s without escaping <, > and &, as Claude Code's own
 // JSON does.

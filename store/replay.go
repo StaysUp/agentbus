@@ -94,7 +94,8 @@ func (s *Store) TurnWall(session, turn string) (string, error) {
 // TurnText reads the whole prompt and whole reply of (session, turn) from the
 // record: the prompt is the person's own words (the turn.started's text,
 // never an earlier turn's transcript), and the reply is the text of the reply
-// to the turn's last model call, paired with that call as in Turns. found is
+// to the main thread's last model call (mainCall), paired with that call as
+// in Turns. found is
 // false when the turn has no turn.started in the record (a queued turn, or
 // none). reply is empty while that reply has not come, when it carried no
 // text, or when the turn has no calls. Neither is cut: the single turn
@@ -125,7 +126,15 @@ func (s *Store) TurnText(session, turn string) (prompt, reply string, found bool
 	if err != nil {
 		return "", "", false, fmt.Errorf("store: read a turn's text: %w", err)
 	}
-	return p.String, r.String, true, nil
+	reply = r.String
+	if q, ok, err := s.mainCall(session, turn, noBound); err != nil {
+		return "", "", false, err
+	} else if ok {
+		if _, _, _, reply, err = s.callReply(q, noBound); err != nil {
+			return "", "", false, err
+		}
+	}
+	return p.String, reply, true, nil
 }
 
 // TurnOutput reads the end of what a turn with no model wrote, from its
@@ -339,10 +348,10 @@ func (s *Store) TurnAnswers(session, turn string) ([]Answer, error) {
 }
 
 // TranscriptTurn is one turn as plain text: who ran it, the person's words
-// and the text of the reply to its last model call.
+// and the text of the reply to its main thread's last model call (mainCall).
 type TranscriptTurn struct {
 	Turn, Agent, AgentID string
-	Model                string // the model its last model call asked for
+	Model                string // the model its main thread's last model call asked for
 	Prompt, Reply        string
 	// PromptCut and ReplyCut say the text was cut to TranscriptTextMax.
 	PromptCut, ReplyCut bool
@@ -360,7 +369,7 @@ const TranscriptTextMax = 16 << 10
 const TranscriptTurns = 50
 
 // Transcript reads the session's newest turns, oldest first, as plain text.
-// A turn's reply pairs with its last model call as in Turns. The prompt is
+// A turn's reply pairs with its main thread's last model call as in Turns. The prompt is
 // the person's own words, never an earlier turn's transcript (context). A
 // turn that ran no model has Ran, and its prompt is the line it ran.
 func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
@@ -416,6 +425,18 @@ func (s *Store) Transcript(session string) ([]TranscriptTurn, error) {
 	for i := range out {
 		if out[i].Ran, err = s.TurnRan(session, out[i].Turn); err != nil {
 			return nil, err
+		}
+		q, ok, err := s.mainCall(session, out[i].Turn, noBound)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			var reply string
+			if out[i].Model, _, _, reply, err = s.callReply(q, noBound); err != nil {
+				return nil, err
+			}
+			b := []byte(reply)
+			out[i].Reply, out[i].ReplyCut = cutText(b[:min(len(b), TranscriptTextMax)], int64(len(b)))
 		}
 	}
 	return out, nil
