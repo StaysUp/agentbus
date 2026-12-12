@@ -139,7 +139,18 @@ func TestNewKeyWorksIsRecordedAndRevoked(t *testing.T) {
 // through either key. (0.6.15 answered the retry through another key 409,
 // "other fields", and a client that then sent a new key ran the turn twice.)
 func TestTurnRetryThroughAnotherKeyFindsTheTurn(t *testing.T) {
-	e := keyStack(t)
+	// The turn's start waits until the retries are answered. A turn that has
+	// already failed to start answers a retry with that refusal (notStarted),
+	// never 202, so without the wait the order of the runner and the retries
+	// would decide the test.
+	held := make(chan struct{})
+	var once sync.Once
+	start := func() { once.Do(func() { close(held) }) }
+	e := stackEnv(t, stack{wire: func(string, string, run.Access) (run.Launch, error) {
+		<-held
+		return run.Launch{}, run.ErrNotFound
+	}})
+	defer start()
 	other := makeKeyAs(t, e, token, "deploy script")
 	ref, machine := e.folderRef(t, t.TempDir())
 	sess := e.makeSession(t, e.makeWorkspace(t, ref, machine, true))
@@ -168,6 +179,7 @@ func TestTurnRetryThroughAnotherKeyFindsTheTurn(t *testing.T) {
 	if err != nil || len(made) != 1 || made[0].Turn != first.Turn {
 		t.Fatalf("the session's jobs: %+v, %v; want the one turn the key started", made, err)
 	}
+	start()
 	testwait.Until(t, "the turn to end", func() bool {
 		j, err := e.q.JobByTurn(queue.DefaultTeam, first.Turn)
 		return err == nil && j.Ended != nil
