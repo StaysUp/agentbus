@@ -2,6 +2,7 @@ package replay
 
 import (
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -327,6 +328,215 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 		}
 		if !strings.Contains(s, `"first"`) || !strings.Contains(s, `"ok"`) {
 			t.Fatalf("replayed opencode request missing turn 1 history: %s", s)
+		}
+	})
+}
+
+func TestClaudeReplayImageRequestByteCap(t *testing.T) {
+	// Build a fresh Claude Code request carrying count base64 image blocks of
+	// imgBytes encoded bytes each, identified by tag so tests can verify which
+	// turns' images stayed vs were summarised.
+	freshImgReq := func(prompt, tag string, count, imgBytes int) string {
+		var blocks strings.Builder
+		blocks.WriteString(`{"type":"text","text":"<system-reminder>standing rules</system-reminder>"}`)
+		for i := 0; i < count; i++ {
+			prefix := fmt.Sprintf("%s_%d_", tag, i)
+			data := prefix + strings.Repeat("A", max(0, imgBytes-len(prefix)))
+			fmt.Fprintf(&blocks, `,{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}`, data)
+		}
+		fmt.Fprintf(&blocks, `,{"type":"text","text":%q}`, prompt)
+		return fmt.Sprintf(`{"model":"claude-sonnet-4-6","system":[{"type":"text","text":"sys"}],"messages":[{"role":"user","content":[%s]},{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}]}`, blocks.String())
+	}
+	recordTurn := func(t *testing.T, src *fakeSource, turn, ex, reqJSON, replyText string) {
+		t.Helper()
+		src.addCall(t, turn, ex, reqJSON, fmt.Sprintf(`{"role":"assistant","content":[{"type":"text","text":%q}]}`, replyText), "end_turn")
+		src.setEnd(turn, store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	}
+	findStep := func(evs []event.Event) *event.HistoryStep {
+		for _, e := range evs {
+			if e.Kind == event.HistoryShortened {
+				return e.History
+			}
+		}
+		return nil
+	}
+
+	t.Run("production byte budget math matches Anthropic 32 MiB limit", func(t *testing.T) {
+		r := New(newSource())
+		if got := r.f.maxRequestBytes(); got != 32<<20 {
+			t.Fatalf("claude maxRequestBytes = %d, want %d", got, 32<<20)
+		}
+		if got := r.historyByteBudget(0); got != 26<<20 {
+			t.Fatalf("historyByteBudget(0) = %d, want %d", got, 26<<20)
+		}
+		if got := r.historyByteBudget(12 << 20); got != 14<<20 {
+			t.Fatalf("historyByteBudget(12MiB) = %d, want %d", got, 14<<20)
+		}
+		if got := r.historyByteBudget(20 << 20); got != 6<<20 {
+			t.Fatalf("historyByteBudget(20MiB) = %d, want %d", got, 6<<20)
+		}
+		if got := r.historyByteBudget(30 << 20); got != 1 {
+			t.Fatalf("historyByteBudget(30MiB) = %d, want 1 (never disables cap)", got)
+		}
+		if got := NewCodex(newSource()).historyByteBudget(20 << 20); got != 0 {
+			t.Fatalf("codex historyByteBudget = %d, want 0", got)
+		}
+		if got := NewChatCompletions(newSource()).historyByteBudget(20 << 20); got != 0 {
+			t.Fatalf("chatCompletions historyByteBudget = %d, want 0", got)
+		}
+	})
+
+	// Scale the 32 MiB cap / 6 MiB headroom down by 1024 (32 KiB / 6 KiB) so
+	// multi-turn Rewrite tests exercise the exact same byte-budget ratios
+	// quickly under -race.
+	const (
+		scaledCap      = 32 << 10
+		scaledHeadroom = 6 << 10
+	)
+	newScaled := func(src *fakeSource) *Replayer {
+		r := New(src)
+		r.maxReqBytes = scaledCap
+		r.reqHeadroom = scaledHeadroom
+		return r
+	}
+
+	t.Run("three turns with three 3 MiB raw images each stay under 32 MiB", func(t *testing.T) {
+		src := newSource()
+		r := newScaled(src)
+		// 3 MiB raw -> 4 MiB base64 each (scaled: 4 KiB); 3 per turn = 12 KiB/turn.
+		// Three turns total ~36 KiB (> 32 KiB cap) while approxTokens stays well
+		// under the 80,000 token budget.
+		const imgB64 = 4 << 10
+
+		// Turn 1: fresh, not replayed.
+		src.addTurn("t1", "inspect batch 1", "")
+		recordTurn(t, src, "t1", "ex1", freshImgReq("inspect batch 1", "IMG1", 3, imgB64), "saw batch 1")
+
+		// Turn 2: 12 KiB history + 12 KiB new = ~24 KiB <= 26 KiB ceiling -> t1 kept whole.
+		src.addTurn("t2", "inspect batch 2", "t1")
+		rw2 := r.Rewrite("s", "t2", []byte(freshImgReq("inspect batch 2", "IMG2", 3, imgB64)))
+		if rw2.Refuse != nil || rw2.Body == nil {
+			t.Fatalf("t2 rewrite failed: refuse=%v events=%+v", rw2.Refuse, rw2.Events)
+		}
+		if len(rw2.Body) >= scaledCap {
+			t.Fatalf("t2 body = %d bytes, want < %d", len(rw2.Body), scaledCap)
+		}
+		if st := findStep(rw2.Events); st != nil {
+			t.Fatalf("t2 unexpectedly shortened: %+v", st)
+		}
+		if !strings.Contains(string(rw2.Body), "IMG1_0_") || !strings.Contains(string(rw2.Body), "IMG2_0_") {
+			t.Fatalf("t2 should keep both t1 and t2 images")
+		}
+		recordTurn(t, src, "t2", "ex2", string(rw2.Body), "saw batch 2")
+
+		// Turn 3: 24 KiB history + 12 KiB new = ~36 KiB > 32 KiB -> t1 summarised,
+		// t2 kept whole, total stays well below 32 KiB.
+		src.addTurn("t3", "inspect batch 3", "t2")
+		rw3 := r.Rewrite("s", "t3", []byte(freshImgReq("inspect batch 3", "IMG3", 3, imgB64)))
+		if rw3.Refuse != nil || rw3.Body == nil {
+			t.Fatalf("t3 rewrite failed: refuse=%v events=%+v", rw3.Refuse, rw3.Events)
+		}
+		if len(rw3.Body) >= scaledCap {
+			t.Fatalf("t3 body = %d bytes, want < %d", len(rw3.Body), scaledCap)
+		}
+		step := findStep(rw3.Events)
+		if step == nil {
+			t.Fatalf("t3 expected history.shortened event, got %+v", rw3.Events)
+		}
+		if step.BudgetBytes <= 0 || step.BeforeBytes <= step.BudgetBytes || step.AfterBytes > step.BudgetBytes {
+			t.Fatalf("t3 byte step fields invalid: %+v", step)
+		}
+		if step.TurnsSummarised != 1 || step.NewestShortened {
+			t.Fatalf("t3 want only oldest turn summarised (t2 kept whole), got %+v", step)
+		}
+		s3 := string(rw3.Body)
+		if strings.Contains(s3, "IMG1_0_") {
+			t.Fatalf("t3 still carries t1 image payload after byte-cap trimming")
+		}
+		if !strings.Contains(s3, "IMG2_0_") || !strings.Contains(s3, "IMG3_0_") {
+			t.Fatalf("t3 should preserve t2 and t3 images")
+		}
+		if !strings.Contains(s3, "inspect batch 1") || !strings.Contains(s3, "saw batch 1") {
+			t.Fatalf("t3 summary lost t1 text/reply")
+		}
+		if !strings.Contains(s3, "<system-reminder>standing rules</system-reminder>") {
+			t.Fatalf("t3 lost standing context")
+		}
+	})
+
+	t.Run("consecutive turns at 15 MiB raw cap trim prior turn images under 32 MiB", func(t *testing.T) {
+		src := newSource()
+		r := newScaled(src)
+		// 15 MiB raw -> 20 MiB base64 (4 images x 5 MiB; scaled: 4 x 5 KiB = 20 KiB).
+		// Two turns at this cap would be ~40 KiB without byte-cap trimming.
+		const imgB64 = 5 << 10
+
+		src.addTurn("t1", "max batch 1", "")
+		recordTurn(t, src, "t1", "ex1", freshImgReq("max batch 1", "MAX1", 4, imgB64), "reply 1")
+
+		src.addTurn("t2", "max batch 2", "t1")
+		rw2 := r.Rewrite("s", "t2", []byte(freshImgReq("max batch 2", "MAX2", 4, imgB64)))
+		if rw2.Refuse != nil || rw2.Body == nil {
+			t.Fatalf("t2 rewrite failed: refuse=%v events=%+v", rw2.Refuse, rw2.Events)
+		}
+		if len(rw2.Body) >= scaledCap {
+			t.Fatalf("t2 body = %d bytes, want < %d", len(rw2.Body), scaledCap)
+		}
+		step2 := findStep(rw2.Events)
+		if step2 == nil || !step2.NewestShortened || step2.TurnsSummarised != 1 || step2.BudgetBytes <= 0 {
+			t.Fatalf("t2 want newest turn summarised by byte cap, got %+v", step2)
+		}
+		s2 := string(rw2.Body)
+		if strings.Contains(s2, "MAX1_0_") {
+			t.Fatalf("t2 still carries t1 images")
+		}
+		if !strings.Contains(s2, "MAX2_0_") || !strings.Contains(s2, "max batch 1") || !strings.Contains(s2, "reply 1") ||
+			!strings.Contains(s2, "<system-reminder>standing rules</system-reminder>") {
+			t.Fatalf("t2 missing current images, t1 summary, or standing context")
+		}
+		recordTurn(t, src, "t2", "ex2", s2, "reply 2")
+
+		// Turn 3 at the same 15 MiB cap keeps both t1 and t2 in the summary and
+		// stays under 32 MiB.
+		src.addTurn("t3", "max batch 3", "t2")
+		rw3 := r.Rewrite("s", "t3", []byte(freshImgReq("max batch 3", "MAX3", 4, imgB64)))
+		if rw3.Refuse != nil || rw3.Body == nil {
+			t.Fatalf("t3 rewrite failed: refuse=%v events=%+v", rw3.Refuse, rw3.Events)
+		}
+		if len(rw3.Body) >= scaledCap {
+			t.Fatalf("t3 body = %d bytes, want < %d", len(rw3.Body), scaledCap)
+		}
+		s3 := string(rw3.Body)
+		if strings.Contains(s3, "MAX2_0_") || !strings.Contains(s3, "MAX3_0_") {
+			t.Fatalf("t3 expected MAX2 dropped and MAX3 kept")
+		}
+		if !strings.Contains(s3, "max batch 1") || !strings.Contains(s3, "max batch 2") ||
+			!strings.Contains(s3, "<system-reminder>standing rules</system-reminder>") {
+			t.Fatalf("t3 lost earlier summary logs or standing context")
+		}
+	})
+
+	t.Run("text follow-up after 15 MiB raw turn keeps prior images whole", func(t *testing.T) {
+		src := newSource()
+		r := newScaled(src)
+		const imgB64 = 5 << 10
+
+		src.addTurn("t1", "max batch 1", "")
+		recordTurn(t, src, "t1", "ex1", freshImgReq("max batch 1", "KEEP1", 4, imgB64), "reply 1")
+
+		src.addTurn("t2", "what is in the top left?", "t1")
+		rw2 := r.Rewrite("s", "t2", []byte(freshImgReq("what is in the top left?", "", 0, 0)))
+		if rw2.Refuse != nil || rw2.Body == nil {
+			t.Fatalf("t2 rewrite failed: refuse=%v events=%+v", rw2.Refuse, rw2.Events)
+		}
+		if len(rw2.Body) >= scaledCap {
+			t.Fatalf("t2 body = %d bytes, want < %d", len(rw2.Body), scaledCap)
+		}
+		if st := findStep(rw2.Events); st != nil {
+			t.Fatalf("text follow-up should keep t1 images whole, got step %+v", st)
+		}
+		if !strings.Contains(string(rw2.Body), "KEEP1_0_") {
+			t.Fatalf("text follow-up dropped t1 images")
 		}
 	})
 }

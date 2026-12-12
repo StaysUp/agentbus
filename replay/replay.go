@@ -83,6 +83,10 @@ type Replayer struct {
 	carried map[[2]string]bool
 	// budget gives the history budget, a share of the model's window.
 	budget func() float64
+	// maxReqBytes and reqHeadroom override the format's request-body cap and
+	// headroom in tests so large-image replay tests run quickly under -race.
+	maxReqBytes int
+	reqHeadroom int
 	// notes gives a running turn its waiting notes (notes.go); nil gives none.
 	// placed: (session, turn): notes a 2xx gave whose context.added the
 	// store may not hold yet.
@@ -206,6 +210,9 @@ type format interface {
 	// went out with, so the record keeps the turn one thread; h is the
 	// history the turn carried. nil sends the request as it came.
 	passOn(req request, h *history) ([]byte, func(http.Header))
+	// maxRequestBytes is the vendor's HTTP request-body cap in bytes, or 0
+	// when no byte cap applies to own replay (budget.go).
+	maxRequestBytes() int
 }
 
 // request is one model request as the splice reads it.
@@ -1352,7 +1359,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 		}
 		return nil, nil, 0, false, nil, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
 	}
-	h, evs, err := r.fitted(session, ti, req)
+	h, evs, err := r.fitted(session, ti, req, len(data))
 	if err != nil {
 		var miss *missing
 		if errors.As(err, &miss) {
@@ -1386,7 +1393,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 // turns. evs, on that first request only, record the step it took, if any.
 // The harness's standing context the history lacks is put in before the fit
 // (withStanding), so the budget counts it.
-func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, []event.Event, error) {
+func (r *Replayer) fitted(session string, ti turnInfo, req request, reqBytes int) (*history, []event.Event, error) {
 	model := requestModel(req.fields)
 	k := [2]string{session, ti.turn}
 	r.mu.Lock()
@@ -1406,7 +1413,7 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 	if share <= 0 {
 		share = r.budgetShare()
 	}
-	h, step := r.fit(session, ti.from, full, model, share)
+	h, step := r.fit(session, ti.from, full, model, share, r.historyByteBudget(reqBytes))
 	own := *h
 	own.sent = new(sentHistory)
 	h = &own
