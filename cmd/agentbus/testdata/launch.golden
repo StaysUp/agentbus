@@ -2773,6 +2773,57 @@ cwd <folder>
 turn.started agent="claude" continuity="" replay_from="" model="" context=""
 context.added instructions=615 mcp_instructions=105
 run.ended resume_id="sid-0"
+=== claude sandbox, reads forbidden
+--- turn t_1 harness="claude" access="" model=""
+arg "--settings"
+arg "{\"apiKeyHelper\":\"\",\"env\":{\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_BASE_URL\":\"http://127.0.0.1:8787/s/s1/t/t_1\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_UNIX_SOCKET\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_AWS\":\"\",\"CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\",\"CLAUDE_CODE_USE_GATEWAY\":\"\",\"CLAUDE_CODE_USE_MANTLE\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"NO_PROXY\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\",\"no_proxy\":\"localhost,127.0.0.1,::1,127.0.0.1:8787\"},\"sandbox\":{\"enabled\":false}}"
+arg "-p"
+arg "--output-format"
+arg "json"
+arg "--append-system-prompt"
+arg "You work through AgentBus, in session s1. Your mode is Sandbox: like Copy, you work in your own copy of the person's folder, and your edits reach it only when applied. The person's rules decide each command and tool.\nAgentBus gives you tools to work with other agents and with AgentBus itself. Each tool says what it does; for everything else, read the guide (call_api GET /docs/llms.txt).\nWork you hand to others comes back as a later turn: don't wait for it.\n\nScratch files go in $TMPDIR, which is yours; /tmp is not writable."
+arg "--allowedTools"
+arg "Edit(/<folder>/**),Bash,mcp__agentbus_<name>"
+arg "--mcp-config"
+arg "{\"mcpServers\":{\"agentbus_<name>\":{\"headers\":{\"Authorization\":\"Bearer ${AGENTBUS_TOKEN}\"},\"type\":\"http\",\"url\":\"http://127.0.0.1:8787/api/v0/mcp\"}}}"
+arg "--no-chrome"
+arg "--disallowedTools"
+arg "Edit(/<data>/permissions.toml),Edit(/<data>/instructions.md),Edit(/<data>/agents.json),Read,Grep,Glob,Task,Agent,Workflow,ListAgents,SendMessage"
+arg "--"
+arg "one"
+env "ABTEST_LAUNCH_DIR=<launch>"
+env "AGENTBUS_TOKEN=<token>
+env "AGENTBUS_TURN=t_1"
+env "ANTHROPIC_API_KEY="
+env "ANTHROPIC_AUTH_TOKEN="
+env "BUN_INSTALL_CACHE_DIR=<data>/.isolation/ws_1/cache/bun"
+env "CARGO_HOME=<data>/.isolation/ws_1/cache/cargo"
+env "CLAUDE_CODE_TMPDIR=<data>/.isolation/ws_1/temps/s1"
+env "GOCACHE=<data>/.isolation/ws_1/cache/go-build"
+env "GOMODCACHE=<data>/.isolation/ws_1/cache/gopath/pkg/mod"
+env "GOPATH=<data>/.isolation/ws_1/cache/gopath"
+env "GOTMPDIR=<data>/.isolation/ws_1/temps/s1"
+env "GRADLE_USER_HOME=<data>/.isolation/ws_1/cache/gradle"
+env "HOME=<home>"
+env "HOMEBREW_CACHE=<data>/.isolation/ws_1/cache/Homebrew"
+env "MAVEN_ARGS=-Dmaven.repo.local=<data>/.isolation/ws_1/cache/m2"
+env "PATH=/usr/bin:/bin"
+env "PIP_CACHE_DIR=<data>/.isolation/ws_1/cache/pip"
+env "PLAYWRIGHT_BROWSERS_PATH=<data>/.isolation/ws_1/cache/ms-playwright"
+env "PNPM_HOME=<data>/.isolation/ws_1/cache/pnpm"
+env "PWD=<folder>"
+env "TEMP=<data>/.isolation/ws_1/temps/s1"
+env "TEMPDIR=<data>/.isolation/ws_1/temps/s1"
+env "TMP=<data>/.isolation/ws_1/temps/s1"
+env "TMPDIR=<data>/.isolation/ws_1/temps/s1"
+env "UV_CACHE_DIR=<data>/.isolation/ws_1/cache/uv"
+env "XDG_CACHE_HOME=<data>/.isolation/ws_1/cache"
+env "YARN_GLOBAL_FOLDER=<data>/.isolation/ws_1/cache/yarn-berry"
+env "npm_config_cache=<data>/.isolation/ws_1/cache/npm"
+cwd <folder>
+turn.started agent="claude" continuity="" replay_from="" model="" context=""
+context.added instructions=528 mcp_instructions=105
+run.ended resume_id="sid-0"
 === codex sandbox, with lists
 --- turn t_1 harness="codex" access="" model=""
 refused 400 codex cannot keep edits forbidden inside AgentBus's wall: its own read-only sandbox cannot start there; allow tool:edit in Sandbox, or use claude, opencode or agy
@@ -2780,6 +2831,10 @@ log run.refused agent=codex reason=harness_setting
 === codex sandbox, edits forbidden
 --- turn t_1 harness="codex" access="" model=""
 refused 400 codex cannot keep edits forbidden inside AgentBus's wall: its own read-only sandbox cannot start there; allow tool:edit in Sandbox, or use claude, opencode or agy
+log run.refused agent=codex reason=harness_setting
+=== codex sandbox, reads forbidden
+--- turn t_1 harness="codex" access="" model=""
+refused 400 codex reads files only with shell commands, so it cannot keep tool:read off; allow tool:read in Sandbox, or use claude
 log run.refused agent=codex reason=harness_setting
 === codex sandbox, edits allowed
 --- turn t_1 harness="codex" access="" model=""
@@ -2933,6 +2988,11 @@ turn.started unkept "Antigravity cannot turn its own subagents off, so they stay
 context.added mcp_instructions=105
 run.ended resume_id="cid-0"
 log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
+=== agy sandbox, reads forbidden
+--- turn t_1 harness="agy" access="" model=""
+refused 400 tool:read off in the Sandbox tab (Settings > Sandbox) is not enforced for agy yet; allow it, or use claude
+log run.hint session=s1 turn=t_1 left_out=agy_no_instruction_flag
+log run.refused agent=agy reason=harness_setting
 === agy sandbox, forbid
 --- turn t_1 harness="agy" access="" model=""
 refused 400 forbid in the Sandbox tab (Settings > Sandbox) is not enforced for agy yet; remove it, or use claude or codex
@@ -3891,6 +3951,11 @@ turn.started agent="opencode" continuity="" replay_from="" model="z-ai/glm-5.3-f
 context.added mcp_instructions=105
 run.ended resume_id="ses_000000000000LaunchFake0000"
 log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
+=== opencode sandbox, reads forbidden
+--- turn t_1 harness="opencode" access="openrouter" model="z-ai/glm-5.3-flash"
+refused 400 tool:read off in the Sandbox tab (Settings > Sandbox) is not enforced for opencode yet; allow it, or use claude
+log run.hint session=s1 turn=t_1 left_out=opencode_no_instruction_flag
+log run.refused agent=opencode reason=harness_setting
 === opencode sandbox, forbid
 --- turn t_1 harness="opencode" access="openrouter" model="z-ai/glm-5.3-flash"
 refused 400 forbid in the Sandbox tab (Settings > Sandbox) is not enforced for opencode yet; remove it, or use claude or codex

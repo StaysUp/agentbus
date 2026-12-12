@@ -108,6 +108,7 @@ func TestLaunchGolden(t *testing.T) {
 	// A Sandbox turn: in a copy, in the Sandbox wall, under the rules.
 	sandboxed := func(r *engine.Request) { r.Copy, r.Sandbox = true, true }
 	noEdits := "forbid = [\"tool:edit\"]\n"
+	noReads := "forbid = [\"tool:read\"]\n"
 	var cases []launchCase
 	for _, h := range []string{"claude", "codex"} {
 		cases = append(cases,
@@ -173,12 +174,15 @@ func TestLaunchGolden(t *testing.T) {
 		// codex, which cannot keep it in the wall, is refused.
 		launchCase{name: "claude sandbox, with lists", perm: lists, turns: []engine.Request{with(first("claude"), sandboxed)}},
 		launchCase{name: "claude sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("claude"), sandboxed)}},
+		launchCase{name: "claude sandbox, reads forbidden", perm: noReads, turns: []engine.Request{with(first("claude"), sandboxed)}},
 		launchCase{name: "codex sandbox, with lists", perm: lists, turns: []engine.Request{with(first("codex"), sandboxed)}},
 		launchCase{name: "codex sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("codex"), sandboxed)}},
+		launchCase{name: "codex sandbox, reads forbidden", perm: noReads, turns: []engine.Request{with(first("codex"), sandboxed)}},
 		launchCase{name: "codex sandbox, edits allowed", perm: "allow = [\"go test\", \"tool:edit\"]\nforbid = [\"git push\"]\n",
 			turns: []engine.Request{with(first("codex"), sandboxed)}},
 		launchCase{name: "agy sandbox, allow list", perm: allowOnly, turns: []engine.Request{with(first("agy"), sandboxed)}},
 		launchCase{name: "agy sandbox, edits forbidden", perm: noEdits, turns: []engine.Request{with(first("agy"), sandboxed)}},
+		launchCase{name: "agy sandbox, reads forbidden", perm: noReads, turns: []engine.Request{with(first("agy"), sandboxed)}},
 		launchCase{name: "agy sandbox, forbid", perm: lists, turns: []engine.Request{with(first("agy"), sandboxed)}},
 		launchCase{name: "agy subscription, then resume", turns: []engine.Request{first("agy"), next("t_2")}},
 		launchCase{name: "agy lists, model, own instructions", perm: allowOnly, instr: strp("Be brief in {session}.\n"),
@@ -240,6 +244,8 @@ func TestLaunchGolden(t *testing.T) {
 		launchCase{name: "opencode sandbox, allow list", perm: allowOnly, env: orKey,
 			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
 		launchCase{name: "opencode sandbox, edits forbidden", perm: noEdits, env: orKey,
+			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
+		launchCase{name: "opencode sandbox, reads forbidden", perm: noReads, env: orKey,
 			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},
 		launchCase{name: "opencode sandbox, forbid", perm: lists, env: orKey,
 			turns: []engine.Request{with(first("opencode"), func(r *engine.Request) { ocOR(r); sandboxed(r) })}},

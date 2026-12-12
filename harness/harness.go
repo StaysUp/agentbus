@@ -439,6 +439,11 @@ type Turn struct {
 	// Hint, when not empty, goes in as an instruction of the harness's own,
 	// never inside the prompt.
 	Hint string
+	// NoRead: the person's rules refuse or hold tool:read (run.readsOff), so
+	// the harness's own tools that read files are off. A shell command can
+	// still read: the command rules decide those. A harness that has no such
+	// tool to turn off refuses the turn (Refuse).
+	NoRead bool
 	// ResumeID, when not empty, continues that vendor conversation.
 	ResumeID string
 	Model    string

@@ -21,6 +21,8 @@ package run
 //	edit = "session"  claude: --allowedTools Edit(//<folder>/**), and a deny Edit(//<file>) on each data folder file;
 //	                  codex: --sandbox workspace-write -c sandbox_workspace_write.network_access=true
 //	edit = "none"     claude: --disallowedTools Edit,Write,NotebookEdit; codex: --sandbox read-only (no network)
+//	tool:read off     claude: --disallowedTools Read,Grep,Glob; codex, opencode and agy refuse the turn
+//	                  (readsOff: forbidden or asked, by name or by tool:*; no rule leaves it on)
 //
 // No rule turns the harness's own subagents on or off: they are off on every
 // turn, in every mode, through each harness's own deny list
@@ -113,6 +115,19 @@ func writesFor(h harness.Harness, folder string, perm settings.Policy, protect [
 	}
 	w.Edit, why = h.Edit(appendReal(nil, folder), w.Protect)
 	return w, why
+}
+
+// readsOff says the person's rules keep a turn's own read tools off: a
+// forbid or ask entry that decides tool:read, by that name or by tool:*,
+// as tool:edit is decided (writesFor). Unlike edits, no rule at all leaves
+// reading on: a turn has always read without one, and an allow list
+// written before tool:read existed must not take reading away.
+// Temporary glue, as for tool:edit: mapping tool:read to harness flags
+// until AgentBus's own loop replaces each harness.
+func readsOff(perm settings.Policy) bool {
+	rules := gateway.Rules{Allow: perm.Allow, Ask: perm.Ask, Forbid: perm.Forbid}
+	dec, rule := gateway.DecideTool(rules, "tool:read")
+	return dec == gateway.Refuse || (dec == gateway.Ask && rule != "")
 }
 
 // appendReal appends p, absolute and clean, and its real path when that

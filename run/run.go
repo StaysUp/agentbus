@@ -1737,7 +1737,8 @@ func turnSpec(hint, resumeID, model string, w Writes, perm settings.Policy, prom
 	// The harness's own subagents are off on every turn, whatever the rules
 	// say (harness.Info.AlwaysOff): no rule reads tool:subagent.
 	return harness.Turn{Hint: hint, ResumeID: resumeID, Model: model, Writes: w,
-		Allow: perm.Allow, Ask: perm.Ask, Forbid: perm.Forbid, Prompt: prompt}
+		Allow: perm.Allow, Ask: perm.Ask, Forbid: perm.Forbid, Prompt: prompt,
+		NoRead: readsOff(perm)}
 }
 
 // withAPI is perm with the agent's way to the API on the allow list, on every
@@ -1863,6 +1864,8 @@ const noWall = "this turn runs in a wall (Copy or Sandbox), and this runner cann
 // leave its sandbox out: its Info says it.
 func commandLimit(h harness.Harness, t harness.Turn) string {
 	switch {
+	case t.NoRead:
+		return "your turn may not read files (tool:read is off), and a command could read"
 	case len(t.Writes.Edit) == 0:
 		return "your turn may not edit its folder (edits are forbidden, or it runs read-only), and a command could write"
 	case h.Info().OwnSandbox && !t.InWall:
