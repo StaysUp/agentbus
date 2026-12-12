@@ -132,6 +132,66 @@ func TestNewKeyWorksIsRecordedAndRevoked(t *testing.T) {
 	}
 }
 
+// A turn's idempotency_key finds its turn whichever of the person's API keys
+// sends the retry: a key is who asks, and no field of the request. Nothing
+// new is started, and the record goes on naming the key that started the
+// turn. Other fields under the same idempotency_key are still refused,
+// through either key. (0.6.15 answered the retry through another key 409,
+// "other fields", and a client that then sent a new key ran the turn twice.)
+func TestTurnRetryThroughAnotherKeyFindsTheTurn(t *testing.T) {
+	e := keyStack(t)
+	other := makeKeyAs(t, e, token, "deploy script")
+	ref, machine := e.folderRef(t, t.TempDir())
+	sess := e.makeSession(t, e.makeWorkspace(t, ref, machine, true))
+	post := func(key, prompt string) (int, string, Started) {
+		t.Helper()
+		code, raw := with(t, e, key, "POST", "/api/v0/turns",
+			fmt.Sprintf(`{"session":%q,"agent":"claude","prompt":%q,"idempotency_key":"k1"}`, sess, prompt))
+		var st Started
+		_ = json.Unmarshal([]byte(raw), &st)
+		return code, raw, st
+	}
+	code, raw, first := post(token, "hi")
+	if code != http.StatusAccepted || first.Turn == "" || first.Existing {
+		t.Fatalf("the first request: %d %s", code, raw)
+	}
+	for _, key := range []string{token, other.Key} {
+		code, raw, again := post(key, "hi")
+		if code != http.StatusAccepted || again.Turn != first.Turn || !again.Existing || again.Message != first.Message {
+			t.Fatalf("the retry: %d %s; want 202 with turn %s, existing true", code, raw, first.Turn)
+		}
+		if code, raw, _ := post(key, "something else"); code != http.StatusConflict {
+			t.Fatalf("the same idempotency_key with another prompt: %d %s, want 409", code, raw)
+		}
+	}
+	made, err := e.q.List(queue.DefaultTeam, queue.Filter{Session: sess}, 10)
+	if err != nil || len(made) != 1 || made[0].Turn != first.Turn {
+		t.Fatalf("the session's jobs: %+v, %v; want the one turn the key started", made, err)
+	}
+	testwait.Until(t, "the turn to end", func() bool {
+		j, err := e.q.JobByTurn(queue.DefaultTeam, first.Turn)
+		return err == nil && j.Ended != nil
+	})
+	testwait.Until(t, "the turn's record", func() bool {
+		recs, err := e.store.After(0, store.Filter{Turn: first.Turn}, 1000)
+		if err != nil {
+			t.Fatal(err)
+		}
+		named := false
+		for _, r := range recs {
+			var ev event.Event
+			if json.Unmarshal(r.Data, &ev) != nil || ev.From == nil {
+				continue
+			}
+			if ev.From.Kind != event.CallerPerson || ev.From.KeyName != "test" {
+				t.Fatalf("%s: from %+v, want the person through test, the key that started the turn", ev.Kind, ev.From)
+			}
+			named = true
+		}
+		return named
+	})
+}
+
 // A revoke that lands while a key's request is in flight still wins. The
 // race is replayed in order, with no timing: the door has let the request
 // in, the revoke runs, then the request stores its code or asks for its key.
