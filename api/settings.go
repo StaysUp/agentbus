@@ -19,9 +19,13 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"github.com/staysup/agentbus/run"
+	"github.com/staysup/agentbus/toolreg"
 	"io"
 	"net/http"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,7 +126,7 @@ var settingsRoutes = []route{
 			versionDoc + "The settings database keeps only the keys whose value differs from the defaults. " +
 			"The change and its settings.changed event, which names the keys that changed and never their values, are saved together. " +
 			"A PUT that changes nothing makes no event and no new settings version: its Settings-Version is the current one. " +
-			"A folder is checked for shape here, and for being there when a turn runs. " +
+			"A folder is checked for shape here, and for being there when a turn runs. " + toolRuleDoc +
 			"A body from an older client that holds sandbox.read is read with that value as home_files, unless it sets home_files too. " +
 			"Any other retired key in a body is left out and changes nothing: the old switches agent_api.tools, subagents and edit write no rule.",
 		body: PolicyBody{},
@@ -139,7 +143,7 @@ var settingsRoutes = []route{
 			"This is how the cockpit's Settings saves: only what the person changed, never a full copy with the defaults filled in. " +
 			"A key sent as null is no change: a key cannot be returned to the default here; PUT replaces the policy whole.\n\n" +
 			versionDoc + "The change and its settings.changed event, which names the keys sent whose stored value changed, are saved together. " +
-			"A PATCH that changes nothing makes no event and answers the current Settings-Version. A stored policy that cannot be used is refused here: replace it with PUT.",
+			"A PATCH that changes nothing makes no event and answers the current Settings-Version. " + toolRuleDoc + "A stored policy that cannot be used is refused here: replace it with PUT.",
 		body: PolicyBody{},
 		replies: []reply{ok(200, settings.Policy{}, "The policy, as stored, every value filled."),
 			fail(http.StatusBadRequest, "A value is refused; error names the key."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
@@ -287,6 +291,9 @@ func (a *API) putPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, err := settings.DecodePolicy(b)
+	if err == nil {
+		err = a.checkToolRules(p)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -313,6 +320,9 @@ func (a *API) patchPermissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	change, err := settings.DecodePolicyChange(b)
+	if err == nil {
+		err = a.checkToolRules(change)
+	}
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -325,6 +335,49 @@ func (a *API) patchPermissions(w http.ResponseWriter, r *http.Request) {
 	setVersion(w, v)
 	setRevision(w, rev)
 	writeJSON(w, http.StatusOK, p)
+}
+
+// toolRuleDoc is what PUT and PATCH say of tool rules (checkToolRules).
+const toolRuleDoc = "A tool rule the body adds (tool:<name>) must name a tool AgentBus decides: tool:*, tool:edit, a tool it serves, " +
+	"or a call tool and its method, such as call_api:<METHOD>; the error lists them. A tool rule the same stored list already holds is kept. "
+
+// checkToolRules refuses a tool rule p adds that names a tool AgentBus never
+// decides, such as Claude Code's tool:Edit, which never matches tool:edit and
+// so changed nothing (#386). A rule already in the same list of the stored
+// policy stays: a person who saves something else keeps what an older build
+// accepted, or a rule on a tool removed since. A name is read as DecideTool
+// reads it, by its last path part.
+func (a *API) checkToolRules(p settings.Policy) error {
+	cur, _, _ := a.cfg.Settings.Policy()
+	known := map[string]bool{"*": true, strings.TrimPrefix(run.EditTool, "tool:"): true,
+		"subagent": true} // tool:subagent is kept and changes nothing (run/permissions.go)
+	for _, st := range a.toolSnap.Load().list {
+		known[st.def.Name] = true
+		if st.def.Run.Kind == toolreg.RunCall { // decideCall reads <tool>:<METHOD> too
+			for _, m := range callMethods {
+				known[st.def.Name+":"+m] = true
+			}
+		}
+	}
+	for _, list := range []struct {
+		name      string
+		rules, at []string
+	}{{"allow", p.Allow, cur.Allow}, {"ask", p.Ask, cur.Ask}, {"forbid", p.Forbid, cur.Forbid}} {
+		for _, r := range list.rules {
+			name, ok := strings.CutPrefix(r, "tool:")
+			if !ok || known[path.Base(name)] || slices.Contains(list.at, r) {
+				continue
+			}
+			names := make([]string, 0, len(known))
+			for n := range known {
+				names = append(names, "tool:"+n)
+			}
+			slices.Sort(names)
+			return fmt.Errorf("%s entry %s names a tool AgentBus never decides; it decides %s",
+				list.name, strconv.Quote(r), strings.Join(names, ", "))
+		}
+	}
+	return nil
 }
 
 // GET /api/v0/settings/instructions
