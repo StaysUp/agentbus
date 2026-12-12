@@ -33,6 +33,9 @@ func (opencode) Info() Info {
 		// No offline sign-in status: OpenCode signs in per model provider,
 		// and only its OpenRouter access is offered here, which needs none.
 		StatusArgs: nil,
+		// Its own subagents (its task tool) are off on every turn, in every
+		// mode (his call, 2026-12-02; opencodePermission).
+		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "OpenCode's own subagents are off, in every mode."}},
 		// The run's config is OPENCODE_CONFIG_CONTENT (WireOpenRouter): one
 		// set where the service runs could point OpenCode at an endpoint of
 		// the person's.
@@ -44,12 +47,16 @@ func (opencode) Info() Info {
 		// And each provider (Providers), through the same kind of provider
 		// of the run's own, at the service's path for it.
 		Access: append([]Access{
-			{Kind: Subscription, Label: "OpenCode's own sign-in", Disabled: true, Models: []string{}},
+			{Kind: Subscription, Label: "OpenCode's own login", Disabled: true, Models: []string{}},
 			{Kind: OpenRouter, Label: "OpenRouter key", Models: OpenRouterModels, AnyModel: true},
 		}, providerAccess()...),
 		// Own replay reads Chat Completions (replay.NewChatCompletions): a
 		// next turn starts fresh, without --session, and the OpenRouter
 		// gateway puts the earlier turn's history in front of each request.
+		// run --format json prints an error event, why in error.message,
+		// and exits 1 (cli/src/run/noninteractive.ts at 54b4698; opencode
+		// 2.1.1, 2026-12-07, a 401 from its provider: type provider.auth).
+		ErrorEnd:           &ErrorEnd{When: map[string]any{"type": "error"}, Text: "error.message"},
 		Replay:             FormatChatCompletions,
 		ReplayOnOpenRouter: true,
 		// OpenCode keeps its global config in $XDG_CONFIG_HOME/opencode, and
@@ -58,6 +65,25 @@ func (opencode) Info() Info {
 		// fall back under its HOME. No variable of its own moves the config
 		// folder (OPENCODE_CONFIG_DIR adds one; it does not replace it).
 		ConfigDir: ".config/opencode",
+		// Its state, per session in a wall (StateDir.Session): opencode
+		// 2.1.1 keeps it in $XDG_DATA_HOME/opencode (opencode.db with its
+		// sessions, permission rules and any login it imported from
+		// auth.json; log, repos, snapshots, tool output) and
+		// $XDG_STATE_HOME/opencode (its locks), each ~/.local/... when the
+		// variable is unset (packages/util/src/global-roots.ts and
+		// global.ts, cli/src/database-path.ts, read at v2.1.1 on 2026-12-07).
+		// Both folders hold state only: its config is in XDG_CONFIG_HOME, and
+		// on a key it has no login file. So a walled turn sets both to the
+		// session's own state folder, and the person's opencode.db, which
+		// their own opencode trusts, is never written. Its cache is moved
+		// already (XDG_CACHE_HOME, run's cacheEnv).
+		State: []StateDir{
+			{Env: "XDG_DATA_HOME", Default: ".local/share", Paths: []string{"opencode"}, Session: true},
+			{Env: "XDG_STATE_HOME", Default: ".local/state", Paths: []string{"opencode"}, Session: true},
+		},
+		// The tool server comes in as a remote MCP server of the run's own
+		// config (TurnEnv), its key read from ToolsKeyEnv.
+		ToolServer: true,
 	}
 }
 
@@ -66,9 +92,6 @@ func (opencode) Wire(string) (env, args []string) { return nil, nil }
 
 // WireAPI is never used: OpenCode offers no access "api" (Info.APIKey).
 func (opencode) WireAPI(APIWire) (env, args []string) { return nil, nil }
-
-// WireRelay is never used: OpenCode has no Login.
-func (opencode) WireRelay(string, string) (env, args []string) { return nil, nil }
 
 // opencodeProvider is the id the turn's provider has in OpenCode's config,
 // and so the first half of its model's name (agentbus_openrouter/<model>).
@@ -140,6 +163,26 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 	}
 	agents[opencodeAgent] = map[string]any{"mode": "primary", "permission": opencodePermission(t)}
 	cfg["agent"] = agents
+	// The tool server: a remote MCP server of the run's own config, whose
+	// header OpenCode fills from its own environment (ToolsKeyEnv) when it
+	// reads the config ({env:NAME}, config/variable.ts; seen in OpenCode
+	// 2.1.1's code, 2026-12-05). OAuth is off: a token that
+	// ended with its turn answers 401, which is not a sign-in to start.
+	// timeout: a call a person's rules hold waits up to a minute (the tool
+	// gate), and OpenCode's own default is 5 seconds (config/mcp.ts). Read in
+	// opencode's source at 54b4698 (2026-11-17), for opencode 2.1.1,
+	// 2026-12-04: the live check (tools/tools-check.sh) runs it.
+	if t.Tools != "" {
+		servers, _ := cfg["mcp"].(map[string]any)
+		if servers == nil {
+			servers = map[string]any{}
+		}
+		servers[t.ToolsName] = map[string]any{
+			"type": "remote", "url": t.Tools, "enabled": true, "oauth": false, "timeout": opencodeToolsTimeout,
+			"headers": map[string]string{"Authorization": "Bearer {env:" + ToolsKeyEnv + "}"},
+		}
+		cfg["mcp"] = servers
+	}
 	b, _ := json.Marshal(cfg)
 	return []string{opencodeConfigEnv + "=" + string(b)}
 }
@@ -156,7 +199,8 @@ func (opencode) TurnEnv(t Turn, env []string) []string {
 //   - edit: allow with an edit rule (Writes.Edit), else deny. It covers
 //     OpenCode's write, edit and apply_patch tools. Outside its folder
 //     OpenCode asks (external_directory), which opencode run refuses.
-//   - task: deny when subagents are off.
+//   - task: deny, on every turn: its own subagents are off in every mode
+//     (Info.AlwaysOff).
 //   - With its checks off (Turn.NoChecks, a Copy turn): every action
 //     allow, and task as above. A Sandbox turn is mapped as above.
 func opencodePermission(t Turn) orderedRules {
@@ -168,13 +212,9 @@ func opencodePermission(t Turn) orderedRules {
 	// both become the rule action "*", resource "*"), and an agent's rules
 	// come last, where the last match wins. Read in opencode's source at
 	// 54b4698 (2026-11-17), for opencode 2.1.1, 2026-11-28: re-check live.
-	// Subagents stay off where the turn has them off: "task" comes after.
+	// Subagents stay off: "task" comes after.
 	if t.NoChecks {
-		p := orderedRules{"*": "allow"}
-		if t.NoSubagents {
-			p["task"] = "deny"
-		}
-		return p
+		return orderedRules{"*": "allow", "task": "deny"}
 	}
 	bash := map[string]any{"*": "deny"}
 	for _, c := range t.Allow {
@@ -192,12 +232,21 @@ func opencodePermission(t Turn) orderedRules {
 	if len(t.Writes.Edit) > 0 {
 		edit = "allow"
 	}
-	p := orderedRules{"bash": orderedRules(bash), "edit": edit}
-	if t.NoSubagents {
-		p["task"] = "deny"
+	r := orderedRules{"bash": orderedRules(bash), "edit": edit, "task": "deny"}
+	// The tool server's tools run without asking: opencode run refuses what
+	// asks, and control's tool gate decides each call by the same rules.
+	// OpenCode names a server's tool <server>_<tool> and checks that name
+	// (tool/mcp.ts). The server's name is this turn's own (Turn.ToolsName),
+	// which no server of the person's has, so <name>_* allows this turn's
+	// tool server and nothing else.
+	if t.Tools != "" {
+		r[t.ToolsName+"_*"] = "allow"
 	}
-	return p
+	return r
 }
+
+// opencodeToolsTimeout is how long OpenCode waits for one tool call, in ms.
+const opencodeToolsTimeout = 120000
 
 // orderedRules keeps "*" first when the rules are encoded: OpenCode reads a
 // permission's patterns in the order its JSON names them, and the last that
@@ -302,10 +351,6 @@ func gitAbove(dir string) bool {
 // of its folder (Native). A turn's hint is left out.
 func (opencode) OwnInstructions([]string, string) string { return "opencode_no_instruction_flag" }
 
-// OwnTools is never asked: OpenCode takes no tool server yet
-// (Info.ToolServer).
-func (opencode) OwnTools([]string, string) string { return "" }
-
 // Native: OpenCode reads the first of AGENTS.md, CLAUDE.md and CONTEXT.md it
 // finds from its folder up (session/instruction.ts); AGENTS.md comes first.
 func (opencode) Native(_ *os.Root, name string) bool { return name == "AGENTS.md" }
@@ -332,7 +377,7 @@ func (opencode) ResumeID(line []byte, current string) string {
 
 // Args: opencode run, its events as JSON lines, as the run's own agent
 // (TurnEnv). The model is the run's config's (WireOpenRouter). The prompt
-// comes after "--", so it is never read as a flag.
+// is on stdin (StdinPrompt), never on the command line.
 //
 // --standalone: since opencode 2, run hands the turn to a background service
 // shared by every opencode of the user, on one fixed port, started with
@@ -347,5 +392,21 @@ func (opencode) Args(t Turn) []string {
 	if t.ResumeID != "" {
 		a = append(a, "--session", t.ResumeID)
 	}
-	return append(a, "--", t.Prompt)
+	return a
 }
+
+// StdinPrompt: the prompt, as opencode run reads it when no message argument
+// is given: stdin in full, byte for byte (cli/src/run/run.ts, readStdin,
+// opencode 54b4698).
+//
+// Not as an argument. opencode 2.1.1 changes a message given after "--"
+// (seen 2026-12-09, a real opencode 2.1.1 against a local stub server):
+// "hello" reached the model as "hello hello", and "count to three" as
+// "\"count to three\" \"count to three\"". Without "--" it is quoted once
+// when it holds a space, and one that starts with "-" is read as a flag. So
+// the model read every prompt twice, and own replay never found the turn's
+// prompt in its requests, so it never knew the turn's main thread: no call
+// was given a note, and the next turn continued by opencode's own resume
+// (live, 2026-12-09: a steer to turn t_9521bc69b6b7c5f3 reached none of its
+// 61 calls).
+func (opencode) StdinPrompt(t Turn) string { return t.Prompt }

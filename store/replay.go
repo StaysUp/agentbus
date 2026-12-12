@@ -35,6 +35,28 @@ func (s *Store) TurnStart(session, turn string) (prompt, replayFrom string, tran
 	return c.String + p.String, r.String, k.String == "transcript", true, nil
 }
 
+// TurnBudget reads the history budget (session, turn) started under, from its
+// turn.started (event.Event.HistoryBudget): a share of the model's window.
+// found is false when the record holds no turn.started of it, or that one
+// records no budget, as a turn before 0.6.14 or one own replay does not
+// build has none. The first turn.started is the runner's, as TurnStart reads
+// it.
+func (s *Store) TurnBudget(session, turn string) (share float64, found bool, err error) {
+	var b sql.NullFloat64
+	err = s.r.QueryRow(`SELECT json_extract(data, '$.history_budget')
+		FROM events WHERE session = ? AND turn = ? AND kind = 'turn.started' ORDER BY seq LIMIT 1`, session, turn).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("store: read a turn: %w", err)
+	}
+	if !b.Valid || b.Float64 <= 0 || b.Float64 > 1 {
+		return 0, false, nil
+	}
+	return b.Float64, true, nil
+}
+
 // TurnCommands reads what the turn.started of (session, turn) says of a command
 // the turn hands to AgentBus (run's commandLimit): run says it may run, why
 // says why not. found is false when the record holds no turn.started of it.
@@ -54,7 +76,8 @@ func (s *Store) TurnCommands(session, turn string) (run bool, why string, found 
 }
 
 // TurnWall reads the level of the wall (session, turn) started in, from its
-// turn.started: "" for a turn with no wall (Direct), or with no start here.
+// turn.started: "direct" for a Direct turn, "" for one stored before 0.6.14
+// with no wall, or with no start here.
 func (s *Store) TurnWall(session, turn string) (string, error) {
 	var l sql.NullString
 	err := s.r.QueryRow(`SELECT json_extract(data, '$.wall.level')

@@ -239,3 +239,42 @@ func TestHistoryWithinThePolicysBudget(t *testing.T) {
 		db.Close()
 	}
 }
+
+// A turn keeps to the budget its turn.started records (0.6.14), for each of
+// the three formats: the setting as it reads now never takes its place. With
+// the setting at the whole window and the record at a small budget, history
+// is shortened to the record; with the setting small and the record at the
+// whole window, nothing is shortened.
+func TestHistoryWithinTheTurnsRecordedBudget(t *testing.T) {
+	const budget = 9000
+	for _, s := range formats() {
+		window := settings.ModelWindow(s.model)
+		s.recorded = float64(budget) / float64(window)
+		ps := s.run(t, 12, window) // the setting is the whole window: only the record binds
+		within(t, s, ps, budget)
+		shortened := false
+		for _, p := range ps {
+			for _, e := range p.events {
+				if e.Kind == event.HistoryShortened {
+					shortened = true
+					if e.History.BudgetTokens != budget {
+						t.Errorf("%s: step budget %d, want the recorded %d", s.name, e.History.BudgetTokens, budget)
+					}
+				}
+			}
+		}
+		if !shortened {
+			t.Errorf("%s: the recorded budget shortened nothing", s.name)
+		}
+
+		s.recorded = 1 // the record is the whole window
+		ps = s.run(t, 12, budget)
+		for i, p := range ps {
+			for _, e := range p.events {
+				if e.Kind == event.HistoryShortened {
+					t.Errorf("%s t%d: shortened by the setting over the recorded budget: %+v", s.name, i, e.History)
+				}
+			}
+		}
+	}
+}

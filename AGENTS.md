@@ -42,6 +42,13 @@ Tests that start a child process or wait on real time (timeouts, sleeps, streams
 `//go:build integration` and run only in `make gate`. Put a new test of that kind in a
 `*_integration_test.go` file. Helpers both kinds use stay in untagged files.
 
+No test waits on wall-clock time. A test waits for an event (a file, a record event, a channel,
+a condition it can read) with `testwait.Until` or `testwait.Recv`, which have no deadline: a wait
+that never ends is ended by the test binary's `-timeout`. Time the code needs to move comes from a
+clock the test hands it (a `now` func, `AGENTBUS_TEST_CLOCK_SKEW_MS` across processes). A flaky
+test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWaits` holds every
+test file to this; its list of exceptions only shrinks.
+
 CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
@@ -65,12 +72,15 @@ and every review checks against it. The rules below say how they apply to this c
   control and a separate runner process, not only the built-in runner of `agentbus up`. Before a
   release, a live check with a real runner on another machine.
 - **Headers never reach an event, a log or a file.** They carry the user's sign-in. Adapters get
-  bodies only, and `gateway/gateway_test.go` asserts it. Two exceptions: the User-Agent's first
-  token, when shaped `name/version`, becomes the event's `client`; and a reply's plan usage, read
+  bodies only, and `gateway/gateway_test.go` asserts it. Three exceptions: the User-Agent's first
+  token, when shaped `name/version`, becomes the event's `client`; a sign-in's key is named
+  after its browser, one word of a fixed list matched against the User-Agent's product tokens
+  (`api/signin.go`, `browsers`), never the header's text; and a reply's plan usage, read
   into numbers, times and one word from the header names the call's harness lists in its registry
-  entry (`harness.Plan`), only on a call whose plan is known: one that carried a subscription of
-  control's, or one on the tool's own login. A new name goes on that list, never a prefix. An
-  account the tool names leaves the runner only as a one-way hash (`harness.AccountKey`).
+  entry (`harness.Plan`), only on a call of a turn on the tool's own login, read by the runner's
+  gateway. Control holds no personal login since 0.6.11, so a call through its relay is never on
+  a plan. A new name goes on that list, never a prefix. An account the tool names leaves the
+  runner only as a one-way hash (`harness.AccountKey`).
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
   binary that embeds the gateway sends Go's global logger nowhere, since net/http writes to it.
 - **The sign-in never leaves the user's machine.** The service listens on loopback by default.
@@ -129,8 +139,9 @@ and every review checks against it. The rules below say how they apply to this c
 - **A live run beats a fixture.** Vendors change their wire formats. Check a change against a real
   agent when it touches an adapter or the gateway.
 - **The principles apply as written** in `DESIGN_PRINCIPLES.md`: no custom rulings in core (#9),
-  async by default (#12), parts talk only through the event log or the public API (#13), fix the
-  root cause (#18), experiments change one thing (#22). They are not repeated here.
+  extend the primitive one step (#10), async by default (#12), parts talk only through the event
+  log or the public API (#13), start simple from what already works (#16), fix the root cause
+  (#18), experiments change one thing (#22). They are not repeated here.
 - **Deployed is not committed.** After changing anything that is deployed or installed, check that
   the running artefact matches the repo: read the version off the running binary, not the file date.
 
@@ -156,6 +167,8 @@ differs per harness lives in `harness/`, one file each, and the rest of the code
 
 - Every change is reviewed by someone other than its author before it lands on `main`.
 - Keep commits small, with a message that says what changed and why.
+- Record a change users will notice as one file in `changes/` (`changes/README.md`). Never edit
+  `CHANGELOG.md`; the release joins the files into it (`RELEASING.md`).
 - **When one area keeps failing review, replace the mechanism** (`DESIGN_PRINCIPLES.md` #17, #19).
   The signal: two review rounds in a row find new problems in the same area, and some come from the
   last fix. Findings of the same shape count as the same area, even in different files. Then stop

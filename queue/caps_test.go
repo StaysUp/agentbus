@@ -1,7 +1,6 @@
 package queue
 
 import (
-	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -177,58 +176,14 @@ func TestFoldersListed(t *testing.T) {
 	}
 }
 
-type fakeIssuer map[string]string
-
-func (f fakeIssuer) Machine() string { return conA }
-func (f fakeIssuer) Register(p string) (string, error) {
-	ref := "fld_" + strings.Repeat("0", 15) + string(rune('0'+len(f)))
-	for k, v := range f {
-		if v == p {
-			return k, nil
-		}
-	}
-	f[ref] = p
-	return ref, nil
-}
-func (f fakeIssuer) Path(ref string) (string, bool) { p, ok := f[ref]; return p, ok }
-func (f fakeIssuer) Within(p, ref string) bool {
-	d, ok := f[ref]
-	return ok && (p == d || strings.HasPrefix(p, d+"/"))
-}
-func (f fakeIssuer) WithinRef(child, ref string) bool {
-	p, ok := f[child]
-	return ok && f.Within(p, ref)
-}
-
-// A path becomes a reference and goes; a server with no connector refuses a
-// path; a reference without a connector takes the issuer's.
-func TestResolveFolders(t *testing.T) {
-	f := fakeIssuer{}
-	sp := Spec{Folder: "/a/b", Repo: ""}
-	if msg := ResolveFolders(&sp, f); msg != "" || sp.Folder != "" || sp.FolderRef == "" || sp.Machine != conA || f[sp.FolderRef] != "/a/b" {
-		t.Fatalf("%q %+v", msg, sp)
-	}
-	if msg := ResolveFolders(&Spec{Folder: "/a"}, nil); msg == "" {
-		t.Fatal("a server took a path")
-	}
-	sp = Spec{FolderRef: refX}
-	if msg := ResolveFolders(&sp, nil); msg == "" {
-		t.Fatal("a reference with no connector was taken by a server")
-	}
-	if msg := ResolveFolders(&Spec{Folder: "/a", FolderRef: refX}, f); msg == "" {
-		t.Fatal("both a path and a reference")
-	}
-	if msg := ResolveFolders(&Spec{FolderRef: "/a", Machine: conA}, nil); msg == "" {
-		t.Fatal("a path as a reference")
-	}
-}
-
-// A queue from before references: its jobs' paths become references, and
-// its tables get the new columns.
-func TestMigrateFoldersAndColumns(t *testing.T) {
+// A queue from an earlier build gets the new columns. A job of a queue from
+// before references keeps its path: control has no folders to turn it into
+// a reference, in agentbus up as in server, and the runner that takes the
+// job registers it there (runner.folderPath).
+func TestAddedColumns(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.db")
-	q, err := Open(path, nil)
+	q, err := Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,36 +192,24 @@ func TestMigrateFoldersAndColumns(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The columns as an earlier build made them: none.
-	for _, s := range []string{`ALTER TABLE runners DROP COLUMN caps`, `ALTER TABLE copies DROP COLUMN snapshot`} {
+	for _, s := range []string{`ALTER TABLE runners DROP COLUMN caps`, `ALTER TABLE runners DROP COLUMN folder_since`, `ALTER TABLE copies DROP COLUMN snapshot`} {
 		if _, err := q.db.Exec(s); err != nil {
 			t.Fatal(err)
 		}
 	}
 	q.Close()
-	if q, err = Open(path, nil); err != nil {
+	if q, err = Open(path, nil, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	for _, c := range []struct{ table, col string }{{"runners", "caps"}, {"copies", "snapshot"}} {
+	for _, c := range []struct{ table, col string }{{"runners", "caps"}, {"runners", "folder_since"}, {"copies", "snapshot"}} {
 		var n int
 		if err := q.db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.col).Scan(&n); err != nil || n != 1 {
 			t.Fatalf("%s.%s: %d %v", c.table, c.col, n, err)
 		}
 	}
-	f := fakeIssuer{}
-	if n, err := q.MigrateFolders(f); err != nil || n != 1 {
-		t.Fatalf("migrated %d %v", n, err)
-	}
-	got := state(t, q, j.ID)
-	if got.Spec.Folder != "" || got.Spec.FolderRef == "" || got.Spec.Machine != conA || f[got.Spec.FolderRef] != "/p/q" {
+	if got := state(t, q, j.ID); got.Spec.Folder != "/p/q" || got.Spec.FolderRef != "" {
 		t.Fatalf("%+v", got.Spec)
-	}
-	var raw sql.NullString
-	if err := q.db.QueryRow(`SELECT spec FROM jobs WHERE id = ?`, j.ID).Scan(&raw); err != nil || strings.Contains(raw.String, "/p/q") {
-		t.Fatalf("the path is still stored: %s %v", raw.String, err)
-	}
-	if n, _ := q.MigrateFolders(f); n != 0 {
-		t.Fatalf("a second run rewrote %d", n)
 	}
 }
 
@@ -276,7 +219,7 @@ func TestMigrateFoldersAndColumns(t *testing.T) {
 func TestFillTurnFromStartedAttempt(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "jobs.db")
-	q, err := Open(path, nil)
+	q, err := Open(path, nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +243,7 @@ func TestFillTurnFromStartedAttempt(t *testing.T) {
 		}
 	}
 	q.Close()
-	if q, err = Open(path, nil); err != nil {
+	if q, err = Open(path, nil, "own_0123456789abcdef"); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
@@ -356,31 +299,6 @@ func TestHeartbeatReplacesLabels(t *testing.T) {
 	}
 	if got, _ := q.RunnerBeat(r.ID, Beat{}); len(got.Runner.Labels) != 2 {
 		t.Fatalf("a heartbeat without labels changed them: %+v", got.Runner.Labels)
-	}
-}
-
-func (f fakeIssuer) WithinDir(p, d string) bool { return p == d || strings.HasPrefix(p, d+"/") }
-
-// DisplayFolder keeps a folder's path only when the folder is on this machine
-// (machine empty or this one), never a folder on another machine, and never
-// panics on a nil issuer.
-func TestDisplayFolder(t *testing.T) {
-	f := fakeIssuer{"fld_x": "/src/app"} // Machine() is conA
-	cases := []struct {
-		ref, machine, want string
-	}{
-		{"fld_x", "", "/src/app"},   // own machine, unspecified
-		{"fld_x", conA, "/src/app"}, // own machine, named
-		{"fld_x", conB, ""},         // another machine: no path
-		{"fld_unknown", "", ""},     // unknown reference
-	}
-	for _, c := range cases {
-		if got := DisplayFolder(f, c.ref, c.machine); got != c.want {
-			t.Errorf("DisplayFolder(%q, %q) = %q, want %q", c.ref, c.machine, got, c.want)
-		}
-	}
-	if got := DisplayFolder(nil, "fld_x", ""); got != "" {
-		t.Errorf("nil issuer: %q, want empty", got)
 	}
 }
 

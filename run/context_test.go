@@ -7,7 +7,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The folder's AGENTS.md goes to a harness that does not read it by itself,
@@ -143,7 +144,7 @@ func TestHome(t *testing.T) {
 // session can make a new name in Homes (srt cannot deny Homes and allow the
 // turn's own home in it), with a shell's startup file in it (found in review
 // 2026-12-01). It is removed: a next turn gets no home, a first turn a new
-// one, and the harness's files are not written into it.
+// one, and it is never taken as the session's own.
 func TestHomeNotMadeByTheRunner(t *testing.T) {
 	homes, made := filepath.Join(t.TempDir(), "homes"), filepath.Join(t.TempDir(), "made")
 	e := &Engine{cfg: Config{Homes: homes, HomesMade: made}}
@@ -180,8 +181,8 @@ func TestHomeNotMadeByTheRunner(t *testing.T) {
 		t.Fatalf("a next turn in the home made: %q %t %v", got, made, err)
 	}
 	p = plant("s2")
-	if why, err := e.writeHome("s2", map[string][]byte{"f": nil}); err == nil || why != "home_files_no_home" || !gone(p) {
-		t.Fatalf("files written into a planted home: %q %v", why, err)
+	if _, ok := e.ownHome("s2"); ok || !gone(p) {
+		t.Fatalf("a planted home was taken as the session's: plant gone %t", gone(p))
 	}
 	if err := e.RemoveHome("s1"); err != nil || !gone(filepath.Join(made, "s1")) {
 		t.Fatalf("a removed home kept its record: %v", err)
@@ -203,47 +204,13 @@ func TestFolderDocPipe(t *testing.T) {
 		}
 		done := make(chan string, 1)
 		go func() { got, why := folderDoc(hn("claude"), dir); done <- got + "|" + why }()
-		select {
-		case got := <-done:
-			want := "|not_a_file"
-			if name == "CLAUDE.md" {
-				want = "The AGENTS.md of your working folder:\n\na|"
-			}
-			if got != want {
-				t.Errorf("%s a pipe: %q, want %q", name, got, want)
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s a pipe: folderDoc waits", name)
+		got := testwait.Recv(t, "folderDoc to answer for "+name+" a pipe", done)
+		want := "|not_a_file"
+		if name == "CLAUDE.md" {
+			want = "The AGENTS.md of your working folder:\n\na|"
 		}
-	}
-}
-
-// A harness's files go into the session's own home only, readable by its
-// owner, and never outside it. A session with no home gets none.
-func TestWriteHome(t *testing.T) {
-	homes := filepath.Join(t.TempDir(), "homes")
-	e := &Engine{cfg: Config{Homes: homes}}
-	files := map[string][]byte{".gemini/antigravity-cli/antigravity-oauth-token": []byte(`{"token":{}}`)}
-	if why, err := e.writeHome("s1", files); err == nil || why != "home_files_no_home" {
-		t.Fatalf("no home: %q %v", why, err)
-	}
-	if _, err := os.Stat(homes); !os.IsNotExist(err) {
-		t.Fatalf("a home was made: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(homes, "s1"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if why, err := e.writeHome("s1", files); err != nil {
-		t.Fatalf("%q %v", why, err)
-	}
-	fi, err := os.Stat(filepath.Join(homes, "s1", ".gemini", "antigravity-cli", "antigravity-oauth-token"))
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("%v %v", err, fi)
-	}
-	if _, err := e.writeHome("s1", map[string][]byte{"../s2/x": nil}); err == nil {
-		t.Fatal("a file outside the home was written")
-	}
-	if _, err := (&Engine{}).writeHome("s1", files); err == nil {
-		t.Fatal("a service without homes wrote a home's files")
+		if got != want {
+			t.Errorf("%s a pipe: %q, want %q", name, got, want)
+		}
 	}
 }

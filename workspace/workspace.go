@@ -80,8 +80,8 @@ func HashContext(ctx context.Context, _, path string, info fs.FileInfo) (string,
 
 // Walk records every file under root. A file that Keeps says is still the one
 // prev records keeps prev's hash, even an empty one; every other file is
-// passed to hash. A nil hash is Hash. The root's .git, a folder in a repo or
-// a file in a worktree, is skipped. A symbolic link is recorded by its target,
+// passed to hash. A nil hash is Hash. Every .git, at any depth (a folder in
+// a repo, a file in a worktree or a submodule), is skipped. A symbolic link is recorded by its target,
 // never followed. A folder it could not list is a *NotListed, as List says,
 // with the snapshot of everything else.
 func Walk(root string, prev *Snapshot, hash Hasher) (*Snapshot, error) {

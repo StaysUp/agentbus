@@ -39,18 +39,17 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- Three nouns: an agent is a saved setup, a session is a conversation, and a turn is one message, its reply and its changes. " +
 	"Every action is on a turn: start, stop, diff, apply, review and its model calls.\n" +
 	"- Every request but this document sends `Authorization: Bearer <token>`: the file `token` in the data folder. Never put it in a URL. " +
-	"The data folder is `$AGENTBUS_HOME`, else `$XDG_DATA_HOME/agentbus`, else `~/.local/share/agentbus`; `token` and `turns_token` there are mode 0600.\n" +
+	"The data folder is `$AGENTBUS_HOME`, else `$XDG_DATA_HOME/agentbus`, else `~/.local/share/agentbus`; `token` there is mode 0600.\n" +
 	"- A turn exists from the moment it is asked for: `queued`, then `running`, then `finished`, `failed` or `stopped`.\n" +
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
-	"- A turn started by `POST /api/v0/turns` gets its own token in `$AGENTBUS_TOKEN`, and this service's address in `$AGENTBUS_URL`. " +
-	"With it the agent may do what its owner may, narrowed by three things only: where it works (a copy reaches its own workspace and the workspaces its session made; a turn that works in the folders as they are reaches its machine), " +
+	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
+	"its harness's client of the tool server (`POST /api/v0/mcp`) sends it. An agent reaches AgentBus through tools only, the apps and `call_api`, which makes one call on this API with the turn's token. " +
+	"With it the agent may do what its owner may, narrowed by three things only: its mode, read from its turn's job (a Copy or Sandbox turn reaches its own workspace and the workspaces its session made, and never applies; a Direct turn, which works in the folders as they are, reaches its machine), " +
 	"the owner's brakes (Agents may apply, the command and tool rules, and the limits on depth, jobs and cost), and that it never changes its own brakes: " +
 	"it never changes the settings, the saved agents or the tools, never sees a token or a sign-in, and never answers an approval. Each operation says what a turn token may do there. " +
 	"A result it asks for comes back to a session as a later turn. The token stops working when the turn's child exits. " +
-	"An asked turn finds who asked it in `$AGENTBUS_ASKED_BY_SESSION` and `$AGENTBUS_ASKED_BY_TURN`. " +
+	"An asked turn finds who asked it in its instructions and in its own turn's origin. " +
 	"Its copy does not hold the asker's unapplied changes: read them through this API.\n" +
-	"- The turns token, the file `turns_token` in the data folder, may only start, stop, review and read turns, on the operations that say so. " +
-	"A program that only starts and follows turns uses it in place of the main token.\n" +
 	"- On loopback, the default, the `Host` must be `127.0.0.1`, `localhost` or `[::1]` with the service's port, or the answer is 403. " +
 	"On another address, such as `0.0.0.0`, any `Host` is accepted and the token is the guard.\n" +
 	"- A browser page from any origin may call the API: CORS answers `Access-Control-Allow-Origin: *` and allows `Authorization`. " +
@@ -63,13 +62,9 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"- A cursor is a `store` and a `seq`. A cursor of another store gets 409: start over from the snapshot.\n" +
 	"- v0 may change without notice. Ignore kinds and fields you do not know."
 
-// turnsTokenDoc is what an operation the turns token may call adds to its
-// description.
-const turnsTokenDoc = "The turns token (the file `turns_token` in the data folder) may call this too."
-
 // runnerTokenDoc is what an operation of the runner protocol adds to its
 // description: it checks its own token.
-const runnerTokenDoc = "Runner protocol: called by a runner, never by the cockpit. Takes the enrollment token (register, the built-in runner of agentbus up only) or the runner's own token (every other call), not the main token."
+const runnerTokenDoc = "Runner protocol: called by a runner, never by the cockpit. Takes the enrollment token (register, the built-in runner of agentbus up only) or the runner's own token (every other call), not an API key."
 
 // The sentences, one per kind of place, shared by the operations that act
 // there.
@@ -81,8 +76,8 @@ var (
 	docStop    = "A turn token may stop any turn in a session it may read. " + turnReads
 	docAnyRead = "A turn token may call this too."
 	docChanges = "A turn token may preview the changes of a workspace in its authority. " + turnWorkspaces
-	docApply   = "A turn token may apply the changes of a workspace in its authority only when the Agents may apply switch is on in Settings (Permissions) (off by default). " +
-		"It may apply a workspace its session made when its own workspace works in the folder as it is (it can already write there), else only when that switch is on. " + turnWorkspaces
+	docApply   = "A Copy or Sandbox turn's token never applies (403): its work reaches the folder when the person, or a Direct turn, applies it. " +
+		"A Direct turn's token applies a workspace its session made, and any other workspace in its authority when the Agents may apply switch is on in Settings (Permissions) (off by default). " + turnWorkspaces
 	docNewSession   = "A turn token may open a session in a workspace in its authority (its own workspace when workspace is absent). " + turnWorkspaces
 	docRename       = "A turn token may rename or archive a session it may read. " + turnReads
 	docWorkspace    = "A turn token may read a workspace in its authority. " + turnWorkspaces
@@ -91,7 +86,7 @@ var (
 		"When its own workspace works in the folder as it is, any workspace of that machine, sandbox true or false. " +
 		"When its own workspace is a copy, only a copy (sandbox true) of folders that workspace holds, named by folder_ref (GET /api/v0/workspaces/{id} of its own workspace lists them). " +
 		"Its session may then open sessions in the new workspace (POST /api/v0/sessions) and start their turns, read the new workspace's changes, " +
-		"and apply them when its own workspace works in the folder as it is, or when Agents may apply is on."
+		"and, for a Direct turn only, apply them."
 	docListSessions   = "A turn token may call this: it lists the sessions it may read. " + turnReads
 	docListWorkspaces = "A turn token may call this: it lists the workspaces in its authority. " + turnWorkspaces
 	docListApprovals  = "A turn token may call this: it lists the held calls of the sessions it may read. Only the owner answers one. " + turnReads
@@ -150,6 +145,8 @@ var turnTokenDoc = map[string]string{
 	"createWorkspace":  docNewWorkspace,
 	"mcp":              docTools,
 	"getSession":       docSession,
+	"getMessage":       docSession,
+	"withdrawMessage":  docSession,
 	"sessionEvents":    docSession,
 	"searchSession":    docSession,
 	"sessionContext":   docSession,
@@ -430,36 +427,47 @@ func (c *components) checkConstraints() error {
 }
 
 // kindSchemas adds Event: every field, plus what each kind always carries.
-func (c *components) kindSchemas() {
+func (c *components) kindSchemas() error {
+	add := func(name string, schema *openapi3.Schema) error {
+		if _, exists := c.schemas[name]; exists {
+			return fmt.Errorf("api: event schema %s conflicts with an existing component", name)
+		}
+		c.schemas[name] = &openapi3.SchemaRef{Value: schema}
+		return nil
+	}
 	var one openapi3.SchemaRefs
 	for _, k := range event.Kinds {
 		name := ""
 		for _, part := range strings.Split(string(k.Kind), ".") {
 			name += strings.ToUpper(part[:1]) + part[1:]
 		}
-		c.schemas[name] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+		if err := add(name, &openapi3.Schema{
 			Title: string(k.Kind), Description: k.Doc, Type: &openapi3.Types{"object"},
 			Required:   append([]string{"kind"}, k.Needs...),
 			Properties: openapi3.Schemas{"kind": {Value: &openapi3.Schema{Const: string(k.Kind)}}},
-		}}
+		}); err != nil {
+			return err
+		}
 		one = append(one, openapi3.NewSchemaRef("#/components/schemas/"+name, nil))
 	}
-	c.schemas["ProgramEvent"] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+	if err := add("ProgramEvent", &openapi3.Schema{
 		Title: "x.<program>.<name>", Description: "A program's own event, from POST /api/v0/events: text, data, turn.",
 		Type: &openapi3.Types{"object"}, Required: []string{"kind", "vendor", "session"},
 		Properties: openapi3.Schemas{
 			"kind":   {Value: &openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: customKind.String()}},
 			"vendor": {Value: &openapi3.Schema{Const: "program"}},
 		},
-	}}
+	}); err != nil {
+		return err
+	}
 	one = append(one, openapi3.NewSchemaRef("#/components/schemas/ProgramEvent", nil))
-	c.schemas["Event"] = &openapi3.SchemaRef{Value: &openapi3.Schema{
+	return add("Event", &openapi3.Schema{
 		Description: "One step of an agent's work. Ignore kinds and fields you do not know. " +
 			"A built-in kind has two parts, such as turn.started; a program's has three and starts with x. " +
 			"A runner's reports on its attempts stay in the queue and never reach this API.",
 		AllOf: openapi3.SchemaRefs{openapi3.NewSchemaRef("#/components/schemas/EventFields", nil)},
 		OneOf: one,
-	}}
+	})
 }
 
 // describe builds the description as a document.
@@ -556,14 +564,11 @@ func describe(runner bool) (*openapi3.T, error) {
 		if d := turnTokenDoc[rt.op]; d != "" {
 			desc = strings.TrimSpace(desc + "\n\n" + d)
 		}
-		if rt.turns {
-			desc = strings.TrimSpace(desc + "\n\n" + turnsTokenDoc)
-		}
 		if rt.self {
 			desc = strings.TrimSpace(desc + "\n\n" + runnerTokenDoc)
 		}
 		op := &openapi3.Operation{OperationID: rt.op, Tags: []string{rt.tag}, Summary: rt.summary, Description: desc,
-			Responses: openapi3.NewResponsesWithCapacity(len(rt.replies) + 2)}
+			Deprecated: rt.deprecated, Responses: openapi3.NewResponsesWithCapacity(len(rt.replies) + 2)}
 		if len(rt.tools) > 0 {
 			// The tools this operation is, for POST /api/v0/mcp (tools.go).
 			var ts []map[string]string
@@ -586,6 +591,11 @@ func describe(runner bool) (*openapi3.T, error) {
 				WithDescription("A model call of the turn: the exchange field of its events, as GET /api/v0/turns/{id}/calls lists it.").
 				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
 		}
+		if strings.Contains(rt.path, "{message}") {
+			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("message").
+				WithDescription("A message's id (m_ and 16 hex digits), as POST /api/v0/turns named it in message.").
+				WithSchema(&openapi3.Schema{Type: &openapi3.Types{"string"}, Pattern: sessionID.String()})})
+		}
 		if strings.Contains(rt.path, "{n}") {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewPathParameter("n").
 				WithDescription("The piece's index, from 0, or reply for the call's kept reply.").
@@ -602,7 +612,7 @@ func describe(runner bool) (*openapi3.T, error) {
 				}
 			}
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewQueryParameter(q.name).
-				WithDescription(q.doc).WithSchema(s)})
+				WithRequired(q.required).WithDescription(q.doc).WithSchema(s)})
 		}
 		if rt.versioned && rt.method != http.MethodGet {
 			op.Parameters = append(op.Parameters, &openapi3.ParameterRef{Value: openapi3.NewHeaderParameter("If-Match").WithRequired(true).
@@ -645,6 +655,12 @@ func describe(runner bool) (*openapi3.T, error) {
 					Description: "The setting's version, quoted. Send it in If-Match to change the setting.",
 					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"string"}}}}}}}
 			}
+			if rt.versioned && r.status == http.StatusOK {
+				min := float64(0)
+				resp.Value.Headers[SettingsVersionHeader] = &openapi3.HeaderRef{Value: &openapi3.Header{Parameter: openapi3.Parameter{
+					Description: settingsVersionDoc,
+					Schema:      &openapi3.SchemaRef{Value: &openapi3.Schema{Type: &openapi3.Types{"integer"}, Format: "int64", Min: &min}}}}}
+			}
 			if op.Responses.Value(strconv.Itoa(r.status)) != nil {
 				return nil, fmt.Errorf("api: %s %s lists %d twice", rt.method, rt.path, r.status)
 			}
@@ -678,7 +694,9 @@ func describe(runner bool) (*openapi3.T, error) {
 		if err := c.checkConstraints(); err != nil {
 			return nil, err
 		}
-		c.kindSchemas()
+		if err := c.kindSchemas(); err != nil {
+			return nil, err
+		}
 	}
 	return doc, nil
 }
@@ -705,10 +723,6 @@ func accessReplies(rt route) []accessReply {
 	if !rt.public && !rt.self {
 		forbidden += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls."
 		name = "ForbiddenToken"
-		if !rt.turns {
-			forbidden += " Or the turns token was sent: it may only start, stop, review and read turns."
-			name = "ForbiddenMainToken"
-		}
 	}
 	out := []accessReply{{status: http.StatusForbidden, doc: forbidden, name: name}}
 	if !rt.public {
@@ -723,9 +737,9 @@ const runnerIntro = "How a runner, the one program of each machine, talks to con
 	"A turn or review job names its turn id when it is made, and the runner starts the turn with that id, whichever attempt runs it. The client API never shows jobs or attempts. " +
 	"This protocol is our own code's, between our own binaries. It is not a public promise and may change in any release. " +
 	"The client API, for people, programs and agents, is at `/api/v0/openapi.json`.\n\n" +
-	"**Auth.** All of it is under `/api/v0/runner/` and takes a runner's own token, never the main token. A machine joins only by `agentbus login`: it asks, the person approves, and the runner token comes back once. " +
+	"**Auth.** All of it is under `/api/v0/runner/` and takes a runner's own token, never an API key. A machine joins only by `agentbus join` (`agentbus login` does the same): it asks, the person approves, and the runner token comes back once. " +
 	"`register` is for the built-in runner of `agentbus up` alone, with an enrollment token that `up` makes at each start, keeps in memory and never writes. " +
-	"A removed runner's token works no more; `agentbus login` on that machine starts a new sign-in. The cockpit never calls these routes. " +
+	"A removed runner's token works no more; `agentbus join` on that machine asks to join again. The cockpit never calls these routes. " +
 	"A runner pulls work and is never called, so it works behind NAT.\n\n" +
 	"**Versions.** The protocol version is 6. Register, login and every take carry `protocol`, and a runner of another version is refused with 400, so a runner already running when control is upgraded stops at its next take. " +
 	"A runner also refuses a control older than itself. A route added without a version change is additive: an older runner never calls it (the decision read, 0.6.1). " +

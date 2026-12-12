@@ -119,21 +119,6 @@ func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	}
 }
 
-// A subscription's credential names its harness and its connect, so the
-// gateway stores the reply's plan usage under that sign-in.
-func TestSubscriptionCredentialNamesItsHarness(t *testing.T) {
-	src := credentials.Plug{credentials.AccessSubscription: fixedKey{"codex": {Token: "fake-chatgpt", Connection: "2026-11-14T09:00:00Z"}}}
-	s := &Server{cfg: Config{Credentials: src}}
-	job := queue.Job{Spec: queue.Spec{Harness: "codex", Access: "subscription"}}
-	_, sub, refused := s.turnCredential(job, Upstream{Access: credentials.AccessSubscription, Harness: "codex"})
-	if refused != nil {
-		t.Fatalf("refused: %s", refused.Body)
-	}
-	if sub != (gateway.Signin{Subscription: "codex", Connection: "2026-11-14T09:00:00Z"}) {
-		t.Fatalf("signin %+v, want codex and its connect", sub)
-	}
-}
-
 // fixedKey gives each harness its key.
 type fixedKey map[string]credentials.Cred
 
@@ -144,3 +129,11 @@ func (f fixedKey) Credential(n credentials.Need) (credentials.Cred, error) {
 	}
 	return c, nil
 }
+
+func (c calls) InTurn(string, string, string) (bool, error) { return false, nil }
+func (c calls) KeepCall(body.Call) error                    { return nil }
+func (c calls) PieceBytes(string) ([]byte, bool, error)     { return nil, false, nil }
+
+func (c calls) ExchangeElsewhere(string, string, string) (bool, error) { return false, nil }
+func (c calls) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
+func (c calls) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }

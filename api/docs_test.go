@@ -189,7 +189,7 @@ func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
 	// A row carries what a call needs, from the route's own fields: the
 	// body, the query and the answer; a person-only route sits apart.
 	for _, frag := range []string{
-		"| `POST /api/v0/turns` | Start a turn. `{session,agent,prompt",
+		"| `POST /api/v0/turns` | Start a turn. `{session,agent?,prompt",
 		"`?session",
 		"| `POST /api/v0/workspaces/{id}/apply` |",
 		" → 202 `{",

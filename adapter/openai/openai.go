@@ -52,7 +52,7 @@ func (Adapter) Calls() []adapter.Call {
 		{Method: "POST", Path: "/backend-api/codex/responses", Replies: adapter.JSONOrSSEOrNone},
 		{Method: "POST", Path: "/v1/responses", Replies: adapter.JSONOrSSEOrNone},
 		{Method: "GET", Path: "/backend-api/codex/models", Versions: []string{"client_version"}, Replies: adapter.JSONOnly,
-			Service: true, Models: true},
+			Service: true},
 		{Method: "POST", Path: "/backend-api/codex/alpha/search", Replies: adapter.JSONOnly, Service: true},
 		{Method: "POST", Path: "/v1/alpha/search", Replies: adapter.JSONOnly, Service: true},
 	}

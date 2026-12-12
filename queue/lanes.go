@@ -58,7 +58,7 @@ func (l Lane) Known() bool {
 //     as every session the person started does (treeOf), and no session an
 //     agent started does. The receiving session decides, not the reply's tree,
 //     which is that of the session it came from;
-//   - every other turn is the person's: the main token's, the cockpit's.
+//   - every other turn is the person's: an API key's, the cockpit's.
 //
 // (Codex reviews: evt_ffeb7b5ccdb2ee05, read from the tree alone a turn an
 // agent asked for in its own root session counted as the person's; round 3, a
@@ -66,6 +66,16 @@ func (l Lane) Known() bool {
 // Every reader uses it: Take, the lane order, TurnsAhead, the waiting counts,
 // GET /api/v0/runners and Queue.JobDelegated. There is no second copy.
 func delegatedJob(a string) string {
+	return `(` + delegatedOwn(a) + ` OR (` + a + `.kind = 'turn' AND json_extract(` + a + `.links, '$.retry') IS NOT NULL
+		AND EXISTS (SELECT 1 FROM jobs rf WHERE rf.team = ` + a + `.team AND rf.turn = json_extract(` + a + `.links, '$.retry.first')
+			AND ` + delegatedOwn("rf") + `)))`
+}
+
+// delegatedOwn is delegatedJob without its one inherited case: a turn that
+// continues another whose vendor could not be reached (retry.go) is
+// delegated when the first turn of its tries was, so a retry of a delivered
+// result keeps that result's lane.
+func delegatedOwn(a string) string {
 	return `(` + a + `.kind = 'turn' AND (COALESCE(json_extract(` + a + `.links, '$.chain.by'), '') != ''
 		OR (json_extract(` + a + `.links, '$.result_of') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM jobs rs
 			WHERE rs.team = ` + a + `.team AND rs.session = ` + a + `.session AND rs.kind = 'turn' AND rs.tree = rs.session))))`
@@ -82,12 +92,13 @@ func (q *Queue) JobDelegated(team, id string) (bool, error) {
 }
 
 // laneFilter is Take's filter of the jobs of lane l, and how many places the
-// runner has in it: its capacity of folder jobs, its machine's turns at once
-// for delegated turns (atOnce, atonce.go), or -1 for no count.
-func laneFilter(l Lane, atOnce int) (kinds string, places int) {
+// runner has in it: the folder jobs its report says it runs at once
+// (folderPlaces), its machine's turns at once for delegated turns (atOnce,
+// atonce.go), or -1 for no count.
+func laneFilter(l Lane, atOnce int, caps *Capabilities) (kinds string, places int) {
 	switch l {
 	case LaneFolders:
-		return `j.kind IN ` + folderKinds, FolderCapacity
+		return `j.kind IN ` + folderKinds, caps.folderPlaces()
 	case LaneDelegated:
 		return `j.kind NOT IN ` + folderKinds + ` AND ` + delegatedJob("j"), atOnce
 	default:

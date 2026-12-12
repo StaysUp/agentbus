@@ -1,15 +1,17 @@
 package store
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 )
 
 // A session whose turns ran on different agents: each turn names its own
-// agent, the session keeps its first agent beside its latest, a transcript
+// agent, the session's row keeps the session's own agent, a transcript
 // reads every turn's words and last reply without any earlier transcript,
 // a turn that got one reads back the prompt its agent got, and a resume id
 // from before a switch to another harness reads as stale.
@@ -17,6 +19,9 @@ func TestSessionAcrossAgents(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "events.db"))
 	exit0 := 0
 	for _, e := range []event.Event{
+		// The session's agent, as a record from before 0.6.14 never had one:
+		// the row reads it, never a turn's.
+		{ID: "sa_s", Kind: event.SessionAgent, Session: "s", AgentID: "a_haiku", Harness: "claude"},
 		{ID: "1", Kind: event.RunStarted, Session: "s", Turn: "t1", Hold: "h1", Harness: "claude", AgentID: "a_haiku", Folder: "/w"},
 		{ID: "2", Kind: event.TurnStarted, Session: "s", Turn: "t1", Text: "remember PELICAN", Harness: "claude", AgentID: "a_haiku", Folder: "/w"},
 		{ID: "3", Kind: event.ModelRequested, Session: "s", Turn: "t1", Exchange: "x-1", Model: "claude-haiku"},
@@ -43,8 +48,8 @@ func TestSessionAcrossAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if x := session(t, snap, "s"); x.Harness != "codex" || x.FirstAgent != "claude" || x.FirstAgentID != "a_haiku" {
-		t.Errorf("session agent %q first %q (%q), want codex and claude (a_haiku)", x.Harness, x.FirstAgent, x.FirstAgentID)
+	if x := session(t, snap, "s"); x.Harness != "claude" || x.AgentID != "a_haiku" || x.FirstAgent != "claude" || x.FirstAgentID != "a_haiku" {
+		t.Errorf("session agent %q (%q) first %q (%q), want claude (a_haiku) for both: the session's own, not its latest turn's codex", x.Harness, x.AgentID, x.FirstAgent, x.FirstAgentID)
 	}
 
 	tr, err := s.Transcript("s")
@@ -127,5 +132,86 @@ func TestResumeIDFromAnotherHarnessIsStale(t *testing.T) {
 	}
 	if c, err := s.Continuation("term"); err != nil || c.ResumeID != "term-sess" || c.ResumeStale {
 		t.Errorf("a terminal session on one harness: %+v %v, want its id current", c, err)
+	}
+}
+
+// ResumeOwnLogin is the own_login of the run that gave the resume id, not of
+// the newest run: a key run after an own-login run that gave no id leaves the
+// id the own-login run's, in the real home (review of 0.6.11 slice 5).
+func TestResumeOwnLogin(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	exit0 := 0
+	for _, e := range []event.Event{
+		{ID: "1", Kind: event.RunStarted, Session: "s", Turn: "t1", Hold: "h1", Harness: "claude", Folder: "/w", OwnLogin: true},
+		{ID: "2", Kind: event.RunEnded, Session: "s", Turn: "t1", Hold: "h1", ExitCode: &exit0, ResumeID: "real-home"},
+		{ID: "3", Kind: event.RunStarted, Session: "s", Turn: "t2", Hold: "h2", Harness: "claude", Folder: "/w", Access: "api"},
+		{ID: "4", Kind: event.RunEnded, Session: "s", Turn: "t2", Hold: "h2", ExitCode: &exit0},
+		{ID: "5", Kind: event.RunStarted, Session: "k", Turn: "u1", Hold: "k1", Harness: "claude", Folder: "/w", Access: "api"},
+		{ID: "6", Kind: event.RunEnded, Session: "k", Turn: "u1", Hold: "k1", ExitCode: &exit0, ResumeID: "clean-home"},
+	} {
+		mustAppend(t, s, e)
+	}
+	if c, err := s.Continuation("s"); err != nil || c.ResumeID != "real-home" || !c.ResumeOwnLogin {
+		t.Errorf("an id from an own-login run: %+v %v, want ResumeOwnLogin", c, err)
+	}
+	if c, err := s.Continuation("k"); err != nil || c.ResumeID != "clean-home" || c.ResumeOwnLogin {
+		t.Errorf("an id from a key run: %+v %v, want no ResumeOwnLogin", c, err)
+	}
+}
+
+// A piece sent ahead of its call is kept only under the hash of its bytes,
+// so a call that names the hash reads what the runner sent.
+func TestKeepPieceByItsHash(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	b := []byte(`{"role":"user","content":"a <b> & c"}`)
+	h := body.Piece{JSON: b}.Hash()
+	if kept, err := s.KeepPiece(strings.Repeat("0", 64), b); err != nil || kept {
+		t.Fatalf("a piece under another hash: kept %v %v", kept, err)
+	}
+	if kept, err := s.KeepPiece(h, b); err != nil || !kept {
+		t.Fatalf("a piece under its hash: kept %v %v", kept, err)
+	}
+	if got, found, err := s.PieceBytes(h); err != nil || !found || string(got) != string(b) {
+		t.Fatalf("read back %q %v %v", got, found, err)
+	}
+}
+
+// A model call is one turn's: its first event claims it, and an event of
+// another turn naming it is never stored, alone or in a batch, where it
+// stores none of the batch. A record from before the claims has each call
+// claimed by its first event's turn when it opens.
+func TestACallIsOneTurns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	s := open(t, path)
+	call := func(id, session, turn string, kind event.Kind) event.Event {
+		return event.Event{ID: id, Kind: kind, Session: session, Turn: turn, Exchange: "x-1"}
+	}
+	if _, _, err := s.Append(call("e1", "s1", "t1", event.ModelRequested)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.Append(call("e2", "s1", "t1", event.ModelResponded)); err != nil {
+		t.Fatalf("the turn's own reply: %v", err)
+	}
+	if _, stored, err := s.Append(call("e3", "s2", "t2", event.ModelRequested)); stored || !errors.Is(err, ErrCallOfAnotherTurn) {
+		t.Fatalf("another turn's event of the call: stored %v, %v", stored, err)
+	}
+	last := s.Last()
+	if _, err := s.AppendOnceAll([]event.Event{{ID: "e4", Kind: event.RunStarted, Session: "s2", Turn: "t2"}, call("e5", "s2", "t2", event.ModelResponded)}); !errors.Is(err, ErrCallOfAnotherTurn) {
+		t.Fatalf("a batch naming another turn's call: %v", err)
+	}
+	if s.Last() != last {
+		t.Fatal("a refused batch stored some of its events")
+	}
+	if got, err := s.AppendOnceAll([]event.Event{{ID: "e4", Kind: event.RunStarted, Session: "s2", Turn: "t2"}}); err != nil || !got[0] || s.Last() != last+1 {
+		t.Fatalf("a batch after a refused one: %v %v", got, err)
+	}
+	// A record from before: its claims are made once, on open.
+	if _, err := s.w.Exec(`DELETE FROM call_turns; DELETE FROM meta WHERE key = 'call_turns'`); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	s = open(t, path)
+	if other, err := s.ExchangeElsewhere("x-1", "s2", "t2"); err != nil || !other {
+		t.Fatalf("the call's claim after an open: %v %v", other, err)
 	}
 }

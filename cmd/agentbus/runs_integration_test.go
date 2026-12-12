@@ -9,10 +9,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
@@ -27,6 +31,18 @@ func runService(t *testing.T, home string, getenv func(string) string, grace tim
 	return runServiceWith(t, home, getenv, grace, "http://127.0.0.1:1", true)
 }
 
+// waitFirstReport waits for the built-in runner's first report to land as
+// runner.reported. A test that reads every event the record stored in a
+// window waits for it first: it lands once, after the first probe, and
+// would else fall in the window (it did under -race, 0.6.14's gate).
+func waitFirstReport(t *testing.T, svc *service) {
+	t.Helper()
+	waitFor(t, "the runner's first report", func() bool {
+		recs, err := svc.store.After(0, store.Filter{Only: true, Kinds: []string{string(event.RunnerReported)}}, 1)
+		return err == nil && len(recs) > 0
+	})
+}
+
 func runServiceWith(t *testing.T, home string, getenv func(string) string, grace time.Duration, upstream string, noReplay bool) *service {
 	t.Helper()
 	return runServiceVendors(t, home, getenv, grace, upstream, "http://127.0.0.1:1", noReplay)
@@ -38,7 +54,7 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	// codex's config is read for the person's own developer_instructions;
 	// an empty one, so the machine's own config never changes a test.
 	t.Setenv("CODEX_HOME", t.TempDir())
@@ -51,11 +67,11 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 	// The service's own environment must not send an agent elsewhere.
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 		chatgpt: mustURL(chatgpt), logf: t.Logf, getenv: getenv, runGrace: grace,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: noReplay,
-		heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +96,7 @@ type runEvent struct {
 	Session   string `json:"session"`
 	Agent     string `json:"agent"`
 	Folder    string `json:"folder"`
+	FolderRef string `json:"folder_ref"`
 	Hold      string `json:"hold"`
 	ExitCode  *int   `json:"exit_code"`
 	ResumeID  string `json:"resume_id"`
@@ -177,8 +194,8 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "3")
+	t.Setenv("ABTEST_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_EXIT", "3")
 	folder := t.TempDir()
 
 	// isolate false: the turn runs in folder itself, which events name.
@@ -205,11 +222,13 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	for i, e := range evs {
 		kinds[i] = e.Kind
 	}
-	if got := strings.Join(kinds, " "); got != "session.created run.started turn.started context.added run.ended" || evs[1].Hold != c.Hold {
+	if got := strings.Join(kinds, " "); got != "session.created session.agent run.started turn.started context.added run.ended" || evs[2].Hold != c.Hold {
 		t.Fatalf("events %s: %+v", got, evs)
 	}
-	if evs[1].Agent != "claude" || evs[1].Folder != folder {
-		t.Fatalf("run.started %+v, want agent claude and the folder", evs[1])
+	// The folder by its reference only: its path stays on its machine, in
+	// agentbus up as in server (DESIGN_0_6_11 3.1a).
+	if evs[2].Agent != "claude" || evs[2].Folder != "" || evs[2].FolderRef != folders.Ref(folder) {
+		t.Fatalf("run.started %+v, want agent claude and the folder's reference, no path", evs[2])
 	}
 
 	r := readReport(t, report)
@@ -227,7 +246,7 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 		t.Fatalf("--settings %q, want it to carry the gateway %q", s, base)
 	}
 	// The prompt comes last, after --, so a prompt shaped like a flag stays a prompt.
-	want := "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,ListAgents,SendMessage --model haiku -- --dangerously-skip-permissions hello"
+	want := "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --dangerously-skip-permissions hello"
 	if got := argsOf(t, r.Args, id); got != want {
 		t.Fatalf("child args %q, want %q", got, want)
 	}
@@ -239,14 +258,18 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	if strings.Contains(all, tok) {
 		t.Fatal("the token reached the child")
 	}
-	// The turn's own token, and the service's address, for reading its
-	// session's history.
-	if u, _ := envValue(r.Env, "AGENTBUS_URL"); u != "http://"+svc.addr {
-		t.Errorf("child AGENTBUS_URL %q, want http://%s", u, svc.addr)
+	// The turn's own token for its tool server, in its environment as every
+	// agent's key is (harness.ToolsKeyEnv), and no address of the service
+	// there (0.6.12).
+	if r.ToolsBase != "http://"+svc.addr {
+		t.Errorf("child's tool server at %q, want http://%s", r.ToolsBase, svc.addr)
 	}
 	// Control's, which its model calls carry to up's relay too.
-	if v, _ := envValue(r.Env, "AGENTBUS_TOKEN"); !strings.HasPrefix(v, jobs.TokenPrefix) || v == tok {
-		t.Errorf("child AGENTBUS_TOKEN is not a turn token (%d bytes)", len(v))
+	if v := r.ToolsToken; !strings.HasPrefix(v, jobs.TokenPrefix) || v == tok {
+		t.Errorf("child's tool server token is not a turn token (%d bytes)", len(v))
+	}
+	if _, ok := envValue(r.Env, "AGENTBUS_URL"); ok {
+		t.Error("the child's environment holds AGENTBUS_URL")
 	}
 }
 
@@ -259,19 +282,20 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_STDERR", "starting\nError: Eligibility check failed: request failed with status 401\n")
+	t.Setenv("ABTEST_FAKE_STDERR", "starting\nError: Eligibility check failed: request failed with status 401\n")
 	for _, exit := range []string{"1", "0"} {
-		t.Setenv("AGENTBUS_FAKE_EXIT", exit)
+		t.Setenv("ABTEST_FAKE_EXIT", exit)
 		code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "hi"})
 		if code != http.StatusAccepted {
 			t.Fatalf("status %d: %s", code, raw)
 		}
 		id, _ := out["session"].(string)
 		c := waitClosed(t, svc.store, id)
-		want, wantErr, wantState := "", "", store.TurnFinished
+		// run.ended keeps the run's word; the turn reads A2A's.
+		want, wantErr, wantState, wantTurn := "", "", store.RunFinished, store.TurnCompleted
 		if exit == "1" {
 			want = "starting\nError: Eligibility check failed: request failed with status 401"
-			wantErr, wantState = "Error: Eligibility check failed: request failed with status 401", store.TurnFailed
+			wantErr, wantState, wantTurn = "Error: Eligibility check failed: request failed with status 401", store.RunFailed, store.TurnFailed
 		}
 		if c.ErrorTail != want || c.State != wantState || c.Error != wantErr {
 			t.Fatalf("exit %s: run.ended %+v, want error_tail %q, state %s, error %q", exit, c, want, wantState, wantErr)
@@ -280,7 +304,7 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 		if err != nil || len(list.Turns) != 1 {
 			t.Fatalf("turns: %+v %v", list, err)
 		}
-		if tr := list.Turns[0]; tr.State != wantState || tr.ErrorTail != want || tr.Error != wantErr {
+		if tr := list.Turns[0]; tr.State != wantTurn || tr.ErrorTail != want || tr.Error != wantErr {
 			t.Fatalf("turn %+v", tr)
 		}
 	}
@@ -303,8 +327,8 @@ func TestRunErrorIsTheErrorLineNotTheList(t *testing.T) {
 		"Gemini 3.1 Pro (High)", "Gemini 3.1 Pro (Low)"} {
 		stderr += "  " + m + "\n"
 	}
-	t.Setenv("AGENTBUS_FAKE_STDERR", stderr)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "1")
+	t.Setenv("ABTEST_FAKE_STDERR", stderr)
+	t.Setenv("ABTEST_FAKE_EXIT", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", code, raw)
@@ -325,15 +349,15 @@ func TestRunHoldsSessionOpenUntilChildExits(t *testing.T) {
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_WAIT", release)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "p"})
 	if code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", code, raw)
 	}
 	id := out["session"].(string)
-	time.Sleep(150 * time.Millisecond)
+	// The child waits for its release, so it runs whenever this reads.
 	if closedEvent(runEvents(t, svc.store, id)) != nil {
 		t.Fatal("run.ended while the child runs")
 	}
@@ -358,17 +382,21 @@ func TestRunReadOnlyRetired(t *testing.T) {
 	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	for _, tc := range []struct {
 		agent string
 		want  string // with BASE for the session's base URL
 	}{
-		{"claude", "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__agentbus --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,ListAgents,SendMessage -- hi"},
-		{"codex", codexRelayArgs + ` exec --skip-git-repo-check --json --sandbox workspace-write -c developer_instructions=HINT -c mcp_servers.agentbus.url=TOOLS -c mcp_servers.agentbus.bearer_token_env_var="AGENTBUS_TOKEN" -c sandbox_workspace_write.network_access=true --disable apps --disable plugins -- hi`},
+		{"claude", "--settings SETTINGS -p --output-format json --append-system-prompt HINT --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- hi"},
+		{"codex", codexOwnArgs + ` exec --skip-git-repo-check --json --sandbox workspace-write -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" -c sandbox_workspace_write.network_access=true --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 -- hi`},
 	} {
 		for _, readOnly := range []any{nil, true, false} {
 			report := filepath.Join(t.TempDir(), "report")
-			t.Setenv("AGENTBUS_FAKE_OUT", report)
+			t.Setenv("ABTEST_FAKE_OUT", report)
+			// The fake runs until its report is read, so the turn is seen
+			// running: one that exits at once can end between two polls.
+			release := filepath.Join(t.TempDir(), "go")
+			t.Setenv("ABTEST_FAKE_WAIT", release)
 			// Direct: no permission rules reach the harness (rules apply only
 			// in Sandbox), so the tool server is on whatever tool:* says.
 			body := map[string]any{"agent": tc.agent, "folder": t.TempDir(), "isolate": false, "prompt": "hi"}
@@ -381,8 +409,11 @@ func TestRunReadOnlyRetired(t *testing.T) {
 			if got := argsOf(t, rep.Args, out["session"].(string)); got != want {
 				t.Errorf("%s read_only %v: args %q, want %q", tc.agent, readOnly, got, want)
 			}
-			if v, _ := envValue(rep.Env, "AGENTBUS_TOKEN"); !strings.HasPrefix(v, jobs.TokenPrefix) || v == tok {
-				t.Errorf("%s read_only %v: no turn token in the child's environment", tc.agent, readOnly)
+			if v := rep.ToolsToken; !strings.HasPrefix(v, jobs.TokenPrefix) || v == tok {
+				t.Errorf("%s read_only %v: no turn token for the child's tool server", tc.agent, readOnly)
+			}
+			if err := os.WriteFile(release, nil, 0o600); err != nil {
+				t.Fatal(err)
 			}
 			waitClosed(t, svc.store, out["session"].(string))
 		}
@@ -393,6 +424,7 @@ func TestRunRefusals(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	waitFirstReport(t, svc)
 	folder := t.TempDir()
 	file := filepath.Join(folder, "f")
 	os.WriteFile(file, nil, 0o600)
@@ -414,7 +446,17 @@ func TestRunRefusals(t *testing.T) {
 		{"unknown field", `{"folder":` + jsonStr(folder) + `,"bogus":1}`, badWorkspace},
 	} {
 		before := svc.store.Last()
-		code, out, raw := postAPI(t, svc, tok, "/api/v0/workspaces", []byte(tc.body))
+		// A typed folder is checked on its machine: the request answers 202,
+		// and its retry under the same key the refusal.
+		var code int
+		var out map[string]any
+		var raw string
+		var m map[string]any
+		if json.Unmarshal([]byte(tc.body), &m) == nil && m["folder"] != nil && m["bogus"] == nil {
+			code, out, raw = postWorkspace(t, svc, tok, m)
+		} else {
+			code, out, raw = postAPI(t, svc, tok, "/api/v0/workspaces", []byte(tc.body))
+		}
 		if code != http.StatusBadRequest || out["error"] != tc.want {
 			t.Errorf("workspace %s: %d %.200s, want 400 %q", tc.name, code, raw, tc.want)
 		}
@@ -441,7 +483,7 @@ func TestRunRefusals(t *testing.T) {
 	}
 	const (
 		badAgent  = "agent \"opencode\" is not a saved agent; GET /api/v0/agents lists them"
-		noAgent   = "agent is required: name the saved agent this turn runs on (GET /api/v0/agents lists them)"
+		noAgent   = "agent is required on a session's first turn: name the saved agent that answers in this session (GET /api/v0/agents lists them)"
 		badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
 		badModel  = "model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
 		badBody   = "the body must be one JSON object with session, agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
@@ -452,7 +494,7 @@ func TestRunRefusals(t *testing.T) {
 		want string
 	}{
 		{"unknown agent", turn(map[string]any{"agent": "opencode"}), badAgent},
-		{"no agent", turn(map[string]any{"agent": nil}), noAgent},
+		{"no agent on the session's first turn", turn(map[string]any{"agent": nil}), noAgent},
 		{"empty prompt", turn(map[string]any{"prompt": ""}), badPrompt},
 		{"prompt over 256 KiB", turn(map[string]any{"prompt": strings.Repeat("a", 256<<10+1)}), badPrompt},
 		{"prompt with NUL", turn(map[string]any{"prompt": "a\x00b"}), badPrompt},
@@ -483,7 +525,7 @@ func TestRunRefusals(t *testing.T) {
 	}
 	// The prompt shaped as a flag is accepted and stays the prompt (the first
 	// test checks where it lands); here only that it is not refused.
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	if code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "-x"}); code != http.StatusAccepted {
 		t.Fatalf("a prompt starting with - was refused: %d %s", code, raw)
 	} else {
@@ -503,12 +545,12 @@ func TestPersonsTurnsAreNotBounded(t *testing.T) {
 	tok := readToken(t, home)
 	release := filepath.Join(t.TempDir(), "release")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	// The first turn must still wait when the ninth starts. Under -race on a
-	// loaded machine sending the nine took 50 s (2026-11-30), past the fake's
-	// own 20 s, after which it exits and its turn ends before the others run.
-	t.Setenv("AGENTBUS_FAKE_WAIT_S", "300")
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_WAIT", release)
+	// The first turn must still wait when the ninth starts: the fake waits
+	// for its release with no limit. Under -race on a loaded machine sending
+	// the nine took 50 s (2026-11-30), past the fake's old 20 s limit, after
+	// which it exited and its turn ended before the others ran.
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	body := map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"}
 	var sessions, turns []string
 	for i := 0; i < 9; i++ {
@@ -522,7 +564,7 @@ func TestPersonsTurnsAreNotBounded(t *testing.T) {
 	waitFor(t, "nine turns running at once", func() bool {
 		for _, id := range turns {
 			code, one := sendAPI(t, svc, tok, "GET", "/api/v0/turns/"+id, nil)
-			if code != 200 || one["turn"].(map[string]any)["state"] != "running" {
+			if code != 200 || one["turn"].(map[string]any)["state"] != "working" {
 				return false
 			}
 		}
@@ -548,19 +590,15 @@ func TestServiceStopEndsRuns(t *testing.T) {
 			svc := runService(t, home, nil, 300*time.Millisecond)
 			tok := readToken(t, home)
 			report := filepath.Join(t.TempDir(), "report")
-			t.Setenv("AGENTBUS_FAKE_OUT", report)
-			t.Setenv("AGENTBUS_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
-			t.Setenv("AGENTBUS_FAKE_IGNORE_TERM", tc.ignoreTerm)
+			t.Setenv("ABTEST_FAKE_OUT", report)
+			t.Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
+			t.Setenv("ABTEST_FAKE_IGNORE_TERM", tc.ignoreTerm)
 			code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
 			if code != http.StatusAccepted {
 				t.Fatalf("%d %s", code, raw)
 			}
 			readReport(t, report) // the child is running and has set up its signals
-			stopped := time.Now()
-			svc.stop()
-			if d := time.Since(stopped); d > 5*time.Second {
-				t.Fatalf("stop took %v", d)
-			}
+			svc.stop()            // a stop that waited on the child for good waits here
 			st, err := store.Open(filepath.Join(home, "events.db"))
 			if err != nil {
 				t.Fatal(err)
@@ -587,11 +625,11 @@ func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
+	t.Setenv("ABTEST_FAKE_AGENT", "1")
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
 	home := t.TempDir()
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream.URL),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
 		lookPath: func(string) (string, error) { return self, nil }})
@@ -604,23 +642,25 @@ func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
 	// Before the run's child reaches a model call, the run's own record
 	// already names the agent and folder.
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_WAIT", release)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	folder := t.TempDir()
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "isolate": false, "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run %d %s", code, raw)
 	}
 	waiting := out["session"].(string)
-	if s := snapSession(t, svc, tok, waiting); s["agent"] != "claude" || s["folder"] != folder || s["open"] != true {
+	// No path on control: the session names its workspace, whose folder is
+	// a reference (DESIGN_0_6_11 3.1a).
+	if s := snapSession(t, svc, tok, waiting); s["agent"] != "claude" || s["folder"] != "" || s["workspace"] == "" || s["open"] != true {
 		t.Fatalf("a running child's session before any model call: %v", s)
 	}
 	os.WriteFile(release, nil, 0o600)
 	waitClosed(t, svc.store, waiting)
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	t.Setenv("ABTEST_FAKE_WAIT", "")
 
 	// A run whose child makes one model call through the gateway.
-	t.Setenv("AGENTBUS_FAKE_CALL", "1")
+	t.Setenv("ABTEST_FAKE_CALL", "1")
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "isolate": false, "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run %d %s", code, raw)
@@ -637,11 +677,12 @@ func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
 		}
 		return false
 	})
-	if turn.Agent != "claude" || turn.Folder != folder {
-		t.Fatalf("turn.started %+v, want agent claude and folder %s", *turn, folder)
+	// No path on control's record (DESIGN_0_6_11 3.1a).
+	if turn.Agent != "claude" || turn.Folder != "" {
+		t.Fatalf("turn.started %+v, want agent claude and no path", *turn)
 	}
-	if s := snapSession(t, svc, tok, id); s["agent"] != "claude" || s["folder"] != folder || s["open"] != false {
-		t.Fatalf("session %v, want claude, the folder, and not open", s)
+	if s := snapSession(t, svc, tok, id); s["agent"] != "claude" || s["folder"] != "" || s["open"] != false {
+		t.Fatalf("session %v, want claude, no path, and not open", s)
 	}
 
 	// The same call pointed at control by hand, with no turn's token: up's
@@ -676,15 +717,15 @@ func argsOf(t *testing.T, args []string, session string) string {
 	for i, a := range out {
 		switch {
 		case i > 0 && out[i-1] == "--mcp-config":
-			if !strings.Contains(a, `"Bearer ${AGENTBUS_TOKEN}"`) || !strings.Contains(a, "/api/v0/mcp") {
+			if !strings.Contains(a, `"Bearer ${AGENTBUS_TOKEN}"`) || !strings.Contains(a, "/api/v0/mcp") || !anyToolsName.MatchString(a) {
 				t.Errorf("claude's tool server: %q", a)
 			}
 			out[i] = "MCP"
-		case strings.HasPrefix(a, "mcp_servers.agentbus.url="):
+		case codexToolsURL.MatchString(a):
 			if !strings.HasSuffix(a, `/api/v0/mcp"`) {
 				t.Errorf("codex's tool server: %q", a)
 			}
-			out[i] = "mcp_servers.agentbus.url=TOOLS"
+			out[i] = "mcp_servers.NAME.url=TOOLS"
 		case i > 0 && out[i-1] == "--settings":
 			// The gateway URL and the per-turn stand-in travel here; both are
 			// dynamic. TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode
@@ -704,8 +745,17 @@ func argsOf(t *testing.T, args []string, session string) string {
 			out[i] = editRulesShort(a)
 		}
 	}
-	return strings.Join(out, " ")
+	// The turn's own name for the tool server (harness.NewToolsName) is
+	// new each turn: NAME, once it is checked to be one name throughout.
+	joined := strings.Join(out, " ")
+	if names := slices.Compact(slices.Sorted(slices.Values(anyToolsName.FindAllString(strings.Join(args, " "), -1)))); len(names) > 1 {
+		t.Errorf("the tool server goes by more than one name: %q", names)
+	}
+	return anyToolsName.ReplaceAllString(joined, "NAME")
 }
+
+// anyToolsName is a turn's own name for the tool server, anywhere in a text.
+var anyToolsName = regexp.MustCompile(`agentbus_[0-9a-f]{8}`)
 
 // settingsArg returns the value of the child's --settings argument, or "".
 func settingsArg(args []string) string {
@@ -747,14 +797,14 @@ func TestCodexOwnInstructionsLeaveOutTheHint(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte("developer_instructions = \"mine\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	// agentbus up (the personal runner) runs in the person's real home, so the
 	// person's own codex config IS read: its developer_instructions leaves the
 	// hint out (codex.OwnInstructions), as it would in their terminal. claude
 	// has no such config here, so it still gets the hint.
 	for agent, want := range map[string]bool{"codex": false, "claude": true} {
 		report := filepath.Join(t.TempDir(), "report")
-		t.Setenv("AGENTBUS_FAKE_OUT", report)
+		t.Setenv("ABTEST_FAKE_OUT", report)
 		code, out, raw := postRun(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "hi"})
 		if code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s", agent, code, raw)
@@ -777,8 +827,8 @@ func TestFirstCopyTurnIsWalled(t *testing.T) {
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("AGENTBUS_FAKE_OUT", report)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	t.Setenv("ABTEST_FAKE_OUT", report)
+	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	// No isolate: it defaults true, so this first turn runs in a copy, inside
 	// AgentBus's wall, with Claude Code's own sandbox off.
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "one"})
@@ -792,7 +842,7 @@ func TestFirstCopyTurnIsWalled(t *testing.T) {
 	}
 	// A Direct turn (isolate false) has no wall and no sandbox block.
 	direct := filepath.Join(t.TempDir(), "direct")
-	t.Setenv("AGENTBUS_FAKE_OUT", direct)
+	t.Setenv("ABTEST_FAKE_OUT", direct)
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("direct run: %d %s", code, raw)
@@ -805,7 +855,8 @@ func TestFirstCopyTurnIsWalled(t *testing.T) {
 
 // A folder typed as ~ or ~/... is the home of the user the folder's machine's
 // runner runs as: that runner expands it and registers the folder by its
-// expanded path, so the workspace shows the absolute path.
+// expanded path, so the workspace's reference is the expanded path's. The
+// workspace keeps no path: control knows its folder by reference only.
 func TestWorkspaceFolderUnderHome(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0) // sets HOME to a clean temp folder
@@ -820,14 +871,13 @@ func TestWorkspaceFolderUnderHome(t *testing.T) {
 		{"~/project/", project},
 		{"~", userHome},
 	} {
-		b, _ := json.Marshal(map[string]any{"folder": tc.typed})
-		code, out, raw := postAPI(t, svc, tok, "/api/v0/workspaces", b)
+		code, out, raw := postWorkspace(t, svc, tok, map[string]any{"folder": tc.typed})
 		if code != http.StatusCreated {
 			t.Errorf("folder %q: %d %.200s, want 201", tc.typed, code, raw)
 			continue
 		}
-		if out["folder"] != tc.want {
-			t.Errorf("folder %q: workspace folder %v, want %q", tc.typed, out["folder"], tc.want)
+		if out["folder_ref"] != folders.Ref(tc.want) || out["folder"] != nil {
+			t.Errorf("folder %q: workspace folder %v %v, want the reference of %q and no path", tc.typed, out["folder_ref"], out["folder"], tc.want)
 		}
 	}
 }

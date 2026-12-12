@@ -25,7 +25,9 @@ import (
 //     read relative to where it sits (a submodule's "gitdir: ../.git/modules/x").
 //     A folder whose .git is a file (a worktree, a submodule opened as the
 //     folder) has it read at Open into the copy's state (saveFolderGit), since
-//     the copy holds no .git there for an agent's git to write through.
+//     the copy holds no .git there for an agent's git to write through. So
+//     does every repo below the top, whose .git the copy never holds
+//     (nestedgit.go): its folder is a repo by what was kept.
 //   - That repo's index says what it tracks: each such file is the work,
 //     whatever any rule says, under the name the disk lists it by (spelled).
 //   - Its rules say what else is left out, and only its: its .gitignore files,
@@ -44,6 +46,9 @@ import (
 // lists, the files the repo there tracks, if one is; and which of a batch of
 // paths the owning repos' rules leave out.
 type treeRules interface {
+	// kept says whether dir is a repo by rules kept for it, with no .git
+	// there: a walk takes it as a folder holding a .git.
+	kept(dir string) bool
 	repo(ctx context.Context, dir string, hasGit bool) (map[string]bool, error)
 	ignored(ctx context.Context, paths []string) (map[string]bool, error)
 }
@@ -53,7 +58,7 @@ type gitWork struct {
 	s     *Space
 	root  string
 	tops  map[string]bool         // folders that are a folder's top ("" for root)
-	saved func(top string) string // the git folder saveFolderGit kept for a top, or ""
+	saved func(dir string) string // the git folder kept for a top or a nested repo, or ""
 	tmp   string
 	fold  []string
 	glob  string // the user's excludes file, or "" for none
@@ -62,8 +67,8 @@ type gitWork struct {
 }
 
 // newWork is the rules of the tree root, whose folders' tops are tops; saved,
-// when not nil, finds a top's git folder kept at Open. close removes its
-// scratch folders.
+// when not nil, finds the git folder kept for a top or a nested repo at Open.
+// close removes its scratch folders.
 func (s *Space) newWork(ctx context.Context, root string, tops []string, saved func(string) string) (*gitWork, error) {
 	if err := os.MkdirAll(s.state(), 0o700); err != nil {
 		return nil, err
@@ -96,8 +101,31 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 			tops = append(tops, f.Name)
 		}
 	}
-	return s.newWork(ctx, s.Dir, tops, func(top string) string {
-		d := s.folderGitDir(top)
+	isTop := map[string]bool{}
+	for _, t := range tops {
+		isTop[t] = true
+	}
+	// The repos below the top whose rules were kept, by their folder's name
+	// in the state (nestedGitDir): one listing, so the walk asks no disk per
+	// folder.
+	kept := map[string]bool{}
+	des, err := os.ReadDir(filepath.Join(s.state(), "folder-git", "in"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// Unread, a kept repo's rules would be skipped and its ignored
+		// files taken as the work.
+		return nil, errNotRead
+	}
+	for _, de := range des {
+		kept[de.Name()] = de.IsDir()
+	}
+	return s.newWork(ctx, s.Dir, tops, func(dir string) string {
+		if !isTop[dir] {
+			if d := s.nestedGitDir(dir); kept[filepath.Base(d)] {
+				return d
+			}
+			return ""
+		}
+		d := s.folderGitDir(dir)
 		if fi, err := os.Stat(d); err == nil && fi.IsDir() {
 			return d
 		}
@@ -109,9 +137,13 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 // repo tracks is not known; nothing is recorded rather than its files left out.
 var errIndex = errors.New("isolation: a git repository's index could not be read, so its files were not recorded")
 
+func (w *gitWork) kept(dir string) bool {
+	return w.saved != nil && w.saved(dir) != ""
+}
+
 func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string]bool, error) {
 	top := w.tops[dir]
-	if !top && !hasGit {
+	if !top && !hasGit && !w.kept(dir) {
 		return nil, nil
 	}
 	if _, ok := w.regs[dir]; ok {
@@ -120,12 +152,13 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	work := filepath.Join(w.root, filepath.FromSlash(dir))
 	// A .git in the tree wins: one an agent made in the copy is that repo
 	// now. The git folder kept at Open stands in only where the copy holds
-	// no .git (a worktree's or a submodule's, whose .git file went).
+	// no .git (a worktree's or a submodule's at the top, whose .git file
+	// went, and every repo below the top).
 	gitDir := ""
 	if hasGit {
 		gitDir = gitDirOf(work)
 	}
-	if gitDir == "" && top && w.saved != nil {
+	if gitDir == "" && w.saved != nil {
 		gitDir = w.saved(dir)
 	}
 	w.n++
@@ -414,22 +447,48 @@ func (s *Space) folderGitDir(top string) string {
 	return filepath.Join(s.state(), "folder-git", "of", top)
 }
 
-// saveFolderGit keeps, for a folder whose .git is a file (a worktree, or a
-// submodule opened as the folder), what git reads of its repo to answer which
-// files are the work: the index (and a split index's shared part), the config
-// and info/exclude. The copy holds no .git there, so an agent's git never
-// writes through it into the person's repo; this is the copy's view of that
-// repo, as a copied .git folder is for any other. The .git file is read
-// relative to the folder in the person's folder (src), as git reads it.
+// saveFolderGit keeps, for a folder of the person's with a .git (a clone's
+// folder, or a worktree's or a submodule's file), what git reads of its repo
+// to answer which files are the work (saveGitRules). The copy's top gets a
+// repo of its own, whose index says the same; where none can be built (a
+// store with alternates, one git cannot read) these rules still say it, so a
+// tracked file in a folder left out by default (build/) stays the work. A
+// .git file is read relative to the folder in the person's folder (src), as
+// git reads it.
 func saveFolderGit(src, dst string) error {
-	fi, err := os.Lstat(filepath.Join(src, ".git"))
-	if err != nil || fi.IsDir() {
-		return nil
-	}
-	gitDir := gitDirOf(src)
+	return saveGitRules(gitDirOf(src), dst)
+}
+
+// saveGitRules keeps, in dst, what git reads of the repo whose git folder is
+// gitDir to answer which files are the work: the index (and a split index's
+// shared part), the config and info/exclude. dst is made new each time,
+// in a scratch folder beside it renamed into place once whole, so a folder
+// at dst is only ever a whole one (a clean of an old copy stopped part way
+// takes one there as saved). An empty gitDir (no git folder git could find)
+// keeps nothing.
+func saveGitRules(gitDir, dst string) error {
 	if gitDir == "" {
 		return nil
 	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(dst), ".part-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if err := writeGitRules(gitDir, tmp); err != nil {
+		return err
+	}
+	if err := os.RemoveAll(dst); err != nil {
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// writeGitRules writes saveGitRules's files into the empty folder dst.
+func writeGitRules(gitDir, dst string) error {
 	if err := os.MkdirAll(filepath.Join(dst, "info"), 0o700); err != nil {
 		return err
 	}
@@ -444,10 +503,15 @@ func saveFolderGit(src, dst string) error {
 	}
 	common := commonDir(gitDir)
 	for _, f := range []string{"config", filepath.Join("info", "exclude")} {
-		if b, err := os.ReadFile(filepath.Join(common, f)); err == nil {
-			if err := os.WriteFile(filepath.Join(dst, f), b, 0o600); err != nil {
-				return err
-			}
+		b, err := os.ReadFile(filepath.Join(common, f))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a repo need not have one
+		}
+		if err != nil {
+			return errNotRead // saved without it, its rules would read as whole
+		}
+		if err := os.WriteFile(filepath.Join(dst, f), b, 0o600); err != nil {
+			return err
 		}
 	}
 	return nil

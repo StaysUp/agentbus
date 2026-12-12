@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,9 +15,8 @@ import (
 // gitIn runs git in dir and answers its output, trimmed.
 func copyGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd := gitCmd(append([]string{"-C", dir}, args...)...)
 	// The developer's own git config never changes the answer.
-	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("git %v in %s: %v %s", args, dir, err, out)
@@ -147,7 +145,7 @@ func gitInCopy(t *testing.T, dir string) {
 	gitDo(t, dir, "config", "turn.key", "v")
 	gitDo(t, dir, "worktree", "prune")
 	gitDo(t, dir, "gc", "-q")
-	if err := exec.Command("git", "-C", dir, "push", "origin", "HEAD").Run(); err == nil {
+	if err := gitCmd("-C", dir, "push", "origin", "HEAD").Run(); err == nil {
 		t.Fatal("a push from the copy worked")
 	}
 }
@@ -389,7 +387,7 @@ func TestWorktreeWithLinkedObjectsGetsNoRepo(t *testing.T) {
 			if exists(filepath.Join(s.Dir, ".git")) {
 				t.Fatal("a repo was made from a store with a link in it")
 			}
-			if err := exec.Command("git", "-C", s.Dir, "-c", "user.name=t", "-c", "user.email=t@t",
+			if err := gitCmd("-C", s.Dir, "-c", "user.name=t", "-c", "user.email=t@t",
 				"commit", "--allow-empty", "-qm", "x").Run(); err == nil {
 				t.Fatal("a commit worked in the copy")
 			}
@@ -413,30 +411,26 @@ func TestWorktreeGitCannotReadOpensWithNoRepo(t *testing.T) {
 	}
 }
 
-// Fable review, P2: a worktree with a submodule checked out keeps, in the
+// Fable review, P2: a worktree with a submodule checked out kept, in the
 // copy, the submodule's .git file naming ../../main/.git/worktrees/wt/modules,
-// a path out that git status at the copy's top followed (and failed on). The
-// submodule gets a repo of its own, as the top does.
-func TestWorktreeWithASubmoduleHasOwnRepos(t *testing.T) {
+// a path out. Since 0.6.11 no .git is kept below the copy's top on any
+// backend (nestedgit.go): the submodule gets no repo, and its files are
+// still the work.
+func TestWorktreeWithASubmoduleHasNoRepoBelow(t *testing.T) {
 	main, wt, lib := worktreeWithSubmodule(t)
-	want := copyGit(t, wt, "status", "--porcelain")
-	wantSub := copyGit(t, filepath.Join(wt, "sub"), "status", "--porcelain")
 	b, s := open(t, Copy, wt)
-	if got := copyGit(t, s.Dir, "status", "--porcelain"); got != want {
-		t.Fatalf("status in the copy:\n%s\nwant:\n%s", got, want)
-	}
-	if got := copyGit(t, filepath.Join(s.Dir, "sub"), "status", "--porcelain"); got != wantSub {
-		t.Fatalf("status in the copy's submodule:\n%s\nwant:\n%s", got, wantSub)
+	if exists(filepath.Join(s.Dir, "sub", ".git")) {
+		t.Fatal("the copy's submodule keeps a .git")
 	}
 	noPathOut(t, s.Dir, main, wt, lib)
-	noPathOut(t, filepath.Join(s.Dir, "sub"), main, wt, lib)
 	before := stateUnder(t, filepath.Join(main, ".git"))
-	gitInCopy(t, filepath.Join(s.Dir, "sub"))
+	gitInCopy(t, s.Dir)
 	sameTree(t, "the person's repo", filepath.Join(main, ".git"), before)
+	fixture(t, filepath.Join(s.Dir, "sub"), map[string]string{"turn.txt": "turn\n"})
 	submoduleApplies(t, b, s, wt)
 }
 
-// submoduleApplies checkpoints a turn that committed in the copy's
+// submoduleApplies checkpoints a turn that wrote in the copy's
 // submodule, and applies it into the worktree wt: the turn's file reaches
 // wt/sub, no path under any .git is in the changeset, and the submodule's
 // .git file in wt is as it was.

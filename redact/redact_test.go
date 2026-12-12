@@ -24,7 +24,7 @@ func TestHidesEachShape(t *testing.T) {
 		{"OpenRouter", "No auth credentials found for sk-or-" + "v1-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			"0123456789abcdef0123456789abcdef", "No auth credentials found for "},
 		{"Google", "Consumer 'api_key:AIzaSyFAKEfake0123456789FAKEfake01234' has been suspended.",
-			"AIzaSyFAKEfake0123456789", "has been suspended."},
+			"AIzaSyFAKEfake0123456789", "Consumer 'api_key:"},
 		{"Google, no name", "API key not valid: AIzaSyFAKEfake0123456789FAKEfake01234",
 			"AIzaSyFAKEfake0123456789", "API key not valid: "},
 		{"xAI", "Incorrect API key provided: xai-FAKEfake0123456789FAKEfake0123456789FAKEfake0123456789.",
@@ -53,19 +53,20 @@ func TestHidesEachShape(t *testing.T) {
 		{"X-Api-Key quoted", `proxy: invalid X-Api-Key: fake-value-0123 for upstream`, "fake-value-0123", "proxy: invalid X-Api-Key: "},
 		{"api_key quoted", `{"error":"bad api_key: \"some value here\""}`, "some value here", `{"error":"bad api_key: `},
 		{"api_key in raw JSON", `{"detail":"refused","api_key\":\"FAKEvalue0123\""}`, "FAKEvalue0123", `{"detail":"refused","api_key`},
-		{"Authorization, a token of letters only", "refused Authorization: Bearer abcdefghijklmnopqrstuvwx here", "abcdefghijklmnopqrstuvwx", " here"},
-		{"a quoted value with an escaped quote", `password="first\"second0123" end`, "second0123", " end"},
-		{"a flag's quoted value with an escaped quote", `run --token "first\"second0123" end`, "second0123", " end"},
+		{"Authorization, a token of letters only", "refused Authorization: Bearer abcdefghijklmnopqrstuvwx here", "abcdefghijklmnopqrstuvwx", "refused Authorization: "},
+		{"a quoted value with an escaped quote", `password="first\"second0123" end`, "second0123", "password="},
+		{"a flag's quoted value with an escaped quote", `run --token "first\"second0123" end`, "second0123", "run --token "},
 		{"a URL password holding an @", "connect postgres://alice:first@second0123@db.example/app refused", "second0123", "@db.example/app refused"},
 		{"Bearer of letters only, no header name", "refused Bearer ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef", "ABCDEFGHIJKLMNOP", "refused Bearer "},
 		{"Bearer, small letters only", "refused Bearer abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnop", "refused Bearer "},
 		{"Basic of letters only", "refused Basic YWJjOmRlZmdo", "YWJjOmRlZmdo", "refused Basic "},
 		{"a named value on the next line", "{\"detail\":\"refused\",\"api_key\":\n\"FAKEproxy0123456789\"}", "FAKEproxy0123456789", `{"detail":"refused"`},
-		{"a named value with a semicolon", "X-Api-Key: FAKEproxy;secondPart0123456789 refused", "secondPart0123456789", " refused"},
+		// A header line: its value is hidden to the end of the line.
+		{"a named value with a semicolon", "X-Api-Key: FAKEproxy;secondPart0123456789 refused", "secondPart0123456789", "X-Api-Key: "},
 		{"a JWT with spaces in its JSON", "refused eyAiYWxnIjogIkhTMjU2IiB9.eyAic3ViIjogInNhbXBsZSIgfQ.FAKEsignature0123456789", "eyAic3ViIjogInNhbXBsZSIgfQ", "refused "},
 		{"a JWT with line breaks in its JSON", "refused ewogICJhbGciOiAibm9uZSIKfQ.ewogICJzdWIiOiAieCIKfQ. now", "ewogICJzdWIiOiAieCIKfQ", " now"},
 		{"a key after x-api-key, a semicolon after it", "invalid x-api-key sk-ant-api03-FAKEfake0123456789; you sent", "FAKEfake0123456789", "invalid x-api-key [hidden]; you sent"},
-		{"api-key header", "api-key=FAKEazure0123 rejected", "FAKEazure0123", " rejected"},
+		{"api-key header", "api-key=FAKEazure0123 rejected", "FAKEazure0123", "api-key="},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
@@ -73,6 +74,119 @@ func TestHidesEachShape(t *testing.T) {
 		}
 		if again := String(got); again != got {
 			t.Errorf("%s: a second pass changed %q to %q", c.name, got, again)
+		}
+	}
+}
+
+// A PEM private key is hidden from its BEGIN line through its END line,
+// whatever is between. A key cut before its END is hidden to the end of the
+// text; one whose BEGIN was cut, from the start of the text or the PEM line
+// before its END (the Shapes rule and pemEnds). Each review finding on #229
+// has its case, named after it.
+func TestHidesPrivateKeys(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"whole", "SyntaxError: Unexpected token - in JSON at position 0: -----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789\nFAKEtail0123==\n-----END PRIVATE KEY-----\n    at JSON.parse",
+			"SyntaxError: Unexpected token - in JSON at position 0: [hidden]\n    at JSON.parse"},
+		{"in quoted text", `{"error":"cannot parse \"-----BEGIN RSA PRIVATE KEY-----\\nMIIEowIBAAKCAQEAFAKEfake0123456789\\n-----END RSA PRIVATE KEY-----\\n\" here"}`,
+			`{"error":"cannot parse \"[hidden]\\n\" here"}`},
+		{"cut before its end", "load key: -----BEGIN OPENSSH PRIVATE KEY----- b3BlbnNzaC1rZXktdjEAAAAABFAKEfake0123456789 (cut)",
+			"load key: [hidden]"},
+		{"encrypted, cut before its end", "-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123ABCD\n\nMIIEpAIBAAKCAQEAFAKEfake0123456789 (cut)",
+			"[hidden]"},
+		{"its start cut", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789\nFAKEtail0123==\n-----END EC PRIVATE KEY-----\nError: could not load the key",
+			"[hidden]\nError: could not load the key"},
+		// CodeRabbit, first round.
+		{"cut before its end, a Comment with punctuation", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion: GnuPG v2\nComment: <ops@example.com> (laptop)\n\nlQOYBFAKEfake0123456789abcdef (cut)",
+			"[hidden]"},
+		{"its start cut, body lines ending in white space", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEbody01234 \t\nFAKEtail0123==  \n-----END RSA PRIVATE KEY-----\nError: the key could not be read",
+			"[hidden]\nError: the key could not be read"},
+		// The second key's BEGIN line is missing, so the two cannot be told
+		// from one key: the error line between them is hidden with them.
+		{"cut before its end, then a later key's end", "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEfirst0123456789 (cut)\nError: the key could not be read\nMIIEvQIBADANBgkqhkiFAKEsecond0123\n-----END PRIVATE KEY-----",
+			"[hidden]"},
+		// CodeRabbit, second round.
+		{"in quoted text, slashes escaped", `{"error":"cannot parse \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADAN\/REVGFAKEleak0123456789\/x+\\n-----END PRIVATE KEY-----\\n\" here"}`,
+			`{"error":"cannot parse \"[hidden]\\n\" here"}`},
+		{"in quoted text, slashes escaped, cut before its end", `{"error":"cannot parse \"-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADAN\/REVGFAKEleak0123456789 (cut)`,
+			`{"error":"cannot parse \"[hidden]`},
+		{"in quoted text, slashes escaped, its start cut", `FAKEhead01\/REVGFAKEleak0123456789\\nFAKEtail0123==\\n-----END PRIVATE KEY-----\\n\" here"}`,
+			`[hidden]\\n\" here"}`},
+		{"its start cut, short body lines", "FAKEshort001\nFAKEshort002\nFAKEshort003\n-----END PRIVATE KEY-----\nError: could not load the key",
+			"[hidden]\nError: could not load the key"},
+		// sushant-me.
+		{"cut before its end, a header with no space", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nVersion:GnuPG\n\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCFAKEfake0123456789 (cut)",
+			"[hidden]"},
+		{"cut before its end, an empty header", "-----BEGIN PGP PRIVATE KEY BLOCK-----\nComment:\n\nlQOYBFAKEfake0123456789abcdef (cut)",
+			"[hidden]"},
+		// An error line after a key cut before its END is hidden with it: the
+		// key runs to the edge of the text.
+		{"cut before its end, an error line after it", "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEfake0123\ncould not parse the key",
+			"[hidden]"},
+		// A whole key ends at its own END line, so the text between two keys
+		// stays.
+		{"two keys, a line between them", "-----BEGIN PRIVATE KEY-----\nFAKEone0123\n-----END PRIVATE KEY-----\nError: two keys\n-----BEGIN EC PRIVATE KEY-----\nFAKEtwo0123\n-----END EC PRIVATE KEY-----",
+			"[hidden]\nError: two keys\n[hidden]"},
+		// A key cut before its END runs to the end of the text, a certificate
+		// after it too: hiding more is the safe way.
+		{"cut before its end, then a certificate", "-----BEGIN PRIVATE KEY-----\nMIIEvQFAKEcut0123 (cut)\n-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE\n-----END CERTIFICATE-----",
+			"[hidden]"},
+		{"a certificate, then a key whose start was cut", "-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE\n-----END CERTIFICATE-----\nFAKEtail0123==\n-----END PRIVATE KEY-----\nError: could not load the key",
+			"-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIE\n-----END CERTIFICATE-----[hidden]\nError: could not load the key"},
+	} {
+		got := String(c.in)
+		if got != c.want {
+			t.Errorf("%s:\n in  %q\n got %q\nwant %q", c.name, c.in, got, c.want)
+		}
+		if again := String(got); again != got {
+			t.Errorf("%s: a second pass changed %q to %q", c.name, got, again)
+		}
+	}
+}
+
+// Wherever a bound cuts a text that holds a private key, at its start (a
+// tail of stderr) or at its end (an error's bound), nothing of the key is
+// left, whatever its headers and body hold: what is left is the text around
+// the key and one Marker. This holds the rule of the PEM key shape and
+// pemEnds, that the content of a key is never read.
+func TestPrivateKeyHiddenWhereverCut(t *testing.T) {
+	for _, c := range []struct{ before, begin, body, end, after string }{
+		{"gpg: cannot import: ", "-----BEGIN PGP PRIVATE KEY BLOCK-----",
+			"\nVersion:GnuPG v2\nComment:\nComment: <ops@example.com> (laptop)\n\nlQOYBFAKEbody0123456789abcdef \t\nFAKEb01\nFAKEb02\nthe key could not be read\nFAKEtail0123==\n=FAKE\n",
+			"-----END PGP PRIVATE KEY BLOCK-----", "\nError: could not load the key"},
+		{`{"error":"cannot parse \"`, "-----BEGIN RSA PRIVATE KEY-----",
+			`\\nProc-Type: 4,ENCRYPTED\\nDEK-Info:AES-128-CBC,FAKEiv01\\n\\nMIIEFAKEbody\/REVGFAKEleak0123\/x+  \\nFAKEb03\\n`,
+			"-----END RSA PRIVATE KEY-----", `\\n\" here"}`},
+	} {
+		s := c.before + c.begin + c.body + c.end + c.after
+		b0 := len(c.before)     // where the BEGIN line starts
+		b1 := b0 + len(c.begin) // where it ends
+		e0 := b1 + len(c.body)  // where the END line starts
+		e1 := e0 + len(c.end)   // where it ends
+		check := func(in, want string) {
+			t.Helper()
+			if got := String(in); got != want {
+				t.Errorf("in  %q\n got %q\nwant %q", in, got, want)
+			}
+		}
+		for i := 0; i <= len(s); i++ {
+			// Its start cut at i.
+			switch {
+			case i <= b0:
+				check(s[i:], c.before[i:]+Marker+c.after)
+			case i <= e0: // the END line is whole
+				check(s[i:], Marker+c.after)
+			default: // only a part of the END line is left, or none
+				check(s[i:], s[i:])
+			}
+			// Its end cut at i.
+			switch {
+			case i < b1: // only a part of the BEGIN line is left, or none
+				check(s[:i], s[:i])
+			case i < e1:
+				check(s[:i], c.before+Marker)
+			default:
+				check(s[:i], c.before+Marker+c.after[:i-e1])
+			}
 		}
 	}
 }
@@ -104,6 +218,9 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"request rejected: max_tokens=4096 is more than this model allows",
 		"usage: input_tokens: 5, output_tokens: 1",
 		"Bearer tokens and Basic authentication are both refused",
+		"-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBaMQswCQYDVQQGEwJJ\n-----END CERTIFICATE-----",
+		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
+		"the key file must hold a PEM private key",
 		"",
 	} {
 		if got := String(s); got != s {
@@ -138,6 +255,12 @@ func TestEveryShapeIsTested(t *testing.T) {
 		"an AWS access key id": "AKIAIOSFODNN7EXAMPLE",
 		"a JWT":                "eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.",
 		"an AgentBus token":    "abt_0123456789abcdef0123456789abcdef",
+		"a GitLab token":       "glpat-FAKEfake0123456789Abcd",
+		"a Hugging Face token": "hf_FAKEfake0123456789FAKEfake0123456789",
+		"an npm token":         "npm_FAKEfake0123456789FAKEfake0123456789ab",
+		"a Slack token":        "xoxb-1234567890-1234567890123-FAKEfake0123456789",
+		"a Stripe key":         "sk_live_FAKEfake0123456789FAKEfake",
+		"a PEM private key":    "-----BEGIN PRIVATE KEY-----\nMIIEFAKE\n-----END PRIVATE KEY-----",
 	}
 	for _, sh := range Shapes {
 		s, ok := samples[sh.Name]
@@ -206,7 +329,7 @@ func TestLabelledValueLikeTheMarker(t *testing.T) {
 	if got := String("api_key=[hiddenFAKE0123456789]"); strings.Contains(got, "FAKE0123") {
 		t.Fatalf("String = %q", got)
 	}
-	if got := String("api_key=[hidden] and token: \"[hidden]\""); got != "api_key=[hidden] and token: \"[hidden]\"" {
+	if got := String("api_key=[hidden]"); got != "api_key=[hidden]" {
 		t.Fatalf("String changed hidden values: %q", got)
 	}
 }

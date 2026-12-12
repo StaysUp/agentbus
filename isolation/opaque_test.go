@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -22,7 +21,7 @@ func TestOpaqueFolderLeftAlone(t *testing.T) {
 		backend      string
 		fromSnapshot bool
 	}{
-		{Git, false}, {Copy, false}, {Copy, true}, {Overlay, false}, {Overlay, true},
+		{Copy, false}, {Copy, true}, {Overlay, false}, {Overlay, true},
 	}
 	got := map[string][]string{}
 	for _, c := range cases {
@@ -59,7 +58,7 @@ func opaqueLeftAlone(t *testing.T, backend string, fromSnapshot bool) []string {
 	fixture(t, seed, map[string]string{"a.txt": "a0", "data/seed.sql": "insert\n"})
 	for _, args := range [][]string{{"-C", seed, "init", "-q"}, {"-C", seed, "add", "-A"},
 		{"-C", seed, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"}, {"clone", "-q", seed, repo}} {
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(args...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
@@ -87,20 +86,15 @@ func opaqueLeftAlone(t *testing.T, backend string, fromSnapshot bool) []string {
 	default:
 		asReader(t, func() { b, s = open(t, backend, repo) })
 	}
-	if backend != Git {
-		if !reflect.DeepEqual(s.Opaque, []string{"data/postgres"}) {
-			t.Fatalf("opaque %v, want data/postgres", s.Opaque)
-		}
-		if _, err := os.Lstat(filepath.Join(s.Dir, "data", "postgres")); err == nil {
-			t.Fatal("the copy holds the folder its Base could not list")
-		}
+	if !reflect.DeepEqual(s.Opaque, []string{"data/postgres"}) {
+		t.Fatalf("opaque %v, want data/postgres", s.Opaque)
 	}
-	// The turn edits a.txt and, on every backend that knows the folder,
-	// writes where it is.
+	if _, err := os.Lstat(filepath.Join(s.Dir, "data", "postgres")); err == nil {
+		t.Fatal("the copy holds the folder its Base could not list")
+	}
+	// The turn edits a.txt and writes where the folder is.
 	fixture(t, s.Dir, map[string]string{"a.txt": "a1"})
-	if backend != Git {
-		fixture(t, s.Dir, map[string]string{"data/postgres/new.sql": "turn\n"})
-	}
+	fixture(t, s.Dir, map[string]string{"data/postgres/new.sql": "turn\n"})
 	c, err := b.Checkpoint(s, "t1")
 	if err != nil {
 		t.Fatalf("checkpoint: %v", err)

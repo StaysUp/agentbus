@@ -138,6 +138,12 @@ func materialise(ctx context.Context, snap *Snapshot, dir string, mode fs.FileMo
 			if rel != "" {
 				r = rel + "/" + e.Name
 			}
+			// A snapshot holds no .git in its files (nestedgit.go); one a
+			// folder side before 0.6.11 took can name the person's repo, so
+			// the copy is not built from it.
+			if workspace.IsDotGit(e.Name) && !workspace.InDotGit(rel) {
+				return ErrSnapshot
+			}
 			p := filepath.Join(dir, filepath.FromSlash(r))
 			if e.Dir {
 				if err := os.Mkdir(p, 0o755); err != nil {

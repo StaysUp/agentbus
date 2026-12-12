@@ -330,7 +330,7 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 				hasGit = hasGit || isDotGit(de.Name())
 			}
 			hasGit = hasGit && holdsGit(filepath.Join(root, filepath.FromSlash(d)))
-			if hasGit && d != "" {
+			if (hasGit || rules.kept(d)) && d != "" {
 				repos = append(repos, d)
 			}
 			tracked, err := rules.repo(ctx, d, hasGit)
@@ -369,7 +369,7 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 				// A folder holding its own .git is a repo: it, not a rule of
 				// the repo above, says what in it is the work (gitwork.go),
 				// so it is entered before any rule is asked about it.
-				if !ignored[e.rel+"/"] || keepDirs[e.rel] || holdsGit(filepath.Join(root, filepath.FromSlash(e.rel))) {
+				if !ignored[e.rel+"/"] || keepDirs[e.rel] || holdsGit(filepath.Join(root, filepath.FromSlash(e.rel))) || rules.kept(e.rel) {
 					dirs = append(dirs, e.rel)
 					level = append(level, e.rel)
 				}
@@ -394,7 +394,7 @@ func holdsGit(dir string) bool {
 // through such a name, whatever its case and on every disk (its verify_path),
 // so none is ever the work, and a walk never lists or removes what one holds.
 func isDotGit(name string) bool {
-	return strings.EqualFold(name, ".git")
+	return workspace.IsDotGit(name)
 }
 
 // errSpelling: the disk has a file by a name its folder does not list, and no

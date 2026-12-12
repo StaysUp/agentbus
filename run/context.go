@@ -174,34 +174,6 @@ func (e *Engine) ownHome(session string) (string, bool) {
 	return dir, fi.IsDir()
 }
 
-// writeHome writes files into session's own home, each by its path there,
-// readable by its owner only. A session with no home of its own gets none,
-// so nothing is written into this user's home: why names the reason for the
-// service log, and the error says it for the person.
-func (e *Engine) writeHome(session string, files map[string][]byte) (why string, err error) {
-	if e.cfg.Homes == "" || !SessionShape.MatchString(session) {
-		return "home_files_no_home", errors.New("this agent needs a home of its own on a runner that holds no secrets, and this service gives turns none")
-	}
-	dir, ok := e.ownHome(session)
-	if !ok {
-		return "home_files_no_home", errors.New("this session began before turns had homes of their own, so this agent cannot start in it here; start a new conversation")
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return "home_files_no_home", errors.New("this session began before turns had homes of their own, so this agent cannot start in it here; start a new conversation")
-	}
-	defer root.Close()
-	for name, b := range files {
-		if err := root.MkdirAll(filepath.Dir(name), 0o700); err != nil {
-			return "home_files", errors.New("the agent's files could not be written into the turn's home, so the turn did not start")
-		}
-		if err := root.WriteFile(name, b, 0o600); err != nil {
-			return "home_files", errors.New("the agent's files could not be written into the turn's home, so the turn did not start")
-		}
-	}
-	return "", nil
-}
-
 // RemoveHome removes session's home, with everything its turns left in it.
 // Call it when the session is removed. A service without homes, or a session
 // that has none, has nothing to remove.
@@ -223,4 +195,53 @@ func (e *Engine) RemoveHome(session string) error {
 		return nil
 	})
 	return os.RemoveAll(dir)
+}
+
+// linkHome links each of links, files of the person's home (realHome),
+// relative to it, into home, a session's own home, at the same place: the
+// tool reads its login through the link, and the person's file stays the
+// one copy (harness.Info.HomeLinks). The wall refuses a write through a
+// link, since the person's home is on no list. A link already there to the
+// same file is kept; anything else at that name goes first. Each step is
+// made through an os.Root opened at home, so a link a turn put on the way
+// (a .gemini that points elsewhere) is never followed out of the home. A
+// file the person does not have is not linked.
+func linkHome(home, realHome string, links []string) error {
+	if len(links) == 0 {
+		return nil
+	}
+	if !filepath.IsAbs(realHome) {
+		return errors.New("run: no home to link from")
+	}
+	r, err := os.OpenRoot(home)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	return linkIn(r, ".", realHome, links)
+}
+
+// linkIn links each of links, relative to realHome, into dir, a folder of r
+// (linkHome): every step goes through r, so a link on the way out of r is
+// never followed.
+func linkIn(r *os.Root, dir, realHome string, links []string) error {
+	for _, l := range links {
+		target, rel := filepath.Join(realHome, l), filepath.Join(dir, l)
+		if _, err := os.Lstat(target); err != nil {
+			continue
+		}
+		if got, err := r.Readlink(rel); err == nil && got == target {
+			continue
+		}
+		if err := r.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
+			return err
+		}
+		if err := r.RemoveAll(rel); err != nil {
+			return err
+		}
+		if err := r.Symlink(target, rel); err != nil {
+			return err
+		}
+	}
+	return nil
 }

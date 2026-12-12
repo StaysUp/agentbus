@@ -26,13 +26,16 @@ func closedTurn(t *testing.T, harness, script string) store.Turn {
 	return list.Turns[0]
 }
 
-// A failure its harness knows shows the harness's plain words as the turn's
-// error, and the agent's own line stays in the error tail.
-func TestKnownFailurePlainWords(t *testing.T) {
+// agy's "Eligibility check failed" line came from control's stand-in (slice
+// 3 of 0.6.11, 2026-12-02): on its own login agy passes the check, so its
+// entry no longer turns the line into "add a Gemini API key". It shows as
+// agy wrote it, and stays in the error tail. Info.Plain itself is tested in
+// harness/failures_test.go.
+func TestEligibilityLineShownAsWritten(t *testing.T) {
 	const line = "Eligibility check failed: failed to fetch user info: 401 Unauthorized"
 	got := closedTurn(t, "agy", `echo "`+line+`" >&2; exit 1`)
-	if want := "Antigravity's Google sign-in can't run sessions yet. Add a Gemini API key in Settings, Subscriptions."; got.Error != want {
-		t.Errorf("error %q, want %q", got.Error, want)
+	if got.Error != line {
+		t.Errorf("error %q, want %q", got.Error, line)
 	}
 	if !strings.Contains(got.ErrorTail, line) {
 		t.Errorf("error tail %q lost the agent's own line", got.ErrorTail)

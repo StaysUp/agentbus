@@ -39,6 +39,13 @@ CREATE TABLE IF NOT EXISTS calls (
 	pieces   TEXT    NOT NULL
 );
 CREATE INDEX IF NOT EXISTS calls_session ON calls(session, time);
+-- A piece a runner sent whose bytes changed when control hid its own
+-- credentials in them: the hash it was sent under, and the hash of the
+-- bytes kept (KeepPiece). PieceBytes reads the kept bytes by either.
+CREATE TABLE IF NOT EXISTS piece_aliases (
+	sent TEXT PRIMARY KEY,
+	kept TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS replies (
 	exchange TEXT    PRIMARY KEY,
 	hash     TEXT    NOT NULL,
@@ -144,6 +151,58 @@ func (s *Store) KeepReply(r body.Reply) error {
 		return fmt.Errorf("store: write a reply: %w", err)
 	}
 	return nil
+}
+
+// KeepPiece keeps a piece a runner sent (jobs.RecordPart), when its bytes,
+// as sent, are what hash names: so the check is of the runner's bytes, not
+// of what control makes of them. Every credential this process handled is
+// then hidden in it, as in KeepCall, and the hidden bytes are kept under
+// their own hash; when that differs, hash is noted as naming them, so a body
+// that names hash reads the hidden bytes (Codex t_a95d6b80727ee643 P2: a
+// credential only control knew changed the hash, and the body was not kept).
+// kept is false only for bytes that are not what hash names.
+func (s *Store) KeepPiece(hash string, b []byte) (kept bool, err error) {
+	if (body.Piece{JSON: b}).Hash() != hash {
+		return false, nil
+	}
+	hidden, _ := redact.Known.HideJSON(b, nil)
+	kh := body.Piece{JSON: hidden}.Hash()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false, ErrClosed
+	}
+	tx, err := s.w.Begin()
+	if err != nil {
+		return false, fmt.Errorf("store: write a piece: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, ?)
+		ON CONFLICT(hash) DO NOTHING`, kh, hidden, len(hidden), time.Now().UnixNano()); err != nil {
+		return false, fmt.Errorf("store: write a piece: %w", err)
+	}
+	if kh != hash {
+		if _, err := tx.Exec(`INSERT INTO piece_aliases(sent, kept) VALUES(?, ?) ON CONFLICT(sent) DO NOTHING`, hash, kh); err != nil {
+			return false, fmt.Errorf("store: write a piece: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("store: write a piece: %w", err)
+	}
+	return true, nil
+}
+
+// PieceBytes reads a kept piece by its hash, or by the hash a runner sent it
+// under (KeepPiece). found is false when no piece of that hash is kept.
+func (s *Store) PieceBytes(hash string) (b []byte, found bool, err error) {
+	err = s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = COALESCE((SELECT kept FROM piece_aliases WHERE sent = ?), ?)`, hash, hash).Scan(&b)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("store: read a piece: %w", err)
+	}
+	return b, true, nil
 }
 
 // Reply reads a call's kept reply. found is false when none is kept.
@@ -263,6 +322,23 @@ func (s *Store) OtherTurns(exchange, session, turn string) (bool, error) {
 	var n int
 	err := s.r.QueryRow(`SELECT COUNT(*) FROM (SELECT 1 FROM events WHERE session = ? AND turn <> ? AND kind IN ('model.requested', 'model.responded')
 		AND json_extract(data, '$.exchange') = ? LIMIT 1)`, session, turn, exchange).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("store: read a call: %w", err)
+	}
+	return n > 0, nil
+}
+
+// exchangeElsewhereSQL is ExchangeElsewhere's read, of the call's one claim.
+const exchangeElsewhereSQL = `SELECT COUNT(*) FROM call_turns WHERE exchange = ? AND NOT (session = ? AND turn = ?)`
+
+// ExchangeElsewhere says a model call event of a turn other than turn of
+// session carries exchange, in any session: the call is that turn's. A
+// runner's record of a turn on its tool's own login may name only its own
+// turn's calls (jobs.record), so a reply it sends is never kept under
+// another turn's call.
+func (s *Store) ExchangeElsewhere(exchange, session, turn string) (bool, error) {
+	var n int
+	err := s.r.QueryRow(exchangeElsewhereSQL, exchange, session, turn).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("store: read a call: %w", err)
 	}

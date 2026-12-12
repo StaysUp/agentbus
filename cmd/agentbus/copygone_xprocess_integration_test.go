@@ -9,7 +9,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
 )
@@ -35,8 +34,8 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 	}
 	raw, _ := json.Marshal(steps)
 	x := startServerEnv(t, nil, "claude")
-	x.setAgentEnv("AGENTBUS_FAKE_STEPS="+string(raw),
-		`AGENTBUS_FAKE_STDOUT={"type":"result","session_id":"copy-gone","result":"done"}`)
+	x.setAgentEnv("ABTEST_FAKE_STEPS="+string(raw),
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"copy-gone","result":"done"}`)
 	rn := x.startCopyRunner(t, "far", folder)
 	f := x.folders()[0]
 
@@ -52,9 +51,9 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 		if code/100 != 2 || st.Turn == "" {
 			t.Fatalf("turn %s: %d %+v", prompt, code, st)
 		}
-		waitForN(t, "turn "+prompt+" to end", 40*time.Second, func() bool {
+		waitFor(t, "turn "+prompt+" to end", func() bool {
 			s := x.turnState(st.Turn)
-			return s == "finished" || s == "failed"
+			return s == "completed" || s == "failed"
 		})
 		if got := x.turnState(st.Turn); got != want {
 			_, raw := x.get("/api/v0/turns/" + st.Turn)
@@ -62,7 +61,7 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 		}
 		return st.Turn
 	}
-	waitForN(t, "turn one to end", 40*time.Second, func() bool { return x.turnState(one.Turn) == "finished" })
+	waitFor(t, "turn one to end", func() bool { return x.turnState(one.Turn) == "completed" })
 	_, sraw := x.get("/api/v0/sessions/" + session)
 	var s struct {
 		Session struct {
@@ -97,7 +96,7 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 	if got := read("new.txt"); got != "new\n" {
 		t.Fatalf("new.txt after turn one's apply: %q", got)
 	}
-	keep := turn("keep", "finished")
+	keep := turn("keep", "completed")
 
 	// The copy goes missing. The folder is moved away first: on Linux an
 	// overlay copy may still be mounted in the runner's namespace, and a
@@ -139,7 +138,7 @@ func TestXProcTurnWhoseCopyIsGoneFails(t *testing.T) {
 	if e := x.act(ws, "close", map[string]any{}); e.Kind != event.WorkspaceClosed {
 		t.Fatalf("close: %+v", e)
 	}
-	three := turn("three", "finished")
+	three := turn("three", "completed")
 	got := apply(three)
 	sort.Strings(got.Files)
 	if strings.Join(got.Files, ",") != "three.txt" {

@@ -5,8 +5,11 @@ package queue
 // 2026-12-03; plans/PLAN_0_6_11_settings.md section 9). The row holds a
 // value only when someone set one: the person, through the API
 // (SetTurnsAtOnce), or the upgrade, which carried a value set before 0.6.11
-// (CarryTurnsAtOnce). Otherwise the machine's default holds, worked out from
-// its own report (DefaultTurnsAtOnce), so nobody has to set anything.
+// (CarryTurnsAtOnce). Otherwise the machine's default holds, which its
+// runner works out and reports (inventory.turns; DESIGN_0_6_11 3.0: the
+// runner manages its machine), so nobody has to set anything. Control works
+// out no default of its own: a machine that reported none runs no delegated
+// turn until it does.
 //
 // A take reads the row in its own transaction, so a change holds for the
 // next take, with no restart. A runner's beat or enroll never writes it. Turns
@@ -25,9 +28,6 @@ import (
 )
 
 const (
-	// MinTurnsAtOnce and MaxDefaultTurnsAtOnce bound a machine's default.
-	MinTurnsAtOnce        = 2
-	MaxDefaultTurnsAtOnce = 8
 	// MaxTurnsAtOnce bounds a value set on a machine.
 	MaxTurnsAtOnce = 64
 	// oldDelegatedAtOnce is the default of the retired setting
@@ -39,32 +39,27 @@ const (
 	oldNoCapacity = 64
 )
 
-// DefaultTurnsAtOnce is a machine's turns at once when nobody set one: half
-// its logical CPUs, at least MinTurnsAtOnce and at most
-// MaxDefaultTurnsAtOnce. A machine that reported no CPU count gets the least.
-//
-// An agent process mostly waits on its model (about 60 MB each, measured on
-// a 10-core Mac, 2026-11-26), so the CPU count is a cautious stand-in for
-// what a machine can carry, not a measure of it.
-func DefaultTurnsAtOnce(cpus int) int {
-	return min(max(cpus/2, MinTurnsAtOnce), MaxDefaultTurnsAtOnce)
-}
-
 // turnsAtOnce is a machine's turns at once: its row's value when one is set,
-// else its default from the CPUs it reported.
+// else the default its runner reported, else 0.
 func turnsAtOnce(set sql.NullInt64, caps *Capabilities) int {
 	if set.Valid && set.Int64 >= 1 {
 		return int(set.Int64)
 	}
-	return DefaultTurnsAtOnce(caps.cpus())
-}
-
-// cpus is the CPU count c reports, or 0.
-func (c *Capabilities) cpus() int {
-	if c == nil || c.Inventory == nil {
+	if caps == nil || caps.Inventory == nil {
 		return 0
 	}
-	return c.Inventory.CPUs
+	return caps.Inventory.Turns.Total
+}
+
+// folderPlaces is how many folder jobs the runner's report says it runs at
+// once (inventory.folder_jobs), or FolderCapacity for a report with none,
+// such as a runner's enroll before its first report: control keeps no count
+// of its own for a runner that reported one.
+func (c *Capabilities) folderPlaces() int {
+	if c == nil || c.Inventory == nil || c.Inventory.FolderJobs.Total < 1 {
+		return FolderCapacity
+	}
+	return c.Inventory.FolderJobs.Total
 }
 
 // SetTurnsAtOnce sets runner id's turns at once to n, 1 to MaxTurnsAtOnce,

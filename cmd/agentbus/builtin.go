@@ -68,7 +68,9 @@ func (c config) builtinConfig(server, enroll, build string) config {
 	rc := c
 	rc.mode, rc.server = modeRunner, server
 	rc.listen = "127.0.0.1:0"
-	rc.origin, rc.hosts, rc.folders, rc.spawn = "", nil, nil, false
+	// The runner keeps up's -folder list: it registers them, as control
+	// never opens folders.json.
+	rc.origin, rc.hosts, rc.spawn = "", nil, false
 	rc.builtin = &builtinRunner{enroll: enroll, build: build}
 	return rc
 }
@@ -94,11 +96,21 @@ func (c config) logName() string {
 // as part of its build: an up started again with other options is another
 // build, so the runner it finds retires for one of its own (review
 // t_f1724c4b98986fcb P2: up started again with -replay=false kept replay).
+//
+// Its -folder list is one of them: up hands its folders to its runner, the
+// one owner of this machine's folders.json (DESIGN_0_6_11 3.1a), so an up
+// started with another list is another build. The list is named by a hash,
+// so no path is written in the build.
 func runnerOptions(c config) string {
+	out := ""
 	if c.noReplay {
-		return "+replay=false"
+		out = "+replay=false"
 	}
-	return ""
+	if len(c.folders) > 0 {
+		h := sha256.Sum256([]byte(strings.Join(c.folders, "\x00")))
+		out += "+folders=" + hex.EncodeToString(h[:8])
+	}
+	return out
 }
 
 // buildOf names the program at path by its content, so a rebuild in place
@@ -220,6 +232,9 @@ func (s *service) spawnRunner(rc config) error {
 	args := []string{modeRunner, "-server", rc.server}
 	if rc.noReplay {
 		args = append(args, "-replay=false")
+	}
+	for _, f := range rc.folders {
+		args = append(args, "-folder", f)
 	}
 	cmd := exec.Command(rc.self, args...)
 	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+rc.home, builtinEnv+"="+rc.builtin.enroll+" "+rc.builtin.build)

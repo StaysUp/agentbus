@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 func fixedNow() time.Time { return time.Date(2026, 11, 12, 1, 2, 3, 0, time.UTC) }
@@ -68,6 +70,10 @@ func TestUpgradeSteps(t *testing.T) {
 	for i, st := range upgradeSteps {
 		_, ok := now[st.Key]
 		switch {
+		case st.Drop != "":
+			if st.Key != "" || st.Retired || st.From != "" {
+				t.Errorf("drop step %s: it names a key too", st.Drop)
+			}
 		case st.Retired && (ok || strings.Count(st.Key, ".") > 1):
 			t.Errorf("retired step %s: the policy has the key, or it is deeper than one table", st.Key)
 		case !st.Retired && !ok && !slices.Contains(retiredKeys, st.Key):
@@ -82,7 +88,7 @@ func TestUpgradeSteps(t *testing.T) {
 	wantRetired := "commands,subscriptions_on_runners,agent_api.continue,sandbox.read," +
 		"agent_api.scope,agent_api.read,agent_api.list_agents,agent_api.start,agent_api.review,agent_api.cancel,agent_api.rename,share_read_only,read_folders," +
 		"agent_api.tools,subagents,edit,sandbox.mode,network.contain,network.allow,unlisted," +
-		"limits.max_depth,limits.max_jobs_per_turn,limits.max_jobs_per_tree,limits.max_delegated_at_once"
+		"limits.max_depth,limits.max_jobs_per_turn,limits.max_jobs_per_tree,limits.max_delegated_at_once,isolation"
 	if strings.Join(retiredKeys, ",") != wantRetired {
 		t.Errorf("retired keys %v, want %s", retiredKeys, wantRetired)
 	}
@@ -277,31 +283,23 @@ func TestChangeAndEventSavedTogether(t *testing.T) {
 	mu.Lock()
 	down = false
 	mu.Unlock()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	testwait.Until(t, "the retry to hand the change over", func() bool {
 		mu.Lock()
-		n := len(got)
-		mu.Unlock()
-		if n == 3 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the retry never handed the change over")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		defer mu.Unlock()
+		return len(got) == 3
+	})
 }
 
 // A stored policy that a build cannot use is an *Error with a version, so a
 // PUT can replace it.
 func TestDBBrokenPolicy(t *testing.T) {
 	d := openTestDB(t, t.TempDir())
-	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"isolation":"everywhere"}', '')`); err != nil {
+	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"context.history_budget":5}', '')`); err != nil {
 		t.Fatal(err)
 	}
 	_, v, err := d.Policy()
 	var se *Error
-	if !errors.As(err, &se) || !strings.Contains(se.Why, "isolation") || v == "" {
+	if !errors.As(err, &se) || !strings.Contains(se.Why, "history_budget") || v == "" {
 		t.Fatalf("broken: %q %v", v, err)
 	}
 	if _, err := Read(d); !errors.As(err, &se) {
@@ -332,13 +330,15 @@ func TestDBRetiredCommandsKey(t *testing.T) {
 	}
 }
 
-// Default policy has tool:* on and tool:subagent forbidden: a key the person
-// never set takes the new default, and rules they set are kept.
+// Default policy has tool:* on and an empty forbid: the agent's own
+// subagents are off without a rule (0.6.11). A key the person never set
+// takes the new default, and rules they set are kept, a tool:subagent saved
+// after the upgrade among them.
 func TestToolsOnSubagentsOffByDefault(t *testing.T) {
 	d := openTestDB(t, t.TempDir())
 	p, _, err := d.Policy()
-	if err != nil || !slices.Contains(p.Allow, "tool:*") || !slices.Contains(p.Forbid, "tool:subagent") {
-		t.Fatalf("untouched: allow %v, forbid %v, %v; want tool:* allowed and tool:subagent forbidden", p.Allow, p.Forbid, err)
+	if err != nil || !slices.Contains(p.Allow, "tool:*") || len(p.Forbid) != 0 {
+		t.Fatalf("untouched: allow %v, forbid %v, %v; want tool:* allowed and nothing forbidden", p.Allow, p.Forbid, err)
 	}
 	set := DefaultPolicy()
 	set.Allow = []string{"tool:subagent"}
@@ -398,7 +398,8 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 	if _, err := DecodePolicyChange([]byte(`{"nope":1}`)); err == nil {
 		t.Error("an unknown key was read")
 	}
-	bad := Policy{Isolation: "everywhere"}
+	five := 5.0
+	bad := Policy{Context: Context{HistoryBudget: &five}}
 	if _, _, err := d.ChangePolicy(bad, Any); err == nil {
 		t.Error("a value out of range was stored")
 	}

@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/staysup/agentbus/racetest"
 )
 
 // The overlay round trip in a user and mount namespace, as a runner that is
@@ -42,8 +44,9 @@ func TestOverlayInUserNamespace(t *testing.T) {
 	if major < 5 || (major == 5 && minor < 11) {
 		t.Skip("overlay in a user namespace needs Linux 5.11")
 	}
-	cmd := exec.Command(os.Args[0], "-test.run=^(TestOverlayRoundTrip|TestForkOfAnOverlayIsFrozenAtTheCall|TestOverlayWorktreeHasItsOwnRepo|TestOverlayWorktreeSubmoduleGetsNoRepo)$", "-test.v", "-test.count=1")
-	cmd.Env = append(os.Environ(), "AGENTBUS_TEST_USERNS=1")
+	cmd := exec.Command(os.Args[0], "-test.run=^(TestOverlayRoundTrip|TestForkOfAnOverlayIsFrozenAtTheCall|TestOverlayWorktreeHasItsOwnRepo|TestOverlayWorktreeSubmoduleGetsNoRepo|TestOverlayNestedWorktreeLeavesThePersonsRepo|TestOverlayTurnGitBelowTheTopStaysOut|TestForkOfAnOverlayKeepsNestedRules|TestOverlayOldCopyCleanedOnLoad|TestOverlayOfACloneHasItsOwnRepo|TestOverlayForkRebuildsAFrozenTop)$", "-test.v", "-test.count=1")
+	// The child skips the race exit pause (racetest).
+	cmd.Env = racetest.Env(append(os.Environ(), "AGENTBUS_TEST_USERNS=1"))
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},

@@ -76,6 +76,9 @@ type textContent struct {
 type toolResult struct {
 	Content []textContent `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
+	// status is the HTTP status of the route a call tool reached, for the
+	// record's tool.served only.
+	status int
 }
 
 // POST /api/v0/mcp
@@ -136,7 +139,7 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 			"protocolVersion": v,
 			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
 			"serverInfo":      map[string]any{"name": "agentbus", "version": a.cfg.Build.Version},
-			"instructions":    settings.ToolServerInstructions(a.mayApply(r)),
+			"instructions":    settings.ToolServerInstructions(),
 		}, nil)
 	case "ping":
 		reply(req.ID, map[string]any{}, nil)
@@ -158,7 +161,9 @@ func (a *API) mcp(w http.ResponseWriter, r *http.Request) {
 			reply(req.ID, nil, &rpcError{rpcInvalidParams, "no such tool; tools/list names them"})
 			return
 		}
-		reply(req.ID, a.callTool(r, st, p.Arguments, string(req.ID)), nil)
+		res := a.callTool(r, st, p.Arguments, string(req.ID))
+		a.toolServed(r, st.def.Name, res)
+		reply(req.ID, res, nil)
 	default:
 		reply(req.ID, nil, &rpcError{rpcMethodNotFound, "this server answers initialize, ping, tools/list and tools/call"})
 	}
@@ -182,13 +187,6 @@ func rpcID(id json.RawMessage) bool {
 	return false
 }
 
-// mayApply says r's token may apply a turn: its agent_api.apply switch is on (the
-// same test authorize makes, api/tokens.go). B11 removed the apply_turn tool,
-// so this reads the policy, not whether that tool lists.
-func (a *API) mayApply(r *http.Request) bool {
-	return applyOn(callerOf(r).rules)
-}
-
 // toolList is the tools r's token sees (caller.lists).
 func (a *API) toolList(r *http.Request) []mcpTool {
 	c := callerOf(r)
@@ -196,8 +194,9 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 	for _, st := range a.toolSnap.Load().list {
 		title := ""
 		if st.rt == nil {
-			// An app has no one route; it is listed when the caller may use
-			// the tool server at all, and each step authorizes itself.
+			// An app or a call tool has no one route; it is listed when the
+			// caller may use the tool server at all, and each call
+			// authorizes itself by its route.
 			if !listedApp(c) {
 				continue
 			}
@@ -215,7 +214,7 @@ func (a *API) toolList(r *http.Request) []mcpTool {
 
 // listedApp says an app (a tool with no single route) is in a caller's list.
 // Apps are for agents only: a turn token (g.Turn set) whose tool server is on.
-// The main token and the turns token have no turn grant and never see or run an
+// An API key has no turn grant and never sees or runs an
 // app; they reach the API directly. (Each app's steps need a turn's folder and
 // session, which only a turn token carries.) B16: "tools on" is a gateway rule
 // (tool:* not refused), not an [agent_api] switch any more.
@@ -262,6 +261,23 @@ func (a *API) toolsListed(r *http.Request, list []mcpTool) {
 	}
 }
 
+// toolServed stores the turn's tool.served for one tool call the tool server
+// answered: the tool, whether it answered with an error, and a call tool's
+// route status. Only a turn token's calls are a turn's. A call the store
+// cannot keep is still answered; the service log says so.
+func (a *API) toolServed(r *http.Request, name string, res toolResult) {
+	g := callerOf(r)
+	if g.Turn == "" {
+		return
+	}
+	isErr := res.IsError
+	e := event.Event{ID: newEventID(), Kind: event.ToolServed, Time: a.cfg.Now().UTC(), Session: g.Session, Turn: g.Turn,
+		ToolName: name, ToolError: &isErr, Status: res.status}
+	if _, _, err := a.cfg.Store.Append(e); err != nil && a.cfg.Logf != nil {
+		a.cfg.Logf("store.error what=%s", e.Kind)
+	}
+}
+
 // annotations are MCP's hints for what a tool changes, from the route's HTTP
 // method: a GET only reads. readOnly says so. destructiveHint is false for
 // every tool: whether a turn may apply is the token's and [agent_api]'s to say,
@@ -286,6 +302,10 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 		// name, then runs each step with the caller's token (apps.go). callID is
 		// the MCP request id: it tells a retry (same id) from a fresh call.
 		return a.runApp(r, st, args, callID)
+	}
+	if st.def.Run.Kind == toolreg.RunCall {
+		// One call the call itself names, gated by its method (callapi.go).
+		return a.runCall(r, st, args)
 	}
 	fail := func(msg string) toolResult {
 		return toolResult{Content: []textContent{{"text", msg}}, IsError: true}

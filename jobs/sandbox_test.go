@@ -15,7 +15,7 @@ import (
 // that version: control's tool gate and the runner's gateway decide it by
 // them. A Copy turn and a Direct turn beside it are pinned to no rules.
 func TestSandboxTurnPinsThePersonsRules(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,11 +29,7 @@ func TestSandboxTurnPinsThePersonsRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, err := testFolders(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: db, Folders: fr})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: db})
 	if err != nil {
 		t.Fatal(err)
 	}

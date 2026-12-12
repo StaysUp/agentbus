@@ -169,7 +169,7 @@ func TestFitWithoutTurnsRecordsNothing(t *testing.T) {
 	r := New(src)
 	r.SetBudget(func() float64 { return 0.000001 })
 	h := &history{messages: []json.RawMessage{json.RawMessage(`{"role":"user","content":` + jsonQuote(bigOut) + `}`)}}
-	got, step := r.fit("s", "t1", h, "claude-x")
+	got, step := r.fit("s", "t1", h, "claude-x", r.budgetShare())
 	if step != nil || got != h {
 		t.Errorf("step %+v, want none", step)
 	}

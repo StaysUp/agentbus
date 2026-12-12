@@ -16,6 +16,7 @@ import (
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const (
@@ -39,15 +40,11 @@ func newServerQ(t *testing.T) (*httptest.Server, *queue.Queue) {
 // newServerQWait is newServerQ with its own bound on a take's long poll.
 func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	fr, err := testFolders(t)
-	if err != nil {
-		t.Fatal(err)
-	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: maxWait, Folders: fr})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: maxWait})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,8 +60,14 @@ func makeJob(t *testing.T, q *queue.Queue, spec queue.Spec) queue.Job {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msg := queue.ResolveFolders(&spec, fr); msg != "" {
-		t.Fatal(msg)
+	// A typed path is kept as its reference, as a folder job's runner
+	// registers it.
+	if spec.Folder != "" {
+		ref, err := fr.Register(spec.Folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec.Folder, spec.FolderRef, spec.Machine = "", ref, fr.Machine()
 	}
 	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", spec, queue.Links{})
 	if err != nil {
@@ -191,19 +194,22 @@ func TestTakeLongPoll(t *testing.T) {
 	a := enroll(t, srv, 1)
 	path := "/api/v0/runner/take"
 	start := time.Now()
-	if got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 100, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, nil); got != 204 || time.Since(start) < 90*time.Millisecond {
-		t.Fatalf("empty take: %d after %s", got, time.Since(start))
+	got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 100, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, nil)
+	// A lower bound: a slow machine only makes the take longer.
+	if took := time.Since(start); got != 204 || took < 90*time.Millisecond {
+		t.Fatalf("empty take: %d after %s", got, took)
 	}
-	// The job is made from another goroutine that never touches t, and the
-	// test waits for it, so a slow take cannot leave it running past the end.
+	// The job is made from another goroutine once the take waits for work,
+	// and the test waits for it, so a slow take cannot leave it running past
+	// the end.
 	made := make(chan error, 1)
 	go func() {
-		time.Sleep(50 * time.Millisecond)
+		testwait.Until(t, "the take to wait for work", func() bool { return q.Listeners() == 1 })
 		_, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Session: "s1", Prompt: "next"}, queue.Links{})
 		made <- err
 	}()
 	var taken TakenWork
-	got := send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 5000, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken)
+	got = send(t, srv, a.Token, "POST", path, TakeRequest{WaitMS: 30000, Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken)
 	if err := <-made; err != nil {
 		t.Fatal(err)
 	}
@@ -267,12 +273,12 @@ func TestSessionRoutes(t *testing.T) {
 // call: a hand edit on the server is in the next read. A token that is not
 // a runner's is refused, and a broken file is 503 with why.
 func TestRunnerSettings(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: settings.NewFiles(dir)})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: settings.NewFiles(dir)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +316,7 @@ func TestRunnerSettings(t *testing.T) {
 // turn on it records the version it ran under; and the history budget, so its
 // own replay keeps the person's.
 func TestRunnerSettingsVersion(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +331,7 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	if _, _, err := db.ChangePolicy(settings.Policy{Context: settings.Context{HistoryBudget: &b}}, settings.Any); err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: db})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: db})
 	if err != nil {
 		t.Fatal(err)
 	}

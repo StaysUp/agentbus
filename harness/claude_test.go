@@ -49,7 +49,6 @@ func TestClaudeWireAllPathsPinGatewayInSettings(t *testing.T) {
 		secret string // an env key that must stay in env, never argv
 	}{
 		{"Wire", func() ([]string, []string) { return claude{}.Wire(base) }, ""},
-		{"WireRelay", func() ([]string, []string) { return claude{}.WireRelay(base, "abs_standin") }, ""},
 		{"WireAPI", func() ([]string, []string) { return claude{}.WireAPI(APIWire{Base: base, Placeholder: "abs_standin"}) }, ""},
 		{"WireOpenRouter", func() ([]string, []string) {
 			return claude{}.WireOpenRouter(OpenRouterWire{Base: base, Key: "sk-real-key"})
@@ -218,26 +217,27 @@ func TestClaudeWalledSandboxOff(t *testing.T) {
 	}
 }
 
-// The relay path pins the Connect stand-in and clears ANTHROPIC_API_KEY /
-// ANTHROPIC_AUTH_TOKEN in --settings, so a settings.json key cannot preempt the
-// stand-in; and it clears a host CLAUDE_CODE_OAUTH_TOKEN from the process env so
-// none lingers in cmd.Env past the --settings one.
-func TestClaudeWireRelayPinsStandInAndClears(t *testing.T) {
+// The own-login path clears ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN, in
+// --settings and in the process env, so neither a settings.json key nor one
+// set where agentbus started (#208: the Claude desktop app sets
+// ANTHROPIC_AUTH_TOKEN for its own gateway) is sent in place of the tool's own
+// login. CLAUDE_CODE_OAUTH_TOKEN, one form of that login, is left as it is.
+func TestClaudeWireOwnLoginClearsKeys(t *testing.T) {
 	const base = "http://127.0.0.1:8787/s/s1/t/t_1"
-	const standin = "abs_test-standin"
-	env, args := claude{}.WireRelay(base, standin)
+	env, args := claude{}.Wire(base)
 	s := settingsEnv(t, args)
-	if s["CLAUDE_CODE_OAUTH_TOKEN"] != standin {
-		t.Errorf("--settings stand-in %q, want %q", s["CLAUDE_CODE_OAUTH_TOKEN"], standin)
-	}
 	for _, k := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} {
 		if v, ok := s[k]; !ok || v != "" {
-			t.Errorf("--settings %s = %q (set %v), want cleared to \"\" so a settings.json key cannot preempt the stand-in", k, v, ok)
+			t.Errorf("--settings %s = %q (set %v), want cleared", k, v, ok)
+		}
+		if v, ok := envVal(env, k); !ok || v != "" {
+			t.Errorf("env %s = %q (set %v), want cleared", k, v, ok)
 		}
 	}
-	// The host token is scrubbed from cmd.Env (empty), and the real stand-in is
-	// not exposed in the process env — it is authoritative only in --settings.
-	if v, ok := envVal(env, "CLAUDE_CODE_OAUTH_TOKEN"); !ok || v != "" {
-		t.Errorf("env CLAUDE_CODE_OAUTH_TOKEN = %q (set %v), want cleared to \"\" to scrub any host token", v, ok)
+	if _, ok := s["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
+		t.Error("--settings sets CLAUDE_CODE_OAUTH_TOKEN, the tool's own login")
+	}
+	if _, ok := envVal(env, "CLAUDE_CODE_OAUTH_TOKEN"); ok {
+		t.Error("env sets CLAUDE_CODE_OAUTH_TOKEN, the tool's own login")
 	}
 }

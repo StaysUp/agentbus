@@ -5,21 +5,12 @@ import (
 	"testing"
 )
 
-// A machine's default is half its CPUs, at least 2 and at most 8: 2, 6 and 32
-// CPUs give 2, 3 and 8. One that reported none gets the least.
-func TestDefaultTurnsAtOnce(t *testing.T) {
-	for _, c := range []struct{ cpus, want int }{{2, 2}, {6, 3}, {32, 8}, {0, 2}, {1, 2}, {10, 5}, {16, 8}} {
-		if got := DefaultTurnsAtOnce(c.cpus); got != c.want {
-			t.Errorf("%d CPUs: %d, want %d", c.cpus, got, c.want)
-		}
-	}
-}
-
-// cpuRunner enrolls a runner whose machine reported cpus.
+// cpuRunner enrolls a runner whose machine reported cpus, and the default
+// its runner works out from them (runner.DefaultTurnsAtOnce).
 func cpuRunner(t *testing.T, q *Queue, cpus int) Runner {
 	t.Helper()
 	r, err := q.RegisterRunner(DefaultTeam, "r", nil, HashToken(NewID("tok_")),
-		&Capabilities{Wall: testWall(), Inventory: &Inventory{FolderJobs: Class{Total: FolderCapacity}, CPUs: cpus}})
+		&Capabilities{Wall: testWall(), Inventory: inventoryOf(cpus)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +28,11 @@ func delegatedTakes(t *testing.T, q *Queue, r Runner) int {
 		}
 		n++
 	}
+}
+
+// inventoryOf is the inventory a runner on a machine of cpus reports.
+func inventoryOf(cpus int) *Inventory {
+	return &Inventory{Turns: Class{Total: min(max(cpus/2, 2), 8)}, FolderJobs: Class{Total: FolderCapacity}, CPUs: cpus}
 }
 
 // A take stops at the machine's own number, its default from its CPUs when
@@ -103,12 +99,41 @@ func TestBeatDoesNotChangeTurnsAtOnce(t *testing.T) {
 	}
 	// The default follows the machine's own report.
 	d := cpuRunner(t, q, 4)
-	if _, err := q.RunnerBeat(d.ID, Beat{Generation: 1, Report: &Capabilities{Wall: testWall(),
-		Inventory: &Inventory{FolderJobs: Class{Total: FolderCapacity}, CPUs: 12}}}); err != nil {
+	if _, err := q.RunnerBeat(d.ID, Beat{Generation: 1, Report: &Capabilities{Wall: testWall(), Inventory: inventoryOf(12)}}); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := q.GetRunner(DefaultTeam, d.ID); got.Capacity != 6 || got.CapacitySet {
 		t.Fatalf("a default after a report of 12 CPUs: %d set %v, want 6", got.Capacity, got.CapacitySet)
+	}
+}
+
+// Control's turns at once, with no person's value, is the default the
+// runner reported, never a number control works out of its own from the
+// report's CPUs (DESIGN_0_6_11 3.0). A runner that reports no default runs
+// no delegated turn: control makes up none.
+func TestTurnsAtOnceIsTheReportedDefault(t *testing.T) {
+	q, _ := open(t)
+	r, err := q.RegisterRunner(DefaultTeam, "r", nil, HashToken(NewID("tok_")),
+		&Capabilities{Wall: testWall(), Inventory: &Inventory{Turns: Class{Total: 1}, FolderJobs: Class{Total: FolderCapacity}, CPUs: 64}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Capacity != 1 || r.CapacitySet {
+		t.Fatalf("enrolled: %d set %v, want the reported 1", r.Capacity, r.CapacitySet)
+	}
+	for range 3 {
+		delegated(t, q)
+	}
+	if n := delegatedTakes(t, q, r); n != 1 {
+		t.Fatalf("took %d, want the reported 1", n)
+	}
+	none := cpuRunner(t, q, 16)
+	if _, err := q.RunnerBeat(none.ID, Beat{Generation: 1, Report: &Capabilities{Wall: testWall(),
+		Inventory: &Inventory{FolderJobs: Class{Total: FolderCapacity}, CPUs: 16}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := q.GetRunner(DefaultTeam, none.ID); got.Capacity != 0 || got.CapacitySet {
+		t.Fatalf("no reported default: %d set %v, want 0", got.Capacity, got.CapacitySet)
 	}
 }
 
@@ -169,7 +194,7 @@ func TestCarryTurnsAtOnce(t *testing.T) {
 	}
 }
 
-// A machine approved after the step holds its default from its CPUs, not
+// A machine approved after the step holds the default it reported, not
 // the old setting.
 func TestMachineApprovedLaterHoldsItsDefault(t *testing.T) {
 	q, _ := open(t)
@@ -177,7 +202,7 @@ func TestMachineApprovedLaterHoldsItsDefault(t *testing.T) {
 		t.Fatal(err)
 	}
 	l, err := q.StartLogin(DefaultTeam, "laptop", nil, HashToken("abr_x"), "BCDFGHJK",
-		&Capabilities{Inventory: &Inventory{FolderJobs: Class{Total: FolderCapacity}, CPUs: 32}})
+		&Capabilities{Inventory: inventoryOf(32)})
 	if err != nil {
 		t.Fatal(err)
 	}

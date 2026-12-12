@@ -1,7 +1,6 @@
 package harness
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,8 +9,8 @@ import (
 )
 
 // On a Gemini API key, the Gemini CLI gets the placeholder as GEMINI_API_KEY
-// and the service as GOOGLE_GEMINI_BASE_URL, and its home's settings select
-// the key as its sign-in, which the base URL alone would not.
+// and the service as GOOGLE_GEMINI_BASE_URL; TurnEnv selects the key as its
+// sign-in (TestGeminiTurnEnv), which the base URL alone would not.
 func TestGeminiAPIKey(t *testing.T) {
 	h, ok := Get("gemini")
 	if !ok {
@@ -21,29 +20,6 @@ func TestGeminiAPIKey(t *testing.T) {
 	if len(args) != 0 || !slices.Equal(env, []string{"GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:9/s/x/t/t_1/key/gemini", "GEMINI_API_KEY=abs_placeholder"}) {
 		t.Errorf("wire %q %q", env, args)
 	}
-	kh, ok := h.(KeyHome)
-	if !ok {
-		t.Fatal("gemini writes no settings into the home on an API key")
-	}
-	// The user settings and the system settings (TestGeminiSystemSettings)
-	// both select the key.
-	files := kh.APIHome()
-	if len(files) != 2 {
-		t.Fatalf("files %v", files)
-	}
-	for _, name := range []string{".gemini/settings.json", ".gemini/agentbus-system-settings.json"} {
-		b, ok := files[name]
-		var s struct {
-			Security struct {
-				Auth struct {
-					SelectedType string `json:"selectedType"`
-				} `json:"auth"`
-			} `json:"security"`
-		}
-		if err := json.Unmarshal(b, &s); !ok || err != nil || s.Security.Auth.SelectedType != "gemini-api-key" {
-			t.Errorf("%s %s: %v", name, b, err)
-		}
-	}
 	// One key serves agy and the Gemini CLI.
 	k, ak := h.Info().APIKey, agy{}.Info().APIKey
 	if k == nil || *k != *ak {
@@ -52,27 +28,25 @@ func TestGeminiAPIKey(t *testing.T) {
 	if h.Info().OwnEndpointEnv != "GOOGLE_GEMINI_BASE_URL" {
 		t.Errorf("own endpoint %q", h.Info().OwnEndpointEnv)
 	}
+	// Every walled turn runs in the session's own home, where the Gemini
+	// CLI may save the sign-in TurnEnv selects; it links nothing of the
+	// person's home in, since its own sign-in is not offered.
+	if i := h.Info(); !i.WallHome || len(i.HomeLinks) != 0 || i.ConfigEnv != "" || i.ConfigDir != ".gemini" {
+		t.Errorf("home: wall home %t, links %q, config %q %q", i.WallHome, i.HomeLinks, i.ConfigEnv, i.ConfigDir)
+	}
 }
 
 // Its own Google sign-in is listed but cannot be used yet, and OpenRouter
-// cannot serve it. The wires stay as measured, for when control can connect
+// cannot serve it. The wire stays as measured, for when control can connect
 // that sign-in.
 func TestGeminiSignIn(t *testing.T) {
 	h, _ := Get("gemini")
 	if harnessOffers(h, Subscription) || harnessOffers(h, "") || harnessOffers(h, OpenRouter) || !harnessOffers(h, API) {
 		t.Errorf("access %+v", h.Info().Access)
 	}
-	if h.Info().Login != nil {
-		t.Error("a Login, with no relay for its calls")
-	}
 	env, args := h.Wire("http://127.0.0.1:9/s/x/t/t_1")
 	if len(args) != 0 || !slices.Equal(env, []string{"CODE_ASSIST_ENDPOINT=http://127.0.0.1:9/s/x/t/t_1", "GOOGLE_GENAI_USE_GCA=true"}) {
 		t.Errorf("wire %q %q", env, args)
-	}
-	env, args = h.WireRelay("http://127.0.0.1:9/s/x/t/t_1", "abr_placeholder")
-	if len(args) != 0 || !slices.Equal(env, []string{"CODE_ASSIST_ENDPOINT=http://127.0.0.1:9/s/x/t/t_1", "GOOGLE_GENAI_USE_GCA=true",
-		"GOOGLE_CLOUD_ACCESS_TOKEN=abr_placeholder"}) {
-		t.Errorf("relay %q %q", env, args)
 	}
 }
 
@@ -135,18 +109,16 @@ func TestGeminiArgs(t *testing.T) {
 
 // In AgentBus's wall the Gemini CLI's own sandbox is off by GEMINI_SANDBOX,
 // which wins over --sandbox and every tools.sandbox setting; outside it
-// nothing is set. A GEMINI_CLI_HOME the runner set is pointed at the turn's
-// HOME, so the session home's settings are the ones read; one not set stays
-// unset. GEMINI_CLI_SYSTEM_SETTINGS_PATH always names the system settings
-// AgentBus writes in the turn's home (APIHome), so one the runner set names
-// no other file. GEMINI_CLI_AUTH_OVERRIDE is always set empty, so the
-// runner's value chooses no sign-in.
+// nothing is set. GEMINI_CLI_HOME is always the turn's HOME, so one the
+// runner set is never the home the Gemini CLI reads, and with no HOME it is
+// set empty, which the Gemini CLI reads as unset. GEMINI_CLI_AUTH_OVERRIDE
+// always selects the Gemini API key, so the runner's value chooses no other
+// sign-in.
 func TestGeminiTurnEnv(t *testing.T) {
 	h, _ := Get("gemini")
 	home := []string{"HOME=/homes/s_1", "PATH=/bin"}
-	inherited := append(slices.Clone(home), "GEMINI_CLI_HOME=/home/runner",
-		"GEMINI_CLI_SYSTEM_SETTINGS_PATH=/etc/gemini-cli/settings.json", "GEMINI_CLI_AUTH_OVERRIDE=vertex-ai")
-	own := []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_CLI_SYSTEM_SETTINGS_PATH=/homes/s_1/.gemini/agentbus-system-settings.json", "GEMINI_CLI_AUTH_OVERRIDE="}
+	inherited := append(slices.Clone(home), "GEMINI_CLI_HOME=/home/runner", "GEMINI_CLI_AUTH_OVERRIDE=vertex-ai")
+	own := []string{"GEMINI_CLI_HOME=/homes/s_1", "GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key"}
 	walled := append(slices.Clone(own), "GEMINI_SANDBOX=false")
 	for _, c := range []struct {
 		name string
@@ -159,10 +131,12 @@ func TestGeminiTurnEnv(t *testing.T) {
 		{"sandbox", Turn{InWall: true}, home, walled},
 		{"direct, inherited home", Turn{}, inherited, own},
 		{"copy, inherited home", Turn{InWall: true, NoChecks: true}, inherited, walled},
+		{"sandbox, inherited home", Turn{InWall: true}, inherited, walled},
 		{"empty inherited home", Turn{}, append(slices.Clone(home), "GEMINI_CLI_HOME="), own},
-		{"home with a slash", Turn{}, []string{"HOME=/homes/s_1/"}, []string{"GEMINI_CLI_HOME=/homes/s_1/", own[1], own[2]}},
-		// No HOME to point them at: only the override is set.
-		{"no home", Turn{}, []string{"PATH=/bin", "GEMINI_CLI_AUTH_OVERRIDE=vertex-ai"}, []string{"GEMINI_CLI_AUTH_OVERRIDE="}},
+		{"home with a slash", Turn{}, []string{"HOME=/homes/s_1/"}, []string{"GEMINI_CLI_HOME=/homes/s_1/", own[1]}},
+		// No HOME: an inherited GEMINI_CLI_HOME is still replaced, empty.
+		{"no home", Turn{InWall: true}, []string{"PATH=/bin", "GEMINI_CLI_HOME=/home/runner", "GEMINI_CLI_AUTH_OVERRIDE=vertex-ai"},
+			[]string{"GEMINI_CLI_HOME=", "GEMINI_CLI_AUTH_OVERRIDE=gemini-api-key", "GEMINI_SANDBOX=false"}},
 	} {
 		if got := TurnEnv(h, c.t, c.env); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
@@ -193,33 +167,41 @@ func TestGeminiResumeID(t *testing.T) {
 	}
 }
 
-// forbid and ask on shell commands refuse the turn; subagents off runs and
-// says it was not kept.
+// A turn in the person's own home is refused, walled or not: the Gemini CLI
+// could save its sign-in there. In a home of the session's own, forbid and ask
+// on shell commands refuse the turn; tool and API rules do not. Every turn
+// says its subagents stay on.
 func TestGeminiRefuse(t *testing.T) {
 	h, _ := Get("gemini")
-	if h.Refuse(Turn{Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}, NoSubagents: true}) != "" {
+	for _, tr := range []Turn{{}, {InWall: true, NoChecks: true}, {InWall: true}} {
+		if got := h.Refuse(tr); got != GeminiNotOwnHome {
+			t.Errorf("%+v, in the person's home: %q", tr, got)
+		}
+	}
+	for _, tr := range []Turn{{OwnHome: true}, {OwnHome: true, InWall: true, NoChecks: true}, {OwnHome: true, InWall: true}} {
+		if got := h.Refuse(tr); got != "" {
+			t.Errorf("%+v, in its own home, was refused: %q", tr, got)
+		}
+	}
+	if h.Refuse(Turn{OwnHome: true, Forbid: []string{"tool:subagent"}, Ask: []string{"api:x"}}) != "" {
 		t.Error("a turn with tool and API rules only was refused")
 	}
-	if !strings.Contains(h.Refuse(Turn{Forbid: []string{"git push"}}), "forbid") {
+	if !strings.Contains(h.Refuse(Turn{OwnHome: true, Forbid: []string{"git push"}}), "forbid") {
 		t.Error("forbid on a command was not refused")
 	}
-	if !strings.Contains(h.Refuse(Turn{Ask: []string{"curl"}}), "ask") {
+	if !strings.Contains(h.Refuse(Turn{OwnHome: true, Ask: []string{"curl"}}), "ask") {
 		t.Error("ask on a command was not refused")
 	}
-	if got := Unkept(h, Turn{NoSubagents: true}); len(got) != 1 || got[0] != GeminiSubagentsUnkept {
+	if got := Unkept(h); len(got) != 1 || got[0] != GeminiSubagentsUnkept {
 		t.Errorf("unkept = %q", got)
-	}
-	if got := Unkept(h, Turn{}); len(got) != 0 {
-		t.Errorf("a plain turn unkept = %q", got)
 	}
 }
 
-// A folder's .gemini/settings.json is merged over the turn home's user
-// settings (the folder is trusted), so one that sets security.auth, such as
+// A folder's .gemini/settings.json is merged over the user settings
+// (the folder is trusted), so one that sets security.auth, such as
 // vertex-ai, could take the turn's calls off AgentBus's recording: the turn
-// is refused, and so is one the check cannot read. The system settings,
-// which win over the folder's where the Gemini CLI reads them, select the key
-// (TestGeminiAPIKey, TestGeminiTurnEnv).
+// is refused, and so is one the check cannot read. The sign-in TurnEnv
+// selects is applied to the user settings only (TestGeminiTurnEnv).
 func TestGeminiRefuseFolder(t *testing.T) {
 	h, _ := Get("gemini")
 	for _, c := range []struct {

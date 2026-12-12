@@ -68,8 +68,8 @@ func TestSandboxKeepsTheVendorsChecks(t *testing.T) {
 				t.Fatal(err)
 			}
 			if copyTurn {
-				if string(b) != `{"*":"allow"}` {
-					t.Errorf("a Copy turn's map %s, want every action allowed", b)
+				if string(b) != `{"*":"allow","task":"deny"}` {
+					t.Errorf("a Copy turn's map %s, want every action allowed but its own subagents", b)
 				}
 				continue
 			}
@@ -120,7 +120,7 @@ func TestSandboxKeepsTheVendorsChecks(t *testing.T) {
 				t.Errorf("copy %t: its own sandbox is not off in the wall: %q", copyTurn, env)
 			}
 		}
-		if (gemini{}).Refuse(noEdit(false)) != "" {
+		if tr := noEdit(false); (gemini{}).Refuse(Turn{OwnHome: true, InWall: tr.InWall, Allow: tr.Allow, Prompt: tr.Prompt}) != "" {
 			t.Error("gemini refuses a Sandbox turn that may not edit: its default approval mode keeps it")
 		}
 	})

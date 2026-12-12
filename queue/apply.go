@@ -299,6 +299,15 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 	if a, ok := coveringApply(rec, applies, at); ok {
 		return plan, a, true, nil // applied already
 	}
+	// A turn of the workspace that asked to take in the folder and has not
+	// ended: its merges reach the record only at its end, so an apply now
+	// would be recorded before a merge that may have read the folder
+	// without it (queue/turnupdate.go, #211).
+	if busy, err := q.turnUpdating(team, ws); err != nil {
+		return plan, Job{}, false, err
+	} else if busy {
+		return plan, Job{}, false, ErrUpdateInTurn
+	}
 	// The applies of turn that ended without applying, for the next one's key.
 	for _, a := range applies {
 		if a.State != Finished && a.Links.AppliesTurn == turn {
@@ -338,9 +347,7 @@ var ErrNotIsolated = errors.New("queue: the session does not run in an isolated 
 var ErrAllApplied = errors.New("queue: the session has no changes that are not applied")
 
 // ErrNoCopyYet: the session's first turn asked for an isolated copy and has
-// not ended, or ended without a workspace, so there is nothing to apply. The
-// isolation setting says whether the copy is isolated: none runs it in the
-// folder as it is.
+// not ended, or ended without a workspace, so there is nothing to apply.
 var ErrNoCopyYet = errors.New("queue: the session has no copy yet")
 
 // Preview makes the dry run (KindPreview) of the apply that an Apply of

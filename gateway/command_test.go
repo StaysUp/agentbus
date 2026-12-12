@@ -90,7 +90,9 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"timeout -sKILL 60 git push", "git push"},
 		{"timeout --sig KILL 60 git push", "git push"},
 		{"timeout --k 5 60 git push", "git push"},
-		{"timeout --kill 5 60 rm -rf build", "rm -rf"},
+		// A shortened option is not read, so the command is not known and
+		// the first entry could be it.
+		{"timeout --kill 5 60 rm -rf build", "git push"},
 		{"timeout 60 -s KILL git push", "git push"},
 		{"timeout 60 -v git push", "git push"},
 		{"timeout 60 --signal=KILL rm -rf build", "rm -rf"},
@@ -121,17 +123,19 @@ func TestForbiddenMatchesEachSimpleCommand(t *testing.T) {
 		{"echo ok # example: ; git push", ""},
 		{"echo ok\n# git push", ""},
 		{"echo a#b; git status", ""},
-		{"sh script.sh -c 'git push'", ""},
+		// A script file is a program the guard has not read: its arguments
+		// may be a command it runs.
+		{"sh script.sh -c 'git push'", "git push"},
 		{"bash <<< 'echo git push'", ""},
-		{"git $(echo push)", ""}, // built at run time: the documented limit
-		{"echo 'unclosed git status", ""},
+		{"git $(echo push)", "git push"},          // built at run time: it could be a push
+		{"echo 'unclosed git status", "git push"}, // not parsed: it could be anything
 		{"find . -name '*.o' -exec ls -l {} +", ""},
 		{"find . -exec", ""},
 		{"git status 2>&1", ""},
 		{"timeout 60 git status", ""},
 		{"timeout 60", ""},
 		{"timeout -vs TERM 60 git status", ""},
-		{"timeout --sig KILL 60 git status", ""},
+		{"timeout --sig KILL 60 git status", "git push"}, // a shortened option is not read
 		{"", ""},
 	} {
 		got, ok := forbidden(rules, c.line)
@@ -246,5 +250,48 @@ func TestUnparsedLineErrsTowardRefusing(t *testing.T) {
 		if _, ok := forbidden([]string{"git push"}, line); !ok {
 			t.Errorf("%q was not refused", line)
 		}
+	}
+}
+
+// A program may run the value of an option written in one word with it
+// (--rsh=VALUE, -IVALUE) as a shell line. Before, only a value in a word of
+// its own was probed, so rsync --rsh='git push' ran under a forbid of git push.
+func TestForbiddenSeesAnOptionsValueInItsWord(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	for _, line := range []string{
+		"rsync --rsh='git push' a b",
+		"man --pager='git push' ls",
+		"rg --pre='git push' x",
+		"tar --use-compress-program='git push' -cf a.tar x",
+		"tar -I'git push' -cf a.tar x",
+		"git difftool --extcmd='git push'",
+		"vim --cmd='!git push' x",
+		"vim -c'!git push' x",
+		"sort --compress-program='git push' x",
+		"ssh -oProxyCommand='git push' host",
+	} {
+		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
+			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
+		}
+	}
+	for _, line := range []string{"ls --color=auto", "go test -run=TestPush ./...", "rsync --rsh=ssh a b"} {
+		if d, _ := DecideCommand(r, line); d != Allow {
+			t.Errorf("%s: %v, want allowed", line, d)
+		}
+	}
+	// A one-word value is a command name, probed as the same value is in a
+	// word of its own (tar -I gzip).
+	r.Forbid = []string{"gzip"}
+	for _, line := range []string{
+		"tar -I gzip -cf a.tar x",
+		"tar -Igzip -cf a.tar x",
+		"tar --use-compress-program=gzip -cf a.tar x",
+	} {
+		if d, rule := DecideCommand(r, line); d != Refuse || rule != "gzip" {
+			t.Errorf("%s: %v %q, want refused by gzip", line, d, rule)
+		}
+	}
+	if d, _ := DecideCommand(r, "tar --use-compress-program=xz -cf a.tar x"); d != Allow {
+		t.Errorf("tar --use-compress-program=xz: %v, want allowed", d)
 	}
 }

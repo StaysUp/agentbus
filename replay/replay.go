@@ -53,6 +53,7 @@ import (
 // Source is what a Replayer reads: the store.
 type Source interface {
 	TurnStart(session, turn string) (prompt, replayFrom string, transcript, found bool, err error)
+	TurnBudget(session, turn string) (share float64, found bool, err error)
 	SessionTurns(session string) ([]string, error)
 	TurnCalls(session, turn string) ([]store.Call, error)
 	TurnIncomplete(session, turn string) (bool, error)
@@ -215,6 +216,9 @@ type ending struct {
 	// gets in place of the results that never came.
 	asked   bool
 	results []json.RawMessage
+	// cut says the reply asked for a tool and the API cut it off (the
+	// output limit, the context window): the call may never have been whole.
+	cut bool
 }
 
 // notFinished is the result a history gives a tool call whose result never
@@ -227,6 +231,9 @@ type turnInfo struct {
 	// no earlier history stands behind it (another harness's, perhaps).
 	transcript bool
 	found      bool
+	// budget is the history budget the turn's turn.started records, or 0
+	// when it records none (budgetShare then applies).
+	budget float64
 }
 
 // history is a finished turn's conversation, laid out as an earlier part of a
@@ -360,6 +367,15 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 		return ti, err
 	}
 	ti = turnInfo{turn: turn, prompt: p, from: from, transcript: transcript, found: found}
+	if found {
+		b, ok, err := r.src.TurnBudget(session, turn)
+		if err != nil {
+			return turnInfo{}, err
+		}
+		if ok {
+			ti.budget = b
+		}
+	}
 	// A turn's turn.started is stored before its child starts and never
 	// changes, so a turn not found yet is not kept: a later read may find it.
 	if found {
@@ -624,7 +640,9 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		if !ok {
 			continue
 		}
-		if _, e, err := r.f.reply(got, c.a.Stop, compactedResult); err == nil && e.asked {
+		// A cut reply's call may never have been whole, so it is not a call
+		// that ran (compactedResult): it is passed over, as a reply with none.
+		if _, e, err := r.f.reply(got, c.a.Stop, compactedResult); err == nil && e.asked && !e.cut {
 			base, rep, asked = c, got, true
 			break
 		}
@@ -873,6 +891,9 @@ func endUnfinished(f format, h *history, turn string, a store.Call, end store.Tu
 	}
 	var how string
 	switch {
+	case kept && e.cut && len(e.results) > 0:
+		h.messages = append(h.messages, e.results...)
+		how = "its last reply was cut off (stop reason " + a.Stop + ") while the model was asking for a tool, so that tool may not have run"
 	case kept && e.asked && len(e.results) > 0:
 		h.messages = append(h.messages, e.results...)
 		how = "it stopped while a tool was running"
@@ -1369,7 +1390,13 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 		return nil, nil, err
 	}
 	full = r.f.withStanding(full, req)
-	h, step := r.fit(session, ti.from, full, model)
+	// The budget the turn recorded at its start; a turn that recorded none
+	// (one the gateway saw start, or from before 0.6.14) takes the setting.
+	share := ti.budget
+	if share <= 0 {
+		share = r.budgetShare()
+	}
+	h, step := r.fit(session, ti.from, full, model, share)
 	r.mu.Lock()
 	if len(r.fits) >= memoMax {
 		// Only closed turns go: a running turn's requests must keep the
@@ -1469,6 +1496,11 @@ func (claude) read(c store.CallContext) ([]json.RawMessage, string, int) {
 	return msgs, identityOf(sys), tools
 }
 
+// claudeCutStops are the stop reasons of a Claude reply the API cut off
+// before the model was done: its output limit, or the model's context window
+// (Anthropic's "Stop reasons and fallback", read 2026-12-06).
+var claudeCutStops = map[string]bool{"max_tokens": true, "model_context_window_exceeded": true}
+
 func (claude) recoverable() bool { return true }
 
 func (claude) mainLayout(msgs []json.RawMessage, prompt string) bool { return mainLayout(msgs, prompt) }
@@ -1490,22 +1522,25 @@ func (claude) carry(h *history, c store.CallContext) {
 
 func (claude) asHistory(m json.RawMessage) (json.RawMessage, error) { return asHistory(m) }
 
-// reply: the assistant message. One that stopped for tool_use asked for
-// tools; its results are a user message with a tool_result marked as an
-// error for each tool_use.
+// reply: the assistant message. One with a tool_use asked for tools,
+// whatever its stop: its results are a user message with a tool_result marked
+// as an error for each tool_use, since the API refuses a history in which a
+// tool_use has no tool_result after it. A reply the API cut off
+// (claudeCutStops) while the model was asking for a tool was cut: its call
+// may never have been whole.
 func (claude) reply(rep body.Reply, stop, unanswered string) ([]json.RawMessage, ending, error) {
 	m, err := asHistory(rep.Message)
 	if err != nil {
 		return nil, ending{}, err
 	}
-	if stop != "tool_use" {
-		return []json.RawMessage{m}, ending{finished: true}, nil
-	}
 	ids, err := toolUseIDs(m)
 	if err != nil {
 		return nil, ending{}, err
 	}
-	e := ending{asked: true}
+	if stop != "tool_use" && len(ids) == 0 {
+		return []json.RawMessage{m}, ending{finished: true}, nil
+	}
+	e := ending{asked: true, cut: claudeCutStops[stop]}
 	if len(ids) > 0 {
 		blocks := make([]json.RawMessage, len(ids))
 		for i, id := range ids {

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -20,14 +21,18 @@ import (
 // run/wall_integration_test.go.
 //
 // The test binary doubles as the stand-in's node: run with
-// AGENTBUS_FAKE_WALL=node and the launcher's arguments (launch.mjs, srt's
+// ABTEST_FAKE_WALL=node and the launcher's arguments (launch.mjs, srt's
 // library, the settings, the starter, "--", the command), it appends the settings, the
-// command and its folder as one JSON line to AGENTBUS_FAKE_WALL_LOG when that
+// command and its folder as one JSON line to ABTEST_FAKE_WALL_LOG when that
 // is set, and runs the command in its place. It holds no wall around a turn.
-// It holds the probe's: the folders the probe's settings deny, beside the
-// probe's own folder in its temp folder, are read-only while its command
-// runs, so a runner's probe passes as it does on a machine srt can wall.
-const fakeWallEnv = "AGENTBUS_FAKE_WALL"
+// With ABTEST_FAKE_WALL_REFUSE set to a path, it leaves one refused write of
+// that path where the launcher keeps them on macOS (wall.Refusals), as if the
+// command's write there had been refused.
+// It holds the probe's: the folders beside the probe's own folder in its
+// temp folder that the probe's settings do not let it write (allowWrite is
+// an allow-list) are read-only while its command runs, so a runner's probe
+// passes as it does on a machine srt can wall.
+const fakeWallEnv = "ABTEST_FAKE_WALL"
 
 // init makes this binary the stand-in's node when asked, and swaps the wall's
 // probe and finder of this process for the stand-in's.
@@ -62,7 +67,7 @@ func init() {
 var wallStandInDir string
 
 // standInNode is the stand-in's node, a script in a folder of its own that
-// runs self with AGENTBUS_FAKE_WALL=node, made once.
+// runs self with ABTEST_FAKE_WALL=node, made once.
 func standInNode(self string) (string, error) {
 	if wallStandInDir == "" {
 		d, err := os.MkdirTemp("", "agentbus-wall-standin-")
@@ -135,22 +140,34 @@ func fakeNode() {
 	}
 	argv := a[5:]
 	wd, _ := os.Getwd()
-	if log := os.Getenv("AGENTBUS_FAKE_WALL_LOG"); log != "" {
+	if log := os.Getenv("ABTEST_FAKE_WALL_LOG"); log != "" {
 		line, _ := json.Marshal(map[string]any{"settings": json.RawMessage(raw), "argv": argv, "dir": wd})
 		if f, err := os.OpenFile(log, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
 			f.Write(append(line, '\n'))
 			f.Close()
 		}
 	}
+	if p := os.Getenv("ABTEST_FAKE_WALL_REFUSE"); p != "" && !inProbe(wd) {
+		line, _ := json.Marshal(map[string]string{"line": "sh(1) deny(1) file-write-create " + p})
+		if f, err := os.OpenFile(filepath.Join(filepath.Dir(a[2]), "refused"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			f.Write(append(line, '\n'))
+			f.Close()
+		}
+	}
 	var s struct {
 		Filesystem struct {
-			DenyWrite []string `json:"denyWrite"`
+			AllowWrite []string `json:"allowWrite"`
 		} `json:"filesystem"`
 	}
 	json.Unmarshal(raw, &s)
 	var held []string
-	for _, d := range s.Filesystem.DenyWrite {
-		if filepath.Dir(d) == filepath.Dir(wd) && inProbe(wd) {
+	if inProbe(wd) {
+		entries, _ := os.ReadDir(filepath.Dir(wd))
+		for _, e := range entries {
+			d := filepath.Join(filepath.Dir(wd), e.Name())
+			if !e.IsDir() || slices.Contains(s.Filesystem.AllowWrite, d) {
+				continue
+			}
 			if os.Chmod(d, 0o500) == nil {
 				held = append(held, d)
 			}
@@ -167,7 +184,7 @@ func fakeNode() {
 	// The probe's command: on Linux it tries to make a user namespace
 	// (unshare -U), which a wall refuses and this stand-in cannot. So an
 	// unshare of the stand-in's own comes first on its PATH, and refuses.
-	// With AGENTBUS_FAKE_WALL_USERNS=open it makes one in a wall whose
+	// With ABTEST_FAKE_WALL_USERNS=open it makes one in a wall whose
 	// settings open every Unix socket, as srt 0.0.83 does on a bubblewrap
 	// that cannot refuse one, so the probe settles on the closed shape.
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -175,7 +192,7 @@ func fakeNode() {
 	tools, terr := os.MkdirTemp("", "agentbus-wall-standin-tools-")
 	if terr == nil {
 		code := "1"
-		if os.Getenv("AGENTBUS_FAKE_WALL_USERNS") == "open" && strings.Contains(string(raw), "allowAllUnixSockets") {
+		if os.Getenv("ABTEST_FAKE_WALL_USERNS") == "open" && strings.Contains(string(raw), "allowAllUnixSockets") {
 			code = "0"
 		}
 		if os.WriteFile(filepath.Join(tools, "unshare"), []byte("#!/bin/sh\nexit "+code+"\n"), 0o755) == nil {

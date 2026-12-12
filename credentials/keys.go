@@ -174,7 +174,7 @@ func (k KeyFirst) Credential(n Need) (Cred, error) {
 		case err == nil:
 			return Cred{Token: kk.Key}, nil
 		case !errors.Is(err, ErrNotConnected):
-			return Cred{}, &Missing{Why: "the " + n.Access + " key kept on control cannot be read; set it again in Settings"}
+			return Cred{}, &Missing{Why: "the " + n.Access + " key kept on control cannot be read; set it again in Settings (Keys)"}
 		}
 	}
 	c, err := k.Env.Credential(n)
@@ -182,9 +182,9 @@ func (k KeyFirst) Credential(n Need) (Cred, error) {
 		return c, err
 	}
 	if EnvNameOK(n.KeyEnv) {
-		return Cred{}, &Missing{Why: "set your OpenRouter key in Settings, or set " + n.KeyEnv + " where control runs and restart agentbus"}
+		return Cred{}, &Missing{Why: "set your OpenRouter key in Settings (Keys), or set " + n.KeyEnv + " where control runs and restart agentbus"}
 	}
-	return Cred{}, &Missing{Why: "set your OpenRouter key in Settings"}
+	return Cred{}, &Missing{Why: "set your OpenRouter key in Settings (Keys)"}
 }
 
 // Ready: as Credential, which reads only files and the environment.
@@ -225,9 +225,9 @@ func (k APIKeys) Credential(n Need) (Cred, error) {
 	kk, err := k.Kept.readKey(v.Name)
 	switch {
 	case errors.Is(err, ErrNotConnected):
-		return Cred{}, &Missing{Why: "set your " + v.Label + " in Settings"}
+		return Cred{}, &Missing{Why: "set your " + v.Label + " in Settings (Keys)"}
 	case err != nil:
-		return Cred{}, &Missing{Why: "the " + v.Label + " kept on control cannot be read; set it again in Settings"}
+		return Cred{}, &Missing{Why: "the " + v.Label + " kept on control cannot be read; set it again in Settings (Keys)"}
 	}
 	return Cred{Token: kk.Key, Header: v.Header}, nil
 }
@@ -251,14 +251,14 @@ type ProviderKey struct {
 // Credential is the provider's key set in Settings.
 func (k ProviderKey) Credential(Need) (Cred, error) {
 	if k.Kept == nil {
-		return Cred{}, &Missing{Why: "set your " + k.Label + " in Settings"}
+		return Cred{}, &Missing{Why: "set your " + k.Label + " in Settings (Keys)"}
 	}
 	kk, err := k.Kept.readKey(k.Key)
 	switch {
 	case errors.Is(err, ErrNotConnected):
-		return Cred{}, &Missing{Why: "set your " + k.Label + " in Settings"}
+		return Cred{}, &Missing{Why: "set your " + k.Label + " in Settings (Keys)"}
 	case err != nil:
-		return Cred{}, &Missing{Why: "the " + k.Label + " kept on control cannot be read; set it again in Settings"}
+		return Cred{}, &Missing{Why: "the " + k.Label + " kept on control cannot be read; set it again in Settings (Keys)"}
 	}
 	return Cred{Token: kk.Key}, nil
 }

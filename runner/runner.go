@@ -68,7 +68,7 @@ type Config struct {
 	// it is, and never moved (a move would touch a running session); new
 	// ones go to Workdir.
 	OldWorkdirs []string
-	// Settings say which isolation a new session gets. Nil: the defaults.
+	// Settings are the policy a turn runs under. Nil: the defaults.
 	Settings settings.Store
 	// StateFile keeps the runner's id and token across restarts, so a
 	// session's later jobs still find the runner that holds its worktree.
@@ -133,9 +133,10 @@ type Config struct {
 	// runner's gateways (gateway.Settle with no wait). Nil: always.
 	Settled func(session, turn string) bool
 
-	// StartDelay, for tests only, holds a taken job this long before its
-	// start (AGENTBUS_TEST_START_DELAY_MS).
-	StartDelay time.Duration
+	// StartHold, for tests only, holds a taken turn before its start until
+	// something is at this path, or the runner stops
+	// (AGENTBUS_TEST_START_HOLD).
+	StartHold string
 	// HoldCopy, for tests only (AGENTBUS_TEST_HOLD_COPY=1): a copy made file
 	// by file waits after its first file until its turn is stopped or this
 	// runner stops (isolation.Request.HoldCopy).
@@ -176,6 +177,9 @@ type Runner struct {
 	probed  []harness.Report
 	// walled is the last wall probe, under probeMu: nil before the first.
 	walled *wall.Result
+	// plansRead is each plan reading the probe loop last stamped, by
+	// harness and window (stampPlans). Only the probe loop uses it.
+	plansRead map[[2]string]harness.PlanReading
 	// The report's state, under beatMu (caps.go): gen is the report
 	// generation, sentKey the report control last took and sentAt when, and
 	// ask that control wants the whole report with the next beat.
@@ -215,7 +219,7 @@ type state struct {
 // runner of agentbus up has one), and control does not accept the identity
 // agentbus login saved (refused, removed, or another control), or there is
 // none.
-var ErrNotSignedIn = errors.New("this machine is not signed in to this control, or control no longer accepts it: run agentbus login with control's address")
+var ErrNotSignedIn = errors.New("this machine has not joined this control, or control no longer accepts it: run agentbus join with control's address")
 
 // Enroll adds the runner to the control plane: with the identity saved in
 // StateFile (by an earlier enroll, or by agentbus login) when control still
@@ -546,17 +550,26 @@ func (r *Runner) workdirs() []string {
 
 // loadIn loads the space load finds in the first of the runner's workdirs
 // that holds it. When none does, it is ErrNoSpace only if no workdir holds
-// it at all: a record found in any of them that cannot be read is that
-// error, never "no copy".
+// it at all: a record found in any of them that cannot be read, or a copy
+// that cannot be cleaned (isolation.ErrOldGit), is that error, never "no
+// copy". A path outside one workdir says nothing of the others, so it never
+// hides such an error.
 func (r *Runner) loadIn(load func(workdir string) (*isolation.Space, error)) (*isolation.Space, error) {
 	out := isolation.ErrNoSpace
 	for _, wd := range r.workdirs() {
 		s, err := load(wd)
-		if err == nil {
+		switch {
+		case err == nil:
 			return s, nil
-		}
-		if !errors.Is(err, isolation.ErrNoSpace) {
-			out = err
+		case errors.Is(err, isolation.ErrNoSpace):
+		case errors.Is(err, isolation.ErrOutside):
+			if errors.Is(out, isolation.ErrNoSpace) {
+				out = err
+			}
+		default:
+			if errors.Is(out, isolation.ErrNoSpace) || errors.Is(out, isolation.ErrOutside) {
+				out = err
+			}
 		}
 	}
 	return nil, out
@@ -730,11 +743,15 @@ type attempt struct {
 	// started, or rulesErr why it has none (jobs.AttemptStarted).
 	settings              *settings.RunnerSettings
 	rulesErr              *settings.Error
+	agent                 *jobs.TurnAgent // the turn's saved agent (jobs.AttemptStarted.Agent)
 	cancelOnce, staleOnce sync.Once
 	// notes are the notes of the turn's session control has sent and the
 	// turn has not been given yet; given, those it was given (notes.go).
 	notes []queue.Note
-	given map[int64]bool
+	given map[int64]queue.Note
+	// confirmed: the notes of given a call carried that the vendor
+	// accepted, which the finish names (givenNotes).
+	confirmed map[int64]bool
 	// The asks of the turn's agent for its copy to take in the folder that
 	// control sent (updAsks) and the runner answered (updDone), the base
 	// control named for a first merge, and the last id of a note the runner
@@ -953,6 +970,10 @@ func (at *attempt) agentEnded() {
 
 // post calls the attempt's op on control.
 func (at *attempt) post(ctx context.Context, op string, body, out, errOut any) (int, error) {
+	if c, ok := body.(jobs.AttemptCall); ok {
+		c.Protocol = jobs.ProtocolVersion
+		body = c
+	}
 	status, err := callErr(context.WithoutCancel(ctx), at.r.short, at.path(op), at.r.token, body, out, errOut)
 	if err == nil && status == http.StatusOK && (op == "heartbeat" || op == "start") {
 		at.r.down.heard()
@@ -1031,6 +1052,13 @@ func (at *attempt) finish(ctx context.Context, f queue.Finish) {
 	// sent, which waits for control and is kept on disk meanwhile.
 	at.agentEnded()
 	at.localChanges()
+	// The notes the turn was given go with its end, so control ends their
+	// messages' queued jobs before the lane frees (queue/notes.go). Its
+	// calls have settled by now: each was answered, or handed its notes
+	// back (gateway Rewrite.Replied, 0 when the agent closed the call).
+	if at.job.Kind == queue.KindTurn {
+		f.Notes = at.givenNotes()
+	}
 	at.r.keep(at, f)
 	if at.deliver(ctx, f) || at.gone() {
 		at.r.unkeep(at)
@@ -1290,11 +1318,17 @@ const checkpointFailed = "the turn's copy could not be recorded"
 func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	at := &attempt{r: r, job: job, a: a, next: 1,
 		cancel: make(chan struct{}), stale: make(chan struct{})}
-	if r.cfg.StartDelay > 0 {
-		// Test only (AGENTBUS_TEST_START_DELAY_MS): the moment between a take
-		// and its start, held open so a test can stop control in it.
-		r.cfg.Logf("test.start_delay job=%s", job.ID)
-		time.Sleep(r.cfg.StartDelay)
+	if r.cfg.StartHold != "" && job.Kind == queue.KindTurn {
+		// Test only (AGENTBUS_TEST_START_HOLD): the moment between a turn's
+		// take and its start, held open until the test lets it go, so it can
+		// stop control in it.
+		r.cfg.Logf("test.start_hold job=%s", job.ID)
+		for {
+			if _, err := os.Lstat(r.cfg.StartHold); err == nil || ctx.Err() != nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
 	}
 	// start is safe to send again: a lost reply is retried until control
 	// answers (lease.go). A stale answer means the job is no longer ours.
@@ -1317,6 +1351,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	at.mu.Lock()
 	at.token, at.standIn, at.signin, at.a.OwnLogin = st.Token, st.StandIn, st.Signin, st.Attempt.OwnLogin
 	at.settings = st.Settings
+	at.agent = st.Agent
 	if st.AgentNames != nil {
 		r.namesMu.Lock()
 		r.names = st.AgentNames
@@ -1362,6 +1397,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.finish(ctx, queue.Finish{Status: queue.Cancelled})
 		return
 	}
+	r.useFolders(job)
 	switch {
 	case job.Kind == queue.KindApply || job.Kind == queue.KindPreview || job.Kind == queue.KindFolder:
 		at.finish(ctx, r.folderWork(ctx, at))
@@ -1550,18 +1586,25 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Sandbox = wallLevel(at) == queue.WallSandbox
 		// Its commands keep their caches in the workspace's own state, which
 		// Close removes, never in the person's cache folders.
+		// And its temp files in a folder of its own there, which Close
+		// removes too: the shared /tmp is not writable in the wall.
 		if at.space != nil {
 			req.Cache = isolation.CacheDir(at.space)
+			req.Temp = isolation.TempDir(at.space)
 		}
 	}
-	// The agent's token for the API is control's: a runner of a server's
-	// always, and in up too. Its model calls carry the stand-in, not the token.
-	if (r.cfg.Forward || r.cfg.NoSecrets) && at.token != "" {
+	// The agent's token for the API is control's, always: the engine makes
+	// none of its own (0.6.15). Its model calls carry the stand-in, not the
+	// token.
+	if at.token != "" {
 		req.Token, req.APIURL = at.token, r.cfg.Queue
 		// The rules control took for the turn with its token: the turn's
 		// commands and tools here are decided by the same rules as its calls
 		// to control's API.
 		req.Settings, req.RulesError = at.settings, at.rulesErr
+	}
+	if at.agent != nil {
+		req.AgentName, req.AgentDescription = at.agent.Name, at.agent.Description
 	}
 	// The turn's start is in control's record before its child starts: the
 	// child may ask control at once for what control decides by that start (a
@@ -1589,6 +1632,9 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	// agent's own credential is the stand-in control minted with the
 	// token; a control that sent none is one from before stand-ins, and its
 	// relay would want the turn token, which the agent never gets.
+	// A turn on its tool's own login runs in this machine's real home, with
+	// its login files open to it (run.Request.OwnLogin).
+	req.OwnLogin = at.a.OwnLogin
 	if r.cfg.NoSecrets {
 		req.StandIn, req.Signin = at.standIn, at.signin
 		if at.standIn == "" && at.signin == "" && !at.a.OwnLogin {
@@ -1630,11 +1676,14 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		req.Root, req.Depth = l.Chain.Root, l.Chain.Depth
 	}
 	switch {
+	case l.Retry != nil:
+		req.Origin = &event.Origin{Kind: event.OriginRetry, Session: at.job.Session, Turn: l.Retry.Of}
 	case l.ResultOf != nil:
 		req.Origin = &event.Origin{Kind: event.OriginResult, Session: l.ResultOf.Session, Turn: l.ResultOf.Turn,
-			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent}
+			TurnKind: l.ResultOf.Kind, Agent: l.ResultOf.Agent, ReplyTo: l.ResultOf.ReplyTo}
 	case l.Chain != nil && l.Chain.By != "":
 		req.Origin = &event.Origin{Kind: event.OriginAsked, Session: l.Chain.BySession, Turn: l.Chain.By}
+		req.AskedApart = sp.Asked
 	}
 	return req
 }
@@ -1695,10 +1744,9 @@ func (r *Runner) logGone(id, job string) {
 }
 
 // prepare finds or makes the job's workspace and records where its turn
-// starts. A session's first job gets an isolated copy (package isolation): a
-// worktree of the job's repo at its base, or, for a folder with Isolate, the
-// copy the isolation setting names. A folder without Isolate, or with the
-// setting none, is used as it is. A later job runs in its session's
+// starts. A session's first job in a folder with Isolate gets an isolated
+// copy (package isolation), made the way isolation.Pick chooses. A folder
+// without Isolate is used as it is. A later job runs in its session's
 // workspace. It answers why the job cannot run, or nil.
 func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 	sp := at.job.Spec
@@ -1713,11 +1761,20 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 	// its first diff would carry the folder's differences from the old copy as
 	// this turn's work, so an apply would undo what earlier turns applied
 	// (#197). Only isolate makes a copy.
-	if w := at.job.Workspace; w != nil && w.Space != "" && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree) {
+	//
+	// A git worktree, a method retired in 0.6.12, takes no turn, with a record
+	// or without, and nothing below runs for it: a folder branch would make a
+	// new copy in its place.
+	if w := at.job.Workspace; w != nil && w.Kind == queue.WorkspaceWorktree {
+		return &queue.Result{Refused: isolation.ErrRetired.Error(), Status: http.StatusConflict}
+	}
+	if w := at.job.Workspace; w != nil && w.Space != "" && w.Kind == queue.WorkspaceCopy {
 		res, err := r.loadCopy(at, *w)
 		switch {
 		case err == nil:
 			return res
+		case errors.Is(err, isolation.ErrOldGit):
+			return &queue.Result{Refused: copyOldGit, Status: http.StatusConflict}
 		case !errors.Is(err, isolation.ErrNoSpace):
 			r.logUnread(w.Space, "the turn of job "+at.job.ID)
 			return &queue.Result{Refused: copyUnread, Status: http.StatusInternalServerError}
@@ -1726,18 +1783,29 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 			return &queue.Result{Refused: copyGone, Status: http.StatusGone}
 		}
 	}
+	// A fork once made never needs its source again (2026-12-09). When its own
+	// copy was made and later removed (a put-away or a close, CopyClosed), its
+	// next turn makes it again from the source's checkpoint while the source's
+	// copy on this runner still holds it. When that copy is gone, or holds the
+	// checkpoint no more (a discard pruned it, or the copy was made again
+	// under its id), it makes a fresh copy of its folders, as any copy
+	// workspace's next turn does after a close: the source went only once its
+	// work was applied or discarded, or by the person. A source whose record
+	// or checkpoints cannot be read is not taken as gone, and its fork's turn
+	// is refused below as before. A fork never made still needs its source.
+	if sp.Fork != nil {
+		if w := at.job.Workspace; w != nil && w.CopyClosed && !r.sourceHolds(*sp.Fork) {
+			sp.Fork = nil
+		}
+	}
 	switch {
 	// B15: no review workspace recipe. A review is a normal turn, so it runs in
 	// a fresh copy of the folder like any asked turn and reads the reviewed
-	// turn's diff through agentbus-api, not from a copy of its workspace.
+	// turn's diff through its call_api tool, not from a copy of its workspace.
 	case sp.Repo != "" || sp.RepoRef != "":
-		repo, ok := r.folderPath(sp.Repo, sp.RepoRef, sp.Machine)
-		if !ok {
-			return &queue.Result{Refused: folderUnknown, Status: http.StatusBadRequest}
-		}
-		at.ref = sp.RepoRef
-		b, _ := isolation.Get(isolation.Git)
-		return r.isolate(ctx, at, b, isolation.Request{Repo: repo, Base: sp.Base, Ref: sp.RepoRef})
+		// A worktree of a repo at a commit: the git worktree method, retired
+		// in 0.6.12. Only a job stored before then can still name one.
+		return &queue.Result{Refused: worktreeRetired, Status: http.StatusBadRequest}
 	case sp.Fork != nil:
 		// A workspace made from another workspace's copy: the first turn makes
 		// it from the source's copy on this runner, as it was at the checkpoint
@@ -1759,8 +1827,7 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 		return r.isolate(ctx, at, b, isolation.Request{From: src, FromCheckpoint: sp.Fork.Checkpoint, Ref: sp.FolderRef})
 	case len(sp.Folders) > 0:
 		// A workspace with several folders: one copy holds each side by side,
-		// made by the copy backend, whatever the isolation setting names (only
-		// it copies several folders).
+		// made by the copy backend (only it copies several folders).
 		if !sp.Isolate {
 			return &queue.Result{Refused: "a workspace with several folders runs in a copy; it cannot work in its folders directly", Status: http.StatusBadRequest}
 		}
@@ -1797,7 +1864,9 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 			return nil // the engine refuses it, in its own words
 		}
 		if sp.Isolate {
-			p, err := r.policyOf(at)
+			// A policy the turn cannot use refuses it here, before a copy is
+			// made for a turn the engine would refuse.
+			_, err := r.policyOf(at)
 			var se *settings.Error
 			switch {
 			case errors.As(err, &se):
@@ -1806,21 +1875,16 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 			case err != nil:
 				return &queue.Result{Refused: "the permissions cannot be read, so the turn did not start; fix them and send the turn again"}
 			}
-			// The workspace's sandbox is the one switch for copy-or-folder; the
-			// isolation setting only chooses the backend. A stored "none" reads
-			// as auto in the settings package (Policy.readRetiredValues).
-			if b, ok := isolation.For(p.Isolation, folder); ok {
-				return r.isolate(ctx, at, b, isolation.Request{Folder: folder, Ref: at.ref})
-			}
+			// The workspace's sandbox is the one switch for copy-or-folder;
+			// AgentBus picks how the copy is made.
+			return r.isolate(ctx, at, pick(), isolation.Request{Folder: folder, Ref: at.ref})
 		}
 		at.folder = folder
 		at.ws = &queue.Workspace{Kind: queue.WorkspaceFolder, FolderRef: at.ref}
 	case at.job.Workspace != nil:
 		w := *at.job.Workspace
 		at.folder = r.workspaceDir(w)
-		if k := w.Kind; k == queue.WorkspaceWorktree || k == queue.WorkspaceCopy {
-			// A worktree made before the backends kept a record has none:
-			// it is used as a folder as it is, with no record of its changes.
+		if w.Kind == queue.WorkspaceCopy {
 			if s, err := r.loadSpace(w); err == nil {
 				at.space = s
 				return r.checkpointStart(at)
@@ -1850,6 +1914,38 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 		}
 	}
 	return r.useFolder(at)
+}
+
+// worktreeRetired: a first job asked for a worktree of a repo at a commit, a
+// method retired in 0.6.12.
+const worktreeRetired = "AgentBus no longer makes a git worktree of a repo at a commit; start the session on a folder"
+
+// sourceHolds says whether the copy a fork is made from is on this runner
+// and holds the fork's checkpoint. Only a copy known gone, or known to hold
+// no such checkpoint, answers false: one that cannot be read answers true,
+// so the fork's turn is refused as it was rather than made from the folder.
+func (r *Runner) sourceHolds(f queue.Fork) bool {
+	src, err := r.loadSpace(queue.Workspace{Space: string(f.Workspace)})
+	if errors.Is(err, isolation.ErrNoSpace) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	b, ok := isolation.Get(src.Backend)
+	if !ok {
+		return true
+	}
+	list, err := b.Checkpoints(src)
+	if err != nil {
+		return true
+	}
+	for _, c := range list {
+		if c.Name == f.Checkpoint {
+			return true
+		}
+	}
+	return false
 }
 
 // forkNoSource: a workspace made from another's copy found no copy of the
@@ -1954,12 +2050,11 @@ func (r *Runner) loadCopy(at *attempt, w queue.Workspace) (res *queue.Result, er
 			at.ref = s.Ref
 		}
 	}
-	kind := queue.WorkspaceCopy
-	if s.Backend == isolation.Git {
-		kind = queue.WorkspaceWorktree
+	if isolation.Retired(s) {
+		return &queue.Result{Refused: isolation.ErrRetired.Error(), Status: http.StatusConflict}, nil
 	}
 	at.space, at.folder = s, s.Dir
-	at.ws = &queue.Workspace{Kind: kind, Space: s.ID, Repo: s.Repo, Base: s.Base}
+	at.ws = &queue.Workspace{Kind: queue.WorkspaceCopy, Space: s.ID}
 	if b, ok := isolation.Get(s.Backend); ok {
 		if base, err := b.Checkpoint(s, isolation.Base); err == nil {
 			at.ws.Snapshot = base.Root
@@ -2011,6 +2106,10 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 		// No copy anywhere to reset. Refuse, so a discard that reset nothing does
 		// NOT record a workspace.discarded or answer "discarded".
 		return refuse("there is no sandbox copy to discard", http.StatusBadRequest)
+	}
+	if isolation.Retired(s) {
+		// A worktree an older version made: it was never reset, and is not now.
+		return refuse(isolation.ErrNoRestore.Error(), http.StatusBadRequest)
 	}
 	b, ok := isolation.Get(s.Backend)
 	if !ok {
@@ -2066,6 +2165,10 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 	}
 	if s == nil {
 		return refuse("there is no sandbox copy to update", http.StatusBadRequest)
+	}
+	if isolation.Retired(s) {
+		// A worktree an older version made: it was never updated, and is not now.
+		return refuse(isolation.ErrNoUpdate.Error(), http.StatusBadRequest)
 	}
 	b, ok := isolation.Get(s.Backend)
 	if !ok {
@@ -2188,6 +2291,8 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 	switch {
 	case err == nil:
 		return res
+	case errors.Is(err, isolation.ErrOldGit):
+		return &queue.Result{Refused: copyOldGit, Status: http.StatusConflict}
 	case !errors.Is(err, isolation.ErrNoSpace):
 		r.logUnread(req.ID, "the turn of job "+at.job.ID)
 		return &queue.Result{Refused: copyUnread, Status: http.StatusInternalServerError}
@@ -2201,9 +2306,6 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 		// The backend's own words go to the service log only: they can name
 		// paths on this runner.
 		r.cfg.Logf("the %s for job %s could not be made: %s", b.Name(), at.job.ID, err)
-		if b.Name() == isolation.Git {
-			return &queue.Result{Refused: "the worktree could not be made"}
-		}
 		return &queue.Result{Refused: "the copy of the folder could not be made"}
 	}
 	if s.Fallback != "" {
@@ -2211,12 +2313,9 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 		r.cfg.Logf("job %s: %s", at.job.ID, s.Fallback)
 	}
 	kind := queue.WorkspaceCopy
-	if s.Backend == isolation.Git {
-		kind = queue.WorkspaceWorktree
-	}
 	r.equip(s)
 	at.space, at.folder = s, s.Dir
-	at.ws = &queue.Workspace{Kind: kind, Space: s.ID, Repo: s.Repo, Base: s.Base}
+	at.ws = &queue.Workspace{Kind: kind, Space: s.ID}
 	// The session's snapshot id: the copy as it was made.
 	if base, err := b.Checkpoint(s, isolation.Base); err == nil {
 		at.ws.Snapshot = base.Root
@@ -2231,9 +2330,6 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 	ready := map[string]any{"kind": kind, "space": s.ID}
 	if at.ws.Snapshot != "" {
 		ready["snapshot"] = at.ws.Snapshot
-	}
-	if s.Base != "" {
-		ready["base"] = s.Base
 	}
 	if s.Ref != "" {
 		ready["folder_ref"] = s.Ref
@@ -2252,12 +2348,20 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 	return nil
 }
 
+// copyOldGit: the copy was made before 0.6.11, and loading it could not
+// clean it of a .git below its top that may lead to the person's repo
+// (isolation.ErrOldGit).
+const copyOldGit = "this workspace's copy was made by an older AgentBus and could not be brought up to date; close the session and start a new one"
+
 // checkpointStart names the checkpoint the turn's diff starts from: the
 // end of the session's latest turn whose changes control holds
 // (Workspace.DiffFrom), else the copy's Base. Whatever the copy holds since
 // (from a turn whose runner was lost, or whose finish control refused) is
 // then in this turn's diff, as an apply up to it would write it.
 func (r *Runner) checkpointStart(at *attempt) *queue.Result {
+	if isolation.Retired(at.space) {
+		return &queue.Result{Refused: isolation.ErrRetired.Error(), Status: http.StatusConflict}
+	}
 	b, ok := isolation.Get(at.space.Backend)
 	if !ok {
 		return &queue.Result{Refused: "the workspace could not be read"}
@@ -2291,9 +2395,16 @@ func (r *Runner) checkpointStart(at *attempt) *queue.Result {
 // session, or a session that named such a folder, continues there. After a
 // restart the copy's mount is gone until then.
 func (r *Runner) remount(at *attempt, folder string) *queue.Result {
-	s, err := r.loadIn(func(wd string) (*isolation.Space, error) { return isolation.Load(wd, folder) })
-	if err != nil {
+	// The folder as the disk finds it: one that leads into a copy through a
+	// symbolic link is in that copy.
+	s, err := r.loadIn(func(wd string) (*isolation.Space, error) { return isolation.LoadFolder(wd, folder) })
+	switch {
+	case errors.Is(err, isolation.ErrNoSpace), errors.Is(err, isolation.ErrOutside):
 		return nil // not in a copy
+	case errors.Is(err, isolation.ErrOldGit):
+		return &queue.Result{Refused: copyOldGit}
+	case err != nil:
+		return &queue.Result{Refused: "the workspace could not be read"}
 	}
 	if err := isolation.Remount(s); err != nil {
 		r.cfg.Logf("the copy for job %s could not be mounted again: %s", at.job.ID, err)
@@ -2386,9 +2497,9 @@ wait:
 		go r.beat(ctx, false)
 	}
 	end := turn.Ended()
-	res := queue.Result{Session: turn.Session, ExitCode: &end.ExitCode, Stopped: end.Stopped, Unsettled: end.Unsettled, State: "failed"}
+	res := queue.Result{Session: turn.Session, ExitCode: &end.ExitCode, Stopped: end.Stopped, Unsettled: end.Unsettled, State: store.TurnFailed}
 	if end.ExitCode == 0 {
-		res.State = "finished"
+		res.State = store.TurnCompleted
 	}
 	if list, err := r.cfg.Store.Turns(store.TurnQuery{Session: turn.Session, Turn: turn.ID, Limit: 1}); err == nil && len(list.Turns) > 0 {
 		t := list.Turns[0]
@@ -2417,7 +2528,10 @@ wait:
 		f.Status, f.Reason = queue.Failed, queue.ReasonTimeout
 	case cancelled:
 		f.Status = queue.Cancelled
-	case res.State == "finished":
+	case res.State == store.TurnCompleted:
+		// The record's word for a turn that ended well (A2A's): the store
+		// read above sets it. Checked against "finished" until 2026-12-08,
+		// which the store no longer says, so every turn ended failed.
 		f.Status = queue.Finished
 	case noModel:
 		// A command line that exited non-zero, as a command's end said.
@@ -2515,3 +2629,8 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 // freeze is isolation.Freeze, which a test may hold up to see that a slow
 // checkpoint holds nothing else up.
 var freeze = isolation.Freeze
+
+// pick is isolation.Pick: how a new copy of a folder is made. A test that
+// needs what only the copy backend does (a discard, an update) on every
+// platform sets it to that backend (pinCopy).
+var pick = isolation.Pick

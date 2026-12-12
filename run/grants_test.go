@@ -45,7 +45,7 @@ func TestGrantsRecordNotWhereATurnWrites(t *testing.T) {
 		session string
 		grants  []string
 	}{{"s_a", nil}, {"s_b", nil}, {"s_a", []string{"~/.gitconfig"}}, {"s_b", []string{"~/.gitconfig"}}, {"s_a", nil}} {
-		if why := e.copyHomeFiles(settings.Policy{HomeFiles: c.grants}, c.session); why != "" {
+		if why := e.copyHomeFiles(settings.Policy{HomeFiles: c.grants}, c.session, true); why != "" {
 			t.Fatalf("%s %q: %s", c.session, c.grants, why)
 		}
 		if b, err := os.ReadFile(token); err != nil || string(b) != "secret\n" {
@@ -56,7 +56,7 @@ func TestGrantsRecordNotWhereATurnWrites(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(homes, "s_b", ".gitconfig")); err != nil {
 		t.Fatalf("the grant was not copied: %v", err)
 	}
-	if why := e.copyHomeFiles(settings.Policy{}, "s_b"); why != "" {
+	if why := e.copyHomeFiles(settings.Policy{}, "s_b", true); why != "" {
 		t.Fatal(why)
 	}
 	if _, err := os.Lstat(filepath.Join(homes, "s_b", ".gitconfig")); !os.IsNotExist(err) {
@@ -91,7 +91,7 @@ func TestGrantsRecordALinkRefusesTheHome(t *testing.T) {
 		if err := plant(rec); err != nil {
 			t.Fatal(err)
 		}
-		if why := e.copyHomeFiles(settings.Policy{}, "s_a"); why != "" {
+		if why := e.copyHomeFiles(settings.Policy{}, "s_a", true); why != "" {
 			t.Fatal(why)
 		}
 		if _, ok := e.ownHome("s_a"); ok {

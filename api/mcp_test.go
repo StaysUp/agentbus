@@ -58,12 +58,9 @@ func mcpEnvGrants(t *testing.T, tools bool, grants map[string]run.Grant) *env {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
-		Settings: settings.NewFiles(dir),
-		RunnerTokens: func(tok string) (run.Grant, bool) {
-			g, ok := grants[tok]
-			return g, ok
-		}})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
+		Settings:     settings.NewFiles(dir),
+		RunnerTokens: fakeTurns(st, grants)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +106,7 @@ func TestMCPInitialize(t *testing.T) {
 	}
 	// [agent_api] apply is off by default, so apply_turn is not listed and
 	// the server's instructions do not offer it (0.5.1).
-	if got := dig(v, "result", "instructions"); got != settings.ToolServerInstructions(false) {
+	if got := dig(v, "result", "instructions"); got != settings.ToolServerInstructions() {
 		t.Errorf("instructions with apply off: %v", got)
 	}
 	if code, _ := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","method":"notifications/initialized"}`); code != 202 {
@@ -125,7 +122,7 @@ func TestMCPInitialize(t *testing.T) {
 
 // B15 (his call, 2026-11-19): apps are for agents only. A turn token sees the
 // apps (ask_agent, review_turn); the MAIN token does not — it reaches the API
-// directly. The read-tool copies are gone (read via agentbus-api), so none of
+// directly. The read-tool copies are gone (read via call_api), so none of
 // those is listed, nor continue_session.
 func TestMCPToolListFollowsTheToken(t *testing.T) {
 	e := mcpEnv(t)
@@ -161,7 +158,7 @@ func TestMCPToolListFollowsTheToken(t *testing.T) {
 func TestMCPToolListFollowsAgentAPI(t *testing.T) {
 	e := mcpEnv(t)
 	// A real turn token: it has a turn, so it may see the apps (listedApp).
-	g := run.ForTurn(run.Grant{Session: "s1", Root: "s1", Turn: "t_1"}, "")
+	g := run.ForTurn(run.Grant{Session: "s1", Root: "s1", Turn: "t_1"})
 	// Apps list to a turn token whose tool server is on; route tools follow the
 	// gateway rules (B16). Both read the same rules now.
 	names := func(rules gateway.Rules) []string {
@@ -215,7 +212,7 @@ func TestMCPToolListFollowsAgentAPI(t *testing.T) {
 }
 
 // The read-tool copies retired in 0.6 (B12): reading the record is done through
-// agentbus-api, not tools. A tools/call for one of them is "no such tool"; the
+// call_api, not a tool per route. A tools/call for one of them is "no such tool"; the
 // tool list names only the apps.
 func TestReadToolsAreNotTools(t *testing.T) {
 	e := mcpEnv(t)

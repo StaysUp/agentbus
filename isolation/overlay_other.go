@@ -3,10 +3,14 @@
 package isolation
 
 import (
+	"context"
 	"errors"
 
 	"github.com/staysup/agentbus/workspace"
 )
+
+// MethodOverlay names an overlay copy, which no copy here is.
+const MethodOverlay = "overlay"
 
 // overlayBackend is Linux only: overlayfs is a Linux filesystem.
 type overlayBackend struct{}
@@ -22,6 +26,9 @@ func overlayWhy(string) string { return "overlay is a Linux filesystem" }
 func OverlayWhy(workdir string) string { return overlayWhy(workdir) }
 
 func remount(*Space) error { return errOverlayLinux }
+
+// overlayCleanOld: no overlay is ever made here, so none is cleaned.
+func overlayCleanOld(context.Context, *Space) error { return errOverlayLinux }
 
 // Unmount has nothing to unmount here: no overlay is ever mounted.
 func Unmount(string) (int, error) { return 0, nil }

@@ -8,7 +8,7 @@ Read `DESIGN_PRINCIPLES.md` before you design a change. Reviews check against it
 
 ## Build and run it
 
-You need Go 1.27.1 or later, and `claude`, `codex` or `agy` installed to run a real turn.
+You need Go 1.27.1 or later, and `claude`, `codex`, `agy` or `opencode` installed to run a real turn.
 
 ```sh
 go build ./cmd/agentbus && ./agentbus version
@@ -71,8 +71,7 @@ with `--keep`); after a FAIL it keeps it and prints where. Homebrew's install st
 Without `--real`, a fake `claude` stands in. It runs no model and needs no sign-in: it writes the
 file its prompt names only when the flags AgentBus gave it let Claude Code edit. So the Sandbox
 step checks what AgentBus tells the agent, and `--real` checks what Claude Code then does. With
-`--real` the check connects your Claude subscription to its own data folder through the API: it
-prints a link and asks for the code.
+`--real` the check uses Claude Code's own login on this machine: run `claude auth login` first.
 
 A run that ends early stops the turn it was waiting on before it stops `agentbus up`.
 
@@ -99,6 +98,9 @@ A release is made by GitHub Actions when a maintainer pushes a `v*` tag.
 - `make gate` passes, which includes gofmt and `go vet`. Format with `gofmt -w` before you commit.
 - The pull request says what you changed, why, what you ran to check it, and which coding agents
   you used and what you checked yourself. The pull request template asks for each.
+- A change users will notice adds one file in `changes/`, one line per change
+  ([changes/README.md](changes/README.md) says how). Never edit `CHANGELOG.md`: the release
+  joins the files into it.
 - A new dependency needs a reason in the commit message. Code shipped in the binary is listed in
   [THIRD_PARTY.md](THIRD_PARTY.md).
 - Read the code rules in [AGENTS.md](AGENTS.md) before a change that touches the gateway, a runner,
@@ -116,15 +118,21 @@ Two extension points have their own package docs, and they are the place to star
 
 ## Pick a task
 
-Open a pull request only for an issue marked `open to contributors`. Issues also marked
-`good first issue` are small and self-contained, with a starting point in the code. Pick one, say
-on the issue that you are taking it, and open a pull request when it is ready.
+Open an issue for what you found, then a pull request that fixes it. Issues marked
+`good first issue` are small and self-contained, with a starting point in the code. Say on the
+issue that you are taking it, so two people don't fix the same thing.
+
+## Usage reports
+
+Used AgentBus on your own real work? Open an issue with the Usage report template: what you
+ran, what worked, what got in the way, and what you would change first. Specifics beat praise.
+A good report counts as much as a pull request.
 
 ## Before we look at a pull request
 
 These rules hold from 2026-11-30.
 
-- **At most 2 open pull requests per person.** Open a third when one of yours is merged or closed.
+- **Keep to 2 open pull requests at a time, as a rule of thumb,** so reviews keep up. If you have more ready, say so on the issue.
 - **One approving review from another contributor first.** Read someone else's pull request, run
   it, and say what you checked. We read the reviews as closely as the code.
 - **We still do the final check and the merge.**

@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode"
 )
 
 // Entry is one file or folder List found: Rel is slash-separated from the
@@ -29,6 +31,51 @@ type NotListed struct{ Folders []string }
 func (e *NotListed) Error() string        { return ErrNotListed.Error() }
 func (e *NotListed) Is(target error) bool { return target == ErrNotListed }
 
+// IsDotGit says whether name is .git as a disk may read it: in any case, and
+// with any of the characters HFS+ ignores in a name (zero-width joiners,
+// direction marks, a byte order mark) left out, as git's own is_hfs_dotgit
+// reads it. git never records a path through such a name, at any depth and on
+// every disk (its verify_path), so none is ever a file of the work: a snapshot
+// never holds one, and an apply never writes or removes one (Between).
+func IsDotGit(name string) bool {
+	const want = ".git"
+	i := 0
+	for _, r := range name {
+		if hfsIgnored(r) {
+			continue
+		}
+		if i == len(want) || r > unicode.MaxASCII || unicode.ToLower(r) != rune(want[i]) {
+			return false
+		}
+		i++
+	}
+	return i == len(want)
+}
+
+// hfsIgnored says whether HFS+ leaves r out when it compares names: the list
+// git checks (utf8.c, next_hfs_char).
+func hfsIgnored(r rune) bool {
+	switch {
+	case r >= 0x200c && r <= 0x200f, // zero-width non-joiner and joiner, direction marks
+		r >= 0x202a && r <= 0x202e, // direction embeddings and overrides
+		r >= 0x206a && r <= 0x206f, // shaping and digit controls
+		r == 0xfeff:                // zero-width no-break space
+		return true
+	}
+	return false
+}
+
+// InDotGit says whether the slash path rel is a .git or under one, at any
+// depth.
+func InDotGit(rel string) bool {
+	for _, part := range strings.Split(rel, "/") {
+		if IsDotGit(part) {
+			return true
+		}
+	}
+	return false
+}
+
 // Leave is a set of paths, slash-separated from a walk's root, that the walk
 // leaves out with all they hold, never listing them: the folders a copy's
 // Base could not list (package isolation). A nil Leave leaves out nothing.
@@ -46,11 +93,15 @@ func LeaveOf(paths []string) Leave {
 	return l
 }
 
+// listWorkers is how many folders List reads at once.
+func listWorkers() int { return max(4, runtime.GOMAXPROCS(0)) }
+
 // List finds every file and folder under root, in no set order, reading
 // several folders at once: a stat of each entry is most of a walk's cost,
 // and a disk answers several at once faster than one after another. A
-// symbolic link is listed, never followed. The root's .git is left out
-// when skipGit, and each path leave holds with all it holds. Past limit
+// symbolic link is listed, never followed. Every .git, at any depth and in
+// any case (IsDotGit), is left out with all it holds when skipGit, and each
+// path leave holds with all it holds. Past limit
 // files (not folders) it stops, and truncated is true. A folder or an
 // entry gone during the walk is left out.
 //
@@ -80,15 +131,14 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 		unlisted []string // folders it could not list, under mu
 		// rootErr is set by the root's visit, which runs before any other.
 		rootErr error
-		sem     = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)))
+		// A fixed number of goroutines read the folders, never one per folder:
+		// a folder still to read waits in queued, not in a goroutine (#113).
+		queued  = []Entry{{Path: root}} // found and not yet read, under mu
+		reading int                     // folders being read now, under mu
+		turn    = sync.NewCond(&mu)     // queued grew, or a read ended
 	)
-	var visit func(dir, rel string)
-	visit = func(dir, rel string) {
-		defer wg.Done()
-		if stop.Load() {
-			return
-		}
-		sem <- struct{}{}
+	// visit reads one folder and returns the folders in it.
+	visit := func(dir, rel string) []Entry {
 		var mine []Entry
 		var subs []Entry
 		d, err := os.Open(dir)
@@ -101,7 +151,7 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 				if rel != "" {
 					r = rel + "/" + name
 				}
-				if skipGit && rel == "" && name == ".git" || leave[r] {
+				if skipGit && IsDotGit(name) || leave[r] {
 					continue
 				}
 				p := filepath.Join(dir, name)
@@ -123,30 +173,49 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 				}
 			}
 		}
-		<-sem
 		switch {
 		case err != nil && rel == "":
 			rootErr = err // the root is its own error, whatever it is
-			return
+			return nil
 		case errors.Is(err, fs.ErrNotExist):
-			return // gone during the walk
+			return nil // gone during the walk
 		case err != nil:
 			// What it holds is not known: none of it is listed.
 			mu.Lock()
 			unlisted = append(unlisted, rel)
 			mu.Unlock()
-			return
+			return nil
 		}
 		mu.Lock()
 		out = append(out, mine...)
 		mu.Unlock()
-		for _, e := range subs {
-			wg.Add(1)
-			go visit(e.Path, e.Rel)
+		return subs
+	}
+	// work reads folders until none is left, or the walk stops.
+	work := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for {
+			for len(queued) == 0 && reading > 0 {
+				turn.Wait() // a read still going may find more
+			}
+			if len(queued) == 0 || stop.Load() {
+				return
+			}
+			e := queued[len(queued)-1]
+			queued = queued[:len(queued)-1]
+			reading++
+			mu.Unlock()
+			subs := visit(e.Path, e.Rel)
+			mu.Lock()
+			reading--
+			queued = append(queued, subs...)
+			turn.Broadcast()
 		}
 	}
-	wg.Add(1)
-	visit(root, "")
+	for range listWorkers() {
+		wg.Go(work)
+	}
 	wg.Wait()
 	if rootErr != nil {
 		return nil, false, rootErr

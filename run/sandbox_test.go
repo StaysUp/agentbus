@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -75,6 +76,29 @@ func TestFolderSettingsRefusedBeforeStart(t *testing.T) {
 	}
 }
 
+// A Gemini CLI turn that would run in the runner user's own home (no home of
+// the session's own) is refused before anything is stored: the Gemini CLI
+// could save its sign-in into that home's settings. With a home of its own
+// the same turn starts.
+func TestGeminiNeedsItsOwnHome(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	e, st := sandboxEngine(t, "", false, "exit 0")
+	_, err := e.Start(Request{Harness: "gemini", Folder: t.TempDir(), Prompt: "hi"})
+	var r *Refusal
+	if !errors.As(err, &r) || r.Status != 400 || r.Msg != harness.GeminiNotOwnHome {
+		t.Fatalf("Start: %v, want a 400 refusal saying it needs its own home", err)
+	}
+	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
+		t.Errorf("%d sessions stored, want none", len(snap.Sessions))
+	}
+	e, _ = sandboxEngine(t, "", true, "exit 0")
+	turn, err := e.Start(Request{Harness: "gemini", Folder: t.TempDir(), Prompt: "hi"})
+	if err != nil {
+		t.Fatalf("Start in a home of its own: %v", err)
+	}
+	<-turn.Done()
+}
+
 // A path outside ~ never reaches a turn: the policy refuses it.
 func TestHomeFilesOutsideHomeRefused(t *testing.T) {
 	for _, policy := range []string{"home_files = [\"/etc/passwd\"]\n", "home_files = [\"~/../x\"]\n"} {
@@ -97,7 +121,7 @@ func sandboxCopy(t *testing.T, grants []string) string {
 	}
 	p := settings.DefaultPolicy()
 	p.HomeFiles = grants
-	return e.copyHomeFiles(p, "s1")
+	return e.copyHomeFiles(p, "s1", true)
 }
 
 // A session with no home of its own gets no home_files, and is not refused:
@@ -108,20 +132,11 @@ func TestHomeFilesNoHome(t *testing.T) {
 	p := settings.DefaultPolicy()
 	p.HomeFiles = []string{"~/.agentbus-home-files-test-not-there"}
 	for _, e := range []*Engine{{cfg: Config{Logf: logf}}, {cfg: Config{Homes: t.TempDir(), Logf: logf}}} {
-		if why := e.copyHomeFiles(p, "s1"); why != "" {
+		if why := e.copyHomeFiles(p, "s1", true); why != "" {
 			t.Errorf("no home: %q", why)
 		}
 	}
 	if len(logged) != 2 {
 		t.Errorf("logged %q, want two left_out lines", logged)
-	}
-}
-
-// agentbus-api is readable as one file: never the folder that holds the
-// agentbus binary (review of 2026-11-12, round 8).
-func TestSandboxAPIProgramIsOneFile(t *testing.T) {
-	e := &Engine{cfg: Config{APIDir: "/data/bin"}}
-	if got := e.apiProgram(); len(got) != 1 || got[0] != filepath.Join("/data/bin", APIClient) {
-		t.Errorf("apiProgram = %v, want the link alone", got)
 	}
 }

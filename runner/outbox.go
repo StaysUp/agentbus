@@ -81,6 +81,9 @@ type outboxEntry struct {
 	// Fives is how many passes in a row control answered the batch after
 	// After with a 5xx.
 	Fives int `json:"fives,omitempty"`
+	// Owed are the calls of a turn on its tool's own login whose bodies
+	// control does not hold yet (bodies.go): exchanges, nothing of a body.
+	Owed []string `json:"owed,omitempty"`
 }
 
 func (r *Runner) outboxPath(attemptID string) string {
@@ -122,8 +125,8 @@ const NoOutbox = "the runner could not keep this turn's place in its outbox on d
 const OutboxFull = "the runner holds too many turns whose records control has not taken yet, so the turn did not start; check that the runner reaches control, then send it again"
 
 // saveOutbox writes the attempt's entry, whole or not at all: control holds
-// the record of session up to after. forward calls it holding fwdMu. It
-// says whether the entry is on disk.
+// the record of session up to after, and lacks the bodies of the owed calls.
+// forward calls it holding fwdMu. It says whether the entry is on disk.
 func (r *Runner) saveOutbox(at *attempt, session string, after int64) bool {
 	at.mu.Lock()
 	on := at.outbox
@@ -133,6 +136,7 @@ func (r *Runner) saveOutbox(at *attempt, session string, after int64) bool {
 	e := outboxEntry{Job: at.job.ID, Turn: at.job.Turn, Session: at.outSession, Attempt: at.a.ID, Number: at.a.Number,
 		OwnLogin: at.a.OwnLogin, After: after, Opened: at.outOpened, Fives: at.fives}
 	at.mu.Unlock()
+	e.Owed = at.owedList()
 	if !on || e.Session == "" {
 		return true
 	}
@@ -293,6 +297,12 @@ func (r *Runner) drainOutbox(ctx context.Context) {
 			cancel: make(chan struct{}), stale: make(chan struct{})}
 		at.a.ID, at.a.Number, at.a.OwnLogin = e.Attempt, e.Number, e.OwnLogin
 		at.sent.after = e.After
+		for _, x := range e.Owed {
+			if at.sent.owed == nil {
+				at.sent.owed = map[string]owe{}
+			}
+			at.sent.owed[x] = owe{Call: true, Reply: true}
+		}
 		r.drainOne(ctx, at, e.Session, time.Since(e.Opened) > OutboxMaxAge)
 	}
 }

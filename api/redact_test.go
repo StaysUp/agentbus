@@ -11,7 +11,7 @@ import (
 // uses it. Made up.
 func TestAcceptedKeyIsKnown(t *testing.T) {
 	const key = "sk-ant-api03-FAKEaccepted0123456789abcdef"
-	e, _, _ := modelsEnv(t, nil)
+	e, _, _ := modelsEnv(t)
 	if resp, raw := do(t, e.req(t, "PUT", "/api/v0/subscriptions/anthropic/key", strings.NewReader(`{"key":"`+key+`"}`))); resp.StatusCode != 204 {
 		t.Fatalf("set the key: %d %s", resp.StatusCode, raw)
 	}

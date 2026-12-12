@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -48,6 +50,11 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-first.Done()
+	// The session's agent, as POST /api/v0/turns records it at its first
+	// agent's turn; the engine below the API records none.
+	if _, err := st.SetSessionAgent("s1", "claude", "claude", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	tn, err := eng.Start(engine.Request{Session: "s1", Turn: "t_2", Harness: "shell", Access: "none", Prompt: "echo only-this"})
 	if err != nil {
 		t.Fatal(err)
@@ -211,14 +218,23 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 	t.Cleanup(eng.StopAll)
 	late := filepath.Join(folder, "late.txt")
 	tn, err := eng.Start(engine.Request{Harness: "shell", Access: "none", NewSession: "s1", Turn: "t_1", Folder: folder,
-		Prompt: "(sleep 2; echo late > late.txt) >/dev/null 2>&1 & echo started"})
+		Prompt: "sh -c 'sleep 100000; echo late > late.txt' >/dev/null 2>&1 & echo $! > pid.txt; echo started"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if end := tn.Ended(); end.ExitCode != 0 || end.Output != "started\n" {
 		t.Fatalf("the shell turn: exit %d, output %q", end.ExitCode, end.Output)
 	}
-	time.Sleep(3 * time.Second)
+	// The process it left would run for a day: the turn's end ends it.
+	b, err := os.ReadFile(filepath.Join(folder, "pid.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || pid <= 0 {
+		t.Fatalf("pid %q", b)
+	}
+	waitFor(t, "the process the shell turn left to end", func() bool { return syscall.Kill(pid, 0) != nil })
 	if _, err := os.Stat(late); err == nil {
 		t.Fatal("a process the shell turn left running wrote after the turn ended")
 	}

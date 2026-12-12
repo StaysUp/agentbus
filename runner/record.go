@@ -63,6 +63,20 @@ const LiveEvery = 300 * time.Millisecond
 // sent is what of an attempt's record control holds.
 type sent struct {
 	after int64 // the runner's seq of the last event sent
+	// owed are the calls of a turn on its tool's own login whose bodies
+	// control does not hold yet, by exchange (bodies.go).
+	owed map[string]owe
+	// held are the pieces control said it holds: a call or reply naming
+	// only these can go. next is, for a piece being sent, the part to send
+	// next; refused are pieces control will never hold. None is kept on
+	// disk: a runner that starts next asks again, and control's answer to
+	// its first part says where each piece stands (bodies.go).
+	held    map[string]bool
+	next    map[string]int
+	refused map[string]bool
+	// naming is, for each body of the batch in flight ("call x", "reply
+	// x"), the pieces it names: one control lacks keeps the body owed.
+	naming map[string][]string
 }
 
 // live sends the turn's record as it grows, until done closes.
@@ -149,8 +163,13 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 			size += len(rec.Data)
 			last, taken = rec.Seq, taken+1
 		}
-		if len(b.Events) > 0 {
-			if took, answered, fived := at.send(ctx, "record", b, &jobs.RecordAck{}, final); !took {
+		// The bodies of the turn's calls go with its events, as far as the
+		// batch has room (bodies.go).
+		at.owe(recs[:taken])
+		size = at.attach(&b, size)
+		var ack jobs.RecordAck
+		if len(b.Events) > 0 || len(b.Parts)+len(b.Bodies) > 0 {
+			if took, answered, fived := at.send(ctx, "record", b, &ack, final); !took {
 				at.r.cfg.Logf("job %s: the turn's record could not be sent", at.job.ID)
 				at.mu.Lock()
 				if answered {
@@ -167,6 +186,7 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 			}
 		}
 		s.after = last
+		at.bodiesTaken(b, ack)
 		// Control holds the record up to here: the outbox's cursor moves,
 		// and a count of 5xx answers starts again.
 		at.mu.Lock()
@@ -177,7 +197,9 @@ func (at *attempt) forward(ctx context.Context, session string, final bool) (too
 			break
 		}
 	}
-	return true, true
+	// What bodies are still owed and kept now go on their own: a body is
+	// kept after its call's events are (gateway/bodies.go).
+	return at.sendBodies(ctx, session, final)
 }
 
 // hasExchange says whether an event's data names a model call's exchange.

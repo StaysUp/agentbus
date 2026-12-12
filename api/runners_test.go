@@ -27,21 +27,21 @@ func TestListRunners(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 	const machine, gone = "con_0123456789abcdef", "con_fedcba9876543210"
-	code, raw := register(`{"name":"mac","capacity":4,"labels":["gpu"],"protocol":9,"capabilities":{"os":"darwin","arch":"arm64","connector":"` + machine + `"}}`)
+	code, raw := register(`{"name":"mac","capacity":4,"labels":["gpu"],"protocol":13,"capabilities":{"os":"darwin","arch":"arm64","connector":"` + machine + `"}}`)
 	var run jobs.Enrolled
 	if code != http.StatusCreated || json.Unmarshal([]byte(raw), &run) != nil || run.Token == "" {
 		t.Fatalf("register: %d %s", code, raw)
 	}
 	// Its report comes on a heartbeat, once it has probed its CLIs.
-	r0 := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":4,"protocol":9,"generation":1,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","connector":"`+machine+`",`+
-		`"inventory":{"turns":{"total":64},"folder_jobs":{"total":4},"cpus":8},`+
+	r0 := e.req(t, "POST", "/api/v0/runner/heartbeat", strings.NewReader(`{"capacity":4,"protocol":13,"generation":1,"probed":true,"capabilities":{"os":"darwin","arch":"arm64","connector":"`+machine+`",`+
+		`"inventory":{"turns":{"total":4},"folder_jobs":{"total":4},"cpus":8},`+
 		`"wall":{"engine":"srt","levels":["copy","sandbox"]},`+
 		`"clis":[{"name":"claude","installed":true,"version":"2.1.319","login":"yes"},{"name":"codex","installed":false}]}}`))
 	r0.Header.Set("Authorization", "Bearer "+run.Token)
 	if resp, raw := do(t, r0); resp.StatusCode != http.StatusOK {
 		t.Fatalf("report: %d %s", resp.StatusCode, raw)
 	}
-	if code, raw := register(`{"name":"mac","capacity":1,"protocol":9,"capabilities":{"role":"connector","connector":"` + machine + `"}}`); code != http.StatusBadRequest ||
+	if code, raw := register(`{"name":"mac","capacity":1,"protocol":13,"capabilities":{"role":"connector","connector":"` + machine + `"}}`); code != http.StatusBadRequest ||
 		!strings.Contains(raw, "agentbus connector was retired") {
 		t.Fatalf("a connector registered: %d %s", code, raw)
 	}
@@ -86,8 +86,8 @@ func TestListRunners(t *testing.T) {
 		t.Errorf("runner harnesses %+v", r.Harnesses)
 	}
 	want := []string{"ARCH_ARM64", "CLI_CLAUDE", "CLI_CLAUDE_LOGGED_IN", "OS_DARWIN", "WALL_COPY", "WALL_SANDBOX"}
-	// Its turns at once is its row's: the default from its 8 CPUs, never the
-	// 64 its report and its beat sent.
+	// Its turns at once is the default its runner reported (4), never the
+	// capacity its beat sent, and never worked out by control.
 	if r.CapacitySet || r.Delegated.AtOnce != 4 {
 		t.Errorf("runner turns at once: set %v, delegated %+v, want its default 4", r.CapacitySet, r.Delegated)
 	}
@@ -108,8 +108,8 @@ func TestListRunners(t *testing.T) {
 
 	r2 := e.req(t, "GET", "/api/v0/runners", nil)
 	r2.Header.Set("Authorization", "Bearer "+turnsTok)
-	if resp, raw := do(t, r2); resp.StatusCode != http.StatusForbidden {
-		t.Errorf("with the turns token: %d %s, want 403", resp.StatusCode, raw)
+	if resp, raw := do(t, r2); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("with the turns token: %d %s, want 401", resp.StatusCode, raw)
 	}
 	r3 := e.req(t, "GET", "/api/v0/runners", nil)
 	r3.Header.Set("Authorization", "Bearer "+run.Token)
@@ -127,7 +127,7 @@ func TestPendingMachines(t *testing.T) {
 	e := newJobsEnv(t)
 	ask := func() jobs.LoginStarted {
 		t.Helper()
-		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","capacity":2,"protocol":9,"capabilities":{"os":"linux","arch":"arm64",`+
+		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","capacity":2,"protocol":13,"capabilities":{"os":"linux","arch":"arm64",`+
 			`"sandbox":{"can":false,"why":"AppArmor refuses user namespaces"}}}`))
 		r.Header.Del("Authorization")
 		resp, raw := do(t, r)
@@ -167,7 +167,7 @@ func TestPendingMachines(t *testing.T) {
 		return resp.StatusCode, raw
 	}
 	approve := "/api/v0/runners/pending/" + a.Login + "/approve"
-	if code, raw := post(approve, `{"code":"`+a.Code+`"}`, turnsTok); code != http.StatusForbidden {
+	if code, raw := post(approve, `{"code":"`+a.Code+`"}`, turnsTok); code != http.StatusUnauthorized {
 		t.Fatalf("turns token approves: %d %s", code, raw)
 	}
 	if code, raw := post(approve, `{"code":"`+a.Code+`"}`, a.Token); code != http.StatusUnauthorized {
@@ -191,7 +191,7 @@ func TestPendingMachines(t *testing.T) {
 		t.Fatalf("approved twice: %d", code)
 	}
 	refuse := "/api/v0/runners/pending/" + b.Login + "/refuse"
-	if code, _ := post(refuse, "", turnsTok); code != http.StatusForbidden {
+	if code, _ := post(refuse, "", turnsTok); code != http.StatusUnauthorized {
 		t.Fatalf("turns token refuses: %d", code)
 	}
 	if code, _ := post(refuse, "", ""); code != http.StatusNoContent {
@@ -204,7 +204,7 @@ func TestPendingMachines(t *testing.T) {
 
 	// Remove: main token only, and an online runner is refused.
 	remove := "/api/v0/runners/" + rn.ID + "/remove"
-	if code, _ := post(remove, "", turnsTok); code != http.StatusForbidden {
+	if code, _ := post(remove, "", turnsTok); code != http.StatusUnauthorized {
 		t.Fatalf("turns token removes: %d", code)
 	}
 	if code, raw := post(remove, "", ""); code != http.StatusConflict || !strings.Contains(raw, "online") {
@@ -221,7 +221,7 @@ func TestPendingMachines(t *testing.T) {
 func TestSetTurnsAtOnce(t *testing.T) {
 	e := newJobsEnv(t)
 	rn, err := e.q.RegisterRunner(queue.DefaultTeam, "mac", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{OS: "darwin", Inventory: &queue.Inventory{FolderJobs: queue.Class{Total: 4}, CPUs: 6}})
+		&queue.Capabilities{OS: "darwin", Inventory: &queue.Inventory{Turns: queue.Class{Total: 3}, FolderJobs: queue.Class{Total: 4}, CPUs: 6}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,14 +244,15 @@ func TestSetTurnsAtOnce(t *testing.T) {
 		return list.Runners[0]
 	}
 	if r := listed(); r.Capacity != 3 || r.CapacitySet || r.Delegated.AtOnce != 3 || r.Inventory.Turns.Total != 3 {
-		t.Fatalf("before: %+v, want the default 3 of 6 CPUs", r)
+		t.Fatalf("before: %+v, want the reported default 3", r)
 	}
 	code, raw := put(`{"turns_at_once":5}`, "")
 	var got RunnerInfo
 	if code != 200 || json.Unmarshal([]byte(raw), &got) != nil || got.Capacity != 5 || !got.CapacitySet {
 		t.Fatalf("set 5: %d %s", code, raw)
 	}
-	if r := listed(); r.Capacity != 5 || !r.CapacitySet || r.Delegated.AtOnce != 5 || r.Inventory.Turns.Total != 5 {
+	// The inventory stays the runner's report: its default, beside the value set.
+	if r := listed(); r.Capacity != 5 || !r.CapacitySet || r.Delegated.AtOnce != 5 || r.Inventory.Turns.Total != 3 {
 		t.Fatalf("listed after set: %+v", r)
 	}
 	if _, err := e.q.RunnerBeat(rn.ID, queue.Beat{}); err != nil {
@@ -265,8 +266,8 @@ func TestSetTurnsAtOnce(t *testing.T) {
 			t.Errorf("%s: %d %s, want 400", bad, code, raw)
 		}
 	}
-	if code, raw := put(`{"turns_at_once":4}`, turnsTok); code != http.StatusForbidden {
-		t.Errorf("with the turns token: %d %s, want 403", code, raw)
+	if code, raw := put(`{"turns_at_once":4}`, turnsTok); code != http.StatusUnauthorized {
+		t.Errorf("with the turns token: %d %s, want 401", code, raw)
 	}
 	if code, _ := put(`{"turns_at_once":null}`, ""); code != 200 {
 		t.Fatalf("null: %d", code)

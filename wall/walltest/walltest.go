@@ -6,7 +6,7 @@
 // without this a real-srt test outside package wall never saw a bundle
 // (found 2026-11-30: run's TestCopyWallRealSrt said srt was not installed).
 //
-// It imports nothing of the module.
+// It imports nothing of the module but racetest, which imports nothing.
 package walltest
 
 import (
@@ -17,17 +17,19 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/racetest"
 )
 
 // BundleEnv names the folder of tools bundles tools/pack-tools.sh built for
 // this platform, build/tools/<os>_<arch>/agentbus-tools, which holds the
 // bundle in a folder named by its number. Unset, a test runs as before, with
 // srt and node from PATH.
-const BundleEnv = "AGENTBUS_TOOLS_BUNDLE"
+const BundleEnv = "ABTEST_TOOLS_BUNDLE"
 
 // childEnv is set in the program Beside starts: the path beside it of the
 // folder of bundles.
-const childEnv = "AGENTBUS_WALLTEST_BUNDLE_BESIDE"
+const childEnv = "ABTEST_WALLTEST_BUNDLE_BESIDE"
 
 // Beside says whether to run the test's body in this process. With
 // BundleEnv unset, or in the program Beside started, it is true. Otherwise
@@ -65,7 +67,8 @@ func Beside(t *testing.T) bool {
 	}
 	cmd := exec.Command(bin, "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v", "-test.count=1")
 	cmd.Dir, _ = os.Getwd()
-	cmd.Env = append(withoutTools(os.Environ()), childEnv+"="+beside)
+	// The child skips the race exit pause (racetest).
+	cmd.Env = racetest.Env(append(withoutTools(os.Environ()), childEnv+"="+beside))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("beside the bundle: %v\n%s", err, out)

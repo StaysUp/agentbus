@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,10 +17,10 @@ func TestFolderJob(t *testing.T) {
 	connB := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conB})
 	connA := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	capsRunner(t, q, nil, &Capabilities{Role: RoleConnector, Connector: "con_cccccccccccccccc"})
-	if got, err := q.Machines(DefaultTeam); err != nil || strings.Join(got, ",") != conA+","+conB {
+	if got, err := q.Machines(DefaultTeam); err != nil || len(got) != 2 || got[0].ID != conA || got[1].ID != conB || got[0].Name == "" {
 		t.Fatalf("machines %v %v", got, err)
 	}
-	j, err := q.RegisterFolder(DefaultTeam, conA, "/home/me/code")
+	j, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA, Paths: []string{"/home/me/code"}})
 	if err != nil || j.Kind != KindFolder || j.Spec.Folder != "" || j.Spec.Machine != conA || j.Turn != "" || j.Session != "" {
 		t.Fatalf("folder job %+v %v", j, err)
 	}
@@ -51,7 +52,7 @@ func TestFolderJob(t *testing.T) {
 	}
 
 	// One no connector takes: ForgetFolder ends it.
-	w, _ := q.RegisterFolder(DefaultTeam, conB, "/home/me/other")
+	w, _, _ := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conB, Paths: []string{"/home/me/other"}})
 	if err := q.ForgetFolder(DefaultTeam, w.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +65,7 @@ func TestFolderJob(t *testing.T) {
 	if _, _, _, _, err := q.Take(connB.ID, lease, LaneFolders); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := q.Machines(DefaultTeam); strings.Join(got, ",") != conB {
+	if got, _ := q.Machines(DefaultTeam); len(got) != 1 || got[0].ID != conB {
 		t.Fatalf("machines after a minute: %v", got)
 	}
 }
@@ -74,18 +75,18 @@ func TestFolderJob(t *testing.T) {
 func TestFolderPathNeverStored(t *testing.T) {
 	dir := t.TempDir()
 	clk := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(dir, "jobs.db"), clk.now)
+	q, err := Open(filepath.Join(dir, "jobs.db"), clk.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer q.Close()
 	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	const path = "/home/me/very-private-folder-name"
-	lost, _ := q.RegisterFolder(DefaultTeam, conA, path)
+	lost, _, _ := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA, Paths: []string{path}})
 	if j, _, ok, _, _ := q.Take(conn.ID, lease, LaneFolders); !ok || j.Spec.Folder != path {
 		t.Fatalf("take: %+v %v", j.Spec, ok)
 	}
-	waiting, _ := q.RegisterFolder(DefaultTeam, conB, path+"-2")
+	waiting, _, _ := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conB, Paths: []string{path + "-2"}})
 	files, _ := filepath.Glob(filepath.Join(dir, "jobs.db*"))
 	for _, f := range files {
 		if b, _ := os.ReadFile(f); strings.Contains(string(b), "very-private-folder-name") {
@@ -109,6 +110,58 @@ func TestFolderPathNeverStored(t *testing.T) {
 	}
 	if _, _, ok, _, _ := q.Take(conn.ID, lease, LaneFolders); ok {
 		t.Fatal("an ended folder job was taken again")
+	}
+	// Nor is either path still in memory: one went with its take, the other
+	// with the sweep.
+	q.typedMu.Lock()
+	held := len(q.typed)
+	q.typedMu.Unlock()
+	if held != 0 {
+		t.Fatalf("control still holds %d typed paths", held)
+	}
+}
+
+// A folder job of several typed folders hands them out in TypedFolders, once:
+// an attempt taken again after its lease ran out gets no path, and its
+// runner refuses it. A retry under the request's key is the same job; one
+// that types another folder under the key is a conflict.
+func TestFolderJobPaths(t *testing.T) {
+	q, clk := open(t)
+	conn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	req := FolderRequest{Machine: conA, Paths: []string{"/src/a", "~/b"}, Key: "k1"}
+	j, created, err := q.RegisterFolder(DefaultTeam, req)
+	if err != nil || !created {
+		t.Fatalf("%v %v", created, err)
+	}
+	again, created, err := q.RegisterFolder(DefaultTeam, req)
+	if err != nil || created || again.ID != j.ID {
+		t.Fatalf("a retry: %s %v %v, want %s", again.ID, created, err, j.ID)
+	}
+	other := req
+	other.Paths = []string{"/src/a", "/src/c"}
+	if _, _, err := q.RegisterFolder(DefaultTeam, other); !errors.Is(err, ErrKeyConflict) {
+		t.Fatalf("another folder under the key: %v", err)
+	}
+	if _, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA}); !errors.Is(err, ErrTypedCount) {
+		t.Fatalf("no path: %v", err)
+	}
+	taken, _, ok, _, err := q.Take(conn.ID, lease, LaneFolders)
+	if err != nil || !ok || taken.ID != j.ID || taken.Spec.Folder != "" || strings.Join(taken.Spec.TypedFolders, ",") != "/src/a,~/b" {
+		t.Fatalf("take: %+v %v %v", taken.Spec, ok, err)
+	}
+	clk.add(lease + time.Second)
+	if _, err := q.Sweep(); err != nil {
+		t.Fatal(err)
+	}
+	if again, _, ok, _, _ := q.Take(conn.ID, lease, LaneFolders); ok && (again.Spec.Folder != "" || len(again.Spec.TypedFolders) != 0) {
+		t.Fatalf("taken again with its paths: %+v", again.Spec)
+	}
+}
+
+// WorkspaceOfJob names a folder job's workspace by the job's own digits.
+func TestWorkspaceOfJob(t *testing.T) {
+	if got := WorkspaceOfJob("job_0123456789abcdef"); got != "ws_0123456789abcdef" {
+		t.Fatal(got)
 	}
 }
 
@@ -203,5 +256,68 @@ func TestHomeJobConcurrentAsks(t *testing.T) {
 	}
 	if _, err := q.Get(DefaultTeam, second.ID); err == nil {
 		t.Fatal("a home job its caller gave up on is kept")
+	}
+}
+
+// GET /api/v0/folders is the runners' reports (DESIGN_0_6_11 3.1a): each
+// folder row says when it first appeared, by control's clock, and keeps that
+// time while later reports still hold it. A folder a newer report no longer
+// holds is gone at once, since the report is replaced whole. A report not
+// confirmed by a probe for StaleAfter intervals lists its folders with the
+// reason, as its CLIs read unknown.
+func TestFolderRowsFromReport(t *testing.T) {
+	q, clk := open(t)
+	r := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	report := func(gen int64, refs ...string) {
+		t.Helper()
+		c := &Capabilities{Connector: conA}
+		for _, ref := range refs {
+			c.Folders = append(c.Folders, FolderInfo{Ref: ref, Name: "n" + ref[len(ref)-1:]})
+		}
+		if _, err := q.RunnerBeat(r.ID, Beat{Generation: gen, Report: c, Probed: true, ProbeEvery: time.Minute}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func() map[string]RunnerFolder {
+		t.Helper()
+		fs, err := q.Folders(DefaultTeam)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]RunnerFolder{}
+		for _, f := range fs {
+			out[f.Ref] = f
+		}
+		return out
+	}
+	const a, b, c = "fld_000000000000000a", "fld_000000000000000b", "fld_000000000000000c"
+	t0 := clk.now()
+	report(1, a, b)
+	got := list()
+	if len(got) != 2 || got[a].Since == nil || !got[a].Since.Equal(t0) || got[a].ReportedAt == nil || got[a].Reason != "" || got[a].Machine != conA {
+		t.Fatalf("first report: %+v", got)
+	}
+	clk.add(30 * time.Second)
+	t1 := clk.now()
+	report(2, a, c) // b dropped, c new
+	got = list()
+	if _, ok := got[b]; ok || len(got) != 2 {
+		t.Fatalf("a dropped folder is still listed: %+v", got)
+	}
+	if !got[a].Since.Equal(t0) || !got[c].Since.Equal(t1) || !got[a].ReportedAt.Equal(t1) {
+		t.Fatalf("since: a %v c %v reported %v; want %v %v %v", got[a].Since, got[c].Since, got[a].ReportedAt, t0, t1, t1)
+	}
+	// b comes back: a new row, so a new since.
+	clk.add(time.Second)
+	report(3, a, b, c)
+	if got = list(); !got[b].Since.Equal(clk.now()) {
+		t.Fatalf("b again: since %v, want %v", got[b].Since, clk.now())
+	}
+	// No probed beat for StaleAfter intervals: the rows read stale.
+	clk.add(StaleAfter*time.Minute + time.Second)
+	for ref, f := range list() {
+		if f.Reason != ReasonStale {
+			t.Errorf("%s: reason %q, want stale", ref, f.Reason)
+		}
 	}
 }

@@ -49,6 +49,9 @@ type ResultOf struct {
 	Session string `json:"session,omitempty"` // the session the work ran in
 	Turn    string `json:"turn,omitempty"`    // the work's turn
 	Agent   string `json:"agent,omitempty"`   // the saved agent, or harness, that did it
+	// ReplyTo: the ask the delivered work answers (Job.Answering). Empty
+	// for work that answers no message, such as a command.
+	ReplyTo ids.MessageID `json:"reply_to,omitempty"`
 }
 
 // noAgentToHear is why a result is not delivered when the only agent to hear
@@ -94,7 +97,7 @@ func (q *Queue) SessionRoot(team, session string) (string, error) {
 // SessionChain is the request tree a session's own turns belong to: the root
 // and depth of its FIRST turn job, or ("", 0) when that job has no chain (a
 // session the person started, which has no tree) or the session has no job. A
-// delivered result the main token asked for joins the RECEIVING session's tree
+// delivered result an API key asked for joins the RECEIVING session's tree
 // with these; one a turn asked for joins the asking turn's tree instead
 // (deliverResult).
 //
@@ -149,11 +152,11 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // returns ErrFull, and no id, when the queue is full so the caller can try
 // again later. It writes no dedupe row: the caller (FireOns, on.go) records
 // the fire in on_fires so a result is carried exactly once. The turn runs on
-// the agent of the asking turn, as agent reads it now: every turn names its
-// agent, and control names this one. name gives a saved agent's name for the
+// the agent agent reads now: toSession's own, which the asking turn ran on
+// too; every turn names its agent, and control names this one. name gives a saved agent's name for the
 // prompt; nil names it by id. agent nil runs it on the asking turn's agent as
 // that turn was asked. budget is the caps the on recorded from the turn that
-// made it (nil for the main token's): the delivered turn is made under them,
+// made it (nil for an API key's): the delivered turn is made under them,
 // so a tree over its cost cap gets no more turns this way either. guard is
 // createAt's: a delivery it refuses is not made, and its error is returned.
 func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
@@ -221,7 +224,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 			cause.Root, cause.Depth = c.Root, c.Depth
 		}
 	} else if c := j.Links.Chain; j.Kind == KindExec && c != nil && c.By != "" {
-		// A command runs no agent of its own, so an on the main token made over
+		// A command runs no agent of its own, so an on an API key made over
 		// it delivers on the agent of the turn that asked for the command
 		// (review P2, 2026-11-27). Only the agent: its tree stays the receiving
 		// session's, as for any main-token on.
@@ -235,7 +238,17 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		from = asking.Spec
 	}
 	if agent != nil {
-		as, why := agent(from)
+		// The agent reader sees where the result runs (the receiving
+		// session's workspace), so it can refuse an agent that workspace gives
+		// more room than its mode before it becomes the session's.
+		where := from
+		where.Workspace, where.FolderRef, where.Folders, where.Machine, where.Isolate, where.Mode, where.Fork =
+			spec.Workspace, spec.FolderRef, spec.Folders, spec.Machine, spec.Isolate, spec.Mode, spec.Fork
+		where.Folder, where.Repo, where.RepoRef = spec.Folder, spec.Repo, spec.RepoRef
+		as, why, err := agent(ids.SessionID(toSession), where)
+		if err != nil {
+			return "", "", err
+		}
 		if why != "" {
 			return "", why, nil
 		}
@@ -248,8 +261,14 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	if h, ok := harness.Get(from.Harness); ok && h.Info().NoModel {
 		return "", noAgentToHear, nil
 	}
-	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel
-	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec)}
+	spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode = from.Harness, from.AgentID, from.Access, from.KeyEnv, from.AgentModel, from.AgentMode
+	// The reply runs in the receiving session's workspace, held to its
+	// agent's mode as every turn is (ModeRefusal): one that would get more
+	// room is not delivered, and says why.
+	if why := ModeRefusal(KindTurn, spec); why != "" {
+		return "", why, nil
+	}
+	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}
 	links := Links{ResultOf: res}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
@@ -270,7 +289,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	// is the person's root-level turn and carries no chain, as the person's
 	// turns do.
 	//
-	// An on the main token registered has no asking turn and no tree that
+	// An on an API key registered has no asking turn and no tree that
 	// caused it, so the delivery joins the receiving session's own tree, or
 	// none for a session the person started: a main-token delivery never pulls
 	// an unrelated session into the subject's tree.
@@ -311,10 +330,15 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	}
 }
 
-// AgentOf is the agent a delivered result's turn runs on, read now from the
-// asking turn's spec (its saved agent, or its harness), or why it cannot
-// run, such as "agent X was removed, pick another".
-type AgentOf func(asking Spec) (Spec, string)
+// AgentOf is the agent a delivered result's turn runs on, read now: the
+// agent of session, the session it is delivered into, or, for a session that
+// has none, the agent of the asking turn's spec (its saved agent, or its
+// harness). asking carries the agent fields of the asking turn and the
+// workspace fields of where the turn runs (the receiving session's), so an
+// agent that workspace gives more room than its mode is refused, and never
+// becomes the session's. Or why it cannot run, such as "agent X was
+// removed"; an error leaves the result to be delivered on a later try.
+type AgentOf func(session ids.SessionID, asking Spec) (Spec, string, error)
 
 // quoteBlock puts text in a fenced block (moved here from review.go, B15).
 func quoteBlock(s string) string { return fenced(s, "") }
@@ -355,7 +379,8 @@ func ResultKey(on, id, session string) string { return "result/" + on + "/" + id
 // tree then gets the job the key first made; one from another tree gets
 // ErrKeyConflict.
 func hashLinks(l Links) Links {
-	l.ApplyBy = nil // who asked, not what
+	l.ApplyBy = nil                            // who asked, not what
+	l.Message, l.Answers, l.Steer = "", "", "" // control makes them, the caller never sends them
 	if l.Chain != nil && l.Chain.By != "" {
 		l.Chain = &Chain{Root: l.Chain.Root}
 	}
@@ -382,7 +407,7 @@ func resultSession(j Job) string {
 // agentName is the saved agent a spec names, else its harness.
 func agentName(sp Spec) string {
 	if sp.AgentID != "" {
-		return sp.AgentID
+		return string(sp.AgentID)
 	}
 	return sp.Harness
 }
@@ -455,6 +480,7 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string
 	if msg := firstOf(r.Refused, r.Error); msg != "" {
 		fmt.Fprintf(&b, "Error: %s\n", short(msg))
 	}
+	b.WriteString(unreachedLine(j))
 	if c != nil {
 		fmt.Fprintf(&b, "Changed files: %d\n", c.Count)
 		for i, f := range c.Files {

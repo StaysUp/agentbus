@@ -43,7 +43,7 @@ var runnerRoutes = []route{
 	{method: "POST", path: "/api/v0/runner/register", op: "registerRunner",
 		tag:     "Runners",
 		summary: "Register a runner",
-		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. Every other machine joins by agentbus login (POST /api/v0/runner/login). " +
+		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. Every other machine joins by agentbus join (POST /api/v0/runner/login). " +
 			"The body is the runner's name, labels, capacity, protocol (a runner of another version gets 400) and capabilities: its machine's id (connector or machine; con_ and 16 hex digits, kept in folders.json in its data folder) and its folders, by reference. " +
 			"A capabilities.role is refused (400): agentbus connector was retired in 0.5. Control reads the machine id through either key, machine or connector, and sends a job's spec under both, so a runner of a build before 0.6 still reads it. " +
 			"The reply holds the runner's own token, this once, and control's release, so a runner newer than control refuses to start.",
@@ -52,10 +52,10 @@ var runnerRoutes = []route{
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/login", op: "startLogin",
 		tag:     "Runners",
-		summary: "Ask to sign a machine in",
-		doc: "agentbus login: a machine asks to become a runner, with no token. The reply holds a code for the machine to show and its runner token, this once. " +
+		summary: "Ask to join a machine",
+		doc: "agentbus join (agentbus login does the same): a machine asks to become a runner, with no token. The reply holds a code for the machine to show and its runner token, this once. " +
 			"The token works for nothing but GET /api/v0/runner/login until the person types the code to approve the machine (POST /api/v0/runners/pending/{id}/approve). " +
-			"A sign-in waits 15 minutes; at most 20 wait at once (429). The body is the same as register's.",
+			"A request to join waits 15 minutes; at most 20 wait at once (429). The body is the same as register's.",
 		body:    jobs.EnrollRequest{Protocol: jobs.ProtocolVersion},
 		replies: []reply{ok(201, jobs.LoginStarted{}, "Waiting for the person."), badRequest, fail(429, "Too many machines wait."), storeFailed},
 		public:  true, self: true, serve: jobsRoute},
@@ -71,7 +71,7 @@ var runnerRoutes = []route{
 		doc: "Long poll, up to 30 seconds, for a job (with its new attempt and lease) or a cleanup (a copy to remove). " +
 			"A runner of another runner protocol gets 400 saying so; an older one has the refusal kept on its row. " +
 			"A job of a session goes to the runner that holds its workspace, and a job that names a machine (spec.machine) to that machine's runner only. " +
-			"The body's lane says which of the runner's places the take is for: folders, a folder job of the runner's own machine (an apply, a preview, a typed folder's check), in one of its 4 folder places of their own, so an apply never waits behind running turns; " +
+			"The body's lane says which of the runner's places the take is for: folders, a folder job of the runner's own machine (an apply, a preview, a typed folder's check), in one of the folder places its report names (inventory.folder_jobs), places of their own, so an apply never waits behind running turns; " +
 			"delegated, a turn an agent started, within the settings' limit; interactive, the person's own turns and the workspace jobs. " +
 			"A runner is asked for work about once a second; one not seen for a minute is offline, so an apply of its folder is refused (503, the folder's machine is offline) and a session's turns wait in the queue until it is back. " +
 			"A job of a kind the runner does not run ends as a setup failure with a one-sentence refused. " +
@@ -120,9 +120,9 @@ var runnerRoutes = []route{
 		doc: "Taken to running. cancel in the reply says the job was asked to stop. " +
 			"token is the attempt's turn token, minted by control: its agent's API token and nothing else. " +
 			"stand_in is the agent's model credential in place of its sign-in or key: a runner that holds no secret gives its agent this, and the relay swaps it for the real credential; it is good nowhere else, and not the turn token. Both work while the attempt is current, until the turn's child exits. " +
-			"attempt.own_login true says the turn runs on its tool's own login on the runner's machine: control sends no stand_in and no signin, the runner's gateway sends the agent's calls to the vendor and records them, and the runner sends them with the turn's record. " +
+			"attempt.own_login true says the turn runs on its tool's own login on the runner's machine: control sends no stand_in, the runner's gateway sends the agent's calls to the vendor and records them, and the runner sends them with the turn's record. Such an attempt gets signin only when the runner's report says the tool is not logged in there, and the runner then refuses the turn with it. " +
 			"Control decides it once, at the attempt's first start, and keeps it on the attempt: a start sent again answers the same. " +
-			"signin, when set, is why control can give the agent no credential now, such as connect your claude subscription in Settings: the runner refuses the turn with it before the agent starts. " +
+			"signin, when set, is why the agent cannot reach its model now, in a sentence that says what to do: a key control does not hold, or, with own_login, this runner's report saying the tool is not logged in here, such as Codex isn't logged in on build-box. Run `codex login` there, or give this agent a key. The runner refuses the turn with it before the agent starts. " +
 			"agent_names are the saved agents' names by id, which a runner uses where a turn names the earlier turns' agents.",
 		body:    jobs.AttemptCall{},
 		replies: []reply{ok(200, jobs.AttemptStarted{}, "Running."), badRequest, noAttempt, staleReply, storeFailed},
@@ -134,6 +134,15 @@ var runnerRoutes = []route{
 		doc:     "Renew the attempt's 30-second lease. Send it every 2 seconds. cancel in the reply says the job was asked to stop.",
 		body:    jobs.AttemptCall{},
 		replies: []reply{ok(200, jobs.AttemptBeat{}, "Renewed."), badRequest, noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/attempts/{id}/notes/claim", op: "claimAttemptNotes",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Claim notes",
+		doc: "Claim, for the attempt's turn, the notes that carry a message (a note with message), before a model call carries them. The reply names the notes the turn holds: give only those, and drop the rest (their message was cancelled, or runs as a turn of its own). " +
+			"The finish settles each claim: delivered when it names the note in notes (a call that carried it got a 2xx), else released, and the message runs next. A turn that ends with no finish counts its claims as delivered.",
+		body:    jobs.NoteClaim{},
+		replies: []reply{ok(200, jobs.NoteClaim{}, "The notes the turn holds."), badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/events", op: "addAttemptEvents",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
@@ -177,6 +186,9 @@ var runnerRoutes = []route{
 			"it answers {\"state\": pending | allowed | refused} from control's record, the same for a built-in and a remote runner. The gateway polls about once a second. Scoped to the runner's own current attempt: an approval " +
 			"not scoped to this attempt reads pending, never another turn's answer. An allow releases the held call so the agent runs it in the same turn; a refusal, or no answer in 60 seconds, refuses it, and no continuation turn is started. " +
 			"Added in 0.6.1 without a protocol change: a runner refuses a control older than itself, so one that holds an Ask always meets a control that serves this read.",
+		query: []param{
+			{name: "number", required: true, integer: true, min: 1, doc: "The current attempt's number, from take."},
+			{name: "approval", required: true, doc: "The id of the held approval."}},
 		replies: []reply{ok(200, jobs.AttemptDecision{}, "The approval's state."), badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/blobs", op: "missingBlobs",

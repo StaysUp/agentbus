@@ -1,18 +1,19 @@
 package gateway
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/adapter/gemini"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // Each tool's model call on each access it offers, as the tool sends it,
@@ -75,23 +76,19 @@ func TestRecordedModelEachToolEachAccess(t *testing.T) {
 // waitForKinds waits until mem holds an event of each kind.
 func waitForKinds(t *testing.T, mem *event.Memory, kinds ...event.Kind) []event.Event {
 	t.Helper()
-	for range 400 {
-		evs := mem.Events()
+	var evs []event.Event
+	testwait.Until(t, fmt.Sprintf("an event of each kind of %v", kinds), func() bool {
+		evs = mem.Events()
 		have := map[event.Kind]bool{}
 		for _, e := range evs {
 			have[e.Kind] = true
 		}
-		all := true
 		for _, k := range kinds {
-			all = all && have[k]
+			if !have[k] {
+				return false
+			}
 		}
-		if all {
-			return evs
-		}
-		waitALittle()
-	}
-	t.Fatalf("not every kind of %v: %+v", kinds, mem.Events())
-	return nil
+		return true
+	})
+	return evs
 }
-
-func waitALittle() { time.Sleep(5 * time.Millisecond) }

@@ -26,8 +26,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/staysup/agentbus/agents"
-	"github.com/staysup/agentbus/cockpit"
 	"io"
 	"io/fs"
 	"log"
@@ -38,7 +36,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -46,6 +43,9 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/cockpit"
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/adapter/anthropic"
@@ -102,10 +102,6 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == wall.StartArg {
 		wall.Start(os.Args[2:])
 	}
-	// Run as agentbus-api (the link apiLink makes), it is the API client.
-	if filepath.Base(os.Args[0]) == engine.APIClient {
-		os.Exit(apiCall(os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr))
-	}
 	// Not root on Linux, up and runner run in a namespace of their own
 	// (userns_linux.go).
 	if code, done := userns(os.Args[1:], os.Getenv, os.Stderr); done {
@@ -124,7 +120,8 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return 2
 	}
 	if args[0] == "api" {
-		return apiCall(args[1:], getenv, os.Stdin, stdout, stderr)
+		fmt.Fprintln(stderr, apiRetired)
+		return 2
 	}
 	if args[0] == "connect" {
 		fmt.Fprintln(stderr, connectRemoved)
@@ -141,7 +138,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		own.Print(err)
 		return 1
 	}
-	if args[0] == "login" {
+	// join is the documented name (0.6.11); login, its name before, does
+	// the same.
+	if args[0] == "join" || args[0] == "login" {
 		return runLogin(args[1:], home, stdout, stderr, systemLogin())
 	}
 	if args[0] == "open" {
@@ -193,17 +192,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	// Env only, like the test upstreams: a two-process test shortens the Ask
 	// hold so its timeout path does not take a real minute.
-	// Env only, like the hold: a cross-process test holds a runner's taken job
-	// before its start, so it can stop control in between.
-	if ms := getenv("AGENTBUS_TEST_START_DELAY_MS"); ms != "" {
-		n, err := strconv.Atoi(ms)
-		if err != nil || n <= 0 {
-			own.Printf("AGENTBUS_TEST_START_DELAY_MS must be a positive number of milliseconds")
-			return 1
-		}
-		c.startDelay = time.Duration(n) * time.Millisecond
-	}
-	// Env only, like the start delay: a cross-process test shortens the probe
+	// Env only, like the hold: a cross-process test holds a runner's taken turn
+	// before its start until a file of its own is there, so it can stop
+	// control in between.
+	c.startHold = getenv("AGENTBUS_TEST_START_HOLD")
+	// Env only, like the start hold: a cross-process test shortens the probe
 	// interval control gives its runners, so a report goes stale in seconds,
 	// not 3 minutes.
 	if ms := getenv("AGENTBUS_TEST_PROBE_MS"); ms != "" {
@@ -214,6 +207,27 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		c.probeEvery = time.Duration(n) * time.Millisecond
 	}
+	// Env only, like the probe interval: a cross-process test shortens the
+	// waits before a turn whose vendor could not be reached is continued
+	// (queue/retry.go), so its tries take seconds, not most of an hour.
+	if ms := getenv("AGENTBUS_TEST_RETRY_MS"); ms != "" {
+		n, err := strconv.Atoi(ms)
+		if err != nil || n <= 0 {
+			own.Printf("AGENTBUS_TEST_RETRY_MS must be a positive number of milliseconds")
+			return 1
+		}
+		c.retryFirst = time.Duration(n) * time.Millisecond
+	}
+	// Env only, like the retry waits: a cross-process test moves the queue's
+	// clock on, as if up had been away that long, instead of waiting.
+	if ms := getenv("AGENTBUS_TEST_CLOCK_SKEW_MS"); ms != "" {
+		n, err := strconv.Atoi(ms)
+		if err != nil || n <= 0 {
+			own.Printf("AGENTBUS_TEST_CLOCK_SKEW_MS must be a positive number of milliseconds")
+			return 1
+		}
+		c.clockSkew = time.Duration(n) * time.Millisecond
+	}
 	// Env only, like the start delay: a cross-process test holds a copy part
 	// made until the runner hears the stop, so it always stops a copy that is
 	// not whole.
@@ -222,7 +236,6 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	// login on its runner's machine (jobs.Config.OwnLogin). 0.6.11 slice 4
 	// builds that path and leaves it off; a cross-process test and the live
 	// check turn it on.
-	c.ownLogin = getenv("AGENTBUS_TEST_OWN_LOGIN") == "1"
 	if ms := getenv("AGENTBUS_TEST_HOLD_MS"); ms != "" {
 		n, err := strconv.Atoi(ms)
 		if err != nil || n <= 0 {
@@ -238,12 +251,26 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		own.Print(err)
 		return 1
 	}
+	// SIGTERM and Ctrl-C are caught before the line that says it listens:
+	// one sent as soon as that line shows stops the service cleanly, its
+	// address file removed. Caught later, such a signal ended the process
+	// by Go's default and left the file (TestServiceRecordsItsAddress on
+	// macOS CI, 2026-12-01 to 2026-12-05).
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	// Where agentbus open finds this service (signin.go, addressFile),
 	// recorded before the line that says it listens.
 	var recorded string
 	if c.mode != modeRunner {
 		if recorded, err = writeAddress(home, svc.addr); err != nil {
 			own.Printf("the address file in %s could not be written; agentbus open needs -listen", home)
+		}
+	}
+	defer removeAddress(home, recorded)
+	// agentbus open's socket (opensock.go): stopped with the service.
+	if c.mode != modeRunner {
+		if say := svc.listenOpen(home, kernelPeerUID); say != "" {
+			own.Printf("%s", say)
 		}
 	}
 	switch {
@@ -254,10 +281,17 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	case svc.loopback:
 		own.Printf("listening on http://%s, data folder %s", svc.addr, home)
 	default:
-		own.Printf("listening on http://%s, data folder %s; reachable from the network; the token guards the API; no HTTPS", svc.shown, home)
+		own.Printf("listening on http://%s, data folder %s; reachable from the network; API keys guard the API; no HTTPS", svc.shown, home)
 	}
 	if c.mode == modeUp {
 		fmt.Fprintf(stdout, "\n%s\n", svc.dataFolderLine(home, fresh))
+	}
+	// The first API key, shown once, on a terminal only: never in the
+	// service log, nor in a pipe or a file that may be one (docker logs, a
+	// service manager, up > up.log; found in review, 2026-12-09).
+	if svc.newKey != "" {
+		fmt.Fprint(stdout, firstKeyOutput(svc.newKey, filepath.Join(home, tokenFile), terminal(stdout)))
+		svc.newKey = ""
 	}
 	switch {
 	case c.mode == modeRunner:
@@ -273,14 +307,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 	}
 
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
 	// up's built-in runner leaves on its own once it retired (builtin.go).
 	var retired <-chan struct{}
 	if svc.retire != nil {
 		retired = svc.runnerDone
 	}
-	defer removeAddress(home, recorded)
 	select {
 	case <-sig:
 	case <-retired:
@@ -306,15 +337,12 @@ type config struct {
 	// hold's timeout without a real minute. Env only (AGENTBUS_TEST_HOLD_MS),
 	// never a flag or in any help or doc, like the test upstreams above.
 	holdMS int
-	// startDelay, test only (AGENTBUS_TEST_START_DELAY_MS): a runner holds
-	// each taken job this long before its start.
-	startDelay time.Duration
+	// startHold, test only (AGENTBUS_TEST_START_HOLD): a runner holds each
+	// taken turn before its start until something is at this path.
+	startHold string
 	// holdCopy, test only (AGENTBUS_TEST_HOLD_COPY=1): a runner's copy made
 	// file by file waits after its first file until it is stopped.
 	holdCopy bool
-	// ownLogin, test only (AGENTBUS_TEST_OWN_LOGIN=1): control runs plan
-	// turns on each tool's own login (jobs.Config.OwnLogin).
-	ownLogin bool
 	// cloudCode is agy's Code Assist host; nil means cloudCode above.
 	cloudCode *url.URL
 	// openrouter is OpenRouter's API; nil means openrouter above.
@@ -326,8 +354,8 @@ type config struct {
 	// its own (harness.Providers). Tests point them at fakes.
 	providers map[string]*url.URL
 	logf      func(string, ...any)
-	// self is this program's path, which agentbus-api links to
-	// (apiLink). Empty tells turns to use curl.
+
+	// self is this program's path, which up starts its built-in runner as.
 	self string
 
 	// For runs. Nil means the process's own: os.Getenv, os.Environ and
@@ -350,6 +378,14 @@ type config struct {
 	// probeEvery, test only (AGENTBUS_TEST_PROBE_MS): the probe interval
 	// control gives its runners. Zero is harness.ProbeEvery.
 	probeEvery time.Duration
+	// retryFirst, test only (AGENTBUS_TEST_RETRY_MS): the first wait before
+	// a turn whose vendor could not be reached is continued, the most being
+	// eight times it. Zero is queue.DefaultRetry.
+	retryFirst time.Duration
+	// clockSkew, test only (AGENTBUS_TEST_CLOCK_SKEW_MS): added to the
+	// queue's clock, so a cross-process test moves control's time (a span
+	// up was away, past a lease) without waiting it out.
+	clockSkew time.Duration
 
 	// mode is up (the zero value), server or runner (modes.go).
 	mode string
@@ -429,6 +465,15 @@ func (l *lazyNotes) ReturnNotes(session, turn string, notes []event.Added) {
 	}
 }
 
+func (l *lazyNotes) GaveNotes(session, turn string, notes []event.Added) {
+	l.mu.RLock()
+	n := l.n
+	l.mu.RUnlock()
+	if n != nil {
+		n.GaveNotes(session, turn, notes)
+	}
+}
+
 type service struct {
 	addr     string // the address listened on
 	shown    string // -listen with its port filled in: Go reports 0.0.0.0 as [::]
@@ -448,9 +493,14 @@ type service struct {
 	blobSwp  *jobs.Sweeper     // cleans it
 	jobsSrv  *jobs.Server      // the runner protocol; its finisher ends jobs (up, server)
 	log      *logfile.Log      // logs/service.log
-	logins   *credentials.Manager
 	done     chan error
 	once     sync.Once
+	// newKey is the first API key when this start made it, for run to show
+	// once.
+	newKey string
+	// openSock is agentbus open's socket in the data folder (opensock.go),
+	// or nil: a runner has none, nor a system with no peer check.
+	openSock *openSocket
 
 	// holdDecider is the Ask-hold Decider set on the guarded gateways before
 	// serving; startRunner fills in the runner that backs it once it is up
@@ -473,7 +523,6 @@ type service struct {
 	stopSupervise func()
 	retire        chan struct{}
 	stopSweep     func()
-	subs          *credentials.Subscriptions // control's connected subscriptions; nil without a queue
 	sweepDone     chan struct{}
 }
 
@@ -497,19 +546,20 @@ func start(c config) (*service, error) {
 	if err := os.Chmod(c.home, 0o700); err != nil {
 		return nil, fmt.Errorf("data folder %s could not be made private: %w", c.home, err)
 	}
-	token, err := loadToken(filepath.Join(c.home, "token"), "")
-	if err != nil {
-		return nil, err
-	}
-	// The turns token: it may only start, stop, review and read turns, for a job
-	// queue or a runner that should not hold the main token.
-	turnsToken, err := loadToken(filepath.Join(c.home, "turns_token"), turnsTokenPrefix)
-	if err != nil {
-		return nil, err
-	}
-	// The main token has no prefix to know it by: only its value finds it
-	// in text, so the store hides both wherever they appear.
-	redact.Known.Pin(token, turnsToken)
+	// Control's turn keys (firstkey.go). The person's API keys are kept, by
+	// hash, in the queue: the first is made below, once the queue opens. A
+	// runner keeps neither: its client API takes no key, so it answers no one
+	// (agents and the cockpit call control's). A key made before 0.6.15 has
+	// no prefix to know it by: a start that reads it pins it, so the store
+	// hides it wherever it appears. The turns token (turns_token, abq_)
+	// retired in 0.6.15: no token of it works, and its file, where an older
+	// build made one, is left as it is.
+	// They are read or made once the store below holds the data folder, so
+	// two starts on one folder never both write the file.
+	var turnKeys jobs.TurnKeys
+	// newKey is the first API key's value when this start made it: up shows
+	// it once (run), and keeps it nowhere else in memory after.
+	var newKey string
 	// The settings: the policy, the instructions every turn gets and the
 	// saved agents. up and server keep them in settings.db in the data
 	// folder, reached only through the API. The first start of this build
@@ -546,9 +596,8 @@ func start(c config) (*service, error) {
 	// The data folder's own files, which no turn may edit: a turn that could
 	// would raise its own limits, or read a token.
 	protect := cfgStore.Protected()
-	protect = append(protect, apiLinkOf(c.home))
-	// Control keeps the person's connected subscriptions there: no turn
-	// edits them either.
+	// Control keeps the keys set in Settings there, and the token files a
+	// Connect kept before 0.6.11: no turn edits them either.
 	subs := subscriptionStore(c.home)
 	// up's built-in runner too, which runs in up's data folder.
 	if c.hasQueue() || c.builtin != nil {
@@ -577,12 +626,18 @@ func start(c config) (*service, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.mode != modeRunner {
+		// The turn keys are random and derive from no key (firstkey.go).
+		if turnKeys, err = loadTurnKeys(c.home); err != nil {
+			st.Close()
+			return nil, err
+		}
+	}
 	// The job queue, in its own file beside the record: the record knows
 	// nothing about jobs. Opened after the store, which refuses a second
 	// service on this folder.
 	var q *queue.Queue
-	var runnerJobs *jobs.Server     // nil without a queue
-	var logins *credentials.Manager // connects subscriptions, where the queue is
+	var runnerJobs *jobs.Server // nil without a queue
 	closeQ := func() {
 		if q != nil {
 			q.Close()
@@ -591,20 +646,20 @@ func start(c config) (*service, error) {
 	// The saved agents live with the queue: where turns are asked for, not
 	// where they run.
 	var saved *agents.Store
-	// The folders this machine holds, its runner's: in up and in a runner,
-	// where the folders are. In up the API and the jobs routes hand it the
-	// paths they are sent, and keep only references.
+	// The folders this machine holds: a runner's only, up's built-in one
+	// included. Control, in up as in server, never opens folders.json: it
+	// knows each machine's folders from that machine's report
+	// (DESIGN_0_6_11 3.1a).
 	var fr *folders.Registry
-	var issuer queue.FolderIssuer // nil, not a nil *folders.Registry, in server
-	var bs *blobs.Store           // the control plane's blob store (up, server)
-	var blobSweep *jobs.Sweeper   // and what cleans it
+	var bs *blobs.Store         // the control plane's blob store (up, server)
+	var blobSweep *jobs.Sweeper // and what cleans it
 	// Every model.responded is priced, and every turn.started of a run's
 	// session gets the run's agent and folder, before it is stored.
 	// The TurnSink names this service's own machine (the folder registry's),
-	// read lazily because fr opens below. "" on a server with no folders,
-	// which is right. Since 0.6.10 no gateway writes a turn.started, so the
-	// sink's turn.started branch (a gateway or hook session's direct
-	// workspace) is reached by no event this service makes.
+	// read lazily because fr opens below: a runner's. "" on control, which
+	// has no machine of its own. Since 0.6.10 no gateway writes a
+	// turn.started, so the sink's turn.started branch (a gateway or hook
+	// session's direct workspace) is reached by no event this service makes.
 	sink := cost.Sink{Table: cost.Default(), Next: engine.TurnSinkMachine(st, st, func() string {
 		if fr != nil {
 			return fr.Machine()
@@ -613,17 +668,16 @@ func start(c config) (*service, error) {
 	})}
 	// The relay's gateways, which record the runners' calls it carries.
 	var relayGws []*gateway.Gateway
-	if c.hasEngine() || c.mode == modeUp {
-		// up and its built-in runner, two processes, share the file (folders/).
+	if c.hasEngine() {
 		if fr, err = folders.Open(filepath.Join(c.home, "folders.json")); err != nil {
 			st.Close()
 			return nil, err
 		}
+		if skew := c.clockSkew; skew > 0 {
+			fr.SetClock(func() time.Time { return time.Now().Add(skew) })
+		}
 		workdir, old := copyDirs(c.home)
 		fr.CopiesIn(append([]string{workdir}, old...)...)
-		if c.mode == modeUp {
-			issuer = fr
-		}
 		for _, f := range c.folders {
 			if _, err := fr.Register(f); err != nil {
 				st.Close()
@@ -632,13 +686,40 @@ func start(c config) (*service, error) {
 		}
 	}
 	if c.hasQueue() {
-		if saved, err = agents.Open(sdb, nil); err != nil {
+		if saved, err = agents.Open(sdb, event.Owner{Kind: event.OwnerPerson, ID: ids.OwnerID(st.Owner())}, nil); err != nil {
 			st.Close()
 			return nil, err
 		}
-		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), nil); err != nil {
+		var now func() time.Time
+		if skew := c.clockSkew; skew > 0 {
+			now = func() time.Time { return time.Now().Add(skew) }
+		}
+		if q, err = queue.Open(filepath.Join(c.home, "jobs.db"), now, ids.OwnerID(st.Owner())); err != nil {
 			st.Close()
 			return nil, err
+		}
+		// The person's first API key: made at setup, or on an upgrade the
+		// token the data folder kept, so nothing breaks.
+		var say string
+		newKey, say, err = firstKey(c.home, q, st, time.Now())
+		if err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		if say != "" {
+			c.logf("%s", say)
+		}
+		if err := pinKeyHashes(q); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// A turn that continues one whose vendor could not be reached runs
+		// on its session's agent as it is then (queue/retry.go).
+		q.ReadRetryAgentWith(sessionAgentOf(st, saved))
+		if c.retryFirst > 0 {
+			q.SetRetry(queue.RetryPolicy{First: c.retryFirst, Most: 8 * c.retryFirst, Tries: queue.DefaultRetry.Tries})
 		}
 		// Turns at once moved from the settings to each machine's row
 		// (0.6.11): the one step that carries a value set before, once.
@@ -647,15 +728,9 @@ func start(c config) (*service, error) {
 			st.Close()
 			return nil, err
 		}
-		// Jobs stored before folder references name paths: this machine's
-		// folders keep them, and the jobs keep references.
-		if issuer != nil {
-			if _, err := q.MigrateFolders(issuer); err != nil {
-				closeQ()
-				st.Close()
-				return nil, err
-			}
-		}
+		// A job stored before folder references still names a path: the
+		// runner that takes it registers it there (runner.folderPath), in up
+		// as in server.
 		// Every existing session gets a workspace.created, so a workspace's
 		// folder, machine and sandbox mode have one source from the first
 		// start of this build. The session's own id becomes its workspace id,
@@ -672,23 +747,21 @@ func start(c config) (*service, error) {
 			for _, w := range sessions {
 				// The queue holds the authoritative folder reference and
 				// machine of the session (the same SessionFolder askChecks
-				// reads); the folder registry resolves the reference to the
-				// person's real folder when this machine owns it. The
-				// session's own events are not used: for an isolated session
-				// they name the runner's scratch copy path, not the folder.
+				// reads). No path: control knows a folder by its reference
+				// and its machine's report only. The session's own events are
+				// not used: for an isolated session they name the runner's
+				// scratch copy path, not the folder.
 				ref, machine, _, err := q.SessionFolder(queue.DefaultTeam, w.Session)
 				if err != nil {
 					closeQ()
 					st.Close()
 					return nil, err
 				}
-				folder := queue.DisplayFolder(issuer, ref, machine)
 				seeds = append(seeds, store.WorkspaceSeed{
 					Session:   w.Session,
 					Sandbox:   w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree,
 					Machine:   machine,
 					FolderRef: ref,
-					Folder:    folder,
 				})
 			}
 			if _, err := st.MigrateWorkspaces(seeds); err != nil {
@@ -697,10 +770,45 @@ func start(c config) (*service, error) {
 				return nil, err
 			}
 		}
+		// Every session from before 0.6.14 gets its agent: the agent of its
+		// latest turn on one (store.MigrateSessionAgents). It writes one
+		// session.agent per such session and nothing else; a second start
+		// writes nothing.
+		if _, err := st.MigrateSessionAgents(time.Now()); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// Then, once, a command session from before 0.6.15 (one an agent's
+		// turn asked for, whose first turn ran a command) gets shell; no other
+		// session is given one (store.MigrateCommandSessions, done mark
+		// command_sessions).
+		if _, err := st.MigrateCommandSessions(time.Now()); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// Every agent from before 0.6.15 takes the mode of its latest session,
+		// and one with no session the default (agents.Store.GiveModes), once:
+		// after the sessions have their agents, so each agent's sessions are
+		// known. A second start changes nothing.
+		if _, err := saved.GiveModes(st.LatestSessionModes); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
 		// A workspace recorded before 0.6.6 has part of its applied state in the
 		// queue's job rows only: snapshot it into the record, once, before the
 		// finisher runs, so the record alone answers it (jobs.MigrateApplied).
 		if _, err := jobs.MigrateApplied(st, q); err != nil {
+			closeQ()
+			st.Close()
+			return nil, err
+		}
+		// A turn that ended before 0.6.12 kept none of its own updates'
+		// changesets, so nothing kept them from the sweep: give them back
+		// from the record before the first sweep (#248).
+		if _, err := jobs.MigrateTurnUpdates(st, q); err != nil {
 			closeQ()
 			st.Close()
 			return nil, err
@@ -756,26 +864,27 @@ func start(c config) (*service, error) {
 				apiKeys[h.Info().Name] = credentials.VendorKey{Name: k.Name, Label: k.Label, Header: k.Header}
 			}
 		}
-		// An OpenRouter key set in Settings, kept with the subscriptions,
-		// wins over the variable an agent names.
+		// An OpenRouter key set in Settings wins over the variable an agent
+		// names. No source for access subscription: since 0.6.11 a plan
+		// turn uses its tool's own login on its machine, and the relay
+		// refuses a plan call it is sent, recorded (design section 6).
 		creds := credentials.Plug{credentials.AccessOpenRouter: credentials.KeyFirst{Kept: subs, Env: credentials.Env{Getenv: c.getenvOr()}},
-			credentials.AccessSubscription: subs, credentials.AccessAPI: credentials.APIKeys{Kept: subs, Of: apiKeys}}
+			credentials.AccessAPI: credentials.APIKeys{Kept: subs, Of: apiKeys}}
 		// Each provider's Chat Completions API (harness.Providers), with its
 		// key set in Settings.
 		for _, p := range harness.Providers {
 			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name}, chatcompletions.Adapter{})
 			creds[p.Name] = credentials.ProviderKey{Kept: subs, Key: p.Key, Label: p.KeyLabel}
 		}
-		js, err := jobs.New(jobs.Config{Queue: q, Token: token, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
+		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Settings: cfgStore,
-			Folders: issuer, Blobs: bs, Sweeper: blobSweep, Record: st, Relay: relay, Credentials: creds, OwnLogin: c.ownLogin})
+			Blobs: bs, Sweeper: blobSweep, Record: st, Relay: relay, Credentials: creds})
 		if err != nil {
 			closeQ()
 			st.Close()
 			return nil, err
 		}
 		runnerJobs = js
-		logins = subscriptionLogins(c, subs)
 	}
 	// The logs are opened after the store, which refuses a second service on
 	// this folder, so two services never write one log.
@@ -811,23 +920,6 @@ func start(c config) (*service, error) {
 	if runnerJobs != nil {
 		runnerJobs.Logf = svcLog.Printf
 	}
-	if logins != nil {
-		logins.Logf = svcLog.Printf
-		// The store's lock is held, so no login of another control runs
-		// here: a login folder now is one a stopped control left.
-		if n := logins.RemoveLeftLogins(); n > 0 {
-			svcLog.Printf("subscriptions.left_logins_removed n=%d", n)
-		}
-		logins.Ended = func(h, state, why string) {
-			e := event.Event{ID: queue.NewID("evt_"), Kind: event.SubscriptionFailed, Time: time.Now().UTC(), Harness: h, Error: why}
-			if state == credentials.Connected {
-				e.Kind, e.Error = event.SubscriptionConnected, ""
-			}
-			if _, _, err := st.Append(e); err != nil {
-				svcLog.Printf("store.error what=%s", e.Kind)
-			}
-		}
-	}
 	st.OnError = func(err error) {
 		c.logf("an event could not be stored: %v", err)
 		svcLog.Printf("store.error error=%q", err.Error())
@@ -859,9 +951,10 @@ func start(c config) (*service, error) {
 	if !c.noReplay {
 		claudeReplay, codexReplay, chatReplay = replay.New(st), replay.NewCodex(st), replay.NewChatCompletions(st)
 		// The history budget is the person's setting on control (the policy's
-		// context.history_budget), read at each turn's start: from
-		// control's database, or on a runner from the server (settings.Remote),
-		// so every runner keeps the same budget.
+		// context.history_budget). A run's turn records the one it starts
+		// under on its turn.started, and own replay keeps to that record;
+		// this read, from control's database or on a runner from the server
+		// (settings.Remote), is only for a turn that recorded none.
 		budget := settings.BudgetOf(cfgStore)
 		// A running turn's notes come from the runner that runs it
 		// (runner/notes.go), and own replay adds them to its next
@@ -910,7 +1003,7 @@ func start(c config) (*service, error) {
 		}
 		if saved != nil {
 			agentName = func(id string) string {
-				a, err := saved.Get(id)
+				a, err := saved.Get(ids.AgentID(id))
 				if err != nil {
 					return ""
 				}
@@ -934,22 +1027,19 @@ func start(c config) (*service, error) {
 			closeQ()
 			return nil, err
 		}
-		// Every Copy turn runs in a wall (package wall) that writes none of the
-		// person's own folders and hides this data folder whole. What a turn
-		// uses (its copy, cache, home, the API client) is in the copies
-		// folder, where it writes only its own.
-		wallDeny := func() (deny, own []string, data string, err error) {
-			if fr != nil {
-				if deny, err = fr.Paths(); err != nil {
-					return nil, nil, "", err
-				}
-			}
+		// Every walled turn runs in a wall (package wall) that writes only its
+		// own folders and each agent CLI's state, and hides this data folder
+		// whole. What a turn uses (its copy, temp, cache, home, the API
+		// client) is in the copies folder, where it reads only its own. The
+		// person's folders (folders.json) are on no list: they are shown,
+		// and the allow-list refuses them as it refuses all else.
+		wallFolders := func() (own []string, data string) {
 			workdir, _ := copyDirs(c.home)
-			return deny, []string{workdir}, c.home, nil
+			return []string{workdir}, c.home
 		}
 		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallDeny: wallDeny, WallFiles: filepath.Join(c.home, wallFilesDir),
-			Settings: cfgStore, Protect: protect, APIDir: apiLink(apiDirOf(c.home), c.self, svcLog), Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
+			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -978,15 +1068,17 @@ func start(c config) (*service, error) {
 			return nil, err
 		}
 	}
-	acfg := api.Config{Store: st, Token: token, TurnsToken: turnsToken, Port: port, AnyHost: !loopback,
-		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Folders: issuer, Build: build(debug.ReadBuildInfo()),
-		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore, Subscriptions: logins,
+	var keys api.KeyStore
+	if q != nil {
+		keys = q
+	}
+	acfg := api.Config{Store: st, Keys: keys, Port: port, AnyHost: !loopback,
+		BaseURL: baseURL, Origin: c.origin, Hosts: c.hosts, Getenv: c.getenvOr(), Build: build(debug.ReadBuildInfo()),
+		Queue: q, Jobs: runnerJobs, Engine: eng, TurnWait: c.turnWait, Agents: saved, Settings: cfgStore,
 		Tools: toolReg, Logf: svcLog.Printf}
 	if q != nil {
+		acfg.Subscriptions = subs
 		acfg.Models = modelSources(c, subs)
-		if runnerJobs != nil {
-			acfg.Models.Served = modelServer(c, runnerJobs, baseURL)
-		}
 	}
 	var relayHandler http.Handler
 	if runnerJobs != nil {
@@ -1029,9 +1121,8 @@ func start(c config) (*service, error) {
 	var gwSink event.Sink = sink
 	anth := gateway.New(anthURL, anthropic.Adapter{}, gwSink)
 	oai := gateway.New(chatURL, openai.Adapter{}, gwSink)
-	// agy's Code Assist calls, on its own Google sign-in: on this machine's
-	// sign-in, or, on a runner that holds no secret, the one connected on
-	// control, which the relay adds.
+	// agy's Code Assist calls, on its own Google login on this machine
+	// (a turn on its tool's own login, gateway/own.go).
 	gem := gateway.New(ccURL, gemini.Adapter{}, gwSink)
 	gws := []*gateway.Gateway{anth, oai, gem}
 	// An OpenRouter agent's calls, under /openrouter of its base URL: one
@@ -1165,11 +1256,9 @@ func start(c config) (*service, error) {
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
 	s := &service{addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
-		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, logins: logins, holdDecider: holdDecider, notes: notes, gate: gate, guardedGws: guardedGws, done: make(chan error, 1)}
+		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, guardedGws: guardedGws, done: make(chan error, 1),
+		newKey: newKey}
 	sdbHanded = true
-	if q != nil {
-		s.subs = subs
-	}
 	routed := vendors{anthropic: anth, openai: oai, openrouterAnth: orAnth, openrouterResps: orOAI, openrouterChat: orChat, gemini: handler(gem), keyed: keyed, relay: relayHandler}
 	if c.hasQueue() {
 		// Control (up and server) serves no model path. Every agent calls
@@ -1214,7 +1303,7 @@ func start(c config) (*service, error) {
 			if saved == nil {
 				return ""
 			}
-			a, err := saved.Get(id)
+			a, err := saved.Get(ids.AgentID(id))
 			if err != nil {
 				return ""
 			}
@@ -1276,31 +1365,6 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 	if s.blobSwp != nil {
 		beside.Add(1)
 		go func() { defer beside.Done(); s.blobSwp.Run(ctx) }()
-	}
-	// Control renews an OAuth sign-in before it expires, as the vendor's own
-	// CLI would, so one no turn used still works. On its own clock: a
-	// renewal waits on the vendor, and the queue's sweep must not.
-	if s.subs != nil {
-		beside.Add(1)
-		go func() {
-			defer beside.Done()
-			t := time.NewTicker(time.Minute)
-			defer t.Stop()
-			for {
-				select {
-				case <-stop:
-					return
-				case <-t.C:
-					for h, err := range s.subs.RenewDue() {
-						if err != nil {
-							svcLog.Printf("subscription.renew_failed harness=%s why=%q", h, err.Error())
-						} else {
-							svcLog.Printf("subscription.renewed harness=%s", h)
-						}
-					}
-				}
-			}
-		}()
 	}
 	// The built-in ons: a sandbox workspace whose work was applied or discarded
 	// gets a put-away, queued to run once it has been quiet ([workspaces]
@@ -1398,7 +1462,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 					if err != nil || !ok {
 						return queue.DeliverTo{}, false, err
 					}
-					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w)}, true, nil
+					return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 				}
 				if n, err := s.queue.FireOns(queue.DefaultTeam, s.store.Ended, deliverTo, name, s.deliveredAgent); err != nil {
 					svcLog.Printf("queue.fire_ons_failed")
@@ -1465,7 +1529,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 			return w
 		},
 		Workdir: workdir, OldWorkdirs: oldWorkdirs, StateFile: filepath.Join(c.home, runnerState), Settings: s.settings,
-		Forward: true, NoSecrets: c.noSecrets(), StartDelay: c.startDelay, HoldCopy: c.holdCopy,
+		Forward: true, NoSecrets: c.noSecrets(), StartHold: c.startHold, HoldCopy: c.holdCopy,
 		Finishes: filepath.Join(c.home, finishesDir), Outbox: filepath.Join(c.home, outboxDir),
 		Settled: func(session, turn string) bool {
 			for _, g := range s.gws {
@@ -1541,7 +1605,7 @@ func (s *service) recordEvents(kind string, after int64, limit int) ([]queue.Rec
 	}
 	out := make([]queue.RecordEvent, len(evs))
 	for i, e := range evs {
-		out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn}
+		out[i] = queue.RecordEvent{ID: e.ID, Seq: e.Seq, Time: e.Time, Workspace: e.Workspace, Turn: e.Turn, Session: e.Session}
 	}
 	return out, nil
 }
@@ -1553,7 +1617,7 @@ func (s *service) workspacePlace(ws string) (queue.DeliverTo, bool, error) {
 	if err != nil || !ok {
 		return queue.DeliverTo{}, false, err
 	}
-	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w)}, true, nil
+	return queue.DeliverTo{Workspace: w.ID, FolderRef: w.FolderRef, Folders: api.Places(w), Machine: w.Machine, Isolate: w.Sandbox, Mode: api.ModeOf(w), Fork: api.ForkOf(w), Asked: w.Asked}, true, nil
 }
 
 // jobDelay is how long a job an on over the record queues waits before a
@@ -1570,26 +1634,64 @@ func (s *service) jobDelay(kind string) (time.Duration, bool) {
 	return p.PutAwayAfter()
 }
 
-// deliveredAgent is the agent a delivered result's turn runs on: the asking
-// turn's saved agent as it is now (or its harness, for a turn that named one
-// by harness), so every turn names its agent and reads it once. A removed one
-// says so.
-func (s *service) deliveredAgent(asking queue.Spec) (queue.Spec, string) {
-	id := asking.AgentID
-	if id == "" {
-		id = asking.Harness
+// deliveredAgent is the agent a delivered result's turn runs on
+// (sessionAgentOf).
+func (s *service) deliveredAgent(session ids.SessionID, asking queue.Spec) (queue.Spec, string, error) {
+	return sessionAgentOf(s.store, s.saved)(session, asking)
+}
+
+// sessionAgentOf reads the agent a turn control makes in a session runs on
+// (a delivered result, a turn that continues one whose vendor could not be
+// reached): the session's agent, as it is now, as every turn of a session
+// runs on it. A session with none takes the asking turn's saved agent (or
+// its harness, for a turn that named one by harness), and it becomes the
+// session's, as a person's first turn names it. A removed one says so; a
+// record that cannot be read is an error.
+func sessionAgentOf(st *store.Store, saved *agents.Store) queue.AgentOf {
+	return func(session ids.SessionID, asking queue.Spec) (queue.Spec, string, error) {
+		if saved == nil {
+			return asking, "", nil
+		}
+		id := asking.AgentID
+		if id == "" {
+			id = ids.AgentID(asking.Harness)
+		}
+		bound, found, err := st.SessionAgent(session)
+		if err != nil {
+			return queue.Spec{}, "", err
+		}
+		if found {
+			id = bound
+		}
+		ag, err := saved.Resolve(id)
+		switch {
+		case errors.Is(err, agents.ErrRemoved):
+			return queue.Spec{}, "the session's agent " + strconv.Quote(string(id)) + " was removed, so the result was not delivered", nil
+		case err != nil:
+			return queue.Spec{}, "the session's agent " + strconv.Quote(string(id)) + " is not a saved agent, so the result was not delivered", nil
+		}
+		// A session takes no agent its workspace gives more room than its mode
+		// (queue.ModeRefusal): asking carries the session's workspace, so the
+		// refusal comes before the binding, as on POST /api/v0/turns. A bound
+		// session's agent is held to it where its turn is made.
+		where := asking
+		where.AgentID, where.AgentMode = ag.ID, ag.Mode
+		if why := queue.ModeRefusal(queue.KindTurn, where); !found && why != "" {
+			return queue.Spec{}, why, nil
+		}
+		// A command line is no agent's and gives the session none; deliver
+		// refuses it (noAgentToHear).
+		if h, ok := harness.Get(ag.Harness); !found && ok && !h.Info().NoModel {
+			if bound, err = st.SetSessionAgent(session, id, ag.Harness, time.Now()); err != nil {
+				return queue.Spec{}, "", err
+			}
+			if bound != id {
+				// Another turn named the session's agent first: run on it.
+				return sessionAgentOf(st, saved)(session, asking)
+			}
+		}
+		return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model, AgentMode: ag.Mode}, "", nil
 	}
-	if s.saved == nil {
-		return asking, ""
-	}
-	ag, err := s.saved.Resolve(id)
-	switch {
-	case errors.Is(err, agents.ErrRemoved):
-		return queue.Spec{}, "the asking turn's agent " + strconv.Quote(id) + " was removed, so its result was not delivered"
-	case err != nil:
-		return queue.Spec{}, "the asking turn's agent " + strconv.Quote(id) + " is not a saved agent, so its result was not delivered"
-	}
-	return queue.Spec{Harness: ag.Harness, AgentID: ag.ID, Access: ag.Access, KeyEnv: ag.KeyEnv, AgentModel: ag.Model}, ""
 }
 
 // The relay's names for the vendors it adds credentials for: under
@@ -1603,10 +1705,10 @@ const (
 
 // modelSources are where control reads the lists of models
 // (api.ModelSources): OpenRouter's list-models call with the OpenRouter key,
-// each vendor's list-models call with its API key set in Settings, agy's
-// own listing, run unmodified in its home on control, and on an API key in a
-// clean home with no call (keyModelLister), and codex's own
-// model/list (modelServer, set where control has a relay).
+// each vendor's list-models call with its API key set in Settings, and agy's
+// own listing on an API key, in a clean home with no call (keyModelLister).
+// A plan's models come from the runners' reports, or the entry's fixed list:
+// control runs no CLI for them since 0.6.11.
 func modelSources(c config, subs *credentials.Subscriptions) *api.ModelSources {
 	apiBase := map[string]string{}
 	for _, h := range harness.All() {
@@ -1619,7 +1721,7 @@ func modelSources(c config, subs *credentials.Subscriptions) *api.ModelSources {
 		or = mustParse(openrouter)
 	}
 	return &api.ModelSources{Cache: &models.Cache{}, Client: &http.Client{Timeout: 20 * time.Second},
-		OpenRouterBase: or.String(), Own: subs.OwnModels, KeyListed: keyModelLister(c),
+		OpenRouterBase: or.String(), KeyListed: keyModelLister(c),
 		// The key an OpenRouter agent would get: set in Settings, or else
 		// the default variable's, where control runs.
 		OpenRouterKey: func() string {
@@ -1719,12 +1821,22 @@ func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]
 		if err != nil {
 			return nil, "", err
 		}
-		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, Deny: w.Deny, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
+		args, sum, err := found.Command(w.Dir, wall.Spec{Level: w.Level, Dir: w.Folder, Keep: w.Keep, State: wallState(w.State), Home: w.Home, Own: w.Own, Data: w.Data, Read: w.Read, Hide: w.Hide, NoSockets: w.NoSockets}, argv)
 		if err != nil {
 			return nil, "", wallError(err)
 		}
 		return args, sum, nil
 	}
+}
+
+// wallRefused reads the writes a turn's wall refused (wall.Refusals).
+func wallRefused(dir string) ([]engine.WallRefusal, int) {
+	list, more := wall.Refusals(dir)
+	out := make([]engine.WallRefusal, len(list))
+	for i, r := range list {
+		out[i] = engine.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process}
+	}
+	return out, more
 }
 
 // wallError is why a wall was not built, in fixed words: a copy that
@@ -1753,8 +1865,10 @@ const (
 	oldHomesDir = "homes"
 )
 
-// apiDir holds the link to AgentBus's API client a turn runs (apiLink), in
-// the copies folder, which a Copy turn's wall reads.
+// apiDir held the link to AgentBus's API client a turn ran, agentbus-api, in
+// the copies folder, until 0.6.12, when agents came to reach AgentBus through
+// tools only. Nothing reads it now; turnFolders still makes it, so a start
+// never takes the name for something else.
 const apiDir = ".bin"
 
 // homesMadeDir is where, in the data folder, the runner records each
@@ -1772,13 +1886,6 @@ func apiDirOf(home string) string {
 	workdir, _ := copyDirs(home)
 	return filepath.Join(workdir, apiDir)
 }
-
-// apiLinkOf is the API client's link apiLink makes for data folder home. It
-// is protected as the data folder's own files are: it is on every turn's
-// PATH, and a turn that edited it would write through it into the program it
-// names. It is beside the data folder, not in it, so the settings' list of
-// the data folder's files does not hold it.
-func apiLinkOf(home string) string { return filepath.Join(apiDirOf(home), engine.APIClient) }
 
 // turnFolders makes the folders beside the copies that a turn uses, the
 // sessions' homes and the API client's folder, before any turn runs, moves
@@ -2028,46 +2135,24 @@ func mustParse(s string) *url.URL {
 	return u
 }
 
-// subscriptionStore is control's connected subscriptions in home, with how
-// each harness's OAuth sign-in is renewed (harness.Login): by control, or by
-// the harness itself in its own home on control, found on PATH.
+// subscriptionStore is control's subscriptions folder in home: the keys set
+// in Settings, and the token files a Connect kept before 0.6.11, left for the
+// person to remove.
 func subscriptionStore(home string) *credentials.Subscriptions {
-	s := &credentials.Subscriptions{Dir: filepath.Join(home, subscriptionsDir), OAuth: map[string]credentials.OAuth{}, Own: map[string]credentials.Own{}}
-	for _, h := range harness.All() {
-		l := h.Info().Login
-		switch {
-		case l == nil:
-		case l.Keep != "":
-			path, err := exec.LookPath(h.Info().Name)
-			if err != nil {
-				path = h.Info().Name // the renewal says it could not start
-			}
-			o := credentials.Own{Home: l.Keep, File: l.File, TokenKey: l.TokenKey, ExpiryKey: l.ExpiryKey,
-				Within: time.Duration(l.RenewWithinMinutes) * time.Minute, Path: path, Args: l.RenewArgs, ModelArgs: l.ModelsArgs, Unset: l.Unset, Set: l.Set}
-			if l.RenewRefused != "" {
-				o.Refused = regexp.MustCompile(l.RenewRefused)
-			}
-			s.Own[h.Info().Name] = o
-		case l.RenewURL != "":
-			s.OAuth[h.Info().Name] = credentials.OAuth{URL: l.RenewURL, ClientID: l.ClientID, AccountHeader: l.AccountHeader}
-		}
-	}
-	return s
+	return &credentials.Subscriptions{Dir: filepath.Join(home, subscriptionsDir)}
 }
 
 // subscriptionsProtected are the files of subs that no turn may edit: each
-// harness's sign-in, the home of a harness that keeps its own, and every key
-// set in Settings.
+// token file a Connect kept, the home a Connect kept beside one, and every
+// key set in Settings.
 func subscriptionsProtected(subs *credentials.Subscriptions) []string {
 	var out []string
 	for _, h := range harness.All() {
-		if l := h.Info().Login; l != nil {
+		if harness.Offers(h.Info(), harness.Subscription) || h.Info().Leftover != "" {
 			out = append(out, filepath.Join(subs.Dir, h.Info().Name+".json"))
-			if l.Keep != "" {
-				// The harness's own home there, and its sign-in by
-				// its own name, as every harness's rules take a file.
-				out = append(out, filepath.Join(subs.Dir, l.Keep), filepath.Join(subs.Dir, l.Keep, l.File))
-			}
+		}
+		if l := h.Info().Leftover; l != "" {
+			out = append(out, filepath.Join(subs.Dir, l))
 		}
 	}
 	for _, name := range credentials.KeyNames {
@@ -2076,40 +2161,6 @@ func subscriptionsProtected(subs *credentials.Subscriptions) []string {
 		}
 	}
 	return out
-}
-
-// subscriptionLogins are the harnesses' own logins, for connecting a
-// subscription on control (harness.Login).
-func subscriptionLogins(c config, subs *credentials.Subscriptions) *credentials.Manager {
-	look := c.lookPath
-	if look == nil {
-		look = exec.LookPath
-	}
-	m := &credentials.Manager{Store: subs, Logins: map[string]credentials.Login{}}
-	for _, h := range harness.All() {
-		l := h.Info().Login
-		if l == nil {
-			continue
-		}
-		path, err := look(h.Info().Name)
-		if err != nil {
-			path = h.Info().Name // the connect says it could not start
-		}
-		login := credentials.Login{Path: path, Args: l.Args, Prefix: l.Prefix, Valid: time.Duration(l.ValidDays) * 24 * time.Hour,
-			Home: l.Home, File: l.File, TokenKey: l.TokenKey, RefreshKey: l.RefreshKey, AccountKey: l.AccountKey,
-			Keep: l.Keep, ExpiryKey: l.ExpiryKey, Unset: l.Unset, Set: l.Set, OnlyOn: l.OnlyOn, OnlyOnWhy: l.OnlyOnWhy}
-		if l.Token != "" {
-			login.Token = regexp.MustCompile(l.Token)
-		}
-		if l.Code != "" {
-			login.Code = regexp.MustCompile(l.Code)
-		}
-		if l.Refused != "" {
-			login.Refused = regexp.MustCompile(l.Refused)
-		}
-		m.Logins[h.Info().Name] = login
-	}
-	return m
 }
 
 // settleTimeout bounds how long a turn's run.ended waits for the
@@ -2263,6 +2314,10 @@ func route(a *api.API, v vendors, open bool) http.Handler {
 // Tests shorten it.
 var publicWait = 30 * time.Second
 
+// publicBound hears each public reply's deadline. Tests read it to know when
+// the server gives up on a reader; it does nothing otherwise.
+var publicBound = func(until time.Time) {}
+
 // boundPublic serves every reply that needs no token (the cockpit, the docs,
 // the descriptions, the sign-in trade) with a read and a write deadline of
 // publicWait. Such a reply never shares its connection: it goes out with
@@ -2273,6 +2328,7 @@ var publicWait = 30 * time.Second
 func boundPublic(w http.ResponseWriter, r *http.Request, h http.Handler) {
 	rc := http.NewResponseController(w)
 	until := time.Now().Add(publicWait)
+	publicBound(until)
 	_ = rc.SetReadDeadline(until)
 	_ = rc.SetWriteDeadline(until)
 	w.Header().Set("Connection", "close")
@@ -2329,6 +2385,7 @@ func (s *service) stop() { s.once.Do(s.shutdown) }
 
 func (s *service) shutdown() {
 	s.log.Printf("service.stopping")
+	s.openSock.close()
 	// up stops watching its built-in runner, which keeps running: its turns
 	// go on and reach control when up is back (builtin.go). One in this
 	// process (a test) stops first, while the API still serves it.
@@ -2360,9 +2417,6 @@ func (s *service) shutdown() {
 	_ = s.srv.Close()
 	for _, gw := range s.gws {
 		gw.Close()
-	}
-	if s.logins != nil {
-		s.logins.Stop()
 	}
 	if s.queue != nil {
 		_ = s.queue.Close()
@@ -2425,9 +2479,16 @@ func counted(n int, thing string) string {
 }
 
 // dataFolder is $AGENTBUS_HOME, else $XDG_DATA_HOME/agentbus, else
-// ~/.local/share/agentbus. Never v1's ~/.agentbus.
+// ~/.local/share/agentbus. Never v1's ~/.agentbus. A relative AGENTBUS_HOME,
+// often ~/... that a shell left as it is inside quotes, is refused, as Go
+// refuses a relative GOPATH: it names another folder from each folder
+// agentbus starts in, and the check that a copied folder does not hold it
+// (isolation.holds) cannot compare one.
 func dataFolder(getenv func(string) string) (string, error) {
 	if h := getenv("AGENTBUS_HOME"); h != "" {
+		if !filepath.IsAbs(h) {
+			return "", fmt.Errorf("AGENTBUS_HOME must be an absolute path, and %q is not (a shell expands ~ only outside quotes): set it to the absolute path of the folder you used before, or for a new install one such as \"$HOME/agentbus\"", h)
+		}
 		return h, nil
 	}
 	if x := getenv("XDG_DATA_HOME"); x != "" {
@@ -2443,13 +2504,9 @@ func dataFolder(getenv func(string) string) (string, error) {
 	return filepath.Join(h, ".local", "share", "agentbus"), nil
 }
 
-// turnsTokenPrefix marks the turns token, so a person who finds one can tell
-// it from the main token and from a turn's own abt_ token.
-const turnsTokenPrefix = "abq_"
-
 // enrollTokenPrefix marks the enrollment token, which adds the built-in
 // runner.
-const enrollTokenPrefix = "abe_"
+const enrollTokenPrefix = gateway.EnrollTokenPrefix
 
 // newToken is a new token, prefix and 64 hex characters, kept nowhere.
 func newToken(prefix string) (string, error) {
@@ -2651,4 +2708,13 @@ func settingInt(raw []byte, n *int) bool {
 	}
 	*n = v
 	return true
+}
+
+// wallState is a turn's state paths as the wall takes them (run.Wall.State).
+func wallState(list []harness.StatePath) []wall.Rooted {
+	out := make([]wall.Rooted, len(list))
+	for i, p := range list {
+		out[i] = wall.Rooted{Root: p.Root, Rel: p.Rel}
+	}
+	return out
 }

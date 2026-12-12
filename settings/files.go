@@ -217,6 +217,10 @@ func (f *Files) Instructions() (string, Version, error) {
 	if err != nil {
 		return "", v, &Error{Setting: "instructions", Where: instructionsWhere, Why: err.Error(), Fix: instructionsFix, Version: v}
 	}
+	// A past default an older release wrote reads as today's.
+	if IsDefaultInstructions(string(b)) {
+		return DefaultInstructions, v, nil
+	}
 	return string(b), v, nil
 }
 

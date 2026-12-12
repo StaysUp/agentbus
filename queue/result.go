@@ -54,6 +54,9 @@ type Result struct {
 	// plane's store, of what the copy holds at the turn's end that differs
 	// from its base (workspace.Changeset). An apply reads it.
 	Changeset string `json:"changeset,omitempty"`
+	// DeliveredTo, for a turn job that ended with ReasonDelivered: the turn
+	// of its session that was given its message as a note (notes.go).
+	DeliveredTo string `json:"delivered_to,omitempty"`
 	// Update, for an update job: the outcome of merging the person's folder
 	// into the copy (From/To changesets on a clean merge, Conflicts on a
 	// conflict). The runner fills it at the finish.
@@ -61,13 +64,20 @@ type Result struct {
 	// Updates, for a turn in a copy: each update its agent made while it
 	// ran (queue/turnupdate.go), oldest first, as an update job's Update
 	// says it. Control records each as a workspace.updated before the
-	// turn's changes.
+	// turn's changes, and the job then keeps only each clean one's From
+	// and To, the blob roots a later apply reads (BlobRoots).
 	Updates []UpdateResult `json:"updates,omitempty"`
 	// Snapshot, for a snapshot job: the snapshot it took.
 	Snapshot *SnapshotTaken `json:"snapshot,omitempty"`
-	// FolderRef, for a folder job: the reference the connector registered
-	// the typed folder under.
-	FolderRef string `json:"folder_ref,omitempty"`
+	// FolderRef, for a folder job: the reference the machine's runner
+	// registered the typed folder under; FolderRefs, each typed folder's,
+	// in order, for a job of several.
+	FolderRef  string   `json:"folder_ref,omitempty"`
+	FolderRefs []string `json:"folder_refs,omitempty"`
+	// Workspace, for a folder job that made a workspace
+	// (Spec.MakeWorkspace): the workspace control made once the folders were
+	// registered. Written by control's finisher, never by a runner.
+	Workspace string `json:"workspace,omitempty"`
 	// Home, for a home job: the usual config files its machine's home
 	// holds. Names, kinds and sizes only.
 	Home []HomeFile `json:"home,omitempty"`
@@ -238,6 +248,11 @@ type PreviewFile struct {
 	// write, for a small text file on both sides.
 	Diff        *string `json:"diff,omitempty"`
 	DiffLeftOut bool    `json:"diff_left_out,omitempty"`
+	// OldMode and NewMode: the file's permission bits in the folder now and
+	// as the apply leaves them, in octal ("0644"), when the apply changes
+	// them. Empty when the mode stays, and for a file added or removed.
+	OldMode string `json:"old_mode,omitempty"`
+	NewMode string `json:"new_mode,omitempty"`
 }
 
 // Fit shrinks p so that its JSON is at most max bytes: first every diff

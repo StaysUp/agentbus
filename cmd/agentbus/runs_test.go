@@ -12,7 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/staysup/agentbus/agents"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/settings"
 )
 
 func postAPI(t *testing.T, svc *service, tok, path string, body []byte) (int, map[string]any, string) {
@@ -56,14 +59,17 @@ func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int,
 		with[k] = v
 	}
 	b, _ := json.Marshal(with)
-	deadline := time.Now().Add(60 * time.Second)
-	for {
-		code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", b)
-		if code != http.StatusAccepted || out["state"] != "queued" || out["ahead"] != nil || time.Now().After(deadline) {
-			return code, out, raw
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	var code int
+	var out map[string]any
+	var raw string
+	waitFor(t, "the turn to leave queued", func() bool {
+		code, out, raw = postAPI(t, svc, tok, "/api/v0/turns", b)
+		// pending: a message offered to the session's running turn as a note
+		// (steer), which waits for that turn like a submitted one.
+		waiting := out["state"] == "submitted" || out["state"] == "pending"
+		return code != http.StatusAccepted || !waiting || out["ahead"] != nil
+	})
+	return code, out, raw
 }
 
 // testKey is a fresh idempotency_key.
@@ -91,8 +97,14 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 	if v, ok := body["isolate"].(bool); ok {
 		sandbox = v
 	}
-	sess := newWorkspaceSession(t, svc, tok, folder, sandbox)
-	nb := map[string]any{"session": sess}
+	ws := map[string]any{"folder": folder, "sandbox": sandbox}
+	if !sandbox {
+		directAgent(t, svc, body["agent"])
+	}
+	if m, ok := body["machine"]; ok {
+		ws["machine"] = m // the folder's machine, where several are online
+	}
+	nb := map[string]any{"session": newSessionOf(t, svc, tok, ws)}
 	for k, v := range body {
 		switch k {
 		case "folder", "folder_ref", "machine", "connector", "isolate", "read_only":
@@ -102,6 +114,28 @@ func firstTurnBody(t *testing.T, svc *service, tok string, body map[string]any) 
 		}
 	}
 	return nb
+}
+
+// directAgent makes the saved agent named agent Direct, for a test that runs
+// it in a workspace that works in the folder as it is. Since 0.6.15 a
+// session's turns are held to its agent's mode, and an agent with none is
+// Copy; the tests written before that ran any agent anywhere, as a Direct
+// agent still does. A harness named alone, or no saved agents, is left as is.
+func directAgent(t *testing.T, svc *service, agent any) {
+	t.Helper()
+	id, _ := agent.(string)
+	if id == "" || svc.saved == nil {
+		return
+	}
+	a, err := svc.saved.Get(ids.AgentID(id))
+	if err != nil || a.Mode == settings.ModeDirect {
+		return
+	}
+	desc := a.Description
+	if _, err := svc.saved.Update(a.ID, agents.Fields{Name: a.Name, Description: &desc, Harness: a.Harness, Access: a.Access,
+		Model: a.Model, KeyEnv: a.KeyEnv, Mode: settings.ModeDirect}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // newWorkspaceSession creates a workspace in folder (sandbox or direct) and a
@@ -117,15 +151,40 @@ func newWorkspaceSession(t *testing.T, svc *service, tok, folder string, sandbox
 // newWorkspaceOf creates a workspace from wsBody (folder, or folder_ref +
 // connector, plus sandbox) and returns its id, for a test whose workspace is
 // not a plain local folder.
+//
+// A typed folder is checked on its machine first: the request answers 202
+// with the check, and the workspace is made once the folder is registered.
+// So the body carries an idempotency_key, and the request is sent again
+// with it until it answers the workspace (201), as a client does; a machine
+// not online yet (503, the built-in runner starting) is waited for too.
 func newWorkspaceOf(t *testing.T, svc *service, tok string, wsBody map[string]any) string {
 	t.Helper()
-	b, _ := json.Marshal(wsBody)
-	code, out, raw := postAPI(t, svc, tok, "/api/v0/workspaces", b)
+	code, out, raw := postWorkspace(t, svc, tok, wsBody)
 	ws, _ := out["workspace"].(string)
 	if code != http.StatusCreated || ws == "" {
 		t.Fatalf("POST /api/v0/workspaces %v: %d %s", wsBody, code, raw)
 	}
 	return ws
+}
+
+// postWorkspace posts a workspace body with an idempotency_key (a fresh one
+// unless it names its own), again until the answer is not 202 (the check
+// of a typed folder) or 503 (no machine online yet), and answers the last.
+func postWorkspace(t *testing.T, svc *service, tok string, wsBody map[string]any) (int, map[string]any, string) {
+	t.Helper()
+	with := map[string]any{"idempotency_key": testKey(t)}
+	for k, v := range wsBody {
+		with[k] = v
+	}
+	b, _ := json.Marshal(with)
+	var code int
+	var out map[string]any
+	var raw string
+	waitFor(t, "the workspace made", func() bool {
+		code, out, raw = postAPI(t, svc, tok, "/api/v0/workspaces", b)
+		return code != http.StatusAccepted && code != http.StatusServiceUnavailable
+	})
+	return code, out, raw
 }
 
 // newSessionOf creates a workspace from wsBody and a session in it, returning
@@ -158,7 +217,7 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			home := t.TempDir()
-			connectFake(t, home)
+			loginFake(t)
 			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 				chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
 				lookPath: func(string) (string, error) { return "", exec.ErrNotFound }})
@@ -175,10 +234,11 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 				!strings.Contains(msg, tc.product) || strings.Contains(raw, "PATH-MARK") {
 				t.Fatalf("%d %s, want 400 naming the agent, its program and how to install it", code, raw)
 			}
-			// The refused turn stores nothing in its session's record; only the
-			// session.created of the session it names remains.
-			if evs := storedEvents(t, svc.store); len(evs) != 1 || evs[0].Kind != "session.created" {
-				t.Fatalf("events %+v, want only the session.created", evs)
+			// The refused turn stores nothing in its session's record but the
+			// agent it asked for, which the session's first turn on an agent
+			// gives it: the session.created and the session.agent remain.
+			if evs := storedEvents(t, svc.store); len(evs) != 2 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" {
+				t.Fatalf("events %+v, want only the session.created and session.agent", evs)
 			}
 			log := waitLog(t, home, "run.refused agent="+tc.agent+" program="+tc.agent+" reason=not_on_path")
 			if strings.Contains(log, "PATH-MARK") {
@@ -200,7 +260,7 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 	}
 	t.Setenv("ANTHROPIC_BASE_URL", "")
 	t.Setenv("OPENAI_BASE_URL", "")
-	connectFake(t, home)
+	loginFake(t)
 	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
 		lookPath: func(string) (string, error) { return bad, nil }})
@@ -217,9 +277,9 @@ func TestRunThatCannotStartIsClosed(t *testing.T) {
 		t.Fatalf("status %d, want a server error for a child that cannot start", code)
 	}
 	evs := storedEvents(t, svc.store)
-	if len(evs) != 5 || evs[0].Kind != "session.created" || evs[1].Kind != "run.started" || evs[2].Kind != "turn.started" || evs[3].Kind != "context.added" ||
-		evs[4].Kind != "run.ended" || evs[1].Hold == "" || evs[4].Hold != evs[1].Hold || evs[4].Error == "" {
-		t.Fatalf("events %+v, want session.created, run.started, turn.started, context.added, then its run.ended with the reason", evs)
+	if len(evs) != 6 || evs[0].Kind != "session.created" || evs[1].Kind != "session.agent" || evs[2].Kind != "run.started" || evs[3].Kind != "turn.started" || evs[4].Kind != "context.added" ||
+		evs[5].Kind != "run.ended" || evs[2].Hold == "" || evs[5].Hold != evs[2].Hold || evs[5].Error == "" {
+		t.Fatalf("events %+v, want session.created, session.agent, run.started, turn.started, context.added, then its run.ended with the reason", evs)
 	}
 	if snap, err := svc.store.Snapshot(); err != nil || len(snap.Sessions) != 1 || snap.Sessions[0].Open {
 		t.Fatalf("snapshot %+v, %v; want one closed session", snap.Sessions, err)

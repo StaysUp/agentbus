@@ -5,9 +5,9 @@ package gateway
 // service call. It is the one place a header's value reaches an event besides
 // the User-Agent's first token, and only from the header names and the call
 // the registry entry of the call's harness lists (harness.Plan), on a call
-// whose plan is known: one that carried a subscription of control's
-// (Relayed.Signin, Credential.Read), or one on the tool's own login of a
-// runner's turn (Credential.Own). Each value is parsed into a number, a time
+// whose plan is known: one on the tool's own login of a runner's turn
+// (Credential.Own). Since 0.6.11 control holds no personal login, so no
+// relayed call is on a plan. Each value is parsed into a number, a time
 // or one short word; anything else is left out. The names, and the vendors
 // they were seen on, are in each entry (harness/claude.go, codex.go, agy.go).
 
@@ -67,7 +67,7 @@ func planReadings(h http.Header, si Signin) []event.Plan {
 
 // plan is a reading of si's plan with no window yet.
 func (si Signin) plan() event.Plan {
-	return event.Plan{Subscription: si.Subscription, Connection: si.Connection, Account: si.Account}
+	return event.Plan{Subscription: si.Subscription, Account: si.Account}
 }
 
 // quotaOf is the quota call of ex's harness's entry when ex is that call, or
@@ -97,15 +97,15 @@ func planNumber(s string) (float64, bool) {
 
 // planRefresh is how long a reading that has not changed goes unstored:
 // past it, the next reply that carries it stores it again, so the record
-// says how recent it is.
-const planRefresh = 10 * time.Minute
+// says how recent it is. A runner's probe keeps the same rule.
+const planRefresh = harness.PlanRefresh
 
 // planSeen is the last reading stored, per subscription, connect, account
 // and window: a new connect's first reading is stored even when it is the
 // same.
 type planSeen struct {
 	mu   sync.Mutex
-	last map[[4]string]planStored
+	last map[[3]string]planStored
 }
 
 type planStored struct {
@@ -114,17 +114,17 @@ type planStored struct {
 }
 
 // changed says p should be stored at now: it differs from the last stored
-// for its subscription, connect and window, or that one is planRefresh old. It
-// records p as stored when so.
+// for its subscription, account and window, or that one is planRefresh old.
+// It records p as stored when so.
 func (s *planSeen) changed(p event.Plan, now time.Time) bool {
-	k := [4]string{p.Subscription, p.Connection, p.Account, p.Window}
+	k := [3]string{p.Subscription, p.Account, p.Window}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if was, ok := s.last[k]; ok && samePlan(was.plan, p) && now.Sub(was.at) < planRefresh {
 		return false
 	}
 	if s.last == nil {
-		s.last = map[[4]string]planStored{}
+		s.last = map[[3]string]planStored{}
 	}
 	s.last[k] = planStored{plan: p, at: now}
 	return true

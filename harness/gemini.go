@@ -30,14 +30,17 @@ func (gemini) Info() Info {
 		Install: "npm install -g @google/gemini-cli",
 		// The Gemini CLI has no offline sign-in status command.
 		StatusArgs: nil,
+		// Its invoke_agent tool is allowed by its default policy
+		// (policies/agents.toml), and no flag denies a tool, so its turns
+		// run with its subagents on and each says so (Unkept), as agy's do.
+		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: GeminiSubagentsUnkept}},
 		// Where the Gemini CLI sends its Gemini API calls (WireAPI sets it).
 		OwnEndpointEnv: geminiBaseURLEnv,
 		// A Gemini API key set in Settings (APIKey), recorded by
 		// adapter/gemini as agy's is. Its own Google sign-in reaches the
 		// service by CODE_ASSIST_ENDPOINT (Wire), but control cannot connect
-		// that sign-in yet (no Login), and every turn runs relayed, so it is
-		// listed, disabled. It speaks the Gemini format only, so OpenRouter
-		// cannot serve it.
+		// that sign-in yet, so it is listed, disabled. It speaks the Gemini
+		// format only, so OpenRouter cannot serve it.
 		Access: []Access{
 			{Kind: Subscription, Label: "Google sign-in", Disabled: true, Models: []string{}},
 			{Kind: OpenRouter, Label: "OpenRouter key", Disabled: true, Models: []string{}},
@@ -50,36 +53,41 @@ func (gemini) Info() Info {
 		// session by the Gemini CLI's own --resume.
 		Replay: "",
 		// The Gemini CLI keeps its settings, sessions and sign-in under
-		// $HOME/.gemini (GEMINI_DIR). GEMINI_CLI_HOME moves the home that
-		// folder is in, not the folder, so it is not a ConfigEnv: TurnEnv
-		// keeps it on the turn's HOME.
+		// $HOME/.gemini. GEMINI_CLI_HOME moves the home that folder is in,
+		// not the folder, so it is not a ConfigEnv: TurnEnv keeps it on the
+		// turn's HOME.
 		ConfigDir: ".gemini",
+		// Every turn runs in the session's own home (Refuse refuses one
+		// that does not, Turn.OwnHome), and a walled turn always does. The
+		// Gemini CLI saves its user settings
+		// whenever it changes one, a migration of an old key on start
+		// included (migrateDeprecatedSettings, then saveSettings, settings.ts
+		// at v0.70.0), and the sign-in TurnEnv selects is part of what it
+		// saves. In the person's own home that could write the key's
+		// sign-in into their ~/.gemini/settings.json; in the session's home
+		// it writes only there. Its own state (sessions, logs, history) is in
+		// the same folder, so it needs no State.
+		WallHome: true,
 	}
 }
 
 // geminiBaseURLEnv is where the Gemini CLI sends its Gemini API calls,
-// geminiSettingsFile its user settings, under its HOME, geminiHomeEnv the
-// variable that replaces that HOME, and geminiSandboxEnv the variable that
-// picks its own sandbox. geminiSystemFile is the system settings file
-// AgentBus writes in the turn's home (APIHome), and geminiSystemEnv the
-// variable that names the Gemini CLI's system settings file
-// (getSystemSettingsPath, packages/cli/src/config/settings.ts). A folder's
-// own settings are geminiSettingsFile under the folder
-// (Storage.getWorkspaceSettingsPath).
+// geminiSettingsFile a folder's own settings file
+// (Storage.getWorkspaceSettingsPath), geminiHomeEnv the variable that
+// replaces the home the Gemini CLI keeps .gemini in, geminiAuthOverrideEnv
+// the variable that selects its sign-in, and geminiSandboxEnv the variable
+// that picks its own sandbox.
 const (
-	geminiBaseURLEnv   = "GOOGLE_GEMINI_BASE_URL"
-	geminiSettingsFile = ".gemini/settings.json"
-	geminiSystemFile   = ".gemini/agentbus-system-settings.json"
-	geminiSystemEnv    = "GEMINI_CLI_SYSTEM_SETTINGS_PATH"
-	// geminiAuthOverrideEnv replaces the selected sign-in (TurnEnv).
-	geminiAuthOverrideEnv = "GEMINI_CLI_AUTH_OVERRIDE"
+	geminiBaseURLEnv      = "GOOGLE_GEMINI_BASE_URL"
+	geminiSettingsFile    = ".gemini/settings.json"
 	geminiHomeEnv         = "GEMINI_CLI_HOME"
+	geminiAuthOverrideEnv = "GEMINI_CLI_AUTH_OVERRIDE"
 	geminiSandboxEnv      = "GEMINI_SANDBOX"
 )
 
-// geminiKeySignIn is the settings that select the Gemini API key as the
-// Gemini CLI's sign-in (APIHome).
-const geminiKeySignIn = `{"security":{"auth":{"selectedType":"gemini-api-key"}}}` + "\n"
+// geminiKeySignIn is the Gemini CLI's name for the Gemini API key as its
+// sign-in (AuthType.USE_GEMINI).
+const geminiKeySignIn = "gemini-api-key"
 
 // Wire: on its own Google sign-in the Gemini CLI sends every Code Assist
 // call, model calls included, to CODE_ASSIST_ENDPOINT when it is set, else to
@@ -92,65 +100,33 @@ func (gemini) Wire(baseURL string) (env, args []string) {
 	return []string{"CODE_ASSIST_ENDPOINT=" + baseURL, "GOOGLE_GENAI_USE_GCA=true"}, nil
 }
 
-// WireRelay: as Wire, with the placeholder as GOOGLE_CLOUD_ACCESS_TOKEN: with
-// GOOGLE_GENAI_USE_GCA set, the Gemini CLI takes that token as its sign-in
-// and asks for no login and no sign-in file (code_assist/oauth2.ts). Checked
-// live: every Code Assist call carried it as its bearer. Never used yet: the
-// Gemini CLI has no Login, so control has no sign-in to swap in.
-func (g gemini) WireRelay(baseURL, placeholder string) (env, args []string) {
-	env, args = g.Wire(baseURL)
-	return append(env, "GOOGLE_CLOUD_ACCESS_TOKEN="+placeholder), args
-}
-
 // WireAPI: the Gemini API at the service, with the placeholder as
 // GEMINI_API_KEY. So set, the Gemini CLI sent POST
 // $GOOGLE_GEMINI_BASE_URL/v1beta/models/<model>:streamGenerateContent?alt=sse
 // with the key in x-goog-api-key, the call agy makes on a key, and nothing
 // else. GOOGLE_GEMINI_BASE_URL alone selects its "gateway" sign-in, which a
 // headless run refuses ("Invalid auth method selected.", config/auth.ts), so
-// the turn's home pins the key's sign-in (APIHome). Control's relay swaps the
-// key set in Settings in for the placeholder, so the child never holds it.
+// TurnEnv selects the key's sign-in. Control's relay swaps the key set in
+// Settings in for the placeholder, so the child never holds it.
 func (gemini) WireAPI(w APIWire) (env, args []string) {
 	return []string{geminiBaseURLEnv + "=" + w.Base, "GEMINI_API_KEY=" + w.Placeholder}, nil
 }
 
-// APIHome: the settings of the turn's home select the Gemini API key as the
-// sign-in. A selected sign-in wins over the variables
-// (validateNonInteractiveAuth), and with it the Gemini CLI still takes its
-// base URL from GOOGLE_GEMINI_BASE_URL (contentGenerator.ts). Without a home
-// of its own the turn is refused, so the person's own settings are never
-// written.
-//
-// The selection is in two files. The Gemini CLI merges schema defaults,
-// system defaults, user settings, the folder's settings, then system
-// settings, the last winning (mergeSettings, settings.ts:265-291 at
-// v0.70.0), so the user settings (geminiSettingsFile) lose to a folder's
-// .gemini/settings.json, and the system settings (geminiSystemFile, named by
-// GEMINI_CLI_SYSTEM_SETTINGS_PATH in TurnEnv) win over it. The Gemini CLI
-// reads a system settings file only when it and every folder above it are
-// owned by root and not writable by group or others (loadSystemFile,
-// settings.ts:1689-1708; checkPosixStatsSecurity, core/src/utils/
-// security.ts:373-402), and skips it with a warning otherwise. On a runner
-// that is not root it skips the file, the user settings keep the selection,
-// and RefuseFolder keeps a folder's settings from choosing another sign-in.
-func (gemini) APIHome() map[string][]byte {
-	return map[string][]byte{
-		geminiSettingsFile: []byte(geminiKeySignIn),
-		geminiSystemFile:   []byte(geminiKeySignIn),
-	}
-}
+// WireOpenRouter is never used: the Gemini CLI offers no OpenRouter access
+// (Info).
+func (gemini) WireOpenRouter(OpenRouterWire) (env, args []string) { return nil, nil }
 
 // maxGeminiFolderSettings bounds what RefuseFolder reads of a folder's
 // settings file.
 const maxGeminiFolderSettings = 1 << 20
 
 // RefuseFolder: --skip-trust trusts the turn's folder (Args), so the Gemini
-// CLI merges the folder's .gemini/settings.json over the user settings of
-// the turn's home (APIHome). A folder file that sets security.auth could
-// choose another sign-in, such as vertex-ai or a Google login, whose calls
-// go to Google directly with whatever Google credentials the runner has,
-// and AgentBus would record none of them. The system settings win over the
-// folder's only where the Gemini CLI reads them (APIHome), so the turn is
+// CLI merges the folder's .gemini/settings.json over the user settings, the
+// sign-in TurnEnv selects included (GEMINI_CLI_AUTH_OVERRIDE is applied to
+// the user settings only, settings.ts at v0.70.0). A folder file that sets
+// security.auth could choose another sign-in, such as vertex-ai or a Google
+// login, whose calls go to Google directly with whatever Google credentials
+// the runner has, and AgentBus would record none of them. So the turn is
 // refused when the folder's file sets anything under security.auth, or
 // cannot be read as the Gemini CLI reads it: JSON with comments
 // (stripJsonComments, then JSON.parse; settings.ts, _doLoadSettings). A
@@ -229,10 +205,6 @@ func stripJSONComments(b []byte) []byte {
 	return out
 }
 
-// WireOpenRouter is never used: the Gemini CLI offers no OpenRouter access
-// (Info).
-func (gemini) WireOpenRouter(OpenRouterWire) (env, args []string) { return nil, nil }
-
 // Edit: the Gemini CLI's edit tools change any file of its workspace, which
 // is its working folder (config.ts, targetDir), and its rules hold no path,
 // so a protected file inside the folder cannot be kept read only: such a
@@ -254,10 +226,6 @@ func (gemini) Edit(folders, protect []string) ([]string, string) {
 // turn's hint is left out.
 func (gemini) OwnInstructions([]string, string) string { return "gemini_no_instruction_flag" }
 
-// OwnTools is never asked: the Gemini CLI takes no tool server yet
-// (Info.ToolServer).
-func (gemini) OwnTools([]string, string) string { return "" }
-
 // Native: the Gemini CLI reads the GEMINI.md of its folder
 // (DEFAULT_CONTEXT_FILENAME); AGENTS.md only when the person's context.fileName
 // names it.
@@ -278,11 +246,21 @@ func (gemini) ResumeID(line []byte, current string) string {
 	return current
 }
 
-// Refuse: the gateway's guard does not read the Gemini format, so forbid and
-// ask could only be the Gemini CLI's own rules, which a command in another
-// shape passes, and a headless run has no person to ask. Tool and API rules
-// are checked elsewhere (control and tool gate).
+// GeminiNotOwnHome is why a turn that would run in the person's own home is
+// refused (Info.WallHome, Turn.OwnHome).
+const GeminiNotOwnHome = "the Gemini CLI runs only in a home of the session's own, and this turn would run in your own home, where it can save the API key's sign-in into ~/.gemini/settings.json; set this agent's mode to Copy or Sandbox"
+
+// Refuse: a turn in the person's own home (Turn.OwnHome false) is refused,
+// since the Gemini CLI could save the sign-in TurnEnv selects into their
+// settings (Info.WallHome). The gateway's guard does not
+// read the Gemini format, so forbid and ask could only be the Gemini CLI's
+// own rules, which a command in another shape passes, and a headless run has
+// no person to ask. Tool and API rules are checked elsewhere (control and
+// tool gate).
 func (gemini) Refuse(t Turn) string {
+	if !t.OwnHome {
+		return GeminiNotOwnHome
+	}
 	hasShellRules := func(list []string) bool {
 		for _, r := range list {
 			f := strings.Fields(r)
@@ -301,19 +279,25 @@ func (gemini) Refuse(t Turn) string {
 	return ""
 }
 
-// GeminiSubagentsUnkept is what a turn with subagents off records on the
-// Gemini CLI.
-const GeminiSubagentsUnkept = "the Gemini CLI cannot turn its own subagents off from its command line, so subagents = false does not apply to this turn"
+// GeminiSubagentsUnkept is what each Gemini CLI turn records on its
+// turn.started (Info.AlwaysOff, Unkept).
+const GeminiSubagentsUnkept = "The Gemini CLI cannot turn its own subagents off, so they stay on."
 
-// TurnEnv: four variables of the Gemini CLI that would move a turn off what
+// TurnEnv: three variables of the Gemini CLI that would move a turn off what
 // AgentBus set up for it.
 //
 //   - GEMINI_CLI_HOME replaces the home the Gemini CLI keeps .gemini in
 //     (homedir()), so one inherited from the runner, or loaded from a .env
 //     of the trusted folder (a variable the environment leaves unset), would
-//     make the turn read that home's settings and sign-in, never the session
-//     home's (APIHome), and keep its sessions there. It is always the turn's
-//     HOME, so the child's environment holds it.
+//     make the turn read that home's settings and sign-in, never the
+//     session's home, and keep its sessions there. It is always the turn's
+//     HOME; with no HOME it is set empty, which homedir() reads as unset.
+//   - GEMINI_CLI_AUTH_OVERRIDE selects the Gemini API key as the sign-in: the
+//     Gemini CLI applies it over the user settings' security.auth.selectedType
+//     when it loads them (settings.ts at v0.70.0), and with it still takes its
+//     base URL from GOOGLE_GEMINI_BASE_URL (contentGenerator.ts). A folder's
+//     settings are merged after the user settings, so RefuseFolder refuses one
+//     that sets the sign-in.
 //   - In AgentBus's wall (Turn.InWall) the Gemini CLI's own sandbox is off:
 //     GEMINI_SANDBOX=false, which it reads before --sandbox and before any
 //     tools.sandbox setting, the person's or a cloned project's
@@ -321,40 +305,16 @@ const GeminiSubagentsUnkept = "the Gemini CLI cannot turn its own subagents off 
 //     neither starts a container nor wraps its commands in a sandbox of its
 //     own (createSandboxManager: none without a sandbox command) inside the
 //     wall. AgentBus never passes --sandbox.
-//   - GEMINI_CLI_SYSTEM_SETTINGS_PATH names the system settings AgentBus
-//     writes in the turn's home (APIHome), whose sign-in wins over the
-//     folder's settings where the Gemini CLI reads that file. It is set
-//     whenever HOME is, so one inherited from the runner names no other
-//     file; with no file there the Gemini CLI reads no system settings.
-//   - GEMINI_CLI_AUTH_OVERRIDE replaces the user settings' selected sign-in
-//     when the Gemini CLI loads its settings (settings.ts:1723-1747 at
-//     v0.70.0). It is always set, empty, which the Gemini CLI ignores, so
-//     neither the runner's environment nor a folder's .env (which sets only
-//     a variable the environment leaves unset) chooses the sign-in.
 //
 // Read in the Gemini CLI's bundle at 0.70.0 (config/sandboxConfig.ts,
 // core/utils/paths.ts homedir), 2026-12-01, and its source at v0.70.0
 // (packages/cli/src/config/settings.ts), 2026-12-03.
 func (gemini) TurnEnv(t Turn, env []string) []string {
-	var set []string
-	if home := envValue(env, "HOME"); home != "" {
-		set = append(set, geminiHomeEnv+"="+home, geminiSystemEnv+"="+strings.TrimSuffix(home, "/")+"/"+geminiSystemFile)
-	}
-	set = append(set, geminiAuthOverrideEnv+"=")
+	set := []string{geminiHomeEnv + "=" + envValue(env, "HOME"), geminiAuthOverrideEnv + "=" + geminiKeySignIn}
 	if t.InWall {
 		set = append(set, geminiSandboxEnv+"=false")
 	}
 	return set
-}
-
-// Unkept: the Gemini CLI's default policy allows its invoke_agent tool
-// (policies/agents.toml), and no flag denies a tool. As on agy, the turn runs
-// and records that the setting was not kept.
-func (gemini) Unkept(t Turn) []string {
-	if t.NoSubagents {
-		return []string{GeminiSubagentsUnkept}
-	}
-	return nil
 }
 
 // Args: a headless run (--prompt), its events as JSON lines. A headless run
@@ -369,11 +329,11 @@ func (gemini) Unkept(t Turn) []string {
 // run_shell_command(<cmd>): the command and any arguments after it, every
 // other command still refused (policy-engine's narrowing deny). A rule with a
 // comma, which the flag splits on, or a parenthesis is left out (ruleSafe).
-// "*", every command (Sandbox's default allow, and settings.NoRules for
-// Direct), is the bare --allowed-tools run_shell_command: a tool name with no
-// arguments is an allow rule with no argsPattern and no narrowing deny
-// (mapToolsToRules), so every command runs and every other tool keeps its
-// default. Narrower rules beside it would add nothing, so only it is passed.
+// "*", every command (Sandbox's default allow), is the bare --allowed-tools
+// run_shell_command: a tool name with no arguments is an allow rule with no
+// argsPattern and no narrowing deny (mapToolsToRules), so every command runs
+// and every other tool keeps its default. Narrower rules beside it would add
+// nothing, so only it is passed.
 //
 // Copy has no permission rules (his call, 2026-11-28): with its checks off
 // (Turn.NoChecks) every tool call is approved, a command and an edit outside

@@ -80,14 +80,14 @@ func TestPreviewResultFit(t *testing.T) {
 	}
 }
 
-// run takes the next job on r and finishes it with res: the session's
+// runJob takes the next job on r and finishes it with res: the session's
 // first turn also records its copy.
-func run(t *testing.T, q *Queue, r Runner, res Result) Job {
+func runJob(t *testing.T, q *Queue, r Runner, res Result) Job {
 	t.Helper()
 	return runKind(t, q, r, res, false)
 }
 
-// runKind is run of a turn (folders false) or of a folder job.
+// runKind is runJob of a turn (folders false) or of a folder job.
 func runKind(t *testing.T, q *Queue, r Runner, res Result, folders bool) Job {
 	t.Helper()
 	take := take
@@ -121,10 +121,10 @@ func TestDiscardTargetsAppliedPointAndExcludesOthers(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	conn := rn
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	turns := []Job{run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})}
+	turns := []Job{runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})}
 	for _, c := range []byte{'2', '3'} {
 		makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-		turns = append(turns, run(t, q, rn, Result{Changeset: hexOf(c), Checkpoint: "cp" + string(c)}))
+		turns = append(turns, runJob(t, q, rn, Result{Changeset: hexOf(c), Checkpoint: "cp" + string(c)}))
 	}
 	ws := ids.WorkspaceID(first.Session)
 
@@ -163,9 +163,9 @@ func TestDiscardMakesDroppedTurnsUnappliable(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-	run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	ws := ids.WorkspaceID(first.Session)
 
 	// Discard to base, then finish it as the finisher does: record its dropped
@@ -211,7 +211,7 @@ func TestDiscardRoutesToTheCopyRunner(t *testing.T) {
 	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	b := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA}) // same machine, no copy
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"}) // the copy lands on runner a
+	runJob(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"}) // the copy lands on runner a
 	ws := ids.WorkspaceID(first.Session)
 	if _, created, err := q.Discard(DefaultTeam, ws, conA, nil); err != nil || !created {
 		t.Fatalf("discard: created %v err %v", created, err)
@@ -232,7 +232,7 @@ func TestDiscardWhileOnlyTurnRunsIsNotAlready(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	conn := rn
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	// Apply turn 1, so there is NO unapplied ended turn.
 	if _, _, err := q.Apply(DefaultTeam, t1.Turn); err != nil {
@@ -258,7 +258,7 @@ func TestDiscardReportsRemovedRunner(t *testing.T) {
 	q, c := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	c.add(2 * RunnerFresh) // the runner goes offline, so it can be removed
 	if err := q.RemoveRunner(DefaultTeam, rn.ID); err != nil {
 		t.Fatal(err)
@@ -273,7 +273,7 @@ func TestDiscardReportsClosedWorkspace(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	if _, err := q.CloseSession(DefaultTeam, ids.WorkspaceID(first.Session)); err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +289,7 @@ func TestDiscardJobHasNoSession(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	d, created, err := q.Discard(DefaultTeam, ws, conA, nil)
 	if err != nil || !created {
@@ -310,7 +310,7 @@ func TestDiscardQueuedWhileTurnRunsDropsBoth(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
 	// Turn 2 is running (taken, started, not ended) when the discard is queued.
@@ -340,9 +340,9 @@ func TestDiscardToBaseDropsEveryTurn(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	turns := []Job{run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})}
+	turns := []Job{runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})}
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-	turns = append(turns, run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"}))
+	turns = append(turns, runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"}))
 	ws := ids.WorkspaceID(first.Session)
 	d, created, err := q.Discard(DefaultTeam, ws, conA, nil)
 	if err != nil || !created || d.Spec.Restore != "" {
@@ -361,7 +361,7 @@ func TestApplyUpToATurn(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	conn := rn
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1')})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1')})
 	if t1.ID != first.ID {
 		t.Fatalf("ran %s", t1.ID)
 	}
@@ -369,7 +369,7 @@ func TestApplyUpToATurn(t *testing.T) {
 	turns = append(turns, t1)
 	for _, c := range []byte{'2', '3'} {
 		makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-		turns = append(turns, run(t, q, rn, Result{Changeset: hexOf(c)}))
+		turns = append(turns, runJob(t, q, rn, Result{Changeset: hexOf(c)}))
 	}
 	a2, created, err := q.Apply(DefaultTeam, turns[1].Turn)
 	if err != nil || !created || a2.Spec.ApplyFrom != "" || a2.Spec.ApplyTo != hexOf('2') || a2.Spec.Machine != conA || a2.Spec.FolderRef != refX {
@@ -488,7 +488,7 @@ func TestApplyDoesNotWaitForRunningTurn(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1')})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1')})
 	if t1.ID != first.ID {
 		t.Fatalf("ran %s", t1.ID)
 	}
@@ -532,7 +532,7 @@ func TestFolderPlacesBesideTurns(t *testing.T) {
 		t.Fatal("a runner of capacity 1 took a second delegated turn")
 	}
 	for i := range FolderCapacity + 1 {
-		if _, err := q.RegisterFolder(DefaultTeam, conA, "/p/"+string(rune('a'+i))); err != nil {
+		if _, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA, Paths: []string{"/p/" + string(rune('a'+i))}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -561,10 +561,10 @@ func TestApplyAtOnce(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	turns := []Job{run(t, q, rn, Result{Changeset: hexOf('1')})}
+	turns := []Job{runJob(t, q, rn, Result{Changeset: hexOf('1')})}
 	for _, c := range []byte{'2', '3'} {
 		makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-		turns = append(turns, run(t, q, rn, Result{Changeset: hexOf(c)}))
+		turns = append(turns, runJob(t, q, rn, Result{Changeset: hexOf(c)}))
 	}
 	type answer struct {
 		j       Job
@@ -653,7 +653,7 @@ func TestDiffFromIsTheLastTurnControlHolds(t *testing.T) {
 	q, c := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall()})
 	first := makeJob(t, q, Spec{Harness: "claude", Folder: "/x", Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Changes: &workspace.Changes{To: "t_end1"}})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Changes: &workspace.Changes{To: "t_end1"}})
 	if t1.ID != first.ID {
 		t.Fatalf("ran %s", t1.ID)
 	}
@@ -739,7 +739,7 @@ func TestSessionGoesOnAfterItsFirstFinish(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, nil)
 	first := makeJob(t, q, Spec{Harness: "claude", Folder: "/x"})
-	run(t, q, rn, Result{})
+	runJob(t, q, rn, Result{})
 	if _, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Session: ids.SessionID(first.Session), Prompt: "next"}, Links{}); err != nil {
 		t.Fatal(err)
 	}
@@ -813,7 +813,7 @@ func TestAppliableCursor(t *testing.T) {
 		t.Fatalf("no turns: ok %v err %v", ok, err)
 	}
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1')})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1')})
 	turn, applied, ok, err := q.AppliableCursor(DefaultTeam, ids.WorkspaceID(first.Session))
 	if err != nil || !ok || turn != t1.Turn || applied != 0 {
 		t.Fatalf("after t1: turn %q applied %d ok %v err %v", turn, applied, ok, err)
@@ -825,7 +825,7 @@ func TestAppliableCursor(t *testing.T) {
 	}
 	// End that turn with no changeset -- a failed upload: still not appliable,
 	// cursor unchanged (R4).
-	run(t, q, rn, Result{})
+	runJob(t, q, rn, Result{})
 	if turn3, applied3, _, _ := q.AppliableCursor(DefaultTeam, ids.WorkspaceID(first.Session)); turn3 != t1.Turn || applied3 != 0 {
 		t.Fatalf("a no-changeset turn moved the cursor: turn %q applied %d", turn3, applied3)
 	}
@@ -854,7 +854,7 @@ func TestAppliableCursorCountsApplies(t *testing.T) {
 		q, _ := open(t)
 		rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 		first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-		t1 := run(t, q, rn, Result{Changeset: hexOf('1')})
+		t1 := runJob(t, q, rn, Result{Changeset: hexOf('1')})
 		return q, rn, first.Session, t1.Turn
 	}
 	count := func(t *testing.T, q *Queue, session string) int {
@@ -916,7 +916,7 @@ func TestAppliedStateIsTheRecords(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	ws := ids.WorkspaceID(first.Session)
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 
 	rec := applied.Empty()
 	q.ReadAppliedWith(func(ids.WorkspaceID) (applied.State, error) { return rec, nil })
@@ -951,5 +951,33 @@ func TestAppliedStateNeedsARecord(t *testing.T) {
 	q.ReadAppliedWith(nil)
 	if _, _, _, err := q.AppliableCursor(DefaultTeam, "ws_x"); !errors.Is(err, ErrNoRecord) {
 		t.Fatalf("no record: %v", err)
+	}
+}
+
+// A runner's folder places are its report's (inventory.folder_jobs), not a
+// number of control's: one that reports 2 runs 2 folder jobs at once, and
+// one that reports none (its enroll, before a report) the default.
+func TestFolderPlacesFromReport(t *testing.T) {
+	q, _ := open(t)
+	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	if _, err := q.RunnerBeat(r.ID, Beat{Generation: 1, Probed: true, Report: &Capabilities{Wall: testWall(), Connector: conA,
+		Inventory: &Inventory{FolderJobs: Class{Total: 2}, CPUs: 4}}}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if _, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: conA, Paths: []string{"/p/" + string(rune('a'+i))}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 2 {
+		if takesFolder(t, q, r) == "" {
+			t.Fatalf("folder job %d was not taken", i+1)
+		}
+	}
+	if got := takesFolder(t, q, r); got != "" {
+		t.Fatalf("a third folder job was taken by a runner that reports 2 places: %s", got)
+	}
+	if got := (&Capabilities{}).folderPlaces(); got != FolderCapacity {
+		t.Fatalf("no report: %d places, want %d", got, FolderCapacity)
 	}
 }

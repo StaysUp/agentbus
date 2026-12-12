@@ -422,6 +422,11 @@ const (
 	// folder was in the way, it changed while the update wrote), and the
 	// copy still holds what the update left there.
 	WhyLeft = "is as an update of the copy left it, not combined with your folder; ask the agent to finish combining it"
+	// WhyLinked: only the file's mode changes, and it has other names in the
+	// folder (hard links), so it is replaced at its name; but an extended
+	// attribute of it could not be carried to the new file. A chmod would
+	// change the other names too; the new file would lose the attribute.
+	WhyLinked = "has other names in your folder (hard links) and an extended attribute the apply cannot carry, so its mode cannot change at this name alone; change its mode in your folder"
 	// WhyBeside: a session in several folders made a file beside them, at
 	// the top of its copy, which none of the folders holds.
 	WhyBeside = "is beside the folders, in none of them; ask the agent to move it into a folder, or discard it"
@@ -754,8 +759,13 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 	}
 	defer rt.Close()
 	type op struct {
-		rel        string
-		to         *workspace.File
+		rel string
+		to  *workspace.File
+		// chmod: the folder already holds to's bytes at rel, and only the
+		// mode changes. A file with one name is chmod'ed, which keeps all it
+		// holds; one with other names in the folder is replaced at rel by a
+		// copy staged from the folder's own (stageOwn), so they keep their
+		// mode (#215).
 		chmod      bool
 		staged     string
 		removeOnly bool
@@ -800,8 +810,20 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			if !dry && (seen == nil || !workspace.Keeps(*fa, seen, began)) {
 				o.hash, _, _, _ = hashIn(rt, name)
 			}
+			// Only the mode may change: the same size, both regular. The
+			// file is read, and when it holds to's bytes it is a change of
+			// mode only (chmod), never a new file that would lose its
+			// extended attributes; the preview then shows no diff.
+			same := false
+			if fb != nil && fa.Mode.IsRegular() && fb.Mode.IsRegular() && fa.Size == fb.Size && fa.Mode != fb.Mode {
+				if o.hash == "" {
+					o.hash, _, _, _ = hashIn(rt, name)
+				}
+				same = o.hash == fb.Hash
+				o.chmod = same
+			}
 			ops = append(ops, o)
-			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: true, mode: fa.Mode})
+			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: true, mode: fa.Mode, same: same})
 			continue
 		}
 		var cur string
@@ -851,7 +873,8 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			o.step, o.there, o.seen, o.hash = st, there, seen, cur
 		}
 		if len(ops) > nops || len(conflict.Files) > nconf {
-			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: exists || why == WhyNotFile, mode: mode, unread: why == WhyNotFile})
+			shown = append(shown, shownFile{rel: st.Path, to: fb, exists: exists || why == WhyNotFile, mode: mode, unread: why == WhyNotFile,
+				same: why == "" && contentIs(fb)})
 		}
 	}
 	// While a merge's markers may be in the copy, every file to write is read
@@ -915,8 +938,14 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 		if err := ctx.Err(); err != nil {
 			return Applied{}, none, err
 		}
-		if o.to == nil || o.chmod {
+		if o.to == nil {
 			continue
+		}
+		name := filepath.FromSlash(o.rel)
+		if o.chmod {
+			if fi, err := rt.Lstat(name); err != nil || !otherNames(fi) {
+				continue // chmod'ed in place, below
+			}
 		}
 		if !staged {
 			if err := rt.Mkdir(stage, 0o700); err != nil {
@@ -925,9 +954,26 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 			staged = true
 		}
 		o.staged = stage + string(filepath.Separator) + strconv.Itoa(i)
+		if o.chmod {
+			// A new file with the folder's bytes and the new mode, never a
+			// chmod of the file there: its other names in the folder, which
+			// the apply does not list, must not change (#215).
+			why, err := stageOwn(rt, name, o.staged, *o.to)
+			if err != nil {
+				return Applied{}, none, err
+			}
+			if why != "" {
+				conflict.Files = append(conflict.Files, ConflictFile{o.rel, why})
+			}
+			continue
+		}
 		if err := c.stageFile(ctx, rt, src, o.staged, *o.to); err != nil {
 			return Applied{}, none, err
 		}
+	}
+	if len(conflict.Files) > 0 {
+		sort.Slice(conflict.Files, func(i, j int) bool { return conflict.Files[i].Path < conflict.Files[j].Path })
+		return Applied{}, none, &conflict
 	}
 	// Put in place: every removal first, deepest first, so a file can take
 	// the name of a folder the changes emptied; then every write, in path
@@ -1044,17 +1090,31 @@ func (c *Connector) applyDir(ctx context.Context, dir string, csFrom, csTo *work
 		if done {
 			continue
 		}
+		// A write puts a new file at its name, by rename, and never writes
+		// through the file there, so the file's other names in the folder
+		// keep it unchanged, as git checkout and rsync leave them. Only a
+		// change of mode of a file with no other name is a chmod.
 		name := filepath.FromSlash(o.rel)
+		if o.chmod && o.staged == "" {
+			why, err := chmodOnly(rt, name, o.to.Mode.Perm())
+			if why != "" {
+				return refuse(o, why)
+			}
+			if err != nil {
+				return fail()
+			}
+			out.Files = append(out.Files, o.rel)
+			if placed != nil {
+				placed(o.rel)
+			}
+			continue
+		}
 		var err error
-		if o.chmod {
-			err = rt.Chmod(name, o.to.Mode.Perm())
-		} else {
-			if d := filepath.Dir(name); d != "." {
-				err = rt.MkdirAll(d, 0o755)
-			}
-			if err == nil {
-				err = placeStaged(rt, o.staged, name)
-			}
+		if d := filepath.Dir(name); d != "." {
+			err = rt.MkdirAll(d, 0o755)
+		}
+		if err == nil {
+			err = placeStaged(rt, o.staged, name)
 		}
 		if err != nil {
 			return fail()
@@ -1076,6 +1136,7 @@ type shownFile struct {
 	exists bool        // the folder holds something at rel
 	mode   fs.FileMode // what it holds, when it was read
 	unread bool        // it could not be read: a folder, or unreadable
+	same   bool        // it holds to's bytes already: only the mode changes
 }
 
 // preview is a dry run's answer: each shown file's change against the
@@ -1117,6 +1178,15 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 			pf.Change = "added"
 		case f.to == nil:
 			pf.Change = "deleted"
+		case !f.unread && f.mode.IsRegular() && f.to.Mode.IsRegular() && f.mode.Perm() != f.to.Mode.Perm():
+			// The apply leaves the file's permission bits as to has them
+			// (stageFile, stageOwn), so a change of them is shown.
+			pf.OldMode, pf.NewMode = modeText(f.mode), modeText(f.to.Mode)
+		}
+		if f.same {
+			// Only its mode changes: no diff, and none left out.
+			p.Files = append(p.Files, pf)
+			continue
 		}
 		// Each side: the folder now, and what the apply would leave.
 		var old, cur []byte
@@ -1154,6 +1224,9 @@ func (c *Connector) preview(ctx context.Context, rt *os.Root, shown []shownFile,
 	}
 	return p, nil
 }
+
+// modeText is a file's permission bits as the preview shows them: "0644".
+func modeText(m fs.FileMode) string { return fmt.Sprintf("%04o", m.Perm()) }
 
 // readRegularIn reads the regular file name of rt, at most max bytes.
 func readRegularIn(rt *os.Root, name string, max int) ([]byte, bool) {
@@ -1222,6 +1295,70 @@ func (c *Connector) hasMergeMarkers(ctx context.Context, h string) (bool, error)
 	return marked, nil
 }
 
+// stageOwn writes a copy of the folder's own file name as tmp of rt, with
+// f's mode, for a change of mode only: the folder already holds f's bytes,
+// so no blob is needed, and every extended attribute of it is carried. It
+// answers why the file cannot be staged, with no tmp left: it no longer
+// holds f's bytes (edited since the check), or an attribute could not be
+// carried.
+func stageOwn(rt *os.Root, name, tmp string, f workspace.File) (string, error) {
+	in, err := rt.Open(name)
+	if err != nil {
+		return WhyChanged, nil
+	}
+	defer in.Close()
+	if fi, err := in.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return WhyChanged, nil
+	}
+	out, err := rt.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", errors.New("connector: the folder cannot be written")
+	}
+	if stagedHook != nil {
+		stagedHook(out.Name())
+	}
+	// Hashed as it is copied, so the check needs no read of tmp: the new
+	// mode may allow none (0000).
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(out, h), in)
+	carried := err == nil && copyAttrs(in, out)
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return "", errors.New("connector: the folder cannot be written")
+	}
+	if hex.EncodeToString(h.Sum(nil)) != f.Hash {
+		_ = rt.Remove(tmp)
+		return WhyChanged, nil
+	}
+	if !carried {
+		_ = rt.Remove(tmp)
+		return WhyLinked, nil
+	}
+	if err := rt.Chmod(tmp, f.Mode.Perm()); err != nil {
+		return "", errors.New("connector: the folder cannot be written")
+	}
+	return "", nil
+}
+
+// chmodOnly sets the mode of the file name of rt, which had no other name
+// when the apply staged its files, through the file it opens: so the file
+// checked is the file changed. One given another name since is refused
+// (WhyChanged), never chmod'ed.
+func chmodOnly(rt *os.Root, name string, perm fs.FileMode) (why string, err error) {
+	f, err := rt.Open(name)
+	if err != nil {
+		return WhyChanged, nil
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() || otherNames(fi) {
+		return WhyChanged, nil
+	}
+	return "", f.Chmod(perm)
+}
+
 // stageFile writes the file f, from its blob, as tmp of rt.
 func (c *Connector) stageFile(ctx context.Context, rt *os.Root, src blobs.Local, tmp string, f workspace.File) error {
 	if f.Mode&fs.ModeSymlink != 0 {
@@ -1254,6 +1391,10 @@ func (c *Connector) stageFile(ctx context.Context, rt *os.Root, src blobs.Local,
 	}
 	return nil
 }
+
+// stagedHook, when set (by a test only), runs as stageOwn makes its new
+// file, with its path: an attribute the folder gives it then.
+var stagedHook func(tmp string)
 
 // lookAgain, when set (by a test only), runs as the look again reaches each
 // file, before it is looked at: a write in the folder, or a stop, then.

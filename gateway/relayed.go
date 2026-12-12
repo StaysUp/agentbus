@@ -89,14 +89,6 @@ func (g *Gateway) Credentialed(method, path string) bool {
 	return ok && !c.NoCredential
 }
 
-// ListsModels says whether a call of method on path is the harness's own
-// list-models call (adapter.Call Models), the one call of a listing of
-// models that gets a credential of control's.
-func (g *Gateway) ListsModels(method, path string) bool {
-	c, ok := adapter.Find(g.adapter, method, path)
-	return ok && c.Models
-}
-
 // Names says whether exchange is an id this gateway gave, so a relay never
 // lets a runner name a call with an id of control's own.
 func (g *Gateway) Names(exchange string) bool { return strings.HasPrefix(exchange, "x-"+g.run+"-") }
@@ -229,18 +221,12 @@ type Credential struct {
 }
 
 // Signin is whose plan a call is on, for its reply's plan usage (plan.go):
-// a subscription of control's the call's credential is, or the tool's own
-// login of a runner's turn (Credential.Own). The zero value is no plan: a
-// key, or no credential of control's.
+// the tool's own login of a runner's turn (Credential.Own). The zero value
+// is no plan: a key.
 type Signin struct {
-	// Subscription is the harness whose subscription it is, such as claude.
+	// Subscription is the harness whose own login it is, such as claude.
 	// Its registry entry lists the headers and the call read (harness.Plan).
 	Subscription string
-	// Connection names the connect the credential came from
-	// (credentials.Cred.Connection): a reading is shown only while that
-	// connect is the subscription's current one. Empty on the tool's own
-	// login.
-	Connection string
 	// Account is the one-way key of the account of the tool's own login,
 	// from the runner's probe (harness.AccountKey), or "".
 	Account string

@@ -3,6 +3,8 @@ package isolation
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -11,67 +13,162 @@ import (
 	"strings"
 )
 
-// A folder whose .git is a file (a linked worktree's "gitdir:
-// <repo>/.git/worktrees/<name>", or a submodule's "gitdir:
-// ../.git/modules/<name>") names the person's own repo. The copy never keeps
-// that file: git in the copy would write through it into the person's repo.
-// In its place the copy gets a repo of its own (standaloneGit), so git,
-// and a reviewer that reads a git diff, work there as in a copy of a clone:
+// No copy holds a .git taken from the person, at any depth, the top
+// included (nestedgit.go). A clone's .git folder names the person's
+// worktrees (worktrees/x/gitdir), remotes (a push from the copy would skip
+// Review and Apply), hooks, and can link the person's objects. A worktree's
+// or a submodule's .git file names the person's repo itself. So the top of
+// every copy gets a repo of its own instead (standaloneGit), built from
+// what the person's .git holds, and git, and a reviewer that reads a git
+// diff, work there as in a clone:
 //
 //   - HEAD is the folder's: the same branch name, or the same commit when
 //     detached. Every ref the folder's repo lists (branches, tags, remote
 //     branches) is written into the new repo as it is now.
 //   - The index is the folder's, so git status and git diff in the copy show
 //     the person's uncommitted changes, then the turn's.
-//   - Its objects are a clone of the repo's object store (clonefile on APFS,
-//     reflinks where the disk has them, a plain copy otherwise), never a
-//     link to it: no alternates file, no commondir, no gitdir.
+//   - Its objects are its own: the object store the copy's clone already made
+//     of the person's .git, moved into place (no second copy), or, for a
+//     worktree or a submodule whose objects live in the person's repo, a
+//     clone of that store (clonefile on APFS, reflinks where the disk has
+//     them, a plain copy otherwise). Never a link: no alternates file, no
+//     commondir, no gitdir, no worktrees.
 //   - Its config is new: git's own init, plus the few core settings that
-//     change what git status reports (line endings, file modes, case). No
-//     remote, hook, include, core.worktree or any other setting of the
-//     person's is copied. A remote can be a path to the person's repo, and a
-//     push from the copy would skip Review and Apply; the remote branches stay
-//     as refs, so a diff against origin/main still works.
+//     change what git status reports (line endings, file modes, case) and
+//     who a commit is by. No remote, hook, include, core.worktree or any other
+//     setting of the person's is copied; the remote branches stay as refs, so
+//     a diff against origin/main still works.
 //   - info/exclude and info/attributes are copied, and a repo's own
 //     core.excludesFile is copied into info/exclude, so git leaves out what
 //     it leaves out in the person's folder.
 //
-// The new repo's .git is a folder, as a clone's is: a checkpoint never holds
-// it (isDotGit), so Apply never writes it into the person's folder.
+// The new repo's .git is a folder: a checkpoint never holds it (isDotGit),
+// so Apply never writes it into the person's folder.
 //
 // A repo whose objects live partly elsewhere (objects/info/alternates, or a
-// link in its object store) gets no repo in the copy, as before: its objects
-// cannot be had without a link out. Nor does one git cannot read whole (a ref
-// to a missing object, an extension the bundled git does not know). Not
-// carried: the upstream of a branch (no remote), filters (each runs a
-// program of the person's), stashes' history, a merge or rebase in progress.
+// link in its object store) gets no repo in the copy: its objects cannot be
+// had without a link out. Nor does one git cannot read whole (a ref to a
+// missing object, an extension the bundled git does not know). Not carried:
+// the upstream of a branch (no remote), filters (each runs a program of the
+// person's), stashes' history, reflogs, a merge or rebase in progress.
 
-// standaloneGit makes, in the copy's folder dst, a repo of its own built
-// from the repo the .git file at the top of the person's folder src names,
-// then the same for each submodule of it that has a .git file in the copy
-// (standaloneSubmodules). A folder whose .git is not a file gets nothing. One
-// whose repo cannot be built without a link out, or at all, gets no repo, as
-// before this was built: its .git file goes all the same. Only a stop is an
-// error.
+// standaloneGit gives the copy's folder dst, made from the folder src, a repo
+// of its own at its top in place of whatever .git the copy holds there:
 //
-// deep says the backend leaves a .git out of its record at every depth, as
-// the copy backend does (isDotGit). One that leaves out only the top .git
-// (the overlay) gets no repo built in a submodule: its folder would be
-// recorded as the work, and Apply would write it into the person's folder. A
-// submodule's .git file goes there all the same, so git never follows it out.
-func standaloneGit(ctx context.Context, src, dst string, deep bool) error {
+//   - a .git folder at dst (the clone of the person's, a snapshot's, or a
+//     copy made before 0.6.11) is moved aside to tmp and the new repo built
+//     from it, its object store moved in;
+//   - else, where src's .git is a file (a worktree, a submodule), the new
+//     repo is built from the repo it names, its objects cloned;
+//   - a .git file or link at dst always goes.
+//
+// tmp is a folder of the copy's state on the same disk. A repo that cannot be
+// built without a link out, or at all, leaves dst with no .git. Only a stop
+// is an error. src may be dst (a copy cleaned in place).
+func standaloneGit(ctx context.Context, src, dst, tmp string) error {
 	out := filepath.Join(dst, ".git")
-	if fi, err := os.Lstat(out); err == nil && fi.IsDir() {
-		return nil
-	}
-	if err := os.Remove(out); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return err
 	}
-	fi, err := os.Lstat(filepath.Join(src, ".git"))
-	if err != nil || !fi.Mode().IsRegular() {
+	fi, err := os.Lstat(out)
+	switch {
+	case err == nil && fi.IsDir():
+		old, err := os.MkdirTemp(tmp, "oldgit-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(old)
+		from := filepath.Join(old, "git")
+		if err := os.Rename(out, from); err != nil {
+			return err
+		}
+		// Moved in only from a repo that is all here: a commondir would name
+		// another repo's store, which is never moved.
+		return buildInto(ctx, src, from, commonDir(from) == from, out, tmp)
+	case err == nil:
+		if err := os.Remove(out); err != nil {
+			return err
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return err
+	}
+	sfi, err := os.Lstat(filepath.Join(src, ".git"))
+	if err != nil || !sfi.Mode().IsRegular() {
 		return nil
 	}
-	gitDir := gitDirOf(src)
+	return buildInto(ctx, src, gitDirOf(src), false, out, tmp)
+}
+
+// rebuildOwnTop replaces, in place, the .git folder at the top of a copy
+// made before 0.6.11 (a clone of the person's) with a repo of the copy's own
+// built from it (leaveOutOldGit), the copy's commits and branches kept. The
+// old .git holds a turn's work, so it is never lost: its objects are cloned,
+// not moved; it stays whole until the new repo is built; and the swap is two
+// renames through a kept path under tmp, so a crash at any point leaves
+// either repo whole, and the next call finishes or undoes the swap. The old
+// repo is then kept at archive, out of the work: its reflogs and stashes
+// are not carried into the new one. A repo
+// that cannot be built (a link out, alternates, one git cannot read) is an
+// error, and the old one stays: the copy is refused (ErrOldGit), never
+// emptied. A .git file or link there goes.
+func rebuildOwnTop(ctx context.Context, top, tmp, archive string) error {
+	out := filepath.Join(top, ".git")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return err
+	}
+	sum := sha256.Sum256([]byte(top))
+	kept := filepath.Join(tmp, "kept-"+hex.EncodeToString(sum[:8]))
+	if exists(kept) {
+		if !exists(out) {
+			// Stopped between the two renames: the old repo goes back.
+			if err := os.Rename(kept, out); err != nil {
+				return err
+			}
+		} else {
+			// Stopped after both: the new repo is in place, and the old one
+			// is kept. Nothing more to do.
+			return keepAside(ctx, kept, archive)
+		}
+	}
+	fi, err := os.Lstat(out)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil
+	case err != nil:
+		return err
+	case !fi.IsDir():
+		return os.Remove(out)
+	}
+	common := commonDir(out)
+	if hasAlternates(filepath.Join(common, "objects")) {
+		return errStandalone
+	}
+	scratch, err := os.MkdirTemp(tmp, "newgit-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	built := filepath.Join(scratch, ".git")
+	if err := buildStandalone(ctx, top, out, common, built, false); err != nil {
+		return gitOr(ctx, errStandalone)
+	}
+	if err := os.Rename(out, kept); err != nil {
+		return err
+	}
+	if err := os.Rename(built, out); err != nil {
+		if rerr := os.Rename(kept, out); rerr != nil {
+			return rerr // kept stays, and the next call puts it back
+		}
+		return err
+	}
+	return keepAside(ctx, kept, archive)
+}
+
+// buildInto builds the repo at out from the git folder gitDir, of the work
+// tree src, in a scratch folder under tmp, then puts it in place. move says
+// gitDir's object store is the copy's own and is moved, not cloned. Any
+// failure but a stop leaves no repo at out.
+func buildInto(ctx context.Context, src, gitDir string, move bool, out, tmp string) error {
 	if gi, err := os.Stat(gitDir); gitDir == "" || err != nil || !gi.IsDir() {
 		return nil
 	}
@@ -79,75 +176,19 @@ func standaloneGit(ctx context.Context, src, dst string, deep bool) error {
 	if hasAlternates(filepath.Join(common, "objects")) {
 		return nil
 	}
-	if err := buildStandalone(ctx, src, gitDir, common, out); err != nil {
-		os.RemoveAll(out)
+	scratch, err := os.MkdirTemp(tmp, "newgit-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(scratch)
+	built := filepath.Join(scratch, ".git")
+	if err := buildStandalone(ctx, src, gitDir, common, built, move); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return nil
 	}
-	if err := standaloneSubmodules(ctx, src, dst, deep); err != nil {
-		// A submodule's .git file left where git follows it is a path out:
-		// the copy gets no repo, as when it could not be built.
-		os.RemoveAll(out)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-	}
-	return nil
-}
-
-// standaloneSubmodules gives each submodule of the copy's repo at dst (a
-// gitlink in its index) whose folder in the copy holds a .git file a repo of
-// its own, from the same folder of the person's src. git status at dst reads
-// into each one, so a .git file left there would be a path git follows out
-// of the copy (a worktree's submodule names ../../main/.git/worktrees/...).
-func standaloneSubmodules(ctx context.Context, src, dst string, deep bool) error {
-	cmd := privateGit(ctx, "--git-dir="+filepath.Join(dst, ".git"), "--work-tree="+dst, "ls-files", "--stage", "-z")
-	cmd.Dir = dst
-	cmd.Env = sealedGitEnv()
-	b, err := cmd.Output()
-	if err != nil {
-		return gitOr(ctx, errStandalone)
-	}
-	for _, e := range strings.Split(string(b), "\x00") {
-		meta, p, ok := strings.Cut(e, "\t")
-		if !ok || !strings.HasPrefix(meta, "160000 ") || !filepath.IsLocal(p) {
-			continue
-		}
-		rel := filepath.FromSlash(p)
-		if !plainDirs(dst, rel) {
-			continue
-		}
-		if fi, err := os.Lstat(filepath.Join(dst, rel, ".git")); err != nil || fi.IsDir() {
-			continue // not checked out, or a repo of its own already
-		}
-		if !deep || !plainDirs(src, rel) {
-			// No repo to build here: the .git file goes.
-			if err := os.Remove(filepath.Join(dst, rel, ".git")); err != nil {
-				return err
-			}
-			continue
-		}
-		if err := standaloneGit(ctx, filepath.Join(src, rel), filepath.Join(dst, rel), true); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// plainDirs says whether root/rel is a folder reached through folders only,
-// never a link, so nothing done there lands outside root.
-func plainDirs(root, rel string) bool {
-	p := root
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
-		p = filepath.Join(p, part)
-		fi, err := os.Lstat(p)
-		if err != nil || !fi.IsDir() {
-			return false
-		}
-	}
-	return true
+	return os.Rename(built, out)
 }
 
 // noLinks says whether the tree at dir holds folders and files only: no link,
@@ -179,7 +220,8 @@ func hasAlternates(objects string) bool {
 	return false
 }
 
-func buildStandalone(ctx context.Context, src, gitDir, common, out string) error {
+func buildStandalone(ctx context.Context, src, gitDir, common, out string, move bool) error {
+	objDir := "" // where gitDir's objects are once moved into out
 	// git reads the person's repo only: for-each-ref, symbolic-ref and
 	// rev-parse write nothing, and the sealed environment reads no user or
 	// system config.
@@ -188,6 +230,9 @@ func buildStandalone(ctx context.Context, src, gitDir, common, out string) error
 		cmd.Dir = gitDir
 		// A partial clone's missing object is never fetched into the person's repo.
 		cmd.Env = append(sealedGitEnv(), "GIT_NO_LAZY_FETCH=1")
+		if objDir != "" {
+			cmd.Env = append(cmd.Env, "GIT_OBJECT_DIRECTORY="+objDir)
+		}
 		var stdout bytes.Buffer
 		cmd.Stdout = &stdout
 		err := cmd.Run()
@@ -225,7 +270,9 @@ func buildStandalone(ctx context.Context, src, gitDir, common, out string) error
 		format = strings.ToLower(strings.TrimSpace(string(b)))
 	}
 	// An empty template: no hooks, no description, no info/exclude of git's.
-	init := privateGit(ctx, "init", "-q", "--template=", "--object-format="+format, filepath.Dir(out))
+	// Named by --git-dir, as every git AgentBus runs is: the same repo a plain
+	// init there makes, no core.worktree written.
+	init := privateGit(ctx, "--git-dir="+out, "--work-tree="+filepath.Dir(out), "init", "-q", "--template=", "--object-format="+format)
 	init.Dir = filepath.Dir(out)
 	init.Env = sealedGitEnv()
 	if err := init.Run(); err != nil {
@@ -250,7 +297,14 @@ func buildStandalone(ctx context.Context, src, gitDir, common, out string) error
 	if err := os.RemoveAll(filepath.Join(out, "objects")); err != nil {
 		return err
 	}
-	if _, unlisted, err := cloneTree(ctx, filepath.Join(common, "objects"), filepath.Join(out, "objects")); err != nil {
+	if move {
+		// The copy's own store (its clone of the person's): moved, so the
+		// copy holds one copy of the objects, and no file is written again.
+		if err := os.Rename(filepath.Join(common, "objects"), filepath.Join(out, "objects")); err != nil {
+			return errStandalone
+		}
+		objDir = filepath.Join(out, "objects")
+	} else if _, unlisted, err := cloneTree(ctx, filepath.Join(common, "objects"), filepath.Join(out, "objects")); err != nil {
 		return err
 	} else if len(unlisted) > 0 {
 		return errStandalone

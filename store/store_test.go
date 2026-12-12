@@ -11,11 +11,12 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 var t0 = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-func open(t *testing.T, path string) *Store {
+func open(t testing.TB, path string) *Store {
 	t.Helper()
 	s, err := Open(path)
 	if err != nil {
@@ -374,8 +375,8 @@ func TestOpenCountsHoldsByID(t *testing.T) {
 		t.Fatal("every hold closed, session still open")
 	}
 	snap, _ := s.Snapshot()
-	if x := session(t, snap, "s"); x.Harness != "claude" || x.Folder != "/x" {
-		t.Fatalf("agent %q folder %q", x.Harness, x.Folder)
+	if x := session(t, snap, "s"); x.Folder != "/x" {
+		t.Fatalf("folder %q", x.Folder)
 	}
 }
 
@@ -402,9 +403,11 @@ func agentEvent(kind event.Kind, session, agent, folder string) event.Event {
 	return e
 }
 
-// Agent and folder come from the session's latest turn.started or run that
-// names them. A turn with neither (a session pointed at the gateway by hand)
-// changes nothing, and an older store's session.registered still counts.
+// The next turn's agent and folder come from the session's latest turn.started
+// or run that names them, and the row's folder with them. A turn with neither (a
+// session pointed at the gateway by hand) changes nothing, and an older
+// store's session.registered still counts. The row's agent is the session's
+// own (TestSessionRowReadsItsOwnAgent), never a turn's: none is set here.
 func TestAgentAndFolderFromTurns(t *testing.T) {
 	s := newStore(t)
 	read := func(id string) (string, string) {
@@ -418,10 +421,10 @@ func TestAgentAndFolderFromTurns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Harness != x.Harness || c.Folder != x.Folder {
+		if x.Harness != "" || c.Folder != x.Folder {
 			t.Fatalf("%s: the snapshot says %q %q, the next turn would use %q %q", id, x.Harness, x.Folder, c.Harness, c.Folder)
 		}
-		return x.Harness, x.Folder
+		return c.Harness, x.Folder
 	}
 
 	// A run's child started and has not reached a model call yet.
@@ -507,11 +510,7 @@ func TestNotifySignalsAfterWrite(t *testing.T) {
 	ch, cancel := s.Notify()
 	defer cancel()
 	mustAppend(t, s, ev(event.ModelRequested, "a"))
-	select {
-	case <-ch:
-	case <-time.After(time.Second):
-		t.Fatal("no signal")
-	}
+	testwait.Recv(t, "the signal of an append", ch)
 }
 
 func TestSecondOpenOnOneFolderFails(t *testing.T) {

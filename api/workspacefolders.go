@@ -57,71 +57,99 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 		parts = append(parts, f.Folder, f.FolderRef)
 	}
 	hash := requestHash(withMaker(parts, maker)...)
+	// A retry of a workspace already made gets it, whatever its machine's
+	// runner does now.
+	if done := a.workspaceByKey(w, body.IdempotencyKey, hash); done {
+		return
+	}
+	folders, conn, typed, ok := a.resolveFolders(w, body)
+	if !ok {
+		return
+	}
+	sb := true
+	made := event.Event{Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Folders: folders, Origin: maker}
+	if len(typed) > 0 {
+		a.typedWorkspace(w, conn, typed, body.IdempotencyKey, hash, made)
+		return
+	}
 	id := queue.NewID("ws_")
 	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
 		func() (event.Event, bool) {
-			folders, conn, ok := a.resolveFolders(w, r, body)
-			if !ok {
-				return event.Event{}, false
-			}
-			sb := true
-			return event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
-				Workspace: id, Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Folders: folders, Origin: maker}, true
+			made.ID, made.Kind, made.Time, made.Workspace = "wc_"+id, event.WorkspaceCreated, a.cfg.Now().UTC(), id
+			return made, true
 		},
-		func(wsID string) {
-			out, ok, err := a.cfg.Store.Workspace(ids.WorkspaceID(wsID))
-			if err != nil || !ok {
-				a.internal(w)
-				return
-			}
-			writeJSON(w, http.StatusCreated, out)
-		})
+		func(wsID string) { a.replyWorkspace(w, wsID) })
 }
 
-// resolveFolders turns the body's folders into references on one machine, and
-// names each. It writes the refusal and answers ok false when one cannot be
-// used.
-func (a *API) resolveFolders(w http.ResponseWriter, r *http.Request, body WorkspaceRequest) ([]event.WorkspaceFolderEntry, string, bool) {
-	conn := body.Machine
+// workspaceByKey answers a retry of POST /api/v0/workspaces whose key already
+// made a workspace: 201 with it, or 409 when the key made it of other
+// fields. done is false when the key made none (or there is no key).
+func (a *API) workspaceByKey(w http.ResponseWriter, key, hash string) (done bool) {
+	if key == "" {
+		return false
+	}
+	id, hitHash, found, err := a.cfg.Store.CreatedByKey(event.WorkspaceCreated, "$.workspace", key)
+	switch {
+	case err != nil:
+		a.internal(w)
+		return true
+	case !found:
+		return false
+	case hitHash != hash:
+		writeError(w, http.StatusConflict, workspaceConflict)
+		return true
+	}
+	a.replyWorkspace(w, id)
+	return true
+}
+
+// resolveFolders names the body's folders, all on one machine, and answers
+// that machine and the typed paths in order: each folder_ref must be one its
+// machine's report lists; each typed folder keeps an empty reference, which
+// its check fills in (typedWorkspace), and the last part of its path as its
+// name. It writes the refusal and answers ok false when one cannot be used.
+func (a *API) resolveFolders(w http.ResponseWriter, body WorkspaceRequest) (out []event.WorkspaceFolderEntry, conn string, typed []string, ok bool) {
+	conn = body.Machine
+	listed, err := a.cfg.Queue.Folders(queue.DefaultTeam)
+	if err != nil {
+		a.internal(w)
+		return nil, "", nil, false
+	}
 	if conn == "" {
-		if own := a.cfg.Folders; own != nil {
-			conn = own.Machine()
+		// The machine of the first folder_ref fixes it; with typed folders
+		// only, their check picks the only machine online.
+		for _, f := range body.Folders {
+			if f.FolderRef == "" {
+				continue
+			}
+			var msg string
+			if conn, msg = a.machineOfRef(f.FolderRef); msg == "internal" {
+				a.internal(w)
+				return nil, "", nil, false
+			} else if msg != "" {
+				writeError(w, http.StatusBadRequest, msg)
+				return nil, "", nil, false
+			}
+			break
 		}
 	}
-	var listed []queue.RunnerFolder // read once, when a folder_ref needs it
-	out := make([]event.WorkspaceFolderEntry, 0, len(body.Folders))
+	if conn == "" {
+		machine, status, msg := a.typedMachine("")
+		if msg != "" {
+			a.typedRefused(w, status, msg)
+			return nil, "", nil, false
+		}
+		conn = machine
+	}
+	out = make([]event.WorkspaceFolderEntry, 0, len(body.Folders))
 	seen := map[string]bool{}
 	used := map[string]bool{}
 	for _, f := range body.Folders {
 		ref, name := f.FolderRef, ""
 		if f.Folder != "" {
-			// The first typed folder fixes the machine when none was named; every
-			// later one is checked on that machine, so all are on one.
-			got, c, status, msg := a.typedFolder(r.Context(), f.Folder, conn)
-			switch {
-			case status == 0 && msg != "":
-				return nil, "", false // the caller went away
-			case status == http.StatusInternalServerError:
-				a.internal(w)
-				return nil, "", false
-			case msg != "":
-				writeError(w, status, msg)
-				return nil, "", false
-			}
-			ref, conn = got, c
+			typed = append(typed, f.Folder)
 			name = lastPart(f.Folder)
 		} else {
-			if conn == "" {
-				writeError(w, http.StatusBadRequest, "a folder_ref needs machine, from GET /api/v0/folders")
-				return nil, "", false
-			}
-			if listed == nil {
-				var err error
-				if listed, err = a.cfg.Queue.Folders(queue.DefaultTeam); err != nil {
-					a.internal(w)
-					return nil, "", false
-				}
-			}
 			found := false
 			for _, l := range listed {
 				if l.Ref == ref && l.Machine == conn {
@@ -130,28 +158,19 @@ func (a *API) resolveFolders(w http.ResponseWriter, r *http.Request, body Worksp
 				}
 			}
 			if !found {
-				if p := queue.DisplayFolder(a.cfg.Folders, ref, conn); p != "" {
-					found, name = true, lastPart(p)
-				}
-			}
-			if !found {
 				writeError(w, http.StatusBadRequest, "folder_ref "+ref+" is not a folder of machine "+conn+"; all of a workspace's folders are on one machine")
-				return nil, "", false
+				return nil, "", nil, false
 			}
-		}
-		if seen[ref] {
-			writeError(w, http.StatusBadRequest, "folders names the same folder twice")
-			return nil, "", false
-		}
-		seen[ref] = true
-		display := queue.DisplayFolder(a.cfg.Folders, ref, conn)
-		if display != "" {
-			name = lastPart(display)
+			if seen[ref] {
+				writeError(w, http.StatusBadRequest, "folders names the same folder twice")
+				return nil, "", nil, false
+			}
+			seen[ref] = true
 		}
 		name = uniqueName(folderName(name), used)
-		out = append(out, event.WorkspaceFolderEntry{Name: name, Folder: display, FolderRef: ref})
+		out = append(out, event.WorkspaceFolderEntry{Name: name, FolderRef: ref})
 	}
-	return out, conn, true
+	return out, conn, typed, true
 }
 
 // Places are a workspace's folders as a job names them, when it has several

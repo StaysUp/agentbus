@@ -33,8 +33,7 @@ func defaultPolicy() Policy {
 	return Policy{
 		Allow:      append([]string(nil), defaultAllow...),
 		Ask:        []string{},
-		Forbid:     append([]string(nil), defaultForbid...),
-		Isolation:  IsolationAuto,
+		Forbid:     append([]string{}, defaultForbid...),
 		HomeFiles:  []string{},
 		AgentAPI:   AgentAPI{Apply: &off},
 		Limits:     Limits{MaxCostUSDPerTree: &cost},
@@ -62,6 +61,9 @@ type upgradeStep struct {
 	From    string
 	FromKey string
 	Keep    bool
+	// Drop is a rule the step takes out of each stored rule list (allow,
+	// ask, forbid); Key is not used. The person's other rules stay.
+	Drop string
 }
 
 // upgradeSteps are the changes of a default and the retired keys, oldest
@@ -70,15 +72,15 @@ type upgradeStep struct {
 // runs once.
 var upgradeSteps = []upgradeStep{
 	// 0.5: a turn's own token no longer applies a turn's changes to the
-	// person's folder; only the main token does, until the person turns it
+	// person's folder; only an API key does, until the person turns it
 	// on. 0.4 let it.
 	{Key: "agent_api.apply", Old: json.RawMessage("true")},
 	// 0.5: commands, the switch of the person's own "!" commands, is
 	// retired: a "!" is a message to the session's agent.
 	{Key: "commands", Retired: true},
 	// 0.5.1: subscriptions_on_runners is retired: a machine joins only when
-	// the person approves its code, so every runner is theirs, and a
-	// subscription connected on control is used on all of them.
+	// the person approves its code, so every runner is theirs. (Since 0.6.11
+	// a plan turn uses its tool's own login on each machine.)
 	{Key: "subscriptions_on_runners", Retired: true},
 	// 0.5.1: agent_api.continue is retired with the continue_session tool
 	// (his call, 2026-11-12): a turn's token never continues a session;
@@ -140,18 +142,33 @@ var upgradeSteps = []upgradeStep{
 	// queue, which writes each machine's row from it once
 	// (queue.CarryTurnsAtOnce).
 	{Key: "limits.max_delegated_at_once", Retired: true, Keep: true},
+	// 0.6.11: the agent's own subagents are off on every turn, in every
+	// mode, without a rule (his call, 2026-12-02; harness.Info.AlwaysOff).
+	// A stored tool:subagent leaves the lists. One saved later is kept and
+	// changes nothing.
+	{Drop: "tool:subagent"},
+	// 0.6.12: the isolation setting retires (his call, 2026-12-03). AgentBus
+	// picks how a copy is made by itself, as auto did: a clone or reflinks,
+	// an overlay on Linux where it works, a plain copy otherwise. The git
+	// worktree method retires with it. A stored value leaves the policy;
+	// nothing else changes.
+	{Key: "isolation", Retired: true},
 }
+
+// ruleLists are the policy keys that hold rules, which a Drop step reads.
+var ruleLists = []string{"allow", "ask", "forbid"}
 
 const stepSwitchesToRules = 14
 
 func getRuleList(o flat, key string, def []string) []string {
+	// Never nil, so a list written back is [] and never null.
 	raw, ok := o[key]
 	if !ok {
-		return append([]string(nil), def...)
+		return append([]string{}, def...)
 	}
 	var list []string
-	if err := json.Unmarshal(raw, &list); err != nil {
-		return append([]string(nil), def...)
+	if err := json.Unmarshal(raw, &list); err != nil || list == nil {
+		return append([]string{}, def...)
 	}
 	return list
 }
@@ -536,7 +553,7 @@ func movedOver(p *Policy, b []byte, md toml.MetaData) error {
 func policyBefore(n int) Policy {
 	f := flatten(defaultPolicy())
 	for i := len(upgradeSteps) - 1; i >= n && i >= 0; i-- {
-		if !upgradeSteps[i].Retired && upgradeSteps[i].From == "" {
+		if !upgradeSteps[i].Retired && upgradeSteps[i].From == "" && upgradeSteps[i].Drop == "" {
 			f[upgradeSteps[i].Key] = upgradeSteps[i].Old
 		}
 	}

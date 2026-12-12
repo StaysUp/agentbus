@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/folders"
@@ -18,6 +19,9 @@ import (
 // runner without srt. The person forbids "git push". The model's reply asks
 // to run it.
 //
+//   - In a Sandbox workspace the runner's gateway also refuses
+//     rsync --rsh='git push' a b by the git push rule: the value of an option
+//     written in its word is probed as a command line.
 //   - In a Sandbox workspace the runner's gateway refuses the call
 //     (tool.refused), and the turn's start records the sandbox wall.
 //   - In a Copy workspace of the same folder the same call is not refused:
@@ -28,7 +32,9 @@ import (
 //     saying which wall it needs and why the runner cannot build it.
 func TestXProcSandboxKeepsTheRules(t *testing.T) {
 	folder, bare := realTemp(t), realTemp(t)
-	upstream := askStreamUpstream(t)
+	var command atomic.Value
+	command.Store("git push")
+	upstream := bashStreamUpstream(t, func() string { return command.Load().(string) })
 	defer upstream.Close()
 
 	x := startServerUpstream(t, upstream.URL, "claude")
@@ -45,7 +51,7 @@ func TestXProcSandboxKeepsTheRules(t *testing.T) {
 	if resp.StatusCode != 200 {
 		t.Fatalf("set the forbid rule: %d", resp.StatusCode)
 	}
-	x.setAgentEnv("AGENTBUS_FAKE_CALL=1")
+	x.setAgentEnv("ABTEST_FAKE_CALL=1")
 	x.addRunner("far", folder)
 	bareMachine, _ := spawnWallRunner(t, x, "bare", bare, false, filepath.Join(t.TempDir(), "walls.jsonl"))
 	x.waitFolders(2)
@@ -88,8 +94,15 @@ func TestXProcSandboxKeepsTheRules(t *testing.T) {
 	}
 	for _, c := range []struct {
 		mode    string
+		command string
 		refused bool
-	}{{"sandbox", true}, {"copy", false}, {"direct", false}} {
+	}{
+		{"sandbox", "git push", true},
+		{"sandbox", "rsync --rsh='git push' a b", true},
+		{"copy", "git push", false},
+		{"direct", "git push", false},
+	} {
+		command.Store(c.command)
 		st := start(folders.Ref(folder), farMachine, c.mode)
 		waitFor(t, "the "+c.mode+" turn ended", func() bool { return hasKind(x.recordKinds(st.Session), "run.ended") })
 		refused := ""
@@ -99,16 +112,17 @@ func TestXProcSandboxKeepsTheRules(t *testing.T) {
 			}
 		}
 		if (refused != "") != c.refused {
-			t.Errorf("%s: the forbidden git push was refused %q, want refused %v", c.mode, refused, c.refused)
+			t.Errorf("%s: the forbidden %s was refused %q, want refused %v", c.mode, c.command, refused, c.refused)
 		}
-		if c.refused && !strings.Contains(refused, "git push") {
-			t.Errorf("%s: the refusal %q does not name the rule", c.mode, refused)
+		if c.refused && !strings.Contains(refused, `rule "git push"`) {
+			t.Errorf("%s: the refusal of %s %q does not name the rule", c.mode, c.command, refused)
 		}
 		code, raw := x.get("/api/v0/sessions/" + st.Session + "/events")
-		walled := strings.Contains(string(raw), `"wall":{"level":"`)
+		// A Direct turn records its level, direct, and no engine: no wall
+		// was built.
 		if c.mode == "direct" {
-			if code != 200 || walled {
-				t.Errorf("direct: the turn's start records a wall: %d %s", code, raw)
+			if code != 200 || !strings.Contains(string(raw), `"wall":{"level":"direct"}`) || strings.Contains(string(raw), `"engine":`) {
+				t.Errorf("direct: the turn's start does not record level direct alone: %d %s", code, raw)
 			}
 			continue
 		}
