@@ -985,11 +985,8 @@ func (s *Space) gitDiff(ctx context.Context, from, to string) (workspace.Changes
 	return c, nil
 }
 
-// restoreShadow resets the copy's work tree to the checkpoint name: dirs made
-// read-only by a turn (a module cache, say) are made writable first, then a
-// hard reset, then a clean of files and nested repos a dropped turn added.
-// The chmod first lets clean remove read-only directories. Failures after
-// the hard reset starts may leave the copy partially reset.
+// restoreShadow rolls back an update in place. Discard instead prepares
+// replacement files and metadata before changing either (discardShadow).
 func (s *Space) restoreShadow(ctx context.Context, name string) error {
 	unlock := lock(s)
 	defer unlock()

@@ -20,10 +20,10 @@ type State struct {
 	// turn that recorded a changeset, other than one a discard dropped or an
 	// update folded into its merge.
 	Turns []AppliableTurn
-	// Unrecorded are turns whose copy could not be kept as a changeset. Their
-	// work is not appliable yet, but it still needs the copy: applying an
-	// earlier turn cannot settle it. A later full changeset or a successful
-	// discard resolves it.
+	// Unrecorded are copy turns whose work has no complete changeset yet:
+	// recording failed, or the turn started and never reported its changes.
+	// Their work still needs the copy: applying an earlier turn cannot
+	// settle it. A later full changeset or a successful discard resolves it.
 	Unrecorded []string
 	// Mark is the index in Turns of the furthest turn a successful apply went
 	// up to; -1 when none of them was applied.

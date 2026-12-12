@@ -49,6 +49,13 @@ func (p *unrecordedProcess) stop() {
 	})
 }
 
+func (p *unrecordedProcess) kill() {
+	p.once.Do(func() {
+		_ = p.cmd.Process.Kill()
+		<-p.done
+	})
+}
+
 type unrecordedCopy struct {
 	t                        *testing.T
 	x                        *xproc
@@ -100,9 +107,11 @@ func newUnrecordedCopy(t *testing.T, putAway bool) *unrecordedCopy {
 	}
 	unrecordedWrite(t, s.x.serverHome, "permissions.toml", fmt.Sprintf("[workspaces]\nput_away_after_minutes = %d\n", minutes))
 	steps := map[string][]map[string]any{
-		"t1": {{"write": "a.txt=ours\n"}},
-		"t2": {{"write": "b.txt=t2 work\n"}, {"sh": "chmod 0 data", "out": s.shellOut}},
-		"t3": {{"write": "c.txt=t3\n"}},
+		"t1":          {{"write": "a.txt=ours\n"}},
+		"t2":          {{"write": "b.txt=t2 work\n"}, {"sh": "chmod 0 data", "out": s.shellOut}},
+		"t3":          {{"write": "c.txt=t3\n"}},
+		"interrupted": {{"write": "b.txt=interrupted work\n"}, {"wait": filepath.Join(s.folder, "release")}},
+		"clean":       {},
 	}
 	for prompt, list := range steps {
 		steps[prompt] = append(append([]map[string]any{{"call": json.RawMessage(claudeMain("@PROMPT@"))}}, list...),
@@ -496,7 +505,7 @@ func TestUnrecordedCopySurvivesLegacySnapshot(t *testing.T) {
 	}
 }
 
-func TestUnrecordedCopyReportsPartialDiscard(t *testing.T) {
+func TestUnrecordedCopyFailedPrunePreservesBytes(t *testing.T) {
 	s := newUnrecordedCopy(t, false)
 	s.apply(s.turn("t1", "completed"))
 	failed := s.turn("t2", "failed")
@@ -523,29 +532,182 @@ func TestUnrecordedCopyReportsPartialDiscard(t *testing.T) {
 	s.startRunner()
 
 	e := s.x.act(s.workspace, "discard", nil)
-	if got := s.file(s.copyDir(), "b.txt"); got != "<absent>" {
-		t.Fatalf("fixture did not reach a destructive reset: b.txt = %q", got)
+	if got := s.file(s.copyDir(), "b.txt"); got != "t2 work\n" {
+		t.Errorf("FAILED_DISCARD_LOST_BYTES: b.txt = %q, want original bytes %q", got, "t2 work\n")
 	}
 	if e.Kind != event.WorkspaceFailed || e.Failed == nil || e.Failed.Action != "discard" ||
-		!strings.Contains(e.Failed.Error, "Some changes may already have been discarded") {
-		t.Errorf("failed reset did not report possible changes: %+v", e.Failed)
+		e.Failed.Error == "" {
+		t.Errorf("failed reset did not explain the failure: %+v", e.Failed)
 	}
 	if got := s.file(s.folder, "a.txt"); got != "ours\n" || s.file(s.folder, "b.txt") != "<absent>" {
 		t.Fatalf("reset touched the person's folder: a.txt = %q", got)
 	}
-	// The failed outcome must leave the marker: a second discard can still
-	// queue a reset even though the first attempt removed the copy's file.
+	// Retry after removing only the obstruction, without recreating b.txt.
 	git("", "update-ref", "-d", ref)
 	e = s.x.act(s.workspace, "discard", nil)
 	if e.Kind != event.WorkspaceDiscarded || e.Discarded == nil || !slices.Contains(e.Discarded.DroppedTurns, failed) {
 		t.Fatalf("retry did not settle the failed turn: %+v", e)
 	}
+	if got := s.file(s.copyDir(), "b.txt"); got != "<absent>" {
+		t.Fatalf("successful retry did not remove b.txt: %q", got)
+	}
+	s.evidence("failed_prune_then_retry", map[string]any{"retry": e, "b.txt": s.file(s.copyDir(), "b.txt")})
+}
+
+// Dmitrii's #383 review: a lost runner cannot publish turn.changed. The
+// earlier recorded turn is still appliable, but cannot settle the lost one's
+// edits. Waiting on bytes and expiring the queue clock makes the interruption
+// deterministic; no elapsed wall-clock time is the assertion.
+func TestInterruptedCopyKeepsWorkUntilDiscard(t *testing.T) {
+	for _, name := range []string{"put-away", "discard", "changeset"} {
+		t.Run(name, func(t *testing.T) {
+			cleanup := name != "discard"
+			s := newUnrecordedCopy(t, cleanup)
+			first := s.turn("t1", "completed")
+			t.Cleanup(func() { unrecordedWrite(t, s.folder, "release", "") })
+			code, st := s.x.startTurnX(map[string]any{"agent": "claude", "prompt": "interrupted", "session": s.session})
+			if code/100 != 2 || st.Turn == "" {
+				t.Fatalf("start interrupted turn: %d %+v", code, st)
+			}
+			waitFor(t, "interrupted turn writes b.txt", func() bool {
+				return s.file(s.copyDir(), "b.txt") == "interrupted work\n"
+			})
+			s.runner.kill()
+			s.server.stop()
+			// Control renews leases on startup, so merely restarting it with
+			// a skew would still wait a real lease. Sweep its actual queue
+			// with the existing injected clock while both processes are off.
+			rec, err := store.Open(filepath.Join(s.x.serverHome, "events.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			owner := ids.OwnerID(rec.Owner())
+			if err := rec.Close(); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().Add(2 * time.Minute)
+			q, err := queue.Open(filepath.Join(s.x.serverHome, "jobs.db"), func() time.Time { return now }, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expired, sweepErr := q.Sweep()
+			closeErr := q.Close()
+			if sweepErr != nil || closeErr != nil || expired != 1 {
+				t.Fatalf("expire the lost runner: %d, sweep %v, close %v", expired, sweepErr, closeErr)
+			}
+			s.startServer(120000)
+			waitFor(t, "lost runner lease expires", func() bool {
+				return s.x.turnState(st.Turn) == "failed"
+			})
+			code, raw := s.x.get("/api/v0/sessions/" + s.session + "/events")
+			var page struct {
+				Events []event.Event `json:"events"`
+			}
+			if code != 200 || json.Unmarshal(raw, &page) != nil {
+				t.Fatalf("read interrupted turn events: %d %s", code, raw)
+			}
+			started := false
+			for _, e := range page.Events {
+				if e.Turn != st.Turn {
+					continue
+				}
+				started = started || e.Kind == event.TurnStarted
+				if e.Kind == event.TurnChanged {
+					t.Fatalf("fixture recorded changes before the interruption: %+v", e)
+				}
+			}
+			if !started {
+				t.Fatalf("interrupted turn never started: %s", raw)
+			}
+			// Queue expiry and closing its open run are separate control
+			// steps. Wait for the existing lost-runner event before another
+			// restart; otherwise the next turn can still see the old hold.
+			waitFor(t, "control closes the lost runner's hold", func() bool {
+				code, raw := s.x.get("/api/v0/sessions/" + s.session + "/events")
+				var page struct {
+					Events []event.Event `json:"events"`
+				}
+				if code != 200 || json.Unmarshal(raw, &page) != nil {
+					return false
+				}
+				for _, e := range page.Events {
+					if e.Turn == st.Turn && e.Kind == event.RunEnded && e.Unsettled {
+						return true
+					}
+				}
+				return false
+			})
+			s.startRunner()
+			applied := s.apply(first)
+			if got := s.file(s.copyDir(), "b.txt"); got != "interrupted work\n" {
+				t.Fatalf("Apply t1 lost t2's bytes: %q", got)
+			}
+			if cleanup {
+				s.restart(240000)
+				decision := s.putAway(applied)
+				if decision.Kind != event.WorkspaceKept || decision.PutAway.Kept != queue.KeptUnapplied ||
+					s.closed() || s.file(s.copyDir(), "b.txt") != "interrupted work\n" {
+					t.Fatalf("INTERRUPTED_COPY_LOSS: cleanup lost b.txt: %+v, bytes %q", decision, s.file(s.copyDir(), "b.txt"))
+				}
+			}
+			if name == "changeset" {
+				// A completed turn records the whole copy, including the
+				// interrupted turn's edit, even when it adds no files itself.
+				applied = s.apply(s.turn("clean", "completed"))
+				s.restart(360000)
+				decision := s.putAway(applied)
+				if decision.Kind != event.WorkspaceClosed || !s.closed() ||
+					s.file(s.folder, "b.txt") != "interrupted work\n" {
+					t.Fatalf("later changeset did not recover and settle the work: %+v", decision)
+				}
+				s.evidence("interrupted_copy_recovered", map[string]any{
+					"b.txt_in_folder": s.file(s.folder, "b.txt"), "closed": true,
+				})
+				return
+			}
+			code, raw = s.x.post("/api/v0/workspaces/"+s.workspace+"/discard", nil)
+			if code != http.StatusAccepted {
+				t.Fatalf("INTERRUPTED_DISCARD_NOOP: expected a real queued reset: %d %s", code, raw)
+			}
+			e := awaitAction(t, s.x.get, s.workspace, code, raw)
+			if e.Kind != event.WorkspaceDiscarded || e.Discarded == nil ||
+				!slices.Contains(e.Discarded.DroppedTurns, st.Turn) || s.file(s.copyDir(), "b.txt") != "<absent>" {
+				t.Fatalf("interrupted edit not discarded: %+v", e)
+			}
+			s.restart(0)
+			// A fresh conversation in the same workspace keeps the fake
+			// harness's exact prompt; lost-runner own replay adds a transcript
+			// to a resumed prompt. Require a real new edit before applying.
+			code, raw = s.x.post("/api/v0/sessions", map[string]any{"workspace": s.workspace})
+			var fresh struct {
+				Session string `json:"session"`
+			}
+			if code != http.StatusCreated || json.Unmarshal(raw, &fresh) != nil || fresh.Session == "" {
+				t.Fatalf("fresh conversation in the same workspace: %d %s", code, raw)
+			}
+			s.session = fresh.Session
+			s.apply(s.turn("t3", "completed"))
+			if got := s.file(s.folder, "b.txt"); got != "<absent>" {
+				t.Fatalf("later Apply brought discarded bytes back: %q", got)
+			}
+			if got := s.file(s.folder, "c.txt"); got != "t3\n" {
+				t.Fatalf("later Apply did not write the new turn's edit: %q", got)
+			}
+			s.evidence("interrupted_copy", map[string]any{
+				"turn": st.Turn, "turn_changed": false, "cleanup": cleanup,
+				"discard": e, "b.txt_after_later_apply": s.file(s.folder, "b.txt"),
+			})
+		})
+	}
 }
 
 func TestUnrecordedCopyCleanPutAway(t *testing.T) {
 	s := newUnrecordedCopy(t, true)
-	first := s.turn("t1", "completed")
-	applied := s.apply(first)
+	s.turn("t1", "completed")
+	clean := s.turn("clean", "completed")
+	// A zero-file turn still names the whole copy's changeset. Apply through
+	// that latest turn, as the UI's Apply does, before checking cleanup.
+	applied := s.apply(clean)
 	s.restart(120000)
 	e := s.putAway(applied)
 	if e.Kind != event.WorkspaceClosed || !s.closed() {

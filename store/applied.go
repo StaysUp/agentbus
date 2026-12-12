@@ -19,6 +19,9 @@ import (
 // to 830 KiB each, 2026-11-28), and decoding it for every workspace on every
 // list was most of GET /api/v0/workspaces.
 const appliedSQL = `SELECT kind, time, data FROM (
+	SELECT -1 AS seq, e.kind, e.time, e.data FROM events e
+		WHERE e.kind = 'workspace.created' AND json_extract(e.data, '$.workspace') = ?1
+	UNION ALL
 	SELECT e.seq, e.kind, e.time, json_object('turn', e.turn) AS data FROM events e
 		WHERE e.kind = 'turn.started' AND COALESCE(NULLIF(json_extract(e.data, '$.workspace'), ''), e.session) = ?1
 	UNION ALL
@@ -48,6 +51,7 @@ const appliedSQL = `SELECT kind, time, data FROM (
 // does the queue, for apply, preview, discard and update.
 func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 	var f applied.Fold
+	copy := false
 	rows, err := s.r.Query(appliedSQL, string(ws))
 	if err != nil {
 		return applied.State{}, fmt.Errorf("store: read applied: %w", err)
@@ -64,8 +68,19 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 			return applied.State{}, fmt.Errorf("store: read applied: %w", err)
 		}
 		switch event.Kind(kind) {
+		case event.WorkspaceCreated:
+			// Read this before the turns, including turns older than a
+			// migrated workspace.created. Bare and Direct turns own no copy.
+			copy = e.Sandbox != nil && *e.Sandbox &&
+				(e.Folder != "" || e.FolderRef != "" || len(e.Folders) > 0 || e.MadeFrom != nil)
 		case event.TurnStarted:
 			f.Started(e.Turn)
+			if copy {
+				// The runner records the start before launching the agent.
+				// Until a whole changeset arrives its edits may exist only
+				// in the copy. Runner loss closes the run, not this obligation.
+				f.NotKept(e.Turn)
+			}
 		case event.WorkspaceClosed:
 			f.Closed(time.Unix(0, when).UTC())
 		case event.TurnChanged:
