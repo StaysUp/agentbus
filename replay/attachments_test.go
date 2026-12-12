@@ -595,4 +595,84 @@ func TestClaudeReplayImageRequestByteCap(t *testing.T) {
 			t.Fatalf("WhatIf on arm (%d tokens) did not shrink vs off arm (%d tokens)", w2.On.Tokens, w2.Off.Tokens)
 		}
 	})
+
+	t.Run("one-byte cap keeps a tiny exchange instead of growing it into a summary", func(t *testing.T) {
+		src := newSource()
+		r := newScaled(src)
+		// Turn 1: one small exchange (~200 bytes, no images, smaller than summaryHead).
+		t1Req := `{"model":"claude-sonnet-4-6","system":[{"type":"text","text":"sys"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}]}`
+		src.addTurn("t1", "hi", "")
+		recordTurn(t, src, "t1", "ex1", t1Req, "ok")
+
+		// Turn 2: fresh request exceeds scaledCap - scaledHeadroom (26 KiB), so
+		// historyByteBudget returns 1. Summarising+folding t1 would produce a
+		// ~650-byte summary larger than t1 itself, so fit must keep t1 unchanged
+		// and emit no history.shortened step.
+		src.addTurn("t2", "huge batch", "t1")
+		req2 := freshImgReq("huge batch", "HUGE2", 7, 4<<10) // ~28 KiB > 26 KiB
+		if got := r.historyByteBudget(len(req2)); got != 1 {
+			t.Fatalf("historyByteBudget = %d, want 1", got)
+		}
+		rw2 := r.Rewrite("s", "t2", []byte(req2))
+		if rw2.Refuse != nil || rw2.Body == nil {
+			t.Fatalf("t2 rewrite failed: refuse=%v events=%+v", rw2.Refuse, rw2.Events)
+		}
+		if st := findStep(rw2.Events); st != nil {
+			t.Fatalf("t2 should not emit a step that grows history: %+v", st)
+		}
+		s2 := string(rw2.Body)
+		if strings.Contains(s2, summaryMark) {
+			t.Fatalf("t2 replaced tiny exchange with larger summary")
+		}
+		if !strings.Contains(s2, `"text":"hi"`) || !strings.Contains(s2, `"text":"ok"`) {
+			t.Fatalf("t2 lost original tiny exchange")
+		}
+		// Verify directly on fit that returned history bytes never exceed input bytes.
+		h1, err := r.history("s", "t1", true)
+		if err != nil {
+			t.Fatalf("history: %v", err)
+		}
+		beforeBytes := 0
+		for _, m := range h1.messages {
+			beforeBytes += len(m)
+		}
+		gotH, step := r.fit("s", "t1", h1, "claude-sonnet-4-6", settings.DefaultHistoryBudget, 1)
+		if step != nil {
+			t.Fatalf("fit returned step %+v on tiny exchange under 1-byte cap", step)
+		}
+		afterBytes := 0
+		for _, m := range gotH.messages {
+			afterBytes += len(m)
+		}
+		if afterBytes > beforeBytes {
+			t.Fatalf("fit grew history from %d to %d bytes", beforeBytes, afterBytes)
+		}
+	})
+
+	t.Run("one-byte cap still shrinks a large image turn and reports actual after_bytes", func(t *testing.T) {
+		src := newSource()
+		r := newScaled(src)
+		src.addTurn("t1", "old large batch", "")
+		recordTurn(t, src, "t1", "ex1", freshImgReq("old large batch", "OLD1", 2, 4<<10), "saw old")
+
+		// Turn 2 exceeds 26 KiB -> historyByteBudget returns 1. Summarising+folding
+		// t1 shrinks ~8 KiB down to the summary shell (~700 bytes), which is still
+		// > 1 byte; fit must keep the reduction and report AfterBytes > BudgetBytes.
+		src.addTurn("t2", "huge batch", "t1")
+		req2 := freshImgReq("huge batch", "HUGE2", 7, 4<<10)
+		rw2 := r.Rewrite("s", "t2", []byte(req2))
+		if rw2.Refuse != nil || rw2.Body == nil {
+			t.Fatalf("t2 rewrite failed: refuse=%v events=%+v", rw2.Refuse, rw2.Events)
+		}
+		step := findStep(rw2.Events)
+		if step == nil {
+			t.Fatalf("t2 expected byte-cap reduction step")
+		}
+		if step.BudgetBytes != 1 || step.AfterBytes >= step.BeforeBytes || step.AfterBytes <= step.BudgetBytes {
+			t.Fatalf("t2 want BudgetBytes=1, AfterBytes < BeforeBytes, AfterBytes > BudgetBytes; got %+v", step)
+		}
+		if strings.Contains(string(rw2.Body), "OLD1_0_") {
+			t.Fatalf("t2 still carries OLD1 image under 1-byte cap")
+		}
+	})
 }

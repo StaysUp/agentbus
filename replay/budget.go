@@ -150,7 +150,8 @@ func (r *Replayer) budgetShare() float64 {
 // occupy for a fresh request of reqBytes bytes, or 0 when the format has no
 // request-body byte cap. When the cap is active and reqBytes already leaves
 // no room under cap - requestHeadroom, it returns 1 so fit trims history as
-// far as standing context allows instead of disabling the byte cap.
+// far as standing context and the summary shell allow instead of disabling
+// the byte cap.
 func (r *Replayer) historyByteBudget(reqBytes int) int {
 	limit := r.maxReqBytes
 	if limit == 0 {
@@ -183,10 +184,14 @@ type segment struct {
 // The budget is a guarantee on what fit returns, counted by approxTokens (and
 // encoded message bytes when maxBytes > 0) on the bytes it returns, and no
 // turn is exempt from it: where keeping the newest turn whole and the budget
-// conflict, the budget wins. The only part fit never shortens is the harness's
+// conflict, the budget wins. The only parts fit never drops are the harness's
 // standing context (the head before the first turn, and the context blocks in
-// the first turn's person's message); that context alone over the budget is
-// the one way out, and the step then says so (HeadTokens over BudgetTokens).
+// the first turn's person's message) and, once turns are summarised, the
+// folded summary shell; when those alone exceed the budget (HeadTokens over
+// BudgetTokens, or AfterBytes over BudgetBytes for a tight byte cap), the step
+// records the actual remaining size. If a step would not shrink the history
+// (for instance, a tiny exchange already smaller than the folded summary shell
+// under a 1-byte cap), fit keeps h unchanged and returns no step.
 //
 // The ladder, each rung only while the history is still over its goal:
 //   - older turns (all but the newest recentTurns, then fewer), goal half the
@@ -217,9 +222,11 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	if !over(budget, maxBytes) {
 		return h, nil
 	}
+	beforeTokens := total
 	beforeBytes := totalBytes
+	tokenTriggered := budget > 0 && beforeTokens > budget
 	byteTriggered := maxBytes > 0 && beforeBytes > maxBytes
-	step := &event.HistoryStep{From: from, Model: model, WindowTokens: window, BudgetTokens: budget, BeforeTokens: total}
+	step := &event.HistoryStep{From: from, Model: model, WindowTokens: window, BudgetTokens: budget, BeforeTokens: beforeTokens}
 	if byteTriggered {
 		step.BudgetBytes = maxBytes
 		step.BeforeBytes = beforeBytes
@@ -288,7 +295,7 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 		}
 	}
 	target := budget
-	if budget > 0 && total > budget {
+	if tokenTriggered {
 		target = budget / 2
 	}
 	targetBytes := maxBytes
@@ -334,6 +341,10 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	for _, m := range msgs {
 		total += approxTokens(m)
 		totalBytes += len(m)
+	}
+	if (byteTriggered && totalBytes > beforeBytes) ||
+		((!tokenTriggered || total >= beforeTokens) && (!byteTriggered || totalBytes >= beforeBytes)) {
+		return h, nil
 	}
 	step.AfterTokens = total
 	if byteTriggered {
