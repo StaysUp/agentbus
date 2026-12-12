@@ -1,16 +1,19 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -301,6 +304,168 @@ func TestRevokeEndsTheKeysStreamsAndCodes(t *testing.T) {
 	if _, ok := e.api.take(free); !ok {
 		t.Error("a code no key made was dropped by the revoke")
 	}
+}
+
+// revokedAtTheDoor revokes id right after the door's first KeyByHash read
+// (before ServeHTTP calls keyReqs.add) and runs onRecheck on the second
+// lookup for the same hash so the test verifies keyReqs.add ran first.
+type revokedAtTheDoor struct {
+	KeyStore
+	mu        sync.Mutex
+	id        string
+	hash      string
+	revoke    func()
+	onRecheck func()
+}
+
+func (s *revokedAtTheDoor) KeyByHash(hash string) (queue.Key, error) {
+	s.mu.Lock()
+	var check func()
+	if s.hash != "" && hash == s.hash {
+		check = s.onRecheck
+		s.onRecheck = nil
+	}
+	s.mu.Unlock()
+	if check != nil {
+		check()
+	}
+
+	k, err := s.KeyStore.KeyByHash(hash)
+	if err == nil && k.ID == s.id {
+		s.mu.Lock()
+		f := s.revoke
+		if f != nil {
+			s.revoke = nil
+			s.hash = hash
+		}
+		s.mu.Unlock()
+		if f != nil {
+			f()
+		}
+	}
+	return k, err
+}
+
+// A key revoked between ServeHTTP's first authorization read and keyReqs.add
+// cannot open a stream or run a handler, checks liveness only after keyReqs.add
+// registers the request, leaves no map entry in keyReqs, and does not stamp
+// CallerNote as an authenticated caller.
+func TestRevokeAtTheDoorClosesEventStream(t *testing.T) {
+	openCount := func(e *env, id string) (int, bool) {
+		e.api.keyReqs.mu.Lock()
+		defer e.api.keyReqs.mu.Unlock()
+		m, ok := e.api.keyReqs.open[id]
+		return len(m), ok
+	}
+
+	t.Run("event stream", func(t *testing.T) {
+		e := newEnv(t)
+		gone := makeKeyAs(t, e, token, "gone")
+		var code, registeredAtRecheck atomic.Int32
+		var rechecked atomic.Bool
+		e.api.cfg.Keys = &revokedAtTheDoor{
+			KeyStore: e.api.cfg.Keys,
+			id:       gone.ID,
+			revoke: func() {
+				c, _ := with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, "")
+				code.Store(int32(c))
+			},
+			onRecheck: func() {
+				rechecked.Store(true)
+				n, _ := openCount(e, gone.ID)
+				registeredAtRecheck.Store(int32(n))
+			},
+		}
+		r := e.req(t, "GET", "/api/v0/events", nil)
+		r.Header.Set("Authorization", "Bearer "+gone.Key)
+		resp, err := http.DefaultClient.Do(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != http.StatusUnauthorized {
+			resp.Body.Close()
+			n, _ := openCount(e, gone.ID)
+			t.Fatalf("stream opened by key revoked at the door: HTTP %d, want 401; %d in-flight request(s) still registered", resp.StatusCode, n)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if got := int(code.Load()); got != http.StatusNoContent {
+			t.Fatalf("revoke: %d", got)
+		}
+		if !rechecked.Load() || registeredAtRecheck.Load() != 1 {
+			t.Fatalf("recheck ran=%v with %d registered request(s), want ran=true and 1 registered before recheck", rechecked.Load(), registeredAtRecheck.Load())
+		}
+		testwait.Until(t, "revoked key removed from keyReqs", func() bool {
+			_, exists := openCount(e, gone.ID)
+			return !exists
+		})
+		e.api.keyUse.mu.Lock()
+		_, touched := e.api.keyUse.last[gone.ID]
+		e.api.keyUse.mu.Unlock()
+		if touched {
+			t.Fatalf("rejected request left %s in keyUse", gone.ID)
+		}
+	})
+
+	t.Run("regular route and caller note", func(t *testing.T) {
+		e := newEnv(t)
+		gone := makeKeyAs(t, e, token, "gone")
+		var code, registeredAtRecheck int
+		var rechecked bool
+		e.api.cfg.Keys = &revokedAtTheDoor{
+			KeyStore: e.api.cfg.Keys,
+			id:       gone.ID,
+			revoke: func() {
+				code, _ = with(t, e, token, "DELETE", "/api/v0/keys/"+gone.ID, "")
+			},
+			onRecheck: func() {
+				rechecked = true
+				registeredAtRecheck, _ = openCount(e, gone.ID)
+			},
+		}
+		req := httptest.NewRequest("GET", e.srv.URL+"/api/v0/sessions", nil)
+		req.Header.Set("Authorization", "Bearer "+gone.Key)
+		req, note := NoteCaller(req)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(rec, req)
+		if code != http.StatusNoContent {
+			t.Fatalf("revoke: %d", code)
+		}
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("GET /api/v0/sessions after door revoke: %d %s, want 401", rec.Code, rec.Body.String())
+		}
+		if !rechecked || registeredAtRecheck != 1 {
+			t.Fatalf("recheck ran=%v with %d registered request(s), want ran=true and 1 registered before recheck", rechecked, registeredAtRecheck)
+		}
+		if note.Kind != "" || note.KeyName != "" {
+			t.Fatalf("caller note stamped on rejected request: %+v", note)
+		}
+		if n, exists := openCount(e, gone.ID); exists {
+			t.Fatalf("revoked key still has entry in keyReqs (len %d)", n)
+		}
+		e.api.keyUse.mu.Lock()
+		_, touched := e.api.keyUse.last[gone.ID]
+		e.api.keyUse.mu.Unlock()
+		if touched {
+			t.Fatalf("rejected request left %s in keyUse", gone.ID)
+		}
+	})
+
+	t.Run("canceled context before stream headers sends no replay", func(t *testing.T) {
+		e := newEnv(t)
+		if _, _, err := e.store.Append(event.Event{ID: "evt_replay_1", Kind: "turn.started"}); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		req := httptest.NewRequest("GET", e.srv.URL+"/api/v0/events?store="+e.store.ID()+"&after=0", nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		e.api.ServeHTTP(rec, req)
+		if rec.Body.Len() != 0 {
+			t.Fatalf("canceled event stream wrote replay body: %q", rec.Body.String())
+		}
+	})
 }
 
 func TestSignInKeyIsNamedListedAndRevoked(t *testing.T) {

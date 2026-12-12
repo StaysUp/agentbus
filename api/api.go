@@ -446,14 +446,21 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
 		return
 	}
-	noteCaller(r, g)
 	if g.KeyID != "" {
 		// Ended by a revoke of its key (keyRequests).
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		defer a.keyReqs.add(g.KeyID, cancel)()
+		// Read again now that a revoke finds this request: one that landed
+		// between authorized above and add found none to end.
+		if !a.keyActive(r, g.KeyID) {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
+		a.noteKeyUse(g.KeyID)
 		r = r.WithContext(ctx)
 	}
+	noteCaller(r, g)
 	a.route(w, r, g)
 }
 
@@ -771,6 +778,9 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 		after = a.cfg.Store.Last()
 	}
 
+	if r.Context().Err() != nil {
+		return
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -783,11 +793,17 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	id := a.cfg.Store.ID()
 	for {
 		for {
+			if r.Context().Err() != nil {
+				return
+			}
 			recs, more, err := a.cfg.Store.Page(after, f, 1000, store.PageBytes)
 			if err != nil {
 				return // the stream ends; the cockpit reconnects with its cursor
 			}
 			for _, rec := range recs {
+				if r.Context().Err() != nil {
+					return
+				}
 				if _, err := fmt.Fprintf(w, "id: %s/%d\nevent: %s\ndata: %s\n\n", id, rec.Seq, oneLine(string(rec.Kind)), rec.Data); err != nil {
 					return
 				}

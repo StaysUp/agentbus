@@ -284,7 +284,7 @@ func (q *Queue) RevokeKey(team, id string, now time.Time) (Key, error) {
 // KeyUsed notes that key id was used at now, to the minute.
 func (q *Queue) KeyUsed(id string, now time.Time) error {
 	at := now.UTC().Truncate(time.Minute)
-	_, err := q.db.Exec(`UPDATE api_keys SET last_used = ? WHERE id = ? AND (last_used IS NULL OR last_used < ?)`,
+	_, err := q.db.Exec(`UPDATE api_keys SET last_used = ? WHERE id = ? AND revoked IS NULL AND (last_used IS NULL OR last_used < ?)`,
 		nanos(at), id, nanos(at))
 	if err != nil {
 		return fmt.Errorf("queue: note key use: %w", err)

@@ -27,6 +27,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -274,8 +275,7 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// keyOf is the key not revoked whose SHA-256 is sum. A use is noted at most
-// once a minute per key (its last_used).
+// keyOf is the key not revoked whose SHA-256 is sum.
 func (a *API) keyOf(sum [32]byte) (queue.Key, bool) {
 	if a.cfg.Keys == nil {
 		return queue.Key{}, false
@@ -284,10 +284,32 @@ func (a *API) keyOf(sum [32]byte) (queue.Key, bool) {
 	if err != nil {
 		return queue.Key{}, false
 	}
-	if now := a.cfg.Now(); a.keyUse.due(k.ID, now) {
-		_ = a.cfg.Keys.KeyUsed(k.ID, now)
-	}
 	return k, true
+}
+
+// noteKeyUse notes a use of key id at most once a minute (its last_used),
+// once the request has been admitted.
+func (a *API) noteKeyUse(id string) {
+	if a.cfg.Keys == nil {
+		return
+	}
+	if now := a.cfg.Now(); a.keyUse.due(id, now) {
+		_ = a.cfg.Keys.KeyUsed(id, now)
+	}
+}
+
+// keyActive reports whether r's bearer token still names unrevoked key id,
+// without noting a second use or falling through to runner tokens.
+func (a *API) keyActive(r *http.Request, id string) bool {
+	if a.cfg.Keys == nil {
+		return false
+	}
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return false
+	}
+	k, err := a.cfg.Keys.KeyByHash(HashOf(got))
+	return err == nil && k.ID == id
 }
 
 // keyUses is when each key's use was last written, so a key in steady use
