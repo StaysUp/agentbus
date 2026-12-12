@@ -189,9 +189,30 @@ func (claude) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) {
 // in with the rest, with no cache_control, so it takes none of the request's
 // breakpoints. Only a history with none of the context gets it, as after a
 // first turn that never reached the model.
+//
+// The history also loses an earlier process's tool_addition and
+// tool_removal blocks (withoutToolChanges) when req's first system message
+// announces no tools of its own, since its process then sends no
+// inline-tools beta. That message is the same on every request of the turn,
+// and a process that announces its connectors later does it in a later
+// message, so the turn's requests all send the history fitted here. A
+// request to another model is left to otherModel, which drops them too.
 func (claude) withStanding(h *history, req request) *history {
 	sys := personsMessage(req.msgs)
 	if len(h.messages) == 0 || sys < 1 {
+		return h
+	}
+	model := requestModel(req.fields)
+	sameModel := h.model == "" || model == "" || model == h.model
+	if sameModel && !holdsBlock(req.msgs[sys:sys+1], toolChanges) && holdsBlock(h.messages, toolChanges) {
+		if msgs, err := withoutToolChanges(h.messages); err == nil {
+			out := *h
+			// A message changed, so no thinking after it is still valid.
+			out.messages = staleThinking(claude{}, h.messages, msgs)
+			h = &out
+		}
+	}
+	if len(h.messages) == 0 {
 		return h
 	}
 	fresh, _ := claude{}.context(joinUser(req.msgs[:sys]))
