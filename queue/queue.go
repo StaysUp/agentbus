@@ -2421,6 +2421,56 @@ func (q *Queue) Lost(ids []string) (map[string]bool, error) {
 	return out, nil
 }
 
+// LostTurn is a turn whose running attempt's lease ran out (Lost).
+type LostTurn struct {
+	Turn string
+	// End is its job's end number (end_seq): the mark LostTurns reads from.
+	End int64
+}
+
+// lostTurnsSQL reads the jobs that ended from one end number up to another,
+// by jobs_end_seq, and keeps those whose started attempt was lost: never
+// every job (TestLostTurnsUsesItsIndex).
+const lostTurnsSQL = `SELECT j.turn, j.end_seq FROM jobs j INDEXED BY jobs_end_seq
+	WHERE j.end_seq >= ? AND j.end_seq <= ? AND j.turn IS NOT NULL
+		AND EXISTS (SELECT 1 FROM attempts a WHERE a.job = j.id AND a.state = 'lost' AND a.started IS NOT NULL)
+	ORDER BY j.end_seq`
+
+// LostTurns lists the turns whose started attempt was lost (Lost), those
+// whose job's end number is mark or more (0 for all), in end order, and
+// answers next: the mark a caller reads from once it has dealt with them,
+// one past the highest end number this read covered, lost or not. A job whose
+// running attempt is lost ends in the same write (expire), and its end number
+// is one more than any given before (endNumbers), never a clock; the queue
+// writes one transaction at a time, so a read that sees an end number sees
+// every one below it. The highest is read first and bounds the list, so a
+// job that ends while LostTurns reads has a number of next or more.
+func (q *Queue) LostTurns(mark int64) (lost []LostTurn, next int64, err error) {
+	var top int64
+	if err := q.rd.QueryRow(maxEndSQL).Scan(&top); err != nil {
+		return nil, mark, fmt.Errorf("queue: read jobs: %w", err)
+	}
+	if top < mark {
+		return nil, mark, nil
+	}
+	rows, err := q.rd.Query(lostTurnsSQL, mark, top)
+	if err != nil {
+		return nil, mark, fmt.Errorf("queue: read jobs: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var l LostTurn
+		if err := rows.Scan(&l.Turn, &l.End); err != nil {
+			return nil, mark, fmt.Errorf("queue: read jobs: %w", err)
+		}
+		lost = append(lost, l)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mark, fmt.Errorf("queue: read jobs: %w", err)
+	}
+	return lost, top + 1, nil
+}
+
 // Sweep settles every attempt whose lease ran out, and says how many: the
 // ones it settled (sweepTx), so a saved finish, which it leaves to the
 // finisher, is never reported as expired.
@@ -2943,9 +2993,15 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 // Waiting reads team's turn and review jobs that no runner has started yet,
 // newest first.
 func (q *Queue) Waiting(team string) ([]Job, error) {
-	return q.listJobs(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND kind IN ('turn', 'review') AND state IN ('queued', 'taken') AND NOT `+hiddenSQL+`
-		ORDER BY created DESC, rowid DESC LIMIT ?`, team, MaxQueued)
+	return q.listJobs(waitingSQL, team, MaxQueued)
 }
+
+// waitingSQL is Waiting's read. It names jobs_queue: with no statistics the
+// planner took jobs_message (team, kind), which reads every turn job the
+// team ever had (2026-12-10 audit: 6 ms at 5,604 jobs, under 1 ms by
+// jobs_queue; TestTurnListQueueReadsUseTheirIndexes).
+var waitingSQL = `SELECT ` + jobCols + ` FROM jobs INDEXED BY jobs_queue WHERE team = ? AND kind IN ('turn', 'review') AND state IN ('queued', 'taken') AND NOT ` + hiddenSQL + `
+		ORDER BY created DESC, rowid DESC LIMIT ?`
 
 // NeverStarted reads team's turn and review jobs that ended before their
 // turn started, such as a turn stopped while queued, newest first: those
@@ -2996,7 +3052,7 @@ func (q *Queue) JobsByTurns(team string, turns []string) (map[string]Job, error)
 			args = append(args, t)
 		}
 		turns = turns[n:]
-		list, err := q.listJobs(`SELECT `+jobCols+` FROM jobs WHERE team = ? AND turn IN (`+marks+`)`, args...)
+		list, err := q.listJobs(jobsByTurnsSQL(marks), args...)
 		if err != nil {
 			return nil, err
 		}
@@ -3005,6 +3061,14 @@ func (q *Queue) JobsByTurns(team string, turns []string) (map[string]Job, error)
 		}
 	}
 	return out, nil
+}
+
+// jobsByTurnsSQL is JobsByTurns' read of the turns marks holds a ? for. It
+// names jobs_turn, one search per turn: with no statistics the planner took
+// jobs_message (team), which reads every job of the team (2026-12-10 audit:
+// 10 ms at 5,604 jobs, 2 ms by jobs_turn; TestTurnListQueueReadsUseTheirIndexes).
+func jobsByTurnsSQL(marks string) string {
+	return `SELECT ` + jobCols + ` FROM jobs INDEXED BY jobs_turn WHERE team = ? AND turn IN (` + marks + `)`
 }
 
 // jobsWhere reads the jobs a query of jobCols picks, without their attempts.

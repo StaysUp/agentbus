@@ -245,6 +245,9 @@ func (s *Store) init() error {
 	if _, err := tx.Exec(consumerSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
+	if _, err := tx.Exec(planSchema); err != nil {
+		return fmt.Errorf("store: create tables: %w", err)
+	}
 	// 0.6.5 renamed the run's two child events: session.opened became
 	// run.started and session.closed became run.ended, so their names no
 	// longer read as the session closing. A store from before keeps the old
@@ -292,6 +295,11 @@ func (s *Store) init() error {
 		ON CONFLICT(exchange) DO NOTHING;
 		INSERT INTO meta(key, value) VALUES('call_turns', '1') ON CONFLICT DO NOTHING;`); err != nil {
 		return fmt.Errorf("store: claim calls: %w", err)
+	}
+	// A record from before plan_latest: each group's latest plan reading,
+	// once.
+	if _, err := tx.Exec(planFill); err != nil {
+		return fmt.Errorf("store: keep plan readings: %w", err)
 	}
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&s.last); err != nil {
 		return fmt.Errorf("store: read last seq: %w", err)
@@ -1062,6 +1070,31 @@ func (s *Store) OpenHoldsOfTurn(turn string) ([]OpenHold, error) {
 		}
 		h.Hold = hold.String
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// runsStartedSQL lists the turns of the run.started events stored after one
+// seq and up to another: a search of events_kind, only the runs started
+// between the two (TestRunsStartedBetweenUsesItsIndex).
+const runsStartedSQL = `SELECT DISTINCT turn FROM events INDEXED BY events_kind
+	WHERE kind = 'run.started' AND seq > ? AND seq <= ? AND turn <> ''`
+
+// RunsStartedBetween lists the turns that had a run.started stored after seq
+// lo and up to seq hi.
+func (s *Store) RunsStartedBetween(lo, hi int64) ([]string, error) {
+	rows, err := s.r.Query(runsStartedSQL, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("store: read runs: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var turn string
+		if err := rows.Scan(&turn); err != nil {
+			return nil, fmt.Errorf("store: read runs: %w", err)
+		}
+		out = append(out, turn)
 	}
 	return out, rows.Err()
 }

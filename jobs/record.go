@@ -392,6 +392,9 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 			e.Unsettled = true
 		}
 	}
+	if s.storing != nil {
+		s.storing()
+	}
 	stored, err := s.cfg.Record.AppendOnceAll(evs)
 	if errors.Is(err, store.ErrCallOfAnotherTurn) {
 		fail(w, http.StatusBadRequest, "a model call's event names a call of another turn")
@@ -637,32 +640,124 @@ const RunnerLostText = "The runner stopped answering; send the turn again."
 // the job ends (closeOpenRuns): between the two, every run control saw start
 // ends there. It is what store.CloseStaleHolds does at start for an engine's
 // own turns.
+//
+// CloseLost reads every turn ever lost. The service's sweep, which runs it
+// every second, keeps a LostCloser instead, which reads only what changed
+// since it last looked.
 func CloseLost(q *queue.Queue, st *store.Store, now time.Time) (int, error) {
-	holds, err := st.OpenHolds(st.Last())
-	if err != nil || len(holds) == 0 {
+	var c LostCloser
+	return c.Close(q, st, now)
+}
+
+// LostCloser is CloseLost for a sweep that runs again and again. It reads
+// the queue and the record only past two marks, never every run's start and
+// end, and it finds every open run of a lost turn from those two alone:
+//
+//   - The turns the queue lost past its end-number mark (queue.LostTurns, a
+//     few rows): each one's open runs are read (store.OpenHoldsOfTurn) after
+//     the record's last seq is taken, so they include every run.started
+//     stored up to that seq.
+//   - The turns that had a run.started stored past its record mark, up to
+//     that same seq (store.RunsStartedBetween), each asked whether it was
+//     lost: a start the record route checked while the attempt was current
+//     and stored after the turn was read above.
+//
+// So a run.started is seen either by its turn's read, or by the next look
+// at the starts stored since. Both marks move only once every close of the
+// look has been stored, so a close that fails is tried again by the next
+// sweep, from the record and the queue, whoever else comes back. The marks
+// are the only memory; the zero value reads every lost turn once, so a new
+// process rebuilds them from the queue and the record.
+type LostCloser struct {
+	mark  int64 // the next job end number to read
+	seq   int64 // the record seq read up to
+	ready bool  // seq was taken by an earlier look
+}
+
+// LostRecord is what a LostCloser reads of the record and writes to it.
+type LostRecord interface {
+	Last() int64
+	RunsStartedBetween(lo, hi int64) ([]string, error)
+	lostRecord
+}
+
+// Close is CloseLost past c's marks. It stores run.ended for each open hold
+// of a lost turn and moves the marks past what it read.
+func (c *LostCloser) Close(q *queue.Queue, rec LostRecord, now time.Time) (int, error) {
+	seq := rec.Last()
+	lost, next, err := q.LostTurns(c.mark)
+	if err != nil {
 		return 0, err
 	}
 	var turns []string
-	for _, h := range holds {
-		if h.Turn != "" {
-			turns = append(turns, h.Turn)
+	seen := map[string]bool{}
+	for _, l := range lost {
+		if !seen[l.Turn] {
+			seen[l.Turn] = true
+			turns = append(turns, l.Turn)
 		}
 	}
-	lost, err := q.Lost(turns)
+	if c.ready && seq > c.seq {
+		started, err := rec.RunsStartedBetween(c.seq, seq)
+		if err != nil {
+			return 0, err
+		}
+		var ask []string
+		for _, t := range started {
+			if !seen[t] {
+				ask = append(ask, t)
+			}
+		}
+		if len(ask) > 0 {
+			gone, err := q.Lost(ask)
+			if err != nil {
+				return 0, err
+			}
+			for _, t := range ask {
+				if gone[t] {
+					seen[t] = true
+					turns = append(turns, t)
+				}
+			}
+		}
+	}
+	n := 0
+	for _, t := range turns {
+		k, err := closeLostRuns(rec, t, now)
+		n += k
+		if err != nil {
+			return n, err
+		}
+	}
+	c.mark, c.seq, c.ready = next, seq, true
+	return n, nil
+}
+
+// lostRecord is what closeLostRuns needs of the record.
+type lostRecord interface {
+	OpenHoldsOfTurn(turn string) ([]store.OpenHold, error)
+	AppendOnce(e event.Event) (bool, error)
+}
+
+// closeLostRuns stores run.ended, unsettled and failed, for each run of a
+// lost turn that the record holds open, and says how many it stored. The
+// store keeps one run.ended per run, so a run closed twice is closed once.
+func closeLostRuns(rec lostRecord, turn string, now time.Time) (int, error) {
+	holds, err := rec.OpenHoldsOfTurn(turn)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, h := range holds {
-		if !lost[h.Turn] {
-			continue
-		}
-		if _, _, err := st.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
+		stored, err := rec.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
 			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: store.RunFailed,
-			Error: RunnerLostText}); err != nil {
+			Error: RunnerLostText})
+		if err != nil {
 			return n, err
 		}
-		n++
+		if stored {
+			n++
+		}
 	}
 	return n, nil
 }

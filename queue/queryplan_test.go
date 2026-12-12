@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -94,5 +95,77 @@ func TestNeverStartedUsesItsIndex(t *testing.T) {
 	all := strings.Join(plan, " | ")
 	if !strings.Contains(all, "SEARCH jobs USING INDEX jobs_ended_created (team=? AND created>?)") || strings.Contains(all, "TEMP B-TREE") {
 		t.Fatalf("plan %q: want a search of jobs_ended_created from the page's time, in order", all)
+	}
+}
+
+// The sweep asks the queue for lost turns every second (LostTurns). It
+// searches jobs_end_seq for the jobs ended from its mark on, never every job.
+func TestLostTurnsUsesItsIndex(t *testing.T) {
+	q, _ := open(t)
+	rows, err := q.db.Query("EXPLAIN QUERY PLAN "+lostTurnsSQL, 5, 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan []string
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatal(err)
+		}
+		plan = append(plan, detail)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(plan, " | ")
+	if !strings.HasPrefix(all, "SEARCH j USING INDEX jobs_end_seq (end_seq>? AND end_seq<?)") ||
+		!strings.Contains(all, "USING INDEX attempts_job (job=?)") || strings.Contains(all, "SCAN") || strings.Contains(all, "TEMP B-TREE") {
+		t.Errorf("plan %q, want a search of jobs_end_seq from the mark, in order, then each job's attempts", all)
+	}
+}
+
+// The turn list reads the jobs of its page by turn, and the jobs still
+// waiting. Each names its index: with no statistics the planner took
+// jobs_message, which reads every job of the team (2026-12-10 audit: 10 ms
+// and 6 ms at 5,604 jobs, growing by 330 jobs a day).
+func TestTurnListQueueReadsUseTheirIndexes(t *testing.T) {
+	q, _ := open(t)
+	// A page of the cockpit's: 200 turns. With 2 the planner took jobs_turn
+	// by itself; with 200 it did not.
+	page := []any{DefaultTeam}
+	for i := range 200 {
+		page = append(page, fmt.Sprintf("t_%d", i))
+	}
+	for _, c := range []struct {
+		name, query, want string
+		args              []any
+	}{
+		{"JobsByTurns", jobsByTurnsSQL(strings.Repeat(",?", 200)[1:]), "SEARCH jobs USING INDEX jobs_turn (turn=?)", page},
+		{"Waiting", waitingSQL, "SEARCH jobs USING INDEX jobs_queue (team=? AND state=?)", []any{DefaultTeam, MaxQueued}},
+	} {
+		rows, err := q.db.Query("EXPLAIN QUERY PLAN "+c.query, c.args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		all := strings.Join(plan, " | ")
+		t.Logf("%s: %s", c.name, all)
+		if !strings.HasPrefix(all, c.want) || strings.Contains(all, "jobs_message") || strings.Contains(all, "SCAN jobs") {
+			t.Errorf("%s: plan %q, want it to start with %q and read no other index of jobs", c.name, all, c.want)
+		}
 	}
 }
