@@ -63,7 +63,7 @@ func runCommandApp() toolreg.Tool {
 			"So do not use a background shell command or nohup: it is stopped when your turn ends. " +
 			"It runs on a copy of your workspace's files as they are when you call (in a direct workspace, in the folder itself), on the runner that holds it, under your command rules; what it writes stays in that copy. " +
 			"In a Copy session it runs in the same kind of wall as your turn. " +
-			"It never gets more than your turn may do, so it is refused, saying why, when your turn may not edit or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
+			"It never gets more than your turn may do, so it is refused, saying why, when your turn may not edit or read files (tool:edit or tool:read off) or your harness runs your commands in its own sandbox (codex in a Direct folder). " +
 			"The reply names the command at once; when it ends, its exit code and the end of its output come back to your session as a later turn: end your turn, and do not wait or poll for it. " +
 			"Stop it with call_api POST /api/v0/turns/{id}/stop. It does not give the command your turn's token.",
 		Inputs: map[string]any{
