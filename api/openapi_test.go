@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/run"
@@ -191,6 +193,75 @@ func TestOpenAPICreateAgentNamesPlannedHarnesses(t *testing.T) {
 	}
 	if want := "(" + harness.PlannedList() + ") is refused: not available yet"; !strings.Contains(op.Description, want) {
 		t.Errorf("createAgent description lacks %q:\n%s", want, op.Description)
+	}
+}
+
+// savedOn is what agents.Check saves an agent on, asked of Check and not of
+// the description: each access some harness offers that Check takes, and
+// each harness Check takes on at least one of them.
+func savedOn() (access, harnesses []string) {
+	for _, h := range harness.All() {
+		info := h.Info()
+		for _, a := range info.Access {
+			f := agents.Fields{Name: "n", Harness: info.Name, Access: a.Kind, Model: "vendor/model"}
+			if agents.Check(&f) != "" {
+				continue
+			}
+			if !slices.Contains(access, a.Kind) {
+				access = append(access, a.Kind)
+			}
+			if !slices.Contains(harnesses, info.Name) {
+				harnesses = append(harnesses, info.Name)
+			}
+		}
+	}
+	return access, harnesses
+}
+
+// The access values listed for saving an agent are the ones agents.Check
+// takes: none it refuses, none it takes left out (#34).
+func TestOpenAPIAgentAccessIsWhatCheckSaves(t *testing.T) {
+	want, _ := savedOn()
+	slices.Sort(want)
+	doc := loadSpec(t)
+	for _, typ := range []string{"AgentRequest", "NewAgent"} {
+		var got []string
+		for _, v := range doc.Components.Schemas[typ].Value.Properties["access"].Value.Enum {
+			got = append(got, v.(string))
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s.access lists %v, agents.Check saves an agent on %v", typ, got, want)
+		}
+	}
+}
+
+// A saved agent's harness, and the harness of the bodies that save one, ends
+// with the harnesses agents.Check saves an agent on, and names no harness in
+// the text before it. A list typed by hand there fell behind: "claude or
+// codex" missed agy and opencode (#34).
+func TestOpenAPIAgentHarnessNamesWhatCheckSaves(t *testing.T) {
+	_, want := savedOn()
+	slices.Sort(want)
+	const lead = " An agent can be saved on "
+	doc := loadSpec(t)
+	for _, typ := range []string{"SavedAgent", "AgentRequest", "NewAgent"} {
+		desc := doc.Components.Schemas[typ].Value.Properties["harness"].Value.Description
+		typed, list, ok := strings.Cut(desc, lead)
+		if !ok || !strings.HasSuffix(list, ".") {
+			t.Errorf("%s.harness does not end with %q and a list:\n%s", typ, lead, desc)
+			continue
+		}
+		got := strings.Split(strings.ReplaceAll(strings.TrimSuffix(list, "."), " or ", ", "), ", ")
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s.harness lists %v, agents.Check saves an agent on %v:\n%s", typ, got, want, desc)
+		}
+		for _, h := range harness.Names() {
+			if regexp.MustCompile(`\b` + regexp.QuoteMeta(h) + `\b`).MatchString(typed) {
+				t.Errorf("%s.harness names %s by hand, before the list built from the registry:\n%s", typ, h, desc)
+			}
+		}
 	}
 }
 

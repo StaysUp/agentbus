@@ -203,8 +203,9 @@ var constraints = map[string]func(*openapi3.Schema){
 
 	// AgentRequest (PUT) and NewAgent (POST) share the same field rules
 	// (registered once in init below); only mode differs.
-	"SavedAgent.mode": modeEnum,
-	"AgentRequest":    closed,
+	"SavedAgent.mode":    modeEnum,
+	"SavedAgent.harness": nameAgentHarnesses,
+	"AgentRequest":       closed,
 	"AgentRequest.mode": func(s *openapi3.Schema) {
 		s.Type = &openapi3.Types{"string", "null"}
 		s.Enum = []any{"", settings.ModeDirect, settings.ModeCopy, settings.ModeSandbox, nil}
@@ -238,7 +239,7 @@ func modeEnum(s *openapi3.Schema) {
 func init() {
 	shared := map[string]func(*openapi3.Schema){
 		"name":    func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
-		"harness": func(s *openapi3.Schema) { s.Enum = harnessEnum() },
+		"harness": func(s *openapi3.Schema) { s.Enum = harnessEnum(); nameAgentHarnesses(s) },
 		"access":  func(s *openapi3.Schema) { s.Enum = accessEnum() },
 		"model":   pattern(runModel.String()),
 		"key_env": pattern(agents.KeyEnvShape()),
@@ -824,6 +825,13 @@ func harnessEnum() []any {
 		out = append(out, n)
 	}
 	return out
+}
+
+// nameAgentHarnesses ends a harness field's description with the harnesses
+// an agent can be saved on, from the registry's list, so the text cannot fall
+// behind it ("claude or codex" missed agy and opencode).
+func nameAgentHarnesses(s *openapi3.Schema) {
+	s.Description += " An agent can be saved on " + harness.AgentNameList() + "."
 }
 
 // accessEnum is every access an agent may name: subscription, openrouter,
