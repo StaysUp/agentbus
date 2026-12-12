@@ -77,6 +77,8 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "the guard's child reached the tests")
 		os.Exit(4)
 	}
+	// Tests that need a Gemini key set their own.
+	os.Unsetenv("GEMINI_API_KEY")
 	os.Exit(m.Run())
 }
 
