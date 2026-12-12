@@ -273,3 +273,127 @@ func TestDryRunPublishesNothing(t *testing.T) {
 		}
 	}
 }
+
+type ciWorkflow struct {
+	On struct {
+		PullRequest struct {
+			Types []string `yaml:"types"`
+		} `yaml:"pull_request"`
+	} `yaml:"on"`
+	Concurrency struct {
+		CancelInProgress bool `yaml:"cancel-in-progress"`
+	} `yaml:"concurrency"`
+	Jobs map[string]job `yaml:"jobs"`
+}
+
+// ciDraftGuardAllowed reports whether a job's if expression allows pushes
+// (main's CI) and requires pull requests to be non-draft.
+func ciDraftGuardAllowed(expr string) bool {
+	cond := strings.Join(strings.Fields(expr), " ")
+	const pushPrefix = "github.event_name == 'push' || "
+	const draftFalse = "github.event.pull_request.draft == false"
+	if !strings.HasPrefix(cond, pushPrefix) {
+		return false
+	}
+	rest := strings.TrimPrefix(cond, pushPrefix)
+	if rest == draftFalse {
+		return true
+	}
+	if !strings.HasPrefix(rest, "("+draftFalse+" && ") || !strings.HasSuffix(rest, ")") {
+		return false
+	}
+	// Ensure the opening parenthesis closes at the very end and no ungrouped
+	// "||" sits at depth 1 (since && binds tighter than ||), so no branch can
+	// bypass the draft check.
+	depth := 0
+	inQuote := false
+	for i := 0; i < len(rest); i++ {
+		if rest[i] == '\'' {
+			if inQuote && i+1 < len(rest) && rest[i+1] == '\'' {
+				i++
+				continue
+			}
+			inQuote = !inQuote
+			continue
+		}
+		if inQuote {
+			continue
+		}
+		if depth == 1 && i+1 < len(rest) && rest[i] == '|' && rest[i+1] == '|' {
+			return false
+		}
+		switch rest[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && i != len(rest)-1 {
+				return false
+			}
+			if depth < 0 {
+				return false
+			}
+		}
+	}
+	return depth == 0 && !inQuote
+}
+
+// Draft pull requests skip every CI job until marked ready for review, while
+// pushes to main continue to run normally and converting an open PR to draft
+// cancels in-flight runs via the concurrency group.
+func TestCISkipsDraftPullRequests(t *testing.T) {
+	var w ciWorkflow
+	if err := yaml.Unmarshal(repoFile(t, ".github/workflows/ci.yml"), &w); err != nil {
+		t.Fatal(err)
+	}
+	if !w.Concurrency.CancelInProgress {
+		t.Error("ci.yml concurrency.cancel-in-progress is false; converting a PR to draft will not cancel in-flight runs")
+	}
+	haveTypes := map[string]bool{}
+	for _, typ := range w.On.PullRequest.Types {
+		haveTypes[typ] = true
+	}
+	for _, want := range []string{
+		"opened",
+		"synchronize",
+		"reopened",
+		"ready_for_review",
+		"converted_to_draft",
+		"labeled",
+	} {
+		if !haveTypes[want] {
+			t.Errorf("ci.yml on.pull_request.types (%v) is missing %q", w.On.PullRequest.Types, want)
+		}
+	}
+	if len(w.Jobs) == 0 {
+		t.Fatal("ci.yml defines no jobs")
+	}
+	for name, j := range w.Jobs {
+		if !ciDraftGuardAllowed(j.If) {
+			t.Errorf("ci.yml job %q has if %q; want push allowed and pull requests guarded by github.event.pull_request.draft == false", name, j.If)
+		}
+	}
+}
+
+func TestCIDraftGuardExpression(t *testing.T) {
+	cases := []struct {
+		expr string
+		want bool
+	}{
+		{"github.event_name == 'push' || github.event.pull_request.draft == false", true},
+		{"github.event_name == 'push' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci-macos'))", true},
+		{"github.event_name == 'push' || (github.event.pull_request.draft == false && (contains(github.event.pull_request.labels.*.name, 'a') || contains(github.event.pull_request.labels.*.name, 'b')))", true},
+		{"", false},
+		{"github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')", false},
+		{"github.event.pull_request.draft == false", false},
+		{"github.event_name == 'push' && github.event.pull_request.draft == false", false},
+		{"github.event_name == 'push' || github.event.pull_request.draft == false || contains(github.event.pull_request.labels.*.name, 'ci-macos')", false},
+		{"github.event_name == 'push' || (github.event.pull_request.draft == false && true) || contains(github.event.pull_request.labels.*.name, 'ci-macos')", false},
+		{"github.event_name == 'push' || (github.event.pull_request.draft == false && true || contains(github.event.pull_request.labels.*.name, 'ci-macos'))", false},
+	}
+	for _, tc := range cases {
+		if got := ciDraftGuardAllowed(tc.expr); got != tc.want {
+			t.Errorf("ciDraftGuardAllowed(%q) = %v, want %v", tc.expr, got, tc.want)
+		}
+	}
+}
