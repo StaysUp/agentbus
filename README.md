@@ -17,8 +17,8 @@
 
 [![AgentBus 0.6.15: a CTO agent hands work to an engineer, a reviewer in a sandbox finds real bugs, and the map shows who asked whom, live. Click to watch the 1-minute demo.](assets/cockpit-0615.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15)
 
-AgentBus runs the coding agents you already have: Claude Code, Codex, Antigravity, OpenCode or any
-OpenRouter model. It sits between them and the model vendors, and it records every step.
+AgentBus runs the coding agents you already have: Claude Code, Codex, Antigravity, OpenCode, the
+Gemini CLI or any OpenRouter model. It sits between them and the model vendors, and it records every step.
 
 - **Your agents work together.** Claude can ask Codex, or any agent from any vendor, to answer a
   question, take on a task or check its work. The answer comes back into the same session. The
@@ -37,7 +37,8 @@ Want AgentBus hosted for your team? [Ask for early access](https://staysup.io/te
 
 ## Install
 
-You need macOS or Linux, and `claude`, `codex`, `agy` or `opencode` installed. Use **one** of these:
+You need macOS or Linux, and `claude`, `codex`, `agy`, `opencode` or `gemini` installed. Use **one**
+of these:
 
 **Install script** (puts the binary in `~/.local/bin`):
 
@@ -160,8 +161,9 @@ From before [0.6.11](https://github.com/StaysUp/agentbus/releases/tag/v0.6.11): 
 - **Forbid and Ask guard against mistakes, not a determined agent.** They read the command the
   agent writes. An interpreter with inline code, a shell reading a file, or an option that names a
   command can run what a rule names.
-- **OpenCode runs on an OpenRouter or xAI key, for now.** Its own login does not work through
-  AgentBus yet.
+- **OpenCode runs on an OpenRouter or xAI key, and the Gemini CLI on a Gemini API key, for now.**
+  Their own logins do not work through AgentBus yet. The Gemini CLI runs only in a home of the
+  session's own (Copy and Sandbox, or Direct on a runner), and gets no AgentBus tools yet.
 - **After an upgrade, new turns wait for the running ones.** The runner on the old build finishes
   the turns it is running, takes no new ones, then hands over to the new build. Upgrade when no
   long turn is running.

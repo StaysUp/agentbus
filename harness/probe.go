@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -31,18 +32,20 @@ const ProbeEvery = time.Minute
 // to let go of its output.
 const probeWait = time.Second
 
-// ProbeWorst is the longest one ProbeAll can take: every command of every
-// runnable harness (--version, and its status command when it has one) run
-// to its timeout, one after another.
+// ProbeWorst is the longest one ProbeAll can take: ProbeAll probes the
+// harnesses side by side, so it is the slowest harness, its commands
+// (--version, and its status command when it has one) run to their timeouts
+// one after another.
 func ProbeWorst() time.Duration {
-	var n time.Duration
+	var worst time.Duration
 	for _, h := range registry {
-		n += ProbeTimeout + probeWait
+		n := ProbeTimeout + probeWait
 		if info := h.Info(); len(info.StatusArgs) > 0 {
 			n += statusTimeout(info) + probeWait
 		}
+		worst = max(worst, n)
 	}
-	return n
+	return worst
 }
 
 // statusTimeout bounds info's status command: its own StatusTimeout, or
@@ -172,10 +175,12 @@ type Report struct {
 // program on PATH; nil reports every harness as not found. environ is the
 // environment the commands run with; nil is the process's own.
 func ProbeAll(ctx context.Context, lookPath func(string) (string, error), environ func() []string) []Report {
-	out := make([]Report, 0, len(registry))
-	for _, h := range registry {
-		out = append(out, Probe(ctx, h.Info(), lookPath, environ))
+	out := make([]Report, len(registry))
+	var wg sync.WaitGroup
+	for i, h := range registry {
+		wg.Go(func() { out[i] = Probe(ctx, h.Info(), lookPath, environ) })
 	}
+	wg.Wait()
 	return out
 }
 

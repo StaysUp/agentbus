@@ -57,6 +57,7 @@ func fakeLaunch(dir string) {
 	fmt.Printf(`{"type":"result","session_id":"sid-%d"}`+"\n", n)
 	fmt.Printf(`{"conversation_id":"cid-%d","status":"SUCCESS"}`+"\n", n)
 	fmt.Printf(`{"type":"step_start","sessionID":"ses_%012xLaunchFake%04d"}`+"\n", n, n)
+	fmt.Printf(`{"type":"init","session_id":"00000000-0000-4000-8000-%012d","model":"m"}`+"\n", n)
 	os.Exit(0)
 }
 
@@ -211,9 +212,9 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{first("claude"), with(next("t_2"), func(r *engine.Request) { r.Harness = "codex" })}},
 		launchCase{name: "switch codex to claude, resume",
 			turns: []engine.Request{first("codex"), with(next("t_2"), func(r *engine.Request) { r.Harness = "claude"; r.AgentModel = "sonnet" })}},
-		launchCase{name: "unknown harness", turns: []engine.Request{first("gemini")}},
+		launchCase{name: "unknown harness", turns: []engine.Request{first("goose")}},
 		launchCase{name: "unknown harness on a next turn", turns: []engine.Request{first("claude"),
-			with(next("t_2"), func(r *engine.Request) { r.Harness = "gemini" })}},
+			with(next("t_2"), func(r *engine.Request) { r.Harness = "goose" })}},
 	)
 	// opencode runs on an OpenRouter key only.
 	ocOR := func(r *engine.Request) { or(r); r.Model = "z-ai/glm-5.3-flash" }
@@ -254,6 +255,52 @@ func TestLaunchGolden(t *testing.T) {
 			turns: []engine.Request{with(first("opencode"), ocOR)}},
 		launchCase{name: "switch claude to opencode, resume", env: orKey,
 			turns: []engine.Request{with(first("claude"), or), with(next("t_2"), func(r *engine.Request) { r.Harness = "opencode"; ocOR(r) })}},
+	)
+	// gemini runs on a Gemini API key only, and only in a home of the
+	// session's own: a turn with none is refused, as it would run in the
+	// runner user's home.
+	gmAPI := func(r *engine.Request) { apiKey(r); r.Model = "gemini-2.5-flash" }
+	gmCopy := func(r *engine.Request) { gmAPI(r); r.Copy = true }
+	gmSandbox := func(r *engine.Request) { gmAPI(r); sandboxed(r) }
+	cases = append(cases,
+		launchCase{name: "gemini subscription", homes: true, turns: []engine.Request{first("gemini")}},
+		launchCase{name: "gemini openrouter", homes: true, env: orKey, turns: []engine.Request{with(first("gemini"), ocOR)}},
+		launchCase{name: "gemini api key, not relayed", homes: true, turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { r.Access = "api" })}},
+		launchCase{name: "gemini api key, no home of its own", turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		launchCase{name: "gemini copy, no home of its own", turns: []engine.Request{with(first("gemini"), gmCopy)}},
+		launchCase{name: "gemini api key, in a home of its own, then resume", homes: true,
+			turns: []engine.Request{with(first("gemini"), gmAPI), with(next("t_2"), apiKey)}},
+		launchCase{name: "gemini api key without a model", homes: true, turns: []engine.Request{with(first("gemini"), apiKey)}},
+		launchCase{name: "gemini allow list, own instructions", homes: true, perm: allowOnly, instr: strp("Be brief in {session}.\n"),
+			turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		launchCase{name: "gemini edit none", homes: true, perm: "edit = \"none\"\n", turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		launchCase{name: "gemini subagents off", homes: true, perm: "subagents = false\n", turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		launchCase{name: "gemini forbid", homes: true, perm: lists, turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		launchCase{name: "gemini tools on", homes: true, perm: toolsOn, turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		launchCase{name: "gemini own endpoint", homes: true, env: []string{"GOOGLE_GEMINI_BASE_URL=http://elsewhere"},
+			turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		// The runner's own GEMINI_CLI_HOME and sign-in choice never reach
+		// the turn: its home is the session's, its sign-in the key.
+		launchCase{name: "gemini runner sets GEMINI_CLI_HOME and GEMINI_CLI_AUTH_OVERRIDE", homes: true,
+			env:   []string{"GEMINI_CLI_HOME=/runner/home", "GEMINI_CLI_AUTH_OVERRIDE=vertex-ai"},
+			turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		// Copy: in AgentBus's wall, its own sandbox off, its checks off
+		// (yolo), and no rules, so a forbid list refuses nothing.
+		launchCase{name: "gemini copy", homes: true, turns: []engine.Request{with(first("gemini"), gmCopy)}},
+		launchCase{name: "gemini copy, with lists", homes: true, perm: lists, turns: []engine.Request{with(first("gemini"), gmCopy)}},
+		// Sandbox: in the wall, its own sandbox off, the rules mapped as
+		// outside it; shell forbid is refused. "*", Sandbox's default allow
+		// list, is the whole shell tool, never yolo.
+		launchCase{name: "gemini sandbox, default rules", homes: true, turns: []engine.Request{with(first("gemini"), gmSandbox)}},
+		launchCase{name: "gemini sandbox, allow list", homes: true, perm: allowOnly, turns: []engine.Request{with(first("gemini"), gmSandbox)}},
+		launchCase{name: "gemini sandbox, edits forbidden", homes: true, perm: noEdits, turns: []engine.Request{with(first("gemini"), gmSandbox)}},
+		launchCase{name: "gemini sandbox, forbid", homes: true, perm: lists, turns: []engine.Request{with(first("gemini"), gmSandbox)}},
+		launchCase{name: "gemini missing", homes: true, missing: true, turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		launchCase{name: "gemini folder holds the data folder", homes: true, dataInside: true, turns: []engine.Request{with(first("gemini"), gmAPI)}},
+		launchCase{name: "gemini folder with AGENTS.md, asked by another agent", homes: true, agentsMD: true,
+			turns: []engine.Request{with(first("gemini"), func(r *engine.Request) { gmAPI(r); r.Origin = asked })}},
+		launchCase{name: "switch claude to gemini, transcript", homes: true,
+			turns: []engine.Request{with(first("claude"), relayed), with(next("t_2"), func(r *engine.Request) { r.Harness = "gemini"; gmAPI(r) })}},
 	)
 	// A turn of a saved agent is told the agent's name and description, at
 	// the head of AgentBus's instructions: wherever those reach the agent,

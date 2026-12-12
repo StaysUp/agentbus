@@ -74,8 +74,8 @@ func TestHarnessesListAlwaysOff(t *testing.T) {
 }
 
 // GET /api/v0/harnesses says which harness, and which access, uses the
-// tool's own login, from the registry's access lists: OpenCode runs on a key
-// and the shell reaches no model, so neither has a login to sign in to
+// tool's own login, from the registry's access lists: OpenCode and the Gemini
+// CLI run on a key and the shell reaches no model, so none has a login to sign in to
 // (#303). It says the shell is no harness an agent is saved on (#303, #190).
 func TestHarnessesListLoginAndForAgents(t *testing.T) {
 	e := newEnv(t)
@@ -93,7 +93,7 @@ func TestHarnessesListLoginAndForAgents(t *testing.T) {
 	}
 	type want struct{ login, agents bool }
 	wants := map[string]want{"claude": {true, true}, "codex": {true, true}, "agy": {true, true},
-		"opencode": {false, true}, "shell": {false, false}}
+		"opencode": {false, true}, "gemini": {false, true}, "shell": {false, false}}
 	for _, h := range l.Harnesses {
 		w, ok := wants[h.Name]
 		if !ok {

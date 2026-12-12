@@ -151,8 +151,8 @@ type Info struct {
 	Expected []ExpectedDir
 	// WallHome says the harness runs with HOME at the session's own home in
 	// a wall, on any access: on the person's real home it rewrites what
-	// runs later outside the wall (agy's bin/agentapi), so no state list
-	// could let it work. HomeLinks are files of the person's home, relative
+	// runs later outside the wall (agy's bin/agentapi, the Gemini CLI's
+	// ~/.gemini/settings.json), so no state list could let it work. HomeLinks are files of the person's home, relative
 	// to it, linked into that home on a turn on the tool's own login, so the
 	// tool reads its login through the link; the wall refuses a write
 	// through it, and the person's file stays the one copy.
@@ -477,6 +477,12 @@ type Turn struct {
 	// 13.0.1) and a nested bwrap weakens the outer one on Linux. It says
 	// nothing of the harness's permission checks: NoChecks does.
 	InWall bool
+	// OwnHome says the turn runs with HOME at the session's own home
+	// (run.Config.Homes), never the person's or the runner user's: what the
+	// harness writes under HOME stays in the session. A walled turn of a
+	// WallHome harness always has it; a Direct turn has it on a runner that
+	// gives each session a clean home.
+	OwnHome bool
 	// NoChecks says the harness's own permission checks are off: every tool
 	// call is approved, outside the folder too. Only a Copy turn has it, since
 	// Copy has no permission rules (his call, 2026-11-28) and its wall keeps
@@ -657,6 +663,31 @@ type ToolsFiler interface {
 	ToolsFiles(t Turn, key string) map[string][]byte
 }
 
+// FolderRefuser is a harness that refuses a turn for what the turn's folder
+// holds: a file of the folder the harness reads that would undo what
+// AgentBus set up for the turn (the Gemini CLI's .gemini/settings.json
+// choosing its sign-in). folder is opened as a root, so a link that leads
+// out of it is never followed. The text says why, as Refuse's does.
+type FolderRefuser interface {
+	RefuseFolder(folder *os.Root, t Turn) string
+}
+
+// RefuseFolder is why h refuses t for what folder holds (FolderRefuser), or
+// "". A folder that cannot be opened is refused by such a harness too, since
+// what it holds is not known.
+func RefuseFolder(h Harness, folder string, t Turn) string {
+	r, ok := h.(FolderRefuser)
+	if !ok {
+		return ""
+	}
+	root, err := os.OpenRoot(folder)
+	if err != nil {
+		return "the turn's folder could not be opened to check its " + h.Info().Product + " settings"
+	}
+	defer root.Close()
+	return r.RefuseFolder(root, t)
+}
+
 // ServerLister is a harness that reads the person's own MCP servers from the
 // home its child runs in, env being the child's environment.
 type ServerLister interface {
@@ -688,7 +719,7 @@ func envValue(env []string, key string) string {
 }
 
 // registry is every harness turns can start, in the order they are listed.
-var registry = []Harness{claude{}, codex{}, agy{}, opencode{}, shell{}}
+var registry = []Harness{claude{}, codex{}, agy{}, opencode{}, gemini{}, shell{}}
 
 // planned are harnesses listed as coming, which no agent can use yet. None
 // is listed now: opencode, the one that was, can run.
@@ -880,7 +911,7 @@ func joinNames(n []string) string {
 func Planned() []Info { return planned }
 
 // PlannedList is Planned's names for a sentence, as NameList does for the
-// registry: "gemini", or "gemini or goose" once a second is planned; "" while
+// registry: "goose", or "goose or aider" once a second is planned; "" while
 // none is.
 func PlannedList() string {
 	n := make([]string, len(planned))

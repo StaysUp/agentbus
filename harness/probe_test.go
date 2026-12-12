@@ -34,8 +34,8 @@ func TestProbeWithoutLookPathFindsNothing(t *testing.T) {
 // A probe of every harness in the registry, each command to its timeout,
 // still ends within one probe interval, so a runner beats at least once per
 // interval while its CLIs hang, and control never reads a healthy runner's
-// report stale (queue.StaleAfter). A harness added past this needs the
-// probe's commands run side by side, or a longer interval.
+// report stale (queue.StaleAfter). The harnesses are probed side by side, so
+// a harness whose own commands outgrow the interval needs a longer one.
 func TestProbeWorstFitsTheInterval(t *testing.T) {
 	if w := ProbeWorst(); w >= ProbeEvery {
 		t.Fatalf("the slowest probe takes %v, not less than the interval %v", w, ProbeEvery)

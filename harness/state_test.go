@@ -104,12 +104,12 @@ func TestStateInTheConfigFolderNamesItsVariable(t *testing.T) {
 	}
 }
 
-// Only agy runs in the session's home in a wall, and it links only its own
-// login file there.
-func TestOnlyAgyRunsInTheSessionsHome(t *testing.T) {
+// Only agy and the Gemini CLI run in the session's home in a wall, and only
+// agy links a login file there: the Gemini CLI runs on a key.
+func TestOnlyAgyAndGeminiRunInTheSessionsHome(t *testing.T) {
 	for _, h := range All() {
 		i := h.Info()
-		if i.WallHome != (i.Name == "agy") {
+		if i.WallHome != (i.Name == "agy" || i.Name == "gemini") {
 			t.Errorf("%s: WallHome %v", i.Name, i.WallHome)
 		}
 		if i.Name == "agy" && !slices.Equal(i.HomeLinks, []string{".gemini/antigravity-cli/antigravity-oauth-token"}) {

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -50,6 +51,52 @@ func TestHomeFilesRefusedBeforeStart(t *testing.T) {
 	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
 		t.Errorf("%d sessions stored, want none", len(snap.Sessions))
 	}
+}
+
+// A Gemini CLI turn in a folder whose .gemini/settings.json chooses another
+// sign-in (vertex-ai) is refused before anything is stored, in words that
+// name the file.
+func TestFolderSettingsRefusedBeforeStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	folder := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(folder, ".gemini"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(folder, ".gemini", "settings.json"), []byte(`{"security":{"auth":{"selectedType":"vertex-ai"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, st := sandboxEngine(t, "", true, "exit 0")
+	_, err := e.Start(Request{Harness: "gemini", Folder: folder, Prompt: "hi"})
+	var r *Refusal
+	if !errors.As(err, &r) || r.Status != 400 || !strings.Contains(r.Msg, ".gemini/settings.json sets security.auth") {
+		t.Fatalf("Start: %v, want a 400 refusal naming the folder's settings", err)
+	}
+	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
+		t.Errorf("%d sessions stored, want none", len(snap.Sessions))
+	}
+}
+
+// A Gemini CLI turn that would run in the runner user's own home (no home of
+// the session's own) is refused before anything is stored: the Gemini CLI
+// could save its sign-in into that home's settings. With a home of its own
+// the same turn starts.
+func TestGeminiNeedsItsOwnHome(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	e, st := sandboxEngine(t, "", false, "exit 0")
+	_, err := e.Start(Request{Harness: "gemini", Folder: t.TempDir(), Prompt: "hi"})
+	var r *Refusal
+	if !errors.As(err, &r) || r.Status != 400 || r.Msg != harness.GeminiNotOwnHome {
+		t.Fatalf("Start: %v, want a 400 refusal saying it needs its own home", err)
+	}
+	if snap, _ := st.Snapshot(); len(snap.Sessions) != 0 {
+		t.Errorf("%d sessions stored, want none", len(snap.Sessions))
+	}
+	e, _ = sandboxEngine(t, "", true, "exit 0")
+	turn, err := e.Start(Request{Harness: "gemini", Folder: t.TempDir(), Prompt: "hi"})
+	if err != nil {
+		t.Fatalf("Start in a home of its own: %v", err)
+	}
+	<-turn.Done()
 }
 
 // A path outside ~ never reaches a turn: the policy refuses it.
