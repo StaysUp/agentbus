@@ -513,6 +513,22 @@ func TestOpenAPIRoutesMatchCode(t *testing.T) {
 	}
 }
 
+// A turn exposes a string for the permissions version, not the integer
+// settings revision carried by turn.started.
+func TestOpenAPITurnRulesVersion(t *testing.T) {
+	doc := loadSpec(t)
+	turn := doc.Components.Schemas["Turn"].Value
+	f, _ := reflect.TypeFor[store.Turn]().FieldByName("RulesVersion")
+	p := turn.Properties["rules_version"]
+	if p == nil || p.Value == nil || p.Value.Type == nil || !p.Value.Type.Is("string") ||
+		p.Value.Description != f.Tag.Get("doc") || !strings.Contains(p.Value.Description, "not the integer settings_version") {
+		t.Fatalf("Turn.rules_version: %+v, want a string explicitly distinguished from settings_version", p)
+	}
+	if slices.Contains(turn.Required, "rules_version") || turn.Properties["settings_version"] != nil {
+		t.Error("Turn should have only the optional rules_version")
+	}
+}
+
 // jsonFields lists the JSON names of a struct's fields, an embedded
 // struct's among them.
 func jsonFields(typ reflect.Type) []string {

@@ -81,6 +81,9 @@ type Turn struct {
 	// IdempotencyKey is the key the turn was started with, so a client that
 	// lost the reply to POST /api/v0/turns can still find its turn.
 	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"The idempotency_key POST /api/v0/turns was sent with, from the turn's turn.started."`
+	// RulesVersion identifies the permission rules captured at turn start,
+	// not the broader settings revision.
+	RulesVersion string `json:"rules_version,omitempty" doc:"The permission rules this turn started under, from turn.started.rules_version. For sandbox turns it is the unquoted ETag from GET /api/v0/settings/permissions at start. Copy and direct turns record the version with command rules removed, so it can differ from that ETag. This is not the integer settings_version from the same event (the revision of all settings). Absent before the turn starts or if its start event did not record a rules version."`
 	// Message is the id of the message the turn carries (event.Event.Message).
 	Message ids.MessageID `json:"message,omitempty" doc:"The id of the message this turn carries (m_ and 16 hex digits): the person's message, an agent's ask, or a delivered result. A retry keeps the id of the message it repeats. An answer delivered to the asker names it in origin.reply_to. Absent for a turn asked for before 0.6.14."`
 	// Usage, CostUSD and CostComplete follow Session's rules, over the
@@ -157,7 +160,7 @@ func turnsSQL(where string) string {
 		SELECT s.seq, s.session, s.turn, s.time,
 			COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
 			COALESCE(json_extract(s.data, '$.folder'), ''), COALESCE(json_extract(s.data, '$.idempotency_key'), ''), COALESCE(json_extract(s.data, '$.message'), ''),
-			COALESCE(json_extract(s.data, '$.origin'), ''),
+			COALESCE(json_extract(s.data, '$.origin'), ''), COALESCE(json_extract(s.data, '$.rules_version'), ''),
 			u.calls, COALESCE(json_extract(q.data, '$.model'), ''),
 			COALESCE(json_extract(r.data, '$.status'), 0), COALESCE(json_extract(r.data, '$.error'), ''),
 			(SELECT COUNT(*) FROM events n INDEXED BY events_turn_started
@@ -283,7 +286,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		var origin string
 		var replyStatus int64
 		var replyErr string
-		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin,
+		if err := rows.Scan(&t.StartedSeq, &t.Session, &t.ID, &tm, &t.Harness, &t.AgentID, &t.Folder, &t.IdempotencyKey, &t.Message, &origin, &t.RulesVersion,
 			&t.ModelCalls, &t.Model, &replyStatus, &replyErr, &t.Number); err != nil {
 			rows.Close()
 			return list, fmt.Errorf("store: read turns: %w", err)
