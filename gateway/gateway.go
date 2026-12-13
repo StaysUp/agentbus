@@ -661,11 +661,20 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		return
 	}
 
+	// The whole body is held in memory below (the adapter, the guard and a
+	// retry all read it), so its size is bounded first: past maxDecoded the
+	// call is refused before anything is forwarded, never read whole.
+	r.Body = http.MaxBytesReader(w, r.Body, maxDecoded)
 	body, err := io.ReadAll(r.Body)
 	_ = r.Body.Close()
 	if err != nil {
 		if rl != nil {
 			g.cutRequest(rl, r)
+		}
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			http.Error(w, "gateway: the request body is too large", http.StatusRequestEntityTooLarge)
+			return
 		}
 		http.Error(w, "gateway: the request could not be read", http.StatusBadRequest)
 		return
