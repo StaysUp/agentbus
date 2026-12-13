@@ -675,7 +675,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		// oversized call fails without the gateway buffering it whole and
 		// losing every turn it serves (443). The refusal is recorded under the
 		// turn, so control can tell it from a call that never arrived.
-		g.refuseOversized(w, r, session, runTurn, rl != nil)
+		g.refuseOversized(w, r, session, runTurn, rl)
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))

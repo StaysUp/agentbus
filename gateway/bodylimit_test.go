@@ -6,8 +6,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/event"
@@ -69,6 +72,37 @@ func TestGatewayRejectsOversizedRequestBody(t *testing.T) {
 	if len(evs) != 1 || evs[0].Kind != event.CallRefused || evs[0].Status != http.StatusRequestEntityTooLarge ||
 		evs[0].Turn != "turn-1" || evs[0].Session != "sess-1" {
 		t.Errorf("events %+v, want one call.refused with 413 under turn-1", evs)
+	}
+}
+
+// TestRelayedOversizedRequestIsRecorded: a relayed call's 413 is recorded
+// under the exchange id its runner gave it, the id the runner and control
+// name that call by, so control's record of the refusal matches the runner's
+// (443, relayed.go). Nothing is sent to the vendor.
+func TestRelayedOversizedRequestIsRecorded(t *testing.T) {
+	var called atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called.Store(true)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	defer g.Close()
+	r := httptest.NewRequest("POST", "/relay/anthropic/v1/messages", &repeatReader{b: 'a', n: maxDecoded + 1})
+	w := httptest.NewRecorder()
+	g.ServeRelayed(w, r, Relayed{Session: "s1", Turn: "t_1", Exchange: "x-0123abcd-7", Path: "/v1/messages"})
+	if w.Code != http.StatusRequestEntityTooLarge || called.Load() {
+		t.Fatalf("answer %d, vendor called %t; want 413 and nothing forwarded", w.Code, called.Load())
+	}
+	if !g.Settle("s1", "t_1", 2*time.Second) {
+		t.Fatal("the turn did not settle")
+	}
+	evs := mem.Events()
+	if len(evs) != 1 || evs[0].Kind != event.CallRefused || evs[0].Status != http.StatusRequestEntityTooLarge ||
+		evs[0].Error != oversizedRequest || evs[0].Exchange != "x-0123abcd-7" || evs[0].Turn != "t_1" ||
+		evs[0].Call != "POST /v1/messages" {
+		t.Fatalf("events %+v, want one call.refused under the runner's exchange x-0123abcd-7", evs)
 	}
 }
 

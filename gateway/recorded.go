@@ -87,9 +87,16 @@ func (g *Gateway) refuseCall(w http.ResponseWriter, r *http.Request, session, tu
 // refuseOversized answers a watched request whose body passed maxDecoded with
 // 413, sends it nowhere, and records it as call.refused in session and turn,
 // so control can tell a refused oversized call from one that never arrived.
-func (g *Gateway) refuseOversized(w http.ResponseWriter, r *http.Request, session, turn string, relayed bool) {
-	ex := &exchange{id: fmt.Sprintf("x-%s-%d", g.run, g.seq.Add(1)), session: session, client: clientName(r.UserAgent()),
-		turn: turn, start: g.now(), relayed: relayed}
+// A relayed call keeps the exchange id its runner gave it, the one the runner
+// and control name that call by (relayed.go); only a call without one gets a
+// fresh id.
+func (g *Gateway) refuseOversized(w http.ResponseWriter, r *http.Request, session, turn string, rl *relayed) {
+	id := fmt.Sprintf("x-%s-%d", g.run, g.seq.Add(1))
+	if rl != nil && rl.Exchange != "" {
+		id = rl.Exchange
+	}
+	ex := &exchange{id: id, session: session, client: clientName(r.UserAgent()),
+		turn: turn, start: g.now(), relayed: rl != nil}
 	if turn != "" {
 		g.track(ex, session, turn)
 	}
