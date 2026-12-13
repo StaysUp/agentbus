@@ -318,7 +318,7 @@ const (
 	systemClose      = "\n</SYSTEM_MESSAGE>"
 	messageStart     = "[Message] timestamp="
 	finishedID       = ` content=Task id "`
-	finishedSuffix   = "\" finished with result:\n"
+	finishedEnd      = `" finished with result:`
 )
 
 // backgroundTask is the task id of agy's placeholder for a run_command it
@@ -345,9 +345,12 @@ func backgroundTask(fr *functionResult) string {
 // call by the task id the call's placeholder named in cs. Only agy's own
 // report counts: a content that opens with agy's system-message line, and in
 // its block a message whose sender is the task. The person's words open with
-// <USER_REQUEST>, so they start a turn even when they quote a report. The
-// block ends at its last closing tag, so a command's output that holds one
-// is kept whole. A task no call in cs started gives none.
+// <USER_REQUEST>, so they start a turn even when they quote a report. agy
+// does not escape a command's output in its report, so a result is cut only
+// where agy's own text must be: the block ends at its last closing tag, and a
+// result ends only at the next line that is the finished header of a task a
+// call in cs started. Any other line, however much it looks like agy's, is
+// output. A task no call in cs started gives none.
 func taskResults(cs []content, s string) []event.Event {
 	body, ok := strings.CutPrefix(s, reportOpen)
 	if !ok {
@@ -368,22 +371,49 @@ func taskResults(cs []content, s string) []event.Event {
 			}
 		}
 	}
+	type header struct {
+		start, end int
+		call       string
+	} // the line block[start:end]
+	var hs []header
+	for at := 0; at < len(block); {
+		line, _, _ := strings.Cut(block[at:], "\n")
+		if call, ok := finished(line, calls); ok {
+			hs = append(hs, header{at, min(at+len(line)+1, len(block)), call})
+		}
+		at += len(line) + 1
+	}
 	var evs []event.Event
-	for _, m := range strings.Split("\n"+block, "\n"+messageStart)[1:] {
-		// m: … sender=<task> priority=… content=Task id "<task>" finished with result:\n<result>
-		head, result, ok := strings.Cut(m, finishedSuffix)
-		if !ok || strings.Contains(head, "\n") {
-			continue
+	for i, h := range hs {
+		end := len(block)
+		if i+1 < len(hs) {
+			end = max(hs[i+1].start-1, h.end) // the newline before the next header is agy's
 		}
-		fields, id, ok := strings.Cut(head, finishedID)
-		if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
-			continue
-		}
-		if call, ok := calls[id]; ok {
-			evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: call, ToolOutput: result})
-		}
+		evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: h.call, ToolOutput: block[h.end:end]})
 	}
 	return evs
+}
+
+// finished is the call of the task whose finished header line is: agy's
+//
+//	[Message] timestamp=… sender=<task> priority=… content=Task id "<task>" finished with result:
+//
+// for a task calls holds. false for any other line.
+func finished(line string, calls map[string]string) (string, bool) {
+	rest, ok := strings.CutPrefix(line, messageStart)
+	if !ok {
+		return "", false
+	}
+	fields, rest, ok := strings.Cut(rest, finishedID)
+	if !ok {
+		return "", false
+	}
+	id, ok := strings.CutSuffix(rest, finishedEnd)
+	if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
+		return "", false
+	}
+	call, ok := calls[id]
+	return call, ok
 }
 
 // resultText is a functionResponse's output: the "output" string agy puts in

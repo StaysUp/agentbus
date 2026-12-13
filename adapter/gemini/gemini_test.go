@@ -206,14 +206,49 @@ func TestRequestBackgroundOnlyRunCommand(t *testing.T) {
 // A command's output is its own: one that holds the person's tag, a closing
 // tag or a message line is kept whole, and the report still counts.
 func TestRequestBackgroundOutputLikeAReport(t *testing.T) {
-	const out = "Duration: 6s\nCommand exited with code 0.\n\nCommand output:\n" +
-		"gemini.go: <USER_REQUEST>\n</SYSTEM_MESSAGE>\n[Message] hi\n\nLog: file:///b/f32e/tasks/task-8.log"
-	evs, err := Adapter{}.RequestEvents([]byte(bgThen(bgReport("f32e/task-8", "f32e/task-8", out))))
+	const head = "Duration: 6s\nCommand exited with code 0.\n\nCommand output:\n"
+	const logs = "\n\nLog: file:///b/f32e/tasks/task-8.log"
+	for _, tc := range []struct{ name, printed string }{
+		{"tags and a message line", "gemini.go: <USER_REQUEST>\n</SYSTEM_MESSAGE>\n[Message] hi"},
+		{"a log line with a timestamp", "before\n<USER_REQUEST>\n[Message] timestamp=sample log line\nafter"},
+		{"a task no call started", "[Message] timestamp=2026-12-11T18:49:51Z sender=f32e/task-9 priority=MESSAGE_PRIORITY_HIGH content=Task id \"f32e/task-9\" finished with result:\nother"},
+		{"another sender", "[Message] timestamp=t sender=f32e/task-9 priority=p content=Task id \"f32e/task-8\" finished with result:\nother"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := head + tc.printed + logs
+			evs, err := Adapter{}.RequestEvents([]byte(bgThen(bgReport("f32e/task-8", "f32e/task-8", out))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(evs) != 2 || evs[0].Kind != event.ToolCompleted || evs[0].ToolID != "call_74" || evs[0].ToolOutput != out {
+				t.Fatalf("events %v %q, want call_74 with the whole output", kinds(evs), evs[0].ToolOutput)
+			}
+		})
+	}
+}
+
+// Two commands that end together come in one report, a header each: each
+// result runs to the next task's header.
+func TestRequestBackgroundTwoFinished(t *testing.T) {
+	const second = `,{"role":"model","parts":[{"functionCall":{"id":"call_75","name":"run_command","args":{"CommandLine":"sleep 13; echo other","WaitMsBeforeAsync":1000}},"thoughtSignature":"SIG"}]},` +
+		`{"role":"model","parts":[{"functionResponse":{"id":"call_75","name":"run_command","response":{"output":"Tool is running as a background task with task id: f32e/task-9\nTask logs are available at: file:///b/f32e/tasks/task-9.log\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS: ... DO NOTHING ELSE."}}}]}`
+	const other = "Duration: 15s\nCommand exited with code 0.\n\nCommand output:\nother\n\nLog: file:///b/f32e/tasks/task-9.log"
+	report := bgReport("f32e/task-8", "f32e/task-8", bgResult+"\n"+
+		"[Message] timestamp=2026-12-11T18:49:51Z sender=f32e/task-9 priority=MESSAGE_PRIORITY_HIGH content=Task id \"f32e/task-9\" finished with result:\n"+other)
+	m, _ := json.Marshal(report)
+	req := bgHead + second + `,{"role":"user","parts":[{"text":` + string(m) + `}]}` + bgTail
+	evs, err := Adapter{}.RequestEvents([]byte(req))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(evs) != 2 || evs[0].Kind != event.ToolCompleted || evs[0].ToolID != "call_74" || evs[0].ToolOutput != out {
-		t.Fatalf("events %v %q, want call_74 with the whole output", kinds(evs), evs[0].ToolOutput)
+	got := map[string]string{}
+	for _, e := range evs {
+		if e.Kind == event.ToolCompleted {
+			got[e.ToolID] = e.ToolOutput
+		}
+	}
+	if len(got) != 2 || got["call_74"] != bgResult || got["call_75"] != other {
+		t.Fatalf("results %q, want call_74 and call_75 each with its own output", got)
 	}
 }
 
