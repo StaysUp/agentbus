@@ -16,6 +16,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/adapter/anthropic"
 )
 
 // repeatReader streams n copies of b without holding them, so the test
@@ -73,5 +75,23 @@ func TestReadFrameCapsEndlessLine(t *testing.T) {
 	frame, _ := readFrame(br)
 	if len(frame) > 8<<20 {
 		t.Errorf("readFrame grew an endless line to %d bytes; want it cut or refused at a bound", len(frame))
+	}
+}
+
+// A guarded unstreamed reply past the bound is refused whole: none of it
+// goes on partly guarded. Before the bound it reached the client entire.
+func TestGuardRefusesOversizedUnstreamedReply(t *testing.T) {
+	reply := `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"` +
+		strings.Repeat("a", maxDecoded) +
+		`"}],"stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":1}}`
+	srv, _, _ := guardGateway(t, anthropic.Adapter{}, "application/json", reply)
+	resp, err := http.DefaultClient.Post(srv.URL+"/s/s1/t/t_1/v1/messages", "application/json", strings.NewReader(runBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if len(got) >= len(reply) {
+		t.Errorf("oversized guarded reply reached the client whole: %d bytes; want it refused past the bound", len(got))
 	}
 }

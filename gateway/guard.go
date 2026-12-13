@@ -30,6 +30,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strconv"
@@ -84,6 +85,10 @@ type refusals struct {
 
 // maxRefusals bounds the memory; past it the oldest names are forgotten.
 const maxRefusals = 4096
+
+// errReplyTooLarge ends a guarded reply past the size bound: the reply is
+// not rewritten and none of it goes on partly guarded.
+var errReplyTooLarge = errors.New("gateway: the reply is too large to guard")
 
 func (r *refusals) add(id, text string) {
 	r.mu.Lock()
@@ -527,7 +532,14 @@ func (b *guardBody) step() {
 		// Byte by byte: a stream may send a short first frame and then
 		// wait, so Peek never asks for more than the next byte.
 		if b.firstByte() == '{' {
-			all, err := io.ReadAll(b.br)
+			// Bounded like decode(): past maxDecoded the reply cannot be
+			// guarded whole, so none of it goes on, partly guarded is
+			// unguarded, and no approval is recorded.
+			all, err := io.ReadAll(io.LimitReader(b.br, maxDecoded+1))
+			if len(all) > maxDecoded {
+				b.err = errReplyTooLarge
+				return
+			}
 			// Decide and rename every call (forbid and ask refuse alike), then,
 			// only if the whole reply was read cleanly, record its ask commands
 			// as one approval.
