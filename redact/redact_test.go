@@ -67,6 +67,14 @@ func TestHidesEachShape(t *testing.T) {
 		{"a JWT with line breaks in its JSON", "refused ewogICJhbGciOiAibm9uZSIKfQ.ewogICJzdWIiOiAieCIKfQ. now", "ewogICJzdWIiOiAieCIKfQ", " now"},
 		{"a key after x-api-key, a semicolon after it", "invalid x-api-key sk-ant-api03-FAKEfake0123456789; you sent", "FAKEfake0123456789", "invalid x-api-key [hidden]; you sent"},
 		{"api-key header", "api-key=FAKEazure0123 rejected", "FAKEazure0123", "api-key="},
+		{"PyPI", "upload failed with pypi-AgEIcHlwaS5vcmcCJGQ1ZTIzNDU2LTc4OWEtNGJjZC1lZjAxLTIzNDU2Nzg5MGFiYwACJXsicGVybWlzc2lvbnMiOiAidXNlciIsICJ2ZXJzaW9uIjogMX0AAAYgFAKE1234567890abcdefghijklmnop",
+			"AgEIcHlwaS5vcmcCJGQ1ZTIzNDU2", "upload failed with "},
+		{"Docker Hub", "login failed with dckr_pat_fakeToken0123456789abcdefgh",
+			"fakeToken0123456789abcdefgh", "login failed with "},
+		{"DigitalOcean", "auth failed with dop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			"0123456789abcdef0123456789abcdef", "auth failed with "},
+		{"SendGrid", "mail failed with SG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+			"0123456789abcdefghijkl", "mail failed with "},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
@@ -246,21 +254,25 @@ func TestEveryShapeIsTested(t *testing.T) {
 		names[sh.Name] = true
 	}
 	samples := map[string]string{
-		"an Anthropic key":     "sk-ant-api03-FAKEfake0123",
-		"an OpenRouter key":    "sk-or-v1-FAKEfake0123",
-		"an OpenAI key":        "sk-proj-FAKEfake0123456789",
-		"a Google API key":     "AIzaSyFAKEfake0123456789FAKEfake01234",
-		"an xAI key":           "xai-FAKEfake0123456789FAKEfake",
-		"a GitHub token":       "ghp_FAKEfake0123456789FAKEfake0123456789",
-		"an AWS access key id": "AKIAIOSFODNN7EXAMPLE",
-		"a JWT":                "eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.",
-		"an AgentBus token":    "abt_0123456789abcdef0123456789abcdef",
-		"a GitLab token":       "glpat-FAKEfake0123456789Abcd",
-		"a Hugging Face token": "hf_FAKEfake0123456789FAKEfake0123456789",
-		"an npm token":         "npm_FAKEfake0123456789FAKEfake0123456789ab",
-		"a Slack token":        "xoxb-1234567890-1234567890123-FAKEfake0123456789",
-		"a Stripe key":         "sk_live_FAKEfake0123456789FAKEfake",
-		"a PEM private key":    "-----BEGIN PRIVATE KEY-----\nMIIEFAKE\n-----END PRIVATE KEY-----",
+		"an Anthropic key":                   "sk-ant-api03-FAKEfake0123",
+		"an OpenRouter key":                  "sk-or-v1-FAKEfake0123",
+		"an OpenAI key":                      "sk-proj-FAKEfake0123456789",
+		"a Google API key":                   "AIzaSyFAKEfake0123456789FAKEfake01234",
+		"an xAI key":                         "xai-FAKEfake0123456789FAKEfake",
+		"a GitHub token":                     "ghp_FAKEfake0123456789FAKEfake0123456789",
+		"an AWS access key id":               "AKIAIOSFODNN7EXAMPLE",
+		"a JWT":                              "eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.",
+		"an AgentBus token":                  "abt_0123456789abcdef0123456789abcdef",
+		"a GitLab token":                     "glpat-FAKEfake0123456789Abcd",
+		"a Hugging Face token":               "hf_FAKEfake0123456789FAKEfake0123456789",
+		"an npm token":                       "npm_FAKEfake0123456789FAKEfake0123456789ab",
+		"a Slack token":                      "xoxb-1234567890-1234567890123-FAKEfake0123456789",
+		"a Stripe key":                       "sk_live_FAKEfake0123456789FAKEfake",
+		"a PyPI API token":                   "pypi-FAKEfake0123456789FAKEfake",
+		"a Docker Hub personal access token": "dckr_pat_FAKEfake0123456789",
+		"a DigitalOcean token":               "dop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"a SendGrid API key":                 "SG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+		"a PEM private key":                  "-----BEGIN PRIVATE KEY-----\nMIIEFAKE\n-----END PRIVATE KEY-----",
 	}
 	for _, sh := range Shapes {
 		s, ok := samples[sh.Name]
