@@ -163,6 +163,18 @@ func TestTurnDiffMarksDiscardedTurn(t *testing.T) {
 		t.Fatalf("before discard: expected discarded false, got %s", body)
 	}
 
+	resp, turnBody := do(t, e.req(t, "GET", "/api/v0/turns/t_1", nil))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("turn before discard: %d %s", resp.StatusCode, turnBody)
+	}
+	var turnBefore OneTurn
+	if err := json.Unmarshal([]byte(turnBody), &turnBefore); err != nil {
+		t.Fatal(err)
+	}
+	if turnBefore.Turn.Discarded != before.Discarded {
+		t.Fatalf("before discard: /turns/t_1 discarded=%v, /diff discarded=%v", turnBefore.Turn.Discarded, before.Discarded)
+	}
+
 	if _, _, err := e.store.Append(event.Event{
 		ID:        "evt_3",
 		Kind:      event.WorkspaceDiscarded,
@@ -184,5 +196,17 @@ func TestTurnDiffMarksDiscardedTurn(t *testing.T) {
 	}
 	if !after.Discarded || after.Apply.State != "none" {
 		t.Fatalf("after discard: expected discarded=true and apply.state=none, got %s", body)
+	}
+
+	resp, turnBody = do(t, e.req(t, "GET", "/api/v0/turns/t_1", nil))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("turn after discard: %d %s", resp.StatusCode, turnBody)
+	}
+	var turnAfter OneTurn
+	if err := json.Unmarshal([]byte(turnBody), &turnAfter); err != nil {
+		t.Fatal(err)
+	}
+	if turnAfter.Turn.Discarded != after.Discarded {
+		t.Fatalf("after discard: /turns/t_1 discarded=%v, /diff discarded=%v", turnAfter.Turn.Discarded, after.Discarded)
 	}
 }
