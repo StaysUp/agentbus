@@ -14,6 +14,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"net/http"
@@ -29,6 +30,10 @@ import (
 
 // planWord is the shape a status word must have to be kept.
 var planWord = regexp.MustCompile(`^[a-z_]{1,32}$`)
+
+// errQuotaTooLarge fails a quota call whose reply is past the size bound:
+// the bounded decoder never runs on a body read whole first.
+var errQuotaTooLarge = errors.New("gateway: the quota reply is too large")
 
 // planReadings reads si's plan usage from a reply's headers: one reading
 // per window of si's harness's entry whose used value is a number. Only the
@@ -179,10 +184,13 @@ func (g *Gateway) readPlan(ex *exchange, h http.Header) {
 // hiding a broken stream. A body that decodes but does not parse records
 // nothing and never fails the call.
 func (g *Gateway) readQuota(ex *exchange, q *harness.PlanQuota, resp *http.Response) error {
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxDecoded+1))
 	_ = resp.Body.Close()
 	if err != nil {
 		return err
+	}
+	if len(body) > maxDecoded {
+		return errQuotaTooLarge
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
 	plain, err := decode(resp.Header.Get("Content-Encoding"), body, "reply", false)

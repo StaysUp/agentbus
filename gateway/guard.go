@@ -90,6 +90,10 @@ const maxRefusals = 4096
 // not rewritten and none of it goes on partly guarded.
 var errReplyTooLarge = errors.New("gateway: the reply is too large to guard")
 
+// errFrameTooLarge ends a streamed reply at a frame past the bound: the cut
+// frame is neither forwarded nor parsed.
+var errFrameTooLarge = errors.New("gateway: a reply frame is too large")
+
 func (r *refusals) add(id, text string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -558,6 +562,14 @@ func (b *guardBody) step() {
 		b.streamed = true
 	}
 	frame, err := readFrame(b.br)
+	if errors.Is(err, errFrameTooLarge) {
+		// A frame cut at the bound is not a reply: it is neither forwarded
+		// nor parsed, so nothing in it — a terminal event included — can
+		// start an approval for a reply the agent never gets whole. The
+		// call ends here with the size error instead.
+		b.err = err
+		return
+	}
 	if len(frame) > 0 {
 		b.frame(frame)
 	}
@@ -652,18 +664,36 @@ func (b *guardBody) firstByte() byte {
 	}
 }
 
-// readFrame reads one SSE frame, up to and including its blank line.
+// maxFrame bounds one SSE frame, at the same 64 MiB the adapters' stream
+// scanners allow a line: a vendor line that never ends is cut at the bound
+// instead of growing in memory for as long as the stream lasts.
+const maxFrame = maxDecoded
+
+// readFrame reads one SSE frame, up to and including its blank line. A frame
+// past maxFrame is cut at the bound and returns errFrameTooLarge.
 func readFrame(br *bufio.Reader) ([]byte, error) {
 	var f []byte
+	start := 0 // where the current physical line begins in f
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := br.ReadSlice('\n')
 		f = append(f, line...)
+		if len(f) > maxFrame {
+			return f[:maxFrame], errFrameTooLarge
+		}
+		if err == bufio.ErrBufferFull {
+			// The line is longer than the buffer and has no newline yet.
+			continue
+		}
 		if err != nil {
 			return f, err
 		}
-		if len(bytes.TrimRight(line, "\r\n")) == 0 {
+		// Blankness is a property of the whole physical line, not of the
+		// last chunk: a line that fills the buffer exactly ends in a chunk
+		// holding only its line feed.
+		if len(bytes.TrimRight(f[start:], "\r\n")) == 0 {
 			return f, nil
 		}
+		start = len(f)
 	}
 }
 

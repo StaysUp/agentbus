@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/adapter/anthropic"
+	"github.com/staysup/agentbus/harness"
 )
 
 // repeatReader streams n copies of b without holding them, so the test
@@ -70,11 +71,24 @@ func TestGatewayRejectsOversizedRequestBody(t *testing.T) {
 }
 
 func TestReadFrameCapsEndlessLine(t *testing.T) {
-	const endless = 16 << 20 // one line, no newline, then EOF
-	br := bufio.NewReader(strings.NewReader(strings.Repeat("a", endless)))
-	frame, _ := readFrame(br)
-	if len(frame) > 8<<20 {
-		t.Errorf("readFrame grew an endless line to %d bytes; want it cut or refused at a bound", len(frame))
+	br := bufio.NewReader(strings.NewReader(strings.Repeat("a", maxDecoded+(8<<20))))
+	frame, err := readFrame(br)
+	if len(frame) > maxDecoded || err != errFrameTooLarge {
+		t.Errorf("readFrame grew an endless line to %d bytes (err %v); want it cut at maxFrame with errFrameTooLarge", len(frame), err)
+	}
+}
+
+// A quota reply past the bound fails the quota read with a fixed error
+// instead of being buffered whole before the bounded decoder runs.
+func TestReadQuotaRefusesOversizedReply(t *testing.T) {
+	g := &Gateway{}
+	resp := &http.Response{
+		Header: make(http.Header),
+		Body:   io.NopCloser(&repeatReader{b: 'a', n: maxDecoded + 1}),
+	}
+	err := g.readQuota(&exchange{}, &harness.PlanQuota{Format: harness.QuotaBuckets}, resp)
+	if err != errQuotaTooLarge {
+		t.Errorf("readQuota oversized: err = %v; want %v", err, errQuotaTooLarge)
 	}
 }
 
