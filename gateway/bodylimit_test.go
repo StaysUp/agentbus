@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -329,5 +330,137 @@ func TestGuardRetainedIsReleasedWhenACallCloses(t *testing.T) {
 	}
 	if b.retained != 0 {
 		t.Errorf("the guard still counts %d retained bytes after the call closed and the reply ended; want 0", b.retained)
+	}
+}
+
+// guardOverflowStream builds an Anthropic reply whose tool_use block never
+// closes, so the guard retains every frame after it. The terminal frame is
+// padded so the guard's retained total crosses maxRetained only when it reads
+// that frame: the terminal event the adapter needs a stop reason from is the
+// one the guard drops. The whole stream stays under maxDecoded, so the tee's
+// copy does not go over its bound — this is the guard's failure alone, the one
+// finish could not see before end carried the outcome.
+func guardOverflowStream() (stream string, before, stopLen, total int) {
+	head := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":5}}}\n\n"
+	open := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n"
+	delta := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"" +
+		strings.Repeat("a", maxRetained/2-1024) + "\"}}\n\n"
+	stopReason := "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":2}}\n\n"
+	core := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n"
+	// Before the terminal frame: the open frame, the delta counted both as
+	// input and as its held frame, and the message_delta frame.
+	before = len(open) + (maxRetained/2 - 1024) + len(delta) + len(stopReason)
+	// Comment lines pad the terminal frame past the remaining room, so the
+	// crossing lands on message_stop and no earlier frame.
+	stop := core + strings.Repeat(": pad\n", (maxRetained-before+2048)/len(": pad\n")+1) + "\n"
+	stream = head + open + delta + stopReason + stop
+	return stream, before, len(stop), len(stream)
+}
+
+// TestGuardEndCarriesASizeAbort: the guard's own retained data can overflow
+// maxRetained while the tee's copy is still under maxDecoded. end must carry
+// that abort, so finish fails the exchange instead of recording a reply the
+// agent never got whole; a clean end must stay nil (443).
+func TestGuardEndCarriesASizeAbort(t *testing.T) {
+	stream, before, stopLen, total := guardOverflowStream()
+	if before >= maxRetained {
+		t.Fatalf("the stream overflows before its terminal frame: %d retained, bound %d", before, maxRetained)
+	}
+	if before+stopLen <= maxRetained {
+		t.Fatalf("the terminal frame does not cross the bound: %d + %d <= %d", before, stopLen, maxRetained)
+	}
+	if total >= maxDecoded {
+		t.Fatalf("the tee's copy is %d bytes, over its %d bound; the case must be the guard's alone", total, maxDecoded)
+	}
+
+	tr := &tee{rc: io.NopCloser(strings.NewReader(stream)), done: func([]byte, bool, bool) {}}
+	g := New(nil, anthropic.Adapter{}, &event.Memory{})
+	var got error
+	called := 0
+	body := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"},
+		Rules{Forbid: []string{"git push"}}, nil, tr, func(err error) { called++; got = err })
+	if _, err := io.ReadAll(body); err != errTooLarge {
+		t.Fatalf("the guarded reply ended with %v; want %v", err, errTooLarge)
+	}
+	if called != 1 {
+		t.Errorf("end ran %d times; want once", called)
+	}
+	if !errors.Is(got, errTooLarge) {
+		t.Errorf("end got %v; want %v", got, errTooLarge)
+	}
+	if tr.over {
+		t.Errorf("the tee's copy went over its bound; this case must fail on the guard's retained data alone")
+	}
+}
+
+// TestGuardEndStaysNilOnACleanEnd: a reply that ends without a size abort
+// passes nil to end, so finish records it as today.
+func TestGuardEndStaysNilOnACleanEnd(t *testing.T) {
+	stream := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-x\",\"usage\":{\"input_tokens\":5}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+	tr := &tee{rc: io.NopCloser(strings.NewReader(stream)), done: func([]byte, bool, bool) {}}
+	g := New(nil, anthropic.Adapter{}, &event.Memory{})
+	var got error
+	called := 0
+	body := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"},
+		Rules{Forbid: []string{"git push"}}, nil, tr, func(err error) { called++; got = err })
+	if _, err := io.ReadAll(body); err != nil {
+		t.Fatalf("the clean reply ended with %v; want no error", err)
+	}
+	if called != 1 || got != nil {
+		t.Errorf("end ran %d times with %v; want once with nil", called, got)
+	}
+}
+
+// TestGuardOverflowBeforeTheStopIsRecordedAsOversized: a reply the guard drops
+// its terminal frame from must fail its one call, not be recorded whole from
+// the tee's copy — the copy can hold message_stop the agent never got, and the
+// adapter reads the copy. No tool.requested is recorded for the dropped frames
+// (443, CodeRabbit architecture finding on aab8527).
+func TestGuardOverflowBeforeTheStopIsRecordedAsOversized(t *testing.T) {
+	stream, _, _, _ := guardOverflowStream()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, stream)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	g.SetGuard(guardFunc(func(string, string) []string { return []string{"git push"} }))
+	srv := httptest.NewServer(g)
+	defer func() { srv.Close(); g.Close() }()
+
+	req, _ := http.NewRequest("POST", srv.URL+"/s/s1/t/t_1/v1/messages", strings.NewReader(okRequest))
+	resp, err := rawClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if strings.Contains(string(got), "message_stop") {
+		t.Error("the agent got the terminal frame the guard dropped")
+	}
+	settled(t, g, "s1", "t_1")
+	evs := mem.Events()
+	r := responded(t, evs)
+	if !strings.Contains(r.Error, oversizedReply) {
+		t.Errorf("model.responded error %q; want %q", r.Error, oversizedReply)
+	}
+	for _, e := range evs {
+		if e.Kind == event.ToolRequested {
+			t.Errorf("a tool.requested was recorded for frames the guard never delivered: %+v", evs)
+			break
+		}
 	}
 }

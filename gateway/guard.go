@@ -30,6 +30,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"slices"
 	"strconv"
@@ -406,7 +407,7 @@ type guardBody struct {
 	allowOnce []string // command lines allowed once for this turn
 	src       io.ReadCloser
 	br        *bufio.Reader
-	end       func()
+	end       func(error) // the guard's terminal error, nil on a clean end
 	ended     sync.Once
 
 	sniffed bool
@@ -477,8 +478,10 @@ type openCall struct {
 }
 
 // guardReply wraps src. end runs once, when the guard has read the whole
-// reply or the reply is closed: every tool.refused is emitted by then.
-func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce []string, src io.ReadCloser, end func()) io.ReadCloser {
+// reply or the reply is closed: every tool.refused is emitted by then. It gets
+// the guard's terminal error, so a reply the guard aborted for its size is not
+// taken for one the agent received whole; a clean end passes nil.
+func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce []string, src io.ReadCloser, end func(error)) io.ReadCloser {
 	return &guardBody{g: g, ex: ex, vendor: g.adapter.Vendor(), rules: rules, allowOnce: allowOnce, src: src, end: end,
 		br: bufio.NewReaderSize(src, 64<<10), open: map[string]*openCall{}, refused: map[string]string{}, ctx: ctx}
 }
@@ -501,8 +504,19 @@ func (b *guardBody) Close() error {
 
 func (b *guardBody) finished() {
 	if b.end != nil {
-		b.ended.Do(b.end)
+		b.ended.Do(func() { b.end(b.outcome()) })
 	}
+}
+
+// outcome is what end carries: a clean end is nil, so only an abort reaches
+// finish. A size abort is the one finish acts on; every other error is passed
+// through unchanged, and a close before the reply ended is already marked by
+// the copy's cut.
+func (b *guardBody) outcome() error {
+	if b.err == nil || errors.Is(b.err, io.EOF) {
+		return nil
+	}
+	return b.err
 }
 
 func (b *guardBody) Read(p []byte) (int, error) {

@@ -847,7 +847,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			guarded = true
 		}
 	}
-	start := func(raw []byte, cut, over bool) {
+	start := func(raw []byte, cut, over, aborted bool) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if g.closed {
@@ -858,21 +858,22 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		// Off the reply's path: the agent gets its last bytes now.
 		go func() {
 			defer g.finishing.Done()
-			g.finish(ex, status, header, raw, cut, over)
+			g.finish(ex, status, header, raw, cut, over, aborted)
 		}()
 	}
 	// A guarded reply's exchange finishes once the tee has the whole copy and
 	// the guard has emitted its refusals, whichever comes last: the tee sees
 	// the end of the reply before the guard reads it, and Settle must not
 	// report the turn whole while a tool.refused is still to come.
-	finish, guardEnd := start, func() {}
+	finish, guardEnd := func(raw []byte, cut, over bool) { start(raw, cut, over, false) }, func(error) {}
 	if guarded {
 		var (
-			mu      sync.Mutex
-			waiting = 2
-			rawCopy []byte
-			wasCut  bool
-			wasOver bool
+			mu       sync.Mutex
+			waiting  = 2
+			rawCopy  []byte
+			wasCut   bool
+			wasOver  bool
+			wasAbort bool
 		)
 		arrive := func() {
 			mu.Lock()
@@ -880,7 +881,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			last := waiting == 0
 			mu.Unlock()
 			if last {
-				start(rawCopy, wasCut, wasOver)
+				start(rawCopy, wasCut, wasOver, wasAbort)
 			}
 		}
 		finish = func(raw []byte, cut, over bool) {
@@ -890,7 +891,18 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			arrive()
 		}
 		var once sync.Once
-		guardEnd = func() { once.Do(arrive) }
+		// The guard's terminal error is its own view of the reply, which can
+		// overflow maxRetained while the tee's copy is still under maxDecoded.
+		// A size abort there is as final as a copy past its bound: neither is
+		// a reply the agent got whole.
+		guardEnd = func(err error) {
+			if errors.Is(err, errTooLarge) {
+				mu.Lock()
+				wasAbort = true
+				mu.Unlock()
+			}
+			once.Do(arrive)
+		}
 	}
 	resp.Body = &tee{rc: resp.Body, done: finish}
 	if guarded {
@@ -987,7 +999,7 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 	http.Error(w, "gateway: "+msg, http.StatusBadGateway)
 }
 
-func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byte, cut, over bool) {
+func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byte, cut, over, aborted bool) {
 	// Whatever path finish takes, the exchange is fully written once what it
 	// handed to the queues is delivered.
 	defer g.flushed(ex.done)
@@ -998,7 +1010,10 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 	// The copy stopped at the bound, so the adapter never saw the reply whole.
 	// A vendor that went on to a terminal event is not evidence of a reply the
 	// agent got: the call fails rather than being recorded as a whole one.
-	if over {
+	// aborted is the guard's own size error: its retained data can overflow
+	// while the copy is still under its bound, and the frames it dropped never
+	// reached the adapter either.
+	if over || aborted {
 		fail(oversizedReply)
 		return
 	}
