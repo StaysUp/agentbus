@@ -1,0 +1,77 @@
+// REPRODUCTION ONLY — do not merge as a fix.
+//
+// Demonstrates that the gateway buffers request and reply bodies with no
+// size bound: a body larger than maxDecoded (64 MiB, the bound decode()
+// already applies to compressed replies) is read whole into memory and
+// forwarded, and an SSE frame with no newline grows without limit in
+// readFrame. The desired behavior asserted here is the fix: reject the
+// oversized request before forwarding it upstream, and cut an endless
+// frame instead of growing it. Both tests fail on current main.
+package gateway
+
+import (
+	"bufio"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// repeatReader streams n copies of b without holding them, so the test
+// itself does not allocate the oversized body three times over.
+type repeatReader struct {
+	b byte
+	n int64
+}
+
+func (r *repeatReader) Read(p []byte) (int, error) {
+	if r.n == 0 {
+		return 0, io.EOF
+	}
+	m := int64(len(p))
+	if m > r.n {
+		m = r.n
+	}
+	for i := int64(0); i < m; i++ {
+		p[i] = r.b
+	}
+	r.n -= m
+	return int(m), nil
+}
+
+func TestGatewayRejectsOversizedRequestBody(t *testing.T) {
+	var upstreamLen int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		upstreamLen = n
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-x","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer upstream.Close()
+	gw, _ := newGateway(t, upstream.URL)
+
+	body := &repeatReader{b: 'a', n: maxDecoded + 1}
+	req, _ := http.NewRequest("POST", gw.URL+"/s/sess-1/v1/messages", body)
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || upstreamLen != 0 {
+		t.Errorf("oversized request body was accepted whole: gateway status %d, upstream received %d bytes; want 413 and nothing forwarded", resp.StatusCode, upstreamLen)
+	}
+}
+
+func TestReadFrameCapsEndlessLine(t *testing.T) {
+	const endless = 16 << 20 // one line, no newline, then EOF
+	br := bufio.NewReader(strings.NewReader(strings.Repeat("a", endless)))
+	frame, _ := readFrame(br)
+	if len(frame) > 8<<20 {
+		t.Errorf("readFrame grew an endless line to %d bytes; want it cut or refused at a bound", len(frame))
+	}
+}
