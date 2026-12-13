@@ -152,3 +152,71 @@ func TestSessionContextEmpty(t *testing.T) {
 		t.Errorf("empty session = %+v, want zero", got)
 	}
 }
+
+func intp(n int) *int { return &n }
+
+// A compacted call bills the summed passes but its context is the final
+// message pass, or zero when it produced no reply. Calls without
+// context_tokens fall back to input + cache read + cache write.
+func TestContextTokensOverrideSummedUsage(t *testing.T) {
+	s := newStore(t)
+	mustAppend(t, s, respondedIn("s", "t1", event.Usage{InputTokens: 203000, OutputTokens: 4500, ContextTokens: intp(23000)}))
+	mustAppend(t, s, respondedIn("s", "t2", event.Usage{InputTokens: 180000, OutputTokens: 3500, ContextTokens: intp(0)}))
+	mustAppend(t, s, respondedIn("s", "t3", event.Usage{InputTokens: 10, CacheReadTokens: 20, CacheWriteTokens: 30}))
+	for turn, want := range map[string]int{"t1": 23000, "t2": 0, "t3": 60} {
+		got, err := s.TurnContextTokens("s", turn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Peak != want {
+			t.Errorf("%s: peak = %d, want %d", turn, got.Peak, want)
+		}
+	}
+	got, err := s.TurnContextTokens("s", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Fresh != 203000 || got.Output != 4500 {
+		t.Errorf("billing figures changed: fresh = %d output = %d", got.Fresh, got.Output)
+	}
+	sc, err := s.SessionContext("s", 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sc.Peak != 23000 {
+		t.Errorf("session peak = %d, want 23000", sc.Peak)
+	}
+	for _, tu := range sc.Page {
+		want := map[string]int{"t1": 23000, "t2": 0, "t3": 60}[tu.Turn]
+		if tu.Context != want {
+			t.Errorf("%s: context = %d, want %d", tu.Turn, tu.Context, want)
+		}
+	}
+}
+
+// TestTurnContextTokensZeroContextExchange: a turn whose only call reported no
+// context (an on-demand compaction) still retains its exchange, and a later,
+// larger call replaces it.
+func TestTurnContextTokensZeroContextExchange(t *testing.T) {
+	s := newStore(t)
+	z := respondedIn("s", "t", event.Usage{OutputTokens: 7})
+	z.Exchange = "x-zero"
+	mustAppend(t, s, z)
+	got, err := s.TurnContextTokens("s", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Exchange != "x-zero" || got.Peak != 0 {
+		t.Errorf("exchange = %q peak = %d, want x-zero 0", got.Exchange, got.Peak)
+	}
+	big := respondedIn("s", "t", event.Usage{InputTokens: 40, OutputTokens: 1})
+	big.Exchange = "x-big"
+	mustAppend(t, s, big)
+	got, err = s.TurnContextTokens("s", "t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Exchange != "x-big" || got.Peak != 40 {
+		t.Errorf("exchange = %q peak = %d, want x-big 40", got.Exchange, got.Peak)
+	}
+}

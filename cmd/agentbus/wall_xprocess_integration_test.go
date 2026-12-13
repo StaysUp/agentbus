@@ -222,22 +222,36 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 		if _, ok := w.Settings.Network["allowedDomains"]; ok {
 			t.Errorf("the Copy wall filters the network: %v", w.Settings.Network)
 		}
-		if !slices.Equal(w.Settings.Filesystem.AllowWrite, []string{"/"}) || !slices.Contains(w.Settings.Filesystem.DenyWrite, walled) {
-			t.Errorf("the Copy wall's writes %+v, want anywhere but the person's folder %s", w.Settings.Filesystem, walled)
+		// Writes are an allow-list: the turn's copy, and nothing that is or
+		// holds the person's folder. In the runner's copies folder only this
+		// workspace's own copy, temp folder and caches; nothing else of the
+		// runner's data folder. The data folder is hidden whole.
+		fs := w.Settings.Filesystem
+		if !slices.Contains(fs.AllowWrite, w.Dir) {
+			t.Errorf("the Copy wall does not let %s write its copy %s: %q", h, w.Dir, fs.AllowWrite)
 		}
-		// The data folder is denied and hidden whole; the copies folder is
-		// denied around the turn's own copy (found in review 2026-11-30: a
-		// file made later in a carved data folder was readable).
-		fs, inCopies := w.Settings.Filesystem, false
-		for _, d := range fs.DenyWrite {
-			if d == w.Dir || strings.HasPrefix(w.Dir, d+"/") {
-				t.Errorf("the wall denies the turn's own copy: %s", d)
+		copies := walledHome + copiesSuffix
+		ws := filepath.Base(w.Dir)
+		own := []string{w.Dir, filepath.Join(copies, ".temps", ws), filepath.Join(copies, ".caches", ws)}
+		for _, a := range fs.AllowWrite {
+			if a == "/" || a == walled || strings.HasPrefix(walled, strings.TrimSuffix(a, "/")+"/") || strings.HasPrefix(a, walled+"/") {
+				t.Errorf("the Copy wall lets %s write the person's folder %s: %s", h, walled, a)
 			}
-			inCopies = inCopies || strings.HasPrefix(d, walledHome+copiesSuffix+"/")
+			if a == walledHome || strings.HasPrefix(a, walledHome+"/") {
+				t.Errorf("the Copy wall lets %s write the runner's data folder: %s", h, a)
+			}
+			if a == copies || strings.HasPrefix(a, copies+"/") {
+				mine := false
+				for _, o := range own {
+					mine = mine || a == o || strings.HasPrefix(a, o+"/")
+				}
+				if !mine {
+					t.Errorf("the Copy wall lets %s write outside its own copy, temp folder and caches: %s", h, a)
+				}
+			}
 		}
-		if !inCopies || !slices.Contains(fs.DenyWrite, walledHome) || !slices.Contains(fs.DenyRead, walledHome) {
-			t.Errorf("the runner's data folder %s is not denied and hidden whole, or its copies not denied around the copy: write %q read %q",
-				walledHome, fs.DenyWrite, fs.DenyRead)
+		if !slices.Contains(fs.DenyRead, walledHome) {
+			t.Errorf("the runner's data folder %s is not hidden whole: read %q", walledHome, fs.DenyRead)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(walled, "made.txt")); !os.IsNotExist(err) {
@@ -299,5 +313,59 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 	}
 	if _, open := lines[0].Settings.Network["allowAllUnixSockets"]; open {
 		t.Errorf("the turn's wall opens Unix sockets: %v", lines[0].Settings.Network)
+	}
+}
+
+// A write a turn's wall refused reaches control's record from a separate
+// runner process, as wall.refused before the turn's run.ended, and the batch
+// that carries it is stored whole: a kind control did not take from a runner
+// refused the batch, run.ended with it (found in review 2026-12-07,
+// t_be441d7bc08a9c3d). A /tmp path's message names $TMPDIR.
+func TestXProcWallRefusedReachesControl(t *testing.T) {
+	serverHome := t.TempDir()
+	loginFake(t)
+	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(server.stop)
+	tok := readToken(t, serverHome)
+	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: serverHome, base: "http://" + server.addr, tok: tok}
+	walled := realTemp(t)
+	log := filepath.Join(t.TempDir(), "walls.jsonl")
+	refused := "/tmp/agentbus-test-refused"
+	machine, _ := spawnWallRunner(t, x, "walled", walled, true, log, "ABTEST_FAKE_WALL_REFUSE="+refused)
+	waitFor(t, "the wall report", func() bool { return wallOf(t, x, "walled") != nil })
+	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "connector": machine,
+		"isolate": true, "agent": "claude", "prompt": "hi"})
+	if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
+		t.Fatalf("the Copy turn: %s %s", j.State, j.Result)
+	}
+	code, raw := x.get("/api/v0/turns/" + j.Turn)
+	var tv struct {
+		Turn struct {
+			Session string `json:"session"`
+		} `json:"turn"`
+	}
+	if code != 200 || json.Unmarshal(raw, &tv) != nil || tv.Turn.Session == "" {
+		t.Fatalf("GET the turn: %d %s", code, raw)
+	}
+	var kinds []string
+	waitFor(t, "the turn's run.ended on control", func() bool {
+		kinds = kinds[:0]
+		for _, e := range x.events(tv.Turn.Session) {
+			kinds = append(kinds, e.Kind)
+		}
+		return slices.Contains(kinds, "run.ended")
+	})
+	code, raw = x.get("/api/v0/sessions/" + tv.Turn.Session + "/events")
+	body := string(raw)
+	if code != 200 || !slices.Contains(kinds, "wall.refused") || !strings.Contains(body, refused) ||
+		!strings.Contains(body, "file-write-create") || !strings.Contains(body, "$TMPDIR") {
+		t.Fatalf("control's record of the turn holds %v, want wall.refused of %s naming $TMPDIR: %s", kinds, refused, body)
+	}
+	if slices.Index(kinds, "wall.refused") > slices.Index(kinds, "run.ended") {
+		t.Errorf("wall.refused came after run.ended: %v", kinds)
 	}
 }

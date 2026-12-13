@@ -30,23 +30,30 @@ type SavedAgent struct {
 	Access      string      `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the key set in Settings, or else one from an environment variable) api (the vendor's API key set in Settings), or a provider: xai (the xAI API key set in Settings)."`
 	Model       string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default."`
 	KeyEnv      string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. GET /api/v0/subscriptions env_keys says whether it is set. Never the key."`
+	Mode        string      `json:"mode" doc:"What the agent may do, and every session of it: direct (acts as you: works where it is pointed, the folder as it is too, and may apply), copy (works in its own copy; you apply) or sandbox (its own copy, under the permission rules, which decide what it may run and reach). A copy or sandbox agent always works in a copy, and a sandbox agent in a sandbox workspace: a turn of it in a workspace that gives more room (one that works in the folder as it is, or a copy one for a sandbox agent) is refused with 409. Whoever opens a session never picks it. An agent saved before 0.6.15 took the mode of its latest session, or copy when it had none."`
 	Created     time.Time   `json:"created"`
 	Updated     time.Time   `json:"updated"`
 }
 
-// AgentRequest is the body of POST /api/v0/agents and PUT /api/v0/agents/{id}.
+// AgentRequest is the body of PUT /api/v0/agents/{id}. Leaving mode out, or
+// sending "" or null, keeps the agent's mode.
 type AgentRequest agents.Fields
 
+// NewAgent is the body of POST /api/v0/agents: the same fields, with mode
+// required.
+type NewAgent agents.Fields
+
 const (
-	noAgents   = "this service keeps no saved agents"
-	noAgent    = "no such agent"
-	badAgent   = "the body must be one JSON object with name, harness and access, and optionally model, key_env and description"
-	tooManyAgs = "too many agents; remove some first"
+	noAgents    = "this service keeps no saved agents"
+	noAgent     = "no such agent"
+	badNewAgent = "the body must be one JSON object with name, harness, access and mode, and optionally model, key_env and description"
+	badAgent    = "the body must be one JSON object with name, harness and access, and optionally model, key_env, description and mode"
+	tooManyAgs  = "too many agents; remove some first"
 )
 
 func (a *API) saved(ag agents.Agent) SavedAgent {
 	return SavedAgent{ID: ag.ID, Name: ag.Name, Description: ag.Description, Owner: ag.Owner, Harness: ag.Harness, Access: ag.Access, Model: ag.Model,
-		KeyEnv: ag.KeyEnv, Created: ag.Created, Updated: ag.Updated}
+		KeyEnv: ag.KeyEnv, Mode: ag.Mode, Created: ag.Created, Updated: ag.Updated}
 }
 
 func (a *API) listSaved(w http.ResponseWriter, r *http.Request) {
@@ -86,12 +93,12 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, noAgents)
 		return
 	}
-	var f AgentRequest
+	var f NewAgent
 	if !decodeObject(r, &f) {
-		writeError(w, http.StatusBadRequest, badAgent)
+		writeError(w, http.StatusBadRequest, badNewAgent)
 		return
 	}
-	ag, err := a.cfg.Agents.Create(agents.Fields(f))
+	ag, err := a.cfg.Agents.As(actorOf(r)).Create(agents.Fields(f))
 	if a.agentFailed(w, err) {
 		return
 	}
@@ -108,7 +115,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusBadRequest, badAgent)
 		return
 	}
-	ag, err := a.cfg.Agents.Update(ids.AgentID(id), agents.Fields(f))
+	ag, err := a.cfg.Agents.As(actorOf(r)).Update(ids.AgentID(id), agents.Fields(f))
 	if a.agentFailed(w, err) {
 		return
 	}
@@ -123,7 +130,7 @@ func (a *API) removeSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgents)
 		return
 	}
-	if a.agentFailed(w, a.cfg.Agents.Remove(ids.AgentID(id))) {
+	if a.agentFailed(w, a.cfg.Agents.As(actorOf(r)).Remove(ids.AgentID(id))) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

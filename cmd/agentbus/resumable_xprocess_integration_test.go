@@ -34,7 +34,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	}))
 	t.Cleanup(upstream.Close)
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_OPENROUTER_UPSTREAM=" + upstream.URL})
-	code, raw := x.post("/api/v0/agents", map[string]any{"name": "GLM", "harness": "opencode",
+	code, raw := x.post("/api/v0/agents", map[string]any{"mode": "direct", "name": "GLM", "harness": "opencode",
 		"access": "openrouter", "model": "z-ai/glm-5.3-flash", "key_env": "AB_TEST_OR_KEY"})
 	var ag struct {
 		ID string `json:"id"`
@@ -78,7 +78,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 			code, raw := x.get("/api/v0/turns/" + id)
 			v.Turn.State = ""
 			return code == 200 && json.Unmarshal(raw, &v) == nil &&
-				(v.Turn.State == "finished" || v.Turn.State == "failed" || v.Turn.State == "stopped")
+				(v.Turn.State == "completed" || v.Turn.State == "failed" || v.Turn.State == "canceled")
 		})
 		return v.Turn.State
 	}
@@ -104,7 +104,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the line: %d %+v", code, bang)
 	}
-	if st := ended(bang.Turn); st != "finished" {
+	if st := ended(bang.Turn); st != "completed" {
 		t.Fatalf("the line's turn: %s", st)
 	}
 	// The run's end is on the record; the row folds it in.
@@ -119,7 +119,7 @@ func TestXProcSessionStartedWithALineTakesTheNextTurn(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("the agent's turn after the line: %d %+v", code, next)
 	}
-	if st := ended(next.Turn); st != "finished" {
+	if st := ended(next.Turn); st != "completed" {
 		t.Fatalf("the agent's turn after the line: %s", st)
 	}
 	mu.Lock()

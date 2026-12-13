@@ -349,7 +349,7 @@ func TestTurnRecordQueuedDirectKeepsFilesEmpty(t *testing.T) {
 	if getJSON(t, e, "/api/v0/turns/"+s.Turn+"/record", &rec) != http.StatusOK {
 		t.Fatal("record not 200")
 	}
-	if rec.State != "running" {
+	if rec.State != "working" {
 		t.Errorf("state %q, want running", rec.State)
 	}
 	if len(rec.Files) != 0 || rec.Files == nil {

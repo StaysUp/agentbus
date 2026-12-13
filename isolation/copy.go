@@ -82,6 +82,12 @@ func (copyBackend) Open(r Request) (*Space, error) {
 		retire(s)
 		return nil, err
 	}
+	// The repo above a folder inside one, read from the person's folder
+	// (enclosing.go).
+	if err := saveEnclosing(source, s.upDir("")); err != nil {
+		retire(s)
+		return nil, err
+	}
 	if err := leaveOutNestedGit(ctxOf(r), source, s.Root, nil, s.nestedGitDir); err != nil {
 		retire(s)
 		return nil, err
@@ -177,6 +183,10 @@ func openPlaces(r Request) (*Space, error) {
 			s.Method = method
 		}
 		if err := saveFolderGit(src, s.folderGitDir(p.Name)); err != nil {
+			retire(s)
+			return nil, err
+		}
+		if err := saveEnclosing(src, s.upDir(p.Name)); err != nil {
 			retire(s)
 			return nil, err
 		}

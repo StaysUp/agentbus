@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -15,18 +14,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/proctest"
 	"github.com/staysup/agentbus/store"
 )
 
 // alive says pid names a running process. A zombie is not running: kill(2)
-// still reaches it, so its state is read with ps.
-func alive(pid int) bool {
-	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
-		return false
-	}
-	out, err := exec.Command("ps", "-o", "stat=", "-p", fmt.Sprint(pid)).Output()
-	return err == nil && len(out) > 0 && out[0] != 'Z'
-}
+// still reaches it, so its state is read from the kernel (proctest), never
+// with ps, which a Copy turn's wall does not allow.
+func alive(pid int) bool { return proctest.Alive(pid) }
 
 // startToolRun starts a run whose fake agent starts a tool that outlives it,
 // and returns the session, the agent's pid and the tool's pid. An unrelated
@@ -135,16 +130,20 @@ func TestServiceStopEndsToolsOfRuns(t *testing.T) {
 	}
 }
 
-// A child that ends by itself keeps what it left running, as before: only a
-// stop ends the tree.
-func TestFinishedTurnKeepsItsTools(t *testing.T) {
+// A child that ends by itself ends what it left running too (0.6.16, the
+// process sweep): a turn's end is the end of all it started. Before, only a
+// stop ended the tree, and a finished turn's servers ran on. The tool here
+// stays in the child's session, which the tree reads at the end; one that
+// left the session is the process sweep's (TestXProcProcessSweep): /bin/sleep
+// is one of Apple's, whose tag macOS does not show.
+func TestFinishedTurnEndsItsTools(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, time.Second)
 	tok := readToken(t, home)
 	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	tool := filepath.Join(t.TempDir(), "tool")
 	t.Setenv("ABTEST_FAKE_TOOL", tool)
-	t.Setenv("ABTEST_FAKE_TOOL_SETSID", "1")
+	t.Setenv("ABTEST_FAKE_TOOL_SETSID", "")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("%d %s", code, raw)
@@ -156,8 +155,9 @@ func TestFinishedTurnKeepsItsTools(t *testing.T) {
 		t.Fatalf("tool file %q", b)
 	}
 	defer syscall.Kill(pid, syscall.SIGKILL)
-	if !alive(pid) {
-		t.Fatal("a finished turn's tool was stopped")
+	// run.ended is stored after the tree has ended.
+	if alive(pid) {
+		t.Fatalf("a finished turn's tool (pid %d) outlived it", pid)
 	}
 }
 
@@ -245,7 +245,7 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			if !alive(other) {
 				t.Fatal("a process outside the turn's tree was stopped")
 			}
-			if tr := turnOf(t, svc, tok, id); !tr.Stopped || tr.State != store.TurnStopped {
+			if tr := turnOf(t, svc, tok, id); !tr.Stopped || tr.State != store.TurnCanceled {
 				t.Errorf("listed turn %+v, want stopped", tr)
 			}
 			if code, _, raw := postAPI(t, svc, tok, "/api/v0/turns/"+turn+"/stop", nil); code != http.StatusConflict {

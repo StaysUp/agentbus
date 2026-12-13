@@ -37,7 +37,11 @@ type Harness struct {
 	// AlwaysOff is the registry's Info.AlwaysOff, as data for the Agents tab.
 	AlwaysOff []AlwaysOff `json:"always_off" doc:"What of the harness's own AgentBus turns off on every turn, in Direct, Copy and Sandbox alike. No setting changes it. Empty when it turns nothing off."`
 	// Tools is the registry's Info.ToolServer.
-	Tools bool `json:"tools" doc:"True when its turns get AgentBus's tools (ask_agent, review_turn, run_command, call_api), the only way an agent reaches AgentBus. False: its turns still answer and their replies reach whoever asked, but they cannot ask, review or read the record, so it cannot be a reviewer."`
+	// UsesLogin is harness.UsesLogin of its registry entry.
+	UsesLogin bool `json:"uses_login" doc:"True when an agent on it can use the tool's own login on the machine that runs the turn (an access whose uses_login is true). False: it has no login to sign in to, as OpenCode, which runs on a key, and the shell, which reaches no model: a client shows no sign-in for it, and runners[].login reads unknown with reason no_login."`
+	// ForAgents is false for a harness with no model (Info.NoModel).
+	ForAgents bool `json:"for_agents" doc:"True when an agent can be saved on it. False for the shell, which reaches no model: a turn names it (run_command runs one), and a form that saves an agent does not offer it."`
+	Tools     bool `json:"tools" doc:"True when its turns get AgentBus's tools (ask_agent, review_turn, run_command, call_api), the only way an agent reaches AgentBus. False: its turns still answer and their replies reach whoever asked, but they cannot ask, review or read the record, so it cannot be a reviewer."`
 }
 
 // AlwaysOff is one thing of a harness's own that every turn has off.
@@ -58,13 +62,14 @@ func alwaysOff(info harness.Info) []AlwaysOff {
 
 // AccessOption is one way a harness reaches a model.
 type AccessOption struct {
-	Kind     string   `json:"kind" doc:"subscription: the tool's own login on the machine that runs the turn (runners[].login says where it is logged in). openrouter, api or a provider's name such as xai: a key set on the Keys tab."`
-	Label    string   `json:"label" doc:"Its name for a screen."`
-	Disabled bool     `json:"disabled,omitempty" doc:"True when an agent cannot use it yet, as openrouter for agy."`
-	Models   []string `json:"models" doc:"Models to offer. A new subscription agent names none, so the harness picks its own; an OpenRouter one starts with the first. An agent may name another one when any_model is true."`
-	AnyModel bool     `json:"any_model,omitempty" doc:"True when any model name is accepted: an OpenRouter model id, or for a subscription any name its account may offer. A model the vendor refuses fails the turn with the vendor's own words."`
-	KeyEnv   string   `json:"key_env,omitempty" doc:"For openrouter: the variable a new agent reads its key from unless it names another. GET /api/v0/subscriptions env_keys says whether it is set."`
-	KeyName  string   `json:"key_name,omitempty" doc:"For api and a provider: the key it uses, as Settings names it (PUT /api/v0/subscriptions/{key_name}/key): anthropic, openai, gemini or xai. GET /api/v0/subscriptions api_keys says whether it is set."`
+	Kind      string   `json:"kind" doc:"subscription: the tool's own login on the machine that runs the turn (runners[].login says where it is logged in). openrouter, api or a provider's name such as xai: a key set on the Keys tab."`
+	Label     string   `json:"label" doc:"Its name for a screen."`
+	Disabled  bool     `json:"disabled,omitempty" doc:"True when an agent cannot use it yet, as openrouter for agy."`
+	Models    []string `json:"models" doc:"Models to offer. A new subscription agent names none, so the harness picks its own; an OpenRouter one starts with the first. An agent may name another one when any_model is true."`
+	AnyModel  bool     `json:"any_model,omitempty" doc:"True when any model name is accepted: an OpenRouter model id, or for a subscription any name its account may offer. A model the vendor refuses fails the turn with the vendor's own words."`
+	UsesLogin bool     `json:"uses_login" doc:"True when this access is the tool's own login on the machine that runs the turn (kind subscription, not disabled): runners[].login says where it is signed in. False: a key or no model, with no login to sign in to."`
+	KeyEnv    string   `json:"key_env,omitempty" doc:"For openrouter: the variable a new agent reads its key from unless it names another. GET /api/v0/subscriptions env_keys says whether it is set."`
+	KeyName   string   `json:"key_name,omitempty" doc:"For api and a provider: the key it uses, as Settings names it (PUT /api/v0/subscriptions/{key_name}/key): anthropic, openai, gemini or xai. GET /api/v0/subscriptions api_keys says whether it is set."`
 }
 
 // RunnerHarness is one runner's report of one harness.
@@ -94,7 +99,8 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 	list := make([]Harness, 0, len(harness.All())+len(harness.Planned()))
 	for _, h := range harness.All() {
 		info := h.Info()
-		ag := Harness{Name: info.Name, Label: info.Label, Access: accessOptions(info), Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(info), Tools: info.ToolServer}
+		ag := Harness{Name: info.Name, Label: info.Label, Access: accessOptions(info), Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(info), Tools: info.ToolServer,
+			UsesLogin: harness.UsesLogin(info), ForAgents: !info.NoModel}
 		now := a.cfg.Now()
 		for _, rn := range runners {
 			for _, row := range rn.Caps.CLIs {
@@ -116,7 +122,8 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 		list = append(list, ag)
 	}
 	for _, p := range harness.Planned() {
-		list = append(list, Harness{Name: p.Name, Label: p.Label, Disabled: true, Access: []AccessOption{}, Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(p), Tools: p.ToolServer})
+		list = append(list, Harness{Name: p.Name, Label: p.Label, Disabled: true, Access: []AccessOption{}, Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(p), Tools: p.ToolServer,
+			UsesLogin: harness.UsesLogin(p), ForAgents: !p.NoModel})
 	}
 	writeJSON(w, http.StatusOK, HarnessList{list})
 }
@@ -165,7 +172,7 @@ func (a *API) reportedRunners(ctx context.Context) ([]queue.Runner, error) {
 func accessOptions(info harness.Info) []AccessOption {
 	out := make([]AccessOption, len(info.Access))
 	for i, ac := range info.Access {
-		out[i] = AccessOption{Kind: ac.Kind, Label: ac.Label, Disabled: ac.Disabled, Models: ac.Models, AnyModel: ac.AnyModel}
+		out[i] = AccessOption{Kind: ac.Kind, Label: ac.Label, Disabled: ac.Disabled, Models: ac.Models, AnyModel: ac.AnyModel, UsesLogin: ac.UsesLogin()}
 		if ac.Kind == harness.OpenRouter {
 			out[i].KeyEnv = agents.DefaultKeyEnv
 		}

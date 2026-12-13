@@ -7,6 +7,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -15,6 +16,7 @@ import (
 type fakeNotes struct {
 	waiting  []event.Added
 	returned int
+	gave     int
 }
 
 func (f *fakeNotes) TakeNotes(_, _ string) []event.Added {
@@ -22,6 +24,8 @@ func (f *fakeNotes) TakeNotes(_, _ string) []event.Added {
 	f.waiting = nil
 	return out
 }
+
+func (f *fakeNotes) GaveNotes(_, _ string, notes []event.Added) { f.gave += len(notes) }
 
 func (f *fakeNotes) ReturnNotes(_, _ string, notes []event.Added) {
 	f.returned += len(notes)
@@ -54,8 +58,19 @@ type noteCase struct {
 
 const folderNote = "your folder changed"
 
-func noteCases() []noteCase {
-	note := jsonQuote(event.NotePrefix + folderNote)
+// msgOf is the message id a note from from carries: none for AgentBus's own.
+func msgOf(from *event.By) ids.MessageID {
+	if from == nil {
+		return ""
+	}
+	return "m_0000000000000009"
+}
+
+func noteCases() []noteCase { return noteCasesOf(event.NotePrefix + folderNote) }
+
+// noteCasesOf are the cases with text as the note the agent gets.
+func noteCasesOf(text string) []noteCase {
+	note := jsonQuote(text)
 	claudeHead := func(p string) string {
 		return `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>r</system-reminder>"},{"type":"text","text":"` + p + `"}]},` +
 			`{"role":"system","content":[{"type":"text","text":"# Environment\nenv\n\nToday's date is d.","cache_control":{"type":"ephemeral"}}]}`
@@ -192,114 +207,126 @@ func withNoteAt(msgs []string, i int, note string) []string {
 //   - a side call never carries it, nor takes it;
 //   - the next turn's history, built from the turn's newest main call,
 //     keeps the note and the tool loop, and is not judged compacted.
+//
+// The same for a message sent to the session while the turn ran: its note
+// names its sender, starts with event.NoteMark only, and its piece keeps the
+// message's id and sender. OpenCode's main thread is found by its notes
+// (chatcompletions.go isNote), so a later call would lose it otherwise.
 func TestNoteLifeInATurn(t *testing.T) {
-	for _, c := range noteCases() {
-		t.Run(c.name, func(t *testing.T) {
-			src := newSource()
-			src.addTurn("t1", "one", "")
-			r := c.replayer(src)
-			notes := &fakeNotes{}
-			r.SetNotes(notes)
-			conv := func(data string) []string { return conversationOf(t, []byte(data), c.conversation) }
-			sent := func(req string) ([]string, func(int) []event.Event) {
-				t.Helper()
-				rw := r.Rewrite("s", "t1", []byte(req))
-				if rw.Refuse != nil {
-					t.Fatalf("refused: %+v", rw.Events)
-				}
-				for _, e := range rw.Events {
-					if e.Kind == event.ContextAdded {
-						t.Fatalf("a note was recorded before the vendor answered: %+v", e)
-					}
-				}
-				if rw.Body == nil {
-					return conv(req), rw.Replied
-				}
-				if !json.Valid(rw.Body) {
-					t.Fatalf("not JSON: %s", rw.Body)
-				}
-				return conversationOf(t, rw.Body, c.conversation), rw.Replied
-			}
+	message := event.NoteMark + " with a message from the person, sent to this session while you work (message m_0000000000000009).\n\n" + folderNote
+	for _, kind := range []struct {
+		name, text string
+		from       *event.By
+	}{{"agentbus", event.NotePrefix + folderNote, nil}, {"message", message, &event.By{Kind: event.ByPerson}}} {
+		for _, c := range noteCasesOf(kind.text) {
+			t.Run(kind.name+"/"+c.name, func(t *testing.T) { noteLife(t, c, kind.text, kind.from) })
+		}
+	}
+}
 
-			if got, replied := sent(c.first); replied != nil || strings.Join(got, "\n") != strings.Join(conv(c.first), "\n") {
-				t.Fatal("the first request, with no note, was changed")
+func noteLife(t *testing.T, c noteCase, text string, from *event.By) {
+	src := newSource()
+	src.addTurn("t1", "one", "")
+	r := c.replayer(src)
+	notes := &fakeNotes{}
+	r.SetNotes(notes)
+	conv := func(data string) []string { return conversationOf(t, []byte(data), c.conversation) }
+	sent := func(req string) ([]string, func(int) []event.Event) {
+		t.Helper()
+		rw := r.Rewrite("s", "t1", []byte(req))
+		if rw.Refuse != nil {
+			t.Fatalf("refused: %+v", rw.Events)
+		}
+		for _, e := range rw.Events {
+			if e.Kind == event.ContextAdded {
+				t.Fatalf("a note was recorded before the vendor answered: %+v", e)
 			}
-			text := event.NotePrefix + folderNote
-			notes.waiting = []event.Added{{Kind: event.AddedNote, Bytes: len(text), Text: text, Note: 7}}
+		}
+		if rw.Body == nil {
+			return conv(req), rw.Replied
+		}
+		if !json.Valid(rw.Body) {
+			t.Fatalf("not JSON: %s", rw.Body)
+		}
+		return conversationOf(t, rw.Body, c.conversation), rw.Replied
+	}
 
-			// A side call leaves the note waiting.
-			if got, replied := sent(c.side); replied != nil || strings.Join(got, "\n") != strings.Join(conv(c.side), "\n") {
-				t.Fatal("a side call was changed")
-			}
-			if len(notes.waiting) != 1 {
-				t.Fatal("a side call took the note")
-			}
+	if got, replied := sent(c.first); replied != nil || strings.Join(got, "\n") != strings.Join(conv(c.first), "\n") {
+		t.Fatal("the first request, with no note, was changed")
+	}
+	notes.waiting = []event.Added{{Kind: event.AddedNote, Bytes: len(text), Text: text, Note: 7, Message: msgOf(from), From: from}}
 
-			// Refused: given back, nothing recorded.
-			two := conv(c.second)
-			got, replied := sent(c.second)
-			eqConversation(t, "the refused call", got, append(append([]string{}, two...), c.note))
-			if evs := replied(429); len(evs) != 0 || notes.returned != 1 || len(notes.waiting) != 1 {
-				t.Fatalf("a 429 recorded %+v and returned %d", evs, notes.returned)
-			}
+	// A side call leaves the note waiting.
+	if got, replied := sent(c.side); replied != nil || strings.Join(got, "\n") != strings.Join(conv(c.side), "\n") {
+		t.Fatal("a side call was changed")
+	}
+	if len(notes.waiting) != 1 {
+		t.Fatal("a side call took the note")
+	}
 
-			// Accepted: recorded once, with its place.
-			got, replied = sent(c.second)
-			eqConversation(t, "the accepted call", got, append(append([]string{}, two...), c.note))
-			evs := replied(200)
-			if len(evs) != 1 || evs[0].Kind != event.ContextAdded || len(evs[0].Added) != 1 {
-				t.Fatalf("a 200 recorded %+v", evs)
-			}
-			given := evs[0].Added[0]
-			if given.Note != 7 || given.At != len(two) || given.Text != text {
-				t.Fatalf("recorded %+v, want note 7 at %d", given, len(two))
-			}
+	// Refused: given back, nothing recorded.
+	two := conv(c.second)
+	got, replied := sent(c.second)
+	eqConversation(t, "the refused call", got, append(append([]string{}, two...), c.note))
+	if evs := replied(429); len(evs) != 0 || notes.returned != 1 || len(notes.waiting) != 1 {
+		t.Fatalf("a 429 recorded %+v and returned %d", evs, notes.returned)
+	}
 
-			// A later call carries it at its place, from memory first, then
-			// from the record, the same.
-			wantThird := withNoteAt(conv(c.third), len(two), c.note)
-			got, replied = sent(c.third)
-			eqConversation(t, "a later call, before the record holds the note", got, wantThird)
-			if replied != nil {
-				t.Fatal("a later call took a note again")
-			}
-			src.notes = append(src.notes, store.GivenNote{Exchange: "x-second", Added: given})
-			got, _ = sent(c.third)
-			eqConversation(t, "a later call, from the record", got, wantThird)
+	// Accepted: recorded once, with its place.
+	got, replied = sent(c.second)
+	eqConversation(t, "the accepted call", got, append(append([]string{}, two...), c.note))
+	evs := replied(200)
+	if len(evs) != 1 || evs[0].Kind != event.ContextAdded || len(evs[0].Added) != 1 {
+		t.Fatalf("a 200 recorded %+v", evs)
+	}
+	given := evs[0].Added[0]
+	if given.Note != 7 || given.At != len(two) || given.Text != text || given.Message != msgOf(from) || given.From != from {
+		t.Fatalf("recorded %+v, want note 7 at %d", given, len(two))
+	}
 
-			// The next turn is built from the turn's newest main call, which
-			// carried the note.
-			rw := r.Rewrite("s", "t1", []byte(c.third))
-			c.store(src, t, "t1", "x1", string(rw.Body))
+	// A later call carries it at its place, from memory first, then
+	// from the record, the same.
+	wantThird := withNoteAt(conv(c.third), len(two), c.note)
+	got, replied = sent(c.third)
+	eqConversation(t, "a later call, before the record holds the note", got, wantThird)
+	if replied != nil {
+		t.Fatal("a later call took a note again")
+	}
+	src.notes = append(src.notes, store.GivenNote{Exchange: "x-second", Added: given})
+	got, _ = sent(c.third)
+	eqConversation(t, "a later call, from the record", got, wantThird)
 
-			// After a compaction: right after the summary.
-			got, _ = sent(c.compacted)
-			eqConversation(t, "after a compaction", got, c.wantCompacted(c.note))
+	// The next turn is built from the turn's newest main call, which
+	// carried the note.
+	rw := r.Rewrite("s", "t1", []byte(c.third))
+	c.store(src, t, "t1", "x1", string(rw.Body))
 
-			// After a second compaction, whose tool loop is as long as the
-			// note's place: still right after the summary.
-			if n := len(conv(c.again)); n < len(two)+1 {
-				t.Fatalf("the second compaction's request has %d messages, too few to test it", n)
-			}
-			got, _ = sent(c.again)
-			eqConversation(t, "after a second compaction", got, withNoteAt(conv(c.again), c.afterSummary, c.note))
+	// After a compaction: right after the summary.
+	got, _ = sent(c.compacted)
+	eqConversation(t, "after a compaction", got, c.wantCompacted(c.note))
 
-			src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
-			src.addTurn("t2", "two", "t1")
-			next := c.replayer(src).Rewrite("s", "t2", []byte(c.next))
-			if next.Refuse != nil || next.Body == nil {
-				t.Fatalf("turn 2 not spliced: %+v %+v", next.Events, next.Refuse)
-			}
-			for _, e := range next.Events {
-				if e.Kind == event.HistoryCompacted || e.Kind == event.ReplayFailed {
-					t.Fatalf("turn 2: %s %s", e.Kind, e.Error)
-				}
-			}
-			hist := strings.Join(conversationOf(t, next.Body, c.conversation), "\n")
-			if strings.Count(hist, folderNote) != 1 || !strings.Contains(hist, "a.go") {
-				t.Fatalf("turn 2's history should keep the note once and the tool loop:\n%s", hist)
-			}
-		})
+	// After a second compaction, whose tool loop is as long as the
+	// note's place: still right after the summary.
+	if n := len(conv(c.again)); n < len(two)+1 {
+		t.Fatalf("the second compaction's request has %d messages, too few to test it", n)
+	}
+	got, _ = sent(c.again)
+	eqConversation(t, "after a second compaction", got, withNoteAt(conv(c.again), c.afterSummary, c.note))
+
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	src.addTurn("t2", "two", "t1")
+	next := c.replayer(src).Rewrite("s", "t2", []byte(c.next))
+	if next.Refuse != nil || next.Body == nil {
+		t.Fatalf("turn 2 not spliced: %+v %+v", next.Events, next.Refuse)
+	}
+	for _, e := range next.Events {
+		if e.Kind == event.HistoryCompacted || e.Kind == event.ReplayFailed {
+			t.Fatalf("turn 2: %s %s", e.Kind, e.Error)
+		}
+	}
+	hist := strings.Join(conversationOf(t, next.Body, c.conversation), "\n")
+	if strings.Count(hist, folderNote) != 1 || !strings.Contains(hist, "a.go") {
+		t.Fatalf("turn 2's history should keep the note once and the tool loop:\n%s", hist)
 	}
 }
 

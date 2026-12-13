@@ -31,7 +31,9 @@ func TestTurnRunsUnderControlsRules(t *testing.T) {
 			Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
-			Wall: func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
+			// agy runs in a home of the session's in a wall.
+			Homes: t.TempDir(),
+			Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +46,7 @@ func TestTurnRunsUnderControlsRules(t *testing.T) {
 	// agy cannot keep a forbid list: under control's rules it is refused,
 	// though the engine's own would let it start.
 	e, _ := newEngine(t)
-	_, err := e.Start(Request{Harness: "agy", Folder: t.TempDir(), Copy: true, Sandbox: true, Prompt: "hi", Settings: ctl})
+	_, err := e.Start(Request{Harness: "agy", Folder: t.TempDir(), Copy: true, Temp: realDir(t), Sandbox: true, Prompt: "hi", Settings: ctl})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Status != 400 {
 		t.Fatalf("agy under control's forbid: %v, want a 400 refusal", err)
@@ -58,7 +60,7 @@ func TestTurnRunsUnderControlsRules(t *testing.T) {
 	}
 	// The turn.started names the rules the turn ran under.
 	e, st := newEngine(t)
-	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Copy: true, Sandbox: true, Prompt: "hi", Settings: ctl})
+	turn, err := e.Start(Request{Harness: "claude", Folder: t.TempDir(), Copy: true, Temp: realDir(t), Sandbox: true, Prompt: "hi", Settings: ctl})
 	if err != nil {
 		t.Fatal(err)
 	}

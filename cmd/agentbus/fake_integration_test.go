@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/proctag"
+	"github.com/staysup/agentbus/racetest"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -27,14 +29,31 @@ import (
 // prints the base URL it sees and its arguments, marks that it ran, waits for
 // ABTEST_FAKE_WAIT to exist if that is set, and exits with
 // ABTEST_FAKE_EXIT. It prints ABTEST_FAKE_STDOUT to stdout, as an agent
-// prints its result, and ABTEST_FAKE_STDERR to stderr. Asked --version it prints ABTEST_FAKE_VERSION; asked
+// prints its result, and ABTEST_FAKE_STDERR to stderr. Asked --version it
+// prints ABTEST_FAKE_VERSION, and first adds its program's name as a line to
+// the file ABTEST_FAKE_VERSION_LOG names, when that is set; asked
 // `auth status` (claude) or `login status` (codex) it exits with
 // ABTEST_FAKE_AUTH_EXIT or ABTEST_FAKE_LOGIN_EXIT, 1 when unset; asked
 // `usage --json` (agy) it answers with ABTEST_FAKE_USAGE_*.
 func TestMain(m *testing.M) {
+	// A detached process for the process sweep's tests (sweep_xprocess_
+	// integration_test.go): first, before any other mode, since it carries
+	// the environment of the process that started it.
+	if f := os.Getenv(detachStepEnv); f != "" {
+		detachStep(f)
+	}
+	if os.Getenv(holdEnv) == "1" {
+		hold()
+	}
+	// fakeLaunch records the environment it was given, before Setenv can
+	// change it: TestLaunchGolden checks each fake got the race setting
+	// from the launcher, and a launcher that dropped it must show.
 	if d := os.Getenv(launchDirEnv); d != "" {
 		fakeLaunch(d)
 	}
+	// Every other child this binary starts, and every child they start,
+	// skips the race exit pause (racetest).
+	racetest.Setenv()
 	// With ABTEST_FAKE_AGY_MODELS set, asked models it is agy's listing
 	// (models_integration_test.go).
 	if a := os.Args[1:]; os.Getenv("ABTEST_FAKE_AGY_MODELS") != "" && len(a) > 0 && a[len(a)-1] == "models" {
@@ -155,7 +174,9 @@ func fakePost(path, body, out string) {
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if out != "" {
-		os.WriteFile(out, []byte(fmt.Sprintf("%d %s", resp.StatusCode, b)), 0o600)
+		if err := os.WriteFile(out+".pending", []byte(fmt.Sprintf("%d %s", resp.StatusCode, b)), 0o600); err == nil {
+			os.Rename(out+".pending", out)
+		}
 	}
 }
 
@@ -185,9 +206,31 @@ func claudeGatewayEnv(name string) string {
 
 func fakeAgent() {
 	if a := os.Args[1:]; len(a) == 1 && a[0] == "--version" {
+		if p := os.Getenv("ABTEST_FAKE_VERSION_LOG"); p != "" {
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			_, writeErr := fmt.Fprintln(f, filepath.Base(os.Args[0]))
+			closeErr := f.Close()
+			if writeErr != nil || closeErr != nil {
+				fmt.Fprintln(os.Stderr, "could not record fake version invocation")
+				os.Exit(2)
+			}
+		}
 		fmt.Println(os.Getenv("ABTEST_FAKE_VERSION"))
 		os.Exit(0)
 	} else if len(a) == 2 && a[1] == "status" && (a[0] == "auth" || a[0] == "login") {
+		// With ABTEST_FAKE_STATUS_ASKED it writes that file, then with
+		// ABTEST_FAKE_STATUS_WAIT waits for that one: the test holds the
+		// runner's probe to read control while it runs.
+		if p := os.Getenv("ABTEST_FAKE_STATUS_ASKED"); p != "" {
+			os.WriteFile(p, nil, 0o600)
+		}
+		if p := os.Getenv("ABTEST_FAKE_STATUS_WAIT"); p != "" {
+			testwait.ForFile(p)
+		}
 		code, err := strconv.Atoi(os.Getenv("ABTEST_FAKE_" + strings.ToUpper(a[0]) + "_EXIT"))
 		if err != nil {
 			code = 1
@@ -207,6 +250,13 @@ func fakeAgent() {
 		fmt.Print(os.Getenv("ABTEST_FAKE_USAGE_STDOUT"))
 		fmt.Fprint(os.Stderr, os.Getenv("ABTEST_FAKE_USAGE_STDERR"))
 		os.Exit(code)
+	}
+	// Started as opencode: its message last, as opencode reads it
+	// (fakeOpencodeMessage), so every check below of the last argument reads
+	// the prompt as the model would get it.
+	if a := os.Args[1:]; len(a) > 0 && a[0] == "run" && os.Getenv("OPENCODE_CONFIG_CONTENT") != "" {
+		flags, msg := fakeOpencodeMessage(a)
+		os.Args = append(append([]string{os.Args[0]}, flags...), msg)
 	}
 	// First, so a test that sees the report knows SIGTERM is already ignored.
 	if os.Getenv("ABTEST_FAKE_IGNORE_TERM") == "1" {
@@ -415,7 +465,12 @@ func fakeAgent() {
 			out, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
 			if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" {
-				os.WriteFile(p, []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600)
+				// Written whole, then renamed: a test waits for the file to
+				// exist and reads it at once, so it must never see it empty.
+				tmp := p + ".part"
+				if os.WriteFile(tmp, []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600) == nil {
+					os.Rename(tmp, p)
+				}
 			}
 		}
 	}
@@ -436,7 +491,14 @@ func fakeAgent() {
 	// With ABTEST_FAKE_WRITE_FIRST, files the turn writes in its folder
 	// before its tool call (ABTEST_FAKE_MCP), in ABTEST_FAKE_WRITE's
 	// shape; ABTEST_FAKE_WRITE's come after it.
-	if w := os.Getenv("ABTEST_FAKE_WRITE_FIRST"); w != "" {
+	// With ABTEST_FAKE_WRITE_PROMPT, only a turn whose prompt (the last
+	// argument) is that text writes ABTEST_FAKE_WRITE_FIRST and
+	// ABTEST_FAKE_WRITE, so an asked turn can change files its asker does not.
+	writes := true
+	if only := os.Getenv("ABTEST_FAKE_WRITE_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		writes = false
+	}
+	if w := os.Getenv("ABTEST_FAKE_WRITE_FIRST"); w != "" && writes {
 		for _, kv := range strings.Split(w, ";") {
 			rel, c, _ := strings.Cut(kv, "=")
 			p := filepath.FromSlash(rel)
@@ -453,6 +515,13 @@ func fakeAgent() {
 	if only := os.Getenv("ABTEST_FAKE_MCP_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
 		// not this turn
 	} else if p := os.Getenv("ABTEST_FAKE_MCP"); p != "" {
+		// A test can supply its session after POST /turns returns. The fake
+		// agent still makes the actual call through its harness's tool server.
+		if file := os.Getenv("ABTEST_FAKE_MCP_SESSION"); file != "" {
+			testwait.ForFile(file)
+			id, _ := os.ReadFile(file)
+			p = strings.ReplaceAll(p, "@session@", strings.TrimSpace(string(id)))
+		}
 		fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+p+`}`, os.Getenv("ABTEST_FAKE_MCP_OUT"))
 		// With ABTEST_FAKE_MCP_AGAIN_OUT, the same call once more, with the
 		// same request id, as a client resends one whose answer it lost.
@@ -504,6 +573,19 @@ func fakeAgent() {
 			os.Rename(p+".tmp", p)
 		}
 	}
+	// With ABTEST_FAKE_DETACH, a process that leaves the turn's tree: a
+	// session of its own, then a double fork (detach), so it has parent 1
+	// and a session whose leader is gone. Its pid goes to <dir>/<turn>.pid,
+	// named by the turn's tag in this agent's environment. The workspace's
+	// tag goes to <dir>/<turn>.ws, so a test can check a real turn carries
+	// both.
+	if d := os.Getenv("ABTEST_FAKE_DETACH"); d != "" {
+		turn := os.Getenv(proctag.Turn)
+		if os.WriteFile(filepath.Join(d, turn+".ws"), []byte(os.Getenv(proctag.Workspace)), 0o600) != nil {
+			os.Exit(1)
+		}
+		detach(filepath.Join(d, turn+".pid"), nil)
+	}
 	// With ABTEST_FAKE_HOME=1 it keeps a transcript in its config folder,
 	// as a vendor does: it reports the lines earlier turns left there, then
 	// adds its own prompt. It also leaves a file in its HOME.
@@ -526,7 +608,11 @@ func fakeAgent() {
 	// With ABTEST_FAKE_FILES, a line added to that file for each turn: a
 	// JSON object with the turn's folder and every file in it (.git left out)
 	// with its content, as the turn found them before it wrote anything.
-	if p := os.Getenv("ABTEST_FAKE_FILES"); p != "" {
+	// With ABTEST_FAKE_FILES_PROMPT, only a turn whose prompt is that text
+	// reports.
+	if only := os.Getenv("ABTEST_FAKE_FILES_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p := os.Getenv("ABTEST_FAKE_FILES"); p != "" {
 		cwd, _ := os.Getwd()
 		files := map[string]string{}
 		filepath.WalkDir(cwd, func(f string, d os.DirEntry, err error) error {
@@ -551,7 +637,7 @@ func fakeAgent() {
 	}
 	// With ABTEST_FAKE_WRITE, files the turn writes in its folder: rel=content
 	// pairs, separated by ';'.
-	if w := os.Getenv("ABTEST_FAKE_WRITE"); w != "" {
+	if w := os.Getenv("ABTEST_FAKE_WRITE"); w != "" && writes {
 		for _, kv := range strings.Split(w, ";") {
 			rel, c, _ := strings.Cut(kv, "=")
 			p := filepath.FromSlash(rel)
@@ -568,7 +654,10 @@ func fakeAgent() {
 		os.WriteFile(p+".tmp", b, 0o600)
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
-	if p := os.Getenv("ABTEST_FAKE_WAIT"); p != "" {
+	// With ABTEST_FAKE_WAIT_PROMPT, only a turn whose prompt is that text waits.
+	if only := os.Getenv("ABTEST_FAKE_WAIT_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p := os.Getenv("ABTEST_FAKE_WAIT"); p != "" {
 		// No limit: the test writes the file, or stops the turn.
 		testwait.ForFile(p)
 	}
@@ -668,6 +757,35 @@ func fakeAgent() {
 	}
 	code, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_EXIT"))
 	os.Exit(code)
+}
+
+// fakeOpencodeMessage is opencode run's arguments a without its message, and
+// the message as opencode 2.1.1 reads it, seen 2026-12-09 with a real
+// opencode 2.1.1 against a local stub server (harness/opencode.go,
+// StdinPrompt):
+//
+//   - with no message argument, stdin, in full, byte for byte;
+//   - with the message after "--", each word quoted when it holds a space or
+//     a quote, and all of them twice: "hello" reached the model as
+//     "hello hello", "count to three" as
+//     "\"count to three\" \"count to three\"".
+func fakeOpencodeMessage(a []string) (flags []string, msg string) {
+	for i, s := range a {
+		if s != "--" {
+			continue
+		}
+		words := make([]string, 0, len(a)-i-1)
+		for _, w := range a[i+1:] {
+			if strings.ContainsAny(w, " \t\n\"") {
+				w = `"` + strings.ReplaceAll(w, `"`, `\"`) + `"`
+			}
+			words = append(words, w)
+		}
+		once := strings.Join(words, " ")
+		return a[:i], once + " " + once
+	}
+	in, _ := io.ReadAll(os.Stdin)
+	return a, string(in)
 }
 
 // fakePrompted is b with @PROMPT@ made the turn's prompt, the last
@@ -782,7 +900,10 @@ type fakeReport struct {
 	Args []string `json:"args"`
 	Env  []string `json:"env"`
 	Cwd  string   `json:"cwd"`
-	Seen []string `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
+	// Stdin is what the agent read on its stdin (fakeLaunch): the prompt,
+	// for a harness that reads it there (harness.StdinPrompter).
+	Stdin string   `json:"stdin,omitempty"`
+	Seen  []string `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
 	// ToolsBase and ToolsToken are the service's address and the turn's
 	// token as its harness was handed them for its tool server (fakeAPI).
 	ToolsBase  string `json:"tools_base,omitempty"`

@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
@@ -74,6 +75,10 @@ type Info struct {
 	// Program, when set, is the absolute path of the program a turn starts,
 	// in place of Name looked up on PATH.
 	Program string
+	// Oldest is the oldest major version of the program a turn runs on,
+	// such as 2 for OpenCode, and Product says it. 0 when a turn runs on
+	// any version.
+	Oldest int
 	// NoModel: the harness is no agent and makes no model call. Its turn's
 	// prompt is a shell command line, run as it is: it gets no instructions,
 	// no tool server and no turn token, and runs with the runner's own
@@ -123,6 +128,39 @@ type Info struct {
 	// settings, memory, plugins and transcripts there only, whatever the
 	// runner's own environment says.
 	ConfigEnv, ConfigDir string
+	// State are the paths the harness writes as it runs: its state, never
+	// its config, and never a folder whose files run later outside a wall
+	// (hooks, plugins, a program it puts on PATH). Each is in a folder of
+	// the person's that a variable may move (StateDir), as the harness
+	// reads it. A Copy or Sandbox turn's wall lets every turn write each
+	// harness's State, whatever its agent (a Claude turn may run codex
+	// exec), and nothing else of the person's (wall.Spec.State). A last
+	// part may hold "*" (Codex's state_*.sqlite*); on Linux that part
+	// matches only names there when the turn starts. Measured per version
+	// in the harness's file, with every other home write refused.
+	State []StateDir
+	// Expected are the paths of the person's the harness writes as it runs
+	// that a wall refuses on purpose (its config, code, or files a copy of
+	// it outside the wall trusts), and it works without them. Measured per
+	// version in the harness's file, with the State. Each folder is found as
+	// a StateDir's is; a Default that is an absolute path is that path. Why
+	// says in fixed words why it stays refused. Only the record reads it: a
+	// wall.refused that matches is marked expected and kept off the turn's
+	// count (run.recordRefused). The wall reads none of it, so a list that
+	// drifts gets a label wrong, never a write.
+	Expected []ExpectedDir
+	// WallHome says the harness runs with HOME at the session's own home in
+	// a wall, on any access: on the person's real home it rewrites what
+	// runs later outside the wall (agy's bin/agentapi), so no state list
+	// could let it work. HomeLinks are files of the person's home, relative
+	// to it, linked into that home on a turn on the tool's own login, so the
+	// tool reads its login through the link; the wall refuses a write
+	// through it, and the person's file stays the one copy. Every such home
+	// on macOS also links the person's Library/Keychains, whatever the
+	// harness (run's machineHomeLinks), so a login in the Keychain is
+	// reached the way it is with the real HOME.
+	WallHome  bool
+	HomeLinks []string
 	// ToolServer says the harness takes the tool server for one run
 	// (Turn.Tools), its key read from ToolsKeyEnv as every agent's CLI reads
 	// it. False: its turns cannot reach AgentBus, since an agent reaches it
@@ -142,8 +180,8 @@ type Info struct {
 	// ModelsCache is a file the unmodified harness writes in its config
 	// folder of a session's home (ConfigDir) that lists the models its
 	// sign-in may use, and ReadModelsCache reads only their names from it.
-	// A runner reads it after each turn and reports the names to control
-	// (Report.Models). Empty: none.
+	// A runner reads it after each turn, and on each probe in its own home,
+	// and reports the names to control (Report.Models). Empty: none.
 	ModelsCache     string
 	ReadModelsCache func([]byte) []string
 	// LoginCommand is the vendor's own command that logs the tool in on a
@@ -157,6 +195,15 @@ type Info struct {
 	// readable, and srt's own profile allows the Keychain's Mach services.
 	// Names only: AgentBus never reads an item.
 	Keychain []string
+	// KeychainOnly says that on macOS the tool keeps its own login in the
+	// Keychain items Keychain names and nowhere else, as measured on the
+	// version noted in its file: with none of them there it is not logged
+	// in. A runner then ends a walled turn on its own login at once, with a
+	// sentence that says what to do, before the tool would wait on a sign-in
+	// prompt (run's loginMissing). It asks only whether an item exists.
+	// False for a tool with another place for its login (Claude Code's file
+	// fallback): no item then says nothing.
+	KeychainOnly bool
 	// Leftover is the folder, in control's subscriptions folder, that a
 	// Connect before 0.6.11 kept as the tool's home there (agy's): no turn
 	// edits it, and AgentBus leaves it for the person to remove. Empty: none.
@@ -165,6 +212,11 @@ type Info struct {
 	// Settings, kept on control, and added by control's relay to the
 	// agent's calls. Nil: it offers no access "api".
 	APIKey *APIKey
+	// ErrorEnd is the line of its stdout that says a run ended in an
+	// error, and where in it the harness wrote why: a failed turn's error
+	// is that text (ErrorEnd.Read), before any line of its stderr. Nil: it
+	// writes none, and the error comes from its stderr alone.
+	ErrorEnd *ErrorEnd
 	// Failures are the failures of this harness whose cause is known and
 	// that its own error line does not explain (Plain).
 	Failures []Failure
@@ -191,6 +243,54 @@ type Off struct {
 // is shown as Say, plain words that say what to do.
 type Failure struct {
 	Match, Say string
+}
+
+// ErrorEnd is how one harness's stdout says a run ended in an error: a JSON
+// object on one line whose fields When names hold the values given (a string
+// or a bool), and the field Text names holding why, as the harness wrote it.
+// A field is named by its path, its keys joined with dots ("error.message").
+// Each harness's own shape is data in its file, read by the one Read below.
+type ErrorEnd struct {
+	When map[string]any
+	Text string
+}
+
+// Read is why the run ended in an error, when line is e's line: the text at
+// e.Text, as the harness wrote it, or ok false. The text is the agent's own
+// output: whoever records it cleans and bounds it.
+func (e ErrorEnd) Read(line []byte) (text string, ok bool) {
+	var v map[string]any
+	if json.Unmarshal(line, &v) != nil {
+		return "", false
+	}
+	for path, want := range e.When {
+		if got, found := fieldAt(v, path); !found || got != want {
+			return "", false
+		}
+	}
+	t, _ := fieldAt(v, e.Text)
+	if text, _ = t.(string); strings.TrimSpace(text) == "" {
+		return "", false
+	}
+	return text, true
+}
+
+// fieldAt is the value at path in v, its keys joined with dots.
+func fieldAt(v map[string]any, path string) (any, bool) {
+	keys := strings.Split(path, ".")
+	for i, k := range keys {
+		x, ok := v[k]
+		if !ok {
+			return nil, false
+		}
+		if i == len(keys)-1 {
+			return x, true
+		}
+		if v, ok = x.(map[string]any); !ok {
+			return nil, false
+		}
+	}
+	return nil, false
 }
 
 // Plain is line, the error line of a failed turn of this harness, in plain
@@ -246,6 +346,22 @@ type Access struct {
 	Disabled bool     // listed, but no agent can use it yet
 	Models   []string // to offer; a new subscription agent names none, an OpenRouter one the first
 	AnyModel bool     // any model name is accepted
+}
+
+// UsesLogin says an agent on a can use the tool's own login on the machine
+// that runs the turn: a is kind Subscription, and not disabled. Every other
+// access runs on a key, or reaches no model, so it has no login to check.
+func (a Access) UsesLogin() bool { return a.Kind == Subscription && !a.Disabled }
+
+// UsesLogin says some access of info UsesLogin. When none does, the tool
+// has no login a person signs in to for AgentBus, as OpenCode on a key.
+func UsesLogin(info Info) bool {
+	for _, a := range info.Access {
+		if a.UsesLogin() {
+			return true
+		}
+	}
+	return false
 }
 
 // Offers says h can run an agent on access kind, "" being Subscription: it
@@ -515,6 +631,24 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 	return nil
 }
 
+// StdinPrompter is a harness that reads a turn's prompt on its stdin, not on
+// its command line, where its own parsing would change it (opencode).
+// StdinPrompt is what the child reads there: all of it, then the end of the
+// file. Args then carries no prompt.
+type StdinPrompter interface {
+	StdinPrompt(t Turn) string
+}
+
+// StdinPrompt is what h's child reads on its stdin for t (StdinPrompter),
+// and whether it reads anything there. A harness that is not one reads an
+// empty stdin.
+func StdinPrompt(h Harness, t Turn) (string, bool) {
+	if s, ok := h.(StdinPrompter); ok {
+		return s.StdinPrompt(t), true
+	}
+	return "", false
+}
+
 // ToolsKeyEnv is the variable that holds a turn's key in every agent's CLI
 // environment, whatever the CLI: one rule for every agent (his call,
 // 2026-12-05). Each harness's client reads it there for the tool server;
@@ -584,6 +718,154 @@ func Get(name string) (Harness, bool) {
 
 // All is every harness turns can start, in the order they are listed.
 func All() []Harness { return registry }
+
+// StateDir is one folder a harness keeps state in, and the paths in it it
+// writes. Env is the variable the harness reads the folder from (CODEX_HOME,
+// XDG_DATA_HOME), or "" when none moves it; Default is the folder, relative
+// to HOME, when Env is unset, empty or not an absolute path. Every
+// variable a harness reads for the folder is named, so a person who sets
+// one keeps their state writable (found in review 2026-12-07:
+// t_be441d7bc08a9c3d, CODEX_HOME; t_45380dd238dd5747, XDG_DATA_HOME).
+//
+// Session says the folder holds only the harness's state, never its login
+// or config, so a walled turn of the harness keeps it in a folder of the
+// session's own: Env is set to that folder (SessionStateEnv), the wall lets
+// the turn write it whole, and nothing of the person's is written for it.
+// His rule (2026-12-07): a tool's state goes to a folder per session,
+// through the variable the tool itself reads; its login and config stay
+// where they are. A Session folder needs an Env, and is not in State.
+type StateDir struct {
+	Env, Default string
+	Paths        []string
+	Session      bool
+}
+
+// ExpectedDir is one folder of paths a wall refuses a harness on purpose
+// (Info.Expected): Env, Default and Paths as a StateDir's, with Why, in
+// fixed words, why the wall refuses them. A Paths entry may hold "*" in any
+// part, and matches what is below it too.
+type ExpectedDir struct {
+	Env, Default string
+	Paths        []string
+	Why          string
+}
+
+// ExpectedPath is one path a wall refuses on purpose: Rel below Root, as
+// ExpectedDir found it in one environment, and why.
+type ExpectedPath struct{ Root, Rel, Why string }
+
+// Expected is every harness's Expected, as each environment of envs names
+// its folders (the turn's own, whose HOME may be the session's, and the
+// runner's), each once: a turn of one harness runs others (a Claude turn may
+// run codex exec), so every list counts.
+func Expected(envs ...[]string) []ExpectedPath {
+	var out []ExpectedPath
+	seen := map[ExpectedPath]bool{}
+	for _, env := range envs {
+		home := envValue(env, "HOME")
+		for _, h := range registry {
+			for _, d := range h.Info().Expected {
+				root, below := "", ""
+				switch {
+				case filepath.IsAbs(d.Default):
+					root = d.Default
+				case d.Env != "" && filepath.IsAbs(envValue(env, d.Env)):
+					root = envValue(env, d.Env)
+				case filepath.IsAbs(home):
+					root, below = home, d.Default
+				}
+				if root == "" {
+					continue
+				}
+				for _, rel := range d.Paths {
+					p := ExpectedPath{Root: root, Rel: filepath.Join(below, rel), Why: d.Why}
+					if !seen[p] {
+						seen[p] = true
+						out = append(out, p)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Match says path is p's or below it, root as given: each part of p's Rel
+// matches its part of path by filepath.Match.
+func (p ExpectedPath) Match(root, path string) bool {
+	rest, ok := strings.CutPrefix(path, strings.TrimSuffix(root, "/")+"/")
+	if !ok {
+		return false
+	}
+	want, got := strings.Split(p.Rel, "/"), strings.Split(rest, "/")
+	if len(got) < len(want) {
+		return false
+	}
+	for i, w := range want {
+		if ok, err := filepath.Match(w, got[i]); err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// SessionStateEnv points each of info's Session state folders at a folder
+// of dir, the session's own state folder: Env set to dir joined with
+// Default, so the layout below it is the one the harness keeps under HOME.
+// It is set on the turn's environment, which every command the agent runs
+// inherits too.
+func SessionStateEnv(info Info, dir string) []string {
+	var env []string
+	for _, d := range info.State {
+		if d.Session && d.Env != "" {
+			env = append(env, d.Env+"="+filepath.Join(dir, d.Default))
+		}
+	}
+	return env
+}
+
+// StatePath is one path a walled turn may write outside its own folders:
+// Rel, below Root. Root is an anchor the person chose, HOME or a variable's
+// value, never a folder below one, so a link anywhere in Rel, the default
+// folder included, is checked (wall.Rooted).
+type StatePath struct{ Root, Rel string }
+
+// State is every harness's State, each once, in the order listed: what a
+// walled turn may write of the person's. env is the runner's environment:
+// each folder is its Env's value there, as Root, else Default below env's
+// HOME, with HOME as Root. A folder env does not name is left out.
+func State(env []string) []StatePath {
+	var out []StatePath
+	seen := map[StatePath]bool{}
+	home := envValue(env, "HOME")
+	for _, h := range registry {
+		for _, d := range h.Info().State {
+			if d.Session {
+				continue
+			}
+			root, below := "", ""
+			if d.Env != "" {
+				if v := envValue(env, d.Env); filepath.IsAbs(v) {
+					root = v
+				}
+			}
+			if root == "" && home != "" {
+				root, below = home, d.Default
+			}
+			if root == "" {
+				continue
+			}
+			for _, rel := range d.Paths {
+				p := StatePath{Root: root, Rel: filepath.Join(below, rel)}
+				if !seen[p] {
+					seen[p] = true
+					out = append(out, p)
+				}
+			}
+		}
+	}
+	return out
+}
 
 // Names is the name of each harness of All.
 func Names() []string {

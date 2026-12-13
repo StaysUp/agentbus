@@ -428,7 +428,7 @@ func TestOnMainTokenOverShellDeliversNothing(t *testing.T) {
 func TestOnSurvivesRestart(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)}
 	path := filepath.Join(t.TempDir(), "jobs.db")
-	q, err := Open(path, c.now)
+	q, err := Open(path, c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +455,7 @@ func TestOnSurvivesRestart(t *testing.T) {
 	if err := q.Close(); err != nil { // control stops, before the on fired
 		t.Fatal(err)
 	}
-	q2, err := Open(path, c.now) // control starts again on the same store
+	q2, err := Open(path, c.now, "own_0123456789abcdef") // control starts again on the same store
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -283,6 +283,12 @@ func TestTurnFolders(t *testing.T) {
 		t.Fatalf("a home in both places: %v, want an error naming the old homes", err)
 	}
 
+	// The rest needs folders the test cannot write or list: root writes and
+	// lists one whatever its mode.
+	if os.Geteuid() == 0 {
+		t.Skip("root writes and lists a folder whatever its mode")
+	}
+
 	// Homes that cannot move stop a first start, and no new homes are made.
 	// Moved by hand, as the error says, the next start keeps them.
 	home = newHome()
@@ -382,14 +388,16 @@ func TestMoveCopiesIn(t *testing.T) {
 		t.Errorf("the link was moved: %v", err)
 	}
 	// A parent that cannot be listed stops the start: a copy in it could not
-	// be ruled out.
-	if err := os.Chmod(parent, 0o300); err != nil {
-		t.Fatal(err)
-	}
-	err := moveCopiesIn(home)
-	os.Chmod(parent, 0o700)
-	if err == nil || !strings.Contains(err.Error(), parent) {
-		t.Fatalf("a parent that cannot be listed: %v, want an error naming it", err)
+	// be ruled out. Root lists a folder whatever its mode.
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(parent, 0o300); err != nil {
+			t.Fatal(err)
+		}
+		err := moveCopiesIn(home)
+		os.Chmod(parent, 0o700)
+		if err == nil || !strings.Contains(err.Error(), parent) {
+			t.Fatalf("a parent that cannot be listed: %v, want an error naming it", err)
+		}
 	}
 	// A name taken inside, as a turn can plant one again beside it, moves to a
 	// free name and never stops the start.

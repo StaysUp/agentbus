@@ -401,6 +401,21 @@ func (a *API) workspaceOf(session string) (ids.WorkspaceID, bool, error) {
 	return a.cfg.Queue.SessionWorkspace(queue.DefaultTeam, ids.SessionID(session))
 }
 
+// requireSession resolves session to its workspace and writes 404 ("no such
+// session") or 500 when it cannot, so session routes share one existence gate.
+func (a *API) requireSession(w http.ResponseWriter, session string) (ids.WorkspaceID, bool) {
+	ws, found, err := a.workspaceOf(session)
+	if err != nil {
+		a.internal(w)
+		return "", false
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "no such session")
+		return "", false
+	}
+	return ws, true
+}
+
 // changesWithoutQueue answers for a workspace the queue holds no copy row for
 // yet: before its first turn ends, or one that works in the folder as it is (a
 // hook or gateway workspace). The workspace's sandbox is the one switch -- a

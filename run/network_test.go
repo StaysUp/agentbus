@@ -36,11 +36,13 @@ func TestHarnessRefusesSetting(t *testing.T) {
 		Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 		},
-		Wall: func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
+		// agy runs in a home of the session's in a wall.
+		Homes: t.TempDir(),
+		Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = e.Start(Request{Harness: "agy", Folder: t.TempDir(), Copy: true, Sandbox: true, Prompt: "hi"})
+	_, err = e.Start(Request{Harness: "agy", Folder: t.TempDir(), Copy: true, Temp: t.TempDir(), Sandbox: true, Prompt: "hi"})
 	var r *Refusal
 	if !errors.As(err, &r) || r.Status != 400 || !strings.Contains(r.Msg, "agy") {
 		t.Fatalf("Start: %v, want a 400 refusal", err)
@@ -65,11 +67,13 @@ func TestHarnessUnkeptSettingRecorded(t *testing.T) {
 			Wire: func(agent, baseURL string, _ Access) (Launch, error) {
 				return Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 			},
-			Wall: func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
+			// agy runs in a home of the session's in a wall.
+			Homes: t.TempDir(),
+			Wall:  func(w Wall, argv []string) ([]string, string, error) { return argv, "s", os.Mkdir(w.Dir, 0o700) }})
 		if err != nil {
 			t.Fatal(err)
 		}
-		turn, err := e.Start(Request{Harness: h, Folder: t.TempDir(), Copy: true, Sandbox: true, Prompt: "hi"})
+		turn, err := e.Start(Request{Harness: h, Folder: t.TempDir(), Copy: true, Temp: t.TempDir(), Sandbox: true, Prompt: "hi"})
 		if err != nil {
 			t.Fatalf("%s: Start: %v", h, err)
 		}

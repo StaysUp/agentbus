@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -39,11 +40,16 @@ func TestRegistry(t *testing.T) {
 		if g, ok := Get(i.Name); !ok || g.Info().Name != i.Name {
 			t.Errorf("Get(%q) = %v %t", i.Name, g, ok)
 		}
-		// The prompt is always last, after "--" or joined to its flag by
-		// "=", so it is never read as a flag.
+		// The prompt is last, after "--" or joined to its flag by "=", so
+		// it is never read as a flag; or on stdin (StdinPrompter), and then
+		// in no argument.
 		a := h.Args(Turn{Prompt: "-p"})
 		last := a[len(a)-1]
-		if !(len(a) >= 2 && last == "-p" && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "=-p")) {
+		if in, ok := StdinPrompt(h, Turn{Prompt: "-p"}); ok {
+			if in != "-p" || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, "-p") }) {
+				t.Errorf("%q: stdin %q and args %q: the prompt goes on stdin only", i.Name, in, a)
+			}
+		} else if !(len(a) >= 2 && last == "-p" && a[len(a)-2] == "--") && !(strings.HasPrefix(last, "--") && strings.HasSuffix(last, "=-p")) {
 			t.Errorf("%q: args %q do not end in -- and the prompt", i.Name, a)
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 )
 
 // The session list is a fold of the record, kept as it goes. Every fact a
@@ -37,10 +38,26 @@ import (
 // page's seq) find their fold while new events arrive.
 const keptFolds = 4
 
-// folds holds the kept folds, newest last.
+// folds holds the kept folds, newest last, and the folds being made. mu is
+// held only to choose and to keep, never while the record is read: a fold
+// from the start reads every event (45 s at 200,000 events, 2026-12-08), and
+// a list must not wait behind another's fold (TestListDoesNotWaitForAFold).
 type folds struct {
-	mu   sync.Mutex
-	kept []*fold
+	mu     sync.Mutex
+	kept   []*fold
+	making map[int64]*making
+}
+
+// making is a fold being made up to its seq: done closes when f (or err) is
+// set. A list whose own fold would start below it waits for it and folds
+// only the rest, so two lists never both read the same events.
+type making struct {
+	hi   int64
+	done chan struct{}
+	f    *fold
+	err  error
+	// waiters is how many lists wait for it, under folds.mu: a test reads it.
+	waiters int
 }
 
 // fold is what the events with seq in (lo, hi] say about the sessions, or
@@ -114,10 +131,11 @@ type sessionFold struct {
 	usage                                event.Usage
 	outputIncomplete                     bool
 	cost                                 float64
-	client                               atSeq[string] // the latest that named one
-	agent                                atSeq[[2]string]
-	firstAgent                           atSeq[[2]string] // agent, saved agent id
-	turnOrigin                           atSeq[string]    // the first turn.started's
+	client                               atSeq[string]            // the latest that named one
+	agent                                atSeq[[2]string]         // the latest model turn's harness and folder; only the folder is read
+	own                                  atSeq[[2]string]         // the session's agent (session.agent): its id, its harness
+	ran                                  map[string]atSeq[string] // by saved agent id: the harness of the latest turn on it
+	turnOrigin                           atSeq[string]            // the first turn.started's
 	createdOrigin                        atSeq[*event.Origin]
 	firstText, createdTitle, rename      atSeq[string]
 	archived                             atSeq[[2]int64] // archived flag, time
@@ -152,6 +170,12 @@ func (f *fold) merge(g *fold) *fold {
 		for k, v := range x.holds {
 			c.holds[k] = v
 		}
+		if x.ran != nil {
+			c.ran = make(map[string]atSeq[string], len(x.ran))
+			for k, v := range x.ran {
+				c.ran[k] = v
+			}
+		}
 		out.sessions[id] = &c
 	}
 	for id, y := range g.sessions {
@@ -175,7 +199,15 @@ func (f *fold) merge(g *fold) *fold {
 		x.cost += y.cost
 		x.client.later(y.client)
 		x.agent.later(y.agent)
-		x.firstAgent.earlier(y.firstAgent)
+		x.own.earlier(y.own)
+		for k, v := range y.ran {
+			c := x.ran[k]
+			c.later(v)
+			if x.ran == nil {
+				x.ran = map[string]atSeq[string]{}
+			}
+			x.ran[k] = c
+		}
 		x.turnOrigin.earlier(y.turnOrigin)
 		x.createdOrigin.earlier(y.createdOrigin)
 		x.firstText.earlier(y.firstText)
@@ -213,24 +245,64 @@ func (f *fold) merge(g *fold) *fold {
 // one. It starts from the latest kept fold at or below hi and reads only the
 // events after it.
 func (s *Store) snapshotAt(hi int64) (Snapshot, error) {
-	s.folds.mu.Lock()
-	defer s.folds.mu.Unlock()
-	base := newFold(0)
-	for _, f := range s.folds.kept {
-		if f.hi <= hi && f.hi >= base.hi {
-			base = f
+	var waited *fold
+	for {
+		s.folds.mu.Lock()
+		base := newFold(0)
+		for _, f := range s.folds.kept {
+			if f.hi <= hi && f.hi >= base.hi {
+				base = f
+			}
 		}
-	}
-	f := base
-	if base.hi < hi {
+		if waited != nil && waited.hi > base.hi {
+			base = waited
+		}
+		if base.hi == hi {
+			s.folds.mu.Unlock()
+			return base.snapshot(s.id), nil
+		}
+		// A fold being made above base and up to hi: wait for it and fold
+		// only what lies past it.
+		var wait *making
+		for _, m := range s.folds.making {
+			if m.hi > base.hi && m.hi <= hi && (wait == nil || m.hi > wait.hi) {
+				wait = m
+			}
+		}
+		if wait != nil {
+			wait.waiters++
+			s.folds.mu.Unlock()
+			<-wait.done
+			if wait.err == nil {
+				waited = wait.f
+			}
+			continue // a failed one is gone from making: this list makes its own
+		}
+		m := &making{hi: hi, done: make(chan struct{})}
+		if s.folds.making == nil {
+			s.folds.making = map[int64]*making{}
+		}
+		s.folds.making[hi] = m
+		s.folds.mu.Unlock()
+
+		f := base
 		delta, err := s.foldRange(base.hi, hi)
+		if err == nil {
+			f = base.merge(delta)
+		}
+		s.folds.mu.Lock()
+		if err == nil {
+			s.folds.keep(f)
+		}
+		delete(s.folds.making, hi)
+		m.f, m.err = f, err
+		close(m.done)
+		s.folds.mu.Unlock()
 		if err != nil {
 			return Snapshot{Store: s.id, Seq: hi, Sessions: []Session{}}, err
 		}
-		f = base.merge(delta)
-		s.folds.keep(f)
+		return f.snapshot(s.id), nil
 	}
-	return f.snapshot(s.id), nil
 }
 
 // keep adds f to the kept folds, dropping the oldest past keptFolds.
@@ -267,8 +339,13 @@ func (f *fold) snapshot(store string) Snapshot {
 			u.OutputIncomplete = y.outputIncomplete
 			x.Usage = &u
 		}
-		x.Harness, x.Folder = y.agent.v[0], y.agent.v[1]
-		x.FirstAgent, x.FirstAgentID = y.firstAgent.v[0], y.firstAgent.v[1]
+		// The session's own agent decides agent, agent_id and first_agent:
+		// shell for a command session, never a turn's. The folder is still the
+		// latest model turn's.
+		x.Folder = y.agent.v[1]
+		x.AgentID = y.own.v[0]
+		x.Harness = ownHarness(y.own.v[0], y.own.v[1], y.ran)
+		x.FirstAgent, x.FirstAgentID = x.Harness, x.AgentID
 		// The first turn.started's origin wins; without one, the first
 		// session.created that names one (an asked session before its turn).
 		if y.turnOrigin.v != "" {
@@ -345,9 +422,9 @@ const (
 // activitySQL is each session's activity in a range: its bounds, turns and
 // latest client's seq. Every column it reads is in events_activity.
 const activitySQL = `SELECT session,
-			MIN(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent') THEN time END), MIN(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent') THEN time END), MAX(time),
-			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent') THEN seq END), MAX(seq),
+			MIN(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN time END), MIN(time),
+			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN time END), MAX(time),
+			MAX(CASE WHEN kind NOT IN ('session.renamed', 'changes.previewed', 'session.archived', 'session.agent', 'session.status_changed') THEN seq END), MAX(seq),
 			SUM(kind = 'turn.started'),
 			MAX(CASE WHEN client <> '' THEN seq END)
 		FROM events
@@ -378,6 +455,9 @@ const usageSQL = `SELECT session,
 // range only, through the seq (the rowid), so a small range costs little
 // however large the record.
 func (s *Store) foldRange(lo, hi int64) (*fold, error) {
+	if s.foldStarts != nil {
+		s.foldStarts(lo, hi)
+	}
 	f := newFold(hi)
 	each := func(q string, scan func(*sql.Rows) error) error {
 		if lo == 0 {
@@ -464,16 +544,36 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 	}); err != nil {
 		return nil, err
 	}
-	// The first that names an agent gives first_agent, and its saved agent
-	// first_agent_id, both from one event.
-	if err := each(`SELECT session, json_extract(data, '$.agent'), COALESCE(json_extract(data, '$.agent_id'), ''), MIN(seq)
-		FROM events WHERE `+inRange+` AND `+agentFrom+` AND `+withModel+` GROUP BY session`, func(rows *sql.Rows) error {
+	// The session's agent: its one session.agent, the first stored (store's
+	// SessionAgent reads the same one). It names the agent's harness since
+	// 0.6.15.
+	if err := each(`SELECT session, COALESCE(json_extract(data, '$.agent_id'), ''), COALESCE(json_extract(data, '$.agent'), ''), MIN(seq)
+		FROM events WHERE `+inRange+` AND kind = 'session.agent' GROUP BY session`, func(rows *sql.Rows) error {
 		var id string
 		var v atSeq[[2]string]
 		if err := rows.Scan(&id, &v.v[0], &v.v[1], &v.seq); err != nil {
 			return err
 		}
-		f.session(id).firstAgent = v
+		f.session(id).own = v
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	// The harness each saved agent ran on in the session, for a session.agent
+	// from 0.6.14, which names only the agent's id (ownHarness).
+	if err := each(`SELECT session, json_extract(data, '$.agent_id'), json_extract(data, '$.agent'), MAX(seq)
+		FROM events WHERE `+inRange+` AND kind = 'turn.started' AND COALESCE(json_extract(data, '$.agent_id'), '') <> ''
+		AND COALESCE(json_extract(data, '$.agent'), '') <> '' GROUP BY session, json_extract(data, '$.agent_id')`, func(rows *sql.Rows) error {
+		var id, agentID string
+		var v atSeq[string]
+		if err := rows.Scan(&id, &agentID, &v.v, &v.seq); err != nil {
+			return err
+		}
+		y := f.session(id)
+		if y.ran == nil {
+			y.ran = map[string]atSeq[string]{}
+		}
+		y.ran[agentID] = v
 		return nil
 	}); err != nil {
 		return nil, err
@@ -628,4 +728,22 @@ func (s *Store) foldRange(lo, hi int64) (*fold, error) {
 		return nil, err
 	}
 	return f, nil
+}
+
+// ownHarness is the harness of a session's agent id: the one its session.agent
+// names (h, from 0.6.15 on); else the id itself when it is a harness name (a
+// default agent, or shell); else, for a saved agent of a session.agent from
+// 0.6.14, the harness of the session's latest turn on that agent (ran). ""
+// for a session with no agent.
+func ownHarness(id, h string, ran map[string]atSeq[string]) string {
+	switch {
+	case id == "":
+		return ""
+	case h != "":
+		return h
+	}
+	if _, ok := harness.Get(id); ok {
+		return id
+	}
+	return ran[id].v
 }

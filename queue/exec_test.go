@@ -38,7 +38,7 @@ func TestCommandLane(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 
 	asking := makeJob(t, q, Spec{Session: ids.SessionID(sess)})
@@ -143,7 +143,7 @@ func TestCommandsPastTheOldPerTurnCountRun(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 	lim := Limits{}
 	mk := func() error {
@@ -167,7 +167,7 @@ func TestOwnerOnOverACommandDelivers(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", AgentID: "a_1", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 	c := commandIn(t, q, ws, sess, first.Turn, "make gate")
 	if _, err := q.RegisterOn(DefaultTeam, OnCommandEnded, c.Turn, sess, "", Maker{}); err != nil {
@@ -208,7 +208,7 @@ func TestCommandIsDelegatedInTheLane(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws, sess := ids.WorkspaceID(first.Session), first.Session
 
 	asking := makeJob(t, q, Spec{Session: ids.SessionID(sess)})

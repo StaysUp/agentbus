@@ -57,6 +57,9 @@ func (a *API) search(w http.ResponseWriter, r *http.Request, session string) {
 		}
 		limit = n
 	}
+	if _, ok := a.requireSession(w, session); !ok {
+		return
+	}
 	// A turn's own search is never a hit of it: in its own session, its own
 	// turn is left out, which the turn holds in its context anyway.
 	skip := ""

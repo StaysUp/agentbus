@@ -93,6 +93,9 @@ func LeaveOf(paths []string) Leave {
 	return l
 }
 
+// listWorkers is how many folders List reads at once.
+func listWorkers() int { return max(4, runtime.GOMAXPROCS(0)) }
+
 // List finds every file and folder under root, in no set order, reading
 // several folders at once: a stat of each entry is most of a walk's cost,
 // and a disk answers several at once faster than one after another. A
@@ -128,15 +131,14 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 		unlisted []string // folders it could not list, under mu
 		// rootErr is set by the root's visit, which runs before any other.
 		rootErr error
-		sem     = make(chan struct{}, max(4, runtime.GOMAXPROCS(0)))
+		// A fixed number of goroutines read the folders, never one per folder:
+		// a folder still to read waits in queued, not in a goroutine (#113).
+		queued  = []Entry{{Path: root}} // found and not yet read, under mu
+		reading int                     // folders being read now, under mu
+		turn    = sync.NewCond(&mu)     // queued grew, or a read ended
 	)
-	var visit func(dir, rel string)
-	visit = func(dir, rel string) {
-		defer wg.Done()
-		if stop.Load() {
-			return
-		}
-		sem <- struct{}{}
+	// visit reads one folder and returns the folders in it.
+	visit := func(dir, rel string) []Entry {
 		var mine []Entry
 		var subs []Entry
 		d, err := os.Open(dir)
@@ -171,30 +173,49 @@ func List(root string, skipGit bool, limit int, leave Leave) (out []Entry, trunc
 				}
 			}
 		}
-		<-sem
 		switch {
 		case err != nil && rel == "":
 			rootErr = err // the root is its own error, whatever it is
-			return
+			return nil
 		case errors.Is(err, fs.ErrNotExist):
-			return // gone during the walk
+			return nil // gone during the walk
 		case err != nil:
 			// What it holds is not known: none of it is listed.
 			mu.Lock()
 			unlisted = append(unlisted, rel)
 			mu.Unlock()
-			return
+			return nil
 		}
 		mu.Lock()
 		out = append(out, mine...)
 		mu.Unlock()
-		for _, e := range subs {
-			wg.Add(1)
-			go visit(e.Path, e.Rel)
+		return subs
+	}
+	// work reads folders until none is left, or the walk stops.
+	work := func() {
+		mu.Lock()
+		defer mu.Unlock()
+		for {
+			for len(queued) == 0 && reading > 0 {
+				turn.Wait() // a read still going may find more
+			}
+			if len(queued) == 0 || stop.Load() {
+				return
+			}
+			e := queued[len(queued)-1]
+			queued = queued[:len(queued)-1]
+			reading++
+			mu.Unlock()
+			subs := visit(e.Path, e.Rel)
+			mu.Lock()
+			reading--
+			queued = append(queued, subs...)
+			turn.Broadcast()
 		}
 	}
-	wg.Add(1)
-	visit(root, "")
+	for range listWorkers() {
+		wg.Go(work)
+	}
 	wg.Wait()
 	if rootErr != nil {
 		return nil, false, rootErr

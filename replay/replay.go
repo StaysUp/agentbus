@@ -163,6 +163,13 @@ type format interface {
 	// one that made it, as after the person switched agents: what belongs to
 	// the model or the process that made it goes, the conversation stays.
 	otherModel(msgs []json.RawMessage) ([]json.RawMessage, error)
+	// withoutThinking is m, a message of an earlier turn, without the
+	// reasoning the model signed in it, and false when nothing of m is left.
+	// A signed block is checked against what stood before it when the model
+	// made it, so it goes when a message before it changed (staleThinking).
+	// otherModel drops a message with nothing left; staleThinking puts a note
+	// in its place.
+	withoutThinking(m json.RawMessage) (json.RawMessage, bool)
 
 	// What the history budget needs (budget.go).
 	//
@@ -216,6 +223,9 @@ type ending struct {
 	// gets in place of the results that never came.
 	asked   bool
 	results []json.RawMessage
+	// cut says the reply asked for a tool and the API cut it off (the
+	// output limit, the context window): the call may never have been whole.
+	cut bool
 }
 
 // notFinished is the result a history gives a tool call whose result never
@@ -255,6 +265,9 @@ type history struct {
 	// tools are the tool definitions of the turn's last request (Claude
 	// Code): among them each deferred tool ToolSearch loaded (carryLoaded).
 	tools []json.RawMessage
+	// sent is what the turn's requests have sent of the history (Claude
+	// Code), set when the turn's history is fitted.
+	sent *sentHistory
 	// src is where each message's full bytes are in the record, for the
 	// stubs the budget writes; shorter than messages when the last ones
 	// are AgentBus's own (a note, a result that never came).
@@ -637,7 +650,9 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		if !ok {
 			continue
 		}
-		if _, e, err := r.f.reply(got, c.a.Stop, compactedResult); err == nil && e.asked {
+		// A cut reply's call may never have been whole, so it is not a call
+		// that ran (compactedResult): it is passed over, as a reply with none.
+		if _, e, err := r.f.reply(got, c.a.Stop, compactedResult); err == nil && e.asked && !e.cut {
 			base, rep, asked = c, got, true
 			break
 		}
@@ -886,6 +901,9 @@ func endUnfinished(f format, h *history, turn string, a store.Call, end store.Tu
 	}
 	var how string
 	switch {
+	case kept && e.cut && len(e.results) > 0:
+		h.messages = append(h.messages, e.results...)
+		how = "its last reply was cut off (stop reason " + a.Stop + ") while the model was asking for a tool, so that tool may not have run"
 	case kept && e.asked && len(e.results) > 0:
 		h.messages = append(h.messages, e.results...)
 		how = "it stopped while a tool was running"
@@ -1389,6 +1407,9 @@ func (r *Replayer) fitted(session string, ti turnInfo, req request) (*history, [
 		share = r.budgetShare()
 	}
 	h, step := r.fit(session, ti.from, full, model, share)
+	own := *h
+	own.sent = new(sentHistory)
+	h = &own
 	r.mu.Lock()
 	if len(r.fits) >= memoMax {
 		// Only closed turns go: a running turn's requests must keep the
@@ -1488,6 +1509,11 @@ func (claude) read(c store.CallContext) ([]json.RawMessage, string, int) {
 	return msgs, identityOf(sys), tools
 }
 
+// claudeCutStops are the stop reasons of a Claude reply the API cut off
+// before the model was done: its output limit, or the model's context window
+// (Anthropic's "Stop reasons and fallback", read 2026-12-06).
+var claudeCutStops = map[string]bool{"max_tokens": true, "model_context_window_exceeded": true}
+
 func (claude) recoverable() bool { return true }
 
 func (claude) mainLayout(msgs []json.RawMessage, prompt string) bool { return mainLayout(msgs, prompt) }
@@ -1509,22 +1535,25 @@ func (claude) carry(h *history, c store.CallContext) {
 
 func (claude) asHistory(m json.RawMessage) (json.RawMessage, error) { return asHistory(m) }
 
-// reply: the assistant message. One that stopped for tool_use asked for
-// tools; its results are a user message with a tool_result marked as an
-// error for each tool_use.
+// reply: the assistant message. One with a tool_use asked for tools,
+// whatever its stop: its results are a user message with a tool_result marked
+// as an error for each tool_use, since the API refuses a history in which a
+// tool_use has no tool_result after it. A reply the API cut off
+// (claudeCutStops) while the model was asking for a tool was cut: its call
+// may never have been whole.
 func (claude) reply(rep body.Reply, stop, unanswered string) ([]json.RawMessage, ending, error) {
 	m, err := asHistory(rep.Message)
 	if err != nil {
 		return nil, ending{}, err
 	}
-	if stop != "tool_use" {
-		return []json.RawMessage{m}, ending{finished: true}, nil
-	}
 	ids, err := toolUseIDs(m)
 	if err != nil {
 		return nil, ending{}, err
 	}
-	e := ending{asked: true}
+	if stop != "tool_use" && len(ids) == 0 {
+		return []json.RawMessage{m}, ending{finished: true}, nil
+	}
+	e := ending{asked: true, cut: claudeCutStops[stop]}
 	if len(ids) > 0 {
 		blocks := make([]json.RawMessage, len(ids))
 		for i, id := range ids {
@@ -1642,6 +1671,16 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if hist, err = unreferenced(hist, searchable(tools)); err != nil {
 		return nil, nil, err
 	}
+	// A reference made text changed an earlier message, so the thinking after
+	// it is left out.
+	hist = staleThinking(claude{}, h.messages, hist)
+	// What the turn's own replies follow is the history its first request
+	// sent, so a request that sends another leaves their thinking out too
+	// (sentHistory).
+	rest := msgs[sys+1:]
+	if h.sent.differs(hist) {
+		rest = staleThinking(claude{}, nil, rest)
+	}
 	// Claude Code's standing context (CLAUDE.md, memory, AGENTS.md: context)
 	// rides in the history's first message (withStanding put it there before
 	// the fit when it was missing), so the fresh process's own copy in the
@@ -1678,7 +1717,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if m1 != nil {
 		newMsgs = append(newMsgs, m1)
 	}
-	newMsgs = append(newMsgs, msgs[sys+1:]...)
+	newMsgs = append(newMsgs, rest...)
 	if addBP {
 		last := len(hist) - 1
 		withBP, err := breakpointOnLast(hist[last], breakpointValue(fields, newMsgs, last))
@@ -1892,7 +1931,10 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 		var drop map[string]bool
 		switch role(m) {
 		case "assistant":
-			drop = map[string]bool{"thinking": true, "redacted_thinking": true}
+			if left, ok := (claude{}).withoutThinking(m); ok {
+				out = append(out, left)
+			}
+			continue
 		case "system":
 			drop = map[string]bool{"tool_addition": true, "tool_removal": true}
 		default:
@@ -1905,7 +1947,7 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 		}
 		fields := all[:0:0]
 		for _, f := range all {
-			if role(m) != "system" || f.Key == "role" || f.Key == "content" {
+			if f.Key == "role" || f.Key == "content" {
 				fields = append(fields, f)
 			}
 		}
@@ -1928,7 +1970,7 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 			case len(left) == len(blocks):
 			case len(left) == 0:
 				keep = false
-			case role(m) == "system" && allText(left):
+			case allText(left):
 				var sb strings.Builder
 				for _, b := range left {
 					var s string
@@ -1946,6 +1988,35 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 		}
 	}
 	return out, nil
+}
+
+// thinkingBlocks are the content blocks that hold the model's signed reasoning.
+var thinkingBlocks = map[string]bool{"thinking": true, "redacted_thinking": true}
+
+// withoutThinking: an assistant message loses its thinking and
+// redacted_thinking blocks; false when it held nothing else.
+func (claude) withoutThinking(m json.RawMessage) (json.RawMessage, bool) {
+	if role(m) != "assistant" {
+		return m, true
+	}
+	blocks, ok := body.Elements(field(m, "content"))
+	if !ok {
+		return m, true
+	}
+	left := make([]json.RawMessage, 0, len(blocks))
+	for _, b := range blocks {
+		if !thinkingBlocks[body.Label(b, "type")] {
+			left = append(left, b)
+		}
+	}
+	switch {
+	case len(left) == len(blocks):
+		return m, true
+	case len(left) == 0:
+		return nil, false
+	}
+	out, _ := setField(m, "content", joinArray(left))
+	return out, true
 }
 
 // systemIdentity names a request's system prompt: its blocks after the first,

@@ -102,7 +102,7 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	if code, _ := sendAPI(t, svc, tok, "PUT", "/api/v0/subscriptions/anthropic/key", map[string]any{"key": upKey}); code != http.StatusNoContent {
 		t.Fatalf("set the key: %d", code)
 	}
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "claude on its key", "harness": "claude", "access": "api"})
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "claude on its key", "harness": "claude", "access": "api"})
 	if code != http.StatusCreated {
 		t.Fatalf("agent: %d %v", code, ag)
 	}
@@ -246,8 +246,8 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 	claudeResult := `{"type":"result","subtype":"success","result":"one","session_id":"fake-resume-1"}` + "\n"
 
 	for _, fields := range []map[string]any{
-		{"name": "Mine", "harness": "claude", "access": "subscription"},
-		{"name": "Routed", "harness": "claude", "access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "OPENROUTER_API_KEY"},
+		{"mode": "copy", "name": "Mine", "harness": "claude", "access": "subscription"},
+		{"mode": "copy", "name": "Routed", "harness": "claude", "access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "OPENROUTER_API_KEY"},
 	} {
 		id := save(fields)
 		session, _ := startRun(t, svc, tok, id, claudeResult)
@@ -268,7 +268,7 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 
 	// Edited from claude to codex: the session's next turn runs codex, and
 	// control adds codex's sign-in to its call.
-	id := save(map[string]any{"name": "Edited", "harness": "claude", "access": "subscription"})
+	id := save(map[string]any{"mode": "copy", "name": "Edited", "harness": "claude", "access": "subscription"})
 	session, _ := startRun(t, svc, tok, id, claudeResult)
 	if code, ag := sendAPI(t, svc, tok, "PUT", "/api/v0/agents/"+id, map[string]any{"name": "Edited", "harness": "codex", "access": "subscription"}); code != http.StatusOK {
 		t.Fatalf("edit: %d %v", code, ag)
@@ -309,7 +309,7 @@ func TestUpTurnShowsTheVendorsRefusal(t *testing.T) {
 	t.Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[]}`)
 	t.Setenv("ABTEST_FAKE_EXIT", "1")
 	t.Setenv("ABTEST_FAKE_STDERR", "ERROR codex_api::endpoint: something else went wrong")
-	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "Codex 5.5", "harness": "codex",
+	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Codex 5.5", "harness": "codex",
 		"access": "subscription", "model": "gpt-5.5"})
 	if code != http.StatusCreated {
 		t.Fatalf("agent: %d %v", code, ag)

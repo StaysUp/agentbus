@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/folders"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
@@ -28,6 +29,18 @@ import (
 // turn has a reply to replay. replay_test.go starts a service with it on.
 func runService(t *testing.T, home string, getenv func(string) string, grace time.Duration) *service {
 	return runServiceWith(t, home, getenv, grace, "http://127.0.0.1:1", true)
+}
+
+// waitFirstReport waits for the built-in runner's first report to land as
+// runner.reported. A test that reads every event the record stored in a
+// window waits for it first: it lands once, after the first probe, and
+// would else fall in the window (it did under -race, 0.6.14's gate).
+func waitFirstReport(t *testing.T, svc *service) {
+	t.Helper()
+	waitFor(t, "the runner's first report", func() bool {
+		recs, err := svc.store.After(0, store.Filter{Only: true, Kinds: []string{string(event.RunnerReported)}}, 1)
+		return err == nil && len(recs) > 0
+	})
 }
 
 func runServiceWith(t *testing.T, home string, getenv func(string) string, grace time.Duration, upstream string, noReplay bool) *service {
@@ -260,6 +273,32 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	}
 }
 
+// postRunning takes a turn that started and has already ended as started: an
+// agent that exits at once can end its turn before postTurn reads it again
+// (CI ubuntu, 2026-12-10: TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode
+// read 202 "failed" for the fake agent that exits 3). Here the turn's job has
+// surely ended before postRunning asks, by the same idempotency key.
+func TestPostRunningTakesATurnThatAlreadyEnded(t *testing.T) {
+	home := t.TempDir()
+	svc := runService(t, home, nil, 0)
+	tok := readToken(t, home)
+	t.Setenv("ABTEST_FAKE_EXIT", "3")
+	body := firstTurnBody(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false,
+		"prompt": "hello", "idempotency_key": testKey(t)})
+	code, first, raw := postTurn(t, svc, tok, body)
+	tu, _ := first["turn"].(string)
+	if code != http.StatusAccepted || tu == "" {
+		t.Fatalf("turn: %d %s", code, raw)
+	}
+	if j := waitEnded(t, svc, tu); j.State != queue.Failed {
+		t.Fatalf("the turn's job %s %s, want failed by the agent's exit 3", j.State, j.Result)
+	}
+	out, _ := postRunning(t, svc, tok, body)
+	if out["turn"] != tu || out["state"] != "failed" {
+		t.Fatalf("postRunning: %v, want turn %s, failed", out, tu)
+	}
+}
+
 // An agent that exits with an error leaves its last stderr lines on its
 // run.ended, with state failed and its own error line as the error, and
 // the turn's error says that line: the record says why it failed, not only
@@ -278,10 +317,11 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 		}
 		id, _ := out["session"].(string)
 		c := waitClosed(t, svc.store, id)
-		want, wantErr, wantState := "", "", store.TurnFinished
+		// run.ended keeps the run's word; the turn reads A2A's.
+		want, wantErr, wantState, wantTurn := "", "", store.RunFinished, store.TurnCompleted
 		if exit == "1" {
 			want = "starting\nError: Eligibility check failed: request failed with status 401"
-			wantErr, wantState = "Error: Eligibility check failed: request failed with status 401", store.TurnFailed
+			wantErr, wantState, wantTurn = "Error: Eligibility check failed: request failed with status 401", store.RunFailed, store.TurnFailed
 		}
 		if c.ErrorTail != want || c.State != wantState || c.Error != wantErr {
 			t.Fatalf("exit %s: run.ended %+v, want error_tail %q, state %s, error %q", exit, c, want, wantState, wantErr)
@@ -290,7 +330,7 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 		if err != nil || len(list.Turns) != 1 {
 			t.Fatalf("turns: %+v %v", list, err)
 		}
-		if tr := list.Turns[0]; tr.State != wantState || tr.ErrorTail != want || tr.Error != wantErr {
+		if tr := list.Turns[0]; tr.State != wantTurn || tr.ErrorTail != want || tr.Error != wantErr {
 			t.Fatalf("turn %+v", tr)
 		}
 	}
@@ -410,6 +450,7 @@ func TestRunRefusals(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	waitFirstReport(t, svc)
 	folder := t.TempDir()
 	file := filepath.Join(folder, "f")
 	os.WriteFile(file, nil, 0o600)
@@ -549,7 +590,7 @@ func TestPersonsTurnsAreNotBounded(t *testing.T) {
 	waitFor(t, "nine turns running at once", func() bool {
 		for _, id := range turns {
 			code, one := sendAPI(t, svc, tok, "GET", "/api/v0/turns/"+id, nil)
-			if code != 200 || one["turn"].(map[string]any)["state"] != "running" {
+			if code != 200 || one["turn"].(map[string]any)["state"] != "working" {
 				return false
 			}
 		}

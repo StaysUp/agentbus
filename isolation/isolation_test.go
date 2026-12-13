@@ -518,3 +518,32 @@ func TestCacheDirGoesWithClose(t *testing.T) {
 		t.Fatalf("the cache %s is left after Close: %v", c, err)
 	}
 }
+
+// A walled turn's own temp folders (TempDir) sit beside the caches, outside
+// the copy and the space's state, so a scratch file is never a change of the
+// session; Close removes them with the rest.
+func TestTempDirGoesWithClose(t *testing.T) {
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "a1"})
+	b, s := open(t, Copy, src)
+	d := TempDir(s)
+	for _, in := range []string{s.state(), s.Root, CacheDir(s)} {
+		if rel, err := filepath.Rel(in, d); err == nil && !strings.HasPrefix(rel, "..") {
+			t.Fatalf("TempDir %s is inside %s", d, in)
+		}
+	}
+	fixture(t, d, map[string]string{"s_a/scratch": "x"})
+	cp, err := b.Checkpoint(s, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ch, err := b.Diff(s, Base, cp.Name); err != nil || len(ch.Files) != 0 {
+		t.Fatalf("a scratch file showed up as changes: %+v %v", ch.Files, err)
+	}
+	if err := Close(s); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(d); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the temp folders %s are left after Close: %v", d, err)
+	}
+}

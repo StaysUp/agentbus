@@ -40,6 +40,11 @@ func TestWorkspaceMode(t *testing.T) {
 		if code != http.StatusCreated || ws.Mode != c.mode || ws.Sandbox != c.sandbox {
 			t.Errorf("%s: %d %s, want mode %s sandbox %v", c.body, code, raw, c.mode, c.sandbox)
 		}
+		// The record says the mode itself, whichever mode: a reader of
+		// workspace.created needs nothing else to know it.
+		if made, found, err := e.store.EventByID("", "", "wc_"+ws.ID); err != nil || !found || made.Mode != c.mode {
+			t.Errorf("%s: workspace.created mode %q (%v %v), want %s", c.body, made.Mode, found, err, c.mode)
+		}
 		resp, raw := do(t, e.req(t, "GET", "/api/v0/workspaces/"+ws.ID, nil))
 		var back store.Workspace
 		if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &back) != nil || back.Mode != c.mode || back.Sandbox != c.sandbox {
@@ -97,6 +102,9 @@ func TestWorkspaceMode(t *testing.T) {
 		code, ws, raw := make(`{"from":{"workspace":"` + c.from + `","checkpoint":"base"}}`)
 		if code != http.StatusCreated || ws.Mode != c.mode || ws.From == nil {
 			t.Errorf("a workspace made from a %s one: %d %s", c.mode, code, raw)
+		}
+		if made, _, _ := e.store.EventByID("", "", "wc_"+ws.ID); made.Mode != c.mode {
+			t.Errorf("a workspace made from a %s one records mode %q", c.mode, made.Mode)
 		}
 		if code, ws, raw := make(`{"from":{"workspace":"` + c.from + `","checkpoint":"base"},"mode":"` + c.mode + `"}`); code != http.StatusCreated || ws.Mode != c.mode {
 			t.Errorf("made from a %s one, naming its mode: %d %s", c.mode, code, raw)

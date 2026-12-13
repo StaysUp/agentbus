@@ -74,7 +74,8 @@ const (
 // record; one that may go is left queued, for this take to choose. A put-away
 // whose workspace has no copy row ends kept too: there is nothing on disk.
 func (q *Queue) decidePutAways(tx *sql.Tx, runnerID, team string, now time.Time) error {
-	rows, err := tx.Query(`SELECT j.id, j.links, `+jobCopyKey("j")+`, json_extract(j.spec, '$.fork.workspace') IS NOT NULL,
+	rows, err := tx.Query(`SELECT j.id, j.links, `+jobCopyKey("j")+`, json_extract(j.spec, '$.fork.workspace') IS NOT NULL AND COALESCE(json_extract(j.spec, '$.asked'), 0) = 0,
+			COALESCE(json_extract(j.spec, '$.asked'), 0) != 0,
 			EXISTS (SELECT 1 FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team)
 		FROM jobs j WHERE j.team = ? AND j.kind = 'put_away' AND j.state = 'queued'
 		AND j.not_before <= `+strconv.FormatInt(nanos(now), 10)+`
@@ -85,13 +86,13 @@ func (q *Queue) decidePutAways(tx *sql.Tx, runnerID, team string, now time.Time)
 		return fmt.Errorf("queue: read put-aways: %w", err)
 	}
 	type due struct {
-		id, links, ws string
-		fork, hasCopy bool
+		id, links, ws        string
+		fork, asked, hasCopy bool
 	}
 	var ds []due
 	for rows.Next() {
 		var d due
-		if err := rows.Scan(&d.id, &d.links, &d.ws, &d.fork, &d.hasCopy); err != nil {
+		if err := rows.Scan(&d.id, &d.links, &d.ws, &d.fork, &d.asked, &d.hasCopy); err != nil {
 			rows.Close()
 			return fmt.Errorf("queue: read put-aways: %w", err)
 		}
@@ -106,7 +107,7 @@ func (q *Queue) decidePutAways(tx *sql.Tx, runnerID, team string, now time.Time)
 		_ = json.Unmarshal([]byte(d.links), &l)
 		why := KeptNoCopy
 		if d.hasCopy {
-			if why, err = q.putAwayWhy(tx, team, d.id, ids.WorkspaceID(d.ws), d.fork, l.Because); err != nil {
+			if why, err = q.putAwayWhy(tx, team, d.id, ids.WorkspaceID(d.ws), d.fork, d.asked, l.Because); err != nil {
 				return err
 			}
 		}
@@ -130,7 +131,7 @@ func (q *Queue) decidePutAways(tx *sql.Tx, runnerID, team string, now time.Time)
 // a discard and then an apply, and the apply's on fire first): every older one
 // ends kept for it, and it is not held up by them. So a settled copy always
 // has one put-away that can still go.
-func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork bool, because *Because) (string, error) {
+func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork, asked bool, because *Because) (string, error) {
 	if q.putAwayOn == nil || !q.putAwayOn() {
 		return KeptOff, nil
 	}
@@ -156,6 +157,20 @@ func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork
 	if busy > 0 {
 		return KeptBusy, nil
 	}
+	// A turn of a workspace made from this one's copy, not yet ended, may
+	// still need this copy to make its own (forkTake): keep it until it has.
+	// A fork whose copy was made and put away since makes it again from its
+	// folders once this copy is gone (runner.prepare).
+	var forks int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs j WHERE j.team = ? AND j.ended IS NULL
+		AND json_extract(j.spec, '$.fork.workspace') = ?
+		AND NOT EXISTS (SELECT 1 FROM copies s WHERE s.id = `+jobCopyKey("j")+` AND s.team = j.team)`,
+		team, string(ws)).Scan(&forks); err != nil {
+		return "", fmt.Errorf("queue: read put-away lane: %w", err)
+	}
+	if forks > 0 {
+		return KeptBusy, nil
+	}
 	if q.activity == nil || q.applied == nil {
 		return KeptNoRecord, nil
 	}
@@ -168,14 +183,20 @@ func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork
 	}
 	if fork {
 		// A workspace made from another's copy is never applied: its changes
-		// are in the record, so its copy holds nothing it must keep.
+		// are in the record, so its copy holds nothing it must keep. One made
+		// for an asked session is not counted here (decidePutAways): its
+		// changes wait for a discard, as any copy's do.
 		return "", nil
 	}
 	st, err := q.applied(ws)
 	if err != nil {
 		return KeptNoRecord, nil
 	}
-	if !st.Settled() {
+	// A workspace made for an asked session goes once nothing in it would be
+	// applied: each of its turns was applied or changed no file
+	// (applied.State.NothingToApply), and a turn that ended with no count keeps it.
+	// Any other copy waits for an apply or a discard (Settled).
+	if asked && !st.NothingToApply() || !asked && !st.Settled() {
 		return KeptUnapplied, nil
 	}
 	return "", nil

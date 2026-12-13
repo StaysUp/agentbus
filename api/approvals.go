@@ -17,6 +17,7 @@ package api
 // header value is in the answer.
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
@@ -214,7 +216,7 @@ func (a *API) decideApproval(w http.ResponseWriter, r *http.Request, id string) 
 	// allow, for the turns after this one; once changes no settings.
 	_ = once
 	if always {
-		if err := a.allowCommands(alwaysRules(h)); err != nil {
+		if err := a.allowCommandsAs(alwaysRules(h), actorOf(r)); err != nil {
 			writeError(w, http.StatusInternalServerError, "the approval could not be written to the settings")
 			return
 		}
@@ -225,7 +227,7 @@ func (a *API) decideApproval(w http.ResponseWriter, r *http.Request, id string) 
 	// the answer from this recorded decision. An old or remote approval with no
 	// live hold just records the answer — no automatic next turn, which would
 	// cost turns the agent may no longer need (his call, 2026-11-17).
-	if err := a.recordDecision(h, decision, "a person"); err != nil {
+	if err := a.recordDecision(h, decision, "a person", jobs.EventBy(askedBy(r))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -259,7 +261,9 @@ func (a *API) approvalByID(id string) (h heldReply, exists, decided bool, err er
 // recordDecision writes approval.decided for a held reply: Approval ties it to
 // its request, and the text says how it ended (once, always or refuse) and who
 // answered.
-func (a *API) recordDecision(h heldReply, decision, by string) error {
+// actor is who answered, as the record names actors (event.By): the person
+// through the key control named, or a Direct agent's turn.
+func (a *API) recordDecision(h heldReply, decision, by string, actor *event.By) error {
 	e := event.Event{
 		Kind:     event.ApprovalDecided,
 		Session:  h.session,
@@ -268,6 +272,7 @@ func (a *API) recordDecision(h heldReply, decision, by string) error {
 		ToolID:   h.toolID,
 		Rule:     firstOf(h.rules),
 		Text:     decisionText(decision, by),
+		By:       actor,
 	}
 	e.ID, e.Time = newEventID(), a.cfg.Now().UTC()
 	_, _, err := a.cfg.Store.Append(e)
@@ -302,7 +307,11 @@ func (a *API) releaseApproval(id string) {
 // so none is left to ask again. A wildcard ("*", "tool:*") is never added or
 // taken out: a person approved one call, not everything the wildcard covers.
 // An approval recorded before this rule may still carry one; it is skipped.
-func (a *API) allowCommands(rules []string) error {
+func (a *API) allowCommands(rules []string) error { return a.allowCommandsAs(rules, nil) }
+
+// allowCommandsAs is allowCommands, its settings change made by the actor by
+// (the record's by in JSON; nil names nobody).
+func (a *API) allowCommandsAs(rules []string, by json.RawMessage) error {
 	var add []string
 	for _, r := range rules {
 		if !gateway.WildcardRule(r) && !contains(add, r) {
@@ -326,7 +335,7 @@ func (a *API) allowCommands(rules []string) error {
 			}
 		}
 		change := settings.Policy{Allow: union(p.Allow, add), Ask: without(p.Ask, drop)}
-		if _, _, err = settings.ChangePolicy(a.cfg.Settings, change, v); !errors.Is(err, settings.ErrChanged) {
+		if _, _, err = settings.ChangePolicy(settings.As(a.cfg.Settings, by), change, v); !errors.Is(err, settings.ErrChanged) {
 			return err
 		}
 	}

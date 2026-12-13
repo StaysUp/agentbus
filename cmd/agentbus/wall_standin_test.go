@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -24,9 +25,13 @@ import (
 // library, the settings, the starter, "--", the command), it appends the settings, the
 // command and its folder as one JSON line to ABTEST_FAKE_WALL_LOG when that
 // is set, and runs the command in its place. It holds no wall around a turn.
-// It holds the probe's: the folders the probe's settings deny, beside the
-// probe's own folder in its temp folder, are read-only while its command
-// runs, so a runner's probe passes as it does on a machine srt can wall.
+// With ABTEST_FAKE_WALL_REFUSE set to a path, it leaves one refused write of
+// that path where the launcher keeps them on macOS (wall.Refusals), as if the
+// command's write there had been refused.
+// It holds the probe's: the folders beside the probe's own folder in its
+// temp folder that the probe's settings do not let it write (allowWrite is
+// an allow-list) are read-only while its command runs, so a runner's probe
+// passes as it does on a machine srt can wall.
 const fakeWallEnv = "ABTEST_FAKE_WALL"
 
 // init makes this binary the stand-in's node when asked, and swaps the wall's
@@ -142,15 +147,27 @@ func fakeNode() {
 			f.Close()
 		}
 	}
+	if p := os.Getenv("ABTEST_FAKE_WALL_REFUSE"); p != "" && !inProbe(wd) {
+		line, _ := json.Marshal(map[string]string{"line": "sh(1) deny(1) file-write-create " + p})
+		if f, err := os.OpenFile(filepath.Join(filepath.Dir(a[2]), "refused"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			f.Write(append(line, '\n'))
+			f.Close()
+		}
+	}
 	var s struct {
 		Filesystem struct {
-			DenyWrite []string `json:"denyWrite"`
+			AllowWrite []string `json:"allowWrite"`
 		} `json:"filesystem"`
 	}
 	json.Unmarshal(raw, &s)
 	var held []string
-	for _, d := range s.Filesystem.DenyWrite {
-		if filepath.Dir(d) == filepath.Dir(wd) && inProbe(wd) {
+	if inProbe(wd) {
+		entries, _ := os.ReadDir(filepath.Dir(wd))
+		for _, e := range entries {
+			d := filepath.Join(filepath.Dir(wd), e.Name())
+			if !e.IsDir() || slices.Contains(s.Filesystem.AllowWrite, d) {
+				continue
+			}
 			if os.Chmod(d, 0o500) == nil {
 				held = append(held, d)
 			}

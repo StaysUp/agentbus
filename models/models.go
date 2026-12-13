@@ -49,7 +49,7 @@ type List struct {
 	// Source says where the list came from, for a screen.
 	Source    string     `json:"source" doc:"Where the list comes from: api (the official list-models call of OpenRouter or of the vendor, made by control with the key set in Settings), command (the unmodified harness on an API key, agy's: in a clean home of its own on control, with a placeholder key and no call; control runs no CLI on a login), runner (a plan's list: what the harness left in its models cache after a turn, reported by a runner), fixed (the list in the harness's registry entry, such as claude's aliases)."`
 	FetchedAt *time.Time `json:"fetched_at,omitempty" doc:"When the list was fetched or reported. Absent for a fixed list and for one never fetched."`
-	Error     string     `json:"error,omitempty" doc:"Why the list is empty or old, in fixed words, such as no runner has reported Codex's models yet. The models kept from before, if any, are still listed."`
+	Error     string     `json:"error,omitempty" doc:"Why the list is empty or old, in fixed words, such as no runner has reported Codex's models yet: leave the model empty to use Codex's own default. The models kept from before, if any, are still listed."`
 }
 
 // Source kinds.

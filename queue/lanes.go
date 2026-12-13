@@ -58,7 +58,7 @@ func (l Lane) Known() bool {
 //     as every session the person started does (treeOf), and no session an
 //     agent started does. The receiving session decides, not the reply's tree,
 //     which is that of the session it came from;
-//   - every other turn is the person's: the main token's, the cockpit's.
+//   - every other turn is the person's: an API key's, the cockpit's.
 //
 // (Codex reviews: evt_ffeb7b5ccdb2ee05, read from the tree alone a turn an
 // agent asked for in its own root session counted as the person's; round 3, a

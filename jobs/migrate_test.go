@@ -35,7 +35,7 @@ type migEnv struct {
 func newMigEnv(t *testing.T) *migEnv {
 	t.Helper()
 	dir := t.TempDir()
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestMigrateAppliedLeavesACompleteRecord(t *testing.T) {
 // Without a record the queue cannot say what is applied, and says so rather
 // than answering from its job rows.
 func TestQueueWithoutRecordRefuses(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

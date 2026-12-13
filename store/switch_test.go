@@ -11,7 +11,7 @@ import (
 )
 
 // A session whose turns ran on different agents: each turn names its own
-// agent, the session keeps its first agent beside its latest, a transcript
+// agent, the session's row keeps the session's own agent, a transcript
 // reads every turn's words and last reply without any earlier transcript,
 // a turn that got one reads back the prompt its agent got, and a resume id
 // from before a switch to another harness reads as stale.
@@ -19,6 +19,9 @@ func TestSessionAcrossAgents(t *testing.T) {
 	s := open(t, filepath.Join(t.TempDir(), "events.db"))
 	exit0 := 0
 	for _, e := range []event.Event{
+		// The session's agent, as a record from before 0.6.14 never had one:
+		// the row reads it, never a turn's.
+		{ID: "sa_s", Kind: event.SessionAgent, Session: "s", AgentID: "a_haiku", Harness: "claude"},
 		{ID: "1", Kind: event.RunStarted, Session: "s", Turn: "t1", Hold: "h1", Harness: "claude", AgentID: "a_haiku", Folder: "/w"},
 		{ID: "2", Kind: event.TurnStarted, Session: "s", Turn: "t1", Text: "remember PELICAN", Harness: "claude", AgentID: "a_haiku", Folder: "/w"},
 		{ID: "3", Kind: event.ModelRequested, Session: "s", Turn: "t1", Exchange: "x-1", Model: "claude-haiku"},
@@ -45,8 +48,8 @@ func TestSessionAcrossAgents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if x := session(t, snap, "s"); x.Harness != "codex" || x.FirstAgent != "claude" || x.FirstAgentID != "a_haiku" {
-		t.Errorf("session agent %q first %q (%q), want codex and claude (a_haiku)", x.Harness, x.FirstAgent, x.FirstAgentID)
+	if x := session(t, snap, "s"); x.Harness != "claude" || x.AgentID != "a_haiku" || x.FirstAgent != "claude" || x.FirstAgentID != "a_haiku" {
+		t.Errorf("session agent %q (%q) first %q (%q), want claude (a_haiku) for both: the session's own, not its latest turn's codex", x.Harness, x.AgentID, x.FirstAgent, x.FirstAgentID)
 	}
 
 	tr, err := s.Transcript("s")

@@ -180,6 +180,9 @@ func (a *API) sessionContext(w http.ResponseWriter, r *http.Request, id string) 
 	if !ok {
 		return
 	}
+	if _, ok := a.requireSession(w, id); !ok {
+		return
+	}
 	sc, err := a.cfg.Store.SessionContext(id, before, limit)
 	if err != nil {
 		a.internal(w)

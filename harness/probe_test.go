@@ -57,3 +57,28 @@ func TestCleanPlan(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// A program is too old only when its harness names an oldest version and the
+// program's own answer reads older. An answer that cannot be read refuses
+// nothing.
+func TestTooOld(t *testing.T) {
+	oc, _ := Get("opencode")
+	cl, _ := Get("claude")
+	for _, tc := range []struct {
+		info    Info
+		version string
+		want    bool
+	}{
+		{oc.Info(), "1.19.6", true},
+		{oc.Info(), "2.0.0", false},
+		{oc.Info(), "2.1.1", false},
+		{oc.Info(), "10.0.0", false},
+		{oc.Info(), "", false},
+		{oc.Info(), "x.1", false},
+		{cl.Info(), "1.0.0", false},
+	} {
+		if got := TooOld(tc.info, tc.version); got != tc.want {
+			t.Errorf("TooOld(%s, %q) = %v, want %v", tc.info.Name, tc.version, got, tc.want)
+		}
+	}
+}

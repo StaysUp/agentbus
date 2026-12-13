@@ -473,6 +473,17 @@ const cachesFolder = ".caches"
 // that way (found in review 2026-11-28).
 func CacheDir(s *Space) string { return filepath.Join(s.Workdir, cachesFolder, s.ID) }
 
+// tempsFolder holds each space's own folder of private temp folders, under
+// the workdir beside the caches, never in a space's state (CacheDir says
+// why). Its name starts with a dot, so it can never be a job id.
+const tempsFolder = ".temps"
+
+// TempDir is s's own folder of private temp folders: a walled turn's TMPDIR
+// is a folder of its session's in it (run's tempVars), the one temp folder
+// its wall lets it write. Close removes it with the cache. The turn that
+// uses it makes it.
+func TempDir(s *Space) string { return filepath.Join(s.Workdir, tempsFolder, s.ID) }
+
 // Load finds the space whose copy holds dir, a folder at or inside a copy
 // under workdir, as a session's workspace names it. A folder with no space
 // record, such as a worktree made before this package kept one, is

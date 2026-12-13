@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -69,8 +70,10 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 			mu.Unlock()
 			return argv, "stand-in", os.Mkdir(w.Dir, 0o700)
 		},
-		WallDeny:  func() ([]string, []string, string, error) { return nil, []string{copies}, data, nil },
-		WallFiles: filepath.Join(data, "walls")})
+		WallFolders: func() ([]string, string) { return []string{copies}, data },
+		WallFiles:   filepath.Join(data, "walls"),
+		// The personal runner: agy runs in a home of the session's in a wall.
+		Personal: true, Homes: filepath.Join(copies, ".homes")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,8 +81,14 @@ func toolsEnginePolicy(t *testing.T, d string, walls *[]Wall, policy string) (*E
 	return e, data
 }
 
+// testTurnKey and testAPIURL stand in for the token and address control hands
+// a turn through its runner (Request.Token, Request.APIURL): the engine makes
+// no token of its own.
+const testTurnKey, testAPIURL = "abr_runner.attempt.1.sig", "http://127.0.0.1:2"
+
 // keyIn is the value of ToolsKeyEnv in env, and whether any other
-// AGENTBUS_ variable besides the turn's key, or the main token, is there.
+// AGENTBUS_ variable besides the turn's key and its tag (proctag), or the
+// main token, is there.
 func keyIn(t *testing.T, env string) string {
 	t.Helper()
 	key := ""
@@ -90,6 +99,7 @@ func keyIn(t *testing.T, env string) string {
 			t.Errorf("the turn's environment holds the person's main token, as %s", k)
 		case k == harness.ToolsKeyEnv:
 			key = v
+		case k == proctag.Turn || k == proctag.Workspace:
 		case strings.HasPrefix(k, "AGENTBUS_"):
 			t.Errorf("the turn's environment holds %s", k)
 		}
@@ -110,9 +120,9 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 			d := t.TempDir()
 			var walls []Wall
 			e, _ := toolsEngine(t, d, &walls)
-			req := Request{Harness: h, Folder: realDir(t), Prompt: "hi"}
+			req := Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL}
 			if copied {
-				req.Copy, req.Cache = true, filepath.Join(realDir(t), "cache")
+				req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), realDir(t)
 			}
 			turn, err := e.Start(req)
 			if err != nil {
@@ -122,9 +132,13 @@ func TestTurnKeyEveryHarness(t *testing.T) {
 			env, _ := os.ReadFile(filepath.Join(d, "env"))
 			args, _ := os.ReadFile(filepath.Join(d, "args"))
 			key := keyIn(t, string(env))
-			if !strings.HasPrefix(key, TurnTokenPrefix) {
+			if key != testTurnKey {
 				t.Errorf("%s copy=%v: the turn's key %q", h, copied, key)
 				continue
+			}
+			// Its own tag, so its end stops what it started (proctag).
+			if !slices.Contains(strings.Split(string(env), "\n"), proctag.Turn+"="+turn.ID) {
+				t.Errorf("%s copy=%v: the turn's environment lacks its tag %s=%s", h, copied, proctag.Turn, turn.ID)
 			}
 			if strings.Contains(string(args), key) {
 				t.Errorf("%s copy=%v: the key is in an argument", h, copied)
@@ -152,7 +166,7 @@ func TestLaunchExplicitSettings(t *testing.T) {
 			launch.SetEnv = []string{"MODE=required", harness.ToolsKeyEnv + "="}
 			return launch, err
 		}
-		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi"})
+		turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,7 +179,7 @@ func TestLaunchExplicitSettings(t *testing.T) {
 			t.Errorf("%s: the explicit MODE setting is missing", h)
 		}
 		key := keyIn(t, string(env))
-		if h == "codex" && !strings.HasPrefix(key, TurnTokenPrefix) {
+		if h == "codex" && key != testTurnKey {
 			t.Error("the explicit settings replaced the turn's key")
 		}
 		if h == "shell" && key != "" {
@@ -194,7 +208,7 @@ func TestToolsNamePerTurn(t *testing.T) {
 			os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"agentbus":{"type":"http","url":"http://theirs"}}}`), 0o600)
 			os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0o700)
 			os.WriteFile(filepath.Join(home, ".config", "opencode", "opencode.json"), []byte(`{"mcp":{"agentbus":{"type":"remote","url":"http://theirs"}}}`), 0o600)
-			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi"})
+			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
 			if err != nil {
 				t.Fatalf("%s: %v", h, err)
 			}
@@ -225,9 +239,9 @@ func TestAgyToolsFolder(t *testing.T) {
 		var walls []Wall
 		e, _ := toolsEngine(t, d, &walls)
 		folder := realDir(t)
-		req := Request{Harness: "agy", Folder: folder, Prompt: "hi"}
+		req := Request{Harness: "agy", Folder: folder, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL}
 		if copied {
-			req.Copy, req.Cache = true, filepath.Join(realDir(t), "cache")
+			req.Copy, req.Cache, req.Temp = true, filepath.Join(realDir(t), "cache"), realDir(t)
 		}
 		turn, err := e.Start(req)
 		if err != nil {
@@ -275,7 +289,7 @@ func TestAgyToolsFolderNotThroughLink(t *testing.T) {
 	if err := os.Symlink(project, cache); err != nil {
 		t.Fatal(err)
 	}
-	if turn, err := e.Start(Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Copy: true, Cache: cache}); err == nil {
+	if turn, err := e.Start(Request{Harness: "agy", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: realDir(t), Cache: cache}); err == nil {
 		<-turn.Done()
 		t.Error("the turn started with its cache a link out")
 	}
@@ -301,7 +315,7 @@ func TestToolServerByPolicy(t *testing.T) {
 		d := t.TempDir()
 		var walls []Wall
 		e, _ := toolsEnginePolicy(t, d, &walls, string(settings.FormatPolicy(tc.policy)))
-		turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Prompt: "hi", Copy: true, Sandbox: true, Cache: filepath.Join(realDir(t), "cache")})
+		turn, err := e.Start(Request{Harness: "claude", Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL, Copy: true, Temp: realDir(t), Sandbox: true, Cache: filepath.Join(realDir(t), "cache")})
 		if err != nil {
 			t.Fatalf("%+v: %v", tc.policy, err)
 		}

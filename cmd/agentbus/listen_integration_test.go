@@ -4,6 +4,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -212,8 +213,12 @@ func TestRootServesTheCockpit(t *testing.T) {
 		if u.Host != host || u.Path != "/" {
 			t.Errorf("%s: the link %s", listen, u.Redacted())
 		}
-		if code, body := tradeCode(); code != 200 || !strings.Contains(body, readToken(t, home)) {
+		// The sign-in gives the cockpit a key of its own, never the first key.
+		var in api.SignedIn
+		if code, body := tradeCode(); code != 200 || json.Unmarshal([]byte(body), &in) != nil || in.Token == "" || in.Token == readToken(t, home) {
 			t.Errorf("%s: the code's first use: %d", listen, code)
+		} else if code, _ := keyCall(t, svc, in.Token, "GET", "/api/v0/sessions", ""); code != http.StatusOK {
+			t.Errorf("%s: the cockpit's key: %d", listen, code)
 		}
 		if code, _ := tradeCode(); code != http.StatusUnauthorized {
 			t.Errorf("%s: the code's second use: %d", listen, code)

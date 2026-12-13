@@ -38,7 +38,7 @@ func (e *retryEnv) now() time.Time {
 func newRetryEnv(t *testing.T) *retryEnv {
 	t.Helper()
 	e := &retryEnv{start: time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)}
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), e.now)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), e.now, retryOwner)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +122,9 @@ func (e *retryEnv) queued(t *testing.T, session string) []queue.Job {
 
 var agentFailed = queue.Finish{Status: queue.Failed, Reason: queue.ReasonAgent}
 
+// retryOwner is the owner every job of a retryEnv is made for.
+const retryOwner = "own_00000000000000aa"
+
 // The failed turn ends continued, and the turn that continues it is queued in
 // its session in the same write, held back by the policy's first wait, with
 // the continue prompt and the same tree.
@@ -154,6 +157,10 @@ func TestUnreachedTurnIsContinued(t *testing.T) {
 	}
 	if n.Links.ResultOf != nil || n.Links.Chain == nil || n.Links.Chain.Root != "s_root" || n.Links.Chain.By != "t_asker" {
 		t.Fatalf("the next turn's links: %+v", n.Links)
+	}
+	// It acts for the owner the failed turn did (0.6.15).
+	if first.Owner != retryOwner || n.Owner != retryOwner {
+		t.Fatalf("owners %q, %q, want %q", first.Owner, n.Owner, retryOwner)
 	}
 	// It repeats the failed turn's message, so it keeps that message's id.
 	if first.Links.Message == "" || n.Links.Message != first.Links.Message {
@@ -418,22 +425,61 @@ func TestOneGoOnTurnPerSession(t *testing.T) {
 	}
 }
 
+// A model named for one turn is a name of that turn's harness and access, so
+// the turn that continues it keeps it only while the agent stays on both.
+func TestContinuedTurnKeepsItsModelOnlyOnItsHarnessAndAccess(t *testing.T) {
+	for _, c := range []struct{ harness, access, want string }{
+		{"claude", "subscription", "m-turn"},
+		{"codex", "subscription", ""},
+		{"claude", "openrouter", ""},
+	} {
+		e := newRetryEnv(t)
+		e.q.ReadRetryAgentWith(func(ids.SessionID, queue.Spec) (queue.Spec, string, error) {
+			return queue.Spec{Harness: c.harness, AgentID: "a_builder", Access: c.access}, "", nil
+		})
+		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
+			queue.Spec{Harness: "claude", AgentID: "a_builder", Access: "subscription", Model: "m-turn", Prompt: "build it"}, queue.Links{}); err != nil {
+			t.Fatal(err)
+		}
+		first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
+		next := e.queued(t, first.Session)
+		if len(next) != 1 {
+			t.Fatalf("%s %s: %d turns queued, want 1", c.harness, c.access, len(next))
+		}
+		if got := next[0].Spec.Model; got != c.want {
+			t.Errorf("%s %s: the next turn's model is %q, want %q", c.harness, c.access, got, c.want)
+		}
+	}
+}
+
 // The turn that continues a failed one runs on its session's agent as it is
 // then (0.6.14): an agent edited since the failed turn was asked continues
-// on its new harness and model, and one removed continues nothing.
+// on its new harness and model, and one removed continues nothing. One
+// narrowed since to a mode its session's workspace gives more room than
+// (0.6.15: a Copy agent in a folder used as it is) continues nothing either.
+// Nor does a session whose agent is shell: the go-on prompt is no command
+// line.
 func TestUnreachedTurnContinuesOnTheSessionsAgentNow(t *testing.T) {
-	for _, removed := range []bool{false, true} {
+	for _, c := range []struct{ removed, narrowed, shell bool }{{}, {removed: true}, {narrowed: true}, {shell: true}} {
+		removed, narrowed := c.removed, c.narrowed
 		e := newRetryEnv(t)
 		var saw ids.SessionID
 		e.q.ReadRetryAgentWith(func(session ids.SessionID, _ queue.Spec) (queue.Spec, string, error) {
 			saw = session
-			if removed {
+			if c.removed {
 				return queue.Spec{}, "the session's agent was removed", nil
 			}
-			return queue.Spec{Harness: "codex", AgentID: "a_builder", Access: "subscription", AgentModel: "m-new"}, "", nil
+			if c.shell {
+				return queue.Spec{Harness: "shell", AgentID: "shell", Access: "none"}, "", nil
+			}
+			mode := queue.ModeDirect
+			if narrowed {
+				mode = queue.ModeCopy
+			}
+			return queue.Spec{Harness: "codex", AgentID: "a_builder", Access: "subscription", AgentModel: "m-new", AgentMode: mode}, "", nil
 		})
 		if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "",
-			queue.Spec{Harness: "claude", AgentID: "a_builder", Access: "subscription", AgentModel: "m-old", Prompt: "build it"}, queue.Links{}); err != nil {
+			queue.Spec{Harness: "claude", AgentID: "a_builder", Access: "subscription", AgentModel: "m-old", AgentMode: queue.ModeDirect, Prompt: "build it"}, queue.Links{}); err != nil {
 			t.Fatal(err)
 		}
 		first := e.run(t, agentFailed, func(j queue.Job) { e.call(t, j, 1, 502, gateway.Unreached) })
@@ -441,9 +487,9 @@ func TestUnreachedTurnContinuesOnTheSessionsAgentNow(t *testing.T) {
 			t.Fatalf("the agent was read for session %q, want %q", saw, first.Session)
 		}
 		next := e.queued(t, first.Session)
-		if removed {
+		if removed || narrowed || c.shell {
 			if first.Reason != queue.ReasonUnreachable || len(next) != 0 {
-				t.Fatalf("removed agent: ended %s with %d queued, want %s and none", first.Reason, len(next), queue.ReasonUnreachable)
+				t.Fatalf("%+v: ended %s with %d queued, want %s and none", c, first.Reason, len(next), queue.ReasonUnreachable)
 			}
 			continue
 		}

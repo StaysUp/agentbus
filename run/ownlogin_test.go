@@ -53,8 +53,8 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 			got = w
 			return nil, "", errWallSeen
 		},
-		WallDeny:  func() ([]string, []string, string, error) { return nil, []string{copies}, data, nil },
-		WallFiles: filepath.Join(copies, "walls"), Logf: func(string, ...any) {}})
+		WallFolders: func() ([]string, string) { return []string{copies}, data },
+		WallFiles:   filepath.Join(copies, "walls"), Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	req := Request{Harness: "claude", Folder: folder, Copy: true, Prompt: "hi", Access: access,
+	req := Request{Harness: "claude", Folder: folder, Copy: true, Temp: t.TempDir(), Prompt: "hi", Access: access,
 		OwnLogin: ownLogin, StandIn: standIn, Token: "abt_turn", APIURL: "http://127.0.0.1:1"}
 	if after {
 		// The first turn ran on claude's own login, in the real home: it
@@ -85,7 +85,7 @@ func ownLoginWallAfter(t *testing.T, ownLogin bool, access, standIn string, afte
 	if got.Level == "" {
 		t.Fatalf("no wall was built: %v", err)
 	}
-	spec := wall.Spec{Level: got.Level, Dir: got.Folder, Keep: got.Keep, Deny: got.Deny, Own: got.Own, Data: got.Data, Read: got.Read, Hide: got.Hide}
+	spec := wall.Spec{Level: got.Level, Dir: got.Folder, Keep: got.Keep, Own: got.Own, Data: got.Data, Read: got.Read, Hide: got.Hide}
 	set, err := spec.Settings()
 	if err != nil {
 		t.Fatal(err)
@@ -100,8 +100,9 @@ func hidden(set map[string]any) []string {
 }
 
 // An own-login turn's wall hides the data folder and nothing of the tool's
-// own login, and keeps the real home of the runner's user: there is no clean
-// home on a compute runner for it. A key turn on the same runner keeps the
+// own login, and runs in the real home of the runner's user (there is no
+// clean home on a compute runner for it), which it never writes whole: only
+// each CLI's state in it. A key turn on the same runner keeps the
 // wall and home it had before 0.6.11: a clean home of the session's, and the
 // tool's login files under the real home and that home hidden. Before the
 // switch every turn's wall hid them.
@@ -118,8 +119,8 @@ func TestOwnLoginWall(t *testing.T) {
 			t.Errorf("an own-login turn's wall hides %s, in the real home", h)
 		}
 	}
-	if !slices.Contains(own.Keep, home) {
-		t.Errorf("an own-login turn does not run in the real home %s: keep %v", home, own.Keep)
+	if own.Home != home || slices.Contains(own.Keep, home) {
+		t.Errorf("an own-login turn: HOME %s, keep %v; want HOME the real home %s, never kept", own.Home, own.Keep, home)
 	}
 	// No Keychain folder is hidden from any turn: claude and agy keep their
 	// macOS login there (Info.Keychain).
@@ -178,7 +179,7 @@ func TestKeyTurnWallUnchanged(t *testing.T) {
 			old = append(old, f)
 		}
 	}
-	oldSpec := wall.Spec{Level: key.Level, Dir: key.Folder, Keep: key.Keep, Deny: key.Deny, Own: key.Own, Data: key.Data, Read: key.Read, Hide: old}
+	oldSpec := wall.Spec{Level: key.Level, Dir: key.Folder, Keep: key.Keep, Own: key.Own, Data: key.Data, Read: key.Read, Hide: old}
 	oldSet, err := oldSpec.Settings()
 	if err != nil {
 		t.Fatal(err)

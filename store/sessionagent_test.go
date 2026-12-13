@@ -17,10 +17,10 @@ func TestSetSessionAgentFirstDecides(t *testing.T) {
 	if a, found, err := s.SessionAgent("s1"); err != nil || found || a != "" {
 		t.Fatalf("a session with none: %q %v %v", a, found, err)
 	}
-	if got, err := s.SetSessionAgent("s1", "a_one", now); err != nil || got != "a_one" {
+	if got, err := s.SetSessionAgent("s1", "a_one", "claude", now); err != nil || got != "a_one" {
 		t.Fatalf("first: %q %v", got, err)
 	}
-	if got, err := s.SetSessionAgent("s1", "a_two", now); err != nil || got != "a_one" {
+	if got, err := s.SetSessionAgent("s1", "a_two", "codex", now); err != nil || got != "a_one" {
 		t.Fatalf("second: %q %v, want the first agent", got, err)
 	}
 	if a, found, err := s.SessionAgent("s1"); err != nil || !found || a != "a_one" {
@@ -53,7 +53,7 @@ func TestMigrateSessionAgents(t *testing.T) {
 	turn("harness", "t4", "codex", "")
 	turn("commands", "t5", "shell", "")
 	turn("bound", "t6", "claude", "a_old")
-	if _, err := s.SetSessionAgent("bound", "a_kept", at); err != nil {
+	if _, err := s.SetSessionAgent("bound", "a_kept", "claude", at); err != nil {
 		t.Fatal(err)
 	}
 	before, err := s.Snapshot()

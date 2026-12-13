@@ -72,8 +72,10 @@ and every review checks against it. The rules below say how they apply to this c
   control and a separate runner process, not only the built-in runner of `agentbus up`. Before a
   release, a live check with a real runner on another machine.
 - **Headers never reach an event, a log or a file.** They carry the user's sign-in. Adapters get
-  bodies only, and `gateway/gateway_test.go` asserts it. Two exceptions: the User-Agent's first
-  token, when shaped `name/version`, becomes the event's `client`; and a reply's plan usage, read
+  bodies only, and `gateway/gateway_test.go` asserts it. Three exceptions: the User-Agent's first
+  token, when shaped `name/version`, becomes the event's `client`; a sign-in's key is named
+  after its browser, one word of a fixed list matched against the User-Agent's product tokens
+  (`api/signin.go`, `browsers`), never the header's text; and a reply's plan usage, read
   into numbers, times and one word from the header names the call's harness lists in its registry
   entry (`harness.Plan`), only on a call of a turn on the tool's own login, read by the runner's
   gateway. Control holds no personal login since 0.6.11, so a call through its relay is never on
@@ -165,6 +167,8 @@ differs per harness lives in `harness/`, one file each, and the rest of the code
 
 - Every change is reviewed by someone other than its author before it lands on `main`.
 - Keep commits small, with a message that says what changed and why.
+- Record a change users will notice as one file in `changes/` (`changes/README.md`). Never edit
+  `CHANGELOG.md`; the release joins the files into it (`RELEASING.md`).
 - **When one area keeps failing review, replace the mechanism** (`DESIGN_PRINCIPLES.md` #17, #19).
   The signal: two review rounds in a row find new problems in the same area, and some come from the
   last fix. Findings of the same shape count as the same area, even in different files. Then stop

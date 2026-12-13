@@ -72,14 +72,14 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 				var s, e string
 				waitFor(t, "turn "+id+" to end", func() bool {
 					s, e = state(c, id)
-					return s == "finished" || s == "failed" || s == "stopped"
+					return s == "completed" || s == "failed" || s == "canceled"
 				})
 				return s, e
 			}
 
 			// Turn 1 ends. Turn 2 asks the vendor, then its agent waits for a
 			// file that is not there.
-			if s, e := ended(c, turn(c)); s != "finished" {
+			if s, e := ended(c, turn(c)); s != "completed" {
 				t.Fatalf("turn 1 ended %s: %s", s, e)
 			}
 			if err := os.Remove(wait); err != nil {
@@ -91,7 +91,7 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 				defer v.mu.Unlock()
 				return len(v.bodies) >= 2
 			})
-			if s, _ := state(c, t2); s != "running" {
+			if s, _ := state(c, t2); s != "working" {
 				t.Fatalf("turn 2 is %s, want running", s)
 			}
 
@@ -109,7 +109,7 @@ func TestRecoverAfterServiceEndsMidTurn(t *testing.T) {
 			_, c = start()
 			t3 := turn(c)
 			s, e := ended(c, t3)
-			if s != "finished" {
+			if s != "completed" {
 				t.Fatalf("the turn after the service was ended mid-turn (%s) ended %s: %s", tc.name, s, e)
 			}
 			if strings.Contains(e, "cannot be continued") {

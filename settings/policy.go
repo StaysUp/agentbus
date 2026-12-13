@@ -93,7 +93,7 @@ type Policy struct {
 // Context says what each turn's context holds ([context]). A pointer is a key
 // left out; once read from a store each is set.
 type Context struct {
-	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice. Absent in a PUT: 0.4."`
+	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). On Claude, a step also leaves out the signed thinking after the first message it changed, which Claude checks each block against. Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice. Absent in a PUT: 0.4."`
 }
 
 // AgentAPI says what a turn token may call ([agent_api]). A pointer is a key
@@ -101,7 +101,7 @@ type Context struct {
 // token may always read, list agents, start, review, stop and rename (0.5.2
 // retired the switches for those: upgradeSteps).
 type AgentAPI struct {
-	Apply *bool `toml:"apply" json:"apply" doc:"Apply a turn's changes to the person's folder, for a turn token in its own workspace or one its session made. Off by default: only the main token applies. Absent in a PUT: false."`
+	Apply *bool `toml:"apply" json:"apply" doc:"Lets a Direct turn's token apply a workspace in its reach that its session did not make. A Direct turn applies a workspace its session made with it off too; a Copy or Sandbox turn never applies, whatever it says. Off by default. Absent in a PUT: false."`
 }
 
 // Workspaces says how AgentBus looks after the copies sessions run in

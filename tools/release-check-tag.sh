@@ -7,7 +7,8 @@
 # The tag must be a plain release version, vX.Y.Z: a prerelease would become
 # the Latest release, which install.sh and the Homebrew formula take. The
 # tagged commit must be on main, and release-notes/<tag>.md, the release's
-# body, must be there and not empty.
+# body, must be there and not empty. CHANGELOG.md must have the version, and
+# changes/ no change file left: tools/changelog-join.sh moved them there.
 set -eu
 
 fail() {
@@ -29,4 +30,10 @@ esac
 
 git merge-base --is-ancestor HEAD origin/main || fail "$tag is not on main"
 [ -s "release-notes/$tag.md" ] || fail "release-notes/$tag.md is missing or empty at this tag"
-echo "release-check-tag: $tag is a release tag on main, with its notes"
+grep -q "^## $v " CHANGELOG.md || fail "CHANGELOG.md has no $v at this tag: run tools/changelog-join.sh $v"
+for f in changes/*.md; do
+	if [ -e "$f" ] && [ "$f" != changes/README.md ]; then
+		fail "$f was not joined: run tools/changelog-join.sh $v"
+	fi
+done
+echo "release-check-tag: $tag is a release tag on main, with its notes and changelog"

@@ -739,12 +739,15 @@ func readRegular(rt *os.Root, name string, max int) ([]byte, bool) {
 	return b, true
 }
 
-// removeState removes s's record and its own cache folder.
+// removeState removes s's record, its own cache folder and its temp folders.
 func removeState(s *Space) error {
 	if err := removeAll(s.state()); err != nil {
 		return err
 	}
-	return removeAll(CacheDir(s))
+	if err := removeAll(CacheDir(s)); err != nil {
+		return err
+	}
+	return removeAll(TempDir(s))
 }
 
 // removeAll is os.RemoveAll that also removes what a read-only folder holds,

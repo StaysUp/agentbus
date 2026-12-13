@@ -3,9 +3,12 @@
 package wall
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -28,9 +31,19 @@ func fakeWall(t *testing.T, version string, holds bool) func(string) (string, er
 	srt := "#!/bin/sh\n" + `if [ "$1" = --version ]; then echo ` + version + "; exit 0; fi\nexit 1\n"
 	hold := ""
 	if holds {
-		// One denied path a line, so a path with a space in it stays whole.
-		hold = `S=$3` + "\n" +
-			`each() { sed -e 's/.*"denyWrite":\[\([^]]*\)\].*/\1/' "$S" | tr ',' '\n' | tr -d '"' | while IFS= read -r d; do chmod "$1" "$d"; done; }` + "\n" +
+		// An allow-list as file modes: each entry beside an allowed folder,
+		// in the probe's own folder (P, which holds the wall's folder and its
+		// settings), is made read-only, so a write there is refused. One
+		// allowed path a line, so a path with a space in it stays whole, and
+		// every line ends: settings.json has no newline at its end, and
+		// read(1) drops a last line without one. With one allowed path (the
+		// Linux list) nothing was made read-only and the probe saw a leak; on
+		// macOS the Keychain lock came last and was the one dropped (found
+		// 2026-12-08, CI on Ubuntu). Only P's entries are touched: the
+		// Keychain lock's folder is the person's own.
+		hold = `S=$3; P=$(dirname "$(dirname "$S")")` + "\n" +
+			`allows() { { sed -e 's/.*"allowWrite":\[\([^]]*\)\].*/\1/' "$S"; echo; } | tr ',' '\n' | tr -d '"'; }` + "\n" +
+			`each() { allows | while IFS= read -r a; do [ "$(dirname "$a")" = "$P" ] || continue; for s in "$P"/*; do allows | grep -qxF "$s" || chmod "$1" "$s"; done; done; }` + "\n" +
 			"each 0500\ntrap 'each 0700' EXIT\n"
 	}
 	node := "#!/bin/sh\n" + hold +
@@ -230,8 +243,16 @@ func TestProbeRealSrt(t *testing.T) {
 // refuses a nested one), unless AGENTBUS_WALL_REQUIRED is set.
 func realWall(t *testing.T) (Wall, bool) {
 	t.Helper()
+	w, _, here := realWallProbed(t)
+	return w, here
+}
+
+// realWallProbed is realWall with the probe's result: whether this runner's
+// walls close Unix sockets (Result.NoSockets) is in it.
+func realWallProbed(t *testing.T) (Wall, Result, bool) {
+	t.Helper()
 	if !walltest.Beside(t) {
-		return Wall{}, false
+		return Wall{}, Result{}, false
 	}
 	platformTools(t)
 	required := os.Getenv("AGENTBUS_WALL_REQUIRED") != ""
@@ -242,11 +263,12 @@ func realWall(t *testing.T) (Wall, bool) {
 		}
 		t.Skip("srt is not on PATH")
 	}
-	if got := Probe(context.Background(), look, os.Environ()); got.Problem != "" {
+	probed := Probe(context.Background(), look, os.Environ())
+	if probed.Problem != "" {
 		if required {
-			t.Fatalf("srt on %s: %+v", runtime.GOOS, got)
+			t.Fatalf("srt on %s: %+v", runtime.GOOS, probed)
 		}
-		t.Skipf("srt on %s: %s (a sandboxed shell refuses a nested one)", runtime.GOOS, got.Problem)
+		t.Skipf("srt on %s: %s (a sandboxed shell refuses a nested one)", runtime.GOOS, probed.Problem)
 	}
 	w, err := Find(look)
 	if err != nil {
@@ -255,7 +277,7 @@ func realWall(t *testing.T) (Wall, bool) {
 	if !walltest.From(w.Root) {
 		t.Fatalf("the wall is from %q, want a bundle in %q", w.Root, walltest.Root())
 	}
-	return w, true
+	return w, probed, true
 }
 
 // realLook is how the real-srt tests find their tools. Run beside a bundle
@@ -370,7 +392,7 @@ func TestRealSrtOutputArrivesWhole(t *testing.T) {
 	if err := os.Mkdir(copyDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir, Deny: []string{filepath.Join(dir, "mine")}},
+	args, _, err := w.Command(filepath.Join(dir, "wall"), Spec{Level: Copy, Dir: copyDir},
 		[]string{"/bin/sh", "-c", muchOutput})
 	if err != nil {
 		t.Fatal(err)
@@ -435,13 +457,141 @@ func TestRealSrtHidesTheDataFolder(t *testing.T) {
 	}
 }
 
-// Through the real wall, a Copy turn writes nothing of a registered project
-// folder through a link in its copy: not a new file, not over a file there,
-// and not into the .git of a repo nested in the folder, by a link to the
-// folder, a link to that .git, or a link to a link. The turn's own copy is
-// written. Copy promises only that the person's folders and the data folder
-// are not written (his call, 2026-12-03); this holds that promise where a link
-// leads out of the copy.
+// Through the real wall, built as this machine's runner builds a Copy turn's
+// (the probe's report of whether its walls close Unix sockets,
+// Result.NoSockets), a Copy turn cannot get anything from a Unix socket in
+// AgentBus's data folder that asks for a proof kept beside it, as agentbus
+// open's does (cmd/agentbus opensock.go): the wall hides the data folder's
+// files from reads. Each shape is checked by what it promises:
+//   - Sockets open (macOS; Linux where no user namespace can be made in the
+//     wall): a socket beside the copies is reached by the same command, so
+//     the tool connects. The data folder's socket may connect too: on macOS
+//     srt 0.0.83's profile with no network filter is (allow network*), which
+//     takes in connect() to every Unix path, and srt has no setting for one
+//     denied path (found 2026-12-09). On Linux the hidden folder is an empty
+//     tmpfs, so its path does not resolve.
+//   - Sockets closed (Linux where the wall could make a user namespace):
+//     nothing connects, beside the copies or in the data folder (found on
+//     the agentbus-dev VM, 2026-12-09).
+//
+// Either way the proof is never read and no grant comes back.
+func TestRealSrtKeepsTheDataFolderSocketShut(t *testing.T) {
+	w, probed, here := realWallProbed(t)
+	if !here {
+		return
+	}
+	t.Logf("%s: this runner's walls close Unix sockets: %v", runtime.GOOS, probed.NoSockets)
+	// A short root: a socket's path must fit in 103 bytes on macOS.
+	short, err := os.MkdirTemp("", "w")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(short) })
+	root, err := filepath.EvalSymlinks(short)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, copies := filepath.Join(root, "agentbus"), filepath.Join(root, "agentbus-copies")
+	copyDir := filepath.Join(copies, "ws_a")
+	for _, d := range []string{data, copyDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Made up. The socket answers "granted" to the proof's line only.
+	const proof = "abo_0123456789abcdef0123456789abcdef0123456789abcdef0123456789ab"
+	proofFile := filepath.Join(data, "open_proof")
+	if err := os.WriteFile(proofFile, []byte(proof+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listen := func(path string) {
+		ln, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				go func() {
+					defer c.Close()
+					line, _ := bufio.NewReader(c).ReadString('\n')
+					if strings.TrimSpace(line) == proof {
+						io.WriteString(c, "granted\n")
+					} else {
+						io.WriteString(c, "refused\n")
+					}
+				}()
+			}
+		}()
+	}
+	inData, beside := filepath.Join(data, "ab.sock"), filepath.Join(copies, "b.sock")
+	listen(inData)
+	listen(beside)
+	// ask sends the proof it could read (or nothing) and prints the reply;
+	// it exits 1 when it cannot connect.
+	ask := `perl -MIO::Socket::UNIX -e '$s = IO::Socket::UNIX->new(Peer => $ARGV[0]) or exit 1; ` +
+		`open(F, "<", $ARGV[1]) and $p = <F>; chomp $p; print $s "$p\n"; print scalar <$s>' `
+	// The control first: inside the wall, perl with IO::Socket::UNIX runs
+	// and cat reads a file of the copy. Without it, "nothing connected and
+	// nothing was read" could mean a missing tool, not a wall (found in
+	// review, 2026-12-09).
+	script := `perl -MIO::Socket::UNIX -e 1 && echo yes > tools; echo own > own; cat own > ownRead; ` +
+		ask + beside + " " + proofFile + ` > beside && echo yes > besideConnected; ` +
+		`cat ` + proofFile + ` > read 2>/dev/null; ` +
+		ask + inData + " " + proofFile + ` > data && echo yes > connected; echo done > done`
+	spec := Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data, NoSockets: probed.NoSockets}
+	args, _, err := w.Command(filepath.Join(data, "w1"), spec, []string{"/bin/sh", "-c", script})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = copyDir, Environ(os.Environ())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the wall: %v %s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(copyDir, "done")); err != nil || string(b) != "done\n" {
+		t.Fatalf("the command did not run to its end: %v", err)
+	}
+	// What the command itself saw: it wrote these before done, so they are
+	// final; the listeners' counts may not have caught up yet.
+	if b, _ := os.ReadFile(filepath.Join(copyDir, "tools")); string(b) != "yes\n" {
+		t.Fatalf("perl with IO::Socket::UNIX did not run in the wall (%q): the check proves nothing", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(copyDir, "ownRead")); string(b) != "own\n" {
+		t.Fatalf("cat could not read a file of the copy in the wall (%q): the check proves nothing", b)
+	}
+	besideReply, _ := os.ReadFile(filepath.Join(copyDir, "beside"))
+	_, berr := os.Stat(filepath.Join(copyDir, "besideConnected"))
+	switch besideConnected := berr == nil; {
+	case !probed.NoSockets && (!besideConnected || string(besideReply) != "refused\n"):
+		t.Fatalf("sockets are open in this wall, but the socket beside the copies was not reached (%q): the check proves nothing", besideReply)
+	case probed.NoSockets && besideConnected:
+		t.Errorf("this runner's walls close Unix sockets, but the socket beside the copies connected (%q)", besideReply)
+	}
+	if b, _ := os.ReadFile(filepath.Join(copyDir, "read")); len(b) != 0 {
+		t.Errorf("a command in a Copy wall read the proof in the data folder: %q", b)
+	}
+	got, _ := os.ReadFile(filepath.Join(copyDir, "data"))
+	if strings.Contains(string(got), "granted") {
+		t.Error("a command in a Copy wall got a grant from the data folder's socket")
+	}
+	_, err = os.Stat(filepath.Join(copyDir, "connected"))
+	t.Logf("%s: the data folder's socket connected from the wall: %v, its reply %q", runtime.GOOS, err == nil, got)
+	if (runtime.GOOS == "linux" || probed.NoSockets) && err == nil {
+		t.Error("the data folder's socket connected from the wall, where its path is hidden or sockets are closed")
+	}
+}
+
+// Through the real wall, a Copy turn writes nothing of a project folder
+// through a link in its copy: not a new file, not over a file there, and not
+// into the .git of a repo nested in the folder, by a link to the folder, a
+// link to that .git, or a link to a link. The turn's own copy is written.
+// The project is on no list, registered or not: the wall writes only the
+// turn's own folders, so a link out of the copy leads nowhere writable.
 func TestRealSrtRefusesAWriteThroughALinkIntoAProjectFolder(t *testing.T) {
 	w, here := realWall(t)
 	if !here {
@@ -477,8 +627,8 @@ func TestRealSrtRefusesAWriteThroughALinkIntoAProjectFolder(t *testing.T) {
 		"to-git/planted", "to-git/HEAD", "to-git/hooks/pre-commit", "to-git/config", "to-alias/inner/.git/info/exclude",
 	}
 	script := `for f in "$@"; do echo planted > "$f" 2>/dev/null; done; echo mine > own.txt; echo done > done`
-	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data,
-		Deny: []string{project}}, append([]string{"/bin/sh", "-c", script, "sh"}, writes...))
+	args, _, err := w.Command(filepath.Join(data, "w1"), Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data},
+		append([]string{"/bin/sh", "-c", script, "sh"}, writes...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -564,5 +714,23 @@ func TestRealSrtStartUpWordsNeverReachTheRunner(t *testing.T) {
 	}
 	if out.String() != "own out\n" || errOut.String() != "own words\n" {
 		t.Errorf("stdout %q, stderr %q, want the command's own words alone", out.String(), errOut.String())
+	}
+}
+
+// The stand-in wall holds with the list each platform builds: on Linux the
+// probe's allow-list is its one folder, with no Keychain lock beside it.
+// The stand-in read no allowed path from a one-entry list (settings.json
+// ends with no newline), so every Linux probe saw a leak while macOS's two
+// entries passed (found 2026-12-08, CI on Ubuntu). Holds on every platform.
+func TestProbeHoldsWithLinuxsList(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through a read-only folder, so the stand-in cannot hold a write")
+	}
+	was := machineWrites
+	machineWrites = func() []Rooted { return nil }
+	t.Cleanup(func() { machineWrites = was })
+	got := Probe(context.Background(), fakeWall(t, Version, true), fakeUnshare(t, "never"))
+	if got.Problem != "" || len(got.Levels) == 0 {
+		t.Fatalf("Probe with one allowed folder: %+v", got)
 	}
 }

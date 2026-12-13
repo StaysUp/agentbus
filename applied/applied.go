@@ -49,6 +49,13 @@ type State struct {
 	changed         map[string]bool   // every turn that recorded a changeset, dropped or folded too
 	turnCheckpoint  map[string]string // changeset -> the newest turn's end checkpoint
 	mergeCheckpoint map[string]string // changeset -> the newest update's checkpoint of it
+	// files is each turn's count of changed files, when it was whole (Fold.Files).
+	files map[string]int
+	// started are the turns that started on the copy since it was last
+	// discarded or closed (Fold.Started); startedUnknown, that a snapshot
+	// was restored since, which names none.
+	started        []string
+	startedUnknown bool
 }
 
 // LeftFile is one path an update's write did not make as its merge has it:
@@ -132,6 +139,29 @@ func (s State) Settled() bool {
 	return s.Mark == len(s.Turns)-1 && s.Update == nil && !s.Markers
 }
 
+// NothingToApply reports whether the copy is known to hold nothing an apply would
+// write: no update or conflict markers wait, and every turn that started on
+// it since it was last discarded or closed was applied, or recorded a whole
+// count of zero changed files (Files). A turn that ended with no count (it
+// failed, its runner was lost, its changes were refused) may have left work,
+// so it is not empty, though it may be settled. So is a copy whose state was
+// restored from a snapshot, which names no turn's start. Only an asked
+// workspace is put away on it (queue.putAwayWhy).
+func (s State) NothingToApply() bool {
+	if s.Update != nil || s.Markers || s.startedUnknown {
+		return false
+	}
+	for _, t := range s.started {
+		if i := s.Index(t); i >= 0 && i <= s.Mark {
+			continue
+		}
+		if n, ok := s.files[t]; !ok || n != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Index is turn's place in Turns, -1 when it is not appliable.
 func (s State) Index(turn string) int {
 	for i, t := range s.Turns {
@@ -173,6 +203,7 @@ func (f *Fold) init() {
 		f.s.Mark = -1
 		f.gone = map[string]bool{}
 		f.s.changed = map[string]bool{}
+		f.s.files = map[string]int{}
 		f.s.turnCheckpoint = map[string]string{}
 		f.s.mergeCheckpoint = map[string]string{}
 	}
@@ -190,6 +221,24 @@ func (f *Fold) Changed(turn, changeset, checkpoint string) {
 	f.turns = append(f.turns, AppliableTurn{Turn: turn, Changeset: changeset, Checkpoint: checkpoint})
 	f.s.turnCheckpoint[changeset] = checkpoint
 	f.s.changed[turn] = true
+}
+
+// Files records how many files turn changed from its start to its end, as its
+// turn.changed counted them, when the list was whole. A turn never given
+// here counts as changing files.
+func (f *Fold) Files(turn string, n int) {
+	f.init()
+	f.s.files[turn] = n
+}
+
+// Started records turn starting on the copy (Opened), so NothingToApply asks for its
+// count of changed files.
+func (f *Fold) Started(turn string) {
+	f.init()
+	f.Opened()
+	if turn != "" && !slices.Contains(f.s.started, turn) {
+		f.s.started = append(f.s.started, turn)
+	}
 }
 
 // Opened records a turn starting on the copy, including one with no changes.
@@ -247,6 +296,8 @@ func (f *Fold) Applied(turn, to string, ok bool, against *Against) {
 func (f *Fold) Discarded(when time.Time, dropped []string) {
 	f.init()
 	f.s.DiscardedAt = &when
+	// A discard resets the copy to its base: no earlier turn's work is left.
+	f.s.started, f.s.startedUnknown = nil, false
 	for _, t := range dropped {
 		f.gone[t] = true
 	}
@@ -350,6 +401,8 @@ func (s State) Snapshot() AppliedSnapshot {
 func (f *Fold) Restore(sn AppliedSnapshot) {
 	*f = Fold{}
 	f.init()
+	// A snapshot names no turn's start, so what its turns left is unknown.
+	f.s.startedUnknown = true
 	f.turns = append(f.turns, sn.Turns...)
 	if sn.Mark >= 0 && sn.Mark < len(sn.Turns) {
 		f.applied = []string{sn.Turns[sn.Mark].Turn}

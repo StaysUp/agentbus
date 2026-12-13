@@ -57,6 +57,17 @@ var ErrUnknownEvent = errors.New("queue: unknown on event")
 type Maker struct {
 	Session string `json:"session"`
 	Turn    string `json:"turn"`
+	// Key: the API key that registered it, when no turn did. A delivery it
+	// makes is made by its maker (Links.MadeBy, Ref).
+	Key string `json:"key,omitempty"`
+}
+
+// Ref is m as a link of a maker chain (live.go): its turn, else its key.
+func (m Maker) Ref() string {
+	if m.Turn != "" {
+		return m.Turn
+	}
+	return m.Key
 }
 
 // Delivery, set on a turn create, records a turn.completed on in the SAME
@@ -171,7 +182,7 @@ func (q *Queue) EndedTurns(after *Job, atOrBefore time.Time, limit int) ([]Job, 
 		ended, id = nanos(*after.Ended), after.ID
 	}
 	rows, err := q.db.Query(`SELECT `+jobCols+` FROM jobs
-		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?))
+		WHERE kind IN (?, ?) AND ended IS NOT NULL AND ended <= ? AND (ended > ? OR (ended = ? AND id > ?)) AND NOT `+hiddenSQL+`
 		ORDER BY ended, id LIMIT ?`, KindTurn, KindExec, nanos(atOrBefore), ended, ended, id, limit)
 	if err != nil {
 		return nil, fmt.Errorf("queue: list ended turns: %w", err)
@@ -260,6 +271,9 @@ func (q *Queue) GetOn(team, id string) (On, error) {
 // inside the delivery's own transaction and give up the crash-safe re-delivery
 // the sweep relies on (deliver-first, deduped by on_fires, survives a restart).
 func (q *Queue) RemoveOn(team, id string) error {
+	q.watchMu.Lock()
+	defer q.watchMu.Unlock()
+
 	res, err := q.db.Exec(`UPDATE ons SET off = ? WHERE id = ? AND team = ? AND off IS NULL`, nanos(q.now()), id, team)
 	if err != nil {
 		return fmt.Errorf("queue: remove on: %w", err)
@@ -332,6 +346,8 @@ type DeliverTo struct {
 	Mode string
 	// Fork: the workspace is made from another workspace's copy (Spec.Fork).
 	Fork *Fork
+	// Asked: AgentBus made the workspace for an asked session.
+	Asked bool
 }
 
 func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf) (int, error) {
@@ -403,7 +419,7 @@ func (q *Queue) FireOns(team string, ended func(turn string) (bool, error), to f
 		if err != nil {
 			return n, err
 		}
-		did, why, err := q.deliverResult(team, p.id, p.session, mk.Turn, j, to, name, agent, budget, nil)
+		did, why, err := q.deliverResult(team, p.id, p.session, mk, j, to, name, agent, budget, nil)
 		if errors.Is(err, ErrFull) {
 			return n, nil // the queue is full: try again later, the on is still live
 		}

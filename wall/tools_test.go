@@ -3,6 +3,7 @@ package wall
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -275,7 +276,7 @@ func TestFindWithNoBundleLooksOnPath(t *testing.T) {
 // No process in the wall writes to the bundle its node and srt are from, or
 // to the folder of bundles: what one turn wrote there would run outside the
 // next turn's wall, or under another build's.
-func TestCommandDeniesTheBundle(t *testing.T) {
+func TestCommandNeverAllowsTheBundle(t *testing.T) {
 	root := fakeBundle(t)
 	w, err := Find(lookNothing)
 	if err != nil {
@@ -296,11 +297,15 @@ func TestCommandDeniesTheBundle(t *testing.T) {
 	}
 	var set struct {
 		Filesystem struct {
-			DenyWrite []string `json:"denyWrite"`
+			AllowWrite []string `json:"allowWrite"`
 		} `json:"filesystem"`
 	}
-	if err := json.Unmarshal(b, &set); err != nil || !slices.Contains(set.Filesystem.DenyWrite, filepath.Dir(root)) {
-		t.Fatalf("denyWrite %v %v, want %s in it", set.Filesystem.DenyWrite, err, filepath.Dir(root))
+	if err := json.Unmarshal(b, &set); err != nil || covered(filepath.Dir(root), set.Filesystem.AllowWrite) || covered(root, set.Filesystem.AllowWrite) {
+		t.Fatalf("allowWrite %v %v: the bundles' folder %s is writable", set.Filesystem.AllowWrite, err, filepath.Dir(root))
+	}
+	// A kept folder that is the bundles' folder refuses the wall.
+	if _, _, err := w.Command(filepath.Join(dir, "wall2"), Spec{Level: Copy, Dir: filepath.Join(dir, "copy"), Keep: []string{filepath.Dir(root)}}, []string{"sh"}); !errors.Is(err, ErrUnprotected) {
+		t.Fatalf("the bundles' folder kept: %v, want refused", err)
 	}
 }
 

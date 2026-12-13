@@ -264,7 +264,12 @@ func (r *Runner) sendOutbox(ctx context.Context, wg *sync.WaitGroup) {
 func (r *Runner) drainOutbox(ctx context.Context) {
 	entries, _ := os.ReadDir(r.cfg.Outbox)
 	for _, d := range entries {
-		if ctx.Err() != nil {
+		// Retire is read here, in the sender's own goroutine, not only
+		// through ctx: ctx is cancelled by a second goroutine, which may not
+		// have run yet when a held batch returns, so the pass sent one more
+		// (TestOutboxSenderStopsMidPassWhenTheRunnerRetires, 1 in 300 runs
+		// under -race, 2026-12-12).
+		if ctx.Err() != nil || r.retiring() {
 			return
 		}
 		id, ok := strings.CutSuffix(d.Name(), ".json")
@@ -317,4 +322,14 @@ func (r *Runner) working(attemptID string) bool {
 		}
 	}
 	return false
+}
+
+// retiring reports, without waiting, whether the runner was told to retire.
+func (r *Runner) retiring() bool {
+	select {
+	case <-r.cfg.Retire:
+		return true
+	default:
+		return false
+	}
 }

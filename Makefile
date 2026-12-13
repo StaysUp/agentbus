@@ -15,5 +15,10 @@ gate:
 	go test -race -tags integration -timeout 40m ./...
 	# The launch golden again with the temp folder at /tmp, as on Linux: a mask
 	# that differs there fails here too (c86277a passed on the Mac, failed in CI).
-	TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden$$' ./cmd/agentbus
+	# A Copy turn's wall does not allow writing /tmp: there it is left to CI,
+	# whose Linux gate runs every test with /tmp as its temp folder.
+	@if d=$$(mktemp -d /tmp/agentbus-gate.XXXXXX 2>/dev/null); then rmdir "$$d"; \
+		echo "TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden\$$' ./cmd/agentbus"; \
+		TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden$$' ./cmd/agentbus; \
+	else echo "make gate: skipped the launch golden with TMPDIR=/tmp: /tmp is not writable here (a Copy turn's wall); CI's Linux gate runs it with /tmp as the temp folder"; fi
 	go build ./cmd/agentbus

@@ -24,7 +24,7 @@ func TestUpSaysWhatAnExistingDataFolderHolds(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "data")
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	if code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"name": "Reviewer", "harness": "claude", "access": "subscription"}); code != http.StatusCreated {
+	if code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Reviewer", "harness": "claude", "access": "subscription"}); code != http.StatusCreated {
 		t.Fatalf("saving an agent: %d %v", code, ag)
 	}
 	session, _ := startRun(t, svc, tok, "claude", "")

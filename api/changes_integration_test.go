@@ -188,6 +188,12 @@ func TestWorkspaceIDIsNotASession(t *testing.T) {
 	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws), ""); code != 404 {
 		t.Fatalf("GET /sessions/{workspace id}: %d %s, want 404", code, out)
 	}
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws)+"/context", ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}/context: %d %s, want 404", code, out)
+	}
+	if code, out := as(t, e, token, "GET", "/api/v0/sessions/"+string(ws)+"/search?q=one", ""); code != 404 {
+		t.Fatalf("GET /sessions/{workspace id}/search: %d %s, want 404", code, out)
+	}
 	// Its own changes route takes the workspace id and works -- and storing that
 	// preview (keyed by the workspace id) must not add the workspace as a phantom
 	// session to the session list.
@@ -339,7 +345,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	}
 	dir := t.TempDir()
 	var skew atomic.Int64
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) })
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +357,7 @@ func changesQueue(t *testing.T, waits ...time.Duration) (e *env, q *queue.Queue,
 	t.Cleanup(func() { st.Close() })
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q, TurnWait: wait})
+	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q, TurnWait: wait})
 	if err != nil {
 		t.Fatal(err)
 	}

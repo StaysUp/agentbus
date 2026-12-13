@@ -140,7 +140,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	// reference, and no file of the queue holds it.
 	_ = sp.cmd.Process.Signal(syscall.SIGTERM)
 	<-sp.done
-	q, err := queue.Open(filepath.Join(serverHome, "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(serverHome, "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

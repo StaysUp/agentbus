@@ -19,11 +19,16 @@ package cost
 // 2026-07-30). Short context is at most 272K input tokens, long context is
 // above. The page's 10% regional processing uplift applies only to models
 // released on or after 2026-03-05; the release dates were not checked, so
-// Residency is left unset and a residency call is reported incomplete.
+// Residency is left unset and a residency call is reported incomplete. The
+// gpt-6.2-sol, gpt-6.2-astra and gpt-6.1-terra rows were read from the same
+// page on 2026-12-06. Its Flex table lists neither gpt-6.2 model, so a flex
+// call on one is reported incomplete.
 //
-// Codex models: codex-cli 0.164.0's bundled catalog lists gpt-6.1-sol at
-// priority 1 (its default), then gpt-6-astra, gpt-6-sol and gpt-6-luna.
-// Its hidden "codex-auto-review" model has no public price and is left out.
+// Codex models: the catalog codex-cli 0.172.0 fetched on 2026-12-06
+// (~/.codex/models_cache.json) lists gpt-6.2-sol at priority 1 (its
+// default), then gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra,
+// gpt-6-sol, gpt-6-luna and, last, gpt-5.6-luna, which is not priced here
+// (#217). Its hidden models, such as "codex-auto-review", are left out.
 
 // serverToolPrices is USD per use of a tool the vendor runs itself, keyed by
 // the count's name in the vendor's usage.
@@ -109,6 +114,50 @@ var builtin = []Price{
 	},
 
 	// OpenAI, columns: input, output, cached input, 30m write, 12h write.
+	{
+		Vendor: OpenAI, Model: "gpt-6.2-sol",
+		Tiers: map[Tier]Rates{
+			Standard: openaiRates(2, 10, 0.10, 2.50, 5),
+			Batch:    openaiRates(1, 5, 0.05, 1.25, 2.50),
+			Fast:     openaiRates(4, 20, 0.20, 5, 10),
+		},
+		LongAbove: 272_000,
+		LongTiers: map[Tier]Rates{
+			Standard: openaiRates(4, 15, 0.20, 5, 10),
+			Batch:    openaiRates(2, 7.50, 0.10, 2.50, 5),
+			Fast:     openaiRates(8, 30, 0.40, 10, 20),
+		},
+	},
+	{
+		Vendor: OpenAI, Model: "gpt-6.2-astra",
+		Tiers: map[Tier]Rates{
+			Standard: openaiRates(8, 40, 0.40, 10, 20),
+			Batch:    openaiRates(4, 20, 0.20, 5, 10),
+			Fast:     openaiRates(16, 80, 0.80, 20, 40),
+		},
+		LongAbove: 272_000,
+		LongTiers: map[Tier]Rates{
+			Standard: openaiRates(16, 60, 0.80, 20, 40),
+			Batch:    openaiRates(8, 30, 0.40, 10, 20),
+			Fast:     openaiRates(32, 120, 1.60, 40, 80),
+		},
+	},
+	{
+		Vendor: OpenAI, Model: "gpt-6.1-terra",
+		Tiers: map[Tier]Rates{
+			Standard: openaiRates(1, 5, 0.05, 1.25, 2.50),
+			Batch:    openaiRates(0.50, 2.50, 0.025, 0.625, 1.25),
+			Flex:     openaiRates(0.50, 2.50, 0.025, 0.625, 1.25),
+			Fast:     openaiRates(2, 10, 0.10, 2.50, 5),
+		},
+		LongAbove: 272_000,
+		LongTiers: map[Tier]Rates{
+			Standard: openaiRates(2, 7.50, 0.10, 2.50, 5),
+			Batch:    openaiRates(1, 3.75, 0.05, 1.25, 2.50),
+			Flex:     openaiRates(1, 3.75, 0.05, 1.25, 2.50),
+			Fast:     openaiRates(4, 15, 0.20, 5, 10),
+		},
+	},
 	{
 		Vendor: OpenAI, Model: "gpt-6.1-sol",
 		Tiers: map[Tier]Rates{

@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // upProc is one agentbus up process.
@@ -75,7 +77,7 @@ func (p *upProc) stop(t *testing.T) {
 		return
 	}
 	_ = p.cmd.Process.Signal(syscall.SIGTERM)
-	<-p.done // an up that does not stop on SIGTERM waits here
+	testwait.Recv2(t, fmt.Sprintf("up (pid %d) to stop on SIGTERM", p.cmd.Process.Pid), p.done)
 	_ = p.cmd.Wait()
 }
 
@@ -150,7 +152,7 @@ func runRestart(t *testing.T, rc restartCase) {
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
-	waitFor(t, "the turn runs", func() bool { s, _ := x.turnOf(st.Turn); return s == "running" })
+	waitFor(t, "the turn runs", func() bool { s, _ := x.turnOf(st.Turn); return s == "working" })
 	// The agent itself runs: the turn reads running from its start in
 	// control's record, before the agent (run.Request.Recorded).
 	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
@@ -198,9 +200,9 @@ func runRestart(t *testing.T, rc restartCase) {
 	var state, why string
 	waitFor(t, "the turn ends", func() bool {
 		state, why = x.turnOf(st.Turn)
-		return state != "running" && state != "queued" && state != ""
+		return state != "working" && state != "submitted" && state != ""
 	})
-	if state != "finished" {
+	if state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
 	if b, _ := os.ReadFile(callOut); string(b) != "200" {
@@ -226,10 +228,21 @@ func runRestart(t *testing.T, rc restartCase) {
 	if rc.newBuild {
 		// The runner of the earlier build retired once its turn was done; the
 		// next turn runs on one up started from its own build.
+		// A runner retires once: a retire for any other reason means
+		// new_build never comes, so it fails here, naming the reason, rather
+		// than wait until the binary's timeout.
+		var retired string
 		waitFor(t, "the earlier runner retires", func() bool {
 			b, _ := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
-			return strings.Contains(string(b), "runner.retiring why=new_build")
+			if i := strings.Index(string(b), "runner.retiring why="); i >= 0 {
+				retired, _, _ = strings.Cut(string(b)[i:], "\n")
+				return true
+			}
+			return false
 		})
+		if !strings.HasPrefix(retired, "runner.retiring why=new_build ") {
+			t.Fatalf("the earlier runner retired with %q, want why=new_build", retired)
+		}
 	}
 	// The session goes on after the restart.
 	{
@@ -239,9 +252,9 @@ func runRestart(t *testing.T, rc restartCase) {
 		}
 		waitFor(t, "the second turn ends", func() bool {
 			state, why = x.turnOf(st2.Turn)
-			return state != "running" && state != "queued" && state != ""
+			return state != "working" && state != "submitted" && state != ""
 		})
-		if state != "finished" {
+		if state != "completed" {
 			t.Fatalf("the second turn ended %s (%s), want finished", state, why)
 		}
 	}
@@ -381,7 +394,7 @@ func waitEndedState(t *testing.T, x *xproc, turn string) (state, why string) {
 	t.Helper()
 	waitFor(t, "the turn ends", func() bool {
 		state, why = x.turnOf(turn)
-		return state != "running" && state != "queued" && state != ""
+		return state != "working" && state != "submitted" && state != ""
 	})
 	return state, why
 }
@@ -412,7 +425,7 @@ func TestStopUpLeavesNoRunner(t *testing.T) {
 		t.Fatalf("%d ends kept on disk, want 1", n)
 	}
 	_, x = f.up(t, "up2")
-	if state, why := waitEndedState(t, x, st.Turn); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
 	waitFor(t, "the kept end is sent", func() bool { return f.kept() == 0 })
@@ -452,7 +465,7 @@ func TestRestartUpBetweenTakeAndStart(t *testing.T) {
 	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
 }
@@ -488,7 +501,7 @@ func TestStopUpBetweenTakeAndStartLeavesNoRunner(t *testing.T) {
 	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
 }
@@ -515,7 +528,7 @@ func TestRestartUpNewOptions(t *testing.T) {
 	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
 	log := func() string { b, _ := os.ReadFile(filepath.Join(f.home, "logs", "service.log")); return string(b) }

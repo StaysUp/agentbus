@@ -76,7 +76,8 @@ func (s *Store) TurnCommands(session, turn string) (run bool, why string, found 
 }
 
 // TurnWall reads the level of the wall (session, turn) started in, from its
-// turn.started: "" for a turn with no wall (Direct), or with no start here.
+// turn.started: "direct" for a Direct turn, "" for one stored before 0.6.14
+// with no wall, or with no start here.
 func (s *Store) TurnWall(session, turn string) (string, error) {
 	var l sql.NullString
 	err := s.r.QueryRow(`SELECT json_extract(data, '$.wall.level')

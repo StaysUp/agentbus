@@ -18,8 +18,10 @@ release, though it never sees a token.
 1. **Tag the cockpit first.** The release packs the cockpit at the tag of the same name
    (`tools/pack-cockpit.sh`), so `StaysUp/agentbus-cockpit` needs `vX.Y.Z` before this repo does.
 2. **Write the notes.** Add `release-notes/vX.Y.Z.md` on `main`, reviewed like any change. It
-   becomes the release body word for word. Move the `Unreleased` part of `CHANGELOG.md` under
-   the new version in the same change. The first release made this way adds the folder.
+   becomes the release body word for word. In the same change, run
+   `sh tools/changelog-join.sh X.Y.Z`. It moves every file in `changes/` into `CHANGELOG.md`
+   under the new version, and removes them. The tag check refuses a tag whose `CHANGELOG.md`
+   lacks the version or whose `changes/` still holds a change file.
 3. **Run the live check.** AGENTS.md asks for one before every release: a real runner on another
    machine, connected to control on this one, running a turn.
 4. **Push `main`, then tag it and push the tag.** The tag must be on `main`, and a plain
@@ -31,7 +33,8 @@ release, though it never sees a token.
    git push origin vX.Y.Z
    ```
 5. **Watch the run.** `gh run watch -R staysup/agentbus` or the Actions tab. It stops at once if
-   the tag is not a release version, is not on `main`, or has no notes file. Tag a commit whose CI
+   the tag is not a release version, is not on `main`, has no notes file, or its changelog was
+   not joined. Tag a commit whose CI
    run on `main` has already passed, or the gate stops. Then the gate and
    the build run side by side. When both pass, `publish` waits for you: approve the `release`
    deployment, and it publishes the GitHub release, then the Homebrew formula.

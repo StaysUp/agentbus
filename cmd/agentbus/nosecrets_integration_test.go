@@ -217,7 +217,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	// Spaces and <, > and &, which JSON's own encoding would change on the
 	// way to control's record.
 	t.Setenv("ABTEST_FAKE_BODY", `{"model": "claude-x", "messages": [{"role": "user", "content": "fake turn <system-reminder> & more"}]}`)
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)
@@ -247,12 +247,12 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if st := waitState(t, ns.server, ns.tok, j.ID); st.State != queue.Running {
 		t.Fatalf("the job is %s while its turn waits", st.State)
 	}
-	// The running turn's token is a turn token: it never reads the
-	// subscriptions. It may read the policy, its owner's brakes, but never
-	// change it (O2.3, limit 3).
+	// The running turn is a Direct agent's, so its token acts as its owner
+	// (his call, 2026-12-10): it reads the Keys tab as the person does. That
+	// page says only whether each key is set: no key value reaches the turn.
 	agentTok := reportOf(t, ns.report).ToolsToken
-	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusForbidden {
-		t.Fatalf("a turn token on /api/v0/subscriptions: %d", code)
+	if code, raw := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusOK || strings.Contains(raw, "fake-openrouter-key-for-tests") {
+		t.Fatalf("a Direct turn token on /api/v0/subscriptions: %d %s, want 200 with no key", code, raw)
 	}
 	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings/permissions"); code != http.StatusOK {
 		t.Fatalf("a turn token reading the policy: %d", code)
@@ -356,7 +356,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	// The whole turn is in the server's record, without the runner's path.
 	if list, _ := ns.server.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Folder != "" ||
-		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "finished" {
+		list.Turns[0].ModelCalls != 1 || list.Turns[0].State != "completed" {
 		t.Fatalf("the server's record of the turn: %+v", list.Turns)
 	}
 }
@@ -645,7 +645,7 @@ func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 			return false
 		}
 		list, _ := ns.server.store.Turns(store.TurnQuery{Turn: jj.Turn, Limit: 1})
-		return len(list.Turns) == 1 && list.Turns[0].State == "running"
+		return len(list.Turns) == 1 && list.Turns[0].State == "working"
 	})
 	os.WriteFile(ns.release, nil, 0o600)
 	waitJob(t, ns.server, ns.tok, j.ID)
@@ -665,7 +665,7 @@ func TestRunnerHomePerSession(t *testing.T) {
 	// A resume id, so a session can take a next turn: the runner continues
 	// by the vendor's resume, which reads the transcript in the home.
 	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
-	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": "DeepSeek", "harness": "claude",
+	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %v", code, ag)

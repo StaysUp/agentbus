@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+    # labeled: adding ci-macos to an open pull request starts the macOS job.
+    types: [opened, synchronize, reopened, labeled]
 
 permissions:
   contents: read
@@ -13,13 +15,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # GitHub runs only a few macOS jobs at once on this plan, and a job that
+  # waits 15 minutes for a machine is cancelled (2026-12-07: three such
+  # cancels on main and pull requests, each with no runner and no step). So
+  # Ubuntu runs on every pull request, and macOS runs on every push to main
+  # and on a pull request labelled ci-macos (one that touches Mac-only code:
+  # the wall, the Keychain). Merges land one at a time with main's CI
+  # watched, so a macOS break shows on the merge that made it. The two jobs
+  # keep the names the branch rule requires; a skipped job counts as passed.
   test:
-    name: CI (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: CI (ubuntu-latest)
+    runs-on: ubuntu-latest
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # actions/setup-go v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The gate from AGENTS.md: gofmt on tracked files only (so a local
+      # _references/ folder never counts), go vet with and without the
+      # integration tag, every test with -race, and the build.
+      - name: make gate
+        run: make gate
+
+  test-macos:
+    name: CI (macos-latest)
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
+    runs-on: macos-latest
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

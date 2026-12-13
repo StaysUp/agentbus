@@ -172,7 +172,7 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 					t.Fatalf("stop: %d %s", code, raw)
 				}
 				// The runner hears the stop at its next heartbeat.
-				waitFor(t, "the turn to read stopped", func() bool { return x.turnState(turn.Turn) == "stopped" })
+				waitFor(t, "the turn to read stopped", func() bool { return x.turnState(turn.Turn) == "canceled" })
 			case "runner stops":
 				if err := rn.cmd.Process.Signal(os.Interrupt); err != nil {
 					t.Fatal(err)
@@ -289,7 +289,7 @@ func closeLocked(t *testing.T, lock string) {
 		if code/100 != 2 {
 			t.Fatalf("turn: %d %+v", code, turn)
 		}
-		waitFor(t, "the turn to finish", func() bool { return x.turnState(turn.Turn) == "finished" })
+		waitFor(t, "the turn to finish", func() bool { return x.turnState(turn.Turn) == "completed" })
 	}
 	base := "/api/v0/workspaces/" + ws.Workspace
 	run()

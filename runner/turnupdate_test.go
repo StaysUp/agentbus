@@ -42,7 +42,7 @@ func TestUpdateAskHeardOnce(t *testing.T) {
 	}
 	at.localNote("answer one")
 	at.localNote("answer two")
-	got := at.takeNotes()
+	got := at.takeNotes(nil)
 	if len(got) != 2 || got[0].Note != -1 || got[1].Note != -2 {
 		t.Fatalf("local notes %+v", got)
 	}
@@ -181,7 +181,7 @@ func (w *updateWorld) updated(t *testing.T, at *attempt) string {
 	write(t, filepath.Join(w.folder, "theirs.txt"), "from the folder\n")
 	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 	at.updateIfAsked()
-	notes := at.takeNotes()
+	notes := at.takeNotes(nil)
 	if len(notes) != 1 {
 		t.Fatalf("notes after the update: %+v", notes)
 	}
@@ -252,7 +252,7 @@ func TestUpdateEndCarriesTheMarkerList(t *testing.T) {
 	write(t, filepath.Join(w.folder, "a.txt"), "FOLDER\nline2\nline3\n")
 	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 	at.updateIfAsked()
-	if notes := at.takeNotes(); len(notes) != 1 || !strings.Contains(notes[0].Text, "between conflict markers (<<<<<<< and >>>>>>>): a.txt.") {
+	if notes := at.takeNotes(nil); len(notes) != 1 || !strings.Contains(notes[0].Text, "between conflict markers (<<<<<<< and >>>>>>>): a.txt.") {
 		t.Fatalf("the agent was told %+v", notes)
 	}
 	at.finish(context.Background(), queue.Finish{Status: queue.Finished, Session: "s1", Result: []byte(`{"state":"finished"}`)})
@@ -289,7 +289,7 @@ func TestUpdateNotesNeverSayGit(t *testing.T) {
 	for i := 2; i <= 3; i++ { // the conflict, then nothing new
 		at.heardUpdate(&queue.UpdateAsk{Asks: i})
 		at.updateIfAsked()
-		for _, n := range at.takeNotes() {
+		for _, n := range at.takeNotes(nil) {
 			told += "\n" + n.Text
 		}
 	}
@@ -422,14 +422,14 @@ func TestUpdateRetryTellsWhatTheFinishedMergeDid(t *testing.T) {
 	t.Cleanup(undo)
 	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 	at.updateIfAsked()
-	notes := at.takeNotes()
+	notes := at.takeNotes(nil)
 	if len(notes) != 1 || !strings.Contains(notes[0].Text, "Call update_files again to try once more.") {
 		t.Fatalf("after the failed write the agent was told %+v", notes)
 	}
 	undo()
 	at.heardUpdate(&queue.UpdateAsk{Asks: 2})
 	at.updateIfAsked()
-	notes = at.takeNotes()
+	notes = at.takeNotes(nil)
 	if len(notes) != 1 {
 		t.Fatalf("after the retry: %+v", notes)
 	}
@@ -482,7 +482,7 @@ func TestApplyRefusesWhatATurnsUpdateLeft(t *testing.T) {
 			write(t, filepath.Join(w.folder, "cache"), "the person's file\n")
 			at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 			at.updateIfAsked()
-			notes := at.takeNotes()
+			notes := at.takeNotes(nil)
 			if len(notes) != 1 || !strings.Contains(notes[0].Text, "cache") ||
 				!strings.Contains(notes[0].Text, "The person cannot apply one of them until you have changed it.") {
 				t.Fatalf("the agent was told %+v", notes)
@@ -539,7 +539,7 @@ func TestUpdateAskedWithoutANoteIsMadeAtTheNextCall(t *testing.T) {
 	at := w.attempt(r)
 	write(t, filepath.Join(w.folder, "theirs.txt"), "from the folder\n")
 	at.updateIfAsked() // a call before any ask: nothing
-	if notes := at.takeNotes(); len(notes) != 0 {
+	if notes := at.takeNotes(nil); len(notes) != 0 {
 		t.Fatalf("before any ask: %+v", notes)
 	}
 	// The agent calls the tool: control holds the ask, and no heartbeat
@@ -548,7 +548,7 @@ func TestUpdateAskedWithoutANoteIsMadeAtTheNextCall(t *testing.T) {
 	control.asks = 1
 	control.mu.Unlock()
 	at.updateIfAsked()
-	notes := at.takeNotes()
+	notes := at.takeNotes(nil)
 	if len(notes) != 1 || !strings.Contains(notes[0].Text, "AgentBus took your folder's changes into your files: 1 file (theirs.txt).") {
 		t.Fatalf("at the next call the agent was told %+v", notes)
 	}
@@ -556,7 +556,7 @@ func TestUpdateAskedWithoutANoteIsMadeAtTheNextCall(t *testing.T) {
 		t.Fatalf("theirs.txt = %q", got)
 	}
 	at.updateIfAsked() // the same ask is not made twice
-	if notes := at.takeNotes(); len(notes) != 0 {
+	if notes := at.takeNotes(nil); len(notes) != 0 {
 		t.Fatalf("the ask was answered again: %+v", notes)
 	}
 }
@@ -626,7 +626,7 @@ func TestUpdateNeverPossibleSaysSo(t *testing.T) {
 	write(t, filepath.Join(w.folder, "theirs.txt"), "from the folder\n")
 	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 	at.updateIfAsked()
-	notes := at.takeNotes()
+	notes := at.takeNotes(nil)
 	if len(notes) != 1 {
 		t.Fatalf("notes: %+v", notes)
 	}

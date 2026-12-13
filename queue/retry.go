@@ -50,6 +50,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/ids"
 )
 
@@ -204,7 +205,22 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 		if err != nil || why != "" {
 			return ReasonUnreachable, nil
 		}
-		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel
+		// A model named for that turn is a name of its harness and access.
+		if as.Harness != spec.Harness || as.Access != spec.Access {
+			spec.Model = ""
+		}
+		spec.Harness, spec.AgentID, spec.Access, spec.KeyEnv, spec.AgentModel, spec.AgentMode = as.Harness, as.AgentID, as.Access, as.KeyEnv, as.AgentModel, as.AgentMode
+	}
+	// A session whose agent is shell (a command session) runs prompts as
+	// command lines: the go-on prompt is none, and a command line runs only
+	// as POST /api/v0/turns checks it. No try, whatever the spec came from.
+	if h, ok := harness.Get(spec.Harness); ok && h.Info().NoModel {
+		return ReasonUnreachable, nil
+	}
+	// The go-on turn is held to its agent's mode as it is now, as every
+	// turn is (ModeRefusal): an agent narrowed since gives no try.
+	if ModeRefusal(KindTurn, spec) != "" {
+		return ReasonUnreachable, nil
 	}
 	spec.Session, spec.Prompt = ids.SessionID(session), ContinuePrompt
 	spec.AllowOnce = nil // allowed for that turn only
@@ -229,10 +245,23 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	if j.Tree != "" {
 		tree = j.Tree
 	}
+	// A turn of a revoked key's tree is not continued: it ends as it would
+	// with no tries left.
+	if err := live(tx, j.Team, linkParents(links)); errors.Is(err, ErrTreeRevoked) {
+		return ReasonUnreachable, nil
+	} else if err != nil {
+		return "", err
+	}
+	// It carries the key of the turn it continues (keyof.go), after the hash.
+	if links.KeyID, links.KeyName, err = keyOf(tx, j.Team, links); err != nil {
+		return "", err
+	}
+	lb, _ = json.Marshal(stored(links))
 	at := nanos(now)
-	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, NewID("job_"), j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
-		session, at, at, tree, nanos(now.Add(p.wait(try)))); err != nil {
+	// The go-on turn acts for the owner the ended one did.
+	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, NewID("job_"), j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
+		session, at, at, tree, nanos(now.Add(p.wait(try))), string(j.Owner)); err != nil {
 		return "", fmt.Errorf("queue: write job: %w", err)
 	}
 	return ReasonContinued, nil

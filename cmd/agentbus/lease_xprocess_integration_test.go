@@ -95,7 +95,7 @@ func TestRunnerKeepsTurnThroughAShortGap(t *testing.T) {
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished: control still held it", state, why)
 	}
 	if _, err := os.Stat(mark); err == nil {

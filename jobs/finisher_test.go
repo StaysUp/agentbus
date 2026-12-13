@@ -36,7 +36,7 @@ func TestFinisherPassReadsPastFailedFinishes(t *testing.T) {
 	old := finishPage
 	finishPage = 3
 	t.Cleanup(func() { finishPage = old })
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestFinisherPassReadsPastFailedFinishes(t *testing.T) {
 // longer matched the one Accept held, so End refused it as another finish
 // and the job ended only on a later pass, once the fold was in the record).
 func TestTurnUpdateFoldEndsInOnePass(t *testing.T) {
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}

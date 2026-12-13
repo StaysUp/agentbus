@@ -11,60 +11,65 @@ import (
 // about to hand srt, a protected path could be written. Fixed wording.
 var ErrUnprotected = errors.New("wall: under its settings a protected folder could be written, so the wall was not started")
 
+// Protected is what Check holds a wall's settings to.
+type Protected struct {
+	// Whole are folders nothing in the wall writes, whole: the wall's own
+	// files and the folder of tools bundles.
+	Whole []string
+	// Ours are AgentBus's own folders a turn works in (the copies folder):
+	// nothing in them is writable or readable but the turn's own folders,
+	// down the tree.
+	Ours []string
+	// Data is AgentBus's data folder: neither writable nor readable, whole.
+	Data string
+	// Turn are the turn's copy, first, and the folders it keeps; Read the
+	// folders in Ours it reads but never writes (Spec.Read).
+	Turn, Read []string
+	// State are the agent CLIs' state paths the turn may write (Spec.State).
+	State []Rooted
+	// Home is the HOME the wall's Node.js reads (Spec.Home).
+	Home string
+}
+
 // Check is the one check of a wall's final settings, before srt starts,
 // whatever built them (found in review 2026-11-28: three rounds of findings
 // in how the write list was built). It reads the settings from the very
 // bytes srt is handed, accepts only the exact shape the builder makes
-// (exact, in shape.go), and refuses unless no protected path is writable
-// under them, by its real path. The two kinds of protected folder are told
-// apart (found in review 2026-11-29, t_e8a630f24993fbbf: one list let a
-// registered project be carved like a folder of AgentBus's):
+// (exact, in shape.go), and refuses unless the turn can write only what the
+// rule names, by real paths:
 //
-//   - whole, the person's registered folders and the wall's own files: a
-//     deny covers each, whole. Never carved: a folder the turn writes inside
-//     one does not open it.
-//
-//   - ours, AgentBus's own folders a turn works in (the copies folder):
-//     a deny covers it, or a folder the turn writes (turn) lies strictly
-//     inside it, and then everything in it on disk but the turn's own
-//     folders is not writable, the same way, down the tree. A new entry made
-//     later in such a folder is the documented limit (README). One that is,
-//     or is inside, a folder the turn writes is writable whole, and refused.
-//
-//   - The tree is walked without following links, and a folder that cannot
-//     be listed refuses.
-//
-//   - A folder the turn writes whose real path is in a folder of ours must
-//     be spelled there, reached through folders, not links: a link would
-//     make a protected folder look like the turn's own.
-//
+//   - Every allowed write is the turn's own (p.Turn), a state path of
+//     p.State as the wall puts it in (rootedPaths: none with a link below
+//     its folder), or the machine's own
+//     (machineWrites). Nothing else is on the list.
+//   - The turn's own folders are never the home or a folder above it, but
+//     for a session's home in Ours: the person's home is never a turn's.
+//   - srt's own writes (srtOwnWrites: /tmp/claude, ~/.npm/_logs,
+//     ~/.claude/debug) are refused.
+//   - Whole: no path in one is writable, and no allowed write is in one.
+//   - Data: neither writable nor readable, whole, and no allowed write is
+//     in it (found in review 2026-11-30).
+//   - Ours: an allowed write in one is the turn's own, spelled there,
+//     reached through folders, not links: a link would make a protected
+//     folder look like the turn's own. Nothing in it is readable but the
+//     turn's own and Read, walked down the tree without following links; a
+//     folder that cannot be listed refuses (found 2026-11-30: the owner's
+//     token was readable from a Copy turn).
 //   - srt's own programs (Tools, Linux) are outside the copy and every
 //     folder of AgentBus's, by their real paths: srt runs them before the
 //     wall is there, so one the turn could have written would run with no
 //     wall (found in review 2026-11-29, t_d30bb016c76d34ec).
-//
-//   - Reads the same way, around the turn's folders and read (found
-//     2026-11-30: the owner's token was readable from a Copy turn).
-//
-//   - data, AgentBus's data folder, is denied and hidden whole, so what is
-//     made in it later is covered too (found in review 2026-11-30).
-//
-// turn are the turn's copy, first, and the folders it keeps; read are the
-// folders in ours it reads but never writes (Spec.Read).
-func Check(settings []byte, whole, ours []string, data string, turn, read []string) error {
-	// The settings are the exact shape the builder makes, and nothing else
-	// (exact): allowWrite is "/", so denyWrite alone tells what is writable,
-	// and allowRead is empty, so denyRead alone tells what is readable.
-	denied, hidden, _, tools, err := exact(settings)
+func Check(settings []byte, p Protected) error {
+	allow, deny, hidden, _, tools, err := exact(settings)
 	if err != nil {
 		return err
 	}
-	outside := append([]string{}, ours...)
-	if data != "" {
-		outside = append(outside, data)
+	outside := append([]string{}, p.Ours...)
+	if p.Data != "" {
+		outside = append(outside, p.Data)
 	}
-	if len(turn) > 0 {
-		outside = append(outside, turn[0])
+	if len(p.Turn) > 0 {
+		outside = append(outside, p.Turn[0])
 	}
 	for _, t := range tools {
 		rt := resolved(t)
@@ -74,39 +79,135 @@ func Check(settings []byte, whole, ours []string, data string, turn, read []stri
 			}
 		}
 	}
-	for _, p := range append(append([]string{}, whole...), ours...) {
-		if err := plain(resolved(p)); err != nil {
+	for _, w := range append(append([]string{}, p.Whole...), p.Ours...) {
+		if err := plain(resolved(w)); err != nil {
 			return err
 		}
 	}
-	writable := func(p string) bool { return !under(p, denied) }
-	readable := func(p string) bool { return !under(p, hidden) }
-	for _, p := range whole {
-		if writable(resolved(p)) {
+	// The allow-list names only what the rule gives the turn. The turn's
+	// own folders are plain names: only a state path may be a pattern.
+	named := map[string]bool{}
+	for _, t := range p.Turn {
+		rt := resolved(t)
+		if err := plain(rt); err != nil {
+			return err
+		}
+		named[rt] = true
+	}
+	for _, s := range rootedPaths(append(append([]Rooted{}, p.State...), machineWrites()...)) {
+		named[s] = true
+	}
+	for _, a := range allow {
+		if !named[a] {
 			return ErrUnprotected
 		}
 	}
-	if data != "" {
-		rd := resolved(data)
+	// srt allows its own writes besides the list (srtOwnWrites): what is
+	// writable is either, but for what denyWrite refuses.
+	granted := append(append([]string{}, allow...), srtOwnWrites(p.Home)...)
+	writable := func(x string) bool { return covered(x, granted) && !under(x, deny) }
+	readable := func(x string) bool { return !under(x, hidden) }
+	// reaches says something in dir is writable: dir itself, or an allowed
+	// write inside it.
+	reaches := func(dir string) bool {
+		if writable(dir) {
+			return true
+		}
+		for _, a := range allow {
+			if within(a, dir) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, o := range srtOwnWrites(p.Home) {
+		if writable(o) {
+			return ErrUnprotected
+		}
+	}
+	if p.Home != "" {
+		home := resolved(p.Home)
+		for _, t := range p.Turn {
+			rt := resolved(t)
+			if (rt == home || within(home, rt)) && !inAny(rt, p.Ours) {
+				return ErrUnprotected
+			}
+		}
+	}
+	for _, w := range p.Whole {
+		if reaches(resolved(w)) {
+			return ErrUnprotected
+		}
+	}
+	if p.Data != "" {
+		rd := resolved(p.Data)
 		if err := plain(rd); err != nil {
 			return err
 		}
-		if writable(rd) || readable(rd) {
+		if reaches(rd) || readable(rd) {
 			return ErrUnprotected
 		}
 	}
-	ownReal, err := spelled(turn, ours)
+	ownReal, err := spelled(p.Turn, p.Ours)
 	if err != nil {
 		return err
 	}
-	readReal, err := spelled(read, ours)
+	readReal, err := spelled(p.Read, p.Ours)
 	if err != nil {
 		return err
 	}
-	if err := closed(ours, writable, ownReal); err != nil {
+	for _, a := range allow {
+		if inAny(a, p.Ours) && !slicesHas(ownReal, a) {
+			return ErrUnprotected
+		}
+	}
+	if err := closed(p.Ours, writable, ownReal); err != nil {
 		return err
 	}
-	return closed(ours, readable, append(ownReal, readReal...))
+	return closed(p.Ours, readable, append(ownReal, readReal...))
+}
+
+// covered says p is writable by one of allow: at or inside a plain entry,
+// or, for a pattern entry, at or inside a name in its folder that the
+// pattern matches (as srt's Seatbelt regex reads it, which takes in what is
+// below the name too).
+func covered(p string, allow []string) bool {
+	for _, a := range allow {
+		if !isPattern(a) {
+			if p == a || within(p, a) {
+				return true
+			}
+			continue
+		}
+		dir := filepath.Dir(a)
+		if !within(p, dir) {
+			continue
+		}
+		first, _, _ := strings.Cut(strings.TrimPrefix(p, strings.TrimSuffix(dir, "/")+"/"), "/")
+		if ok, _ := filepath.Match(filepath.Base(a), first); ok {
+			return true
+		}
+	}
+	return false
+}
+
+// inAny says p, a real path, is one of dirs by real path or inside one.
+func inAny(p string, dirs []string) bool {
+	for _, d := range dirs {
+		if under(p, []string{resolved(d)}) {
+			return true
+		}
+	}
+	return false
+}
+
+func slicesHas(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 // spelled is each of dirs by its real path, spelled in ours (Check).

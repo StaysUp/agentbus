@@ -49,6 +49,11 @@ One line each, with a short reason where it helps.
     (HTTP's `ETag` / `If-Match`). A change based on an old version is refused,
     never silently applied.
 
+26. **Record first, act later.** The first step for anything new that AgentBus
+    sees (a vendor's side call, a changed tool, a machine fact) is to record it
+    and show it. Acting on it, by refusing, asking or deciding, comes in a later
+    step, built on what the record shows.
+
 ## How we decide and change things
 
 17. **References first.** Before designing a core piece, read how existing
@@ -69,3 +74,7 @@ One line each, with a short reason where it helps.
 24. **If a design can't be said in a few lines, it isn't understood yet.**
     Simplify it before building. A design that needs long explanations is
     usually mixing two things that want an edge between them.
+25. **The README is for the user, and easy to read.** It says what AgentBus does
+    for them and how to start, in the fewest words that are true. Details live
+    in `docs/` and the API reference, one link away. One header level, one
+    command per copy block, and no section that only says "see elsewhere".

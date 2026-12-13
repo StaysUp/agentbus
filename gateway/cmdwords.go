@@ -150,14 +150,19 @@ func readWord(w *syntax.Word) word {
 			// A [ outside quotes, not closed in its own part, may be
 			// closed by a ] in a later one (r["m"] is the glob r[m]): from
 			// the [ on, the word is not read, and the parts after it count
-			// only for how many words it may be.
+			// only for how many words it may be and whether they may hold
+			// a slash.
 			text := b.String()
 			b.Reset()
 			b.WriteString(text[:open])
 			b.WriteString(nonLiteral)
 			raise(globWord)
-			if rest := readWord(&syntax.Word{Parts: w.Parts[i:]}); rest.kind > kind {
+			rest := readWord(&syntax.Word{Parts: w.Parts[i:]})
+			if rest.kind > kind {
 				raise(rest.kind)
+			}
+			if rest.slash || strings.Contains(rest.text, "/") || strings.Contains(text[open:], "/") {
+				slash = true
 			}
 			break
 		}

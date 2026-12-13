@@ -27,6 +27,7 @@ import (
 //   - a session AgentBus made takes the turn, and its turn.started says no
 //     continuity, never transcript with no text (it said transcript before).
 func TestNextTurnWithNoResumeIDAndNoText(t *testing.T) {
+	u := turnSuffix(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -40,7 +41,7 @@ func TestNextTurnWithNoResumeIDAndNoText(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
-		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }),
+		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
@@ -58,13 +59,13 @@ func TestNextTurnWithNoResumeIDAndNoText(t *testing.T) {
 		}
 	}
 
-	_, err = eng.Start(engine.Request{Session: "s1", Turn: "t_term", Harness: "claude", Prompt: "hi"})
+	_, err = eng.Start(engine.Request{Session: "s1", Turn: "t_term" + u, Harness: "claude", Prompt: "hi"})
 	var rf *engine.Refusal
 	if !errors.As(err, &rf) || !strings.Contains(rf.Msg, "started from a terminal, not by AgentBus") {
 		t.Fatalf("a turn of a session AgentBus did not make, with no resume id: %v, want the reason", err)
 	}
 
-	sh, err := eng.Start(engine.Request{Session: "s1", Turn: "t_sh", Harness: "shell", Access: "none", Prompt: "true"})
+	sh, err := eng.Start(engine.Request{Session: "s1", Turn: "t_sh" + u, Harness: "shell", Access: "none", Prompt: "true"})
 	if err != nil {
 		t.Fatalf("a shell turn of a session AgentBus did not make: %v", err)
 	}
@@ -91,11 +92,11 @@ func TestNextTurnWithNoResumeIDAndNoText(t *testing.T) {
 		return event.Event{}
 	}
 	// Nothing to show: no continuity, and no context.
-	if ev := started("s2", "t_none"); ev.Continuity != "" || ev.Context != "" {
+	if ev := started("s2", "t_none"+u); ev.Continuity != "" || ev.Context != "" {
 		t.Fatalf("a made session's turn with nothing to show: continuity %q, context %q, want neither", ev.Continuity, ev.Context)
 	}
 	// After the shell line: it is shown, as text.
-	if ev := started("s1", "t_after"); ev.Continuity != engine.ByTranscript || !strings.Contains(ev.Context, "true") {
+	if ev := started("s1", "t_after"+u); ev.Continuity != engine.ByTranscript || !strings.Contains(ev.Context, "true") {
 		t.Fatalf("a made session's turn after a shell line: continuity %q, context %q", ev.Continuity, ev.Context)
 	}
 }

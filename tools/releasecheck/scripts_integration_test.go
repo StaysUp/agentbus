@@ -57,9 +57,11 @@ func TestReleaseCheckTag(t *testing.T) {
 	check := script(t, "release-check-tag.sh")
 	repo := t.TempDir()
 	git(t, repo, "init", "-q", "-b", "main")
-	for _, tag := range []string{"v0.6.11", "v1.2.3-rc.1", "v0.6", "v0.6.11.1", "v0..1", "0.6.11", "v0.6.11\nv1"} {
+	for _, tag := range []string{"v0.6.11", "v0.6.10", "v1.2.3-rc.1", "v0.6", "v0.6.11.1", "v0..1", "0.6.11", "v0.6.11\nv1"} {
 		write(t, filepath.Join(repo, "release-notes", tag+".md"), "notes\n")
 	}
+	write(t, filepath.Join(repo, "CHANGELOG.md"), "# Changelog\n\n## 0.6.11 (2026-12-05)\n\n- one\n")
+	write(t, filepath.Join(repo, "changes", "README.md"), "how\n")
 	git(t, repo, "add", "-A")
 	git(t, repo, "commit", "-q", "-m", "one")
 	git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -76,11 +78,21 @@ func TestReleaseCheckTag(t *testing.T) {
 		{"0.6.11", false},
 		{"v0.6.11\nv1", false},
 		{"v0.6.12", false}, // no notes file
+		{"v0.6.10", false}, // not in CHANGELOG.md
 	} {
 		out, err := run(t, repo, check, c.tag)
 		if (err == nil) != c.ok {
 			t.Errorf("tag %q: ok=%v, want %v\n%s", c.tag, err == nil, c.ok, out)
 		}
+	}
+
+	// A change file left in changes/: the join was not run.
+	write(t, filepath.Join(repo, "changes", "late.fixed.md"), "- late\n")
+	git(t, repo, "add", "-A")
+	git(t, repo, "commit", "-q", "-m", "late")
+	git(t, repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+	if out, err := run(t, repo, check, "v0.6.11"); err == nil || !strings.Contains(out, "changes/late.fixed.md was not joined") {
+		t.Errorf("a change file left in changes/ passed: %v\n%s", err, out)
 	}
 
 	// A commit that is not on main.
@@ -312,4 +324,99 @@ func TestReleaseFormula(t *testing.T) {
 			}
 		})
 	}
+}
+
+// changelog-join.sh moves every change file into CHANGELOG.md under the new
+// version, sections in a fixed order, and removes them. It writes nothing
+// when one file is wrong, or when the version is there already.
+func TestChangelogJoin(t *testing.T) {
+	join := script(t, "changelog-join.sh")
+	const old = "# Changelog\n\nIntro.\n\n## 0.6.12 (2026-12-07)\n\n- old\n"
+	setup := func(t *testing.T, files map[string]string) string {
+		dir := t.TempDir()
+		write(t, filepath.Join(dir, "CHANGELOG.md"), old)
+		write(t, filepath.Join(dir, "changes", "README.md"), "how\n")
+		for n, c := range files {
+			write(t, filepath.Join(dir, "changes", n), c)
+		}
+		return dir
+	}
+	read := func(t *testing.T, p string) string {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	t.Run("joins in section order and removes the files", func(t *testing.T) {
+		dir := setup(t, map[string]string{
+			"b.added.md":    "- **B.** Two lines,\n  wrapped.\n\n",
+			"a.added.md":    "- A.", // no final newline
+			"x.fixed.md":    "- X.\n",
+			"s.security.md": "- S.\n",
+		})
+		if out, err := run(t, dir, join, "0.6.14", "2026-12-09"); err != nil {
+			t.Fatalf("join: %v\n%s", err, out)
+		}
+		want := "# Changelog\n\nIntro.\n\n## 0.6.14 (2026-12-09)\n\n" +
+			"[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.6.14)\n\n" +
+			"### Security\n\n- S.\n\n" +
+			"### Added\n\n- A.\n- **B.** Two lines,\n  wrapped.\n\n" +
+			"### Fixed\n\n- X.\n\n" + "## 0.6.12 (2026-12-07)\n\n- old\n"
+		if got := read(t, filepath.Join(dir, "CHANGELOG.md")); got != want {
+			t.Errorf("CHANGELOG.md:\n%s\nwant:\n%s", got, want)
+		}
+		left, _ := filepath.Glob(filepath.Join(dir, "changes", "*"))
+		if len(left) != 1 || filepath.Base(left[0]) != "README.md" {
+			t.Errorf("changes/ after the join: %v, want README.md only", left)
+		}
+		// The same version again is refused.
+		write(t, filepath.Join(dir, "changes", "c.fixed.md"), "- C.\n")
+		if out, err := run(t, dir, join, "0.6.14"); err == nil || !strings.Contains(out, "already has 0.6.14") {
+			t.Errorf("a second join of 0.6.14: %v\n%s", err, out)
+		}
+	})
+
+	for name, c := range map[string]struct {
+		file, content, msg string
+	}{
+		"an unknown section":   {"a.misc.md", "- A.\n", "'misc' is not a section"},
+		"no section":           {"a.md", "- A.\n", "name it changes/<name>.<section>.md"},
+		"not a list item":      {"a.added.md", "A.\n", `start it with "- "`},
+		"an empty change file": {"a.added.md", "", "is empty"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := setup(t, map[string]string{"ok.added.md": "- Fine.\n", c.file: c.content})
+			out, err := run(t, dir, join, "0.6.14")
+			if err == nil || !strings.Contains(out, c.msg) {
+				t.Errorf("join: %v, want %q\n%s", err, c.msg, out)
+			}
+			if got := read(t, filepath.Join(dir, "CHANGELOG.md")); got != old {
+				t.Errorf("CHANGELOG.md changed:\n%s", got)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "changes", "ok.added.md")); err != nil {
+				t.Errorf("a good change file went: %v", err)
+			}
+		})
+	}
+
+	t.Run("a version the tag check would refuse", func(t *testing.T) {
+		for _, v := range []string{"0.6", "0.6.14.1", "v0.6.14", "0..1", ""} {
+			dir := setup(t, map[string]string{"ok.added.md": "- Fine.\n"})
+			if out, err := run(t, dir, join, v); err == nil || !strings.Contains(out, "is not a version") {
+				t.Errorf("join %q: %v\n%s", v, err, out)
+			}
+			if got := read(t, filepath.Join(dir, "CHANGELOG.md")); got != old {
+				t.Errorf("join %q changed CHANGELOG.md:\n%s", v, got)
+			}
+		}
+	})
+
+	t.Run("nothing to join", func(t *testing.T) {
+		dir := setup(t, nil)
+		if out, err := run(t, dir, join, "0.6.14"); err == nil || !strings.Contains(out, "nothing to join") {
+			t.Errorf("join: %v\n%s", err, out)
+		}
+	})
 }

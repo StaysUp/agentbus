@@ -75,6 +75,30 @@ func TestPriceBuiltin(t *testing.T) {
 			CacheWrite5mTokens: million, CacheWrite1hTokens: million,
 		}, 10 + 50 + 0.25 + 12.5 + 20, true},
 
+		// codex-cli 0.172.0's three newest models. 50K of each input class is
+		// 200K, short context.
+		{"gpt-6.2-sol all classes", Call{
+			Vendor: OpenAI, Model: "gpt-6.2-sol",
+			InputTokens: 50_000, OutputTokens: million, CacheReadTokens: 50_000,
+			CacheWrite30mTokens: 50_000, CacheWrite12hTokens: 50_000,
+		}, (2+0.10+2.50+5)/20 + 10, true},
+		{"gpt-6.2-sol batch", Call{Vendor: OpenAI, Model: "gpt-6.2-sol", ServiceTier: "batch", OutputTokens: million}, 5, true},
+		{"gpt-6.2-sol fast", Call{Vendor: OpenAI, Model: "gpt-6.2-sol", Speed: "fast", OutputTokens: million}, 20, true},
+		{"gpt-6.2-sol has no flex price", Call{Vendor: OpenAI, Model: "gpt-6.2-sol", ServiceTier: "flex", OutputTokens: million}, 0, false},
+		{"gpt-6.2-sol long", Call{Vendor: OpenAI, Model: "gpt-6.2-sol", InputTokens: 272_001}, 272_001 * 4.0 / million, true},
+		{"gpt-6.2-astra all classes", Call{
+			Vendor: OpenAI, Model: "gpt-6.2-astra",
+			InputTokens: 50_000, OutputTokens: million, CacheReadTokens: 50_000,
+			CacheWrite30mTokens: 50_000, CacheWrite12hTokens: 50_000,
+		}, (8+0.40+10+20)/20 + 40, true},
+		{"gpt-6.2-astra long fast", Call{Vendor: OpenAI, Model: "gpt-6.2-astra", Speed: "fast", InputTokens: 300_000, OutputTokens: million}, 300_000*32.0/million + 120, true},
+		{"gpt-6.1-terra all classes", Call{
+			Vendor: OpenAI, Model: "gpt-6.1-terra",
+			InputTokens: 50_000, OutputTokens: million, CacheReadTokens: 50_000,
+			CacheWrite30mTokens: 50_000, CacheWrite12hTokens: 50_000,
+		}, (1+0.05+1.25+2.50)/20 + 5, true},
+		{"gpt-6.1-terra flex", Call{Vendor: OpenAI, Model: "gpt-6.1-terra", ServiceTier: "flex", OutputTokens: million}, 2.50, true},
+
 		// speed=fast doubles Opus 5.5, cache multipliers on top.
 		{"fast input and output", opus(Call{InputTokens: million, OutputTokens: million, Speed: "fast"}), 48, true},
 		{"fast cache classes", opus(Call{CacheReadTokens: million, CacheWrite5mTokens: million, CacheWrite1hTokens: million, Speed: "fast"}), 0.40 + 10 + 16, true},
@@ -128,7 +152,8 @@ func TestBuiltinTableIsWellFormed(t *testing.T) {
 	want := []string{
 		"anthropic/claude-fable-5-1", "anthropic/claude-fable-5-2", "anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5",
 		"anthropic/claude-sonnet-5-5", "openai/gpt-6-astra", "openai/gpt-6-luna",
-		"openai/gpt-6-sol", "openai/gpt-6.1-sol",
+		"openai/gpt-6-sol", "openai/gpt-6.1-sol", "openai/gpt-6.1-terra", "openai/gpt-6.2-astra",
+		"openai/gpt-6.2-sol",
 	}
 	got := Default().Models()
 	if len(got) != len(want) {
@@ -177,6 +202,7 @@ func TestBuiltinStandardRatesPinned(t *testing.T) {
 		{OpenAI, "gpt-6-astra", 10, 50},
 		{OpenAI, "gpt-6-luna", 0.10, 0.50},
 		{Anthropic, "claude-fable-5-2", 8, 40},
+		{OpenAI, "gpt-6.2-sol", 2, 10},
 	}
 	table := Default()
 	for _, tc := range cases {

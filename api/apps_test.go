@@ -201,8 +201,9 @@ func TestReviewTurnAppPrompt(t *testing.T) {
 	if start.StepID == "" {
 		t.Fatal("review_turn has no start step")
 	}
-	// The session step hands on the asker's workspace, which the no-turn prompt names.
-	stepOut := map[string]map[string]any{"session": {"session": "s_rev", "workspace": "ws_abc"}}
+	// The session step hands on the asker's workspace, which the no-turn prompt
+	// names: the one it reviews, whichever workspace the reviewer runs in.
+	stepOut := map[string]map[string]any{"session": {"session": "s_rev", "workspace": "ws_own", "reviews_workspace": "ws_abc"}}
 
 	withTurn, _, why := a.resolveStep(start, map[string]any{"turn": "t_7", "agent": "codex"}, "s_caller", stepOut)
 	if why != "" {

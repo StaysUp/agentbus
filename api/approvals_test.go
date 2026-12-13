@@ -83,11 +83,15 @@ func TestApprovalsListFromRecord(t *testing.T) {
 
 // The listed approval names the session's AGENT (harness), not the shell tool:
 // the person sees "claude" (a cockpit shows its product name), not the "Bash"
-// the command ran under. The harness comes from the session's turn.started.
+// the command ran under. The harness is the session's own agent's
+// (session.agent), not a turn's: the turn here ran on codex.
 func TestApprovalsListShowsHarnessNotTool(t *testing.T) {
 	e := askStack(t)
+	if _, err := e.store.SetSessionAgent("s1", "claude", "claude", time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := e.store.Append(event.Event{ID: "ts-1", Kind: event.TurnStarted,
-		Session: "s1", Turn: "t_1", Harness: "claude", Time: time.Now()}); err != nil {
+		Session: "s1", Turn: "t_1", Harness: "codex", Time: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	seedApproval(t, e, "ap1", "s1", "t_1", []string{"git push"}, []string{"git push"})

@@ -19,11 +19,14 @@ import (
 // to 830 KiB each, 2026-11-28), and decoding it for every workspace on every
 // list was most of GET /api/v0/workspaces.
 const appliedSQL = `SELECT kind, time, data FROM (
-	SELECT e.seq, e.kind, e.time, '{}' AS data FROM events e
+	SELECT e.seq, e.kind, e.time, json_object('turn', e.turn) AS data FROM events e
 		WHERE e.kind = 'turn.started' AND COALESCE(NULLIF(json_extract(e.data, '$.workspace'), ''), e.session) = ?1
 	UNION ALL
 	SELECT c.seq, c.kind, c.time, json_object('turn', c.turn, 'changeset', json_extract(c.data, '$.changeset'),
-			'checkpoint', json_extract(c.data, '$.checkpoint'), 'changes', json_object('to', json_extract(c.data, '$.changes.to')))
+			'checkpoint', json_extract(c.data, '$.checkpoint'), 'changes', json_object('to', json_extract(c.data, '$.changes.to'), 'count', json_extract(c.data, '$.changes.count'),
+				'truncated', json(CASE WHEN json_extract(c.data, '$.changes.truncated') THEN 'true' ELSE 'false' END),
+				'partial', json(CASE WHEN json_extract(c.data, '$.changes.partial') THEN 'true' ELSE 'false' END),
+				'from', json_extract(c.data, '$.changes.from')))
 		FROM (SELECT DISTINCT ts.session, ts.turn FROM events ts
 			WHERE ts.kind = 'turn.started' AND ` + resolvedWorkspace + ` = ?1) t
 		JOIN events c ON c.kind = 'turn.changed' AND c.session = t.session AND c.turn = t.turn
@@ -61,7 +64,7 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 		}
 		switch event.Kind(kind) {
 		case event.TurnStarted:
-			f.Opened()
+			f.Started(e.Turn)
 		case event.WorkspaceClosed:
 			f.Closed(time.Unix(0, when).UTC())
 		case event.TurnChanged:
@@ -70,6 +73,11 @@ func (s *Store) Applied(ws ids.WorkspaceID) (applied.State, error) {
 				cp = e.Changes.To
 			}
 			f.Changed(e.Turn, e.Changeset, cp)
+			// A whole list counts the turn's files; a cut or partial one, or
+			// none, leaves the turn counted as changing files.
+			if c := e.Changes; c != nil && c.From != "" && !c.Truncated && !c.Partial {
+				f.Files(e.Turn, c.Count)
+			}
 		case event.WorkspaceSnapshot:
 			if e.Snapshot != nil {
 				f.Restore(*e.Snapshot)

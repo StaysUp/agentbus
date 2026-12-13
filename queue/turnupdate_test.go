@@ -175,7 +175,7 @@ func TestApplyWaitsForATurnThatTookInTheFolder(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1')})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1')})
 	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
 	nj, na := take(t, q, rn)
 	if nj.ID != next.ID {
@@ -218,7 +218,7 @@ func TestAskUpdateWaitsForAnApply(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session), Isolate: true})
 	nj, na := take(t, q, rn)
 	if nj.ID != next.ID {

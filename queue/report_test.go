@@ -203,8 +203,12 @@ func TestReadCLIReasons(t *testing.T) {
 	if rd := got.ReadCLI("claude", c.now()); rd.Login != harness.LoginUnknown || rd.Reason != ReasonNotReported {
 		t.Fatalf("before a report: %+v", rd)
 	}
-	a := report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginUnknown), row("opencode", harness.LoginUnknown), harness.Report{Name: "codex"})
-	for name, want := range map[string]string{"claude": ReasonNoAnswer, "opencode": ReasonNoStatusCommand, "codex": ReasonNotInstalled, "agy": ReasonNotReported} {
+	a := report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginUnknown), row("opencode", harness.LoginUnknown),
+		row("shell", harness.LoginUnknown), harness.Report{Name: "codex"})
+	// OpenCode and the shell have no access on a login of their own
+	// (harness.UsesLogin): nothing to sign in to, not an unknown sign-in
+	// (#303: OpenCode read "no report", though it runs on a key).
+	for name, want := range map[string]string{"claude": ReasonNoAnswer, "opencode": ReasonNoLogin, "shell": ReasonNoLogin, "codex": ReasonNotInstalled, "agy": ReasonNotReported} {
 		if rd := a.Runner.ReadCLI(name, c.now()); rd.Login != harness.LoginUnknown || rd.Reason != want {
 			t.Errorf("%s: %+v, want %s", name, rd, want)
 		}
@@ -234,6 +238,40 @@ func TestRunnerRefusedOlder(t *testing.T) {
 	}
 	a, err := q.RunnerBeat(r.ID, Beat{Generation: 1, ProbeEvery: time.Minute, Probed: true})
 	if err != nil || a.Runner.Protocol != 0 || a.Runner.ReadCLI("claude", c.now()).Login != harness.LoginYes {
+		t.Fatalf("after a beat in control's protocol: %+v %v", a.Runner, err)
+	}
+}
+
+// A refusal recorded at protocol 0 still reads as a refusal. protocol_at
+// owns whether one is outstanding; the protocol a call named cannot stand
+// for its own absence, and a take that names none is refused at 0
+// (jobs.decodeRunner). Without this the row keeps a refusal that every
+// reading of the report then misses, and the report the runner sent before
+// goes on being read as if it held.
+func TestRunnerRefusedAtProtocolZeroStillReadsRefused(t *testing.T) {
+	q, c := open(t)
+	r := capsRunner(t, q, nil, nil)
+	report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginYes))
+	c.add(time.Second)
+	at := c.now()
+	if err := q.RunnerRefused(r.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	got, err := q.GetRunner(DefaultTeam, r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reason, since := got.ReportState(c.now())
+	if reason != ReasonOlderAgentBus || !since.Equal(at) {
+		t.Fatalf("refused at protocol 0: report state %q %v, want %q %v", reason, since, ReasonOlderAgentBus, at)
+	}
+	rd, traits := got.ReadCLI("claude", c.now()), got.Traits(c.now())
+	if rd.Login != harness.LoginUnknown || rd.Reason != ReasonOlderAgentBus || len(traits) != 0 {
+		t.Fatalf("refused at protocol 0: read %+v and traits %v, want login %v, reason %q and no traits",
+			rd, traits, harness.LoginUnknown, ReasonOlderAgentBus)
+	}
+	a, err := q.RunnerBeat(r.ID, Beat{Generation: 1, ProbeEvery: time.Minute, Probed: true})
+	if err != nil || !a.Runner.ProtocolAt.IsZero() || a.Runner.ReadCLI("claude", c.now()).Login != harness.LoginYes {
 		t.Fatalf("after a beat in control's protocol: %+v %v", a.Runner, err)
 	}
 }
@@ -276,4 +314,68 @@ func planRow(name string, l harness.LoginState, ps ...harness.PlanReading) harne
 // planAt is a reading of window, used percent used, read at a fixed time.
 func planAt(window string, used float64) harness.PlanReading {
 	return harness.PlanReading{Window: window, WindowMinutes: 10080, UsedPercent: used, ReadAt: time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)}
+}
+
+// A runner that restarted reads not reported until it probes again: its
+// first report, which has no CLI rows, clears the last process's stamp, so
+// a client tells "still checking" from a login reported unknown (#222,
+// #303). Its probed report stamps it again.
+func TestRestartReadsNotReportedUntilProbed(t *testing.T) {
+	q, c := open(t)
+	r := capsRunner(t, q, nil, nil)
+	report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginYes))
+	c.add(time.Second)
+	// The restarted process's first report: what it knows before a probe.
+	a, err := q.RunnerBeat(r.ID, Beat{Generation: 2, ProbeEvery: time.Minute,
+		Report: &Capabilities{OS: "linux", Arch: "amd64"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !a.Runner.Reported.IsZero() {
+		t.Fatalf("an unprobed report kept the last process's stamp: %v", a.Runner.Reported)
+	}
+	if reason, _ := a.Runner.ReportState(c.now()); reason != ReasonNotReported {
+		t.Fatalf("reads %q before its probe", reason)
+	}
+	// A wall report while rows are held leaves the stamp: only a report
+	// with no rows says the runner has not probed.
+	a = report(t, q, r.ID, 3, time.Minute, row("claude", harness.LoginYes))
+	if a.Runner.Reported.IsZero() {
+		t.Fatal("the probed report did not stamp it")
+	}
+	b, err := q.RunnerBeat(r.ID, Beat{Generation: 4, ProbeEvery: time.Minute,
+		Report: &Capabilities{OS: "linux", Arch: "amd64", CLIs: []harness.Report{row("claude", harness.LoginYes)}}})
+	if err != nil || !b.Runner.Reported.Equal(a.Runner.Reported) {
+		t.Fatalf("a report with rows from an unprobed beat moved the stamp: %v %v", b.Runner.Reported, err)
+	}
+}
+
+// Changed is set when a beat changes what a client reads of the CLIs, or
+// stamps them for the first time since the runner started, and on no other
+// beat: control records runner.reported on it.
+func TestBeatChanged(t *testing.T) {
+	q, c := open(t)
+	r := capsRunner(t, q, nil, nil)
+	if a := report(t, q, r.ID, 1, time.Minute, row("claude", harness.LoginYes)); !a.Changed {
+		t.Fatal("the first probed report is a change")
+	}
+	c.add(time.Second)
+	// The same rows, probed again: a cheap beat, and a full one.
+	if a, err := q.RunnerBeat(r.ID, Beat{Generation: 1, ProbeEvery: time.Minute, Probed: true}); err != nil || a.Changed {
+		t.Fatalf("a cheap beat: %+v %v", a, err)
+	}
+	same := row("claude", harness.LoginYes)
+	same.Plan = []harness.PlanReading{{Window: "five_hour", UsedPercent: 3, ReadAt: c.now()}}
+	if a := report(t, q, r.ID, 2, time.Minute, same); a.Changed {
+		t.Fatal("a new plan reading alone is no change a client reads")
+	}
+	if a := report(t, q, r.ID, 3, time.Minute, row("claude", harness.LoginNo)); !a.Changed {
+		t.Fatal("a login that changed is a change")
+	}
+	m := row("claude", harness.LoginNo)
+	m.Models = []string{"opus"}
+	if a, err := q.RunnerBeat(r.ID, Beat{Generation: 4, ProbeEvery: time.Minute,
+		Report: &Capabilities{OS: "linux", Arch: "amd64", CLIs: []harness.Report{m}}}); err != nil || !a.Changed {
+		t.Fatalf("models found after a turn, unprobed: %+v %v", a, err)
+	}
 }

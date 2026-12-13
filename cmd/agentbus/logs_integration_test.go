@@ -181,3 +181,38 @@ func TestRunLogKeepsOnlyTheLastMiB(t *testing.T) {
 		t.Errorf("run log is %d bytes, want at most 1 MiB and most of it kept", fi.Size())
 	}
 }
+
+// A run that ends with its harness's error end (claude's result with
+// is_error) fails with that result's text as its error, over what its
+// stderr held: the 0.6.12 first run showed "the agent exited with code 1
+// and wrote no reason to its error output" for an expired Claude login.
+func TestRunErrorFromItsErrorEnd(t *testing.T) {
+	home := t.TempDir()
+	svc := runService(t, home, nil, 0)
+	tok := readToken(t, home)
+	const why = "Failed to authenticate: OAuth token has expired. Run `claude auth login`"
+	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","is_error":true,"result":"`+why+`","session_id":"61f68158-eab5-46b8-ae9c-3417fb19b695"}`)
+	t.Setenv("ABTEST_FAKE_STDERR", "Reading additional input from stdin...\n")
+	t.Setenv("ABTEST_FAKE_EXIT", "1")
+	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
+	if code != http.StatusAccepted {
+		t.Fatalf("run: %d %s", code, raw)
+	}
+	c := waitClosed(t, svc.store, out["session"].(string))
+	if c.State != "failed" || c.Error != why || !strings.Contains(c.ErrorTail, "Reading additional input") {
+		t.Fatalf("run.ended %+v, want failed with %q", c, why)
+	}
+	// The turn's own error says it too.
+	turn := out["turn"].(string)
+	waitEnded(t, svc, turn)
+	var v struct {
+		Turn struct {
+			State string `json:"state"`
+			Error string `json:"error"`
+		} `json:"turn"`
+	}
+	getJSON(t, svc, tok, "/api/v0/turns/"+turn, &v)
+	if v.Turn.State != "failed" || v.Turn.Error != why {
+		t.Fatalf("GET /turns/%s: %+v, want failed with %q", turn, v.Turn, why)
+	}
+}

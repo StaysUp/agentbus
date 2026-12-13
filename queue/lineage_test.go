@@ -42,7 +42,7 @@ func TestSecondCloseQueuesBehindAQueuedTurn(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	closeAndFinish(t, q, rn, ws)
 
@@ -88,7 +88,7 @@ func TestRepeatedCloseStillRuns(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	closeAndFinish(t, q, rn, ws)
 	closeAndFinish(t, q, rn, ws)
@@ -112,7 +112,7 @@ func TestLaneRunsInTheOrderJobsWereMade(t *testing.T) {
 				q, clk := open(t)
 				rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 				first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-				run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+				runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 				ws := ids.WorkspaceID(first.Session)
 
 				turn := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
@@ -140,7 +140,7 @@ func TestCloseResetsEveryBaselineAfterUpdate(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	if _, _, err := q.Update(DefaultTeam, ws, conA, nil, false); err != nil {
 		t.Fatal(err)
@@ -148,7 +148,7 @@ func TestCloseResetsEveryBaselineAfterUpdate(t *testing.T) {
 	runKind(t, q, rn, Result{Update: &UpdateResult{From: hexOf('a'), To: hexOf('b'), TheirsCheckpoint: "old-theirs", MergedCheckpoint: "old-merge"}}, false)
 	closeAndFinish(t, q, rn, ws)
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-	reopened := run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	reopened := runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	p, _, _, err := q.Preview(DefaultTeam, ws)
 	if err != nil || p.Spec.ApplyFrom != "" || p.Spec.ApplyTo != hexOf('2') {
 		t.Fatalf("preview after close: from %q to %q err %v", p.Spec.ApplyFrom, p.Spec.ApplyTo, err)
@@ -201,7 +201,7 @@ func TestCloseExcludesOtherWorkspaceOperations(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	j := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	j := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	if _, _, err := q.CloseWorkspace(DefaultTeam, ws, conA, nil); err != nil {
 		t.Fatal(err)
@@ -230,7 +230,7 @@ func TestQueueDisplayListsBlockersInExecutionOrder(t *testing.T) {
 	q, clk := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	one := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
 	clk.add(-time.Minute)
@@ -245,7 +245,7 @@ func TestQueueDisplayListsBlockersInExecutionOrder(t *testing.T) {
 		if err != nil || len(ahead) == 0 || ahead[0].ID != expected.ID {
 			t.Fatalf("display: %+v %v, want %s first", ahead, err, expected.ID)
 		}
-		got := run(t, q, rn, Result{})
+		got := runJob(t, q, rn, Result{})
 		if got.ID != expected.ID {
 			t.Fatalf("execution %s, display %s", got.ID, expected.ID)
 		}
@@ -262,7 +262,7 @@ func TestTurnAfterCloseStaysAppliable(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
 	// The close is made first, then a turn; the lane runs the close first.
@@ -271,7 +271,7 @@ func TestTurnAfterCloseStaysAppliable(t *testing.T) {
 	}
 	t2 := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
 	finishClose(t, q, rn)
-	run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 
 	if !appliable(t, q, ws, t2.Turn) {
 		t.Fatal("a turn that started after the close (on the rebuilt copy) is not appliable")
@@ -285,7 +285,7 @@ func TestCloseResetsApplyAndUpdateBaselines(t *testing.T) {
 	q, _ := open(t)
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 	_, _, err := q.Apply(DefaultTeam, t1.Turn)
 	if err != nil {
@@ -295,7 +295,7 @@ func TestCloseResetsApplyAndUpdateBaselines(t *testing.T) {
 	closeAndFinish(t, q, rn, ws)
 
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-	t2 := run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	t2 := runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	a2, _, err := q.Apply(DefaultTeam, t2.Turn)
 	if err != nil {
 		t.Fatal(err)

@@ -115,17 +115,17 @@ func TestPersistedFolderToolNotServed(t *testing.T) {
 	if _, ok := e.api.servedByName("read_file"); ok {
 		t.Error("a persisted read_file tool is still served after rebuild")
 	}
-	if got := len(listToolSummaries(t, e)); got != 5 {
-		t.Errorf("%d served tools, want 5 (the persisted folder tool must not show)", got)
+	if got := len(listToolSummaries(t, e)); got != 6 {
+		t.Errorf("%d served tools, want 6 (the persisted folder tool must not show)", got)
 	}
 }
 
 func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 	e := mcpEnv(t)
-	// The built-in tools are the four apps, ask_agent, review_turn,
-	// run_command and update_files, and call_api.
-	if got := len(listToolSummaries(t, e)); got != 5 {
-		t.Fatalf("%d built-in tools, want 5", got)
+	// The built-in tools are the five apps, ask_agent, start_agent,
+	// review_turn, run_command and update_files, and call_api.
+	if got := len(listToolSummaries(t, e)); got != 6 {
+		t.Fatalf("%d built-in tools, want 6", got)
 	}
 	before := toolEntry(t, e, mcpWriteTok, "ask_agent")
 	if before == nil {
@@ -272,6 +272,30 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+mcpWriteTok)
 	if resp, _ := do(t, r); resp.StatusCode != 403 {
 		t.Errorf("turn token removed a tool: %d", resp.StatusCode)
+	}
+}
+
+func TestAddAppRejectsStreamingSteps(t *testing.T) {
+	e := mcpEnv(t)
+	post := func(steps string) (int, string) {
+		body := `{"name":"watch_events","description":"Watch events","where":"control","inputs":{"type":"object","properties":{}},"run":{"kind":"app","app":{"steps":[` + steps + `]}}}`
+		resp, b := do(t, e.req(t, "POST", "/api/v0/tools", strings.NewReader(body)))
+		return resp.StatusCode, b
+	}
+	const stream = `{"stepId":"watch","operationId":"streamEvents"}`
+	const list = `{"stepId":"list","operationId":"listTurns"}`
+	for _, steps := range []string{stream, list + "," + stream} {
+		code, body := post(steps)
+		if code != 400 || !strings.Contains(body, "watch") || !strings.Contains(body, "streamEvents") || !strings.Contains(body, "streaming") {
+			t.Fatalf("POST app with steps %s: want a streaming validation error for step watch, got %d %s", steps, code, body)
+		}
+	}
+	resp, body := do(t, e.req(t, "GET", "/api/v0/tools/watch_events", nil))
+	if resp.StatusCode != 404 {
+		t.Fatalf("rejected app was saved: %d %s", resp.StatusCode, body)
+	}
+	if code, body := post(list); code != 201 {
+		t.Fatalf("POST app with a non-streaming operation: want 201, got %d %s", code, body)
 	}
 }
 

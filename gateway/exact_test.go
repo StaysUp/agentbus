@@ -334,3 +334,112 @@ func TestNestedFindBound(t *testing.T) {
 		t.Errorf("two finds decided %v; want Allow", dec)
 	}
 }
+
+// An unclosed [ that crosses into a later word part truncates the rest of the
+// word; when the discarded tail holds a slash, the base name is no longer
+// known either.
+func TestOpenClassAcrossPartsWithSlash(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"/b[i'']n/rm -rf /", Refuse},
+		{`/b[i""]n/rm -rf /`, Refuse},
+		{`/b[i/x""]n/rm -rf /`, Refuse},
+		{`ssh host '/b[i""]n/rm -rf /'`, Refuse},
+		{`git -c core.pager='/b[i""]n/rm -rf /' log`, Refuse},
+		{`r["m"] -rf build`, Refuse},
+		{`/bin/l["s"] -la`, Ask}, // no slash after [: base is l*, cannot be rm
+		{"/bin/l[s''] -la", Ask}, // slash only before [: base is l*, cannot be rm
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// POSIX sh, bash and zsh treat a lone - like -- as ending options: after -c,
+// the next word is the inline script; before -c, -c is a script file name.
+func TestShellLoneDashTerminator(t *testing.T) {
+	forbid := Rules{Allow: []string{"*"}, Forbid: []string{"rm", "git push"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"sh -c - 'rm -rf /tmp/x'", Refuse},
+		{"bash -c - 'git push origin main'", Refuse},
+		{"zsh -lc - 'rm</dev/null'", Refuse},
+		{"sh -ec - 'ls'", Allow},
+		{`sh -c - "$S"`, Refuse},
+	} {
+		if dec, _ := classify(forbid, tc.line); dec != tc.want {
+			t.Errorf("forbid: classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+	narrow := Rules{Allow: []string{"ls"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"sh -c - 'ls'", Allow}, // inline script extracted
+		{"sh - -c 'ls'", Ask},   // - ends options before -c: -c is a file
+		{`sh -c - "$S"`, Ask},   // script after - is unknown at run time
+	} {
+		if dec, _ := classify(narrow, tc.line); dec != tc.want {
+			t.Errorf("narrow: classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+}
+
+// Probes must parse whitespace-free shell syntax (redirections, subshells,
+// command substitution, braces, quotes, $IFS) and single-word setting values,
+// without false-positiving ordinary data arguments to non-inert tools.
+func TestProbeShellSyntaxWithoutSpaces(t *testing.T) {
+	// Keep git out of Forbid here so git -c settings are tested through their
+	// probed values rather than git's opaque flag matching a git rule.
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"rm"}, Unlisted: Ask}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"ssh host 'rm</dev/null'", Refuse},
+		{"ssh host 'rm>/dev/null'", Refuse},
+		{"ssh host '(rm)'", Refuse},
+		{"ssh host '$(rm)'", Refuse},
+		{"ssh host '`rm`'", Refuse},
+		{"ssh host '{rm,-rf,/}'", Refuse},
+		{"ssh host 'rm$IFS-rf'", Refuse},
+		{"ssh host 'rm${IFS}-rf'", Refuse},
+		{`ssh host 'r""m'`, Refuse},
+		{`ssh host 'r\m'`, Refuse},
+		{"su -c 'rm</dev/null' me", Refuse},
+		{"flock /tmp/l -c 'rm</dev/null'", Refuse},
+		{"git -c alias.x='!$(rm)' x", Refuse},
+		{"git -c alias.x='!rm$IFS-rf' x", Refuse},
+		{"git -c core.fsmonitor='$(rm)' status", Refuse},
+		{"git -c core.pager='rm</dev/null' log", Refuse},
+		{"git -c core.pager=rm log", Refuse},
+		{"git -c alias.x='!rm' x", Refuse},
+		{"EDITOR=rm frobnicate", Refuse},
+		// Ordinary non-inert arguments stay allowed.
+		{"curl 'https://example.com/a?b=1'", Allow},
+		{"rg '$foo' file.txt", Allow},
+		{"rg 'foo$' file.txt", Allow},
+		{"rg '[a-z]+' file.txt", Allow},
+		{"jq '{a:1}' file.json", Allow},
+		{"jq '.items[]' file.json", Allow},
+		{"sed 's/a/b/' file.txt", Allow},
+		{"FOO='$X' frobnicate", Allow},
+		{"git -c core.pager=less log", Allow},
+		{"git -c alias.x='!echo /tmp/rm' x", Allow},
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("classify(%q) = %v; want %v", tc.line, dec, tc.want)
+		}
+	}
+	gitForbid := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	if dec, _ := classify(gitForbid, "ssh host '{git,push,origin,main}'"); dec != Refuse {
+		t.Errorf("classify(brace git push) = %v; want Refuse", dec)
+	}
+}

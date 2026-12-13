@@ -28,7 +28,7 @@ func (c *clock) add(d time.Duration) {
 func open(t *testing.T) (*Queue, *clock) {
 	t.Helper()
 	c := &clock{t: time.Date(2026, 11, 8, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
