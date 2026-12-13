@@ -24,9 +24,9 @@ import (
 // path.
 func TestTypedFolderOnServer(t *testing.T) {
 	bin, bins := built(t), standInDir(t)
-	serverHome, addr := t.TempDir(), freeAddr(t)
-	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
-	c := waitService(t, sp, addr, serverHome)
+	serverHome := t.TempDir()
+	sp := startProc(t, bin, serverHome, bins, "server", "-listen", "127.0.0.1:0", "-replay=false")
+	c := waitService(t, sp, serverHome)
 	folder := personFolder(t)
 	// The folder is checked when its workspace is created, before any turn:
 	// the request answers 202 with the check, and its retry under the same

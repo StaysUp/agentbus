@@ -19,7 +19,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -57,17 +56,6 @@ func built(t *testing.T) string {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 	return bin
-}
-
-// freeAddr is a loopback address with a port no one listens on.
-func freeAddr(t *testing.T) string {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
-	return ln.Addr().String()
 }
 
 // proc is one agentbus process of a test.
@@ -128,10 +116,11 @@ type client struct {
 	ws map[string]string
 }
 
-// waitService waits for the service at addr with data folder home to answer.
-func waitService(t *testing.T, p *proc, addr, home string) *client {
+// waitService reads the address from this start's log. After SIGKILL the
+// address file in home can still name the previous process's port.
+func waitService(t *testing.T, p *proc, home string) *client {
 	t.Helper()
-	c := &client{t: t, base: "http://" + addr}
+	c := &client{t: t}
 	waitFor(t, "the service to answer", func() bool {
 		select {
 		case <-p.done:
@@ -139,6 +128,16 @@ func waitService(t *testing.T, p *proc, addr, home string) *client {
 			t.Fatalf("the service ended at start:\n%s", b)
 		default:
 		}
+		b, err := os.ReadFile(p.log)
+		if err != nil {
+			return false
+		}
+		// Only match complete lines, so a partial port cannot be mistaken for the address.
+		m := reListening.FindSubmatch(b[:bytes.LastIndexByte(b, '\n')+1])
+		if m == nil {
+			return false
+		}
+		c.base = "http://" + string(m[1])
 		tok, err := mainTokenOf(home)
 		if err != nil {
 			return false
@@ -487,9 +486,9 @@ func standInDir(t *testing.T) string {
 
 func TestOneMachineFilesPinned(t *testing.T) {
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", "127.0.0.1:0", "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 	filesFlow(t, c, folder, map[string]any{"folder": folder})
 	other := personFolder(t)
@@ -504,9 +503,9 @@ func TestOneMachineFilesPinned(t *testing.T) {
 // none of its work, and no snapshot is taken.
 func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	bin, bins := built(t), standInDir(t)
-	serverHome, addr := t.TempDir(), freeAddr(t)
-	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
-	c := waitService(t, sp, addr, serverHome)
+	serverHome := t.TempDir()
+	sp := startProc(t, bin, serverHome, bins, "server", "-listen", "127.0.0.1:0", "-replay=false")
+	c := waitService(t, sp, serverHome)
 	folder := personFolder(t)
 	homeA, homeB := t.TempDir(), t.TempDir()
 	signInRunner(t, c.base, c.token, homeA, "a")

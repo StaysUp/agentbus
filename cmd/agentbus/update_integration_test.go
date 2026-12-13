@@ -50,9 +50,9 @@ func (c *client) updateWith(ws string, body map[string]any) (int, updateAnswer) 
 // work against the folder as it is now.
 func TestUpdateFromFolderCleanThenApply(t *testing.T) {
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", "127.0.0.1:0", "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 
 	// The session's unapplied work: a.txt gains a line, new.txt is created.
@@ -100,9 +100,9 @@ func TestUpdateFromFolderCleanThenApply(t *testing.T) {
 // still refused.
 func TestUpdateFromFolderConflictChangesNothing(t *testing.T) {
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", "127.0.0.1:0", "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 
 	t1 := c.turn(map[string]any{"folder": folder, "agent": "claude", "prompt": "p1"})
@@ -129,9 +129,9 @@ func TestUpdateFromFolderConflictChangesNothing(t *testing.T) {
 // A direct (sandbox false) workspace has no copy, so an update is refused.
 func TestUpdateDirectWorkspaceRefused(t *testing.T) {
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", "127.0.0.1:0", "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 
 	var ws struct {
@@ -156,9 +156,9 @@ func (c *client) merge(ws string) (int, updateAnswer) {
 // work with no refusal and no second update.
 func TestMergeLeavesMarkersThenApply(t *testing.T) {
 	bin, bins := built(t), standInDir(t)
-	home, addr := t.TempDir(), freeAddr(t)
-	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
-	c := waitService(t, p, addr, home)
+	home := t.TempDir()
+	p := startProc(t, bin, home, bins, "up", "-listen", "127.0.0.1:0", "-replay=false")
+	c := waitService(t, p, home)
 	folder := personFolder(t)
 
 	t1 := c.turn(map[string]any{"folder": folder, "agent": "claude", "prompt": "p1"})
