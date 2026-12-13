@@ -155,7 +155,10 @@ type Info struct {
 	// could let it work. HomeLinks are files of the person's home, relative
 	// to it, linked into that home on a turn on the tool's own login, so the
 	// tool reads its login through the link; the wall refuses a write
-	// through it, and the person's file stays the one copy.
+	// through it, and the person's file stays the one copy. Every such home
+	// on macOS also links the person's Library/Keychains, whatever the
+	// harness (run's machineHomeLinks), so a login in the Keychain is
+	// reached the way it is with the real HOME.
 	WallHome  bool
 	HomeLinks []string
 	// ToolServer says the harness takes the tool server for one run
@@ -192,6 +195,15 @@ type Info struct {
 	// readable, and srt's own profile allows the Keychain's Mach services.
 	// Names only: AgentBus never reads an item.
 	Keychain []string
+	// KeychainOnly says that on macOS the tool keeps its own login in the
+	// Keychain items Keychain names and nowhere else, as measured on the
+	// version noted in its file: with none of them there it is not logged
+	// in. A runner then ends a walled turn on its own login at once, with a
+	// sentence that says what to do, before the tool would wait on a sign-in
+	// prompt (run's loginMissing). It asks only whether an item exists.
+	// False for a tool with another place for its login (Claude Code's file
+	// fallback): no item then says nothing.
+	KeychainOnly bool
 	// Leftover is the folder, in control's subscriptions folder, that a
 	// Connect before 0.6.11 kept as the tool's home there (agy's): no turn
 	// edits it, and AgentBus leaves it for the person to remove. Empty: none.

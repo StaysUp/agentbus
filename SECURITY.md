@@ -278,8 +278,11 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
 - **A relative path in your global Cargo config does not resolve in Copy or Sandbox.** Cargo reads
   that config through a link in the session's cache, so a path such as `directory = "vendor"`
   resolves there. Use an absolute path.
-- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reads its login from
-  your home through a link it cannot write.
+- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reaches its login
+  where it keeps it, as in Direct. On a Mac that home links your `Library/Keychains` folder, so
+  Antigravity finds its Keychain item; on Linux it links Antigravity's login file. The wall refuses
+  a file write through either link. When the Keychain has no Antigravity login, the turn ends at
+  its start with a sentence that says how to log in. AgentBus checks only that the item exists.
 - **On Linux, a state file an agent makes for the first time is refused.** The wall there allows
   the files that are there when the turn starts.
 - **Docker in Copy and Sandbox can write your folder.** Docker and ssh-agent are open in Copy by

@@ -234,6 +234,11 @@ type Config struct {
 	// tools' programs, so no xcrun shim runs in the wall. Nil leaves PATH as
 	// it is.
 	WallPath []string
+	// KeychainHas says whether a Keychain item is found with HOME at home
+	// (KeychainHas, which the command wires in), for the start check of a
+	// walled turn on its tool's own login (loginMissing). It reads only
+	// whether the item exists. Nil checks nothing.
+	KeychainHas func(home, item string) (found, known bool)
 	// Logf writes one line to the service log: a child starting and exiting.
 	// It is never given a token, a prompt or the child's output.
 	Logf func(format string, args ...any)
@@ -1072,9 +1077,14 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			return nil, refuse(http.StatusInternalServerError, "the turn's home folder could not be made, so the turn did not start")
 		}
 		if t.ownLogin {
-			if err := linkHome(sessionHome, envValue(hostEnv, "HOME"), h.Info().HomeLinks); err != nil {
+			links := append(slices.Clone(h.Info().HomeLinks), machineHomeLinks...)
+			if err := linkHome(sessionHome, envValue(hostEnv, "HOME"), links); err != nil {
 				e.cfg.Logf("run.refused agent=%s reason=home_links", t.harness)
 				return nil, refuse(http.StatusInternalServerError, "the tool's login could not be linked into the turn's home, so the turn did not start")
+			}
+			if why := e.loginMissing(h.Info(), sessionHome); why != "" {
+				e.cfg.Logf("run.refused agent=%s reason=not_logged_in", t.harness)
+				return nil, refuse(http.StatusBadRequest, why)
 			}
 		}
 	}
@@ -1833,6 +1843,30 @@ const WallScratchLine = "Scratch files go in $TMPDIR, which is yours; /tmp and t
 func wallHome(name string) bool {
 	h, ok := harness.Get(name)
 	return ok && h.Info().WallHome
+}
+
+// loginMissing is why a turn on its tool's own login, with HOME at home,
+// cannot start: the tool keeps its login only in the Keychain
+// (harness.Info.KeychainOnly) and none of its items is found from that home.
+// "" when the harness says no such thing, when an item is found, or when
+// the check gave no clear answer (Config.KeychainHas): then the tool's own
+// error says what happened. It asks only whether an item exists.
+func (e *Engine) loginMissing(info harness.Info, home string) string {
+	if !info.KeychainOnly || len(info.Keychain) == 0 || e.cfg.KeychainHas == nil {
+		return ""
+	}
+	for _, item := range info.Keychain {
+		found, known := e.cfg.KeychainHas(home, item)
+		if found || !known {
+			return ""
+		}
+	}
+	how := "Log in to " + info.Label + " on this machine"
+	if info.LoginCommand != "" {
+		how = "Run `" + info.LoginCommand + "` on this machine"
+	}
+	return info.Label + " isn't logged in on this machine: its login is not in the macOS Keychain, so the turn did not start. " +
+		how + ", or give this agent a key."
 }
 
 // noTemp is why a walled turn did not start: its own temp folder could not
