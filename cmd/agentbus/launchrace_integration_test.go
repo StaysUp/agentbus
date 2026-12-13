@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
 )
 
@@ -24,7 +25,7 @@ func TestLaunchFakeReportsEnvironmentAsGiven(t *testing.T) {
 	}
 	dir := t.TempDir()
 	cmd := exec.Command(self, "-p", "hello")
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), launchDirEnv + "=" + dir}
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir(), launchDirEnv + "=" + dir}, proctag.From(os.Environ())...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("the launch fake: %v\n%s", err, out)
 	}

@@ -26,6 +26,9 @@ func (opencode) Info() Info {
 		Name:    "opencode",
 		Label:   "OpenCode",
 		Product: "OpenCode 2 or later",
+		// Args passes --standalone, which 1.x does not take: it prints its
+		// usage and exits 1 (seen on opencode 1.19.6, 2026-12-09, #347).
+		Oldest: 2,
 		// https://opencode.ai/docs/, Install, first tab (curl); read
 		// 2026-12-01. The npm package of 1.x is opencode-ai, which is
 		// not offered here: Args' --standalone refuses it.

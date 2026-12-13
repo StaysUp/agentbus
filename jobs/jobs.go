@@ -103,6 +103,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
+	"github.com/staysup/agentbus/cost"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
@@ -201,8 +202,21 @@ const (
 // it (from, message), which the runner names in the text the agent gets. A
 // runner of 12 names none, so a message given as a note could also run, and
 // one of 13 under a control of 12 would have its finish refused for a key
-// that control does not know; each is refused.
-const ProtocolVersion = 13
+// that control does not know; each is refused. 14: a call manifest sends its
+// top split (CallManifest.TopParts), so control keeps the top once and a
+// large value it holds is not sent again. Control still takes a runner of
+// 13 (MinProtocol): its manifest names the whole top, which control reads
+// as before, and nothing else differs. A runner of 14 under a control of 13
+// is refused, as that control would refuse each of its call bodies.
+const ProtocolVersion = 14
+
+// MinProtocol is the oldest runner protocol control takes. A runner of
+// MinProtocol to ProtocolVersion speaks the same routes and fields; only
+// what a body piece holds differs, and control reads both.
+const MinProtocol = 13
+
+// speaks says control takes a runner of protocol p.
+func speaks(p int) bool { return p >= MinProtocol && p <= ProtocolVersion }
 
 // Config is what the server needs.
 type Config struct {
@@ -251,9 +265,16 @@ type Server struct {
 	tokenKey [32]byte    // signs runners' turn tokens (tokens.go)
 	sealer   cipher.AEAD // seals their stand-in credentials (tokens.go)
 	mux      *http.ServeMux
-	reads    readScopes  // what each runner may read (blobscope.go)
-	fin      *finisher   // control's one ender of jobs, with a record (finisher.go)
-	parts    partUploads // pieces being joined from a runner's parts (parts.go)
+	reads    readScopes // what each runner may read (blobscope.go)
+	// prices is control's price table: every call a runner sends is priced
+	// by it (record.go), never by the runner's own.
+	prices *cost.Table
+	fin    *finisher   // control's one ender of jobs, with a record (finisher.go)
+	parts  partUploads // pieces being joined from a runner's parts (parts.go)
+	// storing, when set, runs in the record route after its attempt check
+	// and before it stores the batch: a test's hook, to lose the turn in
+	// between.
+	storing func()
 	// Logf writes one line to the service log for each runner that
 	// enrolls. Set before serving; nil: none.
 	Logf func(format string, args ...any)
@@ -341,7 +362,7 @@ func New(cfg Config) (*Server, error) {
 		_, on := p.PutAwayAfter()
 		return on
 	})
-	s := &Server{cfg: cfg, enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(),
+	s := &Server{cfg: cfg, enrol: sha256.Sum256([]byte(cfg.EnrollToken)), mux: http.NewServeMux(), prices: cost.Default(),
 		tokenKey: cfg.TurnKeys.Turn, sealer: standInSealer(cfg.TurnKeys.StandIn)}
 	if cfg.Record != nil {
 		s.fin = newFinisher(cfg.Queue, cfg.Record)
@@ -350,6 +371,7 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/login", s.loginStart)
 	s.mux.HandleFunc("GET /api/v0/runner/login", s.loginState)
 	s.mux.HandleFunc("POST /api/v0/runner/removed", s.runner(s.removed))
+	s.mux.HandleFunc("POST /api/v0/runner/ended", s.runner(s.ended))
 	s.mux.HandleFunc("POST /api/v0/runner/heartbeat", s.runner(s.runnerBeat))
 	s.mux.HandleFunc("GET /api/v0/runner/settings", s.runner(s.runnerSettings))
 	s.mux.HandleFunc("POST /api/v0/runner/take", s.runner(s.take))
@@ -498,7 +520,7 @@ func decodeFrom(rd io.Reader, v any) bool {
 }
 
 // decodeRunner reads a runner's body, which names the runner protocol it
-// speaks, and decodes it strictly only when that is ProtocolVersion: the
+// speaks, and decodes it strictly only when control takes it (speaks): the
 // body of another protocol has that protocol's fields, and its refusal must
 // say the protocol, not the shape. ok is false for a body that is not one
 // JSON object of this protocol's fields.
@@ -515,7 +537,7 @@ func decodeRunner(r *http.Request, v any) (protocol int, ok bool) {
 	if json.Unmarshal(b, &p) != nil || p == nil {
 		return 0, false
 	}
-	if p.Protocol != ProtocolVersion {
+	if !speaks(p.Protocol) {
 		return p.Protocol, true
 	}
 	return p.Protocol, decodeFrom(bytes.NewReader(b), v)
@@ -526,7 +548,7 @@ func decodeRunner(r *http.Request, v any) (protocol int, ok bool) {
 // (queue.RunnerRefused). A newer one is refused only: the runner of a
 // release already refuses a control older than itself.
 func (s *Server) refuseProtocol(w http.ResponseWriter, rn queue.Runner, protocol int) {
-	if protocol < ProtocolVersion {
+	if protocol < MinProtocol {
 		if err := s.cfg.Queue.RunnerRefused(rn.ID, protocol); err != nil {
 			s.internal(w)
 			return
@@ -552,6 +574,36 @@ func (s *Server) queueError(w http.ResponseWriter, err error) {
 	default:
 		s.internal(w)
 	}
+}
+
+// EndedAsk is the body of POST /api/v0/runner/ended: the turn ids (t_, or a
+// command's c_) the runner found on processes still running on its machine
+// (proctag), at most queue.MaxSweepTurns.
+type EndedAsk struct {
+	Turns []string `json:"turns"`
+}
+
+// EndedReply answers which of the turns asked about have ended on this
+// runner, by the record: it ran them and holds no live attempt of any.
+type EndedReply struct {
+	Ended []string `json:"ended"`
+}
+
+// ended answers a runner's process sweep: which of the turns its machine's
+// processes carry have ended on it. The runner stops what still runs of
+// those. A turn it did not run is never named, so it stops only its own.
+func (s *Server) ended(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
+	var b EndedAsk
+	if !decode(r, &b) || len(b.Turns) > queue.MaxSweepTurns {
+		fail(w, http.StatusBadRequest, "the body must be one JSON object with turns, at most "+strconv.Itoa(queue.MaxSweepTurns)+" ids")
+		return
+	}
+	got, err := s.cfg.Queue.EndedOn(rn.ID, b.Turns)
+	if err != nil {
+		s.internal(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, EndedReply{Ended: append([]string{}, got...)})
 }
 
 // RemovedReport is the body of POST /api/v0/runner/removed. Error says the
@@ -620,7 +672,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	case !ok:
 		fail(w, http.StatusBadRequest, "the body must be one JSON object with protocol, generation and optionally labels and capabilities")
 		return
-	case protocol < ProtocolVersion:
+	case protocol < MinProtocol:
 		// A runner of an older build: its heartbeat still says the machine
 		// is there. Before 9 a heartbeat named no protocol, so this one says
 		// only that: its take, which names it, keeps the refusal on its row
@@ -632,7 +684,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 		}
 		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 		return
-	case protocol != ProtocolVersion:
+	case !speaks(protocol):
 		fail(w, http.StatusBadRequest, protocolWhy)
 		return
 	case b.Capacity < 0 || b.Capacity > MaxCapacity:
@@ -832,7 +884,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 
 // checkEnroll says what is wrong with an enroll or a sign-in's body, or "".
 func (s *Server) checkEnroll(b EnrollRequest) string {
-	if b.Protocol != ProtocolVersion {
+	if !speaks(b.Protocol) {
 		return protocolWhy
 	}
 	if b.Name == "" || len(b.Name) > 128 || b.Capacity < 0 || b.Capacity > MaxCapacity || len(b.Labels) > 64 {
@@ -910,7 +962,7 @@ type TakenWork struct {
 func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 	var b TakeRequest
 	protocol, ok := decodeRunner(r, &b)
-	if ok && protocol != ProtocolVersion {
+	if ok && !speaks(protocol) {
 		s.refuseProtocol(w, rn, protocol)
 		return
 	}

@@ -26,6 +26,7 @@ import (
 // session's next turn continues from it, and sees what it ran (store.RanText),
 // while the session's agent stays the turn before it's.
 func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
+	u := turnSuffix(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -39,12 +40,12 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
-		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }),
+		Wire:     runWire(getenv, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}
-	first, err := eng.Start(engine.Request{Harness: "claude", NewSession: "s1", Turn: "t_1", Folder: folder,
+	first, err := eng.Start(engine.Request{Harness: "claude", NewSession: "s1", Turn: "t_1" + u, Folder: folder,
 		Prompt: "echo from-the-earlier-turn; exit 7"})
 	if err != nil {
 		t.Fatal(err)
@@ -55,7 +56,7 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 	if _, err := st.SetSessionAgent("s1", "claude", "claude", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	tn, err := eng.Start(engine.Request{Session: "s1", Turn: "t_2", Harness: "shell", Access: "none", Prompt: "echo only-this"})
+	tn, err := eng.Start(engine.Request{Session: "s1", Turn: "t_2" + u, Harness: "shell", Access: "none", Prompt: "echo only-this"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 	if end.ExitCode != 0 || end.Output != "only-this\n" {
 		t.Fatalf("the shell turn ran more than its own line: exit %d, output %q", end.ExitCode, end.Output)
 	}
-	recs, err := st.After(0, store.Filter{Turn: "t_2"}, 100)
+	recs, err := st.After(0, store.Filter{Turn: "t_2" + u}, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,15 +109,15 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(turns) != 2 || turns[0] != "t_2" || turns[1] != "t_1" {
+	if len(turns) != 2 || turns[0] != "t_2"+u || turns[1] != "t_1"+u {
 		t.Fatalf("the turns own replay chains: %v", turns)
 	}
 	// The list carries how much it wrote; the single turn, what.
-	list, err := st.Turns(store.TurnQuery{Session: "s1", Turn: "t_2", Limit: 1})
+	list, err := st.Turns(store.TurnQuery{Session: "s1", Turn: "t_2" + u, Limit: 1})
 	if err != nil || len(list.Turns) != 1 || list.Turns[0].OutputBytes != int64(len("only-this\n")) {
 		t.Fatalf("the shell turn as the API lists it: %+v %v", list, err)
 	}
-	if out, err := st.TurnOutput("s1", "t_2"); err != nil || out != "only-this\n" {
+	if out, err := st.TurnOutput("s1", "t_2"+u); err != nil || out != "only-this\n" {
 		t.Fatalf("the shell turn's output: %q %v", out, err)
 	}
 	// The next turn of the agent, which would resume the vendor's
@@ -125,12 +126,12 @@ func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
 	if c.ResumeID == "" {
 		t.Fatalf("the first turn left no resume id: %+v", c)
 	}
-	next, err := eng.Start(engine.Request{Session: "s1", Turn: "t_3", Harness: "claude", Prompt: "what did it print?"})
+	next, err := eng.Start(engine.Request{Session: "s1", Turn: "t_3" + u, Harness: "claude", Prompt: "what did it print?"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-next.Done()
-	if s := ranStarted(t, st, "t_3"); s.Continuity != engine.ByTranscript ||
+	if s := ranStarted(t, st, "t_3"+u); s.Continuity != engine.ByTranscript ||
 		!strings.Contains(s.Context, "$ echo only-this") || !strings.Contains(s.Context, "only-this\n") {
 		t.Fatalf("the agent's turn after the shell turn: continuity %q, context %q", s.Continuity, s.Context)
 	}
@@ -156,6 +157,7 @@ func ranStarted(t *testing.T, st *store.Store, turn string) event.Event {
 // A session whose only turns had no model has not run: its next turn on an
 // agent is its first, and it gets those turns as text.
 func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
+	u := turnSuffix(t)
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -168,12 +170,12 @@ func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787",
-		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, func(string) (string, error) { return self, nil }),
+		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, func(string) (string, error) { return self, nil }, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}
-	tn, err := eng.Start(engine.Request{Harness: "shell", Access: "none", NewSession: "s1", Turn: "t_1", Folder: folder, Prompt: "echo hi"})
+	tn, err := eng.Start(engine.Request{Harness: "shell", Access: "none", NewSession: "s1", Turn: "t_1" + u, Folder: folder, Prompt: "echo hi"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,12 +189,12 @@ func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
 	}
 	// The agent's first turn is still shown the line, as text before its
 	// prompt.
-	first, err := eng.Start(engine.Request{Harness: "claude", NewSession: "s1", Turn: "t_2", Folder: folder, Prompt: "what ran?"})
+	first, err := eng.Start(engine.Request{Harness: "claude", NewSession: "s1", Turn: "t_2" + u, Folder: folder, Prompt: "what ran?"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	<-first.Done()
-	if s := ranStarted(t, st, "t_2"); s.Continuity != engine.ByTranscript ||
+	if s := ranStarted(t, st, "t_2"+u); s.Continuity != engine.ByTranscript ||
 		!strings.Contains(s.Context, "$ echo hi") || !strings.Contains(s.Context, "hi\n") {
 		t.Fatalf("the agent's first turn after a line: continuity %q, context %q", s.Continuity, s.Context)
 	}
@@ -202,6 +204,7 @@ func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
 // running is ended with it, as a command AgentBus ran always was (review P2,
 // 2026-11-28: a descendant wrote a file after its shell turn had ended).
 func TestShellTurnEndsWhatItStarted(t *testing.T) {
+	u := turnSuffix(t)
 	launch, folder, data := realTemp(t), realTemp(t), realTemp(t)
 	environ := []string{"PATH=/usr/bin:/bin", "HOME=" + realTemp(t), launchDirEnv + "=" + launch}
 	st, err := store.Open(filepath.Join(realTemp(t), "events.db"))
@@ -210,14 +213,14 @@ func TestShellTurnEndsWhatItStarted(t *testing.T) {
 	}
 	t.Cleanup(func() { st.Close() })
 	eng, err := engine.New(engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", RunGrace: time.Second,
-		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, nil),
+		Wire:     runWire(func(string) string { return "" }, func() []string { return environ }, nil, nil),
 		Settings: settings.NewFiles(data), Logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(eng.StopAll)
 	late := filepath.Join(folder, "late.txt")
-	tn, err := eng.Start(engine.Request{Harness: "shell", Access: "none", NewSession: "s1", Turn: "t_1", Folder: folder,
+	tn, err := eng.Start(engine.Request{Harness: "shell", Access: "none", NewSession: "s1", Turn: "t_1" + u, Folder: folder,
 		Prompt: "sh -c 'sleep 100000; echo late > late.txt' >/dev/null 2>&1 & echo $! > pid.txt; echo started"})
 	if err != nil {
 		t.Fatal(err)

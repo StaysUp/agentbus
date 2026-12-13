@@ -471,7 +471,7 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 			if err != nil {
 				return n, false, err
 			}
-			did, why, err = q.deliverResult(team, o.id, o.session, o.maker.Turn, j, to, name, agent, budget, nil)
+			did, why, err = q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, budget, nil)
 			if errors.Is(err, ErrFull) {
 				return n, true, nil // the queue is full: the position stays, try again later
 			}
@@ -644,7 +644,7 @@ func (q *Queue) releaseHeld(team string, o watchOn, to func(session string) (Del
 		}
 		return nil
 	}
-	id, why, err := q.deliverResult(team, o.id, o.session, o.maker.Turn, j, to, name, agent, budget, guard)
+	id, why, err := q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, budget, guard)
 	switch {
 	case errors.Is(err, errNotDue):
 		return false, false, nil

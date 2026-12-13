@@ -147,7 +147,7 @@ while :; do
   n=$((n + 1))
 done
 
-api POST /api/v0/agents '{"name":"Subagents check","harness":"claude","access":"subscription","model":"haiku"}'
+api POST /api/v0/agents '{"mode":"direct","name":"Subagents check","harness":"claude","access":"subscription","model":"haiku"}'
 agent=$(field id)
 [ "$code" = 201 ] && [ -n "$agent" ] || { say "FAIL agent: saving it answered $code: $resp"; exit 1; }
 

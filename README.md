@@ -11,11 +11,11 @@
 [![Latest release](https://img.shields.io/github/v/release/staysup/agentbus)](https://github.com/staysup/agentbus/releases)
 [![CI](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml/badge.svg)](https://github.com/StaysUp/agentbus/actions/workflows/ci.yml)
 
-[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Principles](DESIGN_PRINCIPLES.md) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
+[Quickstart](#quickstart) &nbsp;&bull;&nbsp; [Demo](https://github.com/StaysUp/agentbus/releases/tag/v0.6.16) &nbsp;&bull;&nbsp; [Docs](#docs) &nbsp;&bull;&nbsp; [Principles](DESIGN_PRINCIPLES.md) &nbsp;&bull;&nbsp; [Cockpit](https://github.com/StaysUp/agentbus-cockpit) &nbsp;&bull;&nbsp; [Releases](https://github.com/staysup/agentbus/releases)
 
 </div>
 
-[![AgentBus 0.6.15: a CTO agent hands work to an engineer, a reviewer in a sandbox finds real bugs, and the map shows who asked whom, live. Click to watch the 1-minute demo.](assets/cockpit-0615.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15)
+[![AgentBus 0.6.16: a founder agent hires a team from one brief, Claude and Gemini build at the same time, Codex checks the work until it finds nothing, and the map shows who asked whom and what it cost. Click to watch the 90-second demo.](assets/founder-0616.png)](https://github.com/StaysUp/agentbus/releases/tag/v0.6.16)
 
 AgentBus runs the coding agents you already have: Claude Code, Codex, Antigravity, OpenCode or any
 OpenRouter model. It sits between them and the model vendors, and it records every step.
@@ -45,7 +45,11 @@ You need macOS or Linux, and `claude`, `codex`, `agy` or `opencode` installed. U
 curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sh
 ```
 
-**Homebrew** (macOS or Linux):
+**Homebrew** (macOS or Linux). On Homebrew 7+, trust the formula first:
+
+```sh
+brew trust --formula staysup/tap/agentbus
+```
 
 ```sh
 brew install staysup/tap/agentbus
@@ -85,12 +89,13 @@ Every turn and every model call is now in the record, with its cost.
 
 ## Modes: Direct, Copy, Sandbox
 
-Each agent has a mode, set when you create or edit it. The mode is how much you trust the agent
-with your folder. A session works the way its agent does.
+Each agent has a mode. You choose it when you make the agent, and you can change it later. The
+New agent dialog starts on Direct. The mode is how much you trust the agent with your folder. A
+session works the way its agent does.
 
 - **Direct** works in your folder itself, like your terminal. Use it for agents you trust fully,
   such as a coordinator that manages the others.
-- **Copy** (the default) works in its own copy of your folder. Your code changes only when you
+- **Copy** works in its own copy of your folder. Your code changes only when you
   **Apply**. Several agents can work on the same code at once without stepping on each other.
 - **Sandbox** is Copy with your permission rules on: Allow, Ask and Forbid decide every command
   and tool. The rules guard against mistakes. The wall and Apply are the boundary.
@@ -110,9 +115,9 @@ folder, or **Discard** drops them.
 
 Everything the cockpit does goes through one API, and every agent gets it as a tool. An agent can
 start sessions, ask other agents, review their work, stop turns and read the record. A Direct agent
-can do this across your machine; a Copy or Sandbox agent only within its own work. Settings, saved
-agents and approvals stay yours. So a coordinator agent can run a team of agents, and the cockpit is
-where you watch, not where you have to be.
+can manage AgentBus as you can; Copy and Sandbox agents act only on their own work. So a
+coordinator agent can run a team of agents, and the cockpit is where you watch, not where you have
+to be.
 
 ## Logins and keys
 
@@ -123,8 +128,8 @@ where you watch, not where you have to be.
   model OpenRouter offers.
 - **AgentBus API keys,** for scripts and tools that call the API. The first `agentbus up` makes
   your first key and saves it in the data folder's `token` file. Make more with
-  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Anyone with a key controls your
-  agents.
+  `POST /api/v0/keys`, revoke any with `DELETE /api/v0/keys/{id}`. Revoking a key also revokes
+  the keys made below it and stops their running turns. Anyone with a key controls your agents.
 - **The sign-in link.** `agentbus up` prints a one-time link to the cockpit. For a new one, run
   `agentbus open`. It also gets you back in if you revoke every key.
 

@@ -10,8 +10,8 @@ import (
 // variables still go through the production filter. This also keeps the
 // launch golden's reporting directory available to its fake agent.
 func init() {
-	runWire = func(getenv func(string) string, environ func() []string, lookPath func(string) (string, error)) engine.Wire {
-		wire := wireAgent(getenv, environ, lookPath)
+	runWire = func(getenv func(string) string, environ func() []string, lookPath func(string) (string, error), probed func(string) string) engine.Wire {
+		wire := wireAgent(getenv, environ, lookPath, probed)
 		return func(agent, base string, access engine.Access) (engine.Launch, error) {
 			launch, err := wire(agent, base, access)
 			if err != nil {

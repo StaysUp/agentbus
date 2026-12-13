@@ -75,7 +75,7 @@ func (r *Runner) execWork(ctx context.Context, at *attempt) (f queue.Finish, ok 
 		close(stop)
 	}()
 	end := run.RunCommand(ctx, run.Command{Line: sp.Command, Dir: dir, Timeout: timeout, Grace: CommandGrace,
-		OutputMax: queue.MaxCommandOutput}, stop)
+		OutputMax: queue.MaxCommandOutput, Turn: at.job.Turn, Workspace: string(sp.Workspace)}, stop)
 	close(ended)
 	at.event("command.ended", map[string]any{"exit_code": end.ExitCode, "timed_out": end.TimedOut})
 	if stale.Load() {

@@ -49,6 +49,11 @@ One line each, with a short reason where it helps.
     (HTTP's `ETag` / `If-Match`). A change based on an old version is refused,
     never silently applied.
 
+26. **Record first, act later.** The first step for anything new that AgentBus
+    sees (a vendor's side call, a changed tool, a machine fact) is to record it
+    and show it. Acting on it, by refusing, asking or deciding, comes in a later
+    step, built on what the record shows.
+
 ## How we decide and change things
 
 17. **References first.** Before designing a core piece, read how existing

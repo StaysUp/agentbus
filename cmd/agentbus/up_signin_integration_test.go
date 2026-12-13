@@ -246,8 +246,8 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 	claudeResult := `{"type":"result","subtype":"success","result":"one","session_id":"fake-resume-1"}` + "\n"
 
 	for _, fields := range []map[string]any{
-		{"name": "Mine", "harness": "claude", "access": "subscription"},
-		{"name": "Routed", "harness": "claude", "access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "OPENROUTER_API_KEY"},
+		{"mode": "copy", "name": "Mine", "harness": "claude", "access": "subscription"},
+		{"mode": "copy", "name": "Routed", "harness": "claude", "access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "OPENROUTER_API_KEY"},
 	} {
 		id := save(fields)
 		session, _ := startRun(t, svc, tok, id, claudeResult)
@@ -268,7 +268,7 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 
 	// Edited from claude to codex: the session's next turn runs codex, and
 	// control adds codex's sign-in to its call.
-	id := save(map[string]any{"name": "Edited", "harness": "claude", "access": "subscription"})
+	id := save(map[string]any{"mode": "copy", "name": "Edited", "harness": "claude", "access": "subscription"})
 	session, _ := startRun(t, svc, tok, id, claudeResult)
 	if code, ag := sendAPI(t, svc, tok, "PUT", "/api/v0/agents/"+id, map[string]any{"name": "Edited", "harness": "codex", "access": "subscription"}); code != http.StatusOK {
 		t.Fatalf("edit: %d %v", code, ag)

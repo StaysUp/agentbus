@@ -21,14 +21,11 @@ import (
 func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
 	e := newJobsEnv(t)
 	withAgents(t, e)
-	worker := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription"}`)
+	worker := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
 	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
 	careful := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Careful","harness":"claude","access":"subscription","mode":"sandbox"}`)
 	if worker.Mode != settings.ModeCopy || lead.Mode != settings.ModeDirect || careful.Mode != settings.ModeSandbox {
-		t.Fatalf("modes %q %q %q, want copy (the default), direct, sandbox", worker.Mode, lead.Mode, careful.Mode)
-	}
-	if resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(`{"name":"Odd","harness":"claude","access":"subscription","mode":"admin"}`))); resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("mode admin: %d %s, want 400", resp.StatusCode, raw)
+		t.Fatalf("modes %q %q %q, want copy, direct, sandbox", worker.Mode, lead.Mode, careful.Mode)
 	}
 	post := func(session string, agent ids.AgentID) (int, string) {
 		t.Helper()
@@ -91,5 +88,34 @@ func TestAskedWorkspaceIDFollowsTheKey(t *testing.T) {
 	}
 	if x, y := askedWorkspaceID("1111111111111111", "", "h"), askedWorkspaceID("2222222222222222", "", "h"); x == y {
 		t.Fatal("two sessions with no key named one workspace")
+	}
+}
+
+// POST /api/v0/agents needs a mode: a body with none, or with a word that
+// names no mode, gets 400 with the error the cockpit matches, and no agent
+// is saved. PUT that leaves mode out keeps the agent's mode (his call,
+// 2026-12-10: the mode is the room an agent gets, so its maker says it).
+func TestCreateAgentNeedsAMode(t *testing.T) {
+	e := newJobsEnv(t)
+	withAgents(t, e)
+	before := len(e.api.cfg.Agents.List())
+	want := `{"error":"mode must be direct, copy or sandbox"}`
+	for _, body := range []string{
+		`{"name":"Plain","harness":"claude","access":"subscription"}`,
+		`{"name":"Plain","harness":"claude","access":"subscription","mode":""}`,
+		`{"name":"Plain","harness":"claude","access":"subscription","mode":"admin"}`,
+	} {
+		resp, raw := do(t, e.req(t, "POST", "/api/v0/agents", strings.NewReader(body)))
+		if resp.StatusCode != http.StatusBadRequest || strings.TrimSpace(raw) != want {
+			t.Fatalf("POST %s: %d %s, want 400 %s", body, resp.StatusCode, raw, want)
+		}
+	}
+	if after := e.api.cfg.Agents.List(); len(after) != before {
+		t.Fatalf("a refused agent was saved: %+v", after)
+	}
+	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
+	kept := saveAgent(t, e, "PUT", "/api/v0/agents/"+string(lead.ID), `{"name":"Lead two","harness":"claude","access":"subscription"}`)
+	if kept.Mode != settings.ModeDirect || kept.Name != "Lead two" {
+		t.Fatalf("PUT with no mode: %+v, want direct kept", kept)
 	}
 }

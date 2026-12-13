@@ -7,15 +7,21 @@ package main
 // since 0.6.11: codex app-server and agy models on a stored login are gone.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/proctest"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // fakeAgyModels is agy models as agy 1.5.9 printed it on 2026-11-14 with the
@@ -23,11 +29,30 @@ import (
 // stderr and one "slug<TAB>label" a line to stdout, and nothing on stdout
 // without GEMINI_API_KEY. What it saw goes to ABTEST_FAKE_AGY_MODELS as
 // JSON.
+//
+// With ABTEST_FAKE_AGY_LEFT, a FIFO the test holds open, it first starts a
+// helper that keeps its output open and outlives it: cat on that FIFO, in a
+// session of its own, where a signal to agy's process group does not reach
+// it. With ABTEST_FAKE_AGY_STAY=1 it then prints nothing and stays until it
+// is stopped.
 func fakeAgyModels() {
 	entries, _ := os.ReadDir(os.Getenv("HOME"))
+	var helper *exec.Cmd
+	left := 0
+	if hold := os.Getenv("ABTEST_FAKE_AGY_LEFT"); hold != "" {
+		helper = exec.Command("cat", hold)
+		helper.Stdout = os.Stdout
+		helper.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if helper.Start() == nil {
+			left = helper.Process.Pid
+		}
+	}
 	b, _ := json.Marshal(map[string]any{"pid": os.Getpid(), "args": os.Args[1:], "home": os.Getenv("HOME"), "home_empty": len(entries) == 0,
-		"key": os.Getenv("GEMINI_API_KEY"), "base": os.Getenv("GOOGLE_GEMINI_BASE_URL")})
+		"key": os.Getenv("GEMINI_API_KEY"), "base": os.Getenv("GOOGLE_GEMINI_BASE_URL"), "left": left})
 	os.WriteFile(os.Getenv("ABTEST_FAKE_AGY_MODELS"), b, 0o600)
+	if left > 0 && os.Getenv("ABTEST_FAKE_AGY_STAY") == "1" {
+		helper.Wait()
+	}
 	os.Stderr.WriteString("Fetching available models...\n")
 	if os.Getenv("GEMINI_API_KEY") == "" {
 		os.Stderr.WriteString("no key\n")
@@ -98,5 +123,85 @@ func TestAgyAPIKeyModelsFromItsOwnListing(t *testing.T) {
 	}
 	if left, _ := os.ReadDir(filepath.Join(home, modelHomesDir)); len(left) != 0 {
 		t.Fatalf("homes left: %v", left)
+	}
+}
+
+// A listing does not wait for what agy left running. os/exec waits for every
+// holder of a command's output, not only the command, so a helper agy
+// started and left with its output open held the listing until the helper
+// ended: the request for the models never returned, its clean home stayed,
+// and every later request for the list waited behind it (models.Cache).
+// That held past the listing's limit too: the kill there reaches agy's
+// process group, and the helper here has left it.
+func TestKeyListingDoesNotWaitForWhatAgyLeftRunning(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		// stay: agy does not end on its own, and the listing is stopped.
+		stay bool
+	}{
+		{"agy exited", false},
+		{"agy was stopped", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "agy.json")
+			t.Setenv("ABTEST_FAKE_AGY_MODELS", out)
+			// The helper reads a FIFO this test holds open for writing: it
+			// ends when the test does, and never on its own.
+			hold := filepath.Join(t.TempDir(), "hold")
+			if err := syscall.Mkfifo(hold, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			held, err := os.OpenFile(hold, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { held.Close() })
+			t.Setenv("ABTEST_FAKE_AGY_LEFT", hold)
+			t.Setenv("ABTEST_FAKE_AGY_STAY", map[bool]string{true: "1"}[tc.stay])
+			home := t.TempDir()
+			list := keyModelLister(config{home: home, environ: os.Environ, lookPath: func(string) (string, error) { return self, nil }})
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			type listing struct {
+				out []byte
+				err error
+			}
+			done := make(chan listing, 1)
+			go func() {
+				b, err := list(ctx, "agy")
+				done <- listing{b, err}
+			}()
+			var seen struct {
+				Left int `json:"left"`
+			}
+			waitFor(t, "agy to start its helper", func() bool {
+				b, err := os.ReadFile(out)
+				return err == nil && json.Unmarshal(b, &seen) == nil && seen.Left > 0
+			})
+			t.Cleanup(func() { syscall.Kill(seen.Left, syscall.SIGKILL) })
+			if tc.stay {
+				cancel()
+			}
+			got := testwait.Recv(t, "the listing to end", done)
+			// The helper still runs, with the listing's output open: the
+			// listing ended without it.
+			if !proctest.Alive(seen.Left) {
+				t.Fatalf("the helper (pid %d) is %s: it did not outlive the listing", seen.Left, proctest.Of(seen.Left))
+			}
+			if tc.stay {
+				if got.err == nil {
+					t.Fatalf("a stopped listing gave %q", got.out)
+				}
+			} else if want := "gemini-4-argon-medium\tGemini 4 Argon (Medium)\ngemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n"; got.err != nil || string(got.out) != want {
+				t.Fatalf("listed %q, %v", got.out, got.err)
+			}
+			if left, _ := os.ReadDir(filepath.Join(home, modelHomesDir)); len(left) != 0 {
+				t.Fatalf("homes left: %v", left)
+			}
+		})
 	}
 }

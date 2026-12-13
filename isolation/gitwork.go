@@ -20,7 +20,9 @@ import (
 // longer has it (stageTree), as git never ignores a file its index holds.
 //
 //   - A path belongs to the deepest repo above it: a folder holding a .git
-//     (the folder's own, a nested repo, a submodule), or a folder's top. Its
+//     (the folder's own, a nested repo, a submodule), or a folder's top. A
+//     top with no .git of its own inside a repo takes that repo's word, as
+//     git does when it runs there (enclosing.go). Its
 //     git folder is found as git finds it: a .git folder, or a .git file
 //     read relative to where it sits (a submodule's "gitdir: ../.git/modules/x").
 //     A folder whose .git is a file (a worktree, a submodule opened as the
@@ -35,7 +37,7 @@ import (
 //     as git reads it), else the user's; a parent repo's rules never reach
 //     into a nested one, as git status there does not read them. A folder's
 //     top also gets the built-in list (gitBuiltinIgnore), less each rule git
-//     matches to a file the repo tracks.
+//     matches to a file the repo tracks; a top inside a repo does not.
 //
 // Every question goes to git through a scratch git folder of the repo's object
 // format, which reads the repo's index and rule files only: none of the
@@ -64,6 +66,10 @@ type gitWork struct {
 	glob  string // the user's excludes file, or "" for none
 	n     int
 	regs  map[string][]string // a repo's folder: its check-ignore git arguments
+	// up is the repo above a top that holds no .git, or none (enclosing.go);
+	// frames, a top's work tree for its rules when it has one.
+	up     func(dir string) (*enclosing, error)
+	frames map[string]*frame
 }
 
 // newWork is the rules of the tree root, whose folders' tops are tops; saved,
@@ -77,7 +83,13 @@ func (s *Space) newWork(ctx context.Context, root string, tops []string, saved f
 	if err != nil {
 		return nil, err
 	}
-	w := &gitWork{s: s, root: root, tops: map[string]bool{}, saved: saved, tmp: tmp, regs: map[string][]string{}}
+	w := &gitWork{s: s, root: root, tops: map[string]bool{}, saved: saved, tmp: tmp, regs: map[string][]string{}, frames: map[string]*frame{}}
+	if saved == nil {
+		// The person's folder: the repo above a top is found there now.
+		w.up = func(dir string) (*enclosing, error) {
+			return findEnclosing(filepath.Join(root, filepath.FromSlash(dir)))
+		}
+	}
 	for _, t := range tops {
 		w.tops[t] = true
 	}
@@ -118,7 +130,7 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 	for _, de := range des {
 		kept[de.Name()] = de.IsDir()
 	}
-	return s.newWork(ctx, s.Dir, tops, func(dir string) string {
+	w, err := s.newWork(ctx, s.Dir, tops, func(dir string) string {
 		if !isTop[dir] {
 			if d := s.nestedGitDir(dir); kept[filepath.Base(d)] {
 				return d
@@ -131,6 +143,24 @@ func (s *Space) copyWork(ctx context.Context) (*gitWork, error) {
 		}
 		return ""
 	})
+	if err != nil {
+		return nil, err
+	}
+	// The repo above a top, as kept at Open or by the update nearest on
+	// the copy's line (upRoot); never looked for above the copy, which is no
+	// folder of the person's.
+	root, err := s.upRoot(ctx)
+	if err != nil {
+		w.close()
+		return nil, err
+	}
+	w.up = func(dir string) (*enclosing, error) {
+		if !isTop[dir] {
+			return nil, nil
+		}
+		return savedEnclosing(upDirIn(root, dir))
+	}
+	return w, nil
 }
 
 // errIndex: a repo's index is there but git could not read it, so what the
@@ -149,6 +179,18 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	if _, ok := w.regs[dir]; ok {
 		return nil, nil
 	}
+	// A top inside a repo takes that repo's word (enclosing.go). In the copy
+	// it is kept at Open, so a .git a turn makes at the top does not stand in
+	// for it; in the person's folder a top with a .git has none.
+	if top && w.up != nil {
+		e, err := w.up(dir)
+		if err != nil {
+			return nil, err
+		}
+		if e != nil {
+			return w.repoAbove(ctx, dir, e)
+		}
+	}
 	work := filepath.Join(w.root, filepath.FromSlash(dir))
 	// A .git in the tree wins: one an agent made in the copy is that repo
 	// now. The git folder kept at Open stands in only where the copy holds
@@ -161,44 +203,25 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	if gitDir == "" && w.saved != nil {
 		gitDir = w.saved(dir)
 	}
-	w.n++
-	sd := filepath.Join(w.tmp, strconv.Itoa(w.n))
-	for _, sub := range []string{"info", "objects", "refs"} {
-		if err := os.MkdirAll(filepath.Join(sd, sub), 0o700); err != nil {
+	var cfg repoCfg
+	common := ""
+	if gitDir != "" {
+		common = commonDir(gitDir)
+		cd, err := w.scratch("")
+		if err != nil {
 			return nil, err
 		}
+		cfg = readRepoCfg(ctx, cd, gitDir)
 	}
-	if err := os.WriteFile(filepath.Join(sd, "HEAD"), []byte("ref: refs/heads/main\n"), 0o600); err != nil {
+	sd, err := w.scratch(cfg.format)
+	if err != nil {
 		return nil, err
 	}
 	var tracked []string
-	exfile, exset, common := "", false, ""
+	exfile, exset := cfg.excludes, cfg.exset
 	if gitDir != "" {
-		common = commonDir(gitDir)
-		format := ""
-		format, exfile, exset = w.repoConfig(ctx, filepath.Join(common, "config"))
-		if format != "" && format != "sha1" {
-			cfg := "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = " + format + "\n"
-			if err := os.WriteFile(filepath.Join(sd, "config"), []byte(cfg), 0o600); err != nil {
-				return nil, err
-			}
-		}
-		index := filepath.Join(gitDir, "index")
-		if fi, err := os.Stat(index); err == nil {
-			if !fi.Mode().IsRegular() {
-				return nil, errIndex
-			}
-			out, err := w.git(ctx, sd, work, index, "ls-files", "-z")
-			if err != nil {
-				return nil, gitOr(ctx, errIndex)
-			}
-			for _, p := range strings.Split(string(out), "\x00") {
-				if p != "" {
-					tracked = append(tracked, p)
-				}
-			}
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return nil, errIndex
+		if tracked, err = w.tracked(ctx, sd, work, gitDir); err != nil {
+			return nil, err
 		}
 	}
 	// The excludes file: the built-in list at a folder's top, less what git
@@ -287,28 +310,81 @@ func (w *gitWork) git(ctx context.Context, sd, work, index string, args ...strin
 	return cmd.Output()
 }
 
-// repoConfig is the object format and core.excludesFile a repo's config file
-// sets, read by git from that file only (nothing run, no includes). exset
-// says the file sets core.excludesFile, "" among the values: git then reads
-// no excludes file, never the user's.
-func (w *gitWork) repoConfig(ctx context.Context, config string) (format, excludes string, exset bool) {
+// repoCfg is what a repo's config says about which files are the work: the
+// object format, core.excludesFile (exset: set, "" among the values, when git
+// then reads no excludes file, never the user's), and how it compares names.
+type repoCfg struct {
+	format, excludes       string
+	exset                  bool
+	ignoreCase, precompose bool
+	// sparseIndex: index.sparse is on, so git may write the index sparse,
+	// some folders as one entry only the repo's objects expand.
+	sparseIndex bool
+}
+
+// readRepoCfg is the repoCfg of the repo whose git folder is gitDir, read as
+// git reads it: its common config, then, with extensions.worktreeConfig, the
+// git folder's own config.worktree over it (a linked worktree's settings).
+// Each file is read by git from that file only (nothing run, no includes),
+// with the empty scratch git folder sd as git's own (configGit).
+func readRepoCfg(ctx context.Context, sd, gitDir string) repoCfg {
+	var c repoCfg
+	common := filepath.Join(commonDir(gitDir), "config")
+	readCfgFile(ctx, sd, common, &c)
+	if v, set := configBool(ctx, sd, common, "extensions.worktreeConfig"); set && v {
+		readCfgFile(ctx, sd, filepath.Join(gitDir, "config.worktree"), &c)
+	}
+	return c
+}
+
+// readCfgFile sets in c what the config file sets, and leaves the rest.
+func readCfgFile(ctx context.Context, sd, config string, c *repoCfg) {
 	if _, err := os.Stat(config); err != nil {
-		return "", "", false
+		return
 	}
-	out, _, code, _ := w.s.runGit(ctx, "config", "--file", config, "--path", "--get-regexp", `^(extensions\.objectformat|core\.excludesfile)$`)
-	if code != 0 {
-		return "", "", false
-	}
-	for _, l := range strings.Split(string(out), "\n") {
-		k, v, _ := strings.Cut(l, " ")
-		switch strings.ToLower(k) {
-		case "extensions.objectformat":
-			format = strings.ToLower(strings.TrimSpace(v))
-		case "core.excludesfile":
-			excludes, exset = strings.TrimSpace(v), true
+	if out, err := configGit(ctx, sd, "--file", config, "--path", "--get-regexp", `^(extensions\.objectformat|core\.excludesfile)$`); err == nil {
+		for _, l := range strings.Split(string(out), "\n") {
+			k, v, _ := strings.Cut(l, " ")
+			switch strings.ToLower(k) {
+			case "extensions.objectformat":
+				c.format = strings.ToLower(strings.TrimSpace(v))
+			case "core.excludesfile":
+				c.excludes, c.exset = strings.TrimSpace(v), true
+			}
 		}
 	}
-	return format, excludes, exset
+	// The yes-or-no settings, read as git reads them (a bare key, 2, on),
+	// on their own: under --path a bare key fails the whole read.
+	if v, set := configBool(ctx, sd, config, "core.ignorecase"); set {
+		c.ignoreCase = v
+	}
+	if v, set := configBool(ctx, sd, config, "core.precomposeunicode"); set {
+		c.precompose = v
+	}
+	if v, set := configBool(ctx, sd, config, "index.sparse"); set {
+		c.sparseIndex = v
+	}
+}
+
+// configBool is key's value in the config file as git reads a yes or no,
+// and whether the file sets it.
+func configBool(ctx context.Context, sd, config, key string) (bool, bool) {
+	out, err := configGit(ctx, sd, "--file", config, "--type=bool", "--get", key)
+	if err != nil {
+		return false, false
+	}
+	return strings.TrimSpace(string(out)) == "true", true
+}
+
+// configGit runs git config with args, sealed from the person's settings.
+// The empty scratch git folder sd is git's own, named and run in, so git
+// never looks for a repo from the process's folder, which can be the
+// person's.
+func configGit(ctx context.Context, sd string, args ...string) ([]byte, error) {
+	cmd := privateGit(ctx, append([]string{"--git-dir=" + sd, "config"}, args...)...)
+	cmd.Dir = sd
+	cmd.Env = sealedGitEnv()
+	return cmd.Output()
 }
 
 // matching says which of rules (by index) git, as names compare here, takes
@@ -378,11 +454,32 @@ func (w *gitWork) ignored(ctx context.Context, paths []string) (map[string]bool,
 	}
 	out := map[string]bool{}
 	for d, rels := range groups {
-		got, err := checkIgnore(ctx, w.regs[d], filepath.Join(w.root, filepath.FromSlash(d)), rels)
+		src := filepath.Join(w.root, filepath.FromSlash(d))
+		work, ask := src, rels
+		var asked map[string]string // the frame's asked path: the path it is for
+		fr := w.frames[d]
+		if fr != nil {
+			// A folder inside a repo: asked in its frame, at its path in the
+			// repo, its own .gitignore files copied in first (enclosing.go).
+			if err := fr.mirror(src, rels); err != nil {
+				return nil, err
+			}
+			work, ask = fr.dir, make([]string, len(rels))
+			back := map[string]string{}
+			for i, r := range rels {
+				ask[i] = fr.ask(r)
+				back[ask[i]] = r
+			}
+			asked = back
+		}
+		got, err := checkIgnore(ctx, w.regs[d], work, ask)
 		if err != nil {
 			return nil, err
 		}
 		for r := range got {
+			if fr != nil {
+				r = asked[r]
+			}
 			if d != "" {
 				r = d + "/" + r
 			}
@@ -502,15 +599,19 @@ func writeGitRules(gitDir, dst string) error {
 		}
 	}
 	common := commonDir(gitDir)
-	for _, f := range []string{"config", filepath.Join("info", "exclude")} {
-		b, err := os.ReadFile(filepath.Join(common, f))
+	// A linked worktree's own config.worktree is its git folder's, beside
+	// the common files (readRepoCfg).
+	for _, f := range []struct{ from, name string }{
+		{common, "config"}, {common, filepath.Join("info", "exclude")}, {gitDir, "config.worktree"},
+	} {
+		b, err := os.ReadFile(filepath.Join(f.from, f.name))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue // a repo need not have one
 		}
 		if err != nil {
 			return errNotRead // saved without it, its rules would read as whole
 		}
-		if err := os.WriteFile(filepath.Join(dst, f), b, 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(dst, f.name), b, 0o600); err != nil {
 			return err
 		}
 	}

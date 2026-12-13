@@ -31,6 +31,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
@@ -484,6 +485,13 @@ func (r *Runner) Run(ctx context.Context) {
 	var reports sync.WaitGroup
 	reports.Add(1)
 	go r.report(reportCtx, &reports)
+	// The process sweep from the record: at start, then every SweepEvery
+	// (procsweep.go).
+	reports.Add(1)
+	go func() {
+		defer reports.Done()
+		r.sweepLoop(reportCtx)
+	}()
 	defer reports.Wait()
 	defer stopReports()
 	var wg sync.WaitGroup
@@ -691,7 +699,12 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 // A copy whose record is there but cannot be read is never removed: it may
 // hold work, and nothing says what it is. remove then answers
 // isolation.ErrSpaceUnread and leaves the copy and its record as they are.
+//
+// First, every process that carries the workspace's tag is stopped (a copy's
+// id is its workspace's, w.Space): a close waits behind the workspace's
+// turns and commands, so what still runs there is left over.
 func (r *Runner) remove(w queue.Workspace) error {
+	r.sweepWorkspace(w.Space)
 	s, err := r.loadSpace(w)
 	switch {
 	case err == nil:
@@ -892,7 +905,7 @@ func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 // of its own (a folder's, a home's) holds nothing.
 func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok bool) {
 	switch at.job.Kind {
-	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome:
+	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses:
 		return func() {}, true
 	}
 	key := queue.CopyKey(at.job.Spec.Workspace, at.job.Session)
@@ -1415,6 +1428,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	case job.Kind == queue.KindHome:
 		at.finish(ctx, r.homeWork(at))
 		return
+	case job.Kind == queue.KindProcesses:
+		at.finish(ctx, r.processesWork(at))
+		return
 	case job.Kind == queue.KindExec:
 		if f, ok := r.execWork(ctx, at); ok {
 			at.finish(ctx, f)
@@ -1430,8 +1446,8 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// A turn control stamped for a wall this runner cannot build is refused
 	// before its copy is made. This only refuses: whether the turn runs in a
 	// wall, and in which shape, is read once its workspace is known (below).
-	if job.Spec.Wall != "" {
-		if msg, _ := r.wallReading(job.Spec.Wall); msg != "" {
+	if w := wallOf(job); w != "" {
+		if msg, _ := r.wallReading(w); msg != "" {
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
 			return
@@ -1559,14 +1575,23 @@ func (r *Runner) copyTurn(at *attempt) bool {
 	return w != nil && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree)
 }
 
-// wallLevel is the level of a Copy turn's wall (copyTurn): the Sandbox
-// wall when control stamped it on the job (queue.WallOf, from the
-// workspace's mode, on every job it hands out), else the Copy wall. The
+// wallOf is the wall job's policy gives it (jobs.PolicyOf), read from
+// policy.LimitsOf, the one function the turn's grant comes from too: "" for
+// none, queue.WallCopy or queue.WallSandbox. The runner never reads it from a
+// mode string or the job's stamp (Spec.Wall, which control keeps for older
+// runners).
+func wallOf(job queue.Job) string {
+	return policy.LimitsOf(jobs.PolicyOf(job)).Wall
+}
+
+// wallLevel is the level of a Copy turn's wall (copyTurn): its policy's
+// (wallOf), and at least the Copy wall, since a continuation an older build
+// queued can name a Copy workspace with no isolate in its spec (the turn's copyTurn). The
 // probe is read for this level and the engine builds this level, so a
 // runner that cannot build the Sandbox wall never runs a Sandbox turn in the
 // Copy one.
 func wallLevel(at *attempt) string {
-	if at.job.Spec.Wall == queue.WallSandbox {
+	if wallOf(at.job) == queue.WallSandbox {
 		return queue.WallSandbox
 	}
 	return queue.WallCopy

@@ -13,11 +13,12 @@ package api
 // event are saved in one transaction of the settings database, and the event
 // is stored in the record from there (RecordSettings).
 //
-// Only an API key writes settings (run.ActAdmin): an agent never changes
-// its own brakes (O2.3, limit 3). An agent's turn token may read them
-// (route.at atNothing).
+// Only an API key or a Direct turn writes settings (run.ActAdmin): a Copy
+// or Sandbox agent never changes its own brakes (O2.3, limit 3). Its turn
+// token may read them (route.at atNothing).
 
 import (
+	"encoding/json"
 	"errors"
 	"github.com/staysup/agentbus/run"
 	"io"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
@@ -47,8 +49,25 @@ type settingsDB interface {
 
 // SettingsEvent is the settings.changed event of a change.
 func SettingsEvent(c settings.Change) event.Event {
-	return event.Event{ID: c.ID, Kind: event.SettingsChanged, Time: c.Time.UTC(), Setting: c.Setting,
+	e := event.Event{ID: c.ID, Kind: event.SettingsChanged, Time: c.Time.UTC(), Setting: c.Setting,
 		Keys: c.Keys, File: c.File, SettingsVersion: c.Version}
+	// Who made it, stored with the change (settings.Acting). A by that does
+	// not read as one names nobody, as AgentBus's own changes do.
+	if len(c.By) > 0 {
+		var by event.By
+		if json.Unmarshal(c.By, &by) == nil && by.Kind != "" {
+			e.By = &by
+		}
+	}
+	return e
+}
+
+// actorOf is who r acts as, as the record's by in JSON, for a settings
+// change it makes (settings.As): the person through the key control named,
+// or the agent's turn.
+func actorOf(r *http.Request) json.RawMessage {
+	b, _ := json.Marshal(jobs.EventBy(askedBy(r)))
+	return b
 }
 
 // RecordSettings is the settings database's sink (settings.DB.SetSink): it
@@ -64,6 +83,12 @@ func RecordSettings(st *store.Store) func(settings.Change) error {
 // MaxSettingsBody bounds a settings write: 64 KiB of instructions, escaped as
 // JSON.
 const MaxSettingsBody = 512 << 10
+
+// PolicyBody is the body PUT and PATCH /api/v0/settings/permissions take: the
+// keys of settings.Policy, none of them required. A key left out takes its
+// default in a PUT and keeps what it holds in a PATCH. The reply is
+// settings.Policy, where every value is filled.
+type PolicyBody settings.Policy
 
 // InstructionsBody is the body of GET and PUT /api/v0/settings/instructions.
 type InstructionsBody struct {
@@ -119,7 +144,7 @@ var settingsRoutes = []route{
 			"A folder is checked for shape here, and for being there when a turn runs. " +
 			"A body from an older client that holds sandbox.read is read with that value as home_files, unless it sets home_files too. " +
 			"Any other retired key in a body is left out and changes nothing: the old switches agent_api.tools, subagents and edit write no rule.",
-		body: settings.Policy{},
+		body: PolicyBody{},
 		replies: []reply{ok(200, settings.Policy{}, "The policy, as stored."),
 			fail(http.StatusBadRequest, "A value is refused; error names the key."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
@@ -134,7 +159,7 @@ var settingsRoutes = []route{
 			"A key sent as null is no change: a key cannot be returned to the default here; PUT replaces the policy whole.\n\n" +
 			versionDoc + "The change and its settings.changed event, which names the keys sent whose stored value changed, are saved together. " +
 			"A PATCH that changes nothing makes no event and answers the current Settings-Version. A stored policy that cannot be used is refused here: replace it with PUT.",
-		body: settings.Policy{},
+		body: PolicyBody{},
 		replies: []reply{ok(200, settings.Policy{}, "The policy, as stored, every value filled."),
 			fail(http.StatusBadRequest, "A value is refused; error names the key."), settingsReadOnly, settingsChanged, settingsNoMatch, noSettings,
 			fail(http.StatusInternalServerError, "The setting could not be written.")},
@@ -285,7 +310,7 @@ func (a *API) putPermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p, v, rev, err := settings.SetPolicyAt(a.cfg.Settings, p, match)
+	p, v, rev, err := settings.SetPolicyAt(settings.As(a.cfg.Settings, actorOf(r)), p, match)
 	if err != nil {
 		a.settingsWrite(w, err)
 		return
@@ -311,7 +336,7 @@ func (a *API) patchPermissions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	p, v, rev, err := settings.ChangePolicyAt(a.cfg.Settings, change, match)
+	p, v, rev, err := settings.ChangePolicyAt(settings.As(a.cfg.Settings, actorOf(r)), change, match)
 	if err != nil {
 		a.settingsWrite(w, err)
 		return
@@ -348,7 +373,7 @@ func (a *API) putInstructions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be one JSON object with text")
 		return
 	}
-	v, rev, err := settings.SetInstructionsAt(a.cfg.Settings, body.Text, match)
+	v, rev, err := settings.SetInstructionsAt(settings.As(a.cfg.Settings, actorOf(r)), body.Text, match)
 	if err != nil {
 		a.settingsWrite(w, err)
 		return

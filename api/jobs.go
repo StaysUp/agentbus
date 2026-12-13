@@ -44,7 +44,7 @@ var runnerRoutes = []route{
 		tag:     "Runners",
 		summary: "Register a runner",
 		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. Every other machine joins by agentbus join (POST /api/v0/runner/login). " +
-			"The body is the runner's name, labels, capacity, protocol (a runner of another version gets 400) and capabilities: its machine's id (connector or machine; con_ and 16 hex digits, kept in folders.json in its data folder) and its folders, by reference. " +
+			"The body is the runner's name, labels, capacity, protocol (control takes 13 and 14; a runner of another gets 400) and capabilities: its machine's id (connector or machine; con_ and 16 hex digits, kept in folders.json in its data folder) and its folders, by reference. " +
 			"A capabilities.role is refused (400): agentbus connector was retired in 0.5. Control reads the machine id through either key, machine or connector, and sends a job's spec under both, so a runner of a build before 0.6 still reads it. " +
 			"The reply holds the runner's own token, this once, and control's release, so a runner newer than control refuses to start.",
 		body:    jobs.EnrollRequest{},
@@ -112,6 +112,16 @@ var runnerRoutes = []route{
 		doc:     "Report a copy the runner removed for a cleanup, or with error why it could not be. No cleanup is handed out today (close is retired, B14); the endpoint stays for release.",
 		body:    jobs.RemovedReport{},
 		replies: []reply{{status: 204, doc: "Recorded.", empty: true}, badRequest, noAttempt, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/ended", op: "runnerEnded",
+		tag:     "Runners",
+		summary: "Ask which turns ended",
+		doc: "The process sweep. A runner tags every turn and command it starts with AGENTBUS_TURN (the turn's id, or the command's c_ id) and AGENTBUS_WORKSPACE in its environment. " +
+			"At start and then every minute, it reads the tags of its machine's running processes and asks here about those turns. " +
+			"The reply names each one this runner ran and holds no live attempt of: every attempt it made of the job has ended. The runner then stops every process that still carries that turn's tag, SIGTERM and then SIGKILL after its grace. " +
+			"A turn this runner never ran, or one no job names, is never in the reply, so a runner stops only its own. This covers a runner restart and a runner that stopped answering: what its turns left running ends once the record says so.",
+		body:    jobs.EndedAsk{Turns: []string{"t_0123456789abcdef"}},
+		replies: []reply{ok(200, jobs.EndedReply{}, "The turns that ended on this runner."), badRequest, noAttempt, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/start", op: "startAttempt",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",

@@ -1556,6 +1556,32 @@ func (j Jobs) FolderJob(ctx context.Context, path string) (string, error) {
 	return j.Folders.Register(path)
 }
 
+// ListJob is folders.List, for a folder list job: the folders inside the
+// folder at path, on this machine, with this machine's home. It reads names
+// only and registers nothing.
+func (j Jobs) ListJob(ctx context.Context, path string) (queue.FolderListing, error) {
+	home, _ := os.UserHomeDir()
+	l, err := folders.List(path, home, queue.MaxListed, queue.MaxListedBytes)
+	if err != nil {
+		return queue.FolderListing{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return queue.FolderListing{}, errors.New("the folder job was stopped")
+	}
+	return queue.FolderListing{Path: l.Path, Parent: l.Parent, Home: home, Folders: l.Folders, More: l.More}, nil
+}
+
+// MakeJob is folders.Make, for a folder make job: a new folder, name, inside
+// the folder at parent on this machine. It registers nothing. A job stopped
+// before it ran makes nothing.
+func (j Jobs) MakeJob(ctx context.Context, parent, name string) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", errors.New("the folder job was stopped")
+	}
+	home, _ := os.UserHomeDir()
+	return folders.Make(parent, name, home)
+}
+
 // PreviewJob is PreviewPlaces, for a preview job: Apply's dry run.
 func (j Jobs) PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error) {
 	return j.PreviewPlaces(ctx, places, from, to, checkMarkers, left...)

@@ -99,8 +99,9 @@ func TestPackageLayers(t *testing.T) {
 		{[]string{"blobs"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector"}, jobSide...)},
 		// wall, the wall around a turn's processes, uses nothing of the
-		// module, and only the runner side uses it: control knows a wall by
-		// its level and the runner's report, never builds one.
+		// module but proctag (a turn's tag passes the wall), and only the
+		// runner side uses it: control knows a wall by its level and the
+		// runner's report, never builds one.
 		{[]string{"wall"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids"}, jobSide...)},
@@ -112,6 +113,11 @@ func TestPackageLayers(t *testing.T) {
 		{[]string{"testwait", "proctest", "racetest"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
 			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
 			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact"}, jobSide...)},
+		// proctag, a turn's tag on its processes, uses nothing of the
+		// module, so every package may use it.
+		{[]string{"proctag"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",
+			"cost", "replay", "store", "body", "logfile", "settings", "cmd", "folders", "connector", "blobs", "credentials", "netjail",
+			"homefiles", "applied", "models", "ids", "wall", "machine", "toolreg", "tools", "redact", "testwait", "proctest", "racetest"}, jobSide...)},
 		// redact, the one redactor of secrets in text, uses nothing of the
 		// module, so every package may use it.
 		{[]string{"redact"}, append([]string{"harness", "run", "agents", "workspace", "isolation", "api", "gateway", "adapter", "event",

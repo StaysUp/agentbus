@@ -130,16 +130,20 @@ func TestServiceStopEndsToolsOfRuns(t *testing.T) {
 	}
 }
 
-// A child that ends by itself keeps what it left running, as before: only a
-// stop ends the tree.
-func TestFinishedTurnKeepsItsTools(t *testing.T) {
+// A child that ends by itself ends what it left running too (0.6.16, the
+// process sweep): a turn's end is the end of all it started. Before, only a
+// stop ended the tree, and a finished turn's servers ran on. The tool here
+// stays in the child's session, which the tree reads at the end; one that
+// left the session is the process sweep's (TestXProcProcessSweep): /bin/sleep
+// is one of Apple's, whose tag macOS does not show.
+func TestFinishedTurnEndsItsTools(t *testing.T) {
 	home := t.TempDir()
 	svc := runService(t, home, nil, time.Second)
 	tok := readToken(t, home)
 	t.Setenv("ABTEST_FAKE_EXIT", "0")
 	tool := filepath.Join(t.TempDir(), "tool")
 	t.Setenv("ABTEST_FAKE_TOOL", tool)
-	t.Setenv("ABTEST_FAKE_TOOL_SETSID", "1")
+	t.Setenv("ABTEST_FAKE_TOOL_SETSID", "")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("%d %s", code, raw)
@@ -151,8 +155,9 @@ func TestFinishedTurnKeepsItsTools(t *testing.T) {
 		t.Fatalf("tool file %q", b)
 	}
 	defer syscall.Kill(pid, syscall.SIGKILL)
-	if !alive(pid) {
-		t.Fatal("a finished turn's tool was stopped")
+	// run.ended is stored after the tree has ended.
+	if alive(pid) {
+		t.Fatalf("a finished turn's tool (pid %d) outlived it", pid)
 	}
 }
 

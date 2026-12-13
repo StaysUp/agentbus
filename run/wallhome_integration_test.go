@@ -49,9 +49,11 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// The record holds the line as JSON, its quotes escaped.
+		line, _ := json.Marshal(WallScratchLine)
 		told := false
 		for _, r := range recs {
-			told = told || (r.Kind == event.ContextAdded && strings.Contains(string(r.Data), WallScratchLine))
+			told = told || (r.Kind == event.ContextAdded && strings.Contains(string(r.Data), strings.Trim(string(line), `"`)))
 		}
 		if told != copy {
 			t.Errorf("copy %v: told where scratch goes %v", copy, told)
@@ -82,12 +84,16 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 			wallDir = w.Dir
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
 		},
-		WallRefused: func(dir string) ([]WallRefusal, int) {
+		WallRefused: func(dir string) []WallRefusal {
 			askedDir = dir
-			return []WallRefusal{
+			list := []WallRefusal{
 				{Path: "/private/tmp/x", Operation: "file-write-create", Process: "bash"},
-				{Path: "/Users/me/.zshrc", Operation: "file-write-data", Process: "node"},
-			}, 3
+				{Path: "/private/var/folders/x8/abc123/T/tmp.Qz81Lm", Operation: "file-write-create", Process: "mktemp"},
+			}
+			for i := range RefusalsKept - 2 {
+				list = append(list, WallRefusal{Path: fmt.Sprintf("/Users/me/f%d", i), Operation: "file-write-data", Process: "node", Count: 1})
+			}
+			return append(list, WallRefusal{Path: "/Users/me/past", Operation: "file-write-data", Process: "node", Count: 3})
 		},
 		WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
 	if err != nil {
@@ -123,14 +129,17 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 			ended = true
 		}
 	}
-	if len(refused) != 2 || refused[0].Refused == nil || refused[1].Refused == nil {
-		t.Fatalf("wall.refused %+v, want two", refused)
+	if len(refused) != RefusalsKept {
+		t.Fatalf("wall.refused %+v, want %d", refused, RefusalsKept)
 	}
 	if r := refused[0]; *r.Refused != (event.WallRefusal{Path: "/private/tmp/x", Operation: "file-write-create", Process: "bash"}) || !strings.Contains(r.Text, "$TMPDIR") {
 		t.Errorf("the /tmp refusal: %+v %q", r.Refused, r.Text)
 	}
-	if r := refused[1]; r.Refused.More != 3 || r.Refused.Path != "/Users/me/.zshrc" || strings.Contains(r.Text, "/tmp") {
-		t.Errorf("the last refusal: %+v %q, want more 3", r.Refused, r.Text)
+	if r := refused[1]; !strings.Contains(r.Text, "$TMPDIR") || !strings.Contains(r.Text, "mktemp") {
+		t.Errorf("the system temp folder's refusal: %+v %q, want $TMPDIR and mktemp named", r.Refused, r.Text)
+	}
+	if r := refused[len(refused)-1]; r.Refused.More != 3 || r.Refused.Path != fmt.Sprintf("/Users/me/f%d", RefusalsKept-3) || strings.Contains(r.Text, "/tmp") {
+		t.Errorf("the last refusal: %+v %q, want more 3 (the count of the one past the limit)", r.Refused, r.Text)
 	}
 }
 

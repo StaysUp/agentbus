@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -111,6 +112,19 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 		t.Fatal(err)
 	}
 	t.Cleanup(r.stop)
+	// A failed test says what the runner and control logged: why a turn was
+	// refused before its start (run.refused, a job's end) is written there
+	// only. Registered last, so it runs first, while both are still up.
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		for _, l := range []string{filepath.Join(runnerHome, "logs", "service.log"), filepath.Join(serverHome, "logs", "service.log")} {
+			if b, err := os.ReadFile(l); err == nil {
+				t.Logf("%s:\n%s", l, b)
+			}
+		}
+	})
 	return &commandEnv{server: server, runner: r, tok: tok, folder: folder, ref: ref, machine: machine}
 }
 
@@ -380,6 +394,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	// workspace) or over MCP (the run_command tool), and returns the answer.
 	// mode is its workspace's: direct, copy or sandbox.
 	mode := "direct"
+	tries := 0
 	try := func(agent string, mcp bool) string {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "out")
@@ -402,7 +417,16 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 			t.Setenv("ABTEST_FAKE_MCP_OUT", out)
 		} else {
 			t.Setenv("ABTEST_FAKE_MCP_PROMPT", "")
-			b, _ := json.Marshal(map[string]any{"session": inWS(), "agent": "shell", "prompt": line})
+			// The shell turn's session is one the asking turn's session
+			// opened, as call_api's two calls make it: a turn sends work
+			// only into its own branch (the tree rule, api.inBranch).
+			tries++
+			target := fmt.Sprintf("s_cmd_%d", tries)
+			if _, err := e.server.store.AppendOnce(event.Event{ID: "sc_" + target, Kind: event.SessionCreated, Session: target,
+				Workspace: ws, Time: time.Now().UTC(), Origin: &event.Origin{Kind: event.OriginAsked, Session: sess, Turn: "t_" + sess}}); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := json.Marshal(map[string]any{"session": target, "agent": "shell", "prompt": line})
 			t.Setenv("ABTEST_FAKE_POST", "/api/v0/turns "+string(b))
 			t.Setenv("ABTEST_FAKE_POST_OUT", out)
 		}
@@ -493,10 +517,20 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 		if j.Spec.Harness != "shell" || direct[j.ID] {
 			continue
 		}
-		waitJob(t, e.server, e.tok, j.ID)
+		// The shell turn ran to its end first: a turn its runner refused
+		// before it started has no start in the record, so no wall to read
+		// (CI ubuntu, 2026-12-10: wall "" with no word of how the job ended).
+		ended := waitJob(t, e.server, e.tok, j.ID)
+		if ended.State != queue.Finished {
+			t.Errorf("the shell turn %s of a Copy turn ended %s %s: %s; its record: %q",
+				j.Turn, ended.State, ended.Reason, ended.Result, turnRecord(t, e.server.store, j.Session, j.Turn))
+			walled++
+			continue
+		}
 		level, err := e.server.store.TurnWall(j.Session, j.Turn)
 		if err != nil || level != "copy" || j.Spec.Wall != queue.WallCopy {
-			t.Errorf("the shell turn %s of a Copy turn: wall %q (%v), job wall %q, want copy", j.Turn, level, err, j.Spec.Wall)
+			t.Errorf("the shell turn %s of a Copy turn: wall %q (%v), job wall %q, want copy; its record: %q",
+				j.Turn, level, err, j.Spec.Wall, turnRecord(t, e.server.store, j.Session, j.Turn))
 		}
 		walled++
 	}

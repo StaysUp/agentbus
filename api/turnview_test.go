@@ -277,9 +277,10 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// its own; the relay records them); the attempts/{id}/decision read is
 	// added in 0.6.1 for H1 (a holding gateway polls a person's answer). 20
 	// with attempts/{id}/notes/claim in 0.6.15 (a message's note is claimed
-	// before a call carries it).
-	if n != 20 {
-		t.Errorf("the runner protocol has %d operations, want 20", n)
+	// before a call carries it). 21 with ended in 0.6.16 (the process sweep
+	// asks which turns ended on its runner).
+	if n != 21 {
+		t.Errorf("the runner protocol has %d operations, want 21", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

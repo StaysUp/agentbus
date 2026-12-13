@@ -579,8 +579,15 @@ export const SandboxManager = {
   async initialize(c, ask, monitor) { writeFileSync(process.env.STUB_SEEN, String(monitor)) },
   async wrapWithSandbox(line) {
     const m = line.match(/^: > '(.*)'$/)
-    if (m) setTimeout(() => push('sh(9) deny(1) file-write-create ' + m[1]), 5)
-    else {
+    if (m) {
+      // A real wall refuses the canary's write, so nothing is created. The
+      // stub's line must not write it either: the launcher does not wait
+      // for the canary's shell, and a late write into the wall's folder
+      // left it not empty when the test's temp folder was removed (gate
+      // 2026-12-13, t_7b2653dd17d8fdb5).
+      setTimeout(() => push('sh(9) deny(1) file-write-create ' + m[1]), 5)
+      return 'true'
+    } else {
       push('bash(12) deny(1) file-write-create /private/tmp/plant')
       push('bash(12) deny(1) file-write-create /private/tmp/plant')
       push('node(13) deny(1) file-read-data /private/x')
@@ -620,7 +627,7 @@ func TestLauncherKeepsTheRefusedWrites(t *testing.T) {
 		t.Fatalf("the launcher: %v %s", err, out)
 	}
 	monitor, _ := os.ReadFile(seen)
-	list, more := Refusals(wallDir)
+	list := Refusals(wallDir)
 	if runtime.GOOS != "darwin" {
 		if string(monitor) != "false" || len(list) != 0 {
 			t.Fatalf("off macOS: monitor %s, refusals %v", monitor, list)
@@ -630,9 +637,9 @@ func TestLauncherKeepsTheRefusedWrites(t *testing.T) {
 	if string(monitor) != "true" {
 		t.Fatalf("the log monitor was not asked for: %s", monitor)
 	}
-	want := []Refusal{{Path: "/private/tmp/plant", Operation: "file-write-create", Process: "bash"}}
-	if !slices.Equal(list, want) || more != 0 {
-		t.Fatalf("refusals %v (%d more), want %v", list, more, want)
+	want := []Refusal{{Path: "/private/tmp/plant", Operation: "file-write-create", Process: "bash", Count: 1}}
+	if !slices.Equal(list, want) {
+		t.Fatalf("refusals %v, want %v", list, want)
 	}
 	// Only write denials are kept, so a turn's reads never use up the
 	// launcher's limit before its first refused write (found in review

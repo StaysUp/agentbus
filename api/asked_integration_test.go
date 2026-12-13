@@ -1032,7 +1032,7 @@ func TestAskPolicyFromPermissions(t *testing.T) {
 		t.Errorf("rename in the tree: %d %s", code, out)
 	}
 	for _, r := range [][3]string{
-		{"POST", "/api/v0/agents", `{"name":"x","harness":"claude","access":"subscription"}`},
+		{"POST", "/api/v0/agents", `{"name":"x","harness":"claude","access":"subscription","mode":"copy"}`},
 		{"PUT", "/api/v0/agents/a_x", `{"name":"x","harness":"claude","access":"subscription"}`},
 		{"DELETE", "/api/v0/agents/a_x", ""},
 		// The settings: a turn token reads them but never writes them (O2.3).

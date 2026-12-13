@@ -273,6 +273,32 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	}
 }
 
+// postRunning takes a turn that started and has already ended as started: an
+// agent that exits at once can end its turn before postTurn reads it again
+// (CI ubuntu, 2026-12-10: TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode
+// read 202 "failed" for the fake agent that exits 3). Here the turn's job has
+// surely ended before postRunning asks, by the same idempotency key.
+func TestPostRunningTakesATurnThatAlreadyEnded(t *testing.T) {
+	home := t.TempDir()
+	svc := runService(t, home, nil, 0)
+	tok := readToken(t, home)
+	t.Setenv("ABTEST_FAKE_EXIT", "3")
+	body := firstTurnBody(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false,
+		"prompt": "hello", "idempotency_key": testKey(t)})
+	code, first, raw := postTurn(t, svc, tok, body)
+	tu, _ := first["turn"].(string)
+	if code != http.StatusAccepted || tu == "" {
+		t.Fatalf("turn: %d %s", code, raw)
+	}
+	if j := waitEnded(t, svc, tu); j.State != queue.Failed {
+		t.Fatalf("the turn's job %s %s, want failed by the agent's exit 3", j.State, j.Result)
+	}
+	out, _ := postRunning(t, svc, tok, body)
+	if out["turn"] != tu || out["state"] != "failed" {
+		t.Fatalf("postRunning: %v, want turn %s, failed", out, tu)
+	}
+}
+
 // An agent that exits with an error leaves its last stderr lines on its
 // run.ended, with state failed and its own error line as the error, and
 // the turn's error says that line: the record says why it failed, not only

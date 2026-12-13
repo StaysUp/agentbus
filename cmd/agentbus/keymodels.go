@@ -40,6 +40,12 @@ const keyListingPlaceholder = "agentbus-listing-no-key"
 // keyListingOut bounds what a key listing prints.
 const keyListingOut = 1 << 20
 
+// keyListingDrain is how long a key listing's output is still read once its
+// program has ended or its time is up. What the program printed is in the
+// pipe by then; a process it started that keeps the output open is not
+// waited for past it.
+const keyListingDrain = time.Second
+
 // keyModelLister runs a harness's own listing of the models it takes on an
 // API key (harness.KeyModelLister: agy models): unmodified, in a clean home
 // of its own, made for the one listing
@@ -84,9 +90,15 @@ func keyModelLister(c config) func(ctx context.Context, name string) ([]byte, er
 		// Its own process group, so a timeout stops whatever it started.
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		// What it started can keep its output open after it has ended, and
+		// can leave its group, where the kill above does not reach it: the
+		// listing does not wait for that (as run.RunCommand's WaitDelay).
+		cmd.WaitDelay = keyListingDrain
 		var out bytes.Buffer
 		cmd.Stdout = &cappedWriter{b: &out, n: keyListingOut}
-		if cmd.Run() != nil {
+		// exec.ErrWaitDelay: it exited with success, and its output was
+		// still held open after the drain. What it printed is all read.
+		if err := cmd.Run(); err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 			return nil, errors.New("the harness could not list its models just now")
 		}
 		return out.Bytes(), nil
