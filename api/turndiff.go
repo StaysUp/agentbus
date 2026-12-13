@@ -37,6 +37,7 @@ type TurnDiff struct {
 	AgentID    ids.AgentID   `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
 	Model      string        `json:"model" doc:"The model the turn's last call asked for. Empty when it made no calls."`
 	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: working, waiting-for-approval, completed, failed or canceled."`
+	Discarded  bool          `json:"discarded,omitempty" doc:"The turn's file changes were dropped by a discard of its workspace. Its conversation stays in the record; its edits are gone from the copy, as after a discard."`
 	Started    time.Time     `json:"started"`
 	Ended      *time.Time    `json:"ended,omitempty" doc:"Absent while running."`
 	DurationMS *int64        `json:"duration_ms" doc:"From started to ended. Null while running."`
@@ -196,7 +197,7 @@ func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	d := TurnDiff{Turn: t.ID, Session: t.Session, Agent: t.Harness, AgentID: t.AgentID, Model: t.Model, State: t.State,
-		Started: t.Started, Ended: t.Ended, Apply: ApplyState{State: "none"},
+		Discarded: t.Discarded, Started: t.Started, Ended: t.Ended, Apply: ApplyState{State: "none"},
 		ModelCalls: CallsSummary{Count: t.ModelCalls, Usage: t.Usage, CostUSD: t.CostUSD, CostComplete: t.CostComplete,
 			Models: []ModelCount{}}}
 	if t.Ended != nil && !t.Started.IsZero() {
