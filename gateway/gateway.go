@@ -352,6 +352,12 @@ type exchange struct {
 	mu       sync.Mutex
 	unknowns adapter.Unknowns
 
+	// guardErr is the guard's size rejection of the reply, once it ends one
+	// for its size (guard.go). finish reads it: a reply the guard refused
+	// for size is cut however complete the recording copy looks, so it
+	// claims no tool call and no turn end the agent never received.
+	guardErr error
+
 	// release, set for a run turn's exchange, marks it fully written. It
 	// runs once, however many paths reach it.
 	releaseOnce sync.Once
@@ -360,6 +366,28 @@ type exchange struct {
 	// replied is the rewrite's Replied, called once (answered).
 	repliedOnce sync.Once
 	replied     func(status int) []event.Event
+}
+
+// rejectReply notes the guard ended the reply for its size, with err.
+func (ex *exchange) rejectReply(err error) {
+	if ex == nil {
+		return
+	}
+	ex.mu.Lock()
+	if ex.guardErr == nil {
+		ex.guardErr = err
+	}
+	ex.mu.Unlock()
+}
+
+// rejectedReply is the guard's size error for the reply, or nil.
+func (ex *exchange) rejectedReply() error {
+	if ex == nil {
+		return nil
+	}
+	ex.mu.Lock()
+	defer ex.mu.Unlock()
+	return ex.guardErr
 }
 
 // done marks the exchange as finished, once. confirmed false means the
@@ -1008,10 +1036,22 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		fail(err.Error())
 		return
 	}
+	// A reply the guard refused for its size is cut however complete the
+	// recording copy looks: the agent never received it whole, so it
+	// claims no tool call and no turn end (the terminal-event clearing
+	// below must not erase a guard rejection).
+	rejected := ex.rejectedReply()
+	if rejected != nil {
+		cut = true
+	}
 	g.keepReply(ex, status, header.Get("Content-Type"), body)
 	evs, err := g.adapter.ResponseEvents(status, header.Get("Content-Type"), body)
 	if err != nil {
-		fail(err.Error())
+		msg := err.Error()
+		if rejected != nil {
+			msg = rejected.Error()
+		}
+		fail(msg)
 		// Shapes the adapter saw before the error are still reported.
 		var seen []event.Event
 		for _, e := range evs {
@@ -1029,8 +1069,9 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 	// event. codex-cli 0.164.0 stops reading after response.completed while
 	// chatgpt.com keeps the stream open, so every codex reply ended in a close
 	// (2026-11-05). An adapter that misses the end reports an error, and the
-	// cut handling below stays.
-	if cut {
+	// cut handling below stays. A guard size rejection is not a client
+	// disconnect: the terminal event below cannot clear it.
+	if cut && rejected == nil {
 		for _, e := range evs {
 			if e.Kind == event.ModelResponded && e.StopReason != "" && e.Error == "" {
 				cut = false
@@ -1054,7 +1095,9 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		}
 		if e.Kind == event.ModelResponded {
 			e.LatencyMS = &latency
-			if cut {
+			if rejected != nil {
+				e.Error = rejected.Error()
+			} else if cut {
 				e.Error = strings.TrimPrefix(e.Error+"; the reply was cut off", "; ")
 			}
 		}

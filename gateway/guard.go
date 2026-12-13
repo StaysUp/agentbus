@@ -541,6 +541,7 @@ func (b *guardBody) step() {
 			// unguarded, and no approval is recorded.
 			all, err := io.ReadAll(io.LimitReader(b.br, maxDecoded+1))
 			if len(all) > maxDecoded {
+				b.ex.rejectReply(errReplyTooLarge)
 				b.err = errReplyTooLarge
 				return
 			}
@@ -566,7 +567,10 @@ func (b *guardBody) step() {
 		// A frame cut at the bound is not a reply: it is neither forwarded
 		// nor parsed, so nothing in it — a terminal event included — can
 		// start an approval for a reply the agent never gets whole. The
-		// call ends here with the size error instead.
+		// call ends here with the size error instead, and the recording
+		// path is told (rejectReply) so finish cannot read the recording
+		// copy's terminal event as a successful reply.
+		b.ex.rejectReply(errFrameTooLarge)
 		b.err = err
 		return
 	}
