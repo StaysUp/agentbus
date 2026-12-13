@@ -527,7 +527,7 @@ func (b *guardBody) step() {
 		// Byte by byte: a stream may send a short first frame and then
 		// wait, so Peek never asks for more than the next byte.
 		if b.firstByte() == '{' {
-			all, err := io.ReadAll(b.br)
+			all, err := readBounded(b.br, maxDecoded)
 			// Decide and rename every call (forbid and ask refuse alike), then,
 			// only if the whole reply was read cleanly, record its ask commands
 			// as one approval.
@@ -640,12 +640,25 @@ func (b *guardBody) firstByte() byte {
 	}
 }
 
-// readFrame reads one SSE frame, up to and including its blank line.
+// maxFrame bounds one SSE frame, as the largest stream line an adapter reads:
+// a vendor line that never ends is cut at the bound instead of growing in
+// memory for as long as the stream lasts (443).
+const maxFrame = 8 << 20
+
+// readFrame reads one SSE frame, up to and including its blank line. A frame
+// past maxFrame is cut at the bound and returns errTooLarge.
 func readFrame(br *bufio.Reader) ([]byte, error) {
 	var f []byte
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := br.ReadSlice('\n')
 		f = append(f, line...)
+		if len(f) > maxFrame {
+			return f[:maxFrame], errTooLarge
+		}
+		if err == bufio.ErrBufferFull {
+			// The line is longer than the buffer and has no newline yet.
+			continue
+		}
 		if err != nil {
 			return f, err
 		}

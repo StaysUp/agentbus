@@ -661,13 +661,23 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxDecoded+1))
 	_ = r.Body.Close()
 	if err != nil {
 		if rl != nil {
 			g.cutRequest(rl, r)
 		}
 		http.Error(w, "gateway: the request could not be read", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxDecoded {
+		// A body past the bound is refused here and sent nowhere, so one
+		// oversized call fails without the gateway buffering it whole and
+		// losing every turn it serves (443).
+		if rl != nil {
+			g.cutRequest(rl, r)
+		}
+		writeError(w, http.StatusRequestEntityTooLarge, oversizedRequest)
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -1072,6 +1082,27 @@ const maxDecoded = 64 << 20
 // unreadableRequest is what an agent is told, and the record says, when the
 // gateway cannot read a request's body: it is refused, never sent on.
 const unreadableRequest = "gateway: the request body could not be read, so it was not sent"
+
+// oversizedRequest is what an agent is told when its request body is larger
+// than maxDecoded: it is refused, never buffered whole and sent on.
+const oversizedRequest = "gateway: the request body is larger than the gateway reads, so it was not sent"
+
+// errTooLarge says a read hit its bound. A caller that reads a vendor reply
+// or a quota answer fails that one call rather than filling memory with the
+// rest of it.
+var errTooLarge = errors.New("gateway: the body is larger than the gateway reads")
+
+// readBounded reads r whole, but never more than limit bytes: a reply or a
+// quota answer that grows without end is cut at the bound instead of filling
+// memory. A body past the bound returns errTooLarge with the first limit
+// bytes.
+func readBounded(r io.Reader, limit int) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if len(b) > limit {
+		return b[:limit], errTooLarge
+	}
+	return b, err
+}
 
 func decode(encoding string, raw []byte, what string, cut bool) ([]byte, error) {
 	var r io.Reader
