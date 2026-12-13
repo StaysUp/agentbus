@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/event"
 )
 
 // repeatReader streams n copies of b without holding them, so a test does not
@@ -43,10 +45,10 @@ func TestGatewayRejectsOversizedRequestBody(t *testing.T) {
 		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-x","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
 	}))
 	defer upstream.Close()
-	gw, _ := newGateway(t, upstream.URL)
+	gw, mem := newGateway(t, upstream.URL)
 
 	body := &repeatReader{b: 'a', n: maxDecoded + 1}
-	req, _ := http.NewRequest("POST", gw.URL+"/s/sess-1/v1/messages", body)
+	req, _ := http.NewRequest("POST", gw.URL+"/s/sess-1/t/turn-1/v1/messages", body)
 	req.Header.Set("Authorization", "Bearer "+secret)
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(req)
@@ -59,19 +61,84 @@ func TestGatewayRejectsOversizedRequestBody(t *testing.T) {
 	if resp.StatusCode != http.StatusRequestEntityTooLarge || upstreamLen != 0 {
 		t.Errorf("oversized request body was accepted whole: gateway status %d, upstream received %d bytes; want 413 and nothing forwarded", resp.StatusCode, upstreamLen)
 	}
+	// The refusal is recorded under the turn, so control can tell it from a
+	// call that never arrived.
+	evs := waitFor(t, mem, 1)
+	if len(evs) != 1 || evs[0].Kind != event.CallRefused || evs[0].Status != http.StatusRequestEntityTooLarge ||
+		evs[0].Turn != "turn-1" || evs[0].Session != "sess-1" {
+		t.Errorf("events %+v, want one call.refused with 413 under turn-1", evs)
+	}
 }
 
 // TestReadFrameCapsEndlessLine: one SSE line that never ends is cut at the
 // bound instead of growing in memory for the stream's whole life (443).
 func TestReadFrameCapsEndlessLine(t *testing.T) {
-	const endless = 16 << 20 // one line, no newline, then EOF
-	br := bufio.NewReader(strings.NewReader(strings.Repeat("a", endless)))
+	endless := strings.NewReader(strings.Repeat("a", maxFrame+1)) // one line, no newline
+	br := bufio.NewReader(endless)
 	frame, err := readFrame(br)
 	if len(frame) > maxFrame {
 		t.Errorf("readFrame grew an endless line to %d bytes; want it cut at %d", len(frame), maxFrame)
 	}
 	if err != errTooLarge {
 		t.Errorf("readFrame error %v for an endless line; want %v", err, errTooLarge)
+	}
+}
+
+// TestReadFrameAcrossChunkBoundaries: a data line whose content fills the
+// reader's buffer exactly ends in a chunk that holds only its line feed, and
+// the frame must still run to its blank line. The same for a line two buffers
+// long, and for a CRLF line one byte short of a buffer.
+func TestReadFrameAcrossChunkBoundaries(t *testing.T) {
+	const size = 64 << 10
+	for _, tc := range []struct {
+		name  string
+		line  string
+		blank string
+	}{
+		{"exact buffer before LF", strings.Repeat("a", size), "\n"},
+		{"two buffers before LF", strings.Repeat("a", 2*size), "\n"},
+		{"one short of a buffer before CRLF", strings.Repeat("a", size-1), "\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			br := bufio.NewReaderSize(strings.NewReader(tc.line+tc.blank+"\n"), size)
+			got, err := readFrame(br)
+			if err != nil {
+				t.Fatalf("readFrame: %v", err)
+			}
+			want := tc.line + tc.blank + "\n"
+			if string(got) != want {
+				t.Errorf("frame = %d bytes, want %d (the whole event); the line was cut at a chunk boundary", len(got), len(want))
+			}
+		})
+	}
+}
+
+// TestTeeStopsTheCopyAtTheBound: a reply past maxDecoded stops growing the
+// copy and reports it as over, so the call fails instead of being recorded
+// from a partial reply.
+func TestTeeStopsTheCopyAtTheBound(t *testing.T) {
+	var got struct {
+		raw  []byte
+		cut  bool
+		over bool
+	}
+	tr := &tee{rc: io.NopCloser(&repeatReader{b: 'a', n: maxDecoded + 1}), done: func(raw []byte, cut, over bool) {
+		got.raw, got.cut, got.over = raw, cut, over
+	}}
+	buf := make([]byte, 64<<10)
+	var n int64
+	for {
+		read, err := tr.Read(buf)
+		n += int64(read)
+		if err != nil {
+			break
+		}
+	}
+	if n != maxDecoded+1 {
+		t.Fatalf("the agent got %d bytes, want the reply whole (%d)", n, maxDecoded+1)
+	}
+	if !got.over || len(got.raw) != maxDecoded || got.cut {
+		t.Errorf("copy = %d bytes, cut=%v over=%v; want %d bytes, cut=false over=true", len(got.raw), got.cut, got.over, maxDecoded)
 	}
 }
 
@@ -100,5 +167,25 @@ func TestReadBoundedCutsAtTheBound(t *testing.T) {
 	got, err = readBounded(strings.NewReader("exactly 10"), 10)
 	if err != nil || string(got) != "exactly 10" {
 		t.Errorf("readBounded at the bound = %q, %v; want the body whole", got, err)
+	}
+}
+
+// TestGuardDoesNotParseAFrameCutAtTheBound: a frame the size check rejected is
+// not evidence, even when the bytes before the cut include a terminal event.
+// Parsing it would mark the reply complete and start an approval for a reply
+// the agent never gets whole.
+func TestGuardDoesNotParseAFrameCutAtTheBound(t *testing.T) {
+	src := io.MultiReader(
+		strings.NewReader(`data: {"type":"message_stop"}`+"\n"),
+		&repeatReader{b: 'x', n: maxFrame}, // one endless line, no newline
+	)
+	b := &guardBody{g: &Gateway{}, br: bufio.NewReaderSize(src, 64<<10)}
+	b.step()
+
+	if b.complete {
+		t.Error("a frame cut at the bound was parsed as the reply's terminal event")
+	}
+	if b.err != errTooLarge {
+		t.Errorf("step error %v; want %v", b.err, errTooLarge)
 	}
 }

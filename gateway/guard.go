@@ -546,6 +546,14 @@ func (b *guardBody) step() {
 		b.streamed = true
 	}
 	frame, err := readFrame(b.br)
+	if err == errTooLarge {
+		// A frame cut at the bound is not a reply: it is neither forwarded nor
+		// parsed, so a terminal event the cut happened to include cannot start
+		// an approval for a reply the agent never gets whole. The call ends
+		// here with the size error instead.
+		b.err = err
+		return
+	}
 	if len(frame) > 0 {
 		b.frame(frame)
 	}
@@ -640,15 +648,16 @@ func (b *guardBody) firstByte() byte {
 	}
 }
 
-// maxFrame bounds one SSE frame, as the largest stream line an adapter reads:
-// a vendor line that never ends is cut at the bound instead of growing in
-// memory for as long as the stream lasts (443).
-const maxFrame = 8 << 20
+// maxFrame bounds one SSE frame, at the same 64 MiB the adapters' stream
+// scanners allow a line: a vendor line that never ends is cut at the bound
+// instead of growing in memory for as long as the stream lasts (443).
+const maxFrame = maxDecoded
 
 // readFrame reads one SSE frame, up to and including its blank line. A frame
 // past maxFrame is cut at the bound and returns errTooLarge.
 func readFrame(br *bufio.Reader) ([]byte, error) {
 	var f []byte
+	start := 0 // where the current physical line begins in f
 	for {
 		line, err := br.ReadSlice('\n')
 		f = append(f, line...)
@@ -662,9 +671,13 @@ func readFrame(br *bufio.Reader) ([]byte, error) {
 		if err != nil {
 			return f, err
 		}
-		if len(bytes.TrimRight(line, "\r\n")) == 0 {
+		// Blankness is a property of the whole physical line, not of the last
+		// chunk: a line whose content fills the buffer exactly ends in a chunk
+		// that holds only its line feed.
+		if len(bytes.TrimRight(f[start:], "\r\n")) == 0 {
 			return f, nil
 		}
+		start = len(f)
 	}
 }
 

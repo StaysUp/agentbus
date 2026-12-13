@@ -84,6 +84,24 @@ func (g *Gateway) refuseCall(w http.ResponseWriter, r *http.Request, session, tu
 	writeError(w, http.StatusForbidden, why)
 }
 
+// refuseOversized answers a watched request whose body passed maxDecoded with
+// 413, sends it nowhere, and records it as call.refused in session and turn,
+// so control can tell a refused oversized call from one that never arrived.
+func (g *Gateway) refuseOversized(w http.ResponseWriter, r *http.Request, session, turn string, relayed bool) {
+	ex := &exchange{id: fmt.Sprintf("x-%s-%d", g.run, g.seq.Add(1)), session: session, client: clientName(r.UserAgent()),
+		turn: turn, start: g.now(), relayed: relayed}
+	if turn != "" {
+		g.track(ex, session, turn)
+	}
+	_ = r.Body.Close()
+	g.emit(ex, []event.Event{{Kind: event.CallRefused, Call: callName(r), Status: http.StatusRequestEntityTooLarge, Error: oversizedRequest}})
+	g.flushed(ex.done)
+	if g.logf != nil {
+		g.logf("gateway.request_oversized vendor=%s session=%s turn=%s exchange=%s", g.adapter.Vendor(), session, turn, ex.id)
+	}
+	writeError(w, http.StatusRequestEntityTooLarge, oversizedRequest)
+}
+
 func writeError(w http.ResponseWriter, status int, why string) {
 	b, _ := json.Marshal(struct {
 		Error string `json:"error"`
