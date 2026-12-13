@@ -359,6 +359,14 @@ const (
 // refusal no limit covers does not belong: an agent may do what its owner may,
 // narrowed by the three only (his call, 2026-11-25).
 var agentRefusals = map[string]string{
+	`keyLimits.makes: keyReachRefused`:     limWhere,
+	`keyLimits.at: keyReachRefused`:        limWhere,
+	`keyLimits.removeOn: keyReachRefused`:  limWhere,
+	`API.mayAt: msg`:                       limWhere,
+	`API.mayAt: why.msg`:                   limWhere,
+	`API.checkFolders: c.limits.refusal()`: limWhere,
+	`API.within: keyReachRefused`:          limWhere,
+
 	`API.ServeHTTP: "no preflight is answered on this path"`:                                   limNoAgent,
 	`API.ServeHTTP: "the Host header must name this service on 127.0.0.1, localhost or [::1]"`: limNoAgent,
 	`API.ServeHTTP: "this origin is not allowed"`:                                              limNoAgent,
@@ -387,10 +395,7 @@ var agentRefusals = map[string]string{
 	`API.run: treeRevokedRefused`:               limBrake, // the owner revoked the key its tree traces to
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
-	`API.writeEvent: turnSessionRefused`:        limWhere,
 	// Sessions and workspaces.
-	`API.createSession: turnWorkspaceRefused`:                                  limWhere,
-	`API.folderDirectWorkspace: turnWorkspaceRefused`:                          limWhere, // a direct workspace found, outside its reach
 	`API.folderPlace: agentPathRefused`:                                        limWhere, // a typed folder, as registerFolder
 	`agentLimits.home: "a turn token has no workspace to create a session in"`: limWhere,
 	`API.workspaceAuthority: msg`:                                              limPass,

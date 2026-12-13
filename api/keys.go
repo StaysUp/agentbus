@@ -1,7 +1,7 @@
 package api
 
 // API keys (0.6.15, his call 2026-12-09). Every key has a name and a policy
-// (0.6.16: Direct, the person's, for every key). Its value is shown once, in the
+// (Direct, Copy or Sandbox). Its value is shown once, in the
 // reply that makes it; control keeps only its SHA-256 (queue/keys.go). It
 // works until revoked. Any key may be revoked, the first and the last
 // included, so a leaked key can always be shut off: agentbus open on the
@@ -13,11 +13,10 @@ package api
 // Every actor has a key, and every key has a policy (package policy, his
 // call 2026-12-10). A key is made with a policy within its maker's
 // (policy.Policy.Within), and made_by names its maker: the key, or the
-// Direct turn, that made it. In this release every key is Direct, the
-// person's: only a Direct maker (any key of the person's, or a Direct
-// agent's turn) holds run.ActKeys, and a Copy or Sandbox turn makes no key,
-// since a key is tied to no copy. A key made before 0.6.16 has no maker: it
-// is the person's own, and stays Direct.
+// Direct turn, that made it. Only a Direct maker holds run.ActKeys. A Copy
+// or Sandbox key reaches its own work through the creation record
+// (keyreach.go), and never makes another key. A key made before 0.6.16 has
+// no maker: it is the person's own, and stays Direct.
 //
 // Revoking a key revokes its tree: every key made below it, and the running
 // turns those keys started, with every turn those turns asked for
@@ -91,16 +90,18 @@ const (
 	// turn's model, so it could not be stopped; the turn ids follow.
 	keyTreeHeld = "the key and its tree are revoked and their turns stopped, but a message they sent is with a working turn's model now and could not be withdrawn; read each turn again: it becomes delivered, or runs as a turn you can stop: "
 	// keyWiderThanMaker: a key whose policy is not within its maker's.
-	keyWiderThanMaker = "a key is made with a policy within its maker's, and every key is Direct: only the person's keys and a Direct agent's turn make keys"
+	keyWiderThanMaker = "a key must have a policy within its maker's policy"
 )
 
 // KeyRequest is POST /api/v0/keys's body.
 type KeyRequest struct {
-	Name string `json:"name" doc:"What the key is for, such as deploy script: 1 to 64 letters, digits, spaces, commas, dots, dashes or underscores, not starting with the word cockpit, which the cockpit's sign-in keys use. The record and the service log name it on everything done with it."`
+	Policy string `json:"policy,omitempty" doc:"direct, copy or sandbox, within the maker's policy. Omitted: the maker's policy. Copy and Sandbox keys reach only workspaces they opened and their descendants, never apply, administer, answer approvals or manage keys."`
+	Name   string `json:"name" doc:"What the key is for, such as deploy script: 1 to 64 letters, digits, spaces, commas, dots, dashes or underscores, not starting with the word cockpit, which the cockpit's sign-in keys use. The record and the service log name it on everything done with it."`
 }
 
 // MadeKey is POST /api/v0/keys's reply: the key, this once.
 type MadeKey struct {
+	Policy  string    `json:"policy" doc:"The key's policy: direct, copy or sandbox."`
 	ID      string    `json:"id" doc:"The key's id (key_ and 16 hex digits). DELETE /api/v0/keys/{id} revokes it."`
 	Name    string    `json:"name" doc:"The name it was made with."`
 	Created time.Time `json:"created" doc:"When it was made."`
@@ -119,12 +120,12 @@ var apiKeyRoutes = []route{
 		at:      atNothing,
 		tag:     "API keys",
 		summary: "Create an API key",
-		doc: "Make an API key, with a name. Every key has a policy, the same as its maker's or narrower, and in this release every key is direct: the person's authority. made_by names the key, or the Direct agent's turn, that made it, and revoking that maker, or any key above it, ends this key too. A key made by a turn keeps working after that turn stops or ends: only revoking a key above it ends it. " +
+		doc: "Make an API key with a name and optional policy: direct, copy or sandbox, within its maker's policy. Omitted: the maker's policy. Direct holds the person's authority. Copy and Sandbox reach only their own work: the workspaces and sessions they opened, and what those made, within their policy. They never apply, administer, answer approvals, manage keys or browse or make machine folders. workspace.created and session.created name the opening key; descendants follow their recorded origin. made_by names the key, or the Direct agent's turn, that made it, and revoking that maker, or any key above it, ends this key too. A key made by a turn keeps working after that turn stops or ends: only revoking a key above it ends it. " +
 			"The reply holds its value this once; control keeps only its hash. Every call made with it is recorded under its name: by on what it applies, discards, updates or closes, key_name in from on the turns it starts, a key.created event, and a line in the service log. Its value never is. " +
-			"Any key may call this, and a Direct agent's turn, which acts for the person; a Copy or Sandbox turn gets 403, since a key is tied to no copy. If the record cannot be written the key is not made: 500.",
+			"A Direct key may call this, and a Direct agent's turn, which acts for the person; a Copy or Sandbox key or turn gets 403. If the record cannot be written the key is not made: 500.",
 		body: KeyRequest{},
 		replies: []reply{ok(201, MadeKey{}, "Made. key is its value, this once."), badRequest,
-			fail(403, "The caller's policy does not hold the key's: a Copy or Sandbox turn makes no key."),
+			fail(403, "The caller's policy does not hold the key's: a Copy or Sandbox key or turn makes no key."),
 			fail(409, "There are too many keys: 200 keys work. Revoke one first; a key below a revoked key counts for nothing."), noKeys, storeFailed},
 		serve: plain((*API).createKey)},
 	{method: "GET", path: "/api/v0/keys", op: "listKeys", action: run.ActKeys,
@@ -133,7 +134,7 @@ var apiKeyRoutes = []route{
 		summary: "List API keys",
 		doc: "The keys not revoked: id, name, policy, who made it (made_by), when made and when last used (to the minute). Never a value or a hash. " +
 			"The cockpit's sign-ins are here too, named after the browser and the day (cockpit, Chrome, Dec 9): each one-time sign-in link makes one, and past 10 of them the one used longest ago is revoked. " +
-			"Any key may call this, and a Direct agent's turn.",
+			"A Direct key may call this, and a Direct agent's turn.",
 		replies: []reply{ok(200, KeyList{}, "The keys."), noKeys, storeFailed},
 		serve:   plain((*API).listKeys)},
 	{method: "DELETE", path: "/api/v0/keys/{id}", op: "revokeKey", action: run.ActKeys,
@@ -143,16 +144,15 @@ var apiKeyRoutes = []route{
 		summary: "Revoke an API key",
 		doc: "Revoke an API key and its tree: from now it gets 401, its requests in flight (an event stream it opened) end, and sign-in codes it made trade for nothing. " +
 			"Its tree goes with it: every key, sign-in code and turn below it (made_by, at any depth: made by it, by a Direct turn it started, by a key such a turn made, and so on, the cockpit's sign-ins made from its codes included) is refused at its next use, since a key, code or turn holds only while every key above it does. The turns of that tree still running, with every turn they asked for, heard back from, continued or had delivered, are stopped as POST /api/v0/turns/{id}/stop stops one. " +
-			"A key may revoke itself. What was done stays in the record under each key's name, and one key.revoked event says who revoked this key. " +
+			"A Direct key may revoke itself. What was done stays in the record under each key's name, and one key.revoked event says who revoked this key. " +
 			"Any key may be revoked, the one sending this and the last one included, so a leaked key can always be shut off. What stays: the machines it approved and the triggers it registered, and what its turns already did. After a leak, look for what the key did: the record names it on the turns it started and the keys it made, and the service log names it on every call it made. With every key revoked, run agentbus open on the machine: its sign-in link needs no key. No body is read. " +
-			"Any key may call this, and a Direct agent's turn.",
+			"A Direct key may call this, and a Direct agent's turn.",
 		replies: []reply{fail(409, "Revoked, and its turns stopped, but a message its tree sent is being given to a working turn's model as a note and could not be withdrawn. error names each such turn; read it again with GET /api/v0/turns/{id}: it becomes delivered, or, released, ends cancelled with reason revoked and never runs."), {status: 204, doc: "Revoked.", empty: true}, fail(404, "No such key, or it is already revoked."),
 			noKeys, storeFailed},
 		serve: (*API).revokeKey},
 }
 
-// keyPolicy is the policy every key is made with in this release: Direct,
-// the person's.
+// keyPolicy is the policy of setup and sign-in keys: Direct, the person's.
 var keyPolicy = policy.Of(policy.Direct)
 
 // errKeyWider: a key's maker's policy does not hold the key's.
@@ -161,10 +161,10 @@ var errKeyWider = errors.New("api: a key's policy is wider than its maker's")
 // makeKey makes an API key, keeps its hash and records it. signIn marks the
 // cockpit's. by is who made it, nil when the person did with no key (up, or
 // agentbus open's socket); maker is its policy, the person's when by is nil.
-// The key's policy (keyPolicy) must be within maker (errKeyWider). The value
+// The requested policy must be within maker (errKeyWider). The value
 // is returned once and never kept.
-func (a *API) makeKey(name string, signIn bool, by *queue.By, maker policy.Policy) (MadeKey, error) {
-	if !keyPolicy.Within(maker) {
+func (a *API) makeKey(name string, signIn bool, by *queue.By, maker, requested policy.Policy) (MadeKey, error) {
+	if !requested.Within(maker) {
 		return MadeKey{}, errKeyWider
 	}
 	key, err := NewKey()
@@ -181,7 +181,7 @@ func (a *API) makeKey(name string, signIn bool, by *queue.By, maker policy.Polic
 	case by.Kind == event.ByAgent:
 		madeBy = by.Turn
 	}
-	k, revoked, err := a.cfg.Keys.CreateKey(queue.DefaultTeam, name, signIn, keyPolicy.Mode, madeBy, HashOf(key), a.cfg.Now())
+	k, revoked, err := a.cfg.Keys.CreateKey(queue.DefaultTeam, name, signIn, requested.Mode, madeBy, HashOf(key), a.cfg.Now())
 	if err != nil {
 		return MadeKey{}, err
 	}
@@ -218,7 +218,7 @@ func (a *API) makeKey(name string, signIn bool, by *queue.By, maker policy.Polic
 		}
 		return MadeKey{}, err
 	}
-	return MadeKey{ID: k.ID, Name: k.Name, Created: k.Created, Key: key}, nil
+	return MadeKey{Policy: k.Policy, ID: k.ID, Name: k.Name, Created: k.Created, Key: key}, nil
 }
 
 // makerRevoked is the 401 for a key asked for through a key revoked while
@@ -260,7 +260,15 @@ func (a *API) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r)
-	made, err := a.makeKey(body.Name, false, c.actor(), c.Policy)
+	requested := c.Policy
+	if body.Policy != "" {
+		requested = policy.Of(body.Policy)
+	}
+	if !requested.Known() {
+		writeError(w, http.StatusBadRequest, "policy must be direct, copy or sandbox")
+		return
+	}
+	made, err := a.makeKey(body.Name, false, c.actor(), c.Policy, requested)
 	switch {
 	case errors.Is(err, errKeyWider):
 		writeError(w, http.StatusForbidden, keyWiderThanMaker)

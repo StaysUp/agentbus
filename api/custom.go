@@ -68,17 +68,19 @@ func (a *API) writeEvent(w http.ResponseWriter, r *http.Request) {
 	// A turn token writes into the sessions its reach holds (O2.3), and the
 	// record names its turn as the event's origin, beside the owner.
 	c := callerOf(r)
-	if !c.everywhere(run.ActRun) {
-		in, err := c.May(run.ActRun, run.InSession(body.Session))
-		if err != nil {
-			a.internal(w)
+	if kl, narrow := c.limits.(keyLimits); narrow {
+		// A Copy or Sandbox key: its own sessions, and default. default is
+		// no key's own work, but an event there starts no work. Only this
+		// route makes the exception: keyLimits.Holds makes none, since
+		// default can hold a Direct workspace (run.EnsureDirectWorkspace)
+		// and a turn or a steer there would be Direct work.
+		if body.Session != "default" && !kl.at(w, run.ActRun, run.InSession(body.Session)) {
 			return
 		}
-		if !in {
-			writeError(w, http.StatusForbidden, turnSessionRefused)
-			return
-		}
+	} else if !a.mayAt(w, c, run.ActRun, run.InSession(body.Session)) {
+		return
 	}
+
 	if body.Session != "default" {
 		known, err := a.cfg.Store.Known(body.Session)
 		if err != nil {

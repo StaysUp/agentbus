@@ -149,7 +149,7 @@ func TestRevokeInFlightWins(t *testing.T) {
 		t.Errorf("a code stored after its key's revoke: %d %s, want 401", resp.StatusCode, body)
 	}
 	by := &queue.By{Kind: event.ByPerson, KeyID: k.ID, KeyName: k.Name}
-	if _, err := e.api.makeKey("late", false, by, keyPolicy); !errors.Is(err, queue.ErrMakerRevoked) {
+	if _, err := e.api.makeKey("late", false, by, keyPolicy, keyPolicy); !errors.Is(err, queue.ErrMakerRevoked) {
 		t.Errorf("POST /api/v0/keys after its key's revoke: %v, want ErrMakerRevoked", err)
 	}
 	l, raw := listKeysAs(t, e, token)
@@ -467,7 +467,7 @@ func TestKeysAreWithinTheirMaker(t *testing.T) {
 		t.Fatalf("a Copy turn makes a key: %d %s", code, raw)
 	}
 	for _, maker := range []string{policy.Copy, policy.Sandbox, ""} {
-		if _, err := e.api.makeKey("narrow", false, &queue.By{Kind: event.ByAgent, Turn: "t_copy"}, policy.Of(maker)); !errors.Is(err, errKeyWider) {
+		if _, err := e.api.makeKey("narrow", false, &queue.By{Kind: event.ByAgent, Turn: "t_copy"}, policy.Of(maker), keyPolicy); !errors.Is(err, errKeyWider) {
 			t.Errorf("a key made by a %q maker: %v, want refused as wider", maker, err)
 		}
 	}

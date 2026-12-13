@@ -51,6 +51,8 @@ type typedPaths struct {
 // and the workspace to make of them once they are registered (nil to only
 // register them).
 type FolderRequest struct {
+	// MadeBy is the key or turn that registered the check, for reach and liveness.
+	MadeBy  string
 	Machine string
 	Paths   []string
 	Key     string
@@ -187,7 +189,7 @@ func (q *Queue) RegisterFolder(team string, r FolderRequest) (Job, bool, error) 
 	// The paths are in the request's hash (Typed is never stored), so a retry
 	// that types other folders under the same key is a conflict.
 	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, MakeHash: r.Hash, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine, FolderOp: r.Op}
-	job, created, err := q.create(team, KindFolder, key, spec, Links{}, nil, "", nil)
+	job, created, err := q.create(team, KindFolder, key, spec, Links{MadeBy: r.MadeBy}, nil, "", nil)
 	if err != nil || !created {
 		return job, created, err
 	}

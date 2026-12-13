@@ -42,6 +42,12 @@ const specIntro = "agentbus runs on your machine, between your coding agents and
 	"Every action is on a turn: start, stop, diff, apply, review and its model calls.\n" +
 	"- Every request but this document sends `Authorization: Bearer <token>`: the file `token` in the data folder. Never put it in a URL. " +
 	"The data folder is `$AGENTBUS_HOME`, else `$XDG_DATA_HOME/agentbus`, else `~/.local/share/agentbus`; `token` there is mode 0600.\n" +
+	"- POST /api/v0/keys accepts policy: direct, copy or sandbox; omitted, it uses the maker's policy. " +
+	"A Copy or Sandbox key reaches only the workspaces and sessions it opened and what those made, within its policy, as the creation record names them. " +
+	"It may register an existing typed folder, run agent work and clean up its own copies. It never applies, administers, accesses approvals or keys, starts shell turns, or browses or makes machine folders. " +
+	"It may read agents, models, harnesses, runners, tools, settings, permissions, instructions, plan usage and the version. " +
+	"Workspace, session and on lists are filtered to its reach; turn lists and event streams require an explicit session. Folder lists contain only its workspaces' registered folders; folder checks are only its own. " +
+	"A custom event in default is allowed and starts no work.\n" +
 	"- A turn exists from the moment it is asked for: `queued`, then `running`, then `finished`, `failed` or `stopped`.\n" +
 	"- Runners talk to this service through the runner protocol, under `/api/v0/runner/`. It is described on its own, at `/api/v0/runner/openapi.json`, and is not a public promise.\n" +
 	"- A turn started by `POST /api/v0/turns` gets its own token, in its agent CLI's environment as `AGENTBUS_TOKEN`, the same for every agent, so a shell the agent starts can read it too; " +
@@ -80,21 +86,21 @@ var (
 	docStop    = "A turn token may stop any turn in a session it may read. " + turnReads
 	docAnyRead = "A turn token may call this too."
 	docChanges = "A turn token may preview the changes of a workspace in its authority. " + turnWorkspaces
-	docApply   = "A Copy or Sandbox turn's token never applies (403): its work reaches the folder when the person, or a Direct turn, applies it. " +
+	docApply   = "A Copy or Sandbox key or turn's token never applies (403): its work reaches the folder when the person, or a Direct turn, applies it. " +
 		"A Direct turn's token applies a workspace its session made, and any other workspace in its authority when the Agents may apply switch is on in Settings (Permissions) (off by default). " + turnWorkspaces
 	docNewSession   = "A turn token may open a session in a workspace in its authority (its own workspace when workspace is absent). " + turnWorkspaces
 	docRename       = "A turn token may rename or archive a session it may read. " + turnReads
 	docWorkspace    = "A turn token may read a workspace in its authority. " + turnWorkspaces
 	docCopy         = "A turn token may call this for a workspace in its authority, such as a copy its session made. " + turnWorkspaces
 	docNewWorkspace = "A turn token may make a workspace whose mode is within its own policy (direct, then copy, then sandbox). " +
-		"A Direct turn, which acts as its owner, any workspace on any machine, as an API key may. " +
+		"A Direct turn, which acts as its owner, any workspace on any machine, as a Direct API key may. " +
 		"A Copy or Sandbox turn, on its own workspace's machine, only a copy of folders its own workspace holds, named by folder_ref (GET /api/v0/workspaces/{id} of its own workspace lists them), and a Sandbox turn only a sandbox one. " +
 		"Its session may then open sessions in the new workspace (POST /api/v0/sessions) and start their turns, read the new workspace's changes, " +
 		"and, for a Direct turn only, apply them."
 	docListSessions   = "A turn token may call this: it lists the sessions it may read. " + turnReads
 	docListWorkspaces = "A turn token may call this: it lists the workspaces in its authority. " + turnWorkspaces
 	docListApprovals  = "A turn token may call this: it lists the held calls of the sessions it may read. Only the owner answers one. " + turnReads
-	docListFolders    = "A turn token may call this: a Direct agent's lists every folder, as an API key's does; a Copy or Sandbox agent's lists only its own workspace's folders."
+	docListFolders    = "A turn token may call this: a Direct agent's lists every folder, as a Direct API key's does; a Copy or Sandbox agent's lists only its own workspace's folders."
 	docHomeFiles      = "A turn token may call this only when its own workspace works in the folder as it is, for a folder of that machine: a machine's home is outside every copy."
 	docStream         = "A turn token may stream a session it may read: without session, its own is used. " + turnReads
 	docWriteEvent     = "A turn token may write into a session it may read; the event's origin names its turn. " + turnReads
@@ -217,6 +223,10 @@ var constraints = map[string]func(*openapi3.Schema){
 			s.Required = append(s.Required, "mode")
 		}
 	},
+	"KeyRequest.policy": modeEnum,
+	"MadeKey.policy":    modeEnum,
+	"Key.policy":        modeEnum,
+
 	"NewAgent.mode": modeEnum,
 
 	"EventRequest":         closed,
@@ -758,7 +768,7 @@ func accessReplies(rt route) []accessReply {
 	forbidden := "The service is on loopback and the Host header does not name it on 127.0.0.1, localhost or [::1]."
 	name := "ForbiddenHost"
 	if !rt.public && !rt.self {
-		forbidden += " Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls."
+		forbidden += " Or a Copy or Sandbox key was sent outside its own work or policy: " + keyReachRefused + ". Or a turn token was sent outside its authority, past a brake its owner set, or to an operation only the owner calls."
 		name = "ForbiddenToken"
 	}
 	out := []accessReply{{status: http.StatusForbidden, doc: forbidden, name: name}}

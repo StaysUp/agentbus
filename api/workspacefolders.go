@@ -56,10 +56,11 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 		}
 		parts = append(parts, f.Folder, f.FolderRef)
 	}
+	c := callerOf(r)
 	hash := body.hashOr(requestHash(withMaker(parts, maker)...))
 	// A retry of a workspace already made gets it, whatever its machine's
 	// runner does now.
-	if done := a.workspaceByKey(w, body.IdempotencyKey, hash); done {
+	if done := a.workspaceByKey(w, c, body.IdempotencyKey, hash); done {
 		return
 	}
 	folders, conn, typed, ok := a.resolveFolders(w, body)
@@ -69,22 +70,22 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	sb := true
 	made := event.Event{Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Folders: folders, Origin: maker}
 	if len(typed) > 0 {
-		a.typedWorkspace(w, conn, typed, body.IdempotencyKey, hash, body.sentHash, made)
+		a.typedWorkspace(w, c, conn, typed, body.IdempotencyKey, hash, body.sentHash, made)
 		return
 	}
 	id := queue.NewID("ws_")
-	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
+	a.idempotentCreate(w, c, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
 		func() (event.Event, bool) {
 			made.ID, made.Kind, made.Time, made.Workspace = "wc_"+id, event.WorkspaceCreated, a.cfg.Now().UTC(), id
 			return made, true
 		},
-		func(wsID string) { a.replyWorkspace(w, wsID) })
+		func(wsID string) { a.replyWorkspace(w, c, wsID) })
 }
 
 // workspaceByKey answers a retry of POST /api/v0/workspaces whose key already
 // made a workspace: 201 with it, or 409 when the key made it of other
 // fields. done is false when the key made none (or there is no key).
-func (a *API) workspaceByKey(w http.ResponseWriter, key, hash string) (done bool) {
+func (a *API) workspaceByKey(w http.ResponseWriter, c *caller, key, hash string) (done bool) {
 	if key == "" {
 		return false
 	}
@@ -99,7 +100,7 @@ func (a *API) workspaceByKey(w http.ResponseWriter, key, hash string) (done bool
 		writeError(w, http.StatusConflict, workspaceConflict)
 		return true
 	}
-	a.replyWorkspace(w, id)
+	a.replyWorkspace(w, c, id)
 	return true
 }
 
