@@ -292,6 +292,25 @@ func TestGuardBoundsAnUnfinishedToolInput(t *testing.T) {
 	}
 }
 
+// TestGuardOverflowEndsTheCallEvenAtEOF: the frame that passes the retained
+// bound can arrive with the read's own EOF. The size error must stand, not be
+// replaced by a clean end for a reply the agent never got whole, and nothing
+// may be recorded as if the reply completed (443).
+func TestGuardOverflowEndsTheCallEvenAtEOF(t *testing.T) {
+	partial := strings.Repeat("a", 33<<20) // with its own frame, past half of maxRetained
+	stream := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"" + partial + "\"}}\n" // no blank line: EOF ends it
+	g := New(nil, anthropic.Adapter{}, &event.Memory{})
+	b := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"}, Rules{Forbid: []string{"git push"}}, nil, io.NopCloser(strings.NewReader(stream)), nil)
+	if _, err := io.ReadAll(b); err != errTooLarge {
+		t.Fatalf("the reply ended with %v; want %v", err, errTooLarge)
+	}
+	if gb := b.(*guardBody); gb.err != errTooLarge {
+		t.Errorf("the guard's error is %v; want %v", gb.err, errTooLarge)
+	}
+}
+
 // TestGuardRetainedIsReleasedWhenACallCloses: a closed tool call gives back
 // its input and its frames, so a reply of many small calls is not counted as
 // one long hold (443).

@@ -562,6 +562,12 @@ func (b *guardBody) step() {
 	}
 	if len(frame) > 0 {
 		b.frame(frame)
+		if b.err != nil {
+			// The frame ended the call for its size. A read error or EOF that
+			// came with it must not turn that into a clean end, and no
+			// approval is recorded for a reply the agent never gets whole.
+			return
+		}
 	}
 	if err != nil {
 		// A hold just began on this frame (the terminal frame and EOF arrived
