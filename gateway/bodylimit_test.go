@@ -2,12 +2,14 @@ package gateway
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/event"
 )
 
@@ -187,5 +189,92 @@ func TestGuardDoesNotParseAFrameCutAtTheBound(t *testing.T) {
 	}
 	if b.err != errTooLarge {
 		t.Errorf("step error %v; want %v", b.err, errTooLarge)
+	}
+}
+
+// repeatFrames streams prefix once, then frame over and over: a reply that
+// opens a tool call and never closes it. It never returns io.EOF, and counts
+// the bytes the guard read, so a test can say the guard stopped at its bound.
+type repeatFrames struct {
+	prefix     []byte
+	frame      []byte
+	prefixDone bool
+	at         int
+	read       int
+}
+
+func (r *repeatFrames) Read(p []byte) (int, error) {
+	n := 0
+	for n < len(p) {
+		chunk := r.frame
+		if !r.prefixDone {
+			chunk = r.prefix
+		}
+		c := copy(p[n:], chunk[r.at:])
+		n += c
+		r.at += c
+		if r.at == len(chunk) {
+			r.at = 0
+			r.prefixDone = true
+		}
+	}
+	r.read += n
+	return n, nil
+}
+
+// TestGuardBoundsAnUnfinishedToolInput: a streamed tool_use block that never
+// closes must not hold every frame and input delta for the stream's whole
+// life. The guard stops at maxRetained, fails the call with the size error,
+// passes none of the open block on, and drops what it held (443).
+func TestGuardBoundsAnUnfinishedToolInput(t *testing.T) {
+	first := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{}}\n\n"
+	frame := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"" +
+		strings.Repeat("a", 16<<10) + "\"}}\n\n"
+	prefix := first +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n"
+	src := &repeatFrames{prefix: []byte(prefix), frame: []byte(frame)}
+	g := New(nil, anthropic.Adapter{}, &event.Memory{})
+	body := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"}, Rules{Forbid: []string{"git push"}}, nil, io.NopCloser(src), nil)
+
+	var got int
+	var err error
+	for err == nil {
+		var n int
+		n, err = body.Read(make([]byte, 4096))
+		got += n
+	}
+	if err != errTooLarge {
+		t.Fatalf("an unfinished tool_use block ended with %v; want %v", err, errTooLarge)
+	}
+	if got != len(first) {
+		t.Errorf("the guard passed %d bytes; want only the first frame (%d), nothing of the open block", got, len(first))
+	}
+	if src.read >= maxDecoded || src.read < maxRetained/4 {
+		t.Errorf("the guard read %d bytes of an endless stream; want it to stop at its %d-byte bound", src.read, maxRetained)
+	}
+	b := body.(*guardBody)
+	if len(b.held) != 0 || len(b.open) != 0 || b.retained != 0 {
+		t.Errorf("the guard kept %d frames, %d open calls, %d bytes; want all dropped", len(b.held), len(b.open), b.retained)
+	}
+}
+
+// TestGuardRetainedIsReleasedWhenACallCloses: a closed tool call gives back
+// its input and its frames, so a reply of many small calls is not counted as
+// one long hold (443).
+func TestGuardRetainedIsReleasedWhenACallCloses(t *testing.T) {
+	stream := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"ls\\\"}\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	g := New(nil, anthropic.Adapter{}, &event.Memory{})
+	body := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"}, Rules{Forbid: []string{"git push"}}, nil, io.NopCloser(strings.NewReader(stream)), nil)
+	io.ReadAll(body)
+	b := body.(*guardBody)
+	if b.err != io.EOF {
+		t.Fatalf("the reply ended with %v; want EOF", b.err)
+	}
+	if b.retained != 0 {
+		t.Errorf("the guard still counts %d retained bytes after the call closed and the reply ended; want 0", b.retained)
 	}
 }

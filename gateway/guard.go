@@ -417,6 +417,12 @@ type guardBody struct {
 	open    map[string]*openCall // by Anthropic block index or OpenAI item id
 	refused map[string]string    // the same keys, refused: the matched rule
 
+	// retained is what held and open together hold now: the bytes of the
+	// frames waiting to pass and the tool input built from their deltas. It
+	// is bounded by maxRetained, so a block that opens and never closes
+	// fails its one call instead of growing for the stream's whole life.
+	retained int
+
 	// asked are the ask-matched calls of the reply, collected as it streams.
 	// On a streamed reply with a decider the gateway HOLDS them (H1, hold.go):
 	// the reply is buffered, pinged, and released on allow or refused on refuse
@@ -653,6 +659,13 @@ func (b *guardBody) firstByte() byte {
 // instead of growing in memory for as long as the stream lasts (443).
 const maxFrame = maxDecoded
 
+// maxRetained bounds what the guard keeps of one reply: the frames it holds
+// while a tool call is open, and the tool input it builds from their deltas.
+// Each frame is bounded by maxFrame, but a block that opens and never closes
+// would hold every frame after it, and grow with the stream's whole life
+// (443). Past the bound the call fails and the held data is dropped.
+const maxRetained = maxDecoded
+
 // readFrame reads one SSE frame, up to and including its blank line. A frame
 // past maxFrame is cut at the bound and returns errTooLarge.
 func readFrame(br *bufio.Reader) ([]byte, error) {
@@ -726,10 +739,14 @@ func (b *guardBody) frame(f []byte) {
 			if c := b.open[idx]; c != nil {
 				dl, _ := d["delta"].(map[string]any)
 				s, _ := dl["partial_json"].(string)
+				if !b.retain(len(s)) {
+					return
+				}
 				c.input.WriteString(s)
 			}
 		case "content_block_stop":
 			if c := b.open[idx]; c != nil {
+				b.retained -= c.input.Len()
 				delete(b.open, idx)
 				b.decideCandidates(idx, c.id, c.name, b.anthropicCandidates(c.name, c))
 			}
@@ -753,6 +770,9 @@ func (b *guardBody) frame(f []byte) {
 		}
 	}
 	if len(b.open) > 0 || len(b.held) > 0 || b.hold.state() == holdPending {
+		if !b.retain(len(f)) {
+			return
+		}
 		b.held = append(b.held, f)
 		if len(b.open) == 0 {
 			switch {
@@ -770,6 +790,22 @@ func (b *guardBody) frame(f []byte) {
 		return
 	}
 	b.pass(f)
+}
+
+// retain counts n more bytes of the reply the guard is holding, and answers
+// false when they pass maxRetained: the call ends with errTooLarge and every
+// held frame and open tool input is dropped, so a block that never closes
+// fails one call instead of growing until the gateway dies (443).
+func (b *guardBody) retain(n int) bool {
+	b.retained += n
+	if b.retained <= maxRetained {
+		return true
+	}
+	b.held = nil
+	b.open = map[string]*openCall{}
+	b.retained = 0
+	b.err = errTooLarge
+	return false
 }
 
 // inputOf is an OpenAI call item's input, as JSON, for the event.
@@ -1028,6 +1064,7 @@ func (b *guardBody) refuse(key, callID, name string, input json.RawMessage, rule
 // flush hands on every held frame, renamed where refused.
 func (b *guardBody) flush() {
 	for _, f := range b.held {
+		b.retained -= len(f)
 		b.pass(f)
 	}
 	b.held = nil
