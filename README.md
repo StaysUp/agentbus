@@ -45,7 +45,11 @@ You need macOS or Linux, and `claude`, `codex`, `agy` or `opencode` installed. U
 curl -fsSL https://raw.githubusercontent.com/staysup/agentbus/main/install.sh | sh
 ```
 
-**Homebrew** (macOS or Linux):
+**Homebrew** (macOS or Linux). On Homebrew 7+, trust the formula first:
+
+```sh
+brew trust --formula staysup/tap/agentbus
+```
 
 ```sh
 brew install staysup/tap/agentbus
