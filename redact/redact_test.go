@@ -458,3 +458,63 @@ func TestStillHidesAKeyAfterABackslash(t *testing.T) {
 		}
 	}
 }
+
+// A secret known by its place (after Bearer or Basic, after a flag, after a
+// name, under a header's name) is hidden where the space or line break that
+// makes the place is written as an escape, as it is in the same text
+// unquoted. Each case is read both ways: unquoted it must be hidden already,
+// which says the case is a real one. Made up.
+func TestHidesASecretByItsPlaceAfterAnEscapedSpace(t *testing.T) {
+	const value = "FAKEopaque0123456789FAKE"
+	spaces := map[string]string{`\t`: "\t", `\u0020`: " ", `\u0009`: "\t", `%20`: " ", `%09`: "\t"}
+	breaks := map[string]string{`\n`: "\n", `\r\n`: "\r\n", `\u000a`: "\n", `\u000D\u000A`: "\r\n", `%0A`: "\n", `%0D%0A`: "\r\n"}
+	for _, c := range []struct {
+		rule, text       string // ~ is where the escape goes
+		atSpace, atBreak bool   // which escapes make the place
+	}{
+		{"scheme", "sent Bearer" + "~" + value + " and was refused", true, false},
+		{"scheme", "sent Basic" + "~" + value + " and was refused", true, false},
+		{"flag", "ran tool --password" + "~" + value, true, true},
+		{"flag", "ran tool" + "~" + "--password " + value, true, true},
+		{"flag", "ran tool" + "~" + "--token" + "~" + value, true, true},
+		{"named", "set token" + "~" + "= " + value, true, true},
+		{"named", "set password" + "~" + ":" + "~" + value, true, true},
+		{"headerLine", "SSH_KEY" + "~" + ": " + value, true, false},
+		{"headerLine", "first line" + "~" + "SSH_KEY: " + value, false, true},
+		{"headerLine", "first line" + "~" + "key: " + value, false, true},
+		{"headerLine", "first line" + "~" + "signature: " + value, false, true},
+	} {
+		for _, set := range []struct {
+			on bool
+			m  map[string]string
+		}{{c.atSpace, spaces}, {c.atBreak, breaks}} {
+			if !set.on {
+				continue
+			}
+			for escape, written := range set.m {
+				unquoted := strings.ReplaceAll(c.text, "~", written)
+				if got := String(unquoted); strings.Contains(got, value) {
+					t.Fatalf("%s: String(%q) = %q: not hidden unquoted, so no case", c.rule, unquoted, got)
+				}
+				in := strings.ReplaceAll(c.text, "~", escape)
+				if got := String(in); strings.Contains(got, value) || !strings.Contains(got, Marker) {
+					t.Errorf("%s: String(%q) = %q, want the value hidden", c.rule, in, got)
+				}
+			}
+		}
+	}
+	// Ordinary text keeps its shape: a word after Basic or Bearer, a flag
+	// that names no secret, a name with no separator, a path.
+	for _, s := range []string{
+		`{"detail":"Basic\u0020authentication is off"}`,
+		`{"detail":"Bearer\ttokens are short-lived"}`,
+		`{"detail":"run with\n--verbose\tfor more"}`,
+		`{"detail":"the token\nexpired, the password\twas not asked"}`,
+		`open C:\temp\notes.txt: The system cannot find the file specified.`,
+		"GET https://example.com/?q=token%20expired%0Atry%20again failed",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
