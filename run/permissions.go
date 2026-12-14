@@ -96,6 +96,9 @@ func (e *Engine) settingsNow() (settings.Snapshot, error) {
 // Writes is what one turn may change (harness.Writes).
 type Writes = harness.Writes
 
+// EditTool is the tool rule that decides a harness's own file edits.
+const EditTool = "tool:edit"
+
 // writesFor is what a turn of h may change in folder under perm. The harness
 // decides which edit folders its flags can hold (harness.Harness.Edit): a
 // folder Claude Code's rules cannot hold gets no edit rule, and codex, which
@@ -108,7 +111,7 @@ func writesFor(h harness.Harness, folder string, perm settings.Policy, protect [
 	}
 	// Temporary glue: mapping tool:edit to harness edit writes until AgentBus's own loop replaces each harness.
 	rules := gateway.Rules{Allow: perm.Allow, Ask: perm.Ask, Forbid: perm.Forbid}
-	if dec, _ := gateway.DecideTool(rules, "tool:edit"); dec != gateway.Allow {
+	if dec, _ := gateway.DecideTool(rules, EditTool); dec != gateway.Allow {
 		return w, ""
 	}
 	w.Edit, why = h.Edit(appendReal(nil, folder), w.Protect)
