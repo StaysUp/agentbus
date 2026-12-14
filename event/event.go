@@ -986,7 +986,7 @@ type HistoryStep struct {
 	HeadTokens       int    `json:"head_tokens,omitempty" doc:"The harness's standing context in the history, counted the same way: what the budget never shortens or summarises (Claude Code's context blocks in the first message, codex's context items, OpenCode's system message). Over budget_tokens, the history stays over the budget by it."`
 	ResultsShortened int    `json:"results_shortened,omitempty" doc:"Tool results over 2 KiB made a stub: what it was, how it began, and where the agent fetches it back."`
 	InputsShortened  int    `json:"inputs_shortened,omitempty" doc:"Tool-call inputs over 2 KiB made a stub the same way."`
-	TurnsSummarised  int    `json:"turns_summarised,omitempty" doc:"The oldest turns now in AgentBus's summary: the person's words, the messages the turn was given while it worked and the model's last words verbatim, AgentBus's notes, a line per tool call. An earlier summary is kept word for word inside it."`
+	TurnsSummarised  int    `json:"turns_summarised,omitempty" doc:"The oldest turns now in AgentBus's summary: the person's words and the model's last words, cut past 2,000 bytes; a line per tool call; and the newest of the messages the turn was given while it worked, of AgentBus's notes and of the command lines that ran after it, with a line saying how many earlier ones are left out. An earlier summary is kept word for word inside it."`
 	TurnsLeftOut     int    `json:"turns_left_out,omitempty" doc:"The oldest turns' logs this step left out of the summary, for one line naming how many turns and their range: the summary stays bounded however long the session runs. Their records stay in full."`
 	NewestShortened  bool   `json:"newest_shortened,omitempty" doc:"The newest earlier turn was shortened too, because the history did not fit the budget otherwise: the budget wins over keeping it whole."`
 	TurnsWhole       int    `json:"turns_whole,omitempty" doc:"The newer turns besides the newest that are not in the summary (their long tool output may be stubs)."`
@@ -1045,8 +1045,9 @@ const (
 
 // MessageOfNote reads a note that carries a message back: who sent it, in
 // the note's own words, and the message's text. ok is false for any other
-// text, a note of AgentBus's own (NotePrefix) too. Own replay's summary keeps
-// the two (replay/budget.go, turnLog).
+// text, a note of AgentBus's own (NotePrefix) too. What reads a turn's notes
+// back as the conversation knows them reads them through it, so the note's
+// layout has one owner.
 func MessageOfNote(note string) (who, text string, ok bool) {
 	rest, ok := strings.CutPrefix(note, NoteMessage)
 	if !ok {

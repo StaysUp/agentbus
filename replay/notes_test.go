@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
@@ -523,10 +524,10 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 
 		// However many messages a turn was given, its log keeps the newest
 		// that fit their bound and says how many earlier ones it left out:
-		// the log stays a few KiB, so the turn's log is kept and pushes no
-		// other turn's out of the summary. (Without the bound, forty long
-		// messages made turn 1's log too long for the summary, and it was
-		// left out whole: its person's words too.)
+		// the log stays bounded, so the turn's log is kept and pushes no
+		// other turn's out of the summary. (Without a bound, forty long
+		// messages would make turn 1's log too long for the summary, and it
+		// would be left out whole: its person's words too.)
 		t.Run(c.name+"/many messages", func(t *testing.T) {
 			var then []json.RawMessage
 			for i := 1; i <= 40; i++ {
@@ -544,6 +545,184 @@ func TestSummaryKeepsWhatAWorkingTurnWasTold(t *testing.T) {
 			}
 			if len(log) > 6*logBytes {
 				t.Errorf("turn 1's log is %d bytes, over %d", len(log), 6*logBytes)
+			}
+		})
+
+		// AgentBus's own notes have a bound of their own: a turn given a
+		// message and then a note at every apply of a busy folder keeps its
+		// person's words, the message and the newest notes. (Without it,
+		// 150 notes would make the log too long for the summary.)
+		t.Run(c.name+"/many notes", func(t *testing.T) {
+			then := []json.RawMessage{c.f.userNote(steer)}
+			for i := 1; i <= 150; i++ {
+				then = append(then, c.f.userNote(event.NotePrefix+fmt.Sprintf("Your folder changed: 3 files (src/p%03d/a.go, src/p%03d/b.go, src/p%03d/c.go). "+
+					"Call update_files when you are ready, to take the changes into your files.", i, i, i)))
+			}
+			log := logOf(t, "Refactor module X.", append(then, c.reply(long))...)
+			if !strings.HasPrefix(log, "Turn t1. The person wrote:\nRefactor module X.\nA message from the person came while it worked:\n"+said+"\n") ||
+				!strings.Contains(log, "src/p150/a.go") || strings.Contains(log, "src/p001/a.go") {
+				t.Errorf("turn 1's log:\n%s\nwant the person's words, the message and the newest note, not the oldest", clip(log, 900))
+			}
+			kept := strings.Count(log, "\nAgentBus noted: ")
+			if want := fmt.Sprintf("\n%d earlier notes of AgentBus's are left out.\n", 150-kept); kept == 0 || !strings.Contains(log, want) {
+				t.Errorf("turn 1's log keeps %d notes and lacks %q:\n%s", kept, want, clip(log, 900))
+			}
+		})
+
+		// So do the command lines that ran after the turn (turns with no
+		// model, which its segment holds): the newest are kept.
+		t.Run(c.name+"/many command lines", func(t *testing.T) {
+			then := []json.RawMessage{c.reply(long)}
+			for i := 1; i <= 20; i++ {
+				turn := fmt.Sprintf("t_ran%02d", i)
+				then = append(then, c.f.ran(store.RanText(turn, store.Ran{NoModel: true, Started: true, Line: "make test " + turn,
+					ExitCode: intp(0), Output: strings.Repeat("ok  pkg\n", 230)}))...)
+			}
+			log := logOf(t, "Refactor module X.", then...)
+			if !strings.HasPrefix(log, "Turn t1. The person wrote:\nRefactor module X.\nThe model's last words:\n") ||
+				!strings.Contains(log, "$ make test t_ran20\n") || strings.Contains(log, "$ make test t_ran01\n") {
+				t.Errorf("turn 1's log:\n%s\nwant the person's and the model's words and the newest command line, not the oldest", clip(log, 900))
+			}
+			kept := strings.Count(log, "\nThen [AgentBus: turn t_ran")
+			if want := fmt.Sprintf("\n%d earlier command lines that ran after it are left out.\nThen ", 20-kept); kept == 0 || !strings.Contains(log, want) {
+				t.Errorf("turn 1's log keeps %d command lines and lacks %q:\n%s", kept, want, clip(log, 900))
+			}
+		})
+	}
+}
+
+// Every part of a turn's log is bounded, so the whole is: a turn that holds
+// the most of everything, in every format, gets a log within logMax that
+// keeps its person's words, the model's last words and the newest of each
+// kind of entry, each kind saying how many earlier ones it left out.
+func TestTurnLogIsBounded(t *testing.T) {
+	big := func(tag string, n int) string { return tag + " " + strings.Repeat("é", n/2) }
+	name := strings.Repeat("n", 300)
+	for _, c := range []struct {
+		name   string
+		f      format
+		prompt func(text string) json.RawMessage
+		reply  func(text string) json.RawMessage
+		call   func(id, input string) json.RawMessage
+	}{
+		{"claude", claude{},
+			func(text string) json.RawMessage {
+				return json.RawMessage(`{"role":"user","content":[{"type":"text","text":` + jsonQuote(text) + `}]}`)
+			},
+			func(text string) json.RawMessage {
+				return json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":` + jsonQuote(text) + `}]}`)
+			},
+			func(id, input string) json.RawMessage {
+				return json.RawMessage(`{"role":"assistant","content":[{"type":"tool_use","id":"` + id + `","name":"` + name + `","input":{"command":` + jsonQuote(input) + `}}]}`)
+			}},
+		{"codex", codex{},
+			func(text string) json.RawMessage { return json.RawMessage(prompt("a", text)) },
+			func(text string) json.RawMessage {
+				return json.RawMessage(`{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":` + jsonQuote(text) + `}]}`)
+			},
+			func(id, input string) json.RawMessage {
+				return json.RawMessage(`{"type":"function_call","call_id":"` + id + `","name":"` + name + `","arguments":` + jsonQuote(input) + `}`)
+			}},
+		{"opencode", chatCompletions{},
+			func(text string) json.RawMessage { return json.RawMessage(chatUser(text)) },
+			func(text string) json.RawMessage {
+				return json.RawMessage(`{"role":"assistant","content":` + jsonQuote(text) + `}`)
+			},
+			func(id, input string) json.RawMessage {
+				return json.RawMessage(`{"role":"assistant","content":null,"tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"` + name + `","arguments":` + jsonQuote(input) + `}}]}`)
+			}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			words := big("PROMPT", 8000)
+			msgs := []json.RawMessage{c.prompt(words)}
+			for i := 1; i <= 100; i++ {
+				n := fmt.Sprintf("%03d", i)
+				msgs = append(msgs, c.call("c"+n, big("INPUT-"+n, 4000)),
+					c.f.userNote(event.NoteMark+" with a message from the person, sent to this session while you work (message m_"+fmt.Sprintf("%016x", i)+
+						"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n"+big("MSG-"+n, 4000)),
+					c.f.userNote(event.NotePrefix+big("OWN-"+n, 1000)),
+					c.f.note(notePrefix+big("REPLAY-"+n, 1000)))
+			}
+			msgs = append(msgs, c.reply(big("LAST", 8000)))
+			for i := 1; i <= 100; i++ {
+				turn := fmt.Sprintf("t_ran%03d", i)
+				msgs = append(msgs, c.f.ran(store.RanText(turn, store.Ran{NoModel: true, Started: true, Line: big("LINE-"+turn, 8000),
+					ExitCode: intp(1), Output: big("OUT", 20000), OutputBytes: 1 << 20}))...)
+			}
+			log := turnLog(c.f, segment{turn: "t1", prompt: words}, msgs)
+			if len(log) > logMax {
+				t.Errorf("turn 1's log is %d bytes, over logMax (%d)", len(log), logMax)
+			}
+			for _, want := range []string{"The person wrote:\nPROMPT ", "Tool calls (100): " + name[:callHead], "MSG-100 ", "OWN-100 ", "REPLAY-100 ",
+				"The model's last words:\nLAST ", "$ LINE-t_ran100 ", "earlier messages that came while it worked are left out.",
+				"earlier notes of AgentBus's are left out.", "earlier command lines that ran after it are left out."} {
+				if !strings.Contains(log, want) {
+					t.Errorf("turn 1's log lacks %q:\n%s", want, clip(log, 1500))
+				}
+			}
+			if !utf8.ValidString(log) {
+				t.Error("turn 1's log is not valid UTF-8")
+			}
+		})
+	}
+}
+
+// A turn whose harness compacted its context: the message given before the
+// compaction is in the turn's first calls, the one given after it comes from
+// the record (notesAfter). The turn's log keeps both, in order.
+func TestSummaryKeepsTheMessagesOfACompactedTurn(t *testing.T) {
+	message := func(n int, text string) string {
+		return event.NoteMark + " with a message from the person, sent to this session while you work (message m_" + fmt.Sprintf("%016x", n) +
+			"). It is the session's next message: it will not be sent again. You decide whether to act on it now or after the work in hand.\n\n" + text
+	}
+	before := message(7, "BEFORE: keep the public API unchanged.")
+	after := message(9, "AFTER: and stop after the tests.")
+	for _, c := range noteCasesOf(before) {
+		t.Run(c.name, func(t *testing.T) {
+			src := newSource()
+			src.addTurn("t1", "one", "")
+			r := c.replayer(src)
+			notes := &fakeNotes{}
+			r.SetNotes(notes)
+			// The message before: given at the second call.
+			notes.waiting = []event.Added{{Kind: event.AddedNote, Bytes: len(before), Text: before, Note: 7, Message: "m_0000000000000007", From: &event.By{Kind: event.ByPerson}}}
+			rw := r.Rewrite("s", "t1", []byte(c.second))
+			if rw.Body == nil || rw.Replied == nil {
+				t.Fatal("the second call did not take the message")
+			}
+			evs := rw.Replied(200)
+			src.notes = append(src.notes, store.GivenNote{Exchange: "x1", Added: evs[0].Added[0]})
+			c.store(src, t, "t1", "x1", string(rw.Body))
+			// The message after: given at the call after the compaction.
+			notes.waiting = []event.Added{{Kind: event.AddedNote, Bytes: len(after), Text: after, Note: 9, Message: "m_0000000000000009", From: &event.By{Kind: event.ByPerson}}}
+			rw = r.Rewrite("s", "t1", []byte(c.compacted))
+			if rw.Body == nil || rw.Replied == nil {
+				t.Fatal("the compacted call did not take the message")
+			}
+			evs = rw.Replied(200)
+			src.notes = append(src.notes, store.GivenNote{Exchange: "x2", Added: evs[0].Added[0]})
+			c.store(src, t, "t1", "x2", string(rw.Body))
+			src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+
+			rr := c.replayer(src)
+			h, err := rr.history("s", "t1", false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			start := -1
+			for i, m := range h.messages {
+				if rr.f.isPrompt(m, "one") {
+					start = i
+				}
+			}
+			if start < 0 {
+				t.Fatalf("no prompt in turn 1's history: %s", joinArray(h.messages))
+			}
+			log := turnLog(rr.f, segment{turn: "t1", prompt: "one", start: start}, h.messages[start:])
+			b := strings.Index(log, "came while it worked:\nBEFORE:")
+			a := strings.Index(log, "came while it worked:\nAFTER:")
+			if b < 0 || a < b {
+				t.Errorf("turn 1's log, compacted, should keep both messages in order:\n%s", log)
 			}
 		})
 	}

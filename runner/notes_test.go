@@ -94,8 +94,8 @@ func TestMessageNoteSenderAndFinish(t *testing.T) {
 }
 
 // A message's note reads back (event.MessageOfNote) as who sent it, in the
-// note's own words, and the message's text, whoever sent it: own replay's
-// summary keeps the two. A note of AgentBus's own is not a message's.
+// note's own words, and the message's text, whoever sent it. A note of
+// AgentBus's own is not a message's.
 func TestMessageNoteReadsBack(t *testing.T) {
 	for _, c := range []struct {
 		n   queue.Note
