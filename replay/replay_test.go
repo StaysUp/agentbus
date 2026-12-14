@@ -512,6 +512,58 @@ func TestCutKeepsWhatTheEnvironmentAdds(t *testing.T) {
 	}
 }
 
+// The same two cuts as TestCutWithoutHooks and TestCutKeepsWhatTheEnvironmentAdds,
+// in the <system-reminder>-wrapped shape a live run against Claude Code
+// 2.1.318 sent on 2026-12-14 (each block of its own, blocks separated by a
+// blank line). Without reading this shape too, a session's second turn was
+// refused on every real run, Direct or Copy alike: "the first system
+// message has no \"# Environment\" section, so the harness's layout is not
+// one the gateway knows".
+func TestCutWithoutHooksWrapped(t *testing.T) {
+	got, err := cutTurnSystem("SessionStart hook additional context: x\n\n"+
+		"<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n"+
+		"<system-reminder>\nToday's date is d.\n</system-reminder>", "")
+	if err != nil || got != "SessionStart hook additional context: x" {
+		t.Errorf("got %q %v", got, err)
+	}
+	m, err := cutMessage(json.RawMessage(`{"role":"system","content":"<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n<system-reminder>\nToday's date is d.\n</system-reminder>"}`), "")
+	if err != nil || m != nil {
+		t.Errorf("got %s %v, want the message dropped", m, err)
+	}
+}
+
+func TestCutKeepsWhatTheEnvironmentAddsWrapped(t *testing.T) {
+	const header = "The following deferred tools are now available via ToolSearch. Their schemas are NOT loaded."
+	env := func(names, mcp string) string {
+		s := "SessionStart hook additional context: x\n\n<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n" +
+			"<system-reminder>\n" + header + "\n" + names + "\n</system-reminder>"
+		if mcp != "" {
+			s += "\n\n<system-reminder>\n# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## agentbus\n" + mcp + "\n</system-reminder>"
+		}
+		return s + "\n\n<system-reminder>\nThe following skills are available for use with the Skill tool:\n\n- a\n</system-reminder>\n\n" +
+			"<system-reminder>\nUserPromptSubmit hook additional context: u\n</system-reminder>\n\n<system-reminder>\nToday's date is d.\n</system-reminder>"
+	}
+	prior := env("CronCreate\nWebFetch", "")
+	fresh := env("CronCreate\nWebFetch\nmcp__agentbus__list_agents\nmcp__agentbus__ask_agent", "Ask other agents.")
+	got, err := cutTurnSystem(fresh, prior)
+	const ups = "<system-reminder>\nUserPromptSubmit hook additional context: u\n</system-reminder>"
+	want := "SessionStart hook additional context: x\n\n" +
+		header + "\nmcp__agentbus__list_agents\nmcp__agentbus__ask_agent\n\n" +
+		"# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## agentbus\nAsk other agents.\n\n" +
+		ups
+	if err != nil || got != want {
+		t.Errorf("got  %q %v\nwant %q", got, err, want)
+	}
+	// The next turn's history holds what this one added: nothing again.
+	if got, err := cutTurnSystem(fresh, prior+"\n"+got); err != nil || got != "SessionStart hook additional context: x\n\n"+ups {
+		t.Errorf("again: got %q %v", got, err)
+	}
+	// An unchanged environment adds nothing.
+	if got, err := cutTurnSystem(prior, prior); err != nil || got != "SessionStart hook additional context: x\n\n"+ups {
+		t.Errorf("unchanged: got %q %v", got, err)
+	}
+}
+
 // Through the splice: turn 1 ran without the tool server, turn 2 has it. The
 // tools' names reach turn 2's request, in its own system message after the
 // history, and are not lost with the environment it shares with turn 1.

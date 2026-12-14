@@ -1173,16 +1173,28 @@ func (r *Replayer) refuse(why string) gateway.Rewrite {
 	}
 }
 
-// The splice's markers in Claude Code 2.1.319's first system message, the
-// message right after the person's (seen 2026-11-06). A fresh process puts
-// there: its SessionStart hook text, then "# Environment" with the
-// environment, deferred tools, skills listing, then the UserPromptSubmit hook
-// text, then the date. A resumed process sends only the two hook texts: the
-// rest is already in the replayed history's own copy of that message.
+// The splice's markers in Claude Code's first system message, the message
+// right after the person's. A fresh process puts there: its SessionStart
+// hook block (if any), then the "# Environment" block, the deferred-tools
+// and skills blocks, the UserPromptSubmit hook block, then the date block.
+// A resumed process sends only the two hook blocks: the rest is already in
+// the replayed history's own copy of that message.
+//
+// Each of these blocks is read in either of two shapes: the bare heading
+// read off 2.1.319 on 2026-11-06, or wrapped in its own
+// <system-reminder>...</system-reminder>, blocks separated by a blank line,
+// seen on 2.1.318 in a live run against a real subscription on 2026-12-14.
+// Which shape an install sends is a live question, not a version number (a
+// smaller build number here sent the wrapped shape), so both are read; a
+// message mixing the two shapes is not one the gateway knows.
 const (
-	envMark  = "\n\n# Environment\n"
-	upsMark  = "\n\nUserPromptSubmit hook additional context:"
-	dateMark = "\n\nToday's date is "
+	openSystemReminder  = "<system-reminder>\n"
+	closeSystemReminder = "\n</system-reminder>"
+)
+const (
+	envHeader  = "# Environment\n"
+	upsHeader  = "UserPromptSubmit hook additional context:"
+	dateHeader = "Today's date is "
 )
 
 // Two parts of the environment that change when the turn's tools change
@@ -1192,10 +1204,32 @@ const (
 // server's tools are deferred, so a tool server new to the session is in
 // both and nowhere else.
 const (
-	deferredMark = "\n\nThe following deferred tools are now available via ToolSearch."
-	mcpMark      = "\n\n# MCP Server Instructions\n"
-	skillsMark   = "\n\nThe following skills are available"
+	deferredHeader = "The following deferred tools are now available via ToolSearch."
+	mcpHeader      = "# MCP Server Instructions\n"
+	skillsHeader   = "The following skills are available"
 )
+
+// markIn finds where a block headed by text starts in s, in either shape
+// (see above): idx is the index of the block's leading blank line, or 0
+// when text opens s directly with no block before it; skip is how many
+// bytes from idx the block's own header text starts at (past the blank
+// line, and past the wrapping tag when the block is wrapped); wrapped says
+// which shape matched. ok is false when text is not found in either shape.
+func markIn(s, text string) (idx, skip int, wrapped, ok bool) {
+	if i := strings.Index(s, "\n\n"+openSystemReminder+text); i >= 0 {
+		return i, 2 + len(openSystemReminder), true, true
+	}
+	if i := strings.Index(s, "\n\n"+text); i >= 0 {
+		return i, 2, false, true
+	}
+	if strings.HasPrefix(s, openSystemReminder+text) {
+		return 0, len(openSystemReminder), true, true
+	}
+	if strings.HasPrefix(s, text) {
+		return 0, 0, false, true
+	}
+	return -1, 0, false, false
+}
 
 // cutTurnSystem keeps a fresh first system message's hook texts: everything
 // before the environment, and the UserPromptSubmit hook text without the date
@@ -1210,19 +1244,18 @@ const (
 // tools (found on his runner, 2026-11-11: the tools were listed and the
 // model never saw their names).
 func cutTurnSystem(t, prior string) (string, error) {
-	i := strings.Index(t, envMark)
-	if strings.HasPrefix(t, envMark[2:]) {
-		// No SessionStart hook text: the message starts with the section.
-		i = 0
-	}
-	if i < 0 {
+	i, _, _, ok := markIn(t, envHeader)
+	if !ok {
 		return "", errors.New(`the first system message has no "# Environment" section, so the harness's layout is not one the gateway knows`)
 	}
 	head, rest := t[:i], t[i:]
 	var ups string
-	if u := strings.Index(rest, upsMark); u >= 0 {
+	// The leading blank line is always two bytes, wrapped or not: ups keeps
+	// the block as the agent sent it, tag included, so the only thing taken
+	// off here is the blank line that joins it to what came before.
+	if u, _, _, ok := markIn(rest, upsHeader); ok {
 		ups = rest[u+2:]
-		if d := strings.LastIndex(ups, dateMark); d >= 0 {
+		if d, _, _, ok := markIn(ups, dateHeader); ok {
 			ups = ups[:d]
 		}
 	}
@@ -1244,10 +1277,16 @@ func cutTurnSystem(t, prior string) (string, error) {
 // gone is not found by ToolSearch.
 func newInEnv(env, prior string) string {
 	var parts []string
-	if i := strings.Index(env, deferredMark); i >= 0 {
-		list := env[i+2:]
-		if j := strings.Index(list, "\n\n"); j >= 0 {
-			list = list[:j]
+	if i, skip, wrapped, ok := markIn(env, deferredHeader); ok {
+		list := env[i+skip:]
+		end := -1
+		if wrapped {
+			end = strings.Index(list, closeSystemReminder)
+		} else {
+			end = strings.Index(list, "\n\n")
+		}
+		if end >= 0 {
+			list = list[:end]
 		}
 		header, names, _ := strings.Cut(list, "\n")
 		known := map[string]bool{}
@@ -1264,15 +1303,23 @@ func newInEnv(env, prior string) string {
 			parts = append(parts, header+"\n"+strings.Join(add, "\n"))
 		}
 	}
-	if i := strings.Index(env, mcpMark); i >= 0 {
-		sec := env[i+2:]
+	if i, skip, wrapped, ok := markIn(env, mcpHeader); ok {
+		sec := env[i+skip:]
 		end := len(sec)
-		for _, m := range []string{skillsMark, "\n\n# ", upsMark, dateMark} {
-			if j := strings.Index(sec, m); j >= 0 && j < end {
+		for _, h := range []string{skillsHeader, "# ", upsHeader, dateHeader} {
+			prefix := "\n\n" + h
+			if wrapped {
+				prefix = "\n\n" + openSystemReminder + h
+			}
+			if j := strings.Index(sec, prefix); j >= 0 && j < end {
 				end = j
 			}
 		}
-		if sec = sec[:end]; !strings.Contains(prior, sec) {
+		sec = sec[:end]
+		if wrapped {
+			sec = strings.TrimSuffix(sec, closeSystemReminder)
+		}
+		if !strings.Contains(prior, sec) {
 			parts = append(parts, sec)
 		}
 	}
@@ -1648,7 +1695,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// call, or the turn that had it went into AgentBus's summary), so the
 	// message is kept whole, as a fresh process sends it.
 	m1 := msgs[sys]
-	if prior := systemText(h.messages); strings.Contains(prior, envMark[2:]) {
+	if prior := systemText(h.messages); strings.Contains(prior, envHeader) {
 		if m1, err = cutMessage(msgs[sys], prior); err != nil {
 			return nil, nil, err
 		}

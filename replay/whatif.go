@@ -445,8 +445,8 @@ func (claude) relay(carried, own []json.RawMessage, whole json.RawMessage) ([]js
 	}
 	if len(mine) > 1 && role(mine[1]) == "system" {
 		prior := systemText(carried)
-		hasEnv := strings.Contains(prior, envMark[2:])
-		isWhole := strings.Contains(systemText(mine[1:2]), envMark[2:])
+		hasEnv := strings.Contains(prior, envHeader)
+		isWhole := strings.Contains(systemText(mine[1:2]), envHeader)
 		switch {
 		case hasEnv && isWhole:
 			if m, err := cutMessage(mine[1], prior); err == nil {
@@ -467,7 +467,7 @@ func (claude) relay(carried, own []json.RawMessage, whole json.RawMessage) ([]js
 }
 
 func (claude) whole(own []json.RawMessage) (json.RawMessage, bool) {
-	if len(own) > 1 && role(own[1]) == "system" && strings.Contains(systemText(own[1:2]), envMark[2:]) {
+	if len(own) > 1 && role(own[1]) == "system" && strings.Contains(systemText(own[1:2]), envHeader) {
 		return own[1], true
 	}
 	return nil, false
