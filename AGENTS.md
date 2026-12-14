@@ -49,7 +49,11 @@ clock the test hands it (a `now` func, `AGENTBUS_TEST_CLOCK_SKEW_MS` across proc
 test is a bug, and a longer timeout is not its fix. `testwait.TestNoWallClockWaits` holds every
 test file to this; its list of exceptions only shrinks.
 
-CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`.
+CI runs `make gate` on Linux and macOS, and it must pass before a change merges to `main`. A pull
+request that changes only Markdown no test reads skips the gate's tests (`tools/gatetest`, which
+says which files those are, as the pull request's base has it); `main` always runs them, and so
+does a pull request whose scope cannot be read. A new test that reads a Markdown file adds it
+there.
 
 The gate runs gofmt on `git ls-files`, not `gofmt -l .`. A local `_references/` folder (git-ignored)
 may hold other projects' Go code. Go's own tools skip folders that start with `_`; gofmt does not.
