@@ -865,7 +865,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	// the guard has emitted its refusals, whichever comes last: the tee sees
 	// the end of the reply before the guard reads it, and Settle must not
 	// report the turn whole while a tool.refused is still to come.
-	finish, guardEnd := start, func() {}
+	finish, guardEnd := start, func(error) {}
 	if guarded {
 		var (
 			mu      sync.Mutex
@@ -873,14 +873,20 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			rawCopy []byte
 			wasCut  bool
 			wasOver bool
+			// The guard stopped the reply for its size (frame or retained
+			// data past the bound). The tee may hold the whole reply, so its
+			// copy is not evidence the agent got it: the call fails like a
+			// copy past the bound, independently of the tee's own over flag.
+			guardOver bool
 		)
 		arrive := func() {
 			mu.Lock()
 			waiting--
 			last := waiting == 0
+			raw, cut, over := rawCopy, wasCut, wasOver || guardOver
 			mu.Unlock()
 			if last {
-				start(rawCopy, wasCut, wasOver)
+				start(raw, cut, over)
 			}
 		}
 		finish = func(raw []byte, cut, over bool) {
@@ -890,7 +896,14 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			arrive()
 		}
 		var once sync.Once
-		guardEnd = func() { once.Do(arrive) }
+		guardEnd = func(err error) {
+			once.Do(func() {
+				mu.Lock()
+				guardOver = err == errTooLarge
+				mu.Unlock()
+				arrive()
+			})
+		}
 	}
 	resp.Body = &tee{rc: resp.Body, done: finish}
 	if guarded {

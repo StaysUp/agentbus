@@ -331,3 +331,115 @@ func TestGuardRetainedIsReleasedWhenACallCloses(t *testing.T) {
 		t.Errorf("the guard still counts %d retained bytes after the call closed and the reply ended; want 0", b.retained)
 	}
 }
+
+// TestGuardRetentionOverflowFailsTheCallNotRecordedWhole: an Anthropic tool
+// delta counts twice against maxRetained (the assembled input and the held
+// frame), so a reply whose raw bytes fit the tee's copy bound can pass the
+// guard's retained bound on its terminal frames. The tee already holds the
+// terminal event, so finish would see a complete reply and record it, with
+// its tool request, for frames the agent never got. The guard's size error
+// travels to finish separately from the tee's over flag, and the call is
+// recorded as failed instead (443).
+func TestGuardRetentionOverflowFailsTheCallNotRecordedWhole(t *testing.T) {
+	const (
+		deltaHead = "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\""
+		deltaTail = "\"}}\n\n"
+	)
+	msgStart := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n"
+	blockStart := "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n"
+	msgDelta := "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}\n\n"
+	msgStop := "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+
+	// Size the deltas so the message_stop frame is the one that passes
+	// maxRetained: the guard aborts having already read message_delta (the
+	// stop reason the adapter needs to call the reply whole). Each delta
+	// counts its decoded input and its raw frame; the opening and closing
+	// quotes of the tool input are escaped in the frame, so the first and
+	// last payloads are shorter once decoded.
+	const first, last = `{\"command\":\"`, `\"}`
+	const firstDecoded, lastDecoded = `{"command":"`, `"}`
+	const fixed = len(first) + len(last) + len(firstDecoded) + len(lastDecoded)
+	roomForDeltas := maxRetained - len(msgStop) + 1 - len(blockStart) - len(msgDelta)
+	overhead := len(deltaHead) + len(deltaTail)
+	var payloads []string
+	for n := 3; n <= 64; n++ {
+		left := roomForDeltas - n*overhead - fixed
+		if left < 0 || left%2 != 0 {
+			continue
+		}
+		total := left / 2 // middle payloads count twice: decoded input and raw frame
+		middles := n - 2
+		if total < middles {
+			continue
+		}
+		part, extra := total/middles, total%middles
+		payloads = append(payloads, first)
+		for i := 0; i < middles; i++ {
+			size := part
+			if i < extra {
+				size++
+			}
+			payloads = append(payloads, strings.Repeat("a", size))
+		}
+		payloads = append(payloads, last)
+		break
+	}
+	if len(payloads) < 3 {
+		t.Fatal("could not size the deltas to land the retained bound on the message_stop frame")
+	}
+	var rawBytes int
+	for _, p := range payloads {
+		rawBytes += len(deltaHead) + len(p) + len(deltaTail)
+	}
+	rawBytes += len(msgStart) + len(blockStart) + len(msgDelta) + len(msgStop)
+	if rawBytes >= maxDecoded {
+		t.Fatalf("the reply is %d raw bytes; the test needs it inside the tee's %d-byte copy bound", rawBytes, maxDecoded)
+	}
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, msgStart)
+		io.WriteString(w, blockStart)
+		for _, p := range payloads {
+			io.WriteString(w, deltaHead)
+			io.WriteString(w, p)
+			io.WriteString(w, deltaTail)
+		}
+		io.WriteString(w, msgDelta)
+		io.WriteString(w, msgStop)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	g.SetGuard(guardFunc(func(string, string) []string { return []string{"git push"} }))
+	srv := httptest.NewServer(g)
+	defer func() { srv.Close(); g.Close() }()
+
+	resp, err := rawClient().Post(srv.URL+"/s/s1/t/t_1/v1/messages", "application/json", strings.NewReader(runBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d; want a stream that starts 200 and then fails its call", resp.StatusCode)
+	}
+	if len(gotBody) != len(msgStart) {
+		t.Errorf("the agent got %d of %d bytes; want only message_start (%d), nothing of the dropped block", len(gotBody), rawBytes, len(msgStart))
+	}
+	settled(t, g, "s1", "t_1")
+
+	var responded []event.Event
+	for _, e := range mem.Events() {
+		switch e.Kind {
+		case event.ToolRequested:
+			t.Errorf("tool.requested recorded for a reply the guard aborted: %+v", e)
+		case event.ModelResponded:
+			responded = append(responded, e)
+		}
+	}
+	if len(responded) != 1 || responded[0].Error != oversizedReply {
+		t.Fatalf("model.responded = %+v; want one failed call with %q", responded, oversizedReply)
+	}
+}

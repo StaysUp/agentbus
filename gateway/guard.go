@@ -406,7 +406,7 @@ type guardBody struct {
 	allowOnce []string // command lines allowed once for this turn
 	src       io.ReadCloser
 	br        *bufio.Reader
-	end       func()
+	end       func(error)
 	ended     sync.Once
 
 	sniffed bool
@@ -477,8 +477,10 @@ type openCall struct {
 }
 
 // guardReply wraps src. end runs once, when the guard has read the whole
-// reply or the reply is closed: every tool.refused is emitted by then.
-func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce []string, src io.ReadCloser, end func()) io.ReadCloser {
+// reply or the reply is closed: every tool.refused is emitted by then. It is
+// handed the guard's terminal error: io.EOF for a reply delivered whole,
+// errTooLarge when the guard stopped it for its size, or the read error.
+func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce []string, src io.ReadCloser, end func(error)) io.ReadCloser {
 	return &guardBody{g: g, ex: ex, vendor: g.adapter.Vendor(), rules: rules, allowOnce: allowOnce, src: src, end: end,
 		br: bufio.NewReaderSize(src, 64<<10), open: map[string]*openCall{}, refused: map[string]string{}, ctx: ctx}
 }
@@ -499,9 +501,14 @@ func (b *guardBody) Close() error {
 	return err
 }
 
+// finished reports the guard's terminal error to its caller once: io.EOF for
+// a reply it delivered whole, errTooLarge when it stopped the reply for its
+// size (a frame past maxFrame, or retained data past maxRetained), or the
+// read error that ended it. The outcome travels with the callback so the
+// recorder does not take a reply the guard aborted for one the agent got.
 func (b *guardBody) finished() {
 	if b.end != nil {
-		b.ended.Do(b.end)
+		b.ended.Do(func() { b.end(b.err) })
 	}
 }
 
