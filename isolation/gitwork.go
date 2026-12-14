@@ -193,25 +193,42 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	}
 	work := filepath.Join(w.root, filepath.FromSlash(dir))
 	// A .git in the tree wins: one an agent made in the copy is that repo
-	// now. The git folder kept at Open stands in only where the copy holds
-	// no .git (a worktree's or a submodule's at the top, whose .git file
-	// went, and every repo below the top).
+	// now, provided its git folder stays inside the copy (saved != nil). A
+	// .git file whose gitdir resolves outside the copy is not followed, so a
+	// turn cannot make the checkpoint read a repo outside its copy. The git
+	// folder kept at Open stands in where the copy holds no usable .git (a
+	// worktree's or a submodule's at the top, whose .git file went, and every
+	// repo below the top).
 	gitDir := ""
+	fromTree := false
 	if hasGit {
-		gitDir = gitDirOf(work)
+		if gd := gitDirOf(work); gd != "" && (w.saved == nil || inside(gd, w.root)) {
+			gitDir, fromTree = gd, true
+		}
 	}
 	if gitDir == "" && w.saved != nil {
 		gitDir = w.saved(dir)
+	}
+	if !top && gitDir == "" {
+		// A .git below the top that named no usable git folder (not a gitdir,
+		// or one outside the copy) is treated as a plain file: this folder
+		// stays under the repo above it.
+		return nil, nil
 	}
 	var cfg repoCfg
 	common := ""
 	if gitDir != "" {
 		common = commonDir(gitDir)
+		if fromTree && w.saved != nil && !inside(common, w.root) {
+			// A commondir file in a copy's .git must not reach outside the
+			// copy either.
+			common = gitDir
+		}
 		cd, err := w.scratch("")
 		if err != nil {
 			return nil, err
 		}
-		cfg = readRepoCfg(ctx, cd, gitDir)
+		cfg = readRepoCfgWith(ctx, cd, gitDir, common)
 	}
 	sd, err := w.scratch(cfg.format)
 	if err != nil {
@@ -265,6 +282,13 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 			if !filepath.IsAbs(exfile) {
 				exfile = filepath.Join(work, exfile) // as git reads it: from the work tree's top
 			}
+			if fromTree && w.saved != nil && exset && !inside(exfile, w.root) {
+				// A core.excludesFile set in a copy's own .git config must not
+				// read outside the copy either.
+				exfile = ""
+			}
+		}
+		if exfile != "" {
 			if b, err := os.ReadFile(exfile); err == nil {
 				lines = append(lines, strings.TrimRight(string(b), "\n"))
 			}
@@ -328,10 +352,14 @@ type repoCfg struct {
 // Each file is read by git from that file only (nothing run, no includes),
 // with the empty scratch git folder sd as git's own (configGit).
 func readRepoCfg(ctx context.Context, sd, gitDir string) repoCfg {
+	return readRepoCfgWith(ctx, sd, gitDir, commonDir(gitDir))
+}
+
+func readRepoCfgWith(ctx context.Context, sd, gitDir, common string) repoCfg {
 	var c repoCfg
-	common := filepath.Join(commonDir(gitDir), "config")
-	readCfgFile(ctx, sd, common, &c)
-	if v, set := configBool(ctx, sd, common, "extensions.worktreeConfig"); set && v {
+	cfg := filepath.Join(common, "config")
+	readCfgFile(ctx, sd, cfg, &c)
+	if v, set := configBool(ctx, sd, cfg, "extensions.worktreeConfig"); set && v {
 		readCfgFile(ctx, sd, filepath.Join(gitDir, "config.worktree"), &c)
 	}
 	return c
