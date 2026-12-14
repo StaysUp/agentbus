@@ -281,7 +281,7 @@ type ciWorkflow struct {
 		} `yaml:"pull_request"`
 	} `yaml:"on"`
 	Concurrency struct {
-		CancelInProgress bool `yaml:"cancel-in-progress"`
+		CancelInProgress string `yaml:"cancel-in-progress"`
 	} `yaml:"concurrency"`
 	Jobs map[string]job `yaml:"jobs"`
 }
@@ -351,7 +351,8 @@ func TestCISkipsDraftPullRequests(t *testing.T) {
 	if err := yaml.Unmarshal(repoFile(t, ".github/workflows/ci.yml"), &w); err != nil {
 		t.Fatal(err)
 	}
-	if !w.Concurrency.CancelInProgress {
+	// Main's runs are kept (an expression); pull requests must still cancel.
+	if c := w.Concurrency.CancelInProgress; c == "" || c == "false" {
 		t.Error("ci.yml concurrency.cancel-in-progress is false; converting a PR to draft will not cancel in-flight runs")
 	}
 	haveTypes := map[string]bool{}
