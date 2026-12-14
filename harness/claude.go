@@ -394,6 +394,14 @@ func (claude) Args(t Turn) []string {
 	if len(t.Writes.Edit) == 0 {
 		denied = append(denied, "Edit", "Write", "NotebookEdit")
 	}
+	// Temporary glue: mapping tool:read to Claude Code's tools that read
+	// files (Turn.NoRead). Read is in Claude Code 2.1.341; Grep and Glob are
+	// not in its tool list there (2026-12-11), and are denied for the
+	// versions that have them. A deny wins over any allow. A shell command,
+	// an @file in the prompt and the person's own MCP servers still read.
+	if t.NoRead {
+		denied = append(denied, "Read", "Grep", "Glob")
+	}
 	// Its own subagents are off on every turn, in every mode
 	// (Info.AlwaysOff): a deny on each tool that starts a subagent. A deny
 	// wins under bypassPermissions too, so a Copy turn keeps it. Task is its

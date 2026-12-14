@@ -293,6 +293,9 @@ func (r orderedRules) MarshalJSON() ([]byte, error) {
 // another shape passes, and opencode run has no person to ask. Tool and API
 // rules are checked elsewhere (control and tool gate).
 func (opencode) Refuse(t Turn) string {
+	if t.NoRead {
+		return "tool:read off in the Sandbox tab (Settings > Sandbox) is not enforced for opencode yet; allow it, or use claude"
+	}
 	hasShellRules := func(list []string) bool {
 		for _, r := range list {
 			f := strings.Fields(r)
