@@ -447,6 +447,7 @@ func TestTurnWithAttachmentsValidationAndView(t *testing.T) {
 	}
 	t.Cleanup(func() { q.Close() })
 	e.api.cfg.Queue = q
+	e.api.cfg.Keys = keysIn(q, token)
 
 	// Upload one image.
 	req, _ := http.NewRequest(http.MethodPost, e.srv.URL+"/api/v0/attachments?name=bug.png", bytes.NewReader(testPNG(t)))
@@ -529,6 +530,7 @@ func TestKeyedImageTurnRetryAfterSavedAgentRemoved(t *testing.T) {
 	}
 	t.Cleanup(func() { q.Close() })
 	e.api.cfg.Queue = q
+	e.api.cfg.Keys = keysIn(q, token)
 	withAgents(t, e)
 
 	custom := saveAgent(t, e, http.MethodPost, "/api/v0/agents", `{"name":"Vision","harness":"claude","access":"subscription","mode":"direct"}`)
@@ -647,7 +649,7 @@ func TestQueuedTurnAttachmentAccessAtomicAndIndexed(t *testing.T) {
 		Store:        st,
 		Blobs:        bs,
 		Queue:        q,
-		Keys:         keysOf(token),
+		Keys:         keysIn(q, token),
 		RunnerTokens: fakeTurns(st, grants),
 		Port:         port,
 		BaseURL:      "http://127.0.0.1:" + port,
@@ -726,6 +728,7 @@ func TestPerHarnessImageSizeLimitsAndDuplicates(t *testing.T) {
 	}
 	t.Cleanup(func() { q.Close() })
 	e.api.cfg.Queue = q
+	e.api.cfg.Keys = keysIn(q, token)
 
 	// Build a valid PNG between Claude's 3.75 MiB raw cap (3,932,160 B) and the
 	// 5 MiB upload cap (~4.0 MiB raw): accepted on upload and for Codex, refused
