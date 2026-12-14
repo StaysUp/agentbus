@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Which files of a tree are the work is git's answer, asked again at every
@@ -109,62 +110,103 @@ func (r *copyRoot) close() {
 	}
 }
 
-// rel maps p to a clean path local to r's root, checking both the cleaned root
-// path and its symlink-resolved path (e.g. /var vs /private/var on macOS).
+// rel maps p to a path local to r's root without collapsing ".." before
+// symlinks, checking both the root path and its symlink-resolved path
+// (e.g. /var vs /private/var on macOS).
 func (r *copyRoot) rel(p string) (string, bool) {
-	c := filepath.Clean(p)
 	for _, base := range []string{r.dir, r.eval} {
 		if base == "" {
 			continue
 		}
-		if rel, err := filepath.Rel(base, c); err == nil && filepath.IsLocal(rel) {
-			return rel, true
+		if p == base {
+			return ".", true
+		}
+		prefix := base
+		if !strings.HasSuffix(prefix, string(filepath.Separator)) {
+			prefix += string(filepath.Separator)
+		}
+		if rest, ok := strings.CutPrefix(p, prefix); ok {
+			rest = strings.TrimLeft(rest, string(filepath.Separator))
+			if rest == "" {
+				return ".", true
+			}
+			return rest, true
 		}
 	}
 	return "", false
 }
 
-// open opens p strictly within r's root handle.
-func (r *copyRoot) open(p string) (*os.File, error) {
+// openRaw opens p strictly within r's root handle without blocking on FIFOs
+// and returns the open descriptor along with its fstat info.
+func (r *copyRoot) openRaw(p string) (*os.File, fs.FileInfo, error) {
 	rel, ok := r.rel(p)
 	if !ok {
-		return nil, errOutsideCopy
+		return nil, nil, errOutsideCopy
 	}
 	if metaReadHook != nil {
 		metaReadHook(p)
 	}
-	f, err := r.fd.Open(rel)
-	if err == nil {
-		return f, nil
-	}
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-		return nil, err
-	}
-	// os.Root rejects absolute symlinks even when their target stays inside the
-	// root. Walk components inside r.fd, rewriting any in-root absolute symlink
-	// to its root-relative target, and open the resolved path through r.fd.
-	resolved, rerr := r.resolveAbsLinks(rel)
-	if rerr != nil {
-		return nil, rerr
-	}
-	f, err = r.fd.Open(resolved)
+	const flags = os.O_RDONLY | syscall.O_NONBLOCK
+	f, err := r.fd.OpenFile(rel, flags, 0)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
-			return nil, err
+			return nil, nil, err
 		}
-		return nil, errOutsideCopy
+		// os.Root rejects absolute symlinks even when their target stays inside the
+		// root. Walk components inside r.fd, rewriting any in-root absolute symlink
+		// to its root-relative target, and open the resolved path through r.fd.
+		resolved, rerr := r.resolveAbsLinks(rel)
+		if rerr != nil {
+			return nil, nil, rerr
+		}
+		f, err = r.fd.OpenFile(resolved, flags, 0)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+				return nil, nil, err
+			}
+			return nil, nil, errOutsideCopy
+		}
+	}
+	fi, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
+	}
+	return f, fi, nil
+}
+
+// open opens p strictly within r's root handle and requires a regular file.
+func (r *copyRoot) open(p string) (*os.File, error) {
+	f, fi, err := r.openRaw(p)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, errNotRegular
 	}
 	return f, nil
 }
 
 func (r *copyRoot) resolveAbsLinks(rel string) (string, error) {
 	const maxLinks = 40
-	parts := strings.Split(filepath.ToSlash(filepath.Clean(rel)), "/")
+	parts := strings.Split(filepath.ToSlash(rel), "/")
 	cur := "."
 	links := 0
 	for i := 0; i < len(parts); i++ {
 		p := parts[i]
 		if p == "" || p == "." {
+			continue
+		}
+		if p == ".." {
+			if cur == "." {
+				return "", errOutsideCopy
+			}
+			if idx := strings.LastIndexByte(cur, '/'); idx >= 0 {
+				cur = cur[:idx]
+			} else {
+				cur = "."
+			}
 			continue
 		}
 		next := p
@@ -179,6 +221,9 @@ func (r *copyRoot) resolveAbsLinks(rel string) (string, error) {
 			return "", errOutsideCopy
 		}
 		if fi.Mode()&fs.ModeSymlink == 0 {
+			if i+1 < len(parts) && !fi.IsDir() {
+				return "", errNotRegular
+			}
 			cur = next
 			continue
 		}
@@ -200,17 +245,13 @@ func (r *copyRoot) resolveAbsLinks(rel string) (string, error) {
 			if !ok {
 				return "", errOutsideCopy
 			}
+			cur = "."
 		} else {
-			joined := filepath.Clean(filepath.Join(filepath.FromSlash(cur), target))
-			if !filepath.IsLocal(joined) {
-				return "", errOutsideCopy
-			}
-			nextRel = joined
+			nextRel = target
 		}
 		rest := parts[i+1:]
-		tparts := strings.Split(filepath.ToSlash(filepath.Clean(nextRel)), "/")
+		tparts := strings.Split(filepath.ToSlash(nextRel), "/")
 		parts = append(tparts, rest...)
-		cur = "."
 		i = -1
 	}
 	return cur, nil
@@ -231,13 +272,6 @@ func (r *copyRoot) copyRegular(src, dst string) error {
 		return err
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !fi.Mode().IsRegular() {
-		return errNotRegular
-	}
 	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -250,21 +284,23 @@ func (r *copyRoot) copyRegular(src, dst string) error {
 }
 
 func (r *copyRoot) isDir(p string) bool {
-	f, err := r.open(p)
+	f, fi, err := r.openRaw(p)
 	if err != nil {
 		return false
 	}
-	defer f.Close()
-	fi, err := f.Stat()
-	return err == nil && fi.IsDir()
+	f.Close()
+	return fi.IsDir()
 }
 
 func (r *copyRoot) readDirNames(dir string) ([]string, error) {
-	f, err := r.open(dir)
+	f, fi, err := r.openRaw(dir)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	if !fi.IsDir() {
+		return nil, errNotRegular
+	}
 	return f.Readdirnames(-1)
 }
 
@@ -497,7 +533,10 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 		if err != nil {
 			return nil, err
 		}
-		cfg = readRepoCfgWith(ctx, cd, gitDir, common, cr)
+		cfg, err = readRepoCfgWith(ctx, cd, gitDir, common, cr)
+		if err != nil {
+			return nil, err
+		}
 	}
 	sd, err := w.scratch(cfg.format)
 	if err != nil {
@@ -549,7 +588,7 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 		}
 		if exfile != "" {
 			if !filepath.IsAbs(exfile) {
-				exfile = filepath.Join(work, exfile) // as git reads it: from the work tree's top
+				exfile = strings.TrimRight(work, string(filepath.Separator)) + string(filepath.Separator) + exfile // as git reads it: from the work tree's top
 			}
 			var b []byte
 			var err error
@@ -631,16 +670,20 @@ type repoCfg struct {
 // Each file is read by git from that file only (nothing run, no includes),
 // with the empty scratch git folder sd as git's own (configGit).
 func readRepoCfg(ctx context.Context, sd, gitDir string) repoCfg {
-	return readRepoCfgWith(ctx, sd, gitDir, commonDir(gitDir), nil)
+	c, _ := readRepoCfgWith(ctx, sd, gitDir, commonDir(gitDir), nil)
+	return c
 }
 
-func readRepoCfgWith(ctx context.Context, sd, gitDir, common string, cr *copyRoot) repoCfg {
+func readRepoCfgWith(ctx context.Context, sd, gitDir, common string, cr *copyRoot) (repoCfg, error) {
 	var c repoCfg
 	cfg := filepath.Join(common, "config")
 	if cr != nil {
 		dst := filepath.Join(sd, "repo.config")
 		if err := cr.copyRegular(cfg, dst); err != nil {
-			return c
+			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errOutsideCopy) || errors.Is(err, errNotRegular) {
+				return c, nil
+			}
+			return c, err
 		}
 		cfg = dst
 	}
@@ -650,13 +693,16 @@ func readRepoCfgWith(ctx context.Context, sd, gitDir, common string, cr *copyRoo
 		if cr != nil {
 			dst := filepath.Join(sd, "repo.config.worktree")
 			if err := cr.copyRegular(wt, dst); err != nil {
-				return c
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errOutsideCopy) || errors.Is(err, errNotRegular) {
+					return c, nil
+				}
+				return c, err
 			}
 			wt = dst
 		}
 		readCfgFile(ctx, sd, wt, &c)
 	}
-	return c
+	return c, nil
 }
 
 // readCfgFile sets in c what the config file sets, and leaves the rest.

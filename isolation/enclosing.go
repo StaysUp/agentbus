@@ -793,11 +793,8 @@ func (w *gitWork) tracked(ctx context.Context, sd, work, gitDir string, cr *copy
 				continue
 			}
 			if err := cr.copyRegular(filepath.Join(gitDir, name), filepath.Join(idxDir, name)); err != nil {
-				if errors.Is(err, fs.ErrNotExist) {
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errOutsideCopy) || errors.Is(err, errNotRegular) {
 					continue
-				}
-				if errors.Is(err, errOutsideCopy) {
-					return nil, nil
 				}
 				return nil, errIndex
 			}
