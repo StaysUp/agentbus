@@ -21,13 +21,13 @@ package api
 // token); the authorize step refuses a call the caller may not make (out of its
 // tree, [agent_api] off) at once, before any hold.
 //
-// Ask holds the call here, on control's MCP endpoint, up to 60 s — H1's hold
-// carried to a tool call. The agent's tool-call HTTP request is a plain
+// Ask holds the call here, on control's MCP endpoint, for up to 55 s.
+// The agent's tool-call HTTP request is a plain
 // request we keep open; control records the call as one approval.requested
 // (shown on the Ask card like a command) and reads its OWN record for the
 // answer. A person answers over POST /api/v0/approvals/{id} exactly as for a
 // command: allow runs the call in the same turn, refuse refuses it, and no
-// answer in 60 s refuses it too — a plain refusal, no next turn (his call,
+// answer in time refuses it too — a plain refusal, no next turn (his call,
 // 2026-11-17). Control emits approval.decided itself on a timeout or a dropped
 // connection, so nothing is left pending.
 
@@ -42,6 +42,12 @@ import (
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/run"
 )
+
+// An MCP call gets no keep-alive while it waits. Leave five seconds to
+// poll and return the refusal before a one-minute client timeout (#54,
+// Claude Code 2.1.330, 2026-11-22). A streamed shell hold has pings and
+// keeps its own deadline.
+const defaultToolHoldTimeout = 55 * time.Second
 
 // maxToolHolds bounds how many Ask tool calls the gate holds at once, across
 // all turns. A legitimate reply holds a few parallel calls; past this a call is
@@ -251,9 +257,9 @@ func (a *API) recordHoldEnded(g *run.Grant, id, text string) {
 }
 
 // toolHoldTiming is how long the gate holds an Ask tool call and how often it
-// reads the record, from the config or H1's own defaults.
+// reads the record, from the config or the tool gate's defaults.
 func (a *API) toolHoldTiming() (timeout, poll time.Duration) {
-	timeout, poll = gateway.HoldTimeout, gateway.PollInterval
+	timeout, poll = defaultToolHoldTimeout, gateway.PollInterval
 	if a.cfg.ToolHoldTimeout > 0 {
 		timeout = a.cfg.ToolHoldTimeout
 	}

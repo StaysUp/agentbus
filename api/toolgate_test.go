@@ -519,3 +519,12 @@ func toolGateEnv(t *testing.T, timeout time.Duration, max int, shape func(*setti
 	t.Cleanup(func() { srv.Close(); st.Close() })
 	return &env{srv: srv, api: a, store: st, port: port}
 }
+
+// A client with a one-minute timeout must still receive the refusal even
+// if the gate needs another poll to notice that nobody answered (#54).
+func TestToolHoldEndsBeforeClientTimeout(t *testing.T) {
+	timeout, poll := new(API).toolHoldTiming()
+	if timeout+poll >= time.Minute {
+		t.Fatalf("default tool hold %v plus one poll %v leaves no time to reply before a one-minute client timeout", timeout, poll)
+	}
+}
