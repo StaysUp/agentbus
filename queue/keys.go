@@ -1,7 +1,7 @@
 package queue
 
 // API keys (0.6.15, his call 2026-12-09). Every key has a name and a policy
-// (0.6.16: Direct, the person's, for every key). It is shown once, kept only as its
+// (Direct, Copy or Sandbox). It is shown once, kept only as its
 // hash, and revocable. Any key may be revoked, the first and the last
 // included, so a leaked key can always be shut off (his call, 2026-12-09):
 // agentbus open on the machine is the way back in. A revoked key's row
@@ -92,9 +92,8 @@ type Key struct {
 	Name     string     `json:"name" doc:"The name it was made with. The record names it on everything done with it."`
 	Created  time.Time  `json:"created" doc:"When it was made."`
 	LastUsed *time.Time `json:"last_used,omitempty" doc:"When it was last used, to the minute. Absent if it was never used."`
-	// Policy is the key's stored policy (package policy): direct for every
-	// key of the person's. A key made before 0.6.16 is direct.
-	Policy string `json:"policy" doc:"What the key may do: direct, the person's policy, for every key of the person's. A key is made with its maker's policy, never a wider one."`
+	// Policy is the key's stored policy (package policy). A key made before 0.6.16 is direct.
+	Policy string `json:"policy" doc:"What the key may do: direct, copy or sandbox. Omitted at creation: its maker's policy; a named policy must be within its maker's. Copy and Sandbox reach only their own work and never manage keys."`
 	// MadeBy is the key or turn that made it: a key id, or the id of the
 	// Direct turn whose token made it. Empty for the person's own: a key
 	// made at setup, through agentbus open, or before 0.6.16.

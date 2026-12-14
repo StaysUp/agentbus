@@ -21,7 +21,9 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/run"
 )
 
 // FolderCheck is a folder job: the check of typed folders on their machine.
@@ -108,7 +110,11 @@ func severalOnline(all []queue.OnlineMachine) string {
 // checkFolders queues the folder job of req and answers it, having written
 // the refusal when ok is false. A retry under the same key gets the job the
 // key first made.
-func (a *API) checkFolders(w http.ResponseWriter, req queue.FolderRequest) (queue.Job, bool) {
+func (a *API) checkFolders(w http.ResponseWriter, c *caller, req queue.FolderRequest) (queue.Job, bool) {
+	req.MadeBy = c.KeyID
+	if c.Turn != "" {
+		req.MadeBy = c.Turn
+	}
 	job, _, err := a.cfg.Queue.RegisterFolder(queue.DefaultTeam, req)
 	switch {
 	case errors.Is(err, queue.ErrFull):
@@ -119,6 +125,11 @@ func (a *API) checkFolders(w http.ResponseWriter, req queue.FolderRequest) (queu
 		return job, false
 	case err != nil:
 		a.internal(w)
+		return job, false
+	}
+	// A retry must reach the original check too.
+	if !a.mayFolderCheck(c, job) {
+		writeError(w, http.StatusForbidden, c.limits.refusal())
 		return job, false
 	}
 	// Read back: a retry's job may have ended already.
@@ -182,11 +193,11 @@ func (a *API) registerFolder(w http.ResponseWriter, r *http.Request) {
 	if reach, err := callerOf(r).limits.machines(a); err != nil {
 		a.internal(w)
 		return
-	} else if !reach.home(machine) {
+	} else if !reach.registers(machine) {
 		writeError(w, http.StatusForbidden, agentPathRefused)
 		return
 	}
-	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: body.IdempotencyKey})
+	job, ok := a.checkFolders(w, callerOf(r), queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: body.IdempotencyKey})
 	if !ok {
 		return
 	}
@@ -223,10 +234,7 @@ func (a *API) folderCheck(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, "no such folder check")
 		return
 	}
-	if reach, err := callerOf(r).limits.machines(a); err != nil {
-		a.internal(w)
-		return
-	} else if !reach.home(j.Spec.Machine) {
+	if !a.mayFolderCheck(callerOf(r), j) {
 		writeError(w, http.StatusNotFound, "no such folder check")
 		return
 	}
@@ -243,8 +251,8 @@ func (a *API) folderCheck(w http.ResponseWriter, r *http.Request, id string) {
 // sentHash, set for a request that names an agent (agentKeyFirst), is what
 // the check's key is matched by in place of the workspace it makes; a
 // request with no agent is matched by that workspace, as before.
-func (a *API) typedWorkspace(w http.ResponseWriter, machine string, paths []string, key, hash, sentHash string, made event.Event) {
-	if done := a.workspaceByKey(w, key, hash); done {
+func (a *API) typedWorkspace(w http.ResponseWriter, c *caller, machine string, paths []string, key, hash, sentHash string, made event.Event) {
+	if done := a.workspaceByKey(w, c, key, hash); done {
 		return
 	}
 	machine, status, msg := a.typedMachine(machine)
@@ -252,23 +260,27 @@ func (a *API) typedWorkspace(w http.ResponseWriter, machine string, paths []stri
 		a.typedRefused(w, status, msg)
 		return
 	}
+	made.KeyID, made.KeyName = c.KeyID, c.KeyName
 	made.IdempotencyKey, made.RequestHash = key, hash
 	mb, err := json.Marshal(made)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: paths, Key: key, Make: mb, Hash: sentHash})
+	job, ok := a.checkFolders(w, c, queue.FolderRequest{Machine: machine, Paths: paths, Key: key, Make: mb, Hash: sentHash})
 	if !ok {
 		return
 	}
-	a.answerCheck(w, job, key)
+	a.answerCheck(w, c, job, key)
 }
 
 // answerCheck answers POST /api/v0/workspaces with the folder check job
 // that makes its workspace: the workspace once made, the check's refusal,
 // or the check while it runs.
-func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
+func (a *API) answerCheck(w http.ResponseWriter, who *caller, job queue.Job, key string) {
+	if !a.mayAt(w, who, run.ActWorkspaceCreate, run.InWorkspace(ids.WorkspaceID(queue.WorkspaceOfJob(job.ID)))) {
+		return
+	}
 	c := checkOf(job)
 	switch {
 	case c.State == CheckRefused && key != "":
@@ -276,7 +288,7 @@ func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
 		writeError(w, http.StatusBadRequest, c.Refused)
 	case c.State == CheckRegistered && key != "":
 		// Made by the finisher since the record was read above.
-		a.replyWorkspace(w, c.Workspace)
+		a.replyWorkspace(w, who, c.Workspace)
 	default:
 		writeJSON(w, http.StatusAccepted, c)
 	}
@@ -284,11 +296,24 @@ func (a *API) answerCheck(w http.ResponseWriter, job queue.Job, key string) {
 
 // replyWorkspace writes the workspace id as POST /api/v0/workspaces answers
 // it: 201 with the workspace.
-func (a *API) replyWorkspace(w http.ResponseWriter, id string) {
+func (a *API) replyWorkspace(w http.ResponseWriter, c *caller, id string) {
+	if !a.mayAt(w, c, run.ActRead, run.InWorkspace(ids.WorkspaceID(id))) {
+		return
+	}
 	out, ok, err := a.cfg.Store.Workspace(ids.WorkspaceID(id))
 	if err != nil || !ok {
 		a.internal(w)
 		return
 	}
 	writeJSON(w, http.StatusCreated, out)
+}
+
+// mayFolderCheck lets a key read only checks it registered. A narrow key
+// has no machine-wide read, and a listing/make never becomes a typed check.
+func (a *API) mayFolderCheck(c *caller, j queue.Job) bool {
+	if c.KeyID != "" && policy.LimitsOf(c.Policy).OwnOnly {
+		return j.Spec.FolderOp == "" && j.Links.MadeBy == c.KeyID
+	}
+	reach, err := c.limits.machines(a)
+	return err == nil && reach.home(j.Spec.Machine)
 }

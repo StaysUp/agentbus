@@ -10,8 +10,9 @@ package api
 //
 // Every grant holds the classes its policy gives (run.FromPolicy, from
 // policy.LimitsOf, the function the turn's wall comes from too). The
-// person's keys are Direct: every class everywhere, and no limits
-// (noLimits). An agent turn's policy is its job's (jobs.TurnGrant): nothing
+// person's Direct keys hold every class everywhere, with no limits
+// (noLimits). Copy and Sandbox keys reach their creations (keyLimits).
+// An agent turn's policy is its job's (jobs.TurnGrant): nothing
 // else about a turn decides what it may do. Its reach is worked out here
 // (agentLimits).
 //
@@ -45,6 +46,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
@@ -79,6 +81,11 @@ const (
 	// that does not reach every workspace sees the items its reach holds: the
 	// handler keeps each one the grant may read (caller.reaches).
 	atList
+	// atMachine acts on a machine's disk, beyond a workspace.
+	atMachine
+	// atApprovals is the list of held calls, filtered by session reach. A
+	// turn may inspect its own holds; an API key must manage AgentBus.
+	atApprovals
 )
 
 // callerKey carries a request's caller from the door to its handler.
@@ -356,6 +363,9 @@ func (l agentLimits) removeOn(a *API, w http.ResponseWriter, id string) bool {
 // reach. An on over the record is control's own (the built-in put-away): no
 // agent's.
 func (a *API) agentOn(g run.Grant, on queue.On) (bool, error) {
+	if g.KeyID != "" && policy.LimitsOf(g.Policy).OwnOnly {
+		return (keyLimits{a: a, g: g}).on(on)
+	}
 	if !queue.Delivers(on.Event) {
 		return false, nil
 	}
@@ -396,13 +406,22 @@ func (l agentLimits) machines(a *API) (machineReach, error) {
 // one machine, whole (folders nil); or, on that machine, only the folders
 // named.
 type machineReach struct {
-	every   bool
-	machine string
-	folders map[string]bool
+	every bool
+	// register permits checking a typed existing folder, never browsing its disk.
+	register bool
+	// byMachine holds a key's own workspaces' folder references on each machine.
+	byMachine map[string]map[string]bool
+	machine   string
+	folders   map[string]bool
 }
+
+func (m machineReach) registers(machine string) bool { return m.register || m.home(machine) }
 
 // folder says the reach holds the folder ref on machine.
 func (m machineReach) folder(machine, ref string) bool {
+	if m.byMachine != nil {
+		return m.byMachine[machine][ref]
+	}
 	if m.every {
 		return true
 	}
@@ -452,6 +471,9 @@ func (a *API) callerFor(g run.Grant) (*caller, error) {
 	c := &caller{Grant: g, rules: settings.DefaultPolicy(), limits: noLimits{}}
 	switch {
 
+	case g.KeyID != "" && policy.LimitsOf(g.Policy).OwnOnly:
+		lim := keyLimits{a: a, g: g}
+		c.limits, c.Reach = lim, lim
 	case g.Reach == nil:
 		p, err := a.rulesOf(g)
 		if err != nil {
@@ -519,10 +541,13 @@ func (a *API) within(w http.ResponseWriter, r *http.Request, rt *route, id strin
 	}
 	var where run.Where
 	outside := turnSessionRefused
+	if c.KeyID != "" && policy.LimitsOf(c.Policy).OwnOnly {
+		outside = keyReachRefused
+	}
 	switch rt.at {
 	case atControl:
 		where, outside = run.Everywhere, turnWriteRefused
-	case atNothing, atBody, atList:
+	case atNothing, atBody, atList, atMachine, atApprovals:
 		// atBody: the handler finds the place in the body and asks c.
 		// atList: the handler leaves out what c's reach does not hold.
 		where = run.Nowhere

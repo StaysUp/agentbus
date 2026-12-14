@@ -459,9 +459,8 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // authorized resolves the bearer token to the grant it carries. Two kinds of
-// token are taken: an API key of the person's (keys.go), every one the same
-// kind, to every action in every workspace for the record's owner, through
-// that key's name (run.KeyGrant); and a turn's token, which control made
+// token are taken: an API key of the person's (keys.go), under its stored
+// policy and name (run.KeyGrant); and a turn's token, which control made
 // for one attempt of one job (jobs/tokens.go), to the grant built from that
 // job (jobs.TurnGrant): its owner, its mode, its place in its request tree.
 // Its reach the door works out (authority.go). ok is false for any other

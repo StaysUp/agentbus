@@ -74,7 +74,8 @@ type Limits struct {
 	// approvals (run.ActAdmin and run.ActKeys).
 	Manage bool
 	// OwnOnly: the actor reaches only its own copy and the copies its
-	// session made, and never applies. False: it reaches what the person
+	// session made, and never applies. A key has no home copy: it reaches
+	// the workspaces and sessions it opened, and what those made. False: it reaches what the person
 	// reaches.
 	OwnOnly bool
 	// Wall is the wall its processes run in: "" for none, WallCopy or

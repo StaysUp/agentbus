@@ -33,7 +33,7 @@ const (
 	// spends), the tools (whose names the rules match), the runners (a
 	// runner's token) and the subscriptions; reading a sign-in in progress;
 	// and answering an approval. Only a policy that manages AgentBus holds it
-	// (FromPolicy): the person's keys, and a Direct turn, which acts as the
+	// (FromPolicy): Direct keys and turns, which act as the
 	// person. A Copy or Sandbox turn never does, so it can never lift its own
 	// brakes (SOUL v5 principle 8, limit 3).
 	ActAdmin
@@ -41,8 +41,8 @@ const (
 	ActCopy
 	// ActKeys makes, lists and revokes the person's API keys (api/keys.go).
 	// A grant holds it, as it holds admin, only under a policy that manages
-	// AgentBus (FromPolicy): every key of the person's, and a Direct turn. A
-	// Copy or Sandbox turn never does.
+	// AgentBus (FromPolicy): a Direct key or turn. A Copy or Sandbox key
+	// or turn never does.
 	ActKeys
 
 	// AllActions is every class: the owner's.
@@ -126,8 +126,8 @@ var EveryWorkspace Reach = everyWorkspace{}
 // at one door (May): may this action happen in this place.
 //
 // Every grant holds the classes its policy gives (FromPolicy). An API key's
-// policy is the one stored with it; the person's keys are Direct and hold
-// every class in every workspace. An agent turn's policy is its job's
+// policy is the one stored with it; Direct keys hold every class in every
+// workspace, and narrower keys reach their recorded creations. An agent turn's policy is its job's
 // (jobs.PolicyOf), and its grant names the turn the owner acts through: its
 // session and turn, Root (the session the person's turn ran in) and Depth
 // (how many agents asked in a row before it). One function reads all of it
@@ -225,15 +225,13 @@ func ForTurn(g Grant) Grant {
 	return g
 }
 
-// KeyGrant is an API key's grant: the owner's authority under the key's
-// stored policy p, acted with through the key named name (id). A Direct key,
-// as every key of the person's is, holds every class, everywhere. A key
-// under a narrower policy holds nothing: no key is tied to a copy, so what a
-// Copy key would reach is not defined, and none is made (api/keys.go).
+// KeyGrant is an API key's grant under its stored policy. Direct reaches
+// everywhere. An OwnOnly key gets its reach from control's creation records
+// at the API door, just as a turn does.
 func KeyGrant(owner ids.OwnerID, id, name string, p policy.Policy) Grant {
-	g := Grant{Owner: owner, Policy: p, KeyID: id, KeyName: name}
-	if a := FromPolicy(p); a == AllActions {
-		g.Actions, g.Reach = a, EveryWorkspace
+	g := Grant{Owner: owner, Policy: p, KeyID: id, KeyName: name, Actions: FromPolicy(p)}
+	if p.Known() && !policy.LimitsOf(p).OwnOnly {
+		g.Reach = EveryWorkspace
 	}
 	return g
 }

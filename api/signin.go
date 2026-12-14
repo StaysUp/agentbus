@@ -57,7 +57,7 @@ type SignInRequest struct {
 
 // SignedIn is POST /api/v0/signin's reply.
 type SignedIn struct {
-	Token string `json:"token" doc:"The cockpit's own API key: send it as the bearer token on every other call. A key named after the browser and the day, such as cockpit, Chrome, Dec 9, with the person's authority, as every key has (GET /api/v0/keys lists it)."`
+	Token string `json:"token" doc:"The cockpit's own API key: send it as the bearer token on every other call. A key named after the browser and the day, such as cockpit, Chrome, Dec 9, with the person's Direct authority (GET /api/v0/keys lists it)."`
 }
 
 // SignInCode is POST /api/v0/signin/codes's reply.
@@ -186,7 +186,7 @@ func (a *API) signIn(w http.ResponseWriter, r *http.Request) {
 	// the code, so a key made from its code traces back to it and goes with
 	// its tree; absent when up or agentbus open's socket made the code
 	// (found in review, 2026-12-09 and 2026-12-10).
-	made, err := a.makeKey(signInKeyName(r.Header.Get("User-Agent"), a.cfg.Now()), true, maker, keyPolicy)
+	made, err := a.makeKey(signInKeyName(r.Header.Get("User-Agent"), a.cfg.Now()), true, maker, keyPolicy, keyPolicy)
 	if errors.Is(err, queue.ErrMakerRevoked) {
 		// The code's maker is below a revoked key (queue.Live): its codes
 		// trade for nothing, one stored as the revoke landed included. A

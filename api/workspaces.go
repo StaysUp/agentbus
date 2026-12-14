@@ -47,8 +47,19 @@ func requestHash(parts ...string) string {
 // the same way. hash is over the request's raw fields; resolve returns ok false
 // once it has written its own error, and reply writes the created or found
 // noun by id.
-func (a *API) idempotentCreate(w http.ResponseWriter, kind event.Kind, idPath, key, hash, conflict, newID string,
+func (a *API) idempotentCreate(w http.ResponseWriter, c *caller, kind event.Kind, idPath, key, hash, conflict, newID string,
 	resolve func() (event.Event, bool), reply func(id string)) {
+	answer := reply
+	reply = func(id string) {
+		where := run.InWorkspace(ids.WorkspaceID(id))
+		act := run.ActWorkspaceCreate
+		if kind == event.SessionCreated {
+			where, act = run.InSession(id), run.ActSessionCreate
+		}
+		if a.mayAt(w, c, act, where) {
+			answer(id)
+		}
+	}
 	if key != "" {
 		id, hitHash, found, err := a.cfg.Store.CreatedByKey(kind, idPath, key)
 		if err != nil {
@@ -68,6 +79,7 @@ func (a *API) idempotentCreate(w http.ResponseWriter, kind event.Kind, idPath, k
 	if !ok {
 		return
 	}
+	e.KeyID, e.KeyName = c.KeyID, c.KeyName
 	e.IdempotencyKey, e.RequestHash = key, hash
 	existingID, existingHash, stored, err := a.cfg.Store.AppendForKey(e, idPath)
 	if err != nil {
@@ -263,12 +275,12 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sb := sandbox
-		a.typedWorkspace(w, body.Machine, []string{body.Folder}, body.IdempotencyKey, hash, body.sentHash,
+		a.typedWorkspace(w, c, body.Machine, []string{body.Folder}, body.IdempotencyKey, hash, body.sentHash,
 			event.Event{Sandbox: &sb, Mode: body.eventMode(), Origin: maker})
 		return
 	}
 	id := queue.NewID("ws_")
-	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
+	a.idempotentCreate(w, c, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
 		func() (event.Event, bool) {
 			ref, conn := body.FolderRef, body.Machine
 			if conn == "" && a.cfg.Queue != nil {
@@ -290,7 +302,7 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 			return event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
 				Workspace: id, FolderRef: ref, Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Origin: maker}, true
 		},
-		func(wsID string) { a.replyWorkspace(w, wsID) })
+		func(wsID string) { a.replyWorkspace(w, c, wsID) })
 }
 
 // machineOfRef is the machine whose report holds the folder ref, when exactly
@@ -977,17 +989,10 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		}
 		wsID = home
 	}
-	if wsID != "" {
-		may, err := c.May(run.ActSessionCreate, run.InWorkspace(wsID))
-		if err != nil {
-			a.internal(w)
-			return
-		}
-		if !may {
-			writeError(w, http.StatusForbidden, turnWorkspaceRefused)
-			return
-		}
+	if wsID != "" && !a.mayAt(w, c, run.ActSessionCreate, run.InWorkspace(wsID)) {
+		return
 	}
+
 	if !fromFolder && !sessionID.MatchString(string(wsID)) {
 		writeError(w, http.StatusBadRequest, "workspace must be "+sessionID.String())
 		return
@@ -1040,9 +1045,17 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := requestHash(parts...)
 	id := queue.NewID("")
-	a.idempotentCreate(w, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
+	a.idempotentCreate(w, c, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
 		func() (event.Event, bool) {
 			if fromFolder {
+				mode := own.Mode
+				if mode == "" {
+					mode = agents.DefaultMode
+				}
+				proposed := WorkspaceRequest{Mode: mode}
+				if c.KeyID != "" && policy.LimitsOf(c.Policy).OwnOnly && !c.limits.makes(a, w, &proposed) {
+					return event.Event{}, false
+				}
 				p, ok := a.folderPlace(w, c, body)
 				if !ok {
 					return event.Event{}, false
@@ -1213,6 +1226,9 @@ func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 		a.internal(w)
 		return "", false
 	} else if found {
+		if !a.mayAt(w, c, run.ActSessionCreate, run.InWorkspace(ids.WorkspaceID(made.ID))) {
+			return "", false
+		}
 		return made.ID, true
 	}
 	sb := true
@@ -1235,7 +1251,7 @@ func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 		return "", false
 	}
 	e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
-		Workspace: id, Machine: body.Machine, Sandbox: &sb, Mode: mode, Origin: c.origin(), Asked: ws != nil}
+		Workspace: id, Machine: body.Machine, Sandbox: &sb, Mode: mode, KeyID: c.KeyID, KeyName: c.KeyName, Origin: c.origin(), Asked: ws != nil}
 	switch {
 	case ws == nil:
 		e.FolderRef = body.FolderRef
@@ -1284,13 +1300,7 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, c *caller, p sessionP
 		}
 	}
 	if found != "" {
-		may, err := c.May(run.ActSessionCreate, run.InWorkspace(ids.WorkspaceID(found)))
-		if err != nil {
-			a.internal(w)
-			return "", false
-		}
-		if !may {
-			writeError(w, http.StatusForbidden, turnWorkspaceRefused)
+		if !a.mayAt(w, c, run.ActSessionCreate, run.InWorkspace(ids.WorkspaceID(found))) {
 			return "", false
 		}
 		return found, true
@@ -1302,7 +1312,7 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, c *caller, p sessionP
 	}
 	id := "ws_" + requestHash("direct workspace", body.Machine, body.FolderRef)[:16]
 	e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
-		Workspace: id, FolderRef: body.FolderRef, Machine: body.Machine, Sandbox: &sb, Mode: store.ModeDirect, Origin: c.origin()}
+		Workspace: id, FolderRef: body.FolderRef, Machine: body.Machine, Sandbox: &sb, Mode: store.ModeDirect, KeyID: c.KeyID, KeyName: c.KeyName, Origin: c.origin()}
 	if _, err := a.cfg.Store.AppendOnce(e); err != nil {
 		a.internal(w)
 		return "", false
@@ -1339,11 +1349,11 @@ func (a *API) folderPlace(w http.ResponseWriter, c *caller, body SessionRequest)
 	if reach, err := c.limits.machines(a); err != nil {
 		a.internal(w)
 		return sessionPlace{}, false
-	} else if !reach.home(machine) {
+	} else if !reach.registers(machine) {
 		writeError(w, http.StatusForbidden, agentPathRefused)
 		return sessionPlace{}, false
 	}
-	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: "session." + body.IdempotencyKey})
+	job, ok := a.checkFolders(w, c, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: "session." + body.IdempotencyKey})
 	if !ok {
 		return sessionPlace{}, false
 	}
