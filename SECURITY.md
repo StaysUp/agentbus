@@ -203,8 +203,9 @@ There, also hidden:
   `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or `signature` counts
   too. Everything after it to the end of the text is hidden, whatever its shape.
 - **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
-  `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two. As after a label,
-  the rest of the text is hidden.
+  `--private-key`, `--token`, `--password`, `--passwd`, `--credential`, with one dash or two
+  (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As after a
+  label, the rest of the text is hidden.
 - **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
 - **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
   user to the last `@` before the host, as Go's `url.Parse` splits it.
