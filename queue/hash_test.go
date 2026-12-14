@@ -3,9 +3,10 @@ package queue
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -47,10 +48,10 @@ func TestIdempotencyHashStableAcrossMachineKey(t *testing.T) {
 
 // A turn's idempotency key is held to what was asked, never to which of the
 // person's API keys asked: the key is who (Links.KeyID, hashLinks). 0.6.15
-// hashed it with the request, so a retry with the same fields was refused as
-// a key conflict in two cases: the turn was made before 0.6.15, whose token
-// is "first key" after the upgrade, and another of the person's keys sent
-// the retry.
+// and 0.6.16 hashed it with the request, so a retry with the same fields was
+// refused as a key conflict in two cases: the turn was made before 0.6.15,
+// whose token is "first key" after the upgrade, and another of the person's
+// keys sent the retry.
 func TestIdempotencyHashLeavesOutTheAPIKey(t *testing.T) {
 	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
 	for _, c := range []struct {
@@ -77,8 +78,8 @@ func TestIdempotencyHashLeavesOutTheAPIKey(t *testing.T) {
 
 // Requests that differ only in which of the person's API keys sent them are
 // one request: their jobs store the same hash. This reads the stored hash
-// itself, since the 0.6.15 comparison in createAt would also find a job whose
-// hash still held the key, and hide a key left in the hash.
+// itself, since createAt's comparison with a keyed hash (compat 0.6.17) would
+// also find a job whose hash still held the key, and hide a key left in it.
 func TestIdempotencyHashIsTheSameForEveryKey(t *testing.T) {
 	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
 	q, _ := open(t)
@@ -106,11 +107,12 @@ func TestIdempotencyHashIsTheSameForEveryKey(t *testing.T) {
 	}
 }
 
-// compat 0.6.15: drop the keyed hash. A turn job 0.6.15 made is stored under
-// the hash of its request with the API key that asked. Its retry still finds
-// it now that the key is out of the hash: sent with the same API key, which
-// leaving the key out would otherwise refuse, and sent with another.
-func TestIdempotencyKeyFindsATurn0615Made(t *testing.T) {
+// compat 0.6.17: drop the keyed hash. A turn job 0.6.15 or 0.6.16 made is
+// stored under the hash of its request with the API key that asked. Its retry
+// still finds it now that the key is out of the hash: sent with the same API
+// key, which leaving the key out would otherwise refuse, and sent with
+// another.
+func TestIdempotencyKeyFindsAKeyedTurn(t *testing.T) {
 	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
 	for _, sameKey := range []bool{true, false} {
 		name := map[bool]string{true: "retried with the same key", false: "retried with another of the person's keys"}[sameKey]
@@ -121,8 +123,9 @@ func TestIdempotencyKeyFindsATurn0615Made(t *testing.T) {
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
-			// What 0.6.15 hashed for this request, in the layout read off
-			// that release, with the key's id and name.
+			// What 0.6.15 and 0.6.16 hashed for this request, in the layout
+			// read off both releases (the same bytes), with the key's id and
+			// name.
 			sum := sha256.Sum256([]byte(`{"kind":"turn","spec":{"agent":"claude","folder":"/x","prompt":"hi"},` +
 				`"links":{"key_id":"` + laptop.KeyID + `","key_name":"laptop"}}`))
 			if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ? WHERE id = ?`, hex.EncodeToString(sum[:]), first.ID); err != nil {
@@ -154,25 +157,14 @@ func TestIdempotencyKeyFindsAKeyedTurnThatAwaitedItsWorkspace(t *testing.T) {
 			if err != nil || !created {
 				t.Fatalf("first: created %v, %v", created, err)
 			}
-			// The job as that build left it: asked while the workspace was
-			// made (no folders, the key in the hash), then settled
-			// (awaits.go): its folders filled in and the check it awaited
-			// kept.
-			asked := spec
-			asked.Awaits = "job_check"
-			sb, err := asked.asked().hashBytes()
-			if err != nil {
-				t.Fatal(err)
-			}
-			keyed := hashLinks(laptop)
-			keyed.KeyID, keyed.KeyName = laptop.KeyID, laptop.KeyName
-			h := hashOf(struct {
-				Kind     string          `json:"kind"`
-				Spec     json.RawMessage `json:"spec"`
-				Links    Links           `json:"links"`
-				Delivery string          `json:"delivery,omitempty"`
-			}{KindTurn, sb, keyed, ""})
-			if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ?, spec = json_set(spec, '$.awaited', 'job_check') WHERE id = ?`, h, first.ID); err != nil {
+			// The job as 0.6.16 left it: asked while the workspace was made,
+			// with no folders, and hashed in the layout read off that
+			// release, with the key's id and name; then settled (awaits.go),
+			// its folders filled in and the check it awaited kept.
+			sum := sha256.Sum256([]byte(`{"kind":"turn","spec":{"agent":"claude","prompt":"hi"},` +
+				`"links":{"key_id":"` + laptop.KeyID + `","key_name":"laptop"}}`))
+			if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ?, spec = json_set(spec, '$.awaited', 'job_check') WHERE id = ?`,
+				hex.EncodeToString(sum[:]), first.ID); err != nil {
 				t.Fatal(err)
 			}
 			retry := laptop
@@ -181,6 +173,131 @@ func TestIdempotencyKeyFindsAKeyedTurnThatAwaitedItsWorkspace(t *testing.T) {
 			}
 			retried(t, q, first, spec, retry)
 		})
+	}
+}
+
+// The same turn, retried while its workspace is still being made: the
+// retry names the check it awaits, as the turn was asked, and finds the turn
+// through either key; other fields still get a conflict.
+func TestIdempotencyKeyFindsAKeyedTurnStillAwaitingItsWorkspace(t *testing.T) {
+	asked := Spec{Harness: "claude", Prompt: "hi", Awaits: "job_check"}
+	for _, sameKey := range []bool{true, false} {
+		name := map[bool]string{true: "retried with the same key", false: "retried with another of the person's keys"}[sameKey]
+		t.Run(name, func(t *testing.T) {
+			q, _ := open(t)
+			laptop := keyLinks(t, q, "laptop")
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", Spec{Harness: "claude", FolderRef: "fld_0123456789abcdef", Prompt: "hi"}, laptop, testLimits, nil)
+			if err != nil || !created {
+				t.Fatalf("first: created %v, %v", created, err)
+			}
+			// As 0.6.16 left it while the workspace was made: no folders,
+			// the check it awaits, and the keyed hash.
+			sum := sha256.Sum256([]byte(`{"kind":"turn","spec":{"agent":"claude","prompt":"hi"},` +
+				`"links":{"key_id":"` + laptop.KeyID + `","key_name":"laptop"}}`))
+			if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ?, spec = json_set(json_remove(spec, '$.folder_ref'), '$.awaits', 'job_check') WHERE id = ?`,
+				hex.EncodeToString(sum[:]), first.ID); err != nil {
+				t.Fatal(err)
+			}
+			retry := laptop
+			if !sameKey {
+				retry = keyLinks(t, q, "deploy script")
+			}
+			retried(t, q, first, asked, retry)
+		})
+	}
+}
+
+// Leaving the API key out of the hash leaves who asked in it otherwise: the
+// asking tree. An agent's turn token never finds a person's turn by its
+// idempotency key, whether the job holds today's hash or a keyed one an
+// older build stored.
+func TestIdempotencyKeyOfAPersonsTurnIsNoAgents(t *testing.T) {
+	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
+	for _, keyed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "today's hash", true: "a keyed hash"}[keyed], func(t *testing.T) {
+			q, _ := open(t)
+			laptop := keyLinks(t, q, "laptop")
+			first, created, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, laptop, testLimits, nil)
+			if err != nil || !created {
+				t.Fatalf("first: created %v, %v", created, err)
+			}
+			if keyed {
+				sum := sha256.Sum256([]byte(`{"kind":"turn","spec":{"agent":"claude","folder":"/x","prompt":"hi"},` +
+					`"links":{"key_id":"` + laptop.KeyID + `","key_name":"laptop"}}`))
+				if _, err := q.db.Exec(`UPDATE jobs SET request_hash = ? WHERE id = ?`, hex.EncodeToString(sum[:]), first.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			agent := Links{Chain: &Chain{Root: first.Session, Depth: 1, By: first.Turn, BySession: first.Session}}
+			if _, _, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, agent, testLimits, nil); !errors.Is(err, ErrKeyConflict) {
+				t.Fatalf("an agent's request under the person's idempotency key: %v, want ErrKeyConflict", err)
+			}
+		})
+	}
+}
+
+// Work an agent asked for carries the person's API key in its links
+// (keyof.go), but its hash names the asking tree: a person's request under
+// the same idempotency key, through that key, another or none, is another
+// request, and a later turn of the same tree still finds the work.
+func TestIdempotencyKeyOfAskedWorkIsNoPersons(t *testing.T) {
+	q, _ := open(t)
+	laptop := keyLinks(t, q, "laptop")
+	lead, _, err := q.CreateTurnLinked(DefaultTeam, "p", Spec{Harness: "claude", Folder: "/x", Prompt: "lead"}, laptop, testLimits, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "build it"}
+	work, created, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, Links{Chain: &Chain{Root: lead.Session, Depth: 1, By: lead.Turn, BySession: lead.Session}}, testLimits, nil)
+	if err != nil || !created || work.Links.KeyID != laptop.KeyID {
+		t.Fatalf("asked work: created %v, key %q, %v; want laptop's key carried", created, work.Links.KeyID, err)
+	}
+	for _, l := range []Links{laptop, keyLinks(t, q, "deploy script"), {}} {
+		if _, _, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, l, testLimits, nil); !errors.Is(err, ErrKeyConflict) {
+			t.Fatalf("a person's request (key %q) under the asked work's idempotency key: %v, want ErrKeyConflict", l.KeyName, err)
+		}
+	}
+	later := Links{Chain: &Chain{Root: lead.Session, Depth: 1, By: "t_later", BySession: lead.Session}}
+	if again, created, err := q.CreateTurnLinked(DefaultTeam, "a1", spec, later, testLimits, nil); err != nil || created || again.ID != work.ID {
+		t.Fatalf("a later turn of the tree: %q, created %v, %v; want %s", again.ID, created, err, work.ID)
+	}
+}
+
+// The same request sent through many of the person's keys at once makes one
+// job, and every caller gets it.
+func TestIdempotencyKeyMakesOneJobThroughManyKeysAtOnce(t *testing.T) {
+	q, _ := open(t)
+	spec := Spec{Harness: "claude", Folder: "/x", Prompt: "hi"}
+	const n = 8
+	links := make([]Links, n)
+	for i := range links {
+		links[i] = keyLinks(t, q, fmt.Sprintf("key %d", i))
+	}
+	var wg sync.WaitGroup
+	ids, made, errs := make([]string, n), make([]bool, n), make([]error, n)
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			j, c, err := q.CreateTurnLinked(DefaultTeam, "k1", spec, links[i], testLimits, nil)
+			ids[i], made[i], errs[i] = j.ID, c, err
+		}()
+	}
+	close(start)
+	wg.Wait()
+	count := 0
+	for i := range n {
+		if errs[i] != nil || ids[i] != ids[0] {
+			t.Fatalf("caller %d: job %s (caller 0's %s), %v", i, ids[i], ids[0], errs[i])
+		}
+		if made[i] {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("%d callers made a job, want 1", count)
 	}
 }
 

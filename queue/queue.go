@@ -1701,7 +1701,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		deliverTo = deliver.Session
 	}
 	// The request's hash: spec as asked, with links l (hashLinks(links), or
-	// as 0.6.15 hashed them, below).
+	// as 0.6.15 and 0.6.16 hashed them, below).
 	hashFor := func(spec Spec, l Links) (string, error) {
 		specBytes, err := spec.asked().hashBytes()
 		if err != nil {
@@ -1735,11 +1735,11 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 			}
 			if err == nil {
 				if h != hash {
-					// compat 0.6.15: drop the keyed hash. 0.6.15 hashed the API
-					// key a turn was asked with into its request (hashLinks
-					// left it in), and a job a build before this change made
-					// keeps that hash. So a hash that differs is compared once
-					// more with the request as such a build hashed it: was,
+					// compat 0.6.17: drop the keyed hash. From 0.6.15 until
+					// this change the API key a turn was asked with was hashed
+					// into its request (hashLinks left it in), and a job made
+					// then keeps that hash. So a hash that differs is compared
+					// once more with the request as it was hashed then: was,
 					// with the API key the job was made with, from its stored
 					// links, whichever one sent this retry. A request of other
 					// fields differs there too.

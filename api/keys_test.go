@@ -137,8 +137,9 @@ func TestNewKeyWorksIsRecordedAndRevoked(t *testing.T) {
 // sends the retry: a key is who asks, and no field of the request. Nothing
 // new is started, and the record goes on naming the key that started the
 // turn. Other fields under the same idempotency_key are still refused,
-// through either key. (0.6.15 answered the retry through another key 409,
-// "other fields", and a client that then sent a new key ran the turn twice.)
+// through either key. (0.6.15 and 0.6.16 answered the retry through another
+// key 409, "other fields", and a client that then sent a new key ran the turn
+// twice.)
 func TestTurnRetryThroughAnotherKeyFindsTheTurn(t *testing.T) {
 	// The turn's start waits until the retries are answered. A turn that has
 	// already failed to start answers a retry with that refusal (notStarted),

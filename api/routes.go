@@ -139,9 +139,10 @@ func createReplies(success reply, extra ...reply) []reply {
 
 // startTurn's 400 and 500, saying what each means for a turn.
 var (
-	turnRefused = fail(http.StatusBadRequest, "The request is refused; error says why. "+
-		"This includes an agent whose program is not on the service's PATH: error names the agent and how to install it, "+
-		"and nothing is stored. GET /api/v0/harnesses shows which harnesses the service finds.")
+	turnRefused = fail(http.StatusBadRequest, "The request is refused; error says why, and nothing is stored. "+
+		"A retry of a turn that ended before it started gets the refusal it ended with instead (idempotency_key), "+
+		"such as an agent whose program is not on the service's PATH: error names the agent and how to install it. "+
+		"GET /api/v0/harnesses shows which harnesses the service finds.")
 	turnFailed = fail(http.StatusInternalServerError, "The store could not be written, or the agent's program would not start.")
 )
 
