@@ -219,6 +219,12 @@ func (s *Store) KeepCall(c body.Call) error {
 // Every credential this process handled is hidden in it and its stop word, as
 // in KeepCall.
 func (s *Store) KeepReply(r body.Reply) error {
+	if r.Unbuilt() {
+		// One form of the marker: every reader matches its hash
+		// (body.UnbuiltHash), and a null with white space around it would
+		// hash apart.
+		r.Message = body.Unbuilt
+	}
 	r.Message, _ = redact.Known.HideJSON(r.Message, nil)
 	r.Stop = redact.Known.Hide(r.Stop)
 	p := body.Piece{Kind: body.Message, Label: "assistant", JSON: r.Message}

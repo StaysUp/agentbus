@@ -12,13 +12,21 @@ import (
 
 // A reply the gateway could not rebuild is kept as body.Unbuilt. Replay reads
 // it (Reply finds it), so it knows the reply will never come; everything that
-// shows a call's reply shows none, as for a reply never kept.
+// shows a call's reply shows none, as for a reply never kept. A null with
+// white space around it, which a runner's record may send, is the same marker
+// and is kept as body.Unbuilt's own bytes, so every reader finds it.
 func TestUnbuiltReplyIsNoMessage(t *testing.T) {
+	for _, msg := range []string{string(body.Unbuilt), " null\n"} {
+		t.Run(msg, func(t *testing.T) { unbuiltIsNoMessage(t, msg) })
+	}
+}
+
+func unbuiltIsNoMessage(t *testing.T, msg string) {
 	s := open(t, filepath.Join(t.TempDir(), "events.db"))
 	if err := s.KeepCall(call("x-1", `{"role":"user","content":"null"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.KeepReply(body.Reply{Exchange: "x-1", Status: 200, Time: time.Unix(1, 0), Message: body.Unbuilt}); err != nil {
+	if err := s.KeepReply(body.Reply{Exchange: "x-1", Status: 200, Time: time.Unix(1, 0), Message: []byte(msg)}); err != nil {
 		t.Fatal(err)
 	}
 	r, ok, err := s.Reply("x-1")
