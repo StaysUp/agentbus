@@ -85,22 +85,26 @@ var Shapes = []Shape{
 	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}`)},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
 	{"a Stripe key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`)},
+	// These four rows have no \b at either end (found in review, 2026-12-14):
+	// each one's own literal prefix (pypi-, dckr_pat_, do[opr]_v1_, SG.) is
+	// distinctive enough on its own, and \b failed between two word
+	// characters, leaking the credential whole when an error glued a word
+	// straight onto either end with no space (a prefix with no separator
+	// before it, or a suffix such as ..._rejected after).
+	//
 	// From twine upload / uv publish stderr. Its macaroon body is base64,
 	// which an ordinary hyphenated name such as pypi-release-candidate is
-	// not: a required upper-case run tells the two apart (found in review,
-	// 2026-12-14), without narrowing the length a vendor's own cut leaves.
-	{"a PyPI API token", regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`)},
+	// not: a required upper-case run tells the two apart, without
+	// narrowing the length a vendor's own cut leaves.
+	{"a PyPI API token", regexp.MustCompile(`pypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`)},
 	// From docker login / docker push stderr.
-	{"a Docker Hub personal access token", regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{16,}`)},
+	{"a Docker Hub personal access token", regexp.MustCompile(`dckr_pat_[A-Za-z0-9_-]{16,}`)},
 	// A personal (dop_v1_), OAuth access (doo_v1_) or OAuth refresh
-	// (dor_v1_) token, each a 64-digit hex value. No trailing \b: the fixed
-	// count already bounds the match, and \b failed to match, leaking the
-	// token whole, when an error appended a word straight after it, with no
-	// space (found in review, 2026-12-14: ..._rejected).
-	{"a DigitalOcean token", regexp.MustCompile(`\bdo[opr]_v1_[0-9a-f]{64}`)},
-	// SG.<22 chars>.<43 chars>. No trailing \b, for the same reason as the
-	// DigitalOcean row above: the fixed counts already bound the match.
-	{"a SendGrid API key", regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)},
+	// (dor_v1_) token, each a 64-digit hex value. The fixed count already
+	// bounds the match at both ends, so dropping \b does not swallow more.
+	{"a DigitalOcean token", regexp.MustCompile(`do[opr]_v1_[0-9a-f]{64}`)},
+	// SG.<22 chars>.<43 chars>, the same reasoning as DigitalOcean above.
+	{"a SendGrid API key", regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)},
 	// A PEM private key, from its BEGIN line through its END line, whatever
 	// lies between. One cut before its END is hidden to the end of the text;
 	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block
