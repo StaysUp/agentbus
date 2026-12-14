@@ -73,7 +73,11 @@ func TestHidesEachShape(t *testing.T) {
 			"fakeToken0123456789abcdefgh", "login failed with "},
 		{"DigitalOcean", "auth failed with dop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 			"0123456789abcdef0123456789abcdef", "auth failed with "},
+		{"DigitalOcean, a word glued straight after it, no space", "auth failed with dop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_rejected",
+			"0123456789abcdef0123456789abcdef", "auth failed with "},
 		{"SendGrid", "mail failed with SG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+			"0123456789abcdefghijkl", "mail failed with "},
+		{"SendGrid, a word glued straight after it, no space", "mail failed with SG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG_rejected",
 			"0123456789abcdefghijkl", "mail failed with "},
 	} {
 		got := String(c.in)
@@ -229,6 +233,7 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBaMQswCQYDVQQGEwJJ\n-----END CERTIFICATE-----",
 		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
 		"the key file must hold a PEM private key",
+		"upload failed for pypi-release-candidate-2026-build",
 		"",
 	} {
 		if got := String(s); got != s {

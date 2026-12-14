@@ -85,15 +85,22 @@ var Shapes = []Shape{
 	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}`)},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
 	{"a Stripe key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`)},
-	// From twine upload / uv publish stderr.
-	{"a PyPI API token", regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]{20,}`)},
+	// From twine upload / uv publish stderr. Its macaroon body is base64,
+	// which an ordinary hyphenated name such as pypi-release-candidate is
+	// not: a required upper-case run tells the two apart (found in review,
+	// 2026-12-14), without narrowing the length a vendor's own cut leaves.
+	{"a PyPI API token", regexp.MustCompile(`\bpypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`)},
 	// From docker login / docker push stderr.
 	{"a Docker Hub personal access token", regexp.MustCompile(`\bdckr_pat_[A-Za-z0-9_-]{16,}`)},
 	// A personal (dop_v1_), OAuth access (doo_v1_) or OAuth refresh
-	// (dor_v1_) token, each a 64-digit hex value.
-	{"a DigitalOcean token", regexp.MustCompile(`\bdo[opr]_v1_[0-9a-f]{64}\b`)},
-	// SG.<22 chars>.<43 chars>.
-	{"a SendGrid API key", regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b`)},
+	// (dor_v1_) token, each a 64-digit hex value. No trailing \b: the fixed
+	// count already bounds the match, and \b failed to match, leaking the
+	// token whole, when an error appended a word straight after it, with no
+	// space (found in review, 2026-12-14: ..._rejected).
+	{"a DigitalOcean token", regexp.MustCompile(`\bdo[opr]_v1_[0-9a-f]{64}`)},
+	// SG.<22 chars>.<43 chars>. No trailing \b, for the same reason as the
+	// DigitalOcean row above: the fixed counts already bound the match.
+	{"a SendGrid API key", regexp.MustCompile(`\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`)},
 	// A PEM private key, from its BEGIN line through its END line, whatever
 	// lies between. One cut before its END is hidden to the end of the text;
 	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block
