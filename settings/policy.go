@@ -108,7 +108,7 @@ type AgentAPI struct {
 // ([workspaces]). A pointer is a key left out; once read from a store each is
 // set.
 type Workspaces struct {
-	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself, in Copy and Sandbox alike. A copy with work not applied is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
+	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself, in Copy and Sandbox alike. A copy with work not applied, including work whose checkpoint or upload failed, is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
 }
 
 // HistoryBudget is the share of the model's window own replay keeps a turn's

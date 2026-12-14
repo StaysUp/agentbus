@@ -2118,14 +2118,14 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 	// was lost or stopped before control recorded one -- a copy it left on disk
 	// under the workspace id. A folder-kind record (direct mode) has no copy.
 	var s *isolation.Space
+	var loadErr error
 	if w := at.job.Workspace; w != nil && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree) {
-		if sp, err := r.loadSpace(*w); err == nil {
-			s = sp
-		}
+		s, loadErr = r.loadSpace(*w)
 	} else if ws := at.job.Spec.Workspace; ws != "" {
-		if sp, err := r.loadSpace(queue.Workspace{Space: string(ws)}); err == nil {
-			s = sp
-		}
+		s, loadErr = r.loadSpace(queue.Workspace{Space: string(ws)})
+	}
+	if errors.Is(loadErr, isolation.ErrDiscardRecovery) {
+		return refuse("the interrupted discard could not be recovered. The original copy is still saved; fix the runner's storage and retry", http.StatusInternalServerError)
 	}
 	if s == nil {
 		// No copy anywhere to reset. Refuse, so a discard that reset nothing does
@@ -2152,8 +2152,11 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 		if errors.Is(err, isolation.ErrNoRestore) {
 			return refuse(err.Error(), http.StatusBadRequest)
 		}
-		if errors.Is(err, isolation.ErrRepoInTheWay) {
+		if errors.Is(err, isolation.ErrRepoInTheWay) || errors.Is(err, isolation.ErrDiscardEntry) {
 			return refuse(err.Error(), http.StatusConflict)
+		}
+		if errors.Is(err, isolation.ErrDiscardRecovery) {
+			return refuse("the interrupted discard could not be recovered. The original copy is still saved; fix the runner's storage and retry", http.StatusInternalServerError)
 		}
 		return refuse("the copy could not be reset to the last applied state, so nothing was discarded", http.StatusInternalServerError)
 	}
@@ -2256,7 +2259,7 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 	// later apply could write the folder's imported content wrongly.
 	undo := func(msg string) queue.Finish {
 		if res.PriorHead != "" {
-			if err := b.RestoreTo(s, res.PriorHead); err != nil {
+			if err := b.RollbackUpdate(s, res.PriorHead); err != nil {
 				// The copy could not be reset to its pre-update state, so it may hold
 				// the merge control is not recording. Say so rather than report a plain
 				// failure: a later turn must not reuse a copy in an unknown state.

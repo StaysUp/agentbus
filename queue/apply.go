@@ -492,8 +492,8 @@ func (q *Queue) Discard(team string, ws ids.WorkspaceID, machine string, by *By)
 	if err != nil {
 		return Job{}, false, err
 	}
-	if rec.Mark == len(rec.Turns)-1 {
-		// No ended unapplied turn. But a turn in flight will leave unapplied
+	if rec.Mark == len(rec.Turns)-1 && len(rec.Unrecorded) == 0 {
+		// No ended unapplied or unrecorded turn. But a turn in flight will leave unapplied
 		// changes in the copy, so the discard is not "nothing to do": it queues,
 		// waits for the turn in the lane, and drops it at the finish. Only with no
 		// turn in flight either is there truly nothing to discard.
@@ -558,10 +558,11 @@ func (q *Queue) DroppedTurns(team string, ws ids.WorkspaceID) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(rec.Turns)-rec.Mark-1)
+	out := make([]string, 0, len(rec.Turns)-rec.Mark-1+len(rec.Unrecorded))
 	for _, t := range rec.Turns[rec.Mark+1:] {
 		out = append(out, t.Turn)
 	}
+	out = append(out, rec.Unrecorded...)
 	return out, nil
 }
 

@@ -64,7 +64,7 @@ func openFork(r Request) (*Space, error) {
 	}
 	if s, err := Load(r.Workdir, filepath.Join(r.Workdir, r.ID)); err == nil {
 		return s, nil // a retry of the job that made it
-	} else if errors.Is(err, ErrOldGit) {
+	} else if errors.Is(err, ErrOldGit) || errors.Is(err, ErrDiscardRecovery) {
 		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	ctx := ctxOf(r)

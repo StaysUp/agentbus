@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,6 +38,7 @@ import (
 
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 )
 
@@ -212,6 +214,67 @@ func (s *service) superviseRunner(rc config, stop <-chan struct{}) {
 		case <-time.After(time.Second):
 		}
 	}
+}
+
+// stillRunning is what up says when a signal stops it while n turns run: its
+// built-in runner is a process of its own and goes on with them, so the stop
+// did not stop them, and nothing else said so. Fixed wording; "" for none.
+func stillRunning(n int) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n == 1:
+		return "1 turn is still running: stopping agentbus up does not stop it. Start agentbus up again to watch or stop it"
+	}
+	return strconv.Itoa(n) + " turns are still running: stopping agentbus up does not stop them. Start agentbus up again to watch or stop them"
+}
+
+// leftRunningMax bounds the one read turnsLeftRunning makes, and
+// leftRunningWait how long the stop waits for it.
+const (
+	leftRunningMax  = 1000
+	leftRunningWait = 2 * time.Second
+)
+
+// turnsLeftRunning counts the turns that go on when this up stops: the ones a
+// runner has taken and not ended, read from control's queue, never from a
+// runner. A queued turn is not one: no runner takes it while up is away. The
+// count is as the queue stood when the signal came: a turn a runner takes in
+// the moment before up stops serving is not in it. 0 when up's runner stops
+// with it (a test of up in this process), and when the queue cannot be read
+// or does not answer in leftRunningWait: the stop is not held up for a count.
+func (s *service) turnsLeftRunning() int {
+	if s.stopSupervise == nil || s.queue == nil {
+		return 0
+	}
+	got := make(chan int, 1)
+	go func() {
+		open, err := s.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn, Open: true}, leftRunningMax)
+		if err != nil {
+			got <- 0
+			return
+		}
+		got <- runningOf(open)
+	}()
+	select {
+	case n := <-got:
+		return n
+	case <-time.After(leftRunningWait):
+		return 0
+	}
+}
+
+// runningOf counts the jobs a runner holds. List reads the open ones and then
+// each by itself, so one that ended between the two reads comes back ended:
+// it is not counted, and neither is a queued one.
+func runningOf(jobs []queue.Job) int {
+	n := 0
+	for _, j := range jobs {
+		if j.State == queue.Taken || j.State == queue.Running {
+			n++
+		}
+	}
+	return n
 }
 
 // held says another process holds the lock at path.

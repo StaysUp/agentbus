@@ -132,9 +132,31 @@ type format interface {
 	// reply lays out a kept reply as history, and says how it left the turn.
 	// A tool call it asked for gets unanswered as its result (ending.results).
 	reply(rep body.Reply, stop, unanswered string) ([]json.RawMessage, ending, error)
-	// canEnd reports whether a history of a turn that did not finish may be
-	// followed by the note. kept says it ends with the turn's kept reply.
-	canEnd(msgs []json.RawMessage, kept bool) bool
+	// sound checks a conversation against the vendor's order rules, the
+	// ones AgentBus's own additions could break (order.go): where a message
+	// of each role may stand, and that every tool call has its result. Every
+	// body AgentBus changed is checked before it is sent (changedSound), and
+	// every history before it is used (soundHistory). It says what is wrong
+	// in fixed words.
+	sound(msgs []json.RawMessage) error
+	// place is where a user message AgentBus adds goes at the end of a
+	// conversation: the format decides it, never a count (order.go).
+	place(msgs []json.RawMessage) int
+	// fits reports whether a user message AgentBus adds may stand at i in
+	// msgs by the rules sound checks, looking only at its neighbours. A
+	// note given at a place that no longer fits (the harness changed its
+	// layout inside the turn) moves on to the next place that does
+	// (withNotes).
+	fits(msgs []json.RawMessage, i int) bool
+	// mend is the order to read a stored request's messages in when a
+	// history is built from it: an earlier build's note moved to where place
+	// puts it now (order.go). It returns the messages' indexes.
+	mend(msgs []json.RawMessage) []int
+	// summarised reports whether a main-thread request that is not fresh
+	// carries a sign of a compaction: the harness's summary in place of the
+	// conversation. Only that makes a request compacted; a layout the gateway
+	// does not know is not a compaction.
+	summarised(req request, prompt string) bool
 	// prompt is the person's message; note is AgentBus's note.
 	prompt(text string) json.RawMessage
 	note(text string) json.RawMessage
@@ -455,7 +477,7 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 		if err != nil {
 			return nil, err
 		}
-		return r.keep(k, h, keep), nil
+		return r.keep(k, h, keep)
 	}
 	// A turn that may be missing events cannot say which call was its last.
 	incomplete, err := r.src.TurnIncomplete(session, turn)
@@ -507,12 +529,12 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 		if err != nil {
 			return nil, err
 		}
-		return r.keep(k, h, keep), nil
+		return r.keep(k, h, keep)
 	}
 	// The turn's main-thread calls, newest first.
 	var mains []call
 	for _, c := range calls {
-		if isMain(c.id, main, true) || c.a.Compacted {
+		if isMain(c.id, main, true) || (c.a.Compacted && r.compacted(c, ti)) {
 			mains = append(mains, c)
 		}
 	}
@@ -525,7 +547,7 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 		if err != nil {
 			return nil, err
 		}
-		return r.keep(k, h, keep), nil
+		return r.keep(k, h, keep)
 	}
 	a := newest.a
 	// A reply with an error did not arrive whole: its stop reason is what
@@ -571,7 +593,7 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 			return nil, err
 		}
 	}
-	return r.keep(k, h, keep), nil
+	return r.keep(k, h, keep)
 }
 
 // fromCall starts a history from one stored call's request: its messages
@@ -585,8 +607,10 @@ func (r *Replayer) fromCall(turn string, c store.CallContext, msgs []json.RawMes
 			pieces = append(pieces, i)
 		}
 	}
-	for i, m := range msgs {
-		hm, err := r.f.asHistory(m)
+	// Read in the format's order (mend): a note an earlier build put where
+	// the vendor refused it goes where it belongs now.
+	for _, i := range r.f.mend(msgs) {
+		hm, err := r.f.asHistory(msgs[i])
 		if err != nil {
 			return nil, &missing{why: "turn " + turn + "'s stored request cannot be replayed: " + err.Error(), kind: unusableCall}
 		}
@@ -634,7 +658,11 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 	asked := false
 	for i := range mains {
 		c := &mains[i]
-		if r.compacted(*c, ti) {
+		// A call the vendor did not accept is never a base: its request may
+		// be one AgentBus made and the vendor refused (2026-12-14: a note
+		// after a system message, refused, became every later turn's
+		// history).
+		if r.compacted(*c, ti) || !accepted(c.a) {
 			continue
 		}
 		if base == nil {
@@ -658,7 +686,7 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		}
 	}
 	if base == nil {
-		return nil, &missing{why: "turn " + turn + "'s harness compacted its context and none of its main-thread requests from before that is stored, so its history cannot be rebuilt", kind: unusableCall}
+		return nil, &missing{why: "turn " + turn + "'s harness compacted its context and none of its main-thread requests from before that is stored with a reply the vendor accepted, so its history cannot be rebuilt", kind: unusableCall}
 	}
 	after := 0
 	for _, c := range mains {
@@ -679,7 +707,7 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		h.add(turn, base.a.Exchange, -1, items...)
 		h.add("", "", -2, e.results...)
 	}
-	if !r.f.canEnd(h.messages, asked) {
+	if canFollow(r.f, h.messages, r.f.note("")) != nil {
 		return nil, &missing{why: "turn " + turn + "'s last main-thread request before its harness compacted ends in a layout the gateway does not know", kind: unusableCall}
 	}
 	// The model's last words: the newest reply, when it finished the turn.
@@ -739,6 +767,11 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 	return h, nil
 }
 
+// accepted says the vendor answered a call with a 2xx.
+func accepted(a store.Call) bool {
+	return a.Responded && a.Status >= http.StatusOK && a.Status < http.StatusMultipleChoices
+}
+
 // call is one stored call of a turn, as history reads it.
 type call struct {
 	a     store.Call
@@ -749,8 +782,8 @@ type call struct {
 }
 
 // compacted says a main-thread call is one its harness compacted: a request
-// not in the layout a fresh process sends (format.fresh), the one test of a
-// compaction. Who applies it depends on whether the record holds the agent's
+// not in the layout a fresh process sends (format.fresh) that carries the
+// harness's summary (format.summarised), the one test of a compaction. Who applies it depends on whether the record holds the agent's
 // own request:
 //   - a turn that carries no history (no replay_from) is never spliced, so
 //     its stored requests are the agent's own bytes, and the history applies
@@ -767,15 +800,27 @@ type call struct {
 //
 // Not model.requested's replayed: a call through control's relay, as every
 // runner's is, records 0 there even when the runner's gateway spliced it.
+//
+// A recorded history.compacted counts only when the request carries the
+// sign of a summary too: builds before 0.6.16 recorded the verdict on every
+// request not in the fresh layout, such as Claude Code's reminder layout
+// after a refused call (1,357 of them, none a compaction, 2026-12-01 to
+// 12-14), and the sessions they are in must still continue.
 func (r *Replayer) compacted(c call, ti turnInfo) bool {
-	if c.a.Compacted {
-		return true
+	req := request{msgs: c.msgs, tools: c.tools, id: c.id}
+	if !r.f.summarised(req, ti.prompt) {
+		return false
 	}
-	return ti.from == "" && !r.f.fresh(request{msgs: c.msgs, tools: c.tools, id: c.id}, ti.prompt)
+	return c.a.Compacted || (ti.from == "" && !r.f.fresh(req, ti.prompt))
 }
 
-// keep stores h as turn k's history when keep is set, and returns it.
-func (r *Replayer) keep(k [2]string, h *history, keep bool) *history {
+// keep checks h against the vendor's order rules (soundHistory), then
+// stores it as turn k's history when keep is set, and returns it. A history
+// that breaks them is not used: no request could carry it.
+func (r *Replayer) keep(k [2]string, h *history, keep bool) (*history, error) {
+	if err := soundHistory(r.f, h); err != nil {
+		return nil, &missing{why: "turn " + k[1] + "'s history breaks the vendor's order rules: " + err.Error(), kind: unusableCall}
+	}
 	if keep {
 		r.mu.Lock()
 		if len(r.hists) >= memoMax {
@@ -784,7 +829,7 @@ func (r *Replayer) keep(k [2]string, h *history, keep bool) *history {
 		r.hists[k] = h
 		r.mu.Unlock()
 	}
-	return h
+	return h, nil
 }
 
 // notReached is the history of a turn whose main thread made no call. One
@@ -934,7 +979,7 @@ func endUnfinished(f format, h *history, turn string, a store.Call, end store.Tu
 	default:
 		how = "its last reply was cut off, so that reply is left out"
 	}
-	if !f.canEnd(h.messages, kept) {
+	if canFollow(f, h.messages, f.note("")) != nil {
 		// A request that ended in a way the format cannot follow with the
 		// note: for Claude Code, the model's own words (a prefill); for
 		// codex, a tool call with no result.
@@ -1111,9 +1156,18 @@ func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 //
 // Either way, a main-thread request carries the turn's notes first
 // (withNotes), as if the agent had sent them.
+//
+// What it changed is named on the rewrite (Edited: the notes, the history),
+// so the call's model.responded says whether the vendor answered the
+// harness's own bytes or AgentBus's. Notes it left out, to keep the vendor's
+// order rules, wait for the next call, and note.held says why.
 func (r *Replayer) Rewrite(session, turn string, data []byte) gateway.Rewrite {
 	nc := r.withNotes(session, turn, data)
 	rw := r.rewrite(session, turn, nc.data)
+	if nc.held != "" && rw.Refuse == nil {
+		rw.Events = append(rw.Events, event.Event{Kind: event.NoteHeld,
+			Error: "AgentBus sent this request without the turn's notes: with them it would break the vendor's order rules (" + nc.held + "). They wait for the next call."})
+	}
 	if rw.Refuse != nil {
 		if len(nc.taken) > 0 {
 			r.notes.ReturnNotes(session, turn, nc.taken)
@@ -1122,6 +1176,12 @@ func (r *Replayer) Rewrite(session, turn string, data []byte) gateway.Rewrite {
 	}
 	if rw.Body == nil && nc.changed {
 		rw.Body = nc.data
+	}
+	if nc.changed {
+		rw.Edited = append(rw.Edited, gateway.EditedNotes)
+	}
+	if rw.Replayed > 0 {
+		rw.Edited = append(rw.Edited, gateway.EditedHistory)
 	}
 	rw.Replied = r.replied(session, turn, nc)
 	return rw
@@ -1160,7 +1220,7 @@ func (r *Replayer) judge(session string, ti turnInfo, data []byte) []event.Event
 	}
 	fresh := r.f.fresh(req, ti.prompt)
 	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
-	if err != nil || !known || !isMain(req.id, main, known) || fresh {
+	if err != nil || !known || !isMain(req.id, main, known) || fresh || !r.f.summarised(req, ti.prompt) {
 		return nil
 	}
 	return compactedEvent()
@@ -1329,15 +1389,22 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 		// Another system prompt (codex: another thread): a subagent or a
 		// side call, never main, whatever its messages carry.
 		return nil, nil, 0, true, nil, nil
-	case known && !fresh && carried != nil:
-		// The main thread without the prompt where a fresh process puts it,
-		// after its requests carried the history: the harness compacted its
-		// context inside this one turn, and its summary covers the history.
+	case known && !fresh && carried != nil && r.f.summarised(req, ti.prompt):
+		// The main thread with the harness's summary in place of its
+		// conversation, after its requests carried the history: the harness
+		// compacted its context inside this one turn, and its summary covers
+		// the history. A request that is only not fresh is no compaction
+		// (summarised): it is refused below, never sent on without the
+		// history (2026-12-14: Claude Code's older layout was read as a
+		// compaction 1,357 times, and none was one).
 		// The request goes on as the harness sent it, recorded; nothing
 		// depends on it, since the next turn is built from the record
 		// (compactedHistory), not from the harness's summary.
 		out, hdr := r.f.passOn(req, carried)
 		return out, hdr, 0, out == nil, compactedEvent(), nil
+	case known && !fresh && carried != nil:
+		// Neither fresh nor compacted: a layout the gateway does not know.
+		return nil, nil, 0, false, nil, errors.New("a request of the turn's main thread " + r.f.freshRule() + ", and carries no summary of a compaction, so the replayed history cannot be placed")
 	case known && !fresh:
 		// No request of the turn carried the history yet (its first was
 		// refused, or the service restarted inside the turn): sent on, it
@@ -1374,6 +1441,14 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 	out, hdr, err = r.f.build(req, h, ti.prompt)
 	if err != nil {
 		return nil, nil, 0, false, nil, err
+	}
+	// The spliced body keeps the vendor's order rules. One that breaks
+	// them is refused, as any request whose history cannot be placed: sent
+	// on as the harness sent it, the model would get a turn with no past.
+	if built, ok := r.f.parse(out); !ok {
+		return nil, nil, 0, false, nil, errors.New("the request with the history in front cannot be read")
+	} else if err := changedSound(r.f, req.msgs, built.msgs); err != nil {
+		return nil, nil, 0, false, nil, errors.New("the request with the history of turn " + ti.from + " in front breaks the vendor's order rules: " + err.Error())
 	}
 	r.mark(r.carried, session, ti.turn)
 	return out, hdr, len(h.messages), false, evs, nil
@@ -1516,7 +1591,32 @@ var claudeCutStops = map[string]bool{"max_tokens": true, "model_context_window_e
 
 func (claude) recoverable() bool { return true }
 
-func (claude) mainLayout(msgs []json.RawMessage, prompt string) bool { return mainLayout(msgs, prompt) }
+// mainLayout: the turn's prompt and a role-system message, or the prompt
+// and one of Claude Code's reminders in a user message, as its reminder
+// layout carries them (freshLayout). A stored request of a replayed turn has
+// the earlier turns' history in front of the prompt, so this looks at the
+// whole request, not at where a fresh one puts the prompt (Codex review,
+// 2026-12-14: a reminder-only session could not go past its second turn).
+func (claude) mainLayout(msgs []json.RawMessage, prompt string) bool {
+	if mainLayout(msgs, prompt) {
+		return true
+	}
+	if !hasPrompt(msgs, prompt) {
+		return false
+	}
+	for _, m := range msgs {
+		if role(m) != "user" {
+			continue
+		}
+		blocks, _ := body.Elements(field(m, "content"))
+		for _, b := range blocks {
+			if isReminder(b) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (claude) hasPrompt(msgs []json.RawMessage, prompt string) bool { return hasPrompt(msgs, prompt) }
 
@@ -1568,12 +1668,6 @@ func (claude) reply(rep body.Reply, stop, unanswered string) ([]json.RawMessage,
 	return []json.RawMessage{m}, e, nil
 }
 
-// canEnd: the note is an assistant message, so the history must not end
-// with one.
-func (claude) canEnd(msgs []json.RawMessage, _ bool) bool {
-	return role(msgs[len(msgs)-1]) != "assistant"
-}
-
 func (claude) prompt(text string) json.RawMessage {
 	return body.Object([]body.Field{{Key: "role", Value: json.RawMessage(`"user"`)}, {Key: "content", Value: jsonString(text)}})
 }
@@ -1621,12 +1715,12 @@ func (claude) parse(data []byte) (request, bool) {
 }
 
 func (claude) fresh(req request, prompt string) bool {
-	_, _, ok := freshLayout(req.msgs, prompt)
+	_, ok := freshLayout(req.msgs, prompt)
 	return ok
 }
 
 func (claude) freshRule() string {
-	return "(its system prompt) does not carry the turn's prompt as the last text block of its user messages before its first system message"
+	return "(its system prompt) does not carry the turn's prompt as the last text block of its user messages before its first system message, nor in its first user message with only Claude Code's reminders after it"
 }
 
 // build puts the history in front of a fresh Claude Code request.
@@ -1638,7 +1732,8 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 			safeguards = f.Value
 		}
 	}
-	promptText, sys, _ := freshLayout(msgs, prompt)
+	fl, _ := freshLayout(msgs, prompt)
+	promptText := fl.text
 	var err error
 
 	// The fresh process's first system message, cut to its hook texts and
@@ -1646,11 +1741,23 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// history with no environment has no such copy (no earlier turn reached
 	// the model, as when a session's first turn failed before its first
 	// call, or the turn that had it went into AgentBus's summary), so the
-	// message is kept whole, as a fresh process sends it.
-	m1 := msgs[sys]
-	if prior := systemText(h.messages); strings.Contains(prior, envMark[2:]) {
-		if m1, err = cutMessage(msgs[sys], prior); err != nil {
-			return nil, nil, err
+	// message is kept whole, as a fresh process sends it. The reminder
+	// layout has no such message: its environment is a reminder after the
+	// prompt (fl.after), which goes in whole, after the prompt, as Claude
+	// Code put it.
+	var m1 json.RawMessage
+	env := ""
+	if fl.sys >= 0 {
+		m1 = msgs[fl.sys]
+		env = systemText(msgs[fl.sys : fl.sys+1])
+		if prior := systemText(h.messages); strings.Contains(prior, envMark[2:]) {
+			if m1, err = cutMessage(msgs[fl.sys], prior); err != nil {
+				return nil, nil, err
+			}
+		}
+	} else {
+		for _, b := range append(append([]json.RawMessage{}, fl.env...), fl.after...) {
+			env += textOf(field(b, "text")) + "\n"
 		}
 	}
 
@@ -1664,7 +1771,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	var tools json.RawMessage
 	for i, f := range fields {
 		if f.Key == "tools" {
-			fields[i].Value = carryLoaded(f.Value, h, systemText(msgs[sys:sys+1]))
+			fields[i].Value = carryLoaded(f.Value, h, env)
 			tools = fields[i].Value
 		}
 	}
@@ -1677,14 +1784,14 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// What the turn's own replies follow is the history its first request
 	// sent, so a request that sends another leaves their thinking out too
 	// (sentHistory).
-	rest := msgs[sys+1:]
+	rest := msgs[fl.end:]
 	if h.sent.differs(hist) {
 		rest = staleThinking(claude{}, nil, rest)
 	}
 	// Claude Code's standing context (CLAUDE.md, memory, AGENTS.md: context)
 	// rides in the history's first message (withStanding put it there before
 	// the fit when it was missing), so the fresh process's own copy in the
-	// person's message (msgs[:sys]) does not go in again. Nor does a file
+	// person's message (msgs[:fl.at+1]) does not go in again. Nor does a file
 	// read Claude Code put there for an "@path" in the prompt: only the
 	// prompt goes in, and the model reads the file if it needs it. Claude
 	// Code 2.1.333 answers that Read with the whole file, not a stub for a
@@ -1693,27 +1800,42 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	// summary, a user message after the context: the context and the
 	// summary's block go first in the new prompt's message, where a later
 	// step finds them (context, summaryIn), and the request alternates as
-	// Claude Code's does.
-	content := promptText
+	// Claude Code's does. In the reminder layout the reminders after the
+	// prompt (the environment) stay after it.
+	textBlock := func(v json.RawMessage) json.RawMessage {
+		return body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: v}})
+	}
+	var blocks []json.RawMessage
 	if n := len(hist); n > 0 {
 		if text, rest, ok := (claude{}).summaryIn(hist[n-1]); ok && rest == nil {
 			ctx, _ := claude{}.context(hist[n-1])
 			hist = hist[:n-1]
-			content = joinArray(append(append([]json.RawMessage{}, ctx...),
-				body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: jsonString(text)}}),
-				body.Object([]body.Field{{Key: "type", Value: json.RawMessage(`"text"`)}, {Key: "text", Value: promptText}})))
+			blocks = append(append(blocks, ctx...), textBlock(jsonString(text)))
 		}
 	}
+	content := promptText
+	if len(blocks) > 0 || len(fl.env) > 0 || len(fl.after) > 0 {
+		blocks = append(append(append(blocks, fl.env...), textBlock(promptText)), fl.after...)
+		content = joinArray(blocks)
+	}
+	// AgentBus's notes between the person's message and the rest (notes.go
+	// put them there) keep their place after it.
+	notesEnd := fl.end
+	if fl.sys >= 0 {
+		notesEnd = fl.sys
+	}
+	notes := msgs[fl.at+1 : notesEnd]
 	// On the turn's first request only (the person's message and Claude
 	// Code's system message, nothing else yet), a breakpoint on the history's
 	// last message, the earlier turn's reply. That is where a resumed
 	// process puts one, so the whole history is read from cache from then on.
 	// Its cache_control is copied from Claude Code's own (breakpointValue).
-	addBP := len(msgs) == sys+1 && len(hist) > 0
+	addBP := len(msgs) == fl.end && len(hist) > 0
 	var newMsgs []json.RawMessage
 	newMsgs = append(newMsgs, hist...)
 	newMsgs = append(newMsgs, body.Object([]body.Field{{Key: "role", Value: json.RawMessage(`"user"`)},
 		{Key: "content", Value: content}}))
+	newMsgs = append(newMsgs, notes...)
 	if m1 != nil {
 		newMsgs = append(newMsgs, m1)
 	}
@@ -1933,6 +2055,11 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 		case "assistant":
 			if left, ok := (claude{}).withoutThinking(m); ok {
 				out = append(out, left)
+			} else if n := len(out); n > 0 && role(out[n-1]) == "system" {
+				// A role-system message must come before an assistant
+				// message (sound): one of thinking only that stood there
+				// becomes a note in its place.
+				out = append(out, noteMessage(thinkingLeftOut))
 			}
 			continue
 		case "system":
@@ -2058,30 +2185,108 @@ func identityOf(blocks []json.RawMessage) string {
 	return b.String()
 }
 
-// freshLayout checks a fresh Claude Code request's layout: the person's
-// message, then a system message. The person's message is every user
-// message before that system message (personsMessage), and the last of
-// them is a list whose last block is the text of the turn's prompt. It
-// returns that text block's text value and the system message's index.
-func freshLayout(msgs []json.RawMessage, prompt string) (json.RawMessage, int, bool) {
-	sys := personsMessage(msgs)
-	if sys < 1 {
-		return nil, 0, false
+// freshAt is where a fresh Claude Code request has its parts.
+type freshAt struct {
+	// text is the prompt's text block's text value; at is the message that
+	// holds it, the last of the person's messages.
+	text json.RawMessage
+	at   int
+	// end is where the person's message, and AgentBus's notes after it,
+	// end: the first message of the rest of the request. sys is the first
+	// role-system message (end-1), or -1 in the reminder layout.
+	end, sys int
+	// after are the blocks of message at after the prompt's: in the
+	// reminder layout, the environment and Claude Code's other reminders.
+	// env are the reminders in front of the prompt that hold the
+	// environment, in the reminder layout: the rest in front of it is
+	// standing context the history already holds.
+	after, env []json.RawMessage
+}
+
+// freshLayout checks a fresh Claude Code request's layout. Claude Code has
+// two:
+//   - the system layout: the person's message, then a role-system message
+//     with the environment. The person's message is every user message
+//     before that system message (personsMessage), and the last of them is a
+//     list whose last block is the text of the turn's prompt. AgentBus's notes
+//     may stand between the two (place puts a note before a trailing system
+//     message).
+//   - the reminder layout, with no role-system message at all: what the
+//     system messages held is a <system-reminder> block inside a user
+//     message, the environment in the person's message. Claude Code 2.1.341
+//     sends it after the API refused a role-system message
+//     (system_role_misplaced), for the rest of its process, and to a model
+//     without system-role messages (2026-12-14, the 94 refused calls). The
+//     person's message holds the turn's prompt as a text block, Claude Code's
+//     reminders in front of it, and only reminders after it.
+func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
+	end, sys := personsMessage(msgs), -1
+	if end >= 1 {
+		sys, end = end, end+1
+	} else {
+		for _, m := range msgs {
+			if role(m) == "system" {
+				return freshAt{}, false
+			}
+		}
+		end = leadingUser(msgs)
+		if end < 1 || role(msgs[0]) != "user" {
+			return freshAt{}, false
+		}
 	}
-	blocks, ok := body.Elements(field(msgs[sys-1], "content"))
+	last := end
+	if sys >= 0 {
+		last = sys
+	}
+	at := last - 1
+	for at >= 0 && isClaudeNote(msgs[at]) {
+		at--
+	}
+	if at < 0 {
+		return freshAt{}, false
+	}
+	blocks, ok := body.Elements(field(msgs[at], "content"))
 	if !ok || len(blocks) == 0 {
-		return nil, 0, false
+		return freshAt{}, false
 	}
-	last := blocks[len(blocks)-1]
-	if body.Label(last, "type") != "text" {
-		return nil, 0, false
+	p := len(blocks) - 1
+	if sys < 0 {
+		// The prompt's block, then reminders only; and a reminder of
+		// Claude Code's somewhere in the person's message, which no side
+		// call carries.
+		for p >= 0 && isReminder(blocks[p]) {
+			p--
+		}
+		reminded := p < len(blocks)-1
+		for _, b := range blocks[:max(p, 0)] {
+			reminded = reminded || isReminder(b)
+		}
+		if p < 0 || !reminded {
+			return freshAt{}, false
+		}
 	}
-	text := field(last, "text")
+	if body.Label(blocks[p], "type") != "text" {
+		return freshAt{}, false
+	}
+	text := field(blocks[p], "text")
 	var s string
 	if json.Unmarshal(text, &s) != nil || !samePrompt(s, prompt) {
-		return nil, 0, false
+		return freshAt{}, false
 	}
-	return text, sys, true
+	var env []json.RawMessage
+	if sys < 0 {
+		for _, b := range blocks[:p] {
+			if isReminder(b) && strings.Contains(textOf(field(b, "text")), envMark[2:]) {
+				env = append(env, b)
+			}
+		}
+	}
+	return freshAt{text: text, at: at, end: end, sys: sys, after: blocks[p+1:], env: env}, true
+}
+
+// isReminder says b is a text block of Claude Code's own context.
+func isReminder(b json.RawMessage) bool {
+	return body.Label(b, "type") == "text" && strings.HasPrefix(textOf(field(b, "text")), reminderMark)
 }
 
 // personsMessage is the index of a fresh request's first system message
@@ -2107,6 +2312,25 @@ func personsMessage(msgs []json.RawMessage) int {
 		}
 	}
 	return -1
+}
+
+// personEnd is where a fresh request's person's message ends, in either of
+// Claude Code's layouts (freshLayout), without AgentBus's notes after it; 0
+// when the request opens with no user message.
+func personEnd(msgs []json.RawMessage) int {
+	end := personsMessage(msgs)
+	if end < 1 {
+		for _, m := range msgs {
+			if role(m) == "system" {
+				return 0
+			}
+		}
+		end = leadingUser(msgs)
+	}
+	for end > 0 && isClaudeNote(msgs[end-1]) {
+		end--
+	}
+	return end
 }
 
 // mainLayout reports whether a stored request has the main thread's layout: a

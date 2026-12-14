@@ -21,10 +21,24 @@ jobs:
   # Ubuntu runs on every pull request, and macOS runs on every push to main
   # and on a pull request labelled ci-macos (one that touches Mac-only code:
   # the wall, the Keychain). Merges land one at a time with main's CI
-  # watched, so a macOS break shows on the merge that made it. The two jobs
-  # keep the names the branch rule requires; a skipped job counts as passed.
-  test:
-    name: CI (ubuntu-latest)
+  # watched, so a macOS break shows on the merge that made it. The two
+  # results keep the names the branch rule requires; a skipped job counts as
+  # passed.
+  #
+  # Each runs the gate from AGENTS.md in parts (the Makefile's gate-rest and
+  # gate-group), so no one go test runs near its 40-minute -timeout:
+  # 2026-12-14, cmd/agentbus alone ran past it on macOS with no test failing.
+  # gate-rest is gofmt on tracked files only (so a local _references/ folder
+  # never counts), go vet with and without the integration tag, the check
+  # that each test of cmd/agentbus is in exactly one group, every other
+  # package's tests with -race, the launch golden at /tmp and the build. Each
+  # group is about a fifth of cmd/agentbus's tests, with -race: the largest
+  # ran 6.5 minutes on a Mac where the whole package ran 21, so about 12 on
+  # the slowest runner seen (40). Ubuntu runs the
+  # parts as parallel jobs, and the job named CI (ubuntu-latest) passes only
+  # when all of them passed. macOS runs them one after another in one job.
+  ubuntu-rest:
+    name: CI (ubuntu-latest) rest
     runs-on: ubuntu-latest
     steps:
       # actions/checkout v7.0.1
@@ -38,11 +52,46 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # The gate from AGENTS.md: gofmt on tracked files only (so a local
-      # _references/ folder never counts), go vet with and without the
-      # integration tag, every test with -race, and the build.
-      - name: make gate
-        run: make gate
+      - name: make gate-rest
+        run: make gate-rest
+
+  ubuntu-group:
+    name: CI (ubuntu-latest) group ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 1 to the Makefile's TEST_GROUPS (tools/testgroups checks it).
+        group: [1, 2, 3, 4, 5]
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # actions/setup-go v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: make gate-group
+        run: make gate-group G=${{ matrix.group }}
+
+  test:
+    name: CI (ubuntu-latest)
+    needs: [ubuntu-rest, ubuntu-group]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part of the gate passed
+        env:
+          REST: ${{ needs.ubuntu-rest.result }}
+          # Not GROUPS: bash keeps that name for its own list of group ids.
+          GROUP_RESULT: ${{ needs.ubuntu-group.result }}
+        run: |
+          echo "gate-rest: $REST, groups: $GROUP_RESULT"
+          test "$REST" = success && test "$GROUP_RESULT" = success
 
   test-macos:
     name: CI (macos-latest)
@@ -60,11 +109,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # The gate from AGENTS.md: gofmt on tracked files only (so a local
-      # _references/ folder never counts), go vet with and without the
-      # integration tag, every test with -race, and the build.
-      - name: make gate
-        run: make gate
+      - name: make gate-rest
+        run: make gate-rest
+
+      # Runs when gate-rest failed too, so one run shows every failure.
+      - name: make gate-groups
+        if: ${{ !cancelled() }}
+        run: make gate-groups
 
   # Ubuntu 24.04 refuses user namespaces with capabilities to a program
   # without an AppArmor profile, so the gate above skips the network-jail

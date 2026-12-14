@@ -2,11 +2,13 @@ package replay
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/store"
 )
@@ -406,5 +408,395 @@ func TestNoNoteLeavesTheRequest(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The shapes below are the record's (2026-12-14, the 94 calls refused with
+// "role system must precede an assistant message or end the array"): Claude
+// Code 2.1.341 ended a request with its own role-system message (call
+// x-fa40d788-6390: places 96 to 98 were the Bash call, its result, and the
+// "# Environment update" system message), and AgentBus put its note after
+// it.
+
+// envUpdate is Claude Code's mid-conversation system message after the
+// folder changed, as the request's last message: a list of one text block.
+const envUpdate = `{"role":"system","content":[{"type":"text","text":"# Environment update\nThe folder changed."}]}`
+
+// waitingNote is one note waiting for the turn.
+func waitingNote(id int64, text string) event.Added {
+	t := event.NotePrefix + text
+	return event.Added{Kind: event.AddedNote, Bytes: len(t), Text: t, Note: id}
+}
+
+// systemThenUser reports the first role-system message followed by a user
+// message, the pair the API refuses, or -1.
+func systemThenUser(msgs []string) int {
+	for i := 0; i+1 < len(msgs); i++ {
+		if role(json.RawMessage(msgs[i])) == "system" && role(json.RawMessage(msgs[i+1])) == "user" {
+			return i
+		}
+	}
+	return -1
+}
+
+// withLast is a Claude request with m added as its last message.
+func withLast(req, m string) string {
+	i := strings.Index(req, `],"system":`)
+	return req[:i] + `,` + m + req[i:]
+}
+
+// Case 1: a request whose last three messages are a tool call, its result
+// and Claude Code's own system message, with one note waiting. The note goes
+// before the system message, never after it, and is recorded at that place.
+func TestNoteBeforeATrailingSystemMessage(t *testing.T) {
+	_, r := twoTurns(t)
+	notes := &fakeNotes{}
+	r.SetNotes(notes)
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Body == nil {
+		t.Fatalf("the first request was not spliced: %+v", rw.Events)
+	}
+	notes.waiting = []event.Added{waitingNote(7, "the run_command result")}
+	req := withLast(t2Loop, envUpdate)
+	rw := r.Rewrite("s", "t2", []byte(req))
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("refused or unchanged: %+v", rw.Events)
+	}
+	msgs := conversationOf(t, rw.Body, "messages")
+	if i := systemThenUser(msgs); i >= 0 {
+		t.Fatalf("message %d is a system message followed by a user message:\n%s", i, strings.Join(msgs, "\n"))
+	}
+	n := len(msgs)
+	if !strings.Contains(msgs[n-2], "the run_command result") || msgs[n-1] != envUpdate {
+		t.Fatalf("the note should stand right before the trailing system message:\n%s", strings.Join(msgs, "\n"))
+	}
+	if err := (claude{}).sound(asRaw(msgs)); err != nil {
+		t.Fatalf("the body breaks the order rules: %v", err)
+	}
+	evs := rw.Replied(200)
+	agent := conversationOf(t, []byte(req), "messages")
+	if len(evs) != 1 || len(evs[0].Added) != 1 || evs[0].Added[0].At != len(agent)-1 {
+		t.Fatalf("recorded %+v, want the note at %d, before the system message", evs, len(agent)-1)
+	}
+}
+
+// Case 2: the turn's first request, [prompt][system], with two notes
+// waiting (the shape behind the 72 refused first calls). Both go between the
+// person's message and the system message, the history goes in front, and
+// the turn's next request carries them at the same place.
+func TestNotesOnATurnsFirstRequest(t *testing.T) {
+	src, r := twoTurns(t)
+	notes := &fakeNotes{waiting: []event.Added{waitingNote(7, "one note"), waitingNote(8, "another note")}}
+	r.SetNotes(notes)
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	if rw.Refuse != nil || rw.Body == nil || rw.Replayed == 0 {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	msgs := conversationOf(t, rw.Body, "messages")
+	if i := systemThenUser(msgs); i >= 0 {
+		t.Fatalf("message %d is a system message followed by a user message:\n%s", i, strings.Join(msgs, "\n"))
+	}
+	if err := (claude{}).sound(asRaw(msgs)); err != nil {
+		t.Fatalf("the body breaks the order rules: %v\n%s", err, strings.Join(msgs, "\n"))
+	}
+	n := len(msgs)
+	if role(json.RawMessage(msgs[n-1])) != "system" || !strings.Contains(msgs[n-3], "one note") || !strings.Contains(msgs[n-2], "another note") ||
+		!strings.Contains(msgs[n-4], `"which word?"`) {
+		t.Fatalf("want the prompt, the two notes, then the system message:\n%s", strings.Join(msgs, "\n"))
+	}
+	if !slicesEdited(rw.Edited, gateway.EditedNotes, gateway.EditedHistory) {
+		t.Errorf("edited %v, want notes and history", rw.Edited)
+	}
+	evs := rw.Replied(200)
+	if len(evs) != 1 || len(evs[0].Added) != 2 || evs[0].Added[0].At != 1 {
+		t.Fatalf("recorded %+v, want both notes at 1", evs)
+	}
+	for _, a := range evs[0].Added {
+		src.notes = append(src.notes, store.GivenNote{Exchange: "x-2a", Added: a})
+	}
+	next := r.Rewrite("s", "t2", []byte(t2Loop))
+	got := conversationOf(t, next.Body, "messages")
+	if err := (claude{}).sound(asRaw(got)); err != nil || strings.Count(strings.Join(got, "\n"), event.NoteMark) != 2 {
+		t.Fatalf("the next request: %v\n%s", err, strings.Join(got, "\n"))
+	}
+}
+
+// reminderReq is a request of turn 2 in Claude Code's reminder layout: no
+// role-system message; the environment is a reminder in the person's
+// message (after the prompt when after is set, else in front of it), and a
+// later system message is a reminder at the end of a tool result.
+func reminderReq(after bool, loop bool) string {
+	env := `{"type":"text","text":"<system-reminder>\n` + sys2 + `\n</system-reminder>"}`
+	first := reminder + `,` + env + `,{"type":"text","text":"which word?"}`
+	if after {
+		first = reminder + `,{"type":"text","text":"which word?"},` + env
+	}
+	msgs := `{"role":"user","content":[` + first + `]}`
+	if loop {
+		msgs += `,{"role":"assistant","content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{},"caller":{"type":"direct"}}]}` +
+			`,{"role":"user","content":[{"tool_use_id":"toolu_2","type":"tool_result","content":"x","is_error":false},{"type":"text","text":"<system-reminder>\n# Environment update\nThe folder changed.\n</system-reminder>"}]}`
+	}
+	return `{"model":"claude-x","messages":[` + msgs + `],` + top + `,"stream":true}`
+}
+
+// Case 3: the same conversation in Claude Code's reminder layout, which it
+// sends after the API refused a role-system message. It is fresh: the
+// history goes in front, and no history.compacted is recorded, whether it
+// is the turn's first request or comes after one that carried the history.
+func TestReminderLayoutCarriesTheHistory(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		for _, carried := range []bool{false, true} {
+			_, r := twoTurns(t)
+			if carried {
+				if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Body == nil {
+					t.Fatal("the first request was not spliced")
+				}
+			}
+			for _, loop := range []bool{false, true} {
+				rw := r.Rewrite("s", "t2", []byte(reminderReq(after, loop)))
+				if rw.Refuse != nil || rw.Body == nil {
+					t.Fatalf("after %v carried %v loop %v: refused or unchanged: %+v", after, carried, loop, rw.Events)
+				}
+				for _, e := range rw.Events {
+					if e.Kind == event.HistoryCompacted || e.Kind == event.ReplayFailed {
+						t.Fatalf("after %v carried %v loop %v: %s", after, carried, loop, e.Kind)
+					}
+				}
+				msgs := conversationOf(t, rw.Body, "messages")
+				all := strings.Join(msgs, "\n")
+				if !strings.Contains(all, "remember the word kiwi") || !strings.Contains(all, "Noted: kiwi.") || !strings.Contains(all, `"which word?"`) {
+					t.Fatalf("after %v carried %v loop %v: the history is not carried:\n%s", after, carried, loop, all)
+				}
+				if !strings.Contains(all, "env two") {
+					t.Errorf("after %v: the turn's environment was dropped:\n%s", after, all)
+				}
+				if err := (claude{}).sound(asRaw(msgs)); err != nil {
+					t.Fatalf("after %v carried %v loop %v: %v", after, carried, loop, err)
+				}
+			}
+		}
+	}
+}
+
+// A request neither fresh nor carrying a summary is no compaction: once the
+// history was carried, it is refused, never sent on without it.
+func TestNotFreshWithoutASummaryIsRefused(t *testing.T) {
+	_, r := twoTurns(t)
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Body == nil {
+		t.Fatal("the first request was not spliced")
+	}
+	// The prompt as a plain string: neither of Claude Code's layouts, and
+	// no summary.
+	odd := `{"model":"claude-x","messages":[{"role":"user","content":"which word?"},{"role":"system","content":"` + sys2 + `"}],` + top + `}`
+	rw := r.Rewrite("s", "t2", []byte(odd))
+	if rw.Refuse == nil || judgedCompacted(rw) {
+		t.Fatalf("want a refusal and no compaction: %+v", rw)
+	}
+}
+
+// refusedCall stores a call of turn the vendor refused with status 400.
+func (f *fakeSource) refusedCall(t *testing.T, turn, x, req string) {
+	t.Helper()
+	f.addCall(t, turn, x, req, "", "")
+	ft := f.turns[turn]
+	ft.exchanges[0].Status = 400
+	f.turns[turn] = ft
+}
+
+// badPair is t1's request with a note after its trailing system message, as
+// builds before this one sent it and the vendor refused it.
+var badPair = withLast(t1Last, `{"role":"user","content":[{"type":"text","text":"`+event.NotePrefix+`the folder changed"}]}`)
+
+// Case 4: a turn whose only main-layout call got a 400, every later call
+// judged compacted (the old verdict on Claude Code's reminder layout). The
+// refused call is not the next turn's base. With an accepted call before
+// it, that one is.
+func TestRefusedCallIsNoBase(t *testing.T) {
+	compacted := `{"model":"claude-x","messages":[{"role":"user","content":"HARNESS SUMMARY"}],` + top + `}`
+	flag := func(f *fakeSource, x string) {
+		ft := f.turns["t1"]
+		for i := range ft.exchanges {
+			if ft.exchanges[i].Exchange == x {
+				ft.exchanges[i].Compacted = true
+			}
+		}
+		f.turns["t1"] = ft
+	}
+
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.refusedCall(t, "t1", "x-0", badPair)
+	src.addCall(t, "t1", "x-1", compacted, t1Reply, "end_turn")
+	flag(src, "x-1")
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	if _, err := New(src).Base("s"); !errors.Is(err, ErrUnusable) {
+		t.Fatalf("base from a refused call: %v, want ErrUnusable", err)
+	}
+
+	src = newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.addCall(t, "t1", "x-0", t1Last, toolReply, "tool_use")
+	src.refusedCall(t, "t1", "x-1", badPair)
+	src.addCall(t, "t1", "x-2", compacted, t1Reply, "end_turn")
+	flag(src, "x-2")
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	src.addTurn("t2", "which word?", "t1")
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
+	if rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	msgs := conversationOf(t, rw.Body, "messages")
+	if all := strings.Join(msgs, "\n"); strings.Contains(all, "the folder changed") || !strings.Contains(all, compactedResult) {
+		t.Fatalf("the history should be built from the accepted call:\n%s", all)
+	}
+	if err := (claude{}).sound(asRaw(msgs)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A history built from a stored request that holds the bad pair, as a turn
+// whose last call was refused leaves it: the note moves in front of the
+// system message, and the next turn is spliced, sound.
+func TestStoredBadPairIsMended(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.refusedCall(t, "t1", "x-0", badPair)
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
+	src.addTurn("t2", "which word?", "t1")
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	msgs := conversationOf(t, rw.Body, "messages")
+	if err := (claude{}).sound(asRaw(msgs)); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(msgs, "\n"))
+	}
+	at := -1
+	for i, m := range msgs {
+		if strings.Contains(m, "the folder changed") {
+			at = i
+		}
+	}
+	if at < 0 || !strings.Contains(msgs[at+1], "a late reminder") {
+		t.Fatalf("the note should stand before the system message it followed:\n%s", strings.Join(msgs, "\n"))
+	}
+}
+
+func asRaw(msgs []string) []json.RawMessage {
+	out := make([]json.RawMessage, len(msgs))
+	for i, m := range msgs {
+		out[i] = json.RawMessage(m)
+	}
+	return out
+}
+
+func slicesEdited(got []string, want ...string) bool {
+	return strings.Join(got, ",") == strings.Join(want, ",")
+}
+
+// A note given in Claude Code's system layout keeps going in when the
+// harness changes to its reminder layout inside the turn: its place counted
+// the system message, so in the new layout it may fall between a tool call
+// and its result, and it moves on to the next place a message may stand at,
+// never out of the request (CodeRabbit, 2026-12-14).
+func TestGivenNoteAcrossALayoutChange(t *testing.T) {
+	src, r := twoTurns(t)
+	notes := &fakeNotes{}
+	r.SetNotes(notes)
+	if rw := r.Rewrite("s", "t2", []byte(t2Loop)); rw.Body == nil {
+		t.Fatal("not spliced")
+	}
+	notes.waiting = []event.Added{waitingNote(7, "given before the change")}
+	rw := r.Rewrite("s", "t2", []byte(t2Loop))
+	evs := rw.Replied(200)
+	if len(evs) != 1 || evs[0].Added[0].At != 4 {
+		t.Fatalf("recorded %+v, want the note at 4", evs)
+	}
+	src.notes = append(src.notes, store.GivenNote{Exchange: "x-2", Added: evs[0].Added[0]})
+	// The reminder layout with two tool loops: place 4 is the second call's
+	// result.
+	two := reminderReq(false, true)
+	i := strings.Index(two, `],"system":`)
+	two = two[:i] + `,{"role":"assistant","content":[{"type":"tool_use","id":"toolu_3","name":"Bash","input":{},"caller":{"type":"direct"}}]}` +
+		`,{"role":"user","content":[{"tool_use_id":"toolu_3","type":"tool_result","content":"y","is_error":false}]}` + two[i:]
+	got := r.Rewrite("s", "t2", []byte(two))
+	if got.Body == nil {
+		t.Fatalf("not spliced: %+v", got.Events)
+	}
+	for _, e := range got.Events {
+		if e.Kind == event.NoteHeld {
+			t.Fatalf("the note was held: %s", e.Error)
+		}
+	}
+	msgs := conversationOf(t, got.Body, "messages")
+	if err := (claude{}).sound(asRaw(msgs)); err != nil || strings.Count(strings.Join(msgs, "\n"), "given before the change") != 1 {
+		t.Fatalf("want the note once, sound (%v):\n%s", err, strings.Join(msgs, "\n"))
+	}
+}
+
+// A session that runs in Claude Code's reminder layout only goes on past its
+// second turn: turn 2's stored request has turn 1's history in front of its
+// prompt, and is still read as the main thread's (Codex review, 2026-12-14).
+func TestReminderOnlySessionGoesOn(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	t1 := strings.ReplaceAll(strings.ReplaceAll(reminderReq(true, false), "which word?", "remember the word kiwi"), "env two", "env one")
+	src.addCall(t, "t1", "x-1", t1, t1Reply, "end_turn")
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	src.addTurn("t2", "which word?", "t1")
+	r := New(src)
+	rw := r.Rewrite("s", "t2", []byte(reminderReq(true, false)))
+	if rw.Body == nil {
+		t.Fatalf("turn 2 not spliced: %+v", rw.Events)
+	}
+	src.addCall(t, "t2", "x-2", string(rw.Body), `{"role":"assistant","content":[{"type":"text","text":"kiwi"}]}`, "end_turn")
+	src.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	if p, err := r.Base("s"); err != nil || p.Turn != "t2" {
+		t.Fatalf("base %+v %v, want turn 2", p, err)
+	}
+	src.addTurn("t3", "and again?", "t2")
+	three := strings.ReplaceAll(reminderReq(true, false), "which word?", "and again?")
+	rw3 := r.Rewrite("s", "t3", []byte(three))
+	if rw3.Body == nil {
+		t.Fatalf("turn 3 not spliced: %+v", rw3.Events)
+	}
+	all := strings.Join(conversationOf(t, rw3.Body, "messages"), "\n")
+	for _, w := range []string{"remember the word kiwi", "Noted: kiwi.", `"which word?"`, `"kiwi"`, "and again?"} {
+		if !strings.Contains(all, w) {
+			t.Errorf("turn 3 lacks %s:\n%s", w, all)
+		}
+	}
+}
+
+// A session that holds the record's sequence goes on: turn 1's call in the
+// system layout was refused, and Claude Code's resend in its reminder layout
+// was accepted but recorded history.compacted by an earlier build. That
+// verdict has no summary behind it, so the accepted call is the next turn's
+// history (Codex review, 2026-12-14).
+func TestFalseCompactionVerdictIsIgnored(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.refusedCall(t, "t1", "x-0", badPair)
+	resend := strings.ReplaceAll(strings.ReplaceAll(reminderReq(true, false), "which word?", "remember the word kiwi"), "env two", "env one")
+	src.addCall(t, "t1", "x-1", resend, t1Reply, "end_turn")
+	ft := src.turns["t1"]
+	ft.exchanges[0].Compacted = true
+	src.turns["t1"] = ft
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	r := New(src)
+	if p, err := r.Base("s"); err != nil || p.Turn != "t1" {
+		t.Fatalf("base %+v %v, want turn 1", p, err)
+	}
+	src.addTurn("t2", "which word?", "t1")
+	rw := r.Rewrite("s", "t2", []byte(t2First("which word?")))
+	if rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	msgs := conversationOf(t, rw.Body, "messages")
+	all := strings.Join(msgs, "\n")
+	if !strings.Contains(all, "Noted: kiwi.") || strings.Contains(all, compactedResult) || strings.Contains(all, "compacted its context") {
+		t.Fatalf("the history should be the accepted resend and its reply, with no compaction note:\n%s", all)
+	}
+	if err := (claude{}).sound(asRaw(msgs)); err != nil {
+		t.Fatal(err)
 	}
 }

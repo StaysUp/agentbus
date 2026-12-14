@@ -389,7 +389,14 @@ func TestXProcNoteLife(t *testing.T) {
 			}
 			conv := conversationX(t, two[0].body, c.conversation)
 			hist := strings.Join(conv, "\n")
-			if strings.Count(hist, noteXFirst) != 1 || !strings.Contains(hist, "a.go") || conv[len(conv)-1] != c.note(noteXSecond) {
+			// The new note is the last message but Claude Code's trailing
+			// system message, which a user message may not follow
+			// (replay/order.go).
+			last := len(conv) - 1
+			for last > 0 && strings.HasPrefix(conv[last], `{"role":"system"`) {
+				last--
+			}
+			if strings.Count(hist, noteXFirst) != 1 || !strings.Contains(hist, "a.go") || conv[last] != c.note(noteXSecond) {
 				t.Fatalf("turn 2's call should hold turn 1's history with its note once, then the new note last:\n%s", hist)
 			}
 			waitFor(t, "the second note's context.added on control", func() bool {
@@ -554,5 +561,154 @@ func TestXProcNoteAfterACompaction(t *testing.T) {
 				return err == nil && len(p) == 0
 			})
 		})
+	}
+}
+
+// sessionEvents are a session's events in control's record.
+func (x *xproc) sessionEvents(session string) []event.Event {
+	x.t.Helper()
+	code, b := x.get("/api/v0/sessions/" + session + "/events")
+	var page struct {
+		Events []event.Event `json:"events"`
+	}
+	if code != 200 || json.Unmarshal(b, &page) != nil {
+		x.t.Fatalf("GET events: %d", code)
+	}
+	return page.Events
+}
+
+// A note meets Claude Code's trailing role-system message, across processes
+// (2026-12-14: 94 calls refused with "role system must precede an assistant
+// message or end the array", Claude Code 2.1.333 and 2.1.341). The runner's
+// gateway puts the note before the system message, the vendor gets a body
+// with no system message followed by a user message, and control's record
+// says the call was changed: model.responded's edited names the notes, and
+// on the next turn, replayed, the history too.
+func TestXProcNoteBeforeATrailingSystemMessage(t *testing.T) {
+	const note = "the run_command result"
+	head := func(p string) string {
+		return `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>r</system-reminder>"},{"type":"text","text":"` + p + `"}]},` +
+			`{"role":"system","content":[{"type":"text","text":"# Environment\nenv\n\nToday's date is d.","cache_control":{"type":"ephemeral"}}]}`
+	}
+	tail := `],"tools":[{"name":"Bash","input_schema":{}}],"stream":true}`
+	step := head("one") + `,{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}}]}` +
+		`,{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a.go"}]}` +
+		`,{"role":"system","content":[{"type":"text","text":"# Environment update\nThe folder changed."}]}` + tail
+
+	dir := t.TempDir()
+	gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
+	var mu sync.Mutex
+	var calls []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || len(b) == 0 {
+			return
+		}
+		mu.Lock()
+		calls = append(calls, string(b))
+		mu.Unlock()
+		if strings.Contains(string(b), note) {
+			os.WriteFile(stop, []byte("seen"), 0o600)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, streamedReply)
+	}))
+	t.Cleanup(upstream.Close)
+	seen := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string{}, calls...)
+	}
+
+	x := startServerEnv(t, []string{"AGENTBUS_TEST_UPSTREAM=" + upstream.URL}, "claude")
+	x.setAgentEnv("ABTEST_FAKE_BODY="+head("@PROMPT@")+tail, "ABTEST_FAKE_WAIT="+gate,
+		"ABTEST_FAKE_CALL_AFTER=["+step+"]", "ABTEST_FAKE_AFTER_UNTIL="+stop, "ABTEST_FAKE_AFTER_PROMPT=one")
+	x.addRunner("far", t.TempDir())
+	fs := x.folders()
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder_ref": fs[0].Ref,
+		"machine": fs[0].Machine, "prompt": "one", "isolate": false})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("POST /api/v0/turns: %d %+v", code, st)
+	}
+	waitFor(t, "the turn's first call", func() bool { return len(seen()) >= 1 })
+	q, err := queue.Open(filepath.Join(x.serverHome, "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	if _, err := q.AddNote(queue.DefaultTeam, st.Turn, note); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gate, []byte("go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "turn 1 ended", func() bool { return x.turnState(st.Turn) == "completed" })
+
+	systemThenUser := func(conv []string) bool {
+		for i := 0; i+1 < len(conv); i++ {
+			if strings.HasPrefix(conv[i], `{"role":"system"`) && strings.HasPrefix(conv[i+1], `{"role":"user"`) {
+				return true
+			}
+		}
+		return false
+	}
+	carried := 0
+	for i, b := range seen() {
+		conv := conversationX(t, b, "messages")
+		if systemThenUser(conv) {
+			t.Fatalf("call %d has a system message followed by a user message:\n%s", i, strings.Join(conv, "\n"))
+		}
+		if strings.Contains(b, note) {
+			carried++
+			n := len(conv)
+			if !strings.Contains(conv[n-2], note) || !strings.Contains(conv[n-1], "Environment update") {
+				t.Fatalf("call %d: the note should stand right before the trailing system message:\n%s", i, strings.Join(conv, "\n"))
+			}
+		}
+	}
+	if carried == 0 {
+		t.Fatal("no call carried the note")
+	}
+	var evs []event.Event
+	waitFor(t, "the note's context.added on control", func() bool {
+		evs = x.noteEvents(st.Session)
+		return len(evs) == 1
+	})
+	edited := func(exchange string) []string {
+		for _, e := range x.sessionEvents(st.Session) {
+			if e.Kind == event.ModelResponded && e.Exchange == exchange {
+				return e.Edited
+			}
+		}
+		return nil
+	}
+	if got := edited(evs[0].Exchange); strings.Join(got, ",") != "notes" {
+		t.Fatalf("the call that carried the note: model.responded edited %v, want [notes]", got)
+	}
+
+	// Turn 2 is replayed: its call carries turn 1's history, and its
+	// model.responded says so.
+	before := len(seen())
+	code, st2 := x.startTurnX(map[string]any{"session": st.Session, "agent": "claude", "prompt": "two"})
+	if code/100 != 2 || st2.Turn == "" {
+		t.Fatalf("turn 2: %d %+v", code, st2)
+	}
+	waitFor(t, "turn 2 ended", func() bool { return x.turnState(st2.Turn) == "completed" })
+	two := seen()[before:]
+	if len(two) != 1 || !strings.Contains(two[0], note) || systemThenUser(conversationX(t, two[0], "messages")) {
+		t.Fatalf("turn 2 made %d calls; its call should carry turn 1's history, its note before the system message", len(two))
+	}
+	var hist []string
+	waitFor(t, "turn 2's model.responded on control", func() bool {
+		for _, e := range x.sessionEvents(st.Session) {
+			if e.Kind == event.ModelResponded && e.Turn == st2.Turn {
+				hist = e.Edited
+				return true
+			}
+		}
+		return false
+	})
+	if strings.Join(hist, ",") != "history" {
+		t.Fatalf("turn 2's model.responded edited %v, want [history]", hist)
 	}
 }

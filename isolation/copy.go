@@ -49,7 +49,7 @@ func (copyBackend) Open(r Request) (*Space, error) {
 	}
 	if s, err := Load(r.Workdir, filepath.Join(r.Workdir, r.ID)); err == nil {
 		return s, nil // a retry of the job that made it
-	} else if errors.Is(err, ErrOldGit) {
+	} else if errors.Is(err, ErrOldGit) || errors.Is(err, ErrDiscardRecovery) {
 		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	// The folder's real path: a folder named through a link is copied, never
@@ -147,7 +147,7 @@ func openPlaces(r Request) (*Space, error) {
 	}
 	if s, err := Load(r.Workdir, filepath.Join(r.Workdir, r.ID)); err == nil {
 		return s, nil // a retry of the job that made it
-	} else if errors.Is(err, ErrOldGit) {
+	} else if errors.Is(err, ErrOldGit) || errors.Is(err, ErrDiscardRecovery) {
 		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	s := &Space{ID: r.ID, Backend: Copy, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir, stop: ctxOf(r)}
@@ -282,12 +282,20 @@ func (copyBackend) Diff(s *Space, from, to string) (workspace.Changes, error) {
 // RestoreTo resets the copy's working files to checkpoint name through the
 // copy's private git repo (reset --hard, then clean, then the restrictive modes
 // git cannot store). Only the copy under s.Dir is touched, never the person's
-// real folder. A failed reset leaves the copy as it was; a clean that fails
-// after the reset (which the chmod-first guards against) could leave it part
-// way, so a failed RestoreTo keeps the dropped turns un-discarded and control
-// may retry. A copy without a shadow repo (a snapshot copy, or one made before
-// this) cannot be reset, and its Discard is refused.
+// real folder. Both working files and checkpoint metadata are prepared beside
+// the original and published together with restart recovery (discard.go).
+// A copy without a shadow repo (a snapshot copy, or one made before this)
+// cannot be reset, and its Discard is refused.
 func (copyBackend) RestoreTo(s *Space, name string) error {
+	if s.hasShadow() {
+		return s.discardShadow(context.Background(), name)
+	}
+	return ErrNoRestore
+}
+
+// RollbackUpdate keeps the existing in-place rollback for a merge whose
+// changesets could not be published. Staged Discard is a separate operation.
+func (copyBackend) RollbackUpdate(s *Space, name string) error {
 	if s.hasShadow() {
 		return s.restoreShadow(context.Background(), name)
 	}
@@ -434,7 +442,7 @@ func openSnapshot(r Request) (*Space, error) {
 	}
 	if s, err := Load(r.Workdir, filepath.Join(r.Workdir, r.ID)); err == nil {
 		return s, nil // a retry of the job that made it
-	} else if errors.Is(err, ErrOldGit) {
+	} else if errors.Is(err, ErrOldGit) || errors.Is(err, ErrDiscardRecovery) {
 		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	s := &Space{ID: r.ID, Backend: Copy, Ref: r.Ref, Root: filepath.Join(r.Workdir, r.ID), Workdir: r.Workdir,

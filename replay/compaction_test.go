@@ -145,3 +145,48 @@ func TestCodexCompactionInAReplayedTurn(t *testing.T) {
 		t.Errorf("t3's input lost t2's compaction or final answer:\n%s", in)
 	}
 }
+
+// A call the vendor refused is never the base of a compacted turn's history,
+// for codex and OpenCode as for Claude Code (TestRefusedCallIsNoBase): the
+// history is built from the accepted call before it, here one with no kept
+// reply, so only the vendor's answer tells the two apart.
+func TestCodexRefusedCallIsNoBase(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", p1, "")
+	src.addCodexCall(t, "t1", "x0", t1Req(), store.Call{Responded: true, Status: 200, Stop: "incomplete"}, "")
+	refused := codexReq(thread1, append(context("a", "read-only"), prompt("a", p1),
+		`{"type":"message","role":"user","content":[{"type":"input_text","text":"REFUSED-MARK"}]}`)...)
+	src.addCodexCall(t, "t1", "x1", refused, store.Call{Responded: true, Status: 400}, "")
+	compacted := codexReq(thread1, append(context("a", "read-only"), prompt("a", p1),
+		`{"type":"compaction","encrypted_content":"Q09NUA=="}`)...)
+	src.addCodexCall(t, "t1", "x2", compacted, completedCall, items(answer2))
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	src.addTurn("t2", p2, "t1")
+	rw := NewCodex(src).Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
+	if rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	in := strings.Join(inputOf(t, rw.Body), "\n")
+	if strings.Contains(in, "REFUSED-MARK") || !strings.Contains(in, p1) {
+		t.Errorf("the history should be built from the accepted call:\n%s", in)
+	}
+}
+
+func TestChatCompletionsRefusedCallIsNoBase(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", chatP1, "")
+	src.addChatCall(t, "t1", "x0", chatReq("glm", chatSysMsg(chatSys), chatUser(chatP1)), store.Call{Responded: true, Status: 200}, "")
+	src.addChatCall(t, "t1", "x1", chatReq("glm", chatSysMsg(chatSys), chatUser(chatP1), chatUser("REFUSED-MARK")),
+		store.Call{Responded: true, Status: 400}, "")
+	src.addChatCall(t, "t1", "x2", chatReq("glm", chatSysMsg(chatSys), chatUser("summary of the turn so far")), chatStop, chatAns2)
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	src.addTurn("t2", chatP2, "t1")
+	rw := NewChatCompletions(src).Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	if rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	all := strings.Join(messagesOf(t, rw.Body), "\n")
+	if strings.Contains(all, "REFUSED-MARK") || !strings.Contains(all, chatP1) {
+		t.Errorf("the history should be built from the accepted call:\n%s", all)
+	}
+}

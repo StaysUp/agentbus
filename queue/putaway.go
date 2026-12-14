@@ -181,16 +181,19 @@ func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork
 	if used {
 		return KeptUsed, nil
 	}
+	st, err := q.applied(ws)
+	if err != nil {
+		return KeptNoRecord, nil
+	}
+	if len(st.Unrecorded) > 0 {
+		return KeptUnapplied, nil
+	}
 	if fork {
 		// A workspace made from another's copy is never applied: its changes
 		// are in the record, so its copy holds nothing it must keep. One made
 		// for an asked session is not counted here (decidePutAways): its
 		// changes wait for a discard, as any copy's do.
 		return "", nil
-	}
-	st, err := q.applied(ws)
-	if err != nil {
-		return KeptNoRecord, nil
 	}
 	// A workspace made for an asked session goes once nothing in it would be
 	// applied: each of its turns was applied or changed no file

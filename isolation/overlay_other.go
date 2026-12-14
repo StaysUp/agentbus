@@ -50,7 +50,8 @@ func (overlayBackend) Checkpoints(s *Space) ([]Checkpoint, error) { return check
 func (overlayBackend) Diff(*Space, string, string) (workspace.Changes, error) {
 	return workspace.Changes{}, errOverlayLinux
 }
-func (overlayBackend) RestoreTo(*Space, string) error { return errOverlayLinux }
+func (overlayBackend) RestoreTo(*Space, string) error      { return errOverlayLinux }
+func (overlayBackend) RollbackUpdate(*Space, string) error { return errOverlayLinux }
 func (overlayBackend) UpdateInTurn(*Space, string, FolderPaths) (UpdateResult, error) {
 	return UpdateResult{}, ErrNoUpdate
 }

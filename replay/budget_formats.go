@@ -190,11 +190,19 @@ func (claude) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) {
 // breakpoints. Only a history with none of the context gets it, as after a
 // first turn that never reached the model.
 func (claude) withStanding(h *history, req request) *history {
-	sys := personsMessage(req.msgs)
+	sys := personEnd(req.msgs)
 	if len(h.messages) == 0 || sys < 1 {
 		return h
 	}
-	fresh, _ := claude{}.context(joinUser(req.msgs[:sys]))
+	ctx, _ := claude{}.context(joinUser(req.msgs[:sys]))
+	// The environment in the reminder layout stays with the new prompt
+	// (build), never in the history's first message.
+	var fresh []json.RawMessage
+	for _, b := range ctx {
+		if !strings.Contains(textOf(field(b, "text")), envMark[2:]) {
+			fresh = append(fresh, b)
+		}
+	}
 	if len(fresh) == 0 {
 		return h
 	}

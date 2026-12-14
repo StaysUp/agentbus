@@ -274,7 +274,10 @@ func TestLayoutChangesAreRefused(t *testing.T) {
 	for name, req := range map[string]string{
 		"no environment marker": strings.ReplaceAll(t2First("which word?"), `# Environment\n`, `# Surroundings\n`),
 		"prompt as a string":    `{"messages":[{"role":"user","content":"which word?"},{"role":"system","content":"` + sys2 + `"}],` + top + `}`,
-		"no system message":     `{"messages":[{"role":"user","content":[` + reminder + `,{"type":"text","text":"which word?"}]}],` + top + `}`,
+		// Claude Code's reminder layout has no system message, and Claude
+		// Code's reminders in the person's message; without them it is no
+		// layout the gateway knows.
+		"no system message, no reminder": `{"messages":[{"role":"user","content":[{"type":"text","text":"which word?"}]}],` + top + `}`,
 	} {
 		rw := r.Rewrite("s", "t2", []byte(req))
 		if rw.Refuse == nil || rw.Refuse.Status != 400 || rw.Body != nil {
