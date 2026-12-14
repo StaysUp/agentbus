@@ -139,13 +139,26 @@ type Info struct {
 	// matches only names there when the turn starts. Measured per version
 	// in the harness's file, with every other home write refused.
 	State []StateDir
+	// Expected are the paths of the person's the harness writes as it runs
+	// that a wall refuses on purpose (its config, code, or files a copy of
+	// it outside the wall trusts), and it works without them. Measured per
+	// version in the harness's file, with the State. Each folder is found as
+	// a StateDir's is; a Default that is an absolute path is that path. Why
+	// says in fixed words why it stays refused. Only the record reads it: a
+	// wall.refused that matches is marked expected and kept off the turn's
+	// count (run.recordRefused). The wall reads none of it, so a list that
+	// drifts gets a label wrong, never a write.
+	Expected []ExpectedDir
 	// WallHome says the harness runs with HOME at the session's own home in
 	// a wall, on any access: on the person's real home it rewrites what
 	// runs later outside the wall (agy's bin/agentapi), so no state list
 	// could let it work. HomeLinks are files of the person's home, relative
 	// to it, linked into that home on a turn on the tool's own login, so the
 	// tool reads its login through the link; the wall refuses a write
-	// through it, and the person's file stays the one copy.
+	// through it, and the person's file stays the one copy. Every such home
+	// on macOS also links the person's Library/Keychains, whatever the
+	// harness (run's machineHomeLinks), so a login in the Keychain is
+	// reached the way it is with the real HOME.
 	WallHome  bool
 	HomeLinks []string
 	// ToolServer says the harness takes the tool server for one run
@@ -182,6 +195,15 @@ type Info struct {
 	// readable, and srt's own profile allows the Keychain's Mach services.
 	// Names only: AgentBus never reads an item.
 	Keychain []string
+	// KeychainOnly says that on macOS the tool keeps its own login in the
+	// Keychain items Keychain names and nowhere else, as measured on the
+	// version noted in its file: with none of them there it is not logged
+	// in. A runner then ends a walled turn on its own login at once, with a
+	// sentence that says what to do, before the tool would wait on a sign-in
+	// prompt (run's loginMissing). It asks only whether an item exists.
+	// False for a tool with another place for its login (Claude Code's file
+	// fallback): no item then says nothing.
+	KeychainOnly bool
 	// Leftover is the folder, in control's subscriptions folder, that a
 	// Connect before 0.6.11 kept as the tool's home there (agy's): no turn
 	// edits it, and AgentBus leaves it for the person to remove. Empty: none.
@@ -716,6 +738,75 @@ type StateDir struct {
 	Env, Default string
 	Paths        []string
 	Session      bool
+}
+
+// ExpectedDir is one folder of paths a wall refuses a harness on purpose
+// (Info.Expected): Env, Default and Paths as a StateDir's, with Why, in
+// fixed words, why the wall refuses them. A Paths entry may hold "*" in any
+// part, and matches what is below it too.
+type ExpectedDir struct {
+	Env, Default string
+	Paths        []string
+	Why          string
+}
+
+// ExpectedPath is one path a wall refuses on purpose: Rel below Root, as
+// ExpectedDir found it in one environment, and why.
+type ExpectedPath struct{ Root, Rel, Why string }
+
+// Expected is every harness's Expected, as each environment of envs names
+// its folders (the turn's own, whose HOME may be the session's, and the
+// runner's), each once: a turn of one harness runs others (a Claude turn may
+// run codex exec), so every list counts.
+func Expected(envs ...[]string) []ExpectedPath {
+	var out []ExpectedPath
+	seen := map[ExpectedPath]bool{}
+	for _, env := range envs {
+		home := envValue(env, "HOME")
+		for _, h := range registry {
+			for _, d := range h.Info().Expected {
+				root, below := "", ""
+				switch {
+				case filepath.IsAbs(d.Default):
+					root = d.Default
+				case d.Env != "" && filepath.IsAbs(envValue(env, d.Env)):
+					root = envValue(env, d.Env)
+				case filepath.IsAbs(home):
+					root, below = home, d.Default
+				}
+				if root == "" {
+					continue
+				}
+				for _, rel := range d.Paths {
+					p := ExpectedPath{Root: root, Rel: filepath.Join(below, rel), Why: d.Why}
+					if !seen[p] {
+						seen[p] = true
+						out = append(out, p)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Match says path is p's or below it, root as given: each part of p's Rel
+// matches its part of path by filepath.Match.
+func (p ExpectedPath) Match(root, path string) bool {
+	rest, ok := strings.CutPrefix(path, strings.TrimSuffix(root, "/")+"/")
+	if !ok {
+		return false
+	}
+	want, got := strings.Split(p.Rel, "/"), strings.Split(rest, "/")
+	if len(got) < len(want) {
+		return false
+	}
+	for i, w := range want {
+		if ok, err := filepath.Match(w, got[i]); err != nil || !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // SessionStateEnv points each of info's Session state folders at a folder

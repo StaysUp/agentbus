@@ -186,6 +186,27 @@ type Store struct {
 	removed map[ids.AgentID]bool
 }
 
+// Editor writes the saved agents as one actor: each change names it in the
+// settings database (settings.Acting), so its settings.changed event says
+// who made it. A backend that names no actor writes as Store does.
+type Editor struct {
+	s *Store
+	b Backend
+}
+
+// actingBackend is a backend that can write as an actor (settings.DB).
+type actingBackend interface {
+	As(by json.RawMessage) settings.Acting
+}
+
+// As is s written by by, the record's event.By as JSON.
+func (s *Store) As(by json.RawMessage) Editor {
+	if a, ok := s.b.(actingBackend); ok {
+		return Editor{s: s, b: a.As(by)}
+	}
+	return Editor{s: s, b: s.b}
+}
+
 // ErrRemoved is an agent the person removed: a turn that names it is
 // refused, and names another.
 var ErrRemoved = errors.New("agents: the agent was removed")
@@ -408,7 +429,11 @@ func (s *Store) Get(id ids.AgentID) (Agent, error) {
 // Create saves a new agent. Fields it refuses come back as *Invalid. Its
 // mode is required: the mode is the room the agent gets, so whoever makes it
 // says which, and no default stands in for it (his call, 2026-12-10).
-func (s *Store) Create(f Fields) (Agent, error) {
+func (s *Store) Create(f Fields) (Agent, error) { return Editor{s: s, b: s.b}.Create(f) }
+
+// Create is Store.Create, its change made by e's actor.
+func (e Editor) Create(f Fields) (Agent, error) {
+	s := e.s
 	if f.Mode == "" {
 		return Agent{}, &Invalid{BadMode}
 	}
@@ -426,7 +451,7 @@ func (s *Store) Create(f Fields) (Agent, error) {
 	now := s.now().UTC()
 	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Created: now, Updated: now}
 	a.set(f)
-	if err := s.put(a, []string{string(a.ID)}); err != nil {
+	if err := put(e.b, a, []string{string(a.ID)}); err != nil {
 		return Agent{}, err
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
@@ -437,6 +462,12 @@ func (s *Store) Create(f Fields) (Agent, error) {
 // owner and Created stay. Every session of the agent runs its next turn on
 // the agent as updated; the record keeps what each past turn ran on.
 func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
+	return Editor{s: s, b: s.b}.Update(id, f)
+}
+
+// Update is Store.Update, its change made by e's actor.
+func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
+	s := e.s
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
 	}
@@ -455,7 +486,7 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 	list[i] = withMode(list[i])
 	list[i].set(f)
 	list[i].Updated = s.now().UTC()
-	if err := s.put(list[i], changedFields(s.list[i], list[i])); err != nil {
+	if err := put(e.b, list[i], changedFields(s.list[i], list[i])); err != nil {
 		return Agent{}, err
 	}
 	s.list = list
@@ -464,14 +495,18 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 
 // Remove removes an agent. Its sessions keep their record, and take no more
 // turns: a session's turns run on its agent (store.SessionAgent).
-func (s *Store) Remove(id ids.AgentID) error {
+func (s *Store) Remove(id ids.AgentID) error { return Editor{s: s, b: s.b}.Remove(id) }
+
+// Remove is Store.Remove, its change made by e's actor.
+func (e Editor) Remove(id ids.AgentID) error {
+	s := e.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.index(id)
 	if i < 0 {
 		return ErrNotFound
 	}
-	if err := s.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
+	if err := e.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)
@@ -639,13 +674,13 @@ func (s *Store) nameTaken(name string, except ids.AgentID) string {
 	return ""
 }
 
-// put stores a, naming keys as what changed.
-func (s *Store) put(a Agent, keys []string) error {
-	b, err := json.Marshal(a)
+// put stores a in b, naming keys as what changed.
+func put(b Backend, a Agent, keys []string) error {
+	data, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
-	if err := s.b.SetAgent(settings.AgentRow{ID: string(a.ID), Data: b}, keys); err != nil {
+	if err := b.SetAgent(settings.AgentRow{ID: string(a.ID), Data: data}, keys); err != nil {
 		return fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	return nil

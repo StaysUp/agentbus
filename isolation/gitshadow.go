@@ -1076,6 +1076,9 @@ func (s *Space) pruneUnreachableRefs(ctx context.Context) error {
 	if err := s.pruneUpdates(ctx, gone); err != nil {
 		return err
 	}
+	if err := s.pruneEnclosing(reachable); err != nil {
+		return err
+	}
 	for _, ref := range drop {
 		if _, err := s.shadowGit(ctx, "update-ref", "-d", ref); err != nil {
 			return err

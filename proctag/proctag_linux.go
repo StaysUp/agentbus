@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // list reads /proc: the owner of /proc/<pid> is the process's user, its
@@ -19,6 +20,7 @@ func list() ([]Proc, error) {
 		return nil, ErrUnsupported
 	}
 	uid := uint32(os.Getuid())
+	btime := bootTime()
 	var out []Proc
 	for _, e := range ents {
 		pid, err := strconv.Atoi(e.Name())
@@ -30,25 +32,75 @@ func list() ([]Proc, error) {
 		if syscall.Stat(dir, &st) != nil || st.Uid != uid {
 			continue
 		}
+		// The start time is read before and after the environment and the
+		// command line, and the process is kept only when both agree: a
+		// pid another process took between the reads is never given the
+		// tag of the one that had it.
+		start, ok := startAt(dir)
+		if !ok {
+			continue
+		}
 		b, err := os.ReadFile(dir + "/environ")
 		if err != nil || len(b) == 0 {
 			continue // ended, a zombie, or not this user's to read
 		}
-		turn, ws := tagOf(strings.Split(string(bytes.TrimRight(b, "\x00")), "\x00"))
+		turn, ws := tagOf(nulSplit(b))
 		if turn == "" && ws == "" {
 			continue
 		}
-		stat, err := os.ReadFile(dir + "/stat")
-		if err != nil {
+		cmdline, _ := os.ReadFile(dir + "/cmdline")
+		if again, ok := startAt(dir); !ok || again != start {
 			continue
 		}
-		start, ok := startOf(string(stat))
-		if !ok {
-			continue
+		p := Proc{PID: pid, Start: start, Turn: turn, Workspace: ws, Args: nulSplit(cmdline)}
+		if btime > 0 {
+			p.Started = time.Unix(btime, 0).Add(time.Duration(start) * time.Second / userHZ)
 		}
-		out = append(out, Proc{PID: pid, Start: start, Turn: turn, Workspace: ws})
+		out = append(out, p)
 	}
 	return out, nil
+}
+
+// userHZ is the unit of the start time in /proc/<pid>/stat: USER_HZ, which
+// the kernel fixes at 100 for what it shows user space (proc(5),
+// sysconf(_SC_CLK_TCK)).
+const userHZ = 100
+
+// bootTime is when the system booted, in seconds after the epoch: the
+// btime line of /proc/stat. 0 when it cannot be read.
+func bootTime() int64 {
+	b, err := os.ReadFile("/proc/stat")
+	if err != nil {
+		return 0
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(line, "btime "); ok {
+			n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
+			if err == nil {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// startAt is the start time of the process at dir (/proc/<pid>), or false
+// when it ended or is a zombie.
+func startAt(dir string) (int64, bool) {
+	stat, err := os.ReadFile(dir + "/stat")
+	if err != nil {
+		return 0, false
+	}
+	return startOf(string(stat))
+}
+
+// nulSplit is b's NUL-terminated strings: an environ or a cmdline.
+func nulSplit(b []byte) []string {
+	b = bytes.TrimRight(b, "\x00")
+	if len(b) == 0 {
+		return nil
+	}
+	return strings.Split(string(b), "\x00")
 }
 
 // startOf reads the start time, field 22, of a /proc/<pid>/stat line. The

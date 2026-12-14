@@ -116,7 +116,7 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 	if body.Mode != "" {
 		parts = append(parts, "mode", body.Mode)
 	}
-	hash := requestHash(withMaker(parts, maker)...)
+	hash := body.hashOr(requestHash(withMaker(parts, maker)...))
 	id := queue.NewID("ws_")
 	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, fromConflict, id,
 		func() (event.Event, bool) {

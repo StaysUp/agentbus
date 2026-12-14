@@ -8,6 +8,132 @@ at release.
 Versions 0.2.0, 0.5.3, 0.6.8, 0.6.9 and 0.6.13 were never released. 0.2.0 was
 tagged but shipped as 0.3.0.
 
+## 0.6.16 (2026-12-13)
+
+[Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.6.16)
+
+### Security
+
+- **Keys have a policy, and Direct agents act as you.** Every API key
+  stores a policy and who made it; every key is Direct in this release, and
+  keys made before stay Direct. A Direct agent can now manage AgentBus as you
+  can: settings, saved agents, keys and approvals. Copy and Sandbox agents act
+  only on their own work and make no keys. Revoking a key revokes the keys
+  made below it and stops their running turns.
+
+### Breaking
+
+- **A new agent needs a mode.** `POST /api/v0/agents` without `mode`, or
+  with a word other than `direct`, `copy` or `sandbox`, is refused with 400:
+  `mode must be direct, copy or sandbox`. Before, it made a Copy agent. An
+  edit that leaves `mode` out still keeps the agent's mode.
+
+### Added
+
+- **ask_agent can follow up in the same session.** Name the session an
+  earlier ask gave you: the agent gets the message in the same copy, as its
+  next turn, or steered into its running turn. Only sessions your session
+  opened, or ones below them, can be continued.
+- **Browse and make folders on a machine through the API.** POST
+  /api/v0/folder-lists lists the folders in one folder, starting at the home
+  of the machine's runner. POST /api/v0/folder-makes makes a new folder.
+  GET /api/v0/folder-checks/{id} reads the result of each. A new folder is
+  not a session: start one in it with a typed folder, as before.
+- **Every turn names its key and its policy**, including turns an agent asked
+  for, delivered results and retries. A runner cannot set them.
+- **Settings changes and approval answers name who made them** (`by`).
+- **Every call is priced at API prices**, subscription calls included. A call
+  with no known price reads as unknown in every total, never $0.
+- **`turn.started` says where its model came from**: `request`, `agent`,
+  `session` or `harness`.
+- **Search in a large session is faster**: a background index skips pieces
+  that cannot match.
+- **start_agent starts an agent in a new copy of your folder** in one tool
+  call, in the agent's mode narrowed to yours, and its result comes back to
+  you once. It never holds up your own session, as ask_agent's can.
+- **See the processes a turn started.** GET /api/v0/turns/{id}/processes
+  lists each one still running, with its pid, command line and how long it
+  has run. The machine that ran the turn answers.
+
+### Changed
+
+- **On a Mac, Copy and Sandbox turns run the developer tools' own `git`,
+  `make` and `python3`** in place of the `/usr/bin` shims, which wrote a
+  refused cache file and started slowly when HOME was changed. The folder
+  goes just ahead of `/usr/bin` on PATH, so a Homebrew `git` still wins.
+- **A turn's end stops the processes it started**, detached ones too, as
+  best it can: a process that clears its own environment can slip past.
+  Before, a turn that finished by itself left its servers running. A
+  restarted runner stops what its ended turns left, and closing a copy
+  stops what still runs in it. Run a long-lived process in your turn or
+  with `run_command`.
+- **The turn list, the plan usage on Subscriptions and control's once-a-second
+  check for lost runners read only the rows they need**, so they no longer
+  slow down as the record grows. A store gets its kept plan readings on its
+  first start after the upgrade.
+
+### Fixed
+
+- **Antigravity finds its login in Copy and Sandbox on a Mac.** agy 1.5.29
+  keeps it only in the Keychain. Its session's home now links your Keychains
+  folder, so the turn works as in Direct. With no Antigravity login in the
+  Keychain, the turn ends at its start and says how to log in, instead of
+  waiting a minute on a sign-in link.
+- Saving an app with a streaming step now returns a validation error.
+- **The record no longer grows with every call by a list the agent resends
+  whole.** A large value in a model request's top-level fields is now kept
+  once and named by its hash, as the conversation is. A runner sends it the
+  same way (runner protocol 14); control still takes runners on 13. Calls kept
+  before read as they did.
+- **zsh here-documents and macOS `tar` work in Copy and Sandbox.** zsh's
+  temp files (`TMPPREFIX`) go in the turn's own temp folder, and `$TMPDIR`
+  ends in a slash, as macOS's does.
+- **Go no longer makes refused writes for its telemetry in Copy and
+  Sandbox.** Its counts go to the session's cache, and your `go telemetry`
+  setting still holds there.
+- **A refused write in the system's temp folder says what to do:** use
+  `$TMPDIR`, and give `mktemp` a template there.
+- **The record shows the refused writes that matter.** Writes an agent's
+  CLI makes that the wall refuses on purpose are marked `expected` and no
+  longer use up a turn's 20. Names that differ only in a random part are
+  one event with a `count`.
+- **A folder inside a git repo, not at its top** (one package of a monorepo),
+  now keeps the repo's .gitignore rules and tracked files in its copy, so
+  Apply carries the same files git would (#428).
+- **A list of models no longer waits on a process the harness left running:**
+  Antigravity's models on an API key held the request, and each one after it,
+  until that process ended (#339).
+- **Each turn is told its real mode.** A Direct turn was told it worked in
+  a copy and could not apply. The context now names the mode its workspace
+  runs in, and points to the tools and the guide for the rest. Instructions
+  still holding an old default read as the new one; edited ones are kept.
+- **The OpenAPI document marks `mode` as required for `POST /api/v0/agents`**
+  with its three values (`direct`, `copy`, `sandbox`), and restricts `mode` on
+  edits to those values or empty/null to keep the current mode.
+- The OpenAPI document no longer marks every policy key as required in the
+  body of `PUT` and `PATCH /api/v0/settings/permissions`: a client sends only
+  the keys it sets, as the service has always taken them.
+- **An OpenCode older than 2 is refused with why.** A turn on OpenCode 1.x ended
+  with OpenCode's own usage text. The turn is now refused, and the reply names
+  the version found, the one needed and how to install it (#347).
+- **A machine control refuses for running an older AgentBus now reads as that,
+  whatever protocol its last call named** (#337). One whose call named no
+  protocol at all read as "has not reported", or, for up to three probe
+  intervals after a report it sent under a newer release, as signed in with its
+  tools available.
+- **A session in a workspace still being checked is accepted.** POST
+  /api/v0/sessions no longer answers "no such workspace" while a typed
+  folder is checked: its turns wait, then run, or end failed with the
+  check's reason.
+- **A Claude session you keep going no longer fails after its history is
+  shortened** (#181). The `thinking` blocks from the first message a step
+  changed on are left out, so Claude no longer answers 400 ("The block is
+  bound to a different conversation"). A reply that held only reasoning becomes
+  a note. Codex and OpenCode reasoning is not touched.
+- **A queued turn's ahead count includes a job that is still finishing.** The
+  previous job holds the workspace until it ends on control, including after
+  its agent exits.
+
 ## 0.6.15 (2026-12-09)
 
 [Release notes](https://github.com/StaysUp/agentbus/releases/tag/v0.6.15)

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
@@ -143,12 +144,12 @@ func TestRevokeInFlightWins(t *testing.T) {
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+k.ID, ""); code != http.StatusNoContent {
 		t.Fatalf("revoke: %d %s", code, raw)
 	}
-	late := e.api.newCode(k.ID, k.Name) // as POST /api/v0/signin/codes stores it after the revoke
+	late := e.api.newCode(&queue.By{Kind: event.ByPerson, KeyID: k.ID, KeyName: k.Name}) // as POST /api/v0/signin/codes stores it after the revoke
 	if resp, body := trade(t, e.srv, late, e.srv.URL, nil); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("a code stored after its key's revoke: %d %s, want 401", resp.StatusCode, body)
 	}
 	by := &queue.By{Kind: event.ByPerson, KeyID: k.ID, KeyName: k.Name}
-	if _, err := e.api.makeKey("late", false, by); !errors.Is(err, queue.ErrMakerRevoked) {
+	if _, err := e.api.makeKey("late", false, by, keyPolicy); !errors.Is(err, queue.ErrMakerRevoked) {
 		t.Errorf("POST /api/v0/keys after its key's revoke: %v, want ErrMakerRevoked", err)
 	}
 	l, raw := listKeysAs(t, e, token)
@@ -218,10 +219,10 @@ func TestLastKeyCanBeRevoked(t *testing.T) {
 		t.Fatalf("keys %+v", l.Keys)
 	}
 	first := l.Keys[0].ID
-	if code, raw := with(t, e, other.Key, "DELETE", "/api/v0/keys/"+first, ""); code != http.StatusNoContent {
-		t.Fatalf("revoke the first key: %d %s", code, raw)
-	}
 	if code, raw := with(t, e, other.Key, "DELETE", "/api/v0/keys/"+other.ID, ""); code != http.StatusNoContent {
+		t.Fatalf("a key revoking itself: %d %s", code, raw)
+	}
+	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+first, ""); code != http.StatusNoContent {
 		t.Fatalf("the last key revoking itself: %d %s", code, raw)
 	}
 	for _, k := range []string{token, other.Key} {
@@ -258,7 +259,7 @@ func TestKeyChangeNeedsItsRecord(t *testing.T) {
 }
 
 // A revoked key is shut off at once: an event stream it opened ends, and a
-// sign-in code it made trades for nothing. Another key's stream and a code
+// sign-in code it made trades for nothing, refused at the trade. Another key's stream and a code
 // no key made are left alone (found in review, 2026-12-09).
 func TestRevokeEndsTheKeysStreamsAndCodes(t *testing.T) {
 	e := newEnv(t)
@@ -295,8 +296,10 @@ func TestRevokeEndsTheKeysStreamsAndCodes(t *testing.T) {
 		t.Error("another key's stream ended with the revoke")
 	default:
 	}
-	if _, ok := e.api.take(made.Code); ok {
-		t.Error("a code the revoked key made still trades")
+	// The code is refused where it is used: its maker chain reaches the
+	// revoked key (queue.Live), so the trade makes no key.
+	if resp, body := trade(t, e.srv, made.Code, e.srv.URL, nil); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a code the revoked key made still trades: %d %s", resp.StatusCode, body)
 	}
 	if _, ok := e.api.take(free); !ok {
 		t.Error("a code no key made was dropped by the revoke")
@@ -437,4 +440,152 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 		}
 		return nil
 	})
+}
+
+// Every key has a policy within its maker's, and names its maker (his call,
+// 2026-12-10). A key made by a key, or by a Direct agent's turn, is Direct,
+// made by it. A Copy turn makes no key: the door refuses it. And the check
+// itself: a maker whose policy does not hold the key's makes none.
+func TestKeysAreWithinTheirMaker(t *testing.T) {
+	e := newEnv(t)
+	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
+		"tok_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
+		"tok_copy":   {Session: "s_c", Turn: "t_copy", Root: "s_c", Policy: policy.Of(policy.Copy)},
+	})
+	l, _ := listKeysAs(t, e, token)
+	first := l.Keys[0].ID
+	byKey := makeKeyAs(t, e, token, "by key")
+	byTurn := makeKeyAs(t, e, "tok_direct", "by turn")
+	l, _ = listKeysAs(t, e, token)
+	for _, k := range l.Keys {
+		want := map[string]string{first: "", byKey.ID: first, byTurn.ID: "t_direct"}[k.ID]
+		if k.Policy != policy.Direct || k.MadeBy != want {
+			t.Errorf("key %s: policy %q made by %q, want direct, made by %q", k.Name, k.Policy, k.MadeBy, want)
+		}
+	}
+	if code, raw := with(t, e, "tok_copy", "POST", "/api/v0/keys", `{"name":"by copy"}`); code != http.StatusForbidden {
+		t.Fatalf("a Copy turn makes a key: %d %s", code, raw)
+	}
+	for _, maker := range []string{policy.Copy, policy.Sandbox, ""} {
+		if _, err := e.api.makeKey("narrow", false, &queue.By{Kind: event.ByAgent, Turn: "t_copy"}, policy.Of(maker)); !errors.Is(err, errKeyWider) {
+			t.Errorf("a key made by a %q maker: %v, want refused as wider", maker, err)
+		}
+	}
+}
+
+// Revoking a key shuts off the keys made below it, through keys and through
+// the Direct turns it started, and leaves the rest. Only the one key is
+// marked; the walk refuses the rest at use (queue.Live).
+func TestRevokeTakesTheKeysBelow(t *testing.T) {
+	e := newEnv(t)
+	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
+		"tok_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
+	})
+	mid := makeKeyAs(t, e, token, "mid")
+	low := makeKeyAs(t, e, mid.Key, "low")
+	beside := makeKeyAs(t, e, token, "beside")
+	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+mid.ID, ""); code != http.StatusNoContent {
+		t.Fatalf("revoke mid: %d %s", code, raw)
+	}
+	for _, k := range []MadeKey{mid, low} {
+		if code, _ := with(t, e, k.Key, "GET", "/api/v0/keys", ""); code != http.StatusUnauthorized {
+			t.Errorf("%s after its tree was revoked: %d, want 401", k.Name, code)
+		}
+	}
+	if code, _ := with(t, e, beside.Key, "GET", "/api/v0/keys", ""); code != http.StatusOK {
+		t.Errorf("a key beside the tree: %d, want 200", code)
+	}
+	var revoked []string
+	for _, ev := range kindEvents(t, e, event.KeyRevoked) {
+		revoked = append(revoked, ev.KeyID)
+	}
+	// Revoking marks the one key: low is refused because its chain reaches
+	// mid (queue.Live), not because it was marked too.
+	if len(revoked) != 1 || revoked[0] != mid.ID {
+		t.Errorf("key.revoked for %v, want mid only", revoked)
+	}
+	l, _ := listKeysAs(t, e, token)
+	for _, k := range l.Keys {
+		if k.ID == low.ID || k.ID == mid.ID {
+			t.Errorf("%s is still listed after mid was revoked", k.Name)
+		}
+	}
+}
+
+// kindEvents are e's record's events of kind, in order.
+func kindEvents(t *testing.T, e *env, kind event.Kind) []event.Event {
+	t.Helper()
+	recs, err := e.store.After(0, store.Filter{}, 100000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []event.Event
+	for _, r := range recs {
+		var ev event.Event
+		if json.Unmarshal(r.Data, &ev) == nil && ev.Kind == kind {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// A sign-in code a Direct turn makes trades for a key made by that turn, so
+// revoking the turn's tree reaches the key, and a code still unused then
+// trades for nothing (queue.Live refuses what is below a revoked key).
+// Before, the code kept only a key's id, empty for a turn, and its key had
+// no maker (found in review, 2026-12-10).
+func TestDirectTurnsCodeKeyIsMadeByTheTurn(t *testing.T) {
+	e := newEnv(t)
+	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
+		"tok_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
+	})
+	code, raw := with(t, e, "tok_direct", "POST", "/api/v0/signin/codes", "")
+	var made SignInCode
+	if code != http.StatusOK || json.Unmarshal([]byte(raw), &made) != nil {
+		t.Fatalf("a code made by a Direct turn: %d %s", code, raw)
+	}
+	if resp, body := trade(t, e.srv, made.Code, e.srv.URL, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("trading it: %d %s", resp.StatusCode, body)
+	}
+	l, raw := listKeysAs(t, e, token)
+	found := false
+	for _, k := range l.Keys {
+		if strings.HasPrefix(k.Name, "cockpit") {
+			found = true
+			if k.MadeBy != "t_direct" {
+				t.Errorf("the key traded from a Direct turn's code is made by %q, want t_direct", k.MadeBy)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no sign-in key: %s", raw)
+	}
+}
+
+// A turn's token holds only while its maker chain is live (queue.Live): once
+// the key its turn was asked with is revoked, the door refuses the token,
+// whether or not the revoke's stop has reached the turn yet.
+func TestTurnTokenBelowARevokedKeyIsRefused(t *testing.T) {
+	e := newJobsEnv(t)
+	k, _, err := e.q.CreateKey(queue.DefaultTeam, "asks", false, "direct", "", HashOf("abp_asks"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	j, _, err := e.q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"},
+		queue.Links{KeyID: k.ID, KeyName: k.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
+		"tok_turn": {Session: "s_t", Turn: j.Turn, Root: "s_t", Policy: policy.Of(policy.Direct)},
+	})
+	if code, raw := with(t, e, "tok_turn", "GET", "/api/v0/keys", ""); code != http.StatusOK {
+		t.Fatalf("the turn's token before the revoke: %d %s", code, raw)
+	}
+	if _, err := e.q.RevokeKey(queue.DefaultTeam, k.ID, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if code, raw := with(t, e, "tok_turn", "GET", "/api/v0/keys", ""); code != http.StatusUnauthorized {
+		t.Errorf("the turn's token after its key was revoked: %d %s, want 401", code, raw)
+	}
 }

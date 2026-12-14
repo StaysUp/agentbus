@@ -121,6 +121,21 @@ func TestOnlyAgyRunsInTheSessionsHome(t *testing.T) {
 	}
 }
 
+// Only agy keeps its macOS login in the Keychain alone (agy 1.5.29,
+// 2026-12-11), so only its walled turns end when no item is found; Claude
+// Code has a file fallback. A harness that says so names its items.
+func TestOnlyAgyKeepsItsLoginInTheKeychainAlone(t *testing.T) {
+	for _, h := range All() {
+		i := h.Info()
+		if i.KeychainOnly != (i.Name == "agy") {
+			t.Errorf("%s: KeychainOnly %v", i.Name, i.KeychainOnly)
+		}
+		if i.KeychainOnly && len(i.Keychain) == 0 {
+			t.Errorf("%s: KeychainOnly with no Keychain item named", i.Name)
+		}
+	}
+}
+
 // Every root State gives is an anchor: HOME, or a variable's value as set,
 // never a folder below HOME, so the wall checks every part below it for
 // links, the default folder included (found in review 2026-12-07,

@@ -24,6 +24,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // upProc is one agentbus up process.
@@ -75,7 +77,7 @@ func (p *upProc) stop(t *testing.T) {
 		return
 	}
 	_ = p.cmd.Process.Signal(syscall.SIGTERM)
-	<-p.done // an up that does not stop on SIGTERM waits here
+	testwait.Recv2(t, fmt.Sprintf("up (pid %d) to stop on SIGTERM", p.cmd.Process.Pid), p.done)
 	_ = p.cmd.Wait()
 }
 
@@ -226,10 +228,21 @@ func runRestart(t *testing.T, rc restartCase) {
 	if rc.newBuild {
 		// The runner of the earlier build retired once its turn was done; the
 		// next turn runs on one up started from its own build.
+		// A runner retires once: a retire for any other reason means
+		// new_build never comes, so it fails here, naming the reason, rather
+		// than wait until the binary's timeout.
+		var retired string
 		waitFor(t, "the earlier runner retires", func() bool {
 			b, _ := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
-			return strings.Contains(string(b), "runner.retiring why=new_build")
+			if i := strings.Index(string(b), "runner.retiring why="); i >= 0 {
+				retired, _, _ = strings.Cut(string(b)[i:], "\n")
+				return true
+			}
+			return false
 		})
+		if !strings.HasPrefix(retired, "runner.retiring why=new_build ") {
+			t.Fatalf("the earlier runner retired with %q, want why=new_build", retired)
+		}
 	}
 	// The session goes on after the restart.
 	{
