@@ -290,6 +290,11 @@ type ciWorkflow struct {
 // (main's CI) and requires pull requests to be non-draft.
 func ciDraftGuardAllowed(expr string) bool {
 	cond := strings.Join(strings.Fields(expr), " ")
+	// A job that reports on its needs runs under always(), so a skipped need
+	// cannot skip it; the guard inside must still hold on its own.
+	if inner, ok := strings.CutPrefix(cond, "always() && ("); ok && strings.HasSuffix(inner, ")") {
+		cond = strings.TrimSuffix(inner, ")")
+	}
 	const pushPrefix = "github.event_name == 'push' || "
 	const draftFalse = "github.event.pull_request.draft == false"
 	if !strings.HasPrefix(cond, pushPrefix) {
@@ -383,6 +388,9 @@ func TestCIDraftGuardExpression(t *testing.T) {
 		{"github.event_name == 'push' || github.event.pull_request.draft == false", true},
 		{"github.event_name == 'push' || (github.event.pull_request.draft == false && contains(github.event.pull_request.labels.*.name, 'ci-macos'))", true},
 		{"github.event_name == 'push' || (github.event.pull_request.draft == false && (contains(github.event.pull_request.labels.*.name, 'a') || contains(github.event.pull_request.labels.*.name, 'b')))", true},
+		{"always() && (github.event_name == 'push' || github.event.pull_request.draft == false)", true},
+		{"always() && github.event_name == 'push' || github.event.pull_request.draft == false", false},
+		{"always()", false},
 		{"", false},
 		{"github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')", false},
 		{"github.event.pull_request.draft == false", false},

@@ -50,7 +50,7 @@ jobs:
   # part of CI (ubuntu-latest); on macOS inside macos-rest.
   ubuntu-rest:
     name: CI (ubuntu-latest) rest
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
       # actions/checkout v7.0.1
@@ -69,7 +69,7 @@ jobs:
 
   ubuntu-group:
     name: CI (ubuntu-latest) group ${{ matrix.group }}
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -164,7 +164,7 @@ jobs:
   test:
     name: CI (ubuntu-latest)
     needs: [ubuntu-rest, ubuntu-group, ubuntu-wall]
-    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: always() && (github.event_name == 'push' || github.event.pull_request.draft == false)
     runs-on: ubuntu-latest
     steps:
       - name: Every part of the gate passed
@@ -260,7 +260,7 @@ jobs:
   # AGENTBUS_TEST_WALL=required, so a skip fails.
   apparmor:
     name: Network jail under AppArmor (ubuntu-24.04)
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     steps:
       # actions/checkout v7.0.1
