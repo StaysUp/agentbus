@@ -198,8 +198,10 @@ type format interface {
 	withSummary(ctx []json.RawMessage, first json.RawMessage, text string) []json.RawMessage
 	// withStanding is h with the standing context of req, a fresh request,
 	// put in where h lacks it (Claude Code: a first message whose context a
-	// step before 0.6.8 summarised away), before the budget fits h. h itself
-	// is never changed.
+	// step before 0.6.8 summarised away), and without what only an earlier
+	// process could send (Claude Code: tool_addition blocks, when req's
+	// process announces no tools), before the budget fits h. h itself is
+	// never changed.
 	withStanding(h *history, req request) *history
 	// passOn is a main request the harness compacted, as it goes on: its
 	// conversation untouched, under the identity the turn's other requests
@@ -1928,7 +1930,6 @@ func toolRefs(msgs []json.RawMessage) map[string]bool {
 func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 	out := make([]json.RawMessage, 0, len(msgs))
 	for _, m := range msgs {
-		var drop map[string]bool
 		switch role(m) {
 		case "assistant":
 			if left, ok := (claude{}).withoutThinking(m); ok {
@@ -1936,7 +1937,6 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 			}
 			continue
 		case "system":
-			drop = map[string]bool{"tool_addition": true, "tool_removal": true}
 		default:
 			out = append(out, m)
 			continue
@@ -1951,43 +1951,98 @@ func (claude) otherModel(msgs []json.RawMessage) ([]json.RawMessage, error) {
 				fields = append(fields, f)
 			}
 		}
-		keep := true
-		for i, f := range fields {
-			if f.Key != "content" {
-				continue
-			}
-			blocks, ok := body.Elements(f.Value)
-			if !ok {
-				break // a string: nothing to drop
-			}
-			var left []json.RawMessage
-			for _, b := range blocks {
-				if !drop[body.Label(b, "type")] {
-					left = append(left, b)
-				}
-			}
-			switch {
-			case len(left) == len(blocks):
-			case len(left) == 0:
-				keep = false
-			case allText(left):
-				var sb strings.Builder
-				for _, b := range left {
-					var s string
-					if json.Unmarshal(field(b, "text"), &s) == nil {
-						sb.WriteString(s)
-					}
-				}
-				fields[i].Value = jsonString(sb.String())
-			default:
-				fields[i].Value = joinArray(left)
-			}
-		}
-		if keep {
+		if _, keep := dropBlocks(fields, toolChanges); keep {
 			out = append(out, body.Object(fields))
 		}
 	}
 	return out, nil
+}
+
+// toolChanges are the system message blocks that announce a process's
+// deferred tools to the model mid-conversation (Claude Code's MCP and
+// claude.ai connector tools).
+var toolChanges = map[string]bool{"tool_addition": true, "tool_removal": true}
+
+// withoutToolChanges is msgs, a history, without its system messages'
+// tool_addition and tool_removal blocks. They announced an earlier process's
+// tools, and the API takes them only with the inline-tools beta, which Claude
+// Code sends only when its own process announces tools: a fresh process that
+// announced none was refused over the earlier one's, "400 messages.1.content.1:
+// tool_addition blocks require anthropic-beta: inline-tools-2026-09-15"
+// (Claude Code 2.1.341, 2026-12-10, #372). A message left with nothing goes;
+// one left with text only becomes a plain string, as in otherModel.
+func withoutToolChanges(msgs []json.RawMessage) ([]json.RawMessage, error) {
+	out := make([]json.RawMessage, 0, len(msgs))
+	for _, m := range msgs {
+		if role(m) != "system" || !holdsBlock([]json.RawMessage{m}, toolChanges) {
+			out = append(out, m)
+			continue
+		}
+		fields, err := body.Fields(m)
+		if err != nil {
+			return nil, err
+		}
+		if _, keep := dropBlocks(fields, toolChanges); keep {
+			out = append(out, body.Object(fields))
+		}
+	}
+	return out, nil
+}
+
+// holdsBlock reports whether a message of msgs has a content block of a type
+// in types.
+func holdsBlock(msgs []json.RawMessage, types map[string]bool) bool {
+	for _, m := range msgs {
+		blocks, _ := body.Elements(field(m, "content"))
+		for _, b := range blocks {
+			if types[body.Label(b, "type")] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dropBlocks takes the content blocks whose type drop names out of a
+// message's fields, in place: changed when it took one, keep false when the
+// content was left with none. Content left with text blocks only becomes a
+// plain string, as asHistory lays a system message out.
+func dropBlocks(fields []body.Field, drop map[string]bool) (changed, keep bool) {
+	keep = true
+	for i, f := range fields {
+		if f.Key != "content" {
+			continue
+		}
+		blocks, ok := body.Elements(f.Value)
+		if !ok {
+			break // a string: nothing to drop
+		}
+		var left []json.RawMessage
+		for _, b := range blocks {
+			if !drop[body.Label(b, "type")] {
+				left = append(left, b)
+			}
+		}
+		switch {
+		case len(left) == len(blocks):
+			continue
+		case len(left) == 0:
+			keep = false
+		case allText(left):
+			var sb strings.Builder
+			for _, b := range left {
+				var s string
+				if json.Unmarshal(field(b, "text"), &s) == nil {
+					sb.WriteString(s)
+				}
+			}
+			fields[i].Value = jsonString(sb.String())
+		default:
+			fields[i].Value = joinArray(left)
+		}
+		changed = true
+	}
+	return changed, keep
 }
 
 // thinkingBlocks are the content blocks that hold the model's signed reasoning.

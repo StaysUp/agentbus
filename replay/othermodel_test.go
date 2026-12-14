@@ -51,11 +51,88 @@ func TestSpliceForAnotherModel(t *testing.T) {
 		t.Errorf("replayed %d, want 4", rw.Replayed)
 	}
 
-	// The same model keeps the history as it was.
-	rw = r.Rewrite("s", "t2", []byte(t2Loop))
-	for _, s := range []string{`"signature":"U0lHLXR3bw=="`, `"tool_addition"`, `"output_config"`, `"tool_removal"`} {
+	// The same model, from a process that announces tools of its own, keeps
+	// the history as it was.
+	r = New(src)
+	announcing := strings.Replace(t2Loop, `{"role":"system","content":"`+sys2+`"}`,
+		`{"role":"system","content":[{"type":"text","text":"`+sys2+`"},{"type":"tool_addition","tool":{"name":"mcp_y"}}]}`, 1)
+	rw = r.Rewrite("s", "t2", []byte(announcing))
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("same model: refused or unchanged: %+v", rw.Events)
+	}
+	for _, s := range []string{`"signature":"U0lHLXR3bw=="`, `{"type":"tool_addition","tool":{"name":"mcp_x"}}`, `"output_config"`, `"tool_removal"`} {
 		if !strings.Contains(string(rw.Body), s) {
 			t.Errorf("same model: the request lacks %s", s)
+		}
+	}
+}
+
+// #372, seen on Claude Code 2.1.341 (2026-12-10): a turn's process announced
+// claude.ai connector tools in a system message's tool_addition blocks, and
+// the next turn's process, on the same model, announced none, so it sent no
+// inline-tools beta. With the earlier blocks replayed, its first call was
+// refused: "400 messages.1.content.1: tool_addition blocks require
+// anthropic-beta: inline-tools-2026-09-15". The history loses the earlier
+// process's tool_addition and tool_removal blocks and keeps the rest; the
+// thinking after the changed message goes, as after any change before it.
+// Every request of the turn sends the same history.
+func TestSpliceDropsAnEarlierProcesssToolChanges(t *testing.T) {
+	const (
+		sysAnnounce = `{"role":"system","content":[{"type":"text","text":"` + sys1 + `"},{"type":"tool_addition","tool":{"name":"mcp_x"}}],"output_config":{"effort":"high"}}`
+		toolsOnly   = `{"role":"system","content":[{"type":"tool_removal","name":"mcp_x"}]}`
+	)
+	last := `{"model":"claude-x","messages":[` +
+		`{"role":"user","content":[` + reminder + `,{"type":"text","text":"remember the word kiwi"}]},` +
+		sysAnnounce + `,` +
+		`{"role":"user","content":[{"type":"text","text":"go on"}]},` + toolsOnly +
+		`],` + top + `,"stream":true}`
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.addCall(t, "t1", "x-1", last, t1Reply, "end_turn")
+	src.addTurn("t2", "which word?", "t1")
+	r := New(src)
+
+	rw := r.Rewrite("s", "t2", []byte(t2Loop))
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("refused or unchanged: %+v", rw.Events)
+	}
+	msgs := mustElements(t, field(rw.Body, "messages"))
+	want := []string{
+		`{"role":"user","content":[` + reminder + `,{"type":"text","text":"remember the word kiwi"}]}`,
+		`{"role":"system","content":"` + sys1 + `","output_config":{"effort":"high"}}`,
+		`{"role":"user","content":[{"type":"text","text":"go on"}]}`,
+		`{"role":"assistant","content":[{"type":"text","text":"Noted: kiwi."}]}`,
+	}
+	if len(msgs) < len(want) {
+		t.Fatalf("messages %s", field2(t, rw.Body, "messages"))
+	}
+	for i, w := range want {
+		if got := string(msgs[i]); got != w {
+			t.Errorf("message %d\n got %s\nwant %s", i, got, w)
+		}
+	}
+	for _, s := range []string{`"tool_addition"`, `"tool_removal"`} {
+		if strings.Contains(string(rw.Body), s) {
+			t.Errorf("the request still holds %s", s)
+		}
+	}
+	if rw.Replayed != 4 {
+		t.Errorf("replayed %d, want 4", rw.Replayed)
+	}
+
+	// A later request of the turn, after the process announced its
+	// connectors, sends the same history.
+	loop := mustElements(t, field([]byte(t2Loop), "messages"))
+	later := strings.Replace(t2Loop, string(loop[3]),
+		string(loop[3])+`,{"role":"system","content":[{"type":"tool_addition","tool":{"name":"mcp_y"}}]}`, 1)
+	again := r.Rewrite("s", "t2", []byte(later))
+	if again.Refuse != nil || again.Body == nil {
+		t.Fatalf("later request refused or unchanged: %+v", again.Events)
+	}
+	msgs2 := mustElements(t, field(again.Body, "messages"))
+	for i := range want {
+		if string(msgs2[i]) != string(msgs[i]) {
+			t.Errorf("later request's message %d\n got %s\nwant %s", i, msgs2[i], msgs[i])
 		}
 	}
 }
