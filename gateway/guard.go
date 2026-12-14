@@ -921,7 +921,20 @@ func (b *guardBody) suggestRules(line string) []string {
 		if _, ok := firstMatch(named(b.rules.Ask), c, couldMatch); ok {
 			return true // an ask entry, collected by matchedAsk
 		}
-		if r := suggestWords(c.texts()); r != "" && !containsRule(out, r) {
+		words := c.texts()
+		if b, _ := c.words[0].base(); b == "git" {
+			// git's options before its subcommand (git -C repo status) are
+			// skipped as exactMatch skips them, so the entry names the
+			// subcommand: git status, never git alone, which would allow
+			// every git command. Options it cannot read, or no subcommand
+			// after them, suggest nothing.
+			rest, known := readGitOptions(c.words[1:], nil)
+			if !known || len(rest) == 0 {
+				return true
+			}
+			words = append(words[:1:1], command{words: rest}.texts()...)
+		}
+		if r := suggestWords(words); r != "" && !containsRule(out, r) {
 			out = append(out, r)
 		}
 		return true

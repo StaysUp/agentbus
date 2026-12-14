@@ -1,6 +1,9 @@
 package gateway
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // classify decides a whole command line against a turn's rules: forbid wins,
 // then ask, then allow, then the unlisted default. Each part of a chain is
@@ -147,5 +150,36 @@ func TestSuggestWordsShape(t *testing.T) {
 		if got := suggestWords(tc.words); got != tc.want {
 			t.Errorf("suggestWords(%q) = %q; want %q", tc.words, got, tc.want)
 		}
+	}
+}
+
+// git's options before its subcommand are skipped when a rule is suggested,
+// as the matcher skips them: "always" on git -C repo status adds git status,
+// never git alone, which would allow git push and every other git command.
+func TestSuggestRulesReadsPastGitOptions(t *testing.T) {
+	b := &guardBody{rules: Rules{Unlisted: Ask}}
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{"git status", []string{"git status"}},
+		{"git -C /work/repo status", []string{"git status"}},
+		{"git --no-pager log -5", []string{"git log"}},
+		{"git --git-dir=.git diff --stat", []string{"git diff"}},
+		{"git -C repo", nil},                 // no subcommand: no entry
+		{"git --no-such-option status", nil}, // an option git does not know
+	} {
+		got := b.suggestRules(tc.line)
+		if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Errorf("suggestRules(%q) = %q; want %q", tc.line, got, tc.want)
+		}
+	}
+	// The suggested entry allows the command it was suggested for.
+	r := Rules{Allow: []string{"git status"}, Unlisted: Ask}
+	if dec, _ := classify(r, "git -C /work/repo status"); dec != Allow {
+		t.Errorf("git -C /work/repo status under allow git status = %v; want Allow", dec)
+	}
+	if dec, _ := classify(r, "git -C /work/repo push"); dec != Ask {
+		t.Errorf("git -C /work/repo push under allow git status = %v; want Ask", dec)
 	}
 }
