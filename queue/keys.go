@@ -397,7 +397,9 @@ type KeyRevoke struct {
 	Stopped []string
 	// Held are the turns of its tree that could not be stopped: messages a
 	// working turn is giving its model as a note (ErrClaimed). Each becomes
-	// delivered, or runs as a turn that can be stopped then.
+	// delivered, or is released when its turn finishes without giving it. A
+	// released message is never offered to another turn as a note: it ends
+	// cancelled, reason revoked (revokedNote).
 	Held []string
 }
 

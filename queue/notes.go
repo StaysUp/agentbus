@@ -26,7 +26,11 @@ package queue
 //     runner took, or one that ended for any reason, has withdrawn it;
 //   - a note given ends its job, if still queued, in the write that marks
 //     the note delivered (deliverNotes): cancelled, reason delivered, its
-//     result naming the turn that was given it.
+//     result naming the turn that was given it;
+//   - a note of a message whose key was revoked is never offered or claimed
+//     (revokedNote). Its job ends cancelled, reason revoked. Only a note the
+//     turn already holds a claim on is left to that turn, which may have
+//     given it already.
 //
 // Whichever write comes first wins. They cannot both happen: the job waits in
 // its workspace's lane behind the running turn that holds the note, and that
@@ -55,6 +59,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/harness"
@@ -339,6 +344,25 @@ func (q *Queue) AddNote(team, turn, text string) (Note, error) {
 	return n, err
 }
 
+// revokedNote says whether the waiting note id of team, a message's, belongs
+// to a revoked key's tree, and if so ends its job: cancelled, reason revoked
+// (revokedJob). It looks only at a note no turn has claimed, whose job is
+// still queued, so a note the working turn holds, or a job a runner took, is
+// left as it is. A note of AgentBus's own has no job and is never revoked.
+func revokedNote(tx *sql.Tx, team string, id int64, now time.Time) (bool, error) {
+	var job string
+	err := tx.QueryRow(`SELECT n.job FROM notes n JOIN jobs nj ON nj.id = n.job AND nj.team = n.team
+		WHERE n.id = ? AND n.team = ? AND n.delivered IS NULL AND n.claimed IS NULL AND nj.state = ?`,
+		id, team, Queued).Scan(&job)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("queue: read note: %w", err)
+	}
+	return revokedJob(tx, team, job, now)
+}
+
 // pendingNotes are the waiting notes (pendingNote) of a turn job's session,
 // oldest first, that the job's turn may be given: AgentBus's own, and the
 // messages for its own agent (sameAgentSQL). Any other job has none.
@@ -427,6 +451,8 @@ func deliverNotes(tx *sql.Tx, team, session, turn string, ids []int64, now int64
 // not been (pendingNotes), for its start and heartbeat answers. messages
 // false leaves out messages' notes: a runner of a protocol before 13 neither
 // claims them nor names their sender (Codex review t_fce357b6dda49306, P2).
+// A message's note whose key was revoked is not offered: its job ends
+// cancelled, reason revoked (revokedNote). A note its turn holds a claim on is.
 func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bool) ([]Note, error) {
 	var out []Note
 	err := q.tx(func(tx *sql.Tx) error {
@@ -435,12 +461,25 @@ func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bo
 			return err
 		}
 		all, err := pendingNotes(tx, j)
+		if err != nil {
+			return err
+		}
+		now := q.now()
 		for _, n := range all {
-			if messages || n.Message == "" {
+			if n.Message == "" {
+				out = append(out, n)
+				continue
+			}
+			if !messages {
+				continue
+			}
+			if revoked, err := revokedNote(tx, j.Team, n.ID, now); err != nil {
+				return err
+			} else if !revoked {
 				out = append(out, n)
 			}
 		}
-		return err
+		return nil
 	})
 	return out, err
 }
@@ -455,7 +494,9 @@ var ErrClaimed = errors.New("queue: the message's note is being given to the wor
 // note its turn may be given (pendingNotes), or one it claimed before. A
 // note of AgentBus's own needs no claim. The runner gives only the notes
 // claimed, and drops the rest: their message was cancelled, or runs as a
-// turn of its own.
+// turn of its own. A note whose key was revoked is not claimed: its job ends
+// cancelled, reason revoked (revokedNote). A note this turn claimed before is
+// claimed again, whatever became of the key.
 func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) ([]int64, error) {
 	var out []int64
 	err := q.tx(func(tx *sql.Tx) error {
@@ -466,7 +507,13 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 		if j.Kind != KindTurn || j.Session == "" || j.Turn == "" {
 			return nil
 		}
+		now := q.now()
 		for _, id := range ids {
+			if revoked, err := revokedNote(tx, j.Team, id, now); err != nil {
+				return err
+			} else if revoked {
+				continue
+			}
 			var got int64
 			err := tx.QueryRow(`UPDATE notes AS n SET claimed = ? WHERE n.id = ? AND n.team = ? AND n.session = ? AND n.job IS NOT NULL
 				AND (n.claimed IS NULL OR n.claimed = ?) AND `+pendingNote("n", sameAgentSQL)+` RETURNING id`,
