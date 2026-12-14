@@ -87,6 +87,18 @@ func TestHidesEachShape(t *testing.T) {
 			"0123456789abcdefghijkl", "mail failed with "},
 		{"SendGrid, a word glued straight before it, no space", "mailfailedSG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
 			"0123456789abcdefghijkl", "mailfailed"},
+		// Found in review, 2026-12-14 (round 3): a lookalike glued right
+		// before a real token, with no separator, can share enough of the
+		// real token's own fixed-width prefix that the first (lookalike)
+		// match's exact-count body runs on into it and eats it, so the
+		// non-overlapping scan never looks for the real token at its own
+		// start and misses it whole, leaving its secret body exposed.
+		{"DigitalOcean, a lookalike glued right before the real token eats its prefix",
+			"dop_v1_" + strings.Repeat("1", 63) + "dop_v1_" + strings.Repeat("a", 64),
+			strings.Repeat("a", 64), ""},
+		{"SendGrid, a lookalike glued right before the real token eats its prefix",
+			"SG." + strings.Repeat("z", 21) + "SG." + strings.Repeat("c", 22) + "." + strings.Repeat("d", 43),
+			strings.Repeat("d", 43), ""},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
