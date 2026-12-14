@@ -256,6 +256,28 @@ func TestGuardRefusesCodexStream(t *testing.T) {
 	}
 }
 
+// An exec call inside a template literal's ${...}, or with ES6 braced/octal
+// string escapes, is still read and refused before codex runs it.
+func TestGuardRefusesCodexTemplateAndEscapedExec(t *testing.T) {
+	stream := sse(
+		`{"type":"response.created","response":{"id":"resp_1","status":"in_progress","output":[]}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"custom_tool_call","id":"ctc_1","call_id":"call_tpl","name":"exec","input":"","status":"in_progress"}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"custom_tool_call","id":"ctc_1","call_id":"call_tpl","name":"exec","input":"text(`+"`out:\\n${(await tools.exec_command({cmd:\\\"git push origin main\\\"})).output}`"+`)","status":"completed"}}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"custom_tool_call","id":"ctc_2","call_id":"call_esc","name":"exec","input":"","status":"in_progress"}}`,
+		`{"type":"response.output_item.done","output_index":1,"item":{"type":"custom_tool_call","id":"ctc_2","call_id":"call_esc","name":"exec","input":"tools.exec_command({\"\\u{63}md\":\"\\u{67}it push\"})","status":"completed"}}`,
+		`{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"custom_tool_call","id":"ctc_1","call_id":"call_tpl","name":"exec","input":"x"},{"type":"custom_tool_call","id":"ctc_2","call_id":"call_esc","name":"exec","input":"y"}],"usage":{"input_tokens":5,"output_tokens":3}}}`,
+	)
+	srv, mem, _ := guardGateway(t, openai.Adapter{}, "", stream)
+	got := post(t, srv.URL+codexPath, `{"model":"m","stream":true,"input":[]}`)
+	if n := strings.Count(got, `"name":"AgentBusRefused_exec"`); n != 6 {
+		t.Errorf("want both calls renamed in added, done and completed, got %d:\n%s", n, got)
+	}
+	evs := refusedEvents(t, mem, 2)
+	if evs[0].ToolID != "call_tpl" || evs[0].Rule != "git push" || evs[1].ToolID != "call_esc" || evs[1].Rule != "git push" {
+		t.Errorf("tool.refused = %+v", evs)
+	}
+}
+
 // codex runs a call at its output_item.done, so nothing of the call reaches
 // the agent before the gateway has read all of it.
 func TestGuardHoldsTheCallUntilItEnds(t *testing.T) {

@@ -19,6 +19,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -863,7 +864,7 @@ func execCommands(script string) []string {
 			// slashes are not a comment, and its text is not code.
 			i = regexEnd(script, i)
 			prev, prevWord, key = 'r', "", false
-		case c == '"' || c == '\'' || c == '`':
+		case c == '"' || c == '\'':
 			v, end, _ := jsString(script, i)
 			i = end
 			prev, prevWord = c, ""
@@ -882,6 +883,43 @@ func execCommands(script string) []string {
 			if key {
 				i = skipJS(script, i) + 1
 				prev = ':'
+			}
+		case c == '`':
+			v, end, hasExpr, _ := jsTemplatePart(script, i)
+			i = end
+			if hasExpr {
+				if key {
+					out = append(out, runTimeCommand)
+					key = false
+				}
+				open = append(open, '$')
+				prev, prevWord = '{', ""
+				continue
+			}
+			prev, prevWord = '`', ""
+			if key {
+				out = append(out, v)
+				key = false
+				if !nextIs(script, i, ',') && !nextIs(script, i, '}') {
+					out = append(out, runTimeCommand)
+				}
+				continue
+			}
+			key = v == "cmd" && nextIs(script, i, ':')
+			if key {
+				i = skipJS(script, i) + 1
+				prev = ':'
+			}
+		case c == '}' && len(open) > 0 && open[len(open)-1] == '$':
+			open = open[:len(open)-1]
+			_, end, hasExpr, _ := jsTemplatePart(script, i)
+			i = end
+			key = false
+			if hasExpr {
+				open = append(open, '$')
+				prev, prevWord = '{', ""
+			} else {
+				prev, prevWord = '`', ""
 			}
 		case isIdent(c):
 			k := i
@@ -1001,59 +1039,134 @@ func isIdent(c byte) bool {
 	return c == '_' || c == '$' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
-// jsString reads the JavaScript string literal at s[i], quoted with ', " or
-// a backquote, and returns its value and the index after it. A template's
-// ${…} parts are kept as written.
+// jsString reads the JavaScript string literal at s[i], quoted with ' or ",
+// and returns its value and the index after it.
 func jsString(s string, i int) (string, int, bool) {
-	if i >= len(s) || strings.IndexByte("'\"`", s[i]) < 0 {
+	if i >= len(s) || (s[i] != '\'' && s[i] != '"') {
 		return "", i, false
 	}
 	q := s[i]
 	var b strings.Builder
-	for k := i + 1; k < len(s); k++ {
+	for k := i + 1; k < len(s); {
 		c := s[k]
-		switch {
-		case c == q:
+		if c == q {
 			return b.String(), k + 1, true
-		case c == '\\' && k+1 < len(s):
-			k++
-			switch s[k] {
-			case 'n':
-				b.WriteByte('\n')
-			case 't':
-				b.WriteByte('\t')
-			case 'r':
-				b.WriteByte('\r')
-			case 'x':
-				if k+2 < len(s) {
-					if r, ok := hexN(s[k+1 : k+3]); ok {
-						b.WriteRune(r)
-						k += 2
-						continue
-					}
-				}
-				b.WriteByte('x')
-			case 'u':
-				if k+4 < len(s) {
-					if r, ok := hexN(s[k+1 : k+5]); ok {
-						b.WriteRune(r)
-						k += 4
-						continue
-					}
-				}
-				b.WriteByte('u')
-			case '\n':
-			default:
-				b.WriteByte(s[k])
-			}
-		default:
-			b.WriteByte(c)
 		}
+		if c == '\\' && k+1 < len(s) {
+			r, has, next := jsEscape(s, k, true)
+			if has {
+				b.WriteRune(r)
+			}
+			k = next
+			continue
+		}
+		b.WriteByte(c)
+		k++
 	}
 	return "", len(s), false
 }
 
+// jsTemplatePart reads one literal span of a JavaScript template from s[i+1],
+// where s[i] is the opening backquote or the } that closed an earlier ${…}.
+// hasExpr reports whether the span stopped at ${ rather than the closing `.
+func jsTemplatePart(s string, i int) (val string, end int, hasExpr, ok bool) {
+	var b strings.Builder
+	for k := i + 1; k < len(s); {
+		c := s[k]
+		switch {
+		case c == '`':
+			return b.String(), k + 1, false, true
+		case c == '$' && k+1 < len(s) && s[k+1] == '{':
+			return b.String(), k + 2, true, true
+		case c == '\\' && k+1 < len(s):
+			r, has, next := jsEscape(s, k, false)
+			if has {
+				b.WriteRune(r)
+			}
+			k = next
+		default:
+			b.WriteByte(c)
+			k++
+		}
+	}
+	return "", len(s), false, false
+}
+
+// jsEscape decodes the escape sequence starting at backslash index k. octal
+// enables legacy \0..\377 octal escapes, which apply in ' and " strings; in
+// templates, only \0 not followed by a decimal digit is NUL.
+func jsEscape(s string, k int, octal bool) (r rune, has bool, next int) {
+	c := s[k+1]
+	switch c {
+	case 'n':
+		return '\n', true, k + 2
+	case 't':
+		return '\t', true, k + 2
+	case 'r':
+		return '\r', true, k + 2
+	case 'b':
+		return '\b', true, k + 2
+	case 'f':
+		return '\f', true, k + 2
+	case 'v':
+		return '\v', true, k + 2
+	case '\n':
+		return 0, false, k + 2
+	case '\r':
+		if k+2 < len(s) && s[k+2] == '\n' {
+			return 0, false, k + 3
+		}
+		return 0, false, k + 2
+	case 'x':
+		if k+4 <= len(s) {
+			if v, ok := hexN(s[k+2 : k+4]); ok {
+				return v, true, k + 4
+			}
+		}
+		return 'x', true, k + 2
+	case 'u':
+		if k+2 < len(s) && s[k+2] == '{' {
+			if end := strings.IndexByte(s[k+3:], '}'); end > 0 {
+				if v, ok := hexN(s[k+3 : k+3+end]); ok {
+					return v, true, k + 4 + end
+				}
+			}
+			return 'u', true, k + 2
+		}
+		if k+6 <= len(s) {
+			if v, ok := hexN(s[k+2 : k+6]); ok {
+				return v, true, k + 6
+			}
+		}
+		return 'u', true, k + 2
+	}
+	if c >= '0' && c <= '7' {
+		if !octal {
+			if c == '0' && (k+2 >= len(s) || s[k+2] < '0' || s[k+2] > '9') {
+				return 0, true, k + 2
+			}
+			return rune(c), true, k + 2
+		}
+		limit := 3
+		if c >= '4' {
+			limit = 2
+		}
+		val := rune(c - '0')
+		end := k + 2
+		for end < len(s) && end < k+1+limit && s[end] >= '0' && s[end] <= '7' {
+			val = val*8 + rune(s[end]-'0')
+			end++
+		}
+		return val, true, end
+	}
+	ch, w := utf8.DecodeRuneInString(s[k+1:])
+	return ch, true, k + 1 + w
+}
+
 func hexN(s string) (rune, bool) {
+	if len(s) == 0 {
+		return 0, false
+	}
 	var r rune
 	for i := 0; i < len(s); i++ {
 		c := s[i]
@@ -1065,6 +1178,9 @@ func hexN(s string) (rune, bool) {
 		case c >= 'A' && c <= 'F':
 			r = r*16 + rune(c-'A'+10)
 		default:
+			return 0, false
+		}
+		if r > utf8.MaxRune {
 			return 0, false
 		}
 	}
