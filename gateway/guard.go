@@ -426,6 +426,15 @@ type guardBody struct {
 	open    map[string]*openCall // by Anthropic block index or OpenAI item id
 	refused map[string]string    // the same keys, refused: the matched rule
 
+	// pendingCalls are decided calls whose frames are not yet handed on
+	// (they move to forwardedCalls when flush passes their frames);
+	// forwardedCalls are the calls already handed to the agent, in order.
+	// A size rejection reports forwardedCalls to finish, so a call the
+	// agent received stays recorded when a later frame is refused.
+	pendingCalls   []forwardedCall
+	forwardedCalls []forwardedCall
+	heldQueued     int // heldKeys already moved to pendingCalls
+
 	// asked are the ask-matched calls of the reply, collected as it streams.
 	// On a streamed reply with a decider the gateway HOLDS them (H1, hold.go):
 	// the reply is buffered, pinged, and released on allow or refused on refuse
@@ -541,7 +550,7 @@ func (b *guardBody) step() {
 			// unguarded, and no approval is recorded.
 			all, err := io.ReadAll(io.LimitReader(b.br, maxDecoded+1))
 			if len(all) > maxDecoded {
-				b.ex.rejectReply(errReplyTooLarge)
+				b.ex.rejectReply(errReplyTooLarge, b.forwardedCalls)
 				b.err = errReplyTooLarge
 				return
 			}
@@ -570,7 +579,7 @@ func (b *guardBody) step() {
 		// call ends here with the size error instead, and the recording
 		// path is told (rejectReply) so finish cannot read the recording
 		// copy's terminal event as a successful reply.
-		b.ex.rejectReply(errFrameTooLarge)
+		b.ex.rejectReply(errFrameTooLarge, b.forwardedCalls)
 		b.err = err
 		return
 	}
@@ -889,6 +898,7 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 		if decs[i] == Refuse {
 			_, rule := b.decideLine(c.cmd)
 			b.refuse(key, callID, name, c.input, rule, refusalText(rule))
+			b.pendingCalls = append(b.pendingCalls, forwardedCall{id: callID, name: name, input: c.input})
 			return
 		}
 	}
@@ -934,7 +944,18 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 		} else {
 			// Unstreamed, or no decider wired: refuse inline, as before H1.
 			b.refuse(key, callID, name, askInput, firstRule, askRefusal(strings.Join(askCmds, "; ")))
+			b.pendingCalls = append(b.pendingCalls, forwardedCall{id: callID, name: name, input: askInput})
 		}
+	}
+	if len(askCmds) == 0 {
+		// Not held and not refused: allowed (or no command at all, a tool
+		// the guard does not decide). Its frames pass on the flush that
+		// follows, renamed only if an earlier call was refused.
+		var in json.RawMessage
+		if len(cands) > 0 {
+			in = cands[0].input
+		}
+		b.pendingCalls = append(b.pendingCalls, forwardedCall{id: callID, name: name, input: in})
 	}
 }
 
@@ -1051,6 +1072,17 @@ func (b *guardBody) flush() {
 		b.pass(f)
 	}
 	b.held = nil
+	b.forwardedCalls = append(b.forwardedCalls, b.pendingCalls...)
+	b.pendingCalls = nil
+}
+
+// queueHeldCalls moves held ask calls whose frames a flush is about to hand
+// on (allowed, or refused renamed) to pendingCalls, once each.
+func (b *guardBody) queueHeldCalls() {
+	for _, h := range b.heldKeys[b.heldQueued:] {
+		b.pendingCalls = append(b.pendingCalls, forwardedCall{id: h.callID, name: h.name, input: h.input})
+	}
+	b.heldQueued = len(b.heldKeys)
 }
 
 // pass writes a frame, renamed when it names a refused call.

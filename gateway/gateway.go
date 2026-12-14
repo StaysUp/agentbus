@@ -29,6 +29,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -355,8 +356,12 @@ type exchange struct {
 	// guardErr is the guard's size rejection of the reply, once it ends one
 	// for its size (guard.go). finish reads it: a reply the guard refused
 	// for size is cut however complete the recording copy looks, so it
-	// claims no tool call and no turn end the agent never received.
-	guardErr error
+	// claims no unreceived tool call and no turn end. guardCalls are the
+	// calls the guard had already forwarded to the agent when it refused,
+	// whose tool.requested finish keeps (a late oversized frame must not
+	// erase a call the agent ran).
+	guardErr   error
+	guardCalls []forwardedCall
 
 	// release, set for a run turn's exchange, marks it fully written. It
 	// runs once, however many paths reach it.
@@ -368,26 +373,38 @@ type exchange struct {
 	replied     func(status int) []event.Event
 }
 
-// rejectReply notes the guard ended the reply for its size, with err.
-func (ex *exchange) rejectReply(err error) {
+// forwardedCall is one tool call the guard forwarded to the agent: the
+// call's id, name and input as the guard decided it. finish records these
+// (and only these) as tool.requested when a later frame's size rejection
+// cuts the reply.
+type forwardedCall struct {
+	id, name string
+	input    json.RawMessage
+}
+
+// rejectReply notes the guard ended the reply for its size, with err, after
+// forwarding calls to the agent.
+func (ex *exchange) rejectReply(err error, calls []forwardedCall) {
 	if ex == nil {
 		return
 	}
 	ex.mu.Lock()
 	if ex.guardErr == nil {
 		ex.guardErr = err
+		ex.guardCalls = append([]forwardedCall(nil), calls...)
 	}
 	ex.mu.Unlock()
 }
 
-// rejectedReply is the guard's size error for the reply, or nil.
-func (ex *exchange) rejectedReply() error {
+// rejectedReply is the guard's size error for the reply and the calls it
+// had forwarded, or nil.
+func (ex *exchange) rejectedReply() (error, []forwardedCall) {
 	if ex == nil {
-		return nil
+		return nil, nil
 	}
 	ex.mu.Lock()
 	defer ex.mu.Unlock()
-	return ex.guardErr
+	return ex.guardErr, ex.guardCalls
 }
 
 // done marks the exchange as finished, once. confirmed false means the
@@ -692,6 +709,12 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 	// The whole body is held in memory below (the adapter, the guard and a
 	// retry all read it), so its size is bounded first: past maxDecoded the
 	// call is refused before anything is forwarded, never read whole.
+	// The bound applies to the body as received: a rewritten request (own
+	// replay, note insertion) can grow past it after admission here. A
+	// direct gateway still sends it, while control's relay applies this
+	// same bound to the rewritten body it receives and answers 413 --
+	// retrying the same turn replays the same rewrite and fails the same
+	// way until the history fits.
 	r.Body = http.MaxBytesReader(w, r.Body, maxDecoded)
 	body, err := io.ReadAll(r.Body)
 	_ = r.Body.Close()
@@ -1015,6 +1038,24 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 	http.Error(w, "gateway: "+msg, http.StatusBadGateway)
 }
 
+// forwardedEvents is the tool.requested events for the calls the guard
+// forwarded to the agent, in the order it forwarded them.
+func forwardedEvents(calls []forwardedCall) []event.Event {
+	var out []event.Event
+	for _, c := range calls {
+		e := event.Event{Kind: event.ToolRequested, ToolID: c.id, ToolName: c.name}
+		if len(c.input) > 0 {
+			if json.Valid(c.input) {
+				e.ToolInput = c.input
+			} else {
+				e.Error = "the tool input is not valid JSON"
+			}
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byte, cut bool) {
 	// Whatever path finish takes, the exchange is fully written once what it
 	// handed to the queues is delivered.
@@ -1040,17 +1081,28 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 	// recording copy looks: the agent never received it whole, so it
 	// claims no tool call and no turn end (the terminal-event clearing
 	// below must not erase a guard rejection).
-	rejected := ex.rejectedReply()
+	rejected, forwardedCalls := ex.rejectedReply()
 	if rejected != nil {
 		cut = true
 	}
 	g.keepReply(ex, status, header.Get("Content-Type"), body)
 	evs, err := g.adapter.ResponseEvents(status, header.Get("Content-Type"), body)
 	if err != nil {
-		msg := err.Error()
 		if rejected != nil {
-			msg = rejected.Error()
+			// The adapter saw only a prefix of the recording copy and
+			// reports none of its calls: the calls the guard forwarded
+			// are recorded from its own list, nothing past them.
+			out := []event.Event{{Kind: event.ModelResponded, Status: status, LatencyMS: &latency, Error: rejected.Error()}}
+			out = append(out, forwardedEvents(forwardedCalls)...)
+			for _, e := range evs {
+				if e.Kind == event.SchemaUnexpected {
+					out = append(out, e)
+				}
+			}
+			g.emit(ex, out)
+			return
 		}
+		msg := err.Error()
 		fail(msg)
 		// Shapes the adapter saw before the error are still reported.
 		var seen []event.Event
@@ -1080,9 +1132,19 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 	}
 	out := evs[:0]
 	for _, e := range evs {
-		// A reply cut off claims no tool call and no turn end. What it showed
-		// of the vendor's shapes is still true, so schema.unexpected stays.
-		if cut && e.Kind != event.ModelResponded && e.Kind != event.SchemaUnexpected {
+		if rejected != nil {
+			// A guard size rejection claims no call from the copy: the
+			// calls the agent received are recorded from the guard's
+			// forwarded list below, and no turn end is claimed.
+			switch e.Kind {
+			case event.ModelResponded, event.SchemaUnexpected:
+			default:
+				continue
+			}
+		} else if cut && e.Kind != event.ModelResponded && e.Kind != event.SchemaUnexpected {
+			// A reply cut off claims no tool call and no turn end. What it
+			// showed of the vendor's shapes is still true, so
+			// schema.unexpected stays.
 			continue
 		}
 		// A probe exchange started no turn, so its reply claims no tool call
@@ -1102,6 +1164,9 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 			}
 		}
 		out = append(out, e)
+	}
+	if rejected != nil {
+		out = append(out, forwardedEvents(forwardedCalls)...)
 	}
 	g.emit(ex, out)
 }

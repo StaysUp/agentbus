@@ -21,6 +21,7 @@ import (
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // repeatReader streams n copies of b without holding them, so the test
@@ -82,7 +83,7 @@ func TestFinishKeepsGuardSizeRejection(t *testing.T) {
 		u, _ := url.Parse("http://127.0.0.1:1")
 		g := New(u, anthropic.Adapter{}, mem)
 		ex := &exchange{id: "x1", session: "s1", turn: "t1"}
-		ex.rejectReply(rejected)
+		ex.rejectReply(rejected, nil)
 		header := http.Header{}
 		header.Set("Content-Type", "text/event-stream")
 		// The recording copy holds the whole reply including its terminal
@@ -110,6 +111,83 @@ func TestFinishKeepsGuardSizeRejection(t *testing.T) {
 		if mr.Error != rejected.Error() {
 			t.Errorf("%v: model.responded error = %q; want the size rejection %q", rejected, mr.Error, rejected.Error())
 		}
+	}
+}
+
+// A tool call the guard already forwarded stays recorded when a later
+// frame's size rejection cuts the reply; calls from the rejected frame on
+// do not, and no turn end is claimed. The recording copy here holds both
+// calls and a stop reason: only the forwarded one survives.
+func TestFinishKeepsForwardedToolOnGuardRejection(t *testing.T) {
+	mem := &event.Memory{}
+	u, _ := url.Parse("http://127.0.0.1:1")
+	g := New(u, anthropic.Adapter{}, mem)
+	ex := &exchange{id: "x1", session: "s1", turn: "t1"}
+	ex.rejectReply(errFrameTooLarge, []forwardedCall{{id: "toolu_1", name: "Bash", input: []byte(`{"command":"git log"}`)}})
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	raw := `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[` +
+		`{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"git log"}},` +
+		`{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"git push"}}` +
+		`],"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`
+	g.finish(ex, http.StatusOK, header, []byte(raw), true)
+	g.Close() // drains the emit queue into mem
+	var tools []event.Event
+	for _, e := range mem.Events() {
+		switch e.Kind {
+		case event.ToolRequested:
+			tools = append(tools, e)
+		case event.ModelResponded:
+			if e.Error != errFrameTooLarge.Error() {
+				t.Errorf("model.responded error = %q; want %q", e.Error, errFrameTooLarge.Error())
+			}
+		case event.TurnCompleted:
+			t.Errorf("rejected reply recorded a turn completion")
+		}
+	}
+	if len(tools) != 1 || tools[0].ToolID != "toolu_1" || string(tools[0].ToolInput) != `{"command":"git log"}` {
+		t.Errorf("tool.requested = %+v; want only the forwarded toolu_1 with its input", tools)
+	}
+}
+
+// End to end: an allowed call streams through the guard and is forwarded,
+// then an endless frame is cut. The forwarded call stays in the record;
+// the reply still ends as a size rejection, not a success.
+func TestGuardKeepsForwardedToolAfterOversizedFrame(t *testing.T) {
+	reply := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"git -C repo log\\\"}\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"data: " + strings.Repeat("a", maxFrame) + "\n\n"
+	srv, mem, _ := guardGateway(t, anthropic.Adapter{}, "text/event-stream", reply)
+	resp, err := http.DefaultClient.Post(srv.URL+"/s/s1/t/t_1/v1/messages", "application/json", strings.NewReader(runBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if !strings.Contains(string(got), "toolu_1") {
+		t.Fatalf("agent did not receive the forwarded tool call: %q", got)
+	}
+	var mr *event.Event
+	var tools []event.Event
+	testwait.Until(t, "model.responded after the cut frame", func() bool {
+		mr, tools = nil, nil
+		for i, e := range mem.Events() {
+			switch e.Kind {
+			case event.ModelResponded:
+				mr = &mem.Events()[i]
+			case event.ToolRequested:
+				tools = append(tools, e)
+			}
+		}
+		return mr != nil
+	})
+	if mr.Error != errFrameTooLarge.Error() {
+		t.Errorf("model.responded error = %q; want %q", mr.Error, errFrameTooLarge.Error())
+	}
+	if len(tools) != 1 || tools[0].ToolID != "toolu_1" {
+		t.Errorf("tool.requested = %+v; want only the forwarded toolu_1", tools)
 	}
 }
 

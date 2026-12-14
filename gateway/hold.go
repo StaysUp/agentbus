@@ -200,6 +200,7 @@ func (b *guardBody) startHold() {
 		// Nothing clean to wait on: refuse the held calls and pass the reply.
 		b.hold.finish() // holdPending -> holdDone
 		b.refuseHeldAll(holdRefusedText)
+		b.queueHeldCalls()
 		b.flush()
 		return
 	}
@@ -297,6 +298,7 @@ func (b *guardBody) endHold(allow bool) {
 	if !allow {
 		b.refuseHeldAll(holdRefusedText)
 	}
+	b.queueHeldCalls()
 	b.flush()
 }
 
@@ -307,6 +309,7 @@ func (b *guardBody) timeoutHold() {
 	// finish() already moved the lifecycle to holdDone; here we refuse and record.
 	b.refuseHeldAll(holdTimeoutText)
 	b.recordDecided("no one answered in time")
+	b.queueHeldCalls()
 	b.flush()
 }
 
