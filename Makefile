@@ -1,4 +1,4 @@
-.PHONY: test gate
+.PHONY: test gate gate-rest gate-group gate-groups
 
 # Unit tests: seconds. Tests that start child processes or wait on real time
 # carry the integration build tag and run in the gate.
@@ -22,3 +22,37 @@ gate:
 		TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden$$' ./cmd/agentbus; \
 	else echo "make gate: skipped the launch golden with TMPDIR=/tmp: /tmp is not writable here (a Copy turn's wall); CI's Linux gate runs it with /tmp as the temp folder"; fi
 	go build ./cmd/agentbus
+
+# CI runs the gate in parts (.github/workflows/ci.yml), so no one go test runs
+# near its -timeout: gate-rest is the gate without the tests of $(GROUPED), and
+# gate-group G=k runs group k of those, with its own -timeout. tools/testgroups
+# puts each test in one group by a hash of its name. Locally, make gate runs
+# every test as before. (2026-12-14: cmd/agentbus ran past 40m on macOS.)
+TEST_GROUPS := 5
+GROUPED := ./cmd/agentbus
+
+gate-rest:
+	@git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "make gate-rest: run it inside a git checkout (it lists the Go files with git ls-files)"; exit 1; }
+	@out=$$(gofmt -l $$(git ls-files '*.go') </dev/null); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
+	go vet ./...
+	go vet -tags integration ./...
+	go run ./tools/testgroups -n $(TEST_GROUPS) -check -tags integration $(GROUPED)
+	go test -race -tags integration -timeout 40m $$(go list -tags integration ./... | grep -vx "$$(go list -tags integration $(GROUPED))")
+	@if d=$$(mktemp -d /tmp/agentbus-gate.XXXXXX 2>/dev/null); then rmdir "$$d"; \
+		echo "TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden\$$' ./cmd/agentbus"; \
+		TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden$$' ./cmd/agentbus; \
+	else echo "make gate-rest: skipped the launch golden with TMPDIR=/tmp: /tmp is not writable here (a Copy turn's wall); CI's Linux gate runs it with /tmp as the temp folder"; fi
+	go build ./cmd/agentbus
+
+gate-group:
+	@case "$(G)" in ''|*[!0-9]*) echo "make gate-group: name the group, G=1 to $(TEST_GROUPS)"; exit 2;; esac
+	@run=$$(go run ./tools/testgroups -n $(TEST_GROUPS) -g $(G) -tags integration $(GROUPED)) || exit 1; \
+		echo "go test -race -tags integration -timeout 40m -run <group $(G) of $(TEST_GROUPS)> $(GROUPED)"; \
+		go test -race -tags integration -timeout 40m -run "$$run" $(GROUPED)
+
+# Every group, one after another, each its own go test: macOS CI runs this in
+# one job, as GitHub gives this plan few macOS machines at once. A failed group
+# does not stop the next.
+gate-groups:
+	@failed=; for g in $$(seq 1 $(TEST_GROUPS)); do $(MAKE) --no-print-directory gate-group G=$$g || failed="$$failed $$g"; done; \
+		if [ -n "$$failed" ]; then echo "make gate-groups: group(s)$$failed failed"; exit 1; fi

@@ -214,9 +214,11 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			// read. LiteLLM never forwards it to Anthropic either. A vendor that
 			// compresses anyway still goes through decode.
 			r.Out.Header.Del("Accept-Encoding")
-			// The exchange header is the gateways' own: whatever the agent
-			// sent under it goes nowhere, and a vendor never gets it.
+			// The exchange and edited headers are the gateways' own: whatever
+			// the agent sent under them goes nowhere, and a vendor never gets
+			// them.
 			r.Out.Header.Del(ExchangeHeader)
+			r.Out.Header.Del(EditedHeader)
 			ex, ok := r.In.Context().Value(exchangeKey{}).(*exchange)
 			switch {
 			case ok && ex.call.NoCredential:
@@ -240,6 +242,9 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			if ok && g.sendExchange && rl == nil && !own {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
+				if len(ex.edited) > 0 {
+					r.Out.Header.Set(EditedHeader, strings.Join(ex.edited, ","))
+				}
 			}
 			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
 		},
@@ -275,6 +280,10 @@ type Rewrite struct {
 	Refuse *Refusal
 	// Events are emitted for the exchange, before model.requested.
 	Events []event.Event
+	// Edited names what the Rewriter changed in the agent's request, each
+	// one word of a fixed list (EditedNotes, EditedHistory). It goes on the
+	// call's model.responded, and to control's relay in EditedHeader.
+	Edited []string
 	// Replied, when set, is called once the call's fate is known: with the
 	// vendor's status when its reply begins, or 0 when no vendor answered
 	// (the vendor could not be reached, the agent closed the call, the reply
@@ -325,6 +334,9 @@ type exchange struct {
 	// earlier card (approvals.go).
 	rules     Rules
 	allowOnce []string
+	// edited: what AgentBus changed in the harness's request (Rewrite's
+	// Edited, or a relayed call's EditedHeader), put on model.responded.
+	edited []string
 	// relayed: control's relay took the call for a runner's turn
 	// (ServeRelayed).
 	relayed bool
@@ -690,6 +702,11 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		model:   call.Model(r.URL.Path),
 		runTurn: runTurn,
 	}
+	if rl != nil {
+		// The runner's gateway changed the call (EditedHeader); control's
+		// record says so on its model.responded.
+		ex.edited = rl.Edited
+	}
 	g.signinOf(ex, r)
 	if runTurn != "" {
 		g.track(ex, session, runTurn)
@@ -751,6 +768,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				return
 			}
 			ex.replied = rw.Replied
+			ex.edited = rw.Edited
 			if rw.Body != nil {
 				// What the vendor gets, sent plain: a compressed request is
 				// decoded once and not compressed again.
@@ -1162,6 +1180,9 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 			e.Model = ex.model
 		case e.Kind == event.ModelResponded && e.Model == "":
 			e.Model = ex.model
+		}
+		if e.Kind == event.ModelResponded && len(ex.edited) > 0 {
+			e.Edited = ex.edited
 		}
 		e.ID = fmt.Sprintf("e-%s-%d", g.run, g.seq.Add(1))
 		e.Time = g.now()

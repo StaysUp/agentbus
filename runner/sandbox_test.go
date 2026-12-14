@@ -34,13 +34,24 @@ func TestSandboxWallRefusal(t *testing.T) {
 	}
 }
 
-// A Copy turn's wall is read and built at the job's own level: sandbox for a
-// job control stamped with the Sandbox wall, copy for any other.
+// A Copy turn's wall is read and built at its job's policy's level
+// (jobs.PolicyOf through policy.LimitsOf), never at the stamp control keeps
+// for older runners: sandbox for a Sandbox job, copy for a Copy one, and copy
+// for a continuation an older build queued with no isolate.
 func TestWallLevel(t *testing.T) {
-	for wallOf, want := range map[string]string{queue.WallSandbox: queue.WallSandbox, queue.WallCopy: queue.WallCopy, "": queue.WallCopy} {
-		at := &attempt{job: queue.Job{Spec: queue.Spec{Wall: wallOf}}}
-		if got := wallLevel(at); got != want {
-			t.Errorf("a job with wall %q: level %q, want %q", wallOf, got, want)
+	for _, c := range []struct {
+		name string
+		spec queue.Spec
+		want string
+	}{
+		{"sandbox", queue.Spec{Isolate: true, Mode: queue.ModeSandbox}, queue.WallSandbox},
+		{"copy", queue.Spec{Isolate: true}, queue.WallCopy},
+		{"copy stamped sandbox", queue.Spec{Isolate: true, Wall: queue.WallSandbox}, queue.WallCopy},
+		{"old continuation", queue.Spec{}, queue.WallCopy},
+	} {
+		at := &attempt{job: queue.Job{Kind: queue.KindTurn, Spec: c.spec}}
+		if got := wallLevel(at); got != c.want {
+			t.Errorf("%s: level %q, want %q", c.name, got, c.want)
 		}
 	}
 }

@@ -1,8 +1,11 @@
 package run
 
 import (
+	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -69,13 +72,18 @@ func realTemp(t *testing.T) string {
 // never keeps.
 func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	var got Wall
-	var linkedTo string
-	var linkErr error
+	var linkedTo, keychainsTo string
+	var linkErr, keychainsErr error
 	e, home, homes := wallHomeEngine(t, &got, func(w Wall) {
 		linkedTo, linkErr = os.Readlink(filepath.Join(w.Home, ".gemini/antigravity-cli/antigravity-oauth-token"))
+		keychainsTo, keychainsErr = os.Readlink(filepath.Join(w.Home, "Library/Keychains"))
 	})
 	login := filepath.Join(home, ".gemini/antigravity-cli/antigravity-oauth-token")
 	if err := os.MkdirAll(filepath.Dir(login), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	keychains := filepath.Join(home, "Library/Keychains")
+	if err := os.MkdirAll(keychains, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(login, []byte("token"), 0o600); err != nil {
@@ -94,6 +102,15 @@ func TestAgyRunsInTheSessionsHomeInAWall(t *testing.T) {
 	}
 	if b, err := os.ReadFile(login); err != nil || string(b) != "token" {
 		t.Fatalf("the person's login file changed: %q %v", b, err)
+	}
+	// On macOS the session's home links the person's Keychains folder,
+	// whatever the harness, so a login in the Keychain is found with HOME
+	// moved; off macOS there is none to link.
+	if runtime.GOOS == "darwin" && (keychainsErr != nil || keychainsTo != keychains) {
+		t.Fatalf("the Keychains folder in the session's home: %q %v, want a link to %s", keychainsTo, keychainsErr, keychains)
+	}
+	if runtime.GOOS != "darwin" && keychainsErr == nil {
+		t.Fatalf("the session's home links %s off macOS", keychainsTo)
 	}
 
 	// claude on its own login: the person's home, never kept.
@@ -164,5 +181,64 @@ func TestLinkHomeStaysInTheHome(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(sessionHome, ".nothing")); err == nil {
 		t.Error("a link to a missing login was made")
+	}
+}
+
+// A walled agy turn on its own login whose login is not in the Keychain, as
+// seen from the session's home, ends at once with a sentence that says what
+// to do: no wall is built, so agy never waits on its sign-in prompt. An item
+// found, or a check with no clear answer, lets it start. The check is asked
+// with the session's home, for agy's item only (harness.Info.Keychain), and
+// never for claude, whose login has a file fallback.
+func TestWalledOwnLoginWithNoKeychainItemEndsAtOnce(t *testing.T) {
+	type asked struct{ home, item string }
+	for _, c := range []struct {
+		name         string
+		found, known bool
+		starts       bool
+	}{
+		{"no item", false, true, false},
+		{"item found", true, true, true},
+		{"no clear answer", false, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var got Wall
+			e, _, homes := wallHomeEngine(t, &got, nil)
+			var calls []asked
+			e.cfg.KeychainHas = func(home, item string) (bool, bool) {
+				calls = append(calls, asked{home, item})
+				return c.found, c.known
+			}
+			_, err := e.Start(Request{Harness: "agy", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi", OwnLogin: true})
+			if len(calls) != 1 || filepath.Dir(calls[0].home) != homes || calls[0].item != "gemini" {
+				t.Fatalf("the Keychain was asked %v, want once, for gemini, from a session's home in %s", calls, homes)
+			}
+			if c.starts {
+				if got.Level == "" {
+					t.Fatalf("the turn did not start: %v", err)
+				}
+				return
+			}
+			var r *Refusal
+			if got.Level != "" || !errors.As(err, &r) {
+				t.Fatalf("the turn started (wall %q), err %v", got.Level, err)
+			}
+			want := "Antigravity isn't logged in on this machine: its login is not in the macOS Keychain, so the turn did not start. " +
+				"Log in to Antigravity on this machine, or give this agent a key."
+			if r.Msg != want || r.Status != http.StatusBadRequest {
+				t.Fatalf("refused %d %q, want 400 %q", r.Status, r.Msg, want)
+			}
+			// The home made for the turn that did not start goes again.
+			if entries, _ := os.ReadDir(homes); len(entries) != 0 {
+				t.Errorf("the session's home was kept: %v", entries)
+			}
+
+			// claude on its own login: not asked.
+			calls = nil
+			_, _ = e.Start(Request{Harness: "claude", Folder: realTemp(t), Copy: true, Temp: realTemp(t), Prompt: "hi", OwnLogin: true})
+			if len(calls) != 0 {
+				t.Errorf("the Keychain was asked for claude: %v", calls)
+			}
+		})
 	}
 }

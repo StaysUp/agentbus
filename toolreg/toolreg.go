@@ -134,6 +134,11 @@ type Step struct {
 	// Outputs name values the step exposes, each a JSON Pointer into the
 	// reply body ($response.body#/<pointer>).
 	Outputs map[string]string `json:"outputs,omitempty" doc:"The values this step exposes: each a JSON Pointer into its reply, $response.body#/<pointer>."`
+	// Unless skips the step when it resolves to a non-empty string: a value
+	// of the same grammar as a request value. A skipped step's outputs are
+	// empty, so a later value reads them through a conditional (ask_agent:
+	// no new session when the call names one to continue).
+	Unless any `json:"unless,omitempty" doc:"Optional: a value, such as $inputs.session; when it resolves to a non-empty string the step is skipped, and its outputs are empty."`
 }
 
 // Errors.
@@ -269,6 +274,11 @@ func checkAppRun(t *Tool) string {
 			return "step " + quote(s.StepID) + " needs an operationId, such as startTurn"
 		}
 		// A step's request values may read inputs, earlier steps or the caller.
+		if s.Unless != nil {
+			if why := checkValueExpr(s.Unless, props, seen, outs, s.StepID); why != "" {
+				return "step " + quote(s.StepID) + " unless: " + why
+			}
+		}
 		for field, v := range s.RequestBody {
 			if why := checkValueExpr(v, props, seen, outs, s.StepID); why != "" {
 				return "step " + quote(s.StepID) + " requestBody." + field + ": " + why

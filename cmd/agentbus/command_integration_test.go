@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -393,6 +394,7 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 	// workspace) or over MCP (the run_command tool), and returns the answer.
 	// mode is its workspace's: direct, copy or sandbox.
 	mode := "direct"
+	tries := 0
 	try := func(agent string, mcp bool) string {
 		t.Helper()
 		out := filepath.Join(t.TempDir(), "out")
@@ -415,7 +417,16 @@ func TestRunCommandNeverGetsMoreThanItsTurn(t *testing.T) {
 			t.Setenv("ABTEST_FAKE_MCP_OUT", out)
 		} else {
 			t.Setenv("ABTEST_FAKE_MCP_PROMPT", "")
-			b, _ := json.Marshal(map[string]any{"session": inWS(), "agent": "shell", "prompt": line})
+			// The shell turn's session is one the asking turn's session
+			// opened, as call_api's two calls make it: a turn sends work
+			// only into its own branch (the tree rule, api.inBranch).
+			tries++
+			target := fmt.Sprintf("s_cmd_%d", tries)
+			if _, err := e.server.store.AppendOnce(event.Event{ID: "sc_" + target, Kind: event.SessionCreated, Session: target,
+				Workspace: ws, Time: time.Now().UTC(), Origin: &event.Origin{Kind: event.OriginAsked, Session: sess, Turn: "t_" + sess}}); err != nil {
+				t.Fatal(err)
+			}
+			b, _ := json.Marshal(map[string]any{"session": target, "agent": "shell", "prompt": line})
 			t.Setenv("ABTEST_FAKE_POST", "/api/v0/turns "+string(b))
 			t.Setenv("ABTEST_FAKE_POST_OUT", out)
 		}

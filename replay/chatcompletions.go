@@ -186,15 +186,6 @@ func chatToolIDs(m json.RawMessage) ([]string, error) {
 	return ids, nil
 }
 
-func (chatCompletions) canEnd(msgs []json.RawMessage, _ bool) bool {
-	last := msgs[len(msgs)-1]
-	if role(last) != "assistant" {
-		return true
-	}
-	calls, ok := body.Elements(field(last, "tool_calls"))
-	return !ok || len(calls) == 0
-}
-
 func (chatCompletions) prompt(text string) json.RawMessage { return chatUserMessage(text) }
 
 func (chatCompletions) note(text string) json.RawMessage { return chatUserMessage(text) }

@@ -8,7 +8,10 @@ package replay
 // history is built from, holds them all.
 //
 // A note waiting for the turn goes at the end of its next main-thread
-// request. It is given once the vendor accepts that call (a 2xx): then the
+// request, where the format puts a message AgentBus adds (format.place: for
+// Claude Code, before its trailing role-system messages), and only when the
+// request with it keeps the vendor's order rules (format.sound); otherwise it
+// waits, and the call's note.held says why. It is given once the vendor accepts that call (a 2xx): then the
 // call's context.added records it, with the call's exchange and its place
 // (event.Added's At), and control marks it delivered when that event reaches
 // its record. A call the vendor does not accept gives it back, and the next
@@ -17,8 +20,8 @@ package replay
 // Its place is how many of the agent's messages came before it. Until the
 // agent compacts, its conversation only grows, so a later request carries it
 // at that place. Whether a request is compacted is the one test that decides
-// it everywhere (format.fresh, recorded as the call's history.compacted),
-// never a count of messages: a compacted request carries every note right
+// it everywhere (not format.fresh and format.summarised, recorded as the
+// call's history.compacted), never a count of messages: a compacted request carries every note right
 // after its summary, however many compactions came before, so a note is
 // never put inside a tool loop.
 //
@@ -64,6 +67,9 @@ type noteCall struct {
 	changed bool
 	taken   []event.Added
 	at      int
+	// held says why the request went on without the turn's notes: with
+	// them it would break the vendor's order rules (format.sound).
+	held string
 }
 
 // withNotes lays out the turn's notes in data, the agent's request, when it is
@@ -87,17 +93,25 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 	if err != nil || !isMain(req.id, main, known) {
 		return nc
 	}
+	// A request neither fresh nor compacted is in a layout the gateway does
+	// not know: it takes no waiting note, whose place in it is not known.
+	// The notes the turn was given still go in, after its first message as
+	// in a compacted one, so a history built from it keeps them.
+	placeable := fresh || r.f.summarised(req, ti.prompt)
 	given, err := r.given(session, turn)
 	if err != nil {
 		return nc
 	}
-	nc.taken = r.notes.TakeNotes(session, turn)
+	if placeable {
+		nc.taken = r.notes.TakeNotes(session, turn)
+	}
 	if len(given) == 0 && len(nc.taken) == 0 {
 		return nc
 	}
 	// A compacted request: every note right after the summary. Any other:
-	// each given note at its place, then the waiting ones at the end.
-	nc.at = len(req.msgs)
+	// each given note at its place, then the waiting ones where the format
+	// puts a message it adds (place).
+	nc.at = r.f.place(req.msgs)
 	if !fresh {
 		nc.at = r.f.afterSummary(req.msgs)
 	}
@@ -109,7 +123,15 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 	for _, n := range given {
 		at := nc.at
 		if fresh {
+			// Its place, or the next one a message may stand at, when the
+			// harness changed its layout inside the turn (fits).
 			at = min(max(n.At, 0), len(req.msgs))
+			for at < len(req.msgs) && !r.f.fits(req.msgs, at) {
+				at++
+			}
+			if !r.f.fits(req.msgs, at) {
+				at = r.f.place(req.msgs)
+			}
 		}
 		out = append(out, placed{at, n.Text})
 	}
@@ -125,6 +147,15 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 		msgs = append(msgs, r.f.userNote(p.text))
 	}
 	msgs = append(msgs, req.msgs[next:]...)
+	// The notes go in only where the vendor's order rules allow them: a
+	// request they would break goes on as the harness sent it, and the
+	// notes wait for the next call.
+	if err := changedSound(r.f, req.msgs, msgs); err != nil {
+		if len(nc.taken) > 0 {
+			r.notes.ReturnNotes(session, turn, nc.taken)
+		}
+		return noteCall{data: data, held: err.Error()}
+	}
 	nc.data, nc.changed = withConversation(req.fields, r.f.conversation(), msgs), true
 	return nc
 }

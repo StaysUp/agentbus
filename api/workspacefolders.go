@@ -56,7 +56,7 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 		}
 		parts = append(parts, f.Folder, f.FolderRef)
 	}
-	hash := requestHash(withMaker(parts, maker)...)
+	hash := body.hashOr(requestHash(withMaker(parts, maker)...))
 	// A retry of a workspace already made gets it, whatever its machine's
 	// runner does now.
 	if done := a.workspaceByKey(w, body.IdempotencyKey, hash); done {
@@ -69,7 +69,7 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	sb := true
 	made := event.Event{Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Folders: folders, Origin: maker}
 	if len(typed) > 0 {
-		a.typedWorkspace(w, conn, typed, body.IdempotencyKey, hash, made)
+		a.typedWorkspace(w, conn, typed, body.IdempotencyKey, hash, body.sentHash, made)
 		return
 	}
 	id := queue.NewID("ws_")

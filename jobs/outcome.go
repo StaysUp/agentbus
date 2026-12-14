@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/workspace"
 )
@@ -354,7 +355,8 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 		if j.State != queue.Finished {
 			break
 		}
-		res.Workspace = ""
+		// Places, like Workspace, is control's: rebuilt on each pass.
+		res.Workspace, res.Places = "", nil
 		refs := res.FolderRefs
 		if len(refs) == 0 && res.FolderRef != "" {
 			refs = []string{res.FolderRef}
@@ -396,6 +398,10 @@ func keepOutcomes(rec Recorder, j queue.Job, f queue.Finish) (kept json.RawMessa
 			return nil, err
 		}
 		res.Workspace, moved = e.Workspace, true
+		// A turn that waited for it gets its folders (queue/awaits.go).
+		for _, f := range e.Folders {
+			res.Places = append(res.Places, workspace.Place{Name: ids.FolderName(f.Name), Ref: f.FolderRef})
+		}
 	case queue.KindUpdate:
 		if res.UpdatedEvent != "" || res.FailedEvent != "" {
 			break

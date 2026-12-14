@@ -146,7 +146,10 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 		}
 		before = k
 	}
-	cands, err := s.searchCandidates(q.Session, s.Last())
+	// The index says which pieces cannot hold the query (searchindex.go):
+	// they are left out of the candidates, unread. Everything else is read
+	// and matched as before, so the hits are the same with or without it.
+	cands, err := s.searchCandidates(q.Session, s.Last(), q.Q)
 	if err != nil {
 		return res, err
 	}
@@ -199,8 +202,10 @@ func (s *Store) Search(q SearchQuery) (SearchResult, error) {
 }
 
 // searchCandidates lists what Search reads for session, up to seq hi, in no
-// order.
-func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) {
+// order. A piece the index says cannot hold query q (searchFilter) is left
+// out, but still counts as seen, so what it stands for is searched nowhere
+// else: a match is never in it, so no hit is lost.
+func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidate, error) {
 	type model struct {
 		requested, responded int64
 		turn                 string
@@ -276,6 +281,22 @@ func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) 
 	// call that carried it, and a reply sent back in the next request is
 	// searched as the reply.
 	sort.Slice(list, func(i, j int) bool { return list[i].m.requested < list[j].m.requested })
+	// The index is asked of this session's pieces only.
+	var hashes []string
+	asked := map[string]bool{}
+	for _, st := range list {
+		for _, r := range st.refs {
+			if !asked[r.Hash] {
+				asked[r.Hash] = true
+				hashes = append(hashes, r.Hash)
+			}
+		}
+		if st.reply != "" && !asked[st.reply] {
+			asked[st.reply] = true
+			hashes = append(hashes, st.reply)
+		}
+	}
+	filter := s.searchFilter(q, hashes)
 
 	var out []candidate
 	seen := map[string]bool{}
@@ -290,6 +311,9 @@ func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) 
 				continue
 			}
 			seen[r.Hash] = true
+			if filter.skips(r.Hash) {
+				continue
+			}
 			out = append(out, candidate{key: key{st.m.requested, n + 1}, source: "request", turn: st.m.turn,
 				call: st.exchange, piece: n, hash: r.Hash, kind: r.Kind, label: r.Label})
 		}
@@ -300,6 +324,11 @@ func (s *Store) searchCandidates(session string, hi int64) ([]candidate, error) 
 			continue
 		}
 		seen[st.reply] = true
+		// A reply with no match holds none in any of its items either: it
+		// is not read, not even to split it.
+		if filter.skips(st.reply) {
+			continue
+		}
 		k := key{st.m.responded, 0}
 		if st.m.responded == 0 {
 			k = key{st.m.requested, len(st.refs) + 1}
@@ -373,6 +402,9 @@ func (s *Store) candidateText(c *candidate, reply *searchReply) ([]byte, error) 
 	}
 	if c.source == "reply" && c.item >= 0 {
 		if reply.hash != c.hash {
+			if s.pieceRead != nil {
+				s.pieceRead(c.hash)
+			}
 			items, err := s.replyItems(c.hash)
 			if err != nil {
 				return nil, err
@@ -383,6 +415,9 @@ func (s *Store) candidateText(c *candidate, reply *searchReply) ([]byte, error) 
 			return nil, fmt.Errorf("store: search: a reply item is missing")
 		}
 		return reply.items[c.item], nil
+	}
+	if s.pieceRead != nil {
+		s.pieceRead(c.hash)
 	}
 	var data []byte
 	if err := s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = ?`, c.hash).Scan(&data); err != nil {

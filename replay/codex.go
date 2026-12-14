@@ -154,21 +154,6 @@ func (codex) reply(rep body.Reply, _, unanswered string) ([]json.RawMessage, end
 	return items, ending{finished: true}, nil
 }
 
-// canEnd: the note is a developer message, and the Responses API keeps no
-// turn order, so a history may end with any item: an assistant message or a
-// reasoning item (a continuation request after an end_turn false reply ends
-// with the model's own item), a tool output, or a message. One thing is
-// refused: a request whose client tool call has no output in it. codex
-// never sends that, and the API answers a call without its result with an
-// error, so it is a layout the gateway does not know. A kept reply's calls
-// get their outputs from reply.
-func (codex) canEnd(items []json.RawMessage, kept bool) bool {
-	if kept {
-		return true
-	}
-	return openai.AllAnswered(items)
-}
-
 func (codex) prompt(text string) json.RawMessage { return openai.UserMessage(text) }
 
 // note is a developer message: the Responses API has no turn order to keep,

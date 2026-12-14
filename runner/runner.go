@@ -31,6 +31,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
@@ -178,8 +179,8 @@ type Runner struct {
 	// walled is the last wall probe, under probeMu: nil before the first.
 	walled *wall.Result
 	// plansRead is each plan reading the probe loop last stamped, by
-	// harness and window (stampPlans). Only the probe loop uses it.
-	plansRead map[[2]string]harness.PlanReading
+	// harness, account and window (stampPlans). Only the probe loop uses it.
+	plansRead map[planKey]harness.PlanReading
 	// The report's state, under beatMu (caps.go): gen is the report
 	// generation, sentKey the report control last took and sentAt when, and
 	// ask that control wants the whole report with the next beat.
@@ -904,7 +905,7 @@ func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 // of its own (a folder's, a home's) holds nothing.
 func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok bool) {
 	switch at.job.Kind {
-	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome:
+	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses:
 		return func() {}, true
 	}
 	key := queue.CopyKey(at.job.Spec.Workspace, at.job.Session)
@@ -1427,6 +1428,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	case job.Kind == queue.KindHome:
 		at.finish(ctx, r.homeWork(at))
 		return
+	case job.Kind == queue.KindProcesses:
+		at.finish(ctx, r.processesWork(at))
+		return
 	case job.Kind == queue.KindExec:
 		if f, ok := r.execWork(ctx, at); ok {
 			at.finish(ctx, f)
@@ -1442,8 +1446,8 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// A turn control stamped for a wall this runner cannot build is refused
 	// before its copy is made. This only refuses: whether the turn runs in a
 	// wall, and in which shape, is read once its workspace is known (below).
-	if job.Spec.Wall != "" {
-		if msg, _ := r.wallReading(job.Spec.Wall); msg != "" {
+	if w := wallOf(job); w != "" {
+		if msg, _ := r.wallReading(w); msg != "" {
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
 			return
@@ -1571,14 +1575,23 @@ func (r *Runner) copyTurn(at *attempt) bool {
 	return w != nil && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree)
 }
 
-// wallLevel is the level of a Copy turn's wall (copyTurn): the Sandbox
-// wall when control stamped it on the job (queue.WallOf, from the
-// workspace's mode, on every job it hands out), else the Copy wall. The
+// wallOf is the wall job's policy gives it (jobs.PolicyOf), read from
+// policy.LimitsOf, the one function the turn's grant comes from too: "" for
+// none, queue.WallCopy or queue.WallSandbox. The runner never reads it from a
+// mode string or the job's stamp (Spec.Wall, which control keeps for older
+// runners).
+func wallOf(job queue.Job) string {
+	return policy.LimitsOf(jobs.PolicyOf(job)).Wall
+}
+
+// wallLevel is the level of a Copy turn's wall (copyTurn): its policy's
+// (wallOf), and at least the Copy wall, since a continuation an older build
+// queued can name a Copy workspace with no isolate in its spec (the turn's copyTurn). The
 // probe is read for this level and the engine builds this level, so a
 // runner that cannot build the Sandbox wall never runs a Sandbox turn in the
 // Copy one.
 func wallLevel(at *attempt) string {
-	if at.job.Spec.Wall == queue.WallSandbox {
+	if wallOf(at.job) == queue.WallSandbox {
 		return queue.WallSandbox
 	}
 	return queue.WallCopy
@@ -2105,14 +2118,14 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 	// was lost or stopped before control recorded one -- a copy it left on disk
 	// under the workspace id. A folder-kind record (direct mode) has no copy.
 	var s *isolation.Space
+	var loadErr error
 	if w := at.job.Workspace; w != nil && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree) {
-		if sp, err := r.loadSpace(*w); err == nil {
-			s = sp
-		}
+		s, loadErr = r.loadSpace(*w)
 	} else if ws := at.job.Spec.Workspace; ws != "" {
-		if sp, err := r.loadSpace(queue.Workspace{Space: string(ws)}); err == nil {
-			s = sp
-		}
+		s, loadErr = r.loadSpace(queue.Workspace{Space: string(ws)})
+	}
+	if errors.Is(loadErr, isolation.ErrDiscardRecovery) {
+		return refuse("the interrupted discard could not be recovered. The original copy is still saved; fix the runner's storage and retry", http.StatusInternalServerError)
 	}
 	if s == nil {
 		// No copy anywhere to reset. Refuse, so a discard that reset nothing does
@@ -2139,8 +2152,11 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 		if errors.Is(err, isolation.ErrNoRestore) {
 			return refuse(err.Error(), http.StatusBadRequest)
 		}
-		if errors.Is(err, isolation.ErrRepoInTheWay) {
+		if errors.Is(err, isolation.ErrRepoInTheWay) || errors.Is(err, isolation.ErrDiscardEntry) {
 			return refuse(err.Error(), http.StatusConflict)
+		}
+		if errors.Is(err, isolation.ErrDiscardRecovery) {
+			return refuse("the interrupted discard could not be recovered. The original copy is still saved; fix the runner's storage and retry", http.StatusInternalServerError)
 		}
 		return refuse("the copy could not be reset to the last applied state, so nothing was discarded", http.StatusInternalServerError)
 	}
@@ -2243,7 +2259,7 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 	// later apply could write the folder's imported content wrongly.
 	undo := func(msg string) queue.Finish {
 		if res.PriorHead != "" {
-			if err := b.RestoreTo(s, res.PriorHead); err != nil {
+			if err := b.RollbackUpdate(s, res.PriorHead); err != nil {
 				// The copy could not be reset to its pre-update state, so it may hold
 				// the merge control is not recording. Say so rather than report a plain
 				// failure: a later turn must not reuse a copy in an unknown state.

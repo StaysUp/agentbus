@@ -12,6 +12,7 @@ import (
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const settingsTurnsToken = "turns-THIS-MUST-NEVER-APPEAR-0123456789"
@@ -333,5 +334,46 @@ func TestSettingsPolicyPatch(t *testing.T) {
 	}
 	if resp, _ := send(t, e, "PATCH", "/api/v0/settings/permissions", v1, `{"unlisted":"ask"}`); resp.StatusCode != 412 {
 		t.Fatalf("PATCH with a stale version: %d", resp.StatusCode)
+	}
+}
+
+// A settings change and an approval's answer name who made them (his
+// ruling, 2026-12-10, 0.6.16 recording): the person, through the API key
+// control named. Before, 0 of 33 settings.changed and 0 of 33
+// approval.decided named anyone. The always answer's own settings change
+// names the same actor.
+func TestSettingsChangeAndApprovalNameTheirActor(t *testing.T) {
+	e, _ := settingsEnv(t)
+	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"forbid":["rm -rf /"]}`); resp.StatusCode != 200 {
+		t.Fatalf("PATCH: %d %s", resp.StatusCode, out)
+	}
+	if resp, out := send(t, e, "PUT", "/api/v0/settings/instructions", "*", `{"text":"be brief"}`); resp.StatusCode != 200 {
+		t.Fatalf("PUT instructions: %d %s", resp.StatusCode, out)
+	}
+	seedApproval(t, e, "ap1", "s1", "t_gone", []string{"git push"}, []string{"git push"})
+	if resp, out := send(t, e, "POST", "/api/v0/approvals/ap1", "", `{"decision":"always"}`); resp.StatusCode != 204 {
+		t.Fatalf("always: %d %s", resp.StatusCode, out)
+	}
+	named := func(what string, by *event.By) {
+		t.Helper()
+		if by == nil || by.Kind != event.ByPerson || by.KeyName != "test" || !strings.HasPrefix(by.KeyID, "key_") {
+			t.Errorf("%s: by %+v, want the person through the key test", what, by)
+		}
+	}
+	var evs []event.Event
+	testwait.Until(t, "three settings changes in the record", func() bool {
+		evs = settingsEvents(t, e.store)
+		return len(evs) == 3
+	})
+	for _, ev := range evs {
+		named("settings.changed "+ev.Setting, ev.By)
+	}
+	found := false
+	for _, ev := range kindEvents(t, e, event.ApprovalDecided) {
+		named("approval.decided", ev.By)
+		found = true
+	}
+	if !found {
+		t.Fatal("no approval.decided")
 	}
 }

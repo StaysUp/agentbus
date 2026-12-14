@@ -314,6 +314,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	select {
 	case <-sig:
+		// The built-in runner and its turns go on without up (builtin.go):
+		// a Ctrl-C that reads as having stopped them has not.
+		if say := stillRunning(svc.turnsLeftRunning()); say != "" {
+			own.Print(say)
+		}
 	case <-retired:
 		own.Printf("the built-in runner retired")
 	case err := <-svc.done:
@@ -1067,8 +1072,8 @@ func start(c config) (*service, error) {
 			return []string{workdir}, c.home
 		}
 		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
-			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
-			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, Logf: svcLog.Printf,
+			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
+			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -1120,6 +1125,11 @@ func start(c config) (*service, error) {
 		st.Close()
 		closeQ()
 		return nil, err
+	}
+	// Control's record serves search (GET /api/v0/sessions/{id}/search): its
+	// index fills in the background, and the store stops it on Close.
+	if c.mode != modeRunner {
+		st.StartSearchIndex(svcLog.Printf)
 	}
 	anthURL, chatURL, orURL, ccURL := c.upstream, c.chatgpt, c.openrouter, c.cloudCodeOr()
 	if orURL == nil {
@@ -1414,6 +1424,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 		defer t.Stop()
 		var presence jobs.Presence
 		var endedCursor *queue.Job // walks ended turn jobs for RecordTurnEnds
+		var lost jobs.LostCloser   // reads the turns lost since it last looked
 		tick := 0
 		for {
 			select {
@@ -1427,7 +1438,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				}
 				// A remote turn whose runner was lost: its hold in the
 				// record is closed, so the session takes its next turn.
-				if n, err := jobs.CloseLost(s.queue, s.store, time.Now().UTC()); err != nil {
+				if n, err := lost.Close(s.queue, s.store, time.Now().UTC()); err != nil {
 					svcLog.Printf("record.close_lost_failed")
 				} else if n > 0 {
 					svcLog.Printf("record.lost_turns_closed n=%d", n)
@@ -1862,13 +1873,13 @@ func copyWall(look func(string) (string, error)) func(engine.Wall, []string) ([]
 }
 
 // wallRefused reads the writes a turn's wall refused (wall.Refusals).
-func wallRefused(dir string) ([]engine.WallRefusal, int) {
-	list, more := wall.Refusals(dir)
+func wallRefused(dir string) []engine.WallRefusal {
+	list := wall.Refusals(dir)
 	out := make([]engine.WallRefusal, len(list))
 	for i, r := range list {
-		out[i] = engine.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process}
+		out[i] = engine.WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process, Count: r.Count}
 	}
-	return out, more
+	return out
 }
 
 // wallError is why a wall was not built, in fixed words: a copy that

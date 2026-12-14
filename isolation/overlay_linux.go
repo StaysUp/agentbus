@@ -80,7 +80,7 @@ func (overlayBackend) Open(r Request) (*Space, error) {
 			}
 		}
 		return s, nil
-	} else if errors.Is(err, ErrOldGit) {
+	} else if errors.Is(err, ErrOldGit) || errors.Is(err, ErrDiscardRecovery) {
 		return nil, err // a copy of its own, never moved aside for a new one
 	}
 	if why := overlayWhy(r.Workdir); why != "" {
@@ -242,7 +242,8 @@ func (overlayBackend) Diff(s *Space, from, to string) (workspace.Changes, error)
 
 // RestoreTo is not built for the overlay backend yet (W3.4 follow-up: reset the
 // upper layer to the checkpoint's snapshot, then remount).
-func (overlayBackend) RestoreTo(s *Space, name string) error { return ErrNoRestore }
+func (overlayBackend) RestoreTo(s *Space, name string) error      { return ErrNoRestore }
+func (overlayBackend) RollbackUpdate(s *Space, name string) error { return ErrNoRestore }
 
 // UpdateFrom is not built for the overlay backend: it keeps no private shadow
 // repo, so there is no three-way merge to run.

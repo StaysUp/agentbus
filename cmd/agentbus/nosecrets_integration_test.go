@@ -247,12 +247,12 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	if st := waitState(t, ns.server, ns.tok, j.ID); st.State != queue.Running {
 		t.Fatalf("the job is %s while its turn waits", st.State)
 	}
-	// The running turn's token is a turn token: it never reads the
-	// subscriptions. It may read the policy, its owner's brakes, but never
-	// change it (O2.3, limit 3).
+	// The running turn is a Direct agent's, so its token acts as its owner
+	// (his call, 2026-12-10): it reads the Keys tab as the person does. That
+	// page says only whether each key is set: no key value reaches the turn.
 	agentTok := reportOf(t, ns.report).ToolsToken
-	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusForbidden {
-		t.Fatalf("a turn token on /api/v0/subscriptions: %d", code)
+	if code, raw := getAPI(t, ns.server, agentTok, "/api/v0/subscriptions"); code != http.StatusOK || strings.Contains(raw, "fake-openrouter-key-for-tests") {
+		t.Fatalf("a Direct turn token on /api/v0/subscriptions: %d %s, want 200 with no key", code, raw)
 	}
 	if code, _ := getAPI(t, ns.server, agentTok, "/api/v0/settings/permissions"); code != http.StatusOK {
 		t.Fatalf("a turn token reading the policy: %d", code)

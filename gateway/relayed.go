@@ -33,6 +33,34 @@ import (
 // control's relay.
 const ExchangeHeader = "X-Agentbus-Exchange"
 
+// EditedHeader carries to control's relay what the runner's gateway changed
+// in a call's request (Rewrite's Edited), so control's record of the call
+// says it. Its value is read only as words of a fixed list (EditedOf), never
+// as text, and a vendor never gets it.
+const EditedHeader = "X-Agentbus-Edited"
+
+// The words of Rewrite's Edited.
+const (
+	EditedNotes   = "notes"   // the turn's notes were put in
+	EditedHistory = "history" // the earlier turn's history was put in front
+)
+
+// EditedOf reads EditedHeader's value: the words of the fixed list it
+// names, each once, in the list's order. Anything else in it is dropped.
+func EditedOf(v string) []string {
+	var out []string
+	parts := strings.Split(v, ",")
+	for _, w := range []string{EditedNotes, EditedHistory} {
+		for _, p := range parts {
+			if strings.TrimSpace(p) == w {
+				out = append(out, w)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // Relayed is a model call control's relay took from a runner's gateway: the
 // turn its token names, and what control adds to it.
 type Relayed struct {
@@ -42,6 +70,9 @@ type Relayed struct {
 	// Exchange is the runner's id for the call (ExchangeHeader), checked by
 	// the relay; empty: the gateway names the call itself.
 	Exchange string
+	// Edited is what the runner's gateway changed in the request
+	// (EditedHeader, read by EditedOf).
+	Edited []string
 	// Path is the vendor path, decoded, such as /v1/messages.
 	Path string
 	// Header edits the request that goes to the vendor: it adds the
