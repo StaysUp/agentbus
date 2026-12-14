@@ -28,6 +28,7 @@ import (
 func defaultPolicy() Policy {
 	num := func(n int) *int { return &n }
 	cost := 0.0
+	hold := 0.0
 	off := false
 	budget := DefaultHistoryBudget
 	return Policy{
@@ -36,7 +37,7 @@ func defaultPolicy() Policy {
 		Forbid:     append([]string{}, defaultForbid...),
 		HomeFiles:  []string{},
 		AgentAPI:   AgentAPI{Apply: &off},
-		Limits:     Limits{MaxCostUSDPerTree: &cost},
+		Limits:     Limits{MaxCostUSDPerTree: &cost, HoldUSDPerTurn: &hold},
 		Context:    Context{HistoryBudget: &budget},
 		Workspaces: Workspaces{PutAwayAfterMinutes: num(30)},
 	}

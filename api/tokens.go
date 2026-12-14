@@ -117,7 +117,11 @@ func (a *API) rulesOf(g run.Grant) (settings.Policy, error) {
 // queueLimits are [limits] as the queue takes them. The queue checks them
 // where it makes a job (queue/budget.go), whichever path asks.
 func queueLimits(p settings.Policy) queue.Limits {
-	return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}
+	l := queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}
+	if h := p.Limits.HoldUSDPerTurn; h != nil {
+		l.HoldUSD = *h
+	}
+	return l
 }
 
 // mayReadTurn is the one check of whether g may read turn id: the turn's

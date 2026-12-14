@@ -38,6 +38,7 @@ home_files = []
 
 [limits]
 max_cost_usd_per_tree = 0.0  # USD one request tree may cost; 0 is off
+hold_usd_per_turn = 0.0      # USD each asked turn holds against that cap until it ends; 0 is off
 
 [agent_api]
 apply = false
@@ -137,6 +138,7 @@ func (p Policy) PutAwayAfter() (time.Duration, bool) {
 // (upgradeSteps).
 type Limits struct {
 	MaxCostUSDPerTree *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	HoldUSDPerTurn    *float64 `toml:"hold_usd_per_turn" json:"hold_usd_per_turn,omitempty" doc:"USD each turn the cost cap binds holds against its tree's cap from when it is asked for until it ends, so asks accepted at once cannot all start and spend the same remainder. A turn counts the larger of what it has spent and its hold while it has not ended, and what it spent once it has. An ask whose hold would take the tree past the cap is refused. Applies only while max_cost_usd_per_tree is on. 0 is off. Absent in a PUT: 0."`
 }
 
 // DefaultPolicy is the policy of a missing or empty file.
@@ -170,6 +172,10 @@ func (p *Policy) fill() {
 		off := 0.0
 		p.Limits.MaxCostUSDPerTree = &off
 	}
+	if p.Limits.HoldUSDPerTurn == nil {
+		off := 0.0
+		p.Limits.HoldUSDPerTurn = &off
+	}
 	if p.AgentAPI.Apply == nil {
 		off := false
 		p.AgentAPI.Apply = &off
@@ -192,6 +198,9 @@ func (p *Policy) Check() error {
 	}
 	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || *c != *c) {
 		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or more")
+	}
+	if h := p.Limits.HoldUSDPerTurn; h != nil && (*h < 0 || *h != *h) {
+		return errors.New("[limits] hold_usd_per_turn must be 0 (off) or more")
 	}
 	for _, f := range p.HomeFiles {
 		if err := grantShape(f); err != nil {
@@ -415,6 +424,7 @@ func FormatPolicy(p Policy) []byte {
 		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid,
 		"home_files":                        p.HomeFiles,
 		"limits.max_cost_usd_per_tree":      *p.Limits.MaxCostUSDPerTree,
+		"limits.hold_usd_per_turn":          *p.Limits.HoldUSDPerTurn,
 		"agent_api.apply":                   *p.AgentAPI.Apply,
 		"context.history_budget":            *p.Context.HistoryBudget,
 		"workspaces.put_away_after_minutes": *p.Workspaces.PutAwayAfterMinutes,

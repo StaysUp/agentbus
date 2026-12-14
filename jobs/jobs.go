@@ -346,10 +346,14 @@ func New(cfg Config) (*Server, error) {
 		if err != nil {
 			return queue.Limits{}, err
 		}
-		if p.Limits.MaxCostUSDPerTree == nil {
-			return queue.Limits{}, nil
+		var l queue.Limits
+		if c := p.Limits.MaxCostUSDPerTree; c != nil {
+			l.MaxCostUSD = *c
 		}
-		return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}, nil
+		if h := p.Limits.HoldUSDPerTurn; h != nil {
+			l.HoldUSD = *h
+		}
+		return l, nil
 	})
 	cfg.Queue.ReadPutAwayWith(func() bool {
 		if putAwaySettings == nil {

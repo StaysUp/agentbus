@@ -74,3 +74,41 @@ func TestQueuedAskDoesNotStartPastTheCostCap(t *testing.T) {
 		}
 	}
 }
+
+// #392 step 2: the issue's ten asks, made at once with $0.90 of a $1.00 cap
+// spent, all passed the check, since none had spent anything yet. With
+// hold_usd_per_turn = 0.04 each accepted ask holds $0.04 until it ends: two
+// are accepted, and the other eight are refused with 403 and the cap's
+// message, which names what was spent and what is held.
+func TestAsksHoldAgainstTheCostCap(t *testing.T) {
+	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
+	if err := os.WriteFile(perm, []byte("[limits]\nmax_cost_usd_per_tree = 1.00\nhold_usd_per_turn = 0.04\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, dir := askEnvWith(t, perm)
+	root := e.firstTurn(t, t.TempDir(), "claude", "parent", true)
+	ptok := tokenOf(t, dir, "parent")
+	usd := 0.90
+	if _, _, err := e.store.Append(event.Event{ID: "evt_parent", Kind: event.ModelResponded, Time: time.Now().UTC(),
+		Session: root.Session, Turn: root.Turn, Exchange: "x-parent", Status: 200, CostUSD: &usd}); err != nil {
+		t.Fatal(err)
+	}
+	accepted := 0
+	for i := 0; i < 10; i++ {
+		code, out := askRaw(t, e, ptok, `{"agent":"claude","prompt":"ask"}`)
+		switch code {
+		case 202:
+			accepted++
+		case 403:
+			if !strings.Contains(out, "$1.00 in all") || !strings.Contains(out, "cost $0.90") || !strings.Contains(out, "hold $0.08 more") {
+				t.Errorf("ask %d refused with %s, want the cap naming $0.90 spent and $0.08 held", i+1, out)
+			}
+		default:
+			t.Fatalf("ask %d: %d %s", i+1, code, out)
+		}
+	}
+	if accepted != 2 {
+		t.Fatalf("%d of 10 asks accepted with $0.10 left and a $0.04 hold, want 2", accepted)
+	}
+	release(dir, "parent")
+}

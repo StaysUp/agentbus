@@ -428,6 +428,10 @@ func addColumns(db *sql.DB) error {
 		// upgrade changes nothing it may do.
 		{"api_keys", "policy", "TEXT NOT NULL DEFAULT 'direct'"},
 		{"api_keys", "made_by", "TEXT"},
+		// 0.6.17: what a turn the cost cap binds holds against its tree's
+		// cap until it ends (budget.go). NULL holds nothing, as every job
+		// made before held nothing.
+		{"jobs", "held_usd", "REAL"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {

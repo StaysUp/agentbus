@@ -774,10 +774,15 @@ type Job struct {
 	// the one door that makes jobs (createAt) from the queue's owner
 	// (Open), and never changed. A job made before 0.6.15 was given the
 	// queue's owner when it first opened (giveOwner).
-	Owner   ids.OwnerID `json:"owner,omitempty"`
-	Created time.Time   `json:"created"`
-	Updated time.Time   `json:"updated"`
-	Ended   *time.Time  `json:"ended,omitempty"`
+	Owner ids.OwnerID `json:"owner,omitempty"`
+	// HeldUSD, for a turn the cost cap binds: what it holds against its
+	// tree's cap while it has not ended ([limits] hold_usd_per_turn when it
+	// was made, budget.go). Written once, when the job is made; kept after it
+	// ends, when it no longer counts. 0 holds nothing.
+	HeldUSD float64    `json:"held_usd,omitempty"`
+	Created time.Time  `json:"created"`
+	Updated time.Time  `json:"updated"`
+	Ended   *time.Time `json:"ended,omitempty"`
 	// EndSeq is the job's end number, once it ended: the queue's own order
 	// of ends (endNumbers). 0 before. Control's only.
 	EndSeq int64 `json:"-"`
@@ -1791,7 +1796,8 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		if err := live(tx, team, linkParents(links)); err != nil {
 			return err
 		}
-		if err := q.checkBudget(tx, team, tree, links, budget); err != nil {
+		held := holdOf(kind, budget)
+		if err := q.checkBudget(tx, team, tree, links, budget, held, ""); err != nil {
 			return err
 		}
 		// The key is carried down the tree (keyof.go): after the hash, so
@@ -1846,8 +1852,12 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 		if notBefore != nil {
 			nb = nanos(*notBefore)
 		}
-		if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, idem_key, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner)); err != nil {
+		var hd any
+		if held > 0 {
+			hd = held
+		}
+		if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, idem_key, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner, held_usd)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, job.ID, team, kind, Queued, k, hash, string(sb), string(lb), turn, sess, now, now, tr, nb, string(q.owner), hd); err != nil {
 			return fmt.Errorf("queue: write job: %w", err)
 		}
 		// A turn made after the check it waits for ended is settled now
@@ -1896,7 +1906,7 @@ func (q *Queue) createAt(team, kind, key string, spec Spec, links Links, budget 
 // B15: the verdict and findings columns are no longer read (review is a normal
 // turn, with no verdict in core). They stay in an older DB, unreferenced.
 const jobCols = `id, team, kind, state, COALESCE(idem_key, ''), spec, links, COALESCE(attempt, ''), COALESCE(turn, ''), cancel, reason, result, COALESCE(session, ''), created, updated, ended, COALESCE(tree, ''),
-	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0), COALESCE(owner, ''),
+	COALESCE((SELECT b.session FROM jobs b WHERE b.team = jobs.team AND b.turn = json_extract(jobs.links, '$.chain.by') LIMIT 1), ''), not_before, COALESCE(end_seq, 0), COALESCE(owner, ''), COALESCE(held_usd, 0),
 	EXISTS(SELECT 1 FROM attempts ta WHERE ta.job = jobs.id)`
 
 // stored is l as a job keeps it. Who asked is kept once, as the asking turn
@@ -1921,7 +1931,7 @@ func scanJob(s scanner) (Job, error) {
 	var ended, notBefore sql.NullInt64
 	var bySession string
 	if err := s.Scan(&j.ID, &j.Team, &j.Kind, &j.State, &j.IdempotencyKey, &spec, &links, &j.Attempt, &j.Turn, &j.CancelRequested,
-		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.Taken); err != nil {
+		&j.Reason, &result, &j.Session, &created, &updated, &ended, &j.Tree, &bySession, &notBefore, &j.EndSeq, &j.Owner, &j.HeldUSD, &j.Taken); err != nil {
 		return j, err
 	}
 	_ = json.Unmarshal([]byte(spec), &j.Spec)
