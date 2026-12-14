@@ -11,6 +11,7 @@ package gateway
 
 import (
 	"bufio"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/adapter/anthropic"
+	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/testwait"
@@ -171,7 +173,7 @@ func TestGuardKeepsForwardedToolAfterOversizedFrame(t *testing.T) {
 	}
 	var mr *event.Event
 	var tools []event.Event
-	testwait.Until(t, "model.responded after the cut frame", func() bool {
+	testwait.Until(t, "model.responded and the forwarded tool call", func() bool {
 		mr, tools = nil, nil
 		for i, e := range mem.Events() {
 			switch e.Kind {
@@ -181,7 +183,7 @@ func TestGuardKeepsForwardedToolAfterOversizedFrame(t *testing.T) {
 				tools = append(tools, e)
 			}
 		}
-		return mr != nil
+		return mr != nil && len(tools) >= 1
 	})
 	if mr.Error != errFrameTooLarge.Error() {
 		t.Errorf("model.responded error = %q; want %q", mr.Error, errFrameTooLarge.Error())
@@ -229,4 +231,77 @@ func TestGuardRefusesOversizedUnstreamedReply(t *testing.T) {
 	if len(got) >= len(reply) {
 		t.Errorf("oversized guarded reply reached the client whole: %d bytes; want it refused past the bound", len(got))
 	}
+}
+
+// A held ask call keeps its encounter-order slot: a later allowed call
+// decided (and queued) before the hold flushes must not overtake it in the
+// forwarded list a size rejection would report.
+func TestGuardForwardedCallsKeepEncounterOrder(t *testing.T) {
+	stream := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[],\"stop_reason\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"git push\\\"}\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+		"event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_2\",\"name\":\"Bash\",\"input\":{}}}\n\n" +
+		"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"command\\\":\\\"git log\\\"}\"}}\n\n" +
+		"event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n" +
+		"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":5}}\n\n" +
+		"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+	d := &fakeDecider{allow: true, decided: true}
+	b, g, _ := heldGuard(t, context.Background(), stream, []string{"git push"}, d)
+	raw, _ := io.ReadAll(b)
+	b.Close()
+	g.Close()
+	if !strings.Contains(string(raw), "toolu_1") || !strings.Contains(string(raw), "toolu_2") {
+		t.Fatalf("both calls did not pass through: %q", raw)
+	}
+	gb := b.(*guardBody)
+	if len(gb.forwardedCalls) != 2 || gb.forwardedCalls[0].id != "toolu_1" || gb.forwardedCalls[1].id != "toolu_2" {
+		t.Fatalf("forwarded order = %+v; want toolu_1 then toolu_2 (encounter order)", gb.forwardedCalls)
+	}
+}
+
+// A client-execution call outside the guard's command subset
+// (tool_search_call) is tracked like any forwarded call, so a later size
+// rejection still records it.
+func TestGuardTracksClientExecutionCall(t *testing.T) {
+	stream := "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"item\":{\"id\":\"item_1\",\"type\":\"tool_search_call\",\"call_id\":\"call_1\",\"name\":\"tool_search\",\"execution\":\"client\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}\n\n" +
+		"event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"item_1\",\"type\":\"tool_search_call\",\"call_id\":\"call_1\",\"name\":\"tool_search\",\"execution\":\"client\",\"arguments\":\"{\\\"query\\\":\\\"x\\\"}\"}}\n\n" +
+		"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[]}}\n\n"
+	mem := &event.Memory{}
+	g := New(&url.URL{}, openai.Adapter{}, mem)
+	defer g.Close()
+	b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, Rules{}, nil,
+		io.NopCloser(strings.NewReader(stream)), func() {})
+	if _, err := io.ReadAll(b); err != nil {
+		t.Fatal(err)
+	}
+	b.Close()
+	gb := b.(*guardBody)
+	if len(gb.forwardedCalls) != 1 || gb.forwardedCalls[0].id != "call_1" || gb.forwardedCalls[0].name != "tool_search" {
+		t.Fatalf("forwarded = %+v; want the tracked tool_search call", gb.forwardedCalls)
+	}
+}
+
+// A forwarded call recorded without a name (a codex local_shell_call) is
+// recorded under that name, as the adapter records it.
+func TestFinishNamesUnnamedForwardedCallLocalShell(t *testing.T) {
+	mem := &event.Memory{}
+	u, _ := url.Parse("http://127.0.0.1:1")
+	g := New(u, anthropic.Adapter{}, mem)
+	ex := &exchange{id: "x1", session: "s1", turn: "t1"}
+	ex.rejectReply(errFrameTooLarge, []forwardedCall{{id: "c1", input: []byte(`{"command":"git log"}`)}})
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	raw := `{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"git log"}}],"stop_reason":"tool_use","usage":{"input_tokens":5,"output_tokens":1}}`
+	g.finish(ex, http.StatusOK, header, []byte(raw), true)
+	g.Close()
+	for _, e := range mem.Events() {
+		if e.Kind == event.ToolRequested && e.ToolName != "local_shell_call" {
+			t.Errorf("synthesized tool.requested name = %q; want local_shell_call", e.ToolName)
+		}
+		if e.Kind == event.ToolRequested {
+			return
+		}
+	}
+	t.Fatal("no synthesized tool.requested recorded")
 }

@@ -301,6 +301,53 @@ func isCallItem(t any) bool {
 	return t == "custom_tool_call" || t == "function_call" || t == "local_shell_call"
 }
 
+// trackedCallItem says the guard tracks an OpenAI item as a call: the shell
+// calls it decides, and the other client-executed calls the adapter records
+// as tool.requested (a *_call item running in the harness, such as
+// tool_search_call). Tracked calls keep their encounter order in calls, so
+// a size rejection later records exactly the ones already forwarded.
+func trackedCallItem(it map[string]any) bool {
+	if isCallItem(it["type"]) {
+		return true
+	}
+	t, _ := it["type"].(string)
+	if !strings.HasSuffix(t, "_call") {
+		return false
+	}
+	ex, _ := it["execution"].(string)
+	return ex == "client"
+}
+
+// seenCall reserves a call's slot in calls when it is first seen and returns
+// its index. Reserving here, before any approval decision, keeps encounter
+// order a held ask call cannot lose to a later allowed one.
+func (b *guardBody) seenCall(id, name string) int {
+	b.calls = append(b.calls, forwardedCall{id: id, name: name})
+	return len(b.calls) - 1
+}
+
+// markPass notes record rec decided to hand on, with its input.
+func (b *guardBody) markPass(rec int, in json.RawMessage) {
+	if rec < 0 || rec >= len(b.calls) {
+		return
+	}
+	if len(in) > 0 {
+		b.calls[rec].input = in
+	}
+	b.calls[rec].pass = true
+}
+
+// collectForwarded moves every passed, unsent call to forwardedCalls, in
+// encounter order. flush and a direct pass call it.
+func (b *guardBody) collectForwarded() {
+	for i := range b.calls {
+		if b.calls[i].pass && !b.calls[i].sent {
+			b.calls[i].sent = true
+			b.forwardedCalls = append(b.forwardedCalls, b.calls[i])
+		}
+	}
+}
+
 // claudeShellTools are Claude Code's tools that run a shell command, by exact
 // name, and the input field that holds it. Bash is the shell tool (2.1.319).
 // Monitor runs a command in the background, and the Claude Code docs say it
@@ -426,14 +473,14 @@ type guardBody struct {
 	open    map[string]*openCall // by Anthropic block index or OpenAI item id
 	refused map[string]string    // the same keys, refused: the matched rule
 
-	// pendingCalls are decided calls whose frames are not yet handed on
-	// (they move to forwardedCalls when flush passes their frames);
-	// forwardedCalls are the calls already handed to the agent, in order.
-	// A size rejection reports forwardedCalls to finish, so a call the
-	// agent received stays recorded when a later frame is refused.
-	pendingCalls   []forwardedCall
+	// calls are every call the guard saw, in encounter order (reserved at
+	// first sight, decided later); forwardedCalls are those whose frames
+	// flush has handed to the agent. A size rejection reports
+	// forwardedCalls to finish, so a call the agent received stays
+	// recorded when a later frame is refused.
+	calls          []forwardedCall
 	forwardedCalls []forwardedCall
-	heldQueued     int // heldKeys already moved to pendingCalls
+	heldQueued     int // heldKeys already marked pass in calls
 
 	// asked are the ask-matched calls of the reply, collected as it streams.
 	// On a streamed reply with a decider the gateway HOLDS them (H1, hold.go):
@@ -480,12 +527,14 @@ type heldKey struct {
 	name   string
 	input  json.RawMessage
 	rule   string
+	rec    int // index into guardBody.calls, reserved when the call was first seen
 }
 
 type openCall struct {
 	name, id string
 	input    strings.Builder // Anthropic: the partial JSON so far
 	start    json.RawMessage // Anthropic: the input content_block_start carried
+	rec      int             // index into guardBody.calls
 }
 
 // guardReply wraps src. end runs once, when the guard has read the whole
@@ -745,7 +794,7 @@ func (b *guardBody) frame(f []byte) {
 			if cb, _ := d["content_block"].(map[string]any); cb["type"] == "tool_use" {
 				name, _ := cb["name"].(string)
 				id, _ := cb["id"].(string)
-				oc := &openCall{name: name, id: id}
+				oc := &openCall{name: name, id: id, rec: b.seenCall(id, name)}
 				if v, ok := cb["input"]; ok {
 					oc.start = jsonText(v)
 				}
@@ -760,24 +809,35 @@ func (b *guardBody) frame(f []byte) {
 		case "content_block_stop":
 			if c := b.open[idx]; c != nil {
 				delete(b.open, idx)
-				b.decideCandidates(idx, c.id, c.name, b.anthropicCandidates(c.name, c))
+				b.decideCandidates(idx, c.id, c.name, b.anthropicCandidates(c.name, c), c.rec)
 			}
 		}
 	} else {
 		switch typ {
 		case "response.output_item.added":
-			if it, _ := d["item"].(map[string]any); isCallItem(it["type"]) {
+			if it, _ := d["item"].(map[string]any); trackedCallItem(it) {
 				id, _ := it["id"].(string)
-				b.open[id] = &openCall{}
+				callID, _ := it["call_id"].(string)
+				if callID == "" {
+					callID = id
+				}
+				name, _ := it["name"].(string)
+				if name == "" {
+					name, _ = it["type"].(string)
+				}
+				b.open[id] = &openCall{name: name, id: callID, rec: b.seenCall(callID, name)}
 			}
 		case "response.output_item.done":
 			it, _ := d["item"].(map[string]any)
 			id, _ := it["id"].(string)
-			if b.open[id] != nil {
+			if oc := b.open[id]; oc != nil {
 				delete(b.open, id)
 				callID, _ := it["call_id"].(string)
 				name, _ := it["name"].(string)
-				b.decide(id, callID, name, inputOf(it), it)
+				if name == "" {
+					name, _ = it["type"].(string)
+				}
+				b.decideCandidates(id, callID, name, []candidate{{input: inputOf(it), cmds: commandsOf(b.vendor, it)}}, oc.rec)
 			}
 		}
 	}
@@ -799,6 +859,7 @@ func (b *guardBody) frame(f []byte) {
 		return
 	}
 	b.pass(f)
+	b.collectForwarded()
 }
 
 // inputOf is an OpenAI call item's input, as JSON, for the event.
@@ -838,7 +899,7 @@ type candidate struct {
 // single-input case (OpenAI's items, and an Anthropic call seen through one
 // input), a thin wrapper over decideCandidates.
 func (b *guardBody) decide(key, callID, name string, input json.RawMessage, item map[string]any) {
-	b.decideCandidates(key, callID, name, []candidate{{input: input, cmds: commandsOf(b.vendor, item)}})
+	b.decideCandidates(key, callID, name, []candidate{{input: input, cmds: commandsOf(b.vendor, item)}}, -1)
 }
 
 // anthropicCandidates are the inputs a finished streamed tool_use may be
@@ -872,7 +933,15 @@ func (b *guardBody) anthropicCandidates(name string, c *openCall) []candidate {
 // over ask), then ask across every command: an ask call is refused with a
 // "waiting for a person" message, and each of its ask commands is collected for
 // the reply's one approval (registerApproval).
-func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate) {
+func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate, rec int) {
+	if rec >= 0 && rec < len(b.calls) {
+		if callID != "" {
+			b.calls[rec].id = callID
+		}
+		if name != "" {
+			b.calls[rec].name = name
+		}
+	}
 	type cmdInput struct {
 		cmd   string
 		input json.RawMessage
@@ -898,7 +967,7 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 		if decs[i] == Refuse {
 			_, rule := b.decideLine(c.cmd)
 			b.refuse(key, callID, name, c.input, rule, refusalText(rule))
-			b.pendingCalls = append(b.pendingCalls, forwardedCall{id: callID, name: name, input: c.input})
+			b.markPass(rec, c.input)
 			return
 		}
 	}
@@ -940,11 +1009,11 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 			// a refuse or a timeout refuses it (startHold, holdStep). Remember
 			// this call so the hold can refuse it then.
 			b.hold.begin() // holdNone -> holdPending (idempotent across Ask calls)
-			b.heldKeys = append(b.heldKeys, heldKey{key: key, callID: callID, name: name, input: askInput, rule: firstRule})
+			b.heldKeys = append(b.heldKeys, heldKey{key: key, callID: callID, name: name, input: askInput, rule: firstRule, rec: rec})
 		} else {
 			// Unstreamed, or no decider wired: refuse inline, as before H1.
 			b.refuse(key, callID, name, askInput, firstRule, askRefusal(strings.Join(askCmds, "; ")))
-			b.pendingCalls = append(b.pendingCalls, forwardedCall{id: callID, name: name, input: askInput})
+			b.markPass(rec, askInput)
 		}
 	}
 	if len(askCmds) == 0 {
@@ -955,7 +1024,7 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 		if len(cands) > 0 {
 			in = cands[0].input
 		}
-		b.pendingCalls = append(b.pendingCalls, forwardedCall{id: callID, name: name, input: in})
+		b.markPass(rec, in)
 	}
 }
 
@@ -1072,15 +1141,15 @@ func (b *guardBody) flush() {
 		b.pass(f)
 	}
 	b.held = nil
-	b.forwardedCalls = append(b.forwardedCalls, b.pendingCalls...)
-	b.pendingCalls = nil
+	b.collectForwarded()
 }
 
-// queueHeldCalls moves held ask calls whose frames a flush is about to hand
-// on (allowed, or refused renamed) to pendingCalls, once each.
+// queueHeldCalls marks held ask calls whose frames a flush is about to hand
+// on (allowed, or refused renamed) to pass, once each. Their slots in calls
+// were reserved when first seen, so encounter order survives the hold.
 func (b *guardBody) queueHeldCalls() {
 	for _, h := range b.heldKeys[b.heldQueued:] {
-		b.pendingCalls = append(b.pendingCalls, forwardedCall{id: h.callID, name: h.name, input: h.input})
+		b.markPass(h.rec, h.input)
 	}
 	b.heldQueued = len(b.heldKeys)
 }

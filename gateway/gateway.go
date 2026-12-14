@@ -380,6 +380,10 @@ type exchange struct {
 type forwardedCall struct {
 	id, name string
 	input    json.RawMessage
+	// pass: the guard decided the call passes on (allowed, or refused
+	// renamed); sent: its frames have been handed to the agent. Both are
+	// the guard's bookkeeping (guard.go) while the call is in flight.
+	pass, sent bool
 }
 
 // rejectReply notes the guard ended the reply for its size, with err, after
@@ -1043,7 +1047,11 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 func forwardedEvents(calls []forwardedCall) []event.Event {
 	var out []event.Event
 	for _, c := range calls {
-		e := event.Event{Kind: event.ToolRequested, ToolID: c.id, ToolName: c.name}
+		name := c.name
+		if name == "" {
+			name = "local_shell_call" // the adapter's fallback for an unnamed call
+		}
+		e := event.Event{Kind: event.ToolRequested, ToolID: c.id, ToolName: name}
 		if len(c.input) > 0 {
 			if json.Valid(c.input) {
 				e.ToolInput = c.input
