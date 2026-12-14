@@ -620,7 +620,8 @@ var routes = slices.Concat([]route{
 		doc: "Where a message sent to this session is (the message POST /api/v0/turns named). state turn: it is, or was, a turn of its own, turn. " +
 			"state delivered: a turn of the session was working when it came, on the same agent, and was given it as a note at its next model call; delivered_to names that turn, whose record holds the note as a context.added piece with this message's id. " +
 			"No turn of the message's own ever runs or shows then. state pending: it was offered to the working turn as a note, which has not taken it yet; " +
-			"if that turn ends first, the message runs as the session's next turn and its state becomes turn. state withdrawn: it ended neither given nor run (DELETE on it, a stop of its turn id, or its session ended first). " +
+			"if that turn ends first, the message runs as the session's next turn and its state becomes turn. " +
+			"A message sent after a discard, update or close of the workspace was asked for is pending too, but never given to the turn working before that: it runs after it, as a turn of its own. state withdrawn: it ended neither given nor run (DELETE on it, a stop of its turn id, or its session ended first). " +
 			"An on watching the turn id POST /api/v0/turns answered for it fires only if the message runs as a turn: a delivered or withdrawn message ends no turn.",
 		replies: []reply{ok(200, Message{}, "The message."), badRequest, fail(404, "No such message in this session.")},
 		at:      atSession,

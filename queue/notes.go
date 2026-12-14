@@ -35,17 +35,18 @@ package queue
 // turn's end names the notes it gave (Finish.Notes) in the write that ends it
 // and so frees the lane (End).
 //
-// The runner claims a message's note before any call carries it
-// (ClaimNotes). Control refuses the claim once the job is no longer queued
-// (a cancel, a take). The job waits in the lane behind the claiming turn,
-// which ends only by its finish (End) or a lost lease (expire). Each settles
-// the turn's claims in the write that frees the lane (settleClaims). A finish
-// makes a claim delivered when it names the note (a call that carried it got
-// a 2xx), else releases it, and the message runs as the next turn. A lost
-// turn cannot say whether a call carried the note, so its claims count as
-// delivered: the message reaches the agent at most once, never twice (Codex
-// review t_fce357b6dda49306, P1: a lost runner's lane freed while the vendor
-// had accepted the note).
+// The runner claims a message's note before any call carries it (ClaimNotes).
+// Control refuses the claim once the job is no longer queued (a cancel, a
+// take), or while a barrier of its workspace stands before it and the turn
+// holds no claim on it yet (givenSQL). The job waits in the lane behind the
+// claiming turn, which ends only by its finish (End) or a lost lease (expire).
+// Each settles the turn's claims in the write that frees the lane
+// (settleClaims). A finish makes a claim delivered when it names the note (a
+// call that carried it got a 2xx), else releases it, and the message runs as
+// the next turn. A lost turn cannot say whether a call carried the note, so its
+// claims count as delivered: the message reaches the agent at most once, never
+// twice (Codex review t_fce357b6dda49306, P1: a lost runner's lane freed while
+// the vendor had accepted the note).
 //
 // opencode does the same: a message to a busy session is a "steer" by
 // default, taken at the running turn's next step
@@ -109,7 +110,9 @@ type Note struct {
 // an idle session has none: it starts at once.
 const (
 	// SteerOffered: the note waits for the session's running turn on the
-	// same agent, at its next main-thread model call.
+	// same agent, at its next main-thread model call, unless a barrier of
+	// the workspace stands before the message (givenSQL): then it runs
+	// after the barrier, as a turn of its own.
 	SteerOffered = "offered"
 	// SteerTooLong: no note, as the message is over MaxNote bytes.
 	SteerTooLong = "too_long"
@@ -476,8 +479,9 @@ var ErrClaimed = errors.New("queue: the message's note is being given to the wor
 // carry a message, before any call carries them, and says which it holds: a
 // note its turn may be given (pendingNotes), or one it claimed before. A
 // note of AgentBus's own needs no claim. The runner gives only the notes
-// claimed, and drops the rest: their message was cancelled, or runs as a
-// turn of its own.
+// claimed, and drops the rest: their message was cancelled, runs as a turn
+// of its own, or waits behind a barrier of its workspace (a put-away that
+// came due ends kept at the next take, and the note is offered again).
 func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) ([]int64, error) {
 	var out []int64
 	err := q.tx(func(tx *sql.Tx) error {

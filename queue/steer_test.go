@@ -621,22 +621,44 @@ func barred(t *testing.T, q *Queue) (r Runner, at Attempt, turn Job, send func(p
 	}
 }
 
+// heldCopy records ws_c's copy as r's, as an earlier turn of the workspace
+// leaves it: control decides a put-away of it at r's takes.
+func heldCopy(t *testing.T, q *Queue, r Runner) {
+	t.Helper()
+	if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created) VALUES(?,?,?,?,?,0)`,
+		"ws_c", DefaultTeam, r.ID, "overlay", "/x"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A message never passes a discard, update, close or put-away of its
 // workspace (barrierKinds), as its turn never does. One made after a barrier
 // that waits behind the working turn is not that turn's to take: its runner
 // does not hear of the note, and a claim of it is refused. It runs after the
 // barrier, as a turn of its own. A note of AgentBus's own is no job of the
-// lane and is still given. (Before, the working turn was given the message.
-// A discard then dropped what the turn had done with it, and nothing ran
-// after the discard.)
+// lane and is still given. A put-away is queued as the built-in on queues it
+// (for a record event, with a time, of a workspace whose copy a runner
+// holds), and here that time has come: control decides it at the take after
+// the turn, and the message waiting keeps the copy (KeptBusy), so the
+// message's turn runs and nothing is put away.
+// (Before, the working turn was given the message. A discard then dropped
+// what the turn had done with it, and nothing ran after the discard.)
 func TestSteerNeverPassesABarrier(t *testing.T) {
 	for _, kind := range []string{KindDiscard, KindUpdate, KindClose, KindPutAway} {
 		t.Run(kind, func(t *testing.T) {
-			q, _ := open(t)
+			q, c := open(t)
 			r, at, turn, send := barred(t, q)
 			// The person asks for the barrier while the turn works, then
 			// sends the next message.
-			bar, _, err := q.create(DefaultTeam, kind, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil)
+			var due *time.Time
+			links := Links{}
+			if kind == KindPutAway {
+				q.ReadPutAwayWith(func() bool { return true })
+				heldCopy(t, q, r)
+				now := c.now()
+				due, links = &now, Links{Because: &Because{On: "on_x", Event: "evt_x", Seq: 1}}
+			}
+			bar, _, err := q.createAt(DefaultTeam, kind, "", Spec{Workspace: "ws_c"}, links, nil, "", nil, due, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -663,13 +685,22 @@ func TestSteerNeverPassesABarrier(t *testing.T) {
 			if _, err := q.End(r.ID, at.ID, at.Number, Finish{Status: Finished}); err != nil {
 				t.Fatal(err)
 			}
-			j, ba := take(t, q, r)
-			if j.ID != bar.ID {
-				t.Fatalf("after the turn a runner took %s, want the %s", j.ID, kind)
-			}
-			endJobOf(t, q, r, ba)
-			if j, _ := take(t, q, r); j.ID != msg.ID {
-				t.Fatalf("after the %s a runner took %s, want the message's turn", kind, j.ID)
+			if kind == KindPutAway {
+				if j, _ := take(t, q, r); j.ID != msg.ID {
+					t.Fatalf("after the turn a runner took %s, want the message's turn", j.ID)
+				}
+				if res, _ := ReadResult(get(t, q, bar.ID).Result); res.Kept != KeptBusy {
+					t.Fatalf("the put-away: kept %q, want %q", res.Kept, KeptBusy)
+				}
+			} else {
+				j, ba := take(t, q, r)
+				if j.ID != bar.ID {
+					t.Fatalf("after the turn a runner took %s, want the %s", j.ID, kind)
+				}
+				endJobOf(t, q, r, ba)
+				if j, _ := take(t, q, r); j.ID != msg.ID {
+					t.Fatalf("after the %s a runner took %s, want the message's turn", kind, j.ID)
+				}
 			}
 			if state, _ := MessageState(get(t, q, msg.ID)); state != MessageTurn {
 				t.Fatalf("the message after the %s: %s, want a turn of its own", kind, state)
@@ -697,9 +728,12 @@ func TestSteerBeforeABarrierIsGiven(t *testing.T) {
 	}
 
 	q, c := open(t)
+	q.ReadPutAwayWith(func() bool { return true })
 	r, at, _, send = barred(t, q)
+	heldCopy(t, q, r)
 	later := c.now().Add(lease / 3) // within the attempt's lease
-	if _, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{}, nil, "", nil, &later, nil); err != nil {
+	p, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: "ws_c"}, Links{Because: &Because{On: "on_x", Event: "evt_x", Seq: 1}}, nil, "", nil, &later, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	msg = send("also fix the README")
@@ -711,6 +745,18 @@ func TestSteerBeforeABarrierIsGiven(t *testing.T) {
 	c.add(lease / 2)
 	if notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(notes) != 0 {
 		t.Fatalf("the working turn hears of %+v, %v; want none once the put-away is due", notes, err)
+	}
+	// Until control decides it, at the next take of the runner that holds
+	// the copy: the turn still works, so it ends kept, and the message is
+	// offered again.
+	if _, _, ok, _, err := q.Take(r.ID, lease, LaneInteractive); err != nil || ok {
+		t.Fatalf("take: ok %v, %v; want nothing to take", ok, err)
+	}
+	if res, _ := ReadResult(get(t, q, p.ID).Result); res.Kept != KeptBusy {
+		t.Fatalf("the put-away: kept %q, want %q", res.Kept, KeptBusy)
+	}
+	if notes, err := q.AttemptNotes(r.ID, at.ID, at.Number, true); err != nil || len(notes) != 1 || notes[0].Message != msg.Links.Message {
+		t.Fatalf("the working turn hears of %+v, %v; want the message once the put-away is kept", notes, err)
 	}
 }
 
