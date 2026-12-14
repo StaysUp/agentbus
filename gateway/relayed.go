@@ -33,6 +33,22 @@ import (
 // control's relay.
 const ExchangeHeader = "X-Agentbus-Exchange"
 
+// ReplayedHeader carries to control's relay how many messages of the earlier
+// history the runner's gateway put in front of a model call (own replay), so
+// the call control records says it too (model.requested.replayed). Like
+// ExchangeHeader, it is the gateways' own and never reaches a vendor.
+const ReplayedHeader = "X-Agentbus-Replayed"
+
+// ReplayedOf is the count a runner's gateway sent in ReplayedHeader: 0 when
+// it sent none, or anything but a whole number of messages, 0 or more.
+func ReplayedOf(h http.Header) int {
+	n, err := strconv.Atoi(h.Get(ReplayedHeader))
+	if err != nil || n < 0 {
+		return 0
+	}
+	return n
+}
+
 // Relayed is a model call control's relay took from a runner's gateway: the
 // turn its token names, and what control adds to it.
 type Relayed struct {
@@ -44,6 +60,10 @@ type Relayed struct {
 	Exchange string
 	// Path is the vendor path, decoded, such as /v1/messages.
 	Path string
+	// Replayed is how many messages of the earlier history the runner's
+	// gateway put in front of the call (ReplayedOf), for its
+	// model.requested: own replay ran there, not here.
+	Replayed int
 	// Header edits the request that goes to the vendor: it adds the
 	// credential. It never reads a value into an event or a log.
 	Header func(http.Header)

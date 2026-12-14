@@ -40,6 +40,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -217,6 +218,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			// The exchange header is the gateways' own: whatever the agent
 			// sent under it goes nowhere, and a vendor never gets it.
 			r.Out.Header.Del(ExchangeHeader)
+			r.Out.Header.Del(ReplayedHeader)
 			ex, ok := r.In.Context().Value(exchangeKey{}).(*exchange)
 			switch {
 			case ok && ex.call.NoCredential:
@@ -240,6 +242,9 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			}
 			if ok && g.sendExchange && rl == nil && !own {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
+				if ex.replayed > 0 {
+					r.Out.Header.Set(ReplayedHeader, strconv.Itoa(ex.replayed))
+				}
 			}
 			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
 		},
@@ -346,6 +351,10 @@ type exchange struct {
 	// runTurn is the turn its path names, which its plan readings carry.
 	own     bool
 	runTurn string
+	// replayed: how many messages of the earlier history own replay put in
+	// front of the request, for its model.requested and, from a runner, for
+	// control's relay (ReplayedHeader).
+	replayed int
 
 	// unknowns keeps each schema.unexpected shape once per exchange, and at
 	// most adapter.MaxUnexpected, across the request and the reply.
@@ -737,6 +746,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
 		}
 		var replayed int
+		if rl != nil {
+			replayed = rl.Replayed
+		}
 		if g.rewrite != nil && runTurn != "" && rl == nil {
 			rw := g.rewrite.Rewrite(session, runTurn, plain)
 			g.emit(ex, rw.Events)
@@ -763,6 +775,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				}
 			}
 		}
+		ex.replayed = replayed
 		g.keepBody(ex, plain)
 		if evs, err := g.adapter.RequestEvents(plain); err != nil {
 			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error(), Replayed: replayed}})
