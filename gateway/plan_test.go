@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"github.com/staysup/agentbus/adapter/gemini"
 	"github.com/staysup/agentbus/adapter/openai"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/harness"
 )
 
 // The headers of claude's subscription reply as measured (2026-11-14, one
@@ -494,6 +496,15 @@ func TestAgyQuotaMalformedBodyDoesNotFail(t *testing.T) {
 		if plans := plansIn(mem.Events()); len(plans) != 0 {
 			t.Fatalf("malformed %q recorded %d plans: %+v", malformed, len(plans), plans)
 		}
+	}
+}
+
+func TestQuotaRejectsOversizedBody(t *testing.T) {
+	g := &Gateway{}
+	resp := &http.Response{Body: io.NopCloser(&repeatReader{b: 'a', n: maxDecoded + 1})}
+	err := g.readQuota(&exchange{}, &harness.PlanQuota{}, resp)
+	if !errors.Is(err, errBodyTooLarge) {
+		t.Fatalf("readQuota error %v, want body-too-large", err)
 	}
 }
 

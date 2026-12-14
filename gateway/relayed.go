@@ -161,6 +161,10 @@ func (g *Gateway) ServeRelayed(w http.ResponseWriter, r *http.Request, rl Relaye
 // whole: the runner's connection ended during it. No vendor got it.
 const RequestCut = "the request did not reach control whole, so no vendor got it"
 
+// RequestTooLarge is the fixed reason a relayed request was rejected before
+// a vendor received it.
+const RequestTooLarge = "the request is larger than the gateway reads, so no vendor got it"
+
 // cutRequest records a relayed call whose request did not arrive whole, so
 // control's record holds every call it took, this one too.
 func (g *Gateway) cutRequest(rl *relayed, r *http.Request) {
@@ -171,6 +175,20 @@ func (g *Gateway) cutRequest(rl *relayed, r *http.Request) {
 	ex := &exchange{id: id, session: rl.Session, client: clientName(r.UserAgent()), turn: rl.Turn, start: g.now(), relayed: true}
 	g.track(ex, rl.Session, rl.Turn)
 	g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: RequestCut}, {Kind: event.ModelResponded, Error: RequestCut}})
+	g.flushed(ex.done)
+}
+
+// rejectRequest records a relayed request that exceeded the gateway's body
+// limit before returning it to the runner. It reached control but never a
+// vendor.
+func (g *Gateway) rejectRequest(rl *relayed, r *http.Request) {
+	id := rl.Exchange
+	if id == "" {
+		id = fmt.Sprintf("x-%s-%d", g.run, g.seq.Add(1))
+	}
+	ex := &exchange{id: id, session: rl.Session, client: clientName(r.UserAgent()), turn: rl.Turn, start: g.now(), relayed: true}
+	g.track(ex, rl.Session, rl.Turn)
+	g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: RequestTooLarge}, {Kind: event.ModelResponded, Status: http.StatusRequestEntityTooLarge, Error: RequestTooLarge}})
 	g.flushed(ex.done)
 }
 
@@ -306,7 +324,7 @@ func (t waitUp) RoundTrip(req *http.Request) (*http.Response, error) {
 	var body []byte
 	if req.Body != nil {
 		var err error
-		body, err = io.ReadAll(req.Body)
+		body, err = readLimited(req.Body, maxDecoded)
 		_ = req.Body.Close()
 		if err != nil {
 			return nil, err

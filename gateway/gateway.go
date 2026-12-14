@@ -673,11 +673,27 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	if r.ContentLength > maxDecoded {
+		_ = r.Body.Close()
+		if rl != nil {
+			g.rejectRequest(rl, r)
+		}
+		http.Error(w, "gateway: the request body is too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	body, err := readLimited(r.Body, maxDecoded)
 	_ = r.Body.Close()
 	if err != nil {
 		if rl != nil {
-			g.cutRequest(rl, r)
+			if errors.Is(err, errBodyTooLarge) {
+				g.rejectRequest(rl, r)
+			} else {
+				g.cutRequest(rl, r)
+			}
+		}
+		if errors.Is(err, errBodyTooLarge) {
+			http.Error(w, "gateway: the request body is too large", http.StatusRequestEntityTooLarge)
+			return
 		}
 		http.Error(w, "gateway: the request could not be read", http.StatusBadRequest)
 		return
@@ -1076,6 +1092,23 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 // small compressed body can expand without limit. It matches queueLimit and
 // the largest stream line an adapter reads.
 const maxDecoded = 64 << 20
+
+// maxFrame bounds one SSE frame. It matches the largest streamed payload a
+// runner is allowed to send, and stops an endless line without retaining it.
+const maxFrame = 8 << 20
+
+var errBodyTooLarge = errors.New("gateway: body exceeds the size limit")
+
+// readLimited reads at most limit bytes plus one overflow marker. Returning
+// the marker separately lets callers distinguish an oversized body from a
+// broken read without retaining the overflow in memory.
+func readLimited(r io.Reader, limit int64) ([]byte, error) {
+	out, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if int64(len(out)) > limit {
+		return nil, errBodyTooLarge
+	}
+	return out, err
+}
 
 // decode returns the body a copy holds, decompressed for the adapter. what is
 // "request" or "reply", for the error wording. The traffic itself is never

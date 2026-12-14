@@ -1,8 +1,11 @@
 package gateway
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -78,6 +81,33 @@ func post(t *testing.T, url, body string) string {
 		t.Fatalf("status %d: %s", resp.StatusCode, b)
 	}
 	return string(b)
+}
+
+func TestGuardRejectsOversizedUnstreamedReply(t *testing.T) {
+	b := &guardBody{
+		br:  bufio.NewReader(&repeatReader{b: '{', n: maxDecoded + 1}),
+		out: bytes.Buffer{},
+	}
+	p := make([]byte, 1)
+	n, err := b.Read(p)
+	if n != 0 {
+		t.Errorf("guard returned %d bytes of an oversized reply", n)
+	}
+	if !errors.Is(err, errBodyTooLarge) {
+		t.Errorf("guard error %v, want body-too-large", err)
+	}
+}
+
+func TestReadFrameKeepsLogicalLineAcrossFragments(t *testing.T) {
+	input := strings.Repeat("a", 128<<10) + "\n\n"
+	br := bufio.NewReaderSize(strings.NewReader(input), 4096)
+	frame, err := readFrame(br)
+	if err != nil {
+		t.Fatalf("readFrame error %v", err)
+	}
+	if len(frame) != len(input) {
+		t.Errorf("readFrame kept %d bytes, want %d", len(frame), len(input))
+	}
 }
 
 func refusedEvents(t *testing.T, mem *event.Memory, want int) []event.Event {

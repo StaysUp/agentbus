@@ -527,11 +527,14 @@ func (b *guardBody) step() {
 		// Byte by byte: a stream may send a short first frame and then
 		// wait, so Peek never asks for more than the next byte.
 		if b.firstByte() == '{' {
-			all, err := io.ReadAll(b.br)
+			all, err := readLimited(b.br, maxDecoded)
 			// Decide and rename every call (forbid and ask refuse alike), then,
 			// only if the whole reply was read cleanly, record its ask commands
 			// as one approval.
-			out := b.rewriteJSON(all)
+			out := []byte(nil)
+			if err == nil {
+				out = b.rewriteJSON(all)
+			}
 			if err == nil {
 				b.registerApproval()
 			}
@@ -643,15 +646,28 @@ func (b *guardBody) firstByte() byte {
 // readFrame reads one SSE frame, up to and including its blank line.
 func readFrame(br *bufio.Reader) ([]byte, error) {
 	var f []byte
+	lineHasContent := false
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := br.ReadSlice('\n')
+		if len(f)+len(line) > maxFrame {
+			return nil, errBodyTooLarge
+		}
+		for _, c := range line {
+			if c != '\r' && c != '\n' {
+				lineHasContent = true
+			}
+		}
 		f = append(f, line...)
+		if err == bufio.ErrBufferFull {
+			continue
+		}
 		if err != nil {
 			return f, err
 		}
-		if len(bytes.TrimRight(line, "\r\n")) == 0 {
+		if !lineHasContent {
 			return f, nil
 		}
+		lineHasContent = false
 	}
 }
 

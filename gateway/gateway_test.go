@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +24,64 @@ import (
 )
 
 const secret = "sk-ant-oat-THIS-MUST-NEVER-APPEAR"
+
+type repeatReader struct {
+	b byte
+	n int64
+}
+
+func (r *repeatReader) Read(p []byte) (int, error) {
+	if r.n == 0 {
+		return 0, io.EOF
+	}
+	n := int64(len(p))
+	if n > r.n {
+		n = r.n
+	}
+	for i := int64(0); i < n; i++ {
+		p[i] = r.b
+	}
+	r.n -= n
+	return int(n), nil
+}
+
+func TestGatewayRejectsOversizedRequestBody(t *testing.T) {
+	var upstreamLen int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, _ := io.Copy(io.Discard, r.Body)
+		upstreamLen = n
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-x","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+	}))
+	defer upstream.Close()
+	gw, _ := newGateway(t, upstream.URL)
+
+	req, _ := http.NewRequest("POST", gw.URL+"/s/sess-1/v1/messages", &repeatReader{b: 'a', n: maxDecoded + 1})
+	req.Header.Set("Authorization", "Bearer "+secret)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, resp.Body)
+
+	if resp.StatusCode != http.StatusRequestEntityTooLarge || upstreamLen != 0 {
+		t.Errorf("oversized request: status %d, upstream received %d bytes; want 413 and none forwarded", resp.StatusCode, upstreamLen)
+	}
+}
+
+func TestReadFrameCapsEndlessLine(t *testing.T) {
+	const endless = 16 << 20
+	br := bufio.NewReader(&repeatReader{b: 'a', n: endless})
+	frame, err := readFrame(br)
+	if !errors.Is(err, errBodyTooLarge) {
+		t.Errorf("readFrame error %v, want body-too-large", err)
+	}
+	if len(frame) != 0 {
+		t.Errorf("readFrame returned %d bytes of an oversized frame; want it cut without forwarding", len(frame))
+	}
+}
 
 func newGateway(t *testing.T, upstream string) (*httptest.Server, *event.Memory) {
 	t.Helper()
