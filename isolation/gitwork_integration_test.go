@@ -472,6 +472,43 @@ func TestGitLeafSymlinksOutsideCopyAreNotRead(t *testing.T) {
 		}
 	})
 
+	t.Run("sharedindex symlink out under glob folder", func(t *testing.T) {
+		b, s, other := setupRepos(t)
+		gitDo(t, other, "update-index", "--split-index")
+		shared, err := filepath.Glob(filepath.Join(other, ".git", "sharedindex.*"))
+		if err != nil || len(shared) == 0 {
+			t.Fatalf("expected sharedindex in other repo: %v %v", shared, err)
+		}
+		subGit := filepath.Join(s.Dir, "sub[1]", ".git")
+		if err := os.MkdirAll(subGit, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		idxBytes, err := os.ReadFile(filepath.Join(other, ".git", "index"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subGit, "index"), idxBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range shared {
+			if err := os.Symlink(f, filepath.Join(subGit, filepath.Base(f))); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fixture(t, s.Dir, map[string]string{
+			"sub[1]/.gitignore":    "*.local\n",
+			"sub[1]/visible.txt":   "v\n",
+			"sub[1]/tracked.local": "t\n",
+		})
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"sub[1]/.gitignore", "sub[1]/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
+
 	t.Run("commondir symlink out", func(t *testing.T) {
 		b, s, other := setupRepos(t)
 		inner := filepath.Join(s.Dir, "innerrepo")
@@ -545,4 +582,219 @@ func TestGitLeafSymlinksInsideCopyAreRead(t *testing.T) {
 	if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("changeset: %v, want %v", got, want)
 	}
+}
+
+// Deterministic TOCTOU test: swapping a regular in-copy metadata file to a
+// symlink pointing outside the copy between path resolution and read must never
+// let the checkpoint (or its git child process) read the outside target.
+func TestGitMetaRaceSwapOutsideCopyIsNotRead(t *testing.T) {
+	swapTo := func(t *testing.T, targetPath, outsideTarget string) {
+		t.Helper()
+		var swapped bool
+		prev := metaReadHook
+		metaReadHook = func(p string) {
+			if !swapped && p == targetPath {
+				swapped = true
+				_ = os.Remove(p)
+				_ = os.Symlink(outsideTarget, p)
+			}
+		}
+		t.Cleanup(func() {
+			metaReadHook = prev
+			if !swapped {
+				t.Errorf("metaReadHook did not fire for %s", targetPath)
+			}
+		})
+	}
+
+	setupOther := func(t *testing.T) (Backend, *Space, string) {
+		t.Helper()
+		src := t.TempDir()
+		commitIn(t, src, map[string]string{"a.txt": "a1\n"})
+		other := t.TempDir()
+		commitIn(t, other, map[string]string{".gitignore": "*.local\n", "private.txt": "x\n"})
+		fixture(t, other, map[string]string{"tracked.local": "t1\n"})
+		gitDo(t, other, "add", "-f", "tracked.local")
+		gitDo(t, other, "commit", "-q", "-m", "track local")
+		fixture(t, other, map[string]string{
+			".git/info/exclude":    "from-info.txt\n",
+			".git/config.worktree": "[core]\n\texcludesFile = local-wt\n",
+			"outside-excludes":     "from-ex.txt\n",
+		})
+		gitDo(t, other, "config", "core.excludesFile", "local-cfg")
+		b, s := open(t, Copy, src)
+		return b, s, other
+	}
+
+	t.Run("dotgit file", func(t *testing.T) {
+		b, s, other := setupOther(t)
+		inner := filepath.Join(s.Dir, "innerrepo")
+		commitIn(t, inner, map[string]string{"x.txt": "x\n"})
+		fixture(t, inner, map[string]string{".git/info/exclude": "from-dotgit.txt\n"})
+		outDotGit := filepath.Join(other, "dotgit-file")
+		if err := os.WriteFile(outDotGit, []byte("gitdir: "+filepath.Join(inner, ".git")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fixture(t, s.Dir, map[string]string{
+			"sub/.git":            "gitdir: .\n",
+			"sub/visible.txt":     "v\n",
+			"sub/from-dotgit.txt": "d\n",
+		})
+		swapTo(t, filepath.Join(s.Dir, "sub", ".git"), outDotGit)
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"innerrepo/x.txt", "sub/from-dotgit.txt", "sub/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
+
+	t.Run("info/exclude", func(t *testing.T) {
+		b, s, other := setupOther(t)
+		fixture(t, s.Dir, map[string]string{
+			"sub/.git/info/exclude": "",
+			"sub/visible.txt":       "v\n",
+			"sub/from-info.txt":     "i\n",
+		})
+		swapTo(t, filepath.Join(s.Dir, "sub", ".git", "info", "exclude"), filepath.Join(other, ".git", "info", "exclude"))
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"sub/from-info.txt", "sub/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
+
+	t.Run("core.excludesFile", func(t *testing.T) {
+		b, s, other := setupOther(t)
+		fixture(t, s.Dir, map[string]string{
+			"sub/.git/config": "[core]\n\texcludesFile = local-ex\n",
+			"sub/local-ex":    "",
+			"sub/visible.txt": "v\n",
+			"sub/from-ex.txt": "e\n",
+		})
+		swapTo(t, filepath.Join(s.Dir, "sub", "local-ex"), filepath.Join(other, "outside-excludes"))
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"sub/from-ex.txt", "sub/local-ex", "sub/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
+
+	t.Run("config", func(t *testing.T) {
+		b, s, other := setupOther(t)
+		fixture(t, s.Dir, map[string]string{
+			"sub/.git/config":  "",
+			"sub/local-cfg":    "from-cfg.txt\n",
+			"sub/visible.txt":  "v\n",
+			"sub/from-cfg.txt": "c\n",
+		})
+		swapTo(t, filepath.Join(s.Dir, "sub", ".git", "config"), filepath.Join(other, ".git", "config"))
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"sub/from-cfg.txt", "sub/local-cfg", "sub/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
+
+	t.Run("config.worktree", func(t *testing.T) {
+		b, s, other := setupOther(t)
+		fixture(t, s.Dir, map[string]string{
+			"sub/.git/config":          "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = true\n",
+			"sub/.git/config.worktree": "",
+			"sub/local-wt":             "from-wt.txt\n",
+			"sub/visible.txt":          "v\n",
+			"sub/from-wt.txt":          "w\n",
+		})
+		swapTo(t, filepath.Join(s.Dir, "sub", ".git", "config.worktree"), filepath.Join(other, ".git", "config.worktree"))
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"sub/from-wt.txt", "sub/local-wt", "sub/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
+
+	t.Run("commondir", func(t *testing.T) {
+		b, s, other := setupOther(t)
+		inner := filepath.Join(s.Dir, "innerrepo")
+		commitIn(t, inner, map[string]string{"x.txt": "x\n"})
+		fixture(t, inner, map[string]string{".git/info/exclude": "from-common.txt\n"})
+		outCommon := filepath.Join(other, "commondir-file")
+		if err := os.WriteFile(outCommon, []byte("../../innerrepo/.git\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fixture(t, s.Dir, map[string]string{
+			"sub/.git/commondir":  ".\n",
+			"sub/visible.txt":     "v\n",
+			"sub/from-common.txt": "c\n",
+		})
+		swapTo(t, filepath.Join(s.Dir, "sub", ".git", "commondir"), outCommon)
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"innerrepo/x.txt", "sub/from-common.txt", "sub/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
+
+	t.Run("index", func(t *testing.T) {
+		b, s, other := setupOther(t)
+		sub := filepath.Join(s.Dir, "sub")
+		commitIn(t, sub, map[string]string{".gitignore": "*.local\n", "visible.txt": "v\n"})
+		fixture(t, s.Dir, map[string]string{"sub/tracked.local": "t\n"})
+		swapTo(t, filepath.Join(sub, ".git", "index"), filepath.Join(other, ".git", "index"))
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"sub/.gitignore", "sub/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
+
+	t.Run("sharedindex", func(t *testing.T) {
+		b, s, other := setupOther(t)
+		gitDo(t, other, "update-index", "--split-index")
+		shared, err := filepath.Glob(filepath.Join(other, ".git", "sharedindex.*"))
+		if err != nil || len(shared) == 0 {
+			t.Fatalf("expected sharedindex in other repo: %v %v", shared, err)
+		}
+		subGit := filepath.Join(s.Dir, "sub", ".git")
+		if err := os.MkdirAll(subGit, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		idxBytes, err := os.ReadFile(filepath.Join(other, ".git", "index"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(subGit, "index"), idxBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		inCopyShared := filepath.Join(subGit, filepath.Base(shared[0]))
+		if err := os.WriteFile(inCopyShared, []byte("placeholder"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fixture(t, s.Dir, map[string]string{
+			"sub/.gitignore":    "*.local\n",
+			"sub/visible.txt":   "v\n",
+			"sub/tracked.local": "t\n",
+		})
+		swapTo(t, inCopyShared, shared[0])
+		if _, err := b.Checkpoint(s, "t1"); err != nil {
+			t.Fatal(err)
+		}
+		want := []string{"sub/.gitignore", "sub/visible.txt"}
+		if got := changesetNames(t, s, "t1"); !reflect.DeepEqual(got, want) {
+			t.Fatalf("changeset: %v, want %v", got, want)
+		}
+	})
 }
