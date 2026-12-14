@@ -2,6 +2,7 @@ package api
 
 import (
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 )
@@ -20,12 +21,17 @@ func fakeTurns(st *store.Store, grants map[string]run.Grant) func(string) (run.G
 		if g.Owner == "" {
 			g.Owner = ids.OwnerID(st.Owner())
 		}
-		if g.Mode == "" {
+		if g.Policy.Mode == "" {
 			if wsID, found, err := st.WorkspaceOf(ids.SessionID(g.Session)); err == nil && found {
 				if ws, found, err := st.Workspace(wsID); err == nil && found {
-					g.Mode = ws.Mode
+					g.Policy = policy.Of(ws.Mode)
 				}
 			}
+		}
+		if g.Policy.Mode == "" {
+			// A turn in no workspace this test made: held as a walled one,
+			// as a grant with no mode was before policies.
+			g.Policy = policy.Of(policy.Copy)
 		}
 		return run.ForTurn(g), true
 	}

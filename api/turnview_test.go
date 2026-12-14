@@ -278,9 +278,11 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// added in 0.6.1 for H1 (a holding gateway polls a person's answer). 20
 	// with attempts/{id}/notes/claim in 0.6.15 (a message's note is claimed
 	// before a call carries it). 21 with ended in 0.6.16 (the process sweep
-	// asks which turns ended on its runner).
-	if n != 21 {
-		t.Errorf("the runner protocol has %d operations, want 21", n)
+	// asks which turns ended on its runner). 23 with attempts/{id}/read and
+	// record/held in protocol 15 (a runner reads its sessions' history from
+	// control, and asks what control lacks of a turn before removing it).
+	if n != 23 {
+		t.Errorf("the runner protocol has %d operations, want 23", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

@@ -135,7 +135,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 	}
 
 	// The person's line, in the same session, with the main token.
-	line := `cat a.txt; echo "agentbus vars: $(env | grep '^AGENTBUS_' | grep -Ecv '^AGENTBUS_(TURN|WORKSPACE)=')"; echo made > b.txt`
+	line := `cat a.txt; echo "agentbus vars: $(env | grep '^AGENTBUS_' | grep -Ecv '^AGENTBUS_(TURN|WORKSPACE|WITHIN)=')"; echo made > b.txt`
 	code, bang := x.startTurnX(map[string]any{"session": sess, "agent": "shell", "prompt": line})
 	if code != http.StatusAccepted || bang.Session != sess || bang.State != "submitted" {
 		t.Fatalf("the person's line: %d %+v", code, bang)

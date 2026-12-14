@@ -97,6 +97,10 @@ type Backend interface {
 	// the copy side of Discard. A backend that cannot do it yet returns
 	// ErrNoRestore, and the person's real folder is never touched.
 	RestoreTo(s *Space, name string) error
+	// RollbackUpdate undoes an update whose merged changesets could not be
+	// published. Unlike Discard it must restore the pre-update head, not
+	// preserve an unrecorded merge as a failed Discard preserves edits.
+	RollbackUpdate(s *Space, name string) error
 	// UpdateFrom brings the person's folders as they are now (folders finds
 	// each by its reference) into the copy by a three-way merge: base is the checkpoint the folder last
 	// matched (the last applied one, or Base), the copy's head is "ours", and a
@@ -176,6 +180,9 @@ var ErrNoFolder = errors.New("isolation: a folder of the copy is not on this mac
 // ErrNoRestore: this backend cannot reset a copy to a checkpoint yet, so a
 // Discard of a workspace on it is refused with a plain message for the person.
 var ErrNoRestore = errors.New("Discard is not available for this workspace yet")
+
+// ErrPartialRestore marks a reset error after the work tree may have changed.
+var ErrPartialRestore = errors.New("isolation: reset may have changed the copy")
 
 // ErrNoUpdate: this backend cannot update a copy from the folder (it keeps no
 // private git repo -- a snapshot-built or overlay copy, or one from before the
@@ -436,6 +443,9 @@ func (f fallback) Checkpoint(s *Space, name string) (Checkpoint, error) {
 }
 func (f fallback) Checkpoints(s *Space) ([]Checkpoint, error) { return f.own(s).Checkpoints(s) }
 func (f fallback) RestoreTo(s *Space, name string) error      { return f.own(s).RestoreTo(s, name) }
+func (f fallback) RollbackUpdate(s *Space, name string) error {
+	return f.own(s).RollbackUpdate(s, name)
+}
 func (f fallback) UpdateFrom(s *Space, base string, folders FolderPaths, merge bool) (UpdateResult, error) {
 	return f.own(s).UpdateFrom(s, base, folders, merge)
 }
@@ -497,6 +507,13 @@ func TempDir(s *Space) string { return filepath.Join(s.Workdir, tempsFolder, s.I
 func Load(workdir, dir string) (*Space, error) {
 	id, err := spaceID(workdir, dir)
 	if err != nil {
+		return nil, err
+	}
+	// A Discard may have moved the old record aside before the runner
+	// stopped. Recover it before interpreting a missing space.json.
+	unlock := lock(&Space{ID: id, Workdir: workdir})
+	defer unlock()
+	if err := (&Space{ID: id, Workdir: workdir, Root: filepath.Join(workdir, id)}).recoverDiscard(); err != nil {
 		return nil, err
 	}
 	s, err := loadRecord(workdir, id)

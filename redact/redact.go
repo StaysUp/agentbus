@@ -38,6 +38,15 @@ const Marker = "[hidden]"
 type Shape struct {
 	Name string // what it is, such as an Anthropic key
 	re   *regexp.Regexp
+	// glued is set on a shape whose own match can glue onto another of
+	// its own kind with no separator: FindAllStringIndex only starts
+	// looking for its next match after the last one it kept, so a real
+	// credential right after a lookalike can have its own prefix eaten by
+	// the lookalike's match and never be found at all. Set true only on a
+	// shape with no \b at either end (see the comment on those rows
+	// below); it costs the shape's matching one scan per start position
+	// instead of one scan total, so it stays off the common case.
+	glued bool
 }
 
 // ownShape is AgentBus's own credentials by their prefix (the Shapes row
@@ -54,42 +63,67 @@ var ownShape = regexp.MustCompile(`\bab[eoqrstmp]_[A-Za-z0-9._-]{16,}`)
 // an error message cut, long enough to leave a word alone (and a cut keeps no
 // part-word: Cut). A new row goes with a case in redact_test.go.
 var Shapes = []Shape{
-	{"an Anthropic key", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{8,}`)},
-	{"an OpenRouter key", regexp.MustCompile(`\bsk-or-[A-Za-z0-9_-]{8,}`)},
+	{"an Anthropic key", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{8,}`), false},
+	{"an OpenRouter key", regexp.MustCompile(`\bsk-or-[A-Za-z0-9_-]{8,}`), false},
 	// sk-proj-, sk-svcacct-, sk-admin- and the older sk- with no kind.
-	{"an OpenAI key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`)},
-	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}`)},
-	{"an xAI key", regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{20,}`)},
+	{"an OpenAI key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}`), false},
+	{"a Google API key", regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}`), false},
+	{"an xAI key", regexp.MustCompile(`\bxai-[A-Za-z0-9_-]{20,}`), false},
 	// Personal (ghp_), OAuth (gho_), app (ghs_, ghu_) and refresh (ghr_)
 	// tokens, and fine-grained personal tokens.
-	{"a GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`)},
+	{"a GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`), false},
 	// A long-term (AKIA) or temporary (ASIA) access key id.
-	{"an AWS access key id", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
+	{"an AWS access key id", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), false},
 	// Header and claims are base64url JSON objects. "{" then a quote or a
 	// space encodes as ey, "{" then a line break or a tab as ew (RFC 7519
 	// allows the white space). The signature may be empty (alg none).
-	{"a JWT", regexp.MustCompile(`\be[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`)},
+	{"a JWT", regexp.MustCompile(`\be[wy][A-Za-z0-9_-]{8,}\.e[wy][A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*`), false},
 	// AgentBus's own: turns (abq_), enrollment (abe_), a runner's turn
 	// (abr_), a turn's own (abt_), a turn's stand-in credential (abs_), a
 	// listing of models (abm_), and the person's API keys (abp_, every key
 	// made since 0.6.15). A key that was an older install's main token has
 	// no prefix: 64 hex digits look like a SHA-256, so only its value finds
 	// it (known.go), on a start that reads it from the token file.
-	{"an AgentBus token", ownShape},
+	{"an AgentBus token", ownShape, false},
 	// Personal (glpat-), deploy (gldt-), runner (glrt-) and pipeline
 	// trigger (glptt-) tokens.
-	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`)},
+	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|ptt)-[A-Za-z0-9_-]{20,}`), false},
 	// hf_hub_download and npm_config_cache have an _ inside the run.
-	{"a Hugging Face token", regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`)},
-	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}`)},
-	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}`)},
+	{"a Hugging Face token", regexp.MustCompile(`\bhf_[A-Za-z0-9]{30,}`), false},
+	{"an npm token", regexp.MustCompile(`\bnpm_[A-Za-z0-9]{30,}`), false},
+	{"a Slack token", regexp.MustCompile(`\bxox[abeoprs]-[A-Za-z0-9-]{10,}`), false},
 	// Secret (sk_) and restricted (rk_) keys, live and test.
-	{"a Stripe key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`)},
+	{"a Stripe key", regexp.MustCompile(`\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}`), false},
+	// These four rows have no \b at either end (found in review, 2026-12-14):
+	// each one's own literal prefix (pypi-, dckr_pat_, do[opr]_v1_, SG.) is
+	// distinctive enough on its own, and \b failed between two word
+	// characters, leaking the credential whole when an error glued a word
+	// straight onto either end with no space (a prefix with no separator
+	// before it, or a suffix such as ..._rejected after).
+	//
+	// From twine upload / uv publish stderr. Its macaroon body is base64,
+	// which an ordinary hyphenated name such as pypi-release-candidate is
+	// not: a required upper-case run tells the two apart, without
+	// narrowing the length a vendor's own cut leaves.
+	// Not glued: its quantifier is open-ended, so one greedy match already
+	// swallows a lookalike glued right before a real token into itself,
+	// rather than stopping short of it; the overlap scan buys nothing
+	// here and costs quadratic work on long input (found in review,
+	// 2026-12-14, round 4).
+	{"a PyPI API token", regexp.MustCompile(`pypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`), false},
+	// From docker login / docker push stderr. Not glued, same reasoning.
+	{"a Docker Hub personal access token", regexp.MustCompile(`dckr_pat_[A-Za-z0-9_-]{16,}`), false},
+	// A personal (dop_v1_), OAuth access (doo_v1_) or OAuth refresh
+	// (dor_v1_) token, each a 64-digit hex value. The fixed count already
+	// bounds the match at both ends, so dropping \b does not swallow more.
+	{"a DigitalOcean token", regexp.MustCompile(`do[opr]_v1_[0-9a-f]{64}`), true},
+	// SG.<22 chars>.<43 chars>, the same reasoning as DigitalOcean above.
+	{"a SendGrid API key", regexp.MustCompile(`SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}`), true},
 	// A PEM private key, from its BEGIN line through its END line, whatever
 	// lies between. One cut before its END is hidden to the end of the text;
 	// one whose BEGIN was cut, by pemEnds. A CERTIFICATE or PUBLIC KEY block
 	// is left whole.
-	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`)},
+	{"a PEM private key", regexp.MustCompile(`(?s)-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----.*?(?:-----END (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----|\z)`), false},
 }
 
 // The rules that know a secret by its place.
@@ -157,6 +191,12 @@ func String(s string, known ...string) string {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
 	}
 	for _, sh := range Shapes {
+		if sh.glued {
+			for _, m := range allStarts(sh.re, s) {
+				sp.add(m[0], m[1])
+			}
+			continue
+		}
 		for _, m := range sh.re.FindAllStringIndex(s, -1) {
 			sp.add(m[0], m[1])
 		}
@@ -172,6 +212,33 @@ func String(s string, known ...string) string {
 	}
 	namedSpans(flag, s, sp.add)
 	return sp.apply(s)
+}
+
+// allStarts is every place re matches in s, one match per start position,
+// even one that starts inside another: FindAllStringIndex only resumes
+// looking after the end of the match it kept, so when a shape's own body can
+// glue onto another occurrence of its own prefix (found in review,
+// 2026-12-14: a lookalike's fixed-width body can run on into a real token's
+// own prefix and eat it), the real token right after is never looked for at
+// its own start and is missed whole. Overlapping results are safe: spans.add
+// merges them into the one Marker that covers both.
+func allStarts(re *regexp.Regexp, s string) [][2]int {
+	var out [][2]int
+	for i := 0; i < len(s); {
+		m := re.FindStringIndex(s[i:])
+		if m == nil {
+			break
+		}
+		if m[0] == 0 {
+			out = append(out, [2]int{i, i + m[1]})
+			i++
+			continue
+		}
+		// No match starts anywhere in [i, i+m[0]): the leftmost search
+		// from i already ruled those positions out.
+		i += m[0]
+	}
+	return out
 }
 
 // rest is the place of the text from i to its end, or nothing when that is

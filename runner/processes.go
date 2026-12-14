@@ -53,7 +53,7 @@ func (r *Runner) processesWork(at *attempt) queue.Finish {
 func TurnProcesses(ps []proctag.Proc, turn string, now time.Time) queue.ProcessList {
 	var mine []proctag.Proc
 	for _, p := range ps {
-		if p.Turn == turn {
+		if p.Of(turn) {
 			mine = append(mine, p)
 		}
 	}

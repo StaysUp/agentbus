@@ -50,6 +50,19 @@ CREATE TABLE IF NOT EXISTS piece_aliases (
 	sent TEXT PRIMARY KEY,
 	kept TEXT NOT NULL
 );
+-- The pieces a runner sent (KeepPiece) that no kept call or reply has used
+-- yet: a call's manifest, a protocol-13 runner's whole top, and the call's
+-- content pieces as they arrive. They wait here, never in pieces, so pieces
+-- holds only what a call or reply names. Keeping the call or reply writes
+-- the content into pieces itself (KeepCall, KeepReply), and control then
+-- forgets the waiting rows it used (ForgetSent): a transport copy is read
+-- once and not kept (2026-12-14: 1.8 GB of pieces were such copies).
+CREATE TABLE IF NOT EXISTS sent_pieces (
+	hash    TEXT    PRIMARY KEY,
+	bytes   BLOB    NOT NULL,
+	size    INTEGER NOT NULL,
+	created INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS replies (
 	exchange TEXT    PRIMARY KEY,
 	hash     TEXT    NOT NULL,
@@ -181,6 +194,13 @@ func (s *Store) KeepCall(c body.Call) error {
 			return fmt.Errorf("store: write a piece: %w", err)
 		}
 	}
+	// A sweep running now keeps every piece this call names.
+	for _, r := range refs {
+		s.noteNamed(r.Hash)
+	}
+	for _, p := range tops {
+		s.noteNamed(p.Hash())
+	}
 	if _, err := tx.Exec(`INSERT INTO calls(exchange, session, vendor, time, size, top, pieces, top_pieces)
 		VALUES(?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(exchange) DO NOTHING`,
 		c.Exchange, c.Session, c.Vendor, now, c.Size, string(skeleton), string(list), encodeTopPieces(tops)); err != nil {
@@ -189,6 +209,7 @@ func (s *Store) KeepCall(c body.Call) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: write a call: %w", err)
 	}
+	s.wakeIndex()
 	return nil
 }
 
@@ -217,6 +238,7 @@ func (s *Store) KeepReply(r body.Reply) error {
 		ON CONFLICT(hash) DO NOTHING`, h, []byte(r.Message), len(r.Message), now); err != nil {
 		return fmt.Errorf("store: write a piece: %w", err)
 	}
+	s.noteNamed(h)
 	if _, err := tx.Exec(`INSERT INTO replies(exchange, hash, status, stop, time) VALUES(?, ?, ?, ?, ?)
 		ON CONFLICT(exchange) DO NOTHING`, r.Exchange, h, r.Status, r.Stop, now); err != nil {
 		return fmt.Errorf("store: write a reply: %w", err)
@@ -224,6 +246,7 @@ func (s *Store) KeepReply(r body.Reply) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("store: write a reply: %w", err)
 	}
+	s.wakeIndex()
 	return nil
 }
 
@@ -235,6 +258,10 @@ func (s *Store) KeepReply(r body.Reply) error {
 // that names hash reads the hidden bytes (Codex t_a95d6b80727ee643 P2: a
 // credential only control knew changed the hash, and the body was not kept).
 // kept is false only for bytes that are not what hash names.
+//
+// The piece waits in sent_pieces, not in pieces, until the call or reply that
+// uses it is kept (ForgetSent). A piece pieces holds already is not kept
+// twice.
 func (s *Store) KeepPiece(hash string, b []byte) (kept bool, err error) {
 	if (body.Piece{JSON: b}).Hash() != hash {
 		return false, nil
@@ -251,10 +278,14 @@ func (s *Store) KeepPiece(hash string, b []byte) (kept bool, err error) {
 		return false, fmt.Errorf("store: write a piece: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, ?)
-		ON CONFLICT(hash) DO NOTHING`, kh, hidden, len(hidden), time.Now().UnixNano()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO sent_pieces(hash, bytes, size, created)
+		SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM pieces WHERE hash = ?)
+		ON CONFLICT(hash) DO NOTHING`, kh, hidden, len(hidden), time.Now().UnixNano(), kh); err != nil {
 		return false, fmt.Errorf("store: write a piece: %w", err)
 	}
+	// A piece kept before the call that names it: a sweep running now
+	// keeps it (control's; a runner keeps its calls whole, KeepCall).
+	s.noteNamed(kh)
 	if kh != hash {
 		if _, err := tx.Exec(`INSERT INTO piece_aliases(sent, kept) VALUES(?, ?) ON CONFLICT(sent) DO NOTHING`, hash, kh); err != nil {
 			return false, fmt.Errorf("store: write a piece: %w", err)
@@ -266,10 +297,56 @@ func (s *Store) KeepPiece(hash string, b []byte) (kept bool, err error) {
 	return true, nil
 }
 
+// ForgetSent lets go of the pieces a runner sent (KeepPiece) that a call or
+// reply just kept has used, by the hashes the runner sent them under: what
+// of them is the call's content is in pieces now (KeepCall, KeepReply), and
+// the rest (its manifest, a whole top) is a transport copy, read once. A
+// hash that names no waiting piece is passed over; a row of pieces is never
+// touched. A later body that names a piece let go here finds it missing,
+// and its runner sends it again (jobs.RecordAck.Missing).
+//
+// A piece whose bytes control changed (its hash has an alias) stays: the
+// alias is kept once and never moved, so a credential control learns before
+// the piece comes again would hide it under another hash, and the alias
+// would name bytes let go here, missing on every try (CodeRabbit,
+// 2026-12-14). Such pieces quote a credential of control's, so they are few.
+func (s *Store) ForgetSent(hashes []string) error {
+	if len(hashes) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	tx, err := s.w.Begin()
+	if err != nil {
+		return fmt.Errorf("store: forget sent pieces: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	del, err := tx.Prepare(`DELETE FROM sent_pieces WHERE hash = ? AND NOT EXISTS (SELECT 1 FROM piece_aliases WHERE sent = ?)`)
+	if err != nil {
+		return fmt.Errorf("store: forget sent pieces: %w", err)
+	}
+	defer del.Close()
+	for _, h := range hashes {
+		if _, err := del.Exec(h, h); err != nil {
+			return fmt.Errorf("store: forget sent pieces: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: forget sent pieces: %w", err)
+	}
+	return nil
+}
+
 // PieceBytes reads a kept piece by its hash, or by the hash a runner sent it
-// under (KeepPiece). found is false when no piece of that hash is kept.
+// under (KeepPiece), from pieces or, waiting for its call, sent_pieces. found
+// is false when neither holds a piece of that hash.
 func (s *Store) PieceBytes(hash string) (b []byte, found bool, err error) {
-	err = s.r.QueryRow(`SELECT bytes FROM pieces WHERE hash = COALESCE((SELECT kept FROM piece_aliases WHERE sent = ?), ?)`, hash, hash).Scan(&b)
+	err = s.r.QueryRow(`WITH k(h) AS (SELECT COALESCE((SELECT kept FROM piece_aliases WHERE sent = ?), ?))
+		SELECT bytes FROM pieces WHERE hash = (SELECT h FROM k)
+		UNION ALL SELECT bytes FROM sent_pieces WHERE hash = (SELECT h FROM k) LIMIT 1`, hash, hash).Scan(&b)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}

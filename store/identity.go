@@ -35,6 +35,11 @@ func (s *Store) identify(x execer, e *event.Event) error {
 	}
 	if found {
 		e.To = ids.AgentID(seed.AgentID)
+		// The key and the policy are the turn's, as control bound them to
+		// its start from the job (jobs/record.go): every event of the turn
+		// names them, a call control's relay stored too, and none keeps a
+		// sender's own.
+		e.KeyID, e.KeyName, e.Policy = seed.KeyID, seed.KeyName, seed.Policy
 		e.Message = seed.Message
 		e.From, err = s.messageCaller(x, seed.Origin, map[string]bool{e.Session + "/" + turn: true})
 		// The person, through the API key control bound to the turn's job

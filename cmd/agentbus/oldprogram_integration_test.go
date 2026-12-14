@@ -78,6 +78,8 @@ func TestOldProgramIsReadFromTheProbe(t *testing.T) {
 		{"the probe read too old, and it still is", "opencode", "1.5.0", "1.19.6", true, true},
 		{"the probe read too old, installed since", "opencode", "1.19.6", "2.1.1", true, false},
 		{"a harness that names no oldest version", "claude", "", "1.19.6", false, false},
+		{"the probe read a preview build", "opencode", "0.0.0-beta-19507", "1.19.6", false, false},
+		{"no reading, the program is a preview build", "opencode", "", "0.0.0-dev-1439", true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

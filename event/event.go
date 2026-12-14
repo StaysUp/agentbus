@@ -55,6 +55,10 @@ const (
 	// same test to the stored request (replay's compacted).
 	HistoryShortened Kind = "history.shortened"
 	HistoryCompacted Kind = "history.compacted"
+	// NoteHeld: own replay sent a main-thread request without the turn's
+	// notes, because with them it would break the vendor's order rules.
+	// Error says why; the notes wait for the next call.
+	NoteHeld Kind = "note.held"
 
 	// ToolRefused: the gateway refused a tool call of a run's turn, because
 	// its command matched a forbid entry of permissions.toml. The agent did
@@ -319,11 +323,12 @@ var Kinds = []KindInfo{
 	{EventsDropped, "Events were lost because the output did not keep up: dropped, and sessions or all_sessions.", []string{"dropped"}},
 	{SessionRegistered, "Older stores only: a launcher or a run registered the session, with agent and folder. Nothing writes it now.", []string{"session"}},
 	{RunStarted, "A run's child is starting: hold names it; agent and folder say what and where; turn is the turn it runs. Stored just before the child starts.", []string{"session", "hold"}},
-	{RunEnded, "A run's turn ended: its child exited, or could not start. hold, exit_code, resume_id, turn, state (finished, failed or stopped), error when it failed (the agent's own error line from its stderr, or plain words in its place for a failure its harness knows, else its exit code, or why it could not start), stopped when the person stopped the turn, error_tail (the last lines the agent wrote to stderr, when it exited with an error), and unsettled when the gateway could not confirm all of the turn's calls were stored. Also stored at start, with unsettled and state failed, for a child the previous service left running, and by control for a turn whose runner stopped answering.", []string{"session"}},
+	{RunEnded, "A run's turn ended: its child exited, or could not start. hold, exit_code, resume_id, turn, state (finished, failed or stopped), error when it failed (the agent's own error line from its stderr, or plain words in its place for a failure its harness knows, else its exit code, or why it could not start), stopped when the person stopped the turn, lingered when its child ran on past its harness's end of the turn and was ended, error_tail (the last lines the agent wrote to stderr, when it exited with an error), and unsettled when the gateway could not confirm all of the turn's calls were stored. Also stored at start, with unsettled and state failed, for a child the previous service left running, and by control for a turn whose runner stopped answering.", []string{"session"}},
 	{SchemaUnexpected, "The vendor sent a shape the adapter does not know: unexpected, as names only. Show it as a quiet warning.", []string{"unexpected"}},
 	{ReplayFailed, "A model request of a replayed turn (a turn.started with replay_from) could not be given the earlier turn's history: error says why, such as the harness's request layout not being one the gateway knows. The gateway refused that request with 400 and did not send it to the vendor, so the turn fails rather than continue without its history. Show it as an error.", []string{"error"}},
 	{HistoryShortened, "Own replay shortened the history it put in front of the turn, to keep it within the history budget (the policy's context.history_budget, a share of the model's window, 0.4 by default) or within the vendor's request-body byte limit (such as Anthropic's 32 MiB cap when earlier turns carry base64 images). history holds the step: from (the earlier turn whose history it is), model, window_tokens, budget_tokens, before_tokens and after_tokens (rough counts, AgentBus's own, not the vendor's), budget_bytes, before_bytes and after_bytes (when the request-body byte limit triggered the step), results_shortened and inputs_shortened (long tool results and tool-call inputs made a stub that says where the full text is), turns_summarised (the oldest turns folded into AgentBus's summary), turns_left_out (the oldest logs left out of the summary for one line, so it stays bounded), newest_shortened (the newest earlier turn was shortened too: the budget wins over keeping it whole) and turns_whole (the newer turns left whole). On Claude, the signed thinking blocks of the messages after the first one the step changed are left out of the history, because Claude checks each against what came before it. Stored on the turn's first main request, once per step (again if the service restarted inside the turn). Each step is frozen: later turns carry the shortened history byte for byte, so the prompt cache keeps working. The record keeps every byte of every call; the turn's stored requests are what the model saw. Show it as a quiet line.", []string{"history"}},
 	{HistoryCompacted, "The gateway's verdict on one model call of a turn's main thread: its harness had compacted its context, so the request was not in the layout a fresh process sends (the turn's prompt where a fresh process puts it). It went on as the harness sent it (codex's under the session's thread id). Stored on each such call, with its exchange, in any turn, replayed or not. Own replay builds the next turn from the record, from the turn's last call before it, never from the harness's summary. In a replayed turn this event is what says a call was compacted; in a turn with no earlier history, whose stored requests are the agent's own, own replay applies the same layout test to the stored request, so a record from before 0.6.7 reads the same.", []string{"exchange"}},
+	{NoteHeld, "Own replay sent this model call without the turn's waiting notes, because with them the request would break the vendor's order rules (such as a user message after a role-system message in a Claude request): error says why. The call went on as the harness sent it, and the notes wait for the turn's next call. Show it as a quiet warning.", []string{"exchange"}},
 	{ToolRefused, "The gateway refused a tool call before the agent could run it, because its command matched a forbid entry of permissions.toml: tool_id, tool_name, tool_input, rule (the entry), and text (what the model is told in place of the output). The call's tool.requested is still stored, and its tool.completed carries that text. Show it as a warning.", []string{"tool_id", "rule"}},
 	{ApprovalRequested, "A call of a turn matched an ask entry of the settings (or is a command on no list, or a tool with no rule), and the gateway recorded it for a person: approval (its id), tool_id, tool_name, rule (the first entry an always would add), commands (every held command in the reply) and rules (what an always adds to allow: the named ask entries they matched, an entry suggested from the command, or tool:<name> for a tool; never a wildcard); text lists the commands one per line. Where it can, the gateway holds the call until a person answers or the hold times out; otherwise the call is refused at once and the record keeps the request. Control derives the pending list from the record, a requested with no approval.decided for the same approval id, so it works when the gateway runs on a separate runner. GET /api/v0/approvals lists it and POST /api/v0/approvals/{id} answers it: once lets a held call run; always also adds the rules to allow and takes them out of ask; refuse refuses a held call. No new turn is started. Show it as a prompt to allow or refuse.", []string{"approval", "tool_id", "commands", "rules"}},
 	{ApprovalDecided, "A recorded ask command was answered, written by control when a person answers: approval ties it to its approval.requested, rule is the first ask entry, and text says how it ended (allowed or refused) and who answered. Show it beside the request.", []string{"approval"}},
@@ -549,10 +554,17 @@ type Event struct {
 	// KeyID and KeyName: on key.created and key.revoked, the key; on a turn's
 	// events, the API key the person started the turn with, bound by control
 	// from the turn's job (jobs/record.go). Never its value.
-	KeyID   string `json:"key_id,omitempty" doc:"On key.created and key.revoked: the API key's id (key_ and 16 hex digits). On a turn's events: the key the person started the turn with. Absent on a turn an agent asked for, and before 0.6.15."`
-	KeyName string `json:"key_name,omitempty" doc:"On key.created and key.revoked: the API key's name. On a turn's events: the name of the key the person started the turn with. Never its value."`
-	// By, on key.created and key.revoked: who did it.
-	By *By `json:"by,omitempty" doc:"On key.created and key.revoked: who made or revoked it: the person (through a key, named), a Direct agent's turn, or absent when AgentBus did (the first key, a sign-in past ten)."`
+	KeyID   string `json:"key_id,omitempty" doc:"On key.created and key.revoked: the API key's id (key_ and 16 hex digits). On a turn's events: the key the person started the turn's request with: the key of the person's own turn, carried to the turns it asked for, the results delivered back and the retries. Absent when no key was used, on a turn an agent asked for before 0.6.16, and before 0.6.15."`
+	KeyName string `json:"key_name,omitempty" doc:"On key.created and key.revoked: the API key's name. On a turn's events: the name of the key in key_id. Never its value."`
+	// ModelSource, on turn.started: why the turn runs its model, bound by
+	// control from the turn's job (queue.ModelSourceOf).
+	ModelSource string `json:"model_source,omitempty" doc:"On turn.started: why the turn runs the model it does. request: the turn named it. agent: the saved agent's model. session: a retry keeps the model of the turn it continues. harness: none was named, so the harness's default ran, and model is absent. Absent before 0.6.16."`
+	// Policy, on a turn's events: the turn's own policy (policy.Policy's
+	// preset), bound by control from the turn's job, never a runner's word.
+	Policy string `json:"policy,omitempty" doc:"On a turn's events: the policy the turn ran under, direct, copy or sandbox, the same as its wall. Each turn has its own: an asked turn's may be narrower than its asker's. Absent before 0.6.16."`
+	// By, on key.created, key.revoked, settings.changed and a person's
+	// approval.decided: who did it.
+	By *By `json:"by,omitempty" doc:"On key.created and key.revoked: who made or revoked it: the person (through a key, named), a Direct agent's turn, or absent when AgentBus did (the first key, a sign-in past ten). On settings.changed: who changed the settings, absent for AgentBus's own changes (an import, an upgrade) and before 0.6.16. On approval.decided: who answered through the approvals API, absent when the gate or the runner ended it, and before 0.6.16."`
 	// Setting, Keys and File, only on settings.changed: which setting
 	// changed, the names of what changed, and on an import the file it came
 	// from. Never a value.
@@ -717,6 +729,9 @@ type Event struct {
 	// Stopped, only on a run's run.ended: the person stopped the turn
 	// (POST /api/v0/turns/{id}/stop) while its child ran.
 	Stopped bool `json:"stopped,omitempty" doc:"On a run's run.ended: the person stopped the turn with POST /api/v0/turns/{id}/stop while its child ran. The session's next turn continues after it, told that the person stopped it."`
+	// Lingered, only on a run's run.ended: its harness wrote the end of its
+	// turn, and its child, still running a grace later, was ended (run.DoneGrace).
+	Lingered bool `json:"lingered,omitempty" doc:"On a run's run.ended: the harness wrote the end of its turn, but its child was still running 10 seconds later, waiting on a process it had started, so AgentBus ended it and what it started. The turn ended as its harness's own end says, not by that signal."`
 	// Continuity, on a next turn's turn.started: how it reaches the
 	// session's earlier turns, "replay", "resume" or "transcript"; "none" on
 	// the turn.started and run.started of any turn with no model.
@@ -761,6 +776,11 @@ type Event struct {
 	// Replayed, only on model.requested: how many messages of the earlier
 	// turn's history the gateway put in front of this request.
 	Replayed int `json:"replayed,omitempty" doc:"On model.requested: how many messages of the earlier turn's history the gateway put in front of this request. Absent when it put none."`
+	// Edited, only on model.responded: what AgentBus changed in the
+	// harness's request before the vendor got it, so the record tells the
+	// vendor's answer to the harness's own bytes from its answer to
+	// AgentBus's (principle 26).
+	Edited []string `json:"edited,omitempty" doc:"On model.responded: what AgentBus changed in the harness's request before the vendor got it, each one word: notes (it put the turn's notes in), history (it put the earlier turn's history in front). Absent when the vendor got the harness's request as sent."`
 
 	// Data, only on a program's own event (kind x.<program>.<name>): the JSON
 	// object it sent.
@@ -881,11 +901,11 @@ type PutAway struct {
 	Kept   string    `json:"kept,omitempty" doc:"On workspace.kept: why the copy was kept."`
 }
 
-// Failed is a workspace action that ended without doing its work
+// Failed is a workspace action that could not finish
 // (workspace.failed).
 type Failed struct {
 	Action string `json:"action" doc:"discard, update or close: the route the request came to."`
-	Error  string `json:"error" doc:"Why it did nothing, in plain words."`
+	Error  string `json:"error" doc:"Why it failed, in plain words, including when a discard may have changed the copy."`
 	By     *By    `json:"by,omitempty" doc:"Who asked, by the kind of token it came with. Never the token itself. Absent on a close AgentBus asked for itself."`
 }
 

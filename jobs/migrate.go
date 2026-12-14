@@ -71,7 +71,15 @@ func MigrateApplied(rec Recorder, q *queue.Queue) (int, error) {
 		if !short {
 			continue
 		}
-		sn := replay(byWS[ws]).Snapshot()
+		before, err := rec.Applied(ws)
+		if err != nil {
+			return n, err
+		}
+		state, err := replay(rec, byWS[ws], before.Unrecorded)
+		if err != nil {
+			return n, err
+		}
+		sn := state.Snapshot()
 		stored, err := rec.AppendOnce(event.Event{ID: snapshotID(ws), Kind: event.WorkspaceSnapshot, Time: time.Now().UTC(),
 			Workspace: string(ws), Snapshot: &sn})
 		if err != nil {
@@ -186,12 +194,24 @@ func recordShort(rec Recorder, jobs []queue.Job) (bool, error) {
 // wrote its spec's apply_to; a finished
 // discard dropped its links' turns; a finished clean update folded its links'
 // turns, its head its links' turn.
-func replay(jobs []queue.Job) applied.State {
+func replay(rec Finder, jobs []queue.Job, unrecorded []string) (applied.State, error) {
 	var f applied.Fold
+	// Control's record owns the unresolved work. A lost runner clears its
+	// job's Attempt; that is not evidence that the turn never wrote files.
+	// Fold each known obligation at its job, so a later whole changeset,
+	// Discard or Close still resolves it in the same outcome order.
+	unseen := make(map[string]bool, len(unrecorded))
+	for _, turn := range unrecorded {
+		unseen[turn] = true
+	}
 	for _, j := range jobs {
 		res, _ := queue.ReadResult(j.Result)
 		switch j.Kind {
 		case queue.KindTurn:
+			if unseen[j.Turn] {
+				f.NotKept(j.Turn)
+				delete(unseen, j.Turn)
+			}
 			if j.Attempt == "" {
 				continue
 			}
@@ -200,6 +220,15 @@ func replay(jobs []queue.Job) applied.State {
 				cp = res.Changes.To
 			}
 			f.Changed(j.Turn, res.Changeset, cp)
+			if res.Changeset == "" {
+				c, err := Changes(rec, j)
+				if err != nil {
+					return applied.State{}, err
+				}
+				if c != nil && (c.Error != "" || (c.From != "" && c.To != "")) {
+					f.NotKept(j.Turn)
+				}
+			}
 		case queue.KindApply:
 			if j.Attempt != "" && j.Links.AppliesTurn != "" { // one that never ran has no outcome
 				f.Applied(j.Links.AppliesTurn, j.Spec.ApplyTo, j.State == queue.Finished, j.Spec.Against)
@@ -220,7 +249,15 @@ func replay(jobs []queue.Job) applied.State {
 			}
 		}
 	}
-	return f.State()
+	// A started turn may not have ended yet, so OutcomeJobs cannot name it.
+	// No later job in its workspace lane can have resolved its work. Keep
+	// the record's obligation rather than publishing an invented empty list.
+	for _, turn := range unrecorded {
+		if unseen[turn] {
+			f.NotKept(turn)
+		}
+	}
+	return f.State(), nil
 }
 
 // TurnPager reads a turn's events from the record, page by page (store.Page).

@@ -97,6 +97,9 @@ func checkIdempotencyKey(key string) string {
 	return ""
 }
 
+// treeRevokedRefused: the work traces back to a revoked key (queue.ErrTreeRevoked).
+const treeRevokedRefused = "the key this work traces back to is revoked: its turns are stopped and start no more work"
+
 func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
@@ -231,7 +234,10 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "no such session")
 		return
 	}
-	wsp, wok, err := a.cfg.Store.Workspace(ws)
+	// A workspace still being made (its folder is being checked): the turn
+	// is queued to wait for it, and runs once it is made, or ends failed
+	// with the check's reason (pendingWorkspace, queue/awaits.go).
+	wsp, awaits, _, wok, err := a.workspaceOrPending(ws)
 	if err != nil {
 		a.internal(w)
 		return
@@ -246,7 +252,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spec := queue.Spec{Prompt: body.Prompt, Attachments: specAttachments, Model: body.Model, Session: ids.SessionID(body.Session),
-		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked}
+		Workspace: ids.WorkspaceID(wsp.ID), FolderRef: wsp.FolderRef, Folders: Places(wsp), Machine: wsp.Machine, Isolate: wsp.Sandbox, Mode: ModeOf(wsp), Fork: ForkOf(wsp), Asked: wsp.Asked, Awaits: awaits}
 	// Check attachment capability and per-harness size limits before
 	// sessionTurnAgent binds an agent to a fresh session, so a refused first
 	// turn never leaves the session bound to an agent that could not run it.
@@ -332,6 +338,9 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, queue.ErrSessionEnded):
 		writeError(w, http.StatusConflict, queue.SessionEnded)
+		return
+	case errors.Is(err, queue.ErrTreeRevoked):
+		writeError(w, http.StatusForbidden, treeRevokedRefused)
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many turns are waiting; wait for some to end and retry")
@@ -550,9 +559,9 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 	}
 	if turn := startedTurn(j); turn != "" {
 		if j.Ended != nil {
-			// A retry of a turn that ran and ended says how it ended, as GET
-			// /api/v0/turns/{id} does, never running (review of dd2dcb1).
-			writeJSON(w, http.StatusAccepted, Started{Session: j.Session, Turn: turn, State: a.endedState(j, turn), Existing: existing, Message: j.Links.Message})
+			// As in GET /api/v0/turns/{id}, the job decides how the turn
+			// ended. Saving the changes can fail after the agent exits.
+			writeJSON(w, http.StatusAccepted, Started{Session: j.Session, Turn: turn, State: queue.TurnState(j.State), Existing: existing, Message: j.Links.Message})
 			return
 		}
 		st := a.startedRunning(j, turn, existing)
@@ -586,17 +595,6 @@ func (a *API) answerStarted(w http.ResponseWriter, id string, existing bool) {
 		}
 	}
 	writeJSON(w, http.StatusAccepted, st)
-}
-
-// endedState is how a started turn whose job has ended ended: the record's
-// state, as GET /api/v0/turns/{id} reads it, or the job's when the record
-// holds no end (a server whose runner keeps its own record).
-func (a *API) endedState(j queue.Job, turn string) string {
-	list, err := a.cfg.Store.Turns(store.TurnQuery{Turn: turn, Limit: 1})
-	if err == nil && len(list.Turns) == 1 && list.Turns[0].State != store.TurnWorking {
-		return list.Turns[0].State
-	}
-	return queue.TurnState(j.State)
 }
 
 // turnsAhead is how many jobs are ahead of this one in its workspace lane

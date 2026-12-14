@@ -155,7 +155,10 @@ type Info struct {
 	// could let it work. HomeLinks are files of the person's home, relative
 	// to it, linked into that home on a turn on the tool's own login, so the
 	// tool reads its login through the link; the wall refuses a write
-	// through it, and the person's file stays the one copy.
+	// through it, and the person's file stays the one copy. Every such home
+	// on macOS also links the person's Library/Keychains, whatever the
+	// harness (run's machineHomeLinks), so a login in the Keychain is
+	// reached the way it is with the real HOME.
 	WallHome  bool
 	HomeLinks []string
 	// ToolServer says the harness takes the tool server for one run
@@ -182,6 +185,13 @@ type Info struct {
 	// cannot keep (Kept false) is said on each of its turns' turn.started
 	// (Unkept). No setting changes it. GET /api/v0/harnesses lists it.
 	AlwaysOff []Off
+	// ToolRules are the tool rules (tool:<name>) the harness's own tools
+	// follow, as data: the one place that says which such rule a harness
+	// can apply, and how. A tool rule that no harness lists here and that
+	// names no AgentBus tool is refused when it is saved (control's rule
+	// check), and one stored before is listed as not applying. A harness
+	// with none follows no tool rule of its own.
+	ToolRules []ToolRule
 	// ToolsHidden are the harness's own tools a turn with the tool server
 	// does not get, because AgentBus tools replace them (ToolsHiddenWhy).
 	// The harness's Args denies them; control names them in the turn's
@@ -205,6 +215,15 @@ type Info struct {
 	// readable, and srt's own profile allows the Keychain's Mach services.
 	// Names only: AgentBus never reads an item.
 	Keychain []string
+	// KeychainOnly says that on macOS the tool keeps its own login in the
+	// Keychain items Keychain names and nowhere else, as measured on the
+	// version noted in its file: with none of them there it is not logged
+	// in. A runner then ends a walled turn on its own login at once, with a
+	// sentence that says what to do, before the tool would wait on a sign-in
+	// prompt (run's loginMissing). It asks only whether an item exists.
+	// False for a tool with another place for its login (Claude Code's file
+	// fallback): no item then says nothing.
+	KeychainOnly bool
 	// Leftover is the folder, in control's subscriptions folder, that a
 	// Connect before 0.6.11 kept as the tool's home there (agy's): no turn
 	// edits it, and AgentBus leaves it for the person to remove. Empty: none.
@@ -218,12 +237,37 @@ type Info struct {
 	// is that text (ErrorEnd.Read), before any line of its stderr. Nil: it
 	// writes none, and the error comes from its stderr alone.
 	ErrorEnd *ErrorEnd
+	// DoneEnd is the line of its stdout that says the harness ended its
+	// turn, well or not (DoneEnd.Read). A run whose child has not exited
+	// a short grace after it is ended as its harness ended it (run.DoneGrace),
+	// so a child that waits on a process of its own past its turn's end does
+	// not hold the turn open. Nil: it writes none, and only the child's exit
+	// ends the run.
+	DoneEnd DoneEnd
 	// Failures are the failures of this harness whose cause is known and
 	// that its own error line does not explain (Plain).
 	Failures []Failure
 	// Plan is how its vendor says plan usage, and how its status command
 	// names the account (plan.go). Nil: no plan usage is read.
 	Plan *Plan
+}
+
+// ToolRule is one tool rule a harness applies to its own tools
+// (Info.ToolRules).
+type ToolRule struct {
+	// Name is the rule's name after tool:, such as edit.
+	Name string
+	// Own are the harness's own tools the rule turns on or off, by the
+	// names the harness shows in its turns, such as Claude Code's Edit. A
+	// rule written with one of them (tool:Edit) never matches; the save
+	// check names Name in its place. Empty when the rule maps to a mode of
+	// the harness, not to tools (codex's sandbox).
+	Own []string
+	// Hold says the harness can hold one such call for a person, so an ask
+	// rule asks. False: the harness can only turn the tools on or off, and
+	// an ask would turn them off, as forbid does, so an ask rule on Name is
+	// refused when saved.
+	Hold bool
 }
 
 // Off is one thing of a harness's own that AgentBus turns off on every turn
@@ -274,6 +318,38 @@ func (e ErrorEnd) Read(line []byte) (text string, ok bool) {
 		return "", false
 	}
 	return text, true
+}
+
+// DoneEnd is how one harness's stdout says its turn is over: a JSON object on
+// one line whose fields hold the values one of its shapes gives (a string or
+// a bool), each field named by its path, as ErrorEnd's When is.
+type DoneEnd []map[string]any
+
+// Read says whether line is one of d's lines.
+func (d DoneEnd) Read(line []byte) bool {
+	if len(d) == 0 {
+		return false
+	}
+	var v map[string]any
+	if json.Unmarshal(line, &v) != nil {
+		return false
+	}
+	for _, shape := range d {
+		if len(shape) == 0 {
+			continue
+		}
+		match := true
+		for path, want := range shape {
+			if got, found := fieldAt(v, path); !found || got != want {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // fieldAt is the value at path in v, its keys joined with dots.

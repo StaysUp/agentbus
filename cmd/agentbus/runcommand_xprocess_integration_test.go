@@ -39,7 +39,7 @@ func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
 		t.Fatalf("create the opencode agent: %d %s", code, raw)
 	}
 	mcpOut := filepath.Join(t.TempDir(), "mcp-out")
-	line := `cat a.txt; echo "agentbus vars: $(env | grep '^AGENTBUS_' | grep -Ecv '^AGENTBUS_(TURN|WORKSPACE)=')"; echo made > made-by-command.txt; exit 3`
+	line := `cat a.txt; echo "agentbus vars: $(env | grep '^AGENTBUS_' | grep -Ecv '^AGENTBUS_(TURN|WORKSPACE|WITHIN)=')"; echo made > made-by-command.txt; exit 3`
 	args, _ := json.Marshal(map[string]any{"name": "run_command", "arguments": map[string]any{"command": line}})
 	x.setAgentEnv("ABTEST_FAKE_MCP_PROMPT=run it", "ABTEST_FAKE_MCP="+string(args), "ABTEST_FAKE_MCP_OUT="+mcpOut,
 		"ABTEST_FAKE_WRITE_FIRST=a.txt=at the call\n", "ABTEST_FAKE_WRITE=a.txt=after the call\n")

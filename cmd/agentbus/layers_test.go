@@ -210,6 +210,8 @@ var controlAllowed = []string{
 	"settings/files.go readFile os.Lstat",
 	"settings/files.go readFile os.ReadFile",
 	"store/store.go Open os.OpenFile",
+	// The record's size: its file and write-ahead log.
+	"store/size.go Store.Size os.Stat",
 }
 
 // Control never touches a person's folder: no control package calls a

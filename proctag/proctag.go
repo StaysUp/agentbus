@@ -8,6 +8,13 @@
 // ps -E reads), /proc/<pid>/environ on Linux. GitHub Actions' runner does
 // the same with RUNNER_TRACKING_ID (actions/runner, JobExtension.cs).
 //
+// A turn can start AgentBus itself, such as a scratch agentbus up a builder
+// tests with. That runner's own turns and commands carry its turns' tags, and
+// a third variable, Within, names the turns it runs inside: the tag of the
+// runner's own environment, and whatever that was within. So the outer
+// turn's end stops them too, after the inner runner that would have stopped
+// them is gone.
+//
 // A process that clears or replaces its own environment is not found here;
 // the runner's process tree (run/proctree.go) still catches most of those.
 // The environment read is the one the process was started with: a variable
@@ -19,16 +26,19 @@ package proctag
 import (
 	"errors"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 )
 
 // The two variables. The runner strips every AGENTBUS_ variable it inherited
-// before it sets them, so a turn carries its own, never its runner's.
+// before it sets them, so a turn carries its own, never its runner's. Within
+// carries its runner's, when the runner runs inside a turn (Nested).
 const (
 	Turn      = "AGENTBUS_TURN"
 	Workspace = "AGENTBUS_WORKSPACE"
+	Within    = "AGENTBUS_WITHIN"
 )
 
 // Proc is one tagged process.
@@ -39,6 +49,9 @@ type Proc struct {
 	// taken for the process that had it.
 	Start           int64
 	Turn, Workspace string
+	// Within is the turns its turn runs inside, outermost first: the turn of
+	// the AgentBus that started its turn, when that ran inside a turn too.
+	Within []string
 	// Args is the command line it runs (argv), read with its tag: on macOS
 	// from the same read, on Linux between two reads of its start time
 	// that agree.
@@ -68,8 +81,44 @@ func Env(turn, workspace string) []string {
 func From(env []string) []string {
 	var out []string
 	for _, kv := range env {
-		if strings.HasPrefix(kv, Turn+"=") || strings.HasPrefix(kv, Workspace+"=") {
+		if strings.HasPrefix(kv, Turn+"=") || strings.HasPrefix(kv, Workspace+"=") || strings.HasPrefix(kv, Within+"=") {
 			out = append(out, kv)
+		}
+	}
+	return out
+}
+
+// Nested is the Within entry for a turn or command a runner starts whose own
+// environment is runner: the turns the runner itself runs inside, its own
+// Within and then its own Turn. None when the runner carries no tag.
+func Nested(runner []string) []string {
+	turn, _ := tagOf(runner)
+	within := withinOf(runner)
+	if turn != "" {
+		within = append(within, turn)
+	}
+	if len(within) == 0 {
+		return nil
+	}
+	return []string{Within + "=" + strings.Join(within, ",")}
+}
+
+// Of says whether p belongs to turn: its own tag, or a turn it runs inside.
+func (p Proc) Of(turn string) bool {
+	return turn != "" && (p.Turn == turn || slices.Contains(p.Within, turn))
+}
+
+// withinOf reads Within out of an environment.
+func withinOf(env []string) []string {
+	var out []string
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, Within+"="); ok {
+			out = out[:0]
+			for _, t := range strings.Split(v, ",") {
+				if t != "" {
+					out = append(out, t)
+				}
+			}
 		}
 	}
 	return out

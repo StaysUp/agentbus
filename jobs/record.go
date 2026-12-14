@@ -146,7 +146,7 @@ var RunnerKinds = map[event.Kind]bool{
 	event.ToolRequested: true, event.ToolCompleted: true, event.TurnCompleted: true,
 	event.RunStarted: true, event.RunEnded: true, event.ContextAdded: true,
 	event.NetworkRefused: true, event.SchemaUnexpected: true, event.ReplayFailed: true,
-	event.HistoryShortened: true, event.HistoryCompacted: true,
+	event.HistoryShortened: true, event.HistoryCompacted: true, event.NoteHeld: true,
 	event.ToolRefused: true, event.CallRefused: true, event.VendorCalled: true,
 	// A runner's gateway raises approval.requested when it holds an Ask, and
 	// records approval.decided itself when the hold times out or the agent
@@ -229,8 +229,12 @@ type Recorder interface {
 	PieceBytes(hash string) ([]byte, bool, error)
 	// KeepPiece keeps a joined piece when its bytes, as sent, hash to hash:
 	// with control's credentials hidden, under their own hash, and hash
-	// reads them (PieceBytes).
+	// reads them (PieceBytes). It waits apart until a body uses it.
 	KeepPiece(hash string, b []byte) (bool, error)
+	// ForgetSent lets go of the joined pieces a kept body used, by the
+	// hashes they were sent under: the body's content is kept with it, and
+	// its manifest is a transport copy, never kept.
+	ForgetSent(hashes []string) error
 	Finder
 }
 
@@ -318,16 +322,25 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		e.Seq, e.Folder = 0, ""
 		// Identity comes from control's job even before a start arrives.
 		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
-		// The API key the person started the turn with, or none: never what
-		// the runner sent (the store names the person through it, from).
+		// The API key the turn's request was started with (carried down the
+		// tree, queue/keyof.go), or none: never what the runner sent.
 		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
+		// The turn's policy, from its job (PolicyOf), never the runner's.
+		e.Policy = PolicyOf(j).Mode
+		// A call is priced by control at API prices, a call on the tool's
+		// own login (a subscription) too: the runner's cost is not taken.
+		s.prices.Stamp(&e)
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {
 			e.Folder = folder
 		}
+		// Why the turn runs its model is the job's (queue.ModelSourceOf),
+		// on its start only, never the runner's word.
+		e.ModelSource = ""
 		// Only turn.started carries attachments, and only IDs authorized on
 		// control's job spec (using control's verified metadata), so a runner
 		// can never bind or inject another session's attachment.
 		if e.Kind == event.TurnStarted {
+			e.ModelSource = queue.ModelSourceOf(j)
 			e.Attachments = authorizedAttachments(e.Attachments, j.Spec.Attachments)
 		} else {
 			e.Attachments = nil
@@ -511,10 +524,22 @@ func validHash(h string) bool {
 // named in the answer's missing. A body is kept only for a call the record
 // names as the turn's (InTurn) and no other turn's (ExchangeElsewhere), so a
 // runner keeps nothing under another turn's call.
+//
+// Once the batch's bodies are kept, the joined pieces they used are let go
+// (ForgetSent): the call and reply rows hold their content, and the
+// manifests and whole tops are transport copies, read here once. They go
+// after the last body, not after each, so two bodies of one batch that
+// share a piece both find it.
 func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string) (ack RecordAck, err error) {
 	if err := s.joinParts(attempt, b.Parts, &ack); err != nil {
 		return ack, err
 	}
+	var used []string
+	defer func() {
+		if err == nil {
+			err = s.cfg.Record.ForgetSent(used)
+		}
+	}()
 	ours := func(exchange string) (bool, error) {
 		if session == "" {
 			return false, nil
@@ -606,6 +631,7 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 				Request: body.Request{Top: top, Pieces: pieces}}); err != nil {
 				return ack, err
 			}
+			used = append(append(used, bd.Hash), hs...)
 		case BodyReply:
 			var rm ReplyManifest
 			if json.Unmarshal(m[0], &rm) != nil || !validHash(rm.Message) {
@@ -622,6 +648,7 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 			if err := s.cfg.Record.KeepReply(body.Reply{Exchange: bd.Exchange, Status: rm.Status, Stop: rm.Stop, Time: rm.Time, Message: got[0]}); err != nil {
 				return ack, err
 			}
+			used = append(used, bd.Hash, rm.Message)
 		}
 	}
 	return ack, nil

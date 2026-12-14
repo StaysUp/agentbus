@@ -15,6 +15,7 @@ import (
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 )
 
 // RunnerInfo is one runner in GET /api/v0/runners.
@@ -123,6 +124,9 @@ type RunnerList struct {
 	// Delegated: turns agents start, in all ("5 busy, 2 waiting"). Each
 	// machine's own limit is its capacity.
 	Delegated Delegated `json:"delegated" doc:"Delegated turns (turns agents started, and the replies delivered into sessions agents started), counted apart from the person's own turns, which are not limited and start at once."`
+	// Record: control's record, which control reports; each runner's own
+	// machine facts are in its report.
+	Record *store.RecordSize `json:"record" doc:"Control's record: its size on disk, how fast it grows, the free space on its disk, and a warning when that is low. Null when control cannot read it."`
 }
 
 func (a *API) listRunners(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +178,15 @@ func (a *API) listRunners(w http.ResponseWriter, r *http.Request) {
 			list = append(list, v)
 		}
 	}
-	writeJSON(w, http.StatusOK, RunnerList{list, pending, del})
+	out := RunnerList{Runners: list, Pending: pending, Delegated: del}
+	if a.cfg.Store != nil {
+		// A size control cannot read leaves record null: the list of
+		// runners still answers.
+		if size, err := a.cfg.Store.Size(a.cfg.Now()); err == nil {
+			out.Record = &size
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // runnerInfo is rn as a person reads it, online when seen within

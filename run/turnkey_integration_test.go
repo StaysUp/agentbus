@@ -99,7 +99,7 @@ func keyIn(t *testing.T, env string) string {
 			t.Errorf("the turn's environment holds the person's main token, as %s", k)
 		case k == harness.ToolsKeyEnv:
 			key = v
-		case k == proctag.Turn || k == proctag.Workspace:
+		case k == proctag.Turn || k == proctag.Workspace || k == proctag.Within:
 		case strings.HasPrefix(k, "AGENTBUS_"):
 			t.Errorf("the turn's environment holds %s", k)
 		}

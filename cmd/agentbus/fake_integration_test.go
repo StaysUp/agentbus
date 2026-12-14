@@ -278,7 +278,6 @@ func fakeAgent() {
 	}
 	fmt.Printf("url=%s\n", claudeGatewayEnv("ANTHROPIC_BASE_URL"))
 	fmt.Printf("args=%s\n", strings.Join(os.Args[1:], " "))
-	fmt.Print(os.Getenv("ABTEST_FAKE_STDOUT"))
 	// With ABTEST_FAKE_CALL=1, one model call through the base URL, as
 	// Claude Code makes it. With 2, a second call whose conversation differs
 	// from the first, as one after a compaction does.
@@ -693,6 +692,7 @@ func fakeAgent() {
 		var byPrompt map[string][]struct {
 			Call                                 json.RawMessage
 			Post, Out, Write, Wait, Files, Until string
+			Sh                                   string // Shell work inside the fake agent's turn folder (#262).
 		}
 		json.Unmarshal([]byte(v), &byPrompt)
 		for _, st := range byPrompt[os.Args[len(os.Args)-1]] {
@@ -703,6 +703,12 @@ func fakeAgent() {
 					call()
 				} else {
 					testwait.RepeatUntilFile(st.Until, 100*time.Millisecond, call)
+				}
+			case st.Sh != "":
+				c := exec.Command("/bin/sh", "-c", st.Sh)
+				out, err := c.CombinedOutput()
+				if st.Out != "" {
+					os.WriteFile(st.Out, []byte(fmt.Sprintf("%v\n%s", err, out)), 0o600)
 				}
 			case st.Post != "":
 				p, b, _ := strings.Cut(st.Post, " ")
@@ -773,8 +779,47 @@ func fakeAgent() {
 	if b := os.Getenv("ABTEST_FAKE_CALL_AFTER"); b != "" {
 		afterCalls(b, fakeClaudeCallAfter)
 	}
+	// With ABTEST_FAKE_LINGER it starts a process of its own, prints its
+	// result, then waits on that process, as Claude Code waited on a
+	// background make gate past its turn's end (2026-12-12). The process is
+	// this binary as a holder, so its tag reads (detach); its pid goes to the
+	// file named before the result, so the grace cannot end the agent first.
+	var holder *exec.Cmd
+	if p := os.Getenv("ABTEST_FAKE_LINGER"); p != "" {
+		holder = fakeLinger(p)
+	}
+	// Its result last, as a harness ends its turn: a run ends a child that
+	// has not exited a grace after it (run.DoneGrace).
+	fmt.Print(os.Getenv("ABTEST_FAKE_STDOUT"))
+	if holder != nil {
+		_ = holder.Wait()
+	}
 	code, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_EXIT"))
 	os.Exit(code)
+}
+
+// fakeLinger starts a holder in the agent's own process group, writes its pid
+// to file, and answers it, for the agent to wait on.
+func fakeLinger(file string) *exec.Cmd {
+	exe, err := os.Executable()
+	if err != nil {
+		os.Exit(1)
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "ABTEST_FAKE_AGENT=") {
+			env = append(env, kv)
+		}
+	}
+	holder := exec.Command(exe)
+	holder.Env = append(env, holdEnv+"=1")
+	if holder.Start() != nil {
+		os.Exit(1)
+	}
+	if os.WriteFile(file+".tmp", []byte(strconv.Itoa(holder.Process.Pid)), 0o600) != nil || os.Rename(file+".tmp", file) != nil {
+		os.Exit(1)
+	}
+	return holder
 }
 
 // fakeOpencodeMessage is opencode run's arguments a without its message, and

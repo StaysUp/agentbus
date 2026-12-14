@@ -42,12 +42,19 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 	if err != nil {
 		return 0
 	}
+	// A process's own turn, and the turns it runs inside (proctag.Nested): a
+	// turn of a scratch up whose outer turn ended here ends with it.
 	seen := map[string]bool{}
 	var turns []string
 	for _, p := range ps {
-		if p.Turn != "" && !seen[p.Turn] && r.attemptForTurn(p.Turn) == nil {
-			seen[p.Turn] = true
-			turns = append(turns, p.Turn)
+		if r.runsAny(p) {
+			continue
+		}
+		for _, t := range append([]string{p.Turn}, p.Within...) {
+			if t != "" && !seen[t] {
+				seen[t] = true
+				turns = append(turns, t)
+			}
 		}
 	}
 	ended := map[string]bool{}
@@ -66,11 +73,31 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 	if len(ended) == 0 {
 		return 0
 	}
-	n := proctag.Stop(func(p proctag.Proc) bool { return ended[p.Turn] && r.attemptForTurn(p.Turn) == nil }, CommandGrace)
+	n := proctag.Stop(func(p proctag.Proc) bool {
+		if r.runsAny(p) {
+			return false
+		}
+		for _, t := range append([]string{p.Turn}, p.Within...) {
+			if ended[t] {
+				return true
+			}
+		}
+		return false
+	}, CommandGrace)
 	if n > 0 {
 		r.cfg.Logf("runner.sweep stopped=%d turns=%d", n, len(ended))
 	}
 	return n
+}
+
+// runsAny says whether this runner runs p's turn, or a turn p runs inside, now.
+func (r *Runner) runsAny(p proctag.Proc) bool {
+	for _, t := range append([]string{p.Turn}, p.Within...) {
+		if t != "" && r.attemptForTurn(t) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // sweepWorkspace stops every process that carries workspace's tag, before

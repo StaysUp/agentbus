@@ -31,6 +31,7 @@ import (
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/run"
@@ -155,13 +156,24 @@ const ReasonRunnerStopped = "runner_stopped"
 
 // Runner is one enrolled runner.
 type Runner struct {
-	cfg       Config
-	short     *http.Client // queue calls other than take
-	id, token string
-	heartbeat time.Duration
-	lease     time.Duration
-	cleanMu   sync.Mutex      // one workspace removal at a time
-	cleaned   map[string]bool // sessions this process already cleaned, under cleanMu
+	cfg Config
+	// ctlProto is the runner protocol control said it speaks (its register
+	// and heartbeat answers): 0 for a control that says none.
+	ctlProto atomic.Int32
+	// hist reads the sessions' history (history.go); nil reads this runner's
+	// store.
+	hist *History
+	// removals counts the turns removed from the store, and swept is the
+	// count a sweep that ended had seen when it began: a sweep is due while
+	// they differ (trim.go). A count, not a yes or no, so a sweep that ends
+	// after a newer removal leaves that removal's sweep due.
+	removals, swept atomic.Int64
+	short           *http.Client // queue calls other than take
+	id, token       string
+	heartbeat       time.Duration
+	lease           time.Duration
+	cleanMu         sync.Mutex      // one workspace removal at a time
+	cleaned         map[string]bool // sessions this process already cleaned, under cleanMu
 	// openMu holds one *sync.Mutex per workspace id, so two first turns of one
 	// workspace (two sessions a caller started at once) do not open the same
 	// copy on disk concurrently: the first makes it, the rest load it.
@@ -178,8 +190,8 @@ type Runner struct {
 	// walled is the last wall probe, under probeMu: nil before the first.
 	walled *wall.Result
 	// plansRead is each plan reading the probe loop last stamped, by
-	// harness and window (stampPlans). Only the probe loop uses it.
-	plansRead map[[2]string]harness.PlanReading
+	// harness, account and window (stampPlans). Only the probe loop uses it.
+	plansRead map[planKey]harness.PlanReading
 	// The report's state, under beatMu (caps.go): gen is the report
 	// generation, sentKey the report control last took and sentAt when, and
 	// ask that control wants the whole report with the next beat.
@@ -264,6 +276,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 				return nil, oldControlErr(rn.ControlVersion, cfg.Version)
 			}
 			r.id, r.token = st.Runner, st.Token
+			r.ctlProto.Store(int32(rn.Protocol))
 			r.heartbeat, r.lease = time.Duration(st.HeartbeatMS)*time.Millisecond, time.Duration(st.LeaseMS)*time.Millisecond
 			r.gen = rn.Generation
 			r.setInterval(rn.ProbeMS)
@@ -306,6 +319,7 @@ func Enroll(ctx context.Context, cfg Config) (*Runner, error) {
 		return nil, oldControlErr(e.ControlVersion, cfg.Version)
 	}
 	r.id, r.token = e.Runner.ID, e.Token
+	r.ctlProto.Store(int32(e.Protocol))
 	r.heartbeat, r.lease = time.Duration(e.Heartbeat)*time.Millisecond, time.Duration(e.Lease)*time.Millisecond
 	r.setInterval(e.ProbeMS)
 	if cfg.StateFile != "" {
@@ -494,6 +508,13 @@ func (r *Runner) Run(ctx context.Context) {
 	defer reports.Wait()
 	defer stopReports()
 	var wg sync.WaitGroup
+	// What a runner before protocol 15 left in this store that control
+	// holds goes, beside the jobs, never before them (trim.go).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		r.trim(ctx)
+	}()
 	// The ends a runner before this one could not send (pending.go), and
 	// what control lacks of every attempt's record (outbox.go).
 	r.sendKept(ctx, &wg)
@@ -738,6 +759,12 @@ type attempt struct {
 	r   *Runner
 	job queue.Job
 	a   queue.Attempt
+	// ran says the job's session has run a model turn before, as control's
+	// record reads it at the turn's start: the turn continues it.
+	ran bool
+	// finishing: the attempt's finish has begun, so it reads no more of its
+	// session's history for any turn (attemptOf).
+	finishing atomic.Bool
 
 	mu      sync.Mutex
 	next    int64 // the next event's sequence number
@@ -1055,6 +1082,10 @@ func (at *attempt) lastSeq() int64 {
 // again. Once the attempt is gone (control said it is not current, or its
 // lease ran out) control ends it, and nothing is kept.
 func (at *attempt) finish(ctx context.Context, f queue.Finish) {
+	// From its finish on, control may hand the session's next turn out, so
+	// this attempt serves no more history reads (history.go, attemptOf):
+	// they go through the next turn's own attempt.
+	at.finishing.Store(true)
 	// A turn that ended failed is when a login most often went away: the
 	// report says so at once, not at the next interval.
 	if f.Status == queue.Failed {
@@ -1394,6 +1425,7 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 		at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: why})
 		return
 	}
+	defer r.historyDone(at)
 	defer r.endOutbox(context.WithoutCancel(ctx), at)
 
 	at.event("attempt.started", map[string]any{"runner": r.id})
@@ -1445,8 +1477,8 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	// A turn control stamped for a wall this runner cannot build is refused
 	// before its copy is made. This only refuses: whether the turn runs in a
 	// wall, and in which shape, is read once its workspace is known (below).
-	if job.Spec.Wall != "" {
-		if msg, _ := r.wallReading(job.Spec.Wall); msg != "" {
+	if w := wallOf(job); w != "" {
+		if msg, _ := r.wallReading(w); msg != "" {
 			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 				Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusServiceUnavailable})})
 			return
@@ -1487,6 +1519,25 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 			return
 		}
 		at.wallNoSockets = noSockets
+	}
+	// The session's earlier turns are read from control's record
+	// (history.go): what this runner still holds of them goes there first,
+	// and a turn whose history cannot be read there does not start.
+	if sp := at.job.Spec; sp.Session != "" {
+		if r.controlServesHistory() && !r.flushSession(ctx, string(sp.Session), at.a.ID) {
+			at.space = nil
+			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+				Result: mustJSON(queue.Result{Refused: FlushFailed, Status: http.StatusServiceUnavailable})})
+			return
+		}
+		c, err := r.continuation(string(sp.Session))
+		if err != nil {
+			at.space = nil
+			res := queue.Result{Refused: ErrControlRead.Error(), Status: http.StatusServiceUnavailable}
+			at.finish(ctx, queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup, Result: mustJSON(res)})
+			return
+		}
+		at.ran = c.Ran
 	}
 	req := r.request(ctx, at)
 	if len(at.job.Spec.Attachments) > 0 {
@@ -1603,14 +1654,23 @@ func (r *Runner) copyTurn(at *attempt) bool {
 	return w != nil && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree)
 }
 
-// wallLevel is the level of a Copy turn's wall (copyTurn): the Sandbox
-// wall when control stamped it on the job (queue.WallOf, from the
-// workspace's mode, on every job it hands out), else the Copy wall. The
+// wallOf is the wall job's policy gives it (jobs.PolicyOf), read from
+// policy.LimitsOf, the one function the turn's grant comes from too: "" for
+// none, queue.WallCopy or queue.WallSandbox. The runner never reads it from a
+// mode string or the job's stamp (Spec.Wall, which control keeps for older
+// runners).
+func wallOf(job queue.Job) string {
+	return policy.LimitsOf(jobs.PolicyOf(job)).Wall
+}
+
+// wallLevel is the level of a Copy turn's wall (copyTurn): its policy's
+// (wallOf), and at least the Copy wall, since a continuation an older build
+// queued can name a Copy workspace with no isolate in its spec (the turn's copyTurn). The
 // probe is read for this level and the engine builds this level, so a
 // runner that cannot build the Sandbox wall never runs a Sandbox turn in the
 // Copy one.
 func wallLevel(at *attempt) string {
-	if at.job.Spec.Wall == queue.WallSandbox {
+	if wallOf(at.job) == queue.WallSandbox {
 		return queue.WallSandbox
 	}
 	return queue.WallCopy
@@ -1703,14 +1763,8 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	// workspace; one with a prior run continues the conversation, on the agent
 	// it names. It is told by whether the session RAN, not by its agent, which a
 	// gateway session leaves empty.
-	ran := false
-	if sp.Session != "" {
-		if c, err := r.cfg.Store.Continuation(string(sp.Session)); err == nil {
-			ran = c.Ran
-		}
-	}
 	switch {
-	case sp.Session != "" && ran:
+	case sp.Session != "" && at.ran:
 		req.Session = string(sp.Session)
 		// Whether AgentBus made the session is control's to say: only its
 		// record holds session.created.
@@ -1953,15 +2007,18 @@ func (r *Runner) prepare(ctx context.Context, at *attempt) *queue.Result {
 		// direct (sandbox false) workspace runs here: its folder is on its
 		// workspace.created. A session the record places in no workspace, or one
 		// whose workspace names no folder, has nowhere to run and is refused.
-		if sp.Workspace != "" {
+		// Since protocol 15 control names a direct workspace's folder on the
+		// job (jobs.directFolder), and this runner's store, which removes what
+		// control holds, is not read for it.
+		if sp.Workspace != "" && !r.controlServesHistory() {
 			if w, ok, err := r.cfg.Store.Workspace(sp.Workspace); err == nil && ok {
 				at.folder = w.Folder
 			}
 		}
 		if at.folder == "" && sp.Session != "" {
 			// A legacy session with no workspace record of its own: its folder is
-			// on its own run events.
-			if c, err := r.cfg.Store.Continuation(string(sp.Session)); err == nil && c.Known {
+			// on its own run events, as the session's record holds them.
+			if c, err := r.continuation(string(sp.Session)); err == nil && c.Known {
 				at.folder = c.Folder
 			}
 		}
@@ -2149,14 +2206,14 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 	// was lost or stopped before control recorded one -- a copy it left on disk
 	// under the workspace id. A folder-kind record (direct mode) has no copy.
 	var s *isolation.Space
+	var loadErr error
 	if w := at.job.Workspace; w != nil && (w.Kind == queue.WorkspaceCopy || w.Kind == queue.WorkspaceWorktree) {
-		if sp, err := r.loadSpace(*w); err == nil {
-			s = sp
-		}
+		s, loadErr = r.loadSpace(*w)
 	} else if ws := at.job.Spec.Workspace; ws != "" {
-		if sp, err := r.loadSpace(queue.Workspace{Space: string(ws)}); err == nil {
-			s = sp
-		}
+		s, loadErr = r.loadSpace(queue.Workspace{Space: string(ws)})
+	}
+	if errors.Is(loadErr, isolation.ErrDiscardRecovery) {
+		return refuse("the interrupted discard could not be recovered. The original copy is still saved; fix the runner's storage and retry", http.StatusInternalServerError)
 	}
 	if s == nil {
 		// No copy anywhere to reset. Refuse, so a discard that reset nothing does
@@ -2183,8 +2240,11 @@ func (r *Runner) discardWork(at *attempt) queue.Finish {
 		if errors.Is(err, isolation.ErrNoRestore) {
 			return refuse(err.Error(), http.StatusBadRequest)
 		}
-		if errors.Is(err, isolation.ErrRepoInTheWay) {
+		if errors.Is(err, isolation.ErrRepoInTheWay) || errors.Is(err, isolation.ErrDiscardEntry) {
 			return refuse(err.Error(), http.StatusConflict)
+		}
+		if errors.Is(err, isolation.ErrDiscardRecovery) {
+			return refuse("the interrupted discard could not be recovered. The original copy is still saved; fix the runner's storage and retry", http.StatusInternalServerError)
 		}
 		return refuse("the copy could not be reset to the last applied state, so nothing was discarded", http.StatusInternalServerError)
 	}
@@ -2287,7 +2347,7 @@ func (r *Runner) updateWork(ctx context.Context, at *attempt) queue.Finish {
 	// later apply could write the folder's imported content wrongly.
 	undo := func(msg string) queue.Finish {
 		if res.PriorHead != "" {
-			if err := b.RestoreTo(s, res.PriorHead); err != nil {
+			if err := b.RollbackUpdate(s, res.PriorHead); err != nil {
 				// The copy could not be reset to its pre-update state, so it may hold
 				// the merge control is not recording. Say so rather than report a plain
 				// failure: a later turn must not reuse a copy in an unknown state.
@@ -2630,12 +2690,26 @@ func call(ctx context.Context, c *http.Client, u, token string, body, out any) (
 	return callErr(ctx, c, u, token, body, out, nil)
 }
 
+// continuation reads how session continues: from control's record through
+// the History (history.go), or this runner's store when there is none.
+func (r *Runner) continuation(session string) (store.Continuation, error) {
+	if r.hist != nil {
+		return r.hist.Continuation(session)
+	}
+	return r.cfg.Store.Continuation(session)
+}
+
 // callErr is call that also decodes an error reply into errOut.
 // wireJSON is the rule a message to control is matched by: every string
 // value, no key.
 var wireJSON = &redact.JSONRule{}
 
 func callErr(ctx context.Context, c *http.Client, u, token string, body, out, errOut any) (int, error) {
+	return callLimit(ctx, c, u, token, body, out, errOut, 8<<20)
+}
+
+// callLimit is callErr reading at most limit bytes of the reply.
+func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, errOut any, limit int64) (int, error) {
 	method, rd := http.MethodGet, io.Reader(nil)
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -2666,7 +2740,7 @@ func callErr(ctx context.Context, c *http.Client, u, token string, body, out, er
 		return 0, errors.New("runner: the request could not be sent")
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
 		return resp.StatusCode, errors.New("runner: the reply could not be read")
 	}

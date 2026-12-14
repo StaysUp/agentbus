@@ -97,17 +97,24 @@ func TestOwnLoginTextOnlyTopKept(t *testing.T) {
 }
 
 // A protocol-14 top quoting a credential control knows and the runner does
-// not: control holds it nowhere, neither in the manifest piece it keeps nor
-// in the call's top (Fable t_22f2d2290ae8dee0 P2: as base64 text, the
-// manifest piece kept it).
+// not: control holds it nowhere, neither in the manifest piece while it
+// waits for its call nor in the call's top (Fable t_22f2d2290ae8dee0 P2: as
+// base64 text, the manifest piece kept it).
 func TestOwnLoginSplitTopHidesControlsCredential(t *testing.T) {
 	const tok = "abc_only-control-knows-split-0123456789abcdef"
 	redact.Known.Pin(tok)
 	w := newOwnWorld(t, true)
 	top := []byte(`{"model":"m","key":"` + tok + `","list":["` + strings.Repeat("v", 2*body.TopInline) + `"]}`)
 	hc, pc, _ := splitManifest(t, top, nil)
-	code, ack := w.record(t, RecordBatch{Events: []json.RawMessage{w.requested("evt_1", "x-1")}, Parts: pc,
-		Bodies: []RecordBody{{Exchange: "x-1", Kind: BodyCall, Hash: hc}}})
+	// The parts first, the body in a later batch: the manifest waits.
+	code, ack := w.record(t, RecordBatch{Events: []json.RawMessage{w.requested("evt_1", "x-1")}, Parts: pc})
+	if code != 200 || !slices.Contains(ack.Held, hc) {
+		t.Fatalf("the parts of a split top quoting control's credential: %d %+v", code, ack)
+	}
+	if b, found, _ := w.st.PieceBytes(hc); !found || strings.Contains(string(b), tok) {
+		t.Fatalf("the manifest piece on control: %q %v", b, found)
+	}
+	code, ack = w.record(t, RecordBatch{Bodies: []RecordBody{{Exchange: "x-1", Kind: BodyCall, Hash: hc}}})
 	if code != 200 || len(ack.Missing) != 0 || len(ack.Refused) != 0 {
 		t.Fatalf("a split top quoting control's credential: %d %+v", code, ack)
 	}
@@ -115,8 +122,50 @@ func TestOwnLoginSplitTopHidesControlsCredential(t *testing.T) {
 	if err != nil || !found || strings.Contains(string(c.Request), tok) || !strings.Contains(string(c.Request), `"model":"m"`) {
 		t.Fatalf("the call on control: %s %v %v", c.Request, found, err)
 	}
-	if b, found, _ := w.st.PieceBytes(hc); !found || strings.Contains(string(b), tok) {
-		t.Fatalf("the manifest piece on control: %q %v", b, found)
+}
+
+// Once control has read a runner's manifest and kept the call, the
+// manifest is not stored, nor a protocol-13 runner's whole top, nor a
+// reply's manifest: the call and reply rows and their content pieces are
+// all control keeps (2026-12-14: 1.8 GB of a live record's pieces were
+// such transport copies). A body named again later finds its manifest
+// missing, and the runner sends it again.
+func TestOwnLoginTransportCopiesNotKept(t *testing.T) {
+	w := newOwnWorld(t, true)
+	msg := []byte(`{"role":"user","content":"hello"}`)
+	hm, pm := partsOf(msg)
+	top := []byte(`{"model":"m","list":["` + strings.Repeat("o", 2*body.TopInline) + `"]}`)
+	ht, pt := partsOf(top)
+	hc, pc := manifest(t, CallManifest{Vendor: "anthropic", Time: time.Now().UTC(), Size: 10, Top: ht,
+		Pieces: []RecordPiece{{Kind: body.Message, Label: "user", Hash: hm}}})
+	answer := []byte(`{"role":"assistant","content":[{"type":"text","text":"hi"}]}`)
+	ha, pa := partsOf(answer)
+	hr, pr := manifest(t, ReplyManifest{Status: 200, Time: time.Now().UTC(), Message: ha})
+	code, ack := w.record(t, RecordBatch{Events: []json.RawMessage{w.requested("evt_1", "x-1")}, Parts: slices.Concat(pm, pt, pc, pa, pr),
+		Bodies: []RecordBody{{Exchange: "x-1", Kind: BodyCall, Hash: hc}, {Exchange: "x-1", Kind: BodyReply, Hash: hr}}})
+	if code != 200 || len(ack.Missing) != 0 || len(ack.Refused) != 0 {
+		t.Fatalf("a call and its reply: %d %+v", code, ack)
+	}
+	c, found, err := w.st.CallContext("x-1", true)
+	if err != nil || !found || string(c.Request) != string(top) || len(c.Pieces) != 1 || string(c.Pieces[0].JSON) != string(msg) ||
+		c.Reply == nil || string(c.Reply.JSON) != string(answer) {
+		t.Fatalf("the call on control: %+v %v %v", c, found, err)
+	}
+	for name, h := range map[string]string{"the call's manifest": hc, "the whole top": ht, "the reply's manifest": hr} {
+		if _, found, _ := w.st.PieceBytes(h); found {
+			t.Errorf("control holds %s after the body was kept", name)
+		}
+	}
+	for name, h := range map[string]string{"the message": hm, "the reply": ha} {
+		if _, found, _ := w.st.PieceBytes(h); !found {
+			t.Errorf("control lost %s", name)
+		}
+	}
+	// The same body named again: its manifest is missing, so nothing is
+	// kept twice and the runner sends the manifest again.
+	code, ack = w.record(t, RecordBatch{Bodies: []RecordBody{{Exchange: "x-1", Kind: BodyCall, Hash: hc}}})
+	if code != 200 || !slices.Contains(ack.Missing, hc) {
+		t.Fatalf("the body named again: %d %+v", code, ack)
 	}
 }
 

@@ -29,6 +29,11 @@ func (claude) Info() Info {
 		// local listener and --settings at another, every call went to the
 		// --settings one (claude 2.1.333, 2026-12-01).
 		OwnEndpointEnv: "ANTHROPIC_BASE_URL",
+		// The same result object ends every turn, well or not: the line
+		// ResumeID reads the session id from. After it Claude Code waited 36
+		// minutes on a make gate it had started in the background, and held
+		// the turn open (Claude Code 2.1.x, 2026-12-12, t_b0d0c6bb5cc727d3).
+		DoneEnd: DoneEnd{{"type": "result"}},
 		// --output-format json ends with one result object; an error end has
 		// is_error true and why in result, its stderr empty (an endpoint that
 		// refused it, Claude Code 2.1.333, 2026-12-07: "API Error: Connection
@@ -96,6 +101,10 @@ func (claude) Info() Info {
 		// Its own subagents are off on every turn, in every mode (his call,
 		// 2026-12-02): AgentBus is how agents ask agents (Args).
 		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "Claude Code's own subagents are off, in every mode."}},
+		// tool:edit allows or denies its file edit tools (Args). Claude Code
+		// has no way to hold one Edit for a person: an ask turned them off
+		// (Claude Code 2.1.325, 2026-12-10, #387).
+		ToolRules: []ToolRule{{Name: "edit", Own: claudeEditTools}},
 		// claude 2.1.333 (claude auth --help, 2026-12-03). On macOS it keeps
 		// its login in the Keychain item "Claude Code-credentials" (one item
 		// per CLAUDE_CONFIG_DIR besides, so an own-login turn sets none of
@@ -405,12 +414,12 @@ func (claude) Args(t Turn) []string {
 	// the edit rule and the person's settings alike.
 	var denied []string
 	denied = append(denied, protectRules(t.Writes.Protect)...)
-	// Temporary glue: mapping tool:edit to Claude Code tools Edit, Write, NotebookEdit.
+	// Temporary glue: mapping tool:edit to Claude Code tools Edit, Write, NotebookEdit (claudeEditTools).
 	// No edit rule: a deny on every tool that edits files, so the
 	// person's own settings (an acceptEdits mode, an Edit allow
 	// rule) cannot approve one either. A deny wins over any allow.
 	if len(t.Writes.Edit) == 0 {
-		denied = append(denied, "Edit", "Write", "NotebookEdit")
+		denied = append(denied, claudeEditTools...)
 	}
 	// Its own subagents are off on every turn, in every mode
 	// (Info.AlwaysOff): a deny on each tool that starts a subagent. A deny
@@ -693,3 +702,9 @@ func protectRules(files []string) []string {
 	}
 	return rules
 }
+
+// claudeEditTools are Claude Code's tools that edit files, which tool:edit
+// turns on or off (Info.ToolRules, Args): the names its turns show (Claude
+// Code 2.1.325, 2026-12-10, #386: a rule written tool:Edit or tool:Write
+// matched none of them).
+var claudeEditTools = []string{"Edit", "Write", "NotebookEdit"}

@@ -94,7 +94,12 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 	if code, out := asUntilMade(t, e, dtok, `{"folder":"`+f2+`","sandbox":false}`); code != 201 || !strings.Contains(out, `"sandbox":false`) {
 		t.Fatalf("a Direct agent's Direct workspace: %d %s", code, out)
 	}
-	refused(dtok, "POST", "/api/v0/workspaces", `{"folder":"`+f2+`","machine":"con_0000000000000000"}`, agentMachineRefused)
+	// A Direct agent acts as its owner on every machine (his call,
+	// 2026-12-10): another machine passes its door, and what follows is the
+	// route's (that machine is offline here).
+	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces", `{"folder":"`+f2+`","machine":"con_0000000000000000"}`); code != 503 {
+		t.Fatalf("a Direct agent's workspace on another machine: %d %s, want 503 (offline), not refused", code, out)
+	}
 	builder := start(dtok, session(dtok, w.ID), "builder")
 	if pwd := pwdOf(t, dir, "builder"); pwd == f2 {
 		t.Fatalf("the builder runs in the folder itself, not a copy: %s", pwd)

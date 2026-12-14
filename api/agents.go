@@ -98,7 +98,7 @@ func (a *API) createSaved(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, badNewAgent)
 		return
 	}
-	ag, err := a.cfg.Agents.Create(agents.Fields(f))
+	ag, err := a.cfg.Agents.As(actorOf(r)).Create(agents.Fields(f))
 	if a.agentFailed(w, err) {
 		return
 	}
@@ -115,7 +115,7 @@ func (a *API) updateSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusBadRequest, badAgent)
 		return
 	}
-	ag, err := a.cfg.Agents.Update(ids.AgentID(id), agents.Fields(f))
+	ag, err := a.cfg.Agents.As(actorOf(r)).Update(ids.AgentID(id), agents.Fields(f))
 	if a.agentFailed(w, err) {
 		return
 	}
@@ -130,7 +130,7 @@ func (a *API) removeSaved(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, noAgents)
 		return
 	}
-	if a.agentFailed(w, a.cfg.Agents.Remove(ids.AgentID(id))) {
+	if a.agentFailed(w, a.cfg.Agents.As(actorOf(r)).Remove(ids.AgentID(id))) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

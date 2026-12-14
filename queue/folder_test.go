@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -319,5 +320,33 @@ func TestFolderRowsFromReport(t *testing.T) {
 		if f.Reason != ReasonStale {
 			t.Errorf("%s: reason %q, want stale", ref, f.Reason)
 		}
+	}
+}
+
+// Two requests under one key that resolved to different workspaces, an
+// agent's mode changed between them, match by the request's hash: the second
+// gets the first's job. Another request under the key is a conflict.
+func TestRegisterFolderMatchesByRequestHash(t *testing.T) {
+	q, _ := open(t)
+	capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	req := func(made, hash string) FolderRequest {
+		return FolderRequest{Machine: conA, Paths: []string{"/home/me/code"}, Key: "k1", Make: json.RawMessage(made), Hash: hash}
+	}
+	first, created, err := q.RegisterFolder(DefaultTeam, req(`{"mode":"copy"}`, "h1"))
+	if err != nil || !created {
+		t.Fatalf("first: %v %v", created, err)
+	}
+	again, created, err := q.RegisterFolder(DefaultTeam, req(`{"mode":"sandbox"}`, "h1"))
+	if err != nil || created || again.ID != first.ID {
+		t.Fatalf("the same request resolved otherwise: %s %v %v, want %s", again.ID, created, err, first.ID)
+	}
+	if _, _, err := q.RegisterFolder(DefaultTeam, req(`{"mode":"copy"}`, "h2")); !errors.Is(err, ErrKeyConflict) {
+		t.Fatalf("another request under the key: %v, want a conflict", err)
+	}
+	if got, err := q.ByKey(DefaultTeam, FolderKeyPrefix+"k1"); err != nil || got.ID != first.ID || got.Spec.MakeHash != "h1" {
+		t.Fatalf("by key: %+v %v", got, err)
+	}
+	if _, err := q.ByKey(DefaultTeam, FolderKeyPrefix+"none"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("an unknown key: %v", err)
 	}
 }

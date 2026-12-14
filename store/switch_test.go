@@ -1,13 +1,16 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/redact"
 )
 
 // A session whose turns ran on different agents: each turn names its own
@@ -173,6 +176,80 @@ func TestKeepPieceByItsHash(t *testing.T) {
 	}
 	if got, found, err := s.PieceBytes(h); err != nil || !found || string(got) != string(b) {
 		t.Fatalf("read back %q %v %v", got, found, err)
+	}
+}
+
+// A piece a runner sent waits apart from pieces until the call that uses it
+// is kept, and is let go then: pieces holds only what a call or reply
+// names, so a manifest, a transport copy, is never in it (2026-12-14). A
+// piece pieces holds already is not kept twice, and ForgetSent never
+// touches a row of pieces.
+func TestSentPiecesWaitApart(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	count := func(table string) int {
+		t.Helper()
+		var n int
+		if err := s.r.QueryRow(`SELECT COUNT(*) FROM ` + table).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	msg := []byte(`{"role":"user","content":"hello"}`)
+	manifest := []byte(`{"vendor":"anthropic","pieces":[]}`)
+	hm, hc := body.Piece{JSON: msg}.Hash(), body.Piece{JSON: manifest}.Hash()
+	for _, b := range [][]byte{msg, manifest} {
+		if kept, err := s.KeepPiece(body.Piece{JSON: b}.Hash(), b); err != nil || !kept {
+			t.Fatalf("kept %v %v", kept, err)
+		}
+	}
+	if n := count("pieces"); n != 0 {
+		t.Fatalf("pieces holds %d sent pieces before their call", n)
+	}
+	if _, found, _ := s.PieceBytes(hc); !found {
+		t.Fatal("a sent piece is not read back while it waits")
+	}
+	if err := s.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Unix(1793858039, 0).UTC(),
+		Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{{Kind: body.Message, Label: "user", JSON: msg}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ForgetSent([]string{hc, hm}); err != nil {
+		t.Fatal(err)
+	}
+	if n := count("sent_pieces"); n != 0 {
+		t.Errorf("%d sent pieces wait after their call was kept", n)
+	}
+	if _, found, _ := s.PieceBytes(hc); found {
+		t.Error("the manifest is kept after its call")
+	}
+	if got, found, _ := s.PieceBytes(hm); !found || string(got) != string(msg) {
+		t.Errorf("the call's message: %q %v", got, found)
+	}
+	// Sent again, a piece pieces holds is not kept twice, and forgetting
+	// it leaves pieces as it was.
+	if kept, err := s.KeepPiece(hm, msg); err != nil || !kept {
+		t.Fatalf("kept %v %v", kept, err)
+	}
+	if err := s.ForgetSent([]string{hm}); err != nil {
+		t.Fatal(err)
+	}
+	if count("sent_pieces") != 0 || count("pieces") != 1 {
+		t.Errorf("sent %d, pieces %d; want 0 and 1", count("sent_pieces"), count("pieces"))
+	}
+	// A piece whose bytes control changed, to hide a credential of its own,
+	// stays: its alias names it, so a piece sent again under that hash is
+	// still read (CodeRabbit, 2026-12-14).
+	const tok = "abc_control-only-sent-0123456789abcdef"
+	redact.Known.Pin(tok)
+	quoted := []byte(`{"vendor":"anthropic","note":"` + tok + `"}`)
+	hq := body.Piece{JSON: quoted}.Hash()
+	if kept, err := s.KeepPiece(hq, quoted); err != nil || !kept {
+		t.Fatalf("kept %v %v", kept, err)
+	}
+	if err := s.ForgetSent([]string{hq}); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, _ := s.PieceBytes(hq); !found || strings.Contains(string(got), tok) {
+		t.Errorf("a piece control changed, after ForgetSent: %q %v", got, found)
 	}
 }
 
