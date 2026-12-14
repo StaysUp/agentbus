@@ -215,20 +215,28 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 		// stays under the repo above it.
 		return nil, nil
 	}
+	// When walking a copy, any metadata file read from a tree-owned .git
+	// folder must resolve inside the copy too (so a symlinked leaf cannot
+	// read another repo's files). Metadata saved at Open (w.saved) and walks
+	// over the person's own folder (w.saved == nil) stay trusted.
+	var allowMeta func(string) bool
+	if fromTree && w.saved != nil {
+		allowMeta = func(p string) bool { return inside(p, w.root) }
+	}
 	var cfg repoCfg
 	common := ""
 	if gitDir != "" {
-		common = commonDir(gitDir)
-		if fromTree && w.saved != nil && !inside(common, w.root) {
-			// A commondir file in a copy's .git must not reach outside the
-			// copy either.
-			common = gitDir
+		common = gitDir
+		if allowMeta == nil || allowMeta(filepath.Join(gitDir, "commondir")) {
+			if c := commonDir(gitDir); allowMeta == nil || allowMeta(c) {
+				common = c
+			}
 		}
 		cd, err := w.scratch("")
 		if err != nil {
 			return nil, err
 		}
-		cfg = readRepoCfgWith(ctx, cd, gitDir, common)
+		cfg = readRepoCfgWith(ctx, cd, gitDir, common, allowMeta)
 	}
 	sd, err := w.scratch(cfg.format)
 	if err != nil {
@@ -237,7 +245,7 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 	var tracked []string
 	exfile, exset := cfg.excludes, cfg.exset
 	if gitDir != "" {
-		if tracked, err = w.tracked(ctx, sd, work, gitDir); err != nil {
+		if tracked, err = w.tracked(ctx, sd, work, gitDir, allowMeta); err != nil {
 			return nil, err
 		}
 	}
@@ -282,7 +290,7 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 			if !filepath.IsAbs(exfile) {
 				exfile = filepath.Join(work, exfile) // as git reads it: from the work tree's top
 			}
-			if fromTree && w.saved != nil && exset && !inside(exfile, w.root) {
+			if allowMeta != nil && exset && !allowMeta(exfile) {
 				// A core.excludesFile set in a copy's own .git config must not
 				// read outside the copy either.
 				exfile = ""
@@ -295,9 +303,12 @@ func (w *gitWork) repo(ctx context.Context, dir string, hasGit bool) (map[string
 		}
 		// The repo's info/exclude, read only after the list was matched, so
 		// none of its rules hides a built-in one git matched.
-		if b, err := os.ReadFile(filepath.Join(common, "info", "exclude")); err == nil {
-			if err := os.WriteFile(filepath.Join(sd, "info", "exclude"), b, 0o600); err != nil {
-				return nil, err
+		infoEx := filepath.Join(common, "info", "exclude")
+		if allowMeta == nil || allowMeta(infoEx) {
+			if b, err := os.ReadFile(infoEx); err == nil {
+				if err := os.WriteFile(filepath.Join(sd, "info", "exclude"), b, 0o600); err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -352,15 +363,20 @@ type repoCfg struct {
 // Each file is read by git from that file only (nothing run, no includes),
 // with the empty scratch git folder sd as git's own (configGit).
 func readRepoCfg(ctx context.Context, sd, gitDir string) repoCfg {
-	return readRepoCfgWith(ctx, sd, gitDir, commonDir(gitDir))
+	return readRepoCfgWith(ctx, sd, gitDir, commonDir(gitDir), nil)
 }
 
-func readRepoCfgWith(ctx context.Context, sd, gitDir, common string) repoCfg {
+func readRepoCfgWith(ctx context.Context, sd, gitDir, common string, allow func(string) bool) repoCfg {
 	var c repoCfg
 	cfg := filepath.Join(common, "config")
-	readCfgFile(ctx, sd, cfg, &c)
-	if v, set := configBool(ctx, sd, cfg, "extensions.worktreeConfig"); set && v {
-		readCfgFile(ctx, sd, filepath.Join(gitDir, "config.worktree"), &c)
+	if allow == nil || allow(cfg) {
+		readCfgFile(ctx, sd, cfg, &c)
+		if v, set := configBool(ctx, sd, cfg, "extensions.worktreeConfig"); set && v {
+			wt := filepath.Join(gitDir, "config.worktree")
+			if allow == nil || allow(wt) {
+				readCfgFile(ctx, sd, wt, &c)
+			}
+		}
 	}
 	return c
 }
@@ -370,7 +386,7 @@ func readCfgFile(ctx context.Context, sd, config string, c *repoCfg) {
 	if _, err := os.Stat(config); err != nil {
 		return
 	}
-	if out, err := configGit(ctx, sd, "--file", config, "--path", "--get-regexp", `^(extensions\.objectformat|core\.excludesfile)$`); err == nil {
+	if out, err := configGit(ctx, sd, "--no-includes", "--file", config, "--path", "--get-regexp", `^(extensions\.objectformat|core\.excludesfile)$`); err == nil {
 		for _, l := range strings.Split(string(out), "\n") {
 			k, v, _ := strings.Cut(l, " ")
 			switch strings.ToLower(k) {
@@ -397,7 +413,7 @@ func readCfgFile(ctx context.Context, sd, config string, c *repoCfg) {
 // configBool is key's value in the config file as git reads a yes or no,
 // and whether the file sets it.
 func configBool(ctx context.Context, sd, config, key string) (bool, bool) {
-	out, err := configGit(ctx, sd, "--file", config, "--type=bool", "--get", key)
+	out, err := configGit(ctx, sd, "--no-includes", "--file", config, "--type=bool", "--get", key)
 	if err != nil {
 		return false, false
 	}

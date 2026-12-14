@@ -764,9 +764,28 @@ func makeScratch(sd, format string) (string, error) {
 }
 
 // tracked is what the index of the git folder gitDir holds, read through the
-// scratch folder sd over work; none when there is no index.
-func (w *gitWork) tracked(ctx context.Context, sd, work, gitDir string) ([]string, error) {
+// scratch folder sd over work; none when there is no index. When allow is not
+// nil, the index (and any split-index sharedindex.* beside it) must satisfy
+// allow or be treated as absent.
+func (w *gitWork) tracked(ctx context.Context, sd, work, gitDir string, allow func(string) bool) ([]string, error) {
 	index := filepath.Join(gitDir, "index")
+	if allow != nil {
+		if _, err := os.Lstat(index); errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		} else if err != nil {
+			return nil, errIndex
+		}
+		if !allow(index) {
+			return nil, nil
+		}
+		if shared, _ := filepath.Glob(filepath.Join(gitDir, "sharedindex.*")); len(shared) > 0 {
+			for _, f := range shared {
+				if !allow(f) {
+					return nil, nil
+				}
+			}
+		}
+	}
 	fi, err := os.Stat(index)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
