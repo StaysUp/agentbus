@@ -654,6 +654,11 @@ func TestSteerRevokedKeyNoteNotOffered(t *testing.T) {
 	if _, _, err := q.Start(r.ID, a2.ID, a2.Number, lease); err != nil {
 		t.Fatal(err)
 	}
+	// The held message is still queued: its lane keeps it behind the long
+	// message, so take never reached it, and only the note check can end it.
+	if hj := get(t, q, held.ID); hj.State != Queued {
+		t.Fatalf("held message's job = %s before the note check, want queued", hj.State)
+	}
 	notes, err := q.AttemptNotes(r.ID, a2.ID, a2.Number, true)
 	if err != nil {
 		t.Fatal(err)
@@ -751,6 +756,11 @@ func TestSteerRevokedKeyNoteClaimRefusedDirectly(t *testing.T) {
 	_, a2 := take(t, q, r)
 	if _, _, err := q.Start(r.ID, a2.ID, a2.Number, lease); err != nil {
 		t.Fatal(err)
+	}
+	// The held message is still queued: its lane keeps it behind the long
+	// message, so take never reached it, and only the note check can end it.
+	if hj := get(t, q, held.ID); hj.State != Queued {
+		t.Fatalf("held message's job = %s before the note check, want queued", hj.State)
 	}
 	if got := claim(t, q, r, a2, claimed...); len(got) != 0 {
 		t.Fatalf("direct claim of the revoked key's note = %v, want none", got)
