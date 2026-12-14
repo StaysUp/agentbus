@@ -105,9 +105,14 @@ var Shapes = []Shape{
 	// which an ordinary hyphenated name such as pypi-release-candidate is
 	// not: a required upper-case run tells the two apart, without
 	// narrowing the length a vendor's own cut leaves.
-	{"a PyPI API token", regexp.MustCompile(`pypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`), true},
-	// From docker login / docker push stderr.
-	{"a Docker Hub personal access token", regexp.MustCompile(`dckr_pat_[A-Za-z0-9_-]{16,}`), true},
+	// Not glued: its quantifier is open-ended, so one greedy match already
+	// swallows a lookalike glued right before a real token into itself,
+	// rather than stopping short of it; the overlap scan buys nothing
+	// here and costs quadratic work on long input (found in review,
+	// 2026-12-14, round 4).
+	{"a PyPI API token", regexp.MustCompile(`pypi-[A-Za-z0-9_-]*[A-Z][A-Za-z0-9_-]{19,}`), false},
+	// From docker login / docker push stderr. Not glued, same reasoning.
+	{"a Docker Hub personal access token", regexp.MustCompile(`dckr_pat_[A-Za-z0-9_-]{16,}`), false},
 	// A personal (dop_v1_), OAuth access (doo_v1_) or OAuth refresh
 	// (dor_v1_) token, each a 64-digit hex value. The fixed count already
 	// bounds the match at both ends, so dropping \b does not swallow more.
