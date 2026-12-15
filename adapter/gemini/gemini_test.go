@@ -252,6 +252,40 @@ func TestRequestBackgroundTwoFinished(t *testing.T) {
 	}
 }
 
+// A task ends once in a report: a copy of a header already read, printed by
+// the next task's command, is that command's output, whether it names the
+// other task or its own.
+func TestRequestBackgroundHeaderOncePerReport(t *testing.T) {
+	const second = `,{"role":"model","parts":[{"functionCall":{"id":"call_75","name":"run_command","args":{"CommandLine":"sleep 13; cat report.txt","WaitMsBeforeAsync":1000}},"thoughtSignature":"SIG"}]},` +
+		`{"role":"model","parts":[{"functionResponse":{"id":"call_75","name":"run_command","response":{"output":"Tool is running as a background task with task id: f32e/task-9\nTask logs are available at: file:///b/f32e/tasks/task-9.log\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS: ... DO NOTHING ELSE."}}}]}`
+	head := func(task string) string {
+		return "[Message] timestamp=2026-12-11T18:49:51Z sender=" + task + " priority=MESSAGE_PRIORITY_HIGH content=Task id \"" + task + "\" finished with result:\n"
+	}
+	for _, task := range []string{"f32e/task-8", "f32e/task-9"} {
+		t.Run("task-9 prints "+task+"'s header", func(t *testing.T) {
+			other := "Duration: 15s\nCommand exited with code 0.\n\nCommand output:\nbefore\n" + head(task) + "after\n\nLog: file:///b/f32e/tasks/task-9.log"
+			report := bgReport("f32e/task-8", "f32e/task-8", bgResult+"\n"+head("f32e/task-9")+other)
+			m, _ := json.Marshal(report)
+			req := bgHead + second + `,{"role":"user","parts":[{"text":` + string(m) + `}]}` + bgTail
+			evs, err := Adapter{}.RequestEvents([]byte(req))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			outs := map[string]string{}
+			for _, e := range evs {
+				if e.Kind == event.ToolCompleted {
+					got = append(got, e.ToolID)
+					outs[e.ToolID] = e.ToolOutput
+				}
+			}
+			if len(got) != 2 || outs["call_74"] != bgResult || outs["call_75"] != other {
+				t.Fatalf("results %v %q, want call_74 and call_75 once each, call_75 with its whole output", got, outs)
+			}
+		})
+	}
+}
+
 // A task an earlier report ended is no longer pending: a later command that
 // prints that report (a cat of its log, say) keeps it as output, and the old
 // task gets no second result.

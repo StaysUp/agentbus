@@ -399,8 +399,10 @@ type header struct {
 }
 
 // reportHeaders are the block of agy's report s and the finished headers in
-// it of the tasks pending holds, in order. No block and no headers when s is
-// not agy's report.
+// it of the tasks pending holds, in order. A task ends once: after its first
+// header it is no longer pending for the rest of the report, so a copy of
+// that header a later command prints is that command's output. No block and
+// no headers when s is not agy's report.
 func reportHeaders(s string, pending map[string]string) (string, []header) {
 	body, ok := strings.CutPrefix(s, reportOpen)
 	if !ok {
@@ -414,10 +416,12 @@ func reportHeaders(s string, pending map[string]string) (string, []header) {
 		block = block[:i]
 	}
 	var hs []header
+	ended := map[string]bool{}
 	for at := 0; at < len(block); {
 		line, _, _ := strings.Cut(block[at:], "\n")
-		if id, ok := finished(line); ok {
+		if id, ok := finished(line); ok && !ended[id] {
 			if _, ok := pending[id]; ok {
+				ended[id] = true
 				hs = append(hs, header{at, min(at+len(line)+1, len(block)), id})
 			}
 		}
