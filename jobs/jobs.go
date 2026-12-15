@@ -214,13 +214,18 @@ const (
 // Control's register and heartbeat answers name its protocol, and a runner
 // removes nothing, and reads its own store as before, under a control that
 // names none or one below 15. Control still takes runners of 13 and 14: they
-// never call the two routes and keep their own stores.
-const ProtocolVersion = 15
+// never call the two routes and keep their own stores. 16: a turn job's spec
+// may carry image attachments (Spec.Attachments) with an optional prompt, and
+// runners fetch those blobs from control, materialize them for the harness,
+// and record their metadata on turn.started. A runner of 15 ignores
+// Spec.Attachments, running text+image turns as text-only and failing
+// image-only turns on an empty prompt; one of 16 under a control of 15 would
+// send turn.started attachments control does not know; each is refused.
+const ProtocolVersion = 16
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
-// MinProtocol to ProtocolVersion speaks the same routes and fields; only
-// what a body piece holds differs, and control reads both.
-const MinProtocol = 13
+// MinProtocol to ProtocolVersion speaks the same routes and fields.
+const MinProtocol = 16
 
 // speaks says control takes a runner of protocol p.
 func speaks(p int) bool { return p >= MinProtocol && p <= ProtocolVersion }

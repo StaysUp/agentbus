@@ -80,3 +80,40 @@ func TestLiveTreeThatIsAlsoAFile(t *testing.T) {
 		t.Fatalf("the leaf under a tree that is also a file is not live: %v", err)
 	}
 }
+
+func TestSweeperKeepsAttachmentBlobsAfterClose(t *testing.T) {
+	ctx := context.Background()
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.Close()
+	bs, err := blobs.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	attBlob, err := bs.PutBytes([]byte("png-image-bytes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleBlob, err := bs.PutBytes([]byte("unreferenced"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	then := time.Now().Add(-2 * time.Hour)
+	filepath.Walk(bs.Dir(), func(p string, fi os.FileInfo, err error) error {
+		if err == nil && fi.Mode().IsRegular() {
+			os.Chtimes(p, then, then)
+		}
+		return nil
+	})
+	sw := NewSweeper(q, bs, nil)
+	sw.KeepBlobs = func() ([]string, error) { return []string{attBlob}, nil }
+	kept, removed, err := sw.Once(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept != 1 || removed != 1 || !bs.Has(attBlob) || bs.Has(staleBlob) {
+		t.Fatalf("sweep kept=%d removed=%d hasAtt=%v hasStale=%v", kept, removed, bs.Has(attBlob), bs.Has(staleBlob))
+	}
+}

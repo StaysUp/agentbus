@@ -340,8 +340,14 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		// Why the turn runs its model is the job's (queue.ModelSourceOf),
 		// on its start only, never the runner's word.
 		e.ModelSource = ""
+		// Only turn.started carries attachments, and only IDs authorized on
+		// control's job spec (using control's verified metadata), so a runner
+		// can never bind or inject another session's attachment.
 		if e.Kind == event.TurnStarted {
 			e.ModelSource = queue.ModelSourceOf(j)
+			e.Attachments = authorizedAttachments(e.Attachments, j.Spec.Attachments)
+		} else {
+			e.Attachments = nil
 		}
 		evs = append(evs, e)
 	}
@@ -445,6 +451,37 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 	}
 	ack.Stored = n
 	writeJSON(w, http.StatusOK, ack)
+}
+
+// authorizedAttachments filters runner-supplied attachments to the IDs present
+// in control's job spec, substituting control's verified metadata and dropping
+// duplicates or foreign IDs.
+func authorizedAttachments(reported []event.Attachment, allowed []queue.Attachment) []event.Attachment {
+	if len(reported) == 0 || len(allowed) == 0 {
+		return nil
+	}
+	byID := make(map[string]event.Attachment, len(allowed))
+	for _, a := range allowed {
+		byID[a.ID] = event.Attachment{
+			ID:        a.ID,
+			SHA256:    a.SHA256,
+			MediaType: a.MediaType,
+			Name:      a.Name,
+			Size:      a.Size,
+		}
+	}
+	seen := make(map[string]bool, len(reported))
+	var out []event.Attachment
+	for _, r := range reported {
+		if r.ID == "" || seen[r.ID] {
+			continue
+		}
+		if a, ok := byID[r.ID]; ok {
+			seen[r.ID] = true
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // validParts says each part is one of its piece: a hash, a place within

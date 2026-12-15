@@ -20,6 +20,7 @@ import (
 
 	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/applied"
+	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/credentials"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
@@ -1862,6 +1863,12 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		verifyLive func(*testing.T)
 	}
 
+	attBlobs, err := blobs.Open(filepath.Join(t.TempDir(), "blobs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.api.cfg.Blobs = attBlobs
+
 	cases := map[string]routeCase{
 		"POST /api/v0/turns":                              {path: "/api/v0/turns", body: `{"session":"` + sMain + `","agent":"` + string(agRun.ID) + `","prompt":"hello"}`},
 		"POST /api/v0/turns/{id}/stop":                    {path: "/api/v0/turns/" + stopJob.Turn + "/stop"},
@@ -1898,6 +1905,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"POST /api/v0/folder-lists":          {path: "/api/v0/folder-lists", body: `{"machine":"` + machine + `"}`},
 		"POST /api/v0/folder-makes":          {path: "/api/v0/folder-makes", body: `{"machine":"` + machine + `","path":"/tmp","name":"sub"}`},
 		"POST /api/v0/approvals/{id}":        {path: "/api/v0/approvals/ap-all-routes", body: `{"decision":"once"}`},
+		"POST /api/v0/attachments":           {path: "/api/v0/attachments?name=a.png", body: string(testPNG(t))},
 		"POST /api/v0/events":                {path: "/api/v0/events", body: `{"kind":"x.test.route","session":"` + sMain + `","text":"ok"}`},
 		"POST /api/v0/mcp":                   {path: "/api/v0/mcp", body: `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"call_api","arguments":{"method":"POST","path":"/api/v0/events","body":{"kind":"x.test.mcp","session":"` + sMain + `","text":"ok"}}}}`, mcp: true},
 		"POST /api/v0/signin/codes":          {path: "/api/v0/signin/codes"},

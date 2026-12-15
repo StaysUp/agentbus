@@ -13,9 +13,11 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"slices"
 	"strings"
@@ -69,14 +71,64 @@ type mcpTool struct {
 	Annotations map[string]any `json:"annotations,omitempty"`
 }
 
-// textContent is a tool result's one piece of text.
-type textContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+// toolContent is one content block in an MCP tool result: text or image.
+type toolContent struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+func (c toolContent) MarshalJSON() ([]byte, error) {
+	if c.Type == "image" {
+		return json.Marshal(struct {
+			Type     string `json:"type"`
+			Data     string `json:"data"`
+			MimeType string `json:"mimeType"`
+		}{Type: "image", Data: c.Data, MimeType: c.MimeType})
+	}
+	return json.Marshal(struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}{Type: c.Type, Text: c.Text})
+}
+
+func textBlock(text string) toolContent { return toolContent{Type: "text", Text: text} }
+
+func imageBlock(mediaType string, data []byte) toolContent {
+	return toolContent{Type: "image", Data: base64.StdEncoding.EncodeToString(data), MimeType: mediaType}
+}
+
+func imageMediaType(ct string) (string, bool) {
+	if ct == "" {
+		return "", false
+	}
+	mt, _, err := mime.ParseMediaType(ct)
+	if err != nil || !strings.HasPrefix(mt, "image/") {
+		return "", false
+	}
+	return mt, true
+}
+
+func (a *API) callerMaxImageBytes(r *http.Request) int64 {
+	c := callerOf(r)
+	if c.Turn == "" {
+		return 0
+	}
+	name := c.Harness
+	if name == "" && c.Session != "" {
+		if cont, err := a.cfg.Store.Continuation(c.Session); err == nil {
+			name = cont.Harness
+		}
+	}
+	if h, ok := harness.Get(name); ok {
+		return h.Info().MaxImageBytes
+	}
+	return 0
 }
 
 type toolResult struct {
-	Content []textContent `json:"content"`
+	Content []toolContent `json:"content"`
 	IsError bool          `json:"isError,omitempty"`
 	// status is the HTTP status of the route a call tool reached, for the
 	// record's tool.served only.
@@ -330,7 +382,7 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 		return a.runCall(r, st, args)
 	}
 	fail := func(msg string) toolResult {
-		return toolResult{Content: []textContent{{"text", msg}}, IsError: true}
+		return toolResult{Content: []toolContent{textBlock(msg)}, IsError: true}
 	}
 	g := callerOf(r)
 	own := g.Session
@@ -366,16 +418,25 @@ func (a *API) callTool(r *http.Request, st servedTool, args map[string]any, call
 	// handler, so a direct call would make the table refer to itself.
 	http.Handler(a).ServeHTTP(rec, inner)
 	ran := rec.code != http.StatusUnauthorized
-	text := strings.TrimSpace(rec.body.String())
 	if rec.code >= 400 {
+		text := strings.TrimSpace(rec.body.String())
 		res := fail(toolStatus(rec.code) + ": " + text)
 		res.ran = ran
 		return res
 	}
+	if mt, ok := imageMediaType(rec.header.Get("Content-Type")); ok {
+		if limit := a.callerMaxImageBytes(r); limit > 0 && int64(rec.body.Len()) > limit {
+			res := fail("image exceeds this agent's per-image size limit")
+			res.ran = ran
+			return res
+		}
+		return toolResult{Content: []toolContent{imageBlock(mt, rec.body.Bytes())}, ran: ran}
+	}
+	text := strings.TrimSpace(rec.body.String())
 	if text == "" {
 		text = toolStatus(rec.code)
 	}
-	return toolResult{Content: []textContent{{"text", text}}, ran: ran}
+	return toolResult{Content: []toolContent{textBlock(text)}, ran: ran}
 }
 
 // toolRecorder keeps the answer of one tool call's request.

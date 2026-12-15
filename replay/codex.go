@@ -140,8 +140,11 @@ func (codex) freshRule() string {
 // Then the fresh thread id becomes the history's, everywhere but the input
 // and in every header, so the vendor reads the history from cache.
 func (codex) build(req request, h *history, _ string) ([]byte, func(http.Header), error) {
-	p := req.at.at
-	ctx, tail := req.msgs[:p], req.msgs[p:]
+	cut := req.at.at
+	for cut > 0 && openai.IsUserImage(req.msgs[cut-1]) {
+		cut--
+	}
+	ctx, tail := req.msgs[:cut], req.msgs[cut:]
 	newest := map[string]json.RawMessage{}
 	for _, it := range h.messages {
 		if k, content, ok := openai.ContextKey(it); ok {

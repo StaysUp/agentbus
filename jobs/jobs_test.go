@@ -344,6 +344,31 @@ func TestRunnerSettingsVersion(t *testing.T) {
 	}
 }
 
+// A runner speaking protocol 13 (before Spec.Attachments) is refused at
+// register and take so it can never silently drop turn image attachments.
+func TestProtocol13RunnerRefused(t *testing.T) {
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	t.Cleanup(func() { srv.Close(); q.Close() })
+
+	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register",
+		EnrollRequest{Name: "old", Capacity: 1, Protocol: MinProtocol - 1}, nil); code != 400 {
+		t.Fatalf("register protocol %d = %d, want 400", MinProtocol-1, code)
+	}
+	a := enroll(t, srv, 1)
+	if code := send(t, srv, a.Token, "POST", "/api/v0/runner/take",
+		TakeRequest{Protocol: MinProtocol - 1, Lane: queue.LaneInteractive}, nil); code != 400 {
+		t.Fatalf("take protocol %d = %d, want 400", MinProtocol-1, code)
+	}
+}
+
 // testConnector is the connector id of testFolders: the runners the tests
 // enroll report it, so they take the jobs that name its folders.
 const testConnector = "con_0123456789abcdef"

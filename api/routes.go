@@ -33,11 +33,12 @@ type route struct {
 	// the heading on /docs and its entry in the side menu.
 	summary string
 	// doc is the description. Its first sentence says what the route does.
-	doc     string
-	query   []param
-	body    any  // a zero value of the request body's type; nil for none
-	bodyOpt bool // the body is optional (an empty request is valid)
-	replies []reply
+	doc       string
+	query     []param
+	body      any      // a zero value of the request body's type; nil for none
+	bodyTypes []string // binary request body media types when body is nil
+	bodyOpt   bool     // the body is optional (an empty request is valid)
+	replies   []reply
 	// public routes need no token. The router skips them: public answers
 	// them before the token check.
 	public bool
@@ -87,13 +88,14 @@ type param struct {
 // reply is one status a route answers with. Every route also answers 403 for
 // a wrong Host, and every route with a token 401; spec.go adds those.
 type reply struct {
-	status  int
-	doc     string
-	body    any    // a zero value of the JSON type; nil means Error
-	stream  bool   // text/event-stream
-	raw     bool   // application/json of any shape, sent as stored
-	empty   bool   // no body, such as a 204
-	example string // for a stream: what it sends, so the docs show a sample
+	status      int
+	doc         string
+	body        any      // a zero value of the JSON type; nil means Error
+	stream      bool     // text/event-stream
+	raw         bool     // application/json of any shape, sent as stored
+	binaryTypes []string // binary response media types (e.g. image/png)
+	empty       bool     // no body, such as a 204
+	example     string   // for a stream: what it sends, so the docs show a sample
 }
 
 func ok(status int, body any, doc string) reply { return reply{status: status, doc: doc, body: body} }
@@ -188,7 +190,7 @@ var routes = slices.Concat([]route{
 		tag:     "Turns",
 		summary: "Start a turn",
 		doc: "Start the next turn of a session. The reply names the turn at once; every event of the turn carries its id.\n\n" +
-			"session, agent and prompt are required: the turn continues that session, in its workspace (the folder and the mode), on the agent named. " +
+			"session, agent and prompt (or attachments) are required: the turn continues that session, in its workspace (the folder and the mode), on the agent named. " +
 			"A first turn takes two calls: POST /api/v0/sessions with the agent and the folder, where the agent's mode picks the workspace, then this one. Or three, naming a workspace made with POST /api/v0/workspaces. A turn token may send a turn to its own session and to the sessions in its branch: those its session opened, and those below them, at any depth, whose policy is within its own; any other is 403, even one it may read (the tree rule; ask_agent with session sends one this way). Whoever sends it, a turn to a session whose turn is running is a message to that turn first: when that turn runs on the same agent and its harness takes notes, it is offered to it as a note (steer offered) and runs as no turn of its own; otherwise, or if that turn ends first, it is queued and runs as the next turn, in the same workspace with the earlier work (steer, below, says which). In an idle session it is the next turn at once. " +
 			"The turn is queued before the reply; its turn.started, with the prompt, is stored once a runner starts it. " +
 			"In a session whose workspace is still being made (its typed folder is being checked), the turn waits until the workspace is made, and no runner takes it before; if the check is refused, the turn ends failed with the check's reason.\n\n" +
@@ -1004,7 +1006,7 @@ var routes = slices.Concat([]route{
 			"Takes an API key, or a Direct agent's turn. agentbus open does not call this: it asks the service through its socket in the data folder, which only the person's OS user can open, with a proof read from the data folder that no Copy or Sandbox turn can read, and which needs no key, so the person gets back in with every key revoked. A Copy or Sandbox turn's token gets 403, since the code trades for an API key; a Direct turn may make one, as it may make a key. Each code made is recorded as a signin.code_made event, never the code. No body is read.",
 		replies: []reply{ok(200, SignInCode{}, "The new code."), badRequest},
 		serve:   plain((*API).newSignInCode)},
-}, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), apiKeyRoutes, []route{modelsRoute})
+}, attachmentRoutes, commandRoutes, updateRoutes, runnerRoutes, settingsRoutes, subscriptionRoutes, keyRoutes(), apiKeyRoutes, []route{modelsRoute})
 
 // match reports whether p is rt's path, the id in it, and the values of its
 // other parameters, by name.

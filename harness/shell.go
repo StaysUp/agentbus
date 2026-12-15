@@ -48,6 +48,11 @@ func (shell) Args(t Turn) []string { return []string{"-c", "--", t.Prompt} }
 // ResumeID: a shell turn has no session of its own to continue.
 func (shell) ResumeID(_ []byte, current string) string { return current }
 
-// Refuse: a shell turn is decided before it is made (its command rules, at
-// the call that asks for it), never by the gateway, which sees no call of it.
-func (shell) Refuse(Turn) string { return "" }
+// Refuse: a shell turn accepts no image attachments. Command rules are decided
+// before the turn is made, never by the gateway.
+func (shell) Refuse(t Turn) string {
+	if len(t.Attachments) > 0 {
+		return "shell does not accept image attachments"
+	}
+	return ""
+}

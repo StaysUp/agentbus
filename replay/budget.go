@@ -111,6 +111,11 @@ const (
 	imageTokens = 1600
 	// tokenBytes is bytes per token, as store.Piece's approx_tokens counts.
 	tokenBytes = 2.66
+	// requestHeadroom is reserved under a vendor's request-body cap (such as
+	// Anthropic's 32 MiB limit) for the turn's own tool loop after its first
+	// main request (including a max-size 5 MiB base64 image from call_api)
+	// and splice framing overhead.
+	requestHeadroom = 6 << 20
 )
 
 // thinkingLeftOut takes the place of a reply that held only reasoning
@@ -141,30 +146,61 @@ func (r *Replayer) budgetShare() float64 {
 	return r.budget()
 }
 
+// historyByteBudget returns the maximum encoded bytes the spliced history may
+// occupy for a fresh request of reqBytes bytes, or 0 when the format has no
+// request-body byte cap. When the cap is active and reqBytes already leaves
+// no room under cap - requestHeadroom, it returns 1 so fit trims history as
+// far as standing context and the summary shell allow instead of disabling
+// the byte cap.
+func (r *Replayer) historyByteBudget(reqBytes int) int {
+	limit := r.maxReqBytes
+	if limit == 0 {
+		limit = r.f.maxRequestBytes()
+	}
+	if limit <= 0 {
+		return 0
+	}
+	headroom := r.reqHeadroom
+	if headroom == 0 {
+		headroom = requestHeadroom
+	}
+	avail := limit - headroom - reqBytes
+	if avail < 1 {
+		return 1
+	}
+	return avail
+}
+
 // segment is one turn's part of a history: from the person's message on.
 type segment struct {
 	turn, prompt string
 	start        int
 }
 
-// fit is h within the budget for a turn on model, share of its window, and
-// the step it took, if any. h is never changed.
+// fit is h within the token budget (share of model's window) and, when
+// maxBytes > 0, within the encoded byte cap maxBytes, and the step it took,
+// if any. h is never changed.
 //
-// The budget is a guarantee on what fit returns, counted by approxTokens on
-// the bytes it returns, and no turn is exempt from it: where keeping the
-// newest turn whole and the budget conflict, the budget wins. The only part
-// fit never shortens is the harness's standing context (the head before the
-// first turn, and the context blocks in the first turn's person's message);
-// that context alone over the budget is the one way out, and the step then
-// says so (HeadTokens over BudgetTokens).
+// The budget is a guarantee on what fit returns, counted by approxTokens (and
+// encoded message bytes when maxBytes > 0) on the bytes it returns, and no
+// turn is exempt from it: where keeping the newest turn whole and the budget
+// conflict, the budget wins. The only parts fit never drops are the harness's
+// standing context (the head before the first turn, and the context blocks in
+// the first turn's person's message) and, once turns are summarised, the
+// folded summary shell; when those alone exceed the budget (HeadTokens over
+// BudgetTokens, or AfterBytes over BudgetBytes for a tight byte cap), the step
+// records the actual remaining size. If a step would not shrink the history
+// (for instance, a tiny exchange already smaller than the folded summary shell
+// under a 1-byte cap), fit keeps h unchanged and returns no step.
 //
 // The ladder, each rung only while the history is still over its goal:
 //   - older turns (all but the newest recentTurns, then fewer), goal half the
 //     budget: result stubs, input stubs, then into the summary;
-//   - the summary's oldest logs left out, goal half the budget;
+//   - the summary's oldest logs left out, goal half the token budget (or
+//     maxBytes for bytes, so summary logs stay when kept turns already fit);
 //   - the newest turn, goal the budget itself: its stubs, then the summary
 //     takes it too, then the summary's logs are left out down to none.
-func (r *Replayer) fit(session, from string, h *history, model string, share float64) (*history, *event.HistoryStep) {
+func (r *Replayer) fit(session, from string, h *history, model string, share float64, maxBytes int) (*history, *event.HistoryStep) {
 	if model == "" {
 		model = h.model
 	}
@@ -172,15 +208,29 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	budget := int(share * float64(window))
 	msgs := append([]json.RawMessage{}, h.messages...)
 	est := make([]int, len(msgs))
-	total := 0
+	size := make([]int, len(msgs))
+	total, totalBytes := 0, 0
 	for i, m := range msgs {
 		est[i] = approxTokens(m)
+		size[i] = len(m)
 		total += est[i]
+		totalBytes += size[i]
 	}
-	if budget <= 0 || total <= budget {
+	over := func(tokGoal, byteGoal int) bool {
+		return (budget > 0 && total > tokGoal) || (maxBytes > 0 && totalBytes > byteGoal)
+	}
+	if !over(budget, maxBytes) {
 		return h, nil
 	}
-	step := &event.HistoryStep{From: from, Model: model, WindowTokens: window, BudgetTokens: budget, BeforeTokens: total}
+	beforeTokens := total
+	beforeBytes := totalBytes
+	tokenTriggered := budget > 0 && beforeTokens > budget
+	byteTriggered := maxBytes > 0 && beforeBytes > maxBytes
+	step := &event.HistoryStep{From: from, Model: model, WindowTokens: window, BudgetTokens: budget, BeforeTokens: beforeTokens}
+	if byteTriggered {
+		step.BudgetBytes = maxBytes
+		step.BeforeBytes = beforeBytes
+	}
 	segs := r.segments(session, from, msgs)
 	if len(segs) == 0 {
 		// No turn of the history is found by its person's message: nothing
@@ -209,10 +259,10 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 	// made counts each message's stubs, so a stub in a turn the summary then
 	// takes is not counted.
 	made := make([][2]int, len(msgs))
-	shorten := func(from, to int, inputs bool, goal int) {
-		for i := from; i < to && total > goal; i++ {
-			out, n := r.f.shorten(msgs[i], inputs, stubOver, func(kind string, size int, head string) string {
-				return stubText(kind, size, head, pointer(i))
+	shorten := func(from, to int, inputs bool, tokGoal, byteGoal int) {
+		for i := from; i < to && over(tokGoal, byteGoal); i++ {
+			out, n := r.f.shorten(msgs[i], inputs, stubOver, func(kind string, sz int, head string) string {
+				return stubText(kind, sz, head, pointer(i))
 			})
 			if n == 0 {
 				continue
@@ -220,50 +270,58 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 			made[i][map[bool]int{false: 0, true: 1}[inputs]] += n
 			e := approxTokens(out)
 			total += e - est[i]
-			msgs[i], est[i] = out, e
+			totalBytes += len(out) - size[i]
+			msgs[i], est[i], size[i] = out, e, len(out)
 		}
 	}
 	summarised := -1 // the newest segment the summary covers
 	var sum *summary
-	summarise := func(last, goal int) {
+	summarise := func(last, tokGoal, byteGoal int) {
 		if sum == nil {
 			sum = newSummary(r.f, msgs, segs)
 		}
-		for j := summarised + 1; j < last && total > goal; j++ {
+		for j := summarised + 1; j < last && over(tokGoal, byteGoal); j++ {
 			summarised = j
-			total = sum.total(r.f, msgs, est, segs, j)
+			total, totalBytes = sum.totals(r.f, msgs, est, size, segs, j)
 		}
 	}
-	fold := func(goal int) {
+	fold := func(tokGoal, byteGoal int) {
 		if sum == nil {
 			sum = newSummary(r.f, msgs, segs)
 		}
-		for sum.fold < len(sum.entries(summarised)) && total > goal {
+		for sum.fold < len(sum.entries(summarised)) && over(tokGoal, byteGoal) {
 			sum.fold++
-			total = sum.total(r.f, msgs, est, segs, summarised)
+			total, totalBytes = sum.totals(r.f, msgs, est, size, segs, summarised)
 		}
 	}
-	target := budget / 2
-	for keep := recentTurns; keep >= 1 && total > target; keep-- {
+	target := budget
+	if tokenTriggered {
+		target = budget / 2
+	}
+	targetBytes := maxBytes
+	if byteTriggered {
+		targetBytes = maxBytes / 2
+	}
+	for keep := recentTurns; keep >= 1 && over(target, targetBytes); keep-- {
 		last := len(segs) - keep // the first segment kept whole
 		if last <= summarised+1 {
 			continue
 		}
 		lo := start(summarised + 1)
-		shorten(lo, start(last), false, target)
-		shorten(lo, start(last), true, target)
-		summarise(last, target)
+		shorten(lo, start(last), false, target, targetBytes)
+		shorten(lo, start(last), true, target, targetBytes)
+		summarise(last, target, targetBytes)
 	}
-	if total > target && summarised >= 0 {
-		fold(target)
+	if over(target, maxBytes) && summarised >= 0 {
+		fold(target, maxBytes)
 	}
-	if total > budget {
+	if over(budget, maxBytes) {
 		// The budget wins over keeping the newest turn whole.
 		lo := start(summarised + 1)
-		shorten(lo, len(msgs), false, budget)
-		shorten(lo, len(msgs), true, budget)
-		summarise(len(segs), budget)
-		fold(budget)
+		shorten(lo, len(msgs), false, budget, maxBytes)
+		shorten(lo, len(msgs), true, budget, maxBytes)
+		summarise(len(segs), budget, maxBytes)
+		fold(budget, maxBytes)
 	}
 	laid := summarised >= 0 || (sum != nil && sum.fold > 0)
 	for _, m := range made[start(summarised+1):] {
@@ -279,11 +337,19 @@ func (r *Replayer) fit(session, from string, h *history, model string, share flo
 		return h, nil
 	}
 	msgs = staleThinking(r.f, h.messages, msgs)
-	total = 0
+	total, totalBytes = 0, 0
 	for _, m := range msgs {
 		total += approxTokens(m)
+		totalBytes += len(m)
+	}
+	if (byteTriggered && totalBytes > beforeBytes) ||
+		((!tokenTriggered || total >= beforeTokens) && (!byteTriggered || totalBytes >= beforeBytes)) {
+		return h, nil
 	}
 	step.AfterTokens = total
+	if byteTriggered {
+		step.AfterBytes = totalBytes
+	}
 	if summarised < len(segs)-1 {
 		step.TurnsWhole = len(segs) - 2 - summarised // neither the newest nor in the summary
 	}
@@ -415,8 +481,9 @@ func (r *Replayer) segments(session, from string, msgs []json.RawMessage) []segm
 // turn's log, written once. fold is how many of the oldest logs a step leaves
 // out, for the left-out line.
 type summary struct {
-	head    []json.RawMessage
-	headTok int
+	head      []json.RawMessage
+	headTok   int
+	headBytes int
 	// ctx is the harness's context in segment 0's first message (Claude
 	// Code's), kept in front of the summary byte for byte.
 	ctx []json.RawMessage
@@ -504,6 +571,7 @@ func newSummary(f format, msgs []json.RawMessage, segs []segment) *summary {
 	}
 	for _, m := range s.head {
 		s.headTok += approxTokens(m)
+		s.headBytes += len(m)
 	}
 	for k := range segs {
 		end := len(msgs)
@@ -568,20 +636,22 @@ func (s *summary) first(msgs []json.RawMessage, segs []segment, j int) json.RawM
 	return msgs[segs[j+1].start]
 }
 
-// total is the size of msgs once segments 0..j are summarised, est being
-// each message's size.
-func (s *summary) total(f format, msgs []json.RawMessage, est []int, segs []segment, j int) int {
+// totals is the token count and encoded byte size of msgs once segments 0..j
+// are summarised, est and size being each message's tokens and byte length.
+func (s *summary) totals(f format, msgs []json.RawMessage, est, size []int, segs []segment, j int) (tok, nbytes int) {
 	next := next(msgs, segs, j)
-	n := s.headTok
+	tok, nbytes = s.headTok, s.headBytes
 	for _, m := range f.withSummary(s.ctx, s.first(msgs, segs, j), s.text(j)) {
-		n += approxTokens(m)
+		tok += approxTokens(m)
+		nbytes += len(m)
 	}
 	if next < len(msgs) {
-		for _, e := range est[next+1:] {
-			n += e
+		for k := next + 1; k < len(msgs); k++ {
+			tok += est[k]
+			nbytes += size[k]
 		}
 	}
-	return n
+	return tok, nbytes
 }
 
 // layout is msgs with segments 0..j replaced by the summary, laid out in

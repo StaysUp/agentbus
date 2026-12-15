@@ -331,3 +331,129 @@ func TestRunnerKindsHasApprovalRequested(t *testing.T) {
 		t.Fatal("approval.requested is not an event a runner may send")
 	}
 }
+
+// A runner cannot bind another session's attachment by naming a foreign
+// attachment ID in its first turn.started batch: control constrains stored
+// attachments (and their metadata) to j.Spec.Attachments.
+func TestRecordDropsUnauthorizedAttachments(t *testing.T) {
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
+	startFinisher(t, s)
+
+	now := time.Now().UTC()
+	ownAtt := event.Attachment{
+		ID:        "att_1111111111111111",
+		SHA256:    strings.Repeat("a", 64),
+		MediaType: "image/png",
+		Name:      "own.png",
+		Size:      64,
+	}
+	foreignAtt := event.Attachment{
+		ID:        "att_2222222222222222",
+		SHA256:    strings.Repeat("b", 64),
+		MediaType: "image/png",
+		Name:      "secret.png",
+		Size:      128,
+	}
+	if err := st.SaveAttachment(ownAtt, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveAttachment(foreignAtt, "s_other", now); err != nil {
+		t.Fatal(err)
+	}
+
+	rn := enroll(t, srv, 1)
+	makeJob(t, q, queue.Spec{
+		Harness: "claude",
+		Folder:  "/x",
+		Prompt:  "hi",
+		Attachments: []queue.Attachment{{
+			ID:        ownAtt.ID,
+			SHA256:    ownAtt.SHA256,
+			MediaType: ownAtt.MediaType,
+			Name:      ownAtt.Name,
+			Size:      ownAtt.Size,
+		}},
+	})
+	var taken TakenWork
+	if code := send(t, srv, rn.Token, "POST", "/api/v0/runner/take", TakeRequest{Protocol: ProtocolVersion, Lane: queue.LaneInteractive}, &taken); code != 200 {
+		t.Fatalf("take: %d", code)
+	}
+
+	// Runner sends its first turn.started naming both its own attachment (with
+	// tampered metadata) and a foreign attachment ID from session s_other.
+	tamperedOwn := ownAtt
+	tamperedOwn.Name = "forged.png"
+	tamperedOwn.SHA256 = strings.Repeat("f", 64)
+	startRaw, _ := json.Marshal(event.Event{
+		ID:          "evt_start",
+		Kind:        event.TurnStarted,
+		Time:        now,
+		Session:     taken.Job.Session,
+		Turn:        taken.Job.Turn,
+		Attachments: []event.Attachment{foreignAtt, tamperedOwn, tamperedOwn},
+	})
+	otherRaw, _ := json.Marshal(event.Event{
+		ID:          "evt_end",
+		Kind:        event.RunEnded,
+		Time:        now,
+		Session:     taken.Job.Session,
+		Turn:        taken.Job.Turn,
+		Attachments: []event.Attachment{foreignAtt},
+	})
+	path := "/api/v0/runner/attempts/" + taken.Attempt.ID + "/record"
+	var ack RecordAck
+	if code := send(t, srv, rn.Token, "POST", path, RecordBatch{Number: 1, Events: []json.RawMessage{startRaw, otherRaw}}, &ack); code != 200 || ack.Stored != 2 {
+		t.Fatalf("record: %d %+v", code, ack)
+	}
+
+	// Foreign attachment must remain bound ONLY to s_other, never to taken.Job.Session.
+	foreignSessions, err := st.AttachmentSessions(foreignAtt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(foreignSessions) != 1 || foreignSessions[0] != "s_other" {
+		t.Fatalf("foreign attachment sessions = %v, want [s_other]", foreignSessions)
+	}
+
+	// Own attachment must be bound to taken.Job.Session.
+	ownSessions, err := st.AttachmentSessions(ownAtt.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ownSessions) != 1 || ownSessions[0] != taken.Job.Session {
+		t.Fatalf("own attachment sessions = %v, want [%s]", ownSessions, taken.Job.Session)
+	}
+
+	// Stored turn.started event must contain only ownAtt with control's metadata,
+	// and run.ended must carry no attachments.
+	recs, err := st.After(0, store.Filter{Session: taken.Job.Session, Only: true}, 10)
+	if err != nil || len(recs) != 2 {
+		t.Fatalf("stored events = %d, err = %v", len(recs), err)
+	}
+	var gotStart, gotEnd event.Event
+	if err := json.Unmarshal(recs[0].Data, &gotStart); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(recs[1].Data, &gotEnd); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotStart.Attachments) != 1 || gotStart.Attachments[0] != ownAtt {
+		t.Fatalf("stored turn.started attachments = %+v, want [%+v]", gotStart.Attachments, ownAtt)
+	}
+	if len(gotEnd.Attachments) != 0 {
+		t.Fatalf("stored run.ended attachments = %+v, want empty", gotEnd.Attachments)
+	}
+}

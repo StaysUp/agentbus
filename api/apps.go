@@ -508,7 +508,7 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	if err != nil {
 		return failApp("the app's result could not be built")
 	}
-	return toolResult{Content: []textContent{{"text", string(out)}}, ran: ran}
+	return toolResult{Content: []toolContent{textBlock(string(out))}, ran: ran}
 }
 
 // validateArgs checks a tool call against the app's input schema: every

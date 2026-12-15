@@ -220,7 +220,12 @@ func (codex) parts(in input, prompt string) request {
 	}
 	if p := req.at.at; p >= 0 && !compacted {
 		req.fresh = true
-		for _, it := range in.msgs[:p] {
+		// This turn's image items sit between the context and the prompt.
+		cut := p
+		for cut > 0 && openai.IsUserImage(in.msgs[cut-1]) {
+			cut--
+		}
+		for _, it := range in.msgs[:cut] {
 			if _, _, ok := openai.ContextKey(it); !ok {
 				req.fresh = false
 			}
@@ -291,6 +296,9 @@ type freshAt struct {
 	// environment, in the reminder layout: the rest in front of it is
 	// standing context the history already holds.
 	after, env []json.RawMessage
+	// images are the image blocks of the person's message, in front of the
+	// prompt's text.
+	images []json.RawMessage
 }
 
 // freshLayout checks a fresh Claude Code request's layout. Claude Code has
@@ -340,14 +348,20 @@ func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
 		return freshAt{}, false
 	}
 	p := len(blocks) - 1
+	// Trailing "[Image: source: ...]" markers Claude Code adds after image
+	// blocks are not the prompt.
+	for p > 0 && isClaudeImageSourceNote(blocks[p]) && !blockMatchesPrompt(blocks[p], prompt) {
+		p--
+	}
 	if sys < 0 {
 		// The prompt's block, then reminders only; and a reminder of
 		// Claude Code's somewhere in the person's message, which no side
 		// call carries.
+		top := p
 		for p >= 0 && isReminder(blocks[p]) {
 			p--
 		}
-		reminded := p < len(blocks)-1
+		reminded := p < top || top < len(blocks)-1
 		for _, b := range blocks[:max(p, 0)] {
 			reminded = reminded || isReminder(b)
 		}
@@ -371,12 +385,49 @@ func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
 			}
 		}
 	}
-	return freshAt{text: text, at: at, end: end, sys: sys, after: blocks[p+1:], env: env}, true
+	var images, after []json.RawMessage
+	for _, b := range blocks[:p] {
+		if body.Label(b, "type") == "image" {
+			images = append(images, b)
+		}
+	}
+	for _, b := range blocks[p+1:] {
+		if !isClaudeImageSourceNote(b) {
+			after = append(after, b)
+		}
+	}
+	return freshAt{text: text, at: at, end: end, sys: sys, after: after, env: env, images: images}, true
 }
 
 // isReminder says b is a text block of Claude Code's own context.
 func isReminder(b json.RawMessage) bool {
 	return body.Label(b, "type") == "text" && strings.HasPrefix(textOf(field(b, "text")), reminderMark)
+}
+
+func blockMatchesPrompt(block json.RawMessage, prompt string) bool {
+	if body.Label(block, "type") != "text" {
+		return false
+	}
+	var s string
+	if json.Unmarshal(field(block, "text"), &s) != nil {
+		return false
+	}
+	return samePrompt(s, prompt)
+}
+
+// isClaudeImageSourceNote identifies the trailing text block Claude Code
+// 2.1.339 (2026-12-10) appends after user content when images arrive over
+// --input-format stream-json: "[Image: source: /.../images/1.png]".
+func isClaudeImageSourceNote(block json.RawMessage) bool {
+	if body.Label(block, "type") != "text" {
+		return false
+	}
+	var s string
+	if json.Unmarshal(field(block, "text"), &s) != nil {
+		return false
+	}
+	s = strings.TrimSpace(s)
+	return strings.HasPrefix(s, "[Image: source: ") && strings.HasSuffix(s, "]")
 }
 
 // personsMessage is the index of a fresh request's first system message
