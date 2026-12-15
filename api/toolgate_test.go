@@ -521,12 +521,23 @@ func toolGateEnv(t *testing.T, timeout time.Duration, max int, shape func(*setti
 }
 
 func TestRenderToolCallKeepsWholeCharacters(t *testing.T) {
-	// Leave one byte for a three-byte character at the end of the preview.
-	const prefix = `{"text":"`
-	padding := strings.Repeat("a", 2000-len(prefix)-1)
-	got := renderToolCall("ask", map[string]any{"text": padding + "猫"})
-	want := "ask " + prefix + padding + "…"
+	prompt, err := os.ReadFile("testdata/ask_agent_prompt.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"agent": "a_0123456789abcdef", "prompt": string(prompt)}
+	b, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The 2,000th byte of the arguments is the first byte of 排 in 排序.
+	prefix, _, found := strings.Cut(string(b), "排序，请附上")
+	if !found || len(prefix) != 1999 {
+		t.Fatal("the review prompt no longer puts 排 across the preview limit")
+	}
+	got := renderToolCall("ask_agent", args)
+	want := "ask_agent " + prefix + "…"
 	if got != want {
-		t.Errorf("preview after padding = %q, want just the ellipsis", strings.TrimPrefix(got, "ask "+prefix+padding))
+		t.Errorf("preview after the last whole character = %q, want just the ellipsis", strings.TrimPrefix(got, "ask_agent "+prefix))
 	}
 }
