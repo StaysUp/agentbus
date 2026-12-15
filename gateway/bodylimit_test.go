@@ -443,3 +443,24 @@ func TestGuardRetentionOverflowFailsTheCallNotRecordedWhole(t *testing.T) {
 		t.Fatalf("model.responded = %+v; want one failed call with %q", responded, oversizedReply)
 	}
 }
+
+// TestGuardDoesNotForwardAnUnstreamedReplyCutAtTheBound: an unstreamed reply
+// past maxDecoded is not a reply. The partial JSON is neither renamed nor
+// handed to the agent: the call ends with the size error, like a cut frame,
+// instead of the agent receiving a truncated body it cannot use.
+func TestGuardDoesNotForwardAnUnstreamedReplyCutAtTheBound(t *testing.T) {
+	src := io.MultiReader(strings.NewReader("{"), &repeatReader{b: 'a', n: maxDecoded})
+	g := New(nil, anthropic.Adapter{}, &event.Memory{})
+	body := g.guardReply(context.Background(), &exchange{id: "x-1", session: "s1", turn: "t_1"}, Rules{Forbid: []string{"git push"}}, nil, io.NopCloser(src), nil)
+
+	got, err := io.ReadAll(body)
+	if err != errTooLarge {
+		t.Fatalf("the reply ended with %v; want %v", err, errTooLarge)
+	}
+	if len(got) != 0 {
+		t.Errorf("the agent got %d bytes of a truncated reply; want none", len(got))
+	}
+	if gb := body.(*guardBody); gb.err != errTooLarge {
+		t.Errorf("the guard's error is %v; want %v", gb.err, errTooLarge)
+	}
+}

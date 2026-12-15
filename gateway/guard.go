@@ -541,6 +541,14 @@ func (b *guardBody) step() {
 		// wait, so Peek never asks for more than the next byte.
 		if b.firstByte() == '{' {
 			all, err := readBounded(b.br, maxDecoded)
+			if err == errTooLarge {
+				// A body cut at the bound is not a reply. Parsing the partial
+				// JSON could rename half a call, and handing the bytes to the
+				// agent would give it a truncated reply it cannot use, so end
+				// the call here with the size error like a cut frame.
+				b.err = err
+				return
+			}
 			// Decide and rename every call (forbid and ask refuse alike), then,
 			// only if the whole reply was read cleanly, record its ask commands
 			// as one approval.
