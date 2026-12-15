@@ -519,3 +519,14 @@ func toolGateEnv(t *testing.T, timeout time.Duration, max int, shape func(*setti
 	t.Cleanup(func() { srv.Close(); st.Close() })
 	return &env{srv: srv, api: a, store: st, port: port}
 }
+
+func TestRenderToolCallKeepsWholeCharacters(t *testing.T) {
+	// Leave one byte for a three-byte character at the end of the preview.
+	const prefix = `{"text":"`
+	padding := strings.Repeat("a", 2000-len(prefix)-1)
+	got := renderToolCall("ask", map[string]any{"text": padding + "猫"})
+	want := "ask " + prefix + padding + "…"
+	if got != want {
+		t.Errorf("preview after padding = %q, want just the ellipsis", strings.TrimPrefix(got, "ask "+prefix+padding))
+	}
+}
