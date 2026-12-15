@@ -301,9 +301,10 @@ func TestServerAndRunner(t *testing.T) {
 		t.Fatalf("changes %+v %v, result %s", c, err, j.Result)
 	}
 	turn := j.Turn
-	if list, _ := r.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Session != j.Session {
-		t.Fatalf("the runner's record lacks turn %s", turn)
-	}
+	// The runner's own record is not read here: once control holds the
+	// whole finished turn, the runner deletes it from its store (d9a1222),
+	// so whether it is still there depends on timing. Control's record is
+	// the one that must hold it.
 	// The runner sent the turn to the server's record at its end, without
 	// the path of its copy.
 	if list, _ := server.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Session != j.Session ||

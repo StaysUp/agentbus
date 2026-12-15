@@ -1,0 +1,157 @@
+package replay
+
+import (
+	"encoding/json"
+	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/staysup/agentbus/store"
+)
+
+// shapeReaders read what a request holds: its main-thread identity, where the
+// turn's prompt is, which layout it has. Only the one parser calls them
+// (parts.go), so no caller reads a request's shape its own way again: the
+// area review kept finding new cases in, round after round, while five
+// callers each had a check of their own (CodeRabbit, 2026-12-01 to 12-14).
+var shapeReaders = map[string]bool{
+	"freshLayout": true, "personsMessage": true, "personEnd": true, "chatPromptAt": true,
+	"hasPrompt": true, "identityOf": true, "threadOf": true, "chatIdentity": true,
+	"IsPrompt": true, "PromptText": true,
+}
+
+// shapeCallers are the functions outside parts.go that may call a reader:
+// the readers themselves, and the parser's helpers each format keeps beside
+// its other rules (summarised, in order.go). isPrompt asks of one message of
+// a history, not of a request, whether it is a person's.
+var shapeCallers = map[string]bool{
+	"freshLayout": true, "personEnd": true, "chatPromptAt": true, "summarised": true, "isPrompt": true,
+}
+
+func TestOnlyTheParserReadsARequestsShape(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") || name == "parts.go" {
+			continue
+		}
+		f, err := parser.ParseFile(fset, name, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range f.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || shapeCallers[fn.Name.Name] {
+				continue
+			}
+			ast.Inspect(fn, func(n ast.Node) bool {
+				c, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				var called string
+				switch f := c.Fun.(type) {
+				case *ast.Ident:
+					called = f.Name
+				case *ast.SelectorExpr:
+					called = f.Sel.Name
+				}
+				if shapeReaders[called] {
+					t.Errorf("%s: %s calls %s: read the request through the one parser (format.parts) instead", fset.Position(c.Pos()), fn.Name.Name, called)
+				}
+				return true
+			})
+		}
+	}
+}
+
+// A request as it comes and the same request as the store keeps it read the
+// same, in every format: the splice reads the first, the history and the
+// verdict on a compaction the second.
+func TestLiveAndStoredRequestsReadTheSame(t *testing.T) {
+	for _, s := range []session{claudeSession, codexSession, chatSession} {
+		for n, req := range []string{s.first(2, turnPrompt(2)), s.loop(2, turnPrompt(2)), s.loop(3, turnPrompt(2))} {
+			src := newSource()
+			src.addTurn("t1", turnPrompt(2), "")
+			s.add(t, src, "t1", "x-1", req, 2)
+			r := s.newR(src)
+			live, ok := r.parse([]byte(req), turnPrompt(2))
+			if !ok {
+				t.Fatalf("%s %d: the request does not parse", s.name, n)
+			}
+			c, ok, err := src.CallContext("x-1", true)
+			if err != nil || !ok {
+				t.Fatalf("%s %d: not stored: %v", s.name, n, err)
+			}
+			stored := r.readCall(c, turnPrompt(2))
+			for _, cmp := range []struct {
+				what      string
+				got, want any
+			}{
+				{"identity", stored.id, live.id}, {"tools", stored.tools, live.tools},
+				{"prompted", stored.prompted, live.prompted}, {"main", stored.main, live.main},
+				{"fresh", stored.fresh, live.fresh}, {"summarised", stored.summarised, live.summarised},
+				{"at", stored.at.at, live.at.at}, {"person", stored.person, live.person},
+				{"messages", len(stored.msgs), len(live.msgs)},
+			} {
+				if !reflect.DeepEqual(cmp.got, cmp.want) {
+					t.Errorf("%s %d: %s: stored %v, live %v", s.name, n, cmp.what, cmp.got, cmp.want)
+				}
+			}
+			if !live.prompted || !live.main {
+				t.Errorf("%s %d: the turn's own request reads %+v", s.name, n, live)
+			}
+		}
+	}
+}
+
+// The environment, a reminder in the person's message in Claude Code's
+// reminder layout, is no standing context: a history whose first message
+// holds only it still lacks the person's context (CLAUDE.md, memory), and
+// gets the fresh request's (CodeRabbit, 2026-12-14, on the steer fix).
+func TestEnvironmentIsNoStandingContext(t *testing.T) {
+	env := `{"type":"text","text":"<system-reminder>\n# Environment\nenv one\n</system-reminder>"}`
+	h := &history{messages: []json.RawMessage{
+		json.RawMessage(`{"role":"user","content":[` + env + `,{"type":"text","text":"remember the word kiwi"}]}`),
+		json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"Noted."}]}`)}}
+	r := New(newSource())
+	req, ok := r.parse([]byte(reminderReq(false, false)), "which word?")
+	if !ok || !req.fresh {
+		t.Fatalf("the reminder layout does not read fresh: %+v", req)
+	}
+	got := claude{}.withStanding(h, req)
+	if !strings.Contains(string(got.messages[0]), "<system-reminder>ctx</system-reminder>") {
+		t.Fatalf("the history's first message did not get the person's context: %s", got.messages[0])
+	}
+	if strings.Count(string(got.messages[0]), "# Environment") != 1 {
+		t.Fatalf("the environment went in again: %s", got.messages[0])
+	}
+}
+
+// A turn whose record lacks part of it, in every format: Base names that
+// turn and says why, so the next turn's start can say which history it
+// lacks (run's history.missing and lostHead), never run on less in silence.
+func TestBaseNamesTheTurnWhoseHistoryIsMissing(t *testing.T) {
+	for _, s := range []session{claudeSession, codexSession, chatSession} {
+		src := newSource()
+		src.addTurn("t1", turnPrompt(1), "")
+		s.add(t, src, "t1", "x-t1", s.loop(1, turnPrompt(1)), 1)
+		src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+		ft := src.turns["t1"]
+		ft.incomplete = true
+		src.turns["t1"] = ft
+		_, err := s.newR(src).Base("s")
+		var no *NoBase
+		if !errors.As(err, &no) || !errors.Is(err, ErrUnusable) || no.Turn != "t1" || !strings.Contains(no.Why, "may be missing events") {
+			t.Errorf("%s: %v (%+v), want t1 named as unusable", s.name, err, no)
+		}
+	}
+}

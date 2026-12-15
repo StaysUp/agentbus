@@ -153,7 +153,7 @@ func fakeAPI() (base, tok string) {
 	return "", ""
 }
 
-// toolsName is a turn's own name for the tool server (harness.NewToolsName).
+// toolsName is a session's own name for the tool server (harness.ToolsNameFor).
 var toolsName = regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
 
 // codexToolsURL is codex's -c for the tool server's address, under a turn's

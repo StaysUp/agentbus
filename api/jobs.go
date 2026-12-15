@@ -172,7 +172,7 @@ var runnerRoutes = []route{
 			"its session, prompt, model calls and how it ended. Each event keeps its id, and one already held is not stored again. " +
 			"An event's folder (the copy's path on the runner) is dropped; folder_ref stays. " +
 			"Only the kinds a runner writes for a turn are taken: turn.started, model.*, tool.requested, tool.completed, tool.refused, turn.completed, " +
-			"run.started, run.ended, context.added, network.refused, schema.unexpected, replay.failed, call.refused and vendor.called; " +
+			"run.started, run.ended, context.added, history.missing, network.refused, schema.unexpected, replay.failed, call.refused and vendor.called; " +
 			"and plan.usage, only for an attempt on its tool's own login (attempt.own_login from start), with plan.account absent or 64 hex digits: control sets plan.runner to the sending runner and drops plan.connection. " +
 			"A batch with any other kind (control's own, such as tools.listed or session.renamed, a plan.usage of any other attempt, or a program's x.*) is refused whole with 400; so are turn.changed and turn.applied, which control writes from a finish. " +
 			"Each event names the job's turn as turn, or, only on a probe (the harness's own check, such as Claude Code's quota call), no turn and the job's turn as run. " +

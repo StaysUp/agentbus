@@ -1682,7 +1682,10 @@ func wallLevel(at *attempt) string {
 func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	sp := at.job.Spec
 	req := run.Request{Turn: at.job.Turn, Prompt: sp.Prompt, Model: sp.Model, Workspace: string(sp.Workspace),
-		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce}
+		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce,
+		// Who asked goes to the turn as a note of the runner's own, after
+		// the history (run.Request.Note).
+		Note: at.localNote}
 	if len(sp.Attachments) > 0 {
 		req.Attachments = make([]event.Attachment, len(sp.Attachments))
 		for i, att := range sp.Attachments {

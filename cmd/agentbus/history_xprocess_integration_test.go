@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/staysup/agentbus/store"
@@ -159,4 +160,96 @@ func TestXProcHistoryReadCostAtTurn21(t *testing.T) {
 	if got := v.with("turn 21"); len(got) == 0 || !strings.Contains(got[0], "turn 20") || !strings.Contains(got[0], "turn 1\"") {
 		t.Fatal("turn 21's request does not carry the session's whole history")
 	}
+}
+
+// recordRefuser is a proxy in front of control that answers 500 to every
+// record batch of a runner's that holds a run.ended while it is on, as a
+// control that cannot store it would: the runner's outbox gives the batch up
+// after three tries (runner.recordTries), its finish goes, and control
+// closes the turn's run unsettled (jobs.closeOpenRuns). Control then holds
+// the turn only in part.
+type recordRefuser struct {
+	on  atomic.Bool
+	srv *httptest.Server
+}
+
+func newRecordRefuser(t *testing.T, control string) *recordRefuser {
+	c := &recordRefuser{}
+	u := mustURL(control)
+	p := &httputil.ReverseProxy{Rewrite: func(r *httputil.ProxyRequest) { r.SetURL(u) }, FlushInterval: -1}
+	c.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c.on.Load() && r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/record") {
+			b, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(b), `"run.ended"`) {
+				http.Error(w, "the record could not be stored", http.StatusInternalServerError)
+				return
+			}
+			r.Body = io.NopCloser(strings.NewReader(string(b)))
+		}
+		p.ServeHTTP(w, r)
+	}))
+	t.Cleanup(c.srv.Close)
+	return c
+}
+
+// A turn never runs on a shorter history without saying so (0.7.0 base work
+// item 4). Control and the runner are separate processes; control's record
+// lacks the end of turn 3, which the runner's outbox gave up. Turn 4 reads
+// its history from control, which cannot rebuild turn 3's: turn 4 gets the
+// earlier turns as text, and both its own context and control's record
+// (history.missing) name turn 3 as the history it lacks.
+func TestXProcGapInControlsRecordIsSaid(t *testing.T) {
+	folder := t.TempDir()
+	v := newXVendor(t)
+	x := startServerUpstream(t, v.srv.URL, "claude")
+	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh()}})
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
+	c := newRecordRefuser(t, x.base)
+	x.addRunnerVia(c.srv.URL, "far", folder)
+	fs := x.folders()
+	session := x.runTurns(fs[0].Ref, fs[0].Machine, "remember the word kiwi", "and the word plum")
+
+	c.on.Store(true)
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "prompt": "the third turn", "session": session})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("turn 3: %d %+v", code, st)
+	}
+	gap := st.Turn
+	waitFor(t, "control closed turn 3 without its end", func() bool {
+		_, b := x.get("/api/v0/sessions/" + session + "/events")
+		return strings.Contains(string(b), `"unsettled":true`)
+	})
+	c.on.Store(false)
+
+	code, st = x.startTurnX(map[string]any{"agent": "claude", "prompt": "which words?", "session": session})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("turn 4: %d %+v", code, st)
+	}
+	waitFor(t, "turn 4 reached the vendor", func() bool { return len(v.with("which words?")) > 0 })
+	got := v.with("which words?")[0]
+	if !strings.Contains(got, "The history missing is turn "+gap+"'s") {
+		t.Fatalf("turn 4's context does not name turn 3 as missing:\n%s", got)
+	}
+	if !strings.Contains(got, "remember the word kiwi") {
+		t.Fatalf("turn 4 lost the earlier turns' text too:\n%s", got)
+	}
+	waitFor(t, "control's record says turn 4 lacks turn 3's history", func() bool {
+		_, b := x.get("/api/v0/sessions/" + session + "/events")
+		var evs struct {
+			Events []struct {
+				Kind    string   `json:"kind"`
+				Turn    string   `json:"turn"`
+				Missing []string `json:"missing"`
+			} `json:"events"`
+		}
+		if json.Unmarshal(b, &evs) != nil {
+			return false
+		}
+		for _, e := range evs.Events {
+			if e.Kind == "history.missing" && e.Turn == st.Turn && len(e.Missing) == 1 && e.Missing[0] == gap {
+				return true
+			}
+		}
+		return false
+	})
 }

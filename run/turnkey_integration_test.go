@@ -188,43 +188,64 @@ func TestLaunchExplicitSettings(t *testing.T) {
 	}
 }
 
-// Every harness with the tool server gets it under a name only that turn
-// uses (harness.NewToolsName), a new one each turn, and gets it even when
-// the person's own config has a server named agentbus: no config of theirs
-// is read for it, and none can be in its way.
+// Every harness with the tool server gets it under a name only that session
+// uses (harness.ToolsNameFor): the same in each of its turns, so the tools
+// are the same bytes and the prompt cache reads the conversation behind
+// them (usage report #457, 2026-12-14: a new name each turn wrote the whole
+// conversation to the cache again); another session's differs. It gets it
+// even when the person's own config has a server named agentbus: no config
+// of theirs is read for it, and none can be in its way.
 func TestToolsNamePerTurn(t *testing.T) {
 	name := regexp.MustCompile(`agentbus_[0-9a-f]{8}`)
 	for _, h := range []string{"claude", "codex", "opencode", "agy"} {
-		var names []string
-		for range 2 {
-			d := t.TempDir()
-			var walls []Wall
-			e, _ := toolsEngine(t, d, &walls)
-			// The person's own server named agentbus, in each harness's
-			// config of the (empty) home toolsEngine set.
-			home := os.Getenv("HOME")
-			os.MkdirAll(filepath.Join(home, ".codex"), 0o700)
-			os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[mcp_servers.agentbus]\nurl = \"http://theirs\"\n"), 0o600)
-			os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"agentbus":{"type":"http","url":"http://theirs"}}}`), 0o600)
-			os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0o700)
-			os.WriteFile(filepath.Join(home, ".config", "opencode", "opencode.json"), []byte(`{"mcp":{"agentbus":{"type":"remote","url":"http://theirs"}}}`), 0o600)
-			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
-			if err != nil {
-				t.Fatalf("%s: %v", h, err)
-			}
-			<-turn.Done()
+		d := t.TempDir()
+		var walls []Wall
+		e, _ := toolsEngine(t, d, &walls)
+		// The person's own server named agentbus, in each harness's
+		// config of the (empty) home toolsEngine set.
+		home := os.Getenv("HOME")
+		os.MkdirAll(filepath.Join(home, ".codex"), 0o700)
+		os.WriteFile(filepath.Join(home, ".codex", "config.toml"), []byte("[mcp_servers.agentbus]\nurl = \"http://theirs\"\n"), 0o600)
+		os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"agentbus":{"type":"http","url":"http://theirs"}}}`), 0o600)
+		os.MkdirAll(filepath.Join(home, ".config", "opencode"), 0o700)
+		os.WriteFile(filepath.Join(home, ".config", "opencode", "opencode.json"), []byte(`{"mcp":{"agentbus":{"type":"remote","url":"http://theirs"}}}`), 0o600)
+		named := func() string {
 			env, _ := os.ReadFile(filepath.Join(d, "env"))
 			args, _ := os.ReadFile(filepath.Join(d, "args"))
 			files, _ := os.ReadFile(filepath.Join(d, "tools"))
 			n := name.FindString(string(args) + string(env) + string(files))
 			if n == "" {
-				t.Fatalf("%s: no tool server under a turn's own name:\n%s", h, args)
+				t.Fatalf("%s: no tool server under a session's own name:\n%s", h, args)
 			}
-			names = append(names, n)
+			return n
+		}
+		var names, turns []string
+		for _, session := range []string{"s0000001", "s0000002"} {
+			turn, err := e.Start(Request{Harness: h, Folder: realDir(t), NewSession: session, Prompt: "hi", Token: testTurnKey, APIURL: testAPIURL})
+			if err != nil {
+				t.Fatalf("%s: %v", h, err)
+			}
+			<-turn.Done()
+			names, turns = append(names, named()), append(turns, turn.ID)
 		}
 		if names[0] == names[1] {
-			t.Errorf("%s: two turns share the name %s", h, names[0])
+			t.Errorf("%s: two sessions share the name %s", h, names[0])
 		}
+		// The first session's next turn: the same name.
+		e.cfg.ReplayBase = func(string, string) (ReplayPlan, error) { return ReplayPlan{Turn: turns[0]}, nil }
+		turn, err := e.Start(Request{Harness: h, Session: "s0000001", Made: true, Prompt: "again", Token: testTurnKey, APIURL: testAPIURL})
+		if err != nil && h == "agy" {
+			// agy continues by its own resume, which this fake never gives.
+			t.Logf("%s: no next turn here: %v", h, err)
+		} else if err != nil {
+			t.Fatalf("%s: next turn: %v", h, err)
+		} else {
+			<-turn.Done()
+			if n := named(); n != names[0] {
+				t.Errorf("%s: the session's next turn names the server %s, its first %s", h, n, names[0])
+			}
+		}
+		e.cfg.ReplayBase = nil
 	}
 }
 

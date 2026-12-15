@@ -1414,7 +1414,7 @@ func start(c config) (*service, error) {
 func replayPlan(p replay.Plan, err error) (engine.ReplayPlan, error) {
 	var no *replay.NoBase
 	if errors.As(err, &no) {
-		return engine.ReplayPlan{Refused: no.Why, Unusable: errors.Is(err, replay.ErrUnusable)}, nil
+		return engine.ReplayPlan{Refused: no.Why, Lost: no.Turn, Unusable: errors.Is(err, replay.ErrUnusable)}, nil
 	}
 	if err != nil {
 		return engine.ReplayPlan{}, err

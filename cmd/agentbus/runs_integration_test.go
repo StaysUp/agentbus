@@ -771,8 +771,9 @@ func argsOf(t *testing.T, args []string, session string) string {
 			out[i] = editRulesShort(a)
 		}
 	}
-	// The turn's own name for the tool server (harness.NewToolsName) is
-	// new each turn: NAME, once it is checked to be one name throughout.
+	// The session's own name for the tool server (harness.ToolsNameFor) is
+	// made from a key of the runner's: NAME, once it is checked to be one
+	// name throughout.
 	joined := strings.Join(out, " ")
 	if names := slices.Compact(slices.Sorted(slices.Values(anyToolsName.FindAllString(strings.Join(args, " "), -1)))); len(names) > 1 {
 		t.Errorf("the tool server goes by more than one name: %q", names)

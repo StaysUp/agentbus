@@ -27,23 +27,6 @@ import (
 
 type chatCompletions struct{}
 
-func (chatCompletions) read(c store.CallContext) ([]json.RawMessage, string, int) {
-	var msgs, id []json.RawMessage
-	tools := 0
-	for _, p := range c.Pieces {
-		switch p.Kind {
-		case body.Message:
-			msgs = append(msgs, p.JSON)
-			if p.Label == "system" || p.Label == "developer" {
-				id = append(id, p.JSON)
-			}
-		case body.Tool:
-			tools++
-		}
-	}
-	return msgs, chatIdentity(id), tools
-}
-
 func chatIdentity(msgs []json.RawMessage) string {
 	var b []byte
 	for _, m := range msgs {
@@ -54,14 +37,6 @@ func chatIdentity(msgs []json.RawMessage) string {
 }
 
 func (chatCompletions) recoverable() bool { return true }
-
-func (c chatCompletions) mainLayout(msgs []json.RawMessage, prompt string) bool {
-	return c.hasPrompt(msgs, prompt)
-}
-
-func (chatCompletions) hasPrompt(msgs []json.RawMessage, prompt string) bool {
-	return hasPrompt(msgs, prompt)
-}
 
 func (chatCompletions) replyKept(stop string) bool { return stop != "" }
 
@@ -210,36 +185,6 @@ func (chatCompletions) refusal(msg string) *gateway.Refusal {
 	return &gateway.Refusal{Status: 400, ContentType: "application/json", Body: b}
 }
 
-func (c chatCompletions) parse(data []byte) (request, bool) {
-	fields, err := body.Fields(data)
-	if err != nil {
-		return request{}, false
-	}
-	var msgsRaw json.RawMessage
-	tools := 0
-	for _, f := range fields {
-		switch f.Key {
-		case "messages":
-			msgsRaw = f.Value
-		case "tools", "functions":
-			els, _ := body.Elements(f.Value)
-			tools += len(els)
-		}
-	}
-	msgs, ok := body.Elements(msgsRaw)
-	if !ok {
-		return request{}, false
-	}
-	var id []json.RawMessage
-	for _, m := range msgs {
-		r := role(m)
-		if r == "system" || r == "developer" {
-			id = append(id, m)
-		}
-	}
-	return request{fields: fields, msgs: msgs, tools: tools, id: chatIdentity(id)}, true
-}
-
 func chatPromptAt(msgs []json.RawMessage, prompt string) int {
 	i := 0
 	for i < len(msgs) {
@@ -256,27 +201,6 @@ func chatPromptAt(msgs []json.RawMessage, prompt string) int {
 	return -1
 }
 
-func (c chatCompletions) fresh(req request, prompt string) bool {
-	p := chatPromptAt(req.msgs, prompt)
-	if p < 0 {
-		return false
-	}
-	for _, m := range req.msgs[p+1:] {
-		switch role(m) {
-		case "assistant", "tool", "function":
-		case "user":
-			// A note the gateway added to an earlier call of the turn
-			// (notes.go), as the call is kept: part of its tool loop.
-			if !isNote(m) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 // isNote says m is a user message the gateway added for a note: its content
 // is a string that starts with event.NoteMark.
 func isNote(m json.RawMessage) bool {
@@ -289,7 +213,7 @@ func (chatCompletions) freshRule() string {
 }
 
 func (c chatCompletions) build(req request, h *history, prompt string) ([]byte, func(http.Header), error) {
-	p := chatPromptAt(req.msgs, prompt)
+	p := req.at.at
 	if p < 0 {
 		return nil, nil, errors.New("the request does not carry the turn's prompt as its first user message")
 	}

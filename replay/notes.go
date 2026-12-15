@@ -84,11 +84,11 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 	if err != nil || !ti.found {
 		return nc
 	}
-	req, ok := r.f.parse(data)
+	req, ok := r.parse(data, ti.prompt)
 	if !ok {
 		return nc
 	}
-	fresh := r.f.fresh(req, ti.prompt)
+	fresh := req.fresh
 	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
 	if err != nil || !isMain(req.id, main, known) {
 		return nc
@@ -97,7 +97,7 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 	// not know: it takes no waiting note, whose place in it is not known.
 	// The notes the turn was given still go in, after its first message as
 	// in a compacted one, so a history built from it keeps them.
-	placeable := fresh || r.f.summarised(req, ti.prompt)
+	placeable := fresh || req.summarised
 	given, err := r.given(session, turn)
 	if err != nil {
 		return nc
