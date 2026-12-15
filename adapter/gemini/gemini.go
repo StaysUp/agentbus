@@ -255,7 +255,7 @@ func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 					ToolOutput: resultText(fr.Response)})
 			}
 		} else if last.Role == "user" {
-			if done := taskResults(in.Contents, text(last.Parts)); len(done) > 0 {
+			if done := taskResults(in.Contents[:n-1], text(last.Parts)); len(done) > 0 {
 				evs = append(evs, done...)
 			} else {
 				evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
@@ -341,65 +341,97 @@ func backgroundTask(fr *functionResult) string {
 }
 
 // taskResults are the tool.completed events of the background commands whose
-// end s, the text of a content of role user, reports: each paired with its
-// call by the task id the call's placeholder named in cs. Only agy's own
-// report counts: a content that opens with agy's system-message line, and in
-// its block a message whose sender is the task. The person's words open with
-// <USER_REQUEST>, so they start a turn even when they quote a report. agy
-// does not escape a command's output in its report, so a result is cut only
-// where agy's own text must be: the block ends at its last closing tag, and a
-// result ends only at the next line that is the finished header of a task a
-// call in cs started. Any other line, however much it looks like agy's, is
-// output. A task no call in cs started gives none.
-func taskResults(cs []content, s string) []event.Event {
-	body, ok := strings.CutPrefix(s, reportOpen)
-	if !ok {
-		return nil
-	}
-	_, block, ok := strings.Cut(body, systemOpen)
-	if !ok {
-		return nil
-	}
-	if i := strings.LastIndex(block, systemClose); i >= 0 {
-		block = block[:i]
-	}
-	calls := map[string]string{} // task id -> call id
-	for _, c := range cs {
-		for _, fr := range results(c) {
-			if id := backgroundTask(fr); id != "" {
-				calls[id] = fr.ID
-			}
-		}
-	}
-	type header struct {
-		start, end int
-		call       string
-	} // the line block[start:end]
-	var hs []header
-	for at := 0; at < len(block); {
-		line, _, _ := strings.Cut(block[at:], "\n")
-		if call, ok := finished(line, calls); ok {
-			hs = append(hs, header{at, min(at+len(line)+1, len(block)), call})
-		}
-		at += len(line) + 1
-	}
+// end s, the text of a content of role user that follows the contents before,
+// reports: each paired with its call by the task id the call's placeholder
+// named. Only agy's own report counts: a content that opens with agy's
+// system-message line, and in its block a message whose sender is the task.
+// The person's words open with <USER_REQUEST>, so they start a turn even when
+// they quote a report. agy does not escape a command's output in its report,
+// so a result is cut only where agy's own text must be: the block ends at its
+// last closing tag, and a result ends only at the next line that is the
+// finished header of a task still pending (pendingTasks). Any other line,
+// however much it looks like agy's, is output: a printed header of a task no
+// call started, or of one an earlier report already ended, too.
+func taskResults(before []content, s string) []event.Event {
+	pending := pendingTasks(before)
+	block, hs := reportHeaders(s, pending)
 	var evs []event.Event
 	for i, h := range hs {
 		end := len(block)
 		if i+1 < len(hs) {
 			end = max(hs[i+1].start-1, h.end) // the newline before the next header is agy's
 		}
-		evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: h.call, ToolOutput: block[h.end:end]})
+		evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: pending[h.task], ToolOutput: block[h.end:end]})
 	}
 	return evs
 }
 
-// finished is the call of the task whose finished header line is: agy's
+// pendingTasks are the background tasks still running after cs, each with
+// the call that started it: cs read in order, a placeholder adds its task, and
+// a report of agy's ends the tasks whose headers it holds, read against the
+// tasks pending at that point. So a task is pending only between its own
+// placeholder and its own report, and a header a later command prints for it
+// ends nothing.
+func pendingTasks(cs []content) map[string]string {
+	pending := map[string]string{} // task id -> call id
+	for _, c := range cs {
+		res := results(c)
+		for _, fr := range res {
+			if id := backgroundTask(fr); id != "" {
+				pending[id] = fr.ID
+			}
+		}
+		if c.Role == "user" && len(res) == 0 {
+			_, hs := reportHeaders(text(c.Parts), pending)
+			for _, h := range hs {
+				delete(pending, h.task)
+			}
+		}
+	}
+	return pending
+}
+
+// header is a finished header in a report's block: the line block[start:end],
+// of task.
+type header struct {
+	start, end int
+	task       string
+}
+
+// reportHeaders are the block of agy's report s and the finished headers in
+// it of the tasks pending holds, in order. No block and no headers when s is
+// not agy's report.
+func reportHeaders(s string, pending map[string]string) (string, []header) {
+	body, ok := strings.CutPrefix(s, reportOpen)
+	if !ok {
+		return "", nil
+	}
+	_, block, ok := strings.Cut(body, systemOpen)
+	if !ok {
+		return "", nil
+	}
+	if i := strings.LastIndex(block, systemClose); i >= 0 {
+		block = block[:i]
+	}
+	var hs []header
+	for at := 0; at < len(block); {
+		line, _, _ := strings.Cut(block[at:], "\n")
+		if id, ok := finished(line); ok {
+			if _, ok := pending[id]; ok {
+				hs = append(hs, header{at, min(at+len(line)+1, len(block)), id})
+			}
+		}
+		at += len(line) + 1
+	}
+	return block, hs
+}
+
+// finished is the task whose finished header line is: agy's
 //
 //	[Message] timestamp=… sender=<task> priority=… content=Task id "<task>" finished with result:
 //
-// for a task calls holds. false for any other line.
-func finished(line string, calls map[string]string) (string, bool) {
+// false for any other line.
+func finished(line string) (string, bool) {
 	rest, ok := strings.CutPrefix(line, messageStart)
 	if !ok {
 		return "", false
@@ -412,8 +444,7 @@ func finished(line string, calls map[string]string) (string, bool) {
 	if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
 		return "", false
 	}
-	call, ok := calls[id]
-	return call, ok
+	return id, true
 }
 
 // resultText is a functionResponse's output: the "output" string agy puts in

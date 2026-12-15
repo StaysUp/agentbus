@@ -252,6 +252,35 @@ func TestRequestBackgroundTwoFinished(t *testing.T) {
 	}
 }
 
+// A task an earlier report ended is no longer pending: a later command that
+// prints that report (a cat of its log, say) keeps it as output, and the old
+// task gets no second result.
+func TestRequestBackgroundEarlierReport(t *testing.T) {
+	const second = `,{"role":"model","parts":[{"functionCall":{"id":"call_75","name":"run_command","args":{"CommandLine":"cat task-8.log; sleep 13","WaitMsBeforeAsync":1000}},"thoughtSignature":"SIG"}]},` +
+		`{"role":"model","parts":[{"functionResponse":{"id":"call_75","name":"run_command","response":{"output":"Tool is running as a background task with task id: f32e/task-9\nTask logs are available at: file:///b/f32e/tasks/task-9.log\nYOU MUST TAKE ONE OF THE FOLLOWING TWO ACTIONS: ... DO NOTHING ELSE."}}}]}`
+	const printed = "[Message] timestamp=2026-12-11T18:49:50Z sender=f32e/task-8 priority=MESSAGE_PRIORITY_HIGH content=Task id \"f32e/task-8\" finished with result:\n" + bgResult
+	out := "Duration: 15s\nCommand exited with code 0.\n\nCommand output:\nbefore\n" + printed + "\nafter\n\nLog: file:///b/f32e/tasks/task-9.log"
+	user := func(s string) string {
+		m, _ := json.Marshal(s)
+		return `,{"role":"user","parts":[{"text":` + string(m) + `}]}`
+	}
+	req := bgHead + user(bgReport("f32e/task-8", "f32e/task-8", bgResult)) + second +
+		user(bgReport("f32e/task-9", "f32e/task-9", out)) + bgTail
+	evs, err := Adapter{}.RequestEvents([]byte(req))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, e := range evs {
+		if e.Kind == event.ToolCompleted {
+			got[e.ToolID] = e.ToolOutput
+		}
+	}
+	if len(got) != 1 || got["call_75"] != out {
+		t.Fatalf("results %q, want only call_75 with its whole output", got)
+	}
+}
+
 // Both requests of one turn name the same turn, whatever a signature does.
 func TestTurnBasis(t *testing.T) {
 	a := Adapter{}
