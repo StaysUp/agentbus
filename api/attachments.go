@@ -81,6 +81,11 @@ func newAttachmentID() string { return "att_" + randomHex(8) }
 
 // POST /api/v0/attachments
 func (a *API) uploadAttachment(w http.ResponseWriter, r *http.Request) {
+	// A key revoked after the door let it in stores nothing.
+	if a.revoked(r) {
+		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+		return
+	}
 	if a.cfg.Blobs == nil {
 		writeError(w, http.StatusNotFound, "this service keeps no attachments")
 		return
