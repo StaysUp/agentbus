@@ -653,7 +653,7 @@ func (s *Store) Close() error {
 	if s.lock == nil { // OpenReadOnly: one handle, no lock
 		return s.r.Close()
 	}
-	return errors.Join(s.r.Close(), s.w.Close(), s.lock.Close())
+	return errors.Join(s.r.Close(), s.w.Close(), syscall.Flock(int(s.lock.Fd()), syscall.LOCK_UN), s.lock.Close())
 }
 
 // Record is one stored event: its seq, kind and JSON, which includes the seq.

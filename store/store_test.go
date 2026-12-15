@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -859,4 +860,33 @@ func TestOneRunEndedPerHold(t *testing.T) {
 		Time: now}); err != nil || !stored {
 		t.Fatalf("another session's hold of the same name: stored %v, %v", stored, err)
 	}
+}
+
+// Releasing the flock before closing the lock file frees the lock even when a
+// concurrent child process temporarily holds an inherited copy of the fd (#495).
+func TestCloseUnlocksBeforeClosingLockFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	s := open(t, path)
+	f, err := os.Open(path + ".lock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	// Duplicate the store's lock fd (as fork/exec does before close-on-exec) and hold it open.
+	dupFd, err := syscall.Dup(int(s.lock.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dup := os.NewFile(uintptr(dupFd), path+".lock")
+	defer dup.Close()
+
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	s2, err := Open(path)
+	if err != nil {
+		t.Fatalf("Open after Close with inherited fd failed: %v", err)
+	}
+	_ = s2.Close()
 }
