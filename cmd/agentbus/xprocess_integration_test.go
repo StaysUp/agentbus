@@ -159,7 +159,7 @@ func startServerEnv(t *testing.T, extra []string, harnesses ...string) *xproc {
 			x.agentEnv = append(x.agentEnv, kv)
 		}
 	}
-	env := append(append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), extra...)
+	env := append(append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), extra...)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
@@ -176,7 +176,7 @@ func startServerUpstream(t *testing.T, upstream string, harnesses ...string) *xp
 	// gateway to the vendor: the runner's machine is pointed at the fake too.
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: shortHome(t),
 		agentEnv: append(fakeLoginVars(t), "AGENTBUS_TEST_UPSTREAM="+upstream)}
-	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome, "AGENTBUS_TEST_UPSTREAM="+upstream)
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome, "AGENTBUS_TEST_UPSTREAM="+upstream)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
 	x.base = "http://" + addr
 	x.tok = readToken(t, x.serverHome)
@@ -191,7 +191,7 @@ func startServerTwoUpstreams(t *testing.T, anthropic, chatgpt string, harnesses 
 	t.Helper()
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: shortHome(t),
 		agentEnv: append(fakeLoginVars(t), "AGENTBUS_TEST_UPSTREAM="+anthropic, "AGENTBUS_TEST_CHATGPT_UPSTREAM="+chatgpt)}
-	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome,
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome,
 		"AGENTBUS_TEST_UPSTREAM="+anthropic, "AGENTBUS_TEST_CHATGPT_UPSTREAM="+chatgpt)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0"}, env, reListening)
 	x.base = "http://" + addr
@@ -234,7 +234,7 @@ func (x *xproc) startRunner(server, name string, folders ...string) *exec.Cmd {
 		}
 	})
 	bin := fakeAgentDir(t)
-	env := append(os.Environ(),
+	env := append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+home,
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1",
@@ -509,6 +509,7 @@ func hasKind(kinds []string, want string) bool {
 // own memory; control holds only what the runner forwards. This is the
 // record-forwarding test (TestServerAndRunner) across real processes.
 func TestXProcRunnerForwardsRecord(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x := startServer(t, "claude")
 	x.setAgentEnv("ABTEST_FAKE_MARK=" + filepath.Join(folder, "made.txt"))
@@ -574,6 +575,7 @@ func (x *xproc) sessionIDs() []string {
 // HTTP, control starts the asked turn on the runner, and control's record holds
 // both sessions. This is TestRunnerAgentAsksAnother across real processes.
 func TestXProcRunnerAgentAsksAnother(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")
@@ -617,6 +619,7 @@ func TestXProcRunnerAgentAsksAnother(t *testing.T) {
 // decides it from the record alone. The fake upstream (AGENTBUS_TEST_UPSTREAM)
 // returns a reply whose tool call the policy holds for a person.
 func TestXProcApprovalFromRunnerReachesControl(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	// A reply that asks to run a Bash command the policy holds (ask).
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -705,6 +708,7 @@ func TestXProcApprovalFromRunnerReachesControl(t *testing.T) {
 // live turn (2026-11-23): commands from an array, passed as {cmd}. Before, the
 // guard read no command from it, and the call ran under no command rule.
 func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
+	t.Parallel()
 	script := "for (const cmd of [\"uname -a\",\"date\"]) {\n  const result = await tools.exec_command({cmd});\n  text(result.output);\n}\n"
 	item, _ := json.Marshal(map[string]any{"type": "custom_tool_call", "id": "ctc_1", "call_id": "call_1",
 		"name": "exec", "input": script, "status": "completed"})
@@ -784,6 +788,7 @@ func TestXProcCodexRunTimeCmdIsHeld(t *testing.T) {
 // reaches the other. Covers the isolation the retired -gateway local
 // codex tests checked, now on the one gateway path.
 func TestXProcEachVendorPathReachesOnlyItsVendor(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var anthHits, cgHits []string // "path auth" per request
 	rec := func(dst *[]string, reply string) *httptest.Server {

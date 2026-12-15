@@ -40,7 +40,7 @@ func startTwoVendors(t *testing.T, home, anthropicURL, chatgptURL string) *servi
 	t.Helper()
 	// agentbus up sends every call to its relay, which adds the credential
 	// and records the call, since 0.5.1 (nosecrets and up_signin tests).
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(anthropicURL),
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL(anthropicURL),
 		chatgpt: mustURL(chatgptURL), logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +69,7 @@ const (
 // sign-in goes to a vendor that did not ask for it. Odd paths are still
 // refused with 400 before routing.
 func TestUnclaimedPathRefusedLocally(t *testing.T) {
+	t.Parallel()
 	anth := newRecorder(t, claudeReply)
 	cg := newRecorder(t, codexReply)
 	svc := startTwoVendors(t, t.TempDir(), anth.srv.URL, cg.srv.URL)

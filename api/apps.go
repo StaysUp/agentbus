@@ -448,15 +448,21 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	}
 	caller := g.Session
 	stepOut := map[string]map[string]any{}
+	ran := false
+	failApp := func(msg string) toolResult {
+		res := toolFail(msg)
+		res.ran = ran
+		return res
+	}
 	for _, s := range st.def.Run.App.Steps {
 		rt := a.byOp[s.OperationID]
 		if rt == nil {
-			return toolFail("app " + st.def.Name + ": step " + strconv.Quote(s.StepID) + " names no operation")
+			return failApp("app " + st.def.Name + ": step " + strconv.Quote(s.StepID) + " names no operation")
 		}
 		if s.Unless != nil {
 			skip, why := resolveValue(s.Unless, args, caller, stepOut)
 			if why != "" {
-				return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": unless: " + why)
+				return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": unless: " + why)
 			}
 			if v, ok := skip.(string); ok && v != "" {
 				stepOut[s.StepID] = map[string]any{}
@@ -465,7 +471,7 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 		}
 		body, params, why := a.resolveStep(s, args, caller, stepOut)
 		if why != "" {
-			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		// Derive this write step's idempotency key from the tool call, so a
 		// retried app call returns the same turn and the same on (his call,
@@ -477,15 +483,18 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 		}
 		code, text, why := a.runStep(r, rt, body, params)
 		if why != "" {
-			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+		}
+		if code != http.StatusUnauthorized {
+			ran = true
 		}
 		if code >= 400 {
-			return toolFail("app " + st.def.Name + " failed at step " + strconv.Quote(s.StepID) +
+			return failApp("app " + st.def.Name + " failed at step " + strconv.Quote(s.StepID) +
 				" (" + s.OperationID + "): " + toolStatus(code) + ": " + strings.TrimSpace(text))
 		}
 		outs, why := stepOutputs(s, text)
 		if why != "" {
-			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		stepOut[s.StepID] = outs
 	}
@@ -497,9 +506,9 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	}
 	out, err := json.Marshal(result)
 	if err != nil {
-		return toolFail("the app's result could not be built")
+		return failApp("the app's result could not be built")
 	}
-	return toolResult{Content: []textContent{{"text", string(out)}}}
+	return toolResult{Content: []textContent{{"text", string(out)}}, ran: ran}
 }
 
 // validateArgs checks a tool call against the app's input schema: every
@@ -567,7 +576,9 @@ func (a *API) gateAppCall(r *http.Request, c *caller, st servedTool, args map[st
 	rules := c.toolRules()
 	switch dec, rule := gateway.DecideTool(rules, st.def.Name); dec {
 	case gateway.Refuse:
-		a.recordToolRefused(g, st.def.Name, args, rule)
+		if res, ok := a.recordToolRefused(r, g, st.def.Name, args, rule); !ok {
+			return false, res
+		}
 		return false, toolFail(refusedToolText(rule))
 	case gateway.Ask:
 		return a.holdToolCall(r, g, st.def.Name, args)

@@ -33,6 +33,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -40,6 +41,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 )
 
@@ -74,7 +76,9 @@ func (a *API) gateToolCall(r *http.Request, inner *http.Request, c *caller, st s
 	rules := c.toolRules()
 	dec, rule := gateway.DecideTool(rules, st.def.Name)
 	if dec == gateway.Refuse {
-		a.recordToolRefused(g, st.def.Name, args, rule)
+		if res, ok := a.recordToolRefused(r, g, st.def.Name, args, rule); !ok {
+			return false, res
+		}
 		return false, toolFail(refusedToolText(rule))
 	}
 	switch dec {
@@ -131,11 +135,21 @@ func (a *API) holdToolCall(r *http.Request, g *run.Grant, name string, args map[
 	// (which would allow a shell command too) and never a wildcard.
 	// allowCommands takes the ask entries naming the tool out of ask.
 	moveRules := []string{gateway.ToolRule(name)}
-	a.changed(event.Event{
-		Kind: event.ApprovalRequested, Session: g.Session, Turn: g.Turn, Approval: id,
-		ToolName: name, Commands: []string{cmd}, Rule: moveRules[0],
-		Rules: moveRules, Text: cmd,
-	}, "tool.ask session=%s turn=%s tool=%s approval=%s", g.Session, g.Turn, name, id)
+	if err := a.withLive(r, func() error {
+		return a.recordChanged(event.Event{
+			Kind: event.ApprovalRequested, Session: g.Session, Turn: g.Turn, Approval: id,
+			ToolName: name, Commands: []string{cmd}, Rule: moveRules[0],
+			Rules: moveRules, Text: cmd,
+		}, "tool.ask session=%s turn=%s tool=%s approval=%s", g.Session, g.Turn, name, id)
+	}); errors.Is(err, queue.ErrTreeRevoked) {
+		res := toolFail(toolStatus(http.StatusUnauthorized) + ": a valid bearer token is required")
+		res.status = http.StatusUnauthorized
+		return false, res
+	} else if err != nil {
+		res := toolFail(toolStatus(http.StatusInternalServerError) + ": the tool call could not be held")
+		res.status = http.StatusInternalServerError
+		return false, res
+	}
 
 	timeout, poll := a.toolHoldTiming()
 	deadline := a.cfg.Now().Add(timeout)
@@ -231,13 +245,24 @@ func (a *API) toolApprovalState(id string) gateway.Decision {
 }
 
 // recordToolRefused records a forbidden tool call, so the record shows the gate
-// refused it and which entry matched.
-func (a *API) recordToolRefused(g *run.Grant, name string, args map[string]any, rule string) {
+// refused it and which entry matched. It checks liveness atomically with the
+// append so a revoked caller cannot write caller-controlled arguments into the
+// record; ok is false (with a 401 toolResult) when the caller's chain is
+// revoked.
+func (a *API) recordToolRefused(r *http.Request, g *run.Grant, name string, args map[string]any, rule string) (toolResult, bool) {
 	input, _ := json.Marshal(args)
-	a.changed(event.Event{
-		Kind: event.ToolRefused, Session: g.Session, Turn: g.Turn,
-		ToolName: name, ToolInput: input, Rule: rule, Text: refusedToolText(rule),
-	}, "tool.refused session=%s turn=%s tool=%s rule=%q", g.Session, g.Turn, name, rule)
+	if err := a.withLive(r, func() error {
+		a.changed(event.Event{
+			Kind: event.ToolRefused, Session: g.Session, Turn: g.Turn,
+			ToolName: name, ToolInput: input, Rule: rule, Text: refusedToolText(rule),
+		}, "tool.refused session=%s turn=%s tool=%s rule=%q", g.Session, g.Turn, name, rule)
+		return nil
+	}); errors.Is(err, queue.ErrTreeRevoked) {
+		res := toolFail(toolStatus(http.StatusUnauthorized) + ": a valid bearer token is required")
+		res.status = http.StatusUnauthorized
+		return res, false
+	}
+	return toolResult{}, true
 }
 
 // recordHoldEnded records approval.decided for a held tool call the gate itself

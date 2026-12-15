@@ -22,6 +22,7 @@ import (
 // stopped with it. Before, the run waited for the agent's exit, which never
 // came, so the turn read working until the test's own timeout.
 func TestXProcLingeringTurnEndsAfterItsResult(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "notes.md"), []byte("notes\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -30,7 +31,7 @@ func TestXProcLingeringTurnEndsAfterItsResult(t *testing.T) {
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	loginFake(t)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	// The runner's grace, read by the runner (the agent gets no AGENTBUS_
 	// variable), and the agent's linger.

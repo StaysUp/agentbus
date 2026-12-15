@@ -653,14 +653,16 @@ func TestRefusedCallIsNoBase(t *testing.T) {
 	}
 }
 
-// A history built from a stored request that holds the bad pair, as a turn
-// whose last call was refused leaves it: the note moves in front of the
-// system message, and the next turn is spliced, sound.
+// A history built from a stored request that holds the bad pair: the note
+// moves in front of the system message, and the next turn is spliced,
+// sound. A refused call is no base since the Codex review of 2026-12-14
+// (TestRefusedOnlyCallIsNoBase), so the pair reaches a history only from a
+// call the record holds as accepted; the mend still reads it right.
 func TestStoredBadPairIsMended(t *testing.T) {
 	src := newSource()
 	src.addTurn("t1", "remember the word kiwi", "")
-	src.refusedCall(t, "t1", "x-0", badPair)
-	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
+	src.addCall(t, "t1", "x-0", badPair, t1Reply, "end_turn")
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", "which word?", "t1")
 	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
 	if rw.Refuse != nil || rw.Body == nil {
@@ -678,6 +680,28 @@ func TestStoredBadPairIsMended(t *testing.T) {
 	}
 	if at < 0 || !strings.Contains(msgs[at+1], "a late reminder") {
 		t.Fatalf("the note should stand before the system message it followed:\n%s", strings.Join(msgs, "\n"))
+	}
+}
+
+// A turn whose only main call the vendor refused, holding the bad pair: its
+// request is no base, in any part. The next turn gets turn 1's prompt and a
+// note, never the pair (Codex review, 2026-12-14).
+func TestRefusedOnlyCallIsNoBase(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.refusedCall(t, "t1", "x-0", badPair)
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
+	src.addTurn("t2", "which word?", "t1")
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	b := string(rw.Body)
+	if strings.Contains(b, "the folder changed") || strings.Contains(b, "env one") {
+		t.Fatalf("the refused request is in the next turn's history:\n%s", b)
+	}
+	if !strings.Contains(b, "not acted on: its last model request failed with status 400") {
+		t.Fatalf("no note naming the refusal:\n%s", b)
 	}
 }
 

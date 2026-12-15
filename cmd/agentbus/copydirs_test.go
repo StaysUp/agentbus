@@ -15,6 +15,7 @@ import (
 // denies the data folder whole; the folders earlier builds made copies in
 // are still read, so an open copy is found where it is and never moved.
 func TestCopyDirsBesideTheDataFolder(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "agentbus")
 	workdir, old := copyDirs(home + "/")
 	if workdir != home+"-copies" {
@@ -36,6 +37,7 @@ func TestCopyDirsBesideTheDataFolder(t *testing.T) {
 // is made new and empty, also by a start that runs again after one that
 // stopped: what is at a record's place is never kept.
 func TestTurnFoldersStartGrantsFresh(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "agentbus")
 	old, made, homes := filepath.Join(home, "homes"), filepath.Join(home, homesMadeDir), homesOf(home)
 	write := func(p, s string) {
@@ -99,6 +101,7 @@ func TestTurnFoldersStartGrantsFresh(t *testing.T) {
 // 2026-12-01). The first start sets homes-made aside, follows no link in
 // it, and makes each moved home's record new and empty.
 func TestTurnFoldersPlantedRecords(t *testing.T) {
+	t.Parallel()
 	quiet := func(string, ...any) {}
 	write := func(p, s string) {
 		t.Helper()
@@ -173,6 +176,7 @@ func TestTurnFoldersPlantedRecords(t *testing.T) {
 // modes. A later start, or one after a first one that stopped, never sets
 // aside a home, nor the client's folder a running turn's wall denies.
 func TestTurnFolders(t *testing.T) {
+	t.Parallel()
 	quiet := func(string, ...any) {}
 	mk := func(p string, mode os.FileMode) {
 		t.Helper()
@@ -344,6 +348,7 @@ func TestTurnFolders(t *testing.T) {
 // it: a folder it plants read-only, or under a name taken inside, is moved
 // all the same, and a link is left, so none of them stops the start.
 func TestMoveCopiesIn(t *testing.T) {
+	t.Parallel()
 	parent := t.TempDir()
 	home := filepath.Join(parent, "agentbus")
 	put := func(p string) {
@@ -413,6 +418,7 @@ func TestMoveCopiesIn(t *testing.T) {
 // A wall refused for a copy in the data folder says what to do, in fixed
 // words; any other refusal keeps its own.
 func TestWallErrorNamesACopyInTheDataFolder(t *testing.T) {
+	t.Parallel()
 	if got := wallError(fmt.Errorf("built: %w", wall.ErrInData)).Error(); !strings.Contains(got, "close the session and start a new one") {
 		t.Errorf("a copy in the data folder: %q", got)
 	}

@@ -22,6 +22,7 @@ import (
 // the Agents may apply switch lets it, and reaches the Copy turn's session on
 // its machine.
 func TestXProcModeReachesTheRemoteTurn(t *testing.T) {
+	t.Parallel()
 	x := startServer(t, "claude")
 	report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")

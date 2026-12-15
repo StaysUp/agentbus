@@ -17,6 +17,7 @@ import (
 // runner holding the copy remove it, and the record says so. The person's
 // folder keeps the applied work, and the next turn makes a fresh copy.
 func TestXProcSettledCopyIsPutAway(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -28,7 +29,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 		t.Fatal(err)
 	}
 	loginFake(t)
-	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.setAgentEnv("ABTEST_FAKE_WRITE=session.txt=session\n",
@@ -45,7 +46,7 @@ func TestXProcSettledCopyIsPutAway(t *testing.T) {
 	runnerHome := t.TempDir()
 	signInRunner(t, x.base, x.tok, runnerHome, "far")
 	fakeDir := fakeAgentDir(t)
-	runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
+	runnerEnv := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+runnerHome,
 		"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	runnerEnv = append(runnerEnv, x.agentEnv...)

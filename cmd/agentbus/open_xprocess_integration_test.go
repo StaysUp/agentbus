@@ -28,6 +28,7 @@ import (
 var reLink = regexp.MustCompile(`http://\S+/\?t=\S+`)
 
 func TestOpenPrintsALinkThatSignsInOnce(t *testing.T) {
+	t.Parallel()
 	x := startServer(t)
 	u, _ := url.Parse(x.base)
 
@@ -74,9 +75,10 @@ func TestOpenPrintsALinkThatSignsInOnce(t *testing.T) {
 // stops cleanly, so open does not send the token to a port a cleanly stopped
 // service left. A crash leaves the file (signin.go, addressFile).
 func TestServiceRecordsItsAddress(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	cmd := exec.Command(agentbusBinary(t), "server", "-listen", "127.0.0.1:0")
-	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+home)
+	cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home)
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -117,12 +119,13 @@ func TestServiceRecordsItsAddress(t *testing.T) {
 // holds it (the service log among them); the next start says nothing of a
 // first key.
 func TestFirstStartShowsTheFirstKeyOnce(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	bin := agentbusBinary(t)
 	startOnce := func() (stdout string) {
 		t.Helper()
 		cmd := exec.Command(bin, "server", "-listen", "127.0.0.1:0")
-		cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+home)
+		cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home)
 		out, err := cmd.StdoutPipe()
 		if err != nil {
 			t.Fatal(err)
@@ -172,7 +175,7 @@ func TestFirstStartShowsTheFirstKeyOnce(t *testing.T) {
 func runOpenBin(t *testing.T, bin, home string) (int, string, string) {
 	t.Helper()
 	cmd := exec.Command(bin, "open", "-print")
-	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TOKEN=", "AGENTBUS_URL=")
+	cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TOKEN=", "AGENTBUS_URL=")
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	err := cmd.Run()
@@ -211,11 +214,12 @@ func openLink(t *testing.T, x *xproc) string {
 // 2026-12-05). The race is narrow, so it is tried 20 times; a run that
 // misses it can only pass.
 func TestServiceStoppedAtItsFirstLineRemovesItsAddress(t *testing.T) {
+	t.Parallel()
 	bin := agentbusBinary(t)
 	for range 20 {
 		home := t.TempDir()
 		cmd := exec.Command(bin, "server", "-listen", "127.0.0.1:0")
-		cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+home)
+		cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home)
 		stderr, err := cmd.StderrPipe()
 		if err != nil {
 			t.Fatal(err)

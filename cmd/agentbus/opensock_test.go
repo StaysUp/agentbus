@@ -74,6 +74,7 @@ func (l *sockLog) logf(f string, a ...any) {
 // clean stop. The peer check here is the kernel's own (LOCAL_PEERCRED on
 // macOS, SO_PEERCRED on Linux): this test's own uid is let in.
 func TestOpenSocketIsOwnerOnlyAndMakesCodesOnly(t *testing.T) {
+	t.Parallel()
 	home := shortHome(t)
 	var log sockLog
 	n := 0
@@ -116,6 +117,7 @@ func TestOpenSocketIsOwnerOnlyAndMakesCodesOnly(t *testing.T) {
 // A stop removes only its own socket: when a later start on the same data
 // folder has made its own, the earlier stop leaves it in place.
 func TestOpenSocketStopKeepsALaterStartsSocket(t *testing.T) {
+	t.Parallel()
 	home := shortHome(t)
 	var log sockLog
 	self := func(net.Conn) (int, error) { return os.Getuid(), nil }
@@ -145,6 +147,7 @@ func TestOpenSocketStopKeepsALaterStartsSocket(t *testing.T) {
 // its code. The proof is rewritten in the same file here, so the identity
 // is the same on every system.
 func TestOpenSocketStopKeepsALaterStartsProof(t *testing.T) {
+	t.Parallel()
 	home := shortHome(t)
 	var log sockLog
 	self := func(net.Conn) (int, error) { return os.Getuid(), nil }
@@ -184,6 +187,7 @@ func TestOpenSocketStopKeepsALaterStartsProof(t *testing.T) {
 // is a stand-in returning another uid: a test cannot connect as another
 // user.
 func TestOpenSocketRefusesAnotherUser(t *testing.T) {
+	t.Parallel()
 	home := shortHome(t)
 	var log sockLog
 	n := 0
@@ -208,6 +212,7 @@ func TestOpenSocketRefusesAnotherUser(t *testing.T) {
 // 2026-12-09, a real wall on macOS). The proof is 0600, new at each start,
 // and removed by a clean stop; an older start's proof is refused.
 func TestOpenSocketNeedsTheProof(t *testing.T) {
+	t.Parallel()
 	home := shortHome(t)
 	var log sockLog
 	n := 0
@@ -260,6 +265,7 @@ func TestOpenSocketNeedsTheProof(t *testing.T) {
 // No socket where the data folder's path is too long, or where there is no
 // peer check: up says why, in fixed words, and runs on.
 func TestOpenSocketSaysWhyThereIsNone(t *testing.T) {
+	t.Parallel()
 	var log sockLog
 	long := filepath.Join(shortHome(t), strings.Repeat("d", maxSocketPath))
 	if s, say := listenOpenSocket(long, kernelPeerUID, func() string { return "" }, log.logf); s != nil || say != openSocketTooLong {

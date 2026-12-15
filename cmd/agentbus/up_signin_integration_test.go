@@ -28,14 +28,15 @@ import (
 )
 
 func TestUpPlanTurnOnItsOwnLogin(t *testing.T) {
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, vendor.URL, true)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_CALL", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
 
 	// The vendor gets the tool's own token, the agent no stand-in, and the
 	// session the real home (the personal runner).
@@ -53,7 +54,7 @@ func TestUpPlanTurnOnItsOwnLogin(t *testing.T) {
 		t.Fatal("the agent of a plan turn got a stand-in")
 	}
 	env := settingsEnvOf(t, report)
-	if want := os.Getenv("HOME"); env["HOME"] != want {
+	if want := ownEnv(t).Getenv("HOME"); env["HOME"] != want {
 		t.Fatalf("the agent's HOME %q, want the real home %q", env["HOME"], want)
 	}
 
@@ -86,11 +87,11 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_AGENT", "1")
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
 	loginFake(t)
-	svc, err = start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err = startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{"claude": mustURL(vendor.URL)}, logf: t.Logf,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
@@ -108,9 +109,9 @@ func upKeyTurn(t *testing.T, vendor *fakeVendor) (svc *service, session, turn, s
 	}
 	report := filepath.Join(t.TempDir(), "report")
 	release = filepath.Join(t.TempDir(), "release")
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_WAIT", release)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn: %d %s", code, raw)
@@ -134,13 +135,14 @@ const keyed = "/v1/messages " + upKey + "|"
 // another runner go from that runner's gateway to the vendor on its own
 // login and reach up's record once, and so do the calls of up's own runner.
 func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	home := t.TempDir()
 	up := runServiceWith(t, home, nil, 0, vendor.URL, true)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
-	t.Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
-	t.Setenv("ABTEST_FAKE_CALL", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -156,9 +158,9 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 	signInRunner(t, "http://"+up.addr, tok, runnerHome, "far")
 	// Its plan turn goes from its own gateway to the vendor, on its own
 	// login, so its machine is pointed at the fake vendor too.
-	far, err := start(config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL(vendor.URL),
+	far, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL(vendor.URL),
 		chatgpt: mustURL("http://127.0.0.1:1"), openrouter: mustURL("http://127.0.0.1:1"), logf: t.Logf, noReplay: true,
-		lookPath: func(string) (string, error) { return self, nil }, getenv: os.Getenv,
+		lookPath: func(string) (string, error) { return self, nil }, getenv: ownEnv(t).Getenv,
 		server: "http://" + up.addr, runnerName: "far", folders: []string{folder}})
 	if err != nil {
 		t.Fatal(err)
@@ -222,6 +224,7 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 //     its tool and its credential agreeing (round 3: an edit from claude to
 //     codex left the old claude session's call refused, 403).
 func TestUpEveryTurnNamesItsAgent(t *testing.T) {
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	chat := newFakeVendor(t)
 	home := t.TempDir()
@@ -231,11 +234,11 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 		if k == "OPENROUTER_API_KEY" {
 			return "fake-openrouter-key-for-tests"
 		}
-		return os.Getenv(k)
+		return ownEnv(t).Getenv(k)
 	}
 	svc := runServiceVendors(t, home, getenv, 0, vendor.URL, chat.URL, true)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
 	save := func(fields map[string]any) string {
 		code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", fields)
 		if code != http.StatusCreated {
@@ -273,7 +276,7 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 	if code, ag := sendAPI(t, svc, tok, "PUT", "/api/v0/agents/"+id, map[string]any{"name": "Edited", "harness": "codex", "access": "subscription"}); code != http.StatusOK {
 		t.Fatalf("edit: %d %v", code, ag)
 	}
-	t.Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"x","input":[]}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"x","input":[]}`)
 	code, out, raw := postMessage(t, svc, tok, session, map[string]any{"agent": id, "prompt": "two"})
 	if code != http.StatusAccepted {
 		t.Fatalf("edited, next turn: %d %s", code, raw)
@@ -294,6 +297,7 @@ func TestUpEveryTurnNamesItsAgent(t *testing.T) {
 // 'gpt-5.5' model is not supported when using Codex with a ChatGPT
 // account." while codex's stderr ended on a WebSocket line.
 func TestUpTurnShowsTheVendorsRefusal(t *testing.T) {
+	t.Parallel()
 	const refusal = "The 'gpt-5.5' model is not supported when using Codex with a ChatGPT account."
 	chat := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.Copy(io.Discard, r.Body)
@@ -305,10 +309,10 @@ func TestUpTurnShowsTheVendorsRefusal(t *testing.T) {
 	home := t.TempDir()
 	svc := runServiceVendors(t, home, nil, 0, "http://127.0.0.1:1", chat.URL, true)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
-	t.Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[]}`)
-	t.Setenv("ABTEST_FAKE_EXIT", "1")
-	t.Setenv("ABTEST_FAKE_STDERR", "ERROR codex_api::endpoint: something else went wrong")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", filepath.Join(t.TempDir(), "report"))
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[]}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "ERROR codex_api::endpoint: something else went wrong")
 	code, ag := sendAPI(t, svc, tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "Codex 5.5", "harness": "codex",
 		"access": "subscription", "model": "gpt-5.5"})
 	if code != http.StatusCreated {
@@ -342,6 +346,7 @@ func TestUpTurnShowsTheVendorsRefusal(t *testing.T) {
 // server, under the turn the stand-in names (chosen over refusing it: /relay
 // serves the runners of other machines in up too).
 func TestUpRelayRecordsADirectCall(t *testing.T) {
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	svc, session, _, standIn, release := upKeyTurn(t, vendor)
 	req, _ := http.NewRequest("POST", "http://"+svc.addr+jobs.RelayPrefix+"key-claude/v1/messages",
@@ -377,6 +382,7 @@ func TestUpRelayRecordsADirectCall(t *testing.T) {
 // A default agent the person removed is removed: a turn naming its harness
 // is refused too, with no way past the saved agents.
 func TestUpRemovedDefaultAgentIsRefused(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	keepDefaults(t, home)
 	svc := runService(t, home, nil, 0)
@@ -395,6 +401,7 @@ func TestUpRemovedDefaultAgentIsRefused(t *testing.T) {
 // refused before anything is held or recorded, the vendor sees nothing, and
 // no event of it is stored anywhere (review rounds 1 and 3, 2026-11-12).
 func TestUpTokenGetsNoCredentialOnAnotherTurnsPath(t *testing.T) {
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	svc, session, turn, placeholder, release := upKeyTurn(t, vendor)
 	for _, path := range []string{"/s/othersession/t/t_other/key/claude/v1/messages", "/s/" + session + "/t/t_other/key/claude/v1/messages", "/key/claude/v1/messages"} {
@@ -440,6 +447,7 @@ func TestUpTokenGetsNoCredentialOnAnotherTurnsPath(t *testing.T) {
 // it under the stand-in's turn (0.5.3, "sign-ins only on recorded calls";
 // since 0.6.11 control adds keys only).
 func TestUpSignInOnlyOnRecordedCalls(t *testing.T) {
+	t.Parallel()
 	vendor := newFakeVendor(t)
 	svc, session, turn, placeholder, release := upKeyTurn(t, vendor)
 	own := "/s/" + session + "/t/" + turn + "/key/claude"

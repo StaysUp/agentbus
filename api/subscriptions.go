@@ -224,7 +224,12 @@ func (a *API) setKey(w http.ResponseWriter, r *http.Request, name string) {
 		writeError(w, http.StatusBadRequest, "the body must be one JSON object with key")
 		return
 	}
-	err := a.cfg.Subscriptions.SetKey(name, in.Key)
+	err := a.withLive(r, func() error {
+		return a.cfg.Subscriptions.SetKey(name, in.Key)
+	})
+	if writeRevoked(w, err) {
+		return
+	}
 	a.forgetModels(name)
 	switch {
 	case errors.Is(err, credentials.ErrBadKey):
@@ -244,8 +249,14 @@ func (a *API) removeKey(w http.ResponseWriter, r *http.Request, name string) {
 		writeError(w, http.StatusNotFound, noSubscriptions)
 		return
 	}
+	err := a.withLive(r, func() error {
+		return a.cfg.Subscriptions.RemoveKey(name)
+	})
+	if writeRevoked(w, err) {
+		return
+	}
 	a.forgetModels(name)
-	if err := a.cfg.Subscriptions.RemoveKey(name); err != nil {
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "the key could not be removed")
 		return
 	}
@@ -292,7 +303,13 @@ func (a *API) removeStoredToken(w http.ResponseWriter, r *http.Request, id strin
 		writeError(w, http.StatusNotFound, "no such harness with a plan")
 		return
 	}
-	if err := a.cfg.Subscriptions.RemoveStoredToken(id, h.Info().Leftover); err != nil {
+	err := a.withLive(r, func() error {
+		return a.cfg.Subscriptions.RemoveStoredToken(id, h.Info().Leftover)
+	})
+	if writeRevoked(w, err) {
+		return
+	}
+	if err != nil {
 		writeError(w, http.StatusInternalServerError, "the stored token could not be removed")
 		return
 	}

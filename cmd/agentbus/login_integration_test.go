@@ -27,6 +27,7 @@ import (
 // one line that starts it. It sets up no service. The machine took no job
 // before.
 func TestLoginApproved(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	var out, errb syncBuf
@@ -75,6 +76,7 @@ func TestLoginApproved(t *testing.T) {
 
 // A refused sign-in saves nothing.
 func TestLoginRefused(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	var out, errb syncBuf
@@ -100,6 +102,7 @@ func TestLoginRefused(t *testing.T) {
 // file beside the new one and names the old runner. Refused, it changes
 // nothing.
 func TestLoginReplacesIdentity(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	login := func(log *tokenLog, approve bool) (int, string) {
@@ -185,6 +188,7 @@ func TestLoginReplacesIdentity(t *testing.T) {
 // asks control anything; and a relative data folder is saved, and handed
 // to the printed command, whole (review of 2026-11-12, round 1).
 func TestLoginOneAtATime(t *testing.T) {
+	// Not parallel: it changes the process's working folder (os.Chdir).
 	srv, js, q := loginControl(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -231,6 +235,7 @@ func TestLoginOneAtATime(t *testing.T) {
 // puts the old one back, so the machine is never left with none (review of
 // 0.5.1 L1, 815ce20a).
 func TestLoginPutsTheOldIdentityBack(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	login := func(d loginDeps) (int, string) {

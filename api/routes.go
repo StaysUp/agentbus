@@ -1061,6 +1061,9 @@ func (a *API) route(w http.ResponseWriter, r *http.Request, g run.Grant) {
 			if r, ok = a.allow(w, r, rt, id, g); !ok {
 				return
 			}
+			if a.beforeServe != nil {
+				a.beforeServe(r)
+			}
 			rt.serve(a, w, r, id)
 			return
 		}

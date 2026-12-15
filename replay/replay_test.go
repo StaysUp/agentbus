@@ -515,6 +515,58 @@ func TestCutKeepsWhatTheEnvironmentAdds(t *testing.T) {
 	}
 }
 
+// The same two cuts as TestCutWithoutHooks and TestCutKeepsWhatTheEnvironmentAdds,
+// in the <system-reminder>-wrapped shape a live run against Claude Code
+// 2.1.318 sent on 2026-12-14 (each block of its own, blocks separated by a
+// blank line). Without reading this shape too, a session's second turn was
+// refused on every real run, Direct or Copy alike: "the first system
+// message has no \"# Environment\" section, so the harness's layout is not
+// one the gateway knows".
+func TestCutWithoutHooksWrapped(t *testing.T) {
+	got, err := cutTurnSystem("SessionStart hook additional context: x\n\n"+
+		"<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n"+
+		"<system-reminder>\nToday's date is d.\n</system-reminder>", "")
+	if err != nil || got != "SessionStart hook additional context: x" {
+		t.Errorf("got %q %v", got, err)
+	}
+	m, err := cutMessage(json.RawMessage(`{"role":"system","content":"<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n<system-reminder>\nToday's date is d.\n</system-reminder>"}`), "")
+	if err != nil || m != nil {
+		t.Errorf("got %s %v, want the message dropped", m, err)
+	}
+}
+
+func TestCutKeepsWhatTheEnvironmentAddsWrapped(t *testing.T) {
+	const header = "The following deferred tools are now available via ToolSearch. Their schemas are NOT loaded."
+	env := func(names, mcp string) string {
+		s := "SessionStart hook additional context: x\n\n<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n" +
+			"<system-reminder>\n" + header + "\n" + names + "\n</system-reminder>"
+		if mcp != "" {
+			s += "\n\n<system-reminder>\n# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## agentbus\n" + mcp + "\n</system-reminder>"
+		}
+		return s + "\n\n<system-reminder>\nThe following skills are available for use with the Skill tool:\n\n- a\n</system-reminder>\n\n" +
+			"<system-reminder>\nUserPromptSubmit hook additional context: u\n</system-reminder>\n\n<system-reminder>\nToday's date is d.\n</system-reminder>"
+	}
+	prior := env("CronCreate\nWebFetch", "")
+	fresh := env("CronCreate\nWebFetch\nmcp__agentbus__list_agents\nmcp__agentbus__ask_agent", "Ask other agents.")
+	got, err := cutTurnSystem(fresh, prior)
+	const ups = "<system-reminder>\nUserPromptSubmit hook additional context: u\n</system-reminder>"
+	want := "SessionStart hook additional context: x\n\n" +
+		header + "\nmcp__agentbus__list_agents\nmcp__agentbus__ask_agent\n\n" +
+		"# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## agentbus\nAsk other agents.\n\n" +
+		ups
+	if err != nil || got != want {
+		t.Errorf("got  %q %v\nwant %q", got, err, want)
+	}
+	// The next turn's history holds what this one added: nothing again.
+	if got, err := cutTurnSystem(fresh, prior+"\n"+got); err != nil || got != "SessionStart hook additional context: x\n\n"+ups {
+		t.Errorf("again: got %q %v", got, err)
+	}
+	// An unchanged environment adds nothing.
+	if got, err := cutTurnSystem(prior, prior); err != nil || got != "SessionStart hook additional context: x\n\n"+ups {
+		t.Errorf("unchanged: got %q %v", got, err)
+	}
+}
+
 // Through the splice: turn 1 ran without the tool server, turn 2 has it. The
 // tools' names reach turn 2's request, in its own system message after the
 // history, and are not lost with the environment it shares with turn 1.
@@ -819,10 +871,12 @@ func TestSubagentWithTheSamePromptIsNotMain(t *testing.T) {
 }
 
 // Calls come from model.requested. A newest main call whose reply event is
-// missing, or that failed, is never skipped for the older finished one: its
-// own request is replayed, with a note that the turn did not finish. A turn
-// that may be missing events has no history at all.
-func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
+// missing, or that failed, got no 2xx, so it is no base (Codex review,
+// 2026-12-14; until then its own request was replayed): the history is the
+// older call the vendor accepted, with its reply, and the turn's plan says
+// how the newest one ended. A turn that may be missing events has no history
+// at all.
+func TestNewestCallWithoutA2xxIsNoBase(t *testing.T) {
 	for name, c := range map[string]struct {
 		edit func(*fakeSource)
 		note string // "" for a refusal
@@ -855,7 +909,7 @@ func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
 			if !errors.Is(err, ErrUnusable) {
 				t.Errorf("%s: base %+v %v, want ErrUnusable", name, got, err)
 			}
-		} else if err != nil || got.Turn != "t1" || !strings.HasPrefix(got.Failed, c.note) {
+		} else if err != nil || got.Turn != "t1" || got.Failed != c.note {
 			t.Errorf("%s: base %+v %v, want t1 failed with %q", name, got, err, c.note)
 		}
 		src.addTurn("t2", "which word?", "t1")
@@ -867,8 +921,8 @@ func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
 			continue
 		}
 		b := string(rw.Body)
-		if rw.Refuse != nil || strings.Contains(b, `"text":"older"`) || strings.Contains(b, "Noted: kiwi.") || !strings.Contains(b, c.note) {
-			t.Errorf("%s: got %s, want x-1's request with the note, and no reply", name, b)
+		if rw.Refuse != nil || !strings.Contains(b, `"text":"older"`) || strings.Contains(b, "Noted: kiwi.") {
+			t.Errorf("%s: got %s, want x-0's request and reply, and nothing of x-1", name, b)
 		}
 	}
 }
@@ -924,5 +978,31 @@ func TestIdentityRecoveredFromTheStore(t *testing.T) {
 	delete(src.calls, "x-20") // its request was not stored
 	if rw := r2.Rewrite("s", "t2", []byte(sub)); rw.Refuse == nil {
 		t.Errorf("with the first call unread, got %+v, want a refusal", rw)
+	}
+}
+
+// #465 (PR #466's case): a live Claude Code 2.1.318 (2026-12-14) wraps each
+// section of its first system message in a <system-reminder> of its own.
+// The session's second turn is spliced, its environment cut to the hook
+// texts, and not refused for want of a bare "# Environment" heading, as
+// every second turn was before.
+func TestWrappedFirstSystemMessageIsSpliced(t *testing.T) {
+	wrap := func(env, ups, date string) string {
+		return `SessionStart hook additional context: hello\n\n<system-reminder>\n# Environment\n` + env +
+			`\n</system-reminder>\n\n<system-reminder>\nUserPromptSubmit hook additional context: ` + ups +
+			`\n</system-reminder>\n\n<system-reminder>\nToday's date is ` + date + `.\n</system-reminder>`
+	}
+	w1, w2 := wrap("env one", "ups one", "2026-12-13"), wrap("env two", "ups two", "2026-12-14")
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.addCall(t, "t1", "x-1", strings.Replace(t1Last, sys1, w1, 1), t1Reply, "end_turn")
+	src.addTurn("t2", "which word?", "t1")
+	rw := New(src).Rewrite("s", "t2", []byte(strings.Replace(t2First("which word?"), sys2, w2, 1)))
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("turn 2 was not spliced: %+v", rw.Events)
+	}
+	b := string(rw.Body)
+	if !strings.Contains(b, "env one") || strings.Contains(b, "env two") || !strings.Contains(b, "ups two") || strings.Contains(b, "2026-12-14") {
+		t.Fatalf("turn 2's environment was not cut to its hook texts: %s", b)
 	}
 }

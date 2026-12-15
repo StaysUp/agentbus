@@ -11,6 +11,7 @@ import (
 // up says the runner's wall problem once, when it is first reported or
 // changes, says when it is gone, and says the closed-sockets shape once.
 func TestWallSay(t *testing.T) {
+	t.Parallel()
 	none := &queue.WallReport{Engine: wall.Engine, Problem: wall.NotInstalled}
 	other := &queue.WallReport{Engine: wall.Engine, Problem: "srt did not run"}
 	holds := &queue.WallReport{Engine: wall.Engine, Levels: wall.Levels}

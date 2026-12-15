@@ -212,16 +212,18 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	}
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
+	ran := rec.code != http.StatusUnauthorized
 	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
 	if rec.code >= 400 {
 		res := toolFail(toolStatus(rec.code) + ": " + text)
 		res.status = rec.code
+		res.ran = ran
 		return res
 	}
 	if text == "" {
 		text = toolStatus(rec.code)
 	}
-	return toolResult{Content: []textContent{{"text", text}}, status: rec.code}
+	return toolResult{Content: []textContent{{"text", text}}, status: rec.code, ran: ran}
 }
 
 // gateCall decides one call tool's call, in the gate's own order (toolgate.go):
@@ -243,7 +245,9 @@ func (a *API) gateCall(r, inner *http.Request, st servedTool, rt *route, method 
 	dec, rule, name := decideCall(rules, st.def.Name, method)
 	switch dec {
 	case gateway.Refuse:
-		a.recordToolRefused(g, name, args, rule)
+		if res, ok := a.recordToolRefused(r, g, name, args, rule); !ok {
+			return false, res
+		}
 		return false, toolFail(refusedToolText(rule))
 	case gateway.Ask:
 		return a.holdToolCall(r, g, name, args)

@@ -304,12 +304,17 @@ func (a *API) createTool(w http.ResponseWriter, r *http.Request) {
 	}
 	// The change and the rebuild it triggers are one critical section, so two
 	// changes at once cannot publish a snapshot that misses one.
-	a.toolsMu.Lock()
-	saved, err := a.registry.Add(t)
-	if err == nil {
-		a.rebuildTools()
-	}
-	a.toolsMu.Unlock()
+	var saved toolreg.Tool
+	err := a.withLive(r, func() error {
+		a.toolsMu.Lock()
+		defer a.toolsMu.Unlock()
+		var err error
+		saved, err = a.registry.Add(t)
+		if err == nil {
+			a.rebuildTools()
+		}
+		return err
+	})
 	if a.toolFailed(w, err) {
 		return
 	}
@@ -321,12 +326,15 @@ func (a *API) removeTool(w http.ResponseWriter, r *http.Request, id string) {
 	if !noBody(w, r) {
 		return
 	}
-	a.toolsMu.Lock()
-	err := a.registry.Remove(id)
-	if err == nil {
-		a.rebuildTools()
-	}
-	a.toolsMu.Unlock()
+	err := a.withLive(r, func() error {
+		a.toolsMu.Lock()
+		defer a.toolsMu.Unlock()
+		err := a.registry.Remove(id)
+		if err == nil {
+			a.rebuildTools()
+		}
+		return err
+	})
 	if a.toolFailed(w, err) {
 		return
 	}
@@ -335,6 +343,9 @@ func (a *API) removeTool(w http.ResponseWriter, r *http.Request, id string) {
 
 // toolFailed answers err, if there is one, and says whether it did.
 func (a *API) toolFailed(w http.ResponseWriter, err error) bool {
+	if writeRevoked(w, err) {
+		return true
+	}
 	var bad *toolreg.Invalid
 	switch {
 	case err == nil:

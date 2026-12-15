@@ -2,6 +2,7 @@ package replay
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -300,5 +301,38 @@ func TestRanLogKeepsTheExitCode(t *testing.T) {
 	}
 	if len(got) > logBytes+200 {
 		t.Fatalf("the log is %d bytes, over %d", len(got), logBytes)
+	}
+}
+
+// A model turn whose history is lost, then turns whose history is built on
+// it: turns that ran no model, or one that failed before it called the
+// model. Base names the lost turn, the one its reason names, never the
+// newest turn (Codex reviews, 2026-12-14, two rounds), in each format.
+func TestLostHistoryNamesItsTurn(t *testing.T) {
+	after := map[string]func(*fakeSource){
+		"command turns": func(src *fakeSource) {
+			src.addRan("t_sh", "git status", "clean\n")
+			src.addRan("t_sh2", "ls", "a.txt\n")
+		},
+		"a turn never acted on": func(src *fakeSource) {
+			src.addTurn("t2", "do it", "t1")
+			src.setEnd("t2", store.TurnEnd{Closed: true, ExitCode: intp(1)})
+		},
+	}
+	for name, newR := range map[string]func(Source) *Replayer{"claude": New, "codex": NewCodex, "opencode": NewChatCompletions} {
+		for then, add := range after {
+			src := newSource()
+			src.addTurn("t1", "remember the word kiwi", "")
+			ft := src.turns["t1"]
+			ft.incomplete = true
+			src.turns["t1"] = ft
+			src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+			add(src)
+			_, err := newR(src).Base("s")
+			nb, ok := errors.AsType[*NoBase](err)
+			if !ok || nb.Turn != "t1" || !strings.Contains(nb.Why, "turn t1 ") || !errors.Is(err, ErrUnusable) {
+				t.Errorf("%s, then %s: base error %v (%+v), want t1 named as unusable", name, then, err, nb)
+			}
+		}
 	}
 }

@@ -384,7 +384,6 @@ var agentRefusals = map[string]string{
 	`API.askChecks: turnNoSession`:              limWhere, // no session named: nowhere to run
 	`API.askChecks: turnBranchRefused`:          limWhere, // the tree rule: its own branch only
 	`API.run: limit.Msg`:                        limBrake, // depth, job and cost caps (queue/budget.go)
-	`API.run: treeRevokedRefused`:               limBrake, // the owner revoked the key its tree traces to
 	`agentLimits.inReach: turnSessionRefused`:   limWhere,
 	`agentLimits.removeOn: turnOnRemoveRefused`: limWhere,
 	`API.writeEvent: turnSessionRefused`:        limWhere,

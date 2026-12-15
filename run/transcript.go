@@ -48,6 +48,9 @@ const (
 		"each message the person sent and the final reply the agent gave, and each command line that ran in the folder, " +
 		"with its exit code and output. Tool calls are left out. Any files changed are in your current folder.]\n\n"
 	transcriptFoot = "[AgentBus: end of the earlier turns. The person's new message to you follows.]\n\n"
+	// transcriptNoneFit stands for the earlier turns when none fits beside
+	// the prompt, under a head that says the history is lost.
+	transcriptNoneFit = "[No earlier turn fits beside the new message, so none is shown.]\n\n"
 )
 
 // transcript is the context for a turn of session that gets the earlier turns
@@ -171,4 +174,14 @@ func (e *Engine) agentLabel(id, harnessName, model string) string {
 		name += " (model " + model + ")"
 	}
 	return name
+}
+
+// lostHead is transcriptLostHead naming the turn whose history is missing
+// and why, as its record's history.missing does: a turn never runs on a
+// shorter history without saying which part it lacks.
+func lostHead(turn, why string) string {
+	if turn == "" {
+		return transcriptLostHead
+	}
+	return strings.TrimSuffix(transcriptLostHead, "]\n\n") + " The history missing is turn " + turn + "'s: " + strings.TrimSuffix(why, ".") + ".]\n\n"
 }

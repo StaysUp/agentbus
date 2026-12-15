@@ -392,8 +392,10 @@ func TestCodexRecoverKilledInToolLoop(t *testing.T) {
 	eqItems(t, "reply and results", in[n-2-len(want):n-2], want)
 }
 
-// The vendor failed the last call (400 or 529): its request is the history,
-// with the note; no reply.
+// The vendor failed the last call (400 or 529): its request is never the
+// history's base (Codex review, 2026-12-14). The history is the last call
+// the vendor accepted, its reply, and a result for each call it asked for
+// that says it may have run in part; then the note naming the status.
 func TestCodexRecoverVendorError(t *testing.T) {
 	for _, status := range []int{400, 529} {
 		src := newSource()
@@ -406,9 +408,10 @@ func TestCodexRecoverVendorError(t *testing.T) {
 		if !strings.Contains(plan.Failed, "failed with status "+itoa(status)) {
 			t.Fatalf("plan %+v", plan)
 		}
-		want := append(context("a", "read-only"), prompt("a", p1), toolCall2, toolOut2)
+		want := append(context("a", "read-only"), prompt("a", p1), toolCall2,
+			`{"type":"custom_tool_call_output","call_id":"call_2","output":`+jsonQuote(notFinished)+`}`)
 		eqItems(t, "history", in[:len(want)], want)
-		if len(in) != len(want)+2 || !strings.Contains(noteText(t, in[len(want)]), "did not finish") {
+		if len(in) != len(want)+2 || !strings.Contains(noteText(t, in[len(want)]), "did not finish: its last model request failed with status "+itoa(status)) {
 			t.Fatalf("not history, note, prompt: %d items", len(in))
 		}
 	}

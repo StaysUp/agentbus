@@ -20,6 +20,7 @@ import (
 // with no session copy; existing workspaces keep theirs. A later start
 // changes nothing, whatever the record says then.
 func TestUpgradeGivesAgentsTheirLatestSessionsMode(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := startService(t, home, "http://127.0.0.1:1")
 	svc.stop()

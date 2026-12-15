@@ -170,8 +170,18 @@ func (q *Queue) PendingLogins(team string) ([]Login, error) {
 // its machine shows. It answers ErrNotFound for no such sign-in of team,
 // ErrBadState for one decided or expired, and ErrWrongCode.
 func (q *Queue) ApproveLogin(team, id, code string) (Runner, error) {
+	return q.ApproveLoginBy(team, id, code, "")
+}
+
+// ApproveLoginBy is ApproveLogin asked by by, a key id (key_...) or turn id:
+// checked in the same transaction as the approval, so a caller whose chain
+// was revoked first gets ErrTreeRevoked and approves nothing.
+func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
 	var rn Runner
 	err := q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
 		l, want, hash, err := q.pendingLogin(tx, team, id)
 		if err != nil {
 			return err
@@ -202,7 +212,17 @@ func (q *Queue) ApproveLogin(team, id, code string) (Runner, error) {
 
 // RefuseLogin refuses a waiting sign-in: its token never becomes a runner's.
 func (q *Queue) RefuseLogin(team, id string) error {
+	return q.RefuseLoginBy(team, id, "")
+}
+
+// RefuseLoginBy is RefuseLogin asked by by, a key id (key_...) or turn id:
+// checked in the same transaction as the refusal, so a caller whose chain was
+// revoked first gets ErrTreeRevoked and refuses nothing.
+func (q *Queue) RefuseLoginBy(team, id, by string) error {
 	return q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
 		if _, _, _, err := q.pendingLogin(tx, team, id); err != nil {
 			return err
 		}
@@ -248,7 +268,17 @@ func (q *Queue) pendingLogin(tx *sql.Tx, team, id string) (Login, string, string
 // end with why (removed.go). It answers ErrNotFound for no such runner (or
 // one removed already) and ErrRunnerOnline for one seen within RunnerFresh.
 func (q *Queue) RemoveRunner(team, id string) error {
+	return q.RemoveRunnerBy(team, id, "")
+}
+
+// RemoveRunnerBy is RemoveRunner asked by by, a key id (key_...) or turn id:
+// checked in the same transaction as the removal, so a caller whose chain was
+// revoked first gets ErrTreeRevoked and removes nothing.
+func (q *Queue) RemoveRunnerBy(team, id, by string) error {
 	return q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
 		var seen int64
 		err := tx.QueryRow(`SELECT seen FROM runners WHERE id = ? AND team = ? AND removed IS NULL`, id, team).Scan(&seen)
 		if errors.Is(err, sql.ErrNoRows) {

@@ -47,8 +47,16 @@ func requestHash(parts ...string) string {
 // the same way. hash is over the request's raw fields; resolve returns ok false
 // once it has written its own error, and reply writes the created or found
 // noun by id.
-func (a *API) idempotentCreate(w http.ResponseWriter, kind event.Kind, idPath, key, hash, conflict, newID string,
+func (a *API) idempotentCreate(w http.ResponseWriter, r *http.Request, kind event.Kind, idPath, key, hash, conflict, newID string,
 	resolve func() (event.Event, bool), reply func(id string)) {
+	a.idempotentCreateWith(w, r, kind, idPath, key, hash, conflict, newID, resolve, nil, reply)
+}
+
+// idempotentCreateWith is idempotentCreate with an optional afterAppend hook
+// that runs inside the same withLive lock right after a fresh AppendForKey
+// stores the event (never calling back into the queue or key store).
+func (a *API) idempotentCreateWith(w http.ResponseWriter, r *http.Request, kind event.Kind, idPath, key, hash, conflict, newID string,
+	resolve func() (event.Event, bool), afterAppend func(id string) error, reply func(id string)) {
 	if key != "" {
 		id, hitHash, found, err := a.cfg.Store.CreatedByKey(kind, idPath, key)
 		if err != nil {
@@ -69,7 +77,19 @@ func (a *API) idempotentCreate(w http.ResponseWriter, kind event.Kind, idPath, k
 		return
 	}
 	e.IdempotencyKey, e.RequestHash = key, hash
-	existingID, existingHash, stored, err := a.cfg.Store.AppendForKey(e, idPath)
+	var existingID, existingHash string
+	var stored bool
+	err := a.withLive(r, func() error {
+		var err error
+		existingID, existingHash, stored, err = a.cfg.Store.AppendForKey(e, idPath)
+		if err != nil || !stored || afterAppend == nil {
+			return err
+		}
+		return afterAppend(newID)
+	})
+	if writeRevoked(w, err) {
+		return
+	}
 	if err != nil {
 		a.internal(w)
 		return
@@ -263,12 +283,12 @@ func (a *API) createWorkspace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sb := sandbox
-		a.typedWorkspace(w, body.Machine, []string{body.Folder}, body.IdempotencyKey, hash, body.sentHash,
+		a.typedWorkspace(w, r, body.Machine, []string{body.Folder}, body.IdempotencyKey, hash, body.sentHash,
 			event.Event{Sandbox: &sb, Mode: body.eventMode(), Origin: maker})
 		return
 	}
 	id := queue.NewID("ws_")
-	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
+	a.idempotentCreate(w, r, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
 		func() (event.Event, bool) {
 			ref, conn := body.FolderRef, body.Machine
 			if conn == "" && a.cfg.Queue != nil {
@@ -557,6 +577,8 @@ func (a *API) discardWorkspace(w http.ResponseWriter, r *http.Request, id string
 	j, _, err := a.cfg.Queue.Discard(queue.DefaultTeam, wsID, ws.Machine, askedBy(r))
 	var removed *queue.RunnerRemovedError
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrAllApplied):
 		writeJSON(w, http.StatusOK, DiscardState{Already: true})
 		return
@@ -623,6 +645,8 @@ func (a *API) closeWorkspace(w http.ResponseWriter, r *http.Request, id string) 
 	j, _, err := a.cfg.Queue.CloseWorkspace(queue.DefaultTeam, wsID, ws.Machine, askedBy(r))
 	var removed *queue.RunnerRemovedError
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrApplyBusy):
 		writeJSON(w, http.StatusConflict, CloseState{State: "failed", Error: "an apply, discard, update or close of this workspace is still running or waiting; wait for it to end before closing"})
 		return
@@ -700,6 +724,8 @@ func (a *API) updateWorkspace(w http.ResponseWriter, r *http.Request, id string)
 	j, _, err := a.cfg.Queue.Update(queue.DefaultTeam, wsID, ws.Machine, askedBy(r), body.Mode == "merge")
 	var removed *queue.RunnerRemovedError
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrApplyBusy):
 		writeJSON(w, http.StatusConflict, UpdateState{State: "failed", Error: "an apply, discard or update of this workspace is still running or waiting; wait for it to end before updating"})
 		return
@@ -774,6 +800,8 @@ func (a *API) applyWorkspace(w http.ResponseWriter, r *http.Request, id string) 
 	// the same fold head_turn shows and the preview reads.
 	j, created, err := a.cfg.Queue.ApplyWorkspace(queue.DefaultTeam, wsID, body.Turn, askedBy(r))
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrAllApplied):
 		// Nothing the workspace can apply: the folder already holds its changes.
 		writeJSON(w, http.StatusOK, ApplyState{State: "applied", Already: true})
@@ -1040,10 +1068,23 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	hash := requestHash(parts...)
 	id := queue.NewID("")
-	a.idempotentCreate(w, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
+	var boundInTx ids.AgentID
+	var boundDone bool
+	var bindAgent func(string) error
+	if body.Agent != "" {
+		bindAgent = func(sID string) error {
+			var err error
+			boundInTx, err = a.cfg.Store.SetSessionAgent(ids.SessionID(sID), body.Agent, own.Harness, a.cfg.Now())
+			if err == nil {
+				boundDone = true
+			}
+			return err
+		}
+	}
+	a.idempotentCreateWith(w, r, event.SessionCreated, "$.session", body.IdempotencyKey, hash, sessionConflict, id,
 		func() (event.Event, bool) {
 			if fromFolder {
-				p, ok := a.folderPlace(w, c, body)
+				p, ok := a.folderPlace(w, r, c, body)
 				if !ok {
 					return event.Event{}, false
 				}
@@ -1091,6 +1132,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 			return event.Event{ID: "sc_" + id, Kind: event.SessionCreated, Time: a.cfg.Now().UTC(),
 				Session: id, Workspace: ws.ID, Title: title, Origin: asker, ReviewsTurn: reviewsTurn, ReviewsWorkspace: reviewsWS}, true
 		},
+		bindAgent,
 		func(sID string) {
 			sWS, sTitle, ok, err := a.cfg.Store.SessionWorkspace(sID)
 			if err != nil || !ok {
@@ -1098,16 +1140,30 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			// A retry runs this too, so a session recorded by a call that
-			// failed before its on was made gets it now.
-			if err := a.reportToOpener(sID, body.Report, c, asker); err != nil {
+			// failed before its on was made gets it now. Each follow-up write
+			// also checks liveness: a revoke landing after session.created
+			// stops here with 401 and leaves no on.
+			if err := a.reportToOpener(sID, body.Report, c, asker); writeRevoked(w, err) {
+				return
+			} else if err != nil {
 				a.internal(w)
 				return
 			}
 			if body.Agent != "" {
-				bound, err := a.cfg.Store.SetSessionAgent(ids.SessionID(sID), body.Agent, own.Harness, a.cfg.Now())
-				if err != nil {
-					a.internal(w)
-					return
+				bound := boundInTx
+				if !boundDone {
+					err := a.withLive(r, func() error {
+						var err error
+						bound, err = a.cfg.Store.SetSessionAgent(ids.SessionID(sID), body.Agent, own.Harness, a.cfg.Now())
+						return err
+					})
+					if writeRevoked(w, err) {
+						return
+					}
+					if err != nil {
+						a.internal(w)
+						return
+					}
 				}
 				if bound != body.Agent {
 					writeError(w, http.StatusConflict, otherAgent(bound, body.Agent))
@@ -1202,7 +1258,7 @@ func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 		}
 		switch mode {
 		case settings.ModeDirect:
-			return a.folderDirectWorkspace(w, c, p)
+			return a.folderDirectWorkspace(w, r, c, p)
 		case settings.ModeCopy, settings.ModeSandbox:
 		default:
 			writeError(w, http.StatusConflict, queue.ModeRefusal(queue.KindTurn, queue.Spec{AgentID: ag.ID, AgentMode: mode}))
@@ -1255,7 +1311,14 @@ func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 			e.Folder, e.FolderRef = ws.Folder, ws.FolderRef
 		}
 	}
-	if _, err := a.cfg.Store.AppendOnce(e); err != nil {
+	err := a.withLive(r, func() error {
+		_, err := a.cfg.Store.AppendOnce(e)
+		return err
+	})
+	if writeRevoked(w, err) {
+		return "", false
+	}
+	if err != nil {
 		a.internal(w)
 		return "", false
 	}
@@ -1270,7 +1333,7 @@ func (a *API) agentWorkspace(w http.ResponseWriter, r *http.Request, c *caller, 
 // turn token opens it only within its reach: one it makes is checked by
 // workspaceAuthority, one it finds as any named workspace is. false once it
 // has answered why not.
-func (a *API) folderDirectWorkspace(w http.ResponseWriter, c *caller, p sessionPlace) (string, bool) {
+func (a *API) folderDirectWorkspace(w http.ResponseWriter, r *http.Request, c *caller, p sessionPlace) (string, bool) {
 	all, err := a.cfg.Store.Workspaces()
 	if err != nil {
 		a.internal(w)
@@ -1303,7 +1366,14 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, c *caller, p sessionP
 	id := "ws_" + requestHash("direct workspace", body.Machine, body.FolderRef)[:16]
 	e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
 		Workspace: id, FolderRef: body.FolderRef, Machine: body.Machine, Sandbox: &sb, Mode: store.ModeDirect, Origin: c.origin()}
-	if _, err := a.cfg.Store.AppendOnce(e); err != nil {
+	err = a.withLive(r, func() error {
+		_, err := a.cfg.Store.AppendOnce(e)
+		return err
+	})
+	if writeRevoked(w, err) {
+		return "", false
+	}
+	if err != nil {
 		a.internal(w)
 		return "", false
 	}
@@ -1316,7 +1386,7 @@ func (a *API) folderDirectWorkspace(w http.ResponseWriter, c *caller, p sessionP
 // registered this answers 202 with the check, and the same request sent
 // again finds it. A turn token types a folder only where its reach is the
 // whole machine. false once it has answered.
-func (a *API) folderPlace(w http.ResponseWriter, c *caller, body SessionRequest) (sessionPlace, bool) {
+func (a *API) folderPlace(w http.ResponseWriter, r *http.Request, c *caller, body SessionRequest) (sessionPlace, bool) {
 	if body.Folder == "" {
 		machine := body.Machine
 		if machine == "" {
@@ -1343,7 +1413,7 @@ func (a *API) folderPlace(w http.ResponseWriter, c *caller, body SessionRequest)
 		writeError(w, http.StatusForbidden, agentPathRefused)
 		return sessionPlace{}, false
 	}
-	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: "session." + body.IdempotencyKey})
+	job, ok := a.checkFolders(w, r, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: "session." + body.IdempotencyKey})
 	if !ok {
 		return sessionPlace{}, false
 	}

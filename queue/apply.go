@@ -362,6 +362,12 @@ var ErrNoCopyYet = errors.New("queue: the session has no copy yet")
 // ErrMachineOffline. Each preview is a new job: the folder may have changed
 // since the last one.
 func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string, applies int, err error) {
+	return q.PreviewBy(team, wsID, nil)
+}
+
+// PreviewBy is Preview asked by by: checked in the same transaction as the
+// preview job insert, so a caller whose chain was revoked gets ErrTreeRevoked.
+func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, turn string, applies int, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
 	ws, ok, err := q.Workspace(team, wsID)
@@ -412,7 +418,7 @@ func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string
 	if !has {
 		return Job{}, "", 0, ErrAllApplied
 	}
-	p, done, applying, err := q.planApply(team, turn, nil)
+	p, done, applying, err := q.planApply(team, turn, by)
 	switch {
 	case err != nil:
 		return Job{}, turn, applies, err
@@ -428,10 +434,14 @@ func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string
 	}
 	// A preview the API gave up on ended with nobody to read it. Preview jobs
 	// are keyed by the workspace (every session of it shares the one copy).
-	if err := q.dropPreviews(team, `session = ? AND cancel = 1`, string(wsID)); err != nil {
-		return Job{}, turn, applies, err
-	}
-	job, _, err = q.create(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil)
+	// Check caller liveness and clean up inside the same transaction as the
+	// insert so a revoked caller changes nothing.
+	job, _, err = q.createAt(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil, nil, func(tx *sql.Tx) error {
+		if err := live(tx, team, linkParents(p.links)); err != nil {
+			return err
+		}
+		return dropJobsTx(tx, team, KindPreview, `session = ? AND cancel = 1`, string(wsID))
+	})
 	return job, turn, applies, err
 }
 
@@ -646,19 +656,23 @@ func (q *Queue) dropPreviews(team, where string, arg any) error {
 // dropJobs removes team's ended jobs of kind that match where (on jobs,
 // with one argument), and their attempts and attempt events.
 func (q *Queue) dropJobs(team, kind, where string, arg any) error {
-	jobs := `SELECT id FROM jobs WHERE team = ? AND kind = '` + kind + `' AND ended IS NOT NULL AND ` + where
 	return q.tx(func(tx *sql.Tx) error {
-		for _, del := range []string{
-			`DELETE FROM attempt_events WHERE attempt IN (SELECT id FROM attempts WHERE job IN (` + jobs + `))`,
-			`DELETE FROM attempts WHERE job IN (` + jobs + `)`,
-			`DELETE FROM jobs WHERE id IN (` + jobs + `)`,
-		} {
-			if _, err := tx.Exec(del, team, arg); err != nil {
-				return fmt.Errorf("queue: drop %s jobs: %w", kind, err)
-			}
-		}
-		return nil
+		return dropJobsTx(tx, team, kind, where, arg)
 	})
+}
+
+func dropJobsTx(tx *sql.Tx, team, kind, where string, arg any) error {
+	jobs := `SELECT id FROM jobs WHERE team = ? AND kind = '` + kind + `' AND ended IS NOT NULL AND ` + where
+	for _, del := range []string{
+		`DELETE FROM attempt_events WHERE attempt IN (SELECT id FROM attempts WHERE job IN (` + jobs + `))`,
+		`DELETE FROM attempts WHERE job IN (` + jobs + `)`,
+		`DELETE FROM jobs WHERE id IN (` + jobs + `)`,
+	} {
+		if _, err := tx.Exec(del, team, arg); err != nil {
+			return fmt.Errorf("queue: drop %s jobs: %w", kind, err)
+		}
+	}
+	return nil
 }
 
 // firstSpec is the spec of the session's first turn job: the folder it

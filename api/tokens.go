@@ -39,7 +39,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"os"
 
 	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/policy"
@@ -110,8 +109,7 @@ func (a *API) rulesOf(g run.Grant) (settings.Policy, error) {
 	if err != nil || a.cfg.Engine == nil {
 		return p, err
 	}
-	home, _ := os.UserHomeDir()
-	return p.Resolve(home)
+	return p.Resolve(a.cfg.Engine.UserHome())
 }
 
 // queueLimits are [limits] as the queue takes them. The queue checks them

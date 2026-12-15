@@ -66,6 +66,13 @@ func (c *Capabilities) folderPlaces() int {
 // or with nil returns it to the machine's default. It answers ErrNotFound for
 // no such runner of team, ErrBadState for a value out of range.
 func (q *Queue) SetTurnsAtOnce(team, id string, n *int) (Runner, error) {
+	return q.SetTurnsAtOnceBy(team, id, n, "")
+}
+
+// SetTurnsAtOnceBy is SetTurnsAtOnce asked by by, a key id (key_...) or turn
+// id: checked in the same transaction as the update, so a caller whose chain
+// was revoked first gets ErrTreeRevoked and writes nothing.
+func (q *Queue) SetTurnsAtOnceBy(team, id string, n *int, by string) (Runner, error) {
 	if n != nil && (*n < 1 || *n > MaxTurnsAtOnce) {
 		return Runner{}, ErrBadState
 	}
@@ -73,12 +80,20 @@ func (q *Queue) SetTurnsAtOnce(team, id string, n *int) (Runner, error) {
 	if n != nil {
 		v = *n
 	}
-	res, err := q.db.Exec(`UPDATE runners SET at_once = ? WHERE id = ? AND team = ? AND removed IS NULL`, v, id, team)
-	if err != nil {
-		return Runner{}, fmt.Errorf("queue: write runner: %w", err)
-	}
-	if k, _ := res.RowsAffected(); k == 0 {
-		return Runner{}, ErrNotFound
+	if err := q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
+		res, err := tx.Exec(`UPDATE runners SET at_once = ? WHERE id = ? AND team = ? AND removed IS NULL`, v, id, team)
+		if err != nil {
+			return fmt.Errorf("queue: write runner: %w", err)
+		}
+		if k, _ := res.RowsAffected(); k == 0 {
+			return ErrNotFound
+		}
+		return nil
+	}); err != nil {
+		return Runner{}, err
 	}
 	q.wake() // a raised value may let a waiting turn start
 	return q.GetRunner(team, id)

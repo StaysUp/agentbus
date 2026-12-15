@@ -20,6 +20,7 @@ import (
 // wall.no_sockets). A runner whose probe did not builds the open shape and
 // lists nothing. The probe itself is package wall's.
 func TestRunnerWallsWithSocketsClosed(t *testing.T) {
+	// Not parallel: it swaps probeWall, which every runner in this process calls.
 	was := probeWall
 	t.Cleanup(func() { probeWall = was })
 	for _, closed := range []bool{true, false} {
@@ -28,7 +29,7 @@ func TestRunnerWallsWithSocketsClosed(t *testing.T) {
 		}
 		home := t.TempDir()
 		log := filepath.Join(t.TempDir(), "walls.jsonl")
-		t.Setenv("ABTEST_FAKE_WALL_LOG", log)
+		ownEnv(t).Setenv("ABTEST_FAKE_WALL_LOG", log)
 		svc := runService(t, home, nil, 0)
 		tok := readToken(t, home)
 		var listed struct {

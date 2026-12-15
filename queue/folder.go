@@ -69,6 +69,9 @@ type FolderRequest struct {
 	// Paths is the folder to list ("~" for the home); a make's, the folder
 	// to make it in and the new folder's name.
 	Op string
+	// By is who asked for the folder job, checked in the same transaction
+	// as the job is created (live.go).
+	By *By
 }
 
 // Folder jobs that browse a machine's folders (Spec.FolderOp).
@@ -187,7 +190,7 @@ func (q *Queue) RegisterFolder(team string, r FolderRequest) (Job, bool, error) 
 	// The paths are in the request's hash (Typed is never stored), so a retry
 	// that types other folders under the same key is a conflict.
 	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, MakeHash: r.Hash, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine, FolderOp: r.Op}
-	job, created, err := q.create(team, KindFolder, key, spec, Links{}, nil, "", nil)
+	job, created, err := q.create(team, KindFolder, key, spec, Links{ApplyBy: r.By}, nil, "", nil)
 	if err != nil || !created {
 		return job, created, err
 	}
@@ -252,13 +255,23 @@ func (q *Queue) ForgetFolder(team, id string) error {
 // which of the usual config files its home holds. The API waits for it up
 // to FolderWait, reads it, and drops it (DropHome).
 func (q *Queue) AskHome(team, machine string) (Job, error) {
+	return q.AskHomeBy(team, machine, nil)
+}
+
+// AskHomeBy is AskHome asked by by: checked in the same transaction as the
+// home job cleanup and insert, so a caller whose chain was revoked gets
+// ErrTreeRevoked and changes nothing.
+func (q *Queue) AskHomeBy(team, machine string, by *By) (Job, error) {
 	// What an earlier ask left: a job its caller gave up on (cancelled)
 	// that ended since. A job another caller is about to read was never
 	// cancelled, and stays until that caller drops it.
-	if err := q.dropJobs(team, KindHome, `cancel = ?`, 1); err != nil {
-		return Job{}, err
-	}
-	job, _, err := q.create(team, KindHome, "", Spec{Machine: machine}, Links{}, nil, "", nil)
+	links := Links{ApplyBy: by}
+	job, _, err := q.createAt(team, KindHome, "", Spec{Machine: machine}, links, nil, "", nil, nil, func(tx *sql.Tx) error {
+		if err := live(tx, team, linkParents(links)); err != nil {
+			return err
+		}
+		return dropJobsTx(tx, team, KindHome, `cancel = ?`, 1)
+	})
 	return job, err
 }
 

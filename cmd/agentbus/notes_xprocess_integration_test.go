@@ -237,9 +237,10 @@ type xCall struct {
 //   - a note attached once the turn has ended reaches the next turn's first
 //     call, whatever its harness's instructions (first review, P2 3).
 func TestXProcNoteLife(t *testing.T) {
+	t.Parallel()
 	for _, c := range noteXCases() {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("AB_TEST_OR_KEY", "test-key-value-notes")
+			ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-notes")
 			dir := t.TempDir()
 			gate, stop := filepath.Join(dir, "go"), filepath.Join(dir, "stop")
 			var mu sync.Mutex
@@ -424,9 +425,10 @@ func TestXProcNoteLife(t *testing.T) {
 //     compaction, which did not carry the later note, so the next turn's
 //     start carries it, from the record, once, after turn 1's work.
 func TestXProcNoteAfterACompaction(t *testing.T) {
+	t.Parallel()
 	for _, c := range noteXCases() {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("AB_TEST_OR_KEY", "test-key-value-notes")
+			ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-notes")
 			dir := t.TempDir()
 			gate, stop, mid := filepath.Join(dir, "go"), filepath.Join(dir, "stop"), filepath.Join(dir, "mid")
 			compacted := make(chan struct{})
@@ -585,6 +587,7 @@ func (x *xproc) sessionEvents(session string) []event.Event {
 // says the call was changed: model.responded's edited names the notes, and
 // on the next turn, replayed, the history too.
 func TestXProcNoteBeforeATrailingSystemMessage(t *testing.T) {
+	t.Parallel()
 	const note = "the run_command result"
 	head := func(p string) string {
 		return `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"<system-reminder>r</system-reminder>"},{"type":"text","text":"` + p + `"}]},` +

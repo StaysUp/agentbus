@@ -109,17 +109,16 @@ func newReplayer(src Source, f format) *Replayer {
 // format is what own replay knows of one vendor's request layout. Every
 // rule that is the same for all vendors stays in the Replayer.
 type format interface {
-	// read sorts a stored call: its conversation (messages, or input items),
-	// its main-thread identity, and how many tools it offers.
-	read(c store.CallContext) (msgs []json.RawMessage, id string, tools int)
+	// split takes a request's body apart, and splitCall a stored call's
+	// pieces, without reading their shape: ok is false for a body that is not
+	// this format's. parts is the one parser (parts.go): what a request holds,
+	// read once, for every caller.
+	split(data []byte) (in input, ok bool)
+	splitCall(c store.CallContext) input
+	parts(in input, prompt string) request
 	// recoverable says a turn's main-thread identity can be read back from
 	// its stored calls when it is not in memory.
 	recoverable() bool
-	// mainLayout reports whether a stored request has the main thread's
-	// layout and was not compacted; hasPrompt whether it carries the turn's
-	// prompt at all.
-	mainLayout(msgs []json.RawMessage, prompt string) bool
-	hasPrompt(msgs []json.RawMessage, prompt string) bool
 	// replyKept says a whole reply (status 200, no error) with this stop
 	// reason has a kept reply the history needs.
 	replyKept(stop string) bool
@@ -152,11 +151,6 @@ type format interface {
 	// history is built from it: an earlier build's note moved to where place
 	// puts it now (order.go). It returns the messages' indexes.
 	mend(msgs []json.RawMessage) []int
-	// summarised reports whether a main-thread request that is not fresh
-	// carries a sign of a compaction: the harness's summary in place of the
-	// conversation. Only that makes a request compacted; a layout the gateway
-	// does not know is not a compaction.
-	summarised(req request, prompt string) bool
 	// prompt is the person's message; note is AgentBus's note.
 	prompt(text string) json.RawMessage
 	note(text string) json.RawMessage
@@ -171,12 +165,8 @@ type format interface {
 	conversation() string
 	userNote(text string) json.RawMessage
 	afterSummary(msgs []json.RawMessage) int
-	// parse reads a request; ok is false for a body that is not this
-	// format's, which passes unchanged.
-	parse(data []byte) (request, bool)
-	// fresh reports whether a request has the layout a fresh process sends
-	// on its turn; freshRule says that layout in words.
-	fresh(req request, prompt string) bool
+	// freshRule says in words the layout a fresh process sends on its turn
+	// (request.fresh).
 	freshRule() string
 	// build is the request with the history in front, and the header edit
 	// that goes with it, if any.
@@ -230,14 +220,6 @@ type format interface {
 	passOn(req request, h *history) ([]byte, func(http.Header))
 }
 
-// request is one model request as the splice reads it.
-type request struct {
-	fields []body.Field
-	msgs   []json.RawMessage // the conversation: messages, or input items
-	tools  int
-	id     string // its main-thread identity
-}
-
 // ending is how a kept reply left its turn.
 type ending struct {
 	finished bool
@@ -284,6 +266,10 @@ type history struct {
 	failedTurn string
 	// model is the model the turn's last request asked for, or "".
 	model string
+	// header is the billing header of the system prompt the turn's last
+	// request sent (Claude Code), which every later turn sends again
+	// (withHeader).
+	header json.RawMessage
 	// tools are the tool definitions of the turn's last request (Claude
 	// Code): among them each deferred tool ToolSearch loaded (carryLoaded).
 	tools []json.RawMessage
@@ -319,7 +305,12 @@ var ErrUnusable = errors.New("replay: the newest turn's history cannot be rebuil
 // ErrNoBase, ErrPending or ErrUnusable.
 type NoBase struct {
 	Why string
-	err error
+	// Turn is the turn whose history cannot be rebuilt: the session's
+	// newest, or an earlier one its history needs (a turn before turns that
+	// ran no model or were never acted on). Empty when the session has no
+	// turn.
+	Turn string
+	err  error
 }
 
 func (e *NoBase) Error() string { return e.err.Error() + ": " + e.Why }
@@ -366,15 +357,17 @@ func (r *Replayer) Base(session string) (Plan, error) {
 		if miss.kind == pendingCall {
 			sentinel = ErrPending
 		}
-		return Plan{}, &NoBase{Why: miss.why, err: sentinel}
+		return Plan{}, &NoBase{Why: miss.why, Turn: miss.turn, err: sentinel}
 	}
 	return Plan{Turn: turns[0], Failed: h.failed, FailedTurn: h.failedTurn}, nil
 }
 
-// missing is a turn without a usable history: not a store failure.
+// missing is a turn without a usable history: not a store failure. turn
+// names that turn; history sets it.
 type missing struct {
 	why  string
 	kind missingKind
+	turn string
 }
 
 type missingKind int
@@ -451,7 +444,21 @@ func (r *Replayer) turn(session, turn string) (turnInfo, error) {
 // is no history.
 //
 // keep stores a built history for later requests; Base does not keep.
+//
+// A history that cannot be built names its turn here, the one place: the
+// innermost turn whose history is missing, whichever path reached it (a
+// turn that ran no model, one never acted on). Codex reviews, 2026-12-14,
+// two rounds: the notice named a later turn than its reason did.
 func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
+	h, err := r.build(session, turn, keep)
+	if miss, ok := errors.AsType[*missing](err); ok && miss.turn == "" {
+		return nil, &missing{why: miss.why, kind: miss.kind, turn: turn}
+	}
+	return h, err
+}
+
+// build is history without naming the turn of a missing history.
+func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 	k := [2]string{session, turn}
 	r.mu.Lock()
 	h, ok := r.hists[k]
@@ -501,14 +508,20 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 			// Without its request the call cannot be classified.
 			return nil, &missing{why: "turn " + turn + "'s call " + a.Exchange + " has no stored request", kind: pendingCall}
 		}
-		msgs, id, tools := r.f.read(c)
-		calls = append(calls, call{a: a, c: c, msgs: msgs, id: id, tools: tools})
+		calls = append(calls, call{a: a, c: c, req: r.readCall(c, ti.prompt)})
 	}
 	// The main thread's identity: the oldest request with the main layout.
+	// A compacted request never fixes it: its summary may carry the prompt,
+	// and its system prompt need not be the main thread's (CodeRabbit,
+	// 2026-12-14). Compacted is the one test (compacted), never the text
+	// alone: a stored request of a turn that carried a history holds the
+	// earlier turns, and a person's message there may read like Claude
+	// Code's summary (Codex review, 2026-12-14: a pasted handover sent a
+	// whole session back to text).
 	main, known := "", false
 	for i := len(calls) - 1; i >= 0; i-- {
-		if r.f.mainLayout(calls[i].msgs, ti.prompt) {
-			main, known = calls[i].id, true
+		if calls[i].req.main && !r.compacted(calls[i], ti) {
+			main, known = calls[i].req.id, true
 			break
 		}
 	}
@@ -520,7 +533,7 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 		// gateway does not know; reading the turn as not acted on would
 		// drop its real work, so there is no history.
 		for _, c := range calls {
-			if c.tools > 0 || r.f.hasPrompt(c.msgs, ti.prompt) {
+			if c.req.tools > 0 || c.req.prompted {
 				return nil, &missing{why: "turn " + turn + "'s call " + c.a.Exchange +
 					" is in a layout the gateway does not know (no request of the turn has the main thread's layout), so its history cannot be rebuilt", kind: unusableCall}
 			}
@@ -534,7 +547,7 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 	// The turn's main-thread calls, newest first.
 	var mains []call
 	for _, c := range calls {
-		if isMain(c.id, main, true) || (c.a.Compacted && r.compacted(c, ti)) {
+		if isMain(c.req.id, main, true) || (c.a.Compacted && r.compacted(c, ti)) {
 			mains = append(mains, c)
 		}
 	}
@@ -549,6 +562,43 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 		}
 		return r.keep(k, h, keep)
 	}
+	// A call the vendor did not accept (no 2xx: refused, failed, or with no
+	// answer) is never a history base, the turn's newest included: its
+	// request may be one the vendor refused, such as one AgentBus made
+	// (2026-12-14: a note after a role-system message was refused and became
+	// every later turn's history), and nothing says the model ever read it.
+	// The history is built from the newest main call the vendor accepted,
+	// and its note says the calls after it got no such answer (Codex review,
+	// 2026-12-14). With none accepted, the model never read the turn.
+	failedAfter := newest.a
+	skip := 0
+	for skip < len(mains) && !accepted(mains[skip].a) {
+		skip++
+	}
+	if skip == len(mains) {
+		h, err = r.notReached(session, turn, ti, keep, failedAfter)
+		if err != nil {
+			return nil, err
+		}
+		return r.keep(k, h, keep)
+	}
+	if r.compacted(mains[skip], ti) {
+		// The newest call the vendor accepted is one its harness compacted:
+		// the history is built as after any compaction (CodeRabbit,
+		// 2026-12-14: the turn read as never reached, and lost that work).
+		// It gets every main call, the refused ones after it too, so its
+		// note says how the newest ended (CodeRabbit, then Codex review,
+		// 2026-12-14: with exit 0 the plan said nothing of the refusal).
+		h, err = r.compactedHistory(session, turn, ti, mains)
+		if err != nil {
+			return nil, err
+		}
+		return r.keep(k, h, keep)
+	}
+	mains = mains[skip:]
+	newest = &mains[0]
+	later := newest.a.Exchange != failedAfter.Exchange
+	x = newest.a.Exchange
 	a := newest.a
 	// A reply with an error did not arrive whole: its stop reason is what
 	// came before the stream broke, and the reply was never kept. It counts
@@ -566,7 +616,7 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 			return nil, &missing{why: "turn " + turn + "'s last main-thread reply " + x + " is not stored", kind: pendingCall}
 		}
 	}
-	h, err = r.fromCall(turn, newest.c, newest.msgs)
+	h, err = r.fromCall(turn, newest.c, newest.req.msgs)
 	if err != nil {
 		return nil, err
 	}
@@ -584,7 +634,21 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 	// had done the turn's work, and Claude Code's layout has no place for a
 	// note after a final reply (the note is an assistant message). The stop
 	// is still on the turn's run.ended and in the turn list.
-	if !e.finished {
+	switch {
+	case later && e.finished:
+		// The note has no place after a final reply (above); the turn's
+		// plan still says how it ended.
+		h.failed = laterWords(failedAfter)
+	case later:
+		end, err := r.src.TurnEnd(session, turn)
+		if err != nil {
+			return nil, err
+		}
+		h.messages = append(h.messages, e.results...)
+		if err := endUnfinished(r.f, h, turn, failedAfter, end, false, ending{}); err != nil {
+			return nil, err
+		}
+	case !e.finished:
 		end, err := r.src.TurnEnd(session, turn)
 		if err != nil {
 			return nil, err
@@ -594,6 +658,27 @@ func (r *Replayer) history(session, turn string, keep bool) (*history, error) {
 		}
 	}
 	return r.keep(k, h, keep)
+}
+
+// laterWords says a turn's newest model call got no answer the vendor
+// accepted, after the call its history is built from.
+func laterWords(a store.Call) string {
+	switch {
+	case !a.Responded:
+		return "its last model request got no reply"
+	case a.Status == 0:
+		// No vendor answered: the agent closed the call's connection itself,
+		// as when its turn is stopped (the gateway stores no status for it).
+		// It is not a vendor failure, and the note must not call it one
+		// (acceptance soak, 2026-11-06: the model told the person "the turn
+		// ended with a 502").
+		how := "it was stopped while its last model request was in flight"
+		if a.Error != "" {
+			how += " (" + strings.TrimSuffix(a.Error, ".") + ")"
+		}
+		return how + ", so that request got no reply"
+	}
+	return "its last model request failed with status " + strconv.Itoa(a.Status)
 }
 
 // fromCall starts a history from one stored call's request: its messages
@@ -695,7 +780,7 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		}
 		after++
 	}
-	h, err := r.fromCall(turn, base.c, base.msgs)
+	h, err := r.fromCall(turn, base.c, base.req.msgs)
 	if err != nil {
 		return nil, err
 	}
@@ -710,9 +795,15 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 	if canFollow(r.f, h.messages, r.f.note("")) != nil {
 		return nil, &missing{why: "turn " + turn + "'s last main-thread request before its harness compacted ends in a layout the gateway does not know", kind: unusableCall}
 	}
-	// The model's last words: the newest reply, when it finished the turn.
+	// The model's last words: the newest reply the vendor accepted, when it
+	// finished the turn. A newer call it did not accept says how the turn
+	// ended instead.
+	newest := 0
+	for newest < len(mains)-1 && !accepted(mains[newest].a) {
+		newest++
+	}
 	last, finished := "", false
-	if n := mains[0]; n.a.Responded && n.a.Status == 200 && n.a.Error == "" && r.f.replyKept(n.a.Stop) {
+	if n := mains[newest]; n.a.Responded && n.a.Status == 200 && n.a.Error == "" && r.f.replyKept(n.a.Stop) {
 		if got, ok, err := r.src.Reply(n.a.Exchange); err != nil {
 			return nil, err
 		} else if ok {
@@ -738,8 +829,11 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		how = stoppedWords
 	case end.ExitCode != nil && *end.ExitCode != 0:
 		how = exitWords(*end.ExitCode)
-	case !finished:
+	case !finished && newest == 0:
 		how = "its last model call did not finish the turn"
+	}
+	if newest > 0 {
+		how = strings.TrimSuffix(laterWords(mains[0].a)+"; "+how, "; ")
 	}
 	calls := " more model calls"
 	if after == 1 {
@@ -772,13 +866,12 @@ func accepted(a store.Call) bool {
 	return a.Responded && a.Status >= http.StatusOK && a.Status < http.StatusMultipleChoices
 }
 
-// call is one stored call of a turn, as history reads it.
+// call is one stored call of a turn, as history reads it: its request as
+// the one parser read it, for the turn's prompt.
 type call struct {
-	a     store.Call
-	c     store.CallContext
-	msgs  []json.RawMessage
-	id    string
-	tools int
+	a   store.Call
+	c   store.CallContext
+	req request
 }
 
 // compacted says a main-thread call is one its harness compacted: a request
@@ -807,11 +900,10 @@ type call struct {
 // after a refused call (1,357 of them, none a compaction, 2026-12-01 to
 // 12-14), and the sessions they are in must still continue.
 func (r *Replayer) compacted(c call, ti turnInfo) bool {
-	req := request{msgs: c.msgs, tools: c.tools, id: c.id}
-	if !r.f.summarised(req, ti.prompt) {
+	if !c.req.summarised {
 		return false
 	}
-	return c.a.Compacted || (ti.from == "" && !r.f.fresh(req, ti.prompt))
+	return c.a.Compacted || (ti.from == "" && !c.req.fresh)
 }
 
 // keep checks h against the vendor's order rules (soundHistory), then
@@ -836,7 +928,11 @@ func (r *Replayer) keep(k [2]string, h *history, keep bool) (*history, error) {
 // that failed (it ended with an error or a nonzero exit) was never acted on:
 // its history is the previous turn's, then the person's message, then a note
 // saying it was not acted on. A session's first turn has no previous one.
-func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool) (*history, error) {
+//
+// refused, when set, is the turn's newest main call: the turn's main thread
+// made calls, and the vendor accepted none of them (history), so the model
+// never read the turn either.
+func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool, refused ...store.Call) (*history, error) {
 	end, err := r.src.TurnEnd(session, turn)
 	if err != nil {
 		return nil, err
@@ -844,10 +940,12 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool) (*hi
 	if !end.Closed {
 		return nil, &missing{why: "turn " + turn + " made no model call and has not ended", kind: unusableCall}
 	}
-	if end.Error == "" && end.ExitCode != nil && *end.ExitCode == 0 && !end.ReplayFailed && !end.Stopped {
+	// A turn whose calls the vendor refused (refused) made them: its end
+	// says nothing of whether they are stored.
+	if len(refused) == 0 && end.Error == "" && end.ExitCode != nil && *end.ExitCode == 0 && !end.ReplayFailed && !end.Stopped {
 		return nil, &missing{why: "turn " + turn + " ended normally but none of its model calls are stored", kind: unusableCall}
 	}
-	if end.ExitCode == nil && end.Error == "" && !end.ReplayFailed {
+	if len(refused) == 0 && end.ExitCode == nil && end.Error == "" && !end.ReplayFailed {
 		// Closed with no exit code and no error: nothing says it failed.
 		return nil, &missing{why: "turn " + turn + " made no model call and its end is not known", kind: unusableCall}
 	}
@@ -872,9 +970,12 @@ func (r *Replayer) notReached(session, turn string, ti turnInfo, keep bool) (*hi
 		}
 		h.messages = append(h.messages, ph.messages...)
 		h.src = append(h.src, ph.src...)
-		h.prior, h.thread, h.model, h.tools = ph.prior, ph.thread, ph.model, ph.tools
+		h.prior, h.thread, h.model, h.tools, h.header = ph.prior, ph.thread, ph.model, ph.tools, ph.header
 	}
 	why := "it ended before the model was called"
+	if len(refused) > 0 {
+		why = laterWords(refused[0])
+	}
 	switch {
 	case end.ReplayFailed:
 		why = "AgentBus could not give it the earlier conversation, so the model was not called"
@@ -916,7 +1017,7 @@ func (r *Replayer) ranHistory(session, turn string, ran store.Ran, keep bool) (*
 		}
 		h.messages = append(h.messages, ph.messages...)
 		h.src = append(h.src, ph.src...)
-		h.prior, h.thread, h.model, h.tools = ph.prior, ph.thread, ph.model, ph.tools
+		h.prior, h.thread, h.model, h.tools, h.header = ph.prior, ph.thread, ph.model, ph.tools, ph.header
 		if h.failed = ph.failed; h.failed != "" {
 			h.failedTurn = cmp.Or(ph.failedTurn, turns[i+1])
 		}
@@ -957,21 +1058,8 @@ func endUnfinished(f format, h *history, turn string, a store.Call, end store.Tu
 	case kept:
 		// The reply said the turn goes on after it (codex's end_turn false).
 		how = "it stopped before the model finished its work"
-	case !a.Responded:
-		how = "its last model request got no reply"
-	case a.Status == 0:
-		// No vendor answered: the agent closed the call's connection itself,
-		// as when its turn is stopped (the gateway stores no status for it).
-		// It is not a vendor failure, and the note must not call it one
-		// (acceptance soak, 2026-11-06: the model told the person "the turn
-		// ended with a 502").
-		how = "it was stopped while its last model request was in flight"
-		if a.Error != "" {
-			how += " (" + strings.TrimSuffix(a.Error, ".") + ")"
-		}
-		how += ", so that request got no reply"
-	case a.Status != 200:
-		how = "its last model request failed with status " + strconv.Itoa(a.Status)
+	case !accepted(a):
+		how = laterWords(a)
 	case a.Error != "":
 		how = "its last reply did not arrive whole (" + strings.TrimSuffix(a.Error, ".") + "), so that reply is left out"
 	case a.Stop == "pause_turn":
@@ -1066,7 +1154,7 @@ func (r *Replayer) mainIdentity(session string, ti turnInfo, id string, fresh bo
 		return "", false, errors.New("the store could not be read")
 	}
 	if len(calls) > 0 {
-		main, found, unread, err := r.storedIdentity(calls, ti.prompt)
+		main, found, unread, err := r.storedIdentity(calls, ti)
 		switch {
 		case err != nil:
 			return "", false, errors.New("the store could not be read")
@@ -1095,7 +1183,7 @@ func (r *Replayer) mainIdentity(session string, ti turnInfo, id string, fresh bo
 // storedIdentity reads the main-thread identity from a turn's stored calls
 // (newest first): the system prompt of the oldest one with the main layout.
 // unread says a call's request was not stored, so it could not be read.
-func (r *Replayer) storedIdentity(calls []store.Call, prompt string) (id string, found, unread bool, err error) {
+func (r *Replayer) storedIdentity(calls []store.Call, ti turnInfo) (id string, found, unread bool, err error) {
 	for i := len(calls) - 1; i >= 0; i-- {
 		c, ok, err := r.src.CallContext(calls[i].Exchange, true)
 		if err != nil {
@@ -1105,15 +1193,15 @@ func (r *Replayer) storedIdentity(calls []store.Call, prompt string) (id string,
 			unread = true
 			continue
 		}
-		msgs, id, _ := r.f.read(c)
-		if r.f.mainLayout(msgs, prompt) {
+		req := r.readCall(c, ti.prompt)
+		if req.main && !r.compacted(call{a: calls[i], c: c, req: req}, ti) {
 			if !r.f.recoverable() {
 				// The stored request is not the one the agent sent (codex:
 				// its thread id was rewritten), so it cannot say which of
 				// the agent's requests is the main thread's.
 				return "", false, true, nil
 			}
-			return id, true, unread, nil
+			return req.id, true, unread, nil
 		}
 	}
 	return "", false, unread, nil
@@ -1236,13 +1324,13 @@ func (r *Replayer) rewrite(session, turn string, data []byte) gateway.Rewrite {
 // the turn's main thread not in the fresh layout, by the same test splice
 // forwards by. Nothing else is decided here and nothing is refused.
 func (r *Replayer) judge(session string, ti turnInfo, data []byte) []event.Event {
-	req, ok := r.f.parse(data)
+	req, ok := r.parse(data, ti.prompt)
 	if !ok {
 		return nil
 	}
-	fresh := r.f.fresh(req, ti.prompt)
+	fresh := req.fresh
 	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
-	if err != nil || !known || !isMain(req.id, main, known) || fresh || !r.f.summarised(req, ti.prompt) {
+	if err != nil || !known || !isMain(req.id, main, known) || fresh || !req.summarised {
 		return nil
 	}
 	return compactedEvent()
@@ -1255,16 +1343,28 @@ func (r *Replayer) refuse(why string) gateway.Rewrite {
 	}
 }
 
-// The splice's markers in Claude Code 2.1.319's first system message, the
-// message right after the person's (seen 2026-11-06). A fresh process puts
-// there: its SessionStart hook text, then "# Environment" with the
-// environment, deferred tools, skills listing, then the UserPromptSubmit hook
-// text, then the date. A resumed process sends only the two hook texts: the
-// rest is already in the replayed history's own copy of that message.
+// The splice's markers in Claude Code's first system message, the message
+// right after the person's. A fresh process puts there: its SessionStart
+// hook block (if any), then the "# Environment" block, the deferred-tools
+// and skills blocks, the UserPromptSubmit hook block, then the date block.
+// A resumed process sends only the two hook blocks: the rest is already in
+// the replayed history's own copy of that message.
+//
+// Each of these blocks is read in either of two shapes: the bare heading
+// read off 2.1.319 on 2026-11-06, or wrapped in its own
+// <system-reminder>...</system-reminder>, blocks separated by a blank line,
+// seen on 2.1.318 in a live run against a real subscription on 2026-12-14.
+// Which shape an install sends is a live question, not a version number (a
+// smaller build number here sent the wrapped shape), so both are read; a
+// message mixing the two shapes is not one the gateway knows.
 const (
-	envMark  = "\n\n# Environment\n"
-	upsMark  = "\n\nUserPromptSubmit hook additional context:"
-	dateMark = "\n\nToday's date is "
+	openSystemReminder  = "<system-reminder>\n"
+	closeSystemReminder = "\n</system-reminder>"
+)
+const (
+	envHeader  = "# Environment\n"
+	upsHeader  = "UserPromptSubmit hook additional context:"
+	dateHeader = "Today's date is "
 )
 
 // Two parts of the environment that change when the turn's tools change
@@ -1274,10 +1374,32 @@ const (
 // server's tools are deferred, so a tool server new to the session is in
 // both and nowhere else.
 const (
-	deferredMark = "\n\nThe following deferred tools are now available via ToolSearch."
-	mcpMark      = "\n\n# MCP Server Instructions\n"
-	skillsMark   = "\n\nThe following skills are available"
+	deferredHeader = "The following deferred tools are now available via ToolSearch."
+	mcpHeader      = "# MCP Server Instructions\n"
+	skillsHeader   = "The following skills are available"
 )
+
+// markIn finds where a block headed by text starts in s, in either shape
+// (see above): idx is the index of the block's leading blank line, or 0
+// when text opens s directly with no block before it; skip is how many
+// bytes from idx the block's own header text starts at (past the blank
+// line, and past the wrapping tag when the block is wrapped); wrapped says
+// which shape matched. ok is false when text is not found in either shape.
+func markIn(s, text string) (idx, skip int, wrapped, ok bool) {
+	if i := strings.Index(s, "\n\n"+openSystemReminder+text); i >= 0 {
+		return i, 2 + len(openSystemReminder), true, true
+	}
+	if i := strings.Index(s, "\n\n"+text); i >= 0 {
+		return i, 2, false, true
+	}
+	if strings.HasPrefix(s, openSystemReminder+text) {
+		return 0, len(openSystemReminder), true, true
+	}
+	if strings.HasPrefix(s, text) {
+		return 0, 0, false, true
+	}
+	return -1, 0, false, false
+}
 
 // cutTurnSystem keeps a fresh first system message's hook texts: everything
 // before the environment, and the UserPromptSubmit hook text without the date
@@ -1292,19 +1414,18 @@ const (
 // tools (found on his runner, 2026-11-11: the tools were listed and the
 // model never saw their names).
 func cutTurnSystem(t, prior string) (string, error) {
-	i := strings.Index(t, envMark)
-	if strings.HasPrefix(t, envMark[2:]) {
-		// No SessionStart hook text: the message starts with the section.
-		i = 0
-	}
-	if i < 0 {
+	i, _, _, ok := markIn(t, envHeader)
+	if !ok {
 		return "", errors.New(`the first system message has no "# Environment" section, so the harness's layout is not one the gateway knows`)
 	}
 	head, rest := t[:i], t[i:]
 	var ups string
-	if u := strings.Index(rest, upsMark); u >= 0 {
+	// The leading blank line is always two bytes, wrapped or not: ups keeps
+	// the block as the agent sent it, tag included, so the only thing taken
+	// off here is the blank line that joins it to what came before.
+	if u, _, _, ok := markIn(rest, upsHeader); ok {
 		ups = rest[u+2:]
-		if d := strings.LastIndex(ups, dateMark); d >= 0 {
+		if d, _, _, ok := markIn(ups, dateHeader); ok {
 			ups = ups[:d]
 		}
 	}
@@ -1326,10 +1447,16 @@ func cutTurnSystem(t, prior string) (string, error) {
 // gone is not found by ToolSearch.
 func newInEnv(env, prior string) string {
 	var parts []string
-	if i := strings.Index(env, deferredMark); i >= 0 {
-		list := env[i+2:]
-		if j := strings.Index(list, "\n\n"); j >= 0 {
-			list = list[:j]
+	if i, skip, wrapped, ok := markIn(env, deferredHeader); ok {
+		list := env[i+skip:]
+		end := -1
+		if wrapped {
+			end = strings.Index(list, closeSystemReminder)
+		} else {
+			end = strings.Index(list, "\n\n")
+		}
+		if end >= 0 {
+			list = list[:end]
 		}
 		header, names, _ := strings.Cut(list, "\n")
 		known := map[string]bool{}
@@ -1346,15 +1473,23 @@ func newInEnv(env, prior string) string {
 			parts = append(parts, header+"\n"+strings.Join(add, "\n"))
 		}
 	}
-	if i := strings.Index(env, mcpMark); i >= 0 {
-		sec := env[i+2:]
+	if i, skip, wrapped, ok := markIn(env, mcpHeader); ok {
+		sec := env[i+skip:]
 		end := len(sec)
-		for _, m := range []string{skillsMark, "\n\n# ", upsMark, dateMark} {
-			if j := strings.Index(sec, m); j >= 0 && j < end {
+		for _, h := range []string{skillsHeader, "# ", upsHeader, dateHeader} {
+			prefix := "\n\n" + h
+			if wrapped {
+				prefix = "\n\n" + openSystemReminder + h
+			}
+			if j := strings.Index(sec, prefix); j >= 0 && j < end {
 				end = j
 			}
 		}
-		if sec = sec[:end]; !strings.Contains(prior, sec) {
+		sec = sec[:end]
+		if wrapped {
+			sec = strings.TrimSuffix(sec, closeSystemReminder)
+		}
+		if !strings.Contains(prior, sec) {
 			parts = append(parts, sec)
 		}
 	}
@@ -1393,11 +1528,11 @@ const maxBreakpoints = 4
 // that goes with it, and how many history messages went in. pass means the
 // request is not the turn's main thread and goes on unchanged.
 func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte, hdr func(http.Header), n int, pass bool, evs []event.Event, err error) {
-	req, ok := r.f.parse(data)
+	req, ok := r.parse(data, ti.prompt)
 	if !ok {
 		return nil, nil, 0, true, nil, nil
 	}
-	fresh := r.f.fresh(req, ti.prompt)
+	fresh := req.fresh
 	// The one rule (isMain). The main thread's identity is fixed by the
 	// turn's first request in the fresh layout, which always comes first, and
 	// is never changed after.
@@ -1411,7 +1546,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 		// Another system prompt (codex: another thread): a subagent or a
 		// side call, never main, whatever its messages carry.
 		return nil, nil, 0, true, nil, nil
-	case known && !fresh && carried != nil && r.f.summarised(req, ti.prompt):
+	case known && !fresh && carried != nil && req.summarised:
 		// The main thread with the harness's summary in place of its
 		// conversation, after its requests carried the history: the harness
 		// compacted its context inside this one turn, and its summary covers
@@ -1436,7 +1571,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 		// Before the main thread's first request. One with no tools and no
 		// prompt is a side call (Claude Code's quota check); anything else
 		// is a layout the gateway does not know.
-		if req.tools == 0 && !r.f.hasPrompt(req.msgs, ti.prompt) {
+		if req.tools == 0 && !req.prompted {
 			return nil, nil, 0, true, nil, nil
 		}
 		return nil, nil, 0, false, nil, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
@@ -1467,7 +1602,7 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 	// The spliced body keeps the vendor's order rules. One that breaks
 	// them is refused, as any request whose history cannot be placed: sent
 	// on as the harness sent it, the model would get a turn with no past.
-	if built, ok := r.f.parse(out); !ok {
+	if built, ok := r.parse(out, ti.prompt); !ok {
 		return nil, nil, 0, false, nil, errors.New("the request with the history in front cannot be read")
 	} else if err := changedSound(r.f, req.msgs, built.msgs); err != nil {
 		return nil, nil, 0, false, nil, errors.New("the request with the history of turn " + ti.from + " in front breaks the vendor's order rules: " + err.Error())
@@ -1590,22 +1725,6 @@ type claude struct{}
 // passOn: the request goes on as sent; its identity is its system prompt.
 func (claude) passOn(request, *history) ([]byte, func(http.Header)) { return nil, nil }
 
-func (claude) read(c store.CallContext) ([]json.RawMessage, string, int) {
-	var msgs, sys []json.RawMessage
-	tools := 0
-	for _, p := range c.Pieces {
-		switch p.Kind {
-		case body.Message:
-			msgs = append(msgs, p.JSON)
-		case body.System:
-			sys = append(sys, p.JSON)
-		case body.Tool:
-			tools++
-		}
-	}
-	return msgs, identityOf(sys), tools
-}
-
 // claudeCutStops are the stop reasons of a Claude reply the API cut off
 // before the model was done: its output limit, or the model's context window
 // (Anthropic's "Stop reasons and fallback", read 2026-12-06).
@@ -1613,44 +1732,51 @@ var claudeCutStops = map[string]bool{"max_tokens": true, "model_context_window_e
 
 func (claude) recoverable() bool { return true }
 
-// mainLayout: the turn's prompt and a role-system message, or the prompt
-// and one of Claude Code's reminders in a user message, as its reminder
-// layout carries them (freshLayout). A stored request of a replayed turn has
-// the earlier turns' history in front of the prompt, so this looks at the
-// whole request, not at where a fresh one puts the prompt (Codex review,
-// 2026-12-14: a reminder-only session could not go past its second turn).
-func (claude) mainLayout(msgs []json.RawMessage, prompt string) bool {
-	if mainLayout(msgs, prompt) {
-		return true
-	}
-	if !hasPrompt(msgs, prompt) {
-		return false
-	}
-	for _, m := range msgs {
-		if role(m) != "user" {
-			continue
-		}
-		blocks, _ := body.Elements(field(m, "content"))
-		for _, b := range blocks {
-			if isReminder(b) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (claude) hasPrompt(msgs []json.RawMessage, prompt string) bool { return hasPrompt(msgs, prompt) }
-
 // replyKept: a finished reply (a stop reason other than pause_turn or none)
 // or one that asked for a tool.
 func (claude) replyKept(stop string) bool { return stop != "pause_turn" && stop != "" }
 
 func (claude) carry(h *history, c store.CallContext) {
 	h.prior = priorTurnContext(c.Request)
+	first := true
 	for _, p := range c.Pieces {
-		if p.Kind == body.Tool {
+		switch p.Kind {
+		case body.Tool:
 			h.tools = append(h.tools, p.JSON)
+		case body.System:
+			if first && isHeader(p.JSON) {
+				h.header = p.JSON
+			}
+			first = false
+		}
+	}
+}
+
+// headerMark opens Claude Code's billing header, the first block of its
+// system prompt: "x-anthropic-billing-header: cc_version=2.1.318" and more
+// (2.1.3xx). Its suffix differs from one launch of the binary to the next
+// (2026-11-06), and the system prompt comes before every message, so a turn
+// that sent its own wrote the whole conversation to the prompt cache again
+// (usage report #457, 2026-12-14). Own replay sends the session's earlier
+// one (build).
+const headerMark = "x-anthropic-billing-header:"
+
+// isHeader says b, a system block, is Claude Code's billing header.
+func isHeader(b json.RawMessage) bool {
+	return body.Label(b, "type") == "text" && strings.HasPrefix(textOf(field(b, "text")), headerMark)
+}
+
+// withHeader is fields with the system prompt's billing header made header,
+// the one the session sent before: the rest of the system prompt is this
+// process's own. Nothing changes when either has none.
+func withHeader(fields []body.Field, system []json.RawMessage, header json.RawMessage) {
+	if header == nil || len(system) == 0 || !isHeader(system[0]) || string(system[0]) == string(header) {
+		return
+	}
+	out := append([]json.RawMessage{header}, system[1:]...)
+	for i, f := range fields {
+		if f.Key == "system" {
+			fields[i].Value = joinArray(out)
 		}
 	}
 }
@@ -1713,34 +1839,6 @@ func (claude) refusal(msg string) *gateway.Refusal {
 	return &gateway.Refusal{Status: 400, ContentType: "application/json", Body: b}
 }
 
-func (claude) parse(data []byte) (request, bool) {
-	fields, err := body.Fields(data)
-	if err != nil {
-		return request{}, false
-	}
-	var msgsRaw json.RawMessage
-	tools := 0
-	for _, f := range fields {
-		switch f.Key {
-		case "messages":
-			msgsRaw = f.Value
-		case "tools":
-			els, _ := body.Elements(f.Value)
-			tools = len(els)
-		}
-	}
-	msgs, ok := body.Elements(msgsRaw)
-	if !ok {
-		return request{}, false
-	}
-	return request{fields: fields, msgs: msgs, tools: tools, id: systemIdentity(fields)}, true
-}
-
-func (claude) fresh(req request, prompt string) bool {
-	_, ok := freshLayout(req.msgs, prompt)
-	return ok
-}
-
 func (claude) freshRule() string {
 	return "(its system prompt) does not carry the turn's prompt as the last text block of its user messages before its first system message, nor in its first user message with only Claude Code's reminders after it"
 }
@@ -1748,13 +1846,14 @@ func (claude) freshRule() string {
 // build puts the history in front of a fresh Claude Code request.
 func (claude) build(req request, h *history, prompt string) ([]byte, func(http.Header), error) {
 	fields, msgs := req.fields, req.msgs
+	withHeader(fields, req.system, h.header)
 	var safeguards json.RawMessage
 	for _, f := range fields {
 		if f.Key == "safeguards" {
 			safeguards = f.Value
 		}
 	}
-	fl, _ := freshLayout(msgs, prompt)
+	fl := req.at
 	promptText := fl.text
 	var err error
 
@@ -1772,7 +1871,7 @@ func (claude) build(req request, h *history, prompt string) ([]byte, func(http.H
 	if fl.sys >= 0 {
 		m1 = msgs[fl.sys]
 		env = systemText(msgs[fl.sys : fl.sys+1])
-		if prior := systemText(h.messages); strings.Contains(prior, envMark[2:]) {
+		if prior := systemText(h.messages); strings.Contains(prior, envHeader) {
 			if m1, err = cutMessage(msgs[fl.sys], prior); err != nil {
 				return nil, nil, err
 			}
@@ -2168,26 +2267,12 @@ func (claude) withoutThinking(m json.RawMessage) (json.RawMessage, bool) {
 	return out, true
 }
 
-// systemIdentity names a request's system prompt: its blocks after the first,
-// without cache_control. The first block is Claude Code's billing header,
-// whose suffix differed between processes in the research (2026-11-06), so it
-// is left out. A subagent's request has a system prompt of its own.
-func systemIdentity(top []body.Field) string {
-	for _, f := range top {
-		if f.Key != "system" {
-			continue
-		}
-		if els, ok := body.Elements(f.Value); ok {
-			return identityOf(els)
-		}
-		return identityOf([]json.RawMessage{f.Value})
-	}
-	return ""
-}
-
 // identityOf names a system prompt from its blocks, as the request carried
-// them (the store keeps them as pieces, one per block, or the string as one).
-// A system string is named whole; a list by its blocks after the first.
+// them (the store keeps them as pieces, one per block, or the string as one),
+// without cache_control. A system string is named whole; a list by its
+// blocks after the first: the first is Claude Code's billing header, whose
+// suffix differs between processes (2026-11-06, headerMark). A subagent's
+// request has a system prompt of its own.
 func identityOf(blocks []json.RawMessage) string {
 	if len(blocks) == 1 && body.IsString(blocks[0]) {
 		return string(blocks[0])
@@ -2205,171 +2290,6 @@ func identityOf(blocks []json.RawMessage) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
-}
-
-// freshAt is where a fresh Claude Code request has its parts.
-type freshAt struct {
-	// text is the prompt's text block's text value; at is the message that
-	// holds it, the last of the person's messages.
-	text json.RawMessage
-	at   int
-	// end is where the person's message, and AgentBus's notes after it,
-	// end: the first message of the rest of the request. sys is the first
-	// role-system message (end-1), or -1 in the reminder layout.
-	end, sys int
-	// after are the blocks of message at after the prompt's: in the
-	// reminder layout, the environment and Claude Code's other reminders.
-	// env are the reminders in front of the prompt that hold the
-	// environment, in the reminder layout: the rest in front of it is
-	// standing context the history already holds.
-	after, env []json.RawMessage
-}
-
-// freshLayout checks a fresh Claude Code request's layout. Claude Code has
-// two:
-//   - the system layout: the person's message, then a role-system message
-//     with the environment. The person's message is every user message
-//     before that system message (personsMessage), and the last of them is a
-//     list whose last block is the text of the turn's prompt. AgentBus's notes
-//     may stand between the two (place puts a note before a trailing system
-//     message).
-//   - the reminder layout, with no role-system message at all: what the
-//     system messages held is a <system-reminder> block inside a user
-//     message, the environment in the person's message. Claude Code 2.1.341
-//     sends it after the API refused a role-system message
-//     (system_role_misplaced), for the rest of its process, and to a model
-//     without system-role messages (2026-12-14, the 94 refused calls). The
-//     person's message holds the turn's prompt as a text block, Claude Code's
-//     reminders in front of it, and only reminders after it.
-func freshLayout(msgs []json.RawMessage, prompt string) (freshAt, bool) {
-	end, sys := personsMessage(msgs), -1
-	if end >= 1 {
-		sys, end = end, end+1
-	} else {
-		for _, m := range msgs {
-			if role(m) == "system" {
-				return freshAt{}, false
-			}
-		}
-		end = leadingUser(msgs)
-		if end < 1 || role(msgs[0]) != "user" {
-			return freshAt{}, false
-		}
-	}
-	last := end
-	if sys >= 0 {
-		last = sys
-	}
-	at := last - 1
-	for at >= 0 && isClaudeNote(msgs[at]) {
-		at--
-	}
-	if at < 0 {
-		return freshAt{}, false
-	}
-	blocks, ok := body.Elements(field(msgs[at], "content"))
-	if !ok || len(blocks) == 0 {
-		return freshAt{}, false
-	}
-	p := len(blocks) - 1
-	if sys < 0 {
-		// The prompt's block, then reminders only; and a reminder of
-		// Claude Code's somewhere in the person's message, which no side
-		// call carries.
-		for p >= 0 && isReminder(blocks[p]) {
-			p--
-		}
-		reminded := p < len(blocks)-1
-		for _, b := range blocks[:max(p, 0)] {
-			reminded = reminded || isReminder(b)
-		}
-		if p < 0 || !reminded {
-			return freshAt{}, false
-		}
-	}
-	if body.Label(blocks[p], "type") != "text" {
-		return freshAt{}, false
-	}
-	text := field(blocks[p], "text")
-	var s string
-	if json.Unmarshal(text, &s) != nil || !samePrompt(s, prompt) {
-		return freshAt{}, false
-	}
-	var env []json.RawMessage
-	if sys < 0 {
-		for _, b := range blocks[:p] {
-			if isReminder(b) && strings.Contains(textOf(field(b, "text")), envMark[2:]) {
-				env = append(env, b)
-			}
-		}
-	}
-	return freshAt{text: text, at: at, end: end, sys: sys, after: blocks[p+1:], env: env}, true
-}
-
-// isReminder says b is a text block of Claude Code's own context.
-func isReminder(b json.RawMessage) bool {
-	return body.Label(b, "type") == "text" && strings.HasPrefix(textOf(field(b, "text")), reminderMark)
-}
-
-// personsMessage is the index of a fresh request's first system message
-// when only user messages come before it, which are then the person's
-// message; -1 otherwise. Claude Code sends the person's message as one user
-// message, unless the prompt names a file that exists in the folder ("@path",
-// as CodeRabbit's review comments do): then it puts that file's read in
-// front of the prompt, and its first block, the Read call, in a user
-// message of its own (2.1.333, seen 2026-12-01 against a local listener:
-// [user: Read call] [user: Read result, the context blocks, the prompt]
-// [system]). Read as a single message, such a request was not fresh, and
-// every replayed turn whose prompt named a file was refused six times and
-// ended with exit 1 (12 turns on 2.1.332 and 2.1.333, 2026-11-30 to
-// 2026-12-01).
-func personsMessage(msgs []json.RawMessage) int {
-	for i, m := range msgs {
-		switch role(m) {
-		case "user":
-		case "system":
-			return i
-		default:
-			return -1
-		}
-	}
-	return -1
-}
-
-// personEnd is where a fresh request's person's message ends, in either of
-// Claude Code's layouts (freshLayout), without AgentBus's notes after it; 0
-// when the request opens with no user message.
-func personEnd(msgs []json.RawMessage) int {
-	end := personsMessage(msgs)
-	if end < 1 {
-		for _, m := range msgs {
-			if role(m) == "system" {
-				return 0
-			}
-		}
-		end = leadingUser(msgs)
-	}
-	for end > 0 && isClaudeNote(msgs[end-1]) {
-		end--
-	}
-	return end
-}
-
-// mainLayout reports whether a stored request has the main thread's layout: a
-// user message carries the turn's prompt and a role-system message is present.
-// It fixes the main thread's identity (the oldest such request) and checks
-// that the newest main call was not compacted; it never decides on its own
-// whether a call is the main thread's (isMain does).
-func mainLayout(msgs []json.RawMessage, prompt string) bool {
-	if !hasPrompt(msgs, prompt) {
-		return false
-	}
-	for _, m := range msgs {
-		if role(m) == "system" {
-			return true
-		}
-	}
-	return false
 }
 
 func samePrompt(a, b string) bool { return strings.TrimSpace(a) == strings.TrimSpace(b) }

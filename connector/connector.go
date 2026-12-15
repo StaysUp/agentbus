@@ -1534,7 +1534,21 @@ func hashIn(rt *os.Root, name string) (hash string, mode fs.FileMode, exists boo
 
 // Jobs is the connector as the machine's runner calls it (runner.FolderSide):
 // the answers in the queue's words.
-type Jobs struct{ *Connector }
+type Jobs struct {
+	*Connector
+	// Home is the person's home folder on this machine: the ~ of a folder
+	// a person typed. Empty is the process's own (os.UserHomeDir).
+	Home string
+}
+
+// home is j.Home, or the process's own home folder when that is empty.
+func (j Jobs) home() string {
+	if j.Home != "" {
+		return j.Home
+	}
+	h, _ := os.UserHomeDir()
+	return h
+}
 
 // FolderJob is Folders.Add, for a folder job: a folder a person typed,
 // checked and registered. A leading ~ is this machine's home (folders.Expand),
@@ -1542,8 +1556,7 @@ type Jobs struct{ *Connector }
 // sentence each, naming no path. A job stopped while the folder was checked
 // registers nothing.
 func (j Jobs) FolderJob(ctx context.Context, path string) (string, error) {
-	home, _ := os.UserHomeDir()
-	path, err := folders.Expand(path, home)
+	path, err := folders.Expand(path, j.home())
 	if err != nil {
 		return "", err
 	}
@@ -1560,7 +1573,7 @@ func (j Jobs) FolderJob(ctx context.Context, path string) (string, error) {
 // folder at path, on this machine, with this machine's home. It reads names
 // only and registers nothing.
 func (j Jobs) ListJob(ctx context.Context, path string) (queue.FolderListing, error) {
-	home, _ := os.UserHomeDir()
+	home := j.home()
 	l, err := folders.List(path, home, queue.MaxListed, queue.MaxListedBytes)
 	if err != nil {
 		return queue.FolderListing{}, err
@@ -1578,8 +1591,7 @@ func (j Jobs) MakeJob(ctx context.Context, parent, name string) (string, error) 
 	if err := ctx.Err(); err != nil {
 		return "", errors.New("the folder job was stopped")
 	}
-	home, _ := os.UserHomeDir()
-	return folders.Make(parent, name, home)
+	return folders.Make(parent, name, j.home())
 }
 
 // PreviewJob is PreviewPlaces, for a preview job: Apply's dry run.
