@@ -58,11 +58,16 @@ type KeyStore interface {
 	Keys(team string) ([]queue.Key, error)
 	RevokeKey(team, id string, now time.Time) (queue.Key, error)
 	RevokeKeyTree(team, id string, now time.Time) (queue.KeyRevoke, error)
+	RevokeKeyTreeBy(team, id, by string, now time.Time) (queue.KeyRevoke, error)
 	KeyUsed(id string, now time.Time) error
 	// Live is the one answer to whether a key or turn is live: every link
 	// of its maker chain is (queue.Live). KeyByHash and CreateKey ask it
 	// inside; the door asks it for a turn's token.
 	Live(team, ref string) error
+	// WithLive runs fn while holding the key store's write lock, only if
+	// ref is live (queue.WithLive), so a write outside the queue cannot
+	// land after a revocation commits.
+	WithLive(team, ref string, fn func() error) error
 }
 
 // HashOf is the hex SHA-256 of a key: all control keeps of it.
@@ -198,6 +203,9 @@ func (a *API) makeKey(name string, signIn bool, by *queue.By, maker policy.Polic
 		a.keyUse.forget(old.ID)
 		a.keyReqs.end(old.ID)
 	}
+	if revoked != nil {
+		a.endRevokedTurns()
+	}
 	// A key is made only with its record: when the record cannot be
 	// written, the new key is revoked again before anyone has its value
 	// (found in review, 2026-12-09).
@@ -302,8 +310,10 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusServiceUnavailable, noKeysHere)
 		return
 	}
-	tree, err := a.cfg.Keys.RevokeKeyTree(queue.DefaultTeam, id, a.cfg.Now())
+	tree, err := a.cfg.Keys.RevokeKeyTreeBy(queue.DefaultTeam, id, callerRef(r), a.cfg.Now())
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no such key, or it is already revoked")
 		return
@@ -323,6 +333,7 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 		for _, k := range keys {
 			a.keyReqs.end(k.ID)
 		}
+		a.endRevokedTurns()
 	}()
 	// The turns of its tree were stopped with the revoke, in its
 	// transaction (queue.RevokeKeyTree). The keys stay revoked either way:
@@ -343,8 +354,47 @@ func (a *API) revokeKey(w http.ResponseWriter, r *http.Request, id string) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// keyOf is the key not revoked whose SHA-256 is sum. A use is noted at most
-// once a minute per key (its last_used).
+// callerRef is r's caller as queue.Live reads it: the turn id for a turn
+// token, else the API key id, else "" when no key or turn sent the request.
+func callerRef(r *http.Request) string {
+	c := callerOf(r)
+	if c.Turn != "" {
+		return c.Turn
+	}
+	return c.KeyID
+}
+
+// withLive runs write while holding the key store's write transaction, only if
+// r's caller chain is live (queue.WithLive). Control wires Config.Keys and
+// Config.Queue to the same queue so this check and the queue's own live(tx)
+// checks read one table under one lock. When the service has no key store or
+// the request used no key or turn token, write runs directly. write must not
+// call back into the queue or key store.
+func (a *API) withLive(r *http.Request, write func() error) error {
+	ref := callerRef(r)
+	if a.cfg.Keys == nil || ref == "" {
+		return write()
+	}
+	return a.cfg.Keys.WithLive(queue.DefaultTeam, ref, write)
+}
+
+// writeRevoked writes 401 when err is queue.ErrTreeRevoked and reports whether
+// it did.
+func writeRevoked(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, queue.ErrTreeRevoked) {
+		return false
+	}
+	writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+	return true
+}
+
+// revoked reports whether r's caller chain is confirmed revoked.
+func (a *API) revoked(r *http.Request) bool {
+	ref := callerRef(r)
+	return a.cfg.Keys != nil && ref != "" && errors.Is(a.cfg.Keys.Live(queue.DefaultTeam, ref), queue.ErrTreeRevoked)
+}
+
+// keyOf is the key not revoked whose SHA-256 is sum.
 func (a *API) keyOf(sum [32]byte) (queue.Key, bool) {
 	if a.cfg.Keys == nil {
 		return queue.Key{}, false
@@ -353,10 +403,32 @@ func (a *API) keyOf(sum [32]byte) (queue.Key, bool) {
 	if err != nil {
 		return queue.Key{}, false
 	}
-	if now := a.cfg.Now(); a.keyUse.due(k.ID, now) {
-		_ = a.cfg.Keys.KeyUsed(k.ID, now)
-	}
 	return k, true
+}
+
+// noteKeyUse notes a use of key id at most once a minute (its last_used),
+// once the request has been admitted.
+func (a *API) noteKeyUse(id string) {
+	if a.cfg.Keys == nil {
+		return
+	}
+	if now := a.cfg.Now(); a.keyUse.due(id, now) {
+		_ = a.cfg.Keys.KeyUsed(id, now)
+	}
+}
+
+// keyActive reports whether r's bearer token still names unrevoked key id,
+// without noting a second use or falling through to runner tokens.
+func (a *API) keyActive(r *http.Request, id string) bool {
+	if a.cfg.Keys == nil {
+		return false
+	}
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if !ok {
+		return false
+	}
+	k, err := a.cfg.Keys.KeyByHash(HashOf(got))
+	return err == nil && k.ID == id
 }
 
 // keyUses is when each key's use was last written, so a key in steady use
@@ -386,46 +458,93 @@ func (u *keyUses) forget(id string) {
 	delete(u.last, id)
 }
 
-// keyRequests are the requests in flight of each key, so a revoke ends them:
-// a stream (GET /api/v0/events) the key opened stops at once, not when its
-// connection drops (found in review, 2026-12-09).
+// keyRequests are the requests in flight of each key and turn, so a revoke
+// ends them: a stream (GET /api/v0/events) a key or descendant turn opened
+// stops at once, not when its connection drops (found in review, 2026-12-09).
 type keyRequests struct {
-	mu   sync.Mutex
-	next int
-	open map[string]map[int]context.CancelFunc
+	mu    sync.Mutex
+	next  int
+	open  map[string]map[int]context.CancelFunc
+	turns map[string]map[int]context.CancelFunc
 }
 
 // add enters a request of key id, ended by cancel; done takes it out.
 func (k *keyRequests) add(id string, cancel context.CancelFunc) (done func()) {
+	return k.addTo(&k.open, id, cancel)
+}
+
+// addTurn enters a request of turn id, ended by cancel; done takes it out.
+func (k *keyRequests) addTurn(turn string, cancel context.CancelFunc) (done func()) {
+	return k.addTo(&k.turns, turn, cancel)
+}
+
+func (k *keyRequests) addTo(m *map[string]map[int]context.CancelFunc, id string, cancel context.CancelFunc) (done func()) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	if k.open == nil {
-		k.open = map[string]map[int]context.CancelFunc{}
+	if *m == nil {
+		*m = map[string]map[int]context.CancelFunc{}
 	}
-	if k.open[id] == nil {
-		k.open[id] = map[int]context.CancelFunc{}
+	if (*m)[id] == nil {
+		(*m)[id] = map[int]context.CancelFunc{}
 	}
 	n := k.next
 	k.next++
-	k.open[id][n] = cancel
+	(*m)[id][n] = cancel
 	return func() {
 		k.mu.Lock()
 		defer k.mu.Unlock()
-		delete(k.open[id], n)
-		if len(k.open[id]) == 0 {
-			delete(k.open, id)
+		delete((*m)[id], n)
+		if len((*m)[id]) == 0 {
+			delete(*m, id)
 		}
 	}
 }
 
 // end ends every request in flight of key id.
 func (k *keyRequests) end(id string) {
+	k.endFrom(&k.open, id)
+}
+
+// endTurn ends every request in flight of turn id.
+func (k *keyRequests) endTurn(turn string) {
+	k.endFrom(&k.turns, turn)
+}
+
+func (k *keyRequests) endFrom(m *map[string]map[int]context.CancelFunc, id string) {
 	k.mu.Lock()
-	cancels := k.open[id]
-	delete(k.open, id)
+	cancels := (*m)[id]
+	delete(*m, id)
 	k.mu.Unlock()
 	for _, cancel := range cancels {
 		cancel()
+	}
+}
+
+// activeTurns snapshots the turn ids that currently have requests in flight.
+func (k *keyRequests) activeTurns() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.turns) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(k.turns))
+	for turn := range k.turns {
+		out = append(out, turn)
+	}
+	return out
+}
+
+// endRevokedTurns cancels every in-flight turn-token request whose maker chain
+// is no longer live (for example an SSE stream a Direct turn opened before an
+// ancestor key was revoked).
+func (a *API) endRevokedTurns() {
+	if a.cfg.Keys == nil {
+		return
+	}
+	for _, turn := range a.keyReqs.activeTurns() {
+		if a.cfg.Keys.Live(queue.DefaultTeam, turn) != nil {
+			a.keyReqs.endTurn(turn)
+		}
 	}
 }
 

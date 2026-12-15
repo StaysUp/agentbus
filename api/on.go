@@ -175,6 +175,8 @@ func (a *API) registerOn(w http.ResponseWriter, r *http.Request) {
 	}
 	on, err := a.cfg.Queue.RegisterWatchOn(queue.DefaultTeam, body.Event, queue.OnFilter{Session: body.Filter.Session}, to, body.Report, body.IdempotencyKey, maker, budget, a.cfg.Store.Last())
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrCycle):
 		writeError(w, http.StatusConflict, onCircle)
 		return
@@ -286,7 +288,8 @@ func (a *API) removeOn(w http.ResponseWriter, r *http.Request, id string) {
 	if !callerOf(r).limits.removeOn(a, w, id) {
 		return
 	}
-	switch err := a.cfg.Queue.RemoveOn(queue.DefaultTeam, id); {
+	switch err := a.cfg.Queue.RemoveOnBy(queue.DefaultTeam, id, callerRef(r)); {
+	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, noOn)
 	case err != nil:

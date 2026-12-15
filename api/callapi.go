@@ -212,30 +212,34 @@ func (a *API) runCall(r *http.Request, st servedTool, args map[string]any) toolR
 	}
 	rec := &toolRecorder{header: http.Header{}}
 	http.Handler(a).ServeHTTP(rec, inner)
+	ran := rec.code != http.StatusUnauthorized
 	if rec.code >= 400 {
 		text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
 		res := toolFail(toolStatus(rec.code) + ": " + text)
 		res.status = rec.code
+		res.ran = ran
 		return res
 	}
 	if mt, ok := imageMediaType(rec.header.Get("Content-Type")); ok {
 		if from > 0 {
 			res := toolFail("from is for text replies only: an image reply is returned whole")
 			res.status = rec.code
+			res.ran = ran
 			return res
 		}
 		if limit := a.callerMaxImageBytes(r); limit > 0 && int64(rec.body.Len()) > limit {
 			res := toolFail("image exceeds this agent's per-image size limit")
 			res.status = rec.code
+			res.ran = ran
 			return res
 		}
-		return toolResult{Content: []toolContent{imageBlock(mt, rec.body.Bytes())}, status: rec.code}
+		return toolResult{Content: []toolContent{imageBlock(mt, rec.body.Bytes())}, status: rec.code, ran: ran}
 	}
 	text := callReplyCut(strings.TrimSpace(rec.body.String()), from, method == http.MethodGet)
 	if text == "" {
 		text = toolStatus(rec.code)
 	}
-	return toolResult{Content: []toolContent{textBlock(text)}, status: rec.code}
+	return toolResult{Content: []toolContent{textBlock(text)}, status: rec.code, ran: ran}
 }
 
 // gateCall decides one call tool's call, in the gate's own order (toolgate.go):
@@ -257,7 +261,9 @@ func (a *API) gateCall(r, inner *http.Request, st servedTool, rt *route, method 
 	dec, rule, name := decideCall(rules, st.def.Name, method)
 	switch dec {
 	case gateway.Refuse:
-		a.recordToolRefused(g, name, args, rule)
+		if res, ok := a.recordToolRefused(r, g, name, args, rule); !ok {
+			return false, res
+		}
 		return false, toolFail(refusedToolText(rule))
 	case gateway.Ask:
 		return a.holdToolCall(r, g, name, args)

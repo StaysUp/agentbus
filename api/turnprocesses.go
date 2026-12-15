@@ -69,8 +69,10 @@ func (a *API) turnProcesses(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusServiceUnavailable, procsOffline)
 		return
 	}
-	job, err := a.cfg.Queue.AskProcesses(queue.DefaultTeam, machine, id)
+	job, err := a.cfg.Queue.AskProcessesBy(queue.DefaultTeam, machine, id, callerOf(r).actor())
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many jobs are waiting; wait for some to end and retry")
 		return
@@ -88,6 +90,9 @@ func (a *API) turnProcesses(w http.ResponseWriter, r *http.Request, id string) {
 	if err != nil || done.Ended == nil {
 		switch {
 		case r.Context().Err() != nil:
+			if a.revoked(r) {
+				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			}
 		case err != nil:
 			a.internal(w)
 		default:
@@ -98,6 +103,10 @@ func (a *API) turnProcesses(w http.ResponseWriter, r *http.Request, id string) {
 	res, _ := queue.ReadResult(done.Result)
 	list, held := a.cfg.Queue.ProcessesShown(job.ID)
 	if done.State != queue.Finished || !held {
+		if done.Reason == queue.ReasonRevoked {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
 		msg := res.Refused
 		if msg == "" {
 			msg = procsFailed

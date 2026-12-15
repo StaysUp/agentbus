@@ -364,7 +364,7 @@ func (q *Queue) RevokeKey(team, id string, now time.Time) (Key, error) {
 // KeyUsed notes that key id was used at now, to the minute.
 func (q *Queue) KeyUsed(id string, now time.Time) error {
 	at := now.UTC().Truncate(time.Minute)
-	_, err := q.db.Exec(`UPDATE api_keys SET last_used = ? WHERE id = ? AND (last_used IS NULL OR last_used < ?)`,
+	_, err := q.db.Exec(`UPDATE api_keys SET last_used = ? WHERE id = ? AND revoked IS NULL AND (last_used IS NULL OR last_used < ?)`,
 		nanos(at), id, nanos(at))
 	if err != nil {
 		return fmt.Errorf("queue: note key use: %w", err)
@@ -412,8 +412,19 @@ type KeyRevoke struct {
 // Every turn of it not yet ended is stopped (cancelTx). A key already
 // revoked, or none of that id, is ErrNotFound.
 func (q *Queue) RevokeKeyTree(team, id string, now time.Time) (KeyRevoke, error) {
+	return q.RevokeKeyTreeBy(team, id, "", now)
+}
+
+// RevokeKeyTreeBy is RevokeKeyTree asked by by, a key id (key_...) or turn
+// id: checked in the same transaction before id is revoked, so a caller whose
+// own chain was revoked first gets ErrTreeRevoked and revokes nothing.
+// Revoking one's own live key still succeeds because by is checked first.
+func (q *Queue) RevokeKeyTreeBy(team, id, by string, now time.Time) (KeyRevoke, error) {
 	var out KeyRevoke
 	err := q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{by}); err != nil {
+			return err
+		}
 		var err error
 		out, err = revokeTreeTx(tx, team, id, now)
 		return err

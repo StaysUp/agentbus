@@ -213,19 +213,30 @@ func (a *API) decideApproval(w http.ResponseWriter, r *http.Request, id string) 
 	// to try again rather than losing it. always moves the matched entries to
 	// allow, for the turns after this one; once changes no settings.
 	_ = once
-	if always {
-		if err := a.allowCommandsAs(alwaysAdds(h), actorOf(r)); err != nil {
+	var settingsErr bool
+	err = a.withLive(r, func() error {
+		if always {
+			if err := a.allowCommandsAs(alwaysAdds(h), actorOf(r)); err != nil {
+				settingsErr = true
+				return err
+			}
+		}
+		// H1: no continuation turn. The gateway holds the model's reply at the Ask
+		// call and polls this decision; an allow releases the call so the agent runs
+		// it in the SAME turn, a refuse or a timeout refuses it. A held reply learns
+		// the answer from this recorded decision. An old or remote approval with no
+		// live hold just records the answer — no automatic next turn, which would
+		// cost turns the agent may no longer need (his call, 2026-11-17).
+		return a.recordDecision(h, decision, "a person", jobs.EventBy(askedBy(r)))
+	})
+	if writeRevoked(w, err) {
+		return
+	}
+	if err != nil {
+		if settingsErr {
 			writeError(w, http.StatusInternalServerError, "the approval could not be written to the settings")
 			return
 		}
-	}
-	// H1: no continuation turn. The gateway holds the model's reply at the Ask
-	// call and polls this decision; an allow releases the call so the agent runs
-	// it in the SAME turn, a refuse or a timeout refuses it. A held reply learns
-	// the answer from this recorded decision. An old or remote approval with no
-	// live hold just records the answer — no automatic next turn, which would
-	// cost turns the agent may no longer need (his call, 2026-11-17).
-	if err := a.recordDecision(h, decision, "a person", jobs.EventBy(askedBy(r))); err != nil {
 		a.internal(w)
 		return
 	}
