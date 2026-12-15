@@ -26,6 +26,7 @@ func TestListOns(t *testing.T) {
 	}
 	t.Cleanup(func() { q.Close() })
 	e.api.cfg.Queue = q
+	e.api.cfg.Keys = keysIn(q, token)
 	register := func(subject, session string, maker queue.Maker) string {
 		t.Helper()
 		on, err := q.RegisterOn(queue.DefaultTeam, queue.OnTurnCompleted, subject, session, "", maker)

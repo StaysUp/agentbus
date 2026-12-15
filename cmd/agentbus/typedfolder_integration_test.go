@@ -23,6 +23,7 @@ import (
 // runs on that machine as one named by reference does. The server keeps no
 // path.
 func TestTypedFolderOnServer(t *testing.T) {
+	t.Parallel()
 	bin, bins := built(t), standInDir(t)
 	serverHome, addr := t.TempDir(), freeAddr(t)
 	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")

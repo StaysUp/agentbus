@@ -33,6 +33,7 @@ import (
 )
 
 func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
+	t.Parallel()
 	const (
 		ownToken = "sk-ant-oat01-RUNNER-OWN-LOGIN-FAKE-0123456789"
 		orKey    = "sk-or-v1-CONTROL-KEY-FAKE-0123456789"
@@ -199,6 +200,7 @@ func TestXProcOwnLoginTurnRecordedByItsRunner(t *testing.T) {
 // wall inside another wall); run/wall_integration_test.go checks the same
 // with the real srt.
 func TestXProcOwnLoginWalledTurn(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var hits []string
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -212,11 +214,11 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	t.Cleanup(vendor.Close)
 	serverHome := t.TempDir()
 	loginFake(t)
-	realHome, err := filepath.EvalSymlinks(os.Getenv("HOME"))
+	realHome, err := filepath.EvalSymlinks(ownEnv(t).Getenv("HOME"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", realHome)
+	ownEnv(t).Setenv("HOME", realHome)
 	login := filepath.Join(realHome, ".claude", ".credentials.json")
 	if err := os.MkdirAll(filepath.Dir(login), 0o700); err != nil {
 		t.Fatal(err)
@@ -224,7 +226,7 @@ func TestXProcOwnLoginWalledTurn(t *testing.T) {
 	if err := os.WriteFile(login, []byte(`{"claudeAiOauth":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{"claude": mustURL(vendor.URL)},
 		logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {

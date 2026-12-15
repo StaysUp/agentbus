@@ -134,6 +134,7 @@ func (x *xproc) keptOrClosed(ws string) bool {
 // nothing to apply, so its copy is put away at once; a later turn in the same
 // session makes a fresh copy and still runs.
 func TestXProcAskedWorkspaceWithNoChangesIsPutAway(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x, lead, worker, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w })
 	fs := x.folders()
@@ -163,6 +164,7 @@ func TestXProcAskedWorkspaceWithNoChangesIsPutAway(t *testing.T) {
 // discarded, as a person's copy does: the put-away its end queued keeps it.
 // A discard settles it, and the copy then goes.
 func TestXProcAskedWorkspaceWithChangesStays(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x, lead, _, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w },
 		"ABTEST_FAKE_WRITE=made.txt=worker", "ABTEST_FAKE_WRITE_PROMPT=do the work")
@@ -188,6 +190,7 @@ func TestXProcAskedWorkspaceWithChangesStays(t *testing.T) {
 
 // A stopped ask with nothing to apply is put away too.
 func TestXProcStoppedAskIsPutAway(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x, lead, _, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w },
 		"ABTEST_FAKE_WAIT="+filepath.Join(t.TempDir(), "never"), "ABTEST_FAKE_WAIT_PROMPT=do the work")
@@ -209,6 +212,7 @@ func TestXProcStoppedAskIsPutAway(t *testing.T) {
 // workspace made from the builder's copy as it was at the ask, so it sees the
 // builder's unapplied change, which the folder does not hold.
 func TestXProcSandboxAskSeesTheBuildersUnappliedWork(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	report := filepath.Join(t.TempDir(), "files.jsonl")
 	x, _, worker, _, out := askedEnv(t, folder, "look", func(_, _, c string) string { return c },
@@ -243,6 +247,7 @@ func TestXProcSandboxAskSeesTheBuildersUnappliedWork(t *testing.T) {
 // files keeps its copy: unlike a fork a person makes, its work waits for a
 // discard, as any copy's does.
 func TestXProcAskedForkWithChangesStays(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x, _, worker, _, out := askedEnv(t, folder, "look", func(_, _, c string) string { return c },
 		"ABTEST_FAKE_WRITE=checked.txt=checker", "ABTEST_FAKE_WRITE_PROMPT=look")
@@ -268,6 +273,7 @@ func TestXProcAskedForkWithChangesStays(t *testing.T) {
 // runs, in a fresh copy of the folder: the applied work is there, the
 // discarded work is not.
 func TestXProcAskedForkRunsAfterItsSourceIsGone(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		end  func(x *xproc, src string)

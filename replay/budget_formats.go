@@ -146,7 +146,7 @@ func (claude) said(m json.RawMessage) (texts, calls []string) {
 // the memory index and the repo's AGENTS.md and CLAUDE.local.md, one with
 // facts about the person's account, one with the commit attribution rule,
 // each "<system-reminder>\n...\n</system-reminder>". The environment goes in
-// the role-system message after it (build's envMark).
+// the role-system message after it (build's envHeader).
 const reminderMark = "<system-reminder>"
 
 // context: the leading text blocks of a user message that open with
@@ -175,6 +175,19 @@ func (claude) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) {
 	return blocks[:n], rest
 }
 
+// standing is Claude Code's standing context in m, a person's message: its
+// reminder blocks (context) without the environment.
+func standing(m json.RawMessage) []json.RawMessage {
+	ctx, _ := claude{}.context(m)
+	var out []json.RawMessage
+	for _, b := range ctx {
+		if !strings.Contains(textOf(field(b, "text")), envHeader) {
+			out = append(out, b)
+		}
+	}
+	return out
+}
+
 // withStanding: a history whose first message (the person's) has none of
 // Claude Code's context gets the fresh request's, as the environment does in
 // build; a first turn that never reached the model has none either. The
@@ -190,23 +203,20 @@ func (claude) context(m json.RawMessage) ([]json.RawMessage, json.RawMessage) {
 // breakpoints. Only a history with none of the context gets it, as after a
 // first turn that never reached the model.
 func (claude) withStanding(h *history, req request) *history {
-	sys := personEnd(req.msgs)
+	sys := req.person
 	if len(h.messages) == 0 || sys < 1 {
 		return h
 	}
-	ctx, _ := claude{}.context(joinUser(req.msgs[:sys]))
 	// The environment in the reminder layout stays with the new prompt
-	// (build), never in the history's first message.
-	var fresh []json.RawMessage
-	for _, b := range ctx {
-		if !strings.Contains(textOf(field(b, "text")), envMark[2:]) {
-			fresh = append(fresh, b)
-		}
-	}
+	// (build), never in the history's first message; nor does it count as
+	// standing context the history already has: a history whose first
+	// message holds only the environment, as a reminder-layout first turn's
+	// does, still lacks the person's context (CodeRabbit, 2026-12-14).
+	fresh := standing(joinUser(req.msgs[:sys]))
 	if len(fresh) == 0 {
 		return h
 	}
-	if have, _ := (claude{}).context(joinUser(h.messages[:leadingUser(h.messages)])); len(have) > 0 {
+	if have := standing(joinUser(h.messages[:leadingUser(h.messages)])); len(have) > 0 {
 		return h
 	}
 	plain := make([]json.RawMessage, 0, len(fresh))

@@ -14,6 +14,7 @@ import (
 // minutes). This fails at once on any test file of the module, tracked or
 // not, that names the old prefix in a string.
 func TestNoTestHandsTheFakeAnAgentBusVariable(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)

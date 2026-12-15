@@ -95,9 +95,6 @@ func checkIdempotencyKey(key string) string {
 	return ""
 }
 
-// treeRevokedRefused: the work traces back to a revoked key (queue.ErrTreeRevoked).
-const treeRevokedRefused = "the key this work traces back to is revoked: its turns are stopped and start no more work"
-
 func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
@@ -198,7 +195,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	ag := named
 	if !shell {
 		var ok bool
-		if ag, ok = a.sessionTurnAgent(w, ids.SessionID(body.Session), body.Agent, named, body.IdempotencyKey, spec); !ok {
+		if ag, ok = a.sessionTurnAgent(w, r, ids.SessionID(body.Session), body.Agent, named, body.IdempotencyKey, spec); !ok {
 			return
 		}
 		// A command session's agent is shell. A turn that leaves agent out
@@ -265,8 +262,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, queue.ErrSessionEnded):
 		writeError(w, http.StatusConflict, queue.SessionEnded)
 		return
-	case errors.Is(err, queue.ErrTreeRevoked):
-		writeError(w, http.StatusForbidden, treeRevokedRefused)
+	case writeRevoked(w, err):
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many turns are waiting; wait for some to end and retry")
@@ -329,7 +325,7 @@ func otherAgent(session, asked ids.AgentID) string {
 // it becomes the session's, so no session is left with an agent that can
 // never run in it (queue.ModeRefusal, the one rule). false once it has
 // answered why.
-func (a *API) sessionTurnAgent(w http.ResponseWriter, session ids.SessionID, asked ids.AgentID, named agents.Agent, key string, where queue.Spec) (agents.Agent, bool) {
+func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session ids.SessionID, asked ids.AgentID, named agents.Agent, key string, where queue.Spec) (agents.Agent, bool) {
 	bound, found, err := a.cfg.Store.SessionAgent(session)
 	if err != nil {
 		a.internal(w)
@@ -345,7 +341,15 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, session ids.SessionID, ask
 			writeError(w, http.StatusConflict, why)
 			return agents.Agent{}, false
 		}
-		if bound, err = a.cfg.Store.SetSessionAgent(session, asked, named.Harness, a.cfg.Now()); err != nil {
+		err = a.withLive(r, func() error {
+			var err error
+			bound, err = a.cfg.Store.SetSessionAgent(session, asked, named.Harness, a.cfg.Now())
+			return err
+		})
+		if writeRevoked(w, err) {
+			return agents.Agent{}, false
+		}
+		if err != nil {
 			a.internal(w)
 			return agents.Agent{}, false
 		}
@@ -538,7 +542,7 @@ const (
 // POST /api/v0/turns/<id>/stop: a stop cancels the turn's job. A queued one
 // ends at once; a running one's runner hears it on its next heartbeat and
 // stops the turn's whole process tree.
-func (a *API) stopTurn(w http.ResponseWriter, _ *http.Request, id string) {
+func (a *API) stopTurn(w http.ResponseWriter, r *http.Request, id string) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
 		return
@@ -550,10 +554,13 @@ func (a *API) stopTurn(w http.ResponseWriter, _ *http.Request, id string) {
 			writeError(w, http.StatusConflict, turnNotRunning)
 			return
 		}
-		if _, err := a.cfg.Queue.Cancel(queue.DefaultTeam, j.ID); errors.Is(err, queue.ErrClaimed) {
+		switch _, err := a.cfg.Queue.CancelBy(queue.DefaultTeam, j.ID, callerRef(r)); {
+		case writeRevoked(w, err):
+			return
+		case errors.Is(err, queue.ErrClaimed):
 			writeError(w, http.StatusConflict, noteHeld)
 			return
-		} else if err != nil {
+		case err != nil:
 			a.internal(w)
 			return
 		}

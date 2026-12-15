@@ -35,7 +35,7 @@ func (x *xproc) startCopyRunner(t *testing.T, name, folder string) *copyRunner {
 	t.Helper()
 	home := t.TempDir()
 	signInRunner(t, x.base, x.tok, home, name)
-	env := append(os.Environ(), "AGENTBUS_HOME="+home,
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home,
 		"PATH="+fakeAgentDir(t)+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 	env = append(env, x.agentEnv...)
@@ -113,6 +113,7 @@ func (x *xproc) turnState(turn string) string {
 // (AGENTBUS_TEST_HOLD_COPY), and the test always stops a copy that is not
 // whole.
 func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
+	t.Parallel()
 	// Many files, so the copy is far from whole when it is held. On macOS
 	// one file nobody can read makes clonefile refuse the folder, so it is
 	// copied file by file there too (as on another volume).
@@ -137,7 +138,7 @@ func TestXProcStopWhileTheCopyIsMade(t *testing.T) {
 			x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 			loginFake(t)
 			addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-				append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+				append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 			x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 			x.setAgentEnv(`ABTEST_FAKE_STDOUT={"type":"result","session_id":"copy-stop","result":"done"}`,
 				"AGENTBUS_TEST_HOLD_COPY=1")
@@ -233,6 +234,7 @@ func (x *xproc) closeWorkspace(id string) {
 // close took the record away, could not move the copy, and every later turn
 // failed on what was left.
 func TestXProcCloseWithALockedFile(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("Finder's Locked is macOS's")
 	}
@@ -263,7 +265,7 @@ func closeLocked(t *testing.T, lock string) {
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	loginFake(t)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
-		append(os.Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.setAgentEnv("ABTEST_FAKE_WRITE=hello.txt=hello\n",
 		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"close-locked","result":"done"}`)

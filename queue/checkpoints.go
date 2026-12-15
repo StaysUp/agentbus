@@ -60,6 +60,9 @@ var ErrTurnNotRunning = errors.New("queue: the turn is not running")
 func (q *Queue) AskCheckpoint(team, turn string) (string, error) {
 	id := NewID("cpa_")
 	err := q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{turn}); err != nil {
+			return err
+		}
 		var state string
 		err := tx.QueryRow(`SELECT a.state FROM attempts a JOIN jobs j ON j.attempt = a.id
 			WHERE j.turn = ? AND j.team = ? AND j.kind = ?`, turn, team, KindTurn).Scan(&state)
@@ -83,7 +86,7 @@ func (q *Queue) AskCheckpoint(team, turn string) (string, error) {
 func (q *Queue) AttemptCheckpoints(runnerID, attemptID string, number int) ([]CheckpointAsk, error) {
 	var out []CheckpointAsk
 	err := q.tx(func(tx *sql.Tx) error {
-		_, j, err := current(tx, q.now(), runnerID, attemptID, number)
+		_, j, err := current(tx, q.txNow(), runnerID, attemptID, number)
 		if err != nil || j.Kind != KindTurn {
 			return err
 		}
@@ -113,7 +116,7 @@ func (q *Queue) CheckpointsTaken(runnerID, attemptID string, number int, taken [
 		return nil
 	}
 	return q.tx(func(tx *sql.Tx) error {
-		_, j, err := current(tx, q.now(), runnerID, attemptID, number)
+		_, j, err := current(tx, q.txNow(), runnerID, attemptID, number)
 		if err != nil {
 			return err
 		}

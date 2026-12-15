@@ -372,7 +372,7 @@ var routes = slices.Concat([]route{
 		tag:     "Turns",
 		summary: "List a turn's processes",
 		doc: "The processes running now that the turn started: its agent and every process it started, detached ones too. Each has its pid, command line, start time and how long it has run.\n\n" +
-			"Control never reads a machine: the runner of the machine that ran the turn answers, from what its process sweep reads. Every process a turn starts carries the turn's id in its environment, and the turn's end stops every process that still carries it; the runner sweeps again every minute. A process is listed only while it runs and still carries that id, so a pid another process took since is never listed. A process that cleared its own environment is not found. A command handed to run_command carries its own id (c_), not the turn's, and is not listed.\n\n" +
+			"Control never reads a machine: the runner of the machine that ran the turn answers, from what its process sweep reads. Every process a turn starts carries the turn's id in its environment, and the turn's end stops every process that still carries it; the runner sweeps again every minute. When the turn starts AgentBus itself (a scratch agentbus up), the turns and commands that AgentBus runs carry the turn's id as AGENTBUS_WITHIN, and they are the turn's processes too. A process is listed only while it runs and still carries that id, so a pid another process took since is never listed. A process that cleared its own environment is not found. A command handed to run_command carries its own id (c_), not the turn's, and is not listed.\n\n" +
 			"A turn still running lists what runs now. For a turn that has ended (ended true), every process listed outlived it: the sweep stops it within a minute, and one still listed after that is one the sweep could not stop. A process that ended, or that was stopped, is not listed: nothing is kept of it. A turn no runner has taken, or that this service did not run, lists none.\n\n" +
 			"The reply waits up to 15 seconds for that machine. The answer is kept nowhere: each request asks the machine again.",
 		query: []param{{name: "session", doc: turnSessionDoc}},
@@ -794,7 +794,9 @@ var routes = slices.Concat([]route{
 			"capacity is each machine's turns at once: how many delegated turns it runs at once, set on its row (PUT /api/v0/runners/{id}/turns-at-once) or, when nobody set it, the default its runner reports (half its CPUs, 2 to 8). " +
 			"delegated says how delegated turns stand: how many are busy and how many wait for a place, in all and on each runner. " +
 			"Turns the person sends are not counted and start at once; only a turn running in their workspace, or their session's own earlier turn, holds one back. " +
-			"A runner that stopped stays listed, offline, until removed. A connector of a build before 0.5 is listed only while no runner reports its machine. No token is in the answer. No body is read.",
+			"A runner that stopped stays listed, offline, until removed. A connector of a build before 0.5 is listed only while no runner reports its machine. " +
+			"record is control's record, which control reports: the disk its file takes, the bytes in use and free inside it, how many bytes it adds a day (measured from a sample control keeps once a day), the free space on its disk, and, under 8 GB free, low_disk with a warning naming the free space and the data folder. AgentBus deletes nothing to make room. " +
+			"No token is in the answer. No body is read.",
 		replies: []reply{ok(200, RunnerList{}, "The runners."), badRequest, storeFailed},
 		serve:   plain((*API).listRunners)},
 	{method: "POST", path: "/api/v0/runners/pending/{id}/approve", op: "approveMachine", action: run.ActAdmin,
@@ -918,7 +920,7 @@ var routes = slices.Concat([]route{
 		at:      atList,
 		tag:     "Approvals",
 		summary: "List commands to approve",
-		doc: "The commands a person must answer: each one's id, its session and turn, the agent's shell tool, the commands, the entry of permissions.toml they matched (an ask entry, or one suggested from a command on no list), and when they were recorded. " +
+		doc: "The commands a person must answer: each one's id, its session and turn, the agent's shell tool, the commands, every entry an always would add to allow (rules: the ask entries they matched, or ones suggested from commands on no list), and when they were recorded. " +
 			"The gateway holds a call whose command matches ask, or is on none of the lists under the ask default, and records it here; the turn ends, nothing is held. GET it here, then POST your answer. " +
 			"Once answered a command leaves this list; its approval.decided event says how it ended. No token or header value is in the answer. No body is read.",
 		query:   []param{{name: "state", doc: `Only "pending" is kept here; decided commands are in the events. Absent or "pending" lists them.`}},
@@ -1059,6 +1061,9 @@ func (a *API) route(w http.ResponseWriter, r *http.Request, g run.Grant) {
 			withValues(r, vals)
 			if r, ok = a.allow(w, r, rt, id, g); !ok {
 				return
+			}
+			if a.beforeServe != nil {
+				a.beforeServe(r)
 			}
 			rt.serve(a, w, r, id)
 			return

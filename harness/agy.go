@@ -33,6 +33,9 @@ func (agy) Info() Info {
 		// invoke_subagent did not stop one. Its turns run, and each says so
 		// on its turn.started (his call, 2026-11-13; Unkept).
 		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: AgySubagentsUnkept}},
+		// tool:edit gives or withholds its edit rules (Edit, Args); agy
+		// asks no person, so an ask leaves edits off, as forbid does.
+		ToolRules: []ToolRule{{Name: "edit"}},
 		// Where agy sends its Code Assist calls (Wire sets it). On a Gemini
 		// key agy called GOOGLE_GEMINI_BASE_URL only, never CLOUD_CODE_URL
 		// (agy 1.5.21, 2026-12-01, both at local listeners).

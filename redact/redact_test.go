@@ -67,6 +67,38 @@ func TestHidesEachShape(t *testing.T) {
 		{"a JWT with line breaks in its JSON", "refused ewogICJhbGciOiAibm9uZSIKfQ.ewogICJzdWIiOiAieCIKfQ. now", "ewogICJzdWIiOiAieCIKfQ", " now"},
 		{"a key after x-api-key, a semicolon after it", "invalid x-api-key sk-ant-api03-FAKEfake0123456789; you sent", "FAKEfake0123456789", "invalid x-api-key [hidden]; you sent"},
 		{"api-key header", "api-key=FAKEazure0123 rejected", "FAKEazure0123", "api-key="},
+		{"PyPI", "upload failed with pypi-AgEIcHlwaS5vcmcCJGQ1ZTIzNDU2LTc4OWEtNGJjZC1lZjAxLTIzNDU2Nzg5MGFiYwACJXsicGVybWlzc2lvbnMiOiAidXNlciIsICJ2ZXJzaW9uIjogMX0AAAYgFAKE1234567890abcdefghijklmnop",
+			"AgEIcHlwaS5vcmcCJGQ1ZTIzNDU2", "upload failed with "},
+		{"PyPI, a word glued straight before it, no space", "uploadpypi-AgEIcHlwaS5vcmcCJGQ1ZTIzNDU2LTc4OWEtNGJjZC1lZjAxLTIzNDU2Nzg5MGFiYwACJXsicGVybWlzc2lvbnMiOiAidXNlciIsICJ2ZXJzaW9uIjogMX0AAAYgFAKE1234567890abcdefghijklmnop",
+			"AgEIcHlwaS5vcmcCJGQ1ZTIzNDU2", "upload"},
+		{"Docker Hub", "login failed with dckr_pat_fakeToken0123456789abcdefgh",
+			"fakeToken0123456789abcdefgh", "login failed with "},
+		{"Docker Hub, a word glued straight before it, no space", "loginfaileddckr_pat_fakeToken0123456789abcdefgh",
+			"fakeToken0123456789abcdefgh", "loginfailed"},
+		{"DigitalOcean", "auth failed with dop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			"0123456789abcdef0123456789abcdef", "auth failed with "},
+		{"DigitalOcean, a word glued straight after it, no space", "auth failed with dop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef_rejected",
+			"0123456789abcdef0123456789abcdef", "auth failed with "},
+		{"DigitalOcean, a word glued straight before it, no space", "authfaileddop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+			"0123456789abcdef0123456789abcdef", "authfailed"},
+		{"SendGrid", "mail failed with SG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+			"0123456789abcdefghijkl", "mail failed with "},
+		{"SendGrid, a word glued straight after it, no space", "mail failed with SG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG_rejected",
+			"0123456789abcdefghijkl", "mail failed with "},
+		{"SendGrid, a word glued straight before it, no space", "mailfailedSG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+			"0123456789abcdefghijkl", "mailfailed"},
+		// Found in review, 2026-12-14 (round 3): a lookalike glued right
+		// before a real token, with no separator, can share enough of the
+		// real token's own fixed-width prefix that the first (lookalike)
+		// match's exact-count body runs on into it and eats it, so the
+		// non-overlapping scan never looks for the real token at its own
+		// start and misses it whole, leaving its secret body exposed.
+		{"DigitalOcean, a lookalike glued right before the real token eats its prefix",
+			"dop_v1_" + strings.Repeat("1", 63) + "dop_v1_" + strings.Repeat("a", 64),
+			strings.Repeat("a", 64), ""},
+		{"SendGrid, a lookalike glued right before the real token eats its prefix",
+			"SG." + strings.Repeat("z", 21) + "SG." + strings.Repeat("c", 22) + "." + strings.Repeat("d", 43),
+			strings.Repeat("d", 43), ""},
 	} {
 		got := String(c.in)
 		if strings.Contains(got, c.key) || !strings.Contains(got, Marker) || !strings.Contains(got, c.keep) {
@@ -221,6 +253,7 @@ func TestOrdinaryTextPassesUnchanged(t *testing.T) {
 		"-----BEGIN CERTIFICATE-----\nMIIDdzCCAl+gAwIBAgIEAgAAuTANBgkqhkiG9w0BAQUFADBaMQswCQYDVQQGEwJJ\n-----END CERTIFICATE-----",
 		"-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\n-----END PUBLIC KEY-----",
 		"the key file must hold a PEM private key",
+		"upload failed for pypi-release-candidate-2026-build",
 		"",
 	} {
 		if got := String(s); got != s {
@@ -246,21 +279,25 @@ func TestEveryShapeIsTested(t *testing.T) {
 		names[sh.Name] = true
 	}
 	samples := map[string]string{
-		"an Anthropic key":     "sk-ant-api03-FAKEfake0123",
-		"an OpenRouter key":    "sk-or-v1-FAKEfake0123",
-		"an OpenAI key":        "sk-proj-FAKEfake0123456789",
-		"a Google API key":     "AIzaSyFAKEfake0123456789FAKEfake01234",
-		"an xAI key":           "xai-FAKEfake0123456789FAKEfake",
-		"a GitHub token":       "ghp_FAKEfake0123456789FAKEfake0123456789",
-		"an AWS access key id": "AKIAIOSFODNN7EXAMPLE",
-		"a JWT":                "eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.",
-		"an AgentBus token":    "abt_0123456789abcdef0123456789abcdef",
-		"a GitLab token":       "glpat-FAKEfake0123456789Abcd",
-		"a Hugging Face token": "hf_FAKEfake0123456789FAKEfake0123456789",
-		"an npm token":         "npm_FAKEfake0123456789FAKEfake0123456789ab",
-		"a Slack token":        "xoxb-1234567890-1234567890123-FAKEfake0123456789",
-		"a Stripe key":         "sk_live_FAKEfake0123456789FAKEfake",
-		"a PEM private key":    "-----BEGIN PRIVATE KEY-----\nMIIEFAKE\n-----END PRIVATE KEY-----",
+		"an Anthropic key":                   "sk-ant-api03-FAKEfake0123",
+		"an OpenRouter key":                  "sk-or-v1-FAKEfake0123",
+		"an OpenAI key":                      "sk-proj-FAKEfake0123456789",
+		"a Google API key":                   "AIzaSyFAKEfake0123456789FAKEfake01234",
+		"an xAI key":                         "xai-FAKEfake0123456789FAKEfake",
+		"a GitHub token":                     "ghp_FAKEfake0123456789FAKEfake0123456789",
+		"an AWS access key id":               "AKIAIOSFODNN7EXAMPLE",
+		"a JWT":                              "eyJhbGciOiJub25lIn0.eyJzdWIiOiJmYWtlIn0.",
+		"an AgentBus token":                  "abt_0123456789abcdef0123456789abcdef",
+		"a GitLab token":                     "glpat-FAKEfake0123456789Abcd",
+		"a Hugging Face token":               "hf_FAKEfake0123456789FAKEfake0123456789",
+		"an npm token":                       "npm_FAKEfake0123456789FAKEfake0123456789ab",
+		"a Slack token":                      "xoxb-1234567890-1234567890123-FAKEfake0123456789",
+		"a Stripe key":                       "sk_live_FAKEfake0123456789FAKEfake",
+		"a PyPI API token":                   "pypi-FAKEfake0123456789FAKEfake",
+		"a Docker Hub personal access token": "dckr_pat_FAKEfake0123456789",
+		"a DigitalOcean token":               "dop_v1_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		"a SendGrid API key":                 "SG.0123456789abcdefghijkl.0123456789abcdefghijklmnopqrstuvwxyzABCDEFG",
+		"a PEM private key":                  "-----BEGIN PRIVATE KEY-----\nMIIEFAKE\n-----END PRIVATE KEY-----",
 	}
 	for _, sh := range Shapes {
 		s, ok := samples[sh.Name]
@@ -331,5 +368,153 @@ func TestLabelledValueLikeTheMarker(t *testing.T) {
 	}
 	if got := String("api_key=[hidden]"); got != "api_key=[hidden]" {
 		t.Fatalf("String changed hidden values: %q", got)
+	}
+}
+
+// JSON and Go's %q write a line break as \n, and a URL as %0A: a key that
+// began a line follows a letter or a digit there. It is hidden as it is in
+// the same text unquoted. Ordinary escaped text is left as it is. Made up.
+func TestHidesAKeyAfterAnEscapedLineBreak(t *testing.T) {
+	for _, key := range []string{
+		"ghp_FAKEfake0123456789FAKEfake0123",
+		"sk-ant-api03-FAKEfake0123456789FAKEfake",
+		"sk-proj-FAKEfake0123456789FAKEfake",
+		"AKIAFAKEFAKEFAKE1234",
+		"AIzaFAKEfake0123456789FAKEfake01",
+		"xoxb-FAKE-fake0123456789",
+	} {
+		for _, in := range []string{
+			`{"detail":"Bad credentials\n` + key + `"}`,
+			`unexpected reply "Bad credentials\r\n` + key + `"`,
+			`"refused:\t` + key + `"`,
+			"GET https://example.com/?q=Bad%20credentials%0A" + key + " failed",
+			"GET https://example.com/?q=refused%20" + key + " failed",
+		} {
+			if got := String(in); strings.Contains(got, key) || !strings.Contains(got, Marker) {
+				t.Errorf("String(%q) = %q, want the key hidden", in, got)
+			}
+		}
+	}
+	for _, s := range []string{
+		`{"detail":"the token expired\nTry again"}`,
+		`unexpected reply "line one\r\nline two\tend"`,
+		"GET https://example.com/?q=a%20b%0Ac failed",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
+// JSON writes the same line break as \u000a, and a space as \u0020 or a
+// non-breaking \u00a0; Go's %q writes a form feed as \f. Every escape that
+// writes a space is read, and one that does not (\u201c, %2F, %3D) is not, so
+// ordinary text keeps its shape. Made up.
+func TestHidesAKeyAfterAnyEscapedSpace(t *testing.T) {
+	for _, key := range []string{
+		"ghp_FAKEfake0123456789FAKEfake0123",
+		"AKIAFAKEFAKEFAKE1234",
+	} {
+		for _, in := range []string{
+			`{"detail":"Bad credentials\u000a` + key + `"}`,
+			`{"detail":"Bad credentials\u000D` + key + `"}`,
+			`{"detail":"refused\u0009` + key + `"}`,
+			`{"detail":"refused\u0020` + key + `"}`,
+			`{"detail":"Bad credentials\u00a0` + key + `"}`,
+			`"refused:\f` + key + `"`,
+			`"refused:\v` + key + `"`,
+		} {
+			if got := String(in); strings.Contains(got, key) || !strings.Contains(got, Marker) {
+				t.Errorf("String(%q) = %q, want the key hidden", in, got)
+			}
+		}
+	}
+	for _, s := range []string{
+		`{"detail":"key \u201cexpired\u201d, try again"}`,
+		"GET https://example.com/a%2Fb?t=1%3D2 failed",
+		`{"detail":"read \u000a3 lines"}`,
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
+	}
+}
+
+// A key the escape's own letter starts was hidden before the shapes read the
+// text a second way, and still is: a backslash, then an npm token or a
+// Stripe restricted key, as in a path. Made up.
+func TestStillHidesAKeyAfterABackslash(t *testing.T) {
+	for _, key := range []string{
+		"npm_FAKEfake0123456789FAKEfake0123456789",
+		"rk_live_FAKEfake0123456789FAKE",
+	} {
+		for _, in := range []string{
+			`open C:\cache\` + key + `: not found`,
+			`{"path":"C:\\cache\\` + key + `"}`,
+		} {
+			if got := String(in); strings.Contains(got, key) || !strings.Contains(got, Marker) {
+				t.Errorf("String(%q) = %q, want the key hidden", in, got)
+			}
+		}
+	}
+}
+
+// A secret known by its place (after Bearer or Basic, after a flag, after a
+// name, under a header's name) is hidden where the space or line break that
+// makes the place is written as an escape, as it is in the same text
+// unquoted. Each case is read both ways: unquoted it must be hidden already,
+// which says the case is a real one. Made up.
+func TestHidesASecretByItsPlaceAfterAnEscapedSpace(t *testing.T) {
+	const value = "FAKEopaque0123456789FAKE"
+	spaces := map[string]string{`\t`: "\t", `\u0020`: " ", `\u0009`: "\t", `%20`: " ", `%09`: "\t"}
+	breaks := map[string]string{`\n`: "\n", `\r\n`: "\r\n", `\u000a`: "\n", `\u000D\u000A`: "\r\n", `%0A`: "\n", `%0D%0A`: "\r\n"}
+	for _, c := range []struct {
+		rule, text       string // ~ is where the escape goes
+		atSpace, atBreak bool   // which escapes make the place
+	}{
+		{"scheme", "sent Bearer" + "~" + value + " and was refused", true, false},
+		{"scheme", "sent Basic" + "~" + value + " and was refused", true, false},
+		{"flag", "ran tool --password" + "~" + value, true, true},
+		{"flag", "ran tool" + "~" + "--password " + value, true, true},
+		{"flag", "ran tool" + "~" + "--token" + "~" + value, true, true},
+		{"named", "set token" + "~" + "= " + value, true, true},
+		{"named", "set password" + "~" + ":" + "~" + value, true, true},
+		{"headerLine", "SSH_KEY" + "~" + ": " + value, true, false},
+		{"headerLine", "first line" + "~" + "SSH_KEY: " + value, false, true},
+		{"headerLine", "first line" + "~" + "key: " + value, false, true},
+		{"headerLine", "first line" + "~" + "signature: " + value, false, true},
+	} {
+		for _, set := range []struct {
+			on bool
+			m  map[string]string
+		}{{c.atSpace, spaces}, {c.atBreak, breaks}} {
+			if !set.on {
+				continue
+			}
+			for escape, written := range set.m {
+				unquoted := strings.ReplaceAll(c.text, "~", written)
+				if got := String(unquoted); strings.Contains(got, value) {
+					t.Fatalf("%s: String(%q) = %q: not hidden unquoted, so no case", c.rule, unquoted, got)
+				}
+				in := strings.ReplaceAll(c.text, "~", escape)
+				if got := String(in); strings.Contains(got, value) || !strings.Contains(got, Marker) {
+					t.Errorf("%s: String(%q) = %q, want the value hidden", c.rule, in, got)
+				}
+			}
+		}
+	}
+	// Ordinary text keeps its shape: a word after Basic or Bearer, a flag
+	// that names no secret, a name with no separator, a path.
+	for _, s := range []string{
+		`{"detail":"Basic\u0020authentication is off"}`,
+		`{"detail":"Bearer\ttokens are short-lived"}`,
+		`{"detail":"run with\n--verbose\tfor more"}`,
+		`{"detail":"the token\nexpired, the password\twas not asked"}`,
+		`open C:\temp\notes.txt: The system cannot find the file specified.`,
+		"GET https://example.com/?q=token%20expired%0Atry%20again failed",
+	} {
+		if got := String(s); got != s {
+			t.Errorf("changed:\n in  %q\n got %q", s, got)
+		}
 	}
 }

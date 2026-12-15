@@ -16,6 +16,7 @@ import (
 // still running keeps its own tools. The same bundle again is left as it is;
 // one that differs (a repair) replaces it whole.
 func TestInstallToolsBesideTheBinary(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile(filepath.Join(root(t), "install.sh"))
 	if err != nil {
 		t.Fatal(err)

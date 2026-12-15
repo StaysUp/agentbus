@@ -5,6 +5,14 @@
 test:
 	go test ./...
 
+# Tests marked t.Parallel run at most this many at a time in each package.
+# Go's default is the number of CPUs: on a 10-core Mac, 10 cmd/agentbus tests
+# at once under -race, each with its control, runners and agents, starved
+# control past a runner's 45-second wait and failed two tests; 4 at a time
+# ran the package in 556s, against 1655s one at a time (2026-12-15). CI's
+# machines have 3 or 4 CPUs, so it changes little there.
+TEST_PARALLEL := 4
+
 # The gate: run before every commit. CI runs the same steps.
 # -timeout is per test binary: 40m since 2026-11-29, as cmd/agentbus alone ran past 20m on a loaded Mac.
 gate:
@@ -12,7 +20,7 @@ gate:
 	@out=$$(gofmt -l $$(git ls-files '*.go') </dev/null); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	go vet ./...
 	go vet -tags integration ./...
-	go test -race -tags integration -timeout 40m ./...
+	go test -race -tags integration -timeout 40m -parallel $(TEST_PARALLEL) ./...
 	# The launch golden again with the temp folder at /tmp, as on Linux: a mask
 	# that differs there fails here too (c86277a passed on the Mac, failed in CI).
 	# A Copy turn's wall does not allow writing /tmp: there it is left to CI,
@@ -37,7 +45,7 @@ gate-rest:
 	go vet ./...
 	go vet -tags integration ./...
 	go run ./tools/testgroups -n $(TEST_GROUPS) -check -tags integration $(GROUPED)
-	go test -race -tags integration -timeout 40m $$(go list -tags integration ./... | grep -vx "$$(go list -tags integration $(GROUPED))")
+	go test -race -tags integration -timeout 40m -parallel $(TEST_PARALLEL) $$(go list -tags integration ./... | grep -vx "$$(go list -tags integration $(GROUPED))")
 	@if d=$$(mktemp -d /tmp/agentbus-gate.XXXXXX 2>/dev/null); then rmdir "$$d"; \
 		echo "TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden\$$' ./cmd/agentbus"; \
 		TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden$$' ./cmd/agentbus; \
@@ -47,8 +55,8 @@ gate-rest:
 gate-group:
 	@case "$(G)" in ''|*[!0-9]*) echo "make gate-group: name the group, G=1 to $(TEST_GROUPS)"; exit 2;; esac
 	@run=$$(go run ./tools/testgroups -n $(TEST_GROUPS) -g $(G) -tags integration $(GROUPED)) || exit 1; \
-		echo "go test -race -tags integration -timeout 40m -run <group $(G) of $(TEST_GROUPS)> $(GROUPED)"; \
-		go test -race -tags integration -timeout 40m -run "$$run" $(GROUPED)
+		echo "go test -race -tags integration -timeout 40m -parallel $(TEST_PARALLEL) -run <group $(G) of $(TEST_GROUPS)> $(GROUPED)"; \
+		go test -race -tags integration -timeout 40m -parallel $(TEST_PARALLEL) -run "$$run" $(GROUPED)
 
 # Every group, one after another, each its own go test: macOS CI runs this in
 # one job, as GitHub gives this plan few macOS machines at once. A failed group

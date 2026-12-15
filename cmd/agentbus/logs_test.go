@@ -43,11 +43,12 @@ func waitLog(t *testing.T, home string, want ...string) string {
 }
 
 func TestServiceLogRotatesBySize(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, logMax: 2000})
 	if err != nil {
 		t.Fatal(err)

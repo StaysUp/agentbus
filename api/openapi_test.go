@@ -785,7 +785,7 @@ func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
 	if item == nil {
 		t.Fatal(path + " is missing")
 	}
-	reply := doc.Components.Schemas["Policy"].Value
+	reply := doc.Components.Schemas["PolicyAnswer"].Value
 	if len(reply.Required) != len(reply.Properties) {
 		t.Errorf("the reply requires %v of its %d keys, want all: every value is filled", reply.Required, len(reply.Properties))
 	}

@@ -58,7 +58,9 @@ func (a *API) withdrawMessage(w http.ResponseWriter, r *http.Request, session st
 		writeError(w, http.StatusConflict, notPending)
 		return
 	}
-	switch j, err = a.cfg.Queue.Cancel(queue.DefaultTeam, j.ID); {
+	switch j, err = a.cfg.Queue.CancelBy(queue.DefaultTeam, j.ID, callerRef(r)); {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrClaimed):
 		writeError(w, http.StatusConflict, noteHeld)
 		return

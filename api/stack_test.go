@@ -85,7 +85,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	// stand-in runs the harness as it is (run/wall_integration_test.go and
 	// package wall test the wall itself).
 	runCfg := run.Config{Store: st, BaseURL: base, Wire: s.wire, Settings: cfgStore,
-		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall}
+		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
+		// Its turns' scripts print a result line first and then hold, which
+		// no harness does: the done grace would end every held turn.
+		DoneGrace: time.Hour}
 	if s.homes != "" {
 		runCfg.Homes = s.homes
 	}

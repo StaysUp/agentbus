@@ -15,6 +15,7 @@ import (
 )
 
 func TestNotPackedLine(t *testing.T) {
+	t.Parallel()
 	got := notPackedLine("127.0.0.1:8787")
 	for _, want := range []string{
 		"The cockpit is not packed in this build",
@@ -43,6 +44,7 @@ func TestNotPackedLine(t *testing.T) {
 }
 
 func TestListenErrorInUse(t *testing.T) {
+	t.Parallel()
 	got := listenError("127.0.0.1:8787", syscall.EADDRINUSE).Error()
 	for _, want := range []string{"-listen 127.0.0.1:8787", "is in use", "pick another port"} {
 		if !strings.Contains(got, want) {
@@ -55,6 +57,7 @@ func TestListenErrorInUse(t *testing.T) {
 }
 
 func TestListenErrorOther(t *testing.T) {
+	t.Parallel()
 	got := listenError("127.0.0.1:8787", errors.New("permission denied")).Error()
 	if !strings.Contains(got, "could not be bound") {
 		t.Errorf("got %q", got)
@@ -65,6 +68,7 @@ func TestListenErrorOther(t *testing.T) {
 }
 
 func TestStartRefusesAPortInUse(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +76,7 @@ func TestStartRefusesAPortInUse(t *testing.T) {
 	defer ln.Close()
 	home := t.TempDir()
 	up, _ := url.Parse("http://127.0.0.1:1")
-	_, err = start(config{listen: ln.Addr().String(), home: home, upstream: up, chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
+	_, err = startT(t, config{listen: ln.Addr().String(), home: home, upstream: up, chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
 	if err == nil {
 		t.Fatal("started on a port already in use")
 	}
@@ -86,6 +90,7 @@ func TestStartRefusesAPortInUse(t *testing.T) {
 }
 
 func TestCheckListen(t *testing.T) {
+	t.Parallel()
 	type want struct{ ok, loopback bool }
 	for addr, w := range map[string]want{
 		"127.0.0.1:8787": {true, true}, "[::1]:8787": {true, true},
@@ -107,6 +112,7 @@ func TestCheckListen(t *testing.T) {
 // -listen may name an IP alone; it then gets port 8787. A name gets no port,
 // so checkListen still refuses it.
 func TestListenWithoutPort(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"0.0.0.0": "0.0.0.0:8787", "127.0.0.1": "127.0.0.1:8787", "[::1]": "[::1]:8787", "::1": "[::1]:8787",
 		"[::]": "[::]:8787",
@@ -131,6 +137,7 @@ func TestListenWithoutPort(t *testing.T) {
 }
 
 func TestAgentAddrStaysOnThisMachine(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"0.0.0.0:8787": "127.0.0.1:8787", "[::]:8787": "127.0.0.1:8787",
 		"127.0.0.1:8787": "127.0.0.1:8787", "[::1]:8787": "[::1]:8787",
@@ -146,6 +153,7 @@ func TestAgentAddrStaysOnThisMachine(t *testing.T) {
 // Each vendor path reaches its own gateway: an OpenRouter agent's calls go
 // under /openrouter, by API format.
 func TestRouteOpenRouter(t *testing.T) {
+	t.Parallel()
 	var hit string
 	gw := func(name string) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = name })
@@ -185,6 +193,7 @@ func TestRouteOpenRouter(t *testing.T) {
 // With no agy gateway, the Code Assist path is answered 404 and sent
 // nowhere.
 func TestRouteNoGemini(t *testing.T) {
+	t.Parallel()
 	hit := false
 	gw := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true })
 	h := route(nil, vendors{anthropic: gw, openai: gw, openrouterAnth: gw, openrouterResps: gw}, false)
@@ -200,6 +209,7 @@ func TestRouteNoGemini(t *testing.T) {
 // With the service beyond loopback, the vendor paths answer only callers on
 // this machine; the API answers anyone with the token.
 func TestGatewayThisMachineOnly(t *testing.T) {
+	t.Parallel()
 	reached := func(name string, hit *bool) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { *hit = true })
 	}
@@ -243,6 +253,7 @@ func TestGatewayThisMachineOnly(t *testing.T) {
 // loopback: a browser asking for /favicon.ico is told there is none, not that
 // it is on the wrong machine.
 func TestRootAndUnroutedPaths(t *testing.T) {
+	t.Parallel()
 	reached := false
 	gw := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true })
 	local := &net.TCPAddr{IP: net.ParseIP("172.17.0.2"), Port: 8787}
@@ -287,6 +298,7 @@ func TestRootAndUnroutedPaths(t *testing.T) {
 // claims, to any caller; a vendor path, a session's prefix, a write and the
 // API are what they were.
 func TestCockpitAtRoot(t *testing.T) {
+	t.Parallel()
 	gwReached, cockpitReached := false, false
 	gw := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { gwReached = true })
 	ck := fakeSite{func(w http.ResponseWriter, r *http.Request) { cockpitReached = true }}
@@ -340,6 +352,7 @@ func TestCockpitAtRoot(t *testing.T) {
 // The link names the address the service listens on, and loopback for a
 // wildcard one.
 func TestSignInLink(t *testing.T) {
+	t.Parallel()
 	for listen, want := range map[string]string{
 		"127.0.0.1:8787":    "http://127.0.0.1:8787/?t=abc",
 		"0.0.0.0:9000":      "http://127.0.0.1:9000/?t=abc",
@@ -359,6 +372,7 @@ func TestSignInLink(t *testing.T) {
 // A browser opens only on a desktop of this person's: not over SSH, not
 // on a Linux with no display.
 func TestBrowserCommand(t *testing.T) {
+	t.Parallel()
 	env := func(kv ...string) func(string) string {
 		return func(k string) string {
 			for i := 0; i+1 < len(kv); i += 2 {
@@ -406,6 +420,7 @@ func (f fakeSite) Serves(r *http.Request) bool {
 // The browser is opened on a page of the person's own, never on the link:
 // a program's arguments are in the process list for every user to read.
 func TestOpenPageHoldsTheLinkPrivately(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	link := "http://127.0.0.1:8787/?t=c0ffee"
 	page, err := writeOpenPage(home, link)
@@ -445,6 +460,7 @@ func TestOpenPageHoldsTheLinkPrivately(t *testing.T) {
 
 // The cockpit takes no body: one sent is refused before the cockpit sees it.
 func TestCockpitRefusesABody(t *testing.T) {
+	t.Parallel()
 	reached := false
 	ck := fakeSite{func(w http.ResponseWriter, r *http.Request) { reached = true }}
 	h := route(nil, vendors{cockpit: ck}, false)

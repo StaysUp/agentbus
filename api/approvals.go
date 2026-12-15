@@ -39,7 +39,8 @@ type HeldCall struct {
 	ToolID    string    `json:"tool_id,omitempty" doc:"The model's id for the tool call."`
 	ToolName  string    `json:"tool_name,omitempty" doc:"The shell tool's name, such as Bash."`
 	Commands  []string  `json:"commands" doc:"Every held command in the reply, in order: a cockpit shows one card with a row per command, joining them for a glance where it wants one line. One answer (once, always or refuse) covers them all."`
-	Rule      string    `json:"rule" doc:"An entry an \"always\" would add to the allow list: the ask entry the first command matched, or one suggested from a command on no list or held only by a wildcard (such as git push), or tool:<name> for a tool call. Never a wildcard. Empty when nothing clean can be suggested (a run-time command, or a line the shell cannot parse)."`
+	Rule      string    `json:"rule" doc:"The first of rules, for a client that shows one; empty when rules is."`
+	Rules     []string  `json:"rules" doc:"Every entry an \"always\" adds to the allow list, each once, in order: exactly what an always on this approval writes, nothing more. For each command, the ask entry it matched, or one suggested from a command on no list or held only by a wildcard: its program and subcommand as the guard reads them (git -C repo status suggests git status), never the program alone where the subcommand cannot be read; or tool:<name> for a tool call. Never a wildcard. Empty when nothing clean can be suggested (a run-time command, an option before any subcommand, or a line the shell cannot parse): always then adds nothing."`
 	Requested time.Time `json:"requested" doc:"When the command was refused and recorded."`
 }
 
@@ -77,14 +78,11 @@ func heldReplyOf(e event.Event) heldReply {
 // claude), which the person sees as the agent that asked; it is not the shell
 // tool the command came from (that stays in ToolName).
 func (h heldReply) heldCall(agent string) HeldCall {
-	rule := ""
-	if len(h.rules) > 0 {
-		rule = h.rules[0]
-	}
+	rules := alwaysAdds(h)
 	return HeldCall{
 		ID: h.id, Session: h.session, Turn: h.turn, Agent: agent,
 		ToolID: h.toolID, ToolName: h.toolName,
-		Commands: h.commands, Rule: rule, Requested: h.requested.UTC(),
+		Commands: h.commands, Rule: firstOf(rules), Rules: rules, Requested: h.requested.UTC(),
 	}
 }
 
@@ -215,19 +213,30 @@ func (a *API) decideApproval(w http.ResponseWriter, r *http.Request, id string) 
 	// to try again rather than losing it. always moves the matched entries to
 	// allow, for the turns after this one; once changes no settings.
 	_ = once
-	if always {
-		if err := a.allowCommandsAs(alwaysRules(h), actorOf(r)); err != nil {
+	var settingsErr bool
+	err = a.withLive(r, func() error {
+		if always {
+			if err := a.allowCommandsAs(alwaysAdds(h), actorOf(r)); err != nil {
+				settingsErr = true
+				return err
+			}
+		}
+		// H1: no continuation turn. The gateway holds the model's reply at the Ask
+		// call and polls this decision; an allow releases the call so the agent runs
+		// it in the SAME turn, a refuse or a timeout refuses it. A held reply learns
+		// the answer from this recorded decision. An old or remote approval with no
+		// live hold just records the answer — no automatic next turn, which would
+		// cost turns the agent may no longer need (his call, 2026-11-17).
+		return a.recordDecision(h, decision, "a person", jobs.EventBy(askedBy(r)))
+	})
+	if writeRevoked(w, err) {
+		return
+	}
+	if err != nil {
+		if settingsErr {
 			writeError(w, http.StatusInternalServerError, "the approval could not be written to the settings")
 			return
 		}
-	}
-	// H1: no continuation turn. The gateway holds the model's reply at the Ask
-	// call and polls this decision; an allow releases the call so the agent runs
-	// it in the SAME turn, a refuse or a timeout refuses it. A held reply learns
-	// the answer from this recorded decision. An old or remote approval with no
-	// live hold just records the answer — no automatic next turn, which would
-	// cost turns the agent may no longer need (his call, 2026-11-17).
-	if err := a.recordDecision(h, decision, "a person", jobs.EventBy(askedBy(r))); err != nil {
 		a.internal(w)
 		return
 	}
@@ -351,6 +360,20 @@ func alwaysRules(h heldReply) []string {
 		return []string{gateway.ToolRule(h.toolName)}
 	}
 	return h.rules
+}
+
+// alwaysAdds are the entries an "always" on h writes to allow, each once and
+// never a wildcard: the one list both the approval's listing (rules) and the
+// answer read, so a person is shown every entry an always adds and nothing
+// is added that was not shown (#277).
+func alwaysAdds(h heldReply) []string {
+	out := []string{}
+	for _, r := range alwaysRules(h) {
+		if r != "" && !gateway.WildcardRule(r) && !contains(out, r) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // decisionText says how an approval ended, for approval.decided: allowed once,

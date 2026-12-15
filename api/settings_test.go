@@ -188,18 +188,19 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 	if resp, out := send(t, e, "PUT", "/api/v0/settings/permissions", "*", `{"allow":["go test"]}`); resp.StatusCode != 200 || !strings.Contains(out, `"allow":["go test"]`) {
 		t.Fatalf("PUT with *: %d %s", resp.StatusCode, out)
 	}
-	// A typed tool:subagent is accepted with no word about it and stored
-	// like any rule (his call, 2026-12-02). No reader acts on it: the
-	// agent's own subagents are off in every mode (run's
-	// TestSubagentRuleChangesNothing).
+	// A typed tool:subagent changes nothing: the agent's own subagents are
+	// off in every mode (run's TestSubagentRuleChangesNothing). Accepted
+	// with no word about it from 2026-12-02; refused when saved since rules
+	// either apply or are refused (0.7.0, 2026-12-14). One stored before is
+	// kept and listed (TestStoredRuleNotApplyingIsKeptAndListed).
 	body := `{"allow":["go test","tool:subagent"],"ask":["tool:subagent"],"forbid":["tool:subagent"]}`
 	resp, out = send(t, e, "PUT", "/api/v0/settings/permissions", "*", body)
-	if resp.StatusCode != 200 || !strings.Contains(out, `"allow":["go test","tool:subagent"]`) ||
-		!strings.Contains(out, `"ask":["tool:subagent"]`) || !strings.Contains(out, `"forbid":["tool:subagent"]`) {
+	if resp.StatusCode != 400 || !strings.Contains(out, `allow entry \"tool:subagent\" cannot apply`) ||
+		!strings.Contains(out, `forbid entry \"tool:subagent\" cannot apply`) {
 		t.Fatalf("PUT with tool:subagent: %d %s", resp.StatusCode, out)
 	}
-	if resp, out := send(t, e, "GET", "/api/v0/settings/permissions", "", ""); !strings.Contains(out, `"forbid":["tool:subagent"]`) {
-		t.Fatalf("GET after tool:subagent: %d %s", resp.StatusCode, out)
+	if resp, out := send(t, e, "GET", "/api/v0/settings/permissions", "", ""); strings.Contains(out, "tool:subagent") {
+		t.Fatalf("GET after a refused tool:subagent: %d %s", resp.StatusCode, out)
 	}
 }
 

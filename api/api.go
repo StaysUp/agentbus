@@ -205,6 +205,11 @@ type API struct {
 	// of its changes do not run two previews and race to store them: the second
 	// waits for the first and reuses its result (changes.go).
 	previews *sessionGate
+
+	// beforeServe, when set, runs right after the door and grant checks pass
+	// and before the route's handler runs: a test hook to land a revocation in
+	// that gap (routes.go).
+	beforeServe func(*http.Request)
 }
 
 // New returns the API.
@@ -447,14 +452,53 @@ func (a *API) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
 		return
 	}
-	noteCaller(r, g)
 	if g.KeyID != "" {
 		// Ended by a revoke of its key (keyRequests).
 		ctx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		defer a.keyReqs.add(g.KeyID, cancel)()
+		// Read again now that a revoke finds this request: one that landed
+		// between authorized above and add found none to end.
+		if !a.keyActive(r, g.KeyID) {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
+		if ctx.Err() == nil {
+			a.noteKeyUse(g.KeyID)
+		}
+		// A revoke that landed after keyActive (for example while noteKeyUse
+		// wrote last_used) canceled ctx through keyReqs; refuse before routing.
+		// Always write 401: internal call_api, MCP and app requests share the
+		// outer key request's context and treat an unwritten status 0 as OK.
+		if ctx.Err() != nil {
+			if r.Context().Err() == nil || a.revoked(r) {
+				a.keyUse.forget(g.KeyID)
+			}
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
+		r = r.WithContext(ctx)
+	} else if g.Turn != "" {
+		// Ended by a revoke of an ancestor key (keyRequests).
+		ctx, cancel := context.WithCancel(r.Context())
+		defer cancel()
+		defer a.keyReqs.addTurn(g.Turn, cancel)()
+		// Read again now that a revoke finds this request: one that landed
+		// between authorized above and addTurn found none to end.
+		if a.cfg.Keys != nil && a.cfg.Keys.Live(queue.DefaultTeam, g.Turn) != nil {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
+		// A revoke that landed right after Live canceled ctx through keyReqs;
+		// refuse before routing, while leaving a pre-canceled client context
+		// alone so server-side app steps still complete on disconnect.
+		if r.Context().Err() == nil && ctx.Err() != nil {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
 		r = r.WithContext(ctx)
 	}
+	noteCaller(r, g)
 	a.route(w, r, g)
 }
 
@@ -545,13 +589,21 @@ func newEventID() string { return "evt_" + randomHex(8) }
 // changed records one change to control's own state: a line in the service
 // log and an event in no session.
 func (a *API) changed(e event.Event, format string, args ...any) {
+	_ = a.recordChanged(e, format, args...)
+}
+
+func (a *API) recordChanged(e event.Event, format string, args ...any) error {
 	if a.cfg.Logf != nil {
 		a.cfg.Logf(format, args...)
 	}
 	e.ID, e.Time = newEventID(), a.cfg.Now().UTC()
-	if _, _, err := a.cfg.Store.Append(e); err != nil && a.cfg.Logf != nil {
-		a.cfg.Logf("store.error what=%s", e.Kind)
+	if _, _, err := a.cfg.Store.Append(e); err != nil {
+		if a.cfg.Logf != nil {
+			a.cfg.Logf("store.error what=%s", e.Kind)
+		}
+		return err
 	}
+	return nil
 }
 
 func randomHex(n int) string {
@@ -777,6 +829,12 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 		after = a.cfg.Store.Last()
 	}
 
+	if r.Context().Err() != nil {
+		if a.revoked(r) {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+		}
+		return
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -789,11 +847,17 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) {
 	id := a.cfg.Store.ID()
 	for {
 		for {
+			if r.Context().Err() != nil {
+				return
+			}
 			recs, more, err := a.cfg.Store.Page(after, f, 1000, store.PageBytes)
 			if err != nil {
 				return // the stream ends; the cockpit reconnects with its cursor
 			}
 			for _, rec := range recs {
+				if r.Context().Err() != nil {
+					return
+				}
 				if _, err := fmt.Fprintf(w, "id: %s/%d\nevent: %s\ndata: %s\n\n", id, rec.Seq, oneLine(string(rec.Kind)), rec.Data); err != nil {
 					return
 				}

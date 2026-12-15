@@ -60,6 +60,7 @@ func pastPublicDeadline(t *testing.T, deadline func() time.Time, after time.Time
 // connection publicWait at most: the server stops writing and closes it.
 // Without the write deadline it would wait for the reader for good.
 func TestNeverReadingClientIsLetGo(t *testing.T) {
+	// Not parallel: it sets publicWait, which every service in this process reads.
 	big := bytes.Repeat([]byte("x"), 4<<20)
 	saved, savedWait := cockpitFiles, publicWait
 	cockpitFiles = cockpit.New(fstest.MapFS{
@@ -107,6 +108,7 @@ func TestNeverReadingClientIsLetGo(t *testing.T) {
 // closes its connection, so the pipelined requests after the first are never
 // served.
 func TestPipelinedSmallPublicRepliesAreLetGo(t *testing.T) {
+	// Not parallel: it sets publicWait, which every service in this process reads.
 	saved, savedWait := cockpitFiles, publicWait
 	cockpitFiles = cockpit.New(fstest.MapFS{
 		"index.html":        {Data: []byte("<!doctype html><html><head></head><body></body></html>")},
@@ -145,6 +147,7 @@ func TestPipelinedSmallPublicRepliesAreLetGo(t *testing.T) {
 // A public reply never shares its connection, so a token's request after it
 // goes on a new one and a stream there outlives publicWait.
 func TestTokenRequestAfterPublicReplyIsUnaffected(t *testing.T) {
+	// Not parallel: it sets publicWait, which every service in this process reads.
 	saved := publicWait
 	publicWait = time.Second
 	t.Cleanup(func() { publicWait = saved })

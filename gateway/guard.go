@@ -894,7 +894,8 @@ func (b *guardBody) decideCandidates(key, callID, name string, cands []candidate
 
 // suggestRules proposes an allow entry for each part of line that is held only
 // because it is on no list (an unlisted final command) or held only by a
-// wildcard ask entry: its program and, when it has one, its subcommand. A wrapper (sudo, env), an allowed or asked part,
+// wildcard ask entry (suggestRule): its program and, when it has one, its
+// subcommand, never wider than the guard reads. A wrapper (sudo, env), an allowed or asked part,
 // and a part with no clean rule are skipped, so an "always allow" adds the
 // command that was actually held — not an earlier allowed part or the wrapper.
 //
@@ -921,7 +922,7 @@ func (b *guardBody) suggestRules(line string) []string {
 		if _, ok := firstMatch(named(b.rules.Ask), c, couldMatch); ok {
 			return true // an ask entry, collected by matchedAsk
 		}
-		if r := suggestWords(c.texts()); r != "" && !containsRule(out, r) {
+		if r := suggestRule(c); r != "" && !containsRule(out, r) {
 			out = append(out, r)
 		}
 		return true

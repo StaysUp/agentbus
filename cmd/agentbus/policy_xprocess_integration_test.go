@@ -156,6 +156,7 @@ func readOut(t *testing.T, path string) (string, []byte) {
 // neither and runs in the Copy wall the runner, a process of its own, built
 // from the same call.
 func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out := func(n string) string { return filepath.Join(dir, n) }
 	steps := map[string]any{}
@@ -228,6 +229,7 @@ func TestXProcPolicyGivesTheWallAndTheGrant(t *testing.T) {
 // running turns, each run by the runner, a process of its own. A turn the
 // person started with another key runs on.
 func TestXProcRevokeStopsTheTree(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	out := func(n string) string { return filepath.Join(dir, n) }
 	gate := out("gate")
@@ -311,6 +313,7 @@ func TestXProcRevokeStopsTheTree(t *testing.T) {
 // turn runs. A session outside the branch, here the person's own other
 // session, is refused.
 func TestXProcAskAgentContinuesASession(t *testing.T) {
+	t.Parallel()
 	c := noteXCases()[0] // anthropic: the busy child's model calls claim the steer
 	dir := t.TempDir()
 	report, gate, stop, files := filepath.Join(dir, "report"), filepath.Join(dir, "gate"), filepath.Join(dir, "stop"), filepath.Join(dir, "files")

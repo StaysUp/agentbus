@@ -438,6 +438,7 @@ func (s *unrecordedCopy) makeReadable() {
 }
 
 func TestUnrecordedCopySurvivesPutAwayAndRestart(t *testing.T) {
+	t.Parallel()
 	s := newUnrecordedCopy(t, true)
 	first := s.turn("t1", "completed")
 	s.turn("t2", "failed")
@@ -465,6 +466,7 @@ func TestUnrecordedCopySurvivesPutAwayAndRestart(t *testing.T) {
 }
 
 func TestUnrecordedCopySurvivesLegacySnapshot(t *testing.T) {
+	t.Parallel()
 	s := newUnrecordedCopy(t, true)
 	first := s.turn("t1", "completed")
 	failed := s.turn("t2", "failed")
@@ -506,6 +508,7 @@ func TestUnrecordedCopySurvivesLegacySnapshot(t *testing.T) {
 }
 
 func TestUnrecordedCopyFailedPrunePreservesBytes(t *testing.T) {
+	t.Parallel()
 	s := newUnrecordedCopy(t, false)
 	s.apply(s.turn("t1", "completed"))
 	failed := s.turn("t2", "failed")
@@ -559,6 +562,7 @@ func TestUnrecordedCopyFailedPrunePreservesBytes(t *testing.T) {
 // edits. Waiting on bytes and expiring the queue clock makes the interruption
 // deterministic; no elapsed wall-clock time is the assertion.
 func TestInterruptedCopyKeepsWorkUntilDiscard(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"put-away", "discard", "changeset"} {
 		t.Run(name, func(t *testing.T) {
 			cleanup := name != "discard"
@@ -702,6 +706,7 @@ func TestInterruptedCopyKeepsWorkUntilDiscard(t *testing.T) {
 }
 
 func TestUnrecordedCopyCleanPutAway(t *testing.T) {
+	t.Parallel()
 	s := newUnrecordedCopy(t, true)
 	s.turn("t1", "completed")
 	clean := s.turn("clean", "completed")
@@ -723,14 +728,17 @@ func TestUnrecordedCopyCleanPutAway(t *testing.T) {
 }
 
 func TestUnrecordedCopyDiscardWithoutRestart(t *testing.T) {
+	t.Parallel()
 	unrecordedDiscard(t, false, false)
 }
 
 func TestUnrecordedCopyDiscardSurvivesRestart(t *testing.T) {
+	t.Parallel()
 	unrecordedDiscard(t, true, false)
 }
 
 func TestUnrecordedCopyFailedDiscardRetainsWork(t *testing.T) {
+	t.Parallel()
 	unrecordedDiscard(t, true, true)
 }
 

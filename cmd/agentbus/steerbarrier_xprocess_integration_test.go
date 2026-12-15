@@ -101,6 +101,7 @@ func barrierMessageState(x *xproc, session, id string) (state, turn, deliveredTo
 // heartbeats. Turn 1 ends, the discard runs, then the second message runs as
 // a turn of its own.
 func TestXProcMessageAfterADiscard(t *testing.T) {
+	t.Parallel()
 	var c steerXRun
 	for _, r := range steerXRuns() {
 		if r.name == "anthropic/copy" {
@@ -110,7 +111,7 @@ func TestXProcMessageAfterADiscard(t *testing.T) {
 	if c.name == "" {
 		t.Fatal("no anthropic/copy case")
 	}
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-steer")
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-steer")
 	dir := t.TempDir()
 	gate, stop0, stop1 := filepath.Join(dir, "go"), filepath.Join(dir, "stop0"), filepath.Join(dir, "stop1")
 	vendor, seen := barrierVendor(t, c.reply, beforeBarrierX, stop0, stop1, 40)

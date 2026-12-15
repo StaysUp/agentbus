@@ -24,6 +24,7 @@ func onEnv(t *testing.T) (*env, *queue.Queue) {
 	}
 	t.Cleanup(func() { q.Close() })
 	e.api.cfg.Queue = q
+	e.api.cfg.Keys = keysIn(q, token)
 	return e, q
 }
 

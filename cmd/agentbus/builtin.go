@@ -174,6 +174,7 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 		build = buildOf(c.self) + runnerOptions(c)
 	}
 	rc := c.builtinConfig(server, enroll, build)
+	s.startWallSay(c.logf)
 	if !c.spawn {
 		in, err := start(rc)
 		if err != nil {

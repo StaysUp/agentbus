@@ -207,8 +207,15 @@ const (
 // large value it holds is not sent again. Control still takes a runner of
 // 13 (MinProtocol): its manifest names the whole top, which control reads
 // as before, and nothing else differs. A runner of 14 under a control of 13
-// is refused, as that control would refuse each of its call bodies.
-const ProtocolVersion = 14
+// is refused, as that control would refuse each of its call bodies. 15: a
+// runner reads its sessions' history from control (history.go: POST
+// .../attempts/{id}/read), and removes a finished turn from its own store once
+// control says it lacks nothing of it (POST /api/v0/runner/record/held).
+// Control's register and heartbeat answers name its protocol, and a runner
+// removes nothing, and reads its own store as before, under a control that
+// names none or one below 15. Control still takes runners of 13 and 14: they
+// never call the two routes and keep their own stores.
+const ProtocolVersion = 15
 
 // MinProtocol is the oldest runner protocol control takes. A runner of
 // MinProtocol to ProtocolVersion speaks the same routes and fields; only
@@ -248,6 +255,9 @@ type Config struct {
 	// Record is the control plane's record: a runner's turn is sent to it
 	// at the turn's end (record.go). Nil: none is kept.
 	Record Recorder
+	// History answers a runner's reads of its session's history and of
+	// what control lacks of a turn it ran (history.go). Nil: 404.
+	History HistoryReader
 	// Sweeper cleans Blobs; a closed session asks it for a sweep. Nil:
 	// none.
 	Sweeper *Sweeper
@@ -382,6 +392,8 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/notes/claim", s.runner(s.claimNotes))
 	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/record", s.runner(s.record))
 	s.mux.HandleFunc("GET /api/v0/runner/attempts/{id}/decision", s.runner(s.decision))
+	s.mux.HandleFunc("POST /api/v0/runner/attempts/{id}/read", s.runner(s.read))
+	s.mux.HandleFunc("POST /api/v0/runner/record/held", s.runner(s.held))
 	s.mux.HandleFunc("POST /api/v0/runner/blobs", s.runner(s.blobsMissing))
 	s.mux.HandleFunc("POST /api/v0/runner/packs", s.runner(s.blobPack))
 	s.mux.HandleFunc("POST /api/v0/runner/packs/fetch", s.runner(s.blobFetch))
@@ -576,6 +588,26 @@ func (s *Server) queueError(w http.ResponseWriter, err error) {
 	}
 }
 
+// directFolder names, on a turn job of a direct workspace that has no copy
+// row yet, the workspace's folder by its reference, from control's record:
+// the runner reads a turn's place from its job, never from its own store,
+// which keeps no workspace.created and removes what control holds (protocol
+// 15). A workspace of several folders, a copy's, or one the record lacks is
+// left as it was. One made before references gets its folder's path.
+func (s *Server) directFolder(j *queue.Job) {
+	if j.Kind != queue.KindTurn || j.Workspace != nil || j.Spec.Workspace == "" || s.cfg.Record == nil {
+		return
+	}
+	ws, found, err := s.cfg.Record.Workspace(j.Spec.Workspace)
+	if err != nil || !found || ws.Sandbox || (ws.FolderRef == "" && ws.Folder == "") {
+		return
+	}
+	// A workspace made before folder references names its folder by path
+	// only; the job carries that path as such a workspace's row does
+	// (queue.Workspace Folder).
+	j.Workspace = &queue.Workspace{Session: string(j.Spec.Workspace), Kind: queue.WorkspaceFolder, FolderRef: ws.FolderRef, Folder: ws.Folder}
+}
+
 // EndedAsk is the body of POST /api/v0/runner/ended: the turn ids (t_, or a
 // command's c_) the runner found on processes still running on its machine
 // (proctag), at most queue.MaxSweepTurns.
@@ -645,6 +677,9 @@ type RunnerBeat struct {
 type RunnerBeatReply struct {
 	queue.Runner
 	ControlVersion string `json:"control_version,omitempty"`
+	// Protocol is the runner protocol control speaks (ProtocolVersion), so a
+	// runner knows whether control serves its history (history.go).
+	Protocol int `json:"protocol,omitempty"`
 	// Generation is the report generation control holds, 0 for none. A
 	// restarted runner counts on from it, so its next report is newer.
 	Generation int64 `json:"generation"`
@@ -682,7 +717,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			s.internal(w)
 			return
 		}
-		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
+		writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: rn, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 		return
 	case !speaks(protocol):
 		fail(w, http.StatusBadRequest, protocolWhy)
@@ -728,7 +763,7 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	if got.Changed {
 		s.reported(rn)
 	}
-	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Generation: got.Runner.Generation,
+	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
 }
 
@@ -849,6 +884,8 @@ type Enrolled struct {
 	// ControlVersion is control's release, for the runner to refuse a control
 	// older than itself. Absent when control does not know its release.
 	ControlVersion string `json:"control_version,omitempty"`
+	// Protocol is the runner protocol control speaks (ProtocolVersion).
+	Protocol int `json:"protocol,omitempty"`
 }
 
 // runnerTokenPrefix marks a runner token. It is the gateway's, which never
@@ -879,7 +916,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	knownToken(rt)
 	s.enrolled(rn)
 	writeJSON(w, http.StatusCreated, Enrolled{Runner: rn, Token: rt, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
-		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version})
+		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Protocol: ProtocolVersion})
 }
 
 // checkEnroll says what is wrong with an enroll or a sign-in's body, or "".
@@ -997,6 +1034,7 @@ func (s *Server) take(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 			return
 		}
 		if ok {
+			s.directFolder(&j)
 			writeJSON(w, http.StatusOK, TakenWork{Job: &j, Attempt: &a, LeaseUntil: &a.LeaseUntil})
 			return
 		}

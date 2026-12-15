@@ -281,12 +281,12 @@ func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidat
 	// call that carried it, and a reply sent back in the next request is
 	// searched as the reply.
 	sort.Slice(list, func(i, j int) bool { return list[i].m.requested < list[j].m.requested })
-	// The index is asked of this session's pieces only.
+	// The index is asked of this session's searched pieces only.
 	var hashes []string
 	asked := map[string]bool{}
 	for _, st := range list {
 		for _, r := range st.refs {
-			if !asked[r.Hash] {
+			if searchedRef(r) && !asked[r.Hash] {
 				asked[r.Hash] = true
 				hashes = append(hashes, r.Hash)
 			}
@@ -307,7 +307,7 @@ func (s *Store) searchCandidates(session string, hi int64, q string) ([]candidat
 	replied := map[string]bool{}
 	for _, st := range list {
 		for n, r := range st.refs {
-			if (r.Kind != body.Message && r.Kind != body.InputItem) || toolItems[r.Label] || seen[r.Hash] {
+			if !searchedRef(r) || seen[r.Hash] {
 				continue
 			}
 			seen[r.Hash] = true

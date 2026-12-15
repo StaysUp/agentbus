@@ -215,9 +215,16 @@ const compactMark = "This session is being continued from a previous conversatio
 // the person's message at all. Claude Code's older layout, which it sends
 // after a system_role_* error or to a model without system-role messages,
 // keeps the person's message, so it is not a compaction (fresh reads it).
+// The person's own message is never the summary, even when it starts like
+// one, as a pasted handover does (Codex review, 2026-12-14). In a stored
+// request that carried a history, an earlier turn's message may too: there
+// the gateway's recorded verdict decides (Replayer.compacted), not this.
 func (claude) summarised(req request, prompt string) bool {
-	if !hasPrompt(req.msgs, prompt) {
+	if !req.prompted {
 		return true
+	}
+	isSummary := func(s string) bool {
+		return strings.HasPrefix(strings.TrimSpace(s), compactMark) && !samePrompt(s, prompt)
 	}
 	for _, m := range req.msgs {
 		if role(m) != "user" {
@@ -225,14 +232,14 @@ func (claude) summarised(req request, prompt string) bool {
 		}
 		var s string
 		if json.Unmarshal(field(m, "content"), &s) == nil {
-			if strings.HasPrefix(strings.TrimSpace(s), compactMark) {
+			if isSummary(s) {
 				return true
 			}
 			continue
 		}
 		blocks, _ := body.Elements(field(m, "content"))
 		for _, b := range blocks {
-			if body.Label(b, "type") == "text" && strings.HasPrefix(strings.TrimSpace(textOf(field(b, "text"))), compactMark) {
+			if body.Label(b, "type") == "text" && isSummary(textOf(field(b, "text"))) {
 				return true
 			}
 		}
@@ -388,7 +395,7 @@ func (chatCompletions) mend(msgs []json.RawMessage) []int { return inOrder(len(m
 // round 2, 2026-11-28); its summary's words carry no fixed mark (1.19.6,
 // 2026-11-21).
 func (chatCompletions) summarised(req request, prompt string) bool {
-	if !hasPrompt(req.msgs, prompt) {
+	if !req.prompted {
 		return true
 	}
 	for _, m := range req.msgs {

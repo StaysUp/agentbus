@@ -2,6 +2,7 @@ package harness
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path"
 	"path/filepath"
@@ -13,7 +14,7 @@ import (
 
 const toolsURL = "http://127.0.0.1:8787/api/v0/mcp"
 
-// toolsName is a turn's own name for the tool server, as NewToolsName makes.
+// toolsName is a session's own name for the tool server, as ToolsNameFor makes.
 const toolsName = "agentbus_1a2b3c4d"
 
 // flagValue is the value after flag in args, or "".
@@ -149,15 +150,22 @@ func TestOpencodeToolServer(t *testing.T) {
 	}
 }
 
-// A turn's name for the tool server is agentbus_ and 8 hex digits, a new one
-// each time.
-func TestNewToolsName(t *testing.T) {
+// A session's name for the tool server is agentbus_ and 8 hex digits: the
+// same for the session under one key, another for each other session, and
+// another under another key (a runner that started again).
+func TestToolsNameFor(t *testing.T) {
 	shape := regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
+	k1, err := NewToolsKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	k2, _ := NewToolsKey()
 	seen := map[string]bool{}
-	for range 50 {
-		n, err := NewToolsName()
-		if err != nil || !shape.MatchString(n) || seen[n] {
-			t.Fatalf("%q %v (seen %v)", n, err, seen[n])
+	for i := range 50 {
+		s := fmt.Sprintf("s%07d", i)
+		n := ToolsNameFor(k1, s)
+		if !shape.MatchString(n) || seen[n] || n != ToolsNameFor(k1, s) || n == ToolsNameFor(k2, s) {
+			t.Fatalf("%s: %q (seen %v)", s, n, seen[n])
 		}
 		seen[n] = true
 	}

@@ -131,10 +131,13 @@ func (a *API) workspaceChanges(w http.ResponseWriter, r *http.Request, id string
 	defer cancel()
 	leave, ok := a.previews.enter(ctx, id)
 	if !ok {
-		// Timed out waiting for the gate, or the client went away. Answer the
-		// timeout as a slow preview does; say nothing when the client is gone.
-		if ctx.Err() == context.DeadlineExceeded {
+		// Timed out waiting for the gate, revoked in flight, or the client
+		// went away.
+		switch {
+		case ctx.Err() == context.DeadlineExceeded:
 			writeError(w, http.StatusGatewayTimeout, changesSlow)
+		case a.revoked(r):
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
 		}
 		return
 	}
@@ -234,9 +237,11 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	}
 	// Preview the workspace's changes. The stored preview is keyed by the
 	// workspace id (the route's id), the one id its sessions share.
-	job, turn, applies, err := a.cfg.Queue.Preview(queue.DefaultTeam, ws)
+	job, turn, applies, err := a.cfg.Queue.PreviewBy(queue.DefaultTeam, ws, callerOf(r).actor())
 	out.Turn = turn
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrNotFound):
 		a.changesWithoutQueue(w, id, sandbox)
 		return
@@ -300,7 +305,10 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		_, _ = a.cfg.Queue.Cancel(queue.DefaultTeam, job.ID)
 		switch {
 		case errors.Is(r.Context().Err(), context.Canceled):
-			// The client went away; there is nothing to answer.
+			if a.revoked(r) {
+				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			}
+			// Otherwise the client went away; there is nothing to answer.
 		case err != nil && !errors.Is(err, context.DeadlineExceeded):
 			a.internal(w)
 		default:
@@ -315,6 +323,10 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	res, _ := queue.ReadResult(j.Result)
 	p := res.Preview
 	if j.State != queue.Finished || p == nil {
+		if j.Reason == queue.ReasonRevoked {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
 		msg := res.Refused
 		if msg == "" {
 			msg = changesFailed
@@ -329,7 +341,12 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	// the session namespace, so no session reader ever sees a preview.
 	e := event.Event{Kind: event.ChangesPreviewed, Workspace: id, Previewed: previewedFrom(applies, turn, j.Links.AppliesTurns, p)}
 	e.ID, e.Time = newEventID(), a.cfg.Now().UTC()
-	if _, _, err := a.cfg.Store.Append(e); err != nil {
+	if err := a.withLive(r, func() error {
+		_, _, err := a.cfg.Store.Append(e)
+		return err
+	}); writeRevoked(w, err) {
+		return
+	} else if err != nil {
 		a.internal(w)
 		return
 	}

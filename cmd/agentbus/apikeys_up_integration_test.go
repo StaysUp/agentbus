@@ -28,6 +28,7 @@ import (
 )
 
 func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
+	t.Parallel()
 	keys := map[string]string{
 		"anthropic": "sk-ant-api03-fake-up-key-0000111122223333",
 		"openai":    "sk-proj-fake-up-key-4444555566667777",
@@ -87,12 +88,12 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("ABTEST_FAKE_AGENT", "1")
-			t.Setenv("CODEX_HOME", t.TempDir())
-			t.Setenv("ANTHROPIC_BASE_URL", "")
-			t.Setenv("OPENAI_BASE_URL", "")
+			ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+			ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+			ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+			ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 			loginFake(t)
-			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+			svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 				chatgpt: mustURL("http://127.0.0.1:1"), apiKeys: map[string]*url.URL{tc.harness: mustURL(vendor.URL)}, logf: t.Logf,
 				lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
 				heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
@@ -110,9 +111,9 @@ func TestUpAPIKeyOnlyOnRecordedCalls(t *testing.T) {
 				t.Fatalf("agent: %d %v", code, ag)
 			}
 			report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
-			t.Setenv("ABTEST_FAKE_OUT", report)
-			t.Setenv("ABTEST_FAKE_WAIT", release)
-			t.Setenv("ABTEST_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 			code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 			if code != http.StatusAccepted {
 				t.Fatalf("turn: %d %s", code, raw)

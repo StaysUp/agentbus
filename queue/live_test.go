@@ -3,9 +3,14 @@ package queue
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/applied"
+	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // The eviction case, as review found it (2026-12-10): at the sign-in limit,
@@ -354,5 +359,322 @@ func TestKeysBelowARevokedKeyHoldNoPlace(t *testing.T) {
 	}
 	if _, _, err := q.CreateKey(DefaultTeam, "past the limit", false, "direct", "", "h-past", now); !errors.Is(err, ErrTooManyKeys) {
 		t.Errorf("a key past the limit of live keys: %v, want ErrTooManyKeys", err)
+	}
+}
+
+// WithLive holds the queue's immediate SQLite write lock across its callback,
+// so a concurrent revocation (even from another DB handle) cannot commit
+// between the liveness check and the callback returning; once revoked, a later
+// WithLive returns ErrTreeRevoked without running the callback.
+func TestWithLiveSerializesAgainstRevoke(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "jobs.db")
+	now := time.Unix(1_800_000_000, 0)
+	q1, err := Open(path, func() time.Time { return now }, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q1.Close() })
+	q2, err := Open(path, func() time.Time { return now }, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q2.Close() })
+	// Fail immediately on lock contention from the second handle, with no wait.
+	if _, err := q2.db.Exec(`PRAGMA busy_timeout = 0`); err != nil {
+		t.Fatal(err)
+	}
+
+	root, _, err := q1.CreateKey(DefaultTeam, "root", false, "direct", "", "h-root", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, _, err := q1.CreateKey(DefaultTeam, "child", false, "direct", root.ID, "h-child", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- q1.WithLive(DefaultTeam, child.ID, func() error {
+			close(entered)
+			<-release
+			return nil
+		})
+	}()
+
+	testwait.Recv(t, "WithLive holds the write lock", entered)
+	_, busyErr := q2.RevokeKeyTree(DefaultTeam, root.ID, now)
+	if busyErr == nil {
+		close(release)
+		t.Fatal("RevokeKeyTree on second handle committed while WithLive held the write lock")
+	}
+	var sqliteErr interface{ Code() int }
+	const sqliteBusy = 5 // SQLITE_BUSY primary result code
+	if !errors.As(busyErr, &sqliteErr) || sqliteErr.Code()&0xff != sqliteBusy {
+		close(release)
+		t.Fatalf("RevokeKeyTree while WithLive held lock: %v, want SQLITE_BUSY (code %d)", busyErr, sqliteBusy)
+	}
+	close(release)
+	if err := testwait.Recv(t, "WithLive finishes", done); err != nil {
+		t.Fatalf("WithLive: %v", err)
+	}
+
+	if _, err := q2.RevokeKeyTree(DefaultTeam, root.ID, now); err != nil {
+		t.Fatalf("RevokeKeyTree after WithLive: %v", err)
+	}
+	ran := false
+	if err := q1.WithLive(DefaultTeam, child.ID, func() error { ran = true; return nil }); !errors.Is(err, ErrTreeRevoked) {
+		t.Fatalf("WithLive after revoke: %v, want ErrTreeRevoked", err)
+	}
+	if ran {
+		t.Fatal("WithLive callback ran after ancestor key was revoked")
+	}
+	// Empty ref always runs without checking a key.
+	if err := q1.WithLive(DefaultTeam, "", func() error { ran = true; return nil }); err != nil || !ran {
+		t.Fatalf("WithLive empty ref: err=%v ran=%v", err, ran)
+	}
+}
+
+// Every queue write checks the caller's maker chain inside its own SQLite
+// transaction: revoking an ancestor key stops every mutation below it without
+// changing any row.
+func TestQueueWritesRefuseRevokedChain(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { q.Close() })
+	appliedByWS := map[ids.WorkspaceID]applied.State{}
+	q.ReadAppliedWith(func(ws ids.WorkspaceID) (applied.State, error) {
+		if st, ok := appliedByWS[ws]; ok {
+			return st, nil
+		}
+		return applied.State{Mark: -1}, nil
+	})
+
+	root, _, err := q.CreateKey(DefaultTeam, "root", false, "direct", "", "h-root", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, _, err := q.CreateKey(DefaultTeam, "child", false, "direct", root.ID, "h-child", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beside, _, err := q.CreateKey(DefaultTeam, "beside", false, "direct", "", "h-beside", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const machine = "con_0123456789abcdef"
+	const ref = "fld_0123456789abcdef"
+	r, err := q.RegisterRunner(DefaultTeam, "box-main", nil, "h-main", &Capabilities{
+		Wall:      &WallReport{Engine: "srt", Levels: []string{WallCopy, WallSandbox}},
+		Connector: machine,
+		Inventory: &Inventory{Turns: Class{Total: 4}, FolderJobs: Class{Total: 4}, CPUs: 4},
+		Folders:   []FolderInfo{{Ref: ref, Name: "repo"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	two := 2
+	if _, err := q.SetTurnsAtOnce(DefaultTeam, r.ID, &two); err != nil {
+		t.Fatal(err)
+	}
+	// Finish one isolated turn on wsPreview so PreviewBy reaches q.create.
+	const wsPreview = ids.WorkspaceID("ws_preview00000001")
+	prevTurn, _, err := q.Create(DefaultTeam, KindTurn, "",
+		Spec{Session: "s_prev", Workspace: wsPreview, FolderRef: ref, Machine: machine, Harness: "claude", Prompt: "prev", Isolate: true},
+		Links{KeyID: beside.ID, KeyName: beside.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, prevAt := take(t, q, r)
+	if _, _, err := q.Start(r.ID, prevAt.ID, prevAt.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	cs := strings.Repeat("a", 64)
+	if _, err := q.End(r.ID, prevAt.ID, prevAt.Number, Finish{
+		Status:    Finished,
+		Session:   "s_prev",
+		Result:    []byte(`{"changeset":"` + cs + `","checkpoint":"cp1"}`),
+		Workspace: &Workspace{Kind: WorkspaceCopy, FolderRef: ref},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var pf applied.Fold
+	pf.Started(prevTurn.Turn)
+	pf.Changed(prevTurn.Turn, cs, "cp1")
+	appliedByWS[wsPreview] = pf.State()
+
+	// Start an isolated running turn under child so AskCheckpoint and AskUpdate
+	// reach their in-tx live(tx) check while the turn is running.
+	turnJob, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", FolderRef: ref, Machine: machine, Prompt: "run", Isolate: true}, Links{KeyID: child.ID, KeyName: child.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, at := take(t, q, r)
+	if _, _, err := q.Start(r.ID, at.ID, at.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+
+	otherJob, _, err := q.Create(DefaultTeam, KindTurn, "", Spec{Harness: "claude", Folder: "/x", Prompt: "other"}, Links{KeyID: beside.ID, KeyName: beside.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	liveOn, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_watched"}, "s_to", OnReportDone, "", Maker{Key: beside.ID}, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	login, err := q.StartLogin(DefaultTeam, "box", nil, "h-runner-login", "BCDFGHJK", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	offline, err := q.RegisterRunner(DefaultTeam, "old", nil, "h-offline", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Make offline runner older than RunnerFresh so RemoveRunnerBy would succeed if live.
+	if _, err := q.db.Exec(`UPDATE runners SET seen = ? WHERE id = ?`, nanos(now.Add(-2*RunnerFresh)), offline.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed ended+cancelled preview, home, and processes jobs BEFORE revoking
+	// root so we verify a refused call does not delete eligible old jobs.
+	seedCancelled := func(kind string, makeJob func() (Job, error)) string {
+		t.Helper()
+		j, err := makeJob()
+		if err != nil {
+			t.Fatalf("seed %s: %v", kind, err)
+		}
+		if _, err := q.Cancel(DefaultTeam, j.ID); err != nil {
+			t.Fatalf("cancel %s: %v", kind, err)
+		}
+		return j.ID
+	}
+	oldPreviewID := seedCancelled(KindPreview, func() (Job, error) {
+		j, _, _, err := q.PreviewBy(DefaultTeam, wsPreview, nil)
+		return j, err
+	})
+	oldHomeID := seedCancelled(KindHome, func() (Job, error) {
+		return q.AskHomeBy(DefaultTeam, machine, nil)
+	})
+	oldProcsID := seedCancelled(KindProcesses, func() (Job, error) {
+		return q.AskProcessesBy(DefaultTeam, machine, turnJob.Turn, nil)
+	})
+
+	// Revoke only root (not child directly): every check below must walk the chain.
+	if _, err := q.RevokeKey(DefaultTeam, root.ID, now); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_new"}, "s_to", OnReportDone, "", Maker{Key: child.ID}, nil, 0); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RegisterWatchOn (new, revoked key): %v, want ErrTreeRevoked", err)
+	}
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_watched"}, "s_to", OnReportDone, "idem-revoked", Maker{Turn: turnJob.Turn}, nil, 0); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RegisterWatchOn (existing + idem key, revoked turn): %v, want ErrTreeRevoked", err)
+	}
+	if err := q.RemoveOnBy(DefaultTeam, liveOn.ID, child.ID); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RemoveOnBy: %v, want ErrTreeRevoked", err)
+	}
+	if ons, err := q.ListOns(DefaultTeam); err != nil || len(ons) != 1 || ons[0].ID != liveOn.ID {
+		t.Errorf("ons after refused mutations: %+v %v, want only %s", ons, err, liveOn.ID)
+	}
+	if _, err := q.CancelBy(DefaultTeam, otherJob.ID, child.ID); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("CancelBy: %v, want ErrTreeRevoked", err)
+	}
+	if got := get(t, q, otherJob.ID); got.State != Queued {
+		t.Errorf("otherJob state = %s, want queued", got.State)
+	}
+	if _, err := q.RevokeKeyTreeBy(DefaultTeam, beside.ID, child.ID, now); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RevokeKeyTreeBy: %v, want ErrTreeRevoked", err)
+	}
+	if _, err := q.KeyByHash("h-beside"); err != nil {
+		t.Errorf("beside key revoked by revoked caller: %v", err)
+	}
+	three := 3
+	if _, err := q.SetTurnsAtOnceBy(DefaultTeam, r.ID, &three, child.ID); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("SetTurnsAtOnceBy(&3): %v, want ErrTreeRevoked", err)
+	}
+	if _, err := q.SetTurnsAtOnceBy(DefaultTeam, r.ID, nil, child.ID); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("SetTurnsAtOnceBy(nil): %v, want ErrTreeRevoked", err)
+	}
+	if got, err := q.GetRunner(DefaultTeam, r.ID); err != nil || !got.CapacitySet || got.Capacity != 2 {
+		t.Errorf("runner capacity after refused SetTurnsAtOnceBy: cap=%d set=%v err=%v, want cap=2 set=true", got.Capacity, got.CapacitySet, err)
+	}
+	if _, err := q.ApproveLoginBy(DefaultTeam, login.ID, "BCDFGHJK", child.ID); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("ApproveLoginBy: %v, want ErrTreeRevoked", err)
+	}
+	if err := q.RefuseLoginBy(DefaultTeam, login.ID, child.ID); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RefuseLoginBy: %v, want ErrTreeRevoked", err)
+	}
+	if pending, err := q.PendingLogins(DefaultTeam); err != nil || len(pending) != 1 || pending[0].ID != login.ID {
+		t.Errorf("pending logins after refused approve/refuse: %+v %v", pending, err)
+	}
+	if err := q.RemoveRunnerBy(DefaultTeam, offline.ID, child.ID); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RemoveRunnerBy: %v, want ErrTreeRevoked", err)
+	}
+	if _, err := q.RunnerByToken("h-offline"); err != nil {
+		t.Errorf("offline runner removed by revoked caller: %v", err)
+	}
+	revBy := &By{Kind: "person", KeyID: child.ID}
+	if _, _, err := q.RegisterFolder(DefaultTeam, FolderRequest{Machine: machine, Paths: []string{"/tmp"}, By: revBy}); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("RegisterFolder: %v, want ErrTreeRevoked", err)
+	}
+	if _, _, _, err := q.PreviewBy(DefaultTeam, wsPreview, revBy); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("PreviewBy: %v, want ErrTreeRevoked", err)
+	}
+	if _, err := q.AskHomeBy(DefaultTeam, machine, revBy); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("AskHomeBy: %v, want ErrTreeRevoked", err)
+	}
+	if _, err := q.AskProcessesBy(DefaultTeam, machine, turnJob.Turn, revBy); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("AskProcessesBy: %v, want ErrTreeRevoked", err)
+	}
+	if got, err := q.List(DefaultTeam, Filter{Kind: KindFolder}, 10); err != nil || len(got) != 0 {
+		t.Errorf("jobs of kind %s after refused create: %d (err=%v), want 0", KindFolder, len(got), err)
+	}
+	for _, tc := range []struct {
+		kind string
+		id   string
+	}{
+		{KindPreview, oldPreviewID},
+		{KindHome, oldHomeID},
+		{KindProcesses, oldProcsID},
+	} {
+		got, err := q.List(DefaultTeam, Filter{Kind: tc.kind}, 10)
+		if err != nil || len(got) != 1 || got[0].ID != tc.id {
+			t.Errorf("jobs of kind %s after refused create: %+v (err=%v), want intact old job %s", tc.kind, got, err, tc.id)
+		}
+	}
+	if _, err := q.AskCheckpoint(DefaultTeam, turnJob.Turn); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("AskCheckpoint: %v, want ErrTreeRevoked", err)
+	}
+	if err := q.AskUpdate(DefaultTeam, turnJob.Turn); !errors.Is(err, ErrTreeRevoked) {
+		t.Errorf("AskUpdate: %v, want ErrTreeRevoked", err)
+	}
+
+	// Live caller (beside) still cleans up the old ended+cancelled jobs and creates new ones.
+	liveBy := &By{Kind: "person", KeyID: beside.ID}
+	if j, _, _, err := q.PreviewBy(DefaultTeam, wsPreview, liveBy); err != nil {
+		t.Errorf("live PreviewBy: %v", err)
+	} else if got, err := q.List(DefaultTeam, Filter{Kind: KindPreview}, 10); err != nil || len(got) != 1 || got[0].ID != j.ID {
+		t.Errorf("preview jobs after live PreviewBy: %+v %v, want only new %s", got, err, j.ID)
+	}
+	if j, err := q.AskHomeBy(DefaultTeam, machine, liveBy); err != nil {
+		t.Errorf("live AskHomeBy: %v", err)
+	} else if got, err := q.List(DefaultTeam, Filter{Kind: KindHome}, 10); err != nil || len(got) != 1 || got[0].ID != j.ID {
+		t.Errorf("home jobs after live AskHomeBy: %+v %v, want only new %s", got, err, j.ID)
+	}
+	if j, err := q.AskProcessesBy(DefaultTeam, machine, turnJob.Turn, liveBy); err != nil {
+		t.Errorf("live AskProcessesBy: %v", err)
+	} else if got, err := q.List(DefaultTeam, Filter{Kind: KindProcesses}, 10); err != nil || len(got) != 1 || got[0].ID != j.ID {
+		t.Errorf("processes jobs after live AskProcessesBy: %+v %v, want only new %s", got, err, j.ID)
+	}
+
+	// Self-revoke of a live key still succeeds.
+	if _, err := q.RevokeKeyTreeBy(DefaultTeam, beside.ID, beside.ID, now); err != nil {
+		t.Errorf("live key self-revoke: %v", err)
 	}
 }

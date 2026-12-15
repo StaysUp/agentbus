@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -164,3 +165,37 @@ func TestOwnLoginCallOnNoRunningTurnIsRefused(t *testing.T) {
 }
 
 const codexReplyForOwn = `{"model":"gpt-x","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1}}`
+
+// Set-Cookie carries one cookie-pair before its first ';', then attributes
+// (Path, Domain, Expires, SameSite) that are not credentials. Only the
+// cookie's value is extracted, unquoted and percent-decoded, keeping any '='
+// padding inside it and leaving attributes out.
+func TestCredentialValuesSetCookie(t *testing.T) {
+	h := http.Header{
+		"Set-Cookie": {
+			"session=FAKEsetCookieA0123456789==; Path=/; Domain=api.example.com; HttpOnly; Secure; SameSite=Strict",
+			`quoted="FAKEsetCookieB0123456789"; Path=/`,
+			"encoded=FAKE%2BsetCookieC0123456789; Path=/",
+			"cleared=; Max-Age=0; Path=/",
+		},
+	}
+	vals, readable := credentialValues(h, "")
+	if !readable {
+		t.Fatal("readable = false, want true")
+	}
+	for _, want := range []string{
+		"FAKEsetCookieA0123456789==",
+		"FAKEsetCookieB0123456789",
+		"FAKE%2BsetCookieC0123456789",
+		"FAKE+setCookieC0123456789",
+	} {
+		if !slices.Contains(vals, want) {
+			t.Errorf("missing %q in %q", want, vals)
+		}
+	}
+	for _, attr := range []string{"api.example.com", "Strict", "/"} {
+		if slices.Contains(vals, attr) {
+			t.Errorf("attribute %q extracted as credential: %q", attr, vals)
+		}
+	}
+}

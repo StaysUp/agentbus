@@ -30,9 +30,9 @@ func alive(pid int) bool { return proctest.Alive(pid) }
 func startToolRun(t *testing.T, svc *service, tok string, setsid bool) (string, int, int, int) {
 	t.Helper()
 	tool := filepath.Join(t.TempDir(), "tool")
-	t.Setenv("ABTEST_FAKE_TOOL", tool)
-	t.Setenv("ABTEST_FAKE_TOOL_SETSID", map[bool]string{true: "1"}[setsid])
-	t.Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
+	ownEnv(t).Setenv("ABTEST_FAKE_TOOL", tool)
+	ownEnv(t).Setenv("ABTEST_FAKE_TOOL_SETSID", map[bool]string{true: "1"}[setsid])
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
 	// The unrelated process reads a pipe the test holds open, so it ends only
 	// when the test ends it. It was `sleep 30`, which a run slower than 30 s
 	// outlived, and the check then read its own end as a stop that reached
@@ -71,6 +71,7 @@ func waitGone(t *testing.T, what string, pid int) {
 // signalled only the child's group. Stopping a turn now ends the child's
 // whole tree, a tool in a session of its own included, and nothing else.
 func TestStoppedTurnEndsItsTools(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		setsid bool
@@ -110,6 +111,7 @@ func TestStoppedTurnEndsItsTools(t *testing.T) {
 }
 
 func TestServiceStopEndsToolsOfRuns(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, time.Second)
 	tok := readToken(t, home)
@@ -137,13 +139,14 @@ func TestServiceStopEndsToolsOfRuns(t *testing.T) {
 // left the session is the process sweep's (TestXProcProcessSweep): /bin/sleep
 // is one of Apple's, whose tag macOS does not show.
 func TestFinishedTurnEndsItsTools(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, time.Second)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	tool := filepath.Join(t.TempDir(), "tool")
-	t.Setenv("ABTEST_FAKE_TOOL", tool)
-	t.Setenv("ABTEST_FAKE_TOOL_SETSID", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_TOOL", tool)
+	ownEnv(t).Setenv("ABTEST_FAKE_TOOL_SETSID", "")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("%d %s", code, raw)
@@ -190,6 +193,7 @@ func turnOf(t *testing.T, svc *service, tok, session string) store.Turn {
 // SIGKILL after the grace period. Once it has ended, a stop gets 409; a turn
 // no event names gets 404.
 func TestStopRouteEndsTheTurnsTree(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		ignoreTerm bool
@@ -200,7 +204,7 @@ func TestStopRouteEndsTheTurnsTree(t *testing.T) {
 			svc := runService(t, home, nil, time.Second)
 			tok := readToken(t, home)
 			if tc.ignoreTerm {
-				t.Setenv("ABTEST_FAKE_IGNORE_TERM", "1")
+				ownEnv(t).Setenv("ABTEST_FAKE_IGNORE_TERM", "1")
 			}
 			id, agent, tool, other := startToolRun(t, svc, tok, true)
 			tracked(t, svc, home, tok, id, tool)

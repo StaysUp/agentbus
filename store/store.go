@@ -107,6 +107,7 @@ type Store struct {
 	r     *sql.DB  // readers
 	id    string
 	owner string // the record's one owner (Owner)
+	path  string // the store's file, for its size (size.go)
 
 	mu   sync.Mutex // serialises writes, guards last, subs and closed
 	last int64
@@ -124,6 +125,15 @@ type Store struct {
 	// record: a test's hook, to hold one fold while another list reads.
 	foldStarts func(lo, hi int64)
 
+	// sweepMu runs one piece sweep at a time, and sweepSeen, under mu, is
+	// the running sweep's journal: the pieces a write named since it began
+	// (prune.go, SweepPieces). Nil while no sweep runs.
+	sweepMu   sync.Mutex
+	sweepSeen map[string]bool
+	// sweepRead, when set, is told when a sweep has read what the calls
+	// name, before it deletes anything: a test's hook, to keep a call then.
+	sweepRead func()
+
 	// idx is the search index's feeder, once started (searchindex.go).
 	idx *indexer
 	// idxStopped: Close has stopped the feeder; none starts after.
@@ -135,6 +145,9 @@ type Store struct {
 	// reads from the index: a test's hook, to see the reads stay in the
 	// session's span.
 	indexMatchRead func()
+	// freeDisk, when set, answers the free space beside the record in
+	// place of the disk's own: a test's hook (size.go).
+	freeDisk func(folder string) (int64, error)
 
 	// OnError, if set, hears about an event Emit could not write. Emit has no
 	// way to return the error. Set it before the first Emit.
@@ -176,6 +189,12 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	s.lock = lock
+	// Absolute, so a later change of the working folder reads the same file.
+	if abs, err := filepath.Abs(path); err == nil {
+		s.path = abs
+	} else {
+		s.path = path
+	}
 	return s, nil
 }
 
