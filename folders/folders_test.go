@@ -363,3 +363,23 @@ func TestPathsComparesRealPaths(t *testing.T) {
 		t.Fatalf("paths %q %v, want the link to the project alone", got, err)
 	}
 }
+
+func TestListKeepsWholeCharacters(t *testing.T) {
+	prefix := strings.Repeat("a", MaxName-1)
+	for _, tc := range []struct{ name, want string }{
+		{prefix + "猫", prefix},
+		{prefix + "bc", prefix + "b"},
+		{strings.Repeat("猫", 85), strings.Repeat("猫", 85)},
+	} {
+		r, err := Open(filepath.Join(t.TempDir(), "folders.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Register(filepath.Join("/work", tc.name)); err != nil {
+			t.Fatal(err)
+		}
+		if list := r.List(1); len(list) != 1 || list[0].Name != tc.want {
+			t.Errorf("List gave %+v, want one folder named %q", list, tc.want)
+		}
+	}
+}
