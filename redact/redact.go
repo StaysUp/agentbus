@@ -26,6 +26,7 @@ package redact
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -156,6 +157,93 @@ var (
 	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
 )
 
+// escapeAt is the escape s starts with, one that may write a space, a tab or
+// a line break, or "": \n, \r, \t, \f and \v in JSON and in Go's %q,
+// \uXXXX in JSON, and %XX in a URL. spaceEscape says which of them really
+// write one.
+func escapeAt(s string) string {
+	switch {
+	case len(s) >= 2 && s[0] == '\\' && strings.IndexByte("nrtfv", s[1]) >= 0:
+		return s[:2]
+	case len(s) >= 6 && s[0] == '\\' && s[1] == 'u' && isHex(s[2]) && isHex(s[3]) && isHex(s[4]) && isHex(s[5]):
+		return s[:6]
+	case len(s) >= 3 && s[0] == '%' && isHex(s[1]) && isHex(s[2]):
+		return s[:3]
+	}
+	return ""
+}
+
+// spaceEscape is the white space the escape e writes, and 0 when it writes
+// none. A line break stays one (\n and \r, written as \u000a or %0D too),
+// so a rule that reads lines (headerLine) or stops at one (scheme) reads
+// what the unquoted text gives it; any other white space is a space. \n,
+// \r, \t, \f and \v always write one; for \uXXXX and %XX unicode.IsSpace
+// decides, so \u000a, \u00a0 and %0A count and \u201c and %2F do not.
+func spaceEscape(e string) byte {
+	var c rune
+	switch {
+	case e == `\n`:
+		c = '\n'
+	case e == `\r`:
+		c = '\r'
+	case len(e) == 2:
+		c = ' '
+	default:
+		hex := e[1:] // %XX
+		if e[0] == '\\' {
+			hex = e[2:] // \uXXXX
+		}
+		n, _ := strconv.ParseUint(hex, 16, 32)
+		c = rune(n)
+	}
+	switch {
+	case c == '\n' || c == '\r':
+		return byte(c)
+	case unicode.IsSpace(c):
+		return ' '
+	}
+	return 0
+}
+
+// readings is the ways a rule reads s, n of them: as it is, and, where s
+// holds one, with every escape that writes white space as that white space
+// (spaceEscape), made as long as the escape with spaces, so a part found
+// there is the same part of s. A key that began a line follows a letter or a
+// digit where the line break is written as an escape, and a secret's place
+// (after Bearer, a flag, a name) is no place where the space is; the second
+// reading finds both, as the same text unquoted does. As it is alone finds a
+// key the escape's own letter starts: a backslash, then npm_ or rk_live_.
+// Every string of a kept body comes through here, so it is one pass over the
+// bytes, and a text with no such escape has one reading and nothing on the
+// heap.
+func readings(s string) (texts [2]string, n int) {
+	texts[0], n = s, 1
+	var spaced []byte // s with those escapes written, made at the first one
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\\' && s[i] != '%' {
+			continue
+		}
+		e := escapeAt(s[i:])
+		if e == "" {
+			continue
+		}
+		if c := spaceEscape(e); c != 0 {
+			if spaced == nil {
+				spaced = []byte(s)
+			}
+			spaced[i] = c
+			for k := i + 1; k < i+len(e); k++ {
+				spaced[k] = ' '
+			}
+		}
+		i += len(e) - 1
+	}
+	if spaced != nil {
+		texts[1], n = string(spaced), 2
+	}
+	return texts, n
+}
+
 // String is s with every credential this process handled (Known), each of
 // known, and anything that looks like a secret replaced by Marker. Every rule
 // is matched on s as it is and the parts are replaced in one pass, so no rule
@@ -181,36 +269,42 @@ func String(s string, known ...string) string {
 			off += i + len(k)
 		}
 	}
-	for _, m := range scheme.FindAllStringSubmatchIndex(s, -1) {
-		if w := s[m[4]:m[5]]; isWord(w) && len(w) < 16 {
-			continue // "Basic authentication", "Bearer tokens"
-		}
-		sp.add(m[4], m[5])
-	}
 	for _, m := range inURL.FindAllStringSubmatchIndex(s, -1) {
 		sp.add(m[3], m[1]-1) // after "://user:", before the "@"
 	}
-	for _, sh := range Shapes {
-		if sh.glued {
-			for _, m := range allStarts(sh.re, s) {
+	pemEnds(s, sp.add)
+	// The shapes and the rules that know a secret by its place read s every
+	// way it reads (readings). inURL does not: white space only ends a URL,
+	// so no escape hides one from it.
+	texts, n := readings(s)
+	for _, text := range texts[:n] {
+		for _, m := range scheme.FindAllStringSubmatchIndex(text, -1) {
+			if w := text[m[4]:m[5]]; isWord(w) && len(w) < 16 {
+				continue // "Basic authentication", "Bearer tokens"
+			}
+			sp.add(m[4], m[5])
+		}
+		for _, sh := range Shapes {
+			if sh.glued {
+				for _, m := range allStarts(sh.re, text) {
+					sp.add(m[0], m[1])
+				}
+				continue
+			}
+			for _, m := range sh.re.FindAllStringIndex(text, -1) {
 				sp.add(m[0], m[1])
 			}
-			continue
 		}
-		for _, m := range sh.re.FindAllStringIndex(s, -1) {
-			sp.add(m[0], m[1])
+		// What follows a label, a flag or a header name is hidden to the end
+		// of the text: a value may run on over any number of lines.
+		namedSpans(named, text, sp.add)
+		for _, m := range headerLine.FindAllStringSubmatchIndex(text, -1) {
+			if SecretName(text[m[2]:m[3]]) {
+				sp.add(rest(text, m[4]))
+			}
 		}
+		namedSpans(flag, text, sp.add)
 	}
-	pemEnds(s, sp.add)
-	// What follows a label, a flag or a header name is hidden to the end of
-	// the text: a value may run on over any number of lines.
-	namedSpans(named, s, sp.add)
-	for _, m := range headerLine.FindAllStringSubmatchIndex(s, -1) {
-		if SecretName(s[m[2]:m[3]]) {
-			sp.add(rest(s, m[4]))
-		}
-	}
-	namedSpans(flag, s, sp.add)
 	return sp.apply(s)
 }
 
