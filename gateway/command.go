@@ -1080,8 +1080,10 @@ func hexN(s string) (rune, bool) {
 // never the program alone. So an option or a word known only at run time
 // before any subcommand (npm --prefix web test, kubectl -n prod delete, git
 // -c x=y status) suggests nothing, and its card has no rule: "allow once"
-// still runs it. The entry passes the permissions shape (ruleShape), and it
-// matches c exactly, so the next such call runs.
+// still runs it. An interpreter keeps the script it runs (runsCode): python
+// scripts/check.py suggests python scripts/check.py, since python alone would
+// also allow python -c. The entry passes the permissions shape (ruleShape),
+// and it matches c exactly, so the next such call runs.
 func suggestRule(c command) string {
 	if c.opaque || len(c.words) == 0 {
 		return ""
@@ -1109,6 +1111,12 @@ func suggestRule(c command) string {
 			// git's subcommand not read exactly, or an option or a run-time
 			// word where a subcommand could be: what it does is not known.
 			return ""
+		case runsCode(prog):
+			// An interpreter's next word is the code it runs: python
+			// scripts/check.py runs that script, and python alone would also
+			// allow python -c with any code. The entry keeps the script, or
+			// there is none (ruleShape).
+			words = append(words, next.text)
 		}
 	}
 	r := suggestWords(words)
@@ -1116,6 +1124,18 @@ func suggestRule(c command) string {
 		return ""
 	}
 	return r
+}
+
+// runsCode says whether prog is an interpreter whose first argument is the
+// code it runs, and that also runs code given in an option (python -c, node
+// -e, ruby -e, perl -e, php -r): an entry naming it alone would allow any
+// code. A versioned name counts as its family (python3.12).
+func runsCode(prog string) bool {
+	switch strings.TrimRight(prog, "0123456789.") {
+	case "python", "pypy", "node", "nodejs", "bun", "ruby", "perl", "php", "lua", "luajit", "Rscript", "tsx", "ts-node":
+		return true
+	}
+	return false
 }
 
 // suggestWords is words as an allow entry: the program's base name and the
