@@ -103,6 +103,8 @@ func TestReadPolicy(t *testing.T) {
 		{"rule syntax in a command", "allow = [\"go test:*\"]\n", "has a star"},
 		{"two spaces", "allow = [\"go  test\"]\n", "two spaces in a row"},
 		{"tab", "allow = [\"go\\ttest\"]\n", "control character"},
+		{"limit infinite", "[limits]\nmax_cost_usd_per_tree = inf\n", "max_cost_usd_per_tree must be 0"},
+		{"limit positive infinity", "[limits]\nmax_cost_usd_per_tree = +inf\n", "max_cost_usd_per_tree must be 0"},
 		{"limit negative", "[limits]\nmax_cost_usd_per_tree = -1.0\n", "max_cost_usd_per_tree must be 0"},
 		{"limit not a number", "[limits]\nmax_cost_usd_per_tree = \"10\"\n", "wrong type"},
 		{"history budget out of range", "[context]\nhistory_budget = 2.0\n", "history_budget must be above 0"},

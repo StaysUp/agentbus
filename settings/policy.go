@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -190,8 +191,8 @@ func (p *Policy) Check() error {
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil && *v < 0 {
 		return errors.New("[workspaces] put_away_after_minutes must be 0 (off) or more")
 	}
-	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || *c != *c) {
-		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or more")
+	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || math.IsNaN(*c) || math.IsInf(*c, 1)) {
+		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or a finite positive number")
 	}
 	for _, f := range p.HomeFiles {
 		if err := grantShape(f); err != nil {
