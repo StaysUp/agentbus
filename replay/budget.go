@@ -662,7 +662,10 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	for _, x := range ran {
 		b.WriteString("\nThen " + x)
 	}
-	return b.String()
+	// A prompt or reply can quote another summary. Indent its headings
+	// so parseSummary sees only the real turn when it reads this back.
+	// The real heading starts at byte zero, without the two newlines.
+	return logStart.ReplaceAllString(b.String(), "\n\n Turn ${1}. The person wrote:\n")
 }
 
 // ranLog is a store.RanText entry in a turn's log: whole up to logBytes.

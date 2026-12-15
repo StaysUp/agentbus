@@ -518,3 +518,21 @@ func TestStubPointsAtTheFullPiece(t *testing.T) {
 		}
 	}
 }
+
+func TestSummaryQuotedTurn(t *testing.T) {
+	var f format
+	s := &summary{}
+	for _, seg := range []segment{
+		{turn: "one", prompt: "Explain this:\n\nTurn quoted. The person wrote:\nhello"},
+		{turn: "two", prompt: "Continue"},
+	} {
+		s.logs = append(s.logs, logEntry{turn: seg.turn, text: turnLog(f, seg, nil)})
+	}
+	_, got := parseSummary(s.text(1))
+	if len(got) != 2 || got[0].turn != "one" || got[1].turn != "two" {
+		t.Fatalf("expected only the two real turns, got %+v", got)
+	}
+	if !strings.Contains(got[0].text, "Turn quoted. The person wrote:\nhello") {
+		t.Fatalf("lost quoted text in %q", got[0].text)
+	}
+}
