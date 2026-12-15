@@ -180,3 +180,31 @@ func TestReplyError(t *testing.T) {
 		t.Fatalf("an error in the stream: %+v", evs)
 	}
 }
+
+// A prompt Google blocks gets no candidate, only promptFeedback.blockReason
+// (Gemini API reference, GenerateContentResponse, read 2026-12-11; not seen
+// live). The turn ends refused and says why, as a blocked reply's does.
+func TestReplyPromptBlocked(t *testing.T) {
+	for _, reason := range []string{"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "IMAGE_SAFETY", "OTHER"} {
+		plain := `{"promptFeedback":{"blockReason":"` + reason + `"},"usageMetadata":{"promptTokenCount":12},"modelVersion":"m"}`
+		for shape, b := range map[string]string{
+			"object":      plain,
+			"list":        "[" + plain + "]",
+			"code assist": "data: {\"response\": " + plain + "}\r\n\r\n",
+		} {
+			evs, err := Adapter{}.ResponseEvents(200, "", []byte(b))
+			if err != nil {
+				t.Fatalf("%s, %s: %v", reason, shape, err)
+			}
+			if len(evs) != 2 || evs[0].Kind != event.ModelResponded || evs[1].Kind != event.TurnCompleted {
+				t.Fatalf("%s, %s: events %v, want model.responded and turn.completed", reason, shape, kinds(evs))
+			}
+			if e := evs[0]; e.Error != "" || e.StopReason != reason || e.Usage == nil || e.Usage.InputTokens != 12 {
+				t.Errorf("%s, %s: model.responded %+v", reason, shape, e)
+			}
+			if e := evs[1]; e.Outcome != event.Refused || e.StopReason != reason {
+				t.Errorf("%s, %s: outcome %q, stop reason %q", reason, shape, e.Outcome, e.StopReason)
+			}
+		}
+	}
+}

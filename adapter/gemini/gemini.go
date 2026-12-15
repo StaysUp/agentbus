@@ -303,6 +303,11 @@ type chunk struct {
 		Content      content `json:"content"`
 		FinishReason string  `json:"finishReason"`
 	} `json:"candidates"`
+	// PromptFeedback says the prompt was blocked: then no candidate comes
+	// (Gemini API reference, read 2026-12-11; not seen live).
+	PromptFeedback *struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
 	UsageMetadata *usage `json:"usageMetadata"`
 	ModelVersion  string `json:"modelVersion"`
 }
@@ -326,10 +331,11 @@ func (e *envelope) body() *chunk {
 
 // reply is a whole reply, rebuilt from its chunks.
 type reply struct {
-	model  string
-	parts  []part
-	finish string
-	usage  *usage
+	model   string
+	parts   []part
+	finish  string // the finish reason, or the block reason of a blocked prompt
+	blocked bool   // the prompt was blocked, so no candidate came
+	usage   *usage
 }
 
 func (r *reply) add(c *chunk) {
@@ -338,6 +344,9 @@ func (r *reply) add(c *chunk) {
 	}
 	if c.UsageMetadata != nil {
 		r.usage = c.UsageMetadata
+	}
+	if f := c.PromptFeedback; f != nil && f.BlockReason != "" {
+		r.finish, r.blocked = f.BlockReason, true
 	}
 	// Only the first candidate: agy asks for one.
 	if len(c.Candidates) > 0 {
@@ -440,7 +449,8 @@ func (Adapter) ResponseEvents(status int, contentType string, b []byte) ([]event
 	return append(fromReply(r, status, problem), u.Events()...), nil
 }
 
-// knownFinish are the finish reasons of the Gemini API reference.
+// knownFinish are the finish reasons of the Gemini API reference. A blocked
+// prompt's reasons are among them.
 var knownFinish = adapter.Names("STOP", "MAX_TOKENS", "SAFETY", "RECITATION", "LANGUAGE", "OTHER", "BLOCKLIST",
 	"PROHIBITED_CONTENT", "SPII", "MALFORMED_FUNCTION_CALL", "IMAGE_SAFETY", "UNEXPECTED_TOOL_CALL",
 	"FINISH_REASON_UNSPECIFIED")
@@ -481,7 +491,11 @@ func fromReply(r reply, status int, problem string) []event.Event {
 	// A reply that calls a tool also ends in STOP: the harness calls the
 	// model again with the results, so the turn goes on.
 	if calls == 0 {
-		evs = append(evs, event.Event{Kind: event.TurnCompleted, Outcome: turnEnd(r.finish), StopReason: r.finish})
+		outcome := turnEnd(r.finish)
+		if r.blocked {
+			outcome = event.Refused
+		}
+		evs = append(evs, event.Event{Kind: event.TurnCompleted, Outcome: outcome, StopReason: r.finish})
 	}
 	return evs
 }
