@@ -28,11 +28,11 @@ func TestUnappliedToolRuleRefusedAtSave(t *testing.T) {
 		// reason points at tool:edit (Claude Code 2.1.325, 2026-12-10).
 		{"#386 tool:Edit and tool:Write", `{"forbid":["tool:Edit","tool:Write"]}`, []string{
 			`forbid entry "tool:Edit" cannot apply`, `forbid entry "tool:Write" cannot apply`,
-			"no agent (claude, codex, agy and opencode)", "did you mean tool:edit? It turns Claude Code's Edit, Write and NotebookEdit on or off"}},
+			"no agent (claude, codex, agy, opencode and gemini)", "did you mean tool:edit? It turns Claude Code's Edit, Write and NotebookEdit on or off"}},
 		// #387: no agent can hold an edit for a person; an ask turned
 		// Claude's edit tools off, as forbid does.
 		{"#387 ask tool:edit", `{"ask":["tool:edit"],"forbid":[]}`, []string{
-			`ask entry "tool:edit" cannot apply`, "claude, codex, agy and opencode cannot hold tool:edit for a person", "use forbid tool:edit"}},
+			`ask entry "tool:edit" cannot apply`, "claude, codex, agy, opencode and gemini cannot hold tool:edit for a person", "use forbid tool:edit"}},
 		// #417 (and PR #418's case): no agent has a tool rule named read.
 		{"#417 forbid tool:read", `{"allow":["*","tool:*"],"forbid":["tool:read"]}`, []string{
 			`forbid entry "tool:read" cannot apply`, `follows a tool rule named "read"`, "the tool rules are tool:*, tool:edit, tool:ask_agent"}},

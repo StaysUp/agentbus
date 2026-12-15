@@ -266,6 +266,14 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			calls = 0
 			direct := realDir(t)
 			turn, err = e.Start(Request{Harness: name, Folder: direct, Prompt: "hi"})
+			if name == "gemini" {
+				// It runs only in a home of the session's own, which a Direct
+				// turn has not (TestGeminiNeedsItsOwnHome).
+				if err == nil || !strings.Contains(err.Error(), harness.GeminiNotOwnHome) {
+					t.Fatalf("Start direct: %v, want the turn refused: %s", err, harness.GeminiNotOwnHome)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("Start direct: %v", err)
 			}

@@ -34,6 +34,10 @@ func (gemini) Info() Info {
 		// (policies/agents.toml), and no flag denies a tool, so its turns
 		// run with its subagents on and each says so (Unkept), as agy's do.
 		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: GeminiSubagentsUnkept}},
+		// tool:edit picks its approval mode (Args): auto_edit with an edit rule,
+		// else default, which a headless run cannot ask in, so an ask turns
+		// edits off, as forbid does.
+		ToolRules: []ToolRule{{Name: "edit"}},
 		// Where the Gemini CLI sends its Gemini API calls (WireAPI sets it).
 		OwnEndpointEnv: geminiBaseURLEnv,
 		// A Gemini API key set in Settings (APIKey), recorded by
