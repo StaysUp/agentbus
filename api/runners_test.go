@@ -68,6 +68,10 @@ func TestListRunners(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &list); err != nil || len(list.Runners) != 2 {
 		t.Fatalf("answer %s, %v; want the runner and the connector of a machine with no runner", raw, err)
 	}
+	// Control's record, beside the machines: its size and the free disk.
+	if rec := list.Record; rec == nil || rec.DataFolder == "" || rec.FileBytes <= 0 || rec.UsedBytes <= 0 || rec.FreeDiskBytes <= 0 || rec.MeasuredSince == nil {
+		t.Errorf("the record's size: %+v", rec)
+	}
 	var r, c RunnerInfo
 	for _, rn := range list.Runners {
 		if rn.ID == run.Runner.ID {

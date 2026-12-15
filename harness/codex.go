@@ -37,6 +37,9 @@ func (codex) Info() Info {
 			{Name: "subagents", Kept: true, Note: "Codex's own subagents are off, in every mode."},
 			{Name: "ChatGPT apps and plugins", Kept: true, Note: "Codex's ChatGPT apps and plugins are off, in every mode."},
 		},
+		// tool:edit picks its sandbox, workspace-write or read-only (Args):
+		// no tool to hold, so an ask runs it read-only, as forbid does.
+		ToolRules: []ToolRule{{Name: "edit"}},
 		// codex-cli 0.164.0 reads no OPENAI_BASE_URL: with only it set at a
 		// local listener, codex called api.openai.com, and with -c
 		// openai_base_url too every call went to the -c one (2026-12-01).
@@ -47,6 +50,10 @@ func (codex) Info() Info {
 		// use is the account's (gpt-5.5 was refused on one, 2026-11-12). A
 		// new agent names none, so codex picks its own, and a typed name is
 		// tried as it is: a refusal shows the vendor's own words.
+		// exec --json, and exec resume --json, end their one turn with
+		// turn.completed, or turn.failed (codex-cli 0.164.0, 2026-11-05 and
+		// 2026-12-07).
+		DoneEnd: DoneEnd{{"type": "turn.completed"}, {"type": "turn.failed"}},
 		// exec --json ends a failed turn with turn.failed, why in
 		// error.message, after an error line of each try; its stderr holds
 		// only "Reading additional input from stdin..." (codex-cli 0.164.0,

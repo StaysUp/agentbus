@@ -579,8 +579,15 @@ export const SandboxManager = {
   async initialize(c, ask, monitor) { writeFileSync(process.env.STUB_SEEN, String(monitor)) },
   async wrapWithSandbox(line) {
     const m = line.match(/^: > '(.*)'$/)
-    if (m) setTimeout(() => push('sh(9) deny(1) file-write-create ' + m[1]), 5)
-    else {
+    if (m) {
+      // A real wall refuses the canary's write, so nothing is created. The
+      // stub's line must not write it either: the launcher does not wait
+      // for the canary's shell, and a late write into the wall's folder
+      // left it not empty when the test's temp folder was removed (gate
+      // 2026-12-13, t_7b2653dd17d8fdb5).
+      setTimeout(() => push('sh(9) deny(1) file-write-create ' + m[1]), 5)
+      return 'true'
+    } else {
       push('bash(12) deny(1) file-write-create /private/tmp/plant')
       push('bash(12) deny(1) file-write-create /private/tmp/plant')
       push('node(13) deny(1) file-read-data /private/x')

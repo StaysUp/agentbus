@@ -26,6 +26,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
@@ -625,6 +626,12 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			sort.Strings(env)
 			hasRaceEnv := false
 			for _, kv := range env {
+				// AGENTBUS_WITHIN is set only when this test itself runs
+				// inside a turn (a gate started by run_command): the outer
+				// turn's tag, which the golden must not depend on.
+				if strings.HasPrefix(kv, proctag.Within+"=") {
+					continue
+				}
 				if v, ok := strings.CutPrefix(kv, racetest.Var+"="); ok {
 					hasRaceEnv = racetest.Off(v)
 					continue

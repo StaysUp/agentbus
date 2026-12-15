@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,9 +15,9 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
-	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -88,13 +89,26 @@ func seedReach(t *testing.T, st *store.Store) {
 	sess("s_e", "ws_e", "")
 	ws("ws_f", reachM2, true, "")
 	sess("s_f", "ws_f", "")
+	// Below the asker, and beside it: for the tree rule (inBranch).
+	sess("s_grand", "ws_a", "s_mine")    // opened by a session the asker opened
+	sess("s_sibkid", "ws_a", "s_sib")    // a sibling's child
+	sess("s_widekid", "ws_d", "s_asker") // opened by the asker, in a Direct workspace
+	// A branch 80 sessions deep under the asker: the walk has no depth
+	// bound, since the depth cap retired in 0.6.11.
+	prev := "s_asker"
+	for i := 0; i < 80; i++ {
+		next := fmt.Sprintf("s_deep%d", i)
+		sess(next, "ws_a", prev)
+		prev = next
+	}
 }
 
-// O2.3, limit 1: a turn token starts a turn in any session of its reach, its
-// own and one it already ran in too. A Copy session's reach is its own
-// workspace and those its session made; a Direct session's is its machine.
-// Outside it, or with no session, it is refused.
-func TestAskChecksSessionInReach(t *testing.T) {
+// The tree rule (his call, 2026-12-10): a turn token sends work only to its
+// own session, a session its session opened, or one below those, and only
+// to one whose policy is within its own (policy.Policy.Within). A sibling's
+// session or child, the person's other sessions and another root's are
+// outside it, for a Direct turn too. With no session it is refused.
+func TestAskChecksSessionInBranch(t *testing.T) {
 	st, q := reachStore(t)
 	a := &API{cfg: Config{Queue: q, Store: st}}
 	check := func(g run.Grant, session string) int {
@@ -104,8 +118,8 @@ func TestAskChecksSessionInReach(t *testing.T) {
 		}
 		return w.Code
 	}
-	copyAgent := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Mode: settings.ModeCopy})
-	direct := run.ForTurn(run.Grant{Session: "s_d", Root: "s_d", Turn: "t2", Mode: settings.ModeDirect})
+	copyAgent := run.ForTurn(run.Grant{Session: "s_asker", Root: "s_asker", Turn: "t1", Policy: policy.Of(policy.Copy)})
+	direct := run.ForTurn(run.Grant{Session: "s_d", Root: "s_d", Turn: "t2", Policy: policy.Of(policy.Direct)})
 	for _, c := range []struct {
 		name    string
 		g       run.Grant
@@ -114,14 +128,18 @@ func TestAskChecksSessionInReach(t *testing.T) {
 	}{
 		{"copy: a session it opened", copyAgent, "s_mine", 0},
 		{"copy: its own session", copyAgent, "s_asker", 0},
-		{"copy: a sibling's session in its workspace", copyAgent, "s_sib", 0},
+		{"copy: below a session it opened", copyAgent, "s_grand", 0},
 		{"copy: a session in a workspace it made", copyAgent, "s_made", 0},
+		{"copy: 80 sessions below it", copyAgent, "s_deep79", 0},
+		{"copy: a sibling's session in its workspace", copyAgent, "s_sib", http.StatusForbidden},
+		{"copy: a sibling's child", copyAgent, "s_sibkid", http.StatusForbidden},
+		{"copy: one it opened, wider than its policy", copyAgent, "s_widekid", http.StatusForbidden},
 		{"copy: the person's other copy", copyAgent, "s_other", http.StatusForbidden},
-		{"copy: another machine", copyAgent, "s_f", http.StatusForbidden},
+		{"copy: another root", copyAgent, "s_f", http.StatusForbidden},
 		{"copy: no session", copyAgent, "", http.StatusForbidden},
-		{"direct: its machine's sessions", direct, "s_e", 0},
-		{"direct: a copy on its machine", direct, "s_asker", 0},
-		{"direct: another machine", direct, "s_f", http.StatusForbidden},
+		{"direct: its own session", direct, "s_d", 0},
+		{"direct: another root's session", direct, "s_e", http.StatusForbidden},
+		{"direct: a session it may read, not in its branch", direct, "s_asker", http.StatusForbidden},
 	} {
 		if got := check(c.g, c.session); got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)

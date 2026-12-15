@@ -322,7 +322,7 @@ func Environ(env []string) []string {
 		case !ok || name == "" || name == srtDebug:
 		case name == "TMPDIR":
 			out = append(out, heldEnv+kv)
-		case nodeEnv[name] || name == proctag.Turn || name == proctag.Workspace:
+		case nodeEnv[name] || name == proctag.Turn || name == proctag.Workspace || name == proctag.Within:
 			// The turn's tag passes as it is: the wall's own Node.js and srt
 			// are the turn's processes too, and its end stops them by it.
 			// Node.js reads neither name.

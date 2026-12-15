@@ -218,6 +218,17 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		c.retryFirst = time.Duration(n) * time.Millisecond
 	}
+	// Env only, like the retry waits: a cross-process test ends a run that
+	// lingers past its harness's end of its turn without waiting out the
+	// default grace (run.DoneGrace).
+	if ms := getenv("AGENTBUS_TEST_DONE_GRACE_MS"); ms != "" {
+		n, err := strconv.Atoi(ms)
+		if err != nil || n <= 0 {
+			own.Printf("AGENTBUS_TEST_DONE_GRACE_MS must be a positive number of milliseconds")
+			return 1
+		}
+		c.doneGrace = time.Duration(n) * time.Millisecond
+	}
 	// Env only, like the retry waits: a cross-process test moves the queue's
 	// clock on, as if up had been away that long, instead of waiting.
 	if ms := getenv("AGENTBUS_TEST_CLOCK_SKEW_MS"); ms != "" {
@@ -314,6 +325,11 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	}
 	select {
 	case <-sig:
+		// The built-in runner and its turns go on without up (builtin.go):
+		// a Ctrl-C that reads as having stopped them has not.
+		if say := stillRunning(svc.turnsLeftRunning()); say != "" {
+			own.Print(say)
+		}
 	case <-retired:
 		own.Printf("the built-in runner retired")
 	case err := <-svc.done:
@@ -364,6 +380,10 @@ type config struct {
 	environ  func() []string
 	lookPath func(string) (string, error)
 	runGrace time.Duration
+	// doneGrace, test only (AGENTBUS_TEST_DONE_GRACE_MS): how long a run
+	// waits for its child to exit after its harness wrote the end of its
+	// turn. Zero is run.DoneGrace.
+	doneGrace time.Duration
 	// logMax is where logs/service.log rotates, in bytes. Zero means 10 MiB.
 	logMax int64
 	// noOpen: agentbus up without -open (the default), which prints the sign-in link and
@@ -499,6 +519,11 @@ func (l *lazyNotes) GaveNotes(session, turn string, notes []event.Added) {
 }
 
 type service struct {
+	// hist is a runner's reader of its sessions' history, and replays the
+	// own replays that read through it (runner/history.go). Nil hist off a
+	// runner.
+	hist     *runner.History
+	replays  []*replay.Replayer
 	addr     string // the address listened on
 	shown    string // -listen with its port filled in: Go reports 0.0.0.0 as [::]
 	loopback bool   // addr is 127.0.0.1 or [::1]
@@ -551,6 +576,10 @@ type service struct {
 	retire        chan struct{}
 	stopSweep     func()
 	sweepDone     chan struct{}
+
+	// stopWallSay stops up's reading of its machine's wall report
+	// (wallsay.go); nil when none runs.
+	stopWallSay func()
 }
 
 // start opens the store, makes the token if needed, and serves.
@@ -687,7 +716,14 @@ func start(c config) (*service, error) {
 	// has no machine of its own. Since 0.6.10 no gateway writes a
 	// turn.started, so the sink's turn.started branch (a gateway or hook
 	// session's direct workspace) is reached by no event this service makes.
-	sink := cost.Sink{Table: cost.Default(), Next: engine.TurnSinkMachine(st, st, func() string {
+	// A runner's store keeps no session's history past control's
+	// confirming it (runner/history.go), so its sink reads none: a turn's
+	// harness and folder come with its job.
+	sinkStore := st
+	if c.mode == modeRunner {
+		sinkStore = nil
+	}
+	sink := cost.Sink{Table: cost.Default(), Next: engine.TurnSinkMachine(sinkStore, st, func() string {
 		if fr != nil {
 			return fr.Machine()
 		}
@@ -905,7 +941,7 @@ func start(c config) (*service, error) {
 		}
 		js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: turnKeys, EnrollToken: enrollToken, Version: build(debug.ReadBuildInfo()).Version,
 			Heartbeat: c.heartbeat, ProbeEvery: c.probeEvery, Agents: saved, Settings: cfgStore,
-			Blobs: bs, Sweeper: blobSweep, Record: st, Relay: relay, Credentials: creds})
+			Blobs: bs, Sweeper: blobSweep, Record: st, History: st, Relay: relay, Credentials: creds})
 		if err != nil {
 			closeQ()
 			st.Close()
@@ -973,10 +1009,20 @@ func start(c config) (*service, error) {
 	// each vendor's gateway puts the earlier turn's history in front of their
 	// requests.
 	var claudeReplay, codexReplay, chatReplay *replay.Replayer
+	// A runner reads a session's earlier turns from control's record, and
+	// only the turn running now from its own store (runner/history.go):
+	// own replay and the engine read through hist.
+	var replaySrc replay.Source = st
+	var engineHistory engine.History = st
+	var hist *runner.History
+	if c.mode == modeRunner {
+		hist = runner.NewHistory(st)
+		replaySrc, engineHistory = hist, hist
+	}
 	var notes *lazyNotes
 	var replayBase func(string, string) (engine.ReplayPlan, error)
 	if !c.noReplay {
-		claudeReplay, codexReplay, chatReplay = replay.New(st), replay.NewCodex(st), replay.NewChatCompletions(st)
+		claudeReplay, codexReplay, chatReplay = replay.New(replaySrc), replay.NewCodex(replaySrc), replay.NewChatCompletions(replaySrc)
 		// The history budget is the person's setting on control (the policy's
 		// context.history_budget). A run's turn records the one it starts
 		// under on its turn.started, and own replay keeps to that record;
@@ -1066,9 +1112,9 @@ func start(c config) (*service, error) {
 			workdir, _ := copyDirs(c.home)
 			return []string{workdir}, c.home
 		}
-		eng, err = engine.New(engine.Config{Store: st, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
+		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
-			Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, Logf: svcLog.Printf,
+			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
 				// The session id is the service's own hex, so it is a plain
 				// file name.
@@ -1120,6 +1166,11 @@ func start(c config) (*service, error) {
 		st.Close()
 		closeQ()
 		return nil, err
+	}
+	// Control's record serves search (GET /api/v0/sessions/{id}/search): its
+	// index fills in the background, and the store stops it on Close.
+	if c.mode != modeRunner {
+		st.StartSearchIndex(svcLog.Printf)
 	}
 	anthURL, chatURL, orURL, ccURL := c.upstream, c.chatgpt, c.openrouter, c.cloudCodeOr()
 	if orURL == nil {
@@ -1284,7 +1335,7 @@ func start(c config) (*service, error) {
 		orChat.SetRewriter(chatReplay)
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
-	s := &service{addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
+	s := &service{hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
 		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, versions: versions, guardedGws: guardedGws, done: make(chan error, 1),
 		newKey: newKey}
 	sdbHanded = true
@@ -1414,6 +1465,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 		defer t.Stop()
 		var presence jobs.Presence
 		var endedCursor *queue.Job // walks ended turn jobs for RecordTurnEnds
+		var lost jobs.LostCloser   // reads the turns lost since it last looked
 		tick := 0
 		for {
 			select {
@@ -1427,7 +1479,7 @@ func (s *service) sweep(svcLog *logfile.Log, name func(string) string) {
 				}
 				// A remote turn whose runner was lost: its hold in the
 				// record is closed, so the session takes its next turn.
-				if n, err := jobs.CloseLost(s.queue, s.store, time.Now().UTC()); err != nil {
+				if n, err := lost.Close(s.queue, s.store, time.Now().UTC()); err != nil {
 					svcLog.Printf("record.close_lost_failed")
 				} else if n > 0 {
 					svcLog.Printf("record.lost_turns_closed n=%d", n)
@@ -1589,6 +1641,14 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 	// and scopes each raised approval id to the attempt that raised it.
 	if s.holdDecider != nil {
 		s.holdDecider.set(rn.Decider())
+	}
+	if s.hist != nil {
+		s.hist.Use(rn)
+		for _, rp := range s.replays {
+			if rp != nil {
+				s.hist.OnDone(rp.Forget)
+			}
+		}
 	}
 	if s.gate != nil {
 		s.gate.set(rn)
@@ -2423,6 +2483,9 @@ func (s *service) shutdown() {
 	// process (a test) stops first, while the API still serves it.
 	if s.stopSupervise != nil {
 		s.stopSupervise()
+	}
+	if s.stopWallSay != nil {
+		s.stopWallSay()
 	}
 	if s.inRunner != nil {
 		s.inRunner.stop()

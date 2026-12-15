@@ -39,6 +39,10 @@ func (opencode) Info() Info {
 		// Its own subagents (its task tool) are off on every turn, in every
 		// mode (his call, 2026-12-02; opencodePermission).
 		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "OpenCode's own subagents are off, in every mode."}},
+		// tool:edit allows or denies its edit permission (opencodePermission);
+		// opencode run has no person to ask, so an ask denies it, as forbid
+		// does.
+		ToolRules: []ToolRule{{Name: "edit"}},
 		// The run's config is OPENCODE_CONFIG_CONTENT (WireOpenRouter): one
 		// set where the service runs could point OpenCode at an endpoint of
 		// the person's.

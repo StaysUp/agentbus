@@ -159,7 +159,8 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // made it (nil for an API key's): the delivered turn is made under them,
 // so a tree over its cost cap gets no more turns this way either. guard is
 // createAt's: a delivery it refuses is not made, and its error is returned.
-func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
+func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
+	askingTurn := maker.Turn
 	c, err := q.changesOf(j)
 	if err != nil {
 		return "", "", err
@@ -269,7 +270,8 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		return "", why, nil
 	}
 	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: j.Answering()}
-	links := Links{ResultOf: res}
+	// Its maker is the on's: the delivery's link up in its chain (live.go).
+	links := Links{ResultOf: res, MadeBy: maker.Ref()}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
 	// turn makes is a turn of the tree of the turn that registered the on, as
@@ -317,6 +319,8 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		return "", "the asking session's machine " + strconv.Quote(removed.Machine) + " was removed", nil
 	case err == nil:
 		return d.ID, "", nil
+	case errors.Is(err, ErrTreeRevoked):
+		return "", "the key this work traces back to is revoked", nil
 	case errors.Is(err, ErrFull):
 		return "", "", ErrFull
 	case errors.Is(err, ErrSessionClosed):
@@ -379,7 +383,7 @@ func ResultKey(on, id, session string) string { return "result/" + on + "/" + id
 // tree then gets the job the key first made; one from another tree gets
 // ErrKeyConflict.
 func hashLinks(l Links) Links {
-	l.ApplyBy = nil                            // who asked, not what
+	l.ApplyBy, l.MadeBy = nil, ""              // who asked, not what
 	l.Message, l.Answers, l.Steer = "", "", "" // control makes them, the caller never sends them
 	if l.Chain != nil && l.Chain.By != "" {
 		l.Chain = &Chain{Root: l.Chain.Root}

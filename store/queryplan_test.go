@@ -107,3 +107,14 @@ func TestTurnTotalsSortNoBodies(t *testing.T) {
 		t.Fatalf("plan %q: want the fields materialized, then grouped from them", plan)
 	}
 }
+
+// The lost-runner sweep reads, every second, the turns that had a run
+// started since its last look. It searches events_kind for those runs only,
+// never every run.started stored.
+func TestRunsStartedBetweenUsesItsIndex(t *testing.T) {
+	s := newStore(t)
+	all := strings.Join(planOf(t, s, runsStartedSQL, 5, 9), " | ")
+	if !strings.HasPrefix(all, "SEARCH events USING INDEX events_kind (kind=? AND seq>? AND seq<?)") {
+		t.Fatalf("plan %q, want a search of events_kind between the two seqs", all)
+	}
+}

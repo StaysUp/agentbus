@@ -102,6 +102,8 @@ func TestTurnTokenReadsItsAuthority(t *testing.T) {
 	for _, s := range []Started{elsewhere, walled} {
 		refused("builder in a copy", btok, "GET", "/api/v0/sessions/"+s.Session+"/events", "", turnSessionRefused)
 		refused("builder in a copy", btok, "GET", "/api/v0/turns/"+s.Turn, "", turnSessionRefused)
+		// The processes a turn started are read by the same rule as the turn.
+		refused("builder in a copy", btok, "GET", "/api/v0/turns/"+s.Turn+"/processes", "", turnSessionRefused)
 		refused("builder in a copy", btok, "PATCH", "/api/v0/sessions/"+s.Session, `{"title":"x"}`, turnSessionRefused)
 		// An on whose watched session, or whose target, is outside its reach.
 		refused("builder in a copy", btok, "POST", "/api/v0/ons", `{"event":"turn.completed","filter":{"session":"`+s.Session+`"}}`, turnSessionRefused)

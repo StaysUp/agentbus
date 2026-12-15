@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
@@ -474,10 +475,15 @@ func (a *API) authorized(r *http.Request) (g run.Grant, ok bool) {
 	// Hashed first, so the compare takes the same time whatever the length.
 	sum := sha256.Sum256([]byte(got))
 	if k, ok := a.keyOf(sum); ok {
-		return run.KeyGrant(a.grantOwner(), k.ID, k.Name), true
+		return run.KeyGrant(a.grantOwner(), k.ID, k.Name, policy.Of(k.Policy)), true
 	}
 	if a.cfg.RunnerTokens != nil {
 		if g, ok = a.cfg.RunnerTokens(got); ok {
+			// A turn's token holds only while its maker chain is live
+			// (queue.Live): a turn below a revoked key is refused.
+			if a.cfg.Keys != nil && a.cfg.Keys.Live(queue.DefaultTeam, g.Turn) != nil {
+				return run.Grant{}, false
+			}
 			return g, true
 		}
 	}

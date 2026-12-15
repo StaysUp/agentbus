@@ -80,7 +80,9 @@ and every review checks against it. The rules below say how they apply to this c
   entry (`harness.Plan`), only on a call of a turn on the tool's own login, read by the runner's
   gateway. Control holds no personal login since 0.6.11, so a call through its relay is never on
   a plan. A new name goes on that list, never a prefix. An account the tool names leaves the
-  runner only as a one-way hash (`harness.AccountKey`).
+  runner only as a one-way hash (`harness.AccountKey`). The gateways' own headers from a runner
+  to control's relay are no sign-in: `X-Agentbus-Exchange` is read only as an exchange id's shape,
+  and `X-Agentbus-Edited` only as words of a fixed list (`gateway.EditedOf`). A vendor gets neither.
 - **Error text is fixed wording.** Never pass Go's own error message on: it can quote a header. A
   binary that embeds the gateway sends Go's global logger nowhere, since net/http writes to it.
 - **The sign-in never leaves the user's machine.** The service listens on loopback by default.

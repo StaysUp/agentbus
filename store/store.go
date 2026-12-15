@@ -107,6 +107,7 @@ type Store struct {
 	r     *sql.DB  // readers
 	id    string
 	owner string // the record's one owner (Owner)
+	path  string // the store's file, for its size (size.go)
 
 	mu   sync.Mutex // serialises writes, guards last, subs and closed
 	last int64
@@ -123,6 +124,30 @@ type Store struct {
 	// foldStarts, when set, is told of each fold before it reads the
 	// record: a test's hook, to hold one fold while another list reads.
 	foldStarts func(lo, hi int64)
+
+	// sweepMu runs one piece sweep at a time, and sweepSeen, under mu, is
+	// the running sweep's journal: the pieces a write named since it began
+	// (prune.go, SweepPieces). Nil while no sweep runs.
+	sweepMu   sync.Mutex
+	sweepSeen map[string]bool
+	// sweepRead, when set, is told when a sweep has read what the calls
+	// name, before it deletes anything: a test's hook, to keep a call then.
+	sweepRead func()
+
+	// idx is the search index's feeder, once started (searchindex.go).
+	idx *indexer
+	// idxStopped: Close has stopped the feeder; none starts after.
+	idxStopped bool
+	// pieceRead, when set, is told of each piece Search reads: a test's
+	// hook, to see which pieces the search index let it skip.
+	pieceRead func(hash string)
+	// indexMatchRead, when set, is told of each match the search filter
+	// reads from the index: a test's hook, to see the reads stay in the
+	// session's span.
+	indexMatchRead func()
+	// freeDisk, when set, answers the free space beside the record in
+	// place of the disk's own: a test's hook (size.go).
+	freeDisk func(folder string) (int64, error)
 
 	// OnError, if set, hears about an event Emit could not write. Emit has no
 	// way to return the error. Set it before the first Emit.
@@ -164,6 +189,12 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	s.lock = lock
+	// Absolute, so a later change of the working folder reads the same file.
+	if abs, err := filepath.Abs(path); err == nil {
+		s.path = abs
+	} else {
+		s.path = path
+	}
 	return s, nil
 }
 
@@ -239,7 +270,13 @@ func (s *Store) init() error {
 	if _, err := tx.Exec(callsSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
+	if err := addTopPiecesColumn(tx); err != nil {
+		return fmt.Errorf("store: add calls.top_pieces: %w", err)
+	}
 	if _, err := tx.Exec(consumerSchema); err != nil {
+		return fmt.Errorf("store: create tables: %w", err)
+	}
+	if _, err := tx.Exec(planSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
 	// 0.6.5 renamed the run's two child events: session.opened became
@@ -289,6 +326,11 @@ func (s *Store) init() error {
 		ON CONFLICT(exchange) DO NOTHING;
 		INSERT INTO meta(key, value) VALUES('call_turns', '1') ON CONFLICT DO NOTHING;`); err != nil {
 		return fmt.Errorf("store: claim calls: %w", err)
+	}
+	// A record from before plan_latest: each group's latest plan reading,
+	// once.
+	if _, err := tx.Exec(planFill); err != nil {
+		return fmt.Errorf("store: keep plan readings: %w", err)
 	}
 	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&s.last); err != nil {
 		return fmt.Errorf("store: read last seq: %w", err)
@@ -600,6 +642,7 @@ func (s *Store) Notify() (ch <-chan struct{}, cancel func()) {
 
 // Close stops writes and closes the file.
 func (s *Store) Close() error {
+	s.stopIndex() // it takes the lock for each batch
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -1059,6 +1102,31 @@ func (s *Store) OpenHoldsOfTurn(turn string) ([]OpenHold, error) {
 		}
 		h.Hold = hold.String
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// runsStartedSQL lists the turns of the run.started events stored after one
+// seq and up to another: a search of events_kind, only the runs started
+// between the two (TestRunsStartedBetweenUsesItsIndex).
+const runsStartedSQL = `SELECT DISTINCT turn FROM events INDEXED BY events_kind
+	WHERE kind = 'run.started' AND seq > ? AND seq <= ? AND turn <> ''`
+
+// RunsStartedBetween lists the turns that had a run.started stored after seq
+// lo and up to seq hi.
+func (s *Store) RunsStartedBetween(lo, hi int64) ([]string, error) {
+	rows, err := s.r.Query(runsStartedSQL, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("store: read runs: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var turn string
+		if err := rows.Scan(&turn); err != nil {
+			return nil, fmt.Errorf("store: read runs: %w", err)
+		}
+		out = append(out, turn)
 	}
 	return out, rows.Err()
 }

@@ -58,15 +58,18 @@ each of its turns says so.
 
 ## API keys
 
-Every API key is the same kind: a name and your authority, with no scopes. The first key is only
-the first. AgentBus shows a key once and keeps only its hash. `GET /api/v0/keys` lists names,
+Every API key has a name and a policy. A key is made with its maker's policy or a narrower one,
+and in this release every key is Direct: your authority. Each key records who made it: another
+key, or a Direct agent's turn, which acts as you. The first key is only the first. A key made
+before 0.6.16 is yours, made by no one, and stays Direct. AgentBus shows a key once and keeps only its hash. `GET /api/v0/keys` lists names,
 never a value. Every call a key makes is recorded under its name. Agents never get a key: each
 turn acts with its own job key.
 
 Any key can be revoked with `DELETE /api/v0/keys/{id}`, the first and the last too. So a leaked
-key can always be shut off. A revoke shuts off the key itself, not what was done with it. Among
-what stays: the turns it started keep running, and a Direct one can still make keys; the keys it
-made keep working; and so do the machines it approved and the triggers it registered. After a
+key can always be shut off. A revoke stops the key's whole tree: every key made below it, by it,
+by a Direct turn it started, or by a key such a turn made, and the cockpit sign-ins made from its
+codes; and the running turns those keys started, with every turn those turns asked. What stays:
+the machines it approved, the triggers it registered, and what its turns already did. After a
 leak, look for what the key did: the record names it on the turns it started and the keys it
 made, and the service log names it on every call it made.
 
@@ -81,8 +84,9 @@ and the day, such as `cockpit, Chrome, Dec 9`. It is in your list of keys and ca
 any other. Past ten of them, the one used longest ago is revoked.
 
 **A limit.** A Direct agent runs as your OS user, so it could use the socket too: Direct is you.
-A Direct agent can also make an API key, which has your full authority, and through it change your
-rules and answer its own approvals.
+A Direct agent holds your authority on the API too: it can change your rules, your saved agents
+and your keys, and answer its own approvals. Choose Direct only for an agent you trust as you.
+Copy and Sandbox agents act only on their own work, and make no keys.
 This is a guard, not a boundary. Copy and Sandbox agents also run as your OS user, and on macOS
 their wall cannot shut one socket path, so they can connect to `ab.sock`. They cannot read the data
 folder, so they never have the proof and get no link. `agentbus open` refuses to run inside a turn. Windows has no socket yet: use the link `up` prints.
@@ -189,7 +193,9 @@ There, also hidden:
   GitHub's `ghp_` `gho_` `ghs_` `ghu_` `ghr_` and `github_pat_`, AWS's `AKIA` and `ASIA`, a JWT, and
   AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`, GitLab's `glpat-` `gldt-` `glrt-` `glptt-`,
   Hugging Face's `hf_`, npm's `npm_`, Slack's `xox?-`, Stripe's `sk_live_` `sk_test_` `rk_live_`
-  `rk_test_`, and a PEM private key from its `BEGIN` line through its `END` line.
+  `rk_test_`, PyPI's `pypi-`, Docker Hub's `dckr_pat_`, DigitalOcean's `dop_v1_` `doo_v1_`
+  `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line
+  through its `END` line.
 - **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
   `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
   `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
@@ -274,8 +280,11 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
 - **A relative path in your global Cargo config does not resolve in Copy or Sandbox.** Cargo reads
   that config through a link in the session's cache, so a path such as `directory = "vendor"`
   resolves there. Use an absolute path.
-- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reads its login from
-  your home through a link it cannot write.
+- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reaches its login
+  where it keeps it, as in Direct. On a Mac that home links your `Library/Keychains` folder, so
+  Antigravity finds its Keychain item; on Linux it links Antigravity's login file. The wall refuses
+  a file write through either link. When the Keychain has no Antigravity login, the turn ends at
+  its start with a sentence that says how to log in. AgentBus checks only that the item exists.
 - **On Linux, a state file an agent makes for the first time is refused.** The wall there allows
   the files that are there when the turn starts.
 - **Docker in Copy and Sandbox can write your folder.** Docker and ssh-agent are open in Copy by

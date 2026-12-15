@@ -87,12 +87,33 @@ type RecordBody struct {
 // CallManifest is a model call's kept request (store.CallContext), as the
 // runner's store holds it, every credential the runner handled hidden: its
 // top-level fields and its pieces, each a piece named by hash.
+//
+// A runner of protocol 13 names the whole top as one piece (Top). One of 14
+// sends it split (body.SplitTop) as TopParts: the skeleton's text between
+// placeholders, and the top's large values as pieces named by hash between
+// them. Control joins them, so it holds no piece of the whole top as well as
+// the call's row, and a large value it already holds is not sent again. The
+// manifest piece, one per call, still holds the skeleton's text and a hash
+// per large value.
 type CallManifest struct {
-	Vendor string        `json:"vendor"`
-	Time   time.Time     `json:"time"`
-	Size   int           `json:"size"`
-	Top    string        `json:"top"`
-	Pieces []RecordPiece `json:"pieces"`
+	Vendor   string        `json:"vendor"`
+	Time     time.Time     `json:"time"`
+	Size     int           `json:"size"`
+	Top      string        `json:"top,omitempty"`
+	TopParts []TopPart     `json:"top_parts,omitempty"`
+	Pieces   []RecordPiece `json:"pieces"`
+}
+
+// TopPart is one part of a CallManifest's top: text of its skeleton, or a
+// piece named by hash. Exactly one is set. Text is a JSON string, so control
+// hides its own credentials in it when it keeps the manifest
+// (store.KeepPiece), as it does in every other piece; base64 would hide
+// them from that (Fable t_22f2d2290ae8dee0 P2). A string carries only valid
+// UTF-8 byte for byte, so a runner sends a top whose text is not valid UTF-8
+// whole, in Top.
+type TopPart struct {
+	Text string `json:"text,omitempty"`
+	Hash string `json:"hash,omitempty"`
 }
 
 // RecordPiece is one piece of a CallManifest, by its hash.
@@ -125,7 +146,7 @@ var RunnerKinds = map[event.Kind]bool{
 	event.ToolRequested: true, event.ToolCompleted: true, event.TurnCompleted: true,
 	event.RunStarted: true, event.RunEnded: true, event.ContextAdded: true,
 	event.NetworkRefused: true, event.SchemaUnexpected: true, event.ReplayFailed: true,
-	event.HistoryShortened: true, event.HistoryCompacted: true,
+	event.HistoryShortened: true, event.HistoryCompacted: true, event.NoteHeld: true,
 	event.ToolRefused: true, event.CallRefused: true, event.VendorCalled: true,
 	// A runner's gateway raises approval.requested when it holds an Ask, and
 	// records approval.decided itself when the hold times out or the agent
@@ -208,8 +229,12 @@ type Recorder interface {
 	PieceBytes(hash string) ([]byte, bool, error)
 	// KeepPiece keeps a joined piece when its bytes, as sent, hash to hash:
 	// with control's credentials hidden, under their own hash, and hash
-	// reads them (PieceBytes).
+	// reads them (PieceBytes). It waits apart until a body uses it.
 	KeepPiece(hash string, b []byte) (bool, error)
+	// ForgetSent lets go of the joined pieces a kept body used, by the
+	// hashes they were sent under: the body's content is kept with it, and
+	// its manifest is a transport copy, never kept.
+	ForgetSent(hashes []string) error
 	Finder
 }
 
@@ -297,11 +322,22 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		e.Seq, e.Folder = 0, ""
 		// Identity comes from control's job even before a start arrives.
 		e.AgentID, e.Origin, e.Message = j.Spec.AgentID, jobOrigin(j), j.Links.Message
-		// The API key the person started the turn with, or none: never what
-		// the runner sent (the store names the person through it, from).
+		// The API key the turn's request was started with (carried down the
+		// tree, queue/keyof.go), or none: never what the runner sent.
 		e.KeyID, e.KeyName = j.Links.KeyID, j.Links.KeyName
+		// The turn's policy, from its job (PolicyOf), never the runner's.
+		e.Policy = PolicyOf(j).Mode
+		// A call is priced by control at API prices, a call on the tool's
+		// own login (a subscription) too: the runner's cost is not taken.
+		s.prices.Stamp(&e)
 		if e.Kind == event.TurnStarted || e.Kind == event.RunStarted {
 			e.Folder = folder
+		}
+		// Why the turn runs its model is the job's (queue.ModelSourceOf),
+		// on its start only, never the runner's word.
+		e.ModelSource = ""
+		if e.Kind == event.TurnStarted {
+			e.ModelSource = queue.ModelSourceOf(j)
 		}
 		evs = append(evs, e)
 	}
@@ -370,6 +406,9 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		if e := &evs[i]; e.Kind == event.RunEnded && e.Turn != "" && !s.settle(e.Session, e.Turn) {
 			e.Unsettled = true
 		}
+	}
+	if s.storing != nil {
+		s.storing()
 	}
 	stored, err := s.cfg.Record.AppendOnceAll(evs)
 	if errors.Is(err, store.ErrCallOfAnotherTurn) {
@@ -448,10 +487,22 @@ func validHash(h string) bool {
 // named in the answer's missing. A body is kept only for a call the record
 // names as the turn's (InTurn) and no other turn's (ExchangeElsewhere), so a
 // runner keeps nothing under another turn's call.
+//
+// Once the batch's bodies are kept, the joined pieces they used are let go
+// (ForgetSent): the call and reply rows hold their content, and the
+// manifests and whole tops are transport copies, read here once. They go
+// after the last body, not after each, so two bodies of one batch that
+// share a piece both find it.
 func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string) (ack RecordAck, err error) {
 	if err := s.joinParts(attempt, b.Parts, &ack); err != nil {
 		return ack, err
 	}
+	var used []string
+	defer func() {
+		if err == nil {
+			err = s.cfg.Record.ForgetSent(used)
+		}
+	}()
 	ours := func(exchange string) (bool, error) {
 		if session == "" {
 			return false, nil
@@ -500,11 +551,16 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 		switch bd.Kind {
 		case BodyCall:
 			var cm CallManifest
-			if json.Unmarshal(m[0], &cm) != nil || !validHash(cm.Top) {
+			if json.Unmarshal(m[0], &cm) != nil {
 				bad()
 				continue
 			}
-			hs := []string{cm.Top}
+			tops, ok := topHashes(cm)
+			if !ok {
+				bad()
+				continue
+			}
+			hs := slices.Clone(tops)
 			for _, p := range cm.Pieces {
 				hs = append(hs, p.Hash)
 			}
@@ -519,14 +575,26 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 			if !all {
 				continue
 			}
+			var top []byte
+			if cm.Top != "" {
+				top = got[0]
+			} else {
+				top = joinTopParts(cm.TopParts, got[:len(tops)])
+				if !json.Valid(top) {
+					bad()
+					continue
+				}
+			}
+			n := len(tops)
 			pieces := make([]body.Piece, len(cm.Pieces))
 			for i, p := range cm.Pieces {
-				pieces[i] = body.Piece{Kind: p.Kind, Label: p.Label, JSON: got[i+1]}
+				pieces[i] = body.Piece{Kind: p.Kind, Label: p.Label, JSON: got[n+i]}
 			}
 			if err := s.cfg.Record.KeepCall(body.Call{Exchange: bd.Exchange, Session: session, Vendor: cm.Vendor, Time: cm.Time, Size: cm.Size,
-				Request: body.Request{Top: got[0], Pieces: pieces}}); err != nil {
+				Request: body.Request{Top: top, Pieces: pieces}}); err != nil {
 				return ack, err
 			}
+			used = append(append(used, bd.Hash), hs...)
 		case BodyReply:
 			var rm ReplyManifest
 			if json.Unmarshal(m[0], &rm) != nil || !validHash(rm.Message) {
@@ -543,9 +611,49 @@ func (s *Server) keepBodies(attempt string, b RecordBatch, session, turn string)
 			if err := s.cfg.Record.KeepReply(body.Reply{Exchange: bd.Exchange, Status: rm.Status, Stop: rm.Stop, Time: rm.Time, Message: got[0]}); err != nil {
 				return ack, err
 			}
+			used = append(used, bd.Hash, rm.Message)
 		}
 	}
 	return ack, nil
+}
+
+// topHashes is the pieces a call manifest's top names, in order: the whole
+// top (protocol 13), or the pieces among its parts (14). ok is false for a
+// manifest that names neither or both, or a part that is both text and a
+// piece.
+func topHashes(cm CallManifest) (hs []string, ok bool) {
+	switch {
+	case cm.Top != "" && len(cm.TopParts) == 0:
+		return []string{cm.Top}, true
+	case cm.Top == "" && len(cm.TopParts) > 0:
+		for _, p := range cm.TopParts {
+			if p.Hash == "" {
+				continue
+			}
+			if p.Text != "" {
+				return nil, false
+			}
+			hs = append(hs, p.Hash)
+		}
+		return hs, true
+	}
+	return nil, false
+}
+
+// joinTopParts is the top a manifest's parts make: each part's text, or the
+// bytes of the piece it names, got in the order topHashes named them.
+func joinTopParts(parts []TopPart, got [][]byte) []byte {
+	var out []byte
+	k := 0
+	for _, p := range parts {
+		if p.Hash == "" {
+			out = append(out, p.Text...)
+			continue
+		}
+		out = append(out, got[k]...)
+		k++
+	}
+	return out
 }
 
 // RunnerLostText is what the person reads when a turn's runner stopped
@@ -561,32 +669,124 @@ const RunnerLostText = "The runner stopped answering; send the turn again."
 // the job ends (closeOpenRuns): between the two, every run control saw start
 // ends there. It is what store.CloseStaleHolds does at start for an engine's
 // own turns.
+//
+// CloseLost reads every turn ever lost. The service's sweep, which runs it
+// every second, keeps a LostCloser instead, which reads only what changed
+// since it last looked.
 func CloseLost(q *queue.Queue, st *store.Store, now time.Time) (int, error) {
-	holds, err := st.OpenHolds(st.Last())
-	if err != nil || len(holds) == 0 {
+	var c LostCloser
+	return c.Close(q, st, now)
+}
+
+// LostCloser is CloseLost for a sweep that runs again and again. It reads
+// the queue and the record only past two marks, never every run's start and
+// end, and it finds every open run of a lost turn from those two alone:
+//
+//   - The turns the queue lost past its end-number mark (queue.LostTurns, a
+//     few rows): each one's open runs are read (store.OpenHoldsOfTurn) after
+//     the record's last seq is taken, so they include every run.started
+//     stored up to that seq.
+//   - The turns that had a run.started stored past its record mark, up to
+//     that same seq (store.RunsStartedBetween), each asked whether it was
+//     lost: a start the record route checked while the attempt was current
+//     and stored after the turn was read above.
+//
+// So a run.started is seen either by its turn's read, or by the next look
+// at the starts stored since. Both marks move only once every close of the
+// look has been stored, so a close that fails is tried again by the next
+// sweep, from the record and the queue, whoever else comes back. The marks
+// are the only memory; the zero value reads every lost turn once, so a new
+// process rebuilds them from the queue and the record.
+type LostCloser struct {
+	mark  int64 // the next job end number to read
+	seq   int64 // the record seq read up to
+	ready bool  // seq was taken by an earlier look
+}
+
+// LostRecord is what a LostCloser reads of the record and writes to it.
+type LostRecord interface {
+	Last() int64
+	RunsStartedBetween(lo, hi int64) ([]string, error)
+	lostRecord
+}
+
+// Close is CloseLost past c's marks. It stores run.ended for each open hold
+// of a lost turn and moves the marks past what it read.
+func (c *LostCloser) Close(q *queue.Queue, rec LostRecord, now time.Time) (int, error) {
+	seq := rec.Last()
+	lost, next, err := q.LostTurns(c.mark)
+	if err != nil {
 		return 0, err
 	}
 	var turns []string
-	for _, h := range holds {
-		if h.Turn != "" {
-			turns = append(turns, h.Turn)
+	seen := map[string]bool{}
+	for _, l := range lost {
+		if !seen[l.Turn] {
+			seen[l.Turn] = true
+			turns = append(turns, l.Turn)
 		}
 	}
-	lost, err := q.Lost(turns)
+	if c.ready && seq > c.seq {
+		started, err := rec.RunsStartedBetween(c.seq, seq)
+		if err != nil {
+			return 0, err
+		}
+		var ask []string
+		for _, t := range started {
+			if !seen[t] {
+				ask = append(ask, t)
+			}
+		}
+		if len(ask) > 0 {
+			gone, err := q.Lost(ask)
+			if err != nil {
+				return 0, err
+			}
+			for _, t := range ask {
+				if gone[t] {
+					seen[t] = true
+					turns = append(turns, t)
+				}
+			}
+		}
+	}
+	n := 0
+	for _, t := range turns {
+		k, err := closeLostRuns(rec, t, now)
+		n += k
+		if err != nil {
+			return n, err
+		}
+	}
+	c.mark, c.seq, c.ready = next, seq, true
+	return n, nil
+}
+
+// lostRecord is what closeLostRuns needs of the record.
+type lostRecord interface {
+	OpenHoldsOfTurn(turn string) ([]store.OpenHold, error)
+	AppendOnce(e event.Event) (bool, error)
+}
+
+// closeLostRuns stores run.ended, unsettled and failed, for each run of a
+// lost turn that the record holds open, and says how many it stored. The
+// store keeps one run.ended per run, so a run closed twice is closed once.
+func closeLostRuns(rec lostRecord, turn string, now time.Time) (int, error) {
+	holds, err := rec.OpenHoldsOfTurn(turn)
 	if err != nil {
 		return 0, err
 	}
 	n := 0
 	for _, h := range holds {
-		if !lost[h.Turn] {
-			continue
-		}
-		if _, _, err := st.Append(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
+		stored, err := rec.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunEnded, Time: now,
 			Session: h.Session, Turn: h.Turn, Hold: h.Hold, Unsettled: true, State: store.RunFailed,
-			Error: RunnerLostText}); err != nil {
+			Error: RunnerLostText})
+		if err != nil {
 			return n, err
 		}
-		n++
+		if stored {
+			n++
+		}
 	}
 	return n, nil
 }

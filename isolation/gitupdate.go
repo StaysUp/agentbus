@@ -198,6 +198,18 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 	}
 	defer os.RemoveAll(tmp)
 
+	// The repo above the folder, read once: theirs is staged by this read
+	// (theirsWork) and the copy's checkpoints after the update keep it
+	// (keepEnclosing), so both leave out the same files. Two reads let a
+	// file the repo stopped tracking between them into theirs but out of
+	// the kept list, and the copy then removing and making it again
+	// applied its removal (Codex's review, 2026-12-13).
+	if err := s.readEnclosing(folders, tmp); err != nil {
+		return UpdateResult{}, err
+	}
+	if testAfterEnclosingRead != nil {
+		testAfterEnclosingRead()
+	}
 	// theirs: a snapshot of the folder (or folders) as it is now, parented on
 	// base.
 	theirsCommit, theirsModes, err := s.commitTheirs(ctx, folders, baseCommit, baseName, theirsMessage(given), tmp)
@@ -340,6 +352,13 @@ func (s *Space) mergeFolder(ctx context.Context, base string, folders FolderPath
 			return UpdateResult{}, err
 		}
 		stdin += line
+	}
+	// The repo above the folder as theirs read it, kept for the merge and
+	// for theirs before the refs move (enclosing.go). It belongs to their
+	// commits: a copy that does not advance never reads it, and a prune
+	// removes it.
+	if err := s.keepEnclosing(ctx, tmp, mergedCommit, theirsCommit); err != nil {
+		return UpdateResult{}, err
 	}
 	if err := s.shadowGitStdin(ctx, stdin, "update-ref", "--stdin"); err != nil {
 		return UpdateResult{}, err
@@ -524,7 +543,7 @@ func (s *Space) commitFolder(ctx context.Context, folder, parent, message, tmp s
 	if s.Nested {
 		// The person's side by the copy's one rule (nested.go): git's answer
 		// of the person's own repos, each found from the person's folder.
-		w, err := s.newWork(ctx, folder, []string{""}, nil)
+		w, err := s.theirsWork(ctx, folder, tmp, "")
 		if err != nil {
 			return "", nil, err
 		}
@@ -551,6 +570,27 @@ func (s *Space) commitFolder(ctx context.Context, folder, parent, message, tmp s
 		return "", nil, err
 	}
 	return commit, modes, nil
+}
+
+// testAfterEnclosingRead, in tests, is called once an update has read the
+// repo above the person's folder, before it snapshots the folder.
+var testAfterEnclosingRead func()
+
+// theirsWork is the rules of the person's folder at top for an update's
+// theirs: the folder read live, and the repo above it as readEnclosing read
+// it into tmp, the same read the update keeps for the copy.
+func (s *Space) theirsWork(ctx context.Context, folder, tmp, top string) (*gitWork, error) {
+	w, err := s.newWork(ctx, folder, []string{""}, nil)
+	if err != nil {
+		return nil, err
+	}
+	w.up = func(dir string) (*enclosing, error) {
+		if dir != "" {
+			return nil, nil
+		}
+		return savedEnclosing(stagedUpDir(tmp, top))
+	}
+	return w, nil
 }
 
 // commitTheirs is the "theirs" side of an update: the person's folder as it
@@ -592,7 +632,7 @@ func (s *Space) commitTheirs(ctx context.Context, folders FolderPaths, parent, b
 		if err != nil {
 			return "", nil, err
 		}
-		w, err := s.newWork(ctx, src, []string{""}, nil)
+		w, err := s.theirsWork(ctx, src, tmp, f.Name)
 		if err != nil {
 			return "", nil, err
 		}

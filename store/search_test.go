@@ -83,6 +83,7 @@ func search(t *testing.T, s *Store, q SearchQuery) SearchResult {
 	if q.Session == "" {
 		q.Session = "s1"
 	}
+	withIndex(t, s, searchIndexMode)
 	res, err := s.Search(q)
 	if err != nil {
 		t.Fatal(err)

@@ -54,7 +54,7 @@ const (
 // as text, for a prompt of promptLen bytes, opening with head. It is "" when
 // the session has no earlier turn with words in it.
 func (e *Engine) transcript(session string, promptLen int, head string) (string, error) {
-	turns, err := e.cfg.Store.Transcript(session)
+	turns, err := e.cfg.History.Transcript(session)
 	if err != nil {
 		return "", err
 	}

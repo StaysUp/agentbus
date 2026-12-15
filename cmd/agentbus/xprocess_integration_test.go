@@ -37,6 +37,7 @@ import (
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // agentbusBinary builds the real agentbus binary once per test run and returns
@@ -287,7 +288,9 @@ func (x *xproc) spawnCmd(t *testing.T, tag string, args, env []string, ready *re
 	done := make(chan struct{})
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
-		<-done // a process that does not stop on SIGTERM waits here
+		// done closes when the process's stderr closes: it and every child
+		// that holds its stderr have ended.
+		testwait.Recv2(t, fmt.Sprintf("%s (pid %d) and the children holding its stderr to stop on SIGTERM", tag, cmd.Process.Pid), done)
 		_ = cmd.Wait()
 	})
 	got := make(chan string, 1)
