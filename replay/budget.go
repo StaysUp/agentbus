@@ -445,8 +445,13 @@ var summaryHead = summaryMark + " AgentBus shortened them to keep the conversati
 	"their results and the model's other words are left out, and a long text is cut. Files may have changed since: read them again before relying on them. " +
 	"A turn's full record: " + apiGet("/api/v0/turns/<turn>/record") + ", and its tool calls with their inputs at /api/v0/turns/<turn>/tools."
 
-// logStart finds each turn's log in a summary's text.
-var logStart = regexp.MustCompile(`\n\nTurn (\S+)\. The person wrote:\n`)
+// logHeading finds each turn's log in a summary's text.
+const logHeading = `\n\nTurn (\S+)\. The person wrote:`
+
+var logStart = regexp.MustCompile(logHeading + `\n`)
+
+// Leave the newline for the next match when two quoted headings follow one another.
+var quotedHeading = regexp.MustCompile(`(?m)` + logHeading + `$`)
 
 // leftLine reads a summary's left-out line.
 var leftLine = regexp.MustCompile(`^\n\nLeft out here: (\d+) earlier turns?, from turn (\S*) to turn (\S*)\. Their records are at the route above\.`)
@@ -665,7 +670,7 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	// A prompt or reply can quote another summary. Indent its headings
 	// so parseSummary sees only the real turn when it reads this back.
 	// The real heading starts at byte zero, without the two newlines.
-	return logStart.ReplaceAllString(b.String(), "\n\n Turn ${1}. The person wrote:\n")
+	return quotedHeading.ReplaceAllString(b.String(), "\n\n Turn ${1}. The person wrote:")
 }
 
 // ranLog is a store.RanText entry in a turn's log: whole up to logBytes.
