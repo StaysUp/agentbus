@@ -109,6 +109,7 @@ func seedReach(t *testing.T, st *store.Store) {
 // session or child, the person's other sessions and another root's are
 // outside it, for a Direct turn too. With no session it is refused.
 func TestAskChecksSessionInBranch(t *testing.T) {
+	t.Parallel()
 	st, q := reachStore(t)
 	a := &API{cfg: Config{Queue: q, Store: st}}
 	check := func(g run.Grant, session string) int {
@@ -149,6 +150,7 @@ func TestAskChecksSessionInBranch(t *testing.T) {
 
 // GET /api/v0/sessions/{id}/search refuses a bad query, and pages.
 func TestSearchRoute(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	for i, text := range []string{"one needle", "two needle", "three needle"} {
@@ -186,6 +188,7 @@ func TestSearchRoute(t *testing.T) {
 // 404 no such session for an unknown id or a workspace id, and stays 200 for
 // a known session with no turns yet.
 func TestSearchUnknownAndWorkspaceID(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	yes := true
@@ -227,6 +230,7 @@ func inTurn(t *testing.T, e *env, session, turn, exchange string) {
 // GET /api/v0/turns/{id}/calls/{call}/pieces/{n} answers the stored bytes,
 // unchanged, for a call of that turn only.
 func TestCallPieceRoute(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	inTurn(t, e, "s1", "t_1", "x-1")
 	inTurn(t, e, "s1", "t_2", "x-2")
@@ -268,6 +272,7 @@ func TestCallPieceRoute(t *testing.T) {
 // With an origin configured, a piece's headers are exposed to that origin's
 // browser cockpit; without one, nothing is exposed.
 func TestCallPieceExposesHeadersToOrigin(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t) // configured with origin
 	inTurn(t, e, "s1", "t_1", "x-1")
 	if err := e.store.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Now(),
@@ -295,6 +300,7 @@ func TestCallPieceExposesHeadersToOrigin(t *testing.T) {
 
 // Without -origin, every origin gets the piece's headers exposed.
 func TestCallPieceExposesHeadersToAnyOrigin(t *testing.T) {
+	t.Parallel()
 	e := newEnvOrigin(t, filepath.Join(t.TempDir(), "events.db"), "")
 	inTurn(t, e, "s1", "t_1", "x-1")
 	if err := e.store.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: time.Now(),

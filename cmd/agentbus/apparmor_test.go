@@ -14,6 +14,7 @@ import (
 // install.sh writes the AppArmor profile from its own copy of
 // packaging/apparmor/agentbus: the rules must be the same, but the path.
 func TestAppArmorProfileInInstall(t *testing.T) {
+	t.Parallel()
 	rules := func(file, path string) string {
 		b, err := os.ReadFile(filepath.Join(root(t), file))
 		if err != nil {
@@ -45,6 +46,7 @@ func TestAppArmorProfileInInstall(t *testing.T) {
 // advice never offers a profile command that install.sh refuses (review
 // round 2), and a path with a space gets none (round 1).
 func TestProfilePathShared(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile(filepath.Join(root(t), "install.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +82,7 @@ func TestProfilePathShared(t *testing.T) {
 // prints no command that acts on it: a path with a space once became two
 // arguments to a printed rm. The binary that has the profile is not named.
 func TestInstallNamesOtherBinaries(t *testing.T) {
+	t.Parallel()
 	b, err := os.ReadFile(filepath.Join(root(t), "install.sh"))
 	if err != nil {
 		t.Fatal(err)
@@ -112,7 +115,7 @@ func TestInstallNamesOtherBinaries(t *testing.T) {
 	other, _ = filepath.EvalSymlinks(other)
 	run := func(profiled string) string {
 		cmd := exec.Command("sh", "-c", fn("say")+fn("other_binaries")+`other_binaries "$1"`, "sh", profiled)
-		cmd.Env = append([]string{"PATH=" + filepath.Dir(other) + ":/usr/bin:/bin"}, proctag.From(os.Environ())...)
+		cmd.Env = append([]string{"PATH=" + filepath.Dir(other) + ":/usr/bin:/bin"}, proctag.From(ownEnv(t).Environ())...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("%v: %s", err, out)

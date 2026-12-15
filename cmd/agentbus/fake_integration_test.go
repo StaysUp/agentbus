@@ -281,8 +281,10 @@ func fakeAgent() {
 	// With ABTEST_FAKE_CALL=1, one model call through the base URL, as
 	// Claude Code makes it. With 2, a second call whose conversation differs
 	// from the first, as one after a compaction does.
-	calls := []string{`{"model":"claude-x","messages":[{"role":"user","content":"fake turn"}]}`,
-		`{"model":"claude-x","messages":[{"role":"user","content":"summary of the turn so far"}]}`}
+	// Each offers a tool, as an agent's own call does: one with none is a
+	// side call, which ends no turn.
+	calls := []string{`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"fake turn"}]}`,
+		`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"summary of the turn so far"}]}`}
 	n, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_CALL"))
 	calls = calls[:min(n, len(calls))]
 	// With ABTEST_FAKE_BODY, that one model call instead.

@@ -77,6 +77,7 @@ func keyStack(t *testing.T) *env {
 // through it on the turn it starts (from) and on its making and revoking,
 // and once revoked it gets 401.
 func TestNewKeyWorksIsRecordedAndRevoked(t *testing.T) {
+	t.Parallel()
 	e := keyStack(t)
 	made := makeKeyAs(t, e, token, "deploy script")
 	if !strings.HasPrefix(made.Key, "abp_") || made.Name != "deploy script" {
@@ -150,6 +151,7 @@ func TestNewKeyWorksIsRecordedAndRevoked(t *testing.T) {
 // The code trades for nothing, and no key is made (found in review,
 // 2026-12-09).
 func TestRevokeInFlightWins(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	k := makeKeyAs(t, e, token, "leaked")
 	if code, raw := with(t, e, token, "DELETE", "/api/v0/keys/"+k.ID, ""); code != http.StatusNoContent {
@@ -176,6 +178,7 @@ func TestRevokeInFlightWins(t *testing.T) {
 // both name it in by. A code no key made (up's, agentbus open's) leaves by
 // absent (found in review, 2026-12-09).
 func TestSignInKeyTracesBackToTheCodesMaker(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	deploy := makeKeyAs(t, e, token, "deploy")
 	code, raw := with(t, e, deploy.Key, "POST", "/api/v0/signin/codes", "")
@@ -223,6 +226,7 @@ func TestSignInKeyTracesBackToTheCodesMaker(t *testing.T) {
 // Any key may be revoked, the first and the last included, even by itself:
 // a leaked key can always be shut off.
 func TestLastKeyCanBeRevoked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	other := makeKeyAs(t, e, token, "spare")
 	l, _ := listKeysAs(t, e, token)
@@ -251,6 +255,7 @@ func TestLastKeyCanBeRevoked(t *testing.T) {
 // of the list; a revoke still shuts the key off and answers 500, so the
 // person knows the record is missing it (found in review, 2026-12-09).
 func TestKeyChangeNeedsItsRecord(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	spare := makeKeyAs(t, e, token, "spare")
 	e.store.Close()
@@ -273,6 +278,7 @@ func TestKeyChangeNeedsItsRecord(t *testing.T) {
 // sign-in code it made trades for nothing, refused at the trade. Another key's stream and a code
 // no key made are left alone (found in review, 2026-12-09).
 func TestRevokeEndsTheKeysStreamsAndCodes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	gone := makeKeyAs(t, e, token, "gone")
 	stays := makeKeyAs(t, e, token, "stays")
@@ -379,6 +385,7 @@ func (s *revokedAtTheDoor) KeyUsed(id string, now time.Time) error {
 // registers the request, leaves no map entry in keyReqs, and does not stamp
 // CallerNote as an authenticated caller.
 func TestRevokeAtTheDoorClosesEventStream(t *testing.T) {
+	t.Parallel()
 	openCount := func(e *env, id string) (int, bool) {
 		e.api.keyReqs.mu.Lock()
 		defer e.api.keyReqs.mu.Unlock()
@@ -612,6 +619,7 @@ func TestRevokeAtTheDoorClosesEventStream(t *testing.T) {
 }
 
 func TestSignInKeyIsNamedListedAndRevoked(t *testing.T) {
+	t.Parallel()
 	srv, a, _ := signInEnv(t)
 	const chrome = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 	resp, body := trade(t, srv, a.NewSignInCode(), srv.URL, map[string]string{"User-Agent": chrome})
@@ -640,6 +648,7 @@ func TestSignInKeyIsNamedListedAndRevoked(t *testing.T) {
 }
 
 func TestSignInKeyName(t *testing.T) {
+	t.Parallel()
 	day := time.Date(2026, 12, 9, 12, 0, 0, 0, time.Local)
 	for ua, want := range map[string]string{
 		"Mozilla/5.0 (Macintosh) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36":                 "cockpit, Chrome, Dec 9",
@@ -660,6 +669,7 @@ func TestSignInKeyName(t *testing.T) {
 // A job key of a Copy agent never makes, lists or revokes a key; a Direct
 // agent's, acting for the person, does.
 func TestCopyTurnCannotMakeAKey(t *testing.T) {
+	t.Parallel()
 	grants := map[string]run.Grant{
 		"abr_copy":   {Session: "s_asker", Turn: "t_copy", Root: "s_asker"},
 		"abr_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d"},
@@ -688,6 +698,7 @@ func TestCopyTurnCannotMakeAKey(t *testing.T) {
 // The list names keys and never holds a value or a hash, and no event, no
 // log line and no file of control holds a key's value.
 func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
+	t.Parallel()
 	e := keyStack(t)
 	var mu sync.Mutex
 	var lines []string
@@ -752,6 +763,7 @@ func TestKeyValuesStayOutOfListRecordAndFiles(t *testing.T) {
 // made by it. A Copy turn makes no key: the door refuses it. And the check
 // itself: a maker whose policy does not hold the key's makes none.
 func TestKeysAreWithinTheirMaker(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
 		"tok_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
@@ -782,6 +794,7 @@ func TestKeysAreWithinTheirMaker(t *testing.T) {
 // the Direct turns it started, and leaves the rest. Only the one key is
 // marked; the walk refuses the rest at use (queue.Live).
 func TestRevokeTakesTheKeysBelow(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
 		"tok_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
@@ -840,6 +853,7 @@ func kindEvents(t *testing.T, e *env, kind event.Kind) []event.Event {
 // Before, the code kept only a key's id, empty for a turn, and its key had
 // no maker (found in review, 2026-12-10).
 func TestDirectTurnsCodeKeyIsMadeByTheTurn(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, map[string]run.Grant{
 		"tok_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d", Policy: policy.Of(policy.Direct)},
@@ -871,6 +885,7 @@ func TestDirectTurnsCodeKeyIsMadeByTheTurn(t *testing.T) {
 // the key its turn was asked with is revoked, the door refuses the token,
 // whether or not the revoke's stop has reached the turn yet.
 func TestTurnTokenBelowARevokedKeyIsRefused(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	k, _, err := e.q.CreateKey(queue.DefaultTeam, "asks", false, "direct", "", HashOf("abp_asks"), time.Now())
 	if err != nil {
@@ -941,6 +956,7 @@ func serveHooked(t *testing.T, e *env, bearer, method, path, body string, hdrs m
 // credentials, tool registry, or sign-in codes: every write verifies the
 // caller's chain atomically with the write (queue.WithLive / in-tx live).
 func TestRevokeAtHandlerEntryRefusesWrites(t *testing.T) {
+	t.Parallel()
 
 	t.Run("POST events revoked via HTTP DELETE", func(t *testing.T) {
 		e := newJobsEnv(t)
@@ -1531,6 +1547,7 @@ func (f *failingWithLive) WithLive(string, string, func() error) error { return 
 // mutation and that the revoked attempt neither mutated nor consumed the
 // target. Adding a new write route without covering it fails this test.
 func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	var clockShift atomic.Int64
 	clock := func() time.Time { return base.Add(time.Duration(clockShift.Load())) }
@@ -2037,6 +2054,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 // /api/v0/keys/{id}) must never deadlock on jobs.db, including self-revoke,
 // and must still record key.revoked.
 func TestMCPCallAPIKeyRevokeDoesNotDeadlock(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	spare := makeKeyAs(t, e, token, "spare")
 	self := makeKeyAs(t, e, token, "self")
@@ -2125,6 +2143,7 @@ func (w *replayInterruptWriter) Write(p []byte) (int, error) {
 // event replay, and upon sign-in key eviction. A Direct turn revoking its own
 // ancestor key still receives 204 without deadlocking.
 func TestTurnTokenEventStreamEndsOnAncestorRevoke(t *testing.T) {
+	t.Parallel()
 	turnCount := func(e *env, turn string) (int, bool) {
 		e.api.keyReqs.mu.Lock()
 		defer e.api.keyReqs.mu.Unlock()
@@ -2532,6 +2551,7 @@ func TestTurnTokenEventStreamEndsOnAncestorRevoke(t *testing.T) {
 // the caller's maker chain: changes preview (job + changes.previewed append),
 // folder home-files (KindHome), and turn processes (KindProcesses).
 func TestGETWorkRoutesRefuseRevokedKey(t *testing.T) {
+	t.Parallel()
 	base := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
 	clock := func() time.Time { return base }
 	e := newJobsEnvAt(t, clock)

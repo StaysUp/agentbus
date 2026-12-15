@@ -195,6 +195,7 @@ func waitRunEnded(t *testing.T, st *store.Store, session string) {
 // its own session on the read routes and nothing else, and stops working once
 // the turn's run.ended is written. The main token is unaffected.
 func TestTurnToken(t *testing.T) {
+	t.Parallel()
 	e, dir := childEnv(t)
 	folder := t.TempDir()
 	sess := e.newSession(t, folder, true)
@@ -343,6 +344,7 @@ func TestTurnToken(t *testing.T) {
 // child left behind that holds its output open keeps neither the turn open
 // nor the token working past that grace.
 func TestTurnTokenEndsAtRunEndedNotPipeClose(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// The child leaves a process behind that holds its output open until
 	// the test lets it go.

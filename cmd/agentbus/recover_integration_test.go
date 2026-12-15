@@ -124,7 +124,7 @@ func turnStarted(t *testing.T, st *store.Store, session, turn string) startedTur
 // fresh request for prompt, and returns the turn id.
 func nextTurn(t *testing.T, svc *service, tok, session, prompt string) string {
 	t.Helper()
-	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody(prompt))
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody(prompt))
 	code, out, raw := postMessage(t, svc, tok, session, map[string]any{"prompt": prompt})
 	if code != http.StatusAccepted {
 		t.Fatalf("%q: %d %s", prompt, code, raw)
@@ -223,13 +223,13 @@ func killedInToolLoop(t *testing.T, restart bool) {
 	svc := runServiceWith(t, home, nil, 0, url, false)
 	tok := readToken(t, home)
 
-	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 	// Turn 2 asks for a tool, then its agent waits, as while the tool runs.
 	v.set("tool")
-	t.Setenv("ABTEST_FAKE_STDOUT", "")
-	t.Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
 	t2 := nextTurn(t, svc, tok, id, "run the tests")
 	respondedIn(t, svc.store, id, t2)
 	if restart {
@@ -242,7 +242,7 @@ func killedInToolLoop(t *testing.T, restart bool) {
 		}
 	}
 	waitClosedN(t, svc, id, 2)
-	t.Setenv("ABTEST_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 
 	v.set("ok")
 	t3 := nextTurn(t, svc, tok, id, "what happened?")
@@ -255,9 +255,15 @@ func killedInToolLoop(t *testing.T, restart bool) {
 	checkAfter(t, v, svc, id, t3, t4, m3, didNotFinish)
 }
 
-func TestRecoverAfterChildKilledInToolLoop(t *testing.T) { killedInToolLoop(t, false) }
+func TestRecoverAfterChildKilledInToolLoop(t *testing.T) {
+	t.Parallel()
+	killedInToolLoop(t, false)
+}
 
-func TestRecoverAfterServiceRestartMidTurn(t *testing.T) { killedInToolLoop(t, true) }
+func TestRecoverAfterServiceRestartMidTurn(t *testing.T) {
+	t.Parallel()
+	killedInToolLoop(t, true)
+}
 
 // The notes a recovered turn's history ends with: one that did not finish,
 // and one whose message the model never read.
@@ -291,23 +297,24 @@ func checkNotActedOn(t *testing.T, v *vendor, svc *service, session, failed, tur
 // review, 2026-12-14; until then the refused request was replayed as if the
 // model had read it), so the next turn is told the message was not acted on.
 func TestRecoverAfterFailedLastCall(t *testing.T) {
+	t.Parallel()
 	for _, status := range []string{"400", "529"} {
 		t.Run(status, func(t *testing.T) {
 			v, url := newVendor(t)
 			home := t.TempDir()
 			svc := runServiceWith(t, home, nil, 0, url, false)
 			tok := readToken(t, home)
-			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+			ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 			id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 			v.set(status)
-			t.Setenv("ABTEST_FAKE_STDOUT", "")
-			t.Setenv("ABTEST_FAKE_EXIT", "1")
+			ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", "")
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 			t2 := nextTurn(t, svc, tok, id, "do it")
 			waitClosedN(t, svc, id, 2)
 
 			v.set("ok")
-			t.Setenv("ABTEST_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 			t3 := nextTurn(t, svc, tok, id, "what happened?")
 			waitClosedN(t, svc, id, 3)
 			m3 := checkNotActedOn(t, v, svc, id, t2, t3, "its last model request failed with status "+status+" (its agent process exited with code 1)")
@@ -322,13 +329,14 @@ func TestRecoverAfterFailedLastCall(t *testing.T) {
 // expired): the second turn is accepted, and the model is told the first
 // message was not acted on, with that message. A third turn follows.
 func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
+	t.Parallel()
 	v, url := newVendor(t)
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, url, false)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_BODY", "")
-	t.Setenv("ABTEST_FAKE_STDOUT", "")
-	t.Setenv("ABTEST_FAKE_EXIT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "fix the parser"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -336,7 +344,7 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 	id, t1 := out["session"].(string), out["turn"].(string)
 	waitClosedN(t, svc, id, 1)
 
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	t2 := nextTurn(t, svc, tok, id, "what happened?")
 	waitClosedN(t, svc, id, 2)
 	ts := turnStarted(t, svc.store, id, t2)
@@ -365,23 +373,24 @@ func TestRecoverAfterFirstTurnWithNoCall(t *testing.T) {
 // A turn whose last stream ended before message_stop (after its stop
 // reason arrived) is recovered, not refused.
 func TestRecoverAfterIncompleteStream(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"cut-end", "cut-tool"} {
 		t.Run(mode, func(t *testing.T) {
 			v, url := newVendor(t)
 			home := t.TempDir()
 			svc := runServiceWith(t, home, nil, 0, url, false)
 			tok := readToken(t, home)
-			t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+			ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 			id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 
 			v.set(mode)
-			t.Setenv("ABTEST_FAKE_STDOUT", "")
-			t.Setenv("ABTEST_FAKE_EXIT", "1")
+			ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", "")
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 			t2 := nextTurn(t, svc, tok, id, "do it")
 			waitClosedN(t, svc, id, 2)
 
 			v.set("ok")
-			t.Setenv("ABTEST_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 			t3 := nextTurn(t, svc, tok, id, "what happened?")
 			waitClosedN(t, svc, id, 3)
 			m3 := checkRecovered(t, v, svc, id, t2, t3,

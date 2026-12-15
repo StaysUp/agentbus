@@ -39,6 +39,9 @@ type stack struct {
 	// settings, when set, is the settings store, in place of permissions.
 	settings settings.Store
 	homes    string
+	// userHome is run.Config.UserHome, the machine's home folder as the
+	// runner sees it; "" is the process's.
+	userHome string
 }
 
 // passWall is a stand-in for the wall that runs the harness as it is.
@@ -88,7 +91,7 @@ func stackEnv(t *testing.T, s stack) *env {
 		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
 		// Its turns' scripts print a result line first and then hold, which
 		// no harness does: the done grace would end every held turn.
-		DoneGrace: time.Hour}
+		DoneGrace: time.Hour, UserHome: s.userHome}
 	if s.homes != "" {
 		runCfg.Homes = s.homes
 	}

@@ -1,0 +1,116 @@
+//go:build integration
+
+package main
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+// xSideCheck is Claude Code 2.1.341's auto-mode check of a command, cut to its
+// shape (seen 2026-12-15 against a local listener): another model, its own
+// system prompt, the transcript as a user message, not streamed, no tools.
+const xSideCheck = `{"model":"claude-sonnet-5","max_tokens":64,"thinking":{"type":"disabled"},` +
+	`"system":[{"type":"text","text":"You are a security monitor for autonomous AI coding agents."}],` +
+	`"messages":[{"role":"user","content":[{"type":"text","text":"<transcript>\n{\"user\":\"@PROMPT@\"}\n</transcript>\n"}]}]}`
+
+// A side call across processes: control (agentbus server) and a runner
+// (agentbus runner) are separate processes, and the agent's check of a
+// command comes after its last answer, as Claude Code's can. Control's record
+// carries side on the check's events, the check ends nothing (one
+// turn.completed, the agent's), and the turn's reply and answers are the
+// agent's own words, never the check's.
+func TestXProcSideCallIsNotTheReply(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(b), "security monitor") {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"id":"m","type":"message","role":"assistant","model":"claude-sonnet-5","content":[{"type":"text","text":"<severity>5</severity>"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, streamedReply)
+	}))
+	t.Cleanup(vendor.Close)
+	x := startServerUpstream(t, vendor.URL, "claude")
+	bodies, _ := json.Marshal(map[string][]string{"*": {xFresh(), xSideCheck}})
+	x.setAgentEnv("ABTEST_FAKE_BODIES=" + string(bodies))
+	x.addRunner("far", folder)
+	fs := x.folders()
+	session := x.runTurns(fs[0].Ref, fs[0].Machine, "list the files")
+
+	code, b := x.get("/api/v0/turns?session=" + session)
+	var list struct {
+		Turns []struct {
+			ID         string `json:"id"`
+			Model      string `json:"model"`
+			ModelCalls int    `json:"model_calls"`
+		} `json:"turns"`
+	}
+	if code != 200 || json.Unmarshal(b, &list) != nil || len(list.Turns) != 1 {
+		t.Fatalf("GET turns: %d %s", code, b)
+	}
+	turn := list.Turns[0]
+	if turn.Model != "claude-x" || turn.ModelCalls != 2 {
+		t.Errorf("listed turn: model %q calls %d, want the agent's own claude-x and both calls", turn.Model, turn.ModelCalls)
+	}
+	code, b = x.get("/api/v0/turns/" + turn.ID)
+	var one struct {
+		Turn struct {
+			Reply   string `json:"reply"`
+			Replies []struct {
+				Text string `json:"text"`
+			} `json:"replies"`
+		} `json:"turn"`
+	}
+	if code != 200 || json.Unmarshal(b, &one) != nil {
+		t.Fatalf("GET turn: %d %s", code, b)
+	}
+	if one.Turn.Reply != "Noted: kiwi." || len(one.Turn.Replies) != 1 || one.Turn.Replies[0].Text != "Noted: kiwi." {
+		t.Errorf("turn reply %q, replies %+v, want the agent's own answer once", one.Turn.Reply, one.Turn.Replies)
+	}
+
+	code, b = x.get("/api/v0/sessions/" + session + "/events")
+	var page struct {
+		Events []struct {
+			Kind     string `json:"kind"`
+			Exchange string `json:"exchange"`
+			Model    string `json:"model"`
+			Side     bool   `json:"side"`
+		} `json:"events"`
+	}
+	if code != 200 || json.Unmarshal(b, &page) != nil {
+		t.Fatalf("GET events: %d %s", code, b)
+	}
+	sideEx, ended, sideSeen := "", 0, 0
+	for _, e := range page.Events {
+		if e.Kind == "model.requested" && e.Model == "claude-sonnet-5" {
+			sideEx = e.Exchange
+		}
+	}
+	if sideEx == "" {
+		t.Fatalf("control's record holds no model.requested of the check: %s", b)
+	}
+	for _, e := range page.Events {
+		if e.Kind == "turn.completed" {
+			ended++
+		}
+		if e.Exchange == sideEx {
+			sideSeen++
+			if !e.Side {
+				t.Errorf("the check's %s is not marked side", e.Kind)
+			}
+		} else if e.Side {
+			t.Errorf("%s of exchange %q is marked side", e.Kind, e.Exchange)
+		}
+	}
+	if sideSeen < 2 || ended != 1 {
+		t.Errorf("the check has %d events, the turn %d turn.completed; want its request and reply, and the agent's one end", sideSeen, ended)
+	}
+}

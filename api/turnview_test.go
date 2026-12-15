@@ -29,6 +29,7 @@ func getJSON(t *testing.T, e *env, path string, v any) int {
 // /turns answers its id and state queued, GET /turns/{id} answers it queued,
 // GET /turns lists it first, and a stop makes it read stopped at once.
 func TestQueuedTurnIsKnownAndStops(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"wait for a runner"}`)))
@@ -78,6 +79,7 @@ func TestQueuedTurnIsKnownAndStops(t *testing.T) {
 // list shows it where it was asked for, among the turns that started, on
 // exactly one page.
 func TestStoppedQueuedTurnIsListed(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"stop me"}`)))
@@ -139,6 +141,7 @@ func TestStoppedQueuedTurnIsListed(t *testing.T) {
 // session, another runner): a turn that never started is still on exactly one
 // page of the unfiltered list (agy review round 2, 2026-11-11).
 func TestNeverStartedOnOnePageAcrossClocks(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"stop me"}`)))
@@ -184,6 +187,7 @@ func TestNeverStartedOnOnePageAcrossClocks(t *testing.T) {
 // A queued turn says who asked for it, as its turn.started will once it
 // starts, without the queue's job id.
 func TestQueuedTurnOrigin(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	// The asking turn is the person's turn in s_ask: who asked is stored once,
 	// as that turn, and its session is read from its own job.
@@ -216,6 +220,7 @@ func TestQueuedTurnOrigin(t *testing.T) {
 // A turn's number is its place in its session, from 1, in the order its
 // turns started; each session counts its own.
 func TestTurnNumber(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	appendAll(t, e.store,
@@ -246,6 +251,7 @@ func TestTurnNumber(t *testing.T) {
 // description, and both pages and both plain files are served without the
 // token.
 func TestRunnerProtocolDescribedApart(t *testing.T) {
+	t.Parallel()
 	doc, rdoc := loadSpec(t), loadRunnerSpec(t)
 	for p := range doc.Paths.Map() {
 		if strings.HasPrefix(p, "/api/v0/runner/") {
@@ -304,6 +310,7 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 // exits, and the turn still reads running until its runner reports its
 // changes. A stopped turn reads stopped at once.
 func TestTurnRunsUntilItsJobEnds(t *testing.T) {
+	t.Parallel()
 	a := &API{}
 	now := time.Now()
 	ended := now.Add(time.Second)
@@ -330,6 +337,7 @@ func TestTurnRunsUntilItsJobEnds(t *testing.T) {
 // call held for a person reads waiting-for-approval while the turn works,
 // and an ended turn reads how it ended. Every state is AgentBus's own.
 func TestTurnStateHeldCalls(t *testing.T) {
+	t.Parallel()
 	a := &API{}
 	ended := time.Now()
 	held := map[string]bool{"t_1": true}

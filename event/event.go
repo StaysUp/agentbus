@@ -316,11 +316,11 @@ var Kinds = []KindInfo{
 	{WorkspaceFailed, "A discard, update or close of a sandbox workspace ended without doing its work (POST /api/v0/workspaces/{id}/discard, /update or /close): workspace names it, and failed holds the action (discard, update or close), why it failed (error), and who asked. The action may be sent again. It has the id the action's success event would have had, the event the route's 202 named, so one request has one outcome. A refused apply is not one: workspace.applied records it, with result refused and the files. Stored once per action. Show it as an error.", []string{"workspace", "failed"}},
 	{WorkspaceKept, "AgentBus came to put a sandbox workspace's copy away and kept it: workspace names it, and put_away holds the on and the event that queued the put-away, when it was queued, when it came due, and why it kept the copy (putting copies away was turned off, a put-away for a later event decides instead, other work waiting or running, the workspace used since, work not applied or discarded, no copy, or the record could not be read). Nothing was removed. Stored once per put-away.", []string{"workspace", "put_away"}},
 	{TurnStarted, "A person's message started a turn. Stored once per turn id; text holds their words and attachments holds metadata for any images attached to the message (never raw bytes); agent and folder name the run's agent and folder, empty when no run started the session (a record from before 0.6.10 only). A turn started by POST /api/v0/turns has its turn.started stored by the API, with the prompt as sent, before its agent starts. Since 0.6.10 only a run starts a turn: a model call never writes a turn.started.", nil},
-	{ModelRequested, "The harness sent a request to the model: model and tools_offered.", nil},
+	{ModelRequested, "The harness sent a request to the model: model and tools_offered. A request that offers no tools is a side call: side is set on every event of its exchange.", nil},
 	{ModelResponded, "The model replied: status, text, stop_reason, usage, latency_ms, cost_usd, or error.", nil},
 	{ToolRequested, "The model asked for a tool: tool_id, tool_name, tool_input.", []string{"tool_id"}},
 	{ToolCompleted, "A tool's result reached the model: tool_id, tool_output, tool_error. Match it to its call by tool_id, never by turn.", []string{"tool_id"}},
-	{TurnCompleted, "The turn ended, from the model's stop reason: outcome and stop_reason. " +
+	{TurnCompleted, "The turn ended, from the model's stop reason: outcome and stop_reason. A side call (side) never writes one. " +
 		"A record from before 0.6.10 can hold turns a model call started with no run, from traffic pointed at the gateway by hand: their turn id is a hash of the conversation, " +
 		"and one with no turn.completed reads running. Since 0.6.10 every turn is a run's.", []string{"outcome"}},
 	{EventsDropped, "Events were lost because the output did not keep up: dropped, and sessions or all_sessions.", []string{"dropped"}},
@@ -511,6 +511,15 @@ type Event struct {
 	// the probe takes no turn, and this ties it to the run whose agent made
 	// it, so the gateway that sent it can hand its record on with the run's.
 	Run string `json:"run,omitempty" doc:"On a probe's events made inside a run: the run's turn. The probe has no turn of its own."`
+	// Side marks every event of a side call: a model call the harness made
+	// beside the agent's own line, such as Claude Code's check of a command,
+	// a title or a summary. What marks one is the request itself, the same
+	// for every API format: it offers the model no tools (the gateway's
+	// sideCall). An agent's own line always offers tools, AgentBus's at
+	// least. A side call keeps its turn, and AgentBus passes it on as the
+	// harness sent it; its reply is never the turn's reply and never ends
+	// the turn, so it has no turn.completed.
+	Side bool `json:"side,omitempty" doc:"On every event of a side call: a model call the harness made beside the agent's own line, such as Claude Code's check of a command, a title or a summary. Its request offered the model no tools; an agent's own line always offers some. It belongs to its turn and is recorded and passed on as the harness sent it, but its reply is never the turn's reply and never ends the turn: a side call has no turn.completed. A cockpit folds it under its turn. Absent on the agent's own calls, and on events recorded before 0.7.0."`
 	// CostUSD and CostComplete, only on model.responded. CostUSD is nil when
 	// the cost is unknown (KnownCost): no usage, or nothing in the call had a
 	// price. CostComplete false means CostUSD is a lower bound, or absent.

@@ -635,7 +635,9 @@ func lockFile(path string) func() {
 		f.Close()
 		return func() {}
 	}
-	return func() { f.Close() }
+	// Released before the close: a child forked meanwhile holds a copy of
+	// the file until it execs, and would keep the lock until then.
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }
 }
 
 func connectorShape(s string) bool {

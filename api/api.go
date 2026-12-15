@@ -160,6 +160,9 @@ type API struct {
 	cfg   Config
 	token [32]byte
 	hosts []string
+	// activityPage, when set, is the events a page of buildActivity reads
+	// in place of activityPageLimit. Only a test sets it.
+	activityPage int
 
 	// streams admits at most MaxStreams at once.
 	streams chan struct{}

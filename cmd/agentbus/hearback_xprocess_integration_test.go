@@ -114,6 +114,7 @@ func startAsker(t *testing.T, x *xproc, folder string) string {
 // /api/v0/sessions and starts a turn in it with POST /api/v0/turns, and
 // registers no on. The asked turn's end reaches the asking session.
 func TestXProcHandAskedTurnReachesTheAsker(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")
@@ -138,6 +139,7 @@ func TestXProcHandAskedTurnReachesTheAsker(t *testing.T) {
 // (origin result), and that turn's end reaches the session that opened the
 // builder's session too.
 func TestXProcResultTurnReachesTheOpener(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	mcpOut := filepath.Join(t.TempDir(), "mcp-out")
@@ -178,6 +180,7 @@ func TestXProcResultTurnReachesTheOpener(t *testing.T) {
 // session with POST /api/v0/turns. The session has one on, and each of its two
 // turns reaches the asker once.
 func TestXProcFollowUpReachesTheAskerOnce(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	asked := filepath.Join(t.TempDir(), "asked")
 	x := startServer(t, "claude")

@@ -527,20 +527,19 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 	// whole session back to text).
 	main, known := "", false
 	for i := len(calls) - 1; i >= 0; i-- {
-		if calls[i].req.main && !r.compacted(calls[i], ti) {
+		if calls[i].req.main && !calls[i].req.side() && !r.compacted(calls[i], ti) {
 			main, known = calls[i].req.id, true
 			break
 		}
 	}
 	if !known {
 		// No request has the main layout. The turn never reached the model
-		// only if every call is a side call, by the same rule the splice
-		// uses before the main thread's first request: no tools and no
-		// prompt. Any other call may be the main thread's in a layout the
-		// gateway does not know; reading the turn as not acted on would
+		// only if every call is a side call (request.side), by the rule the
+		// splice uses. Any other call may be the main thread's in a layout
+		// the gateway does not know; reading the turn as not acted on would
 		// drop its real work, so there is no history.
 		for _, c := range calls {
-			if c.req.tools > 0 || c.req.prompted {
+			if !c.req.side() {
 				return nil, &missing{why: "turn " + turn + "'s call " + c.a.Exchange +
 					" is in a layout the gateway does not know (no request of the turn has the main thread's layout), so its history cannot be rebuilt", kind: unusableCall}
 			}
@@ -554,7 +553,7 @@ func (r *Replayer) build(session, turn string, keep bool) (*history, error) {
 	// The turn's main-thread calls, newest first.
 	var mains []call
 	for _, c := range calls {
-		if isMain(c.req.id, main, true) || (c.a.Compacted && r.compacted(c, ti)) {
+		if isMain(c.req, main, true) || (c.a.Compacted && r.compacted(c, ti)) {
 			mains = append(mains, c)
 		}
 	}
@@ -906,8 +905,13 @@ type call struct {
 // request not in the fresh layout, such as Claude Code's reminder layout
 // after a refused call (1,357 of them, none a compaction, 2026-12-01 to
 // 12-14), and the sessions they are in must still continue.
+//
+// A side call (request.side) is never compacted, whatever the record says:
+// builds before 0.7.0 could record history.compacted on a request with no
+// tools and the main system prompt (CodeRabbit, 2026-12-15), and such a call
+// must never become the history's base.
 func (r *Replayer) compacted(c call, ti turnInfo) bool {
-	if !c.req.summarised {
+	if !c.req.summarised || c.req.side() {
 		return false
 	}
 	return c.a.Compacted || (ti.from == "" && !c.req.fresh)
@@ -1201,7 +1205,7 @@ func (r *Replayer) storedIdentity(calls []store.Call, ti turnInfo) (id string, f
 			continue
 		}
 		req := r.readCall(c, ti.prompt)
-		if req.main && !r.compacted(call{a: calls[i], c: c, req: req}, ti) {
+		if req.main && !req.side() && !r.compacted(call{a: calls[i], c: c, req: req}, ti) {
 			if !r.f.recoverable() {
 				// The stored request is not the one the agent sent (codex:
 				// its thread id was rewritten), so it cannot say which of
@@ -1254,10 +1258,13 @@ func (r *Replayer) evictClosed() {
 }
 
 // isMain is the one rule for the main thread: once its identity is known, a
-// request is the main thread's exactly when its system prompt is that one,
-// whatever its messages say. A subagent given the person's words verbatim is
-// still not main; a compacted main request is still main.
-func isMain(id, main string, known bool) bool { return known && id == main }
+// request is the main thread's exactly when it is no side call and its
+// system prompt is that one, whatever its messages say. A subagent given the
+// person's words verbatim is still not main; a compacted main request is
+// still main.
+func isMain(req request, main string, known bool) bool {
+	return known && !req.side() && req.id == main
+}
 
 func quote(s string) string { b, _ := json.Marshal(s); return string(b) }
 
@@ -1332,12 +1339,12 @@ func (r *Replayer) rewrite(session, turn string, data []byte) gateway.Rewrite {
 // forwards by. Nothing else is decided here and nothing is refused.
 func (r *Replayer) judge(session string, ti turnInfo, data []byte) []event.Event {
 	req, ok := r.parse(data, ti.prompt)
-	if !ok {
+	if !ok || req.side() {
 		return nil
 	}
 	fresh := req.fresh
 	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
-	if err != nil || !known || !isMain(req.id, main, known) || fresh || !req.summarised {
+	if err != nil || !known || !isMain(req, main, known) || fresh || !req.summarised {
 		return nil
 	}
 	return compactedEvent()
@@ -1536,7 +1543,9 @@ const maxBreakpoints = 4
 // request is not the turn's main thread and goes on unchanged.
 func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte, hdr func(http.Header), n int, pass bool, evs []event.Event, err error) {
 	req, ok := r.parse(data, ti.prompt)
-	if !ok {
+	if !ok || req.side() {
+		// Not this format's, or a side call: it goes on as the harness sent
+		// it, whatever its messages carry.
 		return nil, nil, 0, true, nil, nil
 	}
 	fresh := req.fresh
@@ -1549,9 +1558,9 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 	}
 	carried := r.spliced(session, ti.turn)
 	switch {
-	case known && !isMain(req.id, main, known):
-		// Another system prompt (codex: another thread): a subagent or a
-		// side call, never main, whatever its messages carry.
+	case known && !isMain(req, main, known):
+		// Another system prompt (codex: another thread): a subagent, never
+		// main, whatever its messages carry.
 		return nil, nil, 0, true, nil, nil
 	case known && !fresh && carried != nil && req.summarised:
 		// The main thread with the harness's summary in place of its
@@ -1575,12 +1584,8 @@ func (r *Replayer) splice(session string, ti turnInfo, data []byte) (out []byte,
 		// would give the model a turn with no past. Refused.
 		return nil, nil, 0, false, nil, errors.New("a request of the turn's main thread " + r.f.freshRule() + ", as after a compaction or a layout change, before any of its requests carried the history, so the replayed history cannot be placed")
 	case !known:
-		// Before the main thread's first request. One with no tools and no
-		// prompt is a side call (Claude Code's quota check); anything else
-		// is a layout the gateway does not know.
-		if req.tools == 0 && !req.prompted {
-			return nil, nil, 0, true, nil, nil
-		}
+		// Before the main thread's first request, and not a side call: a
+		// layout the gateway does not know.
 		return nil, nil, 0, false, nil, errors.New("a request came before the turn's main thread's first one, in a layout the gateway does not know, so the replayed history cannot be placed")
 	}
 	h, evs, err := r.fitted(session, ti, req, len(data))

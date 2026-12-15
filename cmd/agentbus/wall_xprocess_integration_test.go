@@ -37,7 +37,7 @@ func spawnWallRunner(t *testing.T, x *xproc, name, folder string, walled bool, l
 	if walled {
 		dir = fakeAgentDir(t)
 	}
-	env := append(os.Environ(), "AGENTBUS_HOME="+home, "PATH="+dir+string(os.PathListSeparator)+"/usr/bin:/bin", "ABTEST_FAKE_AGENT=1",
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home, "PATH="+dir+string(os.PathListSeparator)+"/usr/bin:/bin", "ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir(), "ABTEST_FAKE_MARK=made.txt", "ABTEST_FAKE_WALL_LOG="+log)
 	env = append(env, extra...)
 	x.spawn(t, "runner:"+name, []string{"runner", "-server", x.base, "-name", name, "-folder", folder, "-replay=false"}, env, reRunnerReady)
@@ -140,9 +140,10 @@ func wallLines(t *testing.T, log string) []wallLine {
 // person's folder and the runner's data folder denied (the copy carved out),
 // and no network filter. A Direct turn runs with no wall, as before.
 func TestXProcWallReportAndRefusal(t *testing.T) {
+	t.Parallel()
 	serverHome := t.TempDir()
 	loginFake(t)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -279,12 +280,13 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 // probe, with the stand-in for srt. Linux only: the probe tries a user
 // namespace nowhere else.
 func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("the probe tries a user namespace on Linux only")
 	}
 	serverHome := t.TempDir()
 	loginFake(t)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -322,9 +324,10 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 // refused the batch, run.ended with it (found in review 2026-12-07,
 // t_be441d7bc08a9c3d). A /tmp path's message names $TMPDIR.
 func TestXProcWallRefusedReachesControl(t *testing.T) {
+	t.Parallel()
 	serverHome := t.TempDir()
 	loginFake(t)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)

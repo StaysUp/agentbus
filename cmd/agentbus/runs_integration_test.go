@@ -54,21 +54,21 @@ func runServiceVendors(t *testing.T, home string, getenv func(string) string, gr
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
 	// codex's config is read for the person's own developer_instructions;
 	// an empty one, so the machine's own config never changes a test.
-	t.Setenv("CODEX_HOME", t.TempDir())
+	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
 	// agentbus up (the personal runner) now runs sessions in the person's real
 	// home, so give the tests a clean temp HOME and clear CLAUDE_CONFIG_DIR
 	// (claude.OwnServers reads it before HOME): the machine's own ~/.claude
 	// (its MCP servers, config) must never change a test.
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	ownEnv(t).Setenv("HOME", t.TempDir())
+	ownEnv(t).Setenv("CLAUDE_CONFIG_DIR", "")
 	// The service's own environment must not send an agent elsewhere.
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
 		chatgpt: mustURL(chatgpt), logf: t.Logf, getenv: getenv, runGrace: grace,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: noReplay,
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
@@ -189,13 +189,14 @@ func envValue(env []string, k string) (string, bool) {
 }
 
 func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_EXIT", "3")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "3")
 	folder := t.TempDir()
 
 	// isolate false: the turn runs in folder itself, which events name.
@@ -239,7 +240,7 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 	if u, _ := envValue(r.Env, "ANTHROPIC_BASE_URL"); u == base {
 		t.Fatalf("child ANTHROPIC_BASE_URL env is the gateway %q, want it only in --settings", u)
 	}
-	if got := os.Getenv("ANTHROPIC_BASE_URL"); got != "" {
+	if got := ownEnv(t).Getenv("ANTHROPIC_BASE_URL"); got != "" {
 		t.Fatalf("the service's own ANTHROPIC_BASE_URL changed to %q", got)
 	}
 	if s := settingsArg(r.Args); !strings.Contains(s, `"ANTHROPIC_BASE_URL":"`+base+`"`) {
@@ -279,10 +280,11 @@ func TestRunSetsBaseURLInChildOnlyAndClosesWithExitCode(t *testing.T) {
 // read 202 "failed" for the fake agent that exits 3). Here the turn's job has
 // surely ended before postRunning asks, by the same idempotency key.
 func TestPostRunningTakesATurnThatAlreadyEnded(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_EXIT", "3")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "3")
 	body := firstTurnBody(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false,
 		"prompt": "hello", "idempotency_key": testKey(t)})
 	code, first, raw := postTurn(t, svc, tok, body)
@@ -305,12 +307,13 @@ func TestPostRunningTakesATurnThatAlreadyEnded(t *testing.T) {
 // that it did. One that exits 0 leaves none, with state finished. The fake
 // agent makes no model call, so the turn fails before any.
 func TestRunErrorTailOnRunEnded(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_STDERR", "starting\nError: Eligibility check failed: request failed with status 401\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "starting\nError: Eligibility check failed: request failed with status 401\n")
 	for _, exit := range []string{"1", "0"} {
-		t.Setenv("ABTEST_FAKE_EXIT", exit)
+		ownEnv(t).Setenv("ABTEST_FAKE_EXIT", exit)
 		code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "hi"})
 		if code != http.StatusAccepted {
 			t.Fatalf("status %d: %s", code, raw)
@@ -341,6 +344,7 @@ func TestRunErrorTailOnRunEnded(t *testing.T) {
 // call (live, 2026-11-14). The error is that first line, not the list's last
 // item, though the 20-line tail no longer holds it.
 func TestRunErrorIsTheErrorLineNotTheList(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
@@ -353,8 +357,8 @@ func TestRunErrorIsTheErrorLineNotTheList(t *testing.T) {
 		"Gemini 3.1 Pro (High)", "Gemini 3.1 Pro (Low)"} {
 		stderr += "  " + m + "\n"
 	}
-	t.Setenv("ABTEST_FAKE_STDERR", stderr)
-	t.Setenv("ABTEST_FAKE_EXIT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", stderr)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", code, raw)
@@ -371,12 +375,13 @@ func TestRunErrorIsTheErrorLineNotTheList(t *testing.T) {
 }
 
 func TestRunHoldsSessionOpenUntilChildExits(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("ABTEST_FAKE_WAIT", release)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "p"})
 	if code != http.StatusAccepted {
@@ -404,11 +409,12 @@ func TestRunHoldsSessionOpenUntilChildExits(t *testing.T) {
 // (the retired step accepts it), but it is ignored — the turn gets the normal
 // args, never a restricted tool set. true, false and absent are all the same.
 func TestRunReadOnlyRetired(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	for _, tc := range []struct {
 		agent string
 		want  string // with BASE for the session's base URL
@@ -418,11 +424,11 @@ func TestRunReadOnlyRetired(t *testing.T) {
 	} {
 		for _, readOnly := range []any{nil, true, false} {
 			report := filepath.Join(t.TempDir(), "report")
-			t.Setenv("ABTEST_FAKE_OUT", report)
+			ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 			// The fake runs until its report is read, so the turn is seen
 			// running: one that exits at once can end between two polls.
 			release := filepath.Join(t.TempDir(), "go")
-			t.Setenv("ABTEST_FAKE_WAIT", release)
+			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 			// Direct: no permission rules reach the harness (rules apply only
 			// in Sandbox), so the tool server is on whatever tool:* says.
 			body := map[string]any{"agent": tc.agent, "folder": t.TempDir(), "isolate": false, "prompt": "hi"}
@@ -447,6 +453,7 @@ func TestRunReadOnlyRetired(t *testing.T) {
 }
 
 func TestRunRefusals(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
@@ -551,7 +558,7 @@ func TestRunRefusals(t *testing.T) {
 	}
 	// The prompt shaped as a flag is accepted and stays the prompt (the first
 	// test checks where it lands); here only that it is not refused.
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	if code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "-x"}); code != http.StatusAccepted {
 		t.Fatalf("a prompt starting with - was refused: %d %s", code, raw)
 	} else {
@@ -566,17 +573,18 @@ func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }
 // sessions, past the delegated limit of 8 and the 4 a runner ran before 0.6.7,
 // all run at once on agentbus up's built-in runner.
 func TestPersonsTurnsAreNotBounded(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	release := filepath.Join(t.TempDir(), "release")
 	t.Cleanup(func() { os.WriteFile(release, nil, 0o600) })
-	t.Setenv("ABTEST_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 	// The first turn must still wait when the ninth starts: the fake waits
 	// for its release with no limit. Under -race on a loaded machine sending
 	// the nine took 50 s (2026-11-30), past the fake's old 20 s limit, after
 	// which it exited and its turn ended before the others ran.
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	body := map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"}
 	var sessions, turns []string
 	for i := 0; i < 9; i++ {
@@ -603,6 +611,7 @@ func TestPersonsTurnsAreNotBounded(t *testing.T) {
 }
 
 func TestServiceStopEndsRuns(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name       string
 		ignoreTerm string
@@ -616,9 +625,9 @@ func TestServiceStopEndsRuns(t *testing.T) {
 			svc := runService(t, home, nil, 300*time.Millisecond)
 			tok := readToken(t, home)
 			report := filepath.Join(t.TempDir(), "report")
-			t.Setenv("ABTEST_FAKE_OUT", report)
-			t.Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
-			t.Setenv("ABTEST_FAKE_IGNORE_TERM", tc.ignoreTerm)
+			ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", filepath.Join(t.TempDir(), "never"))
+			ownEnv(t).Setenv("ABTEST_FAKE_IGNORE_TERM", tc.ignoreTerm)
 			code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
 			if code != http.StatusAccepted {
 				t.Fatalf("%d %s", code, raw)
@@ -641,6 +650,7 @@ func TestServiceStopEndsRuns(t *testing.T) {
 // Every turn.started of a run's session names the run's agent and folder,
 // and GET /api/v0/sessions reads them. A session pointed at the gateway by hand has neither.
 func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
@@ -651,13 +661,13 @@ func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_AGENT", "1")
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	home := t.TempDir()
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream.URL),
-		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream.URL),
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: ownEnv(t).Getenv,
 		lookPath: func(string) (string, error) { return self, nil }})
 	if err != nil {
 		t.Fatal(err)
@@ -668,8 +678,8 @@ func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
 	// Before the run's child reaches a model call, the run's own record
 	// already names the agent and folder.
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("ABTEST_FAKE_WAIT", release)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	folder := t.TempDir()
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "isolate": false, "prompt": "hi"})
 	if code != http.StatusAccepted {
@@ -683,10 +693,10 @@ func TestRunTurnCarriesAgentAndFolder(t *testing.T) {
 	}
 	os.WriteFile(release, nil, 0o600)
 	waitClosed(t, svc.store, waiting)
-	t.Setenv("ABTEST_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 
 	// A run whose child makes one model call through the gateway.
-	t.Setenv("ABTEST_FAKE_CALL", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "isolate": false, "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run %d %s", code, raw)
@@ -818,20 +828,21 @@ func editRulesShort(list string) string {
 // A developer_instructions the person set for codex wins: the turn gets no
 // hint, and claude is unaffected.
 func TestCodexOwnInstructionsLeaveOutTheHint(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	if err := os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "config.toml"), []byte("developer_instructions = \"mine\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(ownEnv(t).Getenv("CODEX_HOME"), "config.toml"), []byte("developer_instructions = \"mine\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	// agentbus up (the personal runner) runs in the person's real home, so the
 	// person's own codex config IS read: its developer_instructions leaves the
 	// hint out (codex.OwnInstructions), as it would in their terminal. claude
 	// has no such config here, so it still gets the hint.
 	for agent, want := range map[string]bool{"codex": false, "claude": true} {
 		report := filepath.Join(t.TempDir(), "report")
-		t.Setenv("ABTEST_FAKE_OUT", report)
+		ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 		code, out, raw := postRun(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "hi"})
 		if code != http.StatusAccepted {
 			t.Fatalf("%s: %d %s", agent, code, raw)
@@ -849,13 +860,14 @@ func TestCodexOwnInstructionsLeaveOutTheHint(t *testing.T) {
 // runner reads the prepared kind, not that row. Without that, the first and most
 // important turn would run unsandboxed (agy review evt_3daaa8a056a9d8ec, P1.1).
 func TestFirstCopyTurnIsWalled(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	// No isolate: it defaults true, so this first turn runs in a copy, inside
 	// AgentBus's wall, with Claude Code's own sandbox off.
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "one"})
@@ -869,7 +881,7 @@ func TestFirstCopyTurnIsWalled(t *testing.T) {
 	}
 	// A Direct turn (isolate false) has no wall and no sandbox block.
 	direct := filepath.Join(t.TempDir(), "direct")
-	t.Setenv("ABTEST_FAKE_OUT", direct)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", direct)
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "isolate": false, "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("direct run: %d %s", code, raw)
@@ -885,10 +897,11 @@ func TestFirstCopyTurnIsWalled(t *testing.T) {
 // expanded path, so the workspace's reference is the expanded path's. The
 // workspace keeps no path: control knows its folder by reference only.
 func TestWorkspaceFolderUnderHome(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0) // sets HOME to a clean temp folder
 	tok := readToken(t, home)
-	userHome := os.Getenv("HOME")
+	userHome := ownEnv(t).Getenv("HOME")
 	project := filepath.Join(userHome, "project")
 	if err := os.Mkdir(project, 0o700); err != nil {
 		t.Fatal(err)

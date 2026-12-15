@@ -34,6 +34,7 @@ func onEnv(t *testing.T) (*env, *queue.Queue) {
 // target when it names none. An on may not deliver in a circle, a session
 // must exist, and the body must name the event and the filter.
 func TestOnOverASession(t *testing.T) {
+	t.Parallel()
 	e, q := onEnv(t)
 	post := func(tok, body string, want int, says string) OnView {
 		t.Helper()
@@ -83,6 +84,7 @@ func TestOnOverASession(t *testing.T) {
 // send instead, for every token, and register nothing: the on over one turn
 // (POST /api/v0/ons with turn) and POST /api/v0/turns' delivery.
 func TestRemovedOnFormsAnswerGone(t *testing.T) {
+	t.Parallel()
 	e, q := onEnv(t)
 	for _, tok := range []string{token, "abr_copy"} {
 		code, out := callAs(t, e, tok, "POST", "/api/v0/ons", `{"turn":"t_x","session":"s_mine"}`)

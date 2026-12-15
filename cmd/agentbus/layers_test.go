@@ -45,6 +45,7 @@ const module = "github.com/staysup/agentbus"
 // reference only (plans/IDENTITIES.md in the notes).
 // Checked over every import, direct or not.
 func TestPackageLayers(t *testing.T) {
+	t.Parallel()
 	jobSide := []string{"queue", "jobs", "runner"}
 	controlSide := controlPackages
 	for _, c := range []struct {
@@ -223,6 +224,7 @@ var controlAllowed = []string{
 // test gives its children never reaches a real agent's environment.
 // walltest, which only tests import, starts a test binary with it.
 func TestOnlyTestsUseRacetest(t *testing.T) {
+	t.Parallel()
 	const racetest = module + "/racetest"
 	for _, pkg := range packagesUnder(t, ".") {
 		if pkg == racetest || pkg == module+"/wall/walltest" {
@@ -252,6 +254,7 @@ func TestOnlyTestsUseRacetest(t *testing.T) {
 }
 
 func TestControlTouchesNoFolder(t *testing.T) {
+	t.Parallel()
 	seen := map[string]bool{}
 	allowed := map[string]bool{}
 	for _, a := range controlAllowed {
@@ -276,6 +279,7 @@ func TestControlTouchesNoFolder(t *testing.T) {
 
 // The check itself must see a call: the folder side makes many.
 func TestControlTouchesSeesCalls(t *testing.T) {
+	t.Parallel()
 	calls := touches(t, module+"/connector")
 	found := false
 	for _, c := range calls {
@@ -371,6 +375,7 @@ func touches(t *testing.T, pkg string) []string {
 
 // The test itself must see a breach: run importing queue would be one.
 func TestPackageLayersSeesTheGraph(t *testing.T) {
+	t.Parallel()
 	got := deps(t, module+"/runner")
 	for _, want := range []string{module + "/run", module + "/queue", module + "/store"} {
 		if i := sort.SearchStrings(got, want); i == len(got) || got[i] != want {
@@ -446,6 +451,7 @@ func deps(t *testing.T, pkg string) []string {
 // No turn may edit the OpenRouter key set in Settings, as no turn may edit
 // a subscription's sign-in: both are in the paths every turn is denied.
 func TestSubscriptionsProtectedHoldsTheKey(t *testing.T) {
+	t.Parallel()
 	subs := subscriptionStore(t.TempDir())
 	got := subscriptionsProtected(subs)
 	for _, name := range credentials.KeyNames {

@@ -106,6 +106,7 @@ func (x *xproc) runnerTurns(name string) []store.TurnRef {
 }
 
 func TestXProcNextTurnReadsHistoryFromControl(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")
@@ -137,6 +138,7 @@ func TestXProcNextTurnReadsHistoryFromControl(t *testing.T) {
 // The cost of reading a session's history from control, measured at the
 // session's 21st turn: the runner's reads, and the bytes of their answers.
 func TestXProcHistoryReadCostAtTurn21(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")
@@ -199,6 +201,7 @@ func newRecordRefuser(t *testing.T, control string) *recordRefuser {
 // earlier turns as text, and both its own context and control's record
 // (history.missing) name turn 3 as the history it lacks.
 func TestXProcGapInControlsRecordIsSaid(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")

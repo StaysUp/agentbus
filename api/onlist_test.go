@@ -17,6 +17,7 @@ import (
 // its reach. Finding the ons that deliver to a session took a read of jobs.db.
 // Control's own on over the record is listed to no one.
 func TestListOns(t *testing.T) {
+	t.Parallel()
 	grants := map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker"}}
 	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)

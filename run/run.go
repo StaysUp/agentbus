@@ -155,6 +155,10 @@ type Config struct {
 	// http://127.0.0.1:8787. The agent runs on this machine, so it is a
 	// loopback address whenever the service listens on one.
 	BaseURL string
+	// UserHome is the person's home folder on this machine: the ~ of the
+	// policy's folders and where home_files are copied from. Empty is the
+	// process's own (os.UserHomeDir).
+	UserHome string
 	// Wire says how a turn reaches each agent's binary. Nil refuses every
 	// turn.
 	Wire Wire
@@ -1784,8 +1788,7 @@ func (e *Engine) copyHomeFiles(p settings.Policy, session string, inOwnHome bool
 		}
 		return ""
 	}
-	userHome, _ := os.UserHomeDir()
-	if err := homefiles.CopyGrants(home, e.grantsRecord(session), userHome, p.HomeFiles, settings.SignInFile); err != nil {
+	if err := homefiles.CopyGrants(home, e.grantsRecord(session), e.UserHome(), p.HomeFiles, settings.SignInFile); err != nil {
 		return err.Error()
 	}
 	return ""

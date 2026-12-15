@@ -41,6 +41,7 @@ func heldEnv(t *testing.T) (*env, string) {
 // 2026-11-26 his messages waited 10+ minutes behind builders his coordinator
 // had started.
 func TestPersonsTurnsStartAtOnce(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	script := `: > "$D/child-$$"; ` + holdUntil(`$D/release`)
 	wire := func(agent, baseURL string, _ run.Access) (run.Launch, error) {
@@ -75,6 +76,7 @@ func children(t *testing.T, dir string) int {
 // Requests sent at once under one key start one turn and one child, and all
 // of them name that turn. GET /api/v0/turns/{id} follows it to its end.
 func TestIdempotentStartStartsOneChild(t *testing.T) {
+	t.Parallel()
 	e, dir := heldEnv(t)
 	sess := e.newSession(t, t.TempDir(), true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hello","idempotency_key":"job-1"}`
@@ -160,6 +162,7 @@ func untilStarted(t *testing.T, post func() (int, string)) (int, Started, string
 // fields answers the same turn, existing true, and starts nothing; other
 // fields under it get 409; a bad key gets 400 and is never queued.
 func TestIdempotencyKey(t *testing.T) {
+	t.Parallel()
 	// The agent holds until the test has seen it running: an agent that
 	// ended at once was finished before a retry could see it run (CI,
 	// 2026-11-27).
@@ -236,6 +239,7 @@ func TestIdempotencyKey(t *testing.T) {
 // may stop it. Once the first has ended the second runs, and the same request
 // with its key then names its turn.
 func TestQueuedBehindItsSessionAndStopWithTurnsToken(t *testing.T) {
+	t.Parallel()
 	e, dir := heldEnv(t)
 	folder := t.TempDir()
 	sess1 := e.newSession(t, folder, true)

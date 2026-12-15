@@ -21,6 +21,7 @@ import (
 // (jobs/runended_test.go has the runner protocol's side). The control case
 // is the same turn with its run.ended recorded.
 func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
+	t.Parallel()
 	for name, recorded := range map[string]bool{"run.ended recorded": true, "run.ended never arrived": false} {
 		t.Run(name, func(t *testing.T) {
 			e := newJobsEnv(t)
@@ -85,6 +86,7 @@ func TestEndedTurnWithoutRunEndedTakesNextTurn(t *testing.T) {
 // t_5d83bfd85c47b87c P1: it read finished, with changes_not_kept on its job
 // and no changeset).
 func TestTurnReadsHowItsJobEnded(t *testing.T) {
+	t.Parallel()
 	t.Run("changes_not_kept", func(t *testing.T) {
 		const why = "The turn's changes could not be sent to control (blobs: missing answered 413), so they cannot be applied; send the turn again."
 		checkFailedTurn(t, "changes_not_kept", why, queue.Result{ExitCode: ptr(0), State: store.TurnFailed, Error: why})

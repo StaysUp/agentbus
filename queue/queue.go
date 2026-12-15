@@ -2779,8 +2779,13 @@ func (q *Queue) RenewLeases(lease time.Duration) (int, error) {
 }
 
 // Start moves a taken attempt to running and renews its lease. Starting a
-// running attempt again answers the same. cancel is true when the job was
-// asked to stop: the runner then finishes it as cancelled.
+// running attempt again answers the same, and renews the lease as a heartbeat
+// does: the runner sends no heartbeat until it hears a start's answer, so a
+// start it sends again, because it did not hear the last one, is the only
+// call control gets from it (CI run 49515800048, 2026-12-15: a lease counted
+// from the first start ran out under the retries, and a live runner's turn
+// ended runner_lost). cancel is true when the job was asked to stop: the
+// runner then finishes it as cancelled.
 func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duration) (att Attempt, cancel bool, err error) {
 	err = q.tx(func(tx *sql.Tx) error {
 		now := q.txNow()
@@ -2796,7 +2801,8 @@ func (q *Queue) Start(runnerID, attemptID string, number int, lease time.Duratio
 			if _, err := tx.Exec(`UPDATE jobs SET state = ?, updated = ? WHERE id = ?`, Running, nanos(now), j.ID); err != nil {
 				return fmt.Errorf("queue: write job: %w", err)
 			}
-
+		} else if _, err := tx.Exec(`UPDATE attempts SET lease_until = ? WHERE id = ?`, nanos(now.Add(lease)), a.ID); err != nil {
+			return fmt.Errorf("queue: write attempt: %w", err)
 		}
 		cancel = j.CancelRequested
 		att, err = scanAttempt(tx.QueryRow(`SELECT `+attemptCols+` FROM attempts WHERE id = ?`, a.ID))

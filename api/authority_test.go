@@ -103,6 +103,7 @@ const toolsList = `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`
 // O2.4: a turn's calls to the API follow the rules the turn took at its start.
 // A change of the permissions while it runs reaches the next turn, never it.
 func TestTurnCallsFollowItsOwnRules(t *testing.T) {
+	t.Parallel()
 	grants := map[string]run.Grant{}
 	e, db := rulesEnv(t, grants)
 	setTools(t, db, true)
@@ -140,6 +141,7 @@ func TestTurnCallsFollowItsOwnRules(t *testing.T) {
 // agent's alike, and an event an agent's request writes carries the owner
 // beside the agent's turn.
 func TestGrantsAndEventsNameTheOwner(t *testing.T) {
+	t.Parallel()
 	grants := map[string]run.Grant{"abr_t": {Session: "s1", Turn: "t_1", Root: "s1"}}
 	e, _ := rulesEnv(t, grants)
 	owner := e.store.Owner()
@@ -171,6 +173,7 @@ func TestGrantsAndEventsNameTheOwner(t *testing.T) {
 // owner's may do everything everywhere, and a turn's grant reaches nowhere
 // until the door works out its reach.
 func TestGrantMay(t *testing.T) {
+	t.Parallel()
 	owner := run.OwnerGrant("own_x")
 	turn := run.ForTurn(run.Grant{Owner: "own_x", Session: "s1", Turn: "t_1", Policy: policy.Of(policy.Copy)})
 	for _, c := range []struct {
@@ -204,6 +207,7 @@ func TestGrantMay(t *testing.T) {
 // (authority.go) and the token check (api.go) read which token it was: a
 // handler asks the caller's grant and limits.
 func TestOneDoor(t *testing.T) {
+	t.Parallel()
 	files, err := filepath.Glob("*.go")
 	if err != nil {
 		t.Fatal(err)
@@ -232,6 +236,7 @@ func TestOneDoor(t *testing.T) {
 // Every route a turn token can reach says what it may do there, in its own doc
 // or in turnTokenDoc, and turnTokenDoc names only operations that are.
 func TestTurnTokenDocs(t *testing.T) {
+	t.Parallel()
 	ops := map[string]bool{}
 	for i := range routes {
 		rt := &routes[i]
@@ -257,6 +262,7 @@ func TestTurnTokenDocs(t *testing.T) {
 // which limits a grant gets follows from its reach, never from a field the
 // token's maker may leave empty.
 func TestTurnGrantWithoutTurnIsNoOwner(t *testing.T) {
+	t.Parallel()
 	grants := map[string]run.Grant{"abr_blank": {Session: "s1", Root: "s1"}}
 	e, _ := rulesEnv(t, grants)
 	for _, path := range []string{"/api/v0/subscriptions"} {
@@ -429,6 +435,7 @@ var agentRefusals = map[string]string{
 // admin, or a route an agent holds the class for but can never reach, fails
 // here until it names its limit, or goes.
 func TestAgentRefusalsAreTheThree(t *testing.T) {
+	t.Parallel()
 	sites := forbiddenSites(t)
 	for site, at := range sites {
 		if _, ok := agentRefusals[site]; !ok {
@@ -465,6 +472,7 @@ func TestAgentRefusalsAreTheThree(t *testing.T) {
 // limits holding. A Copy agent (s_asker in ws_a) and a Direct one (s_d on
 // reachM1) over seedReach's record.
 func TestAgentMayWhatOwnerMay(t *testing.T) {
+	t.Parallel()
 	grants := map[string]run.Grant{
 		"abr_copy":   {Session: "s_asker", Turn: "t_copy", Root: "s_asker"},
 		"abr_direct": {Session: "s_d", Turn: "t_direct", Root: "s_d"},

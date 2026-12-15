@@ -104,11 +104,11 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_AGENT", "1")
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
-	t.Setenv("AB_TEST_OR_KEY", "") // in this process only the server's getenv has it
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "") // in this process only the server's getenv has it
 	ns := &noSecretsSetup{anth: newFakeVendor(t), or: newFakeVendor(t), chat: newFakeVendor(t), cc: newFakeVendor(t), serverHome: t.TempDir(),
 		keyed: map[string]*fakeVendor{"claude": newFakeVendor(t), "codex": newFakeVendor(t), "agy": newFakeVendor(t)}}
 	apiKeys := map[string]*url.URL{}
@@ -121,9 +121,9 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 		if k == "AB_TEST_OR_KEY" {
 			return "fake-openrouter-key-for-tests"
 		}
-		return os.Getenv(k)
+		return ownEnv(t).Getenv(k)
 	}
-	ns.server, err = start(config{mode: modeServer, listen: "127.0.0.1:0", home: ns.serverHome, upstream: mustURL(ns.anth.URL),
+	ns.server, err = startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: ns.serverHome, upstream: mustURL(ns.anth.URL),
 		chatgpt: mustURL(ns.chat.URL), openrouter: mustURL(ns.or.URL), cloudCode: mustURL(ns.cc.URL), apiKeys: apiKeys, getenv: serverEnv, logf: t.Logf,
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
@@ -141,9 +141,9 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	// The runner's own upstreams are the vendors a turn on its tool's own
 	// login reaches; every other call goes to the server's relay.
 	signInRunner(t, "http://"+ns.server.addr, ns.tok, runnerHome, "far")
-	ns.runner, err = start(config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL(ns.anth.URL),
+	ns.runner, err = startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL(ns.anth.URL),
 		chatgpt: mustURL(ns.chat.URL), cloudCode: mustURL(ns.cc.URL), openrouter: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
-		getenv: func(k string) string { return os.Getenv(k) },
+		getenv: func(k string) string { return ownEnv(t).Getenv(k) },
 		server: "http://" + ns.server.addr, runnerName: "far", folders: []string{folder}})
 	if err != nil {
 		t.Fatal(err)
@@ -151,8 +151,8 @@ func startNoSecrets(t *testing.T) *noSecretsSetup {
 	t.Cleanup(ns.runner.stop)
 	dir := t.TempDir()
 	ns.report, ns.release = filepath.Join(dir, "report.json"), filepath.Join(dir, "release")
-	t.Setenv("ABTEST_FAKE_OUT", ns.report)
-	t.Setenv("ABTEST_FAKE_CALL", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", ns.report)
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
 	return ns
 }
 
@@ -210,13 +210,14 @@ func settingsEnvOf(t *testing.T, report string) map[string]string {
 }
 
 func TestRunnerHoldsNoKey(t *testing.T) {
+	t.Parallel()
 	ns := startNoSecrets(t)
 	// A resume id, so the session can take a next turn.
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-2"}`+"\n")
-	t.Setenv("ABTEST_FAKE_WAIT", ns.release)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-2"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", ns.release)
 	// Spaces and <, > and &, which JSON's own encoding would change on the
 	// way to control's record.
-	t.Setenv("ABTEST_FAKE_BODY", `{"model": "claude-x", "messages": [{"role": "user", "content": "fake turn <system-reminder> & more"}]}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", `{"model": "claude-x", "messages": [{"role": "user", "content": "fake turn <system-reminder> & more"}]}`)
 	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {
@@ -344,7 +345,7 @@ func TestRunnerHoldsNoKey(t *testing.T) {
 	}
 	resp.Body.Close()
 	// A next turn names its agent, and gets that saved agent's key.
-	t.Setenv("ABTEST_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 	code, out, raw := postRun(t, ns.server, ns.tok, map[string]any{"session": j.Session, "agent": j.Spec.AgentID, "prompt": "again"})
 	if code != 202 {
 		t.Fatalf("next turn: %d %s", code, raw)
@@ -396,8 +397,9 @@ func runnerLogin(t *testing.T, svc *service, tok, name, harness string) string {
 // on the server before 0.6.11 is present, and plays no part: it is not read,
 // and it stays. The vendor sees nothing.
 func TestRunnerPlanTurnNotLoggedIn(t *testing.T) {
+	t.Parallel()
 	ns := startNoSecrets(t)
-	t.Setenv("ABTEST_FAKE_LOGIN_EXIT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_LOGIN_EXIT", "1")
 	subs := subscriptionStore(ns.serverHome)
 	os.MkdirAll(subs.Dir, 0o700)
 	left := filepath.Join(subs.Dir, "codex.json")
@@ -450,9 +452,10 @@ func TestRunnerPlanTurnNotLoggedIn(t *testing.T) {
 // account (agy 1.5.25's shape, harness/agy_test.go) ends failed before the
 // agent starts, saying so. The vendor sees nothing.
 func TestRunnerPlanTurnIneligible(t *testing.T) {
+	t.Parallel()
 	ns := startNoSecrets(t)
-	t.Setenv("ABTEST_FAKE_USAGE_EXIT", "1")
-	t.Setenv("ABTEST_FAKE_USAGE_STDERR", "Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n\nPlease verify your account in your browser to continue:\nhttps://example.invalid/verify\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_USAGE_EXIT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_USAGE_STDERR", "Error: Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n\nPlease verify your account in your browser to continue:\nhttps://example.invalid/verify\n")
 	waitFor(t, "the runner's report says agy's account is not eligible", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "ineligible"
 	})
@@ -473,6 +476,7 @@ func TestRunnerPlanTurnIneligible(t *testing.T) {
 // reaches the server's record from the runner. The relay adds nothing to a
 // plan call: the turn's path there is refused.
 func TestRunnerCodexOwnLogin(t *testing.T) {
+	t.Parallel()
 	loginFake(t)
 	ns := startNoSecrets(t)
 	sample, err := os.ReadFile(filepath.Join("..", "..", "adapter", "openai", "testdata", "plain_response.sse"))
@@ -482,9 +486,9 @@ func TestRunnerCodexOwnLogin(t *testing.T) {
 	ns.chat.mu.Lock()
 	ns.chat.stream = sample
 	ns.chat.mu.Unlock()
-	t.Setenv("ABTEST_FAKE_CALL", "")
-	t.Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
-	t.Setenv("ABTEST_FAKE_THREAD", "fake-thread-1")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_THREAD", "fake-thread-1")
 	waitFor(t, "the runner's report says codex is logged in", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "codex") == "yes"
 	})
@@ -497,7 +501,7 @@ func TestRunnerCodexOwnLogin(t *testing.T) {
 		t.Fatalf("the vendor saw %v", got)
 	}
 	env := envOf(t, ns.report)
-	if env["AGENTBUS_CODEX_TOKEN"] != "" || env["CODEX_HOME"] != os.Getenv("CODEX_HOME") || env["HOME"] != os.Getenv("HOME") {
+	if env["AGENTBUS_CODEX_TOKEN"] != "" || env["CODEX_HOME"] != ownEnv(t).Getenv("CODEX_HOME") || env["HOME"] != ownEnv(t).Getenv("HOME") {
 		t.Fatalf("the agent's key %q, CODEX_HOME %q, HOME %q", env["AGENTBUS_CODEX_TOKEN"], env["CODEX_HOME"], env["HOME"])
 	}
 	var rep fakeReport
@@ -537,8 +541,9 @@ func TestRunnerCodexOwnLogin(t *testing.T) {
 // gateway to the vendor with that token. agy has no status command, so its
 // row reads unknown, and the turn starts.
 func TestRunnerAgyOwnLogin(t *testing.T) {
+	t.Parallel()
 	loginFake(t)
-	file := filepath.Join(os.Getenv("HOME"), ".gemini", "antigravity-cli", "antigravity-oauth-token")
+	file := filepath.Join(ownEnv(t).Getenv("HOME"), ".gemini", "antigravity-cli", "antigravity-oauth-token")
 	os.MkdirAll(filepath.Dir(file), 0o700)
 	if err := os.WriteFile(file, []byte(`{"token":{"access_token":"fake-agy-own-access","expiry":"2099-01-01T00:00:00Z"},"auth_method":"consumer"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -548,9 +553,9 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 	ns.cc.stream = []byte(`data: {"response":{"candidates":[{"content":{"role":"model","parts":[{"text":"pong"}]},"finishReason":"STOP"}],` +
 		`"usageMetadata":{"promptTokenCount":3,"candidatesTokenCount":1,"totalTokenCount":4},"modelVersion":"gemini-3.8-flash","responseId":"r1"}}` + "\r\n\r\n")
 	ns.cc.mu.Unlock()
-	t.Setenv("ABTEST_FAKE_CALL", "")
-	t.Setenv("ABTEST_FAKE_AGY_BODY", `{"model":"gemini-3.8-flash","project":"p","requestId":"q","request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`)
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGY_BODY", `{"model":"gemini-3.8-flash","project":"p","requestId":"q","request":{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"conversation_id":"fake-conv-1","status":"SUCCESS","response":"pong"}`+"\n")
 	waitFor(t, "the runner's report of agy", func() bool {
 		return runnerLogin(t, ns.server, ns.tok, "far", "agy") == "unknown"
 	})
@@ -563,7 +568,7 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 		t.Fatalf("the vendor saw %v", got)
 	}
 	env := envOf(t, ns.report)
-	if env["HOME"] != os.Getenv("HOME") || !strings.HasSuffix(env["CLOUD_CODE_URL"], "/s/"+jj.Session+"/t/"+jj.Turn) {
+	if env["HOME"] != ownEnv(t).Getenv("HOME") || !strings.HasSuffix(env["CLOUD_CODE_URL"], "/s/"+jj.Session+"/t/"+jj.Turn) {
 		t.Fatalf("HOME %q, CLOUD_CODE_URL %q", env["HOME"], env["CLOUD_CODE_URL"])
 	}
 	if _, err := os.Stat(filepath.Join(homesOf(ns.runnerHome), jj.Session)); !os.IsNotExist(err) {
@@ -575,14 +580,15 @@ func TestRunnerAgyOwnLogin(t *testing.T) {
 // the token the server minted; the asked turn runs, and its result comes
 // back to the asking session as its next turn, all in the server's record.
 func TestRunnerAgentAsksAnother(t *testing.T) {
+	t.Parallel()
 	ns := startNoSecrets(t)
 	loginFake(t)
-	t.Setenv("ABTEST_FAKE_CALL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
 	asked := filepath.Join(t.TempDir(), "asked")
-	t.Setenv("ABTEST_FAKE_ASK", `{"agent":"claude","prompt":"answer me"}`)
-	t.Setenv("ABTEST_FAKE_ASKED", asked)
+	ownEnv(t).Setenv("ABTEST_FAKE_ASK", `{"agent":"claude","prompt":"answer me"}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_ASKED", asked)
 	// A resume id, so the asking session can take its next turn.
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "ask someone"})
 	j = waitJob(t, ns.server, ns.tok, j.ID)
 	b, err := os.ReadFile(asked)
@@ -634,10 +640,11 @@ func TestRunnerAgentAsksAnother(t *testing.T) {
 // A turn that has not called its model yet is in the server's record
 // already: what its start wrote is sent at once.
 func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
+	t.Parallel()
 	ns := startNoSecrets(t)
 	loginFake(t)
-	t.Setenv("ABTEST_FAKE_CALL", "")
-	t.Setenv("ABTEST_FAKE_WAIT", ns.release)
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", ns.release)
 	j := queueTurn(t, ns.server, ns.tok, map[string]any{"agent": "claude", "folder_ref": ns.ref, "connector": ns.connector, "prompt": "hello"})
 	waitFor(t, "the waiting turn in the server's record", func() bool {
 		jj := waitState(t, ns.server, ns.tok, j.ID)
@@ -657,14 +664,15 @@ func TestRunnerTurnShownBeforeItsFirstCall(t *testing.T) {
 // nothing. (A plan turn runs in the runner user's real home, where its
 // tool's login is: TestRunnerCodexOwnLogin.)
 func TestRunnerHomePerSession(t *testing.T) {
+	t.Parallel()
 	realHome := t.TempDir()
-	t.Setenv("HOME", realHome)
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(realHome, ".claude"))
+	ownEnv(t).Setenv("HOME", realHome)
+	ownEnv(t).Setenv("CLAUDE_CONFIG_DIR", filepath.Join(realHome, ".claude"))
 	ns := startNoSecrets(t)
-	t.Setenv("ABTEST_FAKE_HOME", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_HOME", "1")
 	// A resume id, so a session can take a next turn: the runner continues
 	// by the vendor's resume, which reads the transcript in the home.
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-1"}`+"\n")
 	code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": "DeepSeek", "harness": "claude",
 		"access": "openrouter", "model": "deepseek/deepseek-v4.1-flash", "key_env": "AB_TEST_OR_KEY"})
 	if code != http.StatusCreated {

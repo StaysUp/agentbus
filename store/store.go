@@ -185,7 +185,7 @@ func Open(path string) (*Store, error) {
 	}
 	s, err := openLocked(path)
 	if err != nil {
-		lock.Close() // closing the file releases the lock
+		unlockClose(lock)
 		return nil, err
 	}
 	s.lock = lock
@@ -667,7 +667,20 @@ func (s *Store) Close() error {
 	if s.lock == nil { // OpenReadOnly: one handle, no lock
 		return s.r.Close()
 	}
-	return errors.Join(s.r.Close(), s.w.Close(), s.lock.Close())
+	err := errors.Join(s.r.Close(), s.w.Close())
+	unlockClose(s.lock)
+	return err
+}
+
+// unlockClose releases the flock held on f, then closes f. Closing alone is
+// not enough: the lock belongs to the open file, and a child forked by
+// another goroutine holds a copy of every file until it execs, so the lock
+// would stay held until then and the next Open would read the store in use
+// (2026-12-15, a service stopped and started again in one process). LOCK_UN
+// releases it for every copy.
+func unlockClose(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
 }
 
 // Record is one stored event: its seq, kind and JSON, which includes the seq.

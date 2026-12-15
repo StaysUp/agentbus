@@ -66,6 +66,13 @@ type request struct {
 	person int
 }
 
+// side says the request is a side call: it offers the model no tools. It is
+// the gateway's rule for a side call (gateway sideCall, which marks its
+// events side), read from this parser's count of the request's tools. A side
+// call is never the main thread's and never fixes its identity: it goes on
+// as the harness sent it, with no history and no note.
+func (q request) side() bool { return q.tools == 0 }
+
 // parse reads a request as it comes; ok is false for a body that is not
 // this format's, which passes unchanged.
 func (r *Replayer) parse(data []byte, prompt string) (request, bool) {
@@ -181,18 +188,16 @@ func (codex) split(data []byte) (input, bool) { return splitFields(data, "input"
 
 func (codex) splitCall(c store.CallContext) input { return splitPieces(c, body.InputItem) }
 
-// parts: the thread id names the main thread. The tools are the tools list
-// and codex's additional_tools item. The main layout is the prompt with no
+// parts: the thread id names the main thread. The tools are those the
+// adapter names (openai.ToolNames): the tools list, codex's additional_tools
+// item and a tool search's output. The main layout is the prompt with no
 // compaction; the fresh one, context items only, then the turn's prompt as
 // the first user.text item, and no compaction anywhere: cut by item kinds,
 // never by text, which is only compared with the turn's prompt.
 func (codex) parts(in input, prompt string) request {
-	req := request{fields: in.fields, msgs: in.msgs, tools: len(in.tools), id: threadOf(in.fields)}
+	req := request{fields: in.fields, msgs: in.msgs, tools: len(openai.ToolNames(in.tools, in.msgs)), id: threadOf(in.fields)}
 	compacted := false
 	for _, it := range in.msgs {
-		if body.Label(it, "type") == "additional_tools" {
-			req.tools++
-		}
 		compacted = compacted || openai.IsCompaction(it)
 	}
 	if strings.TrimSpace(prompt) != "" {

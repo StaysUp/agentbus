@@ -40,6 +40,7 @@ const streamedReply = "event: message_start\ndata: {\"type\":\"message_start\",\
 // one from before codex replies were kept) still continues by its own
 // resume.
 func TestReplayedClaudeTurn(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var bodies []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +57,7 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	svc := runServiceWith(t, home, nil, 0, upstream.URL, false)
 	tok := readToken(t, home)
 
-	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("one"))
 	id, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
 	var first string
 	for _, e := range turnEvents(t, svc.store, id) {
@@ -66,8 +67,8 @@ func TestReplayedClaudeTurn(t *testing.T) {
 	}
 
 	report := t.TempDir() + "/report"
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_BODY", freshClaudeBody("which word?"))
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", freshClaudeBody("which word?"))
 	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "which word?"})
 	if code != http.StatusAccepted {
 		t.Fatalf("next: %d %s", code, raw)
@@ -129,11 +130,11 @@ func TestReplayedClaudeTurn(t *testing.T) {
 
 	// codex with no stored call, in the same service with replay on, falls
 	// back to its own resume.
-	t.Setenv("ABTEST_FAKE_BODY", "")
-	t.Setenv("ABTEST_FAKE_OUT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_BODY", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", "")
 	cid, _ := startRunDirect(t, svc, tok, "codex", codexEventsA)
 	report2 := t.TempDir() + "/report"
-	t.Setenv("ABTEST_FAKE_OUT", report2)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report2)
 	if code, _, raw := postMessage(t, svc, tok, cid, map[string]any{"prompt": "next"}); code != http.StatusAccepted {
 		t.Fatalf("codex next: %d %s", code, raw)
 	}
@@ -162,8 +163,9 @@ const opencodeStreamedReply = "data: {\"id\":\"gen-1\",\"object\":\"chat.complet
 // OpenRouter receives its request with the first turn's history in front,
 // the first reply rebuilt from the stream.
 func TestReplayedOpencodeTurn(t *testing.T) {
+	t.Parallel()
 	const keyValue = "test-key-value-replay-oc"
-	t.Setenv("AB_TEST_OR_KEY", keyValue)
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", keyValue)
 	var mu sync.Mutex
 	var bodies []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -185,7 +187,7 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 		t.Fatalf("create: %d %v", code, ag)
 	}
 
-	t.Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("one"))
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn 1: %d %s", code, raw)
@@ -200,8 +202,8 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 	}
 
 	report := t.TempDir() + "/report"
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("which word?"))
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", freshOpencodeBody("which word?"))
 	code, out, raw = postMessage(t, svc, tok, id, map[string]any{"prompt": "which word?"})
 	if code != http.StatusAccepted {
 		t.Fatalf("next: %d %s", code, raw)
@@ -244,13 +246,14 @@ func TestReplayedOpencodeTurn(t *testing.T) {
 // resume_id, which names only its last turn: with nothing to replay, it gets
 // the earlier turns as text.
 func TestReplayFallsBackToResumeForOldSessions(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	oldToolDefaults(t, home)
 	svc := runServiceWith(t, home, nil, 0, "http://127.0.0.1:1", false)
 	tok := readToken(t, home)
 	id, _ := startRunDirect(t, svc, tok, "claude", claudeResultA)
 	report := t.TempDir() + "/report"
-	t.Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
 	if code != http.StatusAccepted {
 		t.Fatalf("%d %s, want 202 by resume", code, raw)
@@ -320,6 +323,7 @@ func continuityOf(t *testing.T, svc *service, session, turn string) (continuity,
 // A turn's run.ended is stored only after Settle returns, so a reader
 // that sees the turn closed sees all of its calls.
 func TestRunEndedWaitsForSettle(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runServiceWith(t, home, nil, 0, "http://127.0.0.1:1", false)
 	tok := readToken(t, home)
@@ -344,6 +348,7 @@ func TestRunEndedWaitsForSettle(t *testing.T) {
 // 0.6.10, while resumable said so too). A session that never used replay
 // still resumes there.
 func TestReplayedSessionNeverResumesWithReplayOff(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0) // replay off
 	tok := readToken(t, home)
@@ -392,6 +397,7 @@ const codexStream = "data: {\"type\":\"response.created\",\"response\":{\"model\
 // items in front of its prompt, under the first turn's thread id in the body
 // and in the headers.
 func TestReplayedCodexTurn(t *testing.T) {
+	t.Parallel()
 	const th1, th2 = "019a0000-0000-7000-8000-0000000000c1", "019a0000-0000-7000-8000-0000000000c2"
 	var mu sync.Mutex
 	var bodies, threads []string
@@ -408,14 +414,14 @@ func TestReplayedCodexTurn(t *testing.T) {
 	svc := runServiceVendors(t, home, nil, 0, "http://127.0.0.1:1", chatgpt.URL, false)
 	tok := readToken(t, home)
 
-	t.Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
-	t.Setenv("ABTEST_FAKE_THREAD", th1)
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th1, "one"))
+	ownEnv(t).Setenv("ABTEST_FAKE_THREAD", th1)
 	id, _ := startRun(t, svc, tok, "codex", codexEventsA)
 
-	t.Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th2, "next"))
-	t.Setenv("ABTEST_FAKE_THREAD", th2)
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", freshCodexBody(th2, "next"))
+	ownEnv(t).Setenv("ABTEST_FAKE_THREAD", th2)
 	report := t.TempDir() + "/report"
-	t.Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "next"})
 	if code != http.StatusAccepted {
 		t.Fatalf("next: %d %s", code, raw)

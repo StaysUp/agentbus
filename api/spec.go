@@ -513,7 +513,11 @@ func (c *components) kindSchemas() error {
 // describe builds the description as a document.
 // describe is the description of the client API, or with runner of the
 // runner protocol: the routes that check their own token.
-func describe(runner bool) (*openapi3.T, error) {
+func describe(runner bool) (*openapi3.T, error) { return describeRoutes(routes, runner) }
+
+// describeRoutes is describe over the route table table, which a test hands
+// in to change a route without changing the package's.
+func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 	c := &components{schemas: openapi3.Schemas{}, types: map[string]reflect.Type{}}
 	if !runner {
 		if _, err := c.ref(event.Event{}); err != nil {
@@ -546,7 +550,7 @@ func describe(runner bool) (*openapi3.T, error) {
 	// described once, in components.responses, and each operation points at
 	// it: the 403 alone is on almost every route.
 	uses := map[string]int{}
-	for _, rt := range routes {
+	for _, rt := range table {
 		if rt.self != runner {
 			continue
 		}
@@ -592,7 +596,7 @@ func describe(runner bool) (*openapi3.T, error) {
 		doc.Tags = append(doc.Tags, &openapi3.Tag{Name: t.name, Description: t.doc})
 		tagged[t.name] = 0
 	}
-	for _, rt := range routes {
+	for _, rt := range table {
 		if rt.self != runner {
 			continue
 		}

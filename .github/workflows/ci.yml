@@ -36,7 +36,10 @@ jobs:
   # ran 6.5 minutes on a Mac where the whole package ran 21, so about 12 on
   # the slowest runner seen (40). Ubuntu runs the
   # parts as parallel jobs, and the job named CI (ubuntu-latest) passes only
-  # when all of them passed. macOS runs them one after another in one job.
+  # when all of them passed. macOS runs two jobs, so it asks for two macOS
+  # machines and no more: gate-rest, and every group one after another
+  # (gate-groups). The job named CI (macos-latest) passes only when both
+  # passed; it runs on Ubuntu, so it waits for no macOS machine.
   ubuntu-rest:
     name: CI (ubuntu-latest) rest
     runs-on: ubuntu-latest
@@ -93,8 +96,8 @@ jobs:
           echo "gate-rest: $REST, groups: $GROUP_RESULT"
           test "$REST" = success && test "$GROUP_RESULT" = success
 
-  test-macos:
-    name: CI (macos-latest)
+  macos-rest:
+    name: CI (macos-latest) rest
     if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
     runs-on: macos-latest
     steps:
@@ -112,10 +115,40 @@ jobs:
       - name: make gate-rest
         run: make gate-rest
 
-      # Runs when gate-rest failed too, so one run shows every failure.
+  macos-groups:
+    name: CI (macos-latest) groups
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
+    runs-on: macos-latest
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # actions/setup-go v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: make gate-groups
-        if: ${{ !cancelled() }}
         run: make gate-groups
+
+  # The name the branch rule requires. Skipped, so passed, when the two
+  # above are (a pull request without ci-macos).
+  test-macos:
+    name: CI (macos-latest)
+    needs: [macos-rest, macos-groups]
+    if: always() && (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part of the gate passed
+        env:
+          REST: ${{ needs.macos-rest.result }}
+          GROUP_RESULT: ${{ needs.macos-groups.result }}
+        run: |
+          echo "gate-rest: $REST, groups: $GROUP_RESULT"
+          test "$REST" = success && test "$GROUP_RESULT" = success
 
   # Ubuntu 24.04 refuses user namespaces with capabilities to a program
   # without an AppArmor profile, so the gate above skips the network-jail

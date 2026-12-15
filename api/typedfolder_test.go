@@ -16,6 +16,7 @@ import (
 // reports is gone from control at the next report. It leaves the list, a
 // workspace cannot name it, and its machine's home is not asked through it.
 func TestDroppedFolderLeavesControl(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	keep, machine := e.folderRef(t, t.TempDir())
 	gone, _ := e.folderRef(t, t.TempDir())
@@ -52,6 +53,7 @@ func TestDroppedFolderLeavesControl(t *testing.T) {
 // reference, or the refusal in its own words. A retry under the same key
 // answers the same check.
 func TestRegisterFolderAnswersAtOnce(t *testing.T) {
+	t.Parallel()
 	// The queue's clock stands still, so no sweep ends the check
 	// (queue.FolderWait never passes), and the test ends it only after the
 	// answer: a route that waited for the check to end never answers, and

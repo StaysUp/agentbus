@@ -22,6 +22,7 @@ import (
 // reads it, registers an on for its turn, and applies it when that adds no
 // power (its own workspace is Direct) or the person's switch says so.
 func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), "permissions.toml")
 	os.WriteFile(perm, nil, 0o600) // Agents may apply: off
 	e, dir := askEnvWith(t, perm)

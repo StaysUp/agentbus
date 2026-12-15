@@ -85,12 +85,12 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 		return nc
 	}
 	req, ok := r.parse(data, ti.prompt)
-	if !ok {
+	if !ok || req.side() {
 		return nc
 	}
 	fresh := req.fresh
 	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
-	if err != nil || !isMain(req.id, main, known) {
+	if err != nil || !isMain(req, main, known) {
 		return nc
 	}
 	// A request neither fresh nor compacted is in a layout the gateway does

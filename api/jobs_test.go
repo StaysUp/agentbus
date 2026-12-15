@@ -71,6 +71,7 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 // (C1, 2026-11-25: wait is gone). A retry with the same key answers the same
 // turn, existing true, still queued.
 func TestTurnAnswersQueuedAtOnce(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	e.api.cfg.TurnWait = time.Hour // a route that waited would not answer
 	sess := e.newSession(t, "/tmp", true)
@@ -93,6 +94,7 @@ func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 // well as the store, and never refused for busy work (his call, 2026-11-19).
 // The turn runs on.
 func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi"}`
@@ -138,6 +140,7 @@ func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
 // a stale "queued" (found in review 2026-11-19): the async reply reads the
 // turn's real state.
 func TestTurnRetryAfterStop(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi","idempotency_key":"k-stop-1"}`
@@ -156,6 +159,7 @@ func TestTurnRetryAfterStop(t *testing.T) {
 }
 
 func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))
@@ -205,6 +209,7 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 // A browser page from another origin may call the API: the preflight is the
 // API's own, and every answer allows any origin.
 func TestTurnsCORS(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	r, _ := http.NewRequest("OPTIONS", e.srv.URL+"/api/v0/turns/t_x/stop", nil)
 	r.Header.Set("Origin", "http://localhost:5199")
@@ -225,6 +230,7 @@ func TestTurnsCORS(t *testing.T) {
 // Without a queue the runner protocol answers 404 with its own words, and so
 // do the turn routes.
 func TestJobsOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{}`)))
 	if resp.StatusCode != http.StatusNotFound || !strings.Contains(raw, "no job queue") {
@@ -241,6 +247,7 @@ func TestJobsOff(t *testing.T) {
 // (queue/removed.go; 0.5.1 F1 note). A review goes through the same
 // queue.create, which queue/removed_test.go covers.
 func TestRemovedRunnerRefusesNextTurnAndReview(t *testing.T) {
+	t.Parallel()
 	var later atomic.Int64 // how far the queue's clock is ahead
 	e := newJobsEnvAt(t, func() time.Time { return time.Now().Add(time.Duration(later.Load())) })
 	const machine = "con_0123456789abcdef"

@@ -18,6 +18,7 @@ import (
 // migration registered from a data folder since moved (his folders.json,
 // 2026-11-10: job_2f2e608012a9ca19). The entries stay in folders.json.
 func TestFoldersLeaveOutCopies(t *testing.T) {
+	t.Parallel()
 	home, mine := t.TempDir(), t.TempDir()
 	fr, err := folders.Open(filepath.Join(home, "folders.json"))
 	if err != nil {
@@ -30,7 +31,7 @@ func TestFoldersLeaveOutCopies(t *testing.T) {
 		}
 	}
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, noReplay: true, folders: []string{mine},
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {

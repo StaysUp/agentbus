@@ -166,11 +166,12 @@ func waitJob(t *testing.T, svc *service, tok, id string) queue.Job {
 // One process, one address, one token: a job made through the API runs on
 // the built-in runner, and the turn it ran is in the record.
 func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	folder := t.TempDir()
-	t.Setenv("ABTEST_FAKE_MARK", filepath.Join(folder, "made.txt"))
+	ownEnv(t).Setenv("ABTEST_FAKE_MARK", filepath.Join(folder, "made.txt"))
 
 	code, j := startTurn(t, svc, tok, map[string]any{"idempotency_key": "one", "isolate": false,
 		"agent": "claude", "folder": folder, "prompt": "hello", "model": "haiku"})
@@ -220,18 +221,19 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 // job made on the server runs on the runner and ends there; its result comes
 // back to the server. The turn's events stay in the runner's record.
 func TestServerAndRunner(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_AGENT", "1")
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	look := func(string) (string, error) { return self, nil }
 	serverHome, runnerHome := t.TempDir(), t.TempDir()
 	loginFake(t)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -243,7 +245,7 @@ func TestServerAndRunner(t *testing.T) {
 	tok := readToken(t, serverHome)
 	folder := t.TempDir()
 	// Relative: the fake agent writes it in its own folder, the session's copy.
-	t.Setenv("ABTEST_FAKE_MARK", "made.txt")
+	ownEnv(t).Setenv("ABTEST_FAKE_MARK", "made.txt")
 
 	// The server has no folders of its own, and no connector is connected
 	// yet to check a path: creating the workspace is refused. The runner owns
@@ -275,7 +277,7 @@ func TestServerAndRunner(t *testing.T) {
 	}
 
 	signInRunner(t, "http://"+server.addr, tok, runnerHome, "far")
-	r, err := start(config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
+	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
 		server: "http://" + server.addr, runnerName: "far", folders: []string{folder}})
 	if err != nil {

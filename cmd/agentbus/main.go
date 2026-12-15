@@ -384,6 +384,11 @@ type config struct {
 	environ  func() []string
 	lookPath func(string) (string, error)
 	runGrace time.Duration
+	// userHome is the person's home folder on this machine: the ~ of the
+	// policy's folders and of a folder typed, and where home_files come
+	// from. Empty is HOME as getenv reads it, else the process's own; start
+	// reads it once, and the engine and the folder side take it from here.
+	userHome string
 	// doneGrace, test only (AGENTBUS_TEST_DONE_GRACE_MS): how long a run
 	// waits for its child to exit after its harness wrote the end of its
 	// turn. Zero is run.DoneGrace.
@@ -527,6 +532,9 @@ func (l *lazyNotes) GaveNotes(session, turn string, notes []event.Added) {
 }
 
 type service struct {
+	// userHome is config.userHome: the person's home folder, for the ~ of
+	// what up prints.
+	userHome string
 	// hist is a runner's reader of its sessions' history, and replays the
 	// own replays that read through it (runner/history.go). Nil hist off a
 	// runner.
@@ -1014,6 +1022,11 @@ func start(c config) (*service, error) {
 	if c.lookPath == nil {
 		c.lookPath = exec.LookPath
 	}
+	if c.userHome == "" {
+		if c.userHome = c.getenv("HOME"); c.userHome == "" {
+			c.userHome, _ = os.UserHomeDir()
+		}
+	}
 	// Own replay: claude's, codex's and opencode's next turns start fresh, and
 	// each vendor's gateway puts the earlier turn's history in front of their
 	// requests.
@@ -1121,7 +1134,7 @@ func start(c config) (*service, error) {
 			workdir, _ := copyDirs(c.home)
 			return []string{workdir}, c.home
 		}
-		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
+		eng, err = engine.New(engine.Config{Store: st, History: engineHistory, BaseURL: baseURL, UserHome: c.userHome, ReplayBase: replayBase, AgentName: agentName, Homes: homes, HomesMade: filepath.Join(c.home, homesMadeDir), Personal: c.builtin != nil,
 			Wall: copyWall(c.lookPath), WallEnv: wall.Environ, WallPath: wall.MachinePath(), WallFolders: wallFolders, WallRefused: wallRefused, WallFiles: filepath.Join(c.home, wallFilesDir),
 			KeychainHas: engine.KeychainHas, Settings: cfgStore, Protect: protect, Wire: runWire(c.getenv, c.environ, c.lookPath, versions.read), RunGrace: c.runGrace, DoneGrace: c.doneGrace, Logf: svcLog.Printf,
 			RunLog: func(session string, data []byte) {
@@ -1344,7 +1357,7 @@ func start(c config) (*service, error) {
 		orChat.SetRewriter(chatReplay)
 	}
 	host, _, _ := net.SplitHostPort(c.listen)
-	s := &service{hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
+	s := &service{userHome: c.userHome, hist: hist, replays: []*replay.Replayer{claudeReplay, codexReplay, chatReplay}, addr: addr, shown: net.JoinHostPort(host, port), loopback: loopback, gws: append(gws, relayGws...), api: a, eng: eng, store: st, blobs: bs, blobSwp: blobSweep, jobsSrv: runnerJobs,
 		queue: q, saved: saved, remote: remote, settings: cfgStore, sdb: sdb, folders: fr, log: svcLog, holdDecider: holdDecider, notes: notes, gate: gate, versions: versions, guardedGws: guardedGws, done: make(chan error, 1),
 		newKey: newKey}
 	sdbHanded = true
@@ -1643,7 +1656,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		return fail(err)
 	}
 	fs := folderSide(c.home, s.folders, store)
-	cfg.Folders, cfg.FolderSide, cfg.Lender = s.folders, connector.Jobs{Connector: fs}, fs
+	cfg.Folders, cfg.FolderSide, cfg.Lender = s.folders, connector.Jobs{Connector: fs, Home: c.userHome}, fs
 	rn, err := runner.Enroll(ctx, cfg)
 	if err != nil {
 		return fail(fmt.Errorf("the runner could not enroll with %s: %w", self, err))
@@ -2558,7 +2571,7 @@ const installCommand = "curl -fsSL https://raw.githubusercontent.com/staysup/age
 // it. up reuses an existing folder, so its old agents and sessions show in
 // the cockpit: this line says so before the person looks.
 func (s *service) dataFolderLine(home string, fresh bool) string {
-	line := "Data folder: " + tildePath(home)
+	line := "Data folder: " + tildePath(home, s.userHome)
 	if fresh {
 		return line + " (new)"
 	}
@@ -2569,9 +2582,10 @@ func (s *service) dataFolderLine(home string, fresh bool) string {
 	return line + " (existing: " + counted(len(s.saved.List()), "agent") + ", " + counted(len(snap.Sessions), "session") + ")"
 }
 
-// tildePath is p as a person writes it: from ~ when it is under their home.
-func tildePath(p string) string {
-	if h, err := os.UserHomeDir(); err == nil && h != "" && strings.HasPrefix(p, h+string(filepath.Separator)) {
+// tildePath is p as a person writes it: from ~ when it is under their home,
+// h.
+func tildePath(p, h string) string {
+	if h != "" && strings.HasPrefix(p, h+string(filepath.Separator)) {
 		return "~" + p[len(h):]
 	}
 	return p

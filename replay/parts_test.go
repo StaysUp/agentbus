@@ -155,3 +155,29 @@ func TestBaseNamesTheTurnWhoseHistoryIsMissing(t *testing.T) {
 		}
 	}
 }
+
+// Replay reads whether a Responses request offers tools as the adapter does
+// (openai.ToolNames), so the gateway's side mark and replay's main thread
+// never disagree (Codex review, 2026-12-15): tools loaded only by a tool
+// search's output are tools, and an additional_tools item that holds none
+// offers none.
+func TestCodexToolsAsTheAdapterNamesThem(t *testing.T) {
+	prompt := `{"type":"message","role":"user","content":[{"type":"input_text","text":"go"}]}`
+	for _, tc := range []struct {
+		name, input string
+		side        bool
+	}{
+		{"tool search output only", prompt + `,{"type":"tool_search_output","call_id":"s1","tools":[{"type":"function","name":"read_file"}]}`, false},
+		{"additional tools in a namespace", `{"type":"additional_tools","tools":[{"type":"namespace","name":"ns","tools":[{"type":"function","name":"exec"}]}]},` + prompt, false},
+		{"empty additional tools", `{"type":"additional_tools","tools":[]},` + prompt, true},
+		{"no tools", prompt, true},
+	} {
+		in, ok := (codex{}).split([]byte(`{"model":"gpt-x","input":[` + tc.input + `]}`))
+		if !ok {
+			t.Fatalf("%s: not read", tc.name)
+		}
+		if got := (codex{}).parts(in, "go").side(); got != tc.side {
+			t.Errorf("%s: side %v, want %v", tc.name, got, tc.side)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 // lists every state that route can give. /diff and /record listed all but
 // submitted, which they give for a turn no runner has started.
 func TestOpenAPITurnStateFieldsNameEveryState(t *testing.T) {
+	t.Parallel()
 	states := []string{queue.TurnSubmitted, queue.TurnWorking, queue.TurnWaitingForApproval,
 		queue.TurnCompleted, queue.TurnFailed, queue.TurnCanceled}
 	doc := loadSpec(t)
@@ -47,6 +48,7 @@ func TestOpenAPITurnStateFieldsNameEveryState(t *testing.T) {
 // /diff and /record give submitted for a turn no runner has started, as
 // GET /api/v0/turns/{id} does.
 func TestDiffAndRecordSaySubmitted(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	e.q.ReadAppliedWith(e.store.Applied) // as the server wires it
 	ref, machine := e.folderRef(t, t.TempDir())

@@ -17,6 +17,7 @@ import (
 // turn.changed, and the number they name is the cap the code keeps
 // (0.5.1 F1 P3s, evt_899557aacfd814fe).
 func TestTurnFilesTruncatedSaysWhy(t *testing.T) {
+	t.Parallel()
 	doc := func(v any, field string) string {
 		f, _ := reflect.TypeOf(v).FieldByName(field)
 		return f.Tag.Get("doc")
@@ -36,6 +37,7 @@ func TestTurnFilesTruncatedSaysWhy(t *testing.T) {
 // The gateway stores a call's tool.refused before its tool.requested: the
 // diff still names the rule on that call, and its command.
 func TestTurnDiffKeepsARefusalStoredFirst(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	for _, ev := range []event.Event{
@@ -80,6 +82,7 @@ func TestTurnDiffKeepsARefusalStoredFirst(t *testing.T) {
 // calls list reads it unknown, as the turn's own sum does, while a complete $0
 // and an incomplete lower bound keep their number.
 func TestTurnCallsOldUnknownCostReadsAbsent(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	zero, part, yes, no := 0.0, 0.25, true, false
@@ -126,6 +129,7 @@ func TestTurnCallsOldUnknownCostReadsAbsent(t *testing.T) {
 // Null cost_usd means nothing has a known cost above $0, not that no call has
 // one: an incomplete sum of calls that each cost $0 is null too (#94 review).
 func TestCostNullDocSaysAboveZero(t *testing.T) {
+	t.Parallel()
 	f, _ := reflect.TypeOf(CallsSummary{}).FieldByName("CostUSD")
 	if d := f.Tag.Get("doc"); !strings.Contains(d, "known cost above $0") || strings.Contains(d, "none of its calls") {
 		t.Errorf("CallsSummary.cost_usd: %s", d)

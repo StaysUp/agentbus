@@ -348,7 +348,7 @@ func TestKeptBeforeForwardHoldsNoKey(t *testing.T) {
 	g.SetRewriter(refuseAll{})
 	gw := httptest.NewServer(g)
 	defer gw.Close()
-	reqBody := `{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"printed ` + key + `"}]}]}`
+	reqBody := `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"printed ` + key + `"}]}]}`
 	req, _ := http.NewRequest("POST", gw.URL+"/s/sess1/t/t_0123456789abcdef/v1/messages", strings.NewReader(reqBody))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Api-Key", key)
@@ -428,7 +428,7 @@ func TestInjectedCredentialKnownBeforeKept(t *testing.T) {
 		},
 	}
 	h := http.Header{"X-Api-Key": {"standin-placeholder"}}
-	got := keptRefused(t, h, `{"model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"printed `+key+`"}]}]}`, cred)
+	got := keptRefused(t, h, `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"printed `+key+`"}]}]}`, cred)
 	if strings.Contains(got, "FAKEinjected") {
 		t.Fatalf("the kept request holds the injected credential:\n%s", got)
 	}
@@ -440,7 +440,7 @@ func TestInjectedCredentialKnownBeforeKept(t *testing.T) {
 func TestOrdinaryHeaderValueNotRemembered(t *testing.T) {
 	const link = "https://example.com/Report2026"
 	h := http.Header{"X-Auth-Request-Redirect": {link}}
-	got := keptRefused(t, h, `{"model":"m","messages":[{"role":"user","content":"read `+link+`"}]}`, Credential{})
+	got := keptRefused(t, h, `{"model":"m","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"read `+link+`"}]}`, Credential{})
 	if !strings.Contains(got, link) {
 		t.Fatalf("the kept request lost an ordinary link:\n%s", got)
 	}

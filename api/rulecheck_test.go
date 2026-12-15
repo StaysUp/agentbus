@@ -20,6 +20,7 @@ func patchRules(t *testing.T, e *env, body string) (int, string) {
 // names the entry, the agents and why. Each case is an issue's own, which
 // main saved and then ignored.
 func TestUnappliedToolRuleRefusedAtSave(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, body string
 		want       []string
@@ -68,6 +69,7 @@ func TestUnappliedToolRuleRefusedAtSave(t *testing.T) {
 // forbidden, an AgentBus tool by any list (the tool gate holds an ask), a
 // call tool with its method, the catch-alls, and commands the guard reads.
 func TestAppliedRulesSaved(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 	for _, body := range []string{
 		`{"allow":["go test","git -C repo push","sudo rm","curl http://localhost:3000","tool:edit","tool:call_api:POST"]}`,
@@ -89,6 +91,7 @@ func TestAppliedRulesSaved(t *testing.T) {
 // not_applying and all) or changes another key is not refused for it. A new
 // entry of the same kind still is.
 func TestStoredRuleNotApplyingIsKeptAndListed(t *testing.T) {
+	t.Parallel()
 	e, db := settingsEnv(t)
 	p := settings.DefaultPolicy()
 	p.Forbid = []string{"tool:Write", "git push"}

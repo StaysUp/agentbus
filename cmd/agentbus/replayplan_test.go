@@ -18,6 +18,7 @@ import (
 // during that turn. A session with no turn is not Unusable, and an error from
 // the store stays an error.
 func TestReplayPlanSaysWhenAHistoryIsLostForGood(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
