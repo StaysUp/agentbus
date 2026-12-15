@@ -50,6 +50,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 			Exchange: "ex1", Session: "s1", Vendor: "anthropic", Time: now,
 			Top: json.RawMessage(`{"model":"claude-sonnet"}`),
 			Pieces: []body.Piece{
+				{Kind: body.Tool, Label: "Bash", JSON: json.RawMessage(`{"name":"Bash","type":"function"}`)},
 				{Kind: body.System, JSON: json.RawMessage(`{"type":"text","text":"sys"}`)},
 				{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":[{"type":"text","text":"first"}]}`)},
 				{Kind: body.Message, Label: "system", JSON: json.RawMessage(`{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}`)},
@@ -76,6 +77,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 
 		freshReq := `{
 			"model":"claude-sonnet",
+			"tools":[{"name":"Bash","type":"function"}],
 			"system":[{"type":"text","text":"sys"}],
 			"messages":[
 				{"role":"user","content":[
@@ -125,6 +127,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 			Exchange: "ex1", Session: "s1", Vendor: "anthropic", Time: now,
 			Top: json.RawMessage(`{"model":"claude-sonnet"}`),
 			Pieces: []body.Piece{
+				{Kind: body.Tool, Label: "Bash", JSON: json.RawMessage(`{"name":"Bash","type":"function"}`)},
 				{Kind: body.System, JSON: json.RawMessage(`{"type":"text","text":"sys"}`)},
 				{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":[{"type":"text","text":"first"}]}`)},
 				{Kind: body.Message, Label: "system", JSON: json.RawMessage(`{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}`)},
@@ -150,6 +153,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 		}
 		freshReq := `{
 			"model":"claude-sonnet",
+			"tools":[{"name":"Bash","type":"function"}],
 			"system":[{"type":"text","text":"sys"}],
 			"messages":[
 				{"role":"user","content":[
@@ -178,6 +182,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 		}
 		freshImgReq := `{
 			"model":"claude-sonnet",
+			"tools":[{"name":"Bash","type":"function"}],
 			"system":[{"type":"text","text":"sys"}],
 			"messages":[
 				{"role":"user","content":[
@@ -219,6 +224,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 			Exchange: "ex1", Session: "s1", Vendor: "openai", Time: now,
 			Top: json.RawMessage(`{"model":"gpt-5","prompt_cache_key":"thr_1"}`),
 			Pieces: []body.Piece{
+				{Kind: body.Tool, Label: "Bash", JSON: json.RawMessage(`{"name":"Bash","type":"function"}`)},
 				{Kind: body.InputItem, JSON: ctxItem},
 				{Kind: body.InputItem, JSON: t1Prompt},
 			},
@@ -242,6 +248,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 		}
 		freshReq := `{
 			"model":"gpt-5",
+			"tools":[{"name":"Bash","type":"function"}],
 			"prompt_cache_key":"thr_2",
 			"input":[
 				{"type":"message","role":"developer","content":[{"type":"input_text","text":"env"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["environments.environment_context"]}},
@@ -284,6 +291,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 			Exchange: "ex1", Session: "s1", Vendor: "openrouter", Time: now,
 			Top: json.RawMessage(`{"model":"m/vision"}`),
 			Pieces: []body.Piece{
+				{Kind: body.Tool, Label: "Bash", JSON: json.RawMessage(`{"name":"Bash","type":"function"}`)},
 				{Kind: body.Message, Label: "system", JSON: json.RawMessage(`{"role":"system","content":"sys"}`)},
 				{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":"first"}`)},
 			},
@@ -307,6 +315,7 @@ func TestReplayWithAttachmentsAllFormats(t *testing.T) {
 		}
 		freshReq := `{
 			"model":"m/vision",
+			"tools":[{"name":"Bash","type":"function"}],
 			"messages":[
 				{"role":"system","content":"sys"},
 				{"role":"user","content":[
@@ -346,7 +355,7 @@ func TestClaudeReplayImageRequestByteCap(t *testing.T) {
 			fmt.Fprintf(&blocks, `,{"type":"image","source":{"type":"base64","media_type":"image/png","data":%q}}`, data)
 		}
 		fmt.Fprintf(&blocks, `,{"type":"text","text":%q}`, prompt)
-		return fmt.Sprintf(`{"model":"claude-sonnet-4-6","system":[{"type":"text","text":"sys"}],"messages":[{"role":"user","content":[%s]},{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}]}`, blocks.String())
+		return fmt.Sprintf(`{"model":"claude-sonnet-4-6","system":[{"type":"text","text":"sys"}],"tools":[{"name":"Bash","type":"function"}],"messages":[{"role":"user","content":[%s]},{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}]}`, blocks.String())
 	}
 	recordTurn := func(t *testing.T, src *fakeSource, turn, ex, reqJSON, replyText string) {
 		t.Helper()
@@ -600,7 +609,7 @@ func TestClaudeReplayImageRequestByteCap(t *testing.T) {
 		src := newSource()
 		r := newScaled(src)
 		// Turn 1: one small exchange (~200 bytes, no images, smaller than summaryHead).
-		t1Req := `{"model":"claude-sonnet-4-6","system":[{"type":"text","text":"sys"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}]}`
+		t1Req := `{"model":"claude-sonnet-4-6","system":[{"type":"text","text":"sys"}],"tools":[{"name":"Bash","type":"function"}],"messages":[{"role":"user","content":[{"type":"text","text":"hi"}]},{"role":"system","content":[{"type":"text","text":"<env>cwd</env>"}]}]}`
 		src.addTurn("t1", "hi", "")
 		recordTurn(t, src, "t1", "ex1", t1Req, "ok")
 
