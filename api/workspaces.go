@@ -566,7 +566,7 @@ type DiscardPreviewRequest struct {
 
 var discardPreviewEventID = regexp.MustCompile(`^evt_[0-9a-fA-F]{16}$`)
 
-const discardPreviewChanged = "Changes are out of date or work is still running. Refresh Changes before discarding."
+const discardPreviewChanged = "Changes are out of date or work is still pending or unrecorded. Refresh Changes after the work is recorded."
 
 // discardWorkspacePreview serves POST /api/v0/workspaces/{id}/discard-preview.
 // A service that predates the preview guard has no such route.

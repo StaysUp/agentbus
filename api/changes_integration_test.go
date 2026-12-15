@@ -631,7 +631,7 @@ func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
 
 	// Drive an ordinary GET and finish its preview job. If it wrongly reuses
 	// the cache, fail on its answer instead of waiting for a job indefinitely.
-	readNew := func() WorkspaceChangesPage {
+	readNew := func(canDiscard bool) WorkspaceChangesPage {
 		t.Helper()
 		type response struct {
 			code int
@@ -660,8 +660,12 @@ func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
 		if out.code != 200 || json.Unmarshal([]byte(out.body), &p) != nil || p.Event == "" || p.Stale || p.Turn != turn || p.Count != 1 {
 			t.Fatalf("new preview of the same change: %d %s", out.code, out.body)
 		}
-		if !p.DiscardPreview || p.DiscardPreviewEvent != p.Event {
-			t.Fatalf("new preview must advertise guarded Discard with its event: %s", out.body)
+		want := ""
+		if canDiscard {
+			want = p.Event
+		}
+		if !p.DiscardPreview || p.DiscardPreviewEvent != want {
+			t.Fatalf("new preview: want discard event %q, got %s", want, out.body)
 		}
 		return p
 	}
@@ -679,7 +683,7 @@ func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
 		}
 	}
 
-	first := readNew()
+	first := readNew(true)
 	checkSaved("?event="+first.Event, first.Event, false)
 	if _, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{
 		Harness: "claude", Session: ids.SessionID(session), Isolate: true, Prompt: "again",
@@ -688,7 +692,7 @@ func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
 	}
 	endJob(t, q, r, false, queue.Finish{Status: queue.Failed})
 	checkSaved("?event="+first.Event, first.Event, true)
-	second := readNew()
+	second := readNew(true)
 	if second.Event == first.Event {
 		t.Fatal("GET reused the preview from before the failed turn")
 	}
@@ -707,8 +711,22 @@ func TestSessionChangesRefreshesDiscardPreview(t *testing.T) {
 	later(offline)
 	checkSaved("?fresh=true", old.ID, true)
 	later(-offline)
-	if fresh := readNew(); fresh.Event == old.ID {
+	if fresh := readNew(true); fresh.Event == old.ID {
 		t.Fatal("GET reused the preview without a work revision")
+	}
+
+	// A legacy command edits the copy without publishing a changeset. A
+	// refresh can show the recorded diff but cannot authorize a reset.
+	if _, _, err := q.Create(queue.DefaultTeam, queue.KindExec, "", queue.Spec{
+		Workspace: ids.WorkspaceID(session), Machine: "con_aaaaaaaaaaaaaaaa", Isolate: true, Command: "make test",
+	}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
+	endJob(t, q, r, false, queue.Finish{Status: queue.Finished})
+	page := readNew(false)
+	if code, out := as(t, e, token, "POST", "/api/v0/workspaces/"+session+"/discard-preview",
+		`{"preview_event":"`+page.Event+`"}`); code != 412 {
+		t.Fatalf("discard using the paging event after a command: %d %s, want 412", code, out)
 	}
 }
 

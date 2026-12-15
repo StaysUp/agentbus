@@ -422,6 +422,9 @@ func addColumns(db *sql.DB) error {
 		// turn; no build reads it now, and a turn it marked reads its job's
 		// state (his call, 2026-12-08). It is kept, not dropped.
 		{"jobs", "end_seq", "INTEGER"},
+		// Highest job end known when an attempt started. NULL on older
+		// attempts: they cannot prove they captured a legacy command's edits.
+		{"attempts", "end_seq_at_start", "INTEGER"},
 		// 0.6.15: the owner whose authority the job acts with (Job.Owner).
 		// The jobs made before it are given the queue's owner (giveOwner).
 		{"jobs", "owner", "TEXT NOT NULL DEFAULT ''"},

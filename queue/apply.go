@@ -494,7 +494,7 @@ func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, c
 			return err
 		}
 		var err error
-		cursor.WorkEnd, _, err = discardWorkState(tx, team, wsID)
+		cursor.WorkEnd, _, err = discardWorkState(tx, team, wsID, cursor.Turn)
 		return err
 	})
 	return job, cursor, err
@@ -539,20 +539,28 @@ func workspaceActionCount(db querier, team string, ws ids.WorkspaceID) (int, err
 	return count, nil
 }
 
-// All earlier work counts, including a delayed retry that may become due
-// before the discard runs. A finished job can have edited the copy even if
-// it kept no changeset, so its end sequence counts even with the same head.
-func discardWorkState(db querier, team string, ws ids.WorkspaceID) (int64, bool, error) {
+// discardWorkState returns the last work end and whether any work is
+// missing from the preview. A deferred turn can still edit the copy. A
+// queued put-away yields to the discard, but one already taken must settle.
+//
+// Legacy exec jobs publish no changeset. A turn can start beside one, so
+// even a later end number alone cannot show that the turn captured all its
+// edits. Require the head turn to have started strictly after the command.
+func discardWorkState(db querier, team string, ws ids.WorkspaceID, head string) (int64, bool, error) {
 	var end int64
-	var pending int
-	// A queued put-away sees the discard ahead of execution and keeps the
-	// copy. One a runner already took must settle before a reset can queue.
+	var blocked int
 	if err := db.QueryRow(`SELECT COALESCE(MAX(end_seq) FILTER (WHERE kind IN ('turn','exec')), 0),
-		COUNT(*) FILTER (WHERE ended IS NULL AND (kind IN ('turn','exec') OR state IN ('taken','running')))
-		FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind IN ('turn','exec','put_away')`, team, string(ws)).Scan(&end, &pending); err != nil {
+		COUNT(*) FILTER (WHERE
+			(ended IS NULL AND (kind IN ('turn','exec') OR state IN ('taken','running')))
+			OR (kind = 'exec' AND ended IS NOT NULL AND NOT EXISTS (
+				SELECT 1 FROM jobs h JOIN attempts a ON a.id = h.attempt
+				WHERE h.turn = ? AND h.team = jobs.team AND h.kind = 'turn'
+				AND a.end_seq_at_start >= jobs.end_seq)))
+		FROM jobs WHERE team = ? AND `+jobWorkspace+` = ? AND kind IN ('turn','exec','put_away')`,
+		head, team, string(ws)).Scan(&end, &blocked); err != nil {
 		return 0, false, fmt.Errorf("queue: read workspace work: %w", err)
 	}
-	return end, pending != 0, nil
+	return end, blocked != 0, nil
 }
 
 // Discard queues a KindDiscard job that resets the workspace's copy to its
@@ -597,19 +605,12 @@ func (q *Queue) DiscardPreview(team string, ws ids.WorkspaceID, machine string, 
 	}
 	var guard func(*sql.Tx) error
 	if preview != nil {
-		if preview.Turn == "" || rec.Head() != preview.Turn || rec.ClosedAt != nil || len(rec.Unrecorded) != 0 {
-			return Job{}, false, ErrDiscardPreview
-		}
 		guard = func(tx *sql.Tx) error {
-			actions, err := workspaceActionCount(tx, team, ws)
+			status, err := checkPreview(tx, team, ws, rec, *preview)
 			if err != nil {
 				return err
 			}
-			end, pending, err := discardWorkState(tx, team, ws)
-			if err != nil {
-				return err
-			}
-			if actions != preview.Applies || end != preview.WorkEnd || pending {
+			if !status.CanDiscard {
 				return ErrDiscardPreview
 			}
 			return nil
@@ -752,21 +753,41 @@ func (q *Queue) AppliableCursor(team string, ws ids.WorkspaceID) (turn string, a
 	return q.appliableCursor(team, ws)
 }
 
-// CurrentPreviewCursor reads the revision of the workspace a preview would
-// represent, without running a preview. A turn that is taking in the folder
-// leaves no current preview until its update is recorded.
-func (q *Queue) CurrentPreviewCursor(team string, ws ids.WorkspaceID) (cursor PreviewCursor, ok bool, err error) {
+// PreviewStatus separates a reusable apply preview from permission to
+// discard the whole copy. Unrecorded edits need not change the apply plan.
+type PreviewStatus struct {
+	Stale      bool
+	CanDiscard bool
+}
+
+// CheckPreview checks a saved preview for a read. DiscardPreview checks it
+// again in the transaction that queues the reset.
+func (q *Queue) CheckPreview(team string, ws ids.WorkspaceID, saved PreviewCursor) (PreviewStatus, error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
 	if updating, err := q.turnUpdating(team, ws); err != nil || updating {
-		return cursor, false, err
+		return PreviewStatus{Stale: true}, err
 	}
-	cursor.Turn, cursor.Applies, ok, err = q.appliableCursor(team, ws)
-	if err != nil || !ok {
-		return cursor, false, err
+	rec, err := q.appliedState(ws)
+	if err != nil {
+		return PreviewStatus{}, err
 	}
-	cursor.WorkEnd, _, err = discardWorkState(q.db, team, ws)
-	return cursor, err == nil, err
+	return checkPreview(q.db, team, ws, rec, saved)
+}
+
+func checkPreview(db querier, team string, ws ids.WorkspaceID, rec applied.State, saved PreviewCursor) (PreviewStatus, error) {
+	if saved.Turn == "" || rec.Head() != saved.Turn || rec.ClosedAt != nil {
+		return PreviewStatus{Stale: true}, nil
+	}
+	actions, err := workspaceActionCount(db, team, ws)
+	if err != nil || actions != saved.Applies {
+		return PreviewStatus{Stale: true}, err
+	}
+	end, blocked, err := discardWorkState(db, team, ws, saved.Turn)
+	if err != nil || end != saved.WorkEnd {
+		return PreviewStatus{Stale: true}, err
+	}
+	return PreviewStatus{CanDiscard: !blocked && len(rec.Unrecorded) == 0 && rec.Mark < len(rec.Turns)-1}, nil
 }
 
 // DropPreview removes a preview job of team that has ended, with its

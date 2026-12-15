@@ -26,7 +26,7 @@ type WorkspaceChangesPage struct {
 	Workspace           string              `json:"workspace"`
 	Isolated            bool                `json:"isolated" doc:"The workspace works in an isolated copy of the person's folder, so its changes reach the folder only by an apply. false: it works in the folder as it is, there is nothing to apply, and why says so."`
 	DiscardPreview      bool                `json:"discard_preview,omitempty" doc:"True when this service has a queue and supports POST /api/v0/workspaces/{id}/discard-preview."`
-	DiscardPreviewEvent string              `json:"discard_preview_event,omitempty" doc:"Send this id as preview_event to confirm Discard. Present when the saved preview is current and records a work revision. The discard route checks the revision again before queuing."`
+	DiscardPreviewEvent string              `json:"discard_preview_event,omitempty" doc:"Send this id as preview_event to confirm Discard. Present only for a current preview with no pending or unrecorded work. After unrecorded edits, a later turn must capture the copy before a refresh can offer Discard. The discard route checks the revision again before queuing."`
 	Unapplied           bool                `json:"unapplied" doc:"An apply would change the person's folder: files or conflicts is not empty. false when every change is applied, when the folder already holds them, or when nothing can be applied (why says why)."`
 	Turn                string              `json:"turn,omitempty" doc:"The workspace's latest ended turn with changes: the turn to name on POST /api/v0/workspaces/{id}/apply to apply everything. Also set when it is applied already. Absent when the workspace has none, or its first turn has not ended."`
 	Turns               []string            `json:"turns,omitempty" doc:"Every turn whose changes that apply would carry, oldest first."`
@@ -107,12 +107,12 @@ func (a *API) workspaceChanges(w http.ResponseWriter, r *http.Request, id string
 		// A pinned page carries the same stale status as the first: if the
 		// session has moved off this preview's cursor (or was closed), every
 		// page of it is out of date, not only the first.
-		stale, err := a.previewStale(ws, e.Previewed)
+		status, err := a.previewStatus(ws, e.Previewed)
 		if err != nil {
 			a.internal(w)
 			return
 		}
-		a.writePreviewPage(w, id, e, before, limit, stale)
+		a.writePreviewPage(w, id, e, before, limit, status)
 		return
 	}
 	// Fast path: reuse the session's latest preview, without taking the gate,
@@ -168,38 +168,33 @@ func (a *API) servedCurrent(w http.ResponseWriter, r *http.Request, id string, w
 	if !found || e.Previewed == nil {
 		return false
 	}
-	stale, err := a.previewStale(ws, e.Previewed)
+	status, err := a.previewStatus(ws, e.Previewed)
 	if err != nil {
 		a.internal(w)
 		return true
 	}
-	if stale {
+	if status.Stale {
 		return false
 	}
-	a.writePreviewPage(w, id, e, before, limit, false)
+	a.writePreviewPage(w, id, e, before, limit, status)
 	return true
 }
 
-// previewStale reports whether the workspace has moved off the revision in
-// the stored preview. Finished work can move it without changing the apply
-// cursor. The reuse check and pinned pages both use this check.
-func (a *API) previewStale(ws ids.WorkspaceID, p *event.Previewed) (bool, error) {
+// previewStatus checks both the saved apply plan and whether the copy
+// holds work outside that plan. Pinned, cached and fresh pages all use it.
+func (a *API) previewStatus(ws ids.WorkspaceID, p *event.Previewed) (queue.PreviewStatus, error) {
 	if a.sessionClosed(ws) {
-		return true, nil
+		return queue.PreviewStatus{Stale: true}, nil
 	}
 	if a.cfg.Queue == nil {
-		return false, nil
+		return queue.PreviewStatus{}, nil
 	}
 	// A preview stored by an older service cannot be used for guarded Discard.
 	if p.WorkEnd == nil {
-		return true, nil
-	}
-	cursor, ok, err := a.cfg.Queue.CurrentPreviewCursor(queue.DefaultTeam, ws)
-	if err != nil {
-		return false, err
+		return queue.PreviewStatus{Stale: true}, nil
 	}
 	saved := queue.PreviewCursor{Turn: p.Turn, Applies: p.Applies, WorkEnd: *p.WorkEnd}
-	return !ok || cursor != saved, nil
+	return a.cfg.Queue.CheckPreview(queue.DefaultTeam, ws, saved)
 }
 
 // sessionClosed says the session's workspace copy is gone, so any stored preview
@@ -280,12 +275,12 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		// session has moved off it (otherwise it is still current); only when
 		// there is none to serve is this a 503.
 		if se, _, found, serr := a.cfg.Store.LatestPreview(id); serr == nil && found && se.Previewed != nil {
-			stale, serr := a.previewStale(ws, se.Previewed)
+			status, serr := a.previewStatus(ws, se.Previewed)
 			if serr != nil {
 				a.internal(w)
 				return
 			}
-			a.writePreviewPage(w, id, se, before, limit, stale)
+			a.writePreviewPage(w, id, se, before, limit, status)
 			return
 		}
 		writeError(w, http.StatusServiceUnavailable, applyOffline)
@@ -349,12 +344,12 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 	}
 	// Running the preview took time; if the session moved off its cursor while
 	// it ran, it is already out of date, so it is served with that said.
-	stale, err := a.previewStale(ws, e.Previewed)
+	status, err := a.previewStatus(ws, e.Previewed)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	a.writePreviewPage(w, id, e, before, limit, stale)
+	a.writePreviewPage(w, id, e, before, limit, status)
 }
 
 // previewedFrom turns a preview job's result into the stored event's payload.
@@ -373,7 +368,7 @@ func previewedFrom(cursor queue.PreviewCursor, turns []string, p *queue.PreviewR
 
 // writePreviewPage pages a stored changes.previewed event's file list. key is
 // the workspace id the preview is of (the page's workspace field).
-func (a *API) writePreviewPage(w http.ResponseWriter, key string, e event.Event, before int64, limit int, stale bool) {
+func (a *API) writePreviewPage(w http.ResponseWriter, key string, e event.Event, before int64, limit int, status queue.PreviewStatus) {
 	p := e.Previewed
 	window, next := pageBefore(p.Files, before, limit)
 	files := make([]PreviewFile, 0, len(window))
@@ -387,17 +382,17 @@ func (a *API) writePreviewPage(w http.ResponseWriter, key string, e event.Event,
 	}
 	at := e.Time
 	why := ""
-	if stale {
+	if status.Stale {
 		why = changesStale
 	}
 	discardEvent := ""
-	if a.cfg.Queue != nil && p.WorkEnd != nil && !stale {
+	if status.CanDiscard {
 		discardEvent = e.ID
 	}
 	a.writeChangesPage(w, WorkspaceChangesPage{Workspace: key, Isolated: true, DiscardPreviewEvent: discardEvent,
 		Unapplied: p.Count > 0 || len(conflicts) > 0, Turn: p.Turn, Turns: p.Turns, PreviewedAt: &at,
 		Store: a.cfg.Store.ID(), Event: e.ID, Count: p.Count, Truncated: p.Truncated, DiffsCut: p.DiffsCut,
-		DiffsWhy: p.DiffsWhy, Files: files, Conflicts: conflicts, NextBefore: next, Stale: stale, Why: why})
+		DiffsWhy: p.DiffsWhy, Files: files, Conflicts: conflicts, NextBefore: next, Stale: status.Stale, Why: why})
 }
 
 func (a *API) writeChangesPage(w http.ResponseWriter, page WorkspaceChangesPage) {
