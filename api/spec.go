@@ -510,7 +510,11 @@ func (c *components) kindSchemas() error {
 // describe builds the description as a document.
 // describe is the description of the client API, or with runner of the
 // runner protocol: the routes that check their own token.
-func describe(runner bool) (*openapi3.T, error) {
+func describe(runner bool) (*openapi3.T, error) { return describeRoutes(routes, runner) }
+
+// describeRoutes is describe over the route table table, which a test hands
+// in to change a route without changing the package's.
+func describeRoutes(table []route, runner bool) (*openapi3.T, error) {
 	c := &components{schemas: openapi3.Schemas{}, types: map[string]reflect.Type{}}
 	if !runner {
 		if _, err := c.ref(event.Event{}); err != nil {
@@ -543,7 +547,7 @@ func describe(runner bool) (*openapi3.T, error) {
 	// described once, in components.responses, and each operation points at
 	// it: the 403 alone is on almost every route.
 	uses := map[string]int{}
-	for _, rt := range routes {
+	for _, rt := range table {
 		if rt.self != runner {
 			continue
 		}
@@ -589,7 +593,7 @@ func describe(runner bool) (*openapi3.T, error) {
 		doc.Tags = append(doc.Tags, &openapi3.Tag{Name: t.name, Description: t.doc})
 		tagged[t.name] = 0
 	}
-	for _, rt := range routes {
+	for _, rt := range table {
 		if rt.self != runner {
 			continue
 		}
@@ -782,7 +786,7 @@ const runnerIntro = "How a runner, the one program of each machine, talks to con
 	"A runner also refuses a control older than itself. A route added without a version change is additive: an older runner never calls it (the decision read, 0.6.1). " +
 	"Run the same agentbus release on both sides.\n\n" +
 	"**Attempts and leases.** Every call after take names its attempt id and number. A call for an attempt that is not current gets 409 with `stale: true`, and the runner stops that turn. " +
-	"Control counts the 30 s lease from each start or heartbeat it takes, and gives every running attempt a fresh lease when it starts, before it serves anything; a taken attempt no runner started is queued again then, and that runner's start is answered stale. " +
+	"Control counts the 30 s lease from each start or heartbeat it takes, and gives every running attempt a fresh lease when it starts, before it serves anything; a taken attempt no runner started is queued again then, and that runner's start is answered stale. While it runs, a gap of more than half a lease since its queue was last touched (its machine slept, or it stalled) is added to the lease of every taken or running attempt that still had one, before any call judges a lease, since no runner could be heard in it; a runner that is gone keeps only what its lease had left. " +
 	"The runner keeps no clock over an attempt: it runs the turn until control answers that the attempt is no longer current (stale or 404), and only then stops its agent. While control does not answer, the turn goes on and its start, events, record and finish are tried again, a second at first and up to 5 s apart. " +
 	"A runner keeps each turn's end in `finishes/` until control has answered it, and its record goes before its finish. " +
 	"Control alone decides when a turn ended, and how: a finish it took, or an attempt its sweep found lost, is recorded once as the job's state and as the record's `turn.ended`. " +

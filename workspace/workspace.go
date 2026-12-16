@@ -467,6 +467,9 @@ type Changes struct {
 	// DiffsCut: some files' diffs were left out because all diffs together
 	// passed their budget, or to keep the result small.
 	DiffsCut bool `json:"diffs_cut,omitempty"`
+	// DiffsWhy: why no file has a diff, when none could be made
+	// (DiffsNoGit). Fixed wording.
+	DiffsWhy string `json:"diffs_why,omitempty"`
 	// From and To, in an isolated session: the checkpoints the changes are
 	// between, which an apply names. The same name twice: the turn changed
 	// nothing. Empty for a folder used as it is, which cannot be applied.
@@ -591,6 +594,9 @@ func Join(parts []Changes, startSize func(path string) (int64, bool)) Changes {
 		out.Partial = out.Partial || p.Partial
 		out.ContentLeftOut = out.ContentLeftOut || p.ContentLeftOut
 		out.DiffsCut = out.DiffsCut || p.DiffsCut
+		if out.DiffsWhy == "" {
+			out.DiffsWhy = p.DiffsWhy
+		}
 		if out.Error == "" {
 			out.Error = p.Error
 		}

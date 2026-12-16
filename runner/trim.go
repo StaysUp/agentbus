@@ -43,11 +43,19 @@ func (r *Runner) held(ctx context.Context, session, turn string, h store.TurnHol
 	}
 	for _, a := range asks {
 		a.Protocol, a.Session, a.Turn = jobs.ProtocolVersion, session, turn
+		// A reply is an answer only when it says it checked every name
+		// asked: an empty one, null, or any other JSON is no answer, never
+		// "nothing lacking" (Fable t_7de2f8c9c8e28cc5 P1, t_03cdf0d2af69f571
+		// P2). A control from before checked never answers, so this runner
+		// keeps its turns until control is upgraded.
 		var lacking store.Lacking
 		status, err := callErr(ctx, r.short, r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &lacking, nil)
+		if err == nil && status == http.StatusOK && lacking.Checked != len(a.Events)+len(a.Calls)+len(a.Replies) {
+			err = errReplyUnread
+		}
 		switch {
 		case err != nil:
-			return false, "control could not be asked"
+			return false, askFailed(err)
 		case status == http.StatusForbidden:
 			return false, "control has no ended job of this turn on this runner"
 		case status != http.StatusOK:

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
@@ -803,6 +805,8 @@ type attempt struct {
 	// whole: a later update_files answer gives every other. Lost with the
 	// runner, which then gives them again: never one not shown.
 	keptShown map[string]bool
+	// hinted says the turn was given its wall's hint (Refused): once a turn.
+	hinted bool
 
 	// The workspace, once known: its folder, and for a session's first job
 	// the workspace to record. In an isolated session, space is its copy and
@@ -1653,7 +1657,10 @@ func wallLevel(at *attempt) string {
 func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	sp := at.job.Spec
 	req := run.Request{Turn: at.job.Turn, Prompt: sp.Prompt, Model: sp.Model, Workspace: string(sp.Workspace),
-		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce}
+		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce,
+		// Who asked goes to the turn as a note of the runner's own, after
+		// the history (run.Request.Note).
+		Note: at.localNote}
 	if r.copyTurn(at) {
 		req.Copy = true
 		req.WallNoSockets = at.wallNoSockets
@@ -2696,23 +2703,82 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, errors.New("runner: the request could not be sent")
+		return 0, unsent(err)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return resp.StatusCode, errors.New("runner: the reply could not be read")
+		if timedOut(err) {
+			return resp.StatusCode, errReplyTimedOut
+		}
+		return resp.StatusCode, errReplyUnread
 	}
 	if resp.StatusCode/100 == 2 {
 		if out != nil && len(b) > 0 {
 			if err := json.Unmarshal(b, out); err != nil {
-				return resp.StatusCode, errors.New("runner: the reply is not the expected JSON")
+				return resp.StatusCode, errReplyNotJSON
 			}
 		}
 	} else if errOut != nil {
 		_ = json.Unmarshal(b, errOut)
 	}
 	return resp.StatusCode, nil
+}
+
+// What a call to control (callLimit) answers when it gets no reply it can
+// use. Each is fixed wording, never Go's own error text, which can quote a
+// header; a caller tells them apart with errors.Is.
+var (
+	errUnsent        = errors.New("runner: the request could not be sent")
+	errTimedOut      = errors.New("runner: the request could not be sent: control did not answer in time")
+	errRefused       = errors.New("runner: the request could not be sent: control refused the connection")
+	errStopped       = errors.New("runner: the request could not be sent: the runner stopped waiting")
+	errReplyTimedOut = errors.New("runner: the reply could not be read: control did not finish it in time")
+	errReplyUnread   = errors.New("runner: the reply could not be read")
+	errReplyNotJSON  = errors.New("runner: the reply is not the expected JSON")
+)
+
+// unsent names why a request got no reply, as one of callLimit's errors.
+func unsent(err error) error {
+	var op *net.OpError
+	switch {
+	case errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, syscall.ECONNREFUSED):
+		// No connection was made: control is away, or a firewall drops
+		// the packets, not slow to answer.
+		return errUnsent
+	case timedOut(err):
+		return errTimedOut
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errRefused
+	case errors.Is(err, context.Canceled):
+		return errStopped
+	}
+	return errUnsent
+}
+
+// timedOut says err is a deadline passing: the client's timeout, or its
+// context's deadline.
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+}
+
+// askFailed is a fixed line, for a log, of why a call to control got no
+// reply it could use (callLimit's error err).
+func askFailed(err error) string {
+	switch {
+	case errors.Is(err, errTimedOut), errors.Is(err, errReplyTimedOut):
+		return "control did not answer in time"
+	case errors.Is(err, errRefused):
+		return "control refused the connection"
+	case errors.Is(err, errStopped):
+		return "the runner stopped waiting for control"
+	case errors.Is(err, errReplyUnread), errors.Is(err, errReplyNotJSON):
+		return "control's reply could not be read"
+	case errors.Is(err, errUnsent):
+		return "control could not be reached"
+	}
+	return "control could not be asked"
 }
 
 // freeze is isolation.Freeze, which a test may hold up to see that a slow

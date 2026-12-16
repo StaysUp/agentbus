@@ -16,6 +16,7 @@ import (
 // machine; a Copy session's is its own workspace and the workspaces its session
 // made. The request tree no longer decides a read.
 func TestTurnTokenReadsItsAuthority(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), "permissions.toml")
 	os.WriteFile(perm, nil, 0o600)
 	e, dir := askEnvWith(t, perm)

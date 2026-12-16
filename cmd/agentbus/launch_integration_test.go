@@ -80,6 +80,7 @@ type launchCase struct {
 func strp(s string) *string { return &s }
 
 func TestLaunchGolden(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)

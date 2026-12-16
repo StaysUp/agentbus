@@ -48,12 +48,13 @@ type Turn struct {
 	AgentID ids.AgentID `json:"agent_id,omitempty" doc:"From the turn's turn.started: the saved agent that ran it, as GET /api/v0/agents names it. Since 0.6.14 every turn of a session on an agent names the session's agent; turns of an older session may name different agents. Absent for a turn started by harness name alone, or no run started."`
 	Folder  string      `json:"folder" doc:"From the turn's turn.started. Empty for a turn no run started."`
 	// Model and ModelCalls are facts a list carries about a turn's calls. The
-	// last call is the turn's model.requested with the highest seq; its reply
-	// is the model.responded of the same exchange. The whole prompt and reply
+	// last call is the turn's model.requested with the highest seq that is
+	// not a side call (lastCall); its reply is the model.responded of the
+	// same exchange. The whole prompt and reply
 	// are not in the list: GET /api/v0/turns/{id} serves them, read from the
 	// record at request time (api.Turn's prompt and reply).
-	Model      string `json:"model" doc:"The model the turn's last model call asked for: its model.requested's model. Empty when the turn has no calls."`
-	ModelCalls int    `json:"model_calls" doc:"How many model calls the turn made: its model.requested events."`
+	Model      string `json:"model" doc:"The model the turn's last model call asked for: its model.requested's model. A side call (side on its events) is never the last call. Empty when the turn has no calls of its own."`
+	ModelCalls int    `json:"model_calls" doc:"How many model calls the turn made: its model.requested events, side calls included."`
 	// StartedSeq orders turns and pages them.
 	StartedSeq int64      `json:"started_seq" doc:"The seq of the turn's turn.started. Send it as before for older turns."`
 	Started    time.Time  `json:"started,omitzero" doc:"When the turn started: the time of its turn.started. Absent until it starts; asked is when it was asked for."`
@@ -129,6 +130,20 @@ func (s *Store) FirstStartSince(session string, from int64) (t time.Time, ok boo
 	return time.Unix(0, tm.Int64).UTC(), true, nil
 }
 
+// lastCall is the subquery of a turn's last call, for a turn.started row
+// named e: its newest model.requested that is not a side call (event.Event
+// Side), whose reply is the turn's reply. A side call, such as Claude Code's
+// check of a command, can come after the agent's last answer, and its text
+// is never the turn's reply. It reads the turn's requests newest first
+// through events_turn_kind and stops at the first one of the agent's own
+// line, so only side calls after it have their data read. bound narrows the
+// requests further (the list's seq limit), or is empty.
+func lastCall(bound string) string {
+	return `(SELECT c.seq FROM events c WHERE c.session = e.session AND c.turn = e.turn
+					AND c.kind = 'model.requested' ` + bound + `
+					AND COALESCE(json_extract(c.data, '$.side'), 0) = 0 ORDER BY c.seq DESC LIMIT 1)`
+}
+
 // turnsSQL is the turn list's page of turns, newest first, for a where on
 // the turn.started rows (e). Each turn's call count and last call are read
 // through events_turn_kind, and its number through events_turn_started,
@@ -141,18 +156,19 @@ func turnsSQL(where string) string {
 			SELECT e.seq, e.session, e.turn,
 				(SELECT COUNT(*) FROM events c WHERE c.session = e.session AND c.turn = e.turn
 					AND c.kind = 'model.requested' AND c.seq <= ?) AS calls,
+				` + lastCall("AND c.seq <= ?") + ` AS last_call,
 				(SELECT MAX(c.seq) FROM events c WHERE c.session = e.session AND c.turn = e.turn
-					AND c.kind = 'model.requested' AND c.seq <= ?) AS last_call
+					AND c.kind = 'model.requested' AND c.seq <= ?) AS last_any
 			FROM events e WHERE ` + where + ` ORDER BY e.seq DESC LIMIT ?
 		), u AS (
 			SELECT t.seq, t.calls, t.last_call,
 				(SELECT p.seq FROM events p
 					WHERE p.session = t.session AND p.turn = t.turn AND p.kind = 'model.responded' AND p.seq <= ?
-					AND CASE WHEN COALESCE(json_extract(q.data, '$.exchange'), '') <> ''
-						THEN json_extract(p.data, '$.exchange') = json_extract(q.data, '$.exchange')
-						ELSE COALESCE(json_extract(p.data, '$.exchange'), '') = '' AND p.seq > q.seq END
-					ORDER BY p.seq LIMIT 1) AS reply
-			FROM t LEFT JOIN events q ON q.seq = t.last_call
+					AND CASE WHEN COALESCE(json_extract(a.data, '$.exchange'), '') <> ''
+						THEN json_extract(p.data, '$.exchange') = json_extract(a.data, '$.exchange')
+						ELSE COALESCE(json_extract(p.data, '$.exchange'), '') = '' AND p.seq > a.seq END
+					ORDER BY p.seq LIMIT 1) AS refusal
+			FROM t LEFT JOIN events a ON a.seq = t.last_any
 		)
 		SELECT s.seq, s.session, s.turn, s.time,
 			COALESCE(json_extract(s.data, '$.agent'), ''), COALESCE(json_extract(s.data, '$.agent_id'), ''),
@@ -164,7 +180,7 @@ func turnsSQL(where string) string {
 				WHERE n.session = s.session AND n.kind = 'turn.started' AND n.turn <> '' AND n.seq <= s.seq)
 		FROM u JOIN events s ON s.seq = u.seq
 			LEFT JOIN events q ON q.seq = u.last_call
-			LEFT JOIN events r ON r.seq = u.reply
+			LEFT JOIN events r ON r.seq = u.refusal
 		ORDER BY s.seq DESC`
 }
 
@@ -235,7 +251,7 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	hi := s.Last()
 	list := TurnList{Store: s.id, Seq: hi, Turns: []Turn{}}
 
-	args := []any{hi, hi, hi}
+	args := []any{hi, hi, hi, hi}
 	where := `e.kind = 'turn.started' AND e.turn <> '' AND e.seq <= ?`
 	if q.Session != "" {
 		where += ` AND e.session = ?`
@@ -251,13 +267,16 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	}
 	args = append(args, q.Limit+1, hi)
 	// The list carries no prompt or reply text; the single turn serves them
-	// (api.Turn, store.TurnText). The reply is still paired here for its model
-	// and for the refusal status and error the list shows.
+	// (api.Turn, store.TurnText).
 	//
-	// The turn's last model call is its model.requested with the highest seq.
-	// Its reply is the model.responded with the same exchange, the first if
-	// there are several; a request with no exchange takes the first reply after
-	// it that has none either. That is how the cockpit pairs a turn's calls.
+	// The turn's model is its last call's: its model.requested with the
+	// highest seq that is not a side call (lastCall). Its refusal is that of
+	// its newest call of any kind, a side call's too: a harness that stops
+	// when the vendor refuses its check of a command stopped for that reason.
+	// A call's reply is the model.responded with the same exchange, the first
+	// if there are several; a request with no exchange takes the first reply
+	// after it that has none either. That is how the cockpit pairs a turn's
+	// calls.
 	// t and u carry seqs and short fields only, never a whole event's data.
 	rows, err := s.r.Query(turnsSQL(where), args...)
 	if err != nil {
@@ -265,8 +284,8 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 	}
 	type key struct{ session, turn string }
 	at := map[key]int{}
-	// refused: the error of a turn's last call when the vendor, or the relay
-	// on its way, refused it with a status other than 200.
+	// refused: the error of a turn's newest call, a side call's too, when the
+	// vendor, or the relay on its way, refused it with a status other than 200.
 	refused := map[key]string{}
 	size := 0
 	stop := func() {

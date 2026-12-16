@@ -16,6 +16,7 @@ import (
 // an edit takes those three or keeps the agent's mode when mode is omitted,
 // empty or null.
 func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	e := newJobsEnv(t)
 	withAgents(t, e)
@@ -93,6 +94,7 @@ func TestOpenAPIAgentBodiesMatchTheService(t *testing.T) {
 
 // Both bodies hold the same fields under the same rules; only mode differs.
 func TestOpenAPIAgentBodiesDifferOnlyInMode(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	body := func(method, path string) *openapi3.Schema {
 		return doc.Paths.Value(path).GetOperation(method).RequestBody.Value.Content.Get("application/json").Schema.Value

@@ -180,3 +180,23 @@ func TestReplyError(t *testing.T) {
 		t.Fatalf("an error in the stream: %+v", evs)
 	}
 }
+
+// A built-in tool is offered under its key, beside the declared functions, so
+// a request with only built-in tools still offers tools and is never read as
+// a side call (Codex review, 2026-12-15).
+func TestBuiltInToolsAreOffered(t *testing.T) {
+	evs, err := Adapter{}.RequestEvents([]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}],` +
+		`"tools":[{"googleSearch":{}},{"functionDeclarations":[{"name":"run_command"}]},{"codeExecution":{}}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range evs {
+		if e.Kind == event.ModelRequested {
+			if got := strings.Join(e.ToolsOffered, ","); got != "googleSearch,run_command,codeExecution" {
+				t.Errorf("tools_offered = %q, want the built-in tools by key and the function by name", got)
+			}
+			return
+		}
+	}
+	t.Fatal("no model.requested")
+}

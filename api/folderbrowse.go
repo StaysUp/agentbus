@@ -111,7 +111,7 @@ func (a *API) browse(w http.ResponseWriter, r *http.Request, machine string, req
 		return
 	}
 	req.Machine = machine
-	job, ok := a.checkFolders(w, req)
+	job, ok := a.checkFolders(w, r, req)
 	if !ok {
 		return
 	}

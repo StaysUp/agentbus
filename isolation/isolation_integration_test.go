@@ -190,7 +190,7 @@ func TestOnlyGitRunsGit(t *testing.T) {
 	// repo works, and the record shows every git AgentBus ran. The copy backend's
 	// private checkpoints run git.
 	if err := os.WriteFile(filepath.Join(bin, "git"),
-		[]byte("#!/bin/sh\necho \"$@\" >> "+mark+"\nexec "+realGit+" \"$@\"\n"), 0o755); err != nil {
+		[]byte("#!/bin/sh\necho \"$(pwd -P)|$@\" >> "+mark+"\nexec "+realGit+" \"$@\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -212,10 +212,28 @@ func TestOnlyGitRunsGit(t *testing.T) {
 	}
 	Pick()
 	// Every git AgentBus ran was against a copy's OWN private repo (its --git-dir
-	// under .isolation), never a bare git on the person's folder.
+	// under .isolation), never a bare git on the person's folder. The one
+	// other git is a file's diff (workspace.UnifiedCount): git diff
+	// --no-index of two scratch files named a and b, run in a scratch folder
+	// of its own (agentbus-diff-*), which reads no repo. Each line is the
+	// folder git ran in, then its arguments.
+	person, err := filepath.EvalSymlinks(r)
+	if err != nil {
+		t.Fatal(err)
+	}
 	b, _ := os.ReadFile(mark)
-	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		if line == "" {
+	for _, entry := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if entry == "" {
+			continue
+		}
+		cwd, line, _ := strings.Cut(entry, "|")
+		if strings.Contains(line, r) || strings.Contains(line, person) || cwd == person || strings.HasPrefix(cwd, person+string(filepath.Separator)) {
+			t.Fatalf("git ran on the person's folder: %s", entry)
+		}
+		if strings.Contains(line, " diff --no-index ") && strings.HasSuffix(line, " -- a b") {
+			if !strings.HasPrefix(filepath.Base(cwd), "agentbus-diff-") {
+				t.Fatalf("a file's diff ran outside its scratch folder: %s", entry)
+			}
 			continue
 		}
 		if !strings.Contains(line, "--git-dir=") || !strings.Contains(line, ".isolation") {

@@ -24,10 +24,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testchild"
 )
 
 // pinStandIn is claude for these tests. A turn appends its prompt to a.txt,
@@ -92,9 +95,8 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	}
 	p.cmd = exec.Command(bin, args...)
 	p.cmd.Stdout, p.cmd.Stderr = logf, logf
-	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var env []string
-	for _, kv := range os.Environ() {
+	for _, kv := range ownEnv(t).Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
 		case "PATH", "AGENTBUS_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
@@ -103,13 +105,26 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 		env = append(env, kv)
 	}
 	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+os.Getenv("PATH"), "AGENTBUS_HOME="+home)
+	// A process group of its own, and its stacks in the log when the test
+	// fails or the run nears its -timeout (testchild).
+	testchild.Prepare(p.cmd)
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go func() { p.cmd.Wait(); logf.Close(); close(p.done) }()
+	child := testchild.Add(strings.Join(args, " "), p.cmd.Process.Pid, p.done, p.log)
 	t.Cleanup(func() {
-		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		defer child.Remove()
+		if t.Failed() {
+			// Where it was when the test gave up: its goroutine stacks.
+			child.Quit()
+		} else {
+			_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		}
 		<-p.done // a service that does not stop on SIGTERM waits here
+		if args[0] == "up" {
+			stopBuiltinRunners(t, p.log, home)
+		}
 		if t.Failed() {
 			b, _ := os.ReadFile(p.log)
 			t.Logf("%s:\n%s", strings.Join(args, " "), b)
@@ -486,6 +501,7 @@ func standInDir(t *testing.T) string {
 }
 
 func TestOneMachineFilesPinned(t *testing.T) {
+	t.Parallel()
 	bin, bins := built(t), standInDir(t)
 	home, addr := t.TempDir(), freeAddr(t)
 	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
@@ -503,6 +519,7 @@ func TestOneMachineFilesPinned(t *testing.T) {
 // folder, its turns run there, and its changes are applied there. B takes
 // none of its work, and no snapshot is taken.
 func TestSessionRunsOnItsFolderMachine(t *testing.T) {
+	t.Parallel()
 	bin, bins := built(t), standInDir(t)
 	serverHome, addr := t.TempDir(), freeAddr(t)
 	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
@@ -593,10 +610,11 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 // agentbus connector is retired: it says what to run instead, with its own
 // flags, changes nothing and exits 2.
 func TestConnectorRetired(t *testing.T) {
+	t.Parallel()
 	bin := built(t)
 	home := t.TempDir()
 	cmd := exec.Command(bin, "connector", "-server", "http://127.0.0.1:1", "-folder", "/my folder", "-name", "box")
-	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+home)
+	cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home)
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 2 {
@@ -619,4 +637,24 @@ func countFiles(t *testing.T, dir string) int {
 		return nil
 	})
 	return n
+}
+
+// stopBuiltinRunners stops the runners an up started, each in its own
+// session (builtin.go), and waits until none holds its record's lock. Stopping
+// up leaves its runner running by design (#426), so without this the runner,
+// and what it starts (a harness's sign-in check writes under HOME), can still
+// write into the test's folders while the test removes them.
+func stopBuiltinRunners(t *testing.T, log, home string) {
+	t.Helper()
+	b, _ := os.ReadFile(log)
+	for _, line := range strings.Split(string(b), "\n") {
+		_, rest, ok := strings.Cut(line, "runner.spawned pid=")
+		if !ok {
+			continue
+		}
+		if pid, err := strconv.Atoi(strings.Fields(rest + " ")[0]); err == nil && pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGTERM)
+		}
+	}
+	waitFor(t, "up's runner to stop", func() bool { return !held(runnerLock(home)) })
 }

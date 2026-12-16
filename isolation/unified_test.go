@@ -4,9 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/staysup/agentbus/connector"
+	"github.com/staysup/agentbus/workspace"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -84,41 +85,6 @@ func TestConcurrentAppliesToOneFolder(t *testing.T) {
 	}
 }
 
-func TestUnified(t *testing.T) {
-	for _, c := range []struct {
-		name, a, b, change, want string
-	}{
-		{"one line in the middle", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", "1\n2\n3\n4\nfive\n6\n7\n8\n9\n", "modified",
-			"--- a/f\n+++ b/f\n@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n"},
-		{"added", "", "x\ny\n", "added", "--- /dev/null\n+++ b/f\n@@ -0,0 +1,2 @@\n+x\n+y\n"},
-		{"deleted", "x\n", "", "deleted", "--- a/f\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"},
-		{"no newline at the end", "a\nb", "a\nc", "modified",
-			"--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+c\n\\ No newline at end of file\n"},
-		{"two hunks", "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n", "one\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\ntwelve\n", "modified",
-			"--- a/f\n+++ b/f\n@@ -1,4 +1,4 @@\n-1\n+one\n 2\n 3\n 4\n@@ -9,4 +9,4 @@\n 9\n 10\n 11\n-12\n+twelve\n"},
-		{"a line added", "a\nb\n", "a\nnew\nb\n", "modified", "--- a/f\n+++ b/f\n@@ -1,2 +1,3 @@\n a\n+new\n b\n"},
-	} {
-		if got := unified("f", []byte(c.a), []byte(c.b), c.change); got != c.want {
-			t.Errorf("%s:\n%s\nwant:\n%s", c.name, got, c.want)
-		}
-	}
-}
-
-// A middle too big for the matcher is still a whole diff: all removed, then
-// all added.
-func TestUnifiedPastTheTable(t *testing.T) {
-	var a, b strings.Builder
-	for i := range 2000 {
-		a.WriteString("a" + strings.Repeat("x", i%7) + "\n")
-		b.WriteString("b" + strings.Repeat("y", i%5) + "\n")
-	}
-	d := unified("f", []byte(a.String()), []byte(b.String()), "modified")
-	// "\n+" also counts the +++ header line.
-	if strings.Count(d, "\n-") != 2000 || strings.Count(d, "\n+") != 2001 || !strings.Contains(d, "@@ -1,2000 +1,2000 @@") {
-		t.Fatalf("diff past the table: %d removed, %d added", strings.Count(d, "\n-"), strings.Count(d, "\n+"))
-	}
-}
-
 // A turn's diff gives each changed text file its own diff, the first turn's
 // from the person's folder (base saves nothing), and marks a binary file.
 func TestDiffHasFileDiffs(t *testing.T) {
@@ -189,4 +155,57 @@ func TestDiffHasFileDiffs(t *testing.T) {
 	if len(c.Files) != 1 || c.Files[0].Diff != nil || !c.Files[0].DiffLeftOut {
 		t.Fatalf("a.txt of a copy never read: %+v", c.Files)
 	}
+}
+
+// The diffs of one checkpoint diff share one time limit: past it, no
+// more git runs, every file left has no diff, and DiffsCut says so, so a
+// git that hangs never holds the space for long. Here the limit has passed
+// when the diffs start (diffsTime 0): no git runs, both files are cut.
+func TestFileDiffsShareOneTimeLimit(t *testing.T) {
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	shim := filepath.Join(dir, "git")
+	if err := os.WriteFile(shim, []byte("#!/bin/sh\necho x >> "+ran+"\nexit 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Only the diffs' git: the copy's own private repo runs the real one.
+	workspace.UseDiffGit(shim, nil)
+	t.Cleanup(func() { workspace.UseDiffGit(realGit(t), nil) })
+	old := diffsTime
+	diffsTime = 0
+	t.Cleanup(func() { diffsTime = old })
+
+	src := t.TempDir()
+	fixture(t, src, map[string]string{"a.txt": "one\n", "b.txt": "two\n"})
+	b, s := open(t, Copy, src)
+	defer b.Close(s)
+	fixture(t, s.Dir, map[string]string{"a.txt": "ONE\n", "b.txt": "TWO\n"})
+	if _, err := b.Checkpoint(s, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	c, err := b.Diff(s, Base, "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.DiffsCut || len(c.Files) != 2 {
+		t.Fatalf("diffs past the time limit: %+v", c)
+	}
+	for _, f := range c.Files {
+		if f.Diff != nil || !f.DiffLeftOut {
+			t.Fatalf("%s: %+v, want left out", f.Path, f)
+		}
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("git ran past the time limit")
+	}
+}
+
+// realGit is the git on PATH, which the diffs ran before a test pointed
+// them elsewhere.
+func realGit(t *testing.T) string {
+	p, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

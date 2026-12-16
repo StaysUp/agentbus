@@ -130,6 +130,9 @@ type Store struct {
 	// (prune.go, SweepPieces). Nil while no sweep runs.
 	sweepMu   sync.Mutex
 	sweepSeen map[string]bool
+	// lacksQuery, when set, is told of each query Lacks runs and its
+	// arguments: a test's hook, to count them and read their plans.
+	lacksQuery func(query string, args []any)
 	// sweepRead, when set, is told when a sweep has read what the calls
 	// name, before it deletes anything: a test's hook, to keep a call then.
 	sweepRead func()
@@ -185,7 +188,7 @@ func Open(path string) (*Store, error) {
 	}
 	s, err := openLocked(path)
 	if err != nil {
-		lock.Close() // closing the file releases the lock
+		unlockClose(lock)
 		return nil, err
 	}
 	s.lock = lock
@@ -332,7 +335,11 @@ func (s *Store) init() error {
 	if _, err := tx.Exec(planFill); err != nil {
 		return fmt.Errorf("store: keep plan readings: %w", err)
 	}
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&s.last); err != nil {
+	// The next seq follows the highest the record holds, or the floor a
+	// rewrite kept when it left out the newest events (store/compact.go,
+	// seqFloorKey), so a seq is never handed out twice.
+	if err := tx.QueryRow(`SELECT MAX(COALESCE((SELECT MAX(seq) FROM events), 0),
+		COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '` + seqFloorKey + `'), 0))`).Scan(&s.last); err != nil {
 		return fmt.Errorf("store: read last seq: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -653,7 +660,20 @@ func (s *Store) Close() error {
 	if s.lock == nil { // OpenReadOnly: one handle, no lock
 		return s.r.Close()
 	}
-	return errors.Join(s.r.Close(), s.w.Close(), s.lock.Close())
+	err := errors.Join(s.r.Close(), s.w.Close())
+	unlockClose(s.lock)
+	return err
+}
+
+// unlockClose releases the flock held on f, then closes f. Closing alone is
+// not enough: the lock belongs to the open file, and a child forked by
+// another goroutine holds a copy of every file until it execs, so the lock
+// would stay held until then and the next Open would read the store in use
+// (2026-12-15, a service stopped and started again in one process). LOCK_UN
+// releases it for every copy.
+func unlockClose(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
 }
 
 // Record is one stored event: its seq, kind and JSON, which includes the seq.

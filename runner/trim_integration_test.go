@@ -51,6 +51,12 @@ func (c *trimHeld) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(jobs.TakenWork{
 			Job:     &queue.Job{ID: "job_new", Kind: queue.KindTurn, Turn: "t_new", Session: "s_new"},
 			Attempt: &queue.Attempt{ID: "att_new", Number: 1}, LeaseUntil: &until})
+	case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+		// Control names its protocol in every beat's reply, and the runner
+		// keeps the latest. A reply without it reads as protocol 0, and a
+		// trim that starts after that reply skips itself (12-15: this test
+		// waited 34 minutes in CI for a question that never came).
+		json.NewEncoder(w).Encode(jobs.RunnerBeatReply{Protocol: jobs.ProtocolVersion})
 	case strings.HasSuffix(r.URL.Path, "/attempts/att_new/start"):
 		close(c.started)
 		// No longer current: the job's work stops here.

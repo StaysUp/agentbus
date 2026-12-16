@@ -531,6 +531,7 @@ var routes = slices.Concat([]route{
 			"files is a page, sorted by path: each file the apply would write or remove, with its change (added, modified or deleted) against the folder now, how many lines it adds and removes, and its unified diff for small text files; a file with no diff says diff_left_out. count is every file. Page the rest with before set to the previous page's next_before and event set to the event id, so every page is of the same preview. truncated is set only when the stored preview kept fewer files than count because they were too many to send (some are not in the record at all); that is distinct from a page simply holding fewer than count, which next_before continues. " +
 			"conflicts lists each file the apply would refuse, with why: a file in the folder that is neither as it was at the start of the changes nor already as they leave it. Those files are in files too. " +
 			"unapplied is true when files or conflicts is not empty; turn is the turn to apply. When every change is applied, or the folder already holds them, unapplied is false and files is empty. " +
+			"A turn's changes reach the record when its job ends: turn.changed, then turn.ended, never before. So while a turn of the workspace has not ended and the record holds nothing unapplied, the route answers 409, not ready, rather than an empty preview: read it again on turn.ended. turn.completed, the end of one model reply within a turn, is not that moment. Earlier unapplied turns are previewed as usual while a later one runs. " +
 			"A workspace that works in the folder as it is, not in an isolated copy, answers isolated false, with why; so does a closed workspace, whose copy is gone. A workspace made from another workspace's copy is never applied: it answers no files, with why. The reply waits up to 30 seconds for the folder's machine when a fresh preview is run.",
 		query: []param{
 			{name: "fresh", doc: "true runs a new preview instead of reusing the stored one: the Refresh on the changes view, and opening the apply view."},
@@ -539,7 +540,7 @@ var routes = slices.Concat([]route{
 			{name: "limit", doc: "Files per page. 100 when absent.", integer: true, min: 1, max: maxTurnLimit}},
 		replies: []reply{ok(200, WorkspaceChangesPage{}, "A page of the preview."),
 			badRequest, fail(404, "No such workspace."),
-			fail(409, "An apply of the workspace has not ended (ask again once it has), a running turn of it took in the folder (ask again once it ends), or the preview could not be made: error says why. Nothing was written."),
+			fail(409, "An apply of the workspace has not ended (ask again once it has), a running turn of it took in the folder (ask again once it ends), a turn of it has not ended and nothing earlier is unapplied, so its changes are not ready (ask again on turn.ended), or the preview could not be made: error says why. Nothing was written."),
 			tooMany, fail(503, "The runner of the folder's machine has not been seen for a minute. Nothing was written."),
 			fail(504, "The folder's machine did not answer within 30 seconds. Nothing was written."), storeFailed},
 		at:    atWorkspace,
@@ -557,7 +558,7 @@ var routes = slices.Concat([]route{
 			"A file is never looked up through a link in the folder, nor written through one. A turn may put a folder where a file or a link was, a file or a link where a folder was, or change only the case of a name. " +
 			"A folder makes way only when every file in it is one the changes remove. " +
 			"After an update's merge left conflict markers in the copy, and until an apply or discard finishes, a file that still holds them (<<<<<<< this session ... >>>>>>> your folder) is refused the same way, until the agent combines it; a workspace with no such merge never checks. A path an update a running turn asked for could not make as its merge has it (a folder in the way, a file changed while it wrote) is refused by the same check while the copy still holds what the update left there, until a turn changes it. " +
-			"Applying again when nothing is unapplied is a no-op: 200 with already true. " +
+			"Applying again when nothing is unapplied is a no-op: 200 with already true. With no turn named, while a turn of the workspace has not ended and nothing earlier is unapplied, the answer is 409 instead: that turn's changes are not ready until turn.ended. " +
 			"An apply that was refused may be asked for again. " +
 			"It runs on the runner of the folder's machine, in a place of its own, so it does not wait behind running turns, except one that took in the folder: from a turn's update_files until that turn ends, the workspace is not applied (409), since the turn's merges reach the record only at its end.\n\n" +
 			"The reply comes at once: 202 with state queued and event, the id the record gives the apply's outcome. Nothing waits for the apply to run. " +
@@ -570,7 +571,7 @@ var routes = slices.Concat([]route{
 			ok(202, ApplyState{}, "Queued (or an apply of the same turn already waits or runs): event names the outcome the record will hold once it has run."),
 			badRequest,
 			fail(404, "This service keeps no queue, or no such workspace, or the named turn is not this service's."),
-			fail(409, "An apply of an earlier turn of the workspace has not ended, a discard, update or close of it still waits or runs, or a running turn of it took in the folder (update_files) and has not ended. Nothing was queued."),
+			fail(409, "An apply of an earlier turn of the workspace has not ended, a discard, update or close of it still waits or runs, a running turn of it took in the folder (update_files) and has not ended, or, with no turn named, a turn of it has not ended and nothing earlier is unapplied. Nothing was queued."),
 			tooMany, fail(503, "The runner of the folder's machine has not been seen for a minute. Nothing was written and no apply was made."), storeFailed},
 		at:    atWorkspace,
 		serve: (*API).applyWorkspace},
@@ -1060,6 +1061,9 @@ func (a *API) route(w http.ResponseWriter, r *http.Request, g run.Grant) {
 			withValues(r, vals)
 			if r, ok = a.allow(w, r, rt, id, g); !ok {
 				return
+			}
+			if a.beforeServe != nil {
+				a.beforeServe(r)
 			}
 			rt.serve(a, w, r, id)
 			return

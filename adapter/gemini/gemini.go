@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/staysup/agentbus/adapter"
@@ -86,11 +87,41 @@ type content struct {
 
 type inner struct {
 	Contents []content `json:"contents"`
-	Tools    []struct {
-		FunctionDeclarations []struct {
-			Name string `json:"name"`
-		} `json:"functionDeclarations"`
-	} `json:"tools"`
+	// Tools are kept raw: a tool holds functionDeclarations, or is a
+	// built-in one named by its key alone, such as {"googleSearch":{}} or
+	// {"codeExecution":{}} (Gemini API reference, Tool).
+	Tools []map[string]json.RawMessage `json:"tools"`
+}
+
+// toolNames names the tools a request offers: each function declaration by
+// its name, and a built-in tool by its key, which is the name it is offered
+// under. A request with only built-in tools still offers tools, so it is
+// never read as a side call (Codex review, 2026-12-15).
+func toolNames(tools []map[string]json.RawMessage) []string {
+	out := []string{}
+	for _, t := range tools {
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if k != "functionDeclarations" {
+				out = append(out, k)
+				continue
+			}
+			var decls []struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(t[k], &decls) != nil {
+				continue
+			}
+			for _, d := range decls {
+				out = append(out, d.Name)
+			}
+		}
+	}
+	return out
 }
 
 // request is a Code Assist request, or a plain Gemini one: then Request is
@@ -254,12 +285,7 @@ func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
 		}
 	}
-	tools := []string{}
-	for _, t := range in.Tools {
-		for _, d := range t.FunctionDeclarations {
-			tools = append(tools, d.Name)
-		}
-	}
+	tools := toolNames(in.Tools)
 	var u adapter.Unknowns
 	for _, c := range in.Contents {
 		if c.Role != "user" && c.Role != "model" {

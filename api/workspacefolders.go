@@ -69,11 +69,11 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	sb := true
 	made := event.Event{Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Folders: folders, Origin: maker}
 	if len(typed) > 0 {
-		a.typedWorkspace(w, conn, typed, body.IdempotencyKey, hash, body.sentHash, made)
+		a.typedWorkspace(w, r, conn, typed, body.IdempotencyKey, hash, body.sentHash, made)
 		return
 	}
 	id := queue.NewID("ws_")
-	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
+	a.idempotentCreate(w, r, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
 		func() (event.Event, bool) {
 			made.ID, made.Kind, made.Time, made.Workspace = "wc_"+id, event.WorkspaceCreated, a.cfg.Now().UTC(), id
 			return made, true

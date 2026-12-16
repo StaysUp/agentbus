@@ -21,7 +21,7 @@ import (
 // program here is the fake agent, which answers --version from
 // ABTEST_FAKE_VERSION.
 func TestRunOldProgramIsRefused(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-347")
+	t.Parallel()
 	const want = "agent opencode cannot start: the opencode on this machine is version 1.19.6, and a turn needs OpenCode 2 or later. " +
 		"Install OpenCode 2 or later (curl -fsSL https://opencode.ai/v2/install | bash), then try again."
 	for _, tc := range []struct {
@@ -29,7 +29,8 @@ func TestRunOldProgramIsRefused(t *testing.T) {
 		refused bool
 	}{{"1.19.6", true}, {"2.1.1", false}} {
 		t.Run(tc.version, func(t *testing.T) {
-			t.Setenv("ABTEST_FAKE_VERSION", tc.version)
+			ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-347")
+			ownEnv(t).Setenv("ABTEST_FAKE_VERSION", tc.version)
 			home := t.TempDir()
 			svc := openRouterService(t, home, "http://127.0.0.1:1/api")
 			tok := readToken(t, home)
@@ -63,6 +64,7 @@ func TestRunOldProgramIsRefused(t *testing.T) {
 // version is never asked. The program here is a script that writes the
 // environment of its --version.
 func TestOldProgramIsReadFromTheProbe(t *testing.T) {
+	t.Parallel()
 	oc, _ := harness.Get("opencode")
 	v := oc.Info().OwnEndpointEnv
 	for _, tc := range []struct {

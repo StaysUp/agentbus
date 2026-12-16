@@ -172,6 +172,11 @@ func diskFree(folder string) (int64, error) {
 	return int64(st.Bavail) * int64(st.Bsize), nil
 }
 
+// DiskFree is the free space, in bytes, on the disk that holds folder, as
+// an unprivileged process may use it: what the copy-and-swap rewrite checks
+// before it writes (agentbus record compact).
+func DiskFree(folder string) (int64, error) { return diskFree(folder) }
+
 // gigabytes is n bytes in GB, one decimal.
 func gigabytes(n int64) string {
 	return strconv.FormatFloat(float64(n)/1e9, 'f', 1, 64) + " GB"

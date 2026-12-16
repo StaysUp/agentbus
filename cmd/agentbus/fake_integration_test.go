@@ -22,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
+	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -77,6 +78,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "the guard's child reached the tests")
 		os.Exit(4)
 	}
+	// A run that nears its -timeout first has the controls and runners its
+	// tests started write their goroutine stacks to the log (testchild).
+	flag.Parse()
+	testchild.Watch()
 	os.Exit(m.Run())
 }
 
@@ -153,7 +158,7 @@ func fakeAPI() (base, tok string) {
 	return "", ""
 }
 
-// toolsName is a turn's own name for the tool server (harness.NewToolsName).
+// toolsName is a session's own name for the tool server (harness.ToolsNameFor).
 var toolsName = regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
 
 // codexToolsURL is codex's -c for the tool server's address, under a turn's
@@ -281,8 +286,10 @@ func fakeAgent() {
 	// With ABTEST_FAKE_CALL=1, one model call through the base URL, as
 	// Claude Code makes it. With 2, a second call whose conversation differs
 	// from the first, as one after a compaction does.
-	calls := []string{`{"model":"claude-x","messages":[{"role":"user","content":"fake turn"}]}`,
-		`{"model":"claude-x","messages":[{"role":"user","content":"summary of the turn so far"}]}`}
+	// Each offers a tool, as an agent's own call does: one with none is a
+	// side call, which ends no turn.
+	calls := []string{`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"fake turn"}]}`,
+		`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"summary of the turn so far"}]}`}
 	n, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_CALL"))
 	calls = calls[:min(n, len(calls))]
 	// With ABTEST_FAKE_BODY, that one model call instead.

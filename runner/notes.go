@@ -234,6 +234,30 @@ func (r *Runner) ReturnNotes(session, turn string, notes []event.Added) {
 	}
 }
 
+// Refused says the turn's agent read a refusal of the system (replay.Notes):
+// the turn gets its wall's hint (run.Engine.WallHint) as a note of the
+// runner's own, for the call being made, once a turn. A turn with no wall has
+// no hint and gets nothing. It answers whether it kept the hint now.
+func (r *Runner) Refused(session, turn string) bool {
+	at := r.sessionAttempt(session, turn)
+	if at == nil || r.cfg.Engine == nil {
+		return false
+	}
+	text := r.cfg.Engine.WallHint(session, turn)
+	if text == "" {
+		return false
+	}
+	at.mu.Lock()
+	given := at.hinted
+	at.hinted = true
+	at.mu.Unlock()
+	if given {
+		return false
+	}
+	at.localNote(text)
+	return true
+}
+
 // GaveNotes marks the notes a call of the turn carried that the vendor
 // accepted (replay.Notes).
 func (r *Runner) GaveNotes(session, turn string, notes []event.Added) {

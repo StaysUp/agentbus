@@ -177,7 +177,7 @@ func TestGuardFixesClaudeHistory(t *testing.T) {
 	srv, mem, upstream := guardGateway(t, anthropic.Adapter{}, "text/event-stream", claudeStream)
 	post(t, srv.URL+"/s/s1/t/t_1/v1/messages", runBody)
 	refusedEvents(t, mem, 1)
-	next := `{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"},` +
+	next := `{"model":"m","stream":true,"tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"},` +
 		`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_push","name":"AgentBusRefused_Bash","input":{"command":"git push"}}]},` +
 		`{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_push","content":"<tool_use_error>Error: No such tool available: AgentBusRefused_Bash</tool_use_error>","is_error":true}]}]}`
 	post(t, srv.URL+"/s/s1/t/t_1/v1/messages", next)
@@ -244,7 +244,7 @@ func TestGuardRefusesCodexStream(t *testing.T) {
 	}
 
 	// The history: the real name, and the refusal as a plain string.
-	next := `{"model":"m","stream":true,"input":[{"type":"custom_tool_call","call_id":"call_push","name":"AgentBusRefused_exec","input":"x"},` +
+	next := `{"model":"m","stream":true,"tools":[{"type":"custom","name":"exec"}],"input":[{"type":"custom_tool_call","call_id":"call_push","name":"AgentBusRefused_exec","input":"x"},` +
 		`{"type":"custom_tool_call_output","call_id":"call_push","output":[{"type":"input_text","text":"unsupported custom tool call"}]},` +
 		`{"type":"custom_tool_call","call_id":"call_ls","name":"exec","input":"y"},{"type":"custom_tool_call_output","call_id":"call_ls","output":"a b"}]}`
 	post(t, srv.URL+codexPath, next)

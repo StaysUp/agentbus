@@ -26,6 +26,7 @@ import (
 // it. This is the two-process proof — one HTTP request held open on control,
 // released by another.
 func TestToolCallHeldUntilPersonAnswers(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, askAgentAsked)
 
 	// The agent calls a does-tool: the gate holds it (no rule, effect does).
@@ -51,6 +52,7 @@ func TestToolCallHeldUntilPersonAnswers(t *testing.T) {
 // A person's refuse ends the hold with a plain refusal, and the call does not
 // run.
 func TestToolCallRefusedByPerson(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, askAgentAsked)
 	done := make(chan map[string]any, 1)
 	go func() {
@@ -68,6 +70,7 @@ func TestToolCallRefusedByPerson(t *testing.T) {
 // No answer in the hold window refuses the call with a plain message, and
 // records approval.decided so nothing is left pending (no next turn).
 func TestToolCallTimesOutWithNoAnswer(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 120*time.Millisecond, 0, askAgentAsked)
 	_, v := rpc(t, e, mcpWriteTok, askCall)
 	if dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "no one answered") {
@@ -81,6 +84,7 @@ func TestToolCallTimesOutWithNoAnswer(t *testing.T) {
 // A reads tool with no rule runs without a hold: a read is never held. The
 // window is short, so a (wrong) hold would time out rather than answer.
 func TestToolCallReadsRunsWithoutHold(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
 	_, v := rpc(t, e, mcpWriteTok, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search_history","arguments":{"q":"needle"}}}`)
 	if text := resultText(v); strings.Contains(text, "no one answered") || dig(v, "result", "isError") == true {
@@ -91,6 +95,7 @@ func TestToolCallReadsRunsWithoutHold(t *testing.T) {
 // A forbid entry naming a tool refuses the call outright, with no hold, and
 // records tool.refused with the entry.
 func TestToolCallForbidden(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 50*time.Millisecond, 0, func(p *settings.Policy) { p.Forbid = []string{"ask_agent"} })
 	_, v := rpc(t, e, mcpWriteTok, askCall)
 	if dig(v, "result", "isError") != true || !strings.Contains(resultText(v), "Forbid rule") {
@@ -104,6 +109,7 @@ func TestToolCallForbidden(t *testing.T) {
 // An allow entry naming a does-tool lets it run with no hold: a named rule
 // overrides the effect default.
 func TestToolCallAllowedByRuleRunsWithoutHold(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 50*time.Millisecond, 0, func(p *settings.Policy) { p.Allow = append(p.Allow, "ask_agent") })
 	_, v := rpc(t, e, mcpWriteTok, askCall)
 	if text := resultText(v); strings.Contains(text, "no one answered") {
@@ -116,6 +122,7 @@ func TestToolCallAllowedByRuleRunsWithoutHold(t *testing.T) {
 // shell command, which the person did not approve. The tool then runs, and
 // the shell command of that name is still asked.
 func TestToolCallAlwaysAddsTheToolRule(t *testing.T) {
+	t.Parallel()
 	for _, entry := range []string{"/usr/bin/ask_agent", "ask_agent"} {
 		e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) { p.Ask = []string{entry} })
 		done := make(chan map[string]any, 1)
@@ -149,6 +156,7 @@ func TestToolCallAlwaysAddsTheToolRule(t *testing.T) {
 // An approval of the tool gate recorded with a bare tool name, as one made
 // before the tool: rule could be, adds only tool:<name> on "always".
 func TestAlwaysOnAnOldToolApprovalAddsTheToolRule(t *testing.T) {
+	t.Parallel()
 	h := heldReply{id: toolApprovalPrefix + "0123456789abcdef", toolName: "ask_agent", rules: []string{"ask_agent"}}
 	if got := alwaysRules(h); len(got) != 1 || got[0] != "tool:ask_agent" {
 		t.Errorf("alwaysRules = %v, want [tool:ask_agent]", got)
@@ -162,6 +170,7 @@ func TestAlwaysOnAnOldToolApprovalAddsTheToolRule(t *testing.T) {
 // An "always" on one tool call held by a wildcard keeps the wildcard in ask
 // and adds only that tool to allow, so the next other tool is still asked.
 func TestToolCallAlwaysKeepsAWildcardAsked(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
 		p.Ask = []string{"tool:*"}
 		p.Allow = without(p.Allow, []string{"tool:*"})
@@ -186,6 +195,7 @@ func TestToolCallAlwaysKeepsAWildcardAsked(t *testing.T) {
 // An approval whose rules hold a wildcard (as one recorded before this rule
 // could) writes nothing for the wildcard: it stays in ask and is not allowed.
 func TestAlwaysNeverMovesARecordedWildcard(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
 		p.Ask = []string{"*", "tool:*"}
 		p.Allow = without(p.Allow, []string{"tool:*", "*"})
@@ -206,6 +216,7 @@ func TestAlwaysNeverMovesARecordedWildcard(t *testing.T) {
 // agent cannot pin control's resources. With the cap at one, a first call holds
 // and a second is refused at once.
 func TestToolCallAdmissionCapRefusesExtras(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 1, askAgentAsked)
 	// The first call takes the one slot and holds.
 	held := make(chan map[string]any, 1)
@@ -254,6 +265,7 @@ func approvalRule(t *testing.T, e *env, id string) string {
 // HELD, not pre-rejected; once allowed, the route — not the gate — decides it
 // and returns its own error.
 func TestToolCallEmptyInputHeldThenRouteRejects(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, askAgentAsked)
 	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask_agent","arguments":{"agent":"a_x","prompt":""}}}`
 	done := make(chan map[string]any, 1)
@@ -277,6 +289,7 @@ func TestToolCallEmptyInputHeldThenRouteRejects(t *testing.T) {
 // second equivalent entry does not keep asking after the first is moved (R2),
 // and keeps a bare entry, which names a shell command too.
 func TestToolCallAlwaysClearsEveryToolAskEntry(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, func(p *settings.Policy) {
 		p.Ask = []string{"tool:ask_agent", "tool:/usr/bin/ask_agent", "ask_agent"}
 	})
@@ -297,6 +310,7 @@ func TestToolCallAlwaysClearsEveryToolAskEntry(t *testing.T) {
 // A built-in tool and a custom tool are gated by the same code: both are held
 // at the one dispatch point, then time out for want of an answer.
 func TestToolCallGatesBuiltinAndCustomAlike(t *testing.T) {
+	t.Parallel()
 	// Both tools on the ask list, so the gate holds each one (under the default
 	// tool:* allow a tool runs; a hold needs an ask rule).
 	e := toolGateEnv(t, 120*time.Millisecond, 0, func(p *settings.Policy) {
@@ -326,6 +340,7 @@ func TestToolCallGatesBuiltinAndCustomAlike(t *testing.T) {
 // allows the call at the last instant, the timeout must honor that answer and
 // run the call, never record a second decision that refuses it.
 func TestHoldFinalizationHonorsAPersonsAnswer(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, nil)
 	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1", Policy: policy.Of(policy.Copy)}))
 	id := "ap-tool-race1"
@@ -344,6 +359,7 @@ func TestHoldFinalizationHonorsAPersonsAnswer(t *testing.T) {
 
 // With no answer, the timeout records exactly one decision and refuses.
 func TestHoldFinalizationRecordsTimeoutWhenUnanswered(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, nil)
 	g := ptr(run.ForTurn(run.Grant{Session: "s1", Turn: "t_1", Root: "s1", Policy: policy.Of(policy.Copy)}))
 	id := "ap-tool-race2"
@@ -362,6 +378,7 @@ func TestHoldFinalizationRecordsTimeoutWhenUnanswered(t *testing.T) {
 // (his H1-parity call, 2026-11-18). This is what keeps a late timeout from
 // refusing an allowed call (r5), with no lock.
 func TestAllowWinsOverTimeout(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, time.Hour, 0, nil)
 	id := "ap-tool-allowwins"
 	e.api.changed(event.Event{Kind: event.ApprovalRequested, Session: "s1", Turn: "t_1", Approval: id}, "")

@@ -177,6 +177,9 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 		return e.Event == event && e.Subject == "" && e.Filter == filter && e.Session == to && e.Report == report
 	}
 	err = q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{maker.Key, maker.Turn}); err != nil {
+			return err
+		}
 		if key != "" {
 			existing, err := onByKey(tx, team, key)
 			switch {
@@ -190,10 +193,10 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 				return err
 			}
 		}
-		var id, live string
+		var id, rep string
 		switch err := tx.QueryRow(`SELECT id, COALESCE(report, '') FROM ons WHERE team = ? AND event = ? AND subject = '' AND session = ? AND filter = ? AND off IS NULL
-			ORDER BY created, id LIMIT 1`, team, event, to, string(fl)).Scan(&id, &live); {
-		case err == nil && storedReport(live) != report:
+			ORDER BY created, id LIMIT 1`, team, event, to, string(fl)).Scan(&id, &rep); {
+		case err == nil && storedReport(rep) != report:
 			return ErrOtherReport
 		case err == nil:
 			// One live on per watched session and target: a second would

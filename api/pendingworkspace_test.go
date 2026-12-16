@@ -71,6 +71,7 @@ func turnBody(session string) string {
 // accepted, never "no such workspace", and so is its turn. No runner takes
 // the turn until the workspace is made; then it runs there, in its folder.
 func TestSessionOnAWorkspaceStillCheckedRunsOnceItIsMade(t *testing.T) {
+	t.Parallel()
 	e, c := pendingEnv(t)
 	session, st := sessionAndTurn(t, e, c.Workspace)
 	if j, _, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneInteractive); err != nil || ok {
@@ -100,6 +101,7 @@ func TestSessionOnAWorkspaceStillCheckedRunsOnceItIsMade(t *testing.T) {
 // A check that is refused ends the turn waiting for it failed, with the
 // check's own reason, and a session posted after that is refused with it.
 func TestRefusedCheckEndsTheWaitingTurnWithItsReason(t *testing.T) {
+	t.Parallel()
 	e, c := pendingEnv(t)
 	_, st := sessionAndTurn(t, e, c.Workspace)
 	const why = "the folder does not exist on the chosen machine"

@@ -68,6 +68,7 @@ func callStatus(t *testing.T, v map[string]any) int {
 // router does. A read runs at once; the default rules (tool:* allowed) let a
 // write through to its route.
 func TestCallAPIIsTheTurnTokensRights(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/api/v0/turns", ""},                       // its own session's turns
@@ -109,6 +110,7 @@ func TestCallAPIIsTheTurnTokensRights(t *testing.T) {
 // part, no encoded one, not the tool server itself, not a stream, and a GET
 // carries no body. Each is refused before it is sent, in fixed words.
 func TestCallAPIRefusesABadCall(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
 	for _, c := range []struct{ method, path, body, why string }{
 		{"GET", "http://evil.example/api/v0/turns", "", "must start /api/v0/"},
@@ -158,6 +160,7 @@ func TestCallAPIRefusesABadCall(t *testing.T) {
 
 // decideCall's order, by the rules alone.
 func TestDecideCall(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		rules  gateway.Rules
@@ -183,6 +186,7 @@ func TestDecideCall(t *testing.T) {
 // The route a call names is the route the router picks, for every route of
 // the table a token may call.
 func TestCallRouteIsTheRoutersRoute(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
 	for i := range routes {
 		rt := &routes[i]
@@ -211,6 +215,7 @@ func TestCallRouteIsTheRoutersRoute(t *testing.T) {
 // whole size and the from of the next part; reading on from there joins up
 // to the whole reply. One within the cap is as it was.
 func TestCallReplyCut(t *testing.T) {
+	t.Parallel()
 	small := strings.Repeat("a", maxCallReply)
 	if callReplyCut(small, 0, true) != small {
 		t.Error("a reply within the cap was cut")
@@ -256,6 +261,7 @@ func TestCallReplyCut(t *testing.T) {
 // call_api is listed to a turn whose rules let it use the tool server, with
 // the apps, and to no token that is not a turn's.
 func TestCallAPIListed(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	if !slices.Contains(toolNames(t, e, mcpWriteTok), CallAPITool) {
 		t.Errorf("call_api is not listed: %v", toolNames(t, e, mcpWriteTok))
@@ -271,6 +277,7 @@ func TestCallAPIListed(t *testing.T) {
 // on one method refuses that method under an allow on the whole tool, while
 // another method still runs.
 func TestCallAPIForbidWinsAtEveryLevel(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		rules  gateway.Rules
 		method string
@@ -290,6 +297,7 @@ func TestCallAPIForbidWinsAtEveryLevel(t *testing.T) {
 // (CodeRabbit, 12-07): a tool error that starts with the status, HTTP 403
 // Forbidden, then the route's JSON error.
 func TestCallAPIRefusalIsAsDocumented(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
 	v := callAPI(t, e, mcpWriteTok, "GET", "/api/v0/sessions/other", "") // out of its tree
 	want := toolStatus(http.StatusForbidden) + `: {"error":`

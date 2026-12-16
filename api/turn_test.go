@@ -48,6 +48,7 @@ func postNext(t *testing.T, e *env) (int, string) {
 // the note limit, so it is a queued turn, never a message offered as a note
 // (TestSteerHidesTheMessage).
 func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
+	t.Parallel()
 	entered, release := make(chan struct{}), make(chan struct{})
 	// Only the first start waits; the queued one is refused at once (its
 	// binary is not found) when its turn comes. POST answers at once for both.
@@ -132,6 +133,7 @@ func TestNextTurnQueuesWhileAnotherIsStarting(t *testing.T) {
 // A child the store shows running keeps the session busy too, even one this
 // process did not start (such as one stored just before a restart).
 func TestNextTurnRefusedWhileAChildIsOpen(t *testing.T) {
+	t.Parallel()
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
 	if _, _, err := e.store.Append(event.Event{ID: "evt_4", Kind: event.RunStarted, Time: time.Now().UTC(),
 		Session: "s1", Hold: "hold_2"}); err != nil {
@@ -145,6 +147,7 @@ func TestNextTurnRefusedWhileAChildIsOpen(t *testing.T) {
 // GET /sessions/{id}/events?turn= keeps one session's events of a turn id
 // that two sessions share, and a turn that is not an id shape is refused.
 func TestSessionEventsTurnQuery(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, s := range []string{"s1", "s2"} {
 		for _, k := range []event.Kind{event.TurnStarted, event.ModelRequested} {
@@ -186,6 +189,7 @@ func TestSessionEventsTurnQuery(t *testing.T) {
 // GET /turns carries facts only — no prompt or reply text — while GET
 // /turns/{id} serves the whole prompt and reply, read from the record.
 func TestSingleTurnWholePromptAndReply(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	prompt := strings.Repeat("p", 1200) // longer than any former 500-char preview
 	reply := strings.Repeat("r", 1200)
@@ -232,6 +236,7 @@ func TestSingleTurnWholePromptAndReply(t *testing.T) {
 // seen from a terminal, with no session.created and no resume id, is not
 // resumable, and its turn is still queued.
 func TestSessionWhoseOnlyTurnIsAShellLineTakesTheNext(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	e := stackEnv(t, stack{wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound },
 		before: func(st *store.Store) {
@@ -289,6 +294,7 @@ func TestSessionWhoseOnlyTurnIsAShellLineTakesTheNext(t *testing.T) {
 // counts, and so do another session's turn and a queued close. POST, the
 // turn detail and the turn list all read that one count.
 func TestAheadCountsAFinishingJob(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	// A close reads the workspace's applied state from the record, the same
 	// wiring the server gives the queue.

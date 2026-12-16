@@ -14,6 +14,7 @@ import (
 // workspace reads back with its mode, a session in it lists with it, and a
 // workspace made from a Sandbox one is a Sandbox one.
 func TestWorkspaceMode(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	make := func(body string) (int, store.Workspace, string) {
 		t.Helper()
@@ -132,6 +133,7 @@ func TestWorkspaceMode(t *testing.T) {
 
 // ModeOf is the only way a job learns its workspace is a Sandbox one.
 func TestModeOf(t *testing.T) {
+	t.Parallel()
 	for mode, want := range map[string]string{store.ModeSandbox: "sandbox", store.ModeCopy: "", store.ModeDirect: "", "": ""} {
 		if got := ModeOf(store.Workspace{Mode: mode}); got != want {
 			t.Errorf("ModeOf(%q) = %q, want %q", mode, got, want)

@@ -59,6 +59,7 @@ func findingsEnv(t *testing.T, perm string) (*env, string) {
 // first turn of an explicit session set spec.Session, so the runner treated it
 // as a continuation and no copy was made.)
 func TestWorkspaceTurnsShareTheCopy(t *testing.T) {
+	t.Parallel()
 	e, dir := findingsEnv(t, "")
 	folder := t.TempDir()
 	ref, machine := e.folderRef(t, folder)
@@ -89,6 +90,7 @@ func TestWorkspaceTurnsShareTheCopy(t *testing.T) {
 // folder.) An ask takes the asker's workspace id, so the turn it is asked from
 // cannot change where the asked turn runs.
 func TestAskFromALaterTurnStaysInTheSandbox(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("orig\n"), 0o644); err != nil {
@@ -122,6 +124,7 @@ func TestAskFromALaterTurnStaysInTheSandbox(t *testing.T) {
 // GET /sessions reported sandbox: false while it ran.) The workspace records the
 // mode at creation, so Store.Workspace answers sandbox: true at once.
 func TestNewSessionReportsSandboxWhileTurnRuns(t *testing.T) {
+	t.Parallel()
 	e, dir := findingsEnv(t, "")
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -141,6 +144,7 @@ func TestNewSessionReportsSandboxWhileTurnRuns(t *testing.T) {
 // the isolation key retired in 0.6.12. (Parked P2.5: isolation = none
 // contradicted sandbox: true.)
 func TestSandboxTrueIgnoresIsolationNone(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("isolation = \"none\"\n"), 0o600); err != nil {
 		t.Fatal(err)

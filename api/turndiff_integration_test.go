@@ -30,6 +30,12 @@ import (
 // resume id, so the session continues.
 func diffEnv(t *testing.T, perm string) (*env, string) {
 	t.Helper()
+	return diffStack(t, stack{permissions: perm})
+}
+
+// diffStack is diffEnv on the stack s, whose wire it sets.
+func diffStack(t *testing.T, s stack) (*env, string) {
+	t.Helper()
 	dir := t.TempDir()
 	script := `for a; do p="$a"; done; echo '{"type":"result","session_id":"sid-'$$'"}'; ` +
 		`case "$p" in ` +
@@ -42,7 +48,8 @@ func diffEnv(t *testing.T, perm string) (*env, string) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"},
 			Env: []string{"PATH=/usr/bin:/bin", "D=" + dir, "ANTHROPIC_BASE_URL=" + baseURL}}, nil
 	}
-	e := stackEnv(t, stack{wire: wire, permissions: perm})
+	s.wire = wire
+	e := stackEnv(t, s)
 	releaseAllAtEnd(t, dir)
 	return e, dir
 }
@@ -148,6 +155,7 @@ func appliedState(e event.Event) ApplyState {
 // workspace is 404; an unknown workspace is 404; a direct workspace is 400; a
 // malformed body is 400.
 func TestWorkspaceApplyRoute(t *testing.T) {
+	t.Parallel()
 	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\ntwo\n"), 0o644)
@@ -224,6 +232,7 @@ func turnChangesOf(t *testing.T, e *env, turn string) TurnChangesPage {
 // with 409, naming it, and writes nothing; once it is resolved the apply
 // goes through, here from another turn's own token.
 func TestTurnDiffAndApply(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	e, dir := diffEnv(t, perm)
 	folder := t.TempDir()
@@ -418,6 +427,7 @@ func TestTurnDiffAndApply(t *testing.T) {
 // and the diff's files are null. (The copy's private git repo tracks the copy
 // for Discard; it never touches the person's folder -- TestDiscardLeavesThePersonsRepo.)
 func TestTurnChangesAreTheCheckpointDiff(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"copy", "folder"} {
 		t.Run(mode, func(t *testing.T) {
 			e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))

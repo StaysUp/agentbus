@@ -19,6 +19,10 @@ type fakeNotes struct {
 	waiting  []event.Added
 	returned int
 	gave     int
+	// hint is the note Refused keeps at the first refusal; refused counts
+	// the calls of Refused.
+	hint    string
+	refused int
 }
 
 func (f *fakeNotes) TakeNotes(_, _ string) []event.Added {
@@ -28,6 +32,17 @@ func (f *fakeNotes) TakeNotes(_, _ string) []event.Added {
 }
 
 func (f *fakeNotes) GaveNotes(_, _ string, notes []event.Added) { f.gave += len(notes) }
+
+// Refused counts the refusals the turn's agent read, and keeps hint as a
+// waiting note at the first, as a runner keeps its wall's hint once a turn.
+func (f *fakeNotes) Refused(_, _ string) bool {
+	f.refused++
+	if f.hint == "" || f.refused > 1 {
+		return false
+	}
+	f.waiting = append(f.waiting, event.Added{Kind: event.AddedNote, Bytes: len(f.hint), Text: f.hint, Note: -1})
+	return true
+}
 
 func (f *fakeNotes) ReturnNotes(_, _ string, notes []event.Added) {
 	f.returned += len(notes)
@@ -85,7 +100,7 @@ func noteCasesOf(text string) []noteCase {
 	claudeSummary := `{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation. Summary: listed files."}]}`
 	claudeSys := `{"role":"system","content":"# Environment\nenv"}`
 	codexHead := func(p string) string {
-		return `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th1","input":[` +
+		return `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th1","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[` +
 			`{"type":"message","role":"developer","content":[{"type":"input_text","text":"base"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["model.base_instructions"]}},` +
 			`{"type":"message","role":"user","content":[{"type":"input_text","text":"` + p + `"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text"]}}`
 	}
@@ -132,8 +147,8 @@ func noteCasesOf(text string) []noteCase {
 		{name: "openai-responses", replayer: NewCodex, conversation: "input",
 			first: codexHead("one") + `]}`, second: codexHead("one") + codexStep("c1") + `]}`,
 			third:     codexHead("one") + codexStep("c1") + codexStep("c2") + `]}`,
-			compacted: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th1","input":[` + codexBase + `,` + codexSummary + codexStep("c3") + `]}`,
-			again: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th1","input":[{"type":"compaction","encrypted_content":"U1VNMg=="}` +
+			compacted: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th1","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[` + codexBase + `,` + codexSummary + codexStep("c3") + `]}`,
+			again: `{"model":"gpt-x","stream":true,"store":false,"prompt_cache_key":"th1","tools":[{"type":"function","name":"exec","parameters":{"type":"object"}}],"input":[{"type":"compaction","encrypted_content":"U1VNMg=="}` +
 				codexStep("c4") + codexStep("c5") + `]}`,
 			afterSummary: 1,
 			side:         `{"model":"gpt-x","prompt_cache_key":"other","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"one"}]}]}`,
@@ -653,14 +668,16 @@ func TestRefusedCallIsNoBase(t *testing.T) {
 	}
 }
 
-// A history built from a stored request that holds the bad pair, as a turn
-// whose last call was refused leaves it: the note moves in front of the
-// system message, and the next turn is spliced, sound.
+// A history built from a stored request that holds the bad pair: the note
+// moves in front of the system message, and the next turn is spliced,
+// sound. A refused call is no base since the Codex review of 2026-12-14
+// (TestRefusedOnlyCallIsNoBase), so the pair reaches a history only from a
+// call the record holds as accepted; the mend still reads it right.
 func TestStoredBadPairIsMended(t *testing.T) {
 	src := newSource()
 	src.addTurn("t1", "remember the word kiwi", "")
-	src.refusedCall(t, "t1", "x-0", badPair)
-	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
+	src.addCall(t, "t1", "x-0", badPair, t1Reply, "end_turn")
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
 	src.addTurn("t2", "which word?", "t1")
 	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
 	if rw.Refuse != nil || rw.Body == nil {
@@ -678,6 +695,28 @@ func TestStoredBadPairIsMended(t *testing.T) {
 	}
 	if at < 0 || !strings.Contains(msgs[at+1], "a late reminder") {
 		t.Fatalf("the note should stand before the system message it followed:\n%s", strings.Join(msgs, "\n"))
+	}
+}
+
+// A turn whose only main call the vendor refused, holding the bad pair: its
+// request is no base, in any part. The next turn gets turn 1's prompt and a
+// note, never the pair (Codex review, 2026-12-14).
+func TestRefusedOnlyCallIsNoBase(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.refusedCall(t, "t1", "x-0", badPair)
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
+	src.addTurn("t2", "which word?", "t1")
+	rw := New(src).Rewrite("s", "t2", []byte(t2First("which word?")))
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	b := string(rw.Body)
+	if strings.Contains(b, "the folder changed") || strings.Contains(b, "env one") {
+		t.Fatalf("the refused request is in the next turn's history:\n%s", b)
+	}
+	if !strings.Contains(b, "not acted on: its last model request failed with status 400") {
+		t.Fatalf("no note naming the refusal:\n%s", b)
 	}
 }
 

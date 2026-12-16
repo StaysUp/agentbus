@@ -15,6 +15,7 @@ import (
 // as package wall starts), and the one packaging/srt pins, with every
 // package locked. install.sh installs the bundle, never srt by npm.
 func TestWallPinAgrees(t *testing.T) {
+	t.Parallel()
 	sh, err := os.ReadFile(filepath.Join(root(t), "install.sh"))
 	if err != nil {
 		t.Fatal(err)

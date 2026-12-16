@@ -17,7 +17,9 @@
 package harness
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -530,7 +532,7 @@ type Turn struct {
 	// Never a settings file of the person's.
 	Tools string
 	// ToolsName is the name the harness gives the tool server on this turn
-	// (NewToolsName): ToolServer and a part only this turn uses. Each
+	// (ToolsNameFor): ToolServer and a part only this session uses. Each
 	// harness names the server's tools after it (mcp__<name>__<tool> in
 	// claude, <name>_<tool> in OpenCode) and allows them by it, so no MCP
 	// server of the person's, whatever its name, is replaced by it or
@@ -573,24 +575,39 @@ type Turn struct {
 const ToolsHiddenWhy = "replaced by AgentBus tools"
 
 // ToolServer is the start of the name a harness gives the tool server on a
-// turn (Turn.ToolsName), so its tools read mcp__agentbus_<part>__call_api in
+// turn (Turn.ToolsName, ToolsNameFor), so its tools read mcp__agentbus_<part>__call_api in
 // claude, and the like elsewhere.
 const ToolServer = "agentbus"
 
-// NewToolsName is a turn's own name for the tool server (Turn.ToolsName):
-// ToolServer, an underscore and 8 random lowercase hex digits. One rule for
-// every harness: a name only this turn uses cannot be the name of an MCP
-// server of the person's, so their server is never replaced and an allow
-// rule by the name never reaches their tools, with nothing of their config
-// read (review, 2026-12-05: four rounds of reading OpenCode's configs each
-// missed a case). Random, not made from the turn's id, so a server an
-// earlier turn wrote into a folder's config cannot be named to match.
-func NewToolsName() (string, error) {
-	b := make([]byte, 4)
+// ToolsNameFor is a session's own name for the tool server
+// (Turn.ToolsName): ToolServer, an underscore and 8 lowercase hex digits of
+// an HMAC-SHA-256 of the session's id under key, a random key the runner
+// makes when it starts (NewToolsKey) and never shows. So every turn of a
+// session names the server alike and its tool names stay the same bytes from
+// one turn to the next, which the prompt cache needs: a new name each turn
+// changed the tools, the first thing in a request, so every turn wrote the
+// whole conversation to the cache again (usage report #457, 2026-12-14).
+// The name cannot be guessed from the session's or a turn's id, so no
+// server of the person's is named to match in advance; the turn's key, not
+// the name, is what changes per turn. A runner that starts again makes a new
+// key, and its sessions' next turns a new name. What changed with it: an
+// earlier turn of the same session has seen the name, so a server it wrote
+// into the folder's config under that name meets the next turn's (before,
+// each turn's name was new). Such a server runs where the agent's turns run,
+// with no more than the agent that wrote it.
+func ToolsNameFor(key []byte, session string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(session))
+	return ToolServer + "_" + hex.EncodeToString(m.Sum(nil)[:4])
+}
+
+// NewToolsKey is a runner's key for ToolsNameFor.
+func NewToolsKey() ([]byte, error) {
+	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return "", err
+		return nil, err
 	}
-	return ToolServer + "_" + hex.EncodeToString(b), nil
+	return b, nil
 }
 
 // Harness is one program that runs an agent's loop.

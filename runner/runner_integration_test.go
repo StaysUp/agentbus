@@ -61,9 +61,6 @@ func TestMain(m *testing.M) {
 }
 
 func fakeAgent() {
-	// The vendor's session id, as claude prints it, so a next turn can
-	// continue the session by resume.
-	fmt.Printf("{\"type\":\"result\",\"session_id\":\"fake-%d\"}\n", os.Getpid())
 	cwd, _ := os.Getwd()
 	log := os.Getenv("RUNNER_FAKE_LOG")
 	b, _ := json.Marshal(fakeRun{Cwd: cwd, Args: os.Args[1:]})
@@ -96,6 +93,14 @@ func fakeAgent() {
 			}
 		}
 	}
+	// The vendor's session id, as claude prints it, so a next turn can
+	// continue the session by resume. It comes last, as claude's does: the
+	// result line ends the turn (harness.DoneEnd), and the engine ends a
+	// child still running run.DoneGrace after it. Printed first, it ended
+	// every held turn 10 s in, and a test that waited longer under load for
+	// that turn's heartbeat waited until -timeout
+	// (TestHeartbeatWaitsOutASlowQueue, CI run 49572208947, 2026-12-15).
+	fmt.Printf("{\"type\":\"result\",\"session_id\":\"fake-%d\"}\n", os.Getpid())
 	os.Exit(code)
 }
 

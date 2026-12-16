@@ -50,6 +50,7 @@ func planEnv(t *testing.T, st *store.Store, subs *credentials.Subscriptions, ext
 // not shown: that token is no longer used. Before, only readings of a
 // connect's token were shown, and own-login readings never were.
 func TestSubscriptionsShowPlanUsage(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -143,6 +144,7 @@ func TestSubscriptionsShowPlanUsage(t *testing.T) {
 // listed. A token file a Connect left shows its time (left_at), read from
 // the folder only, and listing never removes it.
 func TestSubscriptionsUsageKnownAndLeft(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -209,6 +211,7 @@ func TestSubscriptionsUsageKnownAndLeft(t *testing.T) {
 // it is served or in the spec. A token file it left stays through every one
 // of those calls.
 func TestConnectRoutesRemoved(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -243,6 +246,7 @@ func TestConnectRoutesRemoved(t *testing.T) {
 // holds the usage and nothing else: no key, account or token file. Every
 // other route of keys and plans still refuses it.
 func TestTurnTokenReadsPlanUsageOnly(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -324,6 +328,7 @@ func TestTurnTokenReadsPlanUsageOnly(t *testing.T) {
 // beside them stays. A harness with no plan, or a name not in the registry,
 // gets 404 and nothing is removed. Nothing left answers 204.
 func TestRemoveStoredToken(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "events.db"))
 	if err != nil {
@@ -394,6 +399,7 @@ func TestRemoveStoredToken(t *testing.T) {
 // Nothing removes a stored token on its own: in the whole module, the only
 // call of credentials' RemoveStoredToken is the person's Remove (removeStoredToken).
 func TestStoredTokenRemovedOnlyByThePerson(t *testing.T) {
+	t.Parallel()
 	var callers []string
 	fset := gotoken.NewFileSet()
 	err := filepath.WalkDir("..", func(p string, d fs.DirEntry, err error) error {

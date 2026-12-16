@@ -62,7 +62,7 @@ func TestHotReadsUseTheirIndexes(t *testing.T) {
 		{"Applied", appliedSQL, []any{"ws"}, []string{"INDEX events_turn_workspace", "INDEX events_turn_kind", "INDEX events_workspace", "INDEX events_session_kind"}, ""},
 		// The page of a session's turns: its calls by events_turn_kind, its
 		// number by events_turn_started, each covering, not row by row.
-		{"Turns", turnsSQL(session), []any{9, 9, 9, "s", 101, 9},
+		{"Turns", turnsSQL(session), []any{9, 9, 9, 9, "s", 101, 9},
 			[]string{"COVERING INDEX events_turn_started (session=?)", "COVERING INDEX events_turn_kind (session=? AND turn=? AND kind=? AND rowid<?)"}, ""},
 		// A page's totals: each turn's own events of four kinds, never its
 		// session's (2026-12-08).

@@ -189,6 +189,42 @@ func toolsOf(raw json.RawMessage) []tool {
 	return ts
 }
 
+// itemTools adds the tools an input item offers to out: codex 0.164.0 sends
+// no top-level tools and offers them in an item of type additional_tools,
+// grouped in namespaces, and a tool search's output (tool_search_output)
+// loads more tools for the model to call.
+func itemTools(typ string, raw json.RawMessage, out []string) []string {
+	if typ == "additional_tools" || typ == "tool_search_output" {
+		return toolNames(toolsOf(raw), out)
+	}
+	return out
+}
+
+// ToolNames names the tools a request offers, as model.requested's
+// tools_offered does: its top-level tools (tools, the field's elements),
+// then those its input items offer. Own replay reads a request's tools
+// through it, so the gateway and replay never disagree on whether a request
+// offers any (a side call offers none).
+func ToolNames(tools []json.RawMessage, input []json.RawMessage) []string {
+	out := []string{}
+	for _, raw := range tools {
+		var t tool
+		if json.Unmarshal(raw, &t) == nil {
+			out = toolNames([]tool{t}, out)
+		}
+	}
+	for _, raw := range input {
+		var it struct {
+			Type  string          `json:"type"`
+			Tools json.RawMessage `json:"tools"`
+		}
+		if json.Unmarshal(raw, &it) == nil {
+			out = itemTools(it.Type, it.Tools, out)
+		}
+	}
+	return out
+}
+
 func toolNames(ts []tool, out []string) []string {
 	for _, t := range ts {
 		switch {
@@ -309,14 +345,9 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 		evs = append(evs, event.Event{Kind: event.TurnStarted, Text: prompt})
 	}
 
-	// codex 0.164.0 sends no top-level tools. It offers them in an input item
-	// of type additional_tools, grouped in namespaces.
 	tools := toolNames(req.Tools, []string{})
 	for _, it := range req.Input {
-		// A tool search's output loads more tools for the model to call.
-		if it.Type == "additional_tools" || it.Type == "tool_search_output" {
-			tools = toolNames(toolsOf(it.Tools), tools)
-		}
+		tools = itemTools(it.Type, it.Tools, tools)
 	}
 	evs = append(evs, event.Event{Kind: event.ModelRequested, Model: req.Model, ToolsOffered: tools})
 	var u adapter.Unknowns

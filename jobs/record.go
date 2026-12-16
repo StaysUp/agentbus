@@ -147,7 +147,11 @@ var RunnerKinds = map[event.Kind]bool{
 	event.RunStarted: true, event.RunEnded: true, event.ContextAdded: true,
 	event.NetworkRefused: true, event.SchemaUnexpected: true, event.ReplayFailed: true,
 	event.HistoryShortened: true, event.HistoryCompacted: true, event.NoteHeld: true,
-	event.ToolRefused: true, event.CallRefused: true, event.VendorCalled: true,
+	// The run engine records a turn's start without part of its session's
+	// history beside its turn.started, in the batch that starts the turn
+	// (run/run.go): a kind left off here refused the turn's start.
+	event.HistoryMissing: true,
+	event.ToolRefused:    true, event.CallRefused: true, event.VendorCalled: true,
 	// A runner's gateway raises approval.requested when it holds an Ask, and
 	// records approval.decided itself when the hold times out or the agent
 	// disconnects (gateway/hold.go); both must reach control's record, so the

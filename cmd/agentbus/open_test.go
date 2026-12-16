@@ -34,6 +34,7 @@ func fakeOpen(t *testing.T) (home string, codes *int) {
 // open asks the data folder's socket and prints the link; with no service
 // on the data folder it says so and prints nothing.
 func TestOpenAsksTheDataFoldersSocket(t *testing.T) {
+	t.Parallel()
 	home, codes := fakeOpen(t)
 	if code, out, errb := runOpenTest(home, nil); code != 0 || !strings.Contains(out, "http://127.0.0.1:1/?t=abc") || *codes != 1 {
 		t.Fatalf("open: %d %q %q (%d codes)", code, out, errb, *codes)
@@ -47,6 +48,7 @@ func TestOpenAsksTheDataFoldersSocket(t *testing.T) {
 // Inside a turn, open refuses and asks nothing: the link would reach the
 // turn's output and the record.
 func TestOpenRefusesInsideATurn(t *testing.T) {
+	t.Parallel()
 	home, codes := fakeOpen(t)
 	code, out, errb := runOpenTest(home, map[string]string{"AGENTBUS_TOKEN": "abr_x"})
 	if code != 2 || out != "" || errb != openInTurn+"\n" {
@@ -59,6 +61,7 @@ func TestOpenRefusesInsideATurn(t *testing.T) {
 
 // -listen is retired: open finds the service by its data folder.
 func TestOpenListenIsRetired(t *testing.T) {
+	t.Parallel()
 	home, codes := fakeOpen(t)
 	if code, out, errb := runOpenTest(home, nil, "-listen", "127.0.0.1:8787"); code != 2 || out != "" || errb != openListenRetired+"\n" || *codes != 0 {
 		t.Fatalf("-listen: %d %q %q", code, out, errb)
@@ -67,6 +70,7 @@ func TestOpenListenIsRetired(t *testing.T) {
 
 // A stop removes only the address it wrote: a later start's file stays.
 func TestRemoveAddressKeepsALaterStartsFile(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	first, err := writeAddress(home, "127.0.0.1:1111")
 	if err != nil {

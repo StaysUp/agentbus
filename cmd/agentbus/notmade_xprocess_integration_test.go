@@ -27,11 +27,12 @@ import (
 //   - POST /api/v0/turns on that terminal session queues the turn, which ends
 //     failed with the reason. Before, it was 409 and nothing was recorded.
 func TestXProcTerminalSessionTurnsEndFailed(t *testing.T) {
+	t.Parallel()
 	bin := agentbusBinary(t)
 	home := t.TempDir()
 	loginFake(t)
 	folder := realTemp(t)
-	env := append(os.Environ(),
+	env := append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+home,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1",

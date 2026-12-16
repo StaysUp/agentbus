@@ -31,6 +31,7 @@ import (
 //   - On the runner with no srt a Sandbox turn ends failed before it starts,
 //     saying which wall it needs and why the runner cannot build it.
 func TestXProcSandboxKeepsTheRules(t *testing.T) {
+	t.Parallel()
 	folder, bare := realTemp(t), realTemp(t)
 	var command atomic.Value
 	command.Store("git push")

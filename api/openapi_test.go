@@ -62,6 +62,7 @@ func loadDoc(t *testing.T, spec func() ([]byte, error)) *openapi3.T {
 }
 
 func TestOpenAPISpecValid(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	if !doc.IsOpenAPI31OrLater() {
 		t.Errorf("openapi = %q, want 3.1", doc.OpenAPI)
@@ -88,6 +89,7 @@ func TestOpenAPISpecValid(t *testing.T) {
 }
 
 func TestOpenAPIRequiredQueryParameters(t *testing.T) {
+	t.Parallel()
 	client, runner := loadSpec(t), loadRunnerSpec(t)
 	text := openapi3.NewStringSchema()
 	for _, tc := range []struct {
@@ -134,6 +136,7 @@ func TestOpenAPIRequiredQueryParameters(t *testing.T) {
 
 // Exercise the same reads over HTTP, with a real session and a recorded outcome.
 func TestRequiredQueryParametersAtRuntime(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	seedWorkspace(t, e.store, "s1", "/project", false)
 	if _, _, err := e.store.Append(event.Event{ID: "evt_closed", Kind: event.WorkspaceClosed, Workspace: "s1", Time: time.Now().UTC()}); err != nil {
@@ -165,6 +168,7 @@ func TestRequiredQueryParametersAtRuntime(t *testing.T) {
 // GET /api/v0/approvals reads the record through the store, so the 500 its
 // handler writes is a reply the description must list.
 func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
+	t.Parallel()
 	op := loadSpec(t).Paths.Find("/api/v0/approvals").Get
 	resp := op.Responses.Status(http.StatusInternalServerError)
 	if resp == nil || resp.Value == nil {
@@ -182,6 +186,7 @@ func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
 // The route doc for saving an agent names the planned harnesses from the
 // registry's list, so it stays right when one is added.
 func TestOpenAPICreateAgentNamesPlannedHarnesses(t *testing.T) {
+	t.Parallel()
 	op := loadSpec(t).Paths.Find("/api/v0/agents").Post
 	if harness.PlannedList() == "" {
 		if strings.Contains(op.Description, "only planned") {
@@ -195,6 +200,7 @@ func TestOpenAPICreateAgentNamesPlannedHarnesses(t *testing.T) {
 }
 
 func TestOpenAPIOperationsNamedAndTagged(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	var names []string
 	for _, tg := range doc.Tags {
@@ -233,10 +239,10 @@ func TestOpenAPIOperationsNamedAndTagged(t *testing.T) {
 
 // A route whose tag is not listed stops the description from being built.
 func TestOpenAPIRefusesUnlistedTag(t *testing.T) {
-	was := routes[0].tag
-	t.Cleanup(func() { routes[0].tag = was })
-	routes[0].tag = "Nowhere"
-	if _, err := describe(false); err == nil || !strings.Contains(err.Error(), "Nowhere") {
+	t.Parallel()
+	table := slices.Clone(routes)
+	table[0].tag = "Nowhere"
+	if _, err := describeRoutes(table, false); err == nil || !strings.Contains(err.Error(), "Nowhere") {
 		t.Errorf("describe() = %v, want it to refuse the tag Nowhere", err)
 	}
 }
@@ -328,6 +334,7 @@ func served(t *testing.T, e *env, method, path string) bool {
 // A new data folder starts with no agents, under up as under server
 // (87f63b2): the agents list says so, not the starters it had before.
 func TestOpenAPIAgentsStartEmpty(t *testing.T) {
+	t.Parallel()
 	op := loadSpec(t).Paths.Find("/api/v0/agents").Get
 	if !strings.Contains(op.Description, "A new data folder starts with none") || strings.Contains(op.Description, "one agent for each harness") {
 		t.Errorf("GET /api/v0/agents says: %s", op.Description)
@@ -335,6 +342,7 @@ func TestOpenAPIAgentsStartEmpty(t *testing.T) {
 }
 
 func TestOneEndpointStartsEveryTurn(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	var ops []string
 	for p, item := range doc.Paths.Map() {
@@ -473,6 +481,7 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 }
 
 func TestOpenAPIRoutesMatchCode(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
 	paths, prefixes, words := routeLiterals(t)
@@ -529,6 +538,7 @@ func jsonFields(typ reflect.Type) []string {
 // The schemas name every field the Go types send, and no field they do not.
 // A field added to event.Event is in the description with no other edit.
 func TestOpenAPISchemasMatchTypes(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	for schema, typ := range map[string]reflect.Type{
 		"EventFields":    reflect.TypeFor[event.Event](),
@@ -598,6 +608,7 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 }
 
 func TestOpenAPICreateSessionResponse(t *testing.T) {
+	t.Parallel()
 	const path = "/api/v0/sessions"
 	doc := loadSpec(t)
 	e := newJobsEnv(t)
@@ -617,6 +628,7 @@ func TestOpenAPICreateSessionResponse(t *testing.T) {
 }
 
 func TestOpenAPIEventSchemaCollision(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"SessionCreated", "ProgramEvent", "Event"} {
 		t.Run(name, func(t *testing.T) {
 			schema := &openapi3.SchemaRef{Value: openapi3.NewObjectSchema()}
@@ -635,6 +647,7 @@ func TestOpenAPIEventSchemaCollision(t *testing.T) {
 // its description, it is required unless omitempty, and a pointer without
 // omitempty may be null. This is the path event.Event's fields take.
 func TestOpenAPINewFieldDescribed(t *testing.T) {
+	t.Parallel()
 	type Later struct {
 		Plain    string       `json:"plain" doc:"A field added later."`
 		Optional int          `json:"optional,omitempty"`
@@ -752,6 +765,7 @@ func (s *sse) next(t *testing.T) (id, kind, data string) {
 // page show only the route's errors as samples (seen 2026-11-05 on
 // GET /api/v0/events), so every text/event-stream reply carries one.
 func TestOpenAPIStreamsHaveExamples(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	n := 0
 	for p, item := range doc.Paths.Map() {
@@ -778,6 +792,7 @@ func TestOpenAPIStreamsHaveExamples(t *testing.T) {
 // generated from it has to send all eight. Each body here is one the service
 // answers 200, and the reply still holds every key.
 func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	e, _ := settingsEnv(t)
 	const path = "/api/v0/settings/permissions"

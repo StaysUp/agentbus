@@ -15,6 +15,7 @@ import (
 // stands still and nothing takes a folder check, so a check stays running
 // until the test says otherwise.
 func TestWorkspaceRetryIsAnsweredByItsKey(t *testing.T) {
+	t.Parallel()
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	ref, machine := e.folderRef(t, t.TempDir())

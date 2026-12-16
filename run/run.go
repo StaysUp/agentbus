@@ -141,6 +141,8 @@ type ReplayPlan struct {
 	// rebuilt (replay.ErrUnusable), as after the service stopped during that
 	// turn. Without it, the history may still be stored later.
 	Unusable bool
+	// Lost, with Refused, names the turn whose history cannot be rebuilt.
+	Lost string
 }
 
 // Config is what the engine needs.
@@ -153,6 +155,10 @@ type Config struct {
 	// http://127.0.0.1:8787. The agent runs on this machine, so it is a
 	// loopback address whenever the service listens on one.
 	BaseURL string
+	// UserHome is the person's home folder on this machine: the ~ of the
+	// policy's folders and where home_files are copied from. Empty is the
+	// process's own (os.UserHomeDir).
+	UserHome string
 	// Wire says how a turn reaches each agent's binary. Nil refuses every
 	// turn.
 	Wire Wire
@@ -223,6 +229,10 @@ type Config struct {
 	// allow-list (wall.Spec.Writable), so no list of the person's folders is
 	// read: they are refused because they are on no list, wherever they are.
 	WallFolders func() (own []string, data string)
+	// WallWritable is the allow-list of the wall w would be (wall.Spec.Writable),
+	// read once when a walled turn's wall is built: the turn's hint names it
+	// (wallhint.go). Nil, or an error, leaves the turn with no hint.
+	WallWritable func(w Wall) ([]string, error)
 	// WallRefused reads the writes the wall in dir (Wall.Dir) refused, once
 	// the turn's command has ended: each once, a name with a random part
 	// counted once (wall.Refusals). Nil reads none.
@@ -258,9 +268,13 @@ type Config struct {
 
 // Engine starts and stops turns. It is safe for concurrent use.
 type Engine struct {
-	cfg       Config
+	cfg Config
+	// toolsKey makes each session's own name for the tool server
+	// (harness.ToolsNameFor): random, made at New, never shown.
+	toolsKey  []byte
 	runs      runs
 	turnRules turnRules  // the live turns' forbid entries, for the gateway (slots.go)
+	wallHints wallHints  // the live walled turns' hints, for their runner (wallhint.go)
 	models    seenModels // what each harness's own models cache held (models.go)
 }
 
@@ -298,7 +312,11 @@ func New(cfg Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	e := &Engine{cfg: cfg}
+	key, err := harness.NewToolsKey()
+	if err != nil {
+		return nil, err
+	}
+	e := &Engine{cfg: cfg, toolsKey: key}
 	if _, err := cfg.Store.CloseStaleHolds(cfg.Now().UTC(), newEventID); err != nil {
 		return nil, err
 	}
@@ -429,6 +447,11 @@ type Request struct {
 	// asker's work as it was at the ask and its token does not reach the
 	// asker's session.
 	AskedApart bool
+	// Note, when set, gives the turn a note for its next main-thread model
+	// call (a runner's attempt, runner.localNote), its first one too: who
+	// asked for the turn goes that way, after the history, for a harness own
+	// replay serves.
+	Note func(text string)
 	// Root and Depth place the turn in a request tree, for its token (Grant):
 	// Root is the session the person's turn ran in, Depth how many agents
 	// asked in a row before it. Empty Root means the turn's own session.
@@ -605,7 +628,7 @@ func (e *Engine) Start(req Request) (*Turn, error) {
 	}
 	return e.start(turn{harness: req.Harness, folder: req.Folder, continuity: continuity, context: context, folderRef: req.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: id, id: req.Turn,
 		model: model, prompt: req.Prompt, key: req.IdempotencyKey,
-		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, root: req.Root, depth: req.Depth,
+		agentID: req.AgentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: req.Access, keyEnv: req.KeyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError})
 }
@@ -671,6 +694,10 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// lost says the newest turn's history can never be rebuilt, so a
 	// transcript says that instead of naming a switch of agent.
 	lost := false
+	// lostTurn and lostWhy name that turn and why, for the turn's record
+	// (history.missing) and its own context (lostHead).
+	var lostTurn, lostWhy string
+	said := false // the turn's context says it, so its record does too
 	continuity := e.Continuity(agent)
 	if h, ok := harness.Get(agent); ok && h.Info().NoModel {
 		// A turn with no model runs its own line and reads no conversation
@@ -685,7 +712,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		// decides it (store.Session.Resumable shows the same rule).
 		return fail(refuse(http.StatusConflict, notMade))
 	} else if agent != c.Harness || (continuity == ByReplay && !(replayLayout(agent, access) && replayLayout(c.Harness, c.Access))) {
-		if continuity, context, err = e.asText(session, len(req.Prompt), transcriptHead); err != nil {
+		if continuity, context, err = e.asText(session, len(req.Prompt), transcriptHead, false); err != nil {
 			return fail(readFailed(err))
 		}
 	}
@@ -714,6 +741,9 @@ func (e *Engine) next(req Request) (*Turn, error) {
 			// It gets the earlier turns as text instead when that turn's
 			// history can never be rebuilt.
 			lost = plan.Unusable
+			if lost {
+				lostTurn, lostWhy = plan.Lost, plan.Refused
+			}
 			used, err := e.cfg.History.UsedReplay(session)
 			if err != nil {
 				return fail(readFailed(err))
@@ -725,9 +755,10 @@ func (e *Engine) next(req Request) (*Turn, error) {
 				// No history will ever be rebuilt for that turn, so waiting
 				// cannot help: the turn gets the earlier turns as text, as on
 				// a switch of agent, and the session goes on.
-				if continuity, context, err = e.asText(session, len(req.Prompt), transcriptLostHead); err != nil {
+				if continuity, context, err = e.asText(session, len(req.Prompt), lostHead(lostTurn, lostWhy), true); err != nil {
 					return fail(readFailed(err))
 				}
+				said = true
 			default:
 				return fail(refuse(http.StatusConflict, "this session cannot be continued from here: "+plan.Refused))
 			}
@@ -743,11 +774,11 @@ func (e *Engine) next(req Request) (*Turn, error) {
 		head := transcriptHead
 		switch {
 		case lost:
-			head = transcriptLostHead
+			head, said = lostHead(lostTurn, lostWhy), true
 		case !c.ResumeStale:
 			head = transcriptRanHead
 		}
-		if continuity, context, err = e.asText(session, len(req.Prompt), head); err != nil {
+		if continuity, context, err = e.asText(session, len(req.Prompt), head, lost); err != nil {
 			return fail(readFailed(err))
 		}
 	}
@@ -763,16 +794,26 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	// it, as a session from before it did (found in review 2026-12-07,
 	// t_f7c527f2da15b3d4) or one moved between Direct and Copy, gets the
 	// earlier turns as text.
+	// ranHead opens the earlier turns as text from here on: naming the turn
+	// whose history is lost, when one is (CodeRabbit, 2026-12-14: a home
+	// change after a lost history dropped the notice).
+	ranHead := func() string {
+		if lost {
+			said = true
+			return lostHead(lostTurn, lostWhy)
+		}
+		return transcriptRanHead
+	}
 	nowSessionHome := req.Copy && wallHome(agent)
 	if continuity == ByResume && c.ResumeID != "" && (nowSessionHome || c.ResumeSessionHome) {
 		if nowSessionHome != c.ResumeSessionHome {
-			if continuity, context, err = e.asText(session, len(req.Prompt), transcriptRanHead); err != nil {
+			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
 				return fail(readFailed(err))
 			}
 		}
 	} else if continuity == ByResume && c.ResumeID != "" && e.cfg.Homes != "" {
 		if _, clean := e.ownHome(session); resumeElsewhere(clean, e.cfg.Personal, req.OwnLogin, c.ResumeOwnLogin) {
-			if continuity, context, err = e.asText(session, len(req.Prompt), transcriptRanHead); err != nil {
+			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
 				return fail(readFailed(err))
 			}
 		}
@@ -793,7 +834,7 @@ func (e *Engine) next(req Request) (*Turn, error) {
 			}
 		}
 		if c.ResumeID == "" || used {
-			if continuity, context, err = e.asText(session, len(req.Prompt), transcriptRanHead); err != nil {
+			if continuity, context, err = e.asText(session, len(req.Prompt), ranHead(), lost); err != nil {
 				return fail(readFailed(err))
 			}
 		}
@@ -807,9 +848,12 @@ func (e *Engine) next(req Request) (*Turn, error) {
 	t := turn{next: true, harness: agent, folder: c.Folder, folderRef: c.FolderRef, workspace: req.Workspace, copy: req.Copy, wallNoSockets: req.WallNoSockets, sandbox: req.Copy && req.Sandbox, cache: req.Cache, temp: req.Temp, session: session, id: req.Turn, resumeID: c.ResumeID, replayFrom: from,
 		recoveredFrom: recovered, recoveredWhy: recoveredWhy, continuity: continuity, model: model,
 		prompt: req.Prompt, context: context, key: req.IdempotencyKey,
-		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, root: req.Root, depth: req.Depth,
+		agentID: agentID, agentName: req.AgentName, agentDescription: req.AgentDescription, access: access, keyEnv: keyEnv, origin: req.Origin, askedApart: req.AskedApart, note: req.Note, root: req.Root, depth: req.Depth,
 		token: req.Token, apiURL: req.APIURL, standIn: req.StandIn, ownLogin: req.OwnLogin, signin: req.Signin, allowOnce: req.AllowOnce, recorded: req.Recorded,
 		settings: req.Settings, rulesErr: req.RulesError}
+	if said && continuity == ByTranscript {
+		t.missing, t.missingWhy = lostTurn, lostWhy
+	}
 	if continuity != ByResume {
 		// A fresh child: the history comes from the gateway (replay), or
 		// from the transcript in its prompt, or it has none.
@@ -823,9 +867,23 @@ func (e *Engine) next(req Request) (*Turn, error) {
 // Its continuity is ByTranscript only when there is text to give; with none
 // it is "", as on a first turn, so the record never says transcript for a
 // turn that was shown nothing.
-func (e *Engine) asText(session string, promptLen int, head string) (continuity, context string, err error) {
-	if context, err = e.transcript(session, promptLen, head); err != nil || context == "" {
+// A turn whose history is lost (lost) is always told so, under head, even
+// when no earlier turn fits beside its prompt; with no room for that
+// either, it does not start (Codex review, 2026-12-14: a prompt near
+// MaxPrompt dropped both the notice and history.missing).
+func (e *Engine) asText(session string, promptLen int, head string, lost bool) (continuity, context string, err error) {
+	if context, err = e.transcript(session, promptLen, head); err != nil {
 		return "", "", err
+	}
+	if context == "" && lost {
+		context = head + transcriptNoneFit + transcriptFoot
+		if promptLen+len(context) > MaxPrompt {
+			return "", "", refuse(http.StatusRequestEntityTooLarge, "this turn did not get the whole history of its session, "+
+				"and the prompt leaves no room to say so: send a shorter prompt")
+		}
+	}
+	if context == "" {
+		return "", "", nil
 	}
 	return ByTranscript, context, nil
 }
@@ -922,7 +980,9 @@ type turn struct {
 	keyEnv                   string      // for openrouter: the name of the key's variable
 	origin                   *event.Origin
 	askedApart               bool
-	root                     string // the request tree's root session; "" for this one
+	note                     func(text string) // Request.Note
+	missing, missingWhy      string            // the earlier turn whose history it lacks, and why (history.missing)
+	root                     string            // the request tree's root session; "" for this one
 	depth                    int
 	token, apiURL            string                     // control's token for the turn and its API (Request.Token)
 	standIn                  string                     // the child's model credential (Request.StandIn); "" for its own
@@ -963,6 +1023,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	defer func() {
 		if !started {
 			e.turnRules.clear(t.session, t.id)
+			e.wallHints.clear(t.session, t.id)
 			e.runs.release(nil, t.session)
 		}
 	}()
@@ -1138,8 +1199,9 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		return nil, refuse(http.StatusBadRequest, why+", so the turn did not start. Fix it on this runner, or change Home files in the cockpit's Settings.")
 	}
 	// The tool server (tool:* rule), for a harness that takes it, under a
-	// name only this turn uses (harness.NewToolsName), so no server of the
-	// person's is in its way, whatever their config holds.
+	// name only this session uses (harness.ToolsNameFor), so no server of
+	// the person's is in its way, whatever their config holds, and the
+	// tools are the same bytes in every turn of the session.
 	rules := gateway.Rules{Allow: perm.Allow, Ask: perm.Ask, Forbid: perm.Forbid}
 	// Every turn gets it unless the person forbids every tool (tool:*):
 	// control's tool gate decides each call by the same rules, so a policy
@@ -1151,11 +1213,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	var toolsName string
 	var toolsDir toolsFolder
 	if tools {
-		var err error
-		if toolsName, err = harness.NewToolsName(); err != nil {
-			tools = false
-			e.cfg.Logf("run.tools session=%s turn=%s left_out=tools_name", t.session, t.id)
-		}
+		toolsName = e.toolsName(t.session)
 	}
 	toolsURL := strings.TrimSuffix(apiURL, "/") + ToolPath
 	// The turn is told the mode of the workspace it runs in, from its wall,
@@ -1182,6 +1240,20 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		e.cfg.Logf("run.doc session=%s turn=%s left_out=%s", t.session, t.id, why)
 	}
 	askText := askedLine(asked, tools, t.askedApart)
+	// Who asked changes from turn to turn, so it goes after the history: a
+	// note the turn's first model call carries (askNote), where own replay
+	// keeps it at its place for the rest of the turn and in the session's
+	// next turns' history. In the system prompt it changed the start of
+	// every request, and the prompt cache read nothing of the conversation
+	// (2026-12-14). A harness own replay does not serve keeps it in its
+	// instructions: nothing there carries a note.
+	askNote := ""
+	if askText != "" && t.note != nil && e.Continuity(t.harness) == ByReplay && replayLayout(t.harness, t.access) {
+		askNote, askText = askText, ""
+	}
+	// A note is recorded where a call carries it (context.added, kind note),
+	// so the turn's start records who asked only when its instructions hold
+	// it.
 	added := addedContext(doc, hint, askText)
 	hint = joinText(doc, hint, askText)
 	// The gateway decides every shell command of this turn: forbid refused,
@@ -1387,6 +1459,15 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			e.cfg.Logf("run.refused agent=%s reason=wall", t.harness)
 			return nil, refuse(http.StatusServiceUnavailable, noWall+": "+err.Error())
 		}
+		// What the turn may use instead of what its wall refuses, from the
+		// list that wall enforces, for its runner to give it once its agent
+		// read a refusal (wallhint.go). Read before WallEnv, which gives TMPDIR
+		// to the wall's own Node.js and holds the turn's for its command.
+		if e.cfg.WallWritable != nil {
+			if list, err := e.cfg.WallWritable(*walled); err == nil {
+				e.wallHints.set(t.session, t.id, wallHint(list, envValue(cmd.Env, "TMPDIR"), t.id))
+			}
+		}
 		if e.cfg.WallEnv != nil {
 			cmd.Env = e.cfg.WallEnv(cmd.Env)
 		}
@@ -1461,6 +1542,17 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		closeHold()
 		return nil, storeFailed
 	}
+	// The earlier turn whose history the turn lacks: its record says so, as
+	// its context does (lostHead).
+	if t.missing != "" {
+		if _, _, err := e.cfg.Store.Append(event.Event{ID: newEventID(), Kind: event.HistoryMissing,
+			Time: e.cfg.Now().UTC(), Session: t.session, Turn: t.id, Missing: []string{t.missing},
+			Text: "This turn did not get the whole history of its session: " + t.missingWhy +
+				". It got the earlier turns as text instead, each message the person sent and the agent's final reply."}); err != nil {
+			closeHold()
+			return nil, storeFailed
+		}
+	}
 	// What AgentBus gave the turn besides the person's words, so a screen
 	// can mark it inside the harness's own prompt.
 	if len(added) > 0 {
@@ -1477,6 +1569,11 @@ func (e *Engine) start(t turn) (*Turn, error) {
 			closeHoldWhy(startNotRecorded)
 			return nil, refuse(http.StatusServiceUnavailable, startNotRecorded)
 		}
+	}
+	// Who asked, for the turn's first model call, before the child can make
+	// it.
+	if askNote != "" {
+		t.note(askNote)
 	}
 	// The output goes through pipes of our own, read by our own goroutines,
 	// so cmd.Wait returns when the child's process exits, not when the last
@@ -1546,6 +1643,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 		err := cmd.Wait()
 		closeStdin()
 		e.turnRules.clear(t.session, t.id)
+		e.wallHints.clear(t.session, t.id)
 		// From here a stop is refused: the child has exited. stopped says a
 		// stop came before that.
 		stopped, lingered, killAt := lt.exit()
@@ -1679,8 +1777,7 @@ func (e *Engine) copyHomeFiles(p settings.Policy, session string, inOwnHome bool
 		}
 		return ""
 	}
-	userHome, _ := os.UserHomeDir()
-	if err := homefiles.CopyGrants(home, e.grantsRecord(session), userHome, p.HomeFiles, settings.SignInFile); err != nil {
+	if err := homefiles.CopyGrants(home, e.grantsRecord(session), e.UserHome(), p.HomeFiles, settings.SignInFile); err != nil {
 		return err.Error()
 	}
 	return ""
@@ -2481,3 +2578,9 @@ func refusedText(p string) string {
 // kernel names it: /private/var/folders/<x>/<id>/T or below. /var is a link
 // to /private/var, so /var/folders is matched too.
 var darwinUserTemp = regexp.MustCompile(`^(/private)?/var/folders/[^/]+/[^/]+/T(/|$)`)
+
+// toolsName is session's own name for the tool server: the same for each of
+// its turns this engine runs (harness.ToolsNameFor).
+func (e *Engine) toolsName(session string) string {
+	return harness.ToolsNameFor(e.toolsKey, session)
+}

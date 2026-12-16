@@ -43,6 +43,7 @@ func browseX(t *testing.T, x *xproc, path string, body map[string]any) folderChe
 }
 
 func TestXProcFolderBrowseAndMake(t *testing.T) {
+	t.Parallel()
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir(), agentEnv: fakeLoginVars(t)}
 	home := ""
 	for _, kv := range x.agentEnv {
@@ -63,7 +64,7 @@ func TestXProcFolderBrowseAndMake(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, "alpha"), filepath.Join(home, "link")); err != nil {
 		t.Fatal(err)
 	}
-	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	x.startRunner(x.base, "far")

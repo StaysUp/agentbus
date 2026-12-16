@@ -14,6 +14,7 @@ import (
 // and older Claude, an unrecognised model and an empty id take the 200k fallback (Claude
 // API model table, cached 2026-11-03).
 func TestWindowFor(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		model string
 		want  int
@@ -42,6 +43,7 @@ func TestWindowFor(t *testing.T) {
 // full and, for a known harness, where it compacts with the point's source. No
 // usage is no window.
 func TestContextWindow(t *testing.T) {
+	t.Parallel()
 	a := &API{} // the points are facts, read from no store
 
 	if w := a.contextWindow("claude-opus-5-5", "claude", 0, 0); w != nil {
@@ -118,6 +120,7 @@ func turnWithHarness(t *testing.T, e *env, session, turn, harness string) {
 // TestTurnContextWindowRoute: the turn's context view carries the window block,
 // with percent full and the harness's compaction point.
 func TestTurnContextWindowRoute(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	turnWithHarness(t, e, "sw", "tw", "claude")
 	// A kept request piece makes the peak call's body available, so the model
@@ -149,6 +152,7 @@ func TestTurnContextWindowRoute(t *testing.T) {
 // turn recorded on its turn.started, and none for a turn that recorded none
 // (one from before the field), even though a setting holds now.
 func TestTurnContextHistoryBudget(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if _, err := e.store.AppendOnce(event.Event{ID: "th-sb-tb", Kind: event.TurnStarted,
 		Time: time.Now().UTC(), Session: "sb", Turn: "tb", Harness: "claude", HistoryBudget: 0.25}); err != nil {
@@ -189,6 +193,7 @@ func TestTurnContextHistoryBudget(t *testing.T) {
 // two routes. The history budget is read and saved through the policy's
 // routes, like any key.
 func TestCompactionRoutesGone(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 	for _, m := range []string{"GET", "PUT"} {
 		if resp, out := send(t, e, m, "/api/v0/settings/compaction", "*", `{"budget":0.3}`); resp.StatusCode != 404 {
