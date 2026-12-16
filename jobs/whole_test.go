@@ -48,28 +48,33 @@ func bodyWaitServer(t *testing.T, wait time.Duration) (s *Server, srv *httptest.
 // changes (the list of their files is asked about first) or its end.
 func TestACallCutOffIsNoRefusal(t *testing.T) {
 	t.Parallel()
-	_, srv, token, attempt := bodyWaitServer(t, time.Millisecond)
-	for _, path := range []string{attempt + "record", attempt + "finish", "/api/v0/runner/blobs"} {
-		c, err := net.Dial("tcp", srv.Listener.Addr().String())
-		if err != nil {
-			t.Fatal(err)
+	for how, wait := range map[string]time.Duration{"stalls": time.Millisecond, "ends early": 0} {
+		_, srv, token, attempt := bodyWaitServer(t, wait)
+		for _, path := range []string{attempt + "record", attempt + "finish", "/api/v0/runner/blobs"} {
+			c, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: control\r\nAuthorization: Bearer %s\r\nContent-Length: 100\r\n\r\n{", path, token)
+			if how == "ends early" {
+				c.(*net.TCPConn).CloseWrite()
+			}
+			// A call that is never cut off is never answered.
+			resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+			if err != nil {
+				t.Fatalf("%s: no answer to a call that %s: %v", path, how, err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusRequestTimeout {
+				t.Errorf("%s, a call that %s: %d, want 408", path, how, resp.StatusCode)
+			}
 		}
-		defer c.Close()
-		fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: control\r\nAuthorization: Bearer %s\r\nContent-Length: 100\r\n\r\n{", path, token)
-		// A call that is never cut off is never answered.
-		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
-		if err != nil {
-			t.Fatalf("%s: no answer to a call cut off: %v", path, err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusRequestTimeout {
-			t.Errorf("%s cut off: %d, want 408", path, resp.StatusCode)
-		}
+		// Whole, it is taken. One cut off again is sent again, as a runner does.
+		testwait.Until(t, "the finish to be taken", func() bool {
+			return send(t, srv, token, "POST", attempt+"finish", FinishCall{Number: 1, Status: queue.Finished}, nil) == http.StatusOK
+		})
 	}
-	// Whole, it is taken. One cut off again is sent again, as a runner does.
-	testwait.Until(t, "the finish to be taken", func() bool {
-		return send(t, srv, token, "POST", attempt+"finish", FinishCall{Number: 1, Status: queue.Finished}, nil) == http.StatusOK
-	})
 }
 
 // deadlines notes the read deadlines a handler sets.
