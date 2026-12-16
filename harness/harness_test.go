@@ -65,7 +65,7 @@ func TestRegistry(t *testing.T) {
 	if got := PlannedList(); got != "" {
 		t.Errorf("PlannedList = %q", got)
 	}
-	if got := NameList(); got != "claude, codex, agy, opencode or shell" {
+	if got := NameList(); got != "claude, codex, agy, opencode, gemini or shell" {
 		t.Errorf("NameList = %q", got)
 	}
 }

@@ -99,14 +99,17 @@ func TestAgyRefuse(t *testing.T) {
 	if got := Unkept(h); len(got) != 1 || got[0] != AgySubagentsUnkept {
 		t.Errorf("unkept = %q", got)
 	}
+	// gemini cannot turn its own off either (TestGeminiRefuse).
 	for _, o := range All() {
-		if o.Info().Name != "agy" && len(Unkept(o)) != 0 {
+		if n := o.Info().Name; n != "agy" && n != "gemini" && len(Unkept(o)) != 0 {
 			t.Errorf("%s records %q as unkept", o.Info().Name, Unkept(o))
 		}
 	}
-	// opencode refuses forbid too, for the same reason (TestOpencodeRefuse).
+	// opencode and gemini refuse forbid too, for the same reason
+	// (TestOpencodeRefuse, TestGeminiRefuse); gemini refuses every turn
+	// in the person's own home as well.
 	for _, o := range All() {
-		if n := o.Info().Name; n != "agy" && n != "opencode" && o.Refuse(Turn{Forbid: []string{"git push"}}) != "" {
+		if n := o.Info().Name; n != "agy" && n != "opencode" && n != "gemini" && o.Refuse(Turn{Forbid: []string{"git push"}}) != "" {
 			t.Errorf("%s refused", o.Info().Name)
 		}
 	}

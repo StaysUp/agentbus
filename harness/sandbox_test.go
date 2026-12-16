@@ -98,4 +98,30 @@ func TestSandboxKeepsTheVendorsChecks(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("gemini", func(t *testing.T) {
+		for _, copyTurn := range []bool{false, true} {
+			a := gemini{}.Args(noEdit(copyTurn))
+			i := slices.Index(a, "--approval-mode")
+			want := "default"
+			if copyTurn {
+				want = "yolo"
+			}
+			if i < 0 || a[i+1] != want {
+				t.Errorf("copy %t: approval mode %q, want %s", copyTurn, a, want)
+			}
+			if slices.Contains(a, "--sandbox") || slices.Contains(a, "-s") {
+				t.Errorf("copy %t: the Gemini CLI's own sandbox is asked for in the wall: %q", copyTurn, a)
+			}
+			if allowed := slices.Contains(a, "--allowed-tools"); allowed == copyTurn {
+				t.Errorf("copy %t: --allowed-tools %t: %q", copyTurn, allowed, a)
+			}
+			if env := (gemini{}).TurnEnv(noEdit(copyTurn), nil); !slices.Contains(env, "GEMINI_SANDBOX=false") {
+				t.Errorf("copy %t: its own sandbox is not off in the wall: %q", copyTurn, env)
+			}
+		}
+		if tr := noEdit(false); (gemini{}).Refuse(Turn{OwnHome: true, InWall: tr.InWall, Allow: tr.Allow, Prompt: tr.Prompt}) != "" {
+			t.Error("gemini refuses a Sandbox turn that may not edit: its default approval mode keeps it")
+		}
+	})
 }

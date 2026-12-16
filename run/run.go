@@ -1289,6 +1289,7 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	}
 	spec := turnSpec(hint, t.resumeID, t.model, w, perm, prompt)
 	spec.Access = t.access
+	spec.OwnHome = sessionHome != ""
 	// Copy mode: every process of the turn runs in one wall AgentBus builds
 	// (package wall), so the harness's own sandbox is off (Turn.InWall): one
 	// Seatbelt profile cannot hold a second (macOS), and a nested bwrap
@@ -1411,6 +1412,12 @@ func (e *Engine) start(t turn) (*Turn, error) {
 	// anything is stored (harness.Harness.Refuse).
 	if why := h.Refuse(spec); why != "" {
 		e.cfg.Logf("run.refused agent=%s reason=harness_setting", t.harness)
+		return nil, refuse(http.StatusBadRequest, why)
+	}
+	// A file of the folder that would undo the turn's setup refuses it too
+	// (harness.FolderRefuser).
+	if why := harness.RefuseFolder(h, t.folder, spec); why != "" {
+		e.cfg.Logf("run.refused agent=%s reason=folder_setting", t.harness)
 		return nil, refuse(http.StatusBadRequest, why)
 	}
 	unkept := harness.Unkept(h)
