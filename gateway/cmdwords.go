@@ -452,9 +452,9 @@ func ruleRest(rule []string) []string {
 // options, with no subcommand (git -C repo, git --no-pager). ruleRest skips
 // those options, so as an allow entry it would allow every git command,
 // git push --force too, though it reads as git in one folder or without a
-// pager. It allows nothing (exactMatch), and it is refused when saved
-// (RuleUnread). As a forbid or ask entry it still covers every git
-// command, the safe reading.
+// pager. It allows nothing (exactMatch), and it is refused when saved to
+// allow (RuleUnreadIn). As a forbid or ask entry it still covers every git
+// command, the safe reading; an ask entry is treated as a wildcard (pinned).
 func gitOptionsOnly(rule []string) bool {
 	return len(rule) > 1 && path.Base(rule[0]) == "git" && len(ruleRest(rule)) == 0
 }

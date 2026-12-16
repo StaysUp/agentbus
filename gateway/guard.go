@@ -919,7 +919,7 @@ func (b *guardBody) suggestRules(line string) []string {
 		if _, ok := firstMatch(b.rules.Allow, c, exactMatch); ok {
 			return true
 		}
-		if _, ok := firstMatch(named(b.rules.Ask), c, couldMatch); ok {
+		if _, ok := firstMatch(pinned(b.rules.Ask), c, couldMatch); ok {
 			return true // an ask entry, collected by matchedAsk
 		}
 		if r := suggestRule(c); r != "" && !containsRule(out, r) {
@@ -953,13 +953,29 @@ func (b *guardBody) decideLine(line string) (Decision, string) {
 func (b *guardBody) matchedAsk(line string) []string {
 	var out []string
 	eachCommand(line, 0, func(c command, _ bool) bool {
-		for _, r := range named(b.rules.Ask) {
+		for _, r := range pinned(b.rules.Ask) {
 			if exactMatch(strings.Fields(r), c) && !containsRule(out, r) {
 				out = append(out, r)
 			}
 		}
 		return true
 	})
+	return out
+}
+
+// pinned is a rules list without its wildcards and without its entries of
+// git and only git's options (git --no-pager, gitOptionsOnly). Such an ask
+// entry covers every git command, as a wildcard covers every command, so it
+// is treated as one: an "always" on a command it holds adds that command's
+// own entry (git push), which wins over it, and the entry stays in ask.
+// Moving it to allow would allow nothing.
+func pinned(list []string) []string {
+	var out []string
+	for _, r := range named(list) {
+		if !gitOptionsOnly(strings.Fields(r)) {
+			out = append(out, r)
+		}
+	}
 	return out
 }
 

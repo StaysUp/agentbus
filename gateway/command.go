@@ -90,7 +90,13 @@ func decideCommand(r Rules, c command, soft bool) (Decision, string) {
 	if rule, ok := firstMatch(r.Forbid, c, couldMatch); ok {
 		return Refuse, rule
 	}
-	if rule, ok := firstMatch(named(r.Ask), c, couldMatch); ok {
+	ask := pinned(r.Ask)
+	if c.probe {
+		// A probe is held by every named ask entry, git --no-pager too: no
+		// later step holds it.
+		ask = named(r.Ask)
+	}
+	if rule, ok := firstMatch(ask, c, couldMatch); ok {
 		return Ask, rule
 	}
 	if c.probe {

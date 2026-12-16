@@ -75,7 +75,7 @@ func (a *API) ruleNotes(p settings.Policy, only func(list, rule string) bool) []
 func (a *API) ruleWhy(list, rule string) string {
 	name, isTool := strings.CutPrefix(rule, "tool:")
 	if !isTool {
-		return gateway.RuleUnread(rule)
+		return gateway.RuleUnreadIn(list, rule)
 	}
 	if name == "*" {
 		return "" // every tool: each agent applies it to what it can
