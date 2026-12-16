@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -33,5 +34,19 @@ func TestCutReplyIsUnreachable(t *testing.T) {
 	_, err := c.Missing(context.Background(), []string{strings.Repeat("a", 64)})
 	if !errors.Is(err, ErrUnreachable) {
 		t.Fatalf("a cut reply: %v, want ErrUnreachable", err)
+	}
+}
+
+// A request cut off on its way got no answer either: control says so with a
+// 408 (package jobs, whole), so a turn's end tries again. Any other refusal is
+// control's answer.
+func TestCutRequestIsUnreachable(t *testing.T) {
+	for status, unreachable := range map[int]bool{http.StatusRequestTimeout: true, http.StatusBadRequest: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		_, err := Client{URL: srv.URL, HTTP: srv.Client()}.Missing(context.Background(), []string{"h"})
+		srv.Close()
+		if err == nil || errors.Is(err, ErrUnreachable) != unreachable {
+			t.Errorf("answered %d: %v, want ErrUnreachable %v", status, err, unreachable)
+		}
 	}
 }
