@@ -221,6 +221,7 @@ func savedOn() (access, harnesses []string) {
 // The access values listed for saving an agent are the ones agents.Check
 // takes: none it refuses, none it takes left out (#34).
 func TestOpenAPIAgentAccessIsWhatCheckSaves(t *testing.T) {
+	t.Parallel()
 	want, _ := savedOn()
 	slices.Sort(want)
 	doc := loadSpec(t)
@@ -241,6 +242,7 @@ func TestOpenAPIAgentAccessIsWhatCheckSaves(t *testing.T) {
 // the text before it. A list typed by hand there fell behind: "claude or
 // codex" missed agy and opencode (#34).
 func TestOpenAPIAgentHarnessNamesWhatCheckSaves(t *testing.T) {
+	t.Parallel()
 	_, want := savedOn()
 	slices.Sort(want)
 	const lead = " An agent can be saved on "
