@@ -76,7 +76,7 @@ func guardOut(t *testing.T, stream string, ask []string) (string, *Gateway, *eve
 	mem := &event.Memory{}
 	g := New(&url.URL{}, anthropic.Adapter{}, mem)
 	b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, Rules{Ask: ask}, nil,
-		io.NopCloser(strings.NewReader(stream)), func() {})
+		io.NopCloser(strings.NewReader(stream)), func(error) {})
 	raw, _ := io.ReadAll(b)
 	b.Close()
 	return string(raw), g, mem
@@ -166,7 +166,7 @@ func TestAskRecordsMatchedRuleNotRawCommand(t *testing.T) {
 	mem := &event.Memory{}
 	g := New(&url.URL{}, anthropic.Adapter{}, mem)
 	b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, Rules{Ask: []string{"git push"}}, nil,
-		io.NopCloser(strings.NewReader("")), func() {}).(*guardBody)
+		io.NopCloser(strings.NewReader("")), func(error) {}).(*guardBody)
 	item := map[string]any{"name": "Bash", "input": map[string]any{"command": "git push origin main"}}
 	b.decide("0", "toolu_1", "Bash", json.RawMessage(`{"command":"git push origin main"}`), item)
 	b.registerApproval()
@@ -187,7 +187,7 @@ func TestAskRecordsMatchedRuleNotRawCommand(t *testing.T) {
 func TestAskLocalShellCallUsesAskText(t *testing.T) {
 	g := New(&url.URL{}, openai.Adapter{}, &event.Memory{})
 	b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, Rules{Ask: []string{"git push"}}, nil,
-		io.NopCloser(strings.NewReader("")), func() {}).(*guardBody)
+		io.NopCloser(strings.NewReader("")), func(error) {}).(*guardBody)
 	item := map[string]any{"type": "local_shell_call", "call_id": "c1",
 		"action": map[string]any{"type": "exec", "command": []any{"/bin/zsh", "-lc", "git push"}}}
 	b.decide("c1", "c1", "", nil, item)
@@ -230,7 +230,7 @@ func TestAskNoTerminalEventNoApproval(t *testing.T) {
 	} {
 		mem := &event.Memory{}
 		g := New(&url.URL{}, anthropic.Adapter{}, mem)
-		b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, Rules{Ask: []string{"git push"}}, nil, src, func() {})
+		b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, Rules{Ask: []string{"git push"}}, nil, src, func(error) {})
 		io.ReadAll(b)
 		b.Close()
 		g.Close()
