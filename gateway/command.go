@@ -426,10 +426,11 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 // hand to a shell, as probes. When singleWord is false, a plain word with no
 // shell syntax is skipped because the runs of words already cover it; setting
 // values are not in those runs, so they probe a plain word as a command name.
-// A part of s known only at run time is read as one plain word, _: "git push
-// $R" is probed as git push _, and a name with such a part starts no command,
-// as in scan. A text the parser cannot read is no shell line, so no shell
-// would run it.
+// A part of s known only at run time is read as the letter _: "git push $R" is
+// probed as git push _. In the reparsed line _ is an ordinary word, an unknown
+// program, so the words after it are probed: "$GIT rm file" is refused under
+// forbid rm. The exact-name rule of scan holds for its runs of words only. A
+// text the parser cannot read is no shell line, so no shell would run it.
 func (w *walker) probeText(s string, depth int, singleWord bool) bool {
 	s = strings.ReplaceAll(s, nonLiteral, "_")
 	s = strings.TrimPrefix(s, "!") // a git alias's shell line

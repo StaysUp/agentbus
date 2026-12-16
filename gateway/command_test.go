@@ -307,6 +307,7 @@ func TestForbiddenSeesAWordWithARunTimePart(t *testing.T) {
 		`watch "git push $R"`,
 		`rsync --rsh="git push $R" a b`,
 		`ssh host "if $C; then git push; fi"`,
+		`ssh host "git push $(cat f)"`,
 	} {
 		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
 			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
@@ -319,12 +320,13 @@ func TestForbiddenSeesAWordWithARunTimePart(t *testing.T) {
 		`tar -I "$HOME/bin/gzip" -cf a.tar x`,
 		`PAGER="gzip $L" man ls`,
 		`ssh -o "ProxyCommand=gzip $H" host`,
+		`tar "--$F=gzip" -cf a.tar x`,
 	} {
 		if d, rule := DecideCommand(r, line); d != Refuse || rule != "gzip" {
 			t.Errorf("%s: %v %q, want refused by gzip", line, d, rule)
 		}
 	}
-	for _, line := range []string{`ssh host "$CMD"`, `tar -I "xz $L" -cf a.tar x`, `curl "$API/items?a=1&b=$N"`} {
+	for _, line := range []string{`ssh host "$CMD"`, `tar -I "xz $L" -cf a.tar x`, `ssh host "${X}gzip -d f"`, `tar -I"$X" -cf a.tar x`, `curl "$API/items?a=1&b=$N"`} {
 		if d, _ := DecideCommand(r, line); d != Allow {
 			t.Errorf("%s: %v, want allowed", line, d)
 		}
