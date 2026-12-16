@@ -144,6 +144,10 @@ type Config struct {
 	// by file waits after its first file until its turn is stopped or this
 	// runner stops (isolation.Request.HoldCopy).
 	HoldCopy bool
+	// TimeLimitFile, for tests only (AGENTBUS_TEST_TIME_LIMIT_FILE): a turn
+	// that has a time limit (queue.Spec.TimeLimit) reaches it once this file
+	// exists, not after its minutes, so a test decides when the limit comes.
+	TimeLimitFile string
 
 	// StopWait bounds how long a runner waits for a stopped turn to end
 	// before it lets go of the job. Zero means one minute.
@@ -2505,6 +2509,26 @@ func (r *Runner) useFolder(at *attempt) *queue.Result {
 	return r.remount(at, at.folder)
 }
 
+// fileAppears, for tests only (Config.TimeLimitFile), fires once path exists,
+// as a time limit's timer does, and gives up once done closes.
+func fileAppears(path string, done <-chan struct{}) <-chan time.Time {
+	c := make(chan time.Time, 1)
+	go func() {
+		for {
+			if _, err := os.Lstat(path); err == nil {
+				c <- time.Now()
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	return c
+}
+
 // follow waits for the turn to end, then finishes the attempt with how it
 // ended. A cancel or a shutdown stops the turn. A stale attempt stops the
 // turn and finishes nothing: the queue has already settled it.
@@ -2517,9 +2541,13 @@ func (r *Runner) follow(ctx context.Context, at *attempt, turn *run.Turn) {
 	began := time.Now()
 	var limit <-chan time.Time // the turn's time limit, when it has one
 	if s := at.job.Spec.TimeLimit; s > 0 {
-		t := time.NewTimer(time.Duration(s) * time.Second)
-		defer t.Stop()
-		limit = t.C
+		if r.cfg.TimeLimitFile != "" {
+			limit = fileAppears(r.cfg.TimeLimitFile, turn.Done())
+		} else {
+			t := time.NewTimer(time.Duration(s) * time.Second)
+			defer t.Stop()
+			limit = t.C
+		}
 	}
 	var stopWait <-chan time.Time // set once a stop is sent
 	stop := func(why string) {
@@ -2546,8 +2574,23 @@ wait:
 			cancelCh, cancelled = nil, true
 			stop("cancel")
 		case <-limit:
-			limit, timedOut = nil, true
-			stop(queue.ReasonTimeout)
+			// Only a stop that finds the agent running times the turn out. One
+			// that had exited, its end still settling (the sweep, its output),
+			// ended by itself and ends as its agent did; one a cancel already
+			// stopped stays cancelled (#487).
+			// A stop that found nothing running waits for nothing: the turn
+			// ends as it settles.
+			limit = nil
+			if !cancelled {
+				running := r.cfg.Engine.Stop(turn.ID)
+				at.event("turn.stop", map[string]any{"why": queue.ReasonTimeout, "running": running})
+				if running {
+					timedOut = true
+					if stopWait == nil {
+						stopWait = time.After(r.cfg.StopWait)
+					}
+				}
+			}
 		case <-at.stale:
 			stop("stale")
 			select {
@@ -2562,9 +2605,15 @@ wait:
 			// says so; the turn ends on its own.
 			agentEnded()
 			at.event("turn.unended", map[string]any{"turn": turn.ID})
-			res := queue.Result{Session: turn.Session, Error: "the turn was stopped and had not ended in time"}
+			// It ended as the stop that came first says, as a turn that ends
+			// in time does: shutdown, then its time limit, then a cancel.
+			res := queue.Result{Session: turn.Session, Error: "the turn was stopped and had not ended in time", TimedOut: timedOut && !shutdown}
 			f := queue.Finish{Status: queue.Failed, Reason: ReasonRunnerStopped, Result: mustJSON(res)}
-			if cancelled && !shutdown {
+			switch {
+			case shutdown:
+			case timedOut:
+				f.Reason = queue.ReasonTimeout
+			case cancelled:
 				f = queue.Finish{Status: queue.Cancelled, Result: mustJSON(res)}
 			}
 			at.finish(ctx, f)
