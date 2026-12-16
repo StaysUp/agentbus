@@ -27,9 +27,9 @@ import (
 
 var reLink = regexp.MustCompile(`http://\S+/\?t=\S+`)
 
-// reAPICode is open's line for a build with no cockpit: the service's
-// address and the code, for the sign-in API.
-var reAPICode = regexp.MustCompile(`http://(\S+)/api/v0/signin .*"code":"([0-9a-f]+)"`)
+// reAPICode is open's command for a build with no cockpit: the service's
+// address, and the code it reads on stdin, for the sign-in API.
+var reAPICode = regexp.MustCompile(`(?s)http://(\S+)/api/v0/signin .*?"code":"([0-9a-f]+)"`)
 
 func TestOpenPrintsALinkThatSignsInOnce(t *testing.T) {
 	x := startServer(t)

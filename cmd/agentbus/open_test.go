@@ -68,6 +68,17 @@ func TestOpenWithNoCockpitPrintsTheCodeForTheAPI(t *testing.T) {
 	if code != 0 || m == nil || strings.Contains(out, "/?t=") || !strings.Contains(out, "http://"+svc.addr+api.SignInPath) || !strings.Contains(out, installCommand) {
 		t.Fatalf("open with no cockpit: %d %q %q", code, out, errb)
 	}
+	// The code reaches curl on stdin, never in its arguments, and the
+	// request goes to the service directly, past any proxy.
+	var curl string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "curl ") {
+			curl = line
+		}
+	}
+	if strings.Contains(curl, m[1]) || !strings.Contains(curl, "--noproxy '*'") || !strings.Contains(curl, "--data-binary @- <<'EOF'") || !strings.Contains(out, "\n{\"code\":\""+m[1]+"\"}\nEOF\n") {
+		t.Fatalf("open with no cockpit, the curl command: %q", out)
+	}
 	cockpit := signInWith(t, svc, m[1])
 	if code, raw := keyCall(t, svc, cockpit, "GET", "/api/v0/sessions", ""); code != http.StatusOK {
 		t.Fatalf("the code's key: %d %s", code, raw)
