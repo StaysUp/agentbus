@@ -107,6 +107,7 @@ func TestReadPolicy(t *testing.T) {
 		{"limit not a number", "[limits]\nmax_cost_usd_per_tree = \"10\"\n", "wrong type"},
 		{"history budget out of range", "[context]\nhistory_budget = 2.0\n", "history_budget must be above 0"},
 		{"cost negative", "[limits]\nmax_cost_usd_per_tree = -0.5\n", "max_cost_usd_per_tree must be 0"},
+		{"hold negative", "[limits]\nhold_usd_per_turn = -0.25\n", "hold_usd_per_turn must be 0"},
 		{"unknown limit", "[limits]\nmax_rounds = 2\n", `unknown key "limits.max_rounds"`},
 		{"unknown switch", "[agent_api]\nwrite_permissions = true\n", `unknown key "agent_api.write_permissions"`},
 	} {

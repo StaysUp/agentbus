@@ -571,6 +571,10 @@ type Event struct {
 	// ModelSource, on turn.started: why the turn runs its model, bound by
 	// control from the turn's job (queue.ModelSourceOf).
 	ModelSource string `json:"model_source,omitempty" doc:"On turn.started: why the turn runs the model it does. request: the turn named it. agent: the saved agent's model. session: a retry keeps the model of the turn it continues. harness: none was named, so the harness's default ran, and model is absent. Absent before 0.6.16."`
+	// HeldUSD, on turn.started: what the turn holds against its request
+	// tree's cost cap until it ends, bound by control from the turn's job
+	// (queue.Job.HeldUSD).
+	HeldUSD float64 `json:"held_usd,omitempty" doc:"On turn.started: the USD the turn holds against its request tree's cost cap until it ends ([limits] hold_usd_per_turn when it was asked for). While it runs, the tree counts the larger of what it spent and this. Absent when it holds nothing."`
 	// Policy, on a turn's events: the turn's own policy (policy.Policy's
 	// preset), bound by control from the turn's job, never a runner's word.
 	Policy string `json:"policy,omitempty" doc:"On a turn's events: the policy the turn ran under, direct, copy or sandbox, the same as its wall. Each turn has its own: an asked turn's may be narrower than its asker's. Absent before 0.6.16."`

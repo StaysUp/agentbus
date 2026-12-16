@@ -339,9 +339,12 @@ func (s *Server) record(w http.ResponseWriter, r *http.Request, rn queue.Runner)
 		}
 		// Why the turn runs its model is the job's (queue.ModelSourceOf),
 		// on its start only, never the runner's word.
-		e.ModelSource = ""
+		e.ModelSource, e.HeldUSD = "", 0
 		if e.Kind == event.TurnStarted {
 			e.ModelSource = queue.ModelSourceOf(j)
+			// What it holds against its tree's cost cap is the job's
+			// (budget.go), never the runner's word.
+			e.HeldUSD = j.HeldUSD
 		}
 		evs = append(evs, e)
 	}

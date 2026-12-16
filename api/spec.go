@@ -172,6 +172,11 @@ const askCaps = "[limits] in the settings (PUT /api/v0/settings/permissions): th
 	"Each turn is in one request tree, recorded when it is made, and the cap counts by turn: " +
 	"a turn that continues another session counts against the asker's tree, never that session's earlier turns. " +
 	"The cap holds every turn the tree gets: asked work, and the reply an on delivers. " +
+	"Asked work that waits for a place is held to the cap, as the settings set it then, again when it would start: " +
+	"once its tree has spent the cap, it ends failed with the cap's message and never starts. " +
+	"With hold_usd_per_turn above 0, each turn the cap binds holds that much against its tree from when it is asked for until it ends, " +
+	"and counts the larger of what it spent and its hold while it has not ended: " +
+	"an ask whose hold would take the tree past the cap is refused, so asks made at once cannot all start on the same remainder. " +
 	"There is no cap on depth or on how many turns are asked for: those retired in 0.6.11."
 
 // spec is the description as served, built on first use. New builds it, so a

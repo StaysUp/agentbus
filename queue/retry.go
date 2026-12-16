@@ -73,8 +73,10 @@ var DefaultRetry = RetryPolicy{First: time.Minute, Most: 8 * time.Minute, Tries:
 func (q *Queue) SetRetry(p RetryPolicy) { q.retry = p }
 
 // ReadRetryLimitsWith sets how the queue reads the caps asked work is held
-// to (the policy's), when it continues such a turn. Without it, asked work
-// is not continued: a cap is never read as off.
+// to (the policy's), when it continues such a turn and when it takes a
+// queued one (capTx). Without it, or when it cannot read them, asked work is
+// not continued (a cap is never read as off), and a queued one is held to the
+// check made when it was asked for.
 func (q *Queue) ReadRetryLimitsWith(r func() (Limits, error)) { q.retryLimits = r }
 
 // ReadRetryAgentWith sets how the queue reads the agent a continuing turn
@@ -179,7 +181,12 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	// Work an agent asked for is held to the cost cap as any turn it asks
 	// for is (CreateTurnLinked), read from the policy now: a tree that has
 	// spent its cap gets no more tries. A cap that cannot be read gives none.
+	// j has not ended yet (End ends it after this, in the same write), so it
+	// is left out of the count: the go-on turn takes over its hold, and the
+	// tree counts it once (budget.go).
+	var held float64
 	if c := j.Links.Chain; c != nil && c.By != "" {
+		held = j.HeldUSD
 		if q.retryLimits == nil {
 			return ReasonUnreachable, nil
 		}
@@ -188,7 +195,7 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 			return ReasonUnreachable, nil
 		}
 		var le *LimitError
-		switch err := q.checkBudget(tx, j.Team, j.Tree, j.Links, &lim); {
+		switch err := q.checkBudget(tx, j.Team, j.Tree, j.Links, &lim, held, j.ID); {
 		case errors.As(err, &le), errors.Is(err, ErrBadState):
 			return ReasonUnreachable, nil
 		case err != nil:
@@ -259,9 +266,13 @@ func (q *Queue) continueTurn(tx *sql.Tx, j Job, now time.Time) (string, error) {
 	lb, _ = json.Marshal(stored(links))
 	at := nanos(now)
 	// The go-on turn acts for the owner the ended one did.
-	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, NewID("job_"), j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
-		session, at, at, tree, nanos(now.Add(p.wait(try))), string(j.Owner)); err != nil {
+	var hd any
+	if held > 0 {
+		hd = held
+	}
+	if _, err := tx.Exec(`INSERT INTO jobs(id, team, kind, state, request_hash, spec, links, turn, session, created, updated, tree, not_before, owner, held_usd)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, NewID("job_"), j.Team, KindTurn, Queued, hash, string(sb), string(lb), NewID("t_"),
+		session, at, at, tree, nanos(now.Add(p.wait(try))), string(j.Owner), hd); err != nil {
 		return "", fmt.Errorf("queue: write job: %w", err)
 	}
 	return ReasonContinued, nil
