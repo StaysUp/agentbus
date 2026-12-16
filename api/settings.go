@@ -262,6 +262,9 @@ func (a *API) settingsRead(w http.ResponseWriter, err error) {
 
 // settingsWrite answers a write that failed.
 func (a *API) settingsWrite(w http.ResponseWriter, err error) {
+	if writeRevoked(w, err) {
+		return
+	}
 	var inv *settings.Invalid
 	switch {
 	case errors.As(err, &inv):
@@ -323,7 +326,13 @@ func (a *API) putPermissions(w http.ResponseWriter, r *http.Request) {
 	if a.refuseUnapplied(w, p) {
 		return
 	}
-	p, v, rev, err := settings.SetPolicyAt(settings.As(a.cfg.Settings, actorOf(r)), p, match)
+	var v settings.Version
+	var rev int64
+	err = a.withLive(r, func() error {
+		var err error
+		p, v, rev, err = settings.SetPolicyAt(settings.As(a.cfg.Settings, actorOf(r)), p, match)
+		return err
+	})
 	if err != nil {
 		a.settingsWrite(w, err)
 		return
@@ -352,7 +361,14 @@ func (a *API) patchPermissions(w http.ResponseWriter, r *http.Request) {
 	if a.refuseUnapplied(w, change) {
 		return
 	}
-	p, v, rev, err := settings.ChangePolicyAt(settings.As(a.cfg.Settings, actorOf(r)), change, match)
+	var p settings.Policy
+	var v settings.Version
+	var rev int64
+	err = a.withLive(r, func() error {
+		var err error
+		p, v, rev, err = settings.ChangePolicyAt(settings.As(a.cfg.Settings, actorOf(r)), change, match)
+		return err
+	})
 	if err != nil {
 		a.settingsWrite(w, err)
 		return
@@ -389,7 +405,13 @@ func (a *API) putInstructions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "the body must be one JSON object with text")
 		return
 	}
-	v, rev, err := settings.SetInstructionsAt(settings.As(a.cfg.Settings, actorOf(r)), body.Text, match)
+	var v settings.Version
+	var rev int64
+	err := a.withLive(r, func() error {
+		var err error
+		v, rev, err = settings.SetInstructionsAt(settings.As(a.cfg.Settings, actorOf(r)), body.Text, match)
+		return err
+	})
 	if err != nil {
 		a.settingsWrite(w, err)
 		return

@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -81,5 +83,41 @@ func TestRunnerReadsOnlyItsOwnSession(t *testing.T) {
 	}
 	if code := held(own, j.Turn); code != 403 {
 		t.Fatalf("what control lacks of a turn the runner still runs: %d, want 403", code)
+	}
+}
+
+// A held question whose runner stopped waiting stops, and says so with a
+// 503: never a 200, which a runner would read as nothing lacking (Fable
+// t_7de2f8c9c8e28cc5 P1).
+func TestHeldStoppedAnswersNoOK(t *testing.T) {
+	s, rn, a := runningAttempt(t)
+	j, _, err := s.cfg.Queue.CurrentAttempt(rn.ID, a.ID, a.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.cfg.Queue.End(rn.ID, a.ID, a.Number, queue.Finish{Status: queue.Finished}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	s.cfg.History = st
+	b, _ := json.Marshal(HeldAsk{Protocol: ProtocolVersion, Session: j.Session, Turn: j.Turn, Events: []store.HeldEvent{{ID: "e", Kind: "turn.started"}}})
+	ask := func(ctx context.Context) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/api/v0/runner/record/held", bytes.NewReader(b)).WithContext(ctx)
+		w := httptest.NewRecorder()
+		s.held(w, r, rn)
+		return w
+	}
+	var l store.Lacking
+	if w := ask(context.Background()); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &l) != nil || len(l.Events) != 1 {
+		t.Fatalf("an ended turn's question: %d %s, want 200 naming the one event", w.Code, w.Body.Bytes())
+	}
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	if w := ask(stopped); w.Code != 503 {
+		t.Fatalf("a question whose runner stopped waiting: %d %s, want 503", w.Code, w.Body.Bytes())
 	}
 }

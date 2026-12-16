@@ -100,10 +100,21 @@ func (x *xproc) waitTurnEnd(turn, want string) {
 
 // keptOrClosed reads control's event stream from its start until a put-away
 // of workspace ws is decided: true when its copy was kept, false when it was
-// put away.
+// put away. From the start, with the store and after=0: without them the
+// stream sends only events newer than the connection, so a put-away decided
+// before it connected was never seen and the test waited until its
+// -timeout (CI run 49647979417, 2026-12-15: 35 minutes on a loaded macOS
+// runner, in TestXProcAskedWorkspaceWithNoChangesIsPutAway).
 func (x *xproc) keptOrClosed(ws string) bool {
 	x.t.Helper()
-	req, _ := http.NewRequest("GET", x.base+"/api/v0/events", nil)
+	code, raw := x.get("/api/v0/sessions")
+	var snap struct {
+		Store string `json:"store"`
+	}
+	if code != 200 || json.Unmarshal(raw, &snap) != nil || snap.Store == "" {
+		x.t.Fatalf("GET /api/v0/sessions: %d %s", code, raw)
+	}
+	req, _ := http.NewRequest("GET", x.base+"/api/v0/events?store="+snap.Store+"&after=0", nil)
 	req.Header.Set("Authorization", "Bearer "+x.tok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -134,6 +145,7 @@ func (x *xproc) keptOrClosed(ws string) bool {
 // nothing to apply, so its copy is put away at once; a later turn in the same
 // session makes a fresh copy and still runs.
 func TestXProcAskedWorkspaceWithNoChangesIsPutAway(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x, lead, worker, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w })
 	fs := x.folders()
@@ -152,6 +164,12 @@ func TestXProcAskedWorkspaceWithNoChangesIsPutAway(t *testing.T) {
 	if x.askedWS(ws).Closed == nil {
 		t.Fatal("the put-away did not close the copy")
 	}
+	// Read again now that the put-away is surely on the record before the
+	// stream connects: the read starts at the record's start, so it still
+	// finds it (before, it waited for an event that had already passed).
+	if x.keptOrClosed(ws) {
+		t.Fatal("a second read of the put-away found the copy kept")
+	}
 	code, again := x.startTurnX(map[string]any{"session": session, "agent": worker, "prompt": "again"})
 	if code/100 != 2 {
 		t.Fatalf("a later turn in the asked session: %d %+v", code, again)
@@ -163,6 +181,7 @@ func TestXProcAskedWorkspaceWithNoChangesIsPutAway(t *testing.T) {
 // discarded, as a person's copy does: the put-away its end queued keeps it.
 // A discard settles it, and the copy then goes.
 func TestXProcAskedWorkspaceWithChangesStays(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x, lead, _, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w },
 		"ABTEST_FAKE_WRITE=made.txt=worker", "ABTEST_FAKE_WRITE_PROMPT=do the work")
@@ -188,15 +207,23 @@ func TestXProcAskedWorkspaceWithChangesStays(t *testing.T) {
 
 // A stopped ask with nothing to apply is put away too.
 func TestXProcStoppedAskIsPutAway(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
 	x, lead, _, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w },
-		"ABTEST_FAKE_WAIT="+filepath.Join(t.TempDir(), "never"), "ABTEST_FAKE_WAIT_PROMPT=do the work")
+		"ABTEST_FAKE_WAIT="+filepath.Join(t.TempDir(), "never"), "ABTEST_FAKE_WAIT_PROMPT=do the work",
+		"ABTEST_FAKE_FILES="+ran, "ABTEST_FAKE_FILES_PROMPT=do the work")
 	fs := x.folders()
 	if code, st := x.startTurnX(map[string]any{"agent": lead, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "ask someone", "isolate": false}); code/100 != 2 {
 		t.Fatalf("the lead's turn: %d %+v", code, st)
 	}
 	turn, _, ws := askedWork(t, out)
-	waitFor(t, "the asked turn to run", func() bool { return x.turnState(turn) == "working" })
+	// The asked turn's agent runs, so its copy was made: a turn reads working
+	// from control's start, before its copy is made, and one stopped then has
+	// no copy to put away (it ends kept, saying so). Waiting for working
+	// alone hung 1 run in 13 here before turn.ended named the job's
+	// workspace (12-16), and failed every run after it under load.
+	waitFor(t, "the asked turn's agent to run in its copy", func() bool { _, err := os.Stat(ran); return err == nil })
 	if code, raw := x.post("/api/v0/turns/"+turn+"/stop", map[string]any{}); code/100 != 2 {
 		t.Fatalf("stop: %d %s", code, raw)
 	}
@@ -209,6 +236,7 @@ func TestXProcStoppedAskIsPutAway(t *testing.T) {
 // workspace made from the builder's copy as it was at the ask, so it sees the
 // builder's unapplied change, which the folder does not hold.
 func TestXProcSandboxAskSeesTheBuildersUnappliedWork(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	report := filepath.Join(t.TempDir(), "files.jsonl")
 	x, _, worker, _, out := askedEnv(t, folder, "look", func(_, _, c string) string { return c },
@@ -243,6 +271,7 @@ func TestXProcSandboxAskSeesTheBuildersUnappliedWork(t *testing.T) {
 // files keeps its copy: unlike a fork a person makes, its work waits for a
 // discard, as any copy's does.
 func TestXProcAskedForkWithChangesStays(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x, _, worker, _, out := askedEnv(t, folder, "look", func(_, _, c string) string { return c },
 		"ABTEST_FAKE_WRITE=checked.txt=checker", "ABTEST_FAKE_WRITE_PROMPT=look")
@@ -268,6 +297,7 @@ func TestXProcAskedForkWithChangesStays(t *testing.T) {
 // runs, in a fresh copy of the folder: the applied work is there, the
 // discarded work is not.
 func TestXProcAskedForkRunsAfterItsSourceIsGone(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name string
 		end  func(x *xproc, src string)

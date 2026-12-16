@@ -26,6 +26,7 @@ import (
 // session's next turn continues from it, and sees what it ran (store.RanText),
 // while the session's agent stays the turn before it's.
 func TestShellTurnRunsOnlyItsOwnPrompt(t *testing.T) {
+	t.Parallel()
 	u := turnSuffix(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -157,6 +158,7 @@ func ranStarted(t *testing.T, st *store.Store, turn string) event.Event {
 // A session whose only turns had no model has not run: its next turn on an
 // agent is its first, and it gets those turns as text.
 func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
+	t.Parallel()
 	u := turnSuffix(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -204,6 +206,7 @@ func TestShellTurnsAloneLeaveASessionUnrun(t *testing.T) {
 // running is ended with it, as a command AgentBus ran always was (review P2,
 // 2026-11-28: a descendant wrote a file after its shell turn had ended).
 func TestShellTurnEndsWhatItStarted(t *testing.T) {
+	t.Parallel()
 	u := turnSuffix(t)
 	launch, folder, data := realTemp(t), realTemp(t), realTemp(t)
 	environ := []string{"PATH=/usr/bin:/bin", "HOME=" + realTemp(t), launchDirEnv + "=" + launch}

@@ -361,6 +361,19 @@ func New(cfg Config) (*Server, error) {
 		}
 		return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}, nil
 	})
+	// A turn an agent or AgentBus starts is made with the policy's time
+	// limit as it is then (queue/timelimit.go). No settings is no limit; a
+	// policy that cannot be read makes no turn on a guess.
+	cfg.Queue.ReadTurnLimitWith(func() (int64, error) {
+		if putAwaySettings == nil {
+			return 0, nil
+		}
+		p, _, err := putAwaySettings.Policy()
+		if err != nil {
+			return 0, err
+		}
+		return p.AgentTurnLimit(), nil
+	})
 	cfg.Queue.ReadPutAwayWith(func() bool {
 		if putAwaySettings == nil {
 			return false

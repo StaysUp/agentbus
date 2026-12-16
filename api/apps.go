@@ -67,6 +67,7 @@ func startAgentApp() toolreg.Tool {
 			"The workspace's mode is the agent's own, narrowed to yours when the agent's is wider: from a Copy turn a Direct agent works in a copy, and from a Sandbox turn in a Sandbox copy. " +
 			"mode asks for a narrower one; a mode wider than yours or the agent's is refused, saying why, and nothing is made. " +
 			"Its work stays in that workspace until someone applies it, and it never holds up your own session: your next message runs at once. " +
+			askedTimeLimit +
 			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when its work is done: end your turn, and do not wait or poll for it. " +
 			"report every sends you each of its turns instead; report none sends nothing, and you read its session through call_api. " +
 			"To follow up, use ask_agent with the session the reply gave you. " +
@@ -171,6 +172,7 @@ func reviewTurnApp() toolreg.Tool {
 			"The reviewer reads the changes through its call_api tool and replies with its findings, so pick an agent whose harness takes AgentBus's tools (GET /api/v0/harnesses says which). " +
 			"It may read that turn, or your unapplied set, and nothing else of yours beyond its own reach. A reviewer whose mode is narrower than your workspace's reviews from a workspace of its own mode, as ask_agent's asked agent does, and its writes stay there. " +
 			"A turn you may not read yourself is refused. " +
+			askedTimeLimit +
 			"The reply comes back to your session as a later turn: do not wait or poll for it. " +
 			"Review with a different vendor than wrote the work, so a reviewer does not share the author's blind spots.",
 		Inputs: map[string]any{
@@ -259,6 +261,7 @@ func askAgentApp() toolreg.Tool {
 			"a sandbox agent asked from a copy gets a copy made from yours as it is now, your unapplied changes included, and its own changes there are kept in the record and never applied. " +
 			"Either way the agent sees your work as it was when you asked, and its writes stay in its own workspace. " +
 			"The reply names that workspace; its copy is put away once a turn of it ends with nothing left to apply. " +
+			askedTimeLimit +
 			"The reply names the new turn, session, workspace and message (the id of your ask) at once. Its result comes back to your session as a later turn, once, when the asked work is done: if the agent asks for a review or runs a command, you hear its last turn after it has read those, not each step. Do not wait or poll for it. " +
 			"report every sends you each of its turns instead; report none sends nothing, and you read its session through call_api. " +
 			"This is not your harness's own subagent: it is recorded, and can be another vendor. " +
@@ -448,15 +451,21 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	}
 	caller := g.Session
 	stepOut := map[string]map[string]any{}
+	ran := false
+	failApp := func(msg string) toolResult {
+		res := toolFail(msg)
+		res.ran = ran
+		return res
+	}
 	for _, s := range st.def.Run.App.Steps {
 		rt := a.byOp[s.OperationID]
 		if rt == nil {
-			return toolFail("app " + st.def.Name + ": step " + strconv.Quote(s.StepID) + " names no operation")
+			return failApp("app " + st.def.Name + ": step " + strconv.Quote(s.StepID) + " names no operation")
 		}
 		if s.Unless != nil {
 			skip, why := resolveValue(s.Unless, args, caller, stepOut)
 			if why != "" {
-				return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": unless: " + why)
+				return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": unless: " + why)
 			}
 			if v, ok := skip.(string); ok && v != "" {
 				stepOut[s.StepID] = map[string]any{}
@@ -465,7 +474,7 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 		}
 		body, params, why := a.resolveStep(s, args, caller, stepOut)
 		if why != "" {
-			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		// Derive this write step's idempotency key from the tool call, so a
 		// retried app call returns the same turn and the same on (his call,
@@ -477,15 +486,18 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 		}
 		code, text, why := a.runStep(r, rt, body, params)
 		if why != "" {
-			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+		}
+		if code != http.StatusUnauthorized {
+			ran = true
 		}
 		if code >= 400 {
-			return toolFail("app " + st.def.Name + " failed at step " + strconv.Quote(s.StepID) +
+			return failApp("app " + st.def.Name + " failed at step " + strconv.Quote(s.StepID) +
 				" (" + s.OperationID + "): " + toolStatus(code) + ": " + strings.TrimSpace(text))
 		}
 		outs, why := stepOutputs(s, text)
 		if why != "" {
-			return toolFail("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
+			return failApp("app " + st.def.Name + " step " + strconv.Quote(s.StepID) + ": " + why)
 		}
 		stepOut[s.StepID] = outs
 	}
@@ -497,9 +509,9 @@ func (a *API) runApp(r *http.Request, st servedTool, args map[string]any, callID
 	}
 	out, err := json.Marshal(result)
 	if err != nil {
-		return toolFail("the app's result could not be built")
+		return failApp("the app's result could not be built")
 	}
-	return toolResult{Content: []textContent{{"text", string(out)}}}
+	return toolResult{Content: []textContent{{"text", string(out)}}, ran: ran}
 }
 
 // validateArgs checks a tool call against the app's input schema: every
@@ -567,7 +579,9 @@ func (a *API) gateAppCall(r *http.Request, c *caller, st servedTool, args map[st
 	rules := c.toolRules()
 	switch dec, rule := gateway.DecideTool(rules, st.def.Name); dec {
 	case gateway.Refuse:
-		a.recordToolRefused(g, st.def.Name, args, rule)
+		if res, ok := a.recordToolRefused(r, g, st.def.Name, args, rule); !ok {
+			return false, res
+		}
 		return false, toolFail(refusedToolText(rule))
 	case gateway.Ask:
 		return a.holdToolCall(r, g, st.def.Name, args)
@@ -854,3 +868,7 @@ func asText(v any) string {
 		return strings.Trim(string(b), `"`)
 	}
 }
+
+// askedTimeLimit is what the apps that start a turn for an agent say of its
+// time limit ([limits] max_minutes_per_agent_turn, queue/timelimit.go).
+const askedTimeLimit = "Its turn has a time limit, the person's setting (180 minutes by default): past it the turn is stopped, and you hear that it ran past its time limit. "

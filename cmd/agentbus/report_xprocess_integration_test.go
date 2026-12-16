@@ -91,6 +91,7 @@ func (r xRunner) login(cli string) (string, string) {
 // 2026-12-02). A report goes stale only after three intervals with no probe
 // ended, so a 3 s interval holds a probe of up to 9 s, twice that.
 func TestXProcRunnerReport(t *testing.T) {
+	t.Parallel()
 	const probe = 3 * time.Second
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_PROBE_MS=3000"})
 	// claude's status command answers 0 (logged in); codex's answers 1;
@@ -204,6 +205,7 @@ const agyUsageJSON = `{"conversation_id":"","status":"SUCCESS","response":"","co
 // refusal on its row, and its logins read unknown (older_agentbus). The test
 // process plays the older runner: a build of protocol 8 cannot be had here.
 func TestXProcOlderRunnerRefused(t *testing.T) {
+	t.Parallel()
 	x := startServer(t)
 	post := func(path, tok, body string) (int, string) {
 		t.Helper()

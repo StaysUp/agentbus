@@ -23,6 +23,7 @@ import (
 // control's call_api: a read runs, a route the key may not call is refused
 // as over HTTP, and once the turn ends the key is refused.
 func TestXProcAgentUsesToolsOnly(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x := startServer(t, "claude")
 	report := filepath.Join(t.TempDir(), "report")

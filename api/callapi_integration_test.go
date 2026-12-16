@@ -19,6 +19,7 @@ import (
 // which wins over the catch-alls; the record names the call by tool and
 // method, so "always allow" on its card allows that method only.
 func TestCallAPIGateByMethod(t *testing.T) {
+	t.Parallel()
 	noCatchAll := func(p *settings.Policy) {
 		p.Allow = slices.DeleteFunc(p.Allow, func(s string) bool { return s == "tool:*" })
 	}

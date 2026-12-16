@@ -35,10 +35,10 @@ func startersService(t *testing.T, mode, home string, found ...string) *service 
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_AGENT", "1")
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	look := func(name string) (string, error) {
 		if slices.Contains(found, name) {
 			return self, nil
@@ -46,7 +46,7 @@ func startersService(t *testing.T, mode, home string, found ...string) *service 
 		return "", errors.New("not found")
 	}
 	loginFake(t)
-	svc, err := start(config{mode: mode, listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{mode: mode, listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
@@ -75,6 +75,7 @@ func agentIDs(t *testing.T, svc *service, tok string) []string {
 // harness it started without still runs that harness on its own
 // subscription, as an old client sends it.
 func TestUpStartsWithNoAgents(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := startersService(t, modeUp, home, "claude", "codex", "agy")
 	tok := readToken(t, home)
@@ -94,7 +95,7 @@ func TestUpStartsWithNoAgents(t *testing.T) {
 	if got := agentIDs(t, svc, tok); !slices.Equal(got, []string{id}) {
 		t.Fatalf("agents of the same folder on the next start: %v, want [%s]", got, id)
 	}
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "codex", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("a turn naming codex: %d %s", code, raw)
@@ -111,6 +112,7 @@ func TestUpStartsWithNoAgents(t *testing.T) {
 // A new data folder of server starts with no agents, whatever its machine
 // has: it runs no turns itself.
 func TestServerStartsWithNoAgents(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := startersService(t, modeServer, home, "claude", "codex", "agy")
 	t.Cleanup(svc.stop)

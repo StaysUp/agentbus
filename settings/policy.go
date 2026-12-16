@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -38,6 +39,7 @@ home_files = []
 
 [limits]
 max_cost_usd_per_tree = 0.0  # USD one request tree may cost; 0 is off
+max_minutes_per_agent_turn = 180  # minutes a turn an agent or AgentBus started may run; 0 is off
 
 [agent_api]
 apply = false
@@ -69,6 +71,12 @@ const (
 	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
 	// before its copy is put away (his call, 2026-11-26).
 	DefaultPutAwayAfterMinutes = 30
+	// DefaultAgentTurnMinutes is the most minutes a turn an agent or
+	// AgentBus started may run (#487, 2026-12-16). Picked from what agents
+	// ran: of 743 turns in the transcripts of agents' copy sessions, the
+	// median ran 2 minutes, the 99th percentile 53 and the longest 138, so
+	// 180 stops only a stuck turn.
+	DefaultAgentTurnMinutes = 180
 )
 
 // Policy is the policy as written: folders as the person wrote them, ~ and
@@ -120,14 +128,32 @@ func (p Policy) HistoryBudget() float64 {
 	return DefaultHistoryBudget
 }
 
+// maxAgentTurnMinutes bounds [limits] max_minutes_per_agent_turn at a week,
+// so the seconds a job carries can never overflow.
+const maxAgentTurnMinutes = 7 * 24 * 60
+
+// AgentTurnLimit is the most seconds a turn an agent or AgentBus started may
+// run ([limits] max_minutes_per_agent_turn); 0 is no limit.
+func (p Policy) AgentTurnLimit() int64 {
+	m := DefaultAgentTurnMinutes
+	if v := p.Limits.MaxMinutesPerAgentTurn; v != nil {
+		m = *v
+	}
+	if m <= 0 {
+		return 0
+	}
+	return int64(m) * 60
+}
+
 // PutAwayAfter is how long a settled workspace stays quiet before its copy is
-// put away; false when putting copies away is off.
+// put away; false when putting copies away is off. A larger number than a
+// Duration holds (about 292 years) is that longest wait, not an overflow.
 func (p Policy) PutAwayAfter() (time.Duration, bool) {
 	m := DefaultPutAwayAfterMinutes
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil {
 		m = *v
 	}
-	return time.Duration(m) * time.Minute, m > 0
+	return time.Duration(min(int64(m), math.MaxInt64/int64(time.Minute))) * time.Minute, m > 0
 }
 
 // Limits are the caps on work agents ask for ([limits]). A pointer is a key
@@ -136,7 +162,8 @@ func (p Policy) PutAwayAfter() (time.Duration, bool) {
 // max_delegated_at_once moved to each machine's row on control
 // (upgradeSteps).
 type Limits struct {
-	MaxCostUSDPerTree *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxCostUSDPerTree      *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxMinutesPerAgentTurn *int     `toml:"max_minutes_per_agent_turn" json:"max_minutes_per_agent_turn,omitempty" doc:"Minutes a turn that an agent or AgentBus started may run before it is stopped and ends failed with reason timeout: a turn an agent's token asked for (ask_agent, start_agent, review_turn, POST /api/v0/turns) and a result an on delivers. The limit is set when the turn is queued and its time counts from its start. A person's own turns, from the cockpit, the command line or an API key, have none. A timeout_minutes the caller passes is used instead. 0 is off. Absent in a PUT: 180."`
 }
 
 // DefaultPolicy is the policy of a missing or empty file.
@@ -166,6 +193,7 @@ func (p *Policy) fill() {
 		}
 	}
 	setInt(&p.Workspaces.PutAwayAfterMinutes, DefaultPutAwayAfterMinutes)
+	setInt(&p.Limits.MaxMinutesPerAgentTurn, DefaultAgentTurnMinutes)
 	if p.Limits.MaxCostUSDPerTree == nil {
 		off := 0.0
 		p.Limits.MaxCostUSDPerTree = &off
@@ -190,8 +218,11 @@ func (p *Policy) Check() error {
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil && *v < 0 {
 		return errors.New("[workspaces] put_away_after_minutes must be 0 (off) or more")
 	}
-	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || *c != *c) {
-		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or more")
+	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || math.IsNaN(*c) || math.IsInf(*c, 1)) {
+		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or a finite positive number")
+	}
+	if v := p.Limits.MaxMinutesPerAgentTurn; v != nil && (*v < 0 || *v > maxAgentTurnMinutes) {
+		return errors.New("[limits] max_minutes_per_agent_turn must be 0 (off) or a number of minutes up to 10080 (a week)")
 	}
 	for _, f := range p.HomeFiles {
 		if err := grantShape(f); err != nil {
@@ -415,6 +446,7 @@ func FormatPolicy(p Policy) []byte {
 		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid,
 		"home_files":                        p.HomeFiles,
 		"limits.max_cost_usd_per_tree":      *p.Limits.MaxCostUSDPerTree,
+		"limits.max_minutes_per_agent_turn": *p.Limits.MaxMinutesPerAgentTurn,
 		"agent_api.apply":                   *p.AgentAPI.Apply,
 		"context.history_budget":            *p.Context.HistoryBudget,
 		"workspaces.put_away_after_minutes": *p.Workspaces.PutAwayAfterMinutes,

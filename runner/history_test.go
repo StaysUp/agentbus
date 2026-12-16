@@ -322,8 +322,8 @@ func TestRemoveKeepsATurnSplitAcrossAsksWithAnUnsentEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := w.historyRunner(t, c)
-	if _, removed := r.removeHeld(context.Background(), "s1", "t_long"); removed {
-		t.Fatal("a turn control lacks an event of was removed")
+	if _, why := r.removeHeld(context.Background(), "s1", "t_long"); why != keptLacks {
+		t.Fatalf("a turn control lacks an event of: kept for %q, want %q", why, keptLacks)
 	}
 	if h, _ := w.st.HoldingOf("s1", "t_long"); len(h.Events) != jobs.MaxHeld+1 {
 		t.Fatalf("the runner's store holds %d of the turn's %d events", len(h.Events), jobs.MaxHeld+1)

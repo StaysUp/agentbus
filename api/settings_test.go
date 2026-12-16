@@ -102,6 +102,7 @@ func settingsEvents(t *testing.T, st *store.Store) []event.Event {
 // change by someone else in between is never undone. Each change is in the
 // record by the keys it changed, never their values.
 func TestSettingsPolicyReadWrite(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 
 	// Nothing changed yet: every default.
@@ -208,6 +209,7 @@ func TestSettingsPolicyReadWrite(t *testing.T) {
 // version; text a turn cannot carry is refused; the record names the change,
 // never the text.
 func TestSettingsInstructionsReadWrite(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 	resp, out := send(t, e, "GET", "/api/v0/settings/instructions", "", "")
 	var got InstructionsBody
@@ -242,6 +244,7 @@ func TestSettingsInstructionsReadWrite(t *testing.T) {
 // version, and changed is when the last change was made. There is no
 // defaults version, and no route to change one.
 func TestSettingsState(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 	resp, out := send(t, e, "GET", "/api/v0/settings", "", "")
 	var in SettingsInfo
@@ -263,6 +266,7 @@ func TestSettingsState(t *testing.T) {
 
 // A turn token does not apply until the person turns apply on.
 func TestSettingsDefaultsApplyOff(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 	apply := func() (bool, string) {
 		t.Helper()
@@ -297,6 +301,7 @@ func TestSettingsDefaultsApplyOff(t *testing.T) {
 // The turns token retired in 0.6.15: one an older build made gets 401, and
 // never reads or writes settings. (A turn's own token: TestAskPolicyFromPermissions.)
 func TestSettingsTurnsTokenRefused(t *testing.T) {
+	t.Parallel()
 	e, db := settingsEnv(t)
 	for _, r := range [][2]string{
 		{"GET", "/api/v0/settings"},
@@ -319,6 +324,7 @@ func TestSettingsTurnsTokenRefused(t *testing.T) {
 // PATCH changes only the keys it is sent: a key the person set before keeps
 // its value, and the reply is the whole policy, filled.
 func TestSettingsPolicyPatch(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "", `{"unlisted":"refuse"}`); resp.StatusCode != 428 {
 		t.Fatalf("PATCH without If-Match: %d %s", resp.StatusCode, out)
@@ -344,6 +350,7 @@ func TestSettingsPolicyPatch(t *testing.T) {
 // approval.decided named anyone. The always answer's own settings change
 // names the same actor.
 func TestSettingsChangeAndApprovalNameTheirActor(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 	if resp, out := send(t, e, "PATCH", "/api/v0/settings/permissions", "*", `{"forbid":["rm -rf /"]}`); resp.StatusCode != 200 {
 		t.Fatalf("PATCH: %d %s", resp.StatusCode, out)

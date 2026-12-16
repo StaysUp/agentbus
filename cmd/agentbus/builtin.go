@@ -284,8 +284,15 @@ func held(path string) bool {
 	if err != nil {
 		return false
 	}
-	defer f.Close() // closing releases a lock taken here
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return true
+	}
+	// Released before the close, not by it: a child another goroutine
+	// forks meanwhile holds a copy of the file until it execs, and would
+	// keep the lock taken here from the store (store.unlockClose).
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
 }
 
 // spawnRunner starts the built-in runner from this program, in a session of

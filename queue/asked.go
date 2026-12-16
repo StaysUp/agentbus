@@ -381,9 +381,12 @@ func ResultKey(on, id, session string) string { return "result/" + on + "/" + id
 // hashLinks is links as a job's request hash sees them: for asked work, its
 // request tree only. A retry with the same key from a later turn of the same
 // tree then gets the job the key first made; one from another tree gets
-// ErrKeyConflict.
+// ErrKeyConflict. The API key a person's turn was asked with is who asked, so
+// it is left out as well: a retry sent with another of the person's API keys,
+// or of a turn made before 0.6.15 named them, gets that job too.
 func hashLinks(l Links) Links {
 	l.ApplyBy, l.MadeBy = nil, ""              // who asked, not what
+	l.KeyID, l.KeyName = "", ""                // which of the person's API keys asked: who, not what
 	l.Message, l.Answers, l.Steer = "", "", "" // control makes them, the caller never sends them
 	if l.Chain != nil && l.Chain.By != "" {
 		l.Chain = &Chain{Root: l.Chain.Root}
@@ -471,7 +474,10 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string
 	}
 	b.WriteString("\n")
 	state := TurnState(j.State)
-	if j.Reason != "" {
+	switch {
+	case j.Reason == ReasonTimeout:
+		state += " (" + TimedOutWhy(j.Spec.TimeLimit) + ")"
+	case j.Reason != "":
 		state += " (" + j.Reason + ")"
 	}
 	fmt.Fprintf(&b, "Turn: %s, %s\n", j.Turn, state)

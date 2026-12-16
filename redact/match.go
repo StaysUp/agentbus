@@ -129,10 +129,18 @@ func (m *matcher) Replace(s string) string {
 // place of s, left to right. Every place is tried, so a value that starts
 // inside another is found too; the caller merges overlapping places.
 func (m *matcher) find(s string, add func(i, j int)) {
-	for _, loc := range ownShape.FindAllStringIndex(s, -1) {
-		add(loc[0], loc[1])
+	// Every reading of s (readings): an AgentBus key right after a line
+	// break a tool's output wrote as an escape is found here too, so in a
+	// kept body and an event, not only in error text (String). A pinned
+	// sum's key is too: the hex digits of \u000a or %20 right before it
+	// make its run longer than 64.
+	texts, n := readings(s)
+	for _, text := range texts[:n] {
+		for _, loc := range ownShape.FindAllStringIndex(text, -1) {
+			add(loc[0], loc[1])
+		}
+		m.findHashed(text, add)
 	}
-	m.findHashed(s, add)
 	if len(s) < MinKnown || len(m.byHead) == 0 {
 		return
 	}

@@ -25,13 +25,14 @@ import (
 // in its report, with when each appeared and the report's age; a workspace
 // typed by path is made once the check registers it. The file is untouched.
 func TestXProcTypedFolderOnRemoteRunnerUnderUp(t *testing.T) {
+	t.Parallel()
 	bin := agentbusBinary(t)
 	home := t.TempDir()
 	unreadable := []byte("not the folders of any machine")
 	if err := os.WriteFile(filepath.Join(home, "folders.json"), unreadable, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := append(os.Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TEST_PROBE_MS=3000")
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home, "AGENTBUS_TEST_PROBE_MS=3000")
 	addr := freeAddr(t)
 	t.Cleanup(func() { waitRunnerGone(t, home) })
 	startUp(t, bin, "up", addr, env)

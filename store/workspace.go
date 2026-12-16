@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/staysup/agentbus/event"
@@ -398,7 +399,19 @@ type WorkspaceSeed struct {
 // It is idempotent: each workspace.created is written with AppendOnce under the
 // event id wc_<session>, so a session already migrated is skipped and a re-run
 // on every start changes nothing. Nothing is deleted or moved on disk.
+//
+// It reads the record only from where its last run ended (the meta key
+// workspaces_seq): a session with no event since then was looked at by that
+// run, and has its workspace or one of its own for good. The seeds' sessions
+// are looked at every run, by id. Reading every turn.started on every start
+// took 2.1 s of a 2.7 s start at 10,000 turns (0.7.0;
+// TestMigrationsReadOnlyNewEvents).
 func (s *Store) MigrateWorkspaces(seeds []WorkspaceSeed) (int, error) {
+	from, err := s.migratedTo(workspacesSeq)
+	if err != nil {
+		return 0, err
+	}
+	hi := s.Last()
 	bySession := make(map[string]WorkspaceSeed, len(seeds))
 	order := make([]string, 0, len(seeds))
 	for _, sd := range seeds {
@@ -412,8 +425,13 @@ func (s *Store) MigrateWorkspaces(seeds []WorkspaceSeed) (int, error) {
 	}
 
 	// Every session the record knows, so hook and gateway sessions (no queue
-	// row, no seed) are migrated too.
-	rows, err := s.r.Query(`SELECT DISTINCT session FROM events WHERE session <> ''`)
+	// row, no seed) are migrated too: on a first run all of them, through
+	// events_session; then those with events since the last run, by seq.
+	q, args := allSessionsSQL, []any{hi}
+	if from > 0 {
+		q, args = sessionsSinceSQL, []any{from, hi}
+	}
+	rows, err := s.r.Query(q, args...)
 	if err != nil {
 		return 0, fmt.Errorf("store: migrate workspaces: %w", err)
 	}
@@ -438,38 +456,29 @@ func (s *Store) MigrateWorkspaces(seeds []WorkspaceSeed) (int, error) {
 	}
 	rows.Close()
 
-	// Sessions that already name a workspace of their own (a session created
-	// explicitly, whose session.created or turn.started carries a non-empty
-	// workspace): the migration is only for pre-workspace sessions, so it
-	// leaves these alone.
-	// Without this guard, such a session -- whose workspace.created is keyed on
-	// its own ws_ id, not wc_<session> -- would get a second, phantom
-	// workspace.created (workspace = the session's id) on the next start, and
-	// the append-only log would keep it.
-	explicit := map[string]bool{}
-	rows, err = s.r.Query(`SELECT DISTINCT session FROM events
-		WHERE kind IN ('session.created', 'turn.started') AND COALESCE(json_extract(data, '$.workspace'), '') <> ''`)
-	if err != nil {
-		return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-	}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-		}
-		explicit[id] = true
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return 0, fmt.Errorf("store: migrate workspaces: %w", err)
-	}
-	rows.Close()
-
 	n := 0
 	for _, id := range order {
-		if explicit[id] {
-			continue // already has a workspace of its own
+		var migrated int
+		if err := s.r.QueryRow(countByIDSQL, "", "", "wc_"+id).Scan(&migrated); err != nil {
+			return n, fmt.Errorf("store: migrate workspaces: %w", err)
+		}
+		if migrated > 0 {
+			continue
+		}
+		// A session that already names a workspace of its own (a session
+		// created explicitly, whose session.created or turn.started carries
+		// a non-empty workspace): the migration is only for pre-workspace
+		// sessions, so it leaves these alone. Without this guard, such a
+		// session -- whose workspace.created is keyed on its own ws_ id, not
+		// wc_<session> -- would get a second, phantom workspace.created
+		// (workspace = the session's id) on the next start, and the
+		// append-only log would keep it.
+		var explicit bool
+		if err := s.r.QueryRow(explicitWorkspaceSQL, id).Scan(&explicit); err != nil {
+			return n, fmt.Errorf("store: migrate workspaces: %w", err)
+		}
+		if explicit {
+			continue
 		}
 		sd := bySession[id] // zero value (sandbox false) when no seed
 		// The queue and the folder registry are the authoritative source of a
@@ -506,7 +515,58 @@ func (s *Store) MigrateWorkspaces(seeds []WorkspaceSeed) (int, error) {
 			n++
 		}
 	}
+	return n, s.markMigratedTo(workspacesSeq, hi)
+}
+
+// workspacesSeq is the meta key that holds the seq MigrateWorkspaces last
+// read the record to.
+const workspacesSeq = "workspaces_seq"
+
+// allSessionsSQL is every session with an event up to a seq, through
+// events_session; sessionsSinceSQL those with an event in a seq range, read
+// by the seq (TestMigrationsReadOnlyNewEvents).
+const (
+	allSessionsSQL   = `SELECT DISTINCT session FROM events WHERE session <> '' AND seq <= ?`
+	sessionsSinceSQL = `SELECT DISTINCT session FROM events WHERE seq > ? AND seq <= ? AND session <> ''`
+)
+
+// explicitWorkspaceSQL says a session names a workspace of its own: its
+// session.created or a turn.started carries one. It reads the session's
+// events of the two kinds through events_session_kind, and stops at the
+// first.
+const explicitWorkspaceSQL = `SELECT EXISTS(SELECT 1 FROM events WHERE session = ?
+	AND kind IN ('session.created', 'turn.started') AND COALESCE(json_extract(data, '$.workspace'), '') <> '')`
+
+// migratedTo is the seq a migration last read the record to, kept under
+// key; 0 when it never ran.
+func (s *Store) migratedTo(key string) (int64, error) {
+	var v string
+	err := s.r.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("store: read migration %s: %w", key, err)
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil {
+		return 0, nil // a row this build cannot read: read from the start
+	}
 	return n, nil
+}
+
+// markMigratedTo keeps seq as where a migration last read the record to.
+func (s *Store) markMigratedTo(key string, seq int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrClosed
+	}
+	if _, err := s.w.Exec(`INSERT INTO meta(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, key, strconv.FormatInt(seq, 10)); err != nil {
+		return fmt.Errorf("store: mark migration %s: %w", key, err)
+	}
+	return nil
 }
 
 // EnsureDirectWorkspace creates a direct (sandbox false) workspace for a

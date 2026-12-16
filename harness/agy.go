@@ -97,8 +97,8 @@ func (agy) Info() Info {
 		Keychain:     []string{"gemini"},
 		KeychainOnly: true,
 		// A Connect before 0.6.11 kept agy's home in control's
-		// subscriptions folder under this name. Nothing reads it; it goes
-		// when the person removes agy's stored token.
+		// subscriptions folder under this name. Nothing reads or removes
+		// it, and no turn edits it.
 		Leftover: "agy-home",
 		// Plan usage is the body of its startup call
 		// retrieveUserQuotaSummary, buckets of a fraction left (agy 1.5.21,

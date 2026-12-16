@@ -19,6 +19,7 @@ import (
 // close now always joins the workspace lane. Even while the record says
 // closed, it must queue behind the waiting turn.
 func TestCloseQueuesWhileTheRecordSaysClosed(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	e.q.ReadAppliedWith(e.store.Applied)
 	ref, machine := e.folderRef(t, "/tmp")

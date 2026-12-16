@@ -76,6 +76,18 @@ func (m *memKeys) Live(_, ref string) error {
 	return m.live(ref)
 }
 
+func (m *memKeys) WithLive(_, ref string, fn func() error) error {
+	if ref == "" {
+		return fn()
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.live(ref); err != nil {
+		return err
+	}
+	return fn()
+}
+
 // live walks ref's made_by chain over the keys; m.mu is held.
 func (m *memKeys) live(ref string) error {
 	for seen := map[string]bool{}; strings.HasPrefix(ref, "key_") && !seen[ref]; {
@@ -116,9 +128,16 @@ func (m *memKeys) RevokeKey(_, id string, _ time.Time) (queue.Key, error) {
 
 // RevokeKeyTree revokes id; the keys below it stop working through live,
 // and are named in Below. memKeys keeps no jobs, so it stops none.
-func (m *memKeys) RevokeKeyTree(_, id string, _ time.Time) (queue.KeyRevoke, error) {
+func (m *memKeys) RevokeKeyTree(team, id string, now time.Time) (queue.KeyRevoke, error) {
+	return m.RevokeKeyTreeBy(team, id, "", now)
+}
+
+func (m *memKeys) RevokeKeyTreeBy(_, id, by string, _ time.Time) (queue.KeyRevoke, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.live(by); err != nil {
+		return queue.KeyRevoke{}, err
+	}
 	k, ok := m.keys[id]
 	if !ok || k.revoked {
 		return queue.KeyRevoke{}, queue.ErrNotFound

@@ -69,10 +69,11 @@ func (s *Store) SetSessionAgent(session ids.SessionID, agent ids.AgentID, h stri
 }
 
 // latestTurnAgentsSQL is each session's turn.started that ran an agent, the
-// latest last: its saved agent, else its harness.
+// latest last: its saved agent, else its harness. It reads those in a seq
+// range, through events_kind.
 const latestTurnAgentsSQL = `SELECT session, COALESCE(json_extract(data, '$.agent_id'), ''),
 		COALESCE(json_extract(data, '$.agent'), '') FROM events
-	WHERE kind = 'turn.started' AND session <> '' ORDER BY seq`
+	WHERE kind = 'turn.started' AND session <> '' AND seq > ? AND seq <= ? ORDER BY seq`
 
 // MigrateSessionAgents gives every session from before 0.6.14 that has no
 // agent the agent of its latest turn that ran one: its saved agent, or the
@@ -81,8 +82,18 @@ const latestTurnAgentsSQL = `SELECT session, COALESCE(json_extract(data, '$.agen
 // session.agent per such session, keyed sa_<session>, and nothing else, so a
 // second start finds every session done and writes nothing. It answers how
 // many it wrote.
+//
+// It reads the turns from where its last run ended (the meta key
+// session_agents_seq): a session with no turn since then has the same latest
+// turn that run read. Reading every turn.started on every start took 0.28 s
+// at 10,000 turns (0.7.0; TestMigrationsReadOnlyNewEvents).
 func (s *Store) MigrateSessionAgents(now time.Time) (int, error) {
-	rows, err := s.r.Query(latestTurnAgentsSQL)
+	from, err := s.migratedTo(sessionAgentsSeq)
+	if err != nil {
+		return 0, err
+	}
+	hi := s.Last()
+	rows, err := s.r.Query(latestTurnAgentsSQL, from, hi)
 	if err != nil {
 		return 0, fmt.Errorf("store: migrate session agents: %w", err)
 	}
@@ -130,8 +141,12 @@ func (s *Store) MigrateSessionAgents(now time.Time) (int, error) {
 			n++
 		}
 	}
-	return n, nil
+	return n, s.markMigratedTo(sessionAgentsSeq, hi)
 }
+
+// sessionAgentsSeq is the meta key that holds the seq MigrateSessionAgents
+// last read the record to.
+const sessionAgentsSeq = "session_agents_seq"
 
 // commandSessionsDone is the meta key that marks MigrateCommandSessions done.
 const commandSessionsDone = "command_sessions"

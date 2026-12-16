@@ -247,6 +247,9 @@ type PreviewResult struct {
 	// DiffsCut: some files have no diff because all diffs together passed
 	// their budget, or to keep the result small.
 	DiffsCut bool `json:"diffs_cut,omitempty"`
+	// DiffsWhy: why no file has a diff, when the runner could make none
+	// (workspace.DiffsNoGit). Fixed wording.
+	DiffsWhy string `json:"diffs_why,omitempty"`
 	// Conflicts: the files that would refuse the apply, each with why, as
 	// the apply itself would name them.
 	Conflicts []ApplyConflict `json:"conflicts,omitempty"`
@@ -257,7 +260,8 @@ type PreviewResult struct {
 type PreviewFile struct {
 	Path   string `json:"path"`
 	Change string `json:"change"` // added, modified or deleted
-	// Added and Removed: the diff's lines. 0 when there is no diff.
+	// Added and Removed: the diff's lines, as git counts them. 0 when there
+	// is no diff.
 	Added   int `json:"added"`
 	Removed int `json:"removed"`
 	// Diff: the unified diff from the folder now to what the apply would

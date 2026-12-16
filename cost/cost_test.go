@@ -137,6 +137,8 @@ func TestPriceBuiltin(t *testing.T) {
 		// Long context.
 		{"haiku at the threshold", haiku(Call{InputTokens: 100_000}), 100_000 * 0.10 / million, true},
 		{"haiku over the threshold", haiku(Call{InputTokens: 100_001}), 100_001 * 0.50 / million, true},
+		{"negative cache reads cannot lower the tier", haiku(Call{InputTokens: 100_001, CacheReadTokens: -1}), 100_001 * 0.50 / million, false},
+		{"negative input cannot lower the tier", haiku(Call{InputTokens: -1, CacheReadTokens: 100_001}), 100_001 * 0.05 / million, false},
 		{"haiku threshold counts cache reads", haiku(Call{InputTokens: 1, CacheReadTokens: 100_000}), (0.50 + 100_000*0.05) / million, true},
 		{"haiku long batch", haiku(Call{InputTokens: 200_000, ServiceTier: "batch"}), 200_000 * 0.25 / million, true},
 		{"openai over 272K", sol(Call{InputTokens: 272_001}), 272_001 * 4.0 / million, true},

@@ -67,6 +67,7 @@ func waitCode(t *testing.T, out *syncBuf) string {
 
 // What agentbus login refuses before it asks control anything.
 func TestLoginRefusesLines(t *testing.T) {
+	t.Parallel()
 	srv, _, q := loginControl(t)
 	control := t.TempDir()
 	os.WriteFile(filepath.Join(control, "jobs.db"), nil, 0o600)
@@ -161,6 +162,7 @@ func signInRunner(t *testing.T, base, mainToken, home, name string) {
 // before: both run the same command, with the same answers. Each line here
 // stops before anything is sent: no address, or a control's data folder.
 func TestJoinAndLoginAreOne(t *testing.T) {
+	t.Parallel()
 	control := t.TempDir()
 	os.WriteFile(filepath.Join(control, "jobs.db"), nil, 0o600)
 	for _, c := range []struct {

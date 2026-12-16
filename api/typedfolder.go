@@ -108,9 +108,12 @@ func severalOnline(all []queue.OnlineMachine) string {
 // checkFolders queues the folder job of req and answers it, having written
 // the refusal when ok is false. A retry under the same key gets the job the
 // key first made.
-func (a *API) checkFolders(w http.ResponseWriter, req queue.FolderRequest) (queue.Job, bool) {
+func (a *API) checkFolders(w http.ResponseWriter, r *http.Request, req queue.FolderRequest) (queue.Job, bool) {
+	req.By = askedBy(r)
 	job, _, err := a.cfg.Queue.RegisterFolder(queue.DefaultTeam, req)
 	switch {
+	case writeRevoked(w, err):
+		return job, false
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many jobs are waiting; wait for some to end and retry")
 		return job, false
@@ -186,7 +189,7 @@ func (a *API) registerFolder(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, agentPathRefused)
 		return
 	}
-	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: body.IdempotencyKey})
+	job, ok := a.checkFolders(w, r, queue.FolderRequest{Machine: machine, Paths: []string{body.Folder}, Key: body.IdempotencyKey})
 	if !ok {
 		return
 	}
@@ -243,7 +246,7 @@ func (a *API) folderCheck(w http.ResponseWriter, r *http.Request, id string) {
 // sentHash, set for a request that names an agent (agentKeyFirst), is what
 // the check's key is matched by in place of the workspace it makes; a
 // request with no agent is matched by that workspace, as before.
-func (a *API) typedWorkspace(w http.ResponseWriter, machine string, paths []string, key, hash, sentHash string, made event.Event) {
+func (a *API) typedWorkspace(w http.ResponseWriter, r *http.Request, machine string, paths []string, key, hash, sentHash string, made event.Event) {
 	if done := a.workspaceByKey(w, key, hash); done {
 		return
 	}
@@ -258,7 +261,7 @@ func (a *API) typedWorkspace(w http.ResponseWriter, machine string, paths []stri
 		a.internal(w)
 		return
 	}
-	job, ok := a.checkFolders(w, queue.FolderRequest{Machine: machine, Paths: paths, Key: key, Make: mb, Hash: sentHash})
+	job, ok := a.checkFolders(w, r, queue.FolderRequest{Machine: machine, Paths: paths, Key: key, Make: mb, Hash: sentHash})
 	if !ok {
 		return
 	}

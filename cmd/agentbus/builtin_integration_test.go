@@ -21,6 +21,7 @@ import (
 // logged control_away, and TestRestartUpNewBuild waited for new_build until
 // the binary's timeout.)
 func TestRetireNamesTheNewBuildWhileControlStillReadsAway(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, builtinDir), 0o700); err != nil {
 		t.Fatal(err)

@@ -14,6 +14,7 @@ import (
 // its result comes back to the lead's session as a later turn, because the
 // lead's turn opened the worker's session inside the call.
 func TestXProcStartAgentRunsInANewCopyAndReportsBack(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	x := startServer(t, "claude")
 	save := func(name, mode string) string {

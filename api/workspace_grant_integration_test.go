@@ -22,6 +22,7 @@ import (
 // reads it, registers an on for its turn, and applies it when that adds no
 // power (its own workspace is Direct) or the person's switch says so.
 func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), "permissions.toml")
 	os.WriteFile(perm, nil, 0o600) // Agents may apply: off
 	e, dir := askEnvWith(t, perm)
@@ -112,8 +113,11 @@ func TestAgentMakesWorkspaceWithinAuthority(t *testing.T) {
 		t.Fatalf("read the made workspace: %d %s", code, out)
 	}
 	// Apply adds no power for a Direct maker: allowed with the switch off.
-	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces/"+w.ID+"/apply", "{}"); code != 200 {
-		t.Fatalf("a Direct agent's apply of a workspace it made: %d %s", code, out)
+	// The door (authority.go) lets it through, so the answer is the apply's
+	// own: the builder, the workspace's one turn, still runs (it is released
+	// at the end), so its changes are not ready yet (409), never 403.
+	if code, out := as(t, e, dtok, "POST", "/api/v0/workspaces/"+w.ID+"/apply", "{}"); code != 409 || !strings.Contains(out, applyTurnNotEnded) {
+		t.Fatalf("a Direct agent's apply of a workspace it made: %d %s, want 409 not ready", code, out)
 	}
 	// The maker reaches what it made: the builder's session and turn.
 	if code, out := as(t, e, dtok, "GET", "/api/v0/sessions/"+builder.Session+"/events", ""); code != 200 {

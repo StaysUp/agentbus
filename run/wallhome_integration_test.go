@@ -61,11 +61,11 @@ func TestWalledTurnIsToldWhereScratchGoes(t *testing.T) {
 	}
 }
 
-// The writes a turn's wall refused are recorded once its command ends,
-// before its run.ended: one wall.refused each, from its own wall's folder,
-// a /tmp one told where scratch goes, the last saying how many more there
-// were.
-func TestWallRefusedWritesAreRecorded(t *testing.T) {
+// wallRefusedRecorded runs one Copy turn whose wall reports list and
+// incomplete, and answers its wall.refused, checked to be read from the
+// turn's own wall folder and recorded before its run.ended.
+func wallRefusedRecorded(t *testing.T, list []WallRefusal, incomplete bool) []event.Event {
+	t.Helper()
 	t.Setenv("HOME", realTemp(t))
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
@@ -84,16 +84,9 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 			wallDir = w.Dir
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
 		},
-		WallRefused: func(dir string) []WallRefusal {
+		WallRefused: func(dir string) ([]WallRefusal, bool) {
 			askedDir = dir
-			list := []WallRefusal{
-				{Path: "/private/tmp/x", Operation: "file-write-create", Process: "bash"},
-				{Path: "/private/var/folders/x8/abc123/T/tmp.Qz81Lm", Operation: "file-write-create", Process: "mktemp"},
-			}
-			for i := range RefusalsKept - 2 {
-				list = append(list, WallRefusal{Path: fmt.Sprintf("/Users/me/f%d", i), Operation: "file-write-data", Process: "node", Count: 1})
-			}
-			return append(list, WallRefusal{Path: "/Users/me/past", Operation: "file-write-data", Process: "node", Count: 3})
+			return list, incomplete
 		},
 		WallFolders: func() ([]string, string) { return []string{realTemp(t)}, data }, WallFiles: filepath.Join(data, "walls")})
 	if err != nil {
@@ -129,6 +122,23 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 			ended = true
 		}
 	}
+	return refused
+}
+
+// The writes a turn's wall refused are recorded once its command ends,
+// before its run.ended: one wall.refused each, from its own wall's folder,
+// a /tmp one told where scratch goes, the last saying how many more there
+// were.
+func TestWallRefusedWritesAreRecorded(t *testing.T) {
+	list := []WallRefusal{
+		{Path: "/private/tmp/x", Operation: "file-write-create", Process: "bash"},
+		{Path: "/private/var/folders/x8/abc123/T/tmp.Qz81Lm", Operation: "file-write-create", Process: "mktemp"},
+	}
+	for i := range RefusalsKept - 2 {
+		list = append(list, WallRefusal{Path: fmt.Sprintf("/Users/me/f%d", i), Operation: "file-write-data", Process: "node", Count: 1})
+	}
+	list = append(list, WallRefusal{Path: "/Users/me/past", Operation: "file-write-data", Process: "node", Count: 3})
+	refused := wallRefusedRecorded(t, list, false)
 	if len(refused) != RefusalsKept {
 		t.Fatalf("wall.refused %+v, want %d", refused, RefusalsKept)
 	}
@@ -138,9 +148,34 @@ func TestWallRefusedWritesAreRecorded(t *testing.T) {
 	if r := refused[1]; !strings.Contains(r.Text, "$TMPDIR") || !strings.Contains(r.Text, "mktemp") {
 		t.Errorf("the system temp folder's refusal: %+v %q, want $TMPDIR and mktemp named", r.Refused, r.Text)
 	}
-	if r := refused[len(refused)-1]; r.Refused.More != 3 || r.Refused.Path != fmt.Sprintf("/Users/me/f%d", RefusalsKept-3) || strings.Contains(r.Text, "/tmp") {
+	if r := refused[len(refused)-1]; r.Refused.More != 3 || r.Refused.Incomplete || r.Refused.Path != fmt.Sprintf("/Users/me/f%d", RefusalsKept-3) || strings.Contains(r.Text, "/tmp") {
 		t.Errorf("the last refusal: %+v %q, want more 3 (the count of the one past the limit)", r.Refused, r.Text)
 	}
+}
+
+// A wall that could not read all of a turn's refused writes from the log
+// says so on the record, never silently: on the last wall.refused, or, with
+// none read, on one wall.refused of its own with no path and fixed words. A
+// complete report with none read records nothing.
+func TestWallRefusedIncompleteIsRecorded(t *testing.T) {
+	one := []WallRefusal{{Path: "/Users/me/f", Operation: "file-write-data", Process: "node"}}
+	t.Run("with refusals", func(t *testing.T) {
+		refused := wallRefusedRecorded(t, append(one, WallRefusal{Path: "/Users/me/g", Operation: "file-write-data", Process: "node"}), true)
+		if len(refused) != 2 || refused[0].Refused.Incomplete || !refused[1].Refused.Incomplete {
+			t.Fatalf("wall.refused %+v, want 2 and only the last incomplete", refused)
+		}
+	})
+	t.Run("none read", func(t *testing.T) {
+		refused := wallRefusedRecorded(t, nil, true)
+		if len(refused) != 1 || *refused[0].Refused != (event.WallRefusal{Incomplete: true}) || refused[0].Text != incompleteText {
+			t.Fatalf("wall.refused %+v, want one incomplete with no path", refused)
+		}
+	})
+	t.Run("none, complete", func(t *testing.T) {
+		if refused := wallRefusedRecorded(t, nil, false); len(refused) != 0 {
+			t.Fatalf("wall.refused %+v, want none", refused)
+		}
+	})
 }
 
 // agy's resume is in the home its last run ran in. A walled agy turn after

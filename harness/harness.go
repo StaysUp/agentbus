@@ -17,7 +17,9 @@
 package harness
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -135,9 +137,13 @@ type Info struct {
 	// reads it. A Copy or Sandbox turn's wall lets every turn write each
 	// harness's State, whatever its agent (a Claude turn may run codex
 	// exec), and nothing else of the person's (wall.Spec.State). A last
-	// part may hold "*" (Codex's state_*.sqlite*); on Linux that part
-	// matches only names there when the turn starts. Measured per version
-	// in the harness's file, with every other home write refused.
+	// part may hold "*" (Codex's logs_*.sqlite*); on Linux that part
+	// matches only regular files there when the turn starts. A pattern
+	// names files only: a turn may rename a name it matches, so it must
+	// match no folder a harness reads, and no Expected path of any harness
+	// (TestExpectedIsNotState; Codex's .tmp*, its plugins' staging folder,
+	// was one until 2026-12-16). Measured per version in the harness's
+	// file, with every other home write refused.
 	State []StateDir
 	// Expected are the paths of the person's the harness writes as it runs
 	// that a wall refuses on purpose (its config, code, or files a copy of
@@ -213,7 +219,7 @@ type Info struct {
 	KeychainOnly bool
 	// Leftover is the folder, in control's subscriptions folder, that a
 	// Connect before 0.6.11 kept as the tool's home there (agy's): no turn
-	// edits it, and AgentBus leaves it for the person to remove. Empty: none.
+	// edits it, and AgentBus never removes it. Empty: none.
 	Leftover string
 	// APIKey is the vendor's API key its access "api" uses: set once in
 	// Settings, kept on control, and added by control's relay to the
@@ -224,6 +230,13 @@ type Info struct {
 	// is that text (ErrorEnd.Read), before any line of its stderr. Nil: it
 	// writes none, and the error comes from its stderr alone.
 	ErrorEnd *ErrorEnd
+	// DoneEnd is the line of its stdout that says the harness ended its
+	// turn, well or not (DoneEnd.Read). A run whose child has not exited
+	// a short grace after it is ended as its harness ended it (run.DoneGrace),
+	// so a child that waits on a process of its own past its turn's end does
+	// not hold the turn open. Nil: it writes none, and only the child's exit
+	// ends the run.
+	DoneEnd DoneEnd
 	// Failures are the failures of this harness whose cause is known and
 	// that its own error line does not explain (Plain).
 	Failures []Failure
@@ -298,6 +311,38 @@ func (e ErrorEnd) Read(line []byte) (text string, ok bool) {
 		return "", false
 	}
 	return text, true
+}
+
+// DoneEnd is how one harness's stdout says its turn is over: a JSON object on
+// one line whose fields hold the values one of its shapes gives (a string or
+// a bool), each field named by its path, as ErrorEnd's When is.
+type DoneEnd []map[string]any
+
+// Read says whether line is one of d's lines.
+func (d DoneEnd) Read(line []byte) bool {
+	if len(d) == 0 {
+		return false
+	}
+	var v map[string]any
+	if json.Unmarshal(line, &v) != nil {
+		return false
+	}
+	for _, shape := range d {
+		if len(shape) == 0 {
+			continue
+		}
+		match := true
+		for path, want := range shape {
+			if got, found := fieldAt(v, path); !found || got != want {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // fieldAt is the value at path in v, its keys joined with dots.
@@ -491,7 +536,7 @@ type Turn struct {
 	// Never a settings file of the person's.
 	Tools string
 	// ToolsName is the name the harness gives the tool server on this turn
-	// (NewToolsName): ToolServer and a part only this turn uses. Each
+	// (ToolsNameFor): ToolServer and a part only this session uses. Each
 	// harness names the server's tools after it (mcp__<name>__<tool> in
 	// claude, <name>_<tool> in OpenCode) and allows them by it, so no MCP
 	// server of the person's, whatever its name, is replaced by it or
@@ -534,24 +579,39 @@ type Turn struct {
 const ToolsHiddenWhy = "replaced by AgentBus tools"
 
 // ToolServer is the start of the name a harness gives the tool server on a
-// turn (Turn.ToolsName), so its tools read mcp__agentbus_<part>__call_api in
+// turn (Turn.ToolsName, ToolsNameFor), so its tools read mcp__agentbus_<part>__call_api in
 // claude, and the like elsewhere.
 const ToolServer = "agentbus"
 
-// NewToolsName is a turn's own name for the tool server (Turn.ToolsName):
-// ToolServer, an underscore and 8 random lowercase hex digits. One rule for
-// every harness: a name only this turn uses cannot be the name of an MCP
-// server of the person's, so their server is never replaced and an allow
-// rule by the name never reaches their tools, with nothing of their config
-// read (review, 2026-12-05: four rounds of reading OpenCode's configs each
-// missed a case). Random, not made from the turn's id, so a server an
-// earlier turn wrote into a folder's config cannot be named to match.
-func NewToolsName() (string, error) {
-	b := make([]byte, 4)
+// ToolsNameFor is a session's own name for the tool server
+// (Turn.ToolsName): ToolServer, an underscore and 8 lowercase hex digits of
+// an HMAC-SHA-256 of the session's id under key, a random key the runner
+// makes when it starts (NewToolsKey) and never shows. So every turn of a
+// session names the server alike and its tool names stay the same bytes from
+// one turn to the next, which the prompt cache needs: a new name each turn
+// changed the tools, the first thing in a request, so every turn wrote the
+// whole conversation to the cache again (usage report #457, 2026-12-14).
+// The name cannot be guessed from the session's or a turn's id, so no
+// server of the person's is named to match in advance; the turn's key, not
+// the name, is what changes per turn. A runner that starts again makes a new
+// key, and its sessions' next turns a new name. What changed with it: an
+// earlier turn of the same session has seen the name, so a server it wrote
+// into the folder's config under that name meets the next turn's (before,
+// each turn's name was new). Such a server runs where the agent's turns run,
+// with no more than the agent that wrote it.
+func ToolsNameFor(key []byte, session string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(session))
+	return ToolServer + "_" + hex.EncodeToString(m.Sum(nil)[:4])
+}
+
+// NewToolsKey is a runner's key for ToolsNameFor.
+func NewToolsKey() ([]byte, error) {
+	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return "", err
+		return nil, err
 	}
-	return ToolServer + "_" + hex.EncodeToString(b), nil
+	return b, nil
 }
 
 // Harness is one program that runs an agent's loop.
@@ -903,6 +963,22 @@ func Names() []string {
 
 // NameList is Names for a sentence: "claude or codex".
 func NameList() string { return joinNames(Names()) }
+
+// AgentNames is the name of each harness an agent can be saved on: every one
+// of All but a harness with no model (Info.NoModel), which a turn names and
+// no agent is saved on.
+func AgentNames() []string {
+	var out []string
+	for _, h := range registry {
+		if i := h.Info(); !i.NoModel {
+			out = append(out, i.Name)
+		}
+	}
+	return out
+}
+
+// AgentNameList is AgentNames for a sentence, as NameList is Names.
+func AgentNameList() string { return joinNames(AgentNames()) }
 
 // joinNames is the join NameList makes, so its shapes can be checked without
 // changing the registry: "a", "a or b", "a, b or c".

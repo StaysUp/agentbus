@@ -18,6 +18,7 @@ import (
 // and none can register now. It never holds a token, and only the main
 // token reads it.
 func TestListRunners(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	register := func(body string) (int, string) {
 		t.Helper()
@@ -128,6 +129,7 @@ func TestListRunners(t *testing.T) {
 // machine asks as a runner of a build before 0.6.5 does, with its report of
 // the retired wall: control accepts it and lists nothing of it.
 func TestPendingMachines(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	ask := func() jobs.LoginStarted {
 		t.Helper()
@@ -223,6 +225,7 @@ func TestPendingMachines(t *testing.T) {
 // returned to its default with null; the list shows it at once, and a beat
 // does not change it. A turn token, or a body out of range, is refused.
 func TestSetTurnsAtOnce(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	rn, err := e.q.RegisterRunner(queue.DefaultTeam, "mac", nil, queue.HashToken(queue.NewID("tok_")),
 		&queue.Capabilities{OS: "darwin", Inventory: &queue.Inventory{Turns: queue.Class{Total: 3}, FolderJobs: queue.Class{Total: 4}, CPUs: 6}})

@@ -67,6 +67,7 @@ func jobMode(t *testing.T, e *env, turn string) (agent, turnMode string) {
 // the same call finds the same session and makes no second workspace. A
 // follow-up turn in that session runs where it is, as before.
 func TestDirectAskOfACopyAgentGetsACopyWorkspace(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, worker, _ := askModeEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
 	tok := tokenOf(t, dir, "root")
@@ -118,6 +119,7 @@ func TestDirectAskOfACopyAgentGetsACopyWorkspace(t *testing.T) {
 // the Direct agent runs in Copy mode, never wider. A Copy turn asking a
 // Sandbox agent gets a new Sandbox workspace.
 func TestAskOpensInTheAskersWorkspaceUnlessTheAgentIsNarrower(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, worker, careful := askModeEnv(t)
 	root := e.firstTurn(t, gitRepo(t), string(worker.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -156,6 +158,7 @@ func TestAskOpensInTheAskersWorkspaceUnlessTheAgentIsNarrower(t *testing.T) {
 // An agent whose mode AgentBus does not know (a row edited by hand) is refused
 // before anything is made: no workspace, no session, no turn.
 func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	if err := os.WriteFile(perm, []byte("allow = [\"ask_agent\"]\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -197,6 +200,7 @@ func TestAskOfAnAgentWithAnUnknownModeMakesNothing(t *testing.T) {
 // is a valid one: a Copy agent may be named in a Copy workspace (naming a
 // wider one is refused, TestSessionMadeWithAgentHeldToItsMode).
 func TestANamedWorkspaceAndANarrowedOneAreTwoRequests(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, worker, _ := askModeEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", true)
 	tok := tokenOf(t, dir, "root")

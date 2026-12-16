@@ -16,11 +16,7 @@ import (
 // usual config files its home holds: names, kinds and sizes, a folder's at
 // any depth, never a vendor sign-in, and no job is kept once read.
 func TestFolderHomeFiles(t *testing.T) {
-	e, _ := diffEnv(t, filepath.Join(t.TempDir(), settings.PolicyFile))
-	folder := t.TempDir()
-	sess := e.newSession(t, folder, true)
-	first := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"edit1"}`)
-
+	t.Parallel()
 	home := t.TempDir()
 	for p, c := range map[string]string{".claude/settings.json": "{}", ".claude/skills/a/SKILL.md": "abc", ".claude/.credentials.json": "x",
 		".codex/auth.json": "x", ".codex/config.toml": "", ".gitconfig": "[user]\n", ".claude.json": `{"mcpServers":{}}`} {
@@ -31,7 +27,11 @@ func TestFolderHomeFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Setenv("HOME", home)
+	// The runner's home is the test's own, not the process's HOME.
+	e, _ := diffStack(t, stack{permissions: filepath.Join(t.TempDir(), settings.PolicyFile), userHome: home})
+	folder := t.TempDir()
+	sess := e.newSession(t, folder, true)
+	first := startTurn(t, e, `{"session":"`+sess+`","agent":"claude","prompt":"edit1"}`)
 
 	j := waitEnded(t, e, first.Turn)
 	ref := j.Spec.FolderRef

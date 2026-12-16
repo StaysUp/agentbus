@@ -243,6 +243,7 @@ func noToken(t *testing.T, resp *http.Response, body string) {
 }
 
 func TestTokenRequiredAndNeverEchoed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, auth := range []string{"", "Bearer", "Bearer ", "Bearer wrong", "Bearer " + token + "x", token, "Basic " + token} {
 		r := e.req(t, "GET", "/api/v0/sessions", nil)
@@ -293,6 +294,7 @@ func TestTokenRequiredAndNeverEchoed(t *testing.T) {
 }
 
 func TestHostChecked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for host, want := range map[string]int{
 		"127.0.0.1:" + e.port:        200,
@@ -318,6 +320,7 @@ func TestHostChecked(t *testing.T) {
 // With AnyHost, the service is beyond loopback: any Host is served, and the
 // token is still needed on every API call.
 func TestAnyHost(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -350,6 +353,7 @@ func TestAnyHost(t *testing.T) {
 // Hosts adds names a loopback service answers to, each with its own port
 // only; every other name is still refused, and the token still needed.
 func TestMoreHosts(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -390,6 +394,7 @@ func TestMoreHosts(t *testing.T) {
 }
 
 func TestPreflightOnlyForAllowedOrigin(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	pre := func(o, path string) *http.Response {
 		r, _ := http.NewRequest("OPTIONS", e.srv.URL+path, nil)
@@ -418,6 +423,7 @@ func TestPreflightOnlyForAllowedOrigin(t *testing.T) {
 // with "*" and names Authorization, since "*" in Allow-Headers does not cover
 // it. The token is still required on the request itself.
 func TestAnyOriginWithoutConfiguredOrigin(t *testing.T) {
+	t.Parallel()
 	e := newEnvOrigin(t, filepath.Join(t.TempDir(), "events.db"), "")
 	for _, o := range []string{"http://example.test", "https://cockpit.example:9443", "null"} {
 		r, _ := http.NewRequest("OPTIONS", e.srv.URL+"/api/v0/events", nil)
@@ -457,6 +463,7 @@ func TestAnyOriginWithoutConfiguredOrigin(t *testing.T) {
 }
 
 func TestAllowOriginOnErrorsAndStreams(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	check := func(name string, r *http.Request, want int) {
 		t.Helper()
@@ -493,6 +500,7 @@ func TestAllowOriginOnErrorsAndStreams(t *testing.T) {
 // Reserved sees only plain paths: cmd/agentbus refuses dot, empty and encoded
 // segments before routing (TestOddPathsRefusedBeforeRouting there).
 func TestReserved(t *testing.T) {
+	t.Parallel()
 	for p, want := range map[string]bool{
 		"/api":                 true,
 		"/api/":                true,
@@ -604,6 +612,7 @@ func snapshot(t *testing.T, e *env) store.Snapshot {
 }
 
 func TestStreamFrameAndPing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	seq := emit(t, e.store, event.ModelRequested, "a")
 	s := openStream(t, e, fmt.Sprintf("?store=%s&after=0", e.store.ID()))
@@ -625,6 +634,7 @@ func TestStreamFrameAndPing(t *testing.T) {
 }
 
 func TestStreamWithoutCursorStartsWithNew(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	emit(t, e.store, event.ModelRequested, "a")
 	s := openStream(t, e, "")
@@ -635,6 +645,7 @@ func TestStreamWithoutCursorStartsWithNew(t *testing.T) {
 }
 
 func TestWrongStoreGets409(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/api/v0/events?store=st_other&after=5", "/api/v0/sessions/abc/events?store=st_other&after=5"} {
 		// A stream that wrongly starts never ends: its status is read from
@@ -665,6 +676,7 @@ func TestWrongStoreGets409(t *testing.T) {
 }
 
 func TestSessionEventsPaged(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for i := 0; i < 5; i++ {
 		emit(t, e.store, event.ModelRequested, "a")
@@ -714,6 +726,7 @@ func seenSession(t *testing.T, e *env) string {
 }
 
 func TestUnknownAPIPathIs404(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/api", "/api/", "/api/v1/events", "/s/abc/api/v0/sessions", "/api/v0/sessions/a/other", "/api/v0/sessions/a.b/events"} {
 		if resp, _ := do(t, e.req(t, "GET", p, nil)); resp.StatusCode != 404 {
@@ -723,6 +736,7 @@ func TestUnknownAPIPathIs404(t *testing.T) {
 }
 
 func TestHostIPv6Loopback(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
 		t.Skip("no IPv6 loopback on this machine")
@@ -800,11 +814,13 @@ func testAdmissionBound(t *testing.T, e *env, path string, bound int) {
 }
 
 func TestStreamsBounded(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	testAdmissionBound(t, e, "/api/v0/events", MaxStreams)
 }
 
 func TestSessionPagesStayUnderByteBudget(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	big := strings.Repeat("x", 1<<20) // 1 MiB each
 	for i := 0; i < 20; i++ {
@@ -863,6 +879,7 @@ func postEvent(t *testing.T, e *env, body string) (int, map[string]any, string) 
 }
 
 func TestCustomEventStoredAndStreamed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	id := seenSession(t, e)
 	s := openStream(t, e, "?store="+e.store.ID()+"&after="+fmt.Sprint(e.store.Last()))
@@ -899,6 +916,7 @@ func TestCustomEventStoredAndStreamed(t *testing.T) {
 }
 
 func TestCustomEventSessionSeenOnlyThroughGateway(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	emit(t, e.store, event.ModelRequested, "gw1")
 	if code, _, raw := postEvent(t, e, `{"kind":"x.review.finding","session":"gw1"}`); code != http.StatusCreated {
@@ -907,6 +925,7 @@ func TestCustomEventSessionSeenOnlyThroughGateway(t *testing.T) {
 }
 
 func TestCustomEventRefusals(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	id := seenSession(t, e)
 	const (
@@ -968,6 +987,7 @@ func TestCustomEventRefusals(t *testing.T) {
 // Every kind POST /events stores, a program's name with a dash or a name of
 // more parts too, is one GET /sessions/{id}/events?kind= picks.
 func TestSessionEventsKindPicksProgramKinds(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	id := seenSession(t, e)
 	kinds := []string{"x.review.finding", "x.code-review.finding", "x.review.needs-fix", "x.review.a.b.c"}

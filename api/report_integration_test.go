@@ -14,6 +14,7 @@ import (
 // session's work is done), every (each turn) or none (no on; read the record).
 // POST /api/v0/ons takes done or every, and GET /api/v0/ons shows it.
 func TestOpenerChoosesWhenItHears(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	p := e.firstTurn(t, gitRepo(t), "claude", "parent", true)
 	ptok := tokenOf(t, dir, "parent")

@@ -18,6 +18,7 @@ import (
 // Identity reaches the record on control through a separate runner process.
 // Both apps are called with the first turn's token, as real agents call them.
 func TestXProcTurnEventIdentity(t *testing.T) {
+	t.Parallel()
 	x := startServer(t, "claude", "codex")
 	report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
 	x.setAgentEnv("ABTEST_FAKE_OUT="+report, "ABTEST_FAKE_WAIT="+release, "ABTEST_FAKE_STDOUT=done")

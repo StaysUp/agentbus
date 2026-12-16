@@ -119,7 +119,19 @@ func (a *API) newCode(by *queue.By) string {
 // makes at its start.
 func (a *API) newSignInCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, SignInCode{Code: a.recordedCode(callerOf(r).actor())})
+	var code string
+	err := a.withLive(r, func() error {
+		code = a.recordedCode(callerOf(r).actor())
+		return nil
+	})
+	if writeRevoked(w, err) {
+		return
+	}
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, SignInCode{Code: code})
 }
 
 // NewRecordedSignInCode is NewSignInCode, recorded as every other admin

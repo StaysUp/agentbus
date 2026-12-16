@@ -24,6 +24,7 @@ func getNoToken(t *testing.T, e *env, path, host string) (*http.Response, string
 // The description, the viewer and the guide for agents
 // are served without the token, from the binary, with no session data.
 func TestDocsServedWithoutToken(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	emit(t, e.store, "turn.started", "secret-session")
 	desc, _ := spec()
@@ -66,6 +67,7 @@ func TestDocsServedWithoutToken(t *testing.T) {
 // address, so it works offline, and its policy keeps the browser from
 // fetching anything elsewhere.
 func TestDocsPageIsLocal(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	resp, page := getNoToken(t, e, "/docs", "")
 	if resp.StatusCode != 200 {
@@ -102,6 +104,7 @@ func TestDocsPageIsLocal(t *testing.T) {
 
 // The docs obey the Host check like the rest of the API.
 func TestDocsRefusedForWrongHost(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/docs", "/docs/llms.txt", "/docs/redoc.standalone.js", "/api/v0/openapi.json"} {
 		resp, body := getNoToken(t, e, p, "evil.example:"+e.port)
@@ -117,6 +120,7 @@ func TestDocsRefusedForWrongHost(t *testing.T) {
 // Only GET and HEAD reach the docs; an unknown path under /docs is 404
 // without a token, and the rest of the API still needs one.
 func TestDocsMethodsAndUnknownPaths(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/docs", "/docs/llms.txt", "/api/v0/openapi.json"} {
 		r := e.req(t, "POST", p, strings.NewReader("{}"))
@@ -142,6 +146,7 @@ func TestDocsMethodsAndUnknownPaths(t *testing.T) {
 }
 
 func TestReservedDocs(t *testing.T) {
+	t.Parallel()
 	for p, want := range map[string]bool{"/docs": true, "/docs/": true, "/docs/llms.txt": true,
 		"/docsx": false, "/s/abc/docs": false, "/v1/docs": false} {
 		r, _ := http.NewRequest("GET", "http://127.0.0.1"+p, nil)
@@ -158,6 +163,7 @@ func TestReservedDocs(t *testing.T) {
 // the route was removed). A placeholder segment (T, S, W or {name}) matches
 // any id; a query is ignored.
 func TestServedGuideListsExactlyTheRoutes(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	resp, body := getNoToken(t, e, "/docs/llms.txt", "")
 	if resp.StatusCode != 200 {

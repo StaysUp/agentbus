@@ -23,6 +23,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/staysup/agentbus/adapter"
@@ -86,11 +87,41 @@ type content struct {
 
 type inner struct {
 	Contents []content `json:"contents"`
-	Tools    []struct {
-		FunctionDeclarations []struct {
-			Name string `json:"name"`
-		} `json:"functionDeclarations"`
-	} `json:"tools"`
+	// Tools are kept raw: a tool holds functionDeclarations, or is a
+	// built-in one named by its key alone, such as {"googleSearch":{}} or
+	// {"codeExecution":{}} (Gemini API reference, Tool).
+	Tools []map[string]json.RawMessage `json:"tools"`
+}
+
+// toolNames names the tools a request offers: each function declaration by
+// its name, and a built-in tool by its key, which is the name it is offered
+// under. A request with only built-in tools still offers tools, so it is
+// never read as a side call (Codex review, 2026-12-15).
+func toolNames(tools []map[string]json.RawMessage) []string {
+	out := []string{}
+	for _, t := range tools {
+		keys := make([]string, 0, len(t))
+		for k := range t {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if k != "functionDeclarations" {
+				out = append(out, k)
+				continue
+			}
+			var decls []struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(t[k], &decls) != nil {
+				continue
+			}
+			for _, d := range decls {
+				out = append(out, d.Name)
+			}
+		}
+	}
+	return out
 }
 
 // request is a Code Assist request, or a plain Gemini one: then Request is
@@ -235,7 +266,8 @@ func canon(raw json.RawMessage) (any, error) {
 
 // RequestEvents: a request whose last content carries tool results continues
 // a turn and reports each result. One whose last content is the person's
-// words starts a turn.
+// words starts a turn. A command agy moved to the background reports its
+// result when agy says the task finished, not with its placeholder.
 func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 	r, err := decodeRequest(b)
 	if err != nil {
@@ -247,19 +279,21 @@ func (Adapter) RequestEvents(b []byte) ([]event.Event, error) {
 		last := in.Contents[n-1]
 		if res := results(last); len(res) > 0 {
 			for _, fr := range res {
+				if backgroundTask(fr) != "" {
+					continue // still running: its result comes with the task's end (taskResults)
+				}
 				evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: callID(fr.ID, fr.Name),
 					ToolOutput: resultText(fr.Response)})
 			}
 		} else if last.Role == "user" {
-			evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
+			if done := taskResults(in.Contents[:n-1], text(last.Parts)); len(done) > 0 {
+				evs = append(evs, done...)
+			} else {
+				evs = append(evs, event.Event{Kind: event.TurnStarted, Text: personsWords(text(last.Parts))})
+			}
 		}
 	}
-	tools := []string{}
-	for _, t := range in.Tools {
-		for _, d := range t.FunctionDeclarations {
-			tools = append(tools, d.Name)
-		}
-	}
+	tools := toolNames(in.Tools)
 	var u adapter.Unknowns
 	for _, c := range in.Contents {
 		if c.Role != "user" && c.Role != "model" {
@@ -277,6 +311,170 @@ func callID(id, name string) string {
 		return id
 	}
 	return name
+}
+
+// agy runs a command that outlasts its WaitMsBeforeAsync in the background
+// (agy 1.5.29, 2026-12-11, measured through the gateway): run_command's
+// result is then only a placeholder naming the task,
+//
+//	Tool is running as a background task with task id: <conv>/task-8
+//	Task logs are available at: file:///…/task-8.log
+//	…
+//
+// and once the command ends, agy sends the model a content of role user
+// holding a system message with the real result, the whole content:
+//
+//	The following is a <SYSTEM_MESSAGE> not actually sent by the user. …
+//
+//	<SYSTEM_MESSAGE>
+//	[Message] timestamp=… sender=<conv>/task-8 priority=… content=Task id "<conv>/task-8" finished with result:
+//	Duration: 14s
+//	Command exited with code 3.
+//
+//	Command output:
+//	slow-done
+//
+//	Log: file:///…/task-8.log
+//	</SYSTEM_MESSAGE>
+const (
+	backgroundPrefix = "Tool is running as a background task with task id: "
+	backgroundLogs   = "Task logs are available at: "
+	reportOpen       = "The following is a <SYSTEM_MESSAGE> not actually sent by the user."
+	systemOpen       = "<SYSTEM_MESSAGE>\n"
+	systemClose      = "\n</SYSTEM_MESSAGE>"
+	messageStart     = "[Message] timestamp="
+	finishedID       = ` content=Task id "`
+	finishedEnd      = `" finished with result:`
+)
+
+// backgroundTask is the task id of agy's placeholder for a run_command it
+// moved to the background: its first two lines, the task and its logs. ""
+// for any other result. Only a call with an id of its own is deferred, so its
+// later result pairs with no other call.
+func backgroundTask(fr *functionResult) string {
+	if fr.Name != "run_command" || fr.ID == "" {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(resultText(fr.Response), backgroundPrefix)
+	if !ok {
+		return ""
+	}
+	id, rest, _ := strings.Cut(rest, "\n")
+	if !strings.HasPrefix(rest, backgroundLogs) {
+		return ""
+	}
+	return strings.TrimSpace(id)
+}
+
+// taskResults are the tool.completed events of the background commands whose
+// end s, the text of a content of role user that follows the contents before,
+// reports: each paired with its call by the task id the call's placeholder
+// named. Only agy's own report counts: a content that opens with agy's
+// system-message line, and in its block a message whose sender is the task.
+// The person's words open with <USER_REQUEST>, so they start a turn even when
+// they quote a report. agy does not escape a command's output in its report,
+// so a result is cut only where agy's own text must be: the block ends at its
+// last closing tag, and a result ends only at the next line that is the
+// finished header of a task still pending (pendingTasks). Any other line,
+// however much it looks like agy's, is output: a printed header of a task no
+// call started, or of one an earlier report already ended, too.
+func taskResults(before []content, s string) []event.Event {
+	pending := pendingTasks(before)
+	block, hs := reportHeaders(s, pending)
+	var evs []event.Event
+	for i, h := range hs {
+		end := len(block)
+		if i+1 < len(hs) {
+			end = max(hs[i+1].start-1, h.end) // the newline before the next header is agy's
+		}
+		evs = append(evs, event.Event{Kind: event.ToolCompleted, ToolID: pending[h.task], ToolOutput: block[h.end:end]})
+	}
+	return evs
+}
+
+// pendingTasks are the background tasks still running after cs, each with
+// the call that started it: cs read in order, a placeholder adds its task, and
+// a report of agy's ends the tasks whose headers it holds, read against the
+// tasks pending at that point. So a task is pending only between its own
+// placeholder and its own report, and a header a later command prints for it
+// ends nothing.
+func pendingTasks(cs []content) map[string]string {
+	pending := map[string]string{} // task id -> call id
+	for _, c := range cs {
+		res := results(c)
+		for _, fr := range res {
+			if id := backgroundTask(fr); id != "" {
+				pending[id] = fr.ID
+			}
+		}
+		if c.Role == "user" && len(res) == 0 {
+			_, hs := reportHeaders(text(c.Parts), pending)
+			for _, h := range hs {
+				delete(pending, h.task)
+			}
+		}
+	}
+	return pending
+}
+
+// header is a finished header in a report's block: the line block[start:end],
+// of task.
+type header struct {
+	start, end int
+	task       string
+}
+
+// reportHeaders are the block of agy's report s and the finished headers in
+// it of the tasks pending holds, in order. A task ends once: after its first
+// header it is no longer pending for the rest of the report, so a copy of
+// that header a later command prints is that command's output. No block and
+// no headers when s is not agy's report.
+func reportHeaders(s string, pending map[string]string) (string, []header) {
+	body, ok := strings.CutPrefix(s, reportOpen)
+	if !ok {
+		return "", nil
+	}
+	_, block, ok := strings.Cut(body, systemOpen)
+	if !ok {
+		return "", nil
+	}
+	if i := strings.LastIndex(block, systemClose); i >= 0 {
+		block = block[:i]
+	}
+	var hs []header
+	ended := map[string]bool{}
+	for at := 0; at < len(block); {
+		line, _, _ := strings.Cut(block[at:], "\n")
+		if id, ok := finished(line); ok && !ended[id] {
+			if _, ok := pending[id]; ok {
+				ended[id] = true
+				hs = append(hs, header{at, min(at+len(line)+1, len(block)), id})
+			}
+		}
+		at += len(line) + 1
+	}
+	return block, hs
+}
+
+// finished is the task whose finished header line is: agy's
+//
+//	[Message] timestamp=… sender=<task> priority=… content=Task id "<task>" finished with result:
+//
+// false for any other line.
+func finished(line string) (string, bool) {
+	rest, ok := strings.CutPrefix(line, messageStart)
+	if !ok {
+		return "", false
+	}
+	fields, rest, ok := strings.Cut(rest, finishedID)
+	if !ok {
+		return "", false
+	}
+	id, ok := strings.CutSuffix(rest, finishedEnd)
+	if !ok || !strings.Contains(" "+fields+" ", " sender="+id+" ") {
+		return "", false
+	}
+	return id, true
 }
 
 // resultText is a functionResponse's output: the "output" string agy puts in

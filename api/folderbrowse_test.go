@@ -17,6 +17,7 @@ import (
 // made with what it answered, or refused. Bad bodies are refused before any
 // job.
 func TestFolderBrowseRoutes(t *testing.T) {
+	t.Parallel()
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	_, machine := e.folderRef(t, t.TempDir())
@@ -127,6 +128,7 @@ func TestFolderBrowseRoutes(t *testing.T) {
 // machine, as it types one: a Direct session's. A copy turn is refused, and
 // may not read a check of the machine either.
 func TestFolderBrowseHeldToTurnReach(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	grants := map[string]run.Grant{}

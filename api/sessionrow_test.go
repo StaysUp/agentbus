@@ -18,6 +18,7 @@ import (
 // session is refused rather than run as a command, and an unknown agent is
 // refused when the session is made.
 func TestSessionMadeWithItsAgent(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	ref, machine := e.folderRef(t, t.TempDir())
@@ -111,6 +112,7 @@ func TestSessionMadeWithItsAgent(t *testing.T) {
 // room than its mode is refused with 409 before anything is recorded: it
 // would be bound to an agent none of its turns could run on.
 func TestSessionMadeWithAgentHeldToItsMode(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copyAgent := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)

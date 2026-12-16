@@ -636,3 +636,45 @@ func TestUpdateNeverPossibleSaysSo(t *testing.T) {
 		t.Fatalf("the agent was told %q", text)
 	}
 }
+
+// A merge that has a conflict markers cannot show takes nothing in. Its
+// answer names only those files as ones markers cannot show; the other
+// conflicting files, which markers could show, are named as held back with
+// them (gap audit 2026-12-09, N6: twelve files were all said to be ones
+// markers cannot show).
+func TestUpdateNamesOnlyTheFilesMarkersCannotShow(t *testing.T) {
+	w := newUpdateWorldWith(t, func(folder string) {
+		write(t, filepath.Join(folder, "b.txt"), "b1\nb2\n")
+	})
+	r := w.runner(t, &finishes{}, w.store)
+	at := w.attempt(r)
+	write(t, filepath.Join(w.space.Dir, "a.txt"), "OURS\nline2\nline3\n")
+	write(t, filepath.Join(w.folder, "a.txt"), "FOLDER\nline2\nline3\n")
+	write(t, filepath.Join(w.space.Dir, "b.txt"), "b1 changed\nb2\n")
+	if err := os.Remove(filepath.Join(w.folder, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
+	at.updateIfAsked()
+	notes := at.takeNotes(nil)
+	if len(notes) != 1 {
+		t.Fatalf("notes after the update: %+v", notes)
+	}
+	told := notes[0].Text
+	for _, want := range []string{
+		"Nothing was taken in: b.txt changed both in your files and in the folder, in a way conflict markers cannot show",
+		"Other files changed on both sides were held back with it: a.txt.",
+		"Your files are as you left them.",
+	} {
+		if !strings.Contains(told, want) {
+			t.Errorf("the note lacks %q:\n%s", want, told)
+		}
+	}
+	if strings.Contains(told, "a.txt, b.txt changed") || strings.Contains(told, "a.txt changed both") {
+		t.Errorf("a.txt, which markers can show, is named as one they cannot:\n%s", told)
+	}
+	if got, _ := os.ReadFile(filepath.Join(w.space.Dir, "a.txt")); string(got) != "OURS\nline2\nline3\n" {
+		t.Fatalf("a.txt = %q, want the copy's own", got)
+	}
+	noGit(t, told, w.workdir)
+}

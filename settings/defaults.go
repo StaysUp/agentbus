@@ -36,7 +36,7 @@ func defaultPolicy() Policy {
 		Forbid:     append([]string{}, defaultForbid...),
 		HomeFiles:  []string{},
 		AgentAPI:   AgentAPI{Apply: &off},
-		Limits:     Limits{MaxCostUSDPerTree: &cost},
+		Limits:     Limits{MaxCostUSDPerTree: &cost, MaxMinutesPerAgentTurn: num(DefaultAgentTurnMinutes)},
 		Context:    Context{HistoryBudget: &budget},
 		Workspaces: Workspaces{PutAwayAfterMinutes: num(30)},
 	}

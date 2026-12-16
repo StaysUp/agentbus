@@ -16,6 +16,7 @@ package jobs
 // ran and holds, so the runner removes only what control holds.
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"time"
@@ -43,7 +44,7 @@ type HistoryReader interface {
 	UsedReplay(session string) (bool, error)
 	Transcript(session string) ([]store.TranscriptTurn, error)
 	ExchangeSession(exchange string) (session string, found bool, err error)
-	Lacks(session, turn string, h store.TurnHolding) (store.Lacking, error)
+	LacksContext(ctx context.Context, session, turn string, h store.TurnHolding) (store.Lacking, error)
 }
 
 // The reads of POST /api/v0/runner/attempts/{id}/read, one per method of
@@ -304,8 +305,16 @@ func (s *Server) held(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 		fail(w, http.StatusForbidden, "a runner asks only of a turn it ran and has ended")
 		return
 	}
-	lacking, err := s.cfg.History.Lacks(b.Session, b.Turn, store.TurnHolding{Events: b.Events, Calls: b.Calls, Replies: b.Replies})
+	// The check stops when the runner stops waiting for it (its client's
+	// timeout, or a stop): control does no work no one reads. Its reply then
+	// says so, never a 200: an empty 200 would read as nothing lacking (Fable
+	// t_7de2f8c9c8e28cc5 P1).
+	lacking, err := s.cfg.History.LacksContext(r.Context(), b.Session, b.Turn, store.TurnHolding{Events: b.Events, Calls: b.Calls, Replies: b.Replies})
 	if err != nil {
+		if r.Context().Err() != nil {
+			fail(w, http.StatusServiceUnavailable, "the check stopped: the runner stopped waiting for it")
+			return
+		}
 		s.internal(w)
 		return
 	}

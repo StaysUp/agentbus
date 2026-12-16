@@ -24,6 +24,7 @@ import (
 // refusals and all, is GET /api/v0/workspaces/{id}'s last_action under that
 // event's id.
 func TestWorkspaceActionsAnswerQueuedAtOnce(t *testing.T) {
+	t.Parallel()
 	refusal := `{"refused":"there is no sandbox copy to discard","status":400}`
 	for _, tc := range []struct {
 		action, body string

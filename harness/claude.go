@@ -28,6 +28,11 @@ func (claude) Info() Info {
 		// local listener and --settings at another, every call went to the
 		// --settings one (claude 2.1.333, 2026-12-01).
 		OwnEndpointEnv: "ANTHROPIC_BASE_URL",
+		// The same result object ends every turn, well or not: the line
+		// ResumeID reads the session id from. After it Claude Code waited 36
+		// minutes on a make gate it had started in the background, and held
+		// the turn open (Claude Code 2.1.x, 2026-12-12, t_b0d0c6bb5cc727d3).
+		DoneEnd: DoneEnd{{"type": "result"}},
 		// --output-format json ends with one result object; an error end has
 		// is_error true and why in result, its stderr empty (an endpoint that
 		// refused it, Claude Code 2.1.333, 2026-12-07: "API Error: Connection

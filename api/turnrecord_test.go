@@ -36,6 +36,7 @@ func jsonStr(s string) string { b, _ := json.Marshal(s); return string(b) }
 // A direct-mode turn (no isolated copy) reads back the commands its tool calls
 // ran, with their output, and no checkpoint: files is empty.
 func TestTurnRecordDirectCommandsNoCheckpoint(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	appendAll(t, e.store,
@@ -75,6 +76,7 @@ func TestTurnRecordDirectCommandsNoCheckpoint(t *testing.T) {
 
 // A tool call with no result yet reads as running.
 func TestTurnRecordCommandRunning(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	appendAll(t, e.store,
@@ -93,6 +95,7 @@ func TestTurnRecordCommandRunning(t *testing.T) {
 // A tool call the gateway refused never ran, so it is not a command, whether
 // the refusal is stored before or after its tool.requested.
 func TestTurnRecordRefusedCommandLeftOut(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	refused := func(id string) event.Event {
@@ -122,6 +125,7 @@ func TestTurnRecordRefusedCommandLeftOut(t *testing.T) {
 // A command's output over the cap is kept to the cap, cut on a rune boundary,
 // marked truncated, with the whole size in output_bytes.
 func TestTurnRecordOutputCapped(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	// Fill to one byte before the cap, then a 3-byte rune straddling it.
@@ -153,6 +157,7 @@ func TestTurnRecordOutputCapped(t *testing.T) {
 // agy (gemini) runs shell through run_command with a CommandLine argument; it
 // reads back as a command too.
 func TestTurnRecordAgyRunCommand(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	appendAll(t, e.store,
@@ -174,6 +179,7 @@ func TestTurnRecordAgyRunCommand(t *testing.T) {
 // Replaying the runner's tool events — the same ids sent again, as a re-flush
 // does — is stored once by AppendOnce, so the record shows one command.
 func TestTurnRecordReplayNoDuplicate(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	if _, _, err := e.store.Append(event.Event{ID: "evt_s", Kind: event.TurnStarted, Time: now,
@@ -212,6 +218,7 @@ func TestTurnRecordReplayNoDuplicate(t *testing.T) {
 // at a lower seq than the asynchronously written request) still pairs: the
 // command reads with its output, not stuck running.
 func TestTurnRecordResultBeforeRequest(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	appendAll(t, e.store,
@@ -232,6 +239,7 @@ func TestTurnRecordResultBeforeRequest(t *testing.T) {
 // their id (no id). Each pairs its own result in order, so no output is lost
 // and none is stuck running.
 func TestTurnRecordParallelSameID(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	run := func(cmd string) event.Event {
@@ -268,6 +276,7 @@ func TestTurnRecordParallelSameID(t *testing.T) {
 // slot, so its result pairs with it and does not shift onto the next real
 // run_command. (Plain Gemini shares the name "run_command" as the id for all.)
 func TestTurnRecordEmptyCommandDoesNotShift(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	run := func(cmdline string) event.Event {
@@ -301,6 +310,7 @@ func TestTurnRecordEmptyCommandDoesNotShift(t *testing.T) {
 // A non-shell tool call (Read) interleaved with a shell command keeps its
 // result off the command, and the command keeps its own.
 func TestTurnRecordNonShellToolDoesNotPollute(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	read := event.Event{Kind: event.ToolRequested, Session: "s1", Turn: "t_1", Vendor: "anthropic",
@@ -328,6 +338,7 @@ func withTime(t time.Time, e event.Event) event.Event { e.Time = t; return e }
 // whatever a turn.changed on the record says: files stays empty. The turn's
 // job has not ended, so its state reads running.
 func TestTurnRecordQueuedDirectKeepsFilesEmpty(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, t.TempDir(), false)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(
