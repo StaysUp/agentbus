@@ -24,7 +24,7 @@ func TestNoteWaitsUntilDelivered(t *testing.T) {
 	if n.Text != "your folder changed" || n.ID == 0 {
 		t.Fatalf("note %+v", n)
 	}
-	got, err := q.AttemptNotes(r.ID, a.ID, a.Number)
+	got, err := q.AttemptNotes(r.ID, a.ID, a.Number, true)
 	if err != nil || len(got) != 1 || got[0] != n {
 		t.Fatalf("attempt notes %+v %v, want %+v", got, err, n)
 	}
@@ -38,7 +38,7 @@ func TestNoteWaitsUntilDelivered(t *testing.T) {
 	if err := q.NotesDelivered(DefaultTeam, j.Session, j.Turn, []int64{n.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := q.AttemptNotes(r.ID, a.ID, a.Number); len(got) != 0 {
+	if got, _ := q.AttemptNotes(r.ID, a.ID, a.Number, true); len(got) != 0 {
 		t.Fatalf("a delivered note is still sent: %+v", got)
 	}
 }

@@ -15,12 +15,12 @@ import (
 // why. Once the workspace has a copy of its own, its jobs follow that copy.
 func TestForkGoesToTheSourcesRunner(t *testing.T) {
 	q, _ := open(t)
-	holder := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	holder := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
 	src := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	if j := run(t, q, holder, Result{}); j.ID != src.ID {
+	if j := runJob(t, q, holder, Result{}); j.ID != src.ID {
 		t.Fatalf("ran %s, want the source's first turn", j.ID)
 	}
-	other := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	other := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
 	fork := Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: "ws_f000000000000001",
 		Fork: &Fork{Workspace: ids.WorkspaceID(src.Session), Checkpoint: "base"}}
 	j := makeJob(t, q, fork)
@@ -45,7 +45,7 @@ func TestForkGoesToTheSourcesRunner(t *testing.T) {
 // workspace's turn end queues nothing.
 func TestForkIsPutAwayWhenItsTurnEnds(t *testing.T) {
 	c := &clock{t: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
-	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now)
+	q, err := Open(filepath.Join(t.TempDir(), "jobs.db"), c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,15 +54,15 @@ func TestForkIsPutAwayWhenItsTurnEnds(t *testing.T) {
 	q.ReadAppliedWith(st.Applied)
 	q.ReadActivityWith(st.WorkspaceUsedAfter)
 	q.ReadPutAwayWith(func() bool { return true })
-	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA})
+	rn := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
 
 	srcJob := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	src := ids.WorkspaceID(srcJob.Session)
 	const forkWS = ids.WorkspaceID("ws_f000000000000003")
 	from := &Fork{Workspace: src, Checkpoint: "base"}
 	forkJob := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: forkWS, Fork: from})
-	run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	if _, err := q.RegisterRecordOn(DefaultTeam, "turn.ended", Action{Queue: KindPutAway}, "builtin/put_away/turn.ended", 0); err != nil {
 		t.Fatal(err)
 	}

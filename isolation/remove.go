@@ -71,7 +71,12 @@ var removingMu sync.Mutex
 // record. What is left once both are moved is removed as far as it can be,
 // and the rest waits for SweepRemoved. With nothing on disk it makes nothing.
 func retire(s *Space) error {
-	if !exists(s.state()) && !exists(s.Root) {
+	// Even an Open retry must not retire a half-published Discard as an
+	// abandoned copy. Recover the original pair first, or refuse.
+	if err := s.recoverDiscard(); err != nil {
+		return err
+	}
+	if !exists(s.state()) && !exists(s.Root) && !exists(CacheDir(s)) && !exists(TempDir(s)) {
 		return nil
 	}
 	aside, err := newAside(s)
@@ -101,6 +106,17 @@ func retire(s *Space) error {
 				return err
 			}
 		}
+		doneAside(s.Workdir, aside)
+		return err
+	}
+	// Last, its own cache, which sits beside the copies (CacheDir). One left
+	// in place is moved by the next close, which finds it.
+	if err := moveAside(CacheDir(s), aside, "cache"); err != nil {
+		doneAside(s.Workdir, aside)
+		return err
+	}
+	// And its temp folders, the same way (TempDir).
+	if err := moveAside(TempDir(s), aside, "temp"); err != nil {
 		doneAside(s.Workdir, aside)
 		return err
 	}
@@ -170,6 +186,11 @@ func RemoveLeft(workdir, id string) error {
 		return ErrOutside
 	}
 	s := &Space{ID: id, Workdir: workdir, Root: filepath.Join(workdir, id)}
+	unlock := lock(s)
+	defer unlock()
+	if err := s.recoverDiscard(); err != nil {
+		return err
+	}
 	if exists(filepath.Join(s.state(), "space.json")) {
 		return nil
 	}

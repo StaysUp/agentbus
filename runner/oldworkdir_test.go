@@ -9,7 +9,8 @@ import (
 )
 
 // A copy a build before 0.4 made in <data>/worktrees, named after its job, is
-// still found where it is; a new copy goes to Workdir.
+// still found where it is, as is one a build before 0.6.9 made in
+// <data>/sessions; a new copy goes to Workdir, beside the data folder.
 func TestCopyInOldWorkdirIsFound(t *testing.T) {
 	data := t.TempDir()
 	folder := filepath.Join(t.TempDir(), "person")
@@ -21,7 +22,7 @@ func TestCopyInOldWorkdirIsFound(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer isolation.Close(s)
-	r := &Runner{cfg: Config{Workdir: filepath.Join(data, "sessions"), OldWorkdir: old}}
+	r := &Runner{cfg: Config{Workdir: filepath.Join(t.TempDir(), "copies"), OldWorkdirs: []string{filepath.Join(data, "sessions"), old}}}
 	w := queue.Workspace{Kind: queue.WorkspaceCopy, Space: "job_1a746987f1136fbd"}
 	got, err := r.loadSpace(w)
 	if err != nil {
@@ -33,9 +34,9 @@ func TestCopyInOldWorkdirIsFound(t *testing.T) {
 	if dir := r.workspaceDir(w); dir != s.Dir {
 		t.Fatalf("workspaceDir = %q, want %q", dir, s.Dir)
 	}
-	// Without OldWorkdir it is not found: only Workdir is read.
-	r.cfg.OldWorkdir = ""
+	// Without OldWorkdirs it is not found: only Workdir is read.
+	r.cfg.OldWorkdirs = nil
 	if _, err := r.loadSpace(w); err == nil {
-		t.Fatal("a copy outside Workdir was found with no OldWorkdir")
+		t.Fatal("a copy outside Workdir was found with no OldWorkdirs")
 	}
 }

@@ -5,9 +5,9 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A fresh consumer starts at 0, Ack moves it forward, and Ack never moves it
@@ -147,27 +147,13 @@ func TestWaitSignalsAndCloses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	w := s.Wait(ctx)
 	mustAppend(t, s, ev(event.TurnCompleted, "a"))
-	select {
-	case _, ok := <-w:
-		if !ok {
-			t.Fatal("Wait channel closed before the context ended")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("Wait did not signal after an append")
+	if _, ok := testwait.Recv2(t, "Wait to signal after an append", w); !ok {
+		t.Fatal("Wait channel closed before the context ended")
 	}
 	cancel()
 	// After cancel the channel is drained and then closed.
-	closed := false
-	deadline := time.After(2 * time.Second)
-	for !closed {
-		select {
-		case _, ok := <-w:
-			if !ok {
-				closed = true
-			}
-		case <-deadline:
-			t.Fatal("Wait channel did not close after cancel")
-		}
+	for ok := true; ok; {
+		_, ok = testwait.Recv2(t, "Wait's channel to close after cancel", w)
 	}
 }
 

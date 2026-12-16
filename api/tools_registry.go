@@ -113,9 +113,10 @@ func (a *API) rebuildTools() {
 // method — a GET only reads — not from any claim the tool makes about itself,
 // since nothing about a tool is trusted (his decision, DESIGN_0_6_tools.md #9).
 func (a *API) resolveServed(def toolreg.Tool) (servedTool, bool) {
-	if def.Run.Kind == toolreg.RunApp {
-		// An app has no single route; it runs several (apps.go). It is not
-		// read-only: it does something, so the MCP hint says so.
+	if def.Run.Kind == toolreg.RunApp || def.Run.Kind == toolreg.RunCall {
+		// An app has no single route; it runs several (apps.go). A call tool
+		// names its route in each call (callapi.go). Neither is read-only: each
+		// may do something, so the MCP hint says so.
 		return servedTool{def: def, rt: nil, annot: annotations(false)}, true
 	}
 	rt := a.routeFor(def.Run.Method, def.Run.Path)
@@ -303,12 +304,17 @@ func (a *API) createTool(w http.ResponseWriter, r *http.Request) {
 	}
 	// The change and the rebuild it triggers are one critical section, so two
 	// changes at once cannot publish a snapshot that misses one.
-	a.toolsMu.Lock()
-	saved, err := a.registry.Add(t)
-	if err == nil {
-		a.rebuildTools()
-	}
-	a.toolsMu.Unlock()
+	var saved toolreg.Tool
+	err := a.withLive(r, func() error {
+		a.toolsMu.Lock()
+		defer a.toolsMu.Unlock()
+		var err error
+		saved, err = a.registry.Add(t)
+		if err == nil {
+			a.rebuildTools()
+		}
+		return err
+	})
 	if a.toolFailed(w, err) {
 		return
 	}
@@ -320,12 +326,15 @@ func (a *API) removeTool(w http.ResponseWriter, r *http.Request, id string) {
 	if !noBody(w, r) {
 		return
 	}
-	a.toolsMu.Lock()
-	err := a.registry.Remove(id)
-	if err == nil {
-		a.rebuildTools()
-	}
-	a.toolsMu.Unlock()
+	err := a.withLive(r, func() error {
+		a.toolsMu.Lock()
+		defer a.toolsMu.Unlock()
+		err := a.registry.Remove(id)
+		if err == nil {
+			a.rebuildTools()
+		}
+		return err
+	})
 	if a.toolFailed(w, err) {
 		return
 	}
@@ -334,6 +343,9 @@ func (a *API) removeTool(w http.ResponseWriter, r *http.Request, id string) {
 
 // toolFailed answers err, if there is one, and says whether it did.
 func (a *API) toolFailed(w http.ResponseWriter, err error) bool {
+	if writeRevoked(w, err) {
+		return true
+	}
 	var bad *toolreg.Invalid
 	switch {
 	case err == nil:

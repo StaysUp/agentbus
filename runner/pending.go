@@ -17,10 +17,13 @@ import (
 	"sync"
 
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/workspace"
 )
 
 // kept is one attempt's end as kept on disk: what finish needs to send it.
+// Attempt is the attempt as control started it, so what control decided at
+// the start (Attempt.OwnLogin: who recorded the turn's calls) goes with it.
 type kept struct {
 	Job     queue.Job            `json:"job"`
 	Attempt queue.Attempt        `json:"attempt"`
@@ -54,6 +57,11 @@ func (r *Runner) keep(at *attempt, f queue.Finish) {
 	}
 	b, err := json.Marshal(k)
 	if err == nil {
+		// Hide every credential the runner handled and AgentBus's own key
+		// shapes before persisting to disk, matching callErr on the wire.
+		if hid, changed := redact.Known.HideJSON(b, wireJSON); changed {
+			b = hid
+		}
 		err = os.MkdirAll(r.cfg.Finishes, 0o700)
 	}
 	if err == nil {

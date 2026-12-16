@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -311,7 +310,7 @@ func TestSnapshotCarriesGit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close(s)
-	if out, err := exec.Command("git", "-C", s.Dir, "status", "--porcelain").CombinedOutput(); err != nil || len(out) != 0 {
+	if out, err := gitCmd("-C", s.Dir, "status", "--porcelain").CombinedOutput(); err != nil || len(out) != 0 {
 		t.Fatalf("git in the copy: %v %s", err, out)
 	}
 	if c, _ := b.Checkpoints(s); len(c) != 1 || c[0].Files != 1 {
@@ -321,7 +320,7 @@ func TestSnapshotCarriesGit(t *testing.T) {
 
 func gitIn(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+	if out, err := gitCmd(append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 }
@@ -376,7 +375,7 @@ func TestSnapshotOfANewRepo(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.Close(s)
-	if out, err := exec.Command("git", "-C", s.Dir, "status", "--porcelain").CombinedOutput(); err != nil || !strings.Contains(string(out), "a.txt") {
+	if out, err := gitCmd("-C", s.Dir, "status", "--porcelain").CombinedOutput(); err != nil || !strings.Contains(string(out), "a.txt") {
 		t.Fatalf("git in the copy: %v %s", err, out)
 	}
 }

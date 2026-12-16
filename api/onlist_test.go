@@ -17,15 +17,17 @@ import (
 // its reach. Finding the ons that deliver to a session took a read of jobs.db.
 // Control's own on over the record is listed to no one.
 func TestListOns(t *testing.T) {
+	t.Parallel()
 	grants := map[string]run.Grant{"abr_copy": {Session: "s_asker", Turn: "t_copy", Root: "s_asker"}}
 	e, _ := rulesEnv(t, grants)
 	seedReach(t, e.store)
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil)
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
 	e.api.cfg.Queue = q
+	e.api.cfg.Keys = keysIn(q, token)
 	register := func(subject, session string, maker queue.Maker) string {
 		t.Helper()
 		on, err := q.RegisterOn(queue.DefaultTeam, queue.OnTurnCompleted, subject, session, "", maker)

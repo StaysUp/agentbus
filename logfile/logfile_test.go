@@ -122,6 +122,29 @@ func TestAppendTailBoundsTheFileAtALineBreak(t *testing.T) {
 	}
 }
 
+// A cut that lands right after a line break already starts a whole line, so
+// that line is kept, as Tail keeps whole lines when a drop ends at a line end.
+// Only a cut inside a line moves on to the next line break.
+func TestAppendTailKeepsTheLineACutStartsAt(t *testing.T) {
+	for _, c := range []struct {
+		data string
+		max  int64
+		want string
+	}{
+		{"aa\nbb\ncc\n", 6, "bb\ncc\n"}, // the cut starts "bb": keep it
+		{"aa\nbbb\ncc\n", 6, "cc\n"},    // the cut starts inside "bbb": drop to "cc"
+		{"aa\nbb\n", 6, "aa\nbb\n"},     // at max: nothing is cut
+	} {
+		p := filepath.Join(t.TempDir(), "s.log")
+		if err := AppendTail(p, []byte(c.data), c.max); err != nil {
+			t.Fatal(err)
+		}
+		if b, _ := os.ReadFile(p); string(b) != c.want {
+			t.Errorf("%q cut to %d: kept %q, want %q", c.data, c.max, b, c.want)
+		}
+	}
+}
+
 func TestDirIsPrivate(t *testing.T) {
 	d := filepath.Join(t.TempDir(), "logs")
 	if err := os.Mkdir(d, 0o755); err != nil {

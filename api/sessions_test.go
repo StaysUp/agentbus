@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"net/http"
 	"strconv"
 	"testing"
@@ -13,6 +12,7 @@ import (
 // GET /api/v0/sessions pages like GET /turns: newest activity first, limit per
 // page, next_before to continue, so the list is never the whole snapshot.
 func TestListSessionsPages(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	base := time.Date(2026, 11, 18, 10, 0, 0, 0, time.UTC)
 	for i, tc := range []struct{ id, turn string }{{"s1", "t1"}, {"s2", "t2"}, {"s3", "t3"}} {
@@ -54,6 +54,7 @@ func TestListSessionsPages(t *testing.T) {
 // that arrives after is not in the page, and seq stays 0. (Round-3 P2: zero
 // was read as "no pin".)
 func TestListSessionsPinZero(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if _, _, err := e.store.Append(event.Event{ID: "t1", Kind: event.TurnStarted, Session: "s1", Turn: "t1", Text: "x"}); err != nil {
 		t.Fatal(err)
@@ -72,6 +73,7 @@ func TestListSessionsPinZero(t *testing.T) {
 // check for a grant that reaches everywhere, so the owner's ?session= opened
 // a stream of no session instead of 400.
 func TestSessionQueryShapeOwner(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, path := range []string{
 		"/api/v0/events?session=",
@@ -80,10 +82,9 @@ func TestSessionQueryShapeOwner(t *testing.T) {
 		"/api/v0/turns?session=",
 		"/api/v0/turns?session=a&session=b",
 	} {
-		// A stream the door lets through stays open: the deadline fails it
-		// rather than hang the test.
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		resp, err := http.DefaultClient.Do(e.req(t, "GET", path, nil).WithContext(ctx))
+		// A stream the door lets through stays open: its status is read
+		// from its head, and its body is closed unread.
+		resp, err := http.DefaultClient.Do(e.req(t, "GET", path, nil))
 		if err != nil {
 			t.Errorf("GET %s: %v, want 400", path, err)
 		} else {
@@ -92,6 +93,5 @@ func TestSessionQueryShapeOwner(t *testing.T) {
 				t.Errorf("GET %s: %d, want 400", path, resp.StatusCode)
 			}
 		}
-		cancel()
 	}
 }

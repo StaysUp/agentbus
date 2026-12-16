@@ -11,6 +11,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // fakeDecider stands in for control's approvals API: it answers how a held
@@ -38,15 +39,31 @@ func (d *fakeDecider) set(allow bool) {
 
 // heldGuard runs the guard over a streamed reply with a decider and fast hold
 // timing, from ctx, and returns the gateway so a test can read the record.
+// The gateway's clock moves 5 ms each time it is read, so the hold polls,
+// pings and times out in one order however slow the machine is: a poll is
+// due before the first ping, and a ping before the timeout.
 func heldGuard(t *testing.T, ctx context.Context, stream string, ask []string, d Decider) (io.ReadCloser, *Gateway, *event.Memory) {
 	t.Helper()
 	mem := &event.Memory{}
 	g := New(&url.URL{}, anthropic.Adapter{}, mem)
+	g.now = tickingClock(5 * time.Millisecond)
 	g.SetDecider(d)
 	g.SetHoldTiming(120*time.Millisecond, 30*time.Millisecond, 10*time.Millisecond)
-	b := g.guardReply(ctx, &exchange{id: "x1", session: "s1", turn: "t_1"}, Rules{Ask: ask}, nil, nil,
+	b := g.guardReply(ctx, &exchange{id: "x1", session: "s1", turn: "t_1"}, Rules{Ask: ask}, nil,
 		io.NopCloser(strings.NewReader(stream)), func() {})
 	return b, g, mem
+}
+
+// tickingClock is a clock that moves step each time it is read.
+func tickingClock(step time.Duration) func() time.Time {
+	var mu sync.Mutex
+	at := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	return func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		at = at.Add(step)
+		return at
+	}
 }
 
 func decisions(mem *event.Memory) (requested, decided int, decidedText string) {
@@ -133,8 +150,9 @@ func TestHoldDisconnectEndsAndRecords(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	d := &fakeDecider{} // never decided, so only the disconnect ends it
 	b, g, mem := heldGuard(t, ctx, anthropicAskStream, []string{"git push"}, d)
+	g.SetHoldTiming(time.Hour, 0, 0) // no timeout: before the first Read, so nothing reads it yet
 	go func() {
-		time.Sleep(40 * time.Millisecond)
+		testwait.Until(t, "the hold to go live", func() bool { req, _, _ := decisions(mem); return req == 1 })
 		cancel()
 	}()
 	raw, _ := io.ReadAll(b)
@@ -232,13 +250,8 @@ func TestHoldTrailingFrameDoesNotRestart(t *testing.T) {
 	b, g, mem := heldGuard(t, context.Background(), stream, []string{"git push"}, d)
 	done := make(chan string, 1)
 	go func() { raw, _ := io.ReadAll(b); done <- string(raw) }()
-	select {
-	case out := <-done:
-		if !strings.Contains(out, RefusedPrefix) {
-			t.Fatalf("the held call was not refused:\n%s", out)
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatal("Read did not terminate: a trailing frame restarted the hold or spun")
+	if out := testwait.Recv(t, "Read to end: a trailing frame must not restart the hold", done); !strings.Contains(out, RefusedPrefix) {
+		t.Fatalf("the held call was not refused:\n%s", out)
 	}
 	b.Close()
 	g.Close()
@@ -290,7 +303,7 @@ func TestHoldCloseRecordsDecision(t *testing.T) {
 	g.SetDecider(&fakeDecider{}) // never decided
 	g.SetHoldTiming(5*time.Second, 20*time.Millisecond, 100*time.Millisecond)
 	b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"},
-		Rules{Ask: []string{"git push"}}, nil, nil, io.NopCloser(strings.NewReader(anthropicAskStream)), func() {})
+		Rules{Ask: []string{"git push"}}, nil, io.NopCloser(strings.NewReader(anthropicAskStream)), func() {})
 	// Read until a ping shows the hold is live, in this one goroutine.
 	buf := make([]byte, 4096)
 	var got string
@@ -328,7 +341,7 @@ func TestInlineRefusalCloseRecordsNoDecision(t *testing.T) {
 			g := New(&url.URL{}, anthropic.Adapter{}, mem)
 			// No SetDecider: an Ask call is refused inline, never held.
 			b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"},
-				Rules{Ask: []string{"git push"}}, nil, nil, io.NopCloser(strings.NewReader(tc.stream)), func() {})
+				Rules{Ask: []string{"git push"}}, nil, io.NopCloser(strings.NewReader(tc.stream)), func() {})
 			raw, _ := io.ReadAll(b)
 			b.Close()
 			if !strings.Contains(string(raw), RefusedPrefix) {

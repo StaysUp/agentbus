@@ -299,6 +299,15 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 	if a, ok := coveringApply(rec, applies, at); ok {
 		return plan, a, true, nil // applied already
 	}
+	// A turn of the workspace that asked to take in the folder and has not
+	// ended: its merges reach the record only at its end, so an apply now
+	// would be recorded before a merge that may have read the folder
+	// without it (queue/turnupdate.go, #211).
+	if busy, err := q.turnUpdating(team, ws); err != nil {
+		return plan, Job{}, false, err
+	} else if busy {
+		return plan, Job{}, false, ErrUpdateInTurn
+	}
 	// The applies of turn that ended without applying, for the next one's key.
 	for _, a := range applies {
 		if a.State != Finished && a.Links.AppliesTurn == turn {
@@ -319,7 +328,9 @@ func (q *Queue) planApply(team, turn string, by *By) (plan applyPlan, done Job, 
 			to = upd.To
 		}
 	}
-	plan.spec = Spec{Session: ids.SessionID(j.Session), Workspace: j.Spec.Workspace, FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, ApplyFrom: from, ApplyTo: to, CheckMarkers: rec.Markers}
+	plan.spec = Spec{Session: ids.SessionID(j.Session), Workspace: j.Spec.Workspace, FolderRef: first.FolderRef, Folders: first.Folders, Machine: first.Machine, ApplyFrom: from, ApplyTo: to, CheckMarkers: rec.Markers, CheckLeft: rec.Left}
+	against := rec.Against()
+	plan.spec.Against = &against
 	carried := make([]string, 0, at-rec.Mark)
 	for _, t := range rec.Turns[rec.Mark+1 : at+1] {
 		carried = append(carried, t.Turn)
@@ -336,9 +347,7 @@ var ErrNotIsolated = errors.New("queue: the session does not run in an isolated 
 var ErrAllApplied = errors.New("queue: the session has no changes that are not applied")
 
 // ErrNoCopyYet: the session's first turn asked for an isolated copy and has
-// not ended, or ended without a workspace, so there is nothing to apply. The
-// isolation setting says whether the copy is isolated: none runs it in the
-// folder as it is.
+// not ended, or ended without a workspace, so there is nothing to apply.
 var ErrNoCopyYet = errors.New("queue: the session has no copy yet")
 
 // Preview makes the dry run (KindPreview) of the apply that an Apply of
@@ -353,6 +362,12 @@ var ErrNoCopyYet = errors.New("queue: the session has no copy yet")
 // ErrMachineOffline. Each preview is a new job: the folder may have changed
 // since the last one.
 func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string, applies int, err error) {
+	return q.PreviewBy(team, wsID, nil)
+}
+
+// PreviewBy is Preview asked by by: checked in the same transaction as the
+// preview job insert, so a caller whose chain was revoked gets ErrTreeRevoked.
+func (q *Queue) PreviewBy(team string, wsID ids.WorkspaceID, by *By) (job Job, turn string, applies int, err error) {
 	q.applyMu.Lock()
 	defer q.applyMu.Unlock()
 	ws, ok, err := q.Workspace(team, wsID)
@@ -403,7 +418,7 @@ func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string
 	if !has {
 		return Job{}, "", 0, ErrAllApplied
 	}
-	p, done, applying, err := q.planApply(team, turn, nil)
+	p, done, applying, err := q.planApply(team, turn, by)
 	switch {
 	case err != nil:
 		return Job{}, turn, applies, err
@@ -419,10 +434,14 @@ func (q *Queue) Preview(team string, wsID ids.WorkspaceID) (job Job, turn string
 	}
 	// A preview the API gave up on ended with nobody to read it. Preview jobs
 	// are keyed by the workspace (every session of it shares the one copy).
-	if err := q.dropPreviews(team, `session = ? AND cancel = 1`, string(wsID)); err != nil {
-		return Job{}, turn, applies, err
-	}
-	job, _, err = q.create(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil)
+	// Check caller liveness and clean up inside the same transaction as the
+	// insert so a revoked caller changes nothing.
+	job, _, err = q.createAt(team, KindPreview, "", p.spec, p.links, nil, string(wsID), nil, nil, func(tx *sql.Tx) error {
+		if err := live(tx, team, linkParents(p.links)); err != nil {
+			return err
+		}
+		return dropJobsTx(tx, team, KindPreview, `session = ? AND cancel = 1`, string(wsID))
+	})
 	return job, turn, applies, err
 }
 
@@ -483,8 +502,8 @@ func (q *Queue) Discard(team string, ws ids.WorkspaceID, machine string, by *By)
 	if err != nil {
 		return Job{}, false, err
 	}
-	if rec.Mark == len(rec.Turns)-1 {
-		// No ended unapplied turn. But a turn in flight will leave unapplied
+	if rec.Mark == len(rec.Turns)-1 && len(rec.Unrecorded) == 0 {
+		// No ended unapplied or unrecorded turn. But a turn in flight will leave unapplied
 		// changes in the copy, so the discard is not "nothing to do": it queues,
 		// waits for the turn in the lane, and drops it at the finish. Only with no
 		// turn in flight either is there truly nothing to discard.
@@ -549,10 +568,11 @@ func (q *Queue) DroppedTurns(team string, ws ids.WorkspaceID) ([]string, error) 
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(rec.Turns)-rec.Mark-1)
+	out := make([]string, 0, len(rec.Turns)-rec.Mark-1+len(rec.Unrecorded))
 	for _, t := range rec.Turns[rec.Mark+1:] {
 		out = append(out, t.Turn)
 	}
+	out = append(out, rec.Unrecorded...)
 	return out, nil
 }
 
@@ -636,19 +656,23 @@ func (q *Queue) dropPreviews(team, where string, arg any) error {
 // dropJobs removes team's ended jobs of kind that match where (on jobs,
 // with one argument), and their attempts and attempt events.
 func (q *Queue) dropJobs(team, kind, where string, arg any) error {
-	jobs := `SELECT id FROM jobs WHERE team = ? AND kind = '` + kind + `' AND ended IS NOT NULL AND ` + where
 	return q.tx(func(tx *sql.Tx) error {
-		for _, del := range []string{
-			`DELETE FROM attempt_events WHERE attempt IN (SELECT id FROM attempts WHERE job IN (` + jobs + `))`,
-			`DELETE FROM attempts WHERE job IN (` + jobs + `)`,
-			`DELETE FROM jobs WHERE id IN (` + jobs + `)`,
-		} {
-			if _, err := tx.Exec(del, team, arg); err != nil {
-				return fmt.Errorf("queue: drop %s jobs: %w", kind, err)
-			}
-		}
-		return nil
+		return dropJobsTx(tx, team, kind, where, arg)
 	})
+}
+
+func dropJobsTx(tx *sql.Tx, team, kind, where string, arg any) error {
+	jobs := `SELECT id FROM jobs WHERE team = ? AND kind = '` + kind + `' AND ended IS NOT NULL AND ` + where
+	for _, del := range []string{
+		`DELETE FROM attempt_events WHERE attempt IN (SELECT id FROM attempts WHERE job IN (` + jobs + `))`,
+		`DELETE FROM attempts WHERE job IN (` + jobs + `)`,
+		`DELETE FROM jobs WHERE id IN (` + jobs + `)`,
+	} {
+		if _, err := tx.Exec(del, team, arg); err != nil {
+			return fmt.Errorf("queue: drop %s jobs: %w", kind, err)
+		}
+	}
+	return nil
 }
 
 // firstSpec is the spec of the session's first turn job: the folder it

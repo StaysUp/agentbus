@@ -4,17 +4,15 @@ package netjail
 
 import (
 	"bufio"
-	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 )
 
-// It waits on real time (a 3 s deadline), so it runs in make gate only.
+// It starts real connections and servers, so it runs in make gate only.
 
 // A connection the plain proxy made, upgraded (101) and so out of the
 // HTTP server's hands, ends with the jail. Found by codex in review.
@@ -42,7 +40,6 @@ func TestCloseEndsUpgradedConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(3 * time.Second))
 	io.WriteString(c, "GET "+site.URL+"/ HTTP/1.1\r\nHost: "+strings.TrimPrefix(site.URL, "http://")+"\r\nConnection: Upgrade\r\nUpgrade: echo\r\n\r\n")
 	br := bufio.NewReader(c)
 	resp, err := http.ReadResponse(br, nil)
@@ -56,11 +53,9 @@ func TestCloseEndsUpgradedConnection(t *testing.T) {
 	j.Close()
 	io.WriteString(c, "after\n")
 	line, err := br.ReadString('\n')
-	var ne net.Error
-	switch {
-	case err == nil:
+	// A connection Close left open waits here; the test binary's -timeout
+	// ends it.
+	if err == nil {
 		t.Fatalf("bytes still pass after Close: %q", line)
-	case errors.As(err, &ne) && ne.Timeout():
-		t.Fatal("the connection is still open after Close")
 	}
 }

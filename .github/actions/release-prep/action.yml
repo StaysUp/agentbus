@@ -1,0 +1,48 @@
+name: Release prep
+description: >
+  Sets up Go and Node.js, lets Docker run arm64 containers, and runs the two
+  before-hooks of .goreleaser.yaml (the cockpit and the tools bundles) as
+  plain steps. The release workflow's build job uses it; goreleaser then runs
+  with --skip=before.
+
+inputs:
+  tag:
+    description: The cockpit tag to pack, such as v0.6.11. A tag of agentbus-cockpit.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # actions/setup-go v7.1.0. No cache: a release build reads nothing an
+    # earlier run wrote.
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      with:
+        go-version-file: go.mod
+        cache: false
+
+    # actions/setup-node v7.2.0. tools/pack-cockpit.sh needs Node.js 20.19+
+    # or 22.12+: the version wall/tools.lock pins for the bundles.
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      with:
+        node-version: "22.23.5"
+
+    # tools/pack-tools.sh builds the linux_arm64 bwrap and socat in an arm64
+    # container. The x64 runner runs it through QEMU, from Ubuntu's own
+    # package. The check runs the lock's builder image as arm64.
+    - name: Run arm64 containers
+      shell: bash
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q qemu-user-static
+        builder=$(awk '$1 == "builder" { print $2 }' wall/tools.lock)
+        test "$(docker run --rm --platform linux/arm64 "$builder" uname -m)" = aarch64
+
+    - name: Pack the cockpit
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: sh tools/pack-cockpit.sh "$TAG"
+
+    - name: Pack the tools bundles
+      shell: bash
+      run: sh tools/pack-tools.sh

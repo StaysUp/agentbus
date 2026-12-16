@@ -24,6 +24,8 @@ type fakeTurn struct {
 	incomplete   bool
 	closed       bool
 	end          store.TurnEnd
+	ran          store.Ran // a turn that ran no model
+	budget       float64   // the history budget its turn.started records; 0 for none
 }
 
 type fakeSource struct {
@@ -42,6 +44,10 @@ func (f *fakeSource) TurnStart(_, turn string) (string, string, bool, bool, erro
 	t, ok := f.turns[turn]
 	return t.prompt, t.from, t.transcript, ok, nil
 }
+func (f *fakeSource) TurnBudget(_, turn string) (float64, bool, error) {
+	t, ok := f.turns[turn]
+	return t.budget, ok && t.budget > 0, nil
+}
 func (f *fakeSource) SessionTurns(string) ([]string, error) { return f.order, nil }
 func (f *fakeSource) TurnCalls(_, turn string) ([]store.Call, error) {
 	return f.turns[turn].exchanges, nil
@@ -52,6 +58,9 @@ func (f *fakeSource) TurnNotes(string, string) ([]store.GivenNote, error) {
 }
 func (f *fakeSource) TurnEnd(_, turn string) (store.TurnEnd, error) {
 	return f.turns[turn].end, nil
+}
+func (f *fakeSource) TurnRan(_, turn string) (store.Ran, error) {
+	return f.turns[turn].ran, nil
 }
 func (f *fakeSource) TurnIncomplete(_, turn string) (bool, error) {
 	return f.turns[turn].incomplete, nil
@@ -265,7 +274,10 @@ func TestLayoutChangesAreRefused(t *testing.T) {
 	for name, req := range map[string]string{
 		"no environment marker": strings.ReplaceAll(t2First("which word?"), `# Environment\n`, `# Surroundings\n`),
 		"prompt as a string":    `{"messages":[{"role":"user","content":"which word?"},{"role":"system","content":"` + sys2 + `"}],` + top + `}`,
-		"no system message":     `{"messages":[{"role":"user","content":[` + reminder + `,{"type":"text","text":"which word?"}]}],` + top + `}`,
+		// Claude Code's reminder layout has no system message, and Claude
+		// Code's reminders in the person's message; without them it is no
+		// layout the gateway knows.
+		"no system message, no reminder": `{"messages":[{"role":"user","content":[{"type":"text","text":"which word?"}]}],` + top + `}`,
 	} {
 		rw := r.Rewrite("s", "t2", []byte(req))
 		if rw.Refuse == nil || rw.Refuse.Status != 400 || rw.Body != nil {
@@ -503,6 +515,58 @@ func TestCutKeepsWhatTheEnvironmentAdds(t *testing.T) {
 	}
 }
 
+// The same two cuts as TestCutWithoutHooks and TestCutKeepsWhatTheEnvironmentAdds,
+// in the <system-reminder>-wrapped shape a live run against Claude Code
+// 2.1.318 sent on 2026-12-14 (each block of its own, blocks separated by a
+// blank line). Without reading this shape too, a session's second turn was
+// refused on every real run, Direct or Copy alike: "the first system
+// message has no \"# Environment\" section, so the harness's layout is not
+// one the gateway knows".
+func TestCutWithoutHooksWrapped(t *testing.T) {
+	got, err := cutTurnSystem("SessionStart hook additional context: x\n\n"+
+		"<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n"+
+		"<system-reminder>\nToday's date is d.\n</system-reminder>", "")
+	if err != nil || got != "SessionStart hook additional context: x" {
+		t.Errorf("got %q %v", got, err)
+	}
+	m, err := cutMessage(json.RawMessage(`{"role":"system","content":"<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n<system-reminder>\nToday's date is d.\n</system-reminder>"}`), "")
+	if err != nil || m != nil {
+		t.Errorf("got %s %v, want the message dropped", m, err)
+	}
+}
+
+func TestCutKeepsWhatTheEnvironmentAddsWrapped(t *testing.T) {
+	const header = "The following deferred tools are now available via ToolSearch. Their schemas are NOT loaded."
+	env := func(names, mcp string) string {
+		s := "SessionStart hook additional context: x\n\n<system-reminder>\n# Environment\nenv\n</system-reminder>\n\n" +
+			"<system-reminder>\n" + header + "\n" + names + "\n</system-reminder>"
+		if mcp != "" {
+			s += "\n\n<system-reminder>\n# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## agentbus\n" + mcp + "\n</system-reminder>"
+		}
+		return s + "\n\n<system-reminder>\nThe following skills are available for use with the Skill tool:\n\n- a\n</system-reminder>\n\n" +
+			"<system-reminder>\nUserPromptSubmit hook additional context: u\n</system-reminder>\n\n<system-reminder>\nToday's date is d.\n</system-reminder>"
+	}
+	prior := env("CronCreate\nWebFetch", "")
+	fresh := env("CronCreate\nWebFetch\nmcp__agentbus__list_agents\nmcp__agentbus__ask_agent", "Ask other agents.")
+	got, err := cutTurnSystem(fresh, prior)
+	const ups = "<system-reminder>\nUserPromptSubmit hook additional context: u\n</system-reminder>"
+	want := "SessionStart hook additional context: x\n\n" +
+		header + "\nmcp__agentbus__list_agents\nmcp__agentbus__ask_agent\n\n" +
+		"# MCP Server Instructions\n\nThe following MCP servers have provided instructions:\n\n## agentbus\nAsk other agents.\n\n" +
+		ups
+	if err != nil || got != want {
+		t.Errorf("got  %q %v\nwant %q", got, err, want)
+	}
+	// The next turn's history holds what this one added: nothing again.
+	if got, err := cutTurnSystem(fresh, prior+"\n"+got); err != nil || got != "SessionStart hook additional context: x\n\n"+ups {
+		t.Errorf("again: got %q %v", got, err)
+	}
+	// An unchanged environment adds nothing.
+	if got, err := cutTurnSystem(prior, prior); err != nil || got != "SessionStart hook additional context: x\n\n"+ups {
+		t.Errorf("unchanged: got %q %v", got, err)
+	}
+}
+
 // Through the splice: turn 1 ran without the tool server, turn 2 has it. The
 // tools' names reach turn 2's request, in its own system message after the
 // history, and are not lost with the environment it shares with turn 1.
@@ -690,29 +754,37 @@ func TestBreakpointFollowsClaudeCodesLifetime(t *testing.T) {
 	}
 }
 
-// A claude run with --tools "" sends its main requests with no tools. They are
-// told by their layout, not by tools: the first is spliced, a later one
-// without the prompt block and with the main system prompt is the harness's
-// compaction and passes, and a
-// side call after them (no tools, its own system prompt) still goes on
-// unchanged.
-func TestMainRequestsWithoutTools(t *testing.T) {
+// A request that offers no tools is a side call, whatever its layout: the
+// gateway's rule (sideCall), which marks its events side. AgentBus's turns
+// always offer tools on their own line (the harness's, and AgentBus's own on
+// claude, codex and opencode), so an earlier premise here, a claude run with
+// --tools "" whose main requests had none, is no layout AgentBus runs. A side
+// call goes on as the harness sent it, never spliced, refused or judged a
+// compaction, even with the main thread's system prompt and the prompt; and
+// a turn whose calls are all side calls never reached its own line.
+func TestRequestsWithoutToolsAreSideCalls(t *testing.T) {
 	src, r := twoTurns(t)
 	strip := func(b string) string {
 		return strings.ReplaceAll(b, `,"tools":[{"name":"Bash","input_schema":{}}]`, "")
 	}
-	rw := r.Rewrite("s", "t2", []byte(strip(t2First("which word?"))))
-	if rw.Body == nil || rw.Replayed != 6 {
-		t.Fatalf("a main request without tools was not spliced: %+v", rw)
+	unchanged := func(what string, rw gateway.Rewrite) {
+		t.Helper()
+		if rw.Body != nil || rw.Refuse != nil || len(rw.Events) != 0 {
+			t.Errorf("%s was not passed on as sent: %+v", what, rw)
+		}
 	}
+	unchanged("a main-layout request without tools", r.Rewrite("s", "t2", []byte(strip(t2First("which word?")))))
 	compacted := strip(`{"model":"claude-x","messages":[{"role":"user","content":"Summary: ..."},{"role":"system","content":"` + sys2 + `"}],` + top + `}`)
-	passedCompacted(t, r.Rewrite("s", "t2", []byte(compacted)))
+	unchanged("a compacted-layout request without tools", r.Rewrite("s", "t2", []byte(compacted)))
 	title := `{"model":"claude-y","system":[{"type":"text","text":"h"},{"type":"text","text":"Write a title."}],"messages":[{"role":"user","content":"Summary: ..."}]}`
-	if rw := r.Rewrite("s", "t2", []byte(title)); rw.Body != nil || rw.Refuse != nil {
-		t.Errorf("a side call was changed: %+v", rw)
+	unchanged("a title call", r.Rewrite("s", "t2", []byte(title)))
+	// The main thread still goes on: its first request with tools is spliced.
+	if rw := r.Rewrite("s", "t2", []byte(t2First("which word?"))); rw.Body == nil || rw.Replayed != 6 {
+		t.Fatalf("the main thread's first request after side calls was not spliced: %+v", rw)
 	}
-	// The earlier turn's history is found by layout too: a turn with no
-	// tools offered is still a base.
+	// A stored turn whose only call offered no tools never reached its own
+	// line: its history is that of a turn that made no model call, never one
+	// built from the side call.
 	src.calls["x-1"] = func() store.CallContext {
 		c := src.calls["x-1"]
 		var kept []store.Piece
@@ -724,12 +796,8 @@ func TestMainRequestsWithoutTools(t *testing.T) {
 		c.Pieces = kept
 		return c
 	}()
-	src.order = []string{"t1"} // Base is read before the next turn starts
-	if got, err := New(src).Base("s"); err != nil || got.Turn != "t1" {
-		t.Errorf("base %+v %v", got, err)
-	}
-	if _, err := New(src).history("s", "t1", false); err != nil {
-		t.Errorf("a turn without tools has no history: %v", err)
+	if _, err := New(src).history("s", "t1", false); err == nil || !strings.Contains(err.Error(), "made no model call") {
+		t.Errorf("a turn of side calls only: err %v, want one that made no model call", err)
 	}
 }
 
@@ -807,10 +875,12 @@ func TestSubagentWithTheSamePromptIsNotMain(t *testing.T) {
 }
 
 // Calls come from model.requested. A newest main call whose reply event is
-// missing, or that failed, is never skipped for the older finished one: its
-// own request is replayed, with a note that the turn did not finish. A turn
-// that may be missing events has no history at all.
-func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
+// missing, or that failed, got no 2xx, so it is no base (Codex review,
+// 2026-12-14; until then its own request was replayed): the history is the
+// older call the vendor accepted, with its reply, and the turn's plan says
+// how the newest one ended. A turn that may be missing events has no history
+// at all.
+func TestNewestCallWithoutA2xxIsNoBase(t *testing.T) {
 	for name, c := range map[string]struct {
 		edit func(*fakeSource)
 		note string // "" for a refusal
@@ -843,7 +913,7 @@ func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
 			if !errors.Is(err, ErrUnusable) {
 				t.Errorf("%s: base %+v %v, want ErrUnusable", name, got, err)
 			}
-		} else if err != nil || got.Turn != "t1" || !strings.HasPrefix(got.Failed, c.note) {
+		} else if err != nil || got.Turn != "t1" || got.Failed != c.note {
 			t.Errorf("%s: base %+v %v, want t1 failed with %q", name, got, err, c.note)
 		}
 		src.addTurn("t2", "which word?", "t1")
@@ -855,8 +925,8 @@ func TestNewestCallWithoutReplyEventIsNeverSkipped(t *testing.T) {
 			continue
 		}
 		b := string(rw.Body)
-		if rw.Refuse != nil || strings.Contains(b, `"text":"older"`) || strings.Contains(b, "Noted: kiwi.") || !strings.Contains(b, c.note) {
-			t.Errorf("%s: got %s, want x-1's request with the note, and no reply", name, b)
+		if rw.Refuse != nil || !strings.Contains(b, `"text":"older"`) || strings.Contains(b, "Noted: kiwi.") {
+			t.Errorf("%s: got %s, want x-0's request and reply, and nothing of x-1", name, b)
 		}
 	}
 }
@@ -912,5 +982,56 @@ func TestIdentityRecoveredFromTheStore(t *testing.T) {
 	delete(src.calls, "x-20") // its request was not stored
 	if rw := r2.Rewrite("s", "t2", []byte(sub)); rw.Refuse == nil {
 		t.Errorf("with the first call unread, got %+v, want a refusal", rw)
+	}
+}
+
+// #465 (PR #466's case): a live Claude Code 2.1.318 (2026-12-14) wraps each
+// section of its first system message in a <system-reminder> of its own.
+// The session's second turn is spliced, its environment cut to the hook
+// texts, and not refused for want of a bare "# Environment" heading, as
+// every second turn was before.
+func TestWrappedFirstSystemMessageIsSpliced(t *testing.T) {
+	wrap := func(env, ups, date string) string {
+		return `SessionStart hook additional context: hello\n\n<system-reminder>\n# Environment\n` + env +
+			`\n</system-reminder>\n\n<system-reminder>\nUserPromptSubmit hook additional context: ` + ups +
+			`\n</system-reminder>\n\n<system-reminder>\nToday's date is ` + date + `.\n</system-reminder>`
+	}
+	w1, w2 := wrap("env one", "ups one", "2026-12-13"), wrap("env two", "ups two", "2026-12-14")
+	src := newSource()
+	src.addTurn("t1", "remember the word kiwi", "")
+	src.addCall(t, "t1", "x-1", strings.Replace(t1Last, sys1, w1, 1), t1Reply, "end_turn")
+	src.addTurn("t2", "which word?", "t1")
+	rw := New(src).Rewrite("s", "t2", []byte(strings.Replace(t2First("which word?"), sys2, w2, 1)))
+	if rw.Refuse != nil || rw.Body == nil {
+		t.Fatalf("turn 2 was not spliced: %+v", rw.Events)
+	}
+	b := string(rw.Body)
+	if !strings.Contains(b, "env one") || strings.Contains(b, "env two") || !strings.Contains(b, "ups two") || strings.Contains(b, "2026-12-14") {
+		t.Fatalf("turn 2's environment was not cut to its hook texts: %s", b)
+	}
+}
+
+// A side call that a build before 0.7.0 recorded as compacted (no tools, the
+// main system prompt, a summary's sign) after the turn's last main call is
+// never the history's base: the history is built from the main call, as if
+// the side call were not there (CodeRabbit, 2026-12-15).
+func TestOldCompactedSideCallIsNotTheBase(t *testing.T) {
+	src, _ := twoTurns(t)
+	side := `{"model":"claude-x","messages":[{"role":"user","content":[{"type":"text","text":"This session is being continued from a previous conversation. Summary: side."}]},` +
+		`{"role":"system","content":"` + sys1 + `"}],"system":[{"type":"text","text":"a","cache_control":{"type":"ephemeral"}},{"type":"text","text":"b","cache_control":{"type":"ephemeral"}}]}`
+	src.addCall(t, "t1", "x-side", side, `{"role":"assistant","content":[{"type":"text","text":"SIDE SUMMARY"}]}`, "end_turn")
+	ft := src.turns["t1"]
+	ft.exchanges[0].Compacted = true
+	src.turns["t1"] = ft
+	h, err := New(src).history("s", "t1", false)
+	if err != nil {
+		t.Fatalf("history: %v", err)
+	}
+	joined := ""
+	for _, m := range h.messages {
+		joined += string(m)
+	}
+	if strings.Contains(joined, "SIDE SUMMARY") || strings.Contains(joined, "Summary: side") || !strings.Contains(joined, "Noted: kiwi.") {
+		t.Errorf("the history was not built from the main call:\n%s", joined)
 	}
 }

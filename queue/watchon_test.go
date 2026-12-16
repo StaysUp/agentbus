@@ -92,7 +92,7 @@ func TestWatchOnDeliversEveryTurnOfASession(t *testing.T) {
 		string(builder.Session), DefaultTeam, r.ID, "overlay", "/x"); err != nil {
 		t.Fatal(err)
 	}
-	on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(builder.Session)}, coord.Session, "",
+	on, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(builder.Session)}, coord.Session, "", "",
 		Maker{Session: coord.Session, Turn: coord.Turn}, &testLimits, last())
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +118,7 @@ func TestWatchOnDeliversEveryTurnOfASession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(review.Session)}, string(builder.Session), "",
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(review.Session)}, string(builder.Session), "", "",
 		Maker{Session: string(builder.Session), Turn: builder.Turn}, &testLimits, last()); err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func isLive(q *Queue, id string) (bool, error) {
 func TestWatchOnRefusesACircle(t *testing.T) {
 	q, _ := open(t)
 	reg := func(watch, to string) error {
-		_, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: watch}, to, "", Maker{}, nil, 0)
+		_, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: watch}, to, "", "", Maker{}, nil, 0)
 		return err
 	}
 	if err := reg("s_a", "s_a"); !errors.Is(err, ErrCycle) {
@@ -223,21 +223,21 @@ func TestWatchOnRefusesACircle(t *testing.T) {
 // each reply is delivered once. A key binds as POST /api/v0/turns' does.
 func TestWatchOnOncePerPair(t *testing.T) {
 	q, _ := open(t)
-	first, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_b"}, "s_c", "k1", Maker{Session: "s_c", Turn: "t_1"}, nil, 0)
+	first, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_b"}, "s_c", "", "k1", Maker{Session: "s_c", Turn: "t_1"}, nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_b"}, "s_c", "", Maker{Session: "s_c", Turn: "t_2"}, nil, 0)
+	again, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_b"}, "s_c", "", "", Maker{Session: "s_c", Turn: "t_2"}, nil, 0)
 	if err != nil || again.ID != first.ID || again.Maker.Turn != "t_1" {
 		t.Fatalf("a second on for the same pair: %+v %v, want %s", again, err, first.ID)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_x"}, "s_c", "k1", Maker{}, nil, 0); !errors.Is(err, ErrKeyConflict) {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: "s_x"}, "s_c", "", "k1", Maker{}, nil, 0); !errors.Is(err, ErrKeyConflict) {
 		t.Fatalf("a used key with another filter: %v, want ErrKeyConflict", err)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, "turn.exploded", OnFilter{Session: "s_x"}, "s_c", "", Maker{}, nil, 0); !errors.Is(err, ErrUnknownEvent) {
+	if _, err := q.RegisterWatchOn(DefaultTeam, "turn.exploded", OnFilter{Session: "s_x"}, "s_c", "", "", Maker{}, nil, 0); !errors.Is(err, ErrUnknownEvent) {
 		t.Fatalf("an unknown event: %v", err)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{}, "s_c", "", Maker{}, nil, 0); !errors.Is(err, ErrBadState) {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{}, "s_c", "", "", Maker{}, nil, 0); !errors.Is(err, ErrBadState) {
 		t.Fatalf("no watched session: %v", err)
 	}
 }
@@ -248,11 +248,11 @@ func TestWatchOnOncePerPair(t *testing.T) {
 // The turn may still ask for as many jobs as its caps allow.
 func TestOnsDoNotCountAsAskedWork(t *testing.T) {
 	q, _ := open(t)
-	lim := Limits{MaxDepth: 2, MaxPerTurn: 1, MaxPerTree: 1}
+	lim := Limits{}
 	p := job(t, q, "")
 	mk := Maker{Session: p.Session, Turn: p.Turn}
 	for _, s := range []string{"s_1", "s_2", "s_3"} {
-		if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: s}, p.Session, "", mk, &lim, 0); err != nil {
+		if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: s}, p.Session, "", "", mk, &lim, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -294,7 +294,7 @@ func TestBuilderAsksAgainAfterHearingBack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the first review: %v", err)
 	}
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(review.Session)}, string(builder.Session), "",
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(review.Session)}, string(builder.Session), "", "",
 		Maker{Session: string(builder.Session), Turn: builder.Turn}, &testLimits, last()); err != nil {
 		t.Fatal(err)
 	}
@@ -321,8 +321,9 @@ func TestBuilderAsksAgainAfterHearingBack(t *testing.T) {
 // its own session's results delivered there; each delivered turn did the same
 // again, six times with both job limits at 1, since a delivery counted against
 // nothing. A delivered turn is now a turn of the tree of the on's maker, asked
-// by it (his rule, 2026-11-28): the chain stops at the tree cap, and the
-// refusal is reported with its plain reason.
+// by it (his rule, 2026-11-28): the chain stops at the tree's cap, and the
+// refusal is reported with its plain reason. Since 0.6.11 the cap is the cost
+// per tree, the one cap left.
 func TestWatchChainStopsAtTheLimits(t *testing.T) {
 	q, _ := open(t)
 	r := runner(t, q, 5)
@@ -332,13 +333,20 @@ func TestWatchChainStopsAtTheLimits(t *testing.T) {
 	q.ReportRefusedWith(func(on, session string, work Job, why string) {
 		refused = append(refused, refusal{on, session, work.Turn, why})
 	})
-	lim := Limits{MaxDepth: 10, MaxPerTurn: 1, MaxPerTree: 1}
+	lim := Limits{MaxCostUSD: 1}
 	root := job(t, q, "")
 	maker := root
 	delivered := 0
+	// The tree has cost its cap once one turn was delivered.
+	q.ReadCostWith(func([]string) (float64, error) {
+		if delivered >= 1 {
+			return 1, nil
+		}
+		return 0, nil
+	})
 	for i := 1; i <= 6; i++ {
 		next := fmt.Sprintf("s_next%d", i)
-		if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: maker.Session}, next, "",
+		if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: maker.Session}, next, "", "",
 			Maker{Session: maker.Session, Turn: maker.Turn}, &lim, last()); err != nil {
 			t.Fatal(err)
 		}
@@ -358,23 +366,10 @@ func TestWatchChainStopsAtTheLimits(t *testing.T) {
 		maker = ds[0]
 	}
 	if delivered != 1 {
-		t.Fatalf("the chain delivered %d turns, want 1 (tree cap 1)", delivered)
+		t.Fatalf("the chain delivered %d turns, want 1 (the cost cap reached after it)", delivered)
 	}
-	if len(refused) != 1 || !strings.Contains(refused[0].why, "(Turns per request tree in Settings, Limits)") || refused[0].session != "s_next2" || refused[0].turn != maker.Turn {
+	if len(refused) != 1 || !strings.Contains(refused[0].why, "(Cost per request tree in Settings, Limits)") || refused[0].session != "s_next2" || refused[0].turn != maker.Turn {
 		t.Fatalf("refusals reported: %+v, want one for the second delivery with the tree cap", refused)
-	}
-	// The depth cap holds the same way: a maker at the cap gets no delivery.
-	q2, _ := open(t)
-	r2 := runner(t, q2, 5)
-	read2, last2 := endedRecord(t, q2)
-	p := job(t, q2, "")
-	if _, err := q2.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: p.Session}, "s_deep", "",
-		Maker{Session: p.Session, Turn: p.Turn}, &Limits{MaxDepth: 0, MaxPerTurn: 10, MaxPerTree: 10}, last2()); err != nil {
-		t.Fatal(err)
-	}
-	runEnd(t, q2, r2, p)
-	if n, err := q2.FireWatchOns(DefaultTeam, read2, nil, nil, nil); err != nil || n != 0 || len(deliveriesOf(t, q2, "s_deep")) != 0 {
-		t.Fatalf("a delivery past the depth cap: %d %v", n, err)
 	}
 }
 
@@ -384,7 +379,7 @@ func TestWatchChainStopsAtTheLimits(t *testing.T) {
 func TestWatchOnBindsAKeySentWithADuplicate(t *testing.T) {
 	q, _ := open(t)
 	reg := func(watch, key string) (On, error) {
-		return q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: watch}, "s_to", key, Maker{}, nil, 0)
+		return q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: watch}, "s_to", "", key, Maker{}, nil, 0)
 	}
 	first, err := reg("s_w", "")
 	if err != nil {

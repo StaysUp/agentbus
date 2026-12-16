@@ -7,7 +7,7 @@ import (
 )
 
 // Sink puts the cost on every model.responded, then passes every event on to
-// Next. It is safe for concurrent use when Next is.
+// Next. A cost no one knows (event.KnownCost) is left absent, never $0. It is safe for concurrent use when Next is.
 type Sink struct {
 	Table *Table
 	Next  event.Sink
@@ -15,17 +15,27 @@ type Sink struct {
 
 // Emit implements event.Sink.
 func (s Sink) Emit(e event.Event) {
-	if e.Kind == event.ModelResponded {
-		complete := false
-		if e.Usage != nil {
-			r := s.Table.Event(e)
-			usd := r.USD
-			e.CostUSD = &usd
-			complete = r.Complete
-		}
-		e.CostComplete = &complete
-	}
+	s.Table.Stamp(&e)
 	s.Next.Emit(e)
+}
+
+// Stamp puts on e, when it is a model.responded, its cost at API prices and
+// whether that cost is complete, whatever e held before: the one place a
+// call is priced (his ruling, 2026-12-10: every call at API prices, a
+// subscription's too, which is not special-cased). A cost no one knows is
+// left absent, never $0 (event.KnownCost). Any other event is left as it is.
+func (t *Table) Stamp(e *event.Event) {
+	if e.Kind != event.ModelResponded {
+		return
+	}
+	complete := false
+	e.CostUSD = nil
+	if e.Usage != nil {
+		r := t.Event(*e)
+		e.CostUSD = event.KnownCost(r.USD, r.Complete)
+		complete = r.Complete
+	}
+	e.CostComplete = &complete
 }
 
 // Event prices the usage of one model.responded. Usage nil prices nothing and
@@ -109,6 +119,10 @@ func (t *Table) Event(e event.Event) Result {
 	if unknown != 0 {
 		r.Complete = false
 		r.Missing = append(r.Missing, fmt.Sprintf("%d cache write tokens have no stated lifetime", unknown))
+	}
+	if u.CostPartial {
+		r.Complete = false
+		r.Missing = append(r.Missing, "the usage leaves out part of the charge")
 	}
 	return r
 }

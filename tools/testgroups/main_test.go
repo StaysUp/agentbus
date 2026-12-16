@@ -1,0 +1,101 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// Each name is in exactly one group, including names one of which is the
+// start of another (an unanchored pattern would select TestA in TestAB's
+// group too).
+func TestEveryTestInExactlyOneGroup(t *testing.T) {
+	names := []string{"TestA", "TestAB", "TestA_B", "TestXProc", "TestXProcWall", "ExampleA", "FuzzA"}
+	for i := 0; i < 200; i++ {
+		names = append(names, fmt.Sprintf("TestGen%d", i))
+	}
+	for n := 1; n <= 5; n++ {
+		if p := Check(names, n); len(p) > 0 {
+			t.Errorf("n=%d: %s", n, strings.Join(p, "\n"))
+		}
+		total := 0
+		for g := 1; g <= n; g++ {
+			total += len(Members(names, n, g))
+		}
+		if total != len(names) {
+			t.Errorf("n=%d: the groups hold %d tests, want %d", n, total, len(names))
+		}
+	}
+}
+
+// A pattern selects exactly its names: quoted, anchored, and none when the
+// group is empty.
+func TestPatternQuotesAndAnchors(t *testing.T) {
+	p := Check([]string{"TestA", "Test(B"}, 2)
+	if len(p) != 0 {
+		t.Fatalf("names with pattern characters are quoted: %v", p)
+	}
+	re := regexp.MustCompile(Pattern([]string{"TestA"}))
+	if re.MatchString("TestAB") || !re.MatchString("TestA") {
+		t.Errorf("pattern %q is not anchored to the whole name", re)
+	}
+	if regexp.MustCompile(Pattern(nil)).MatchString("TestA") {
+		t.Error("the empty group's pattern selects a test")
+	}
+}
+
+func TestNames(t *testing.T) {
+	out := "TestA\nTestΩ\nExampleB\nFuzzC\nBenchmarkD\nok  \tgithub.com/staysup/agentbus/cmd/agentbus\t0.5s\n"
+	names := Names([]byte(out))
+	got := strings.Join(names, ",")
+	if got != "TestA,TestΩ,ExampleB,FuzzC" {
+		t.Errorf("Names = %s", got)
+	}
+	if p := Check(names, 3); len(p) > 0 {
+		t.Error(strings.Join(p, "\n"))
+	}
+}
+
+// CI runs every group the Makefile's TEST_GROUPS names, each once, on both
+// systems: a group CI does not run would leave its tests in no group.
+func TestCIRunsEveryGroup(t *testing.T) {
+	mk := read(t, "Makefile")
+	m := regexp.MustCompile(`(?m)^TEST_GROUPS := (\d+)$`).FindStringSubmatch(mk)
+	if m == nil {
+		t.Fatal("the Makefile sets no TEST_GROUPS")
+	}
+	n, _ := strconv.Atoi(m[1])
+	var want []string
+	for g := 1; g <= n; g++ {
+		want = append(want, strconv.Itoa(g))
+	}
+	ci := read(t, ".github/workflows/ci.yml")
+	lists := regexp.MustCompile(`(?m)^\s*group: \[([0-9, ]+)\]`).FindAllStringSubmatch(ci, -1)
+	if len(lists) != 1 {
+		t.Fatalf("ci.yml has %d group matrices, want one (Ubuntu's)", len(lists))
+	}
+	if got := strings.Join(strings.Fields(strings.ReplaceAll(lists[0][1], ",", " ")), ","); got != strings.Join(want, ",") {
+		t.Errorf("ci.yml's Ubuntu matrix runs groups %s, want %s (TEST_GROUPS)", got, strings.Join(want, ","))
+	}
+	// macOS runs the groups one after another in one job: its loop reads
+	// TEST_GROUPS, so it cannot drift.
+	if !strings.Contains(ci, "run: make gate-groups") {
+		t.Error("ci.yml's macOS job does not run make gate-groups")
+	}
+	if strings.Count(ci, "run: make gate-rest") != 2 {
+		t.Error("ci.yml should run make gate-rest once on each system")
+	}
+}
+
+func read(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

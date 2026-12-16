@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -34,7 +33,7 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	q, err := queue.Open(filepath.Join(dir, "jobs.db"), now)
+	q, err := queue.Open(filepath.Join(dir, "jobs.db"), now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,14 +45,14 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	js, err := jobs.New(jobs.Config{Queue: q, Token: token, EnrollToken: enrollTok, Folders: fr})
+	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(token), EnrollToken: enrollTok})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, TurnsToken: turnsTok, Port: port, BaseURL: "http://127.0.0.1:" + port, Jobs: js,
-		Queue: q, Folders: fr, TurnWait: 50 * time.Millisecond})
+	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Jobs: js,
+		Queue: q, TurnWait: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,21 +70,20 @@ func newJobsEnvAt(t *testing.T, now func() time.Time) *env {
 // (C1, 2026-11-25: wait is gone). A retry with the same key answers the same
 // turn, existing true, still queued.
 func TestTurnAnswersQueuedAtOnce(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
-	e.api.cfg.TurnWait = time.Hour // a wait would hold the reply past the client's timeout
+	e.api.cfg.TurnWait = time.Hour // a route that waited would not answer
 	sess := e.newSession(t, "/tmp", true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi","idempotency_key":"k-at-once"}`
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	var first, again Started
-	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)).WithContext(ctx))
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &first) != nil ||
-		first.State != "queued" || first.Turn == "" || first.Existing || first.Ahead != 0 {
+		first.State != "submitted" || first.Turn == "" || first.Existing || first.Ahead != 0 {
 		t.Fatalf("POST /turns: %d %s, want 202 queued at once", resp.StatusCode, raw)
 	}
 	resp, raw = do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &again) != nil ||
-		again.State != "queued" || again.Turn != first.Turn || !again.Existing {
+		again.State != "submitted" || again.Turn != first.Turn || !again.Existing {
 		t.Fatalf("retry: %d %s, want the same queued turn, existing", resp.StatusCode, raw)
 	}
 }
@@ -95,6 +93,7 @@ func TestTurnAnswersQueuedAtOnce(t *testing.T) {
 // well as the store, and never refused for busy work (his call, 2026-11-19).
 // The turn runs on.
 func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi"}`
@@ -120,7 +119,7 @@ func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
 		t.Fatalf("archived=true shows the session: %d %+v", code, all.Sessions)
 	}
 	var turns TurnList
-	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &turns); code != 200 || len(turns.Turns) != 1 || turns.Turns[0].State != "queued" {
+	if code := getJSON(t, e, "/api/v0/turns?session="+st.Session, &turns); code != 200 || len(turns.Turns) != 1 || turns.Turns[0].State != "submitted" {
 		t.Fatalf("the turn still waits: %d %+v", code, turns.Turns)
 	}
 	// Un-archive is the same event with archived:false; it returns to the list.
@@ -140,12 +139,13 @@ func TestArchiveQueuedFirstTurnSucceeds(t *testing.T) {
 // a stale "queued" (found in review 2026-11-19): the async reply reads the
 // turn's real state.
 func TestTurnRetryAfterStop(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"hi","idempotency_key":"k-stop-1"}`
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	var st Started
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" || st.Turn == "" {
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" {
 		t.Fatalf("create: %d %s, want queued", resp.StatusCode, raw)
 	}
 	if resp, raw := do(t, e.req(t, "POST", "/api/v0/turns/"+st.Turn+"/stop", strings.NewReader(`{}`))); resp.StatusCode != http.StatusAccepted {
@@ -158,11 +158,12 @@ func TestTurnRetryAfterStop(t *testing.T) {
 }
 
 func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	sess := e.newSession(t, "/tmp", true)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"session":"`+sess+`","agent":"claude","prompt":"hi"}`)))
 	var st Started
-	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "queued" || st.Turn == "" {
+	if resp.StatusCode != http.StatusAccepted || json.Unmarshal([]byte(raw), &st) != nil || st.State != "submitted" || st.Turn == "" {
 		t.Fatalf("POST /api/v0/turns with no runner: %d %s, want queued with its turn", resp.StatusCode, raw)
 	}
 	noToken(t, resp, raw)
@@ -172,7 +173,7 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 		}
 	}
 	// Register takes the enrollment token, and not the main or turns token.
-	enroll := `{"name":"r","capacity":1,"protocol":6,"capabilities":{"connector":"con_0123456789abcdef"}}`
+	enroll := `{"name":"r","capacity":1,"protocol":13,"capabilities":{"connector":"con_0123456789abcdef","wall":{"engine":"srt","levels":["copy"]}}}`
 	for _, tok := range []string{token, turnsTok} {
 		r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(enroll))
 		r.Header.Set("Authorization", "Bearer "+tok)
@@ -191,10 +192,10 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The main token never takes work.
-	if resp, _ := do(t, e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":6,"lane":"interactive"}`))); resp.StatusCode != http.StatusUnauthorized {
+	if resp, _ := do(t, e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":13,"lane":"interactive"}`))); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("take with the main token: %d, want 401", resp.StatusCode)
 	}
-	r = e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":6,"lane":"interactive"}`))
+	r = e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{"wait_ms":0,"protocol":13,"lane":"interactive"}`))
 	r.Header.Set("Authorization", "Bearer "+en.Token)
 	resp, raw = do(t, r)
 	var taken jobs.TakenWork
@@ -206,6 +207,7 @@ func TestRunnerProtocolOnTheOneAPI(t *testing.T) {
 // A browser page from another origin may call the API: the preflight is the
 // API's own, and every answer allows any origin.
 func TestTurnsCORS(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	r, _ := http.NewRequest("OPTIONS", e.srv.URL+"/api/v0/turns/t_x/stop", nil)
 	r.Header.Set("Origin", "http://localhost:5199")
@@ -226,6 +228,7 @@ func TestTurnsCORS(t *testing.T) {
 // Without a queue the runner protocol answers 404 with its own words, and so
 // do the turn routes.
 func TestJobsOff(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/runner/take", strings.NewReader(`{}`)))
 	if resp.StatusCode != http.StatusNotFound || !strings.Contains(raw, "no job queue") {
@@ -242,10 +245,11 @@ func TestJobsOff(t *testing.T) {
 // (queue/removed.go; 0.5.1 F1 note). A review goes through the same
 // queue.create, which queue/removed_test.go covers.
 func TestRemovedRunnerRefusesNextTurnAndReview(t *testing.T) {
+	t.Parallel()
 	var later atomic.Int64 // how far the queue's clock is ahead
 	e := newJobsEnvAt(t, func() time.Time { return time.Now().Add(time.Duration(later.Load())) })
 	const machine = "con_0123456789abcdef"
-	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, 4, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Connector: machine})
+	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")), &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine})
 	if err != nil {
 		t.Fatal(err)
 	}

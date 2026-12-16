@@ -31,7 +31,6 @@ func (shell) Info() Info {
 func (shell) Wire(string) (env, args []string)                   { return nil, nil }
 func (shell) WireOpenRouter(OpenRouterWire) (env, args []string) { return nil, nil }
 func (shell) WireAPI(APIWire) (env, args []string)               { return nil, nil }
-func (shell) WireRelay(string, string) (env, args []string)      { return nil, nil }
 
 // Edit: the command may write its folder, as any process of the runner may.
 func (shell) Edit(folders, _ []string) ([]string, string) { return folders, "" }
@@ -40,9 +39,6 @@ func (shell) Edit(folders, _ []string) ([]string, string) { return folders, "" }
 func (shell) OwnInstructions([]string, string) string {
 	return "a shell turn has no place for instructions"
 }
-
-// OwnTools is never asked: a shell takes no tool server.
-func (shell) OwnTools([]string, string) string { return "" }
 
 func (shell) Native(*os.Root, string) bool { return false }
 
@@ -55,6 +51,3 @@ func (shell) ResumeID(_ []byte, current string) string { return current }
 // Refuse: a shell turn is decided before it is made (its command rules, at
 // the call that asks for it), never by the gateway, which sees no call of it.
 func (shell) Refuse(Turn) string { return "" }
-
-// ShellWall: its command runs with no wall of its own.
-func (shell) ShellWall(Turn) string { return "" }

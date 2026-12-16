@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -67,7 +68,11 @@ const partMark = "\t" + mcpServers
 // removed at the next turn (a copy the session made of it itself stays). It
 // never removes a folder, and never a file it did not write, so what the
 // session keeps beside a grant (its own config, a login cache) stays.
-// record is a file the session cannot write: beside its home, never in it.
+// record is a file no turn can write or plant a link at: never in the
+// home, nor in a folder a turn can make names in, such as the one that holds
+// the homes. A record that is there must be a regular file, never read
+// through a link; it is written whole, by rename, so a link at its place is
+// replaced, never written through.
 //
 // Every grant is checked first: its shape, that it is there and a file or
 // a folder, that nothing but a file is at a file's place in the home,
@@ -78,8 +83,8 @@ const partMark = "\t" + mcpServers
 // in the session's home or by the file it is in userHome through a link:
 // named, the call is refused; inside a folder, it is left out.
 func CopyGrants(home, record, userHome string, grants []string, signIn func(rel string) string) (ret error) {
-	b, err := os.ReadFile(record)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	b, err := readRecord(record)
+	if err != nil {
 		return &Error{Why: "the record of the session's earlier home_files could not be read"}
 	}
 	old, oldParts := map[string]bool{}, map[string]bool{}
@@ -224,7 +229,7 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 	// The record is written whatever happens below: what is the runner's,
 	// so the next call removes it.
 	defer func() {
-		if err := os.WriteFile(record, []byte(strings.Join(wrote, "\n")), 0o600); err != nil && ret == nil {
+		if err := writeRecord(record, []byte(strings.Join(wrote, "\n"))); err != nil && ret == nil {
 			ret = &Error{Why: "the record of the session's home_files could not be written"}
 		}
 	}()
@@ -263,6 +268,57 @@ func CopyGrants(home, record, userHome string, grants []string, signIn func(rel 
 	}
 	return nil
 }
+
+// readRecord reads the record at p: nothing when there is none, an error
+// when it is a link or anything but a regular file. It never waits on a pipe.
+func readRecord(p string) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New("not a file")
+	}
+	return io.ReadAll(io.LimitReader(f, maxRecord))
+}
+
+// maxRecord bounds a record: a line for each of MaxGrantFiles, at a path's
+// length, and the parts.
+const maxRecord = (MaxGrantFiles + 8) * 4096
+
+// writeRecord writes b as the record at p, whole: to a new file beside it,
+// made without following a link, then renamed over p, which replaces
+// whatever is there (a link too) and never writes through it.
+func writeRecord(p string, b []byte) error {
+	tmp := p + ".new"
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(b)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, p)
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+	}
+	return err
+}
+
+// StartRecord makes an empty record at p, for a home the runner has just
+// made or taken in: whatever was at p, a link too, is replaced, never
+// followed or kept.
+func StartRecord(p string) error { return writeRecord(p, nil) }
 
 // signInOf says what vendor sign-in a grant's file is, by signIn: by rel,
 // its place in the session's home, or by src, the file it copies, under

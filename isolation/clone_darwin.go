@@ -11,9 +11,9 @@ import (
 // clonefile(2) call where the disk is APFS: the copy shares every block
 // with src until either side writes it; that one call is quick, and a stop
 // waits for it. Anywhere else, file by file, until ctx ends.
-func cloneTree(ctx context.Context, src, dst string) (string, error) {
+func cloneTree(ctx context.Context, src, dst string) (string, []string, error) {
 	if err := unix.Clonefile(src, dst, unix.CLONE_NOFOLLOW); err == nil {
-		return MethodClone, nil
+		return MethodClone, nil, nil
 	}
 	return copyTree(ctx, src, dst)
 }

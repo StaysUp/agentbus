@@ -7,7 +7,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // With the process table unreadable when a run started, its tree was marked
@@ -35,7 +36,7 @@ func TestStopWithoutProcTableReachesTheChild(t *testing.T) {
 			cmd := exec.Command("sleep", "30")
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 			var rs runs
-			code, msg, lt := rs.start(cmd, cmd.Start, "s", "t_1")
+			code, msg, lt := rs.start(cmd, cmd.Start, "s", "t_1", nil)
 			if code != 0 {
 				t.Fatalf("start: %d %s", code, msg)
 			}
@@ -45,11 +46,7 @@ func TestStopWithoutProcTableReachesTheChild(t *testing.T) {
 			waited := make(chan error, 1)
 			go func() { waited <- cmd.Wait() }()
 			rs.signal(syscall.SIGTERM)
-			select {
-			case <-waited:
-			case <-time.After(5 * time.Second):
-				t.Fatal("the child got no signal with the process table unreadable")
-			}
+			testwait.Recv(t, "the child to end on its signal with the process table unreadable", waited)
 			if code := ExitCode(cmd.ProcessState, nil); code != 128+15 {
 				t.Fatalf("exit %d, want 143", code)
 			}

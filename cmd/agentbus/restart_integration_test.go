@@ -13,21 +13,43 @@ package main
 
 import (
 	"bufio"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testchild"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // upProc is one agentbus up process.
 type upProc struct {
-	cmd  *exec.Cmd
-	done chan struct{}
+	cmd   *exec.Cmd
+	done  chan struct{}
+	child *testchild.Child
+	mu    sync.Mutex
+	said  []string // its own lines, as it wrote them
+}
+
+// says tells whether up wrote a line holding text. Read it once up has
+// stopped (done is closed): every line is in by then.
+func (p *upProc) says(text string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, l := range p.said {
+		if strings.Contains(l, text) {
+			return true
+		}
+	}
+	return false
 }
 
 // startUp starts agentbus up from bin on addr and waits until it listens.
@@ -40,16 +62,21 @@ func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) 
 		t.Fatal(err)
 	}
 	cmd.Stdout = io.Discard
+	testchild.Prepare(cmd)
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	p := &upProc{cmd: cmd, done: make(chan struct{})}
+	p.child = testchild.Add(tag, cmd.Process.Pid, p.done, "")
 	ready := make(chan struct{}, 1)
 	go func() {
 		defer close(p.done)
 		sc := bufio.NewScanner(stderr)
 		for sc.Scan() {
-			t.Logf("[%s] %s", tag, sc.Text())
+			testchild.Log(t.Logf, tag, sc.Text())
+			p.mu.Lock()
+			p.said = append(p.said, sc.Text())
+			p.mu.Unlock()
 			if reListening.MatchString(sc.Text()) {
 				select {
 				case ready <- struct{}{}:
@@ -58,13 +85,18 @@ func startUp(t *testing.T, bin, tag, addr string, env []string, args ...string) 
 			}
 		}
 	}()
-	t.Cleanup(func() { p.stop(t) })
+	t.Cleanup(func() {
+		if t.Failed() && p.cmd.ProcessState == nil {
+			// Where it was when the test gave up: its goroutine stacks.
+			p.child.Quit()
+		}
+		p.stop(t)
+		p.child.Remove()
+	})
 	select {
 	case <-ready:
 	case <-p.done:
 		t.Fatalf("%s exited before it listened", tag)
-	case <-time.After(30 * time.Second):
-		t.Fatalf("%s did not listen within 30s", tag)
 	}
 	return p
 }
@@ -75,11 +107,7 @@ func (p *upProc) stop(t *testing.T) {
 		return
 	}
 	_ = p.cmd.Process.Signal(syscall.SIGTERM)
-	select {
-	case <-p.done:
-	case <-time.After(15 * time.Second):
-		_ = p.cmd.Process.Kill()
-	}
+	testwait.Recv2(t, fmt.Sprintf("up (pid %d) to stop on SIGTERM", p.cmd.Process.Pid), p.done)
 	_ = p.cmd.Wait()
 }
 
@@ -107,21 +135,11 @@ func runnerLock(home string) string { return filepath.Join(home, builtinDir, "ev
 // is stopped and it runs nothing.
 func waitRunnerGone(t *testing.T, home string) {
 	t.Helper()
-	waitForN(t, "the built-in runner leaves", 20*time.Second, func() bool { return !held(runnerLock(home)) })
-}
-
-func waitForN(t *testing.T, what string, d time.Duration, ok func() bool) {
-	t.Helper()
-	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-		if ok() {
-			return
-		}
-	}
-	t.Fatalf("timed out after %s waiting for %s", d, what)
+	waitFor(t, "the built-in runner leaves", func() bool { return !held(runnerLock(home)) })
 }
 
 type restartCase struct {
-	down     time.Duration // how long up is away
+	down     time.Duration // how long up is away, as control's clock sees it
 	endsAway bool          // the agent ends, after one model call, while up is away
 	newBuild bool          // up comes back from another build
 }
@@ -129,22 +147,23 @@ type restartCase struct {
 func runRestart(t *testing.T, rc restartCase) {
 	bin := agentbusBinary(t)
 	home := t.TempDir()
-	connectFake(t, home, "claude")
 	v, vendorURL := newVendor(t)
 	scratch := t.TempDir()
 	release := filepath.Join(scratch, "go")
-	callOut := filepath.Join(scratch, "call")
-	env := append(os.Environ(),
+	callOut, ran := filepath.Join(scratch, "call"), filepath.Join(scratch, "ran")
+	env := append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+home,
+		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
-		"AGENTBUS_FAKE_WAIT="+release, "AGENTBUS_FAKE_WAIT_S=300",
-		"AGENTBUS_FAKE_STDOUT=done",
+		"ABTEST_FAKE_WAIT="+release,
+		"ABTEST_FAKE_STDOUT=done",
 		// The turn's own prompt, so own replay can continue the session.
-		"AGENTBUS_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
-		"AGENTBUS_FAKE_CALL_OUT="+callOut,
+		"ABTEST_FAKE_CALL_AFTER="+freshClaudeBody("hello"),
+		"ABTEST_FAKE_CALL_OUT="+callOut,
+		"ABTEST_FAKE_MARK="+ran,
 	)
 	addr := freeAddr(t)
 	up1 := startUp(t, bin, "up1", addr, env)
@@ -163,20 +182,30 @@ func runRestart(t *testing.T, rc restartCase) {
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
-	waitForN(t, "the turn runs", 30*time.Second, func() bool { s, _ := x.turnOf(st.Turn); return s == "running" })
+	waitFor(t, "the turn runs", func() bool { s, _ := x.turnOf(st.Turn); return s == "working" })
+	// The agent itself runs: the turn reads running from its start in
+	// control's record, before the agent (run.Request.Recorded).
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
 
 	up1.stop(t)
 	if !held(runnerLock(home)) {
 		t.Fatal("the built-in runner left with up: its turn was stopped")
 	}
-	away := time.Now()
 	if rc.endsAway {
-		time.Sleep(time.Second)
+		// The agent makes its model call while up is away.
 		if err := os.WriteFile(release, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		// The runner's gateway has the call: its own record holds the
+		// call's model.requested, written as the call came in, while up is
+		// still away.
+		waitFor(t, "the agent's model call at the runner while up is away", func() bool {
+			return runnerHasCall(t, home, st.Turn)
+		})
 	}
-	time.Sleep(rc.down - time.Since(away))
+	// up was away rc.down: control's clock moves that far on, in place of
+	// waiting it out.
+	env2 := append(env[:len(env):len(env)], fmt.Sprintf("AGENTBUS_TEST_CLOCK_SKEW_MS=%d", rc.down.Milliseconds()))
 
 	upBin := bin
 	if rc.newBuild {
@@ -191,8 +220,7 @@ func runRestart(t *testing.T, rc restartCase) {
 			t.Fatal(err)
 		}
 	}
-	startUp(t, upBin, "up2", addr, env)
-	t.Logf("up back after %s", time.Since(away).Round(time.Second))
+	startUp(t, upBin, "up2", addr, env2)
 	if !rc.endsAway {
 		if err := os.WriteFile(release, nil, 0o600); err != nil {
 			t.Fatal(err)
@@ -200,11 +228,11 @@ func runRestart(t *testing.T, rc restartCase) {
 	}
 
 	var state, why string
-	waitForN(t, "the turn ends", 90*time.Second, func() bool {
+	waitFor(t, "the turn ends", func() bool {
 		state, why = x.turnOf(st.Turn)
-		return state != "running" && state != "queued" && state != ""
+		return state != "working" && state != "submitted" && state != ""
 	})
-	if state != "finished" {
+	if state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
 	if b, _ := os.ReadFile(callOut); string(b) != "200" {
@@ -230,10 +258,21 @@ func runRestart(t *testing.T, rc restartCase) {
 	if rc.newBuild {
 		// The runner of the earlier build retired once its turn was done; the
 		// next turn runs on one up started from its own build.
-		waitForN(t, "the earlier runner retires", 30*time.Second, func() bool {
+		// A runner retires once: a retire for any other reason means
+		// new_build never comes, so it fails here, naming the reason, rather
+		// than wait until the binary's timeout.
+		var retired string
+		waitFor(t, "the earlier runner retires", func() bool {
 			b, _ := os.ReadFile(filepath.Join(home, "logs", "runner.log"))
-			return strings.Contains(string(b), "runner.retiring why=new_build")
+			if i := strings.Index(string(b), "runner.retiring why="); i >= 0 {
+				retired, _, _ = strings.Cut(string(b)[i:], "\n")
+				return true
+			}
+			return false
 		})
+		if !strings.HasPrefix(retired, "runner.retiring why=new_build ") {
+			t.Fatalf("the earlier runner retired with %q, want why=new_build", retired)
+		}
 	}
 	// The session goes on after the restart.
 	{
@@ -241,11 +280,11 @@ func runRestart(t *testing.T, rc restartCase) {
 		if code/100 != 2 || st2.Turn == "" {
 			t.Fatalf("second turn: %d %+v", code, st2)
 		}
-		waitForN(t, "the second turn ends", 60*time.Second, func() bool {
+		waitFor(t, "the second turn ends", func() bool {
 			state, why = x.turnOf(st2.Turn)
-			return state != "running" && state != "queued" && state != ""
+			return state != "working" && state != "submitted" && state != ""
 		})
-		if state != "finished" {
+		if state != "completed" {
 			t.Fatalf("the second turn ended %s (%s), want finished", state, why)
 		}
 	}
@@ -296,17 +335,17 @@ type upFixture struct {
 func newUpFixture(t *testing.T, extra ...string) *upFixture {
 	t.Helper()
 	f := &upFixture{bin: agentbusBinary(t), home: t.TempDir(), addr: freeAddr(t)}
-	connectFake(t, f.home, "claude")
 	_, vendorURL := newVendor(t)
 	f.release = filepath.Join(t.TempDir(), "go")
-	f.env = append(append(os.Environ(),
+	f.env = append(append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+f.home,
+		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
-		"AGENTBUS_FAKE_AGENT=1",
+		"ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=",
 		"AGENTBUS_TEST_UPSTREAM="+vendorURL,
-		"AGENTBUS_FAKE_WAIT="+f.release, "AGENTBUS_FAKE_WAIT_S=300",
-		"AGENTBUS_FAKE_STDOUT=done"), extra...)
+		"ABTEST_FAKE_WAIT="+f.release,
+		"ABTEST_FAKE_STDOUT=done"), extra...)
 	t.Cleanup(func() { waitRunnerGone(t, f.home) })
 	t.Cleanup(func() {
 		if t.Failed() {
@@ -321,8 +360,47 @@ func newUpFixture(t *testing.T, extra ...string) *upFixture {
 
 func (f *upFixture) up(t *testing.T, tag string, args ...string) (*upProc, *xproc) {
 	t.Helper()
-	p := startUp(t, f.bin, tag, f.addr, f.env, args...)
+	return f.upEnv(t, tag, nil, args...)
+}
+
+// upEnv is up with more environment for this start only.
+func (f *upFixture) upEnv(t *testing.T, tag string, env []string, args ...string) (*upProc, *xproc) {
+	t.Helper()
+	p := startUp(t, f.bin, tag, f.addr, append(f.env[:len(f.env):len(f.env)], env...), args...)
 	return p, &xproc{t: t, bin: f.bin, serverHome: f.home, base: "http://" + f.addr, tok: readToken(t, f.home)}
+}
+
+// runnerHasCall says whether up's built-in runner's own record holds a
+// model.requested of turn: its gateway took the agent's call.
+func runnerHasCall(t *testing.T, home, turn string) bool {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(home, builtinDir, "events.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM events WHERE turn = ? AND kind = 'model.requested'`, turn).Scan(&n); err != nil {
+		return false // not made yet
+	}
+	return n > 0
+}
+
+// firstAttemptEnded says whether control ended turn's first attempt, read
+// from its queue as it is now.
+func (f *upFixture) firstAttemptEnded(t *testing.T, turn string) bool {
+	t.Helper()
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(f.home, "jobs.db")+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM attempts a JOIN jobs j ON a.job = j.id
+		WHERE j.turn = ? AND a.number = 1 AND a.ended IS NOT NULL`, turn).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n == 1
 }
 
 func (f *upFixture) runnerLog() string {
@@ -342,13 +420,52 @@ func (f *upFixture) kept() int {
 	return n
 }
 
-func waitEndedState(t *testing.T, x *xproc, turn string, d time.Duration) (state, why string) {
+func waitEndedState(t *testing.T, x *xproc, turn string) (state, why string) {
 	t.Helper()
-	waitForN(t, "the turn ends", d, func() bool {
+	waitFor(t, "the turn ends", func() bool {
 		state, why = x.turnOf(turn)
-		return state != "running" && state != "queued" && state != ""
+		return state != "working" && state != "submitted" && state != ""
 	})
 	return state, why
+}
+
+// up stopped while a turn runs says the turn is still running and how to stop
+// it: the built-in runner goes on with it, so without the line a Ctrl-C reads
+// as having stopped the agent. An up stopped with no turn running says
+// nothing of turns.
+func TestStopUpSaysItsTurnsStillRun(t *testing.T) {
+	t.Parallel() // its own up, runner and data folder
+	const line = "1 turn is still running: stopping agentbus up does not stop it"
+	ran := filepath.Join(t.TempDir(), "ran")
+	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
+	up0, _ := f.up(t, "up0")
+	up0.stop(t)
+	if up0.says("still running") {
+		t.Fatal("up stopped with no turn running and spoke of running turns")
+	}
+	up1, x := f.up(t, "up1")
+	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": false})
+	if code/100 != 2 || st.Turn == "" {
+		t.Fatalf("start: %d %+v", code, st)
+	}
+	// Whatever this test finds, its agent is let go, so the runner leaves.
+	t.Cleanup(func() { _ = os.WriteFile(f.release, nil, 0o600) })
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
+	up1.stop(t)
+	if !up1.says(line) {
+		t.Fatalf("up stopped with a turn running and did not say %q", line)
+	}
+	if !held(runnerLock(f.home)) {
+		t.Fatal("the built-in runner left with up: its turn was stopped")
+	}
+	// The way the line names: up again, and the turn is there to stop.
+	_, x = f.up(t, "up2")
+	if code, b := x.post("/api/v0/turns/"+st.Turn+"/stop", nil); code != 202 {
+		t.Fatalf("stop the turn after up is back: %d %s", code, b)
+	}
+	if state, why := waitEndedState(t, x, st.Turn); state != "canceled" {
+		t.Fatalf("the turn ended %s (%s), want canceled", state, why)
+	}
 }
 
 // up stopped for good, not restarted: its turn's agent ends while up is away,
@@ -359,7 +476,7 @@ func waitEndedState(t *testing.T, x *xproc, turn string, d time.Duration) (state
 func TestStopUpLeavesNoRunner(t *testing.T) {
 	t.Parallel() // its own up, runner and data folder
 	ran := filepath.Join(t.TempDir(), "ran")
-	f := newUpFixture(t, "AGENTBUS_FAKE_MARK="+ran)
+	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
 	up1, x := f.up(t, "up1")
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
 	if code/100 != 2 || st.Turn == "" {
@@ -367,20 +484,20 @@ func TestStopUpLeavesNoRunner(t *testing.T) {
 	}
 	// The agent itself runs: the turn reads running from its start in
 	// control's record, before the agent (run.Request.Recorded).
-	waitForN(t, "the turn's agent runs", 30*time.Second, func() bool { _, err := os.Stat(ran); return err == nil })
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
 	up1.stop(t)
 	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	waitForN(t, "the runner leaves with up stopped", 30*time.Second, func() bool { return !held(runnerLock(f.home)) })
+	waitFor(t, "the runner leaves with up stopped", func() bool { return !held(runnerLock(f.home)) })
 	if n := f.kept(); n != 1 {
 		t.Fatalf("%d ends kept on disk, want 1", n)
 	}
 	_, x = f.up(t, "up2")
-	if state, why := waitEndedState(t, x, st.Turn, 60*time.Second); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
-	waitForN(t, "the kept end is sent", 10*time.Second, func() bool { return f.kept() == 0 })
+	waitFor(t, "the kept end is sent", func() bool { return f.kept() == 0 })
 	if !strings.Contains(f.runnerLog(), "sending the end a runner before kept") {
 		t.Fatal("the end did not come from the kept file")
 	}
@@ -394,25 +511,31 @@ func TestStopUpLeavesNoRunner(t *testing.T) {
 // runner took it again.)
 func TestRestartUpBetweenTakeAndStart(t *testing.T) {
 	t.Parallel() // its own up, runner and data folder
-	f := newUpFixture(t, "AGENTBUS_TEST_START_DELAY_MS=3000")
+	hold := filepath.Join(t.TempDir(), "start")
+	f := newUpFixture(t, "AGENTBUS_TEST_START_HOLD="+hold)
 	up1, x := f.up(t, "up1")
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
-	waitForN(t, "the runner takes the turn", 30*time.Second, func() bool { return strings.Contains(f.runnerLog(), "test.start_delay") })
+	waitFor(t, "the runner takes the turn", func() bool { return strings.Contains(f.runnerLog(), "test.start_hold") })
 	up1.stop(t)
-	time.Sleep(60 * time.Second)
-	_, x = f.up(t, "up2")
-	back := time.Now()
+	// Back a minute later, as control's clock sees it.
+	_, x = f.upEnv(t, "up2", []string{"AGENTBUS_TEST_CLOCK_SKEW_MS=60000"})
+	// up queued the turn again as it started, before it served: the taken
+	// attempt is ended, not left to its lease.
+	if !f.firstAttemptEnded(t, st.Turn) {
+		t.Fatal("the taken attempt still holds its lease after up is back")
+	}
+	// The held start goes on now, and control answers it as stale.
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn, 90*time.Second); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
-	}
-	if d := time.Since(back); d > 20*time.Second {
-		t.Fatalf("the turn ended %s after up was back: it waited for its old lease", d.Round(time.Second))
 	}
 }
 
@@ -423,25 +546,32 @@ func TestRestartUpBetweenTakeAndStart(t *testing.T) {
 // as long as up was away, so it never left.)
 func TestStopUpBetweenTakeAndStartLeavesNoRunner(t *testing.T) {
 	t.Parallel() // its own up, runner and data folder
-	f := newUpFixture(t, "AGENTBUS_TEST_START_DELAY_MS=3000")
+	hold := filepath.Join(t.TempDir(), "start")
+	f := newUpFixture(t, "AGENTBUS_TEST_START_HOLD="+hold)
 	up1, x := f.up(t, "up1")
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
-	waitForN(t, "the runner takes the turn", 30*time.Second, func() bool { return strings.Contains(f.runnerLog(), "test.start_delay") })
+	waitFor(t, "the runner takes the turn", func() bool { return strings.Contains(f.runnerLog(), "test.start_hold") })
 	up1.stop(t)
-	waitForN(t, "the runner leaves with up stopped", 30*time.Second, func() bool { return !held(runnerLock(f.home)) })
+	// The held start goes on now, with up away: the runner drops it.
+	if err := os.WriteFile(hold, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the runner leaves with up stopped", func() bool { return !held(runnerLock(f.home)) })
 	_, x = f.up(t, "up2")
-	back := time.Now()
+	// up queued the turn again as it started, before it served: the taken
+	// attempt is ended at once, while its lease still had most of its time
+	// (Review P2: the turn waited 30 s for that lease to run out).
+	if !f.firstAttemptEnded(t, st.Turn) {
+		t.Fatal("the taken attempt still holds its lease after up is back: the turn waits for it")
+	}
 	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn, 90*time.Second); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
-	}
-	if d := time.Since(back); d > 20*time.Second {
-		t.Fatalf("the turn ended %s after up was back: it waited for its old lease", d.Round(time.Second))
 	}
 }
 
@@ -452,26 +582,26 @@ func TestStopUpBetweenTakeAndStartLeavesNoRunner(t *testing.T) {
 func TestRestartUpNewOptions(t *testing.T) {
 	t.Parallel() // its own up, runner and data folder
 	ran := filepath.Join(t.TempDir(), "ran")
-	f := newUpFixture(t, "AGENTBUS_FAKE_MARK="+ran)
+	f := newUpFixture(t, "ABTEST_FAKE_MARK="+ran)
 	up1, x := f.up(t, "up1")
 	code, st := x.startTurnX(map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hello", "isolate": true})
 	if code/100 != 2 || st.Turn == "" {
 		t.Fatalf("start: %d %+v", code, st)
 	}
-	waitForN(t, "the turn's agent runs", 30*time.Second, func() bool { _, err := os.Stat(ran); return err == nil })
+	waitFor(t, "the turn's agent runs", func() bool { _, err := os.Stat(ran); return err == nil })
 	up1.stop(t)
 	_, x = f.up(t, "up2", "-replay=false")
-	waitForN(t, "the earlier runner retires for the new options", 30*time.Second, func() bool {
+	waitFor(t, "the earlier runner retires for the new options", func() bool {
 		return strings.Contains(f.runnerLog(), "runner.retiring why=new_build")
 	})
 	if err := os.WriteFile(f.release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if state, why := waitEndedState(t, x, st.Turn, 90*time.Second); state != "finished" {
+	if state, why := waitEndedState(t, x, st.Turn); state != "completed" {
 		t.Fatalf("the turn ended %s (%s), want finished", state, why)
 	}
 	log := func() string { b, _ := os.ReadFile(filepath.Join(f.home, "logs", "service.log")); return string(b) }
-	waitForN(t, "a runner of the new options runs", 30*time.Second, func() bool {
+	waitFor(t, "a runner of the new options runs", func() bool {
 		return strings.Count(log(), "runner.spawned pid=") >= 2 && held(runnerLock(f.home))
 	})
 	if b, _ := os.ReadFile(filepath.Join(f.home, builtinDir, buildFile)); !strings.HasSuffix(string(b), "+replay=false") {

@@ -8,6 +8,7 @@ require (
 	github.com/klauspost/compress v1.18.0
 	golang.org/x/sys v0.48.0
 	golang.org/x/text v0.14.0
+	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.60.1
 	mvdan.cc/sh/v3 v3.14.1
 )

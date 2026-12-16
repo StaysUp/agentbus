@@ -27,23 +27,6 @@ import (
 
 type chatCompletions struct{}
 
-func (chatCompletions) read(c store.CallContext) ([]json.RawMessage, string, int) {
-	var msgs, id []json.RawMessage
-	tools := 0
-	for _, p := range c.Pieces {
-		switch p.Kind {
-		case body.Message:
-			msgs = append(msgs, p.JSON)
-			if p.Label == "system" || p.Label == "developer" {
-				id = append(id, p.JSON)
-			}
-		case body.Tool:
-			tools++
-		}
-	}
-	return msgs, chatIdentity(id), tools
-}
-
 func chatIdentity(msgs []json.RawMessage) string {
 	var b []byte
 	for _, m := range msgs {
@@ -54,14 +37,6 @@ func chatIdentity(msgs []json.RawMessage) string {
 }
 
 func (chatCompletions) recoverable() bool { return true }
-
-func (c chatCompletions) mainLayout(msgs []json.RawMessage, prompt string) bool {
-	return c.hasPrompt(msgs, prompt)
-}
-
-func (chatCompletions) hasPrompt(msgs []json.RawMessage, prompt string) bool {
-	return hasPrompt(msgs, prompt)
-}
 
 func (chatCompletions) replyKept(stop string) bool { return stop != "" }
 
@@ -133,18 +108,24 @@ func (chatCompletions) asHistory(m json.RawMessage) (json.RawMessage, error) {
 	return body.Object(out), nil
 }
 
+// reply: the assistant message. One with tool_calls asked for tools,
+// whatever its finish reason (some providers send stop with them): each gets
+// a tool message with unanswered, since Chat Completions refuses a history in
+// which a tool call has no tool message after it. One that finished for
+// length was cut off by the output limit: its call may never have been whole.
 func (chatCompletions) reply(rep body.Reply, stop, unanswered string) ([]json.RawMessage, ending, error) {
 	if role(rep.Message) != "assistant" {
 		return nil, ending{}, errors.New("the kept reply is not an assistant message")
 	}
-	if stop != "tool_calls" && stop != "function_call" {
+	asked := stop == "tool_calls" || stop == "function_call"
+	if !asked && !hasToolCalls(rep.Message) {
 		return []json.RawMessage{rep.Message}, ending{finished: true}, nil
 	}
 	ids, err := chatToolIDs(rep.Message)
 	if err != nil {
 		return nil, ending{}, err
 	}
-	e := ending{asked: true}
+	e := ending{asked: true, cut: stop == "length"}
 	for _, id := range ids {
 		e.results = append(e.results, body.Object([]body.Field{
 			{Key: "role", Value: json.RawMessage(`"tool"`)},
@@ -153,6 +134,12 @@ func (chatCompletions) reply(rep body.Reply, stop, unanswered string) ([]json.Ra
 		}))
 	}
 	return []json.RawMessage{rep.Message}, e, nil
+}
+
+// hasToolCalls says m holds at least one tool call.
+func hasToolCalls(m json.RawMessage) bool {
+	calls, ok := body.Elements(field(m, "tool_calls"))
+	return ok && len(calls) > 0
 }
 
 func chatToolIDs(m json.RawMessage) ([]string, error) {
@@ -174,18 +161,16 @@ func chatToolIDs(m json.RawMessage) ([]string, error) {
 	return ids, nil
 }
 
-func (chatCompletions) canEnd(msgs []json.RawMessage, _ bool) bool {
-	last := msgs[len(msgs)-1]
-	if role(last) != "assistant" {
-		return true
-	}
-	calls, ok := body.Elements(field(last, "tool_calls"))
-	return !ok || len(calls) == 0
-}
-
 func (chatCompletions) prompt(text string) json.RawMessage { return chatUserMessage(text) }
 
 func (chatCompletions) note(text string) json.RawMessage { return chatUserMessage(text) }
+
+// ran: one user message, as AgentBus's notes are in this format. Only an
+// assistant's tool_calls need their tool messages next to them; a user
+// message may follow a user message.
+func (chatCompletions) ran(text string) []json.RawMessage {
+	return []json.RawMessage{chatUserMessage(text)}
+}
 
 func chatUserMessage(text string) json.RawMessage {
 	return body.Object([]body.Field{
@@ -198,36 +183,6 @@ func (chatCompletions) refusal(msg string) *gateway.Refusal {
 	b, _ := json.Marshal(map[string]any{"error": map[string]any{"message": msg,
 		"type": "invalid_request_error", "code": "agentbus_replay_failed"}})
 	return &gateway.Refusal{Status: 400, ContentType: "application/json", Body: b}
-}
-
-func (c chatCompletions) parse(data []byte) (request, bool) {
-	fields, err := body.Fields(data)
-	if err != nil {
-		return request{}, false
-	}
-	var msgsRaw json.RawMessage
-	tools := 0
-	for _, f := range fields {
-		switch f.Key {
-		case "messages":
-			msgsRaw = f.Value
-		case "tools", "functions":
-			els, _ := body.Elements(f.Value)
-			tools += len(els)
-		}
-	}
-	msgs, ok := body.Elements(msgsRaw)
-	if !ok {
-		return request{}, false
-	}
-	var id []json.RawMessage
-	for _, m := range msgs {
-		r := role(m)
-		if r == "system" || r == "developer" {
-			id = append(id, m)
-		}
-	}
-	return request{fields: fields, msgs: msgs, tools: tools, id: chatIdentity(id)}, true
 }
 
 func chatPromptAt(msgs []json.RawMessage, prompt string) int {
@@ -246,32 +201,11 @@ func chatPromptAt(msgs []json.RawMessage, prompt string) int {
 	return -1
 }
 
-func (c chatCompletions) fresh(req request, prompt string) bool {
-	p := chatPromptAt(req.msgs, prompt)
-	if p < 0 {
-		return false
-	}
-	for _, m := range req.msgs[p+1:] {
-		switch role(m) {
-		case "assistant", "tool", "function":
-		case "user":
-			// A note the gateway added to an earlier call of the turn
-			// (notes.go), as the call is kept: part of its tool loop.
-			if !isNote(m) {
-				return false
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
 // isNote says m is a user message the gateway added for a note: its content
-// is a string that starts with event.NotePrefix.
+// is a string that starts with event.NoteMark.
 func isNote(m json.RawMessage) bool {
 	var s string
-	return json.Unmarshal(field(m, "content"), &s) == nil && strings.HasPrefix(s, event.NotePrefix)
+	return json.Unmarshal(field(m, "content"), &s) == nil && strings.HasPrefix(s, event.NoteMark)
 }
 
 func (chatCompletions) freshRule() string {
@@ -279,7 +213,7 @@ func (chatCompletions) freshRule() string {
 }
 
 func (c chatCompletions) build(req request, h *history, prompt string) ([]byte, func(http.Header), error) {
-	p := chatPromptAt(req.msgs, prompt)
+	p := req.at.at
 	if p < 0 {
 		return nil, nil, errors.New("the request does not carry the turn's prompt as its first user message")
 	}

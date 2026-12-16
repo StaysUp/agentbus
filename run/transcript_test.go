@@ -1,11 +1,14 @@
 package run
 
 import (
+	"errors"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/store"
 )
 
@@ -26,7 +29,7 @@ func transcriptEngine(t *testing.T, names map[string]string) (*Engine, *store.St
 func turnWith(t *testing.T, st *store.Store, n int, agentID, agent, model, prompt, reply string) {
 	t.Helper()
 	id := "t" + string(rune('0'+n))
-	evs := []event.Event{{ID: id + "a", Kind: event.TurnStarted, Session: "s", Turn: id, Text: prompt, Harness: agent, AgentID: agentID}}
+	evs := []event.Event{{ID: id + "a", Kind: event.TurnStarted, Session: "s", Turn: id, Text: prompt, Harness: agent, AgentID: ids.AgentID(agentID)}}
 	if model != "" {
 		evs = append(evs, event.Event{ID: id + "b", Kind: event.ModelRequested, Session: "s", Turn: id, Exchange: "x-" + id, Model: model},
 			event.Event{ID: id + "c", Kind: event.ModelResponded, Session: "s", Turn: id, Exchange: "x-" + id, Status: 200, Text: reply})
@@ -90,5 +93,28 @@ func TestTranscriptBudget(t *testing.T) {
 		if got, _ := e.transcript("s", MaxPrompt-100, head); got != "" {
 			t.Errorf("a prompt near MaxPrompt still got %d bytes of transcript", len(got))
 		}
+	}
+}
+
+// A turn whose history is lost is told so even when no earlier turn fits
+// beside its prompt, and its continuity says transcript, so its record gets
+// history.missing too. With no room for that notice, the turn does not start.
+// A turn whose history is whole gets nothing in that case, as before.
+// (Codex review, 2026-12-14, P1: a prompt near MaxPrompt dropped both.)
+func TestAsTextLostAlwaysSaid(t *testing.T) {
+	e, st := transcriptEngine(t, nil)
+	turnWith(t, st, 1, "", "claude", "m", "q1", strings.Repeat("r", 4000))
+	head := lostHead("t1", "its call was refused")
+	near := MaxPrompt - 1000
+	cont, ctx, err := e.asText("s", near, head, true)
+	if err != nil || cont != ByTranscript || ctx != head+transcriptNoneFit+transcriptFoot {
+		t.Errorf("lost, no turn fits: continuity %q err %v context %q", cont, err, ctx)
+	}
+	if cont, ctx, err := e.asText("s", near, transcriptHead, false); err != nil || cont != "" || ctx != "" {
+		t.Errorf("whole history, no turn fits: continuity %q err %v context %q", cont, err, ctx)
+	}
+	_, _, err = e.asText("s", MaxPrompt-10, head, true)
+	if r, ok := errors.AsType[*Refusal](err); !ok || r.Status != http.StatusRequestEntityTooLarge {
+		t.Errorf("lost, no room for the notice: err %v, want a 413 refusal", err)
 	}
 }

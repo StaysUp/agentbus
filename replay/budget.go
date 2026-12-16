@@ -1,8 +1,8 @@
 package replay
 
 // The history budget: AgentBus keeps the history it puts in front of a turn
-// within a share of the model's window (settings.Compaction.Budget, 0.4 by
-// default), by itself, so a long session never grows to the point where its
+// within a share of the model's window (the policy's context.history_budget,
+// 0.4 by default), by itself, so a long session never grows to the point where its
 // harness compacts. It never depends on how a harness compacts.
 //
 // The rule: what fit returns is within the budget, counted by one count
@@ -55,6 +55,21 @@ package replay
 //
 // No model is called: the summary is a work log AgentBus writes from the
 // record, so a step costs no quota and gives the same bytes every time.
+//
+// A step changes messages the model already saw, and a model with preserved
+// thinking checks each signed thinking block against what stood before it
+// when the model made it (2026-11-29, Anthropic's "Prefix checks on thinking
+// blocks"): "A change makes only the thinking that already follows it
+// invalid." So the thinking blocks from the first changed message on are left
+// out (staleThinking). The next turn is built from the request as it was
+// sent, so what is out stays out, and a turn that takes no step changes
+// nothing and keeps the thinking the model made after the last one.
+//
+// The same holds inside a turn. The thinking the model made after a request
+// of the turn follows the history that request sent, so a later request of
+// the turn that sends another history (a tool offered again or no longer, or
+// another model) leaves out the thinking the turn has made, and what it makes
+// after (sentHistory).
 
 import (
 	"bytes"
@@ -63,11 +78,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
 )
 
 const (
@@ -96,6 +113,10 @@ const (
 	tokenBytes = 2.66
 )
 
+// thinkingLeftOut takes the place of a reply that held only reasoning
+// (staleThinking).
+const thinkingLeftOut = notePrefix + "This reply held only the model's reasoning, which AgentBus left out."
+
 // summaryMark starts AgentBus's summary of earlier turns, so a later step
 // finds it and keeps it word for word.
 const summaryMark = notePrefix + "Earlier turns of this session, in short."
@@ -108,13 +129,14 @@ type source struct {
 }
 
 // SetBudget makes share give the history budget, a share of the model's
-// window, read at the start of each turn. Without it the default applies.
-// Call it before serving.
+// window, for a turn whose turn.started records none (Event.HistoryBudget,
+// which a run's turn records at its start and fit then keeps to). Without
+// it the default applies. Call it before serving.
 func (r *Replayer) SetBudget(share func() float64) { r.budget = share }
 
 func (r *Replayer) budgetShare() float64 {
 	if r.budget == nil {
-		return settings.DefaultCompaction().BudgetShare()
+		return settings.DefaultHistoryBudget
 	}
 	return r.budget()
 }
@@ -125,8 +147,8 @@ type segment struct {
 	start        int
 }
 
-// fit is h within the budget for a turn on model, and the step it took, if
-// any. h is never changed.
+// fit is h within the budget for a turn on model, share of its window, and
+// the step it took, if any. h is never changed.
 //
 // The budget is a guarantee on what fit returns, counted by approxTokens on
 // the bytes it returns, and no turn is exempt from it: where keeping the
@@ -142,12 +164,12 @@ type segment struct {
 //   - the summary's oldest logs left out, goal half the budget;
 //   - the newest turn, goal the budget itself: its stubs, then the summary
 //     takes it too, then the summary's logs are left out down to none.
-func (r *Replayer) fit(session, from string, h *history, model string) (*history, *event.HistoryStep) {
+func (r *Replayer) fit(session, from string, h *history, model string, share float64) (*history, *event.HistoryStep) {
 	if model == "" {
 		model = h.model
 	}
 	window := settings.ModelWindow(model)
-	budget := int(r.budgetShare() * float64(window))
+	budget := int(share * float64(window))
 	msgs := append([]json.RawMessage{}, h.messages...)
 	est := make([]int, len(msgs))
 	total := 0
@@ -256,6 +278,7 @@ func (r *Replayer) fit(session, from string, h *history, model string) (*history
 	if step.ResultsShortened+step.InputsShortened+step.TurnsSummarised+step.TurnsLeftOut == 0 {
 		return h, nil
 	}
+	msgs = staleThinking(r.f, h.messages, msgs)
 	total = 0
 	for _, m := range msgs {
 		total += approxTokens(m)
@@ -272,6 +295,75 @@ func (r *Replayer) fit(session, from string, h *history, model string) (*history
 	out.messages = msgs
 	out.src = nil
 	return &out, step
+}
+
+// changedFrom is the index of the first message of now that is not seen's
+// message at that place, or the length of the shorter list when one starts
+// with the other.
+func changedFrom(seen, now []json.RawMessage) int {
+	n := min(len(seen), len(now))
+	for i := 0; i < n; i++ {
+		if !bytes.Equal(seen[i], now[i]) {
+			return i
+		}
+	}
+	return n
+}
+
+// staleThinking is msgs without the signed thinking of every message from the
+// first one that differs from seen, the history as the model last saw it. What
+// stands before that message is as the model saw it, so its thinking is still
+// valid; what comes after it was made on a prefix that is gone. A message left
+// with nothing (a reply of reasoning only) becomes a note that says so: the
+// API refuses empty content, and taking the message out would leave a system
+// message right before a user message, which it refuses too ("A system message
+// with text or tool blocks gets a 400 error right after Claude's turn or right
+// before a user message", change-tools-or-instructions, read 2026-11-29). The
+// messages keep their count and order, and msgs is never changed.
+func staleThinking(f format, seen, msgs []json.RawMessage) []json.RawMessage {
+	from := changedFrom(seen, msgs)
+	if from >= len(msgs) {
+		return msgs
+	}
+	out := append([]json.RawMessage{}, msgs...)
+	for i := from; i < len(out); i++ {
+		m, ok := f.withoutThinking(out[i])
+		if !ok {
+			m = f.note(thinkingLeftOut)
+		}
+		out[i] = m
+	}
+	return out
+}
+
+// sentHistory is what a turn's requests send of the history, to tell when one
+// sends another than the first. The model made the turn's own replies after the
+// history the first request sent, and its thinking is checked against that: a
+// request with another history has it after a prefix that is gone.
+type sentHistory struct {
+	mu      sync.Mutex
+	first   []json.RawMessage
+	known   bool
+	changed bool
+}
+
+// differs notes hist as the history of a request of the turn and says whether
+// the turn's own thinking must be left out of it: this request or an earlier
+// one sent a history other than the first request's. Once it is out it stays
+// out, since each block is checked against the one before it ("Once a block
+// is out, keep it out", change-tools-or-instructions, read 2026-12-05). A
+// block the model made after the changed history would stay valid; it goes
+// too, the API allows leaving out all of them.
+func (s *sentHistory) differs(hist []json.RawMessage) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case !s.known:
+		s.first, s.known = hist, true
+	case len(hist) != len(s.first) || changedFrom(s.first, hist) < len(hist):
+		s.changed = true
+	}
+	return s.changed
 }
 
 // segments finds each turn of from's history by its person's message, newest
@@ -527,12 +619,20 @@ func standingTokens(f format, msgs []json.RawMessage, est []int, segs []segment)
 // turnLog is one turn in a summary.
 func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	var texts, calls []string
-	var notes []string
+	var notes, ran []string
 	for _, m := range msgs {
 		t, c := f.said(m)
 		for _, x := range t {
 			switch {
 			case strings.HasPrefix(x, summaryMark):
+			case store.IsRanText(x):
+				// A turn with no model that ran after this one (its segment
+				// holds it, since its line is no person's message): its
+				// line, exit code and output's end stay, as the person's
+				// words do.
+				ran = append(ran, ranLog(x))
+			case x == notePrefix+ranSeen:
+				// Points at the entry above it, which ran keeps.
 			case strings.HasPrefix(x, notePrefix):
 				notes = append(notes, strings.TrimPrefix(x, notePrefix))
 			default:
@@ -559,7 +659,51 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	if len(texts) > 0 {
 		b.WriteString("\nThe model's last words:\n" + clipLong(strings.TrimSpace(texts[len(texts)-1])))
 	}
+	for _, x := range ran {
+		b.WriteString("\nThen " + x)
+	}
 	return b.String()
+}
+
+// ranLog is a store.RanText entry in a turn's log: whole up to logBytes.
+// Longer, its parts are cut apart, so neither the line nor the output can
+// push out the exit code: the opening line and the exit code stay whole,
+// the command line keeps its start (a quarter of logBytes), and the rest
+// (the output and where the whole of it is) keeps its end (half).
+func ranLog(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= logBytes {
+		return text
+	}
+	const cut = " [… cut: the whole text is in the turn's record]"
+	open, rest, _ := strings.Cut(text, "\n")
+	// RanText writes the exit code right after the line. A line that holds
+	// "\nexit code: " itself is read as ending there: what follows is
+	// still kept, from its end.
+	line, after, ok := strings.Cut(rest, "\nexit code: ")
+	if !ok {
+		return clip(text, logBytes/2) + cut + "\n" + tail(text, logBytes/2)
+	}
+	exit, out, _ := strings.Cut(after, "\n")
+	if len(line) > logBytes/4 {
+		line = clip(line, logBytes/4) + cut
+	}
+	if len(out) > logBytes/2 {
+		out = "[… cut]\n" + tail(out, logBytes/2)
+	}
+	return open + "\n" + line + "\nexit code: " + exit + "\n" + out
+}
+
+// tail is the last n bytes of s at most, from a rune boundary.
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	i := len(s) - n
+	for i < len(s) && !utf8.RuneStart(s[i]) {
+		i++
+	}
+	return s[i:]
 }
 
 // callLine is one tool call in a summary: its name and how its input began.
@@ -589,9 +733,10 @@ func clipLong(s string) string {
 	return clip(s, logBytes) + " (cut: the whole text is in the turn's record)"
 }
 
-// apiGet is the command that reads path of the API, with the turn's token.
+// apiGet is the call_api call that reads path of the API, with the turn's
+// own token: an agent reaches AgentBus through tools only (0.6.12).
 func apiGet(path string) string {
-	return `curl -s -H "Authorization: Bearer $AGENTBUS_TOKEN" "$AGENTBUS_URL` + path + `"`
+	return `call_api GET "` + path + `"`
 }
 
 // clip is s cut to at most n bytes on a rune boundary, with "…" when cut.

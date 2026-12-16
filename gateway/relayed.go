@@ -33,6 +33,34 @@ import (
 // control's relay.
 const ExchangeHeader = "X-Agentbus-Exchange"
 
+// EditedHeader carries to control's relay what the runner's gateway changed
+// in a call's request (Rewrite's Edited), so control's record of the call
+// says it. Its value is read only as words of a fixed list (EditedOf), never
+// as text, and a vendor never gets it.
+const EditedHeader = "X-Agentbus-Edited"
+
+// The words of Rewrite's Edited.
+const (
+	EditedNotes   = "notes"   // the turn's notes were put in
+	EditedHistory = "history" // the earlier turn's history was put in front
+)
+
+// EditedOf reads EditedHeader's value: the words of the fixed list it
+// names, each once, in the list's order. Anything else in it is dropped.
+func EditedOf(v string) []string {
+	var out []string
+	parts := strings.Split(v, ",")
+	for _, w := range []string{EditedNotes, EditedHistory} {
+		for _, p := range parts {
+			if strings.TrimSpace(p) == w {
+				out = append(out, w)
+				break
+			}
+		}
+	}
+	return out
+}
+
 // Relayed is a model call control's relay took from a runner's gateway: the
 // turn its token names, and what control adds to it.
 type Relayed struct {
@@ -42,6 +70,9 @@ type Relayed struct {
 	// Exchange is the runner's id for the call (ExchangeHeader), checked by
 	// the relay; empty: the gateway names the call itself.
 	Exchange string
+	// Edited is what the runner's gateway changed in the request
+	// (EditedHeader, read by EditedOf).
+	Edited []string
 	// Path is the vendor path, decoded, such as /v1/messages.
 	Path string
 	// Header edits the request that goes to the vendor: it adds the
@@ -89,14 +120,6 @@ func (g *Gateway) Credentialed(method, path string) bool {
 	return ok && !c.NoCredential
 }
 
-// ListsModels says whether a call of method on path is the harness's own
-// list-models call (adapter.Call Models), the one call of a listing of
-// models that gets a credential of control's.
-func (g *Gateway) ListsModels(method, path string) bool {
-	c, ok := adapter.Find(g.adapter, method, path)
-	return ok && c.Models
-}
-
 // Names says whether exchange is an id this gateway gave, so a relay never
 // lets a runner name a call with an id of control's own.
 func (g *Gateway) Names(exchange string) bool { return strings.HasPrefix(exchange, "x-"+g.run+"-") }
@@ -124,6 +147,7 @@ func (g *Gateway) ServeRelayed(w http.ResponseWriter, r *http.Request, rl Relaye
 		if rl.Prepare != nil {
 			rl.Prepare(&rl)
 		}
+		rememberSet(r, rl.Header)
 	})()
 	if refused != "" {
 		g.refuseCall(w, r, rl.Session, rl.Turn, true, refused)
@@ -219,18 +243,24 @@ type Credential struct {
 	// vendor's place, which is recorded with the call. It may be slow (a
 	// renewal), so it is read with the turn held open (holdThenRead).
 	Read func(r *http.Request) (header func(http.Header), signin Signin, refuse *Refusal)
+	// Own says the session and turn a call's path names are a turn running
+	// now on its tool's own login, and whose plan that is. Such a call is
+	// sent to the vendor SetOwnLogin named, with the agent's own credential,
+	// and recorded by this gateway; Turn and Read are not asked (own.go).
+	// Nil: no call is.
+	Own func(session, turn string) (Signin, bool)
 }
 
-// Signin is the subscription of control's a call's credential is, for its
-// reply's plan usage (plan.go). The zero value is no subscription: a key,
-// or no credential of control's.
+// Signin is whose plan a call is on, for its reply's plan usage (plan.go):
+// the tool's own login of a runner's turn (Credential.Own). The zero value
+// is no plan: a key.
 type Signin struct {
-	// Subscription is the harness whose subscription it is, such as claude.
+	// Subscription is the harness whose own login it is, such as claude.
+	// Its registry entry lists the headers and the call read (harness.Plan).
 	Subscription string
-	// Connection names the connect the credential came from
-	// (credentials.Cred.Connection): a reading is shown only while that
-	// connect is the subscription's current one.
-	Connection string
+	// Account is the one-way key of the account of the tool's own login,
+	// from the runner's probe (harness.AccountKey), or "".
+	Account string
 }
 
 // SetCredential makes every call get its credential from c: the agent's
@@ -268,7 +298,7 @@ type waitUp struct {
 }
 
 func (t waitUp) RoundTrip(req *http.Request) (*http.Response, error) {
-	if t.g.upWait <= 0 {
+	if _, own := ownOf(req.Context()); t.g.upWait <= 0 || own {
 		return t.next.RoundTrip(req)
 	}
 	// The gateway holds the whole body in memory already (ServeHTTP): each try

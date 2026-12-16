@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,46 +12,166 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/proctag"
+	"github.com/staysup/agentbus/racetest"
+	"github.com/staysup/agentbus/testchild"
+	"github.com/staysup/agentbus/testwait"
 )
 
-// The test binary doubles as the fake agent. With AGENTBUS_FAKE_AGENT set it
+// The test binary doubles as the fake agent. With ABTEST_FAKE_AGENT set it
 // prints the base URL it sees and its arguments, marks that it ran, waits for
-// AGENTBUS_FAKE_WAIT to exist if that is set, and exits with
-// AGENTBUS_FAKE_EXIT. It prints AGENTBUS_FAKE_STDOUT to stdout, as an agent
-// prints its result, and AGENTBUS_FAKE_STDERR to stderr. Asked --version it prints AGENTBUS_FAKE_VERSION; asked
+// ABTEST_FAKE_WAIT to exist if that is set, and exits with
+// ABTEST_FAKE_EXIT. It prints ABTEST_FAKE_STDOUT to stdout, as an agent
+// prints its result, and ABTEST_FAKE_STDERR to stderr. Asked --version it
+// prints ABTEST_FAKE_VERSION, and first adds its program's name as a line to
+// the file ABTEST_FAKE_VERSION_LOG names, when that is set; asked
 // `auth status` (claude) or `login status` (codex) it exits with
-// AGENTBUS_FAKE_AUTH_EXIT or AGENTBUS_FAKE_LOGIN_EXIT, 1 when unset.
+// ABTEST_FAKE_AUTH_EXIT or ABTEST_FAKE_LOGIN_EXIT, 1 when unset; asked
+// `usage --json` (agy) it answers with ABTEST_FAKE_USAGE_*.
 func TestMain(m *testing.M) {
+	// A detached process for the process sweep's tests (sweep_xprocess_
+	// integration_test.go): first, before any other mode, since it carries
+	// the environment of the process that started it.
+	if f := os.Getenv(detachStepEnv); f != "" {
+		detachStep(f)
+	}
+	if os.Getenv(holdEnv) == "1" {
+		hold()
+	}
+	// fakeLaunch records the environment it was given, before Setenv can
+	// change it: TestLaunchGolden checks each fake got the race setting
+	// from the launcher, and a launcher that dropped it must show.
 	if d := os.Getenv(launchDirEnv); d != "" {
 		fakeLaunch(d)
 	}
-	// With AGENTBUS_FAKE_APP_SERVER set, asked app-server it is codex's
-	// model server (models_integration_test.go).
-	if a := os.Args[1:]; os.Getenv("AGENTBUS_FAKE_APP_SERVER") == "1" && len(a) > 0 && a[len(a)-1] == "app-server" {
-		fakeAppServer()
-	}
-	// With AGENTBUS_FAKE_AGY_MODELS set, asked models it is agy's listing
+	// Every other child this binary starts, and every child they start,
+	// skips the race exit pause (racetest).
+	racetest.Setenv()
+	// With ABTEST_FAKE_AGY_MODELS set, asked models it is agy's listing
 	// (models_integration_test.go).
-	if a := os.Args[1:]; os.Getenv("AGENTBUS_FAKE_AGY_MODELS") != "" && len(a) > 0 && a[len(a)-1] == "models" {
+	if a := os.Args[1:]; os.Getenv("ABTEST_FAKE_AGY_MODELS") != "" && len(a) > 0 && a[len(a)-1] == "models" {
 		fakeAgyModels()
 	}
-	if os.Getenv("AGENTBUS_FAKE_AGENT") == "1" {
+	if os.Getenv("ABTEST_FAKE_AGENT") == "1" {
 		fakeAgent()
 	}
+	// Started as an agent with no instructions: fail at once. A turn drops
+	// every inherited AGENTBUS_ variable, so a test that named the fake's
+	// settings AGENTBUS_FAKE_* left it none, and the binary then ran every
+	// test of the package again as the turn's agent, holding the turn for
+	// 33 minutes instead of failing (12-07, TestXProcTurnEventIdentity).
+	if !testRunArgs(os.Args[1:]) {
+		fmt.Fprintln(os.Stderr, "the test binary was started as an agent with no instructions: set ABTEST_FAKE_AGENT=1 and ABTEST_FAKE_* for it (a turn drops every AGENTBUS_ variable)")
+		os.Exit(3)
+	}
+	// The guard's own check (TestFakeAgentWithNoInstructionsFailsFast) never
+	// runs the tests again in a child, whatever the guard above decided.
+	if os.Getenv(guardChildEnv) == "1" {
+		fmt.Fprintln(os.Stderr, "the guard's child reached the tests")
+		os.Exit(4)
+	}
+	// A run that nears its -timeout first has the controls and runners its
+	// tests started write their goroutine stacks to the log (testchild).
+	flag.Parse()
+	testchild.Watch()
 	os.Exit(m.Run())
 }
 
-// fakePost sends body to $AGENTBUS_URL+path with the agent's own token and
-// writes "<status> <body>" to out, when out is set.
+// guardChildEnv marks the child TestFakeAgentWithNoInstructionsFailsFast
+// starts, so it can never run the tests itself.
+const guardChildEnv = "ABTEST_GUARD_CHILD"
+
+// testRunArgs says args are a test binary's own: flags it defines (the
+// testing package's -test.*, the package's own such as -update-launch),
+// with their values. An agent's flags and prompt are not.
+func testRunArgs(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") {
+			return false
+		}
+		name, _, hasValue := strings.Cut(strings.TrimLeft(a, "-"), "=")
+		f := flag.Lookup(name)
+		if f == nil {
+			return false
+		}
+		if b, ok := f.Value.(interface{ IsBoolFlag() bool }); !hasValue && !(ok && b.IsBoolFlag()) {
+			i++ // the value is the next argument
+		}
+	}
+	return true
+}
+
+// fakeAPI is the service's address, as the fake agent's harness was given its
+// tool server (claude's --mcp-config, codex's -c url or opencode's run
+// config), and the turn's own key from its environment (harness.ToolsKeyEnv),
+// which every agent's CLI gets. A turn's environment holds no AGENTBUS_URL
+// since 0.6.12. The fake calls the API over HTTP with that key, as its tool
+// server client would: its rights are the key's either way.
+func fakeAPI() (base, tok string) {
+	const server = "/api/v0/mcp"
+	args := os.Args[1:]
+	for i, a := range args {
+		if a == "--mcp-config" && i+1 < len(args) {
+			var cfg struct {
+				MCPServers map[string]struct {
+					URL     string            `json:"url"`
+					Headers map[string]string `json:"headers"`
+				} `json:"mcpServers"`
+			}
+			if json.Unmarshal([]byte(args[i+1]), &cfg) == nil {
+				for name, s := range cfg.MCPServers {
+					if toolsName.MatchString(name) {
+						return strings.TrimSuffix(s.URL, server), os.Getenv(harness.ToolsKeyEnv)
+					}
+				}
+			}
+		}
+		if m := codexToolsURL.FindStringSubmatch(a); m != nil {
+			v := m[1]
+			var u string
+			json.Unmarshal([]byte(v), &u)
+			return strings.TrimSuffix(u, server), os.Getenv(harness.ToolsKeyEnv)
+		}
+	}
+	var oc struct {
+		MCP map[string]struct {
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcp"`
+	}
+	if json.Unmarshal([]byte(os.Getenv("OPENCODE_CONFIG_CONTENT")), &oc) == nil {
+		for name, s := range oc.MCP {
+			if toolsName.MatchString(name) {
+				return strings.TrimSuffix(s.URL, server), os.Getenv(harness.ToolsKeyEnv)
+			}
+		}
+	}
+	return "", ""
+}
+
+// toolsName is a session's own name for the tool server (harness.ToolsNameFor).
+var toolsName = regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
+
+// codexToolsURL is codex's -c for the tool server's address, under a turn's
+// own name.
+var codexToolsURL = regexp.MustCompile(`^mcp_servers\.agentbus_[0-9a-f]{8}\.url=(.*)$`)
+
+// fakePost sends body to the service's path with the agent's own token
+// (fakeAPI) and writes "<status> <body>" to out, when out is set.
 func fakePost(path, body, out string) {
-	req, _ := http.NewRequest("POST", os.Getenv("AGENTBUS_URL")+path, strings.NewReader(body))
+	base, tok := fakeAPI()
+	req, _ := http.NewRequest("POST", base+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("AGENTBUS_TOKEN"))
+	req.Header.Set("Authorization", "Bearer "+tok)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return
@@ -58,7 +179,9 @@ func fakePost(path, body, out string) {
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if out != "" {
-		os.WriteFile(out, []byte(fmt.Sprintf("%d %s", resp.StatusCode, b)), 0o600)
+		if err := os.WriteFile(out+".pending", []byte(fmt.Sprintf("%d %s", resp.StatusCode, b)), 0o600); err == nil {
+			os.Rename(out+".pending", out)
+		}
 	}
 }
 
@@ -88,23 +211,65 @@ func claudeGatewayEnv(name string) string {
 
 func fakeAgent() {
 	if a := os.Args[1:]; len(a) == 1 && a[0] == "--version" {
-		fmt.Println(os.Getenv("AGENTBUS_FAKE_VERSION"))
+		if p := os.Getenv("ABTEST_FAKE_VERSION_LOG"); p != "" {
+			f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(2)
+			}
+			_, writeErr := fmt.Fprintln(f, filepath.Base(os.Args[0]))
+			closeErr := f.Close()
+			if writeErr != nil || closeErr != nil {
+				fmt.Fprintln(os.Stderr, "could not record fake version invocation")
+				os.Exit(2)
+			}
+		}
+		fmt.Println(os.Getenv("ABTEST_FAKE_VERSION"))
 		os.Exit(0)
 	} else if len(a) == 2 && a[1] == "status" && (a[0] == "auth" || a[0] == "login") {
-		code, err := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_" + strings.ToUpper(a[0]) + "_EXIT"))
+		// With ABTEST_FAKE_STATUS_ASKED it writes that file, then with
+		// ABTEST_FAKE_STATUS_WAIT waits for that one: the test holds the
+		// runner's probe to read control while it runs.
+		if p := os.Getenv("ABTEST_FAKE_STATUS_ASKED"); p != "" {
+			os.WriteFile(p, nil, 0o600)
+		}
+		if p := os.Getenv("ABTEST_FAKE_STATUS_WAIT"); p != "" {
+			testwait.ForFile(p)
+		}
+		code, err := strconv.Atoi(os.Getenv("ABTEST_FAKE_" + strings.ToUpper(a[0]) + "_EXIT"))
 		if err != nil {
 			code = 1
 		}
-		fmt.Println(`{"email":"someone@example.com"}`) // must never reach a reply
+		// Both fields claude's entry names its account by (harness.Plan):
+		// neither may reach a reply or the record, only their one-way key.
+		fmt.Println(`{"email":"someone@example.com","orgId":"org-of-someone"}`)
+		os.Exit(code)
+	} else if len(a) == 2 && a[0] == "usage" && a[1] == "--json" {
+		// agy's status command: ABTEST_FAKE_USAGE_STDOUT and _STDERR, and
+		// exit ABTEST_FAKE_USAGE_EXIT, 2 when unset (no clear answer, so
+		// agy reads unknown as it did before it had a status command).
+		code, err := strconv.Atoi(os.Getenv("ABTEST_FAKE_USAGE_EXIT"))
+		if err != nil {
+			code = 2
+		}
+		fmt.Print(os.Getenv("ABTEST_FAKE_USAGE_STDOUT"))
+		fmt.Fprint(os.Stderr, os.Getenv("ABTEST_FAKE_USAGE_STDERR"))
 		os.Exit(code)
 	}
+	// Started as opencode: its message last, as opencode reads it
+	// (fakeOpencodeMessage), so every check below of the last argument reads
+	// the prompt as the model would get it.
+	if a := os.Args[1:]; len(a) > 0 && a[0] == "run" && os.Getenv("OPENCODE_CONFIG_CONTENT") != "" {
+		flags, msg := fakeOpencodeMessage(a)
+		os.Args = append(append([]string{os.Args[0]}, flags...), msg)
+	}
 	// First, so a test that sees the report knows SIGTERM is already ignored.
-	if os.Getenv("AGENTBUS_FAKE_IGNORE_TERM") == "1" {
+	if os.Getenv("ABTEST_FAKE_IGNORE_TERM") == "1" {
 		signal.Ignore(syscall.SIGTERM)
 	}
-	// With AGENTBUS_FAKE_TERM_MARK, SIGTERM writes that file, then the agent
+	// With ABTEST_FAKE_TERM_MARK, SIGTERM writes that file, then the agent
 	// exits 143, as a stopped agent does: a test sees when it was stopped.
-	if p := os.Getenv("AGENTBUS_FAKE_TERM_MARK"); p != "" {
+	if p := os.Getenv("ABTEST_FAKE_TERM_MARK"); p != "" {
 		term := make(chan os.Signal, 1)
 		signal.Notify(term, syscall.SIGTERM)
 		go func() {
@@ -113,30 +278,31 @@ func fakeAgent() {
 			os.Exit(143)
 		}()
 	}
-	if p := os.Getenv("AGENTBUS_FAKE_MARK"); p != "" {
+	if p := os.Getenv("ABTEST_FAKE_MARK"); p != "" {
 		os.WriteFile(p, []byte("ran"), 0o600)
 	}
 	fmt.Printf("url=%s\n", claudeGatewayEnv("ANTHROPIC_BASE_URL"))
 	fmt.Printf("args=%s\n", strings.Join(os.Args[1:], " "))
-	fmt.Print(os.Getenv("AGENTBUS_FAKE_STDOUT"))
-	// With AGENTBUS_FAKE_CALL=1, one model call through the base URL, as
+	// With ABTEST_FAKE_CALL=1, one model call through the base URL, as
 	// Claude Code makes it. With 2, a second call whose conversation differs
 	// from the first, as one after a compaction does.
-	calls := []string{`{"model":"claude-x","messages":[{"role":"user","content":"fake turn"}]}`,
-		`{"model":"claude-x","messages":[{"role":"user","content":"summary of the turn so far"}]}`}
-	n, _ := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_CALL"))
+	// Each offers a tool, as an agent's own call does: one with none is a
+	// side call, which ends no turn.
+	calls := []string{`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"fake turn"}]}`,
+		`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"summary of the turn so far"}]}`}
+	n, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_CALL"))
 	calls = calls[:min(n, len(calls))]
-	// With AGENTBUS_FAKE_BODY, that one model call instead.
-	// @PROMPT@ in it, and in AGENTBUS_FAKE_CODEX_BODY and
-	// AGENTBUS_FAKE_OPENCODE_BODY, is the turn's prompt (fakePrompted).
-	if b := os.Getenv("AGENTBUS_FAKE_BODY"); b != "" {
+	// With ABTEST_FAKE_BODY, that one model call instead.
+	// @PROMPT@ in it, and in ABTEST_FAKE_CODEX_BODY and
+	// ABTEST_FAKE_OPENCODE_BODY, is the turn's prompt (fakePrompted).
+	if b := os.Getenv("ABTEST_FAKE_BODY"); b != "" {
 		calls = []string{fakePrompted(b)}
 	}
-	// With AGENTBUS_FAKE_BODIES, a JSON object from a turn's prompt (the
+	// With ABTEST_FAKE_BODIES, a JSON object from a turn's prompt (the
 	// last argument) to the model calls it makes, "*" for any other prompt;
 	// @PROMPT@ in a body is the prompt, as a JSON string's inside. So one
 	// runner's agent makes different calls in each turn of a session.
-	if bs := os.Getenv("AGENTBUS_FAKE_BODIES"); bs != "" {
+	if bs := os.Getenv("ABTEST_FAKE_BODIES"); bs != "" {
 		var byPrompt map[string][]string
 		if json.Unmarshal([]byte(bs), &byPrompt) == nil {
 			p := os.Args[len(os.Args)-1]
@@ -151,6 +317,7 @@ func fakeAgent() {
 			}
 		}
 	}
+	callFailed := false
 	for _, body := range calls {
 		req, _ := http.NewRequest("POST", claudeGatewayEnv("ANTHROPIC_BASE_URL")+"/v1/messages", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
@@ -169,28 +336,38 @@ func fakeAgent() {
 			io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()
 		}
+		if err != nil || resp.StatusCode >= 500 {
+			callFailed = true
+		}
 	}
-	// With AGENTBUS_FAKE_CODEX_BODY, one model call as codex makes it: to the
+	// With ABTEST_FAKE_FAIL_5XX=1, a model call above that got no reply or
+	// a 5xx ends the agent with exit 1 and an error line, as Claude Code
+	// ends once its own tries at a call run out (2026-12-03, the outage).
+	if callFailed && os.Getenv("ABTEST_FAKE_FAIL_5XX") == "1" {
+		fmt.Fprintln(os.Stderr, "API Error: 502 the model could not be reached")
+		os.Exit(1)
+	}
+	// With ABTEST_FAKE_CODEX_BODY, one model call as codex makes it: to the
 	// openai_base_url its -c argument names, or the base_url of the provider
 	// its -c arguments set, with the key its env_key names as the bearer, and
-	// AGENTBUS_FAKE_THREAD as its Thread-Id header.
-	if b := os.Getenv("AGENTBUS_FAKE_CODEX_BODY"); b != "" {
+	// ABTEST_FAKE_THREAD as its Thread-Id header.
+	if b := os.Getenv("ABTEST_FAKE_CODEX_BODY"); b != "" {
 		fakeCodexCall(fakePrompted(b))
 	}
-	// With AGENTBUS_FAKE_OPENCODE_BODY, one model call as opencode makes it
+	// With ABTEST_FAKE_OPENCODE_BODY, one model call as opencode makes it
 	// through an @ai-sdk/openai-compatible provider: to <baseURL>/chat/completions
 	// of the one provider OPENCODE_CONFIG_CONTENT sets, with the key its
 	// "{env:NAME}" names as the bearer, as opencode reads it.
-	if b := os.Getenv("AGENTBUS_FAKE_OPENCODE_BODY"); b != "" {
+	if b := os.Getenv("ABTEST_FAKE_OPENCODE_BODY"); b != "" {
 		fakeOpencodeCall(fakePrompted(b))
 	}
-	// With AGENTBUS_FAKE_AGY_BODY, one model call as agy makes it: to
+	// With ABTEST_FAKE_AGY_BODY, one model call as agy makes it: to
 	// CLOUD_CODE_URL, with the access token of the sign-in file in its HOME
 	// as the bearer.
 	// On a Gemini API key it calls GOOGLE_GEMINI_BASE_URL instead, with
 	// GEMINI_API_KEY in X-Goog-Api-Key and no Authorization, as agy 1.5.8
 	// does (harness/agy.go WireAPI).
-	if b := os.Getenv("AGENTBUS_FAKE_AGY_BODY"); b != "" && os.Getenv("GEMINI_API_KEY") != "" {
+	if b := os.Getenv("ABTEST_FAKE_AGY_BODY"); b != "" && os.Getenv("GEMINI_API_KEY") != "" {
 		req, _ := http.NewRequest("POST", os.Getenv("GOOGLE_GEMINI_BASE_URL")+"/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent?alt=sse", strings.NewReader(b))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Goog-Api-Key", os.Getenv("GEMINI_API_KEY"))
@@ -216,16 +393,16 @@ func fakeAgent() {
 			resp.Body.Close()
 		}
 	}
-	// With AGENTBUS_FAKE_MODELS_CACHE, that file as codex's models_cache.json
+	// With ABTEST_FAKE_MODELS_CACHE, that file as codex's models_cache.json
 	// in its CODEX_HOME, as codex keeps the models its sign-in may use.
-	if c := os.Getenv("AGENTBUS_FAKE_MODELS_CACHE"); c != "" && os.Getenv("CODEX_HOME") != "" {
+	if c := os.Getenv("ABTEST_FAKE_MODELS_CACHE"); c != "" && os.Getenv("CODEX_HOME") != "" {
 		os.WriteFile(filepath.Join(os.Getenv("CODEX_HOME"), "models_cache.json"), []byte(c), 0o600)
 	}
-	// With AGENTBUS_FAKE_OTHER ("METHOD /path"), one call that is no model
+	// With ABTEST_FAKE_OTHER ("METHOD /path"), one call that is no model
 	// call, on the base the agent was given, carrying its credential as that
 	// agent does: a turn trying its API key on another of the vendor's
 	// endpoints.
-	if o := os.Getenv("AGENTBUS_FAKE_OTHER"); o != "" {
+	if o := os.Getenv("ABTEST_FAKE_OTHER"); o != "" {
 		method, path, _ := strings.Cut(o, " ")
 		var base string
 		hdr := http.Header{}
@@ -252,14 +429,16 @@ func fakeAgent() {
 			fmt.Printf("other=%d\n", resp.StatusCode)
 		}
 	}
-	// With AGENTBUS_FAKE_ASK, a turn whose prompt is "ask someone" asks
+	// With ABTEST_FAKE_ASK, a turn whose prompt is "ask someone" asks
 	// another agent through the API, with its own token, as the ask_agent app
 	// does (0.6.8): create a session in this turn's own workspace (POST
 	// /api/v0/sessions; the turn token derives the workspace), register the on
 	// over it that delivers its turns' replies to this session (POST
 	// /api/v0/ons), then start the asked turn in it (POST /api/v0/turns).
-	if b := os.Getenv("AGENTBUS_FAKE_ASK"); b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
-		url, tok := os.Getenv("AGENTBUS_URL"), os.Getenv("AGENTBUS_TOKEN")
+	// With ABTEST_FAKE_ASK_BARE=1 it registers no on: only the session and
+	// the turn, as an agent asks by hand through call_api.
+	if b := os.Getenv("ABTEST_FAKE_ASK"); b != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "ask someone" {
+		url, tok := fakeAPI()
 		sreq, _ := http.NewRequest("POST", url+"/api/v0/sessions", strings.NewReader("{}"))
 		sreq.Header.Set("Content-Type", "application/json")
 		sreq.Header.Set("Authorization", "Bearer "+tok)
@@ -271,11 +450,13 @@ func fakeAgent() {
 			sresp.Body.Close()
 			json.Unmarshal(sout, &sess)
 		}
-		on, _ := http.NewRequest("POST", url+"/api/v0/ons", strings.NewReader(`{"event":"turn.completed","filter":{"session":"`+sess.Session+`"}}`))
-		on.Header.Set("Content-Type", "application/json")
-		on.Header.Set("Authorization", "Bearer "+tok)
-		if r2, err := http.DefaultClient.Do(on); err == nil {
-			r2.Body.Close()
+		if os.Getenv("ABTEST_FAKE_ASK_BARE") != "1" {
+			on, _ := http.NewRequest("POST", url+"/api/v0/ons", strings.NewReader(`{"event":"turn.completed","filter":{"session":"`+sess.Session+`"}}`))
+			on.Header.Set("Content-Type", "application/json")
+			on.Header.Set("Authorization", "Bearer "+tok)
+			if r2, err := http.DefaultClient.Do(on); err == nil {
+				r2.Body.Close()
+			}
 		}
 		var ask map[string]any
 		json.Unmarshal([]byte(b), &ask)
@@ -289,15 +470,41 @@ func fakeAgent() {
 		if resp, err := http.DefaultClient.Do(req); err == nil {
 			out, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			if p := os.Getenv("AGENTBUS_FAKE_ASKED"); p != "" {
-				os.WriteFile(p, []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600)
+			if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" {
+				// Written whole, then renamed: a test waits for the file to
+				// exist and reads it at once, so it must never see it empty.
+				tmp := p + ".part"
+				if os.WriteFile(tmp, []byte(fmt.Sprintf("%d %s", resp.StatusCode, out)), 0o600) == nil {
+					os.Rename(tmp, p)
+				}
 			}
 		}
 	}
-	// With AGENTBUS_FAKE_WRITE_FIRST, files the turn writes in its folder
-	// before its tool call (AGENTBUS_FAKE_MCP), in AGENTBUS_FAKE_WRITE's
-	// shape; AGENTBUS_FAKE_WRITE's come after it.
-	if w := os.Getenv("AGENTBUS_FAKE_WRITE_FIRST"); w != "" {
+	// A turn whose prompt is "follow up" starts a second turn, prompt "again",
+	// in the session an earlier ask opened (read from ABTEST_FAKE_ASKED),
+	// with its own token, as an agent follows up by hand through call_api.
+	if p := os.Getenv("ABTEST_FAKE_ASKED"); p != "" && len(os.Args) > 1 && os.Args[len(os.Args)-1] == "follow up" {
+		var first struct {
+			Session string `json:"session"`
+		}
+		if b, err := os.ReadFile(p); err == nil {
+			if _, j, ok := strings.Cut(string(b), " "); ok {
+				json.Unmarshal([]byte(j), &first)
+			}
+		}
+		fakePost("/api/v0/turns", `{"session":"`+first.Session+`","agent":"claude","prompt":"again"}`, p+".followup")
+	}
+	// With ABTEST_FAKE_WRITE_FIRST, files the turn writes in its folder
+	// before its tool call (ABTEST_FAKE_MCP), in ABTEST_FAKE_WRITE's
+	// shape; ABTEST_FAKE_WRITE's come after it.
+	// With ABTEST_FAKE_WRITE_PROMPT, only a turn whose prompt (the last
+	// argument) is that text writes ABTEST_FAKE_WRITE_FIRST and
+	// ABTEST_FAKE_WRITE, so an asked turn can change files its asker does not.
+	writes := true
+	if only := os.Getenv("ABTEST_FAKE_WRITE_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		writes = false
+	}
+	if w := os.Getenv("ABTEST_FAKE_WRITE_FIRST"); w != "" && writes {
 		for _, kv := range strings.Split(w, ";") {
 			rel, c, _ := strings.Cut(kv, "=")
 			p := filepath.FromSlash(rel)
@@ -305,39 +512,64 @@ func fakeAgent() {
 			os.WriteFile(p, []byte(c), 0o644)
 		}
 	}
-	// With AGENTBUS_FAKE_MCP, one tools/call to control's tool server
-	// ($AGENTBUS_URL/api/v0/mcp) with its own token, as Claude Code calls an
+	// With ABTEST_FAKE_MCP, one tools/call to control's tool server
+	// (fakeAPI's /api/v0/mcp) with its own token, as Claude Code calls an
 	// AgentBus tool: the value is the call's params. "<status> <body>" goes to
-	// AGENTBUS_FAKE_MCP_OUT. With AGENTBUS_FAKE_MCP_PROMPT set, only a turn
+	// ABTEST_FAKE_MCP_OUT. With ABTEST_FAKE_MCP_PROMPT set, only a turn
 	// whose prompt (the last argument) is that text calls it, so a delivered
 	// result's turn does not call it again.
-	if only := os.Getenv("AGENTBUS_FAKE_MCP_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+	if only := os.Getenv("ABTEST_FAKE_MCP_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
 		// not this turn
-	} else if p := os.Getenv("AGENTBUS_FAKE_MCP"); p != "" {
-		fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+p+`}`, os.Getenv("AGENTBUS_FAKE_MCP_OUT"))
+	} else if p := os.Getenv("ABTEST_FAKE_MCP"); p != "" {
+		// A test can supply its session after POST /turns returns. The fake
+		// agent still makes the actual call through its harness's tool server.
+		if file := os.Getenv("ABTEST_FAKE_MCP_SESSION"); file != "" {
+			testwait.ForFile(file)
+			id, _ := os.ReadFile(file)
+			p = strings.ReplaceAll(p, "@session@", strings.TrimSpace(string(id)))
+		}
+		fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+p+`}`, os.Getenv("ABTEST_FAKE_MCP_OUT"))
+		// With ABTEST_FAKE_MCP_AGAIN_OUT, the same call once more, with the
+		// same request id, as a client resends one whose answer it lost.
+		if again := os.Getenv("ABTEST_FAKE_MCP_AGAIN_OUT"); again != "" {
+			fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+p+`}`, again)
+		}
 	}
-	// With AGENTBUS_FAKE_POST ("<path> <JSON body>"), one POST to control's
-	// API with its own token, as agentbus-api sends it. "<status> <body>"
-	// goes to AGENTBUS_FAKE_POST_OUT.
-	if p, b, ok := strings.Cut(os.Getenv("AGENTBUS_FAKE_POST"), " "); ok {
-		fakePost(p, b, os.Getenv("AGENTBUS_FAKE_POST_OUT"))
+	// With ABTEST_FAKE_MCP2, a second tools/call as ABTEST_FAKE_MCP's, made
+	// only by a turn whose prompt contains ABTEST_FAKE_MCP2_CONTAINS, such as
+	// a delivered result from a named agent. "<status> <body>" goes to
+	// ABTEST_FAKE_MCP2_OUT.
+	if p, has := os.Getenv("ABTEST_FAKE_MCP2"), os.Getenv("ABTEST_FAKE_MCP2_CONTAINS"); p != "" && has != "" && len(os.Args) > 1 && strings.Contains(os.Args[len(os.Args)-1], has) {
+		fakePost("/api/v0/mcp", `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":`+p+`}`, os.Getenv("ABTEST_FAKE_MCP2_OUT"))
 	}
-	// AGENTBUS_FAKE_STDERR goes to stderr, AGENTBUS_FAKE_STDERR_REPEAT times
+	// With ABTEST_FAKE_POST ("<path> <JSON body>"), one POST to control's
+	// API with its own token, as call_api sends it. "<status> <body>"
+	// goes to ABTEST_FAKE_POST_OUT. With ABTEST_FAKE_POST_SESSION, a file,
+	// its content replaces @session@ in the body: a session the test made
+	// after the runner started.
+	if p, b, ok := strings.Cut(os.Getenv("ABTEST_FAKE_POST"), " "); ok {
+		if f := os.Getenv("ABTEST_FAKE_POST_SESSION"); f != "" {
+			id, _ := os.ReadFile(f)
+			b = strings.ReplaceAll(b, "@session@", strings.TrimSpace(string(id)))
+		}
+		fakePost(p, b, os.Getenv("ABTEST_FAKE_POST_OUT"))
+	}
+	// ABTEST_FAKE_STDERR goes to stderr, ABTEST_FAKE_STDERR_REPEAT times
 	// (once when unset), as an agent reports a failure.
-	if e := os.Getenv("AGENTBUS_FAKE_STDERR"); e != "" {
-		n, err := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_STDERR_REPEAT"))
+	if e := os.Getenv("ABTEST_FAKE_STDERR"); e != "" {
+		n, err := strconv.Atoi(os.Getenv("ABTEST_FAKE_STDERR_REPEAT"))
 		if err != nil {
 			n = 1
 		}
 		fmt.Fprint(os.Stderr, strings.Repeat(e, n))
 	}
-	// With AGENTBUS_FAKE_TOOL, a tool that outlives its agent: `sleep 30`,
-	// in a session and process group of its own when AGENTBUS_FAKE_TOOL_SETSID
+	// With ABTEST_FAKE_TOOL, a tool that outlives its agent: `sleep 30`,
+	// in a session and process group of its own when ABTEST_FAKE_TOOL_SETSID
 	// is 1 (codex-cli 0.164.0 gives each tool its own group), else in a group
 	// of its own only. "<agent pid> <tool pid>" goes to the file named.
-	if p := os.Getenv("AGENTBUS_FAKE_TOOL"); p != "" {
+	if p := os.Getenv("ABTEST_FAKE_TOOL"); p != "" {
 		tool := exec.Command("sleep", "30")
-		if os.Getenv("AGENTBUS_FAKE_TOOL_SETSID") == "1" {
+		if os.Getenv("ABTEST_FAKE_TOOL_SETSID") == "1" {
 			tool.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 		} else {
 			tool.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -347,11 +579,24 @@ func fakeAgent() {
 			os.Rename(p+".tmp", p)
 		}
 	}
-	// With AGENTBUS_FAKE_HOME=1 it keeps a transcript in its config folder,
+	// With ABTEST_FAKE_DETACH, a process that leaves the turn's tree: a
+	// session of its own, then a double fork (detach), so it has parent 1
+	// and a session whose leader is gone. Its pid goes to <dir>/<turn>.pid,
+	// named by the turn's tag in this agent's environment. The workspace's
+	// tag goes to <dir>/<turn>.ws, so a test can check a real turn carries
+	// both.
+	if d := os.Getenv("ABTEST_FAKE_DETACH"); d != "" {
+		turn := os.Getenv(proctag.Turn)
+		if os.WriteFile(filepath.Join(d, turn+".ws"), []byte(os.Getenv(proctag.Workspace)), 0o600) != nil {
+			os.Exit(1)
+		}
+		detach(filepath.Join(d, turn+".pid"), nil)
+	}
+	// With ABTEST_FAKE_HOME=1 it keeps a transcript in its config folder,
 	// as a vendor does: it reports the lines earlier turns left there, then
 	// adds its own prompt. It also leaves a file in its HOME.
 	var seen []string
-	if os.Getenv("AGENTBUS_FAKE_HOME") == "1" {
+	if os.Getenv("ABTEST_FAKE_HOME") == "1" {
 		conf := os.Getenv("CLAUDE_CONFIG_DIR")
 		if conf == "" {
 			conf = os.Getenv("CODEX_HOME")
@@ -366,10 +611,14 @@ func fakeAgent() {
 		}
 		os.WriteFile(filepath.Join(os.Getenv("HOME"), "left-by-a-turn"), nil, 0o600)
 	}
-	// With AGENTBUS_FAKE_FILES, a line added to that file for each turn: a
+	// With ABTEST_FAKE_FILES, a line added to that file for each turn: a
 	// JSON object with the turn's folder and every file in it (.git left out)
 	// with its content, as the turn found them before it wrote anything.
-	if p := os.Getenv("AGENTBUS_FAKE_FILES"); p != "" {
+	// With ABTEST_FAKE_FILES_PROMPT, only a turn whose prompt is that text
+	// reports.
+	if only := os.Getenv("ABTEST_FAKE_FILES_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p := os.Getenv("ABTEST_FAKE_FILES"); p != "" {
 		cwd, _ := os.Getwd()
 		files := map[string]string{}
 		filepath.WalkDir(cwd, func(f string, d os.DirEntry, err error) error {
@@ -392,9 +641,9 @@ func fakeAgent() {
 			f.Close()
 		}
 	}
-	// With AGENTBUS_FAKE_WRITE, files the turn writes in its folder: rel=content
+	// With ABTEST_FAKE_WRITE, files the turn writes in its folder: rel=content
 	// pairs, separated by ';'.
-	if w := os.Getenv("AGENTBUS_FAKE_WRITE"); w != "" {
+	if w := os.Getenv("ABTEST_FAKE_WRITE"); w != "" && writes {
 		for _, kv := range strings.Split(w, ";") {
 			rel, c, _ := strings.Cut(kv, "=")
 			p := filepath.FromSlash(rel)
@@ -404,37 +653,89 @@ func fakeAgent() {
 	}
 	// A run keeps the child's output out of every reply, so it reports through a file: its
 	// arguments, environment and folder.
-	if p := os.Getenv("AGENTBUS_FAKE_OUT"); p != "" {
+	if p := os.Getenv("ABTEST_FAKE_OUT"); p != "" {
 		cwd, _ := os.Getwd()
-		b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Seen: seen})
+		base, tok := fakeAPI()
+		b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Seen: seen, ToolsBase: base, ToolsToken: tok})
 		os.WriteFile(p+".tmp", b, 0o600)
 		os.Rename(p+".tmp", p) // whole or absent, never half written
 	}
-	if p := os.Getenv("AGENTBUS_FAKE_WAIT"); p != "" {
-		// AGENTBUS_FAKE_WAIT_S waits that many seconds at most, not 20.
-		wait := 20 * time.Second
-		if n, err := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_WAIT_S")); err == nil && n > 0 {
-			wait = time.Duration(n) * time.Second
+	// With ABTEST_FAKE_WAIT_PROMPT, only a turn whose prompt is that text waits.
+	if only := os.Getenv("ABTEST_FAKE_WAIT_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p := os.Getenv("ABTEST_FAKE_WAIT"); p != "" {
+		// No limit: the test writes the file, or stops the turn.
+		testwait.ForFile(p)
+	}
+	// With ABTEST_FAKE_STEPS, a JSON object of a list of steps for each
+	// turn prompt (the last argument), run in order: {"call": body} is one
+	// model call as Claude Code makes it, @PROMPT@ in it the prompt, made
+	// again every 100 ms until the file "until" names is there, when set, as
+	// an agent's tool loop goes on;
+	// {"post": "<path> <JSON body>", "out": file} one POST to control's API
+	// with the turn's token, its "<status> <body>" written to out; {"write":
+	// "rel=content;..."} files written in the turn's folder; {"wait": file}
+	// a wait until that file is there; {"files": file} the
+	// turn's folder's files and their content written to file, as JSON.
+	if v := os.Getenv("ABTEST_FAKE_STEPS"); v != "" {
+		var byPrompt map[string][]struct {
+			Call                                 json.RawMessage
+			Post, Out, Write, Wait, Files, Until string
+			Sh                                   string // Shell work inside the fake agent's turn folder (#262).
 		}
-		for deadline := time.Now().Add(wait); time.Now().Before(deadline); {
-			if _, err := os.Stat(p); err == nil {
-				break
+		json.Unmarshal([]byte(v), &byPrompt)
+		for _, st := range byPrompt[os.Args[len(os.Args)-1]] {
+			switch {
+			case st.Call != nil:
+				call := func() { fakeClaudeCallAfter(fakePrompted(string(st.Call))) }
+				if st.Until == "" {
+					call()
+				} else {
+					testwait.RepeatUntilFile(st.Until, 100*time.Millisecond, call)
+				}
+			case st.Sh != "":
+				c := exec.Command("/bin/sh", "-c", st.Sh)
+				out, err := c.CombinedOutput()
+				if st.Out != "" {
+					os.WriteFile(st.Out, []byte(fmt.Sprintf("%v\n%s", err, out)), 0o600)
+				}
+			case st.Post != "":
+				p, b, _ := strings.Cut(st.Post, " ")
+				fakePost(p, b, st.Out)
+			case st.Write != "":
+				for _, kv := range strings.Split(st.Write, ";") {
+					rel, c, _ := strings.Cut(kv, "=")
+					os.MkdirAll(filepath.Dir(filepath.FromSlash(rel)), 0o755)
+					os.WriteFile(filepath.FromSlash(rel), []byte(c), 0o644)
+				}
+			case st.Wait != "":
+				testwait.ForFile(st.Wait)
+			case st.Files != "":
+				files := map[string]string{}
+				filepath.WalkDir(".", func(f string, d os.DirEntry, err error) error {
+					if err == nil && d.Type().IsRegular() && !strings.HasPrefix(f, ".git") {
+						b, _ := os.ReadFile(f)
+						files[filepath.ToSlash(f)] = string(b)
+					}
+					return nil
+				})
+				b, _ := json.Marshal(files)
+				os.WriteFile(st.Files, b, 0o600)
 			}
-			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	// With AGENTBUS_FAKE_CALL_AFTER, that one model call, as Claude Code
+	// With ABTEST_FAKE_CALL_AFTER, that one model call, as Claude Code
 	// makes it, after the wait: it writes the reply's status to
-	// AGENTBUS_FAKE_CALL_OUT, when set. AGENTBUS_FAKE_CODEX_AFTER and
-	// AGENTBUS_FAKE_OPENCODE_AFTER are the same for codex and opencode.
-	// AGENTBUS_FAKE_AFTER_PROMPT, when set, makes them only in a turn whose
+	// ABTEST_FAKE_CALL_OUT, when set. ABTEST_FAKE_CODEX_AFTER and
+	// ABTEST_FAKE_OPENCODE_AFTER are the same for codex and opencode.
+	// ABTEST_FAKE_AFTER_PROMPT, when set, makes them only in a turn whose
 	// prompt (the last argument) is that text. A value that starts with [ is
 	// a list of bodies, as an agent's tool loop goes on, each made once. The
-	// first is made again every 100 ms until AGENTBUS_FAKE_AFTER_UNTIL is
-	// there, and the one at index i of AGENTBUS_FAKE_AFTER_HOLD
-	// ("i=file,...") until its file is, each at most 20 s.
+	// first is made again every 100 ms until ABTEST_FAKE_AFTER_UNTIL is
+	// there, and the one at index i of ABTEST_FAKE_AFTER_HOLD
+	// ("i=file,...") until its file is.
 	afterCalls := func(v string, call func(string)) {
-		if p := os.Getenv("AGENTBUS_FAKE_AFTER_PROMPT"); p != "" && os.Args[len(os.Args)-1] != p {
+		if p := os.Getenv("ABTEST_FAKE_AFTER_PROMPT"); p != "" && os.Args[len(os.Args)-1] != p {
 			return
 		}
 		var list []json.RawMessage
@@ -442,8 +743,8 @@ func fakeAgent() {
 			call(v)
 			return
 		}
-		hold := map[int]string{0: os.Getenv("AGENTBUS_FAKE_AFTER_UNTIL")}
-		for _, h := range strings.Split(os.Getenv("AGENTBUS_FAKE_AFTER_HOLD"), ",") {
+		hold := map[int]string{0: os.Getenv("ABTEST_FAKE_AFTER_UNTIL")}
+		for _, h := range strings.Split(os.Getenv("ABTEST_FAKE_AFTER_HOLD"), ",") {
 			if i, f, ok := strings.Cut(h, "="); ok {
 				if n, err := strconv.Atoi(i); err == nil {
 					hold[n] = f
@@ -451,36 +752,117 @@ func fakeAgent() {
 			}
 		}
 		for i, b := range list {
-			until := hold[i]
-			for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			if until := hold[i]; until != "" {
+				testwait.RepeatUntilFile(until, 100*time.Millisecond, func() { call(string(b)) })
+			} else {
 				call(string(b))
-				if _, err := os.Stat(until); until == "" || err == nil || time.Now().After(deadline) {
-					break
-				}
 			}
 		}
 	}
-	if b := os.Getenv("AGENTBUS_FAKE_CODEX_AFTER"); b != "" {
+	if b := os.Getenv("ABTEST_FAKE_CODEX_AFTER"); b != "" {
 		afterCalls(b, fakeCodexCall)
 	}
-	if b := os.Getenv("AGENTBUS_FAKE_OPENCODE_AFTER"); b != "" {
+	if b := os.Getenv("ABTEST_FAKE_OPENCODE_AFTER"); b != "" {
 		afterCalls(b, fakeOpencodeCall)
 	}
-	if b := os.Getenv("AGENTBUS_FAKE_CALL_AFTER"); b != "" {
+	if b := os.Getenv("ABTEST_FAKE_CALL_AFTER"); b != "" {
 		afterCalls(b, fakeClaudeCallAfter)
 	}
-	code, _ := strconv.Atoi(os.Getenv("AGENTBUS_FAKE_EXIT"))
+	// With ABTEST_FAKE_LINGER it starts a process of its own, prints its
+	// result, then waits on that process, as Claude Code waited on a
+	// background make gate past its turn's end (2026-12-12). The process is
+	// this binary as a holder, so its tag reads (detach); its pid goes to the
+	// file named before the result, so the grace cannot end the agent first.
+	var holder *exec.Cmd
+	if p := os.Getenv("ABTEST_FAKE_LINGER"); p != "" {
+		holder = fakeLinger(p)
+	}
+	// Its result last, as a harness ends its turn: a run ends a child that
+	// has not exited a grace after it (run.DoneGrace).
+	fmt.Print(os.Getenv("ABTEST_FAKE_STDOUT"))
+	if holder != nil {
+		_ = holder.Wait()
+	}
+	code, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_EXIT"))
 	os.Exit(code)
+}
+
+// fakeLinger starts a holder in the agent's own process group, writes its pid
+// to file, and answers it, for the agent to wait on.
+func fakeLinger(file string) *exec.Cmd {
+	exe, err := os.Executable()
+	if err != nil {
+		os.Exit(1)
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "ABTEST_FAKE_AGENT=") {
+			env = append(env, kv)
+		}
+	}
+	holder := exec.Command(exe)
+	holder.Env = append(env, holdEnv+"=1")
+	if holder.Start() != nil {
+		os.Exit(1)
+	}
+	if os.WriteFile(file+".tmp", []byte(strconv.Itoa(holder.Process.Pid)), 0o600) != nil || os.Rename(file+".tmp", file) != nil {
+		os.Exit(1)
+	}
+	return holder
+}
+
+// fakeOpencodeMessage is opencode run's arguments a without its message, and
+// the message as opencode 2.1.1 reads it, seen 2026-12-09 with a real
+// opencode 2.1.1 against a local stub server (harness/opencode.go,
+// StdinPrompt):
+//
+//   - with no message argument, stdin, in full, byte for byte;
+//   - with the message after "--", each word quoted when it holds a space or
+//     a quote, and all of them twice: "hello" reached the model as
+//     "hello hello", "count to three" as
+//     "\"count to three\" \"count to three\"".
+func fakeOpencodeMessage(a []string) (flags []string, msg string) {
+	for i, s := range a {
+		if s != "--" {
+			continue
+		}
+		words := make([]string, 0, len(a)-i-1)
+		for _, w := range a[i+1:] {
+			if strings.ContainsAny(w, " \t\n\"") {
+				w = `"` + strings.ReplaceAll(w, `"`, `\"`) + `"`
+			}
+			words = append(words, w)
+		}
+		once := strings.Join(words, " ")
+		return a[:i], once + " " + once
+	}
+	in, _ := io.ReadAll(os.Stdin)
+	return a, string(in)
 }
 
 // fakePrompted is b with @PROMPT@ made the turn's prompt, the last
 // argument, as a JSON string's inside.
 func fakePrompted(b string) string {
 	q, _ := json.Marshal(os.Args[len(os.Args)-1])
-	return strings.ReplaceAll(b, "@PROMPT@", string(q[1:len(q)-1]))
+	b = strings.ReplaceAll(b, "@PROMPT@", string(q[1:len(q)-1]))
+	// @FILL@ is ABTEST_FAKE_FILL bytes of "<&> ", for a call bigger
+	// than an environment variable can hold.
+	if n, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_FILL")); n > 0 {
+		b = strings.ReplaceAll(b, "@FILL@", strings.Repeat("<&> ", n/4))
+	}
+	// @MANY@ is ABTEST_FAKE_MANY short user messages, comma-separated, for
+	// a call of many small pieces.
+	if n, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_MANY")); n > 0 {
+		ms := make([]string, n)
+		for i := range ms {
+			ms[i] = `{"role":"user","content":"m` + strconv.Itoa(i) + `"}`
+		}
+		b = strings.ReplaceAll(b, "@MANY@", strings.Join(ms, ","))
+	}
+	return b
 }
 
-// fakeClaudeCallAfter is AGENTBUS_FAKE_CALL_AFTER's call.
+// fakeClaudeCallAfter is ABTEST_FAKE_CALL_AFTER's call.
 func fakeClaudeCallAfter(b string) {
 	req, _ := http.NewRequest("POST", claudeGatewayEnv("ANTHROPIC_BASE_URL")+"/v1/messages", strings.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
@@ -496,7 +878,7 @@ func fakeClaudeCallAfter(b string) {
 		resp.Body.Close()
 		status = resp.StatusCode
 	}
-	if out := os.Getenv("AGENTBUS_FAKE_CALL_OUT"); out != "" {
+	if out := os.Getenv("ABTEST_FAKE_CALL_OUT"); out != "" {
 		os.WriteFile(out, []byte(strconv.Itoa(status)), 0o600)
 	}
 }
@@ -504,7 +886,7 @@ func fakeClaudeCallAfter(b string) {
 // fakeCodexCall is one model call as codex makes it: to the
 // openai_base_url its -c argument names, or the base_url of the provider
 // its -c arguments set, with the key its env_key names as the bearer, and
-// AGENTBUS_FAKE_THREAD as its Thread-Id header.
+// ABTEST_FAKE_THREAD as its Thread-Id header.
 func fakeCodexCall(b string) {
 	var base, key string
 	for _, a := range os.Args[1:] {
@@ -521,9 +903,14 @@ func fakeCodexCall(b string) {
 	if base == "" {
 		return
 	}
+	// On its own login (no provider key), codex sends the token of its own
+	// auth.json; the fake reads it from ABTEST_FAKE_CODEX_LOGIN.
+	if key == "" {
+		key = os.Getenv("ABTEST_FAKE_CODEX_LOGIN")
+	}
 	req, _ := http.NewRequest("POST", base+"/responses", strings.NewReader(b))
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Thread-Id", os.Getenv("AGENTBUS_FAKE_THREAD"))
+	req.Header.Set("Thread-Id", os.Getenv("ABTEST_FAKE_THREAD"))
 	if key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
@@ -565,5 +952,12 @@ type fakeReport struct {
 	Args []string `json:"args"`
 	Env  []string `json:"env"`
 	Cwd  string   `json:"cwd"`
-	Seen []string `json:"seen,omitempty"` // AGENTBUS_FAKE_HOME: what earlier turns left
+	// Stdin is what the agent read on its stdin (fakeLaunch): the prompt,
+	// for a harness that reads it there (harness.StdinPrompter).
+	Stdin string   `json:"stdin,omitempty"`
+	Seen  []string `json:"seen,omitempty"` // ABTEST_FAKE_HOME: what earlier turns left
+	// ToolsBase and ToolsToken are the service's address and the turn's
+	// token as its harness was handed them for its tool server (fakeAPI).
+	ToolsBase  string `json:"tools_base,omitempty"`
+	ToolsToken string `json:"tools_token,omitempty"`
 }

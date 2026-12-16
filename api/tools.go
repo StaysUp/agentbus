@@ -23,6 +23,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/run"
 )
 
@@ -34,9 +35,10 @@ import (
 // knowledge of its routes, not a field on the tool format.
 type tool struct {
 	// name is stable: <verb>_<noun>. A model and a recorded tool call name
-	// it, so a rename breaks both. No agentbus_ prefix: claude names the
-	// tool mcp__agentbus__<name> and codex keeps it under the agentbus
-	// server, so the server's name is in front already.
+	// it, so a rename breaks both. No agentbus_ prefix: each harness puts
+	// the turn's own server name in front already (harness.Turn.ToolsName:
+	// mcp__agentbus_<part>__<name> in claude, agentbus_<part>_<name> in
+	// OpenCode).
 	name string
 	// doc is the description a model reads: what it does and its scope
 	// first, then what it does not do.
@@ -71,6 +73,11 @@ func allTools() []toolRoute {
 }
 
 // toolName is a tool's name: <verb>_<noun>, lower case.
+// everyTurn is what every turn's token holds, whatever its policy: the
+// classes of the narrowest one (run.FromPolicy). A tool or an app step is for
+// every agent, so it names a route every turn may call.
+var everyTurn = run.FromPolicy(policy.Of(policy.Sandbox))
+
 var toolName = regexp.MustCompile(`^[a-z]+(_[a-z]+)+$`)
 
 // checkTools refuses a tool table that cannot be served: a name used twice, or
@@ -84,7 +91,7 @@ func checkTools() error {
 			return fmt.Errorf("api: tool %s must be <verb>_<noun>, in lower case", t.name)
 		case seen[t.name]:
 			return fmt.Errorf("api: tool %s is named twice", t.name)
-		case rt.public || rt.self || rt.at == atControl || !run.TurnActions.Has(rt.action):
+		case rt.public || rt.self || rt.at == atControl || !everyTurn.Has(rt.action):
 			return fmt.Errorf("api: tool %s is on %s %s, which a turn token cannot call", t.name, rt.method, rt.path)
 		case strings.Contains(rt.path, "{id}") != (t.id != ""):
 			return fmt.Errorf("api: tool %s must name its {id} input, and only on a path with one", t.name)

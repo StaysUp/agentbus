@@ -60,6 +60,19 @@ func treeOf(t *testing.T, dir string) map[string]string {
 // so its checkpoints are taken by walking it.
 func openFromSnapshot(t *testing.T, folder string) (Backend, *Space) {
 	t.Helper()
+	return openFromSnapshotOn(t, Copy, folder)
+}
+
+// openFromSnapshotOn is openFromSnapshot on the backend name.
+func openFromSnapshotOn(t *testing.T, name, folder string) (Backend, *Space) {
+	t.Helper()
+	return openFromSnapshotWith(t, name, folder, func(take func()) { take() })
+}
+
+// openFromSnapshotWith is openFromSnapshotOn with the snapshot taken inside
+// around, such as a reader that cannot list past file modes.
+func openFromSnapshotWith(t *testing.T, name, folder string, around func(take func())) (Backend, *Space) {
+	t.Helper()
 	dir := t.TempDir()
 	reg, err := folders.Open(filepath.Join(dir, "folders.json"))
 	if err != nil {
@@ -74,7 +87,8 @@ func openFromSnapshot(t *testing.T, folder string) (Backend, *Space) {
 		t.Fatal(err)
 	}
 	conn := &connector.Connector{Folders: reg, Store: st, State: filepath.Join(dir, "state")}
-	taken, err := conn.Snapshot(context.Background(), ref)
+	var taken connector.Taken
+	around(func() { taken, err = conn.Snapshot(context.Background(), ref) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,9 +97,9 @@ func openFromSnapshot(t *testing.T, folder string) (Backend, *Space) {
 		t.Fatal(err)
 	}
 	local := blobs.Local{Store: own, From: st}
-	b, _ := Get(Copy)
+	b, _ := Get(name)
 	s, err := b.Open(Request{ID: "job_1", Workdir: filepath.Join(dir, "worktrees"), Ref: ref,
-		Snapshot: &Snapshot{ID: taken.ID, Blobs: local, Times: taken.Times}})
+		Snapshot: &Snapshot{ID: taken.ID, Blobs: local, Times: taken.Times, Opaque: taken.Opaque}})
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}

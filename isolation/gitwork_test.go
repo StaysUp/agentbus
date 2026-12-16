@@ -2,7 +2,6 @@ package isolation
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -142,7 +141,7 @@ func TestNestedForceAddedFileIsTheWork(t *testing.T) {
 // private repo failed to read it and nothing said so.
 func TestSHA256RepoIsRead(t *testing.T) {
 	src := t.TempDir()
-	if out, err := exec.Command("git", "init", "-q", "--object-format=sha256", src).CombinedOutput(); err != nil {
+	if out, err := gitCmd("init", "-q", "--object-format=sha256", src).CombinedOutput(); err != nil {
 		t.Skipf("no SHA-256 repos here: %s", out)
 	}
 	fixture(t, src, map[string]string{".gitignore": "*.local\n", "a.txt": "a1\n", "config.local": "mode=1\n"})
@@ -339,12 +338,12 @@ func TestUnsetExcludesFileIsTheUsers(t *testing.T) {
 // file in each is the work.
 func TestSHA256NestedAndInPlaces(t *testing.T) {
 	probe := t.TempDir()
-	if out, err := exec.Command("git", "init", "-q", "--object-format=sha256", probe).CombinedOutput(); err != nil {
+	if out, err := gitCmd("init", "-q", "--object-format=sha256", probe).CombinedOutput(); err != nil {
 		t.Skipf("no SHA-256 repos here: %s", out)
 	}
 	sha := func(dir string) {
 		t.Helper()
-		if out, err := exec.Command("git", "init", "-q", "--object-format=sha256", dir).CombinedOutput(); err != nil {
+		if out, err := gitCmd("init", "-q", "--object-format=sha256", dir).CombinedOutput(); err != nil {
 			t.Fatalf("%s", out)
 		}
 		fixture(t, dir, map[string]string{".gitignore": "*.local\n", "a.txt": "a1\n", "config.local": "mode=1\n"})

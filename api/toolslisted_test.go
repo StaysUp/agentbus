@@ -37,6 +37,7 @@ func toolsListedOf(t *testing.T, e *env, session string) []event.Event {
 // served, and the harness's own tools hidden, with why. Later lists of the
 // same turn store nothing more; another turn gets its own.
 func TestToolsListedOncePerTurn(t *testing.T) {
+	t.Parallel()
 	const claudeTok, otherTok = "turn-tok-claude-0123456789abcdef", "turn-tok-other-0123456789abcdef"
 	e := mcpEnvGrants(t, true, map[string]run.Grant{
 		claudeTok: {Session: "s1", Turn: "t_1", Root: "s1", Harness: "claude"},
@@ -74,6 +75,7 @@ func TestToolsListedOncePerTurn(t *testing.T) {
 
 // The main token lists tools for no turn, so nothing is stored.
 func TestToolsListedNotForTheMainToken(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	toolNames(t, e, token)
 	if got := toolsListedOf(t, e, ""); len(got) != 0 {
@@ -84,6 +86,7 @@ func TestToolsListedNotForTheMainToken(t *testing.T) {
 // A next turn that names no agent has no harness on its grant: the session's
 // latest agent is its harness. codex hides none of its own tools.
 func TestToolsListedHarnessFromTheSession(t *testing.T) {
+	t.Parallel()
 	const tok = "turn-tok-next-0123456789abcdef"
 	e := mcpEnvGrants(t, true, map[string]run.Grant{tok: {Session: "s2", Turn: "t_9", Root: "s2"}})
 	if _, _, err := e.store.Append(event.Event{ID: "evt_open", Kind: event.RunStarted, Time: time.Now().UTC(),

@@ -33,7 +33,7 @@ func TestWhoAskedStoredOnce(t *testing.T) {
 
 	// An on keeps its maker, never a copy of the maker's tree, and does not
 	// count as asked work (0.6.8).
-	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "p", "", Maker{Session: "p", Turn: asker.Turn}, &testLimits, 0); err != nil {
+	if _, err := q.RegisterWatchOn(DefaultTeam, OnTurnCompleted, OnFilter{Session: string(child.Session)}, "p", "", "", Maker{Session: "p", Turn: asker.Turn}, &testLimits, 0); err != nil {
 		t.Fatal(err)
 	}
 	var chain sql.NullString

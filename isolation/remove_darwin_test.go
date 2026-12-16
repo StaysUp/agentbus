@@ -128,17 +128,18 @@ func TestCloseCopyClosedAndLocked(t *testing.T) {
 	}
 }
 
-// Review evt_2dc8f5f466e43e2e P2: a git worktree holding a locked file closes
-// whole, and git lists it no more. Before, `git worktree remove --force` exited
-// 255 on the lock, after the record was gone.
-func TestGitCloseWithALockedFile(t *testing.T) {
+// Review evt_2dc8f5f466e43e2e P2: a git worktree an older version left,
+// holding a locked file, closes whole, and git lists it no more. Before,
+// `git worktree remove --force` exited 255 on the lock, after the record was
+// gone.
+func TestOldWorktreeCloseWithALockedFile(t *testing.T) {
 	src := t.TempDir()
 	fixture(t, src, map[string]string{"a.txt": "a"})
 	gitInit(t, src)
-	b, s := open(t, Git, src)
+	s := oldWorktree(t, src, "job_1", false)
 	fixture(t, s.Dir, map[string]string{"out/stuck.bin": "x"})
 	lockFile(t, filepath.Join(s.Dir, "out/stuck.bin"))
-	if err := b.Close(s); err != nil {
+	if err := Close(s); err != nil {
 		t.Fatalf("close: %v", err)
 	}
 	assertNoSpace(t, s.Workdir, s.ID)

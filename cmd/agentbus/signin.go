@@ -2,11 +2,13 @@ package main
 
 // The cockpit's sign-in link, like Jupyter's: agentbus up prints
 // http://127.0.0.1:<port>/?t=<code> and opens it on a desktop; the cockpit
-// trades the code once for the token (api/signin.go). A new link comes from
-// starting agentbus up again. The token itself is never printed.
+// trades the code once for the token (api/signin.go). agentbus open
+// (open.go) gets a new code from the running service and makes its link with
+// the same signInLink. The token itself is never printed.
 
 import (
 	"encoding/json"
+	"fmt"
 	"html"
 	"net"
 	"net/url"
@@ -15,6 +17,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/staysup/agentbus/api"
 )
 
 // signInLink is the link that signs the cockpit in, on the address the
@@ -23,6 +27,12 @@ import (
 // service on [::1] gets an [::1] link.
 func signInLink(listen, code string) string {
 	return "http://" + linkHost(listen) + "/?t=" + url.QueryEscape(code)
+}
+
+// signInLines is what agentbus up and agentbus open print around link.
+func signInLines(link string) string {
+	return fmt.Sprintf("\nOpen the cockpit (the link works once, for %d minutes; run agentbus open for a new one):\n  %s\n\n",
+		int(api.SignInTTL.Minutes()), link)
 }
 
 // linkHost is the host and port a browser on this machine reaches a
@@ -65,8 +75,10 @@ func browserCommand(goos string, getenv func(string) string, lookPath func(strin
 // file is the person's own (0600, in the 0700 data folder).
 const openFile = "open.html"
 
-// openFileKept is how long the page stays: long enough for a browser that
-// starts cold to read it.
+// openFileKept is how long agentbus up keeps the page: long enough for a
+// browser that starts cold to read it. agentbus open ends at once and leaves
+// its page until the next link replaces it; its code works once, for
+// SignInTTL.
 const openFileKept = 2 * time.Minute
 
 // openBrowser opens link on a desktop, through openFile in home. It reports
@@ -95,26 +107,57 @@ func openBrowser(home, link string, getenv func(string) string) bool {
 // by this user only, and answers its path.
 func writeOpenPage(home, link string) (string, error) {
 	page := filepath.Join(home, openFile)
+	return page, writePrivate(page, openPage(link))
+}
+
+// writePrivate writes content to path in one rename, readable by this user
+// only.
+func writePrivate(page, content string) error {
 	tmp := page + ".new"
 	_ = os.Remove(tmp)
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if _, err := f.WriteString(openPage(link)); err != nil {
+	if _, err := f.WriteString(content); err != nil {
 		f.Close()
 		_ = os.Remove(tmp)
-		return "", err
+		return err
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return "", err
+		return err
 	}
 	if err := os.Rename(tmp, page); err != nil {
 		_ = os.Remove(tmp)
-		return "", err
+		return err
 	}
-	return page, nil
+	return nil
+}
+
+// addressFile is where agentbus up and server record, in the 0700 data
+// folder, the address a browser on this machine reaches them by:
+// http://127.0.0.1:<port>. agentbus open sends this data folder's token
+// there and nowhere it guessed. It is a protected file
+// (settings.dataFiles): a turn that rewrote it could have open send the
+// token to a listener of its own. A clean stop removes it; a crash or a
+// SIGKILL leaves it, and open then sends the token to whatever listens on
+// that loopback port until up starts again.
+const addressFile = "address"
+
+// writeAddress records listen's address in home, and answers what it wrote.
+func writeAddress(home, listen string) (string, error) {
+	content := "http://" + linkHost(listen) + "\n"
+	return content, writePrivate(filepath.Join(home, addressFile), content)
+}
+
+// removeAddress removes the address file if it still holds content: a later
+// start on the same data folder may have written its own.
+func removeAddress(home, content string) {
+	path := filepath.Join(home, addressFile)
+	if b, err := os.ReadFile(path); err == nil && string(b) == content {
+		_ = os.Remove(path)
+	}
 }
 
 // removeOpenPage removes the page if it still sends the browser to link: a

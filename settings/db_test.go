@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 func fixedNow() time.Time { return time.Date(2026, 11, 12, 1, 2, 3, 0, time.UTC) }
@@ -68,6 +70,10 @@ func TestUpgradeSteps(t *testing.T) {
 	for i, st := range upgradeSteps {
 		_, ok := now[st.Key]
 		switch {
+		case st.Drop != "":
+			if st.Key != "" || st.Retired || st.From != "" {
+				t.Errorf("drop step %s: it names a key too", st.Drop)
+			}
 		case st.Retired && (ok || strings.Count(st.Key, ".") > 1):
 			t.Errorf("retired step %s: the policy has the key, or it is deeper than one table", st.Key)
 		case !st.Retired && !ok && !slices.Contains(retiredKeys, st.Key):
@@ -81,7 +87,8 @@ func TestUpgradeSteps(t *testing.T) {
 	}
 	wantRetired := "commands,subscriptions_on_runners,agent_api.continue,sandbox.read," +
 		"agent_api.scope,agent_api.read,agent_api.list_agents,agent_api.start,agent_api.review,agent_api.cancel,agent_api.rename,share_read_only,read_folders," +
-		"agent_api.tools,subagents,edit,sandbox.mode,network.contain,network.allow,unlisted"
+		"agent_api.tools,subagents,edit,sandbox.mode,network.contain,network.allow,unlisted," +
+		"limits.max_depth,limits.max_jobs_per_turn,limits.max_jobs_per_tree,limits.max_delegated_at_once,isolation"
 	if strings.Join(retiredKeys, ",") != wantRetired {
 		t.Errorf("retired keys %v, want %s", retiredKeys, wantRetired)
 	}
@@ -118,20 +125,20 @@ func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
 	if got := stored(t, d, SettingPermissions); got != "" {
 		t.Fatalf("a new database holds %s", got)
 	}
-	depth := 1
+	cost := 1.0
 	want := DefaultPolicy()
 	want.Forbid = []string{"git push"}
-	want.Limits.MaxDepth = &depth
+	want.Limits.MaxCostUSDPerTree = &cost
 	if _, _, err := d.SetPolicy(want, "stale"); !errors.Is(err, ErrChanged) {
 		t.Fatalf("stale: %v", err)
 	}
 	got, v1, err := d.SetPolicy(want, v0)
-	if err != nil || got.Forbid[0] != "git push" || *got.Limits.MaxDepth != 1 || *got.Limits.MaxJobsPerTurn != 10 || v1 == v0 {
+	if err != nil || got.Forbid[0] != "git push" || *got.Limits.MaxCostUSDPerTree != 1 || v1 == v0 {
 		t.Fatalf("set: %+v %q %v", got, v1, err)
 	}
 	var overlay map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(stored(t, d, SettingPermissions)), &overlay); err != nil || len(overlay) != 2 ||
-		string(overlay["forbid"]) != `["git push"]` || string(overlay["limits.max_depth"]) != "1" {
+		string(overlay["forbid"]) != `["git push"]` || string(overlay["limits.max_cost_usd_per_tree"]) != "1" {
 		t.Fatalf("stored %s", stored(t, d, SettingPermissions))
 	}
 	// The same policy again: nothing changes.
@@ -139,7 +146,7 @@ func TestDBPolicyKeepsOnlyChanges(t *testing.T) {
 		t.Fatalf("again: %q %v", v, err)
 	}
 	cs, _, _ := d.Changes()
-	if len(cs) != 1 || cs[0].Setting != SettingPermissions || strings.Join(cs[0].Keys, ",") != "forbid,limits.max_depth" || cs[0].Version != 1 {
+	if len(cs) != 1 || cs[0].Setting != SettingPermissions || strings.Join(cs[0].Keys, ",") != "forbid,limits.max_cost_usd_per_tree" || cs[0].Version != 1 {
 		t.Fatalf("changes %+v", cs)
 	}
 	if b, _ := json.Marshal(cs); strings.Contains(string(b), "git push") {
@@ -276,31 +283,23 @@ func TestChangeAndEventSavedTogether(t *testing.T) {
 	mu.Lock()
 	down = false
 	mu.Unlock()
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	testwait.Until(t, "the retry to hand the change over", func() bool {
 		mu.Lock()
-		n := len(got)
-		mu.Unlock()
-		if n == 3 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the retry never handed the change over")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		defer mu.Unlock()
+		return len(got) == 3
+	})
 }
 
 // A stored policy that a build cannot use is an *Error with a version, so a
 // PUT can replace it.
 func TestDBBrokenPolicy(t *testing.T) {
 	d := openTestDB(t, t.TempDir())
-	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"isolation":"everywhere"}', '')`); err != nil {
+	if _, err := d.db.Exec(`INSERT INTO settings(name, value, updated) VALUES ('permissions', '{"context.history_budget":5}', '')`); err != nil {
 		t.Fatal(err)
 	}
 	_, v, err := d.Policy()
 	var se *Error
-	if !errors.As(err, &se) || !strings.Contains(se.Why, "isolation") || v == "" {
+	if !errors.As(err, &se) || !strings.Contains(se.Why, "history_budget") || v == "" {
 		t.Fatalf("broken: %q %v", v, err)
 	}
 	if _, err := Read(d); !errors.As(err, &se) {
@@ -331,13 +330,15 @@ func TestDBRetiredCommandsKey(t *testing.T) {
 	}
 }
 
-// Default policy has tool:* on and tool:subagent forbidden: a key the person
-// never set takes the new default, and rules they set are kept.
+// Default policy has tool:* on and an empty forbid: the agent's own
+// subagents are off without a rule (0.6.11). A key the person never set
+// takes the new default, and rules they set are kept, a tool:subagent saved
+// after the upgrade among them.
 func TestToolsOnSubagentsOffByDefault(t *testing.T) {
 	d := openTestDB(t, t.TempDir())
 	p, _, err := d.Policy()
-	if err != nil || !slices.Contains(p.Allow, "tool:*") || !slices.Contains(p.Forbid, "tool:subagent") {
-		t.Fatalf("untouched: allow %v, forbid %v, %v; want tool:* allowed and tool:subagent forbidden", p.Allow, p.Forbid, err)
+	if err != nil || !slices.Contains(p.Allow, "tool:*") || len(p.Forbid) != 0 {
+		t.Fatalf("untouched: allow %v, forbid %v, %v; want tool:* allowed and nothing forbidden", p.Allow, p.Forbid, err)
 	}
 	set := DefaultPolicy()
 	set.Allow = []string{"tool:subagent"}
@@ -363,7 +364,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	change, err := DecodePolicyChange([]byte(`{"limits":{"max_depth":3}}`))
+	change, err := DecodePolicyChange([]byte(`{"limits":{"max_cost_usd_per_tree":3}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +375,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(got.Allow, []string{"go test"}) || *got.Limits.MaxDepth != 3 {
+	if !slices.Equal(got.Allow, []string{"go test"}) || *got.Limits.MaxCostUSDPerTree != 3 {
 		t.Fatalf("after the change: %+v", got)
 	}
 	var o map[string]json.RawMessage
@@ -382,7 +383,7 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 		t.Fatal(err)
 	}
 	keys := slices.Sorted(maps.Keys(o))
-	if want := []string{"allow", "limits.max_depth"}; !slices.Equal(keys, want) {
+	if want := []string{"allow", "limits.max_cost_usd_per_tree"}; !slices.Equal(keys, want) {
 		t.Errorf("stored keys %v, want %v", keys, want)
 	}
 	// Sending the same keys again changes nothing and makes no change row.
@@ -397,7 +398,8 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 	if _, err := DecodePolicyChange([]byte(`{"nope":1}`)); err == nil {
 		t.Error("an unknown key was read")
 	}
-	bad := Policy{Isolation: "everywhere"}
+	five := 5.0
+	bad := Policy{Context: Context{HistoryBudget: &five}}
 	if _, _, err := d.ChangePolicy(bad, Any); err == nil {
 		t.Error("a value out of range was stored")
 	}
@@ -407,8 +409,8 @@ func TestChangePolicyOnlyKeysSent(t *testing.T) {
 // a PUT is, without reading the server.
 func TestChangePolicyOnRunnerRefused(t *testing.T) {
 	r := &Remote{Server: "http://127.0.0.1:1", Local: t.TempDir()}
-	depth := 3
-	if _, _, err := ChangePolicy(r, Policy{Limits: Limits{MaxDepth: &depth}}, Any); !errors.Is(err, ErrReadOnly) {
+	cost := 3.0
+	if _, _, err := ChangePolicy(r, Policy{Limits: Limits{MaxCostUSDPerTree: &cost}}, Any); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("PATCH on a runner: %v, want ErrReadOnly", err)
 	}
 }

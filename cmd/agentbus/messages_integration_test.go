@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -74,14 +75,23 @@ func messageBody(t *testing.T, svc *service, session string, body map[string]any
 }
 
 // postRunning posts the turn body (postTurn) and returns the reply of a turn
-// that runs: 202 running, with session and turn, and as base_url the turn's
+// that started: 202, with session and turn, and as base_url the turn's
 // gateway, on the built-in runner (turnBase). Any other reply fails the test
-// with the reply as sent, never a panic on a missing field.
+// with the reply as sent and what the record holds of the turn, never a panic
+// on a missing field.
+//
+// Started is the turn's state working, or its turn.started in control's
+// record: an agent that exits at once can end its turn between two of
+// postTurn's reads, so the reply after it left queued may already say how it
+// ended (CI, 2026-12-10: 202 "failed" for a fake agent that exits 3). A test
+// that needs the turn still running holds its agent (ABTEST_FAKE_WAIT).
 func postRunning(t *testing.T, svc *service, tok string, body map[string]any) (map[string]any, string) {
 	t.Helper()
 	code, out, raw := postTurn(t, svc, tok, body)
-	if code != http.StatusAccepted || out["state"] != "running" {
-		t.Fatalf("turn: %d %s, want 202 running", code, raw)
+	s, _ := out["session"].(string)
+	tu, _ := out["turn"].(string)
+	if code != http.StatusAccepted || (out["state"] != "working" && !startedOnControl(t, svc.store, s, tu)) {
+		t.Fatalf("turn: %d %s, want 202 and the turn started; its record: %q", code, strings.TrimSpace(raw), turnRecord(t, svc.store, s, tu))
 	}
 	for _, f := range []string{"session", "turn"} {
 		if s, _ := out[f].(string); s == "" {
@@ -120,7 +130,7 @@ func lastAgent(t *testing.T, svc *service, session string) string {
 		t.Fatal(err)
 	}
 	if c.AgentID != "" {
-		return c.AgentID
+		return string(c.AgentID)
 	}
 	return c.Harness
 }
@@ -164,37 +174,67 @@ func waitClosedN(t *testing.T, svc *service, session string, n int) []runEvent {
 	return c
 }
 
-// startRun runs agent with the fake printing stdout, waits for it to close,
-// and returns the session id and base URL. The fake waits for a release until
-// the reply says running: one that exits at once can end its turn between
-// two of postTurn's polls, and the reply then says finished.
+// startRun runs agent with the fake printing stdout, waits for its record
+// and job to end, and returns the session id and base URL. The fake waits for
+// a release until the reply says running: one that exits at once can end its
+// turn between two of postTurn's polls, and the reply then says finished.
 func startRun(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
 	t.Helper()
-	t.Setenv("AGENTBUS_FAKE_STDOUT", stdout)
-	t.Setenv("AGENTBUS_FAKE_EXIT", "0")
+	return startRunIn(t, svc, tok, agent, stdout, true)
+}
+
+// startRunDirect is startRun in a Direct session: for a test of how the
+// person's rules reach a harness, which a Copy session has none of.
+func startRunDirect(t *testing.T, svc *service, tok, agent, stdout string) (string, string) {
+	t.Helper()
+	return startRunIn(t, svc, tok, agent, stdout, false)
+}
+
+func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate bool) (string, string) {
+	t.Helper()
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", stdout)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "prompt": "one"})
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "isolate": isolate, "prompt": "one"})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 	id := out["session"].(string)
 	waitClosed(t, svc.store, id)
+	// run.ended can arrive while the runner's job still holds the workspace.
+	// A later turn's ahead counts that job until the public state is completed.
+	waitFor(t, "the seed turn's job to end", func() bool {
+		code, raw := getAPI(t, svc, tok, "/api/v0/turns/"+out["turn"].(string))
+		var reply struct {
+			Turn struct {
+				State string `json:"state"`
+			} `json:"turn"`
+		}
+		if code != http.StatusOK || json.Unmarshal([]byte(raw), &reply) != nil {
+			return false
+		}
+		if reply.Turn.State == "failed" || reply.Turn.State == "canceled" {
+			t.Fatalf("seed turn: %s, want completed", raw)
+		}
+		return reply.Turn.State == "completed"
+	})
 	return id, out["base_url"].(string)
 }
 
 func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
-	t.Setenv("AGENTBUS_FAKE_VERSION", "2.1.318 (Claude Code)")
-	t.Setenv("AGENTBUS_FAKE_AUTH_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_VERSION", "2.1.318 (Claude Code)")
+	ownEnv(t).Setenv("ABTEST_FAKE_AUTH_EXIT", "0")
 	home := t.TempDir()
-	connectFake(t, home)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	loginFake(t)
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf,
 		lookPath: func(name string) (string, error) {
 			if name == "claude" {
@@ -234,7 +274,7 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 	if sh.Name != "shell" || !sh.Found || sh.SignedIn != nil || len(sh.Access) != 1 || sh.Access[0].Kind != "none" {
 		t.Errorf("shell: %+v", sh)
 	}
-	// agy has no sign-in status command: signed_in is left out.
+	// agy is not found here: signed_in is left out.
 	if ag.Name != "agy" || ag.Found || ag.SignedIn != nil || len(ag.Access) != 3 || ag.Access[0].Disabled || !ag.Access[1].Disabled || ag.Access[2].Disabled {
 		t.Errorf("agy: %+v", ag)
 	}
@@ -259,13 +299,14 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 		t.Fatal("a path or the status output reached the reply")
 	}
 	// Kept for a minute: a changed version is not seen yet.
-	t.Setenv("AGENTBUS_FAKE_VERSION", "codex-cli 9.9.9")
+	ownEnv(t).Setenv("ABTEST_FAKE_VERSION", "codex-cli 9.9.9")
 	if _, raw2 := getAPI(t, svc, tok, "/api/v0/harnesses"); raw2 != raw {
 		t.Fatalf("not cached: %s", raw2)
 	}
 }
 
 func TestRunStoresResumeIDAndNothingElseFromStdout(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
@@ -298,6 +339,7 @@ func TestRunStoresResumeIDAndNothingElseFromStdout(t *testing.T) {
 }
 
 func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
@@ -308,20 +350,23 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		model                 string
 		want                  string // BASE is the session's base URL, ID the first resume id
 	}{
+		// A Copy session (the default): no permission rules, so the tool
+		// server is on and subagents are allowed, and each harness's own
+		// sandbox is off inside AgentBus's wall.
 		{"claude", claudeResultA, idA, nil, "haiku",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
 		// Read-only turns retired (B12): read_only is accepted and ignored, so
 		// true gets the same normal args as the default.
 		{"claude", claudeResultA, idA, true, "haiku",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT --model haiku -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage --model haiku -- --next"},
 		{"claude", claudeResultA, idA, false, "",
-			"--settings SETTINGS -p --output-format json --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash --no-chrome --disallowedTools PROTECT -- --next"},
+			"--settings SETTINGS -p --output-format json --permission-mode bypassPermissions --append-system-prompt HINT --resume ID --allowedTools EDIT,Bash,mcp__NAME --mcp-config MCP --no-chrome --disallowedTools PROTECT,Task,Agent,Workflow,ListAgents,SendMessage -- --next"},
 		{"codex", codexEventsA, codexIDA, nil, "",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, true, "",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json -- ID --next`},
 		{"codex", codexEventsA, codexIDA, false, "gpt-5.5",
-			codexRelayArgs + ` exec --skip-git-repo-check --sandbox workspace-write -c developer_instructions=HINT -c sandbox_workspace_write.network_access=true --disable apps --disable plugins resume --json --model gpt-5.5 -- ID --next`},
+			codexOwnArgs + ` exec --skip-git-repo-check --sandbox danger-full-access -c developer_instructions=HINT -c mcp_servers.NAME.url=TOOLS -c mcp_servers.NAME.bearer_token_env_var="AGENTBUS_TOKEN" --disable apps --disable plugins -c agents.enabled=false --disable multi_agent --disable multi_agent_v2 resume --json --model gpt-5.5 -- ID --next`},
 	} {
 		name := tc.agent + " read_only " + strings.TrimSpace(strings.ReplaceAll(jsonOf(tc.readOnly), "null", "default"))
 		id, base := startRun(t, svc, tok, tc.agent, tc.first)
@@ -329,17 +374,17 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 			t.Fatalf("%s: a closed run with a resume_id is not resumable", name)
 		}
 		report := filepath.Join(t.TempDir(), "report")
-		t.Setenv("AGENTBUS_FAKE_OUT", report)
-		t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultB)
+		ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+		ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 		if tc.agent == "codex" {
-			t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"thread.started","thread_id":"`+idB+`"}`+"\n")
+			ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"thread.started","thread_id":"`+idB+`"}`+"\n")
 		}
-		t.Setenv("AGENTBUS_FAKE_EXIT", "4")
+		ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "4")
 		// The agent waits for release, so the turn still runs when the reply is
 		// read: a fake that exits at once can end its turn between two of
 		// postTurn's polls, and the reply then says failed (CI, 2026-11-27).
 		release := filepath.Join(t.TempDir(), "release")
-		t.Setenv("AGENTBUS_FAKE_WAIT", release)
+		ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 		body := map[string]any{"prompt": "--next"}
 		// read_only was retired (B12): the turn body no longer carries it, so tc.readOnly
 		// only labels the case; every case gets the same normal args.
@@ -354,8 +399,10 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		if out["existing"] == true {
 			again = `,"existing":true`
 		}
-		if strings.HasSuffix(base, "/t/"+next) ||
-			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"running"`+again+`}` ||
+		// The reply names the turn's message too (0.6.14): control's id.
+		msg, _ := out["message"].(string)
+		if strings.HasSuffix(base, "/t/"+next) || !strings.HasPrefix(msg, "m_") ||
+			strings.TrimSpace(raw) != `{"session":"`+id+`","turn":"`+next+`","state":"working"`+again+`,"message":"`+msg+`"}` ||
 			out["base_url"] != session+"/t/"+next {
 			t.Fatalf("%s: %s, want 202 with the same id, a new turn, and the session's base URL with it", name, raw)
 		}
@@ -388,21 +435,23 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 		for _, e := range runEvents(t, svc.store, id) {
 			kinds = append(kinds, e.Kind)
 		}
-		if got := strings.Join(kinds, " "); got != "session.created run.started turn.started context.added run.ended turn.changed "+
+		if got := strings.Join(kinds, " "); got != "session.created session.agent run.started turn.started context.added run.ended turn.changed "+
 			"run.started turn.started context.added run.ended turn.changed" {
 			t.Fatalf("%s: events %s", name, got)
 		}
-		t.Setenv("AGENTBUS_FAKE_OUT", "")
-		t.Setenv("AGENTBUS_FAKE_WAIT", "")
+		ownEnv(t).Setenv("ABTEST_FAKE_OUT", "")
+		ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 	}
 }
 
 func jsonOf(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func TestRunWithSessionRefusals(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
+	waitFirstReport(t, svc)
 
 	// Unknown session.
 	if code, _, raw := postMessage(t, svc, tok, "nosuchsession", map[string]any{"agent": "claude", "prompt": "hi"}); code != http.StatusNotFound {
@@ -439,29 +488,38 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 		t.Fatal(err)
 	} else {
-		// The turn job's end may be recorded (turn.ended); nothing else. A turn
-		// that cannot start touches no copy, so it records no turn.changed.
+		// The turn job's end may be recorded (turn.ended), and the agent the
+		// session's first turn on an agent gave it (session.agent); nothing
+		// else. A turn that cannot start touches no copy, so it records no
+		// turn.changed.
 		for _, e := range evs {
-			if e.Kind != "turn.ended" {
+			if e.Kind != "turn.ended" && e.Kind != "session.agent" {
 				t.Errorf("a refused turn stored %s", e.Kind)
 			}
 		}
 	}
-	// A run whose output named no session.
+	// A run whose output named no session, with replay off: the vendor's
+	// resume has nothing to carry on from. The session is one AgentBus made,
+	// so it is resumable, and its next turn starts with the earlier turns as
+	// text (0.6.10: resumable once waited for a resume_id).
 	noID, _ := startRun(t, svc, tok, "claude", "plain text\n")
-	if code, out, raw := postMessage(t, svc, tok, noID, map[string]any{"prompt": "hi"}); code != http.StatusConflict ||
-		out["error"] != "this session cannot be continued from here" {
-		t.Errorf("run without resume_id: %d %s, want 409 cannot be continued", code, raw)
+	if !snapSession(t, svc, tok, noID)["resumable"].(bool) {
+		t.Error("a session AgentBus made, with no resume_id, is not resumable")
 	}
-	if snapSession(t, svc, tok, noID)["resumable"].(bool) {
-		t.Error("a session without resume_id is resumable")
+	if code, out, raw := postMessage(t, svc, tok, noID, map[string]any{"prompt": "hi"}); code != http.StatusAccepted {
+		t.Errorf("run without resume_id: %d %s, want 202", code, raw)
+	} else {
+		waitClosedN(t, svc, noID, 2)
+		if s := ranStarted(t, svc.store, out["turn"].(string)); s.Continuity != engine.ByTranscript || !strings.Contains(s.Context, "one") {
+			t.Errorf("the next turn of a session with no resume_id: continuity %q, context %q", s.Continuity, s.Context)
+		}
 	}
 
 	// While a turn runs: 409, and not resumable.
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
-	t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultB)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 	if code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "two"}); code != http.StatusAccepted {
 		t.Fatalf("second turn: %d %s", code, raw)
 	}
@@ -469,11 +527,13 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	if snapSession(t, svc, tok, id)["resumable"].(bool) {
 		t.Error("resumable while a turn runs")
 	}
-	// A message sent while it runs is queued behind it, and runs next.
+	// A message sent while it runs, for the same agent, is offered to it as a
+	// note and waits behind it (pending); the fake agent makes no model call,
+	// so it runs next as a turn.
 	before = svc.store.Last()
 	if code, out, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "three"}); code != http.StatusAccepted ||
-		out["state"] != "queued" || out["ahead"] != float64(1) || out["turn"] == "" || out["base_url"] != nil {
-		t.Errorf("while running: %d %s, want 202 queued with ahead 1", code, raw)
+		out["state"] != "pending" || out["steer"] != "offered" || out["ahead"] != float64(1) || out["turn"] == "" || out["base_url"] != nil {
+		t.Errorf("while running: %d %s, want 202 pending with ahead 1", code, raw)
 	}
 	if evs, err := svc.store.After(before, store.Filter{}, 10); err != nil {
 		t.Fatal(err)
@@ -490,24 +550,24 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		t.Error("not resumable after the turn closed")
 	}
 
-	// The first run of a session is still running: the message is queued,
-	// not refused as "cannot be continued".
+	// The first run of a session is still running: the message waits
+	// (pending, offered as a note), not refused as "cannot be continued".
 	release2 := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release2)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release2)
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run %d %s", code, raw)
 	}
 	running := out["session"].(string)
 	if code, out, raw := postMessage(t, svc, tok, running, map[string]any{"prompt": "x"}); code != http.StatusAccepted ||
-		out["state"] != "queued" {
-		t.Errorf("first run running: %d %s, want 202 queued", code, raw)
+		out["state"] != "pending" {
+		t.Errorf("first run running: %d %s, want 202 pending", code, raw)
 	}
 	os.WriteFile(release2, nil, 0o600)
 	waitClosedN(t, svc, running, 2)
 	waitIdle(t, svc, id)
 	waitIdle(t, svc, running)
-	t.Setenv("AGENTBUS_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 
 	// Body refusals, as runs.
 	const badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
@@ -523,7 +583,6 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		{"over 256 KiB", `{"prompt":"` + strings.Repeat("a", 256<<10+1) + `"}`, badPrompt},
 		{"model as flag", `{"prompt":"a","model":"--x"}`, "model must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"},
 		{"unknown field", `{"prompt":"a","bogus":1}`, badBody},
-		{"no agent", `{"prompt":"a"}`, engine.NoAgent},
 		{"an agent not saved", `{"prompt":"a","agent":"nobody"}`,
 			`agent "nobody" is not a saved agent; GET /api/v0/agents lists them`},
 		// A turn carries no folder now (the folder is its session's workspace's),
@@ -534,7 +593,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	} {
 		before := svc.store.Last()
 		body := tc.body
-		if !strings.Contains(body, `"agent"`) && tc.name != "no agent" {
+		if !strings.Contains(body, `"agent"`) {
 			body = `{"agent":"claude",` + strings.TrimPrefix(body, "{")
 		}
 		code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+id+`",`+strings.TrimPrefix(body, "{")))
@@ -546,10 +605,20 @@ func TestRunWithSessionRefusals(t *testing.T) {
 		} else {
 			for _, e := range evs {
 				if e.Kind != "turn.ended" {
-					t.Errorf("%s: stored events", tc.name)
+					t.Errorf("%s: stored %s", tc.name, e.Data)
 				}
 			}
 		}
+	}
+	// The session's turns run on its agent, claude: a turn naming another is
+	// refused, saying which agent is the session's, and stores nothing.
+	last := svc.store.Last()
+	if code, out, raw := postAPI(t, svc, tok, "/api/v0/turns", []byte(`{"session":"`+id+`","agent":"codex","prompt":"a"}`)); code != http.StatusConflict ||
+		!strings.HasPrefix(out["error"].(string), `this session's agent is "claude"`) {
+		t.Errorf("another agent: %d %.200s, want 409 naming the session's agent", code, raw)
+	}
+	if evs, err := svc.store.After(last, store.Filter{}, 10); err != nil || len(evs) != 0 {
+		t.Errorf("another agent: stored %d events %v", len(evs), err)
 	}
 	for _, tc := range []struct{ name, body string }{
 		{"not an object", `["a"]`},
@@ -584,22 +653,24 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	}
 
 	// The session's own agent, sent again, is accepted (a turn carries no folder).
-	t.Setenv("AGENTBUS_FAKE_STDOUT", claudeResultB)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 	if code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "same", "agent": "claude"}); code != http.StatusAccepted {
 		t.Fatalf("own agent sent again: %d %s, want 202", code, raw)
 	}
 	waitClosedN(t, svc, id, 4)
 }
 
-// Two next turns sent at once: one starts, the other is queued behind it,
-// and both run, one after the other.
+// Two next turns sent at once: one starts, the other waits behind it
+// (pending: offered to the first as a note, which the fake agent never
+// takes), and both run, one after the other.
 func TestRunWithSessionOneTurnAtATime(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("AGENTBUS_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
 	queued := make([]bool, 2)
@@ -609,12 +680,12 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 			defer wg.Done()
 			var out map[string]any
 			codes[i], out, _ = postMessage(t, svc, tok, id, map[string]any{"prompt": "two"})
-			queued[i] = out["state"] == "queued"
+			queued[i] = out["state"] == "pending"
 		}(i)
 	}
 	wg.Wait()
 	if codes[0] != 202 || codes[1] != 202 || queued[0] == queued[1] {
-		t.Fatalf("codes %v queued %v, want both 202 and one queued", codes, queued)
+		t.Fatalf("codes %v pending %v, want both 202 and one pending", codes, queued)
 	}
 	// One turn runs at a time: only one run.started is open now.
 	if n := len(closedEvents(runEvents(t, svc.store, id))); n != 1 {
@@ -622,8 +693,57 @@ func TestRunWithSessionOneTurnAtATime(t *testing.T) {
 	}
 	os.WriteFile(release, nil, 0o600)
 	waitClosedN(t, svc, id, 3)
-	time.Sleep(50 * time.Millisecond)
 	if n := len(closedEvents(runEvents(t, svc.store, id))); n != 3 {
 		t.Fatalf("%d run.ended, want 3", n)
 	}
+}
+
+// startedOnControl says control's record holds the turn's turn.started.
+func startedOnControl(t *testing.T, st *store.Store, session, turn string) bool {
+	t.Helper()
+	if session == "" || turn == "" {
+		return false
+	}
+	_, _, found, err := st.TurnText(session, turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+// turnRecord is what the record holds of one turn, each event's kind with
+// its error and exit code, for a test failure to say why a turn ended as it
+// did. No turn.started in it is a turn that never started.
+func turnRecord(t *testing.T, st *store.Store, session, turn string) []string {
+	t.Helper()
+	if session == "" || turn == "" {
+		return nil
+	}
+	recs, err := st.After(0, store.Filter{Session: session, Only: true}, 10000)
+	if err != nil {
+		return []string{"reading the record: " + err.Error()}
+	}
+	var out []string
+	for _, r := range recs {
+		var e struct {
+			Turn, Error string
+			ErrorTail   string `json:"error_tail"`
+			ExitCode    *int   `json:"exit_code"`
+		}
+		if json.Unmarshal(r.Data, &e) != nil || e.Turn != turn {
+			continue
+		}
+		line := string(r.Kind)
+		if e.ExitCode != nil {
+			line += fmt.Sprintf(" exit %d", *e.ExitCode)
+		}
+		if e.Error != "" {
+			line += ": " + e.Error
+		}
+		if e.ErrorTail != "" {
+			line += " (tail: " + e.ErrorTail + ")"
+		}
+		out = append(out, line)
+	}
+	return out
 }

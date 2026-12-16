@@ -30,6 +30,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -37,6 +38,7 @@ import (
 
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
 )
 
@@ -68,7 +70,9 @@ func (c config) builtinConfig(server, enroll, build string) config {
 	rc := c
 	rc.mode, rc.server = modeRunner, server
 	rc.listen = "127.0.0.1:0"
-	rc.origin, rc.hosts, rc.folders, rc.spawn = "", nil, nil, false
+	// The runner keeps up's -folder list: it registers them, as control
+	// never opens folders.json.
+	rc.origin, rc.hosts, rc.spawn = "", nil, false
 	rc.builtin = &builtinRunner{enroll: enroll, build: build}
 	return rc
 }
@@ -94,11 +98,21 @@ func (c config) logName() string {
 // as part of its build: an up started again with other options is another
 // build, so the runner it finds retires for one of its own (review
 // t_f1724c4b98986fcb P2: up started again with -replay=false kept replay).
+//
+// Its -folder list is one of them: up hands its folders to its runner, the
+// one owner of this machine's folders.json (DESIGN_0_6_11 3.1a), so an up
+// started with another list is another build. The list is named by a hash,
+// so no path is written in the build.
 func runnerOptions(c config) string {
+	out := ""
 	if c.noReplay {
-		return "+replay=false"
+		out = "+replay=false"
 	}
-	return ""
+	if len(c.folders) > 0 {
+		h := sha256.Sum256([]byte(strings.Join(c.folders, "\x00")))
+		out += "+folders=" + hex.EncodeToString(h[:8])
+	}
+	return out
 }
 
 // buildOf names the program at path by its content, so a rebuild in place
@@ -160,6 +174,7 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 		build = buildOf(c.self) + runnerOptions(c)
 	}
 	rc := c.builtinConfig(server, enroll, build)
+	s.startWallSay(c.logf)
 	if !c.spawn {
 		in, err := start(rc)
 		if err != nil {
@@ -202,24 +217,95 @@ func (s *service) superviseRunner(rc config, stop <-chan struct{}) {
 	}
 }
 
+// stillRunning is what up says when a signal stops it while n turns run: its
+// built-in runner is a process of its own and goes on with them, so the stop
+// did not stop them, and nothing else said so. Fixed wording; "" for none.
+func stillRunning(n int) string {
+	switch {
+	case n <= 0:
+		return ""
+	case n == 1:
+		return "1 turn is still running: stopping agentbus up does not stop it. Start agentbus up again to watch or stop it"
+	}
+	return strconv.Itoa(n) + " turns are still running: stopping agentbus up does not stop them. Start agentbus up again to watch or stop them"
+}
+
+// leftRunningMax bounds the one read turnsLeftRunning makes, and
+// leftRunningWait how long the stop waits for it.
+const (
+	leftRunningMax  = 1000
+	leftRunningWait = 2 * time.Second
+)
+
+// turnsLeftRunning counts the turns that go on when this up stops: the ones a
+// runner has taken and not ended, read from control's queue, never from a
+// runner. A queued turn is not one: no runner takes it while up is away. The
+// count is as the queue stood when the signal came: a turn a runner takes in
+// the moment before up stops serving is not in it. 0 when up's runner stops
+// with it (a test of up in this process), and when the queue cannot be read
+// or does not answer in leftRunningWait: the stop is not held up for a count.
+func (s *service) turnsLeftRunning() int {
+	if s.stopSupervise == nil || s.queue == nil {
+		return 0
+	}
+	got := make(chan int, 1)
+	go func() {
+		open, err := s.queue.List(queue.DefaultTeam, queue.Filter{Kind: queue.KindTurn, Open: true}, leftRunningMax)
+		if err != nil {
+			got <- 0
+			return
+		}
+		got <- runningOf(open)
+	}()
+	select {
+	case n := <-got:
+		return n
+	case <-time.After(leftRunningWait):
+		return 0
+	}
+}
+
+// runningOf counts the jobs a runner holds. List reads the open ones and then
+// each by itself, so one that ended between the two reads comes back ended:
+// it is not counted, and neither is a queued one.
+func runningOf(jobs []queue.Job) int {
+	n := 0
+	for _, j := range jobs {
+		if j.State == queue.Taken || j.State == queue.Running {
+			n++
+		}
+	}
+	return n
+}
+
 // held says another process holds the lock at path.
 func held(path string) bool {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return false
 	}
-	defer f.Close() // closing releases a lock taken here
-	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil
+	defer f.Close()
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		return true
+	}
+	// Released before the close, not by it: a child another goroutine
+	// forks meanwhile holds a copy of the file until it execs, and would
+	// keep the lock taken here from the store (store.unlockClose).
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	return false
 }
 
 // spawnRunner starts the built-in runner from this program, in a session of
 // its own, so the person's Ctrl-C to up and the terminal closing reach up
 // only. Its own lines go to logs/runner.out.
 func (s *service) spawnRunner(rc config) error {
-	// No -capacity: the settings decide, as for any runner ([limits]).
+	// Its turns at once is its machine's row's on control, as for any runner.
 	args := []string{modeRunner, "-server", rc.server}
 	if rc.noReplay {
 		args = append(args, "-replay=false")
+	}
+	for _, f := range rc.folders {
+		args = append(args, "-folder", f)
 	}
 	cmd := exec.Command(rc.self, args...)
 	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+rc.home, builtinEnv+"="+rc.builtin.enroll+" "+rc.builtin.build)
@@ -255,17 +341,24 @@ const retireEvery = 500 * time.Millisecond
 // runner then takes no more jobs and leaves once its agents ended. A turn's end
 // it could not send while control is away is kept on disk for the next runner
 // (runner/pending.go), so it never waits on control to leave.
+//
+// A new build is read first. It is a fact on disk. Away is a guess: it stays
+// set from the takes that failed while up was gone until a call is answered
+// again. So in the moment after up came back from another build and the last
+// agent ended, both hold, and the reason logged must be the new build. (CI,
+// 2026-12-12: the runner logged control_away there, and
+// TestRestartUpNewBuild waited for new_build until the binary's timeout.)
 func (s *service) watchRetire(c config, agents, busy func() int, away func() time.Duration, retire chan struct{}) {
 	file := filepath.Join(c.home, builtinDir, buildFile)
 	for {
 		time.Sleep(retireEvery)
-		if away() > 0 && agents() == 0 {
-			s.log.Printf("runner.retiring why=control_away running=%d", busy())
+		if b, err := os.ReadFile(file); err == nil && len(b) > 0 && string(b) != c.builtin.build {
+			s.log.Printf("runner.retiring why=new_build running=%d", busy())
 			close(retire)
 			return
 		}
-		if b, err := os.ReadFile(file); err == nil && len(b) > 0 && string(b) != c.builtin.build {
-			s.log.Printf("runner.retiring why=new_build running=%d", busy())
+		if away() > 0 && agents() == 0 {
+			s.log.Printf("runner.retiring why=control_away running=%d", busy())
 			close(retire)
 			return
 		}
@@ -276,9 +369,14 @@ func (s *service) watchRetire(c config, agents, busy func() int, away func() tim
 // control (runner.Config.Finishes).
 const finishesDir = "finishes"
 
+// outboxDir is where a runner keeps each attempt's place in its record until
+// control holds it all (runner/outbox.go).
+const outboxDir = "outbox"
+
 // turnGate is a runner's gateway entrance check, for every runner, up's
 // built-in one too: a call's path must name a turn the runner runs now, and
-// the call must carry that turn's stand-in. Else it is refused before the
+// the call must carry that turn's stand-in, unless that turn runs on its
+// tool's own login (Own), whose calls carry the tool's own credential. Else it is refused before the
 // gateway holds or records it, and nothing goes to control. It adds no
 // credential: the stand-in goes on to control's relay, which swaps it for the
 // real one. (Before 0.6.7 up made this check in its own process, in
@@ -302,6 +400,17 @@ const (
 	gateOtherTurn = "the call's stand-in is another turn's than its path names; control adds a credential only to a turn's own calls"
 )
 
+// closeOwnLogin closes the vendor to the own-login turn session and turn
+// name, whose agent has ended (runner.CloseOwnLogin).
+func (g *turnGate) closeOwnLogin(session, turn string) {
+	g.mu.RLock()
+	rn := g.rn
+	g.mu.RUnlock()
+	if rn != nil {
+		rn.CloseOwnLogin(session, turn)
+	}
+}
+
 func (g *turnGate) credential() gateway.Credential {
 	return gateway.Credential{
 		Turn: func(r *http.Request, session, turn string) *gateway.Refusal {
@@ -321,6 +430,19 @@ func (g *turnGate) credential() gateway.Credential {
 		},
 		Read: func(*http.Request) (func(http.Header), gateway.Signin, *gateway.Refusal) {
 			return nil, gateway.Signin{}, nil
+		},
+		// A turn on its tool's own login carries no stand-in: its path alone
+		// names it, and its calls go to the vendor (gateway/own.go). Its
+		// plan readings are keyed by the account this runner's probe read.
+		Own: func(session, turn string) (gateway.Signin, bool) {
+			g.mu.RLock()
+			rn := g.rn
+			g.mu.RUnlock()
+			if rn == nil {
+				return gateway.Signin{}, false
+			}
+			h, account, ok := rn.OwnLoginTurn(session, turn)
+			return gateway.Signin{Subscription: h, Account: account}, ok
 		},
 	}
 }

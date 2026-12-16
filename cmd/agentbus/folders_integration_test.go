@@ -18,6 +18,7 @@ import (
 // migration registered from a data folder since moved (his folders.json,
 // 2026-11-10: job_2f2e608012a9ca19). The entries stay in folders.json.
 func TestFoldersLeaveOutCopies(t *testing.T) {
+	t.Parallel()
 	home, mine := t.TempDir(), t.TempDir()
 	fr, err := folders.Open(filepath.Join(home, "folders.json"))
 	if err != nil {
@@ -29,10 +30,10 @@ func TestFoldersLeaveOutCopies(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	connectFake(t, home)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	loginFake(t)
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, noReplay: true, folders: []string{mine},
-		heartbeat: 100 * time.Millisecond, turnWait: 2 * time.Second})
+		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,12 @@ func TestFoldersLeaveOutCopies(t *testing.T) {
 		if strings.Contains(raw, folders.Ref(f)) || strings.Contains(raw, filepath.Base(f)) {
 			t.Errorf("the copy %s is listed: %s", f, raw)
 		}
-		if got, ok := svc.folders.Path(folders.Ref(f)); !ok || got != f {
+		// Still in folders.json, which the runner owns: control never opens it.
+		again, err := folders.Open(filepath.Join(home, "folders.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := again.Path(folders.Ref(f)); !ok || got != f {
 			t.Errorf("the copy %s is no longer registered", f)
 		}
 	}

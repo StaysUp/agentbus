@@ -27,7 +27,7 @@ type RunnerSettings struct {
 	Instructions        string  `json:"instructions" doc:"The text every turn gets, before {session} is filled in."`
 	InstructionsVersion Version `json:"instructions_version" doc:"The instructions' version."`
 	SettingsVersion     int64   `json:"settings_version" doc:"The settings version these were read at: it moves up by one with every change of the settings. A turn records it on its turn.started. 0 from a server before 0.5."`
-	Budget              float64 `json:"budget,omitempty" doc:"The history budget own replay keeps a turn's history within, a share of the model's window (budget of GET /api/v0/settings/compaction). Absent from a server before 0.6.7: the runner takes the default, 0.4."`
+	Budget              float64 `json:"budget,omitempty" doc:"The history budget own replay keeps a turn's history within, a share of the model's window: the policy's context.history_budget, sent on its own too so a runner older than 0.6.11 reads it. Absent from a server before 0.6.7: the runner takes the default, 0.4."`
 }
 
 // Remote reads the server's settings.
@@ -64,29 +64,43 @@ func (r *Remote) Protected() []string { return protected(r.Local) }
 
 // Policy is the server's policy.
 func (r *Remote) Policy() (Policy, Version, error) {
-	s, err := r.fetch("permissions")
+	p, v, _, err := r.PolicyAt()
+	return p, v, err
+}
+
+// PolicyAt is the server's policy and the settings version it was read at,
+// from one reply.
+func (r *Remote) PolicyAt() (Policy, Version, int64, error) {
+	s, rev, err := r.fetchAt("permissions")
 	if err != nil {
-		return Policy{}, "", err
+		return Policy{}, "", NoRevision, err
 	}
 	p := s.Permissions
+	p.fill() // first: a retired value an older server sends reads as the one that holds now
 	if err := p.Check(); err != nil {
-		return Policy{}, "", &Error{Setting: "permissions", Where: remoteWhere, Why: "the server sent a policy this runner refuses: " + err.Error(), Fix: remoteFix}
+		return Policy{}, "", NoRevision, &Error{Setting: "permissions", Where: remoteWhere, Why: "the server sent a policy this runner refuses: " + err.Error(), Fix: remoteFix}
 	}
-	p.fill()
 	p.where, p.fix = folderWhere, folderFix
-	return p, s.PermissionsVersion, nil
+	return p, s.PermissionsVersion, rev, nil
 }
 
 // Instructions are the server's instructions.
 func (r *Remote) Instructions() (string, Version, error) {
-	s, err := r.fetch("instructions")
+	text, v, _, err := r.InstructionsAt()
+	return text, v, err
+}
+
+// InstructionsAt are the server's instructions and the settings version
+// they were read at, from one reply.
+func (r *Remote) InstructionsAt() (string, Version, int64, error) {
+	s, rev, err := r.fetchAt("instructions")
 	if err != nil {
-		return "", "", err
+		return "", "", NoRevision, err
 	}
 	if err := CheckInstructions([]byte(s.Instructions)); err != nil {
-		return "", "", &Error{Setting: "instructions", Where: remoteWhere, Why: "the server sent instructions this runner refuses: " + err.Error(), Fix: remoteFix}
+		return "", "", NoRevision, &Error{Setting: "instructions", Where: remoteWhere, Why: "the server sent instructions this runner refuses: " + err.Error(), Fix: remoteFix}
 	}
-	return s.Instructions, s.InstructionsVersion, nil
+	return s.Instructions, s.InstructionsVersion, rev, nil
 }
 
 // Snapshot is the server's settings, from one read.
@@ -100,14 +114,17 @@ func (r *Remote) Snapshot() (Snapshot, error) {
 
 // Budget is the server's history budget, read fresh: a runner's own replay
 // keeps each turn's history within the share the person set on the server.
-// A server that sends none (older than 0.6.7) gives the default.
+// It reads budget, which every server since 0.6.7 sends (from 0.6.11 the
+// policy's context.history_budget), so a runner reads the person's value from
+// a server older than its own too. A server that sends none gives the
+// default.
 func (r *Remote) Budget() (float64, error) {
-	s, err := r.fetch(SettingCompaction)
+	s, err := r.fetch("settings")
 	if err != nil {
 		return 0, err
 	}
 	if s.Budget <= 0 || s.Budget > 1 {
-		return DefaultCompaction().BudgetShare(), nil
+		return DefaultHistoryBudget, nil
 	}
 	return s.Budget, nil
 }
@@ -128,8 +145,16 @@ func (r *Remote) SetInstructions(string, Version) (Version, error) { return "", 
 
 // fetch reads the snapshot. Its error is an *Error for setting.
 func (r *Remote) fetch(setting string) (RunnerSettings, error) {
-	fail := func(why string) (RunnerSettings, error) {
-		return RunnerSettings{}, &Error{Setting: setting, Where: remoteWhere, Why: why, Fix: remoteFix}
+	s, _, err := r.fetchAt(setting)
+	return s, err
+}
+
+// fetchAt is fetch with the settings version the server sent, or
+// NoRevision when it sent none: a server before 0.5 leaves settings_version
+// out, and its 0 is not a version.
+func (r *Remote) fetchAt(setting string) (RunnerSettings, int64, error) {
+	fail := func(why string) (RunnerSettings, int64, error) {
+		return RunnerSettings{}, NoRevision, &Error{Setting: setting, Where: remoteWhere, Why: why, Fix: remoteFix}
 	}
 	r.mu.Lock()
 	id, token := r.runner, r.token
@@ -173,8 +198,15 @@ func (r *Remote) fetch(setting string) (RunnerSettings, error) {
 		return fail("the server answered HTTP " + http.StatusText(resp.StatusCode))
 	}
 	var s RunnerSettings
-	if err := json.Unmarshal(b, &s); err != nil {
+	var sent struct {
+		SettingsVersion *int64 `json:"settings_version"`
+	}
+	if json.Unmarshal(b, &s) != nil || json.Unmarshal(b, &sent) != nil {
 		return fail("the server's reply is not settings")
 	}
-	return s, nil
+	rev := NoRevision
+	if sent.SettingsVersion != nil {
+		rev = *sent.SettingsVersion
+	}
+	return s, rev, nil
 }

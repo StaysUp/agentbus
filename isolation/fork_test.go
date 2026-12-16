@@ -3,8 +3,8 @@ package isolation
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -139,20 +139,21 @@ func TestForkRefusals(t *testing.T) {
 	}
 }
 
-// A copy with no private git (here a git worktree; an overlay on Linux is the
-// same) is forked as it is when the fork is made, ignored folders included,
-// with no link to the person's repo; a checkpoint it does not hold is refused.
+// A copy with no private git (here one built from a snapshot; an overlay on
+// Linux is the same) is forked as it is when the fork is made, ignored
+// folders included, with no link to the person's repo; a checkpoint it does
+// not hold is refused.
 func TestForkOfACopyWithNoHistory(t *testing.T) {
 	repo := t.TempDir()
 	fixture(t, repo, map[string]string{"a.txt": "a0", ".gitignore": "cache/\n"})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	b, src := open(t, Git, repo)
+	b, src := openFromSnapshot(t, repo)
 	if src.hasShadow() {
-		t.Skip("the git backend now keeps a private git")
+		t.Fatal("a copy built from a snapshot keeps a private git")
 	}
 	fixture(t, src.Dir, map[string]string{"a.txt": "a1", "cache/obj": "o"})
 	if _, err := b.Checkpoint(src, "t1"); err != nil {
@@ -184,9 +185,11 @@ func TestForkOfACopyWithNoHistory(t *testing.T) {
 
 // A source with no private git, frozen at a call (Freeze) and changed after
 // it: the fork made from that checkpoint holds the files as they were at the
-// call, ignored folders included, never the live copy later, and the frozen
-// files go once the fork holds them (review P1, 2026-11-28: forked live, a
-// command saw edits made after its call).
+// call, ignored folders included, never the live copy later (review P1,
+// 2026-11-28: forked live, a command saw edits made after its call). So does
+// a second fork from the same checkpoint (review P2, 2026-11-28: the first
+// fork removed the frozen files, and the second read the live ones). The
+// frozen files go when the source is closed.
 func forkFrozenAtTheCall(t *testing.T, src *Space) {
 	t.Helper()
 	fixture(t, src.Dir, map[string]string{"a.txt": "at the call", "cache/obj": "o1"})
@@ -213,23 +216,80 @@ func forkFrozenAtTheCall(t *testing.T, src *Space) {
 	if _, err := os.Lstat(filepath.Join(fork.Dir, "late.txt")); err == nil {
 		t.Fatal("the fork holds a file made after the call")
 	}
-	if exists(src.frozenDir(name)) {
-		t.Fatal("the frozen files stayed once the fork held them")
+	fixture(t, src.Dir, map[string]string{"a.txt": "later still"})
+	second, err := cb.Open(Request{ID: "job_3", Workdir: src.Workdir, From: src, FromCheckpoint: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cb.Close(second) })
+	if got := read(t, filepath.Join(second.Dir, "a.txt")); got != "at the call" {
+		t.Fatalf("a second fork holds a.txt %q, want it as it was at the call", got)
+	}
+	if _, err := os.Lstat(filepath.Join(second.Dir, "late.txt")); err == nil {
+		t.Fatal("a second fork holds a file made after the call")
+	}
+	frozen := src.frozenDir(name)
+	sb, _ := Get(src.Backend)
+	if err := sb.Close(src); err != nil {
+		t.Fatal(err)
+	}
+	if exists(frozen) {
+		t.Fatal("the frozen files stayed once the source was closed")
 	}
 }
 
-// A git worktree keeps no private git: frozen at the call.
-func TestForkOfAWorktreeIsFrozenAtTheCall(t *testing.T) {
+// A copy built from a snapshot keeps no private git: frozen at the call.
+func TestForkOfASnapshotCopyIsFrozenAtTheCall(t *testing.T) {
 	repo := t.TempDir()
 	fixture(t, repo, map[string]string{"a.txt": "a0", ".gitignore": "cache/\n"})
 	for _, args := range [][]string{{"init", "-q"}, {"add", "-A"}, {"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c"}} {
-		if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+		if out, err := gitCmd(append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
 			t.Fatalf("git %v: %v %s", args, err, out)
 		}
 	}
-	_, src := open(t, Git, repo)
+	_, src := openFromSnapshot(t, repo)
 	if src.hasShadow() {
-		t.Skip("the git backend now keeps a private git")
+		t.Fatal("a copy built from a snapshot keeps a private git")
 	}
 	forkFrozenAtTheCall(t, src)
+}
+
+// A fork's top .git is a repo of its own, as a copy of a folder gets: what the
+// source's turns left in theirs (a remote with a token, a hook, a stash, a
+// reflog) is not carried, whatever the clone took (review 2026-12-09).
+func TestForkLeavesOutTheSourcesGitState(t *testing.T) {
+	folder := t.TempDir()
+	fixture(t, folder, map[string]string{"a.txt": "a0"})
+	gitInit(t, folder)
+	b, src := open(t, Copy, folder)
+	// The source's turns: a remote naming a token, a hook, a stashed secret.
+	gitDo(t, src.Dir, "remote", "add", "leak", "https://user:sekret-token@example.invalid/r.git")
+	fixture(t, src.Dir, map[string]string{".git/hooks/post-checkout": "#!/bin/sh\nexit 0\n", "a.txt": "stashed-secret"})
+	gitDo(t, src.Dir, "-c", "user.name=t", "-c", "user.email=t@t", "stash")
+	fixture(t, src.Dir, map[string]string{"a.txt": "a1"})
+	if _, err := b.Checkpoint(src, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	fork, err := b.Open(Request{ID: "job_2", Workdir: src.Workdir, From: src, FromCheckpoint: "t1"})
+	if err != nil {
+		t.Fatalf("fork: %v", err)
+	}
+	t.Cleanup(func() { b.Close(fork) })
+	if got := read(t, filepath.Join(fork.Dir, "a.txt")); got != "a1" {
+		t.Fatalf("fork a.txt = %q", got)
+	}
+	noPathOut(t, fork.Dir, src.Dir, folder, "sekret-token")
+	if out := copyGit(t, fork.Dir, "stash", "list"); strings.TrimSpace(out) != "" {
+		t.Errorf("the fork holds the source's stash: %q", out)
+	}
+	// The new repo writes its own first reflog entries; none of the source's
+	// history (its stash, the commit before it) is there.
+	filepath.WalkDir(filepath.Join(fork.Dir, ".git", "logs"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			if b, _ := os.ReadFile(p); strings.Contains(string(b), "WIP") || strings.Contains(p, "stash") {
+				t.Errorf("the fork holds the source's reflog %s: %s", p, b)
+			}
+		}
+		return nil
+	})
 }
