@@ -64,6 +64,7 @@ func TestHidesEachShape(t *testing.T) {
 		{"Bearer single-quoted", `sent Bearer 'fake.token.0123456789' and was refused`, "fake.token.0123456789", `sent Bearer '[hidden]' and was refused`},
 		{"Bearer JSON-escaped quote", `{"error":"invalid Bearer \"fake.token.0123456789\""}`, "fake.token.0123456789", `{"error":"invalid Bearer \"[hidden]\""}`},
 		{"Basic double-quoted", `sent Basic "YWJjOmRlZmdo" and was refused`, "YWJjOmRlZmdo", `sent Basic "[hidden]" and was refused`},
+		{"Bearer nested after quoted lookalike", `sent Bearer "tokens-Bearer fake.token.0123456789"`, "fake.token.0123456789", `sent Bearer "`},
 		{"a named value on the next line", "{\"detail\":\"refused\",\"api_key\":\n\"FAKEproxy0123456789\"}", "FAKEproxy0123456789", `{"detail":"refused"`},
 		// A header line: its value is hidden to the end of the line.
 		{"a named value with a semicolon", "X-Api-Key: FAKEproxy;secondPart0123456789 refused", "secondPart0123456789", "X-Api-Key: "},
