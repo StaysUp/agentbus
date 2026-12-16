@@ -279,11 +279,15 @@ func String(s string, known ...string) string {
 	// so no escape hides one from it.
 	texts, n := readings(s)
 	for _, text := range texts[:n] {
-		for _, m := range scheme.FindAllStringSubmatchIndex(text, -1) {
-			if w := text[m[4]:m[5]]; isWord(w) && len(w) < 16 {
+		for _, loc := range allStarts(scheme, text) {
+			m := scheme.FindStringSubmatchIndex(text[loc[0]:loc[1]])
+			if m == nil {
+				continue
+			}
+			if w := text[loc[0]+m[4] : loc[0]+m[5]]; isWord(w) && len(w) < 16 {
 				continue // "Basic authentication", "Bearer tokens"
 			}
-			sp.add(m[4], m[5])
+			sp.add(loc[0]+m[4], loc[0]+m[5])
 		}
 		for _, sh := range Shapes {
 			if sh.glued {
