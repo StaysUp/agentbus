@@ -21,7 +21,7 @@ var searchIndexMode string
 var indexModes = []string{"empty", "half", "full"}
 
 // withIndex puts s's search index in mode: empty (made, nothing in it),
-// half (every piece up to half the highest rowid) or full.
+// half (every call and reply up to half the highest rowid of each) or full.
 func withIndex(t testing.TB, s *Store, mode string) {
 	t.Helper()
 	if mode == "" {
@@ -30,19 +30,24 @@ func withIndex(t testing.TB, s *Store, mode string) {
 	if err := s.ensureSearchIndex(); err != nil {
 		t.Fatal(err)
 	}
-	var top int64
-	if err := s.r.QueryRow(`SELECT COALESCE(MAX(rowid), 0) FROM pieces`).Scan(&top); err != nil {
+	var calls, replies int64
+	if err := s.r.QueryRow(`SELECT (SELECT COALESCE(MAX(rowid), 0) FROM calls), (SELECT COALESCE(MAX(rowid), 0) FROM replies)`).Scan(&calls, &replies); err != nil {
 		t.Fatal(err)
 	}
 	switch mode {
 	case "half":
-		if top /= 2; top == 0 {
-			return
+		// To fillSearchIndex 0 is every one, and -1 none.
+		calls, replies = calls/2, replies/2
+		if calls == 0 {
+			calls = -1
+		}
+		if replies == 0 {
+			replies = -1
 		}
 	case "empty":
 		return
 	}
-	if err := s.fillSearchIndex(top); err != nil {
+	if err := s.fillSearchIndex(calls, replies); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -149,9 +154,9 @@ func TestSearchIndexDroppedAndRefilled(t *testing.T) {
 	want := search(t, s, SearchQuery{Q: "needle"})
 	full := func() bool {
 		v, mark, err := readMark(s.r)
-		var top int64
-		_ = s.r.QueryRow(`SELECT MAX(rowid) FROM pieces`).Scan(&top)
-		return err == nil && v == searchIndexVersion && mark == top
+		var calls int64
+		_ = s.r.QueryRow(`SELECT MAX(rowid) FROM calls`).Scan(&calls)
+		return err == nil && v == searchIndexVersion && mark.call == calls
 	}
 	s.StartSearchIndex(t.Logf)
 	testwait.Until(t, "the feeder to fill the index", full)
@@ -335,5 +340,143 @@ func TestSearchIndexCloseTwiceAndNoStartAfter(t *testing.T) {
 	s2.mu.Unlock()
 	if started {
 		t.Errorf("a feeder started after the stop")
+	}
+}
+
+// The index holds the pieces Search reads and no other: a call's messages
+// and input items and each kept reply. A call's system blocks and tools, a
+// codex tool item, a piece a runner sent (waiting for its call), and a
+// transport copy an older control kept in pieces are never in it
+// (2026-12-14: two thirds of the first index was such pieces).
+func TestSearchIndexHoldsSearchedPiecesOnly(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	now := time.Unix(1793858039, 0).UTC()
+	sys := json.RawMessage(`{"type":"text","text":"needle in the system"}`)
+	tool := json.RawMessage(`{"name":"Bash","description":"needle in a tool"}`)
+	codexTools := json.RawMessage(`{"type":"additional_tools","tools":[{"name":"needle in codex tools"}]}`)
+	msg := json.RawMessage(`{"role":"user","content":"needle in a message"}`)
+	item := json.RawMessage(`{"type":"message","role":"user","content":[{"type":"input_text","text":"needle in an item"}]}`)
+	reply := json.RawMessage(`{"role":"assistant","content":[{"type":"text","text":"needle in the reply"}]}`)
+	if err := s.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: now, Request: body.Request{Top: json.RawMessage(`{}`),
+		Pieces: []body.Piece{{Kind: body.System, Label: "text", JSON: sys}, {Kind: body.Tool, Label: "Bash", JSON: tool}, {Kind: body.Message, Label: "user", JSON: msg}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.KeepCall(body.Call{Exchange: "x-2", Session: "s1", Vendor: "openai", Time: now, Request: body.Request{Top: json.RawMessage(`{}`),
+		Pieces: []body.Piece{{Kind: body.InputItem, Label: "additional_tools", JSON: codexTools}, {Kind: body.InputItem, Label: "user", JSON: item}}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.KeepReply(body.Reply{Exchange: "x-1", Status: 200, Stop: "end_turn", Time: now, Message: reply}); err != nil {
+		t.Fatal(err)
+	}
+	sent := []byte(`{"vendor":"anthropic","top":"","pieces":[],"note":"needle in a manifest"}`)
+	if _, err := s.KeepPiece(body.Piece{JSON: sent}.Hash(), sent); err != nil {
+		t.Fatal(err)
+	}
+	old := []byte(`{"vendor":"anthropic","pieces":[],"note":"needle in an older manifest"}`)
+	s.mu.Lock()
+	_, err := s.w.Exec(`INSERT INTO pieces(hash, bytes, size, created) VALUES(?, ?, ?, 0)`, body.Piece{JSON: old}.Hash(), old, len(old))
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withIndex(t, s, "full")
+	rowid := func(b []byte) int64 {
+		var id int64
+		if err := s.r.QueryRow(`SELECT rowid FROM pieces WHERE hash = ?`, body.Piece{JSON: b}.Hash()).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	want := map[int64]bool{rowid(msg): true, rowid(item): true, rowid(reply): true}
+	read := map[int64]bool{}
+	rows, err := s.r.Query(`SELECT piece FROM search_indexed`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		read[id] = true
+	}
+	rows.Close()
+	matched := map[int64]bool{}
+	rows, err = s.r.Query(`SELECT rowid FROM search_index WHERE search_index MATCH ?`, trigramQuery(foldText("needle")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		matched[id] = true
+	}
+	rows.Close()
+	if fmt.Sprint(read) != fmt.Sprint(want) || fmt.Sprint(matched) != fmt.Sprint(want) {
+		t.Errorf("the index read %v and matches %v; want the message, the item and the reply, %v", read, matched, want)
+	}
+}
+
+// The index keeps no positions or column sizes (detail=none, columnsize=0),
+// so a query asks for its trigrams joined by AND, and a piece holding them
+// all but not the text is read and matched, and gives no hit. A query of
+// many trigrams asks for some of them, spread over it.
+func TestSearchIndexWithoutPositions(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	withIndex(t, s, "empty")
+	var shape string
+	if err := s.r.QueryRow(`SELECT sql FROM sqlite_master WHERE name = 'search_index'`).Scan(&shape); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(shape, "detail=none") || !strings.Contains(shape, "columnsize=0") {
+		t.Errorf("the index is %s", shape)
+	}
+	now := time.Unix(1793858039, 0).UTC()
+	for i, text := range []string{"a needle here", "nee eed edl dle, apart", "hay"} {
+		x := fmt.Sprintf("x-%d", i)
+		msg, _ := json.Marshal(map[string]string{"role": "user", "content": text})
+		if err := s.KeepCall(body.Call{Exchange: x, Session: "s1", Vendor: "anthropic", Time: now,
+			Request: body.Request{Top: json.RawMessage(`{}`), Pieces: []body.Piece{{Kind: body.Message, Label: "user", JSON: msg}}}}); err != nil {
+			t.Fatal(err)
+		}
+		mustAppend(t, s, event.Event{ID: "evt_" + x, Kind: event.ModelRequested, Session: "s1", Turn: "t_1", Exchange: x, Time: now})
+	}
+	withIndex(t, s, "full")
+	reads := 0
+	s.pieceRead = func(string) { reads++ }
+	res, err := s.Search(SearchQuery{Session: "s1", Q: "Needle", Limit: 10, MaxBytes: SearchPageBytes, MaxScan: SearchScanBytes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Hits) != 1 || res.Hits[0].Call != "x-0" || reads != 2 {
+		t.Errorf("%d reads (want the match and the piece of its trigrams apart), hits %+v", reads, res.Hits)
+	}
+	var long string
+	for i := range 100 {
+		long += fmt.Sprint(i)
+	}
+	if n := strings.Count(trigramQuery(long), " AND ") + 1; n != searchMaxTrigrams {
+		t.Errorf("a long query asks for %d trigrams, want %d", n, searchMaxTrigrams)
+	}
+	if q := trigramQuery(`a"bc`); q != `"a""b" AND """bc"` {
+		t.Errorf("a quote in a query: %s", q)
+	}
+}
+
+// Half filled, a store of one call and one reply indexes neither: -1 is
+// none, never every one (CodeRabbit, 2026-12-14: -1 read as no bound).
+func TestSearchIndexHalfOfOne(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	manyPieces(t, s, 1, map[int]bool{0: true})
+	if err := s.KeepReply(body.Reply{Exchange: "x-0", Status: 200, Time: time.Unix(1793858039, 0).UTC(),
+		Message: json.RawMessage(`{"role":"assistant","content":"a needle"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	withIndex(t, s, "half")
+	var n int
+	if err := s.r.QueryRow(`SELECT COUNT(*) FROM search_indexed`).Scan(&n); err != nil || n != 0 {
+		t.Errorf("half of one call and one reply indexed %d pieces (%v), want none", n, err)
 	}
 }

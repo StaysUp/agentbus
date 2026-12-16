@@ -136,4 +136,5 @@ func (c calls) PieceBytes(string) ([]byte, bool, error)     { return nil, false,
 
 func (c calls) ExchangeElsewhere(string, string, string) (bool, error) { return false, nil }
 func (c calls) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
+func (c calls) ForgetSent([]string) error                              { return nil }
 func (c calls) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }

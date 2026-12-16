@@ -315,6 +315,7 @@ func (r *Runner) beat(ctx context.Context, probe bool) bool {
 		switch {
 		case err == nil && status == http.StatusOK:
 			r.setInterval(rep.ProbeMS)
+			r.ctlProto.Store(int32(rep.Protocol))
 			r.ask = false
 			if full {
 				r.sentKey, r.sentAt = string(key), time.Now()

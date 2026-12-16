@@ -531,7 +531,7 @@ func EventChanges(c *workspace.Changes) *event.TurnChanges {
 		return nil
 	}
 	out := &event.TurnChanges{Isolated: c.From != "" && c.To != "", From: c.From, To: c.To, Count: c.Count,
-		Truncated: c.Truncated, Partial: c.Partial, DiffsCut: c.DiffsCut, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
+		Truncated: c.Truncated, Partial: c.Partial, DiffsCut: c.DiffsCut, DiffsWhy: c.DiffsWhy, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
 		Files: make([]event.ChangedFile, len(c.Files))}
 	for i, f := range c.Files {
 		out.Files[i] = event.ChangedFile{Path: f.Path, Change: f.Change, Size: f.Size, SHA256: f.SHA256,
@@ -547,7 +547,7 @@ func WorkspaceChanges(c *event.TurnChanges) *workspace.Changes {
 		return nil
 	}
 	out := &workspace.Changes{Kind: workspace.KindSnapshot, From: c.From, To: c.To, Count: c.Count, Truncated: c.Truncated,
-		Partial: c.Partial, DiffsCut: c.DiffsCut, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
+		Partial: c.Partial, DiffsCut: c.DiffsCut, DiffsWhy: c.DiffsWhy, ContentLeftOut: c.ContentLeftOut, Error: c.Error,
 		Files: make([]workspace.Change, len(c.Files))}
 	for i, f := range c.Files {
 		out.Files[i] = workspace.Change{Path: f.Path, Change: f.Change, Size: f.Size, SHA256: f.SHA256,

@@ -134,8 +134,9 @@ func secretName(name string) bool {
 // process's known values (redact.Known), in memory only, so what it records
 // has them hidden. Every credential a call carries is remembered before
 // anything of the call is kept or recorded: serve does what the agent sent
-// first, and rememberSet what control's credential puts in its place as soon
-// as it is read. Rewrite does what goes on to the vendor again, at no cost.
+// first, rememberSet what control's credential puts in its place as soon
+// as it is read, Rewrite what goes on to the vendor, and modifyResponse
+// what the vendor's reply headers return (such as Set-Cookie).
 // It reads the same list vendorGuard does, so a call the guard refuses never
 // has a token kept that redaction did not learn first.
 func rememberCredentials(h http.Header, rawQuery string) {
@@ -328,6 +329,9 @@ type exchange struct {
 	// probe: the adapter marked the request as the harness's own check, so
 	// every event of the exchange carries Probe.
 	probe bool
+	// side: the request is a side call (sideCall), so every event of the
+	// exchange carries Side, and its reply ends no turn.
+	side bool
 	// rules: the run turn's command lists (allow, ask, forbid) and the unlisted
 	// default, which the guard applies to every shell command in the reply
 	// (guard.go). allowOnce: command lines allowed once for this turn, from an
@@ -673,13 +677,21 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		return
 	}
 
-	body, err := io.ReadAll(r.Body)
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxDecoded+1))
 	_ = r.Body.Close()
 	if err != nil {
 		if rl != nil {
 			g.cutRequest(rl, r)
 		}
 		http.Error(w, "gateway: the request could not be read", http.StatusBadRequest)
+		return
+	}
+	if len(body) > maxDecoded {
+		// A body past the bound is refused here and sent nowhere, so one
+		// oversized call fails without the gateway buffering it whole and
+		// losing every turn it serves (443). The refusal is recorded under the
+		// turn, so control can tell it from a call that never arrived.
+		g.refuseOversized(w, r, session, runTurn, rl)
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -734,12 +746,25 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		if runTurn == "" {
 			ex.turn = turnID(session, g.adapter.TurnBasis(plain))
 		}
+		// Whether the call is a side call (sideCall) is read once, from the
+		// harness's own bytes, before anything could change or refuse them:
+		// a side call goes on exactly as the harness sent it, past the
+		// history fix and the rewriter both (whose refusal, such as a store
+		// that could not be read, is for the agent's own line only). The
+		// events are read again below whenever the body was replaced. That is
+		// decided by who replaced it, never by comparing bytes: a rewriter may
+		// edit the slice it was given in place (Codex review, 2026-12-15).
+		evs, evErr := g.adapter.RequestEvents(plain)
+		replaced := false
+		for _, e := range evs {
+			ex.side = ex.side || (evErr == nil && sideCall(e))
+		}
 		// A call the guard refused earlier goes back to the model under its
 		// real name, with the refusal as its output (guard.go). The vendor
 		// then gets the body plain, as after a rewrite.
 		// A relayed call was fixed by the runner's gateway already.
-		if fixed, ok := g.fixHistory(g.adapter.Vendor(), plain); ok && rl == nil {
-			plain = fixed
+		if fixed, ok := g.fixHistory(g.adapter.Vendor(), plain); ok && rl == nil && !ex.side {
+			plain, replaced = fixed, true
 			r.Body = io.NopCloser(bytes.NewReader(plain))
 			r.ContentLength = int64(len(plain))
 			r.Header.Del("Content-Encoding")
@@ -754,7 +779,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
 		}
 		var replayed int
-		if g.rewrite != nil && runTurn != "" && rl == nil {
+		if g.rewrite != nil && runTurn != "" && rl == nil && !ex.side {
 			rw := g.rewrite.Rewrite(session, runTurn, plain)
 			g.emit(ex, rw.Events)
 			if rw.Refuse != nil {
@@ -772,7 +797,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			if rw.Body != nil {
 				// What the vendor gets, sent plain: a compressed request is
 				// decoded once and not compressed again.
-				plain, replayed = rw.Body, rw.Replayed
+				plain, replayed, replaced = rw.Body, rw.Replayed, true
 				r.Body = io.NopCloser(bytes.NewReader(plain))
 				r.ContentLength = int64(len(plain))
 				r.Header.Del("Content-Encoding")
@@ -782,8 +807,11 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			}
 		}
 		g.keepBody(ex, plain)
-		if evs, err := g.adapter.RequestEvents(plain); err != nil {
-			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error(), Replayed: replayed}})
+		if replaced {
+			evs, evErr = g.adapter.RequestEvents(plain)
+		}
+		if evErr != nil {
+			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: evErr.Error(), Replayed: replayed}})
 		} else {
 			for i, e := range evs {
 				ex.probe = ex.probe || (e.Kind == event.ModelRequested && e.Probe)
@@ -816,6 +844,10 @@ func turnID(session string, basis []byte) string {
 }
 
 func (g *Gateway) modifyResponse(resp *http.Response) error {
+	// Every credential header the vendor returns (Set-Cookie, X-Api-Key,
+	// Authorization, etc.) is remembered before anything of the reply is
+	// read, kept or recorded — on unwatched and service paths too.
+	rememberCredentials(resp.Header, "")
 	// chatgpt.com streams codex's reply with no Content-Type. Go's server
 	// would then add one it guessed from the first bytes, "text/plain;
 	// charset=utf-8", and the runner's gateway would read the stream as one
@@ -857,7 +889,7 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 			guarded = true
 		}
 	}
-	start := func(raw []byte, cut bool) {
+	start := func(raw []byte, cut, over bool) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if g.closed {
@@ -868,38 +900,52 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 		// Off the reply's path: the agent gets its last bytes now.
 		go func() {
 			defer g.finishing.Done()
-			g.finish(ex, status, header, raw, cut)
+			g.finish(ex, status, header, raw, cut, over)
 		}()
 	}
 	// A guarded reply's exchange finishes once the tee has the whole copy and
 	// the guard has emitted its refusals, whichever comes last: the tee sees
 	// the end of the reply before the guard reads it, and Settle must not
 	// report the turn whole while a tool.refused is still to come.
-	finish, guardEnd := start, func() {}
+	finish, guardEnd := start, func(error) {}
 	if guarded {
 		var (
 			mu      sync.Mutex
 			waiting = 2
 			rawCopy []byte
 			wasCut  bool
+			wasOver bool
+			// The guard stopped the reply for its size (frame or retained
+			// data past the bound). The tee may hold the whole reply, so its
+			// copy is not evidence the agent got it: the call fails like a
+			// copy past the bound, independently of the tee's own over flag.
+			guardOver bool
 		)
 		arrive := func() {
 			mu.Lock()
 			waiting--
 			last := waiting == 0
+			raw, cut, over := rawCopy, wasCut, wasOver || guardOver
 			mu.Unlock()
 			if last {
-				start(rawCopy, wasCut)
+				start(raw, cut, over)
 			}
 		}
-		finish = func(raw []byte, cut bool) {
+		finish = func(raw []byte, cut, over bool) {
 			mu.Lock()
-			rawCopy, wasCut = raw, cut
+			rawCopy, wasCut, wasOver = raw, cut, over
 			mu.Unlock()
 			arrive()
 		}
 		var once sync.Once
-		guardEnd = func() { once.Do(arrive) }
+		guardEnd = func(err error) {
+			once.Do(func() {
+				mu.Lock()
+				guardOver = err == errTooLarge
+				mu.Unlock()
+				arrive()
+			})
+		}
 	}
 	resp.Body = &tee{rc: resp.Body, done: finish}
 	if guarded {
@@ -996,13 +1042,20 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 	http.Error(w, "gateway: "+msg, http.StatusBadGateway)
 }
 
-func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byte, cut bool) {
+func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byte, cut, over bool) {
 	// Whatever path finish takes, the exchange is fully written once what it
 	// handed to the queues is delivered.
 	defer g.flushed(ex.done)
 	latency := g.now().Sub(ex.start).Milliseconds()
 	fail := func(msg string) {
 		g.emit(ex, []event.Event{{Kind: event.ModelResponded, Status: status, LatencyMS: &latency, Error: msg}})
+	}
+	// The copy stopped at the bound, so the adapter never saw the reply whole.
+	// A vendor that went on to a terminal event is not evidence of a reply the
+	// agent got: the call fails rather than being recorded as a whole one.
+	if over {
+		fail(oversizedReply)
+		return
 	}
 	// Adapters come from many authors. A broken one must not stop the gateway,
 	// and every agent's model access with it.
@@ -1061,6 +1114,10 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		if ex.probe && e.Kind != event.ModelResponded && e.Kind != event.SchemaUnexpected {
 			continue
 		}
+		// A side call's reply is not the agent's: its end is not the turn's.
+		if ex.side && e.Kind == event.TurnCompleted {
+			continue
+		}
 		if e.Kind == event.ModelResponded {
 			e.LatencyMS = &latency
 			if cut {
@@ -1090,6 +1147,32 @@ const maxDecoded = 64 << 20
 // unreadableRequest is what an agent is told, and the record says, when the
 // gateway cannot read a request's body: it is refused, never sent on.
 const unreadableRequest = "gateway: the request body could not be read, so it was not sent"
+
+// oversizedRequest is what an agent is told when its request body is larger
+// than maxDecoded: it is refused, never buffered whole and sent on.
+const oversizedRequest = "gateway: the request body is larger than the gateway reads, so it was not sent"
+
+// oversizedReply is what a call's record says when the vendor's reply grew
+// past maxDecoded: the gateway stopped keeping its copy, so the call failed
+// rather than being recorded from a partial reply.
+const oversizedReply = "the vendor's reply is larger than the gateway reads, so the call failed"
+
+// errTooLarge says a read hit its bound. A caller that reads a vendor reply
+// or a quota answer fails that one call rather than filling memory with the
+// rest of it.
+var errTooLarge = errors.New("gateway: the body is larger than the gateway reads")
+
+// readBounded reads r whole, but never more than limit bytes: a reply or a
+// quota answer that grows without end is cut at the bound instead of filling
+// memory. A body past the bound returns errTooLarge with the first limit
+// bytes.
+func readBounded(r io.Reader, limit int) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if len(b) > limit {
+		return b[:limit], errTooLarge
+	}
+	return b, err
+}
 
 func decode(encoding string, raw []byte, what string, cut bool) ([]byte, error) {
 	var r io.Reader
@@ -1192,6 +1275,7 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		e.Client = ex.client
 		e.Turn = ex.turn
 		e.Probe = ex.probe
+		e.Side = ex.side
 		if ex.probe && ex.turn == "" {
 			// The probe has no turn; its run names where it was made
 			// (event.Event Run), whichever gateway records it.
@@ -1199,6 +1283,21 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		}
 		g.queue.push(e)
 	}
+}
+
+// sideCall is the one rule for a side call, the same for every API format:
+// a model request that offers the model no tools. An agent's own line always
+// offers tools (its harness's, and AgentBus's on every turn of claude, codex
+// and opencode), while what a harness asks beside it does not: Claude Code
+// 2.1.341's auto-mode check of a command (claude-sonnet-5, its own system
+// prompt, the transcript as one user message, max_tokens 64 then 8192, not
+// streamed, no tools; seen 2026-12-15 against a local listener, and 2026-12-13
+// in turn t_3ef57837010a04ee, about 22 checks each with a turn.completed),
+// OpenCode's title call, a summary. Each adapter reads its own format's tools
+// into tools_offered. A request the adapter could not read (Error) and the
+// harness's probe (Probe) are not side calls.
+func sideCall(e event.Event) bool {
+	return e.Kind == event.ModelRequested && !e.Probe && e.Error == "" && len(e.ToolsOffered) == 0
 }
 
 // admit says whether a schema.unexpected shape is new to the exchange and
@@ -1444,29 +1543,41 @@ func (q *queue) close() {
 	<-q.done
 }
 
-// tee passes a reply through untouched and keeps a copy. When the reply ends,
-// or stops early, done gets the copy once, with cut set if it did not end cleanly.
+// tee passes a reply through untouched and keeps a copy, at most maxDecoded
+// bytes of it. When the reply ends, or stops early, done gets the copy once,
+// with cut set if it did not end cleanly and over set if the copy passed the
+// bound, so the call fails instead of being recorded from a partial reply.
 type tee struct {
 	rc   io.ReadCloser
 	buf  bytes.Buffer
+	over bool
 	once sync.Once
-	done func(raw []byte, cut bool)
+	done func(raw []byte, cut, over bool)
 }
 
 func (t *tee) Read(p []byte) (int, error) {
 	n, err := t.rc.Read(p)
-	t.buf.Write(p[:n])
+	if !t.over {
+		if room := maxDecoded - t.buf.Len(); n > room {
+			t.over = true
+			if room > 0 {
+				t.buf.Write(p[:room])
+			}
+		} else {
+			t.buf.Write(p[:n])
+		}
+	}
 	switch {
 	case err == io.EOF:
-		t.once.Do(func() { t.done(t.buf.Bytes(), false) })
+		t.once.Do(func() { t.done(t.buf.Bytes(), false, t.over) })
 	case err != nil:
-		t.once.Do(func() { t.done(t.buf.Bytes(), true) })
+		t.once.Do(func() { t.done(t.buf.Bytes(), true, t.over) })
 	}
 	return n, err
 }
 
 func (t *tee) Close() error {
 	err := t.rc.Close()
-	t.once.Do(func() { t.done(t.buf.Bytes(), true) })
+	t.once.Do(func() { t.done(t.buf.Bytes(), true, t.over) })
 	return err
 }

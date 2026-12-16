@@ -221,19 +221,20 @@ func newSessionOf(t *testing.T, svc *service, tok string, wsBody map[string]any)
 // reactor trigger, keyed on the turn and session-less, so it is not a session
 // event). Neither the reply nor the log quotes PATH.
 func TestRunMissingAgentIsRefused(t *testing.T) {
+	t.Parallel()
 	const mark = "/Users/PATH-MARK/bin"
-	t.Setenv("PATH", mark+":"+os.Getenv("PATH"))
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
 	for _, tc := range []struct{ agent, product string }{
 		{"claude", "Install Claude Code (curl -fsSL https://claude.ai/install.sh | bash) and run claude once to sign in"},
 		{"codex", "Install the Codex CLI (npm install -g @openai/codex) and run codex once to sign in"},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
+			ownEnv(t).Setenv("PATH", mark+":"+os.Getenv("PATH"))
+			ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+			ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 			home := t.TempDir()
 			loginFake(t)
-			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
-				chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
+			svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
+				chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: ownEnv(t).Getenv,
 				lookPath: func(string) (string, error) { return "", exec.ErrNotFound }})
 			if err != nil {
 				t.Fatal(err)
@@ -267,16 +268,17 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 // closing event. run.started is written before the child starts, so it
 // must be closed, with the reason.
 func TestRunThatCannotStartIsClosed(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	bad := filepath.Join(t.TempDir(), "claude")
 	if err := os.WriteFile(bad, []byte("#!/nonexistent/interpreter\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
-		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: ownEnv(t).Getenv,
 		lookPath: func(string) (string, error) { return bad, nil }})
 	if err != nil {
 		t.Fatal(err)

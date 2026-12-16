@@ -33,6 +33,9 @@ func (agy) Info() Info {
 		// invoke_subagent did not stop one. Its turns run, and each says so
 		// on its turn.started (his call, 2026-11-13; Unkept).
 		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: AgySubagentsUnkept}},
+		// tool:edit gives or withholds its edit rules (Edit, Args); agy
+		// asks no person, so an ask leaves edits off, as forbid does.
+		ToolRules: []ToolRule{{Name: "edit"}},
 		// Where agy sends its Code Assist calls (Wire sets it). On a Gemini
 		// key agy called GOOGLE_GEMINI_BASE_URL only, never CLOUD_CODE_URL
 		// (agy 1.5.21, 2026-12-01, both at local listeners).
@@ -94,8 +97,8 @@ func (agy) Info() Info {
 		Keychain:     []string{"gemini"},
 		KeychainOnly: true,
 		// A Connect before 0.6.11 kept agy's home in control's
-		// subscriptions folder under this name. Nothing reads it; it goes
-		// when the person removes agy's stored token.
+		// subscriptions folder under this name. Nothing reads or removes
+		// it, and no turn edits it.
 		Leftover: "agy-home",
 		// Plan usage is the body of its startup call
 		// retrieveUserQuotaSummary, buckets of a fraction left (agy 1.5.21,

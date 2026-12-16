@@ -145,4 +145,5 @@ func (r recStub) PieceBytes(string) ([]byte, bool, error)     { return nil, fals
 
 func (r recStub) ExchangeElsewhere(string, string, string) (bool, error) { return false, nil }
 func (r recStub) KeepPiece(string, []byte) (bool, error)                 { return false, nil }
+func (r recStub) ForgetSent([]string) error                              { return nil }
 func (r recStub) AppendOnceAll(evs []event.Event) ([]bool, error)        { return make([]bool, len(evs)), nil }

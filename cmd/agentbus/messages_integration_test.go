@@ -192,15 +192,15 @@ func startRunDirect(t *testing.T, svc *service, tok, agent, stdout string) (stri
 
 func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate bool) (string, string) {
 	t.Helper()
-	t.Setenv("ABTEST_FAKE_STDOUT", stdout)
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", stdout)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("ABTEST_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": agent, "folder": t.TempDir(), "isolate": isolate, "prompt": "one"})
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 	id := out["session"].(string)
 	waitClosed(t, svc.store, id)
 	// run.ended can arrive while the runner's job still holds the workspace.
@@ -224,16 +224,17 @@ func startRunIn(t *testing.T, svc *service, tok, agent, stdout string, isolate b
 }
 
 func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_AGENT", "1")
-	t.Setenv("ABTEST_FAKE_VERSION", "2.1.318 (Claude Code)")
-	t.Setenv("ABTEST_FAKE_AUTH_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_VERSION", "2.1.318 (Claude Code)")
+	ownEnv(t).Setenv("ABTEST_FAKE_AUTH_EXIT", "0")
 	home := t.TempDir()
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf,
 		lookPath: func(name string) (string, error) {
 			if name == "claude" {
@@ -298,13 +299,14 @@ func TestHarnessesListsFoundVersionsAndSignIn(t *testing.T) {
 		t.Fatal("a path or the status output reached the reply")
 	}
 	// Kept for a minute: a changed version is not seen yet.
-	t.Setenv("ABTEST_FAKE_VERSION", "codex-cli 9.9.9")
+	ownEnv(t).Setenv("ABTEST_FAKE_VERSION", "codex-cli 9.9.9")
 	if _, raw2 := getAPI(t, svc, tok, "/api/v0/harnesses"); raw2 != raw {
 		t.Fatalf("not cached: %s", raw2)
 	}
 }
 
 func TestRunStoresResumeIDAndNothingElseFromStdout(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
@@ -337,6 +339,7 @@ func TestRunStoresResumeIDAndNothingElseFromStdout(t *testing.T) {
 }
 
 func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	oldToolDefaults(t, home)
 	svc := runService(t, home, nil, 0)
@@ -371,17 +374,17 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 			t.Fatalf("%s: a closed run with a resume_id is not resumable", name)
 		}
 		report := filepath.Join(t.TempDir(), "report")
-		t.Setenv("ABTEST_FAKE_OUT", report)
-		t.Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
+		ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+		ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 		if tc.agent == "codex" {
-			t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"thread.started","thread_id":"`+idB+`"}`+"\n")
+			ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"thread.started","thread_id":"`+idB+`"}`+"\n")
 		}
-		t.Setenv("ABTEST_FAKE_EXIT", "4")
+		ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "4")
 		// The agent waits for release, so the turn still runs when the reply is
 		// read: a fake that exits at once can end its turn between two of
 		// postTurn's polls, and the reply then says failed (CI, 2026-11-27).
 		release := filepath.Join(t.TempDir(), "release")
-		t.Setenv("ABTEST_FAKE_WAIT", release)
+		ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 		body := map[string]any{"prompt": "--next"}
 		// read_only was retired (B12): the turn body no longer carries it, so tc.readOnly
 		// only labels the case; every case gets the same normal args.
@@ -436,14 +439,15 @@ func TestRunWithSessionRunsNextTurnInSameSession(t *testing.T) {
 			"run.started turn.started context.added run.ended turn.changed" {
 			t.Fatalf("%s: events %s", name, got)
 		}
-		t.Setenv("ABTEST_FAKE_OUT", "")
-		t.Setenv("ABTEST_FAKE_WAIT", "")
+		ownEnv(t).Setenv("ABTEST_FAKE_OUT", "")
+		ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 	}
 }
 
 func jsonOf(v any) string { b, _ := json.Marshal(v); return string(b) }
 
 func TestRunWithSessionRefusals(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
@@ -514,8 +518,8 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	// While a turn runs: 409, and not resumable.
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("ABTEST_FAKE_WAIT", release)
-	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 	if code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "two"}); code != http.StatusAccepted {
 		t.Fatalf("second turn: %d %s", code, raw)
 	}
@@ -549,7 +553,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	// The first run of a session is still running: the message waits
 	// (pending, offered as a note), not refused as "cannot be continued".
 	release2 := filepath.Join(t.TempDir(), "release")
-	t.Setenv("ABTEST_FAKE_WAIT", release2)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release2)
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run %d %s", code, raw)
@@ -563,7 +567,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	waitClosedN(t, svc, running, 2)
 	waitIdle(t, svc, id)
 	waitIdle(t, svc, running)
-	t.Setenv("ABTEST_FAKE_WAIT", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", "")
 
 	// Body refusals, as runs.
 	const badPrompt = "prompt must be from 1 byte to 256 KiB, with no NUL byte"
@@ -649,7 +653,7 @@ func TestRunWithSessionRefusals(t *testing.T) {
 	}
 
 	// The session's own agent, sent again, is accepted (a turn carries no folder).
-	t.Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", claudeResultB)
 	if code, _, raw := postMessage(t, svc, tok, id, map[string]any{"prompt": "same", "agent": "claude"}); code != http.StatusAccepted {
 		t.Fatalf("own agent sent again: %d %s, want 202", code, raw)
 	}
@@ -660,12 +664,13 @@ func TestRunWithSessionRefusals(t *testing.T) {
 // (pending: offered to the first as a note, which the fake agent never
 // takes), and both run, one after the other.
 func TestRunWithSessionOneTurnAtATime(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	id, _ := startRun(t, svc, tok, "claude", claudeResultA)
 	release := filepath.Join(t.TempDir(), "release")
-	t.Setenv("ABTEST_FAKE_WAIT", release)
+	ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
 	var wg sync.WaitGroup
 	codes := make([]int, 2)
 	queued := make([]bool, 2)

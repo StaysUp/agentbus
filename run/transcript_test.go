@@ -1,6 +1,8 @@
 package run
 
 import (
+	"errors"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -91,5 +93,28 @@ func TestTranscriptBudget(t *testing.T) {
 		if got, _ := e.transcript("s", MaxPrompt-100, head); got != "" {
 			t.Errorf("a prompt near MaxPrompt still got %d bytes of transcript", len(got))
 		}
+	}
+}
+
+// A turn whose history is lost is told so even when no earlier turn fits
+// beside its prompt, and its continuity says transcript, so its record gets
+// history.missing too. With no room for that notice, the turn does not start.
+// A turn whose history is whole gets nothing in that case, as before.
+// (Codex review, 2026-12-14, P1: a prompt near MaxPrompt dropped both.)
+func TestAsTextLostAlwaysSaid(t *testing.T) {
+	e, st := transcriptEngine(t, nil)
+	turnWith(t, st, 1, "", "claude", "m", "q1", strings.Repeat("r", 4000))
+	head := lostHead("t1", "its call was refused")
+	near := MaxPrompt - 1000
+	cont, ctx, err := e.asText("s", near, head, true)
+	if err != nil || cont != ByTranscript || ctx != head+transcriptNoneFit+transcriptFoot {
+		t.Errorf("lost, no turn fits: continuity %q err %v context %q", cont, err, ctx)
+	}
+	if cont, ctx, err := e.asText("s", near, transcriptHead, false); err != nil || cont != "" || ctx != "" {
+		t.Errorf("whole history, no turn fits: continuity %q err %v context %q", cont, err, ctx)
+	}
+	_, _, err = e.asText("s", MaxPrompt-10, head, true)
+	if r, ok := errors.AsType[*Refusal](err); !ok || r.Status != http.StatusRequestEntityTooLarge {
+		t.Errorf("lost, no room for the notice: err %v, want a 413 refusal", err)
 	}
 }

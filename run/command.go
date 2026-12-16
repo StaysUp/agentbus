@@ -78,7 +78,7 @@ func RunCommand(ctx context.Context, c Command, stop <-chan struct{}) CommandEnd
 	out := &counted{tail: logfile.Tail{Max: max(c.OutputMax, 1)}}
 	cmd := exec.Command("/bin/sh", "-c", c.Line)
 	cmd.Dir = c.Dir
-	cmd.Env = append(commandEnv(os.Environ(), c.Dir), proctag.Env(c.Turn, c.Workspace)...)
+	cmd.Env = append(append(commandEnv(os.Environ(), c.Dir), proctag.Env(c.Turn, c.Workspace)...), proctag.Nested(os.Environ())...)
 	// Every key the command's environment carries is this process's known
 	// value before it starts: what it prints is hidden where it is written.
 	redact.Known.Remember(secretValues(cmd.Env)...)

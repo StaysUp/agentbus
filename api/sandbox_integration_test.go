@@ -19,6 +19,7 @@ import (
 // with no mode is a Sandbox one, a turn it starts there is a Sandbox job too,
 // and a Copy or Direct one is refused. A Copy agent may still make either.
 func TestSandboxAgentMakesOnlySandbox(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), "permissions.toml")
 	os.WriteFile(perm, nil, 0o600)
 	e, dir := askEnvWith(t, perm)

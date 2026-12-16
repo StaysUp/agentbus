@@ -22,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
+	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -77,6 +78,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "the guard's child reached the tests")
 		os.Exit(4)
 	}
+	// A run that nears its -timeout first has the controls and runners its
+	// tests started write their goroutine stacks to the log (testchild).
+	flag.Parse()
+	testchild.Watch()
 	os.Exit(m.Run())
 }
 
@@ -153,7 +158,7 @@ func fakeAPI() (base, tok string) {
 	return "", ""
 }
 
-// toolsName is a turn's own name for the tool server (harness.NewToolsName).
+// toolsName is a session's own name for the tool server (harness.ToolsNameFor).
 var toolsName = regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
 
 // codexToolsURL is codex's -c for the tool server's address, under a turn's
@@ -278,12 +283,13 @@ func fakeAgent() {
 	}
 	fmt.Printf("url=%s\n", claudeGatewayEnv("ANTHROPIC_BASE_URL"))
 	fmt.Printf("args=%s\n", strings.Join(os.Args[1:], " "))
-	fmt.Print(os.Getenv("ABTEST_FAKE_STDOUT"))
 	// With ABTEST_FAKE_CALL=1, one model call through the base URL, as
 	// Claude Code makes it. With 2, a second call whose conversation differs
 	// from the first, as one after a compaction does.
-	calls := []string{`{"model":"claude-x","messages":[{"role":"user","content":"fake turn"}]}`,
-		`{"model":"claude-x","messages":[{"role":"user","content":"summary of the turn so far"}]}`}
+	// Each offers a tool, as an agent's own call does: one with none is a
+	// side call, which ends no turn.
+	calls := []string{`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"fake turn"}]}`,
+		`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"summary of the turn so far"}]}`}
 	n, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_CALL"))
 	calls = calls[:min(n, len(calls))]
 	// With ABTEST_FAKE_BODY, that one model call instead.
@@ -762,8 +768,47 @@ func fakeAgent() {
 	if b := os.Getenv("ABTEST_FAKE_CALL_AFTER"); b != "" {
 		afterCalls(b, fakeClaudeCallAfter)
 	}
+	// With ABTEST_FAKE_LINGER it starts a process of its own, prints its
+	// result, then waits on that process, as Claude Code waited on a
+	// background make gate past its turn's end (2026-12-12). The process is
+	// this binary as a holder, so its tag reads (detach); its pid goes to the
+	// file named before the result, so the grace cannot end the agent first.
+	var holder *exec.Cmd
+	if p := os.Getenv("ABTEST_FAKE_LINGER"); p != "" {
+		holder = fakeLinger(p)
+	}
+	// Its result last, as a harness ends its turn: a run ends a child that
+	// has not exited a grace after it (run.DoneGrace).
+	fmt.Print(os.Getenv("ABTEST_FAKE_STDOUT"))
+	if holder != nil {
+		_ = holder.Wait()
+	}
 	code, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_EXIT"))
 	os.Exit(code)
+}
+
+// fakeLinger starts a holder in the agent's own process group, writes its pid
+// to file, and answers it, for the agent to wait on.
+func fakeLinger(file string) *exec.Cmd {
+	exe, err := os.Executable()
+	if err != nil {
+		os.Exit(1)
+	}
+	var env []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "ABTEST_FAKE_AGENT=") {
+			env = append(env, kv)
+		}
+	}
+	holder := exec.Command(exe)
+	holder.Env = append(env, holdEnv+"=1")
+	if holder.Start() != nil {
+		os.Exit(1)
+	}
+	if os.WriteFile(file+".tmp", []byte(strconv.Itoa(holder.Process.Pid)), 0o600) != nil || os.Rename(file+".tmp", file) != nil {
+		os.Exit(1)
+	}
+	return holder
 }
 
 // fakeOpencodeMessage is opencode run's arguments a without its message, and

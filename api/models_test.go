@@ -82,6 +82,7 @@ func idsOf(l ModelList) string {
 }
 
 func TestModelLists(t *testing.T) {
+	t.Parallel()
 	e, subs, orCalls := modelsEnv(t)
 
 	// claude on its subscription: the aliases, fixed.
@@ -156,6 +157,7 @@ const (
 // reads; with no key set no call is made. A key replaced drops the list
 // fetched with the old one. No reply holds a key.
 func TestAPIKeyModelLists(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)

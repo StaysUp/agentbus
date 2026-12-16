@@ -184,10 +184,11 @@ type ApplyState struct {
 // maxToolInput: a tool call's input is left out past this, with input_left_out.
 const maxToolInput = 4 << 10
 
-// activityPageLimit is the events a page of buildActivity reads, 1000 in
-// production. A test lowers it to reach many pages with few events, since
-// buildActivity now reads every page, with no cap on their number.
-var activityPageLimit = 1000
+// activityPageLimit is the events a page of buildActivity reads, unless
+// API.activityPage names fewer: a test lowers that on its own API to reach
+// many pages with few events, since buildActivity reads every page, with no
+// cap on their number.
+const activityPageLimit = 1000
 
 // GET /api/v0/turns/<id>/diff: one turn's summary; its lists page elsewhere.
 func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
@@ -402,9 +403,13 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 	// The gateway stores a call's tool.refused before its tool.requested,
 	// so a refusal waits here for its call.
 	refused := map[string]string{}
+	page := activityPageLimit
+	if a.activityPage > 0 {
+		page = a.activityPage
+	}
 	var after int64
 	for {
-		recs, more, err := a.cfg.Store.Page(after, f, activityPageLimit, store.PageBytes)
+		recs, more, err := a.cfg.Store.Page(after, f, page, store.PageBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -534,6 +539,7 @@ const (
 	applyBusy          = "an apply of an earlier turn of this session has not ended; ask again once it has"
 	applyUpdateInTurn  = "a turn of this workspace took in your folder while it runs, so nothing can be applied until it ends; then apply the workspace, which carries that turn's changes too"
 	applyOffline       = "the folder's machine is offline, so nothing was written: start agentbus runner there, then ask again"
+	applyTurnNotEnded  = "a turn of this workspace has not ended, so its changes are not ready yet; ask again once it ends (turn.ended)"
 )
 
 // POST /api/v0/workspaces/<id>/apply: put the turn's changes into the person's

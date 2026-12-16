@@ -1,8 +1,8 @@
 package runner
 
-// The runner's own store is an outbox for each attempt's record. The store
-// is the log: every event of the turn is written there first, in seq order.
-// What control has of it is a cursor per attempt, kept on disk in Outbox and
+// The runner's own store is two things: where each attempt's record is
+// written first, in seq order, and the outbox that sends it to control. What
+// control has of it is a cursor per attempt, kept on disk in Outbox and
 // moved only when control took a batch (forward). Every runner start, and
 // every OutboxEvery after, sends what is past each cursor, whether or not
 // the attempt's end was kept (pending.go): a runner stopped mid-turn, before
@@ -14,11 +14,26 @@ package runner
 // event id once (store.AppendOnce), so a batch sent again stores nothing
 // twice.
 //
-// This is the persistent queue of the OpenTelemetry collector
-// (exporterhelper/internal/queue/persistent_queue.go): an item is deleted
-// only when its consumer confirms it, and what was not confirmed is sent
-// again after a restart. Our store is its write side already; the cursor
-// is its read index.
+// Since runner protocol 15 this store is not the sessions' history: a turn
+// reads its session's earlier turns from control's record (history.go), and
+// only the turn running now from here. So once an entry goes, the runner asks
+// control what it lacks of the turn (POST /api/v0/runner/record/held) and,
+// when it lacks nothing, removes the turn from this store: its events, its
+// probes' and its calls' bodies (store.RemoveTurn). That is NATS JetStream's
+// interest retention: a message goes once every reader that wants it has
+// acknowledged it. Before 15 this runner's own next turn read its history
+// here, a second reader, and nothing was ever removed: 6.5 GB on one Mac by
+// 2026-12-14. The OpenTelemetry collector's persistent queue has one reader,
+// its exporter, and deletes an item when it confirms it; this store is that
+// queue only now that the runner no longer reads it. Under a control older
+// than 15, which serves no history, nothing is removed.
+//
+// From start, beside the jobs, the runner trims what an older runner left:
+// each finished turn this store holds that no entry, kept end or running
+// attempt names, checked against control the same way, kept whole when
+// control lacks even one of its event ids or calls (trim). SQLite reuses the
+// freed pages for new writes, so the file stops growing; shrinking it is the
+// copy-and-swap tool's work, never the runner's (trim.go).
 //
 // The outbox is bounded as the collector's queue is. By size: it holds at
 // most OutboxMaxEntries attempts, and past that a new turn does not start
@@ -27,7 +42,8 @@ package runner
 // drain still has OutboxMaxAge after it entered is given up, as the
 // collector's retry gives up after its max elapsed time. And a batch control
 // answers with a 5xx recordTries passes in a row is given up, as a turn's
-// final send gives one up (send).
+// final send gives one up (send). Both bound only the outbox's entries,
+// never the store: a session's history is control's.
 //
 // Giving an attempt up drops its place only: its events stay in the
 // runner's own store, and the runner logs it. Control's record never reads
@@ -42,6 +58,8 @@ package runner
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,13 +188,21 @@ func (r *Runner) endOutbox(ctx context.Context, at *attempt) {
 	r.drainOne(ctx, at, session, false)
 }
 
+// historyDone tells the runner's History that the attempt's turn ended
+// here, so what own replay kept of it goes (history.go).
+func (r *Runner) historyDone(at *attempt) {
+	if r.hist != nil && at.job.Turn != "" {
+		r.hist.Done(at.job.Session, at.job.Turn)
+	}
+}
+
 // drainOne sends what control lacks of the attempt's record, and takes the
 // attempt out of the outbox once nothing more can come and control holds
 // it all, or control refused it (its answer), or answered its batch with a
 // 5xx recordTries passes in a row, or, when aged is set, it is older than
 // OutboxMaxAge. Anything else, control away or the runner's own store
 // unreadable, keeps it for the next pass.
-func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged bool) {
+func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged bool) (took bool) {
 	// Settled first: what was recorded before is then all in the store, and
 	// the forward below sends it. A runner before this one that stopped
 	// took its gateways' calls with it, so its turns read as settled here.
@@ -184,7 +210,7 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged
 	at.mu.Lock()
 	at.refused, at.fived = false, false
 	at.mu.Unlock()
-	took, _ := at.forward(ctx, session, false)
+	took, _ = at.forward(ctx, session, false)
 	at.mu.Lock()
 	refused, fived := at.refused, at.fived
 	if fived {
@@ -198,6 +224,9 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged
 		r.dropOutbox(at.a.ID)
 	case took && settled:
 		r.dropOutbox(at.a.ID)
+		// Control holds the turn: this store's copy of it goes, once
+		// control says it lacks nothing of it.
+		r.removeHeld(ctx, session, at.job.Turn)
 	case fives >= recordTries:
 		r.cfg.Logf("job %s: control failed the turn's record %d times; it leaves the outbox, and its events stay in this runner's store", at.job.ID, fives)
 		r.dropOutbox(at.a.ID)
@@ -213,6 +242,7 @@ func (r *Runner) drainOne(ctx context.Context, at *attempt, session string, aged
 		r.saveOutbox(at, session, at.sent.after)
 		at.fwdMu.Unlock()
 	}
+	return took
 }
 
 func (r *Runner) dropOutbox(attemptID string) {
@@ -284,32 +314,102 @@ func (r *Runner) drainOutbox(ctx context.Context) {
 		if _, err := os.Stat(r.keptPath(id)); r.cfg.Finishes != "" && err == nil {
 			continue
 		}
-		b, err := os.ReadFile(r.outboxPath(id))
-		var e outboxEntry
-		if err != nil || json.Unmarshal(b, &e) != nil || e.Attempt != id {
-			r.cfg.Logf("outbox.unreadable file=%s", d.Name())
+		e, ok := r.readEntry(d)
+		if !ok {
 			continue
 		}
-		if e.Opened.IsZero() {
-			// An entry of 0.6.11 slice 4 has no time: its file's is the
-			// latest the attempt can have entered.
-			if fi, err := d.Info(); err == nil {
-				e.Opened = fi.ModTime()
-			}
-		}
-		at := &attempt{r: r, job: queue.Job{ID: e.Job, Kind: queue.KindTurn, Turn: e.Turn, Session: e.Session},
-			session: e.Session, outbox: true, outSession: e.Session, outOpened: e.Opened, fives: e.Fives,
-			cancel: make(chan struct{}), stale: make(chan struct{})}
-		at.a.ID, at.a.Number, at.a.OwnLogin = e.Attempt, e.Number, e.OwnLogin
-		at.sent.after = e.After
-		for _, x := range e.Owed {
-			if at.sent.owed == nil {
-				at.sent.owed = map[string]owe{}
-			}
-			at.sent.owed[x] = owe{Call: true, Reply: true}
-		}
-		r.drainOne(ctx, at, e.Session, time.Since(e.Opened) > OutboxMaxAge)
+		r.drainOne(ctx, r.entryAttempt(e), e.Session, time.Since(e.Opened) > OutboxMaxAge)
 	}
+	r.reclaim()
+}
+
+// readEntry reads the outbox entry of d, saying whether it could.
+func (r *Runner) readEntry(d os.DirEntry) (outboxEntry, bool) {
+	id, _ := strings.CutSuffix(d.Name(), ".json")
+	b, err := os.ReadFile(r.outboxPath(id))
+	var e outboxEntry
+	if err != nil || json.Unmarshal(b, &e) != nil || e.Attempt != id {
+		r.cfg.Logf("outbox.unreadable file=%s", d.Name())
+		return e, false
+	}
+	if e.Opened.IsZero() {
+		// An entry of 0.6.11 slice 4 has no time: its file's is the
+		// latest the attempt can have entered.
+		if fi, err := d.Info(); err == nil {
+			e.Opened = fi.ModTime()
+		}
+	}
+	return e, true
+}
+
+// entryAttempt is the attempt an entry names, as the drain sends it: no
+// work of this runner holds it.
+func (r *Runner) entryAttempt(e outboxEntry) *attempt {
+	at := &attempt{r: r, job: queue.Job{ID: e.Job, Kind: queue.KindTurn, Turn: e.Turn, Session: e.Session},
+		session: e.Session, outbox: true, outSession: e.Session, outOpened: e.Opened, fives: e.Fives,
+		cancel: make(chan struct{}), stale: make(chan struct{})}
+	at.a.ID, at.a.Number, at.a.OwnLogin = e.Attempt, e.Number, e.OwnLogin
+	at.sent.after = e.After
+	for _, x := range e.Owed {
+		if at.sent.owed == nil {
+			at.sent.owed = map[string]owe{}
+		}
+		at.sent.owed[x] = owe{Call: true, Reply: true}
+	}
+	return at
+}
+
+// flushSession sends control what it lacks of session's earlier turns, before
+// a turn of the session reads them from control (history.go): every outbox
+// entry of the session but the attempt's own, self. It says whether control
+// took all of them; a turn that reads its history from control does not
+// start when it did not (FlushFailed).
+func (r *Runner) flushSession(ctx context.Context, session, self string) bool {
+	if r.cfg.Outbox == "" || session == "" {
+		return true
+	}
+	entries, err := os.ReadDir(r.cfg.Outbox)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// What it holds of the session cannot be known.
+		return false
+	}
+	all := true
+	for _, d := range entries {
+		id, ok := strings.CutSuffix(d.Name(), ".json")
+		if !ok || id == self {
+			continue
+		}
+		e, ok := r.readEntry(d)
+		if !ok || e.Session != session {
+			// An entry that cannot be read names no session: it holds
+			// nothing a turn could be read from.
+			continue
+		}
+		at := r.liveAttempt(id)
+		if at == nil {
+			at = r.entryAttempt(e)
+		}
+		if !r.drainOne(ctx, at, e.Session, false) {
+			all = false
+		}
+	}
+	return all
+}
+
+// FlushFailed is why a turn did not start when control did not take what
+// this runner held of the session's earlier turns.
+const FlushFailed = "control does not hold all of this session's earlier turns yet, and this runner could not send them, so the turn did not start; check that the runner reaches control, then send it again"
+
+// liveAttempt is the attempt id this runner works on now, or nil.
+func (r *Runner) liveAttempt(attemptID string) *attempt {
+	r.attemptsMu.Lock()
+	defer r.attemptsMu.Unlock()
+	for _, at := range r.attempts {
+		if at.a.ID == attemptID {
+			return at
+		}
+	}
+	return nil
 }
 
 // working says this runner holds the attempt id now.

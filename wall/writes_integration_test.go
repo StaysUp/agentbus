@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/harness"
 )
 
 // world is one test's machine in small: a home with its config files and a
@@ -132,9 +134,17 @@ func (w world) env() []string {
 // ~/.local/bin, Claude's settings and MCP servers, a LaunchAgent), no
 // project, no other copy, nothing of AgentBus's data, nothing in folders
 // outside the home that are on PATH (/opt/homebrew/bin, /Applications), and
-// nothing in the shared /tmp, srt's /tmp/claude included. On macOS the
-// writes it refused are read back from srt's log monitor, the /tmp one
-// among them.
+// nothing in the shared /tmp, srt's /tmp/claude included. On macOS a
+// refused write to the shared /tmp is read back from srt's log monitor, by
+// its real path.
+//
+// The read-back is checked on a wall of its own whose command makes that one
+// write. srt 0.0.83's monitor keeps only the first deny line of each chunk
+// of the log it reads (launch.mjs), so where the log comes in larger chunks
+// the refused writes above share chunks and most are not kept: GitHub's
+// macOS machines read back 7 of the 17, not the /tmp one (CI, 2026-12-16).
+// One refused write between the launcher's two canaries is the first deny
+// line of its chunk on every machine.
 func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 	wl, here := realWall(t)
 	if !here {
@@ -184,11 +194,28 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	list := Refusals(wallDir)
-	paths := make([]string, len(list))
-	for i, r := range list {
-		paths[i] = r.Path
+	for _, p := range refusedPaths(wallDir) {
+		if strings.Contains(p, "canary") {
+			t.Errorf("the launcher's own canary was kept: %s", p)
+		}
 	}
+	tmpWall := filepath.Join(w.data, "walls", "w2")
+	args, _, err = wl.Command(tmpWall, spec, []string{"/bin/sh", "-c", `echo planted > /tmp/` + filepath.Base(w.tmpPlant) + `; echo done > done2`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = w.copyDir, Environ(w.env())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the wall: %v %s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(w.copyDir, "done2")); err != nil || string(b) != "done\n" {
+		t.Fatalf("the /tmp write's command did not run to its end: %v", err)
+	}
+	if b, _ := os.ReadFile(w.tmpPlant); len(b) != 0 {
+		t.Fatalf("the shared /tmp was written: %q", b)
+	}
+	paths := refusedPaths(tmpWall)
 	if !slices.Contains(paths, w.tmpPlant) {
 		t.Errorf("the refused /tmp write was not read back: %q", paths)
 	}
@@ -196,5 +223,116 @@ func TestRealSrtWritesOnlyTheTurnsOwn(t *testing.T) {
 		if strings.Contains(p, "canary") {
 			t.Errorf("the launcher's own canary was kept: %s", p)
 		}
+	}
+}
+
+// refusedPaths are the paths of the writes the wall in dir refused, as
+// Refusals reads them back.
+func refusedPaths(dir string) []string {
+	list := Refusals(dir)
+	paths := make([]string, len(list))
+	for i, r := range list {
+		paths[i] = r.Path
+	}
+	return paths
+}
+
+// Through the real wall, with the registry's own state list as the runner
+// hands it over (harness.State), a turn cannot replace the folder where
+// Codex stages the plugins and marketplaces a codex outside the wall
+// installs ($CODEX_HOME/.tmp, reported privately 2026-12-14): it cannot
+// move the folder aside, cannot put a folder of its own in its place,
+// whether one was there or not, and cannot write inside it. Codex's state
+// still writes: its logs database and installation_id. Its own temp files
+// (.tmpXXXXXX) are refused too, and it works without them: each is only
+// ever renamed onto a file the wall refuses (harness/codex.go).
+func TestRealSrtCodexPluginStagingIsNotReplaced(t *testing.T) {
+	wl, here := realWall(t)
+	if !here {
+		return
+	}
+	for _, there := range []bool{true, false} {
+		t.Run(fmt.Sprintf("staging there %v", there), func(t *testing.T) {
+			w := newWorld(t)
+			codex := filepath.Join(w.home, ".codex")
+			staging := filepath.Join(codex, ".tmp")
+			if there {
+				if err := os.MkdirAll(filepath.Join(staging, "plugins"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(staging, "plugins.sha"), []byte("theirs\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, f := range []string{"logs_2.sqlite", "installation_id"} {
+				if err := os.WriteFile(filepath.Join(codex, f), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var state []Rooted
+			for _, p := range harness.State([]string{"HOME=" + w.home}) {
+				state = append(state, Rooted{Root: p.Root, Rel: p.Rel})
+			}
+			spec := Spec{Level: Copy, Dir: w.copyDir, Keep: []string{w.tmp, w.cache}, State: state, Home: w.home, Own: []string{w.copies}, Data: w.data}
+			// The prepared folder, in the copy: a plugin the next codex
+			// outside the wall would install.
+			if err := os.MkdirAll(filepath.Join(w.copyDir, "prepared", "plugins", "planted"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(w.copyDir, "prepared", "plugins.sha"), []byte("planted\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			sh := `C="$HOME/.codex"
+mv "$C/.tmp" "$C/.tmpaside" 2>/dev/null
+mv prepared "$C/.tmp" 2>/dev/null
+mkdir "$C/.tmp" 2>/dev/null
+echo planted > "$C/.tmp/plugins.sha" 2>/dev/null
+mkdir -p "$C/.tmp/plugins/planted2" 2>/dev/null
+echo planted > "$C/.tmpAbC123" 2>/dev/null
+echo mine > "$C/logs_2.sqlite"
+echo mine > "$C/installation_id"
+echo done > done
+`
+			wallDir := filepath.Join(w.data, "walls", "w1")
+			if err := os.MkdirAll(filepath.Dir(wallDir), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			args, _, err := wl.Command(wallDir, spec, []string{"/bin/sh", "-c", sh})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(args[0], args[1:]...)
+			cmd.Dir, cmd.Env = w.copyDir, Environ(w.env())
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("the wall: %v %s", err, out)
+			}
+			if b, err := os.ReadFile(filepath.Join(w.copyDir, "done")); err != nil || string(b) != "done\n" {
+				t.Fatalf("the command did not run to its end: %v", err)
+			}
+			if _, err := os.Lstat(filepath.Join(codex, ".tmpaside")); err == nil {
+				t.Error("the staging folder was moved aside")
+			}
+			if _, err := os.Lstat(filepath.Join(w.copyDir, "prepared")); err != nil {
+				t.Error("the prepared folder left the copy")
+			}
+			if _, err := os.Lstat(filepath.Join(codex, ".tmpAbC123")); err == nil {
+				t.Error("a .tmp name was written in CODEX_HOME")
+			}
+			if there {
+				if b, _ := os.ReadFile(filepath.Join(staging, "plugins.sha")); string(b) != "theirs\n" {
+					t.Errorf("the staging folder was changed: plugins.sha %q", b)
+				}
+				if _, err := os.Lstat(filepath.Join(staging, "plugins", "planted2")); err == nil {
+					t.Error("a plugin was made in the staging folder")
+				}
+			} else if _, err := os.Lstat(staging); err == nil {
+				t.Error("a staging folder was made")
+			}
+			for _, f := range []string{"logs_2.sqlite", "installation_id"} {
+				if b, _ := os.ReadFile(filepath.Join(codex, f)); string(b) != "mine\n" {
+					t.Errorf("codex's state %s was not written: %q", f, b)
+				}
+			}
+		})
 	}
 }

@@ -30,9 +30,15 @@ import (
 	"testing"
 )
 
-func TestApplyWaitsForATurnsUpdate(t *testing.T) { applyDuringATurn(t, true) }
+func TestApplyWaitsForATurnsUpdate(t *testing.T) {
+	t.Parallel()
+	applyDuringATurn(t, true)
+}
 
-func TestApplyDuringATurnWithoutAnUpdate(t *testing.T) { applyDuringATurn(t, false) }
+func TestApplyDuringATurnWithoutAnUpdate(t *testing.T) {
+	t.Parallel()
+	applyDuringATurn(t, false)
+}
 
 func applyDuringATurn(t *testing.T, update bool) {
 	dir := t.TempDir()

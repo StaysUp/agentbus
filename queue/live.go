@@ -49,6 +49,25 @@ type rowReader interface {
 // below a revoked key, and nil when every link of its chain is live.
 func (q *Queue) Live(team, ref string) error { return live(q.db, team, []string{ref}) }
 
+// WithLive runs fn while holding the queue's write transaction, only if ref
+// (a key id or a turn id; empty always passes) is live. Because the queue's
+// transactions take the immediate write lock on its one connection, no revoke
+// can commit between the check and fn returning, so a write to another store
+// inside fn is atomic against revocation. Keep fn short (it shares the queue's
+// single writer connection with other calls) and never call back into the
+// queue from fn.
+func (q *Queue) WithLive(team, ref string, fn func() error) error {
+	if ref == "" {
+		return fn()
+	}
+	return q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{ref}); err != nil {
+			return err
+		}
+		return fn()
+	})
+}
+
 // live walks up from refs, keys and turns, and says ErrTreeRevoked at the
 // first revoked key. A key no row holds is no link: ErrTreeRevoked too. A
 // turn no job holds has nothing above it that the queue knows.

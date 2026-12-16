@@ -53,7 +53,7 @@ type TurnRequest struct {
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: no limit, or 30 for an agent with no model (shell)."`
-	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key and the same fields answers 202 with the turn the key first started, existing true, and starts nothing. The same key with other fields gets 409. A request refused with 400 used no key."`
+	IdempotencyKey string `json:"idempotency_key,omitempty" doc:"Optional, 1 to 128 characters of A-Z, a-z, 0-9 and . _ : -. A retry with the same key and the same fields starts nothing and answers for the turn the key first started, whichever of the person's API keys sends it: 202 with that turn, existing true, or, when that turn ended before it started, the answer that says why (the refusal it ended with, such as 400 for an agent whose program the runner lacks). The same key with other fields gets 409. A request refused before it was queued used no key."`
 	// delivery was a field here until 0.6.8; a body that sends it is 410
 	// (deliveryGone): an on over the session (POST /api/v0/ons) replaces it.
 }
@@ -71,7 +71,7 @@ type Started struct {
 	// Message is the id control gave the turn's message.
 	Message ids.MessageID `json:"message,omitempty" doc:"The id of the turn's message (m_ and 16 hex digits), made by control when the turn was asked for. Every event of the turn carries it in message, and the answer AgentBus delivers to the asker names it in origin.reply_to. A retry with the same idempotency_key answers the same id."`
 	// Steer is what became of the message's note (queue.Links.Steer).
-	Steer string `json:"steer,omitempty" doc:"Set when the session had a turn not yet ended as the message came: what became of the note AgentBus makes of it. offered: the session's working turn, when it runs on the same agent as the message, is given the message at its next main-thread model call, as a note that says who sent it. The agent decides what to do with it. The message then stays a message: no turn of its own runs or shows, and GET /api/v0/sessions/{id}/messages/{message} says delivered, with delivered_to. If that turn ends first, the message runs as the session's next turn, as without a note. too_long: no note, the message is over 2,048 bytes. not_supported: no note, the agent's harness takes none: agy (not covered yet), or shell. notes_full: no note, 20 notes wait in the session. With any of the last three the message is a queued turn, as without a note. Absent when the session was idle."`
+	Steer string `json:"steer,omitempty" doc:"Set when the session had a turn not yet ended as the message came: what became of the note AgentBus makes of it. offered: the session's working turn, when it runs on the same agent as the message, is given the message at its next main-thread model call, as a note that says who sent it. The agent decides what to do with it. The message then stays a message: no turn of its own runs or shows, and GET /api/v0/sessions/{id}/messages/{message} says delivered, with delivered_to. If that turn ends first, the message runs as the session's next turn, as without a note. A message sent after a discard, update or close of the workspace was asked for is not given to the turn that works before it: it waits behind that, as a turn sent then does. So does one while a put-away of the workspace has come due and control has yet to decide it: the put-away then keeps the workspace, as the message waits, and the note is offered again. too_long: no note, the message is over 2,048 bytes. not_supported: no note, the agent's harness takes none: agy (not covered yet), or shell. notes_full: no note, 20 notes wait in the session. With any of the last three the message is a queued turn, as without a note. Absent when the session was idle."`
 	// DeliveredTo, for a retry of a message given as a note.
 	DeliveredTo string `json:"delivered_to,omitempty" doc:"With state delivered: the turn that was given the message as a note."`
 }
@@ -94,9 +94,6 @@ func checkIdempotencyKey(key string) string {
 	}
 	return ""
 }
-
-// treeRevokedRefused: the work traces back to a revoked key (queue.ErrTreeRevoked).
-const treeRevokedRefused = "the key this work traces back to is revoked: its turns are stopped and start no more work"
 
 func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	if a.cfg.Queue == nil {
@@ -198,7 +195,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	ag := named
 	if !shell {
 		var ok bool
-		if ag, ok = a.sessionTurnAgent(w, ids.SessionID(body.Session), body.Agent, named, body.IdempotencyKey, spec); !ok {
+		if ag, ok = a.sessionTurnAgent(w, r, ids.SessionID(body.Session), body.Agent, named, body.IdempotencyKey, spec); !ok {
 			return
 		}
 		// A command session's agent is shell. A turn that leaves agent out
@@ -265,8 +262,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, queue.ErrSessionEnded):
 		writeError(w, http.StatusConflict, queue.SessionEnded)
 		return
-	case errors.Is(err, queue.ErrTreeRevoked):
-		writeError(w, http.StatusForbidden, treeRevokedRefused)
+	case writeRevoked(w, err):
 		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many turns are waiting; wait for some to end and retry")
@@ -329,7 +325,7 @@ func otherAgent(session, asked ids.AgentID) string {
 // it becomes the session's, so no session is left with an agent that can
 // never run in it (queue.ModeRefusal, the one rule). false once it has
 // answered why.
-func (a *API) sessionTurnAgent(w http.ResponseWriter, session ids.SessionID, asked ids.AgentID, named agents.Agent, key string, where queue.Spec) (agents.Agent, bool) {
+func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session ids.SessionID, asked ids.AgentID, named agents.Agent, key string, where queue.Spec) (agents.Agent, bool) {
 	bound, found, err := a.cfg.Store.SessionAgent(session)
 	if err != nil {
 		a.internal(w)
@@ -345,7 +341,15 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, session ids.SessionID, ask
 			writeError(w, http.StatusConflict, why)
 			return agents.Agent{}, false
 		}
-		if bound, err = a.cfg.Store.SetSessionAgent(session, asked, named.Harness, a.cfg.Now()); err != nil {
+		err = a.withLive(r, func() error {
+			var err error
+			bound, err = a.cfg.Store.SetSessionAgent(session, asked, named.Harness, a.cfg.Now())
+			return err
+		})
+		if writeRevoked(w, err) {
+			return agents.Agent{}, false
+		}
+		if err != nil {
 			a.internal(w)
 			return agents.Agent{}, false
 		}
@@ -538,7 +542,7 @@ const (
 // POST /api/v0/turns/<id>/stop: a stop cancels the turn's job. A queued one
 // ends at once; a running one's runner hears it on its next heartbeat and
 // stops the turn's whole process tree.
-func (a *API) stopTurn(w http.ResponseWriter, _ *http.Request, id string) {
+func (a *API) stopTurn(w http.ResponseWriter, r *http.Request, id string) {
 	if a.cfg.Queue == nil {
 		writeError(w, http.StatusNotFound, noTurns)
 		return
@@ -550,10 +554,13 @@ func (a *API) stopTurn(w http.ResponseWriter, _ *http.Request, id string) {
 			writeError(w, http.StatusConflict, turnNotRunning)
 			return
 		}
-		if _, err := a.cfg.Queue.Cancel(queue.DefaultTeam, j.ID); errors.Is(err, queue.ErrClaimed) {
+		switch _, err := a.cfg.Queue.CancelBy(queue.DefaultTeam, j.ID, callerRef(r)); {
+		case writeRevoked(w, err):
+			return
+		case errors.Is(err, queue.ErrClaimed):
 			writeError(w, http.StatusConflict, noteHeld)
 			return
-		} else if err != nil {
+		case err != nil:
 			a.internal(w)
 			return
 		}

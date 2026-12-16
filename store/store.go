@@ -107,6 +107,7 @@ type Store struct {
 	r     *sql.DB  // readers
 	id    string
 	owner string // the record's one owner (Owner)
+	path  string // the store's file, for its size (size.go)
 
 	mu   sync.Mutex // serialises writes, guards last, subs and closed
 	last int64
@@ -124,6 +125,18 @@ type Store struct {
 	// record: a test's hook, to hold one fold while another list reads.
 	foldStarts func(lo, hi int64)
 
+	// sweepMu runs one piece sweep at a time, and sweepSeen, under mu, is
+	// the running sweep's journal: the pieces a write named since it began
+	// (prune.go, SweepPieces). Nil while no sweep runs.
+	sweepMu   sync.Mutex
+	sweepSeen map[string]bool
+	// lacksQuery, when set, is told of each query Lacks runs and its
+	// arguments: a test's hook, to count them and read their plans.
+	lacksQuery func(query string, args []any)
+	// sweepRead, when set, is told when a sweep has read what the calls
+	// name, before it deletes anything: a test's hook, to keep a call then.
+	sweepRead func()
+
 	// idx is the search index's feeder, once started (searchindex.go).
 	idx *indexer
 	// idxStopped: Close has stopped the feeder; none starts after.
@@ -135,6 +148,9 @@ type Store struct {
 	// reads from the index: a test's hook, to see the reads stay in the
 	// session's span.
 	indexMatchRead func()
+	// freeDisk, when set, answers the free space beside the record in
+	// place of the disk's own: a test's hook (size.go).
+	freeDisk func(folder string) (int64, error)
 
 	// OnError, if set, hears about an event Emit could not write. Emit has no
 	// way to return the error. Set it before the first Emit.
@@ -172,10 +188,16 @@ func Open(path string) (*Store, error) {
 	}
 	s, err := openLocked(path)
 	if err != nil {
-		lock.Close() // closing the file releases the lock
+		unlockClose(lock)
 		return nil, err
 	}
 	s.lock = lock
+	// Absolute, so a later change of the working folder reads the same file.
+	if abs, err := filepath.Abs(path); err == nil {
+		s.path = abs
+	} else {
+		s.path = path
+	}
 	return s, nil
 }
 
@@ -204,7 +226,9 @@ func openLocked(path string) (*Store, error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "synchronous(NORMAL)")
+	// Once a commit returns, the queue can save a reference to the event
+	// or a runner can drop its own copy. Sync the WAL on every commit.
+	q.Add("_pragma", "synchronous(FULL)")
 	w, err := sql.Open("sqlite", fileURI(path, q))
 	if err != nil {
 		return nil, fmt.Errorf("store: open: %w", err)
@@ -313,7 +337,11 @@ func (s *Store) init() error {
 	if _, err := tx.Exec(planFill); err != nil {
 		return fmt.Errorf("store: keep plan readings: %w", err)
 	}
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&s.last); err != nil {
+	// The next seq follows the highest the record holds, or the floor a
+	// rewrite kept when it left out the newest events (store/compact.go,
+	// seqFloorKey), so a seq is never handed out twice.
+	if err := tx.QueryRow(`SELECT MAX(COALESCE((SELECT MAX(seq) FROM events), 0),
+		COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '` + seqFloorKey + `'), 0))`).Scan(&s.last); err != nil {
 		return fmt.Errorf("store: read last seq: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -634,7 +662,20 @@ func (s *Store) Close() error {
 	if s.lock == nil { // OpenReadOnly: one handle, no lock
 		return s.r.Close()
 	}
-	return errors.Join(s.r.Close(), s.w.Close(), s.lock.Close())
+	err := errors.Join(s.r.Close(), s.w.Close())
+	unlockClose(s.lock)
+	return err
+}
+
+// unlockClose releases the flock held on f, then closes f. Closing alone is
+// not enough: the lock belongs to the open file, and a child forked by
+// another goroutine holds a copy of every file until it execs, so the lock
+// would stay held until then and the next Open would read the store in use
+// (2026-12-15, a service stopped and started again in one process). LOCK_UN
+// releases it for every copy.
+func unlockClose(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
 }
 
 // Record is one stored event: its seq, kind and JSON, which includes the seq.

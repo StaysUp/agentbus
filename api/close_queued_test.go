@@ -13,6 +13,7 @@ import (
 // (0.6.7). It waited up to TurnWait (30 seconds by default) for the close to
 // run, so a caller closing a dozen workspaces waited minutes.
 func TestCloseAnswersQueuedAtOnce(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	e.api.cfg.TurnWait = time.Hour // a route that waited would not answer
 	e.q.ReadAppliedWith(e.store.Applied)

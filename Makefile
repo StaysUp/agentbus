@@ -5,6 +5,31 @@
 test:
 	go test ./...
 
+# The test load, set here only, from the machine's CPUs (getconf answers on
+# macOS and Linux). A test of the gate is several processes at once: its
+# control, its runners and their agents, under -race, with SQLite most of
+# the CPU. So the load is counted in tests per CPU.
+#
+# TEST_P: test packages at once, one per CPU (go test's own default for -p,
+# written here so the whole load is in one place).
+# TEST_PARALLEL: tests marked t.Parallel at once in each package: half the
+# CPUs, at least 2 and at most 4.
+#
+# On a 10-core Mac that is -p 10 -parallel 4, as before: 10 cmd/agentbus
+# tests at once starved control past a runner's 45-second wait and failed
+# two tests; 4 at a time ran the package in 556s, against 1655s one at a
+# time (2026-12-15). macOS CI has 3 cores, and it ran -p 3 -parallel 4: up
+# to 12 tests on 3 CPUs in gate-rest, and 4 in each group. A wait with a
+# timeout of its own then ran past it (a runner's 5-second probe of a fake
+# CLI, whose changed answer landed in TestRunRefusals), and api ran 1785 to
+# 2284s of its 40-minute -timeout. Now 3 cores run -p 3 -parallel 2, and 4
+# cores (Ubuntu CI) -p 4 -parallel 2. Override NCPU to try another load.
+NCPU := $(shell getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+TEST_P := $(NCPU)
+HALF_NCPU := $(shell expr $(NCPU) / 2)
+TEST_PARALLEL := $(shell if [ $(HALF_NCPU) -lt 2 ]; then echo 2; elif [ $(HALF_NCPU) -gt 4 ]; then echo 4; else echo $(HALF_NCPU); fi)
+TEST_LOAD := -p $(TEST_P) -parallel $(TEST_PARALLEL)
+
 # The gate: run before every commit. CI runs the same steps.
 # -timeout is per test binary: 40m since 2026-11-29, as cmd/agentbus alone ran past 20m on a loaded Mac.
 gate:
@@ -12,7 +37,7 @@ gate:
 	@out=$$(gofmt -l $$(git ls-files '*.go') </dev/null); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 	go vet ./...
 	go vet -tags integration ./...
-	go test -race -tags integration -timeout 40m ./...
+	go test -race -tags integration -timeout 40m $(TEST_LOAD) ./...
 	# The launch golden again with the temp folder at /tmp, as on Linux: a mask
 	# that differs there fails here too (c86277a passed on the Mac, failed in CI).
 	# A Copy turn's wall does not allow writing /tmp: there it is left to CI,
@@ -37,7 +62,7 @@ gate-rest:
 	go vet ./...
 	go vet -tags integration ./...
 	go run ./tools/testgroups -n $(TEST_GROUPS) -check -tags integration $(GROUPED)
-	go test -race -tags integration -timeout 40m $$(go list -tags integration ./... | grep -vx "$$(go list -tags integration $(GROUPED))")
+	go test -race -tags integration -timeout 40m $(TEST_LOAD) $$(go list -tags integration ./... | grep -vx "$$(go list -tags integration $(GROUPED))")
 	@if d=$$(mktemp -d /tmp/agentbus-gate.XXXXXX 2>/dev/null); then rmdir "$$d"; \
 		echo "TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden\$$' ./cmd/agentbus"; \
 		TMPDIR=/tmp go test -tags integration -count=1 -run '^TestLaunchGolden$$' ./cmd/agentbus; \
@@ -47,8 +72,8 @@ gate-rest:
 gate-group:
 	@case "$(G)" in ''|*[!0-9]*) echo "make gate-group: name the group, G=1 to $(TEST_GROUPS)"; exit 2;; esac
 	@run=$$(go run ./tools/testgroups -n $(TEST_GROUPS) -g $(G) -tags integration $(GROUPED)) || exit 1; \
-		echo "go test -race -tags integration -timeout 40m -run <group $(G) of $(TEST_GROUPS)> $(GROUPED)"; \
-		go test -race -tags integration -timeout 40m -run "$$run" $(GROUPED)
+		echo "go test -race -tags integration -timeout 40m $(TEST_LOAD) -run <group $(G) of $(TEST_GROUPS)> $(GROUPED)"; \
+		go test -race -tags integration -timeout 40m $(TEST_LOAD) -run "$$run" $(GROUPED)
 
 # Every group, one after another, each its own go test: macOS CI runs this in
 # one job, as GitHub gives this plan few macOS machines at once. A failed group

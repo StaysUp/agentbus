@@ -21,6 +21,10 @@ in your folder.
   Settings in the cockpit decide every command and tool, so a call can wait for you or be refused.
   The rules guard against mistakes. They are not a security boundary: a program that runs other
   code can get past them. The wall and Apply are the boundary.
+  A tool rule is `tool:edit` (the agent's own file edit tools), `tool:*` (every tool) or an
+  AgentBus tool, such as `tool:ask_agent`. Claude Code's own names, such as `tool:Write`, are
+  not rules. A rule no agent can apply is refused when you save it, saying why. One saved
+  before is kept and listed as not applying.
 
 Copy keeps the agent's writes to its own copy. It does not hide your secrets: see
 [Known limits](../README.md#known-limits).

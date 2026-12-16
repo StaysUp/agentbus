@@ -464,14 +464,19 @@ func TestRealSrtHidesTheDataFolder(t *testing.T) {
 // open's does (cmd/agentbus opensock.go): the wall hides the data folder's
 // files from reads. Each shape is checked by what it promises:
 //   - Sockets open (macOS; Linux where no user namespace can be made in the
-//     wall): a socket beside the copies is reached by the same command, so
-//     the tool connects. The data folder's socket may connect too: on macOS
+//     wall): a socket in the turn's own copy is reached by the same command,
+//     so the tool connects. It is in the copy, never beside it: the wall
+//     hides the rest of the copies folder (Spec.Hidden), and on Linux srt
+//     binds /dev/null over a hidden socket, so one beside the copies is not
+//     reached there (found in CI on ubuntu-24.04, 2026-12-16, the first
+//     Linux run with sockets open). The data folder's socket may connect
+//     too: on macOS
 //     srt 0.0.83's profile with no network filter is (allow network*), which
 //     takes in connect() to every Unix path, and srt has no setting for one
 //     denied path (found 2026-12-09). On Linux the hidden folder is an empty
 //     tmpfs, so its path does not resolve.
 //   - Sockets closed (Linux where the wall could make a user namespace):
-//     nothing connects, beside the copies or in the data folder (found on
+//     nothing connects, in the copy or in the data folder (found on
 //     the agentbus-dev VM, 2026-12-09).
 //
 // Either way the proof is never read and no grant comes back.
@@ -528,7 +533,7 @@ func TestRealSrtKeepsTheDataFolderSocketShut(t *testing.T) {
 			}
 		}()
 	}
-	inData, beside := filepath.Join(data, "ab.sock"), filepath.Join(copies, "b.sock")
+	inData, beside := filepath.Join(data, "ab.sock"), filepath.Join(copyDir, "b.sock")
 	listen(inData)
 	listen(beside)
 	// ask sends the proof it could read (or nothing) and prints the reply;
@@ -544,6 +549,17 @@ func TestRealSrtKeepsTheDataFolderSocketShut(t *testing.T) {
 		`cat ` + proofFile + ` > read 2>/dev/null; ` +
 		ask + inData + " " + proofFile + ` > data && echo yes > connected; echo done > done`
 	spec := Spec{Level: Copy, Dir: copyDir, Own: []string{copies}, Data: data, NoSockets: probed.NoSockets}
+	// The control socket is on none of the wall's hidden paths, or the
+	// control would fail where the wall hides it and prove nothing.
+	hidden, err := spec.Hidden()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hidden {
+		if beside == h || within(beside, h) {
+			t.Fatalf("the control socket %s is hidden by the wall (%s)", beside, h)
+		}
+	}
 	args, _, err := w.Command(filepath.Join(data, "w1"), spec, []string{"/bin/sh", "-c", script})
 	if err != nil {
 		t.Fatal(err)
@@ -568,9 +584,9 @@ func TestRealSrtKeepsTheDataFolderSocketShut(t *testing.T) {
 	_, berr := os.Stat(filepath.Join(copyDir, "besideConnected"))
 	switch besideConnected := berr == nil; {
 	case !probed.NoSockets && (!besideConnected || string(besideReply) != "refused\n"):
-		t.Fatalf("sockets are open in this wall, but the socket beside the copies was not reached (%q): the check proves nothing", besideReply)
+		t.Fatalf("sockets are open in this wall, but the socket in the turn's own copy was not reached (%q): the check proves nothing", besideReply)
 	case probed.NoSockets && besideConnected:
-		t.Errorf("this runner's walls close Unix sockets, but the socket beside the copies connected (%q)", besideReply)
+		t.Errorf("this runner's walls close Unix sockets, but the socket in the turn's own copy connected (%q)", besideReply)
 	}
 	if b, _ := os.ReadFile(filepath.Join(copyDir, "read")); len(b) != 0 {
 		t.Errorf("a command in a Copy wall read the proof in the data folder: %q", b)

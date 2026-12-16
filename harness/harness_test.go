@@ -68,6 +68,9 @@ func TestRegistry(t *testing.T) {
 	if got := NameList(); got != "claude, codex, agy, opencode or shell" {
 		t.Errorf("NameList = %q", got)
 	}
+	if got := AgentNameList(); got != "claude, codex, agy or opencode" {
+		t.Errorf("AgentNameList = %q", got)
+	}
 }
 
 // NameList is the sentence the API and the CLI build from the registry, so its

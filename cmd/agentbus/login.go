@@ -292,7 +292,9 @@ func lockLogin(home string) (func(), error) {
 		}
 		return nil, fmt.Errorf("the data folder %s could not be locked", home)
 	}
-	return func() { f.Close() }, nil
+	// Released before the close: a child forked meanwhile holds a copy of
+	// the file until it execs, and would keep the lock (store.unlockClose).
+	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
 }
 
 func loopbackHost(h string) bool {

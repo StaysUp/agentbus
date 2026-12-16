@@ -21,6 +21,7 @@ import (
 // turn as the person may; and a typed path only where its reach is the
 // whole machine.
 func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	grants := map[string]run.Grant{}
@@ -88,6 +89,7 @@ func TestSessionFromFolderHeldToTurnReach(t *testing.T) {
 // the folder, makes the session once the folder is registered when the same
 // request is sent again, and answers a refused check's reason.
 func TestSessionFromTypedFolder(t *testing.T) {
+	t.Parallel()
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	withAgents(t, e)
@@ -142,6 +144,7 @@ func TestSessionFromTypedFolder(t *testing.T) {
 
 // Two requests at once with one key make one session and one workspace.
 func TestSessionFromFolderConcurrentKey(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	copier := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Copier","harness":"claude","access":"subscription","mode":"copy"}`)
@@ -174,6 +177,7 @@ func TestSessionFromFolderConcurrentKey(t *testing.T) {
 // Without saved agents, an agent named by its harness has no mode, and
 // gets the default mode's workspace: a copy.
 func TestSessionFromFolderNoModeIsCopy(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	code, sc, raw := folderSession(t, e, fmt.Sprintf(`{"agent":"claude","folder_ref":%q,"machine":%q}`, ref, machine))

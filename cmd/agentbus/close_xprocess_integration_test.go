@@ -15,6 +15,7 @@ import (
 // Close, rebuild, preview and apply through control and a separate runner.
 // Files that are already in the rebuilt base must stay in the person's folder.
 func TestXProcCloseRebuildPreservesBase(t *testing.T) {
+	t.Parallel()
 	for _, prior := range []string{"apply", "update"} {
 		t.Run(prior, func(t *testing.T) {
 			folder := t.TempDir()
@@ -25,7 +26,7 @@ func TestXProcCloseRebuildPreservesBase(t *testing.T) {
 			// conversation to continue; replay has separate process tests.
 			x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 			loginFake(t)
-			env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
+			env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
 			addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 			x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 			x.setAgentEnv("ABTEST_FAKE_WRITE=session.txt=session\n",
@@ -33,7 +34,7 @@ func TestXProcCloseRebuildPreservesBase(t *testing.T) {
 			runnerHome := t.TempDir()
 			signInRunner(t, x.base, x.tok, runnerHome, "far")
 			fakeDir := fakeAgentDir(t)
-			runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
+			runnerEnv := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+runnerHome,
 				"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir())
 			runnerEnv = append(runnerEnv, x.agentEnv...)

@@ -20,6 +20,7 @@ import (
 // changeset; the tool and network events are the record as the gateway writes
 // them, joined to the turn by its id.
 func TestTurnRecordBothHalves(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	e, _ := diffEnv(t, perm)
 	folder := t.TempDir()
@@ -97,6 +98,7 @@ func TestTurnRecordBothHalves(t *testing.T) {
 // files — never finished with empty files, which would contradict /diff and
 // /turns/{id} while the runner is still checkpointing.
 func TestTurnRecordRunningState(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), settings.PolicyFile)
 	e, dir := diffEnv(t, perm)
 	sess := e.newSession(t, t.TempDir(), true)

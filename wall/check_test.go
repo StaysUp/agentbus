@@ -365,13 +365,16 @@ func TestCheckRefusesAPathSrtReadsAsAPattern(t *testing.T) {
 	}
 }
 
-// On Linux a state pattern is put in as the names it matches on disk when
-// the wall is built: plain paths srt binds.
+// On Linux a state pattern is put in as the regular files it matches on
+// disk when the wall is built: plain paths srt binds. A folder it matches
+// is never bound, since a bound folder is writable whole: Codex's .tmp*
+// matched .tmp, where it stages the plugins a codex outside the wall
+// installs (reported privately 2026-12-14).
 func TestStatePatternOffMacOSIsTheNamesThere(t *testing.T) {
 	noMachine(t)
 	root := realTemp(t)
-	mkdirs(t, root, "home/.codex", "copy")
-	for _, f := range []string{"state_5.sqlite", "state_5.sqlite-wal", "config.toml"} {
+	mkdirs(t, root, "home/.codex", "copy", "home/.codex/state_9.sqlite", "home/.codex/.tmp/plugins")
+	for _, f := range []string{"state_5.sqlite", "state_5.sqlite-wal", "config.toml", ".tmpAbC123"} {
 		if err := os.WriteFile(filepath.Join(root, "home/.codex", f), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -379,12 +382,14 @@ func TestStatePatternOffMacOSIsTheNamesThere(t *testing.T) {
 	was := writePatterns
 	t.Cleanup(func() { writePatterns = was })
 	writePatterns = false
-	s := Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(filepath.Join(root, "home"), []string{filepath.Join(root, "home/.codex/state_*.sqlite*")})}
+	s := Spec{Dir: filepath.Join(root, "copy"), State: rootedIn(filepath.Join(root, "home"),
+		[]string{filepath.Join(root, "home/.codex/state_*.sqlite*"), filepath.Join(root, "home/.codex/.tmp*")})}
 	w, err := s.Writable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{s.Dir, filepath.Join(root, "home/.codex/state_5.sqlite"), filepath.Join(root, "home/.codex/state_5.sqlite-wal")}
+	want := []string{s.Dir, filepath.Join(root, "home/.codex/state_5.sqlite"), filepath.Join(root, "home/.codex/state_5.sqlite-wal"),
+		filepath.Join(root, "home/.codex/.tmpAbC123")}
 	if !slices.Equal(w, want) {
 		t.Errorf("Writable %q, want %q", w, want)
 	}
@@ -617,7 +622,7 @@ func TestCheckNamesSrtsToolsOutsideTheCopy(t *testing.T) {
 // A state path with a link below the person's home is left off the list,
 // wherever the link points: resolved, a ~/.claude/projects linked to a
 // project put the project on it, and the check passed it (found in review
-// 2026-12-07, t_7a79a9ab7008917f). So is a Codex .tmp name or the Keychain
+// 2026-12-07, t_7a79a9ab7008917f). So is a Codex database or the Keychain
 // lock a turn replaced with a link, and a link on the way to either. The
 // home itself may be a link: that is the person's own.
 func TestStateLinksAreNotFollowed(t *testing.T) {

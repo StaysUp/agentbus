@@ -12,6 +12,7 @@ import "testing"
 // between processes can be missed and nothing keeps a copy. The answer,
 // approval.decided, is read the same way.
 func TestXProcHeldCallShowsInTurnState(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	upstream := askStreamUpstream(t)
 	defer upstream.Close()

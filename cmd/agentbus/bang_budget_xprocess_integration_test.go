@@ -17,6 +17,7 @@ import (
 // (before, the summary kept only the model's words, so the line left the
 // history while AgentBus's note after it still pointed at it).
 func TestXProcPersonsLineSurvivesTheHistoryBudget(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")

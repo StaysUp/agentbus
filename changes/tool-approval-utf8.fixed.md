@@ -1,0 +1,1 @@
+- Tool approval previews keep whole characters before the ellipsis.

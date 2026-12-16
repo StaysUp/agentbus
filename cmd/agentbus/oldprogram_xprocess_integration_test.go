@@ -17,6 +17,7 @@ import (
 // whose opencode is new enough starts its turn and asks the program nothing
 // more.
 func TestXProcOpenCodeVersionGateUsesRunnerProbe(t *testing.T) {
+	t.Parallel()
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = w.Write([]byte(opencodeStreamedReply))

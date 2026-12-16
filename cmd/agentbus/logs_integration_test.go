@@ -24,6 +24,7 @@ func readFile(t *testing.T, path string) string {
 }
 
 func TestServiceLogHasAPIErrorsAndNoTokenQueryOrBody(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
@@ -68,13 +69,14 @@ func TestServiceLogHasAPIErrorsAndNoTokenQueryOrBody(t *testing.T) {
 }
 
 func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	const prompt = "PROMPT-MARK-7f3a"
 	const failure = "Error: not signed in; run claude login\n"
-	t.Setenv("ABTEST_FAKE_STDERR", failure)
-	t.Setenv("ABTEST_FAKE_EXIT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", failure)
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": prompt})
 	if code != http.StatusAccepted {
@@ -134,9 +136,9 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 	}
 
 	// A second turn of the session appends under its own header.
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
-	t.Setenv("ABTEST_FAKE_STDERR", "second turn\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "second turn\n")
 	code, out, raw = postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "x"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -161,12 +163,13 @@ func TestRunKeepsChildOutputInItsOwnLogAndItsExitInServiceLog(t *testing.T) {
 }
 
 func TestRunLogKeepsOnlyTheLastMiB(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
-	t.Setenv("ABTEST_FAKE_STDERR", strings.Repeat("x", 1023)+"\n")
-	t.Setenv("ABTEST_FAKE_STDERR_REPEAT", "1600") // 1.6 MiB
-	t.Setenv("ABTEST_FAKE_EXIT", "0")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", strings.Repeat("x", 1023)+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDERR_REPEAT", "1600") // 1.6 MiB
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "p"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)
@@ -187,13 +190,14 @@ func TestRunLogKeepsOnlyTheLastMiB(t *testing.T) {
 // stderr held: the 0.6.12 first run showed "the agent exited with code 1
 // and wrote no reason to its error output" for an expired Claude login.
 func TestRunErrorFromItsErrorEnd(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	const why = "Failed to authenticate: OAuth token has expired. Run `claude auth login`"
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","is_error":true,"result":"`+why+`","session_id":"61f68158-eab5-46b8-ae9c-3417fb19b695"}`)
-	t.Setenv("ABTEST_FAKE_STDERR", "Reading additional input from stdin...\n")
-	t.Setenv("ABTEST_FAKE_EXIT", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","is_error":true,"result":"`+why+`","session_id":"61f68158-eab5-46b8-ae9c-3417fb19b695"}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_STDERR", "Reading additional input from stdin...\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "1")
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": "claude", "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("run: %d %s", code, raw)

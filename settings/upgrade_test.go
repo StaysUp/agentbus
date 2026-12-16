@@ -334,6 +334,32 @@ func TestUpgradeCopyBeforeDatabase(t *testing.T) {
 	}
 }
 
+// The lock is free once the upgrade lets go of it, even while another copy
+// of its file is open, as one is in a child forked beside it until that
+// child execs (2026-12-15: a service stopped and started again in one
+// process was refused). The copy here is a dup of the same open file.
+func TestUnlockFreesALockACopyStillHolds(t *testing.T) {
+	path := filepath.Join(home(t), "events.db.lock")
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	child, err := syscall.Dup(int(f.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(child)
+	unlockClose(f)
+	unlock, err := lockDir(path)
+	if err != nil {
+		t.Fatalf("the lock was not freed: %v", err)
+	}
+	unlock()
+}
+
 // Another service on the data folder holds its lock: the upgrade does not
 // start.
 func TestUpgradeRefusedWhileAnotherServiceRuns(t *testing.T) {

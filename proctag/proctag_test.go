@@ -52,3 +52,27 @@ func TestStopPicksAndReadsAgain(t *testing.T) {
 // noPID is above every pid limit (macOS 99998, Linux 4194304), so no
 // process has it.
 const noPID = 1 << 30
+
+// A runner inside a turn passes that turn on, after whatever it was within,
+// and a process of the inner turn belongs to every outer one.
+func TestNestedAndOf(t *testing.T) {
+	if got := Nested([]string{"PATH=/bin"}); got != nil {
+		t.Fatalf("Nested with no tag = %q, want none", got)
+	}
+	if got := Nested([]string{"AGENTBUS_TURN=t_b", "AGENTBUS_WITHIN=t_a"}); !slices.Equal(got, []string{"AGENTBUS_WITHIN=t_a,t_b"}) {
+		t.Fatalf("Nested = %q", got)
+	}
+	env := []string{"AGENTBUS_TURN=t_c", "AGENTBUS_WITHIN=t_a,t_b"}
+	if got := From(env); !slices.Equal(got, env) {
+		t.Fatalf("From = %q, want the Within entry too", got)
+	}
+	p := Proc{Turn: "t_c", Within: withinOf(env)}
+	for _, turn := range []string{"t_a", "t_b", "t_c"} {
+		if !p.Of(turn) {
+			t.Errorf("a process of t_c within t_a,t_b is not %s's", turn)
+		}
+	}
+	if p.Of("t_d") || p.Of("") {
+		t.Error("a process is taken for a turn it is not in")
+	}
+}

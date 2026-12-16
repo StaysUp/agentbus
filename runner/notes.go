@@ -14,11 +14,11 @@ package runner
 //
 // A note that carries a message is claimed at control before a call takes it
 // (claimNotes, queue.ClaimNotes): one control refuses (its message was
-// cancelled, or runs as a turn) is dropped, and one control cannot be asked
-// about waits for a later call. The turn's finish names the notes of
-// control's a call carried that the vendor accepted (givenNotes), so control
-// knows of each before it frees the session's lane, however late the turn's
-// context.added reaches it (queue.Finish.Notes).
+// cancelled, runs as a turn, or waits behind a barrier of its workspace) is
+// dropped, and one control cannot be asked about waits for a later call. The
+// turn's finish names the notes of control's a call carried that the vendor
+// accepted (givenNotes), so control knows of each before it frees the session's
+// lane, however late the turn's context.added reaches it (queue.Finish.Notes).
 
 import (
 	"context"
@@ -232,6 +232,30 @@ func (r *Runner) ReturnNotes(session, turn string, notes []event.Added) {
 	if at := r.sessionAttempt(session, turn); at != nil {
 		at.returnNotes(notes)
 	}
+}
+
+// Refused says the turn's agent read a refusal of the system (replay.Notes):
+// the turn gets its wall's hint (run.Engine.WallHint) as a note of the
+// runner's own, for the call being made, once a turn. A turn with no wall has
+// no hint and gets nothing. It answers whether it kept the hint now.
+func (r *Runner) Refused(session, turn string) bool {
+	at := r.sessionAttempt(session, turn)
+	if at == nil || r.cfg.Engine == nil {
+		return false
+	}
+	text := r.cfg.Engine.WallHint(session, turn)
+	if text == "" {
+		return false
+	}
+	at.mu.Lock()
+	given := at.hinted
+	at.hinted = true
+	at.mu.Unlock()
+	if given {
+		return false
+	}
+	at.localNote(text)
+	return true
 }
 
 // GaveNotes marks the notes a call of the turn carried that the vendor

@@ -27,6 +27,7 @@ func settingsVersionOf(t *testing.T, resp *http.Response) int64 {
 // version its value belongs to. Writes move it up by one each; a write that
 // changes nothing answers the current one, and makes no new one.
 func TestSettingsVersionOnAnswers(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 
 	resp, _ := send(t, e, "GET", "/api/v0/settings/permissions", "", "")
@@ -96,6 +97,7 @@ func TestSettingsVersionOnAnswers(t *testing.T) {
 // the write of that text made. Read one after the other, a write landing
 // between the two reads pairs a text with the next write's version.
 func TestSettingsVersionReadWithValue(t *testing.T) {
+	t.Parallel()
 	e, _ := settingsEnv(t)
 	const writes = 150
 
@@ -228,6 +230,7 @@ func (w *writesAround) InstructionsAt() (string, settings.Version, int64, error)
 // that read the version on its own, before or after the value, pairs the
 // value with a version that did not hold it.
 func TestSettingsVersionOneRead(t *testing.T) {
+	t.Parallel()
 	var w *writesAround
 	e, _ := settingsEnvWith(t, func(db *settings.DB) settings.Store {
 		w = &writesAround{DB: db, t: t, state: map[int64]heldAt{0: {settings.DefaultInstructions, 0}}}

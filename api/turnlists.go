@@ -24,6 +24,7 @@ type TurnChangesPage struct {
 	Count          int          `json:"count" doc:"The files the turn added, modified or deleted; with truncated, see there."`
 	Truncated      bool         `json:"truncated,omitempty" doc:"changes is not every change: files were left out past 1000, or to fit the runner's finish, and count still counts them; or the copy held more files than a checkpoint keeps, and count misses some too."`
 	DiffsCut       bool         `json:"diffs_cut,omitempty" doc:"Some text files have no diff: all the turn's diffs together passed 1 MiB and the later ones were left out, each marked diff_left_out."`
+	DiffsWhy       string       `json:"diffs_why,omitempty" doc:"Why no file has a diff here, when the runner could make none: its git, from AgentBus's tools bundle, is missing (a build without the bundle, and no git on PATH). Fixed wording."`
 	ContentLeftOut bool         `json:"content_left_out,omitempty" doc:"Some small text files have no content, to keep the result small."`
 	Error          string       `json:"error,omitempty" doc:"The workspace could not be read at the end of the turn."`
 	Changes        []FileChange `json:"changes" doc:"A page of the turn's changed files, sorted by path. Empty for a turn in a direct workspace (sandbox false): its changes go straight into the person's folder and are not recorded."`
@@ -107,6 +108,10 @@ func (a *API) turnChanges(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	changes, truncated, diffsCut, contentOut, cerr := fileChanges(c)
+	diffsWhy := ""
+	if c != nil {
+		diffsWhy = c.DiffsWhy
+	}
 	// Count is the turn's full change count, which can be more than the files
 	// the record kept (truncated); the page walks the files it kept.
 	count := 0
@@ -118,7 +123,7 @@ func (a *API) turnChanges(w http.ResponseWriter, r *http.Request, id string) {
 		window = []FileChange{}
 	}
 	writeJSON(w, http.StatusOK, TurnChangesPage{Store: a.cfg.Store.ID(), Seq: a.cfg.Store.Last(),
-		Count: count, Truncated: truncated, DiffsCut: diffsCut, ContentLeftOut: contentOut, Error: cerr,
+		Count: count, Truncated: truncated, DiffsCut: diffsCut, DiffsWhy: diffsWhy, ContentLeftOut: contentOut, Error: cerr,
 		Changes: window, NextBefore: next})
 }
 

@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 
 	"github.com/staysup/agentbus/wall"
@@ -64,20 +65,25 @@ func init() {
 	}
 }
 
-var wallStandInDir string
+var (
+	wallStandInOnce sync.Once
+	wallStandInDir  string
+	wallStandInErr  error
+)
 
 // standInNode is the stand-in's node, a script in a folder of its own that
-// runs self with ABTEST_FAKE_WALL=node, made once.
+// runs self with ABTEST_FAKE_WALL=node, made once: parallel tests'
+// in-process runners ask for it at the same time.
 func standInNode(self string) (string, error) {
-	if wallStandInDir == "" {
+	wallStandInOnce.Do(func() {
 		d, err := os.MkdirTemp("", "agentbus-wall-standin-")
-		if err != nil {
-			return "", err
+		if err == nil {
+			err = writeStandIn(d, self)
 		}
-		if err := writeStandIn(d, self); err != nil {
-			return "", err
-		}
-		wallStandInDir = d
+		wallStandInDir, wallStandInErr = d, err
+	})
+	if wallStandInErr != nil {
+		return "", wallStandInErr
 	}
 	return filepath.Join(wallStandInDir, "node"), nil
 }

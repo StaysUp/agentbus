@@ -399,7 +399,17 @@ func lockDir(path string) (func(), error) {
 		}
 		return nil, fmt.Errorf("settings: lock: %w", err)
 	}
-	return func() { f.Close() }, nil
+	return func() { unlockClose(f) }, nil
+}
+
+// unlockClose releases the flock held on f, then closes f. Closing alone is
+// not enough: the lock belongs to the open file, and a child forked by
+// another goroutine holds a copy of every file until it execs, so the lock
+// would stay held until then. A service stopped and started again in one
+// process was refused so on 2026-12-15. LOCK_UN releases it for every copy.
+func unlockClose(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
 }
 
 // newFolder says dir holds none of a service's files yet: there is nothing

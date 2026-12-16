@@ -7,26 +7,33 @@ package store
 // same hits with the index full, empty or half filled; only how much it reads
 // changes.
 //
-// What it holds: for each piece of the pieces table, by the piece's rowid,
-// the text Search reads in it (indexText), each character folded to one of
-// its case (canon), in an FTS5 table with the trigram tokenizer, case
-// sensitive (its own folding is not Go's). The table keeps no copy of the
-// text (contentless): a snippet is cut from the piece, as before. A query of
-// fewer than three characters cannot use a trigram index, and reads every
-// piece, as before.
+// What it holds: the pieces Search reads, and no other (2026-12-14: two
+// thirds of the first index was transport copies and tool definitions,
+// which Search never reads). Those are a call's messages and input items but
+// its tool items (searchedRef), and each kept reply. For each, by the
+// piece's rowid, the text Search reads in it (indexText), each character
+// folded to one of its case (canon), in an FTS5 table with the trigram
+// tokenizer, case sensitive (its own folding is not Go's). The table keeps
+// no copy of the text (contentless), no positions (detail=none) and no
+// column sizes: it answers only which pieces hold every trigram of a query,
+// a fifth of the size of one that keeps positions. A snippet is cut from the
+// piece, as before. A query of fewer than three characters cannot use a
+// trigram index, and reads every piece, as before. search_indexed lists the
+// pieces the index has read, by rowid, so the filter skips no piece the
+// index has not read.
 //
-// How far it is filled is one row of meta, search_index: its version and the
-// highest piece rowid indexed, written in the same transaction as the rows
-// it covers. A piece above the mark is read as if there were no index. A
-// version other than this build's, or no table, is no index: the feeder
-// drops what is there, makes the table again and fills it from the start.
-// Dropping the table by hand does the same. Pieces are never deleted
-// (calls.go), so a rowid names one piece for the store's life.
+// How far it is filled is one row of meta, search_index: its version and
+// the highest call and reply rowids read, written in the same transaction as
+// the rows they cover. A version other than this build's, or no table, is
+// no index: the feeder drops what is there, makes the tables again and
+// fills them from the start. Dropping either table by hand does the same.
+// Pieces are never deleted (calls.go), so a rowid names one piece for the
+// store's life.
 //
 // The feeder runs only where it is started (StartSearchIndex: control's
-// store), in the background, a batch of pieces per transaction under the
-// writer's lock, so an append waits for at most one batch. A kept call,
-// reply or piece wakes it. Nothing waits for it at startup.
+// store), in the background, a batch of calls and replies per transaction
+// under the writer's lock, so an append waits for at most one batch. A kept
+// call or reply wakes it. Nothing waits for it at startup.
 //
 // Prior art: SQLite's own FTS5 trigram tokenizer gives LIKE-style substring
 // matching from an index; Kubernetes' informer caches and LiteLLM's daily
@@ -42,20 +49,31 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/staysup/agentbus/body"
 )
 
-// searchIndexVersion is the index's shape: a change to indexText or canon
-// raises it, and the feeder fills the index again.
-const searchIndexVersion = 1
+// searchIndexVersion is the index's shape: a change to what it holds,
+// indexText or canon raises it, and the feeder fills the index again.
+// Version 2 (2026-12-14): searched pieces only, detail=none.
+const searchIndexVersion = 2
 
-// searchIndexBatch bounds one feeder transaction: so many pieces, or so many
-// bytes of them.
+// searchIndexBatch bounds one feeder transaction: so many calls and so many
+// replies, or so many bytes of new pieces.
 const (
-	searchIndexBatch      = 512
+	searchIndexBatch      = 128
 	searchIndexBatchBytes = 8 << 20
 )
 
-const searchIndexTable = `CREATE VIRTUAL TABLE search_index USING fts5(text, content='', contentless_delete=1, tokenize='trigram case_sensitive 1')`
+const (
+	searchIndexTable   = `CREATE VIRTUAL TABLE search_index USING fts5(text, content='', columnsize=0, detail=none, tokenize='trigram case_sensitive 1')`
+	searchIndexedTable = `CREATE TABLE search_indexed (piece INTEGER PRIMARY KEY)`
+)
+
+// searchMaxTrigrams bounds the trigrams a query asks the index for. Any of
+// a query's trigrams, all of them or fewer, name every piece that holds it,
+// so a long query loses no hit; it reads a few more pieces.
+const searchMaxTrigrams = 32
 
 // indexer is the feeder's state: one per store, started once.
 type indexer struct {
@@ -88,7 +106,7 @@ func (s *Store) StartSearchIndex(logf func(string, ...any)) {
 			case <-ix.wake:
 			}
 			for {
-				more, err := s.indexBatch(0)
+				more, err := s.indexBatch(0, 0)
 				if err != nil {
 					if logf != nil && !errors.Is(err, ErrClosed) {
 						logf("store.search_index_failed")
@@ -133,62 +151,69 @@ func (s *Store) stopIndex() {
 	<-ix.done
 }
 
-// fillSearchIndex fills the index up to piece rowid upTo (0: every piece),
-// at once: a test's way to have it full or half filled.
-func (s *Store) fillSearchIndex(upTo int64) error {
+// fillSearchIndex fills the index up to call rowid calls and reply rowid
+// replies (0: every one, -1: none), at once: a test's way to have it full or half
+// filled.
+func (s *Store) fillSearchIndex(calls, replies int64) error {
 	for {
-		more, err := s.indexBatch(upTo)
+		more, err := s.indexBatch(calls, replies)
 		if err != nil || !more {
 			return err
 		}
 	}
 }
 
-// readMark is the index's version and mark as meta holds them; 0, 0 for
-// none.
+// indexMark is how far the index is filled: the highest call and reply
+// rowids it has read.
+type indexMark struct{ call, reply int64 }
+
+// readMark is the index's version and mark as meta holds them; 0 and none
+// for none, or a mark this build cannot read.
 func readMark(q interface {
 	QueryRow(string, ...any) *sql.Row
-}) (version int, mark int64, err error) {
+}) (version int, mark indexMark, err error) {
 	var v string
 	err = q.QueryRow(`SELECT value FROM meta WHERE key = 'search_index'`).Scan(&v)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, 0, nil
+		return 0, indexMark{}, nil
 	}
 	if err != nil {
-		return 0, 0, err
+		return 0, indexMark{}, err
 	}
-	a, b, ok := strings.Cut(v, " ")
-	version, err1 := strconv.Atoi(a)
-	mark, err2 := strconv.ParseInt(b, 10, 64)
-	if !ok || err1 != nil || err2 != nil {
-		return 0, 0, nil // a mark this build cannot read is no index
+	f := strings.Fields(v)
+	if len(f) != 3 {
+		return 0, indexMark{}, nil
 	}
-	return version, mark, nil
+	version, err1 := strconv.Atoi(f[0])
+	c, err2 := strconv.ParseInt(f[1], 10, 64)
+	r, err3 := strconv.ParseInt(f[2], 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return 0, indexMark{}, nil
+	}
+	return version, indexMark{c, r}, nil
 }
 
-func writeMark(tx *sql.Tx, mark int64) error {
+func writeMark(tx *sql.Tx, m indexMark) error {
 	_, err := tx.Exec(`INSERT INTO meta(key, value) VALUES('search_index', ?)
-		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, strconv.Itoa(searchIndexVersion)+" "+strconv.FormatInt(mark, 10))
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		strconv.Itoa(searchIndexVersion)+" "+strconv.FormatInt(m.call, 10)+" "+strconv.FormatInt(m.reply, 10))
 	return err
 }
 
-// indexBatch indexes the next batch of pieces past the mark, up to rowid
-// upTo when it is not 0, and says whether there may be more.
-func (s *Store) indexBatch(upTo int64) (more bool, err error) {
+// searchedRef says Search reads the piece a call names (searchCandidates):
+// a message or an input item, but an item of tool definitions.
+func searchedRef(r pieceRef) bool {
+	return (r.Kind == body.Message || r.Kind == body.InputItem) && !toolItems[r.Label]
+}
+
+// indexBatch indexes the pieces of the next batch of calls and replies past
+// the mark, up to call rowid calls and reply rowid replies when they are not
+// 0 (-1: none of them), and says whether there may be more.
+func (s *Store) indexBatch(calls, replies int64) (more bool, err error) {
 	if err := s.ensureSearchIndex(); err != nil {
 		return false, err
 	}
 	_, mark, err := readMark(s.r)
-	if err != nil {
-		return false, fmt.Errorf("store: search index: %w", err)
-	}
-	query := `SELECT rowid, bytes FROM pieces WHERE rowid > ? ORDER BY rowid LIMIT ?`
-	args := []any{mark, searchIndexBatch}
-	if upTo > 0 {
-		query = `SELECT rowid, bytes FROM pieces WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`
-		args = []any{mark, upTo, searchIndexBatch}
-	}
-	rows, err := s.r.Query(query, args...)
 	if err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
@@ -197,23 +222,109 @@ func (s *Store) indexBatch(upTo int64) (more bool, err error) {
 		text string
 	}
 	var batch []row
+	next := mark
 	size := 0
-	for rows.Next() && size < searchIndexBatchBytes {
+	seen := map[string]bool{}
+	// add reads the piece named hash when the index has not read it.
+	add := func(hash string) error {
+		if seen[hash] {
+			return nil
+		}
+		seen[hash] = true
 		var id int64
 		var b []byte
-		if err := rows.Scan(&id, &b); err != nil {
-			rows.Close()
-			return false, fmt.Errorf("store: search index: %w", err)
+		err := s.r.QueryRow(`SELECT p.rowid, p.bytes FROM pieces p WHERE p.hash = ?
+			AND NOT EXISTS (SELECT 1 FROM search_indexed i WHERE i.piece = p.rowid)`, hash).Scan(&id, &b)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 		size += len(b)
 		batch = append(batch, row{id, indexText(b)})
+		return nil
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
+	upTo := func(hi int64) int64 {
+		if hi != 0 {
+			return hi // -1: none
+		}
+		return 1<<63 - 1
+	}
+	rows, err := s.r.Query(`SELECT rowid, pieces FROM calls WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
+		mark.call, upTo(calls), searchIndexBatch)
+	if err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
+	type call struct {
+		id   int64
+		refs []pieceRef
+	}
+	var cs []call
+	for rows.Next() {
+		var c call
+		var list string
+		if err := rows.Scan(&c.id, &list); err != nil {
+			rows.Close()
+			return false, fmt.Errorf("store: search index: %w", err)
+		}
+		if json.Unmarshal([]byte(list), &c.refs) != nil {
+			c.refs = nil // a list this build cannot read: Search reads none of it either
+		}
+		cs = append(cs, c)
+	}
+	err = rows.Err()
 	rows.Close()
-	if len(batch) == 0 {
+	if err != nil {
+		return false, fmt.Errorf("store: search index: %w", err)
+	}
+	for _, c := range cs {
+		if size >= searchIndexBatchBytes {
+			break
+		}
+		for _, r := range c.refs {
+			if !searchedRef(r) {
+				continue
+			}
+			if err := add(r.Hash); err != nil {
+				return false, fmt.Errorf("store: search index: %w", err)
+			}
+		}
+		next.call = c.id
+	}
+	type reply struct {
+		id   int64
+		hash string
+	}
+	var rs []reply
+	rows, err = s.r.Query(`SELECT rowid, hash FROM replies WHERE rowid > ? AND rowid <= ? ORDER BY rowid LIMIT ?`,
+		mark.reply, upTo(replies), searchIndexBatch)
+	if err != nil {
+		return false, fmt.Errorf("store: search index: %w", err)
+	}
+	for rows.Next() {
+		var r reply
+		if err := rows.Scan(&r.id, &r.hash); err != nil {
+			rows.Close()
+			return false, fmt.Errorf("store: search index: %w", err)
+		}
+		rs = append(rs, r)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return false, fmt.Errorf("store: search index: %w", err)
+	}
+	for _, r := range rs {
+		if size >= searchIndexBatchBytes {
+			break
+		}
+		if err := add(r.hash); err != nil {
+			return false, fmt.Errorf("store: search index: %w", err)
+		}
+		next.reply = r.id
+	}
+	if next == mark {
 		return false, nil
 	}
 	s.mu.Lock()
@@ -235,20 +346,30 @@ func (s *Store) indexBatch(upTo int64) (more bool, err error) {
 	if v != searchIndexVersion || now != mark {
 		return true, nil
 	}
+	read, err := tx.Prepare(`INSERT INTO search_indexed(piece) VALUES(?) ON CONFLICT DO NOTHING`)
+	if err != nil {
+		return false, fmt.Errorf("store: search index: %w", err)
+	}
+	defer read.Close()
 	ins, err := tx.Prepare(`INSERT INTO search_index(rowid, text) VALUES(?, ?)`)
 	if err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
 	defer ins.Close()
 	for _, r := range batch {
-		if r.text == "" {
+		res, err := read.Exec(r.id)
+		if err != nil {
+			return false, fmt.Errorf("store: search index: %w", err)
+		}
+		// A piece two calls of the batch named is read once.
+		if n, err := res.RowsAffected(); err != nil || n == 0 || r.text == "" {
 			continue
 		}
 		if _, err := ins.Exec(r.id, r.text); err != nil {
 			return false, fmt.Errorf("store: search index: %w", err)
 		}
 	}
-	if err := writeMark(tx, batch[len(batch)-1].id); err != nil {
+	if err := writeMark(tx, next); err != nil {
 		return false, fmt.Errorf("store: search index: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -257,7 +378,7 @@ func (s *Store) indexBatch(upTo int64) (more bool, err error) {
 	return true, nil
 }
 
-// ensureSearchIndex makes the index's table and mark when they are not this
+// ensureSearchIndex makes the index's tables and mark when they are not this
 // build's: no table (a new store, or one dropped by hand) or another
 // version. What was there is dropped, and the mark starts at 0.
 func (s *Store) ensureSearchIndex() error {
@@ -266,10 +387,10 @@ func (s *Store) ensureSearchIndex() error {
 		return fmt.Errorf("store: search index: %w", err)
 	}
 	var n int
-	if err := s.r.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name = 'search_index'`).Scan(&n); err != nil {
+	if err := s.r.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name IN ('search_index', 'search_indexed')`).Scan(&n); err != nil {
 		return fmt.Errorf("store: search index: %w", err)
 	}
-	if v == searchIndexVersion && n == 1 {
+	if v == searchIndexVersion && n == 2 {
 		return nil
 	}
 	s.mu.Lock()
@@ -282,13 +403,12 @@ func (s *Store) ensureSearchIndex() error {
 		return fmt.Errorf("store: search index: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.Exec(`DROP TABLE IF EXISTS search_index`); err != nil {
-		return fmt.Errorf("store: search index: %w", err)
+	for _, q := range []string{`DROP TABLE IF EXISTS search_index`, `DROP TABLE IF EXISTS search_indexed`, searchIndexTable, searchIndexedTable} {
+		if _, err := tx.Exec(q); err != nil {
+			return fmt.Errorf("store: search index: %w", err)
+		}
 	}
-	if _, err := tx.Exec(searchIndexTable); err != nil {
-		return fmt.Errorf("store: search index: %w", err)
-	}
-	if err := writeMark(tx, 0); err != nil {
+	if err := writeMark(tx, indexMark{}); err != nil {
 		return fmt.Errorf("store: search index: %w", err)
 	}
 	return tx.Commit()
@@ -307,15 +427,16 @@ type pieceFilter struct {
 // SQLite's limit on a statement's parameters.
 const searchFilterChunk = 500
 
-// searchFilter asks the index which of hashes, a session's pieces, cannot
-// hold q. nil when it cannot say: no index of this version, or a query of
-// fewer than three characters. What it keeps is as large as the session,
-// never the store (Codex, 2026-12-12: a filter of the whole store's pieces
-// made a small session's search 1,000 times slower): the session's pieces
-// are looked up by hash, and the index's matches are run once and kept
-// only for them. The mark and both reads come from one read transaction,
-// one snapshot, so a rebuild meanwhile cannot pair a mark with another
-// index; a piece kept meanwhile is past the mark, and read.
+// searchFilter asks the index which of hashes, a session's searched pieces,
+// cannot hold q. nil when it cannot say: no index of this version, or a
+// query of fewer than three characters. What it keeps is as large as the
+// session, never the store (Codex, 2026-12-12: a filter of the whole store's
+// pieces made a small session's search 1,000 times slower): the session's
+// pieces the index has read are looked up by hash, and the index's matches
+// are run once and kept only for them. The version and both reads come
+// from one read transaction, one snapshot, so a rebuild meanwhile cannot
+// pair a version with another index; a piece the index has not read is
+// read.
 func (s *Store) searchFilter(q string, hashes []string) *pieceFilter {
 	folded := foldText(q)
 	if utf8.RuneCountInString(folded) < 3 {
@@ -326,23 +447,23 @@ func (s *Store) searchFilter(q string, hashes []string) *pieceFilter {
 		return nil
 	}
 	defer func() { _ = tx.Rollback() }()
-	v, mark, err := readMark(tx)
-	if err != nil || v != searchIndexVersion || mark == 0 {
+	if v, _, err := readMark(tx); err != nil || v != searchIndexVersion {
 		return nil
 	}
-	// The session's indexed pieces, by rowid.
+	// The session's pieces the index has read, by rowid.
 	indexed := map[int64]string{}
 	lo, hi := int64(-1), int64(-1) // the session's span of indexed rowids
 	for len(hashes) > 0 {
 		n := min(len(hashes), searchFilterChunk)
-		args := []any{mark}
+		args := []any{}
 		for _, h := range hashes[:n] {
 			args = append(args, h)
 		}
 		hashes = hashes[n:]
-		rows, err := tx.Query(`SELECT rowid, hash FROM pieces WHERE rowid <= ? AND hash IN (?`+strings.Repeat(",?", n-1)+`)`, args...)
+		rows, err := tx.Query(`SELECT p.rowid, p.hash FROM pieces p JOIN search_indexed i ON i.piece = p.rowid
+			WHERE p.hash IN (?`+strings.Repeat(",?", n-1)+`)`, args...)
 		if err != nil {
-			return nil
+			return nil // no table: read every piece
 		}
 		for rows.Next() {
 			var id int64
@@ -373,8 +494,7 @@ func (s *Store) searchFilter(q string, hashes []string) *pieceFilter {
 	// 50,000 matches in other sessions made a one-piece session's filter
 	// 660 times slower). The rowid range is FTS5's own bound on what a
 	// MATCH reads, as a log search narrows by time first.
-	match := `"` + strings.ReplaceAll(folded, `"`, `""`) + `"`
-	rows, err := tx.Query(`SELECT rowid FROM search_index WHERE search_index MATCH ? AND rowid >= ? AND rowid <= ?`, match, lo, hi)
+	rows, err := tx.Query(`SELECT rowid FROM search_index WHERE search_index MATCH ? AND rowid >= ? AND rowid <= ?`, trigramQuery(folded), lo, hi)
 	if err != nil {
 		return nil // no table, or a read that failed: read every piece
 	}
@@ -397,6 +517,35 @@ func (s *Store) searchFilter(q string, hashes []string) *pieceFilter {
 		f.cannot[h] = true
 	}
 	return f
+}
+
+// trigramQuery is the FTS5 query for a folded text of three characters or
+// more: its trigrams, each a string, joined by AND. An index without
+// positions (detail=none) takes no phrase, so it names every piece that
+// holds each trigram somewhere, the pieces that hold the text among them.
+// At most searchMaxTrigrams of them, spread over the text.
+func trigramQuery(folded string) string {
+	rs := []rune(folded)
+	var grams []string
+	seen := map[string]bool{}
+	for i := 0; i+3 <= len(rs); i++ {
+		g := string(rs[i : i+3])
+		if !seen[g] {
+			seen[g] = true
+			grams = append(grams, g)
+		}
+	}
+	if len(grams) > searchMaxTrigrams {
+		spread := make([]string, 0, searchMaxTrigrams)
+		for i := range searchMaxTrigrams {
+			spread = append(spread, grams[i*(len(grams)-1)/(searchMaxTrigrams-1)])
+		}
+		grams = spread
+	}
+	for i, g := range grams {
+		grams[i] = `"` + strings.ReplaceAll(g, `"`, `""`) + `"`
+	}
+	return strings.Join(grams, " AND ")
 }
 
 // skips says the piece named hash cannot hold the query.
