@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // history stores a two-call turn of session s1, a call of another session,
@@ -510,6 +511,15 @@ func TestSearchReadsAToolCallsWholeInput(t *testing.T) {
 				}
 				if res := search(t, s, SearchQuery{Q: "toolu_1"}); len(res.Hits) != 0 {
 					t.Errorf("the call's own id was searched: %+v", res.Hits)
+				}
+				// The index holds the input too, so a filled index keeps the hit.
+				s.StartSearchIndex(t.Logf)
+				testwait.Until(t, "the feeder to fill the index", func() bool {
+					v, mark, err := readMark(s.r)
+					return err == nil && v == searchIndexVersion && mark.reply > 0
+				})
+				if res := search(t, s, SearchQuery{Q: "eng-4821"}); len(res.Hits) != 1 {
+					t.Errorf("with the index filled: %d hits, want the call: %+v", len(res.Hits), res.Hits)
 				}
 			})
 		}
