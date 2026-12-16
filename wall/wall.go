@@ -940,17 +940,26 @@ func (w Wall) Command(dir string, s Spec, argv []string) ([]string, string, erro
 		whole = append(whole, filepath.Dir(w.Root))
 	}
 	s.Tools = w.Tools
-	set, err := s.Settings()
-	if err != nil {
-		return nil, "", err
-	}
-	b, err := json.Marshal(set)
-	if err != nil {
-		return nil, "", errFiles
-	}
-	// The one check of the result, on the bytes srt is handed (Check).
-	if err := Check(b, Protected{Whole: whole, Ours: s.Own, Data: s.Data, Turn: append([]string{s.Dir}, s.Keep...), Read: s.Read, State: s.State, Home: s.Home}); err != nil {
-		return nil, "", err
+	var b []byte
+	for n := 1; ; n++ {
+		set, err := s.Settings()
+		if err != nil {
+			return nil, "", err
+		}
+		if b, err = json.Marshal(set); err != nil {
+			return nil, "", errFiles
+		}
+		// The one check of the result, on the bytes srt is handed (Check). Only
+		// a folder another turn made since the settings were built has them
+		// built again, with it hidden; any other refusal stands. 32 turns
+		// started at once took up to 13 builds.
+		err = Check(b, Protected{Whole: whole, Ours: s.Own, Data: s.Data, Turn: append([]string{s.Dir}, s.Keep...), Read: s.Read, State: s.State, Home: s.Home})
+		if err == nil {
+			break
+		}
+		if n == 100 || !errors.Is(err, errUnlisted) {
+			return nil, "", err
+		}
 	}
 	// And of the two shapes, the one this wall was asked for: a runner whose
 	// walls close Unix sockets never hands srt the open one.

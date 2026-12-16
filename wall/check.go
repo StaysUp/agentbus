@@ -2,6 +2,7 @@ package wall
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,11 @@ import (
 // ErrUnprotected is why a wall is not started: under the settings it was
 // about to hand srt, a protected path could be written. Fixed wording.
 var ErrUnprotected = errors.New("wall: under its settings a protected folder could be written, so the wall was not started")
+
+// errUnlisted is ErrUnprotected for an open folder that neither is nor holds
+// one of the turn's own, such as one made since the settings were built
+// (Wall.Command).
+var errUnlisted = fmt.Errorf("%w", ErrUnprotected)
 
 // Protected is what Check holds a wall's settings to.
 type Protected struct {
@@ -255,8 +261,11 @@ func closed(ours []string, open func(string) bool, kept []string) error {
 		if errors.Is(err, os.ErrNotExist) && !top {
 			return nil // gone since it was listed
 		}
-		if err != nil || !fi.IsDir() || !holdsKept(p) {
+		if err != nil || !fi.IsDir() {
 			return ErrUnprotected
+		}
+		if !holdsKept(p) {
+			return errUnlisted
 		}
 		entries, err := os.ReadDir(p)
 		if err != nil {
