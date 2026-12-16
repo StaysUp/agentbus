@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // packRoutes serves the pack routes over s, as package jobs does, counting
@@ -243,20 +245,19 @@ func TestPutPackEndsWithItsContext(t *testing.T) {
 	defer srv.Close()
 	pr, pw := io.Pipe()
 	defer pw.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	opened := make(chan struct{}, 1)
 	done := make(chan error, 1)
 	go func() {
 		done <- Client{URL: srv.URL, Token: "t"}.PutPack(ctx, []Item{{Hash: strings.Repeat("a", 64), Size: 10,
-			Open: func(context.Context) (io.ReadCloser, error) { return pr, nil }}})
+			Open: func(context.Context) (io.ReadCloser, error) { opened <- struct{}{}; return pr, nil }}})
 	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("a stalled pack was sent")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("PutPack waited on a stalled source")
+	// The source is open and stalls: the context ends.
+	testwait.Recv(t, "the source opened", opened)
+	cancel()
+	if err := testwait.Recv(t, "PutPack to end with its context", done); err == nil {
+		t.Fatal("a stalled pack was sent")
 	}
 	if _, err := pw.Write([]byte("x")); err == nil {
 		t.Fatal("the stalled source was not closed")
@@ -292,13 +293,8 @@ func TestOnePackFailingEndsTheRest(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- putPacks(context.Background(), blocking{1}, blocking{1}, &failFirst{}, hs) }()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("a failed pack was not an error")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("the other packs waited on their sources")
+	if err := testwait.Recv(t, "the other packs to end", done); err == nil {
+		t.Fatal("a failed pack was not an error")
 	}
 }
 
@@ -340,12 +336,7 @@ func TestPutPackServerGone(t *testing.T) {
 		done <- Client{URL: srv.URL, Token: "t"}.PutPack(context.Background(), []Item{{Hash: h, Size: 6,
 			Open: func(ctx context.Context) (io.ReadCloser, error) { return from.Open(ctx, h) }}})
 	}()
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("an upload to a server gone was not an error")
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("PutPack waited after the server went")
+	if err := testwait.Recv(t, "PutPack to end after the server went", done); err == nil {
+		t.Fatal("an upload to a server gone was not an error")
 	}
 }

@@ -2,4 +2,5 @@ package isolation
 
 import "syscall"
 
-func ctimeOf(st *syscall.Stat_t) int64 { return st.Ctimespec.Sec }
+func ctimeOf(st *syscall.Stat_t) int64   { return st.Ctimespec.Sec }
+func ctimeNano(st *syscall.Stat_t) int64 { return st.Ctimespec.Nano() }

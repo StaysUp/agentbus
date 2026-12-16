@@ -15,6 +15,7 @@ import (
 
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/redact"
 )
 
 type Adapter struct{}
@@ -51,7 +52,7 @@ func (Adapter) Calls() []adapter.Call {
 		{Method: "POST", Path: "/backend-api/codex/responses", Replies: adapter.JSONOrSSEOrNone},
 		{Method: "POST", Path: "/v1/responses", Replies: adapter.JSONOrSSEOrNone},
 		{Method: "GET", Path: "/backend-api/codex/models", Versions: []string{"client_version"}, Replies: adapter.JSONOnly,
-			Service: true, Models: true},
+			Service: true},
 		{Method: "POST", Path: "/backend-api/codex/alpha/search", Replies: adapter.JSONOnly, Service: true},
 		{Method: "POST", Path: "/v1/alpha/search", Replies: adapter.JSONOnly, Service: true},
 	}
@@ -188,6 +189,42 @@ func toolsOf(raw json.RawMessage) []tool {
 	return ts
 }
 
+// itemTools adds the tools an input item offers to out: codex 0.164.0 sends
+// no top-level tools and offers them in an item of type additional_tools,
+// grouped in namespaces, and a tool search's output (tool_search_output)
+// loads more tools for the model to call.
+func itemTools(typ string, raw json.RawMessage, out []string) []string {
+	if typ == "additional_tools" || typ == "tool_search_output" {
+		return toolNames(toolsOf(raw), out)
+	}
+	return out
+}
+
+// ToolNames names the tools a request offers, as model.requested's
+// tools_offered does: its top-level tools (tools, the field's elements),
+// then those its input items offer. Own replay reads a request's tools
+// through it, so the gateway and replay never disagree on whether a request
+// offers any (a side call offers none).
+func ToolNames(tools []json.RawMessage, input []json.RawMessage) []string {
+	out := []string{}
+	for _, raw := range tools {
+		var t tool
+		if json.Unmarshal(raw, &t) == nil {
+			out = toolNames([]tool{t}, out)
+		}
+	}
+	for _, raw := range input {
+		var it struct {
+			Type  string          `json:"type"`
+			Tools json.RawMessage `json:"tools"`
+		}
+		if json.Unmarshal(raw, &it) == nil {
+			out = itemTools(it.Type, it.Tools, out)
+		}
+	}
+	return out
+}
+
 func toolNames(ts []tool, out []string) []string {
 	for _, t := range ts {
 		switch {
@@ -308,14 +345,9 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 		evs = append(evs, event.Event{Kind: event.TurnStarted, Text: prompt})
 	}
 
-	// codex 0.164.0 sends no top-level tools. It offers them in an input item
-	// of type additional_tools, grouped in namespaces.
 	tools := toolNames(req.Tools, []string{})
 	for _, it := range req.Input {
-		// A tool search's output loads more tools for the model to call.
-		if it.Type == "additional_tools" || it.Type == "tool_search_output" {
-			tools = toolNames(toolsOf(it.Tools), tools)
-		}
+		tools = itemTools(it.Type, it.Tools, tools)
 	}
 	evs = append(evs, event.Event{Kind: event.ModelRequested, Model: req.Model, ToolsOffered: tools})
 	var u adapter.Unknowns
@@ -519,12 +551,10 @@ type response struct {
 // maxError bounds a vendor error message kept in an event.
 const maxError = 1024
 
-// shortError keeps at most maxError bytes, cut on a rune boundary, as a copy.
+// shortError keeps at most maxError bytes, cut at a space, as a copy.
 func shortError(msg string) string {
-	if len(msg) > maxError {
-		msg = strings.ToValidUTF8(msg[:maxError], "") + " (cut)"
-	}
-	return strings.Clone(msg)
+	// Cut at a space, never inside a word: no part of a key is kept.
+	return strings.Clone(redact.Cut(msg, maxError))
 }
 
 // isStream decides whether a reply is server-sent events. chatgpt.com sent
@@ -653,7 +683,7 @@ func fromResponse(r response, problem string) []event.Event {
 		default:
 			// Any other call the client must run (tool_search_call with
 			// execution "client", and new ones) is a tool request too.
-			if !strings.HasSuffix(it.Type, "_call") || it.Execution != "client" {
+			if !strings.HasSuffix(it.Type, "_call") || !runsInHarness(it) {
 				continue
 			}
 			calls++
@@ -918,16 +948,24 @@ func hasData(raw json.RawMessage) bool {
 	return true
 }
 
+// runsInHarness marks calls that need a client result. Legacy local shell
+// calls omit execution even though OpenAI does not run them.
+func runsInHarness(it item) bool {
+	switch it.Type {
+	case "function_call", "custom_tool_call", "local_shell_call":
+		return true
+	default:
+		return it.Execution == "client"
+	}
+}
+
 // hostedCalls counts the tool calls OpenAI ran itself (web_search_call,
 // file_search_call, code_interpreter_call, …) by item type. Some are charged
-// per use. function_call, custom_tool_call and any call with execution
-// "client" are run by the harness and are not counted. Nil when there are
-// none.
+// per use. Calls the harness runs are excluded. Nil when there are none.
 func hostedCalls(output []item) map[string]int {
 	var n map[string]int
 	for _, it := range output {
-		if !strings.HasSuffix(it.Type, "_call") || it.Type == "function_call" ||
-			it.Type == "custom_tool_call" || it.Execution == "client" {
+		if !strings.HasSuffix(it.Type, "_call") || runsInHarness(it) {
 			continue
 		}
 		if n == nil {

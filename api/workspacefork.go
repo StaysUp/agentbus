@@ -41,6 +41,7 @@ const (
 	badFrom          = "from must be an object with workspace (ws_...) and checkpoint (base, or a turn of that workspace that changed files)"
 	fromWithFolders  = "send from, or folder, folder_ref or folders, not both: a workspace made from another's copy has that workspace's folders"
 	fromDirect       = "a workspace made from another's copy works in a copy: sandbox must be true or left out"
+	fromMode         = "a workspace made from another's copy has that workspace's mode: leave mode out, or send that mode"
 	fromNoWorkspace  = "from names no workspace"
 	fromNotCopy      = "from names a workspace that works in its folder as it is, so it has no copy to make one from"
 	fromClosed       = "from names a workspace that is closed, so it has no copy to make one from"
@@ -107,9 +108,17 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 		return
 	}
 	maker := c.origin()
-	hash := requestHash(withMaker([]string{"from", f.Workspace, f.Checkpoint, body.Machine}, maker)...)
+	// The mode asked for is part of the request: a retry under the same key
+	// that names another mode is another request (409), never the earlier
+	// workspace handed back past the mode check. One that names none hashes
+	// as before.
+	parts := []string{"from", f.Workspace, f.Checkpoint, body.Machine}
+	if body.Mode != "" {
+		parts = append(parts, "mode", body.Mode)
+	}
+	hash := body.hashOr(requestHash(withMaker(parts, maker)...))
 	id := queue.NewID("ws_")
-	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, fromConflict, id,
+	a.idempotentCreate(w, r, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, fromConflict, id,
 		func() (event.Event, bool) {
 			ws, found, err := a.cfg.Store.Workspace(src)
 			switch {
@@ -128,10 +137,13 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 			case body.Machine != "" && body.Machine != a.machineOf(ws):
 				writeError(w, http.StatusBadRequest, fromMachine)
 				return event.Event{}, false
+			case body.Mode != "" && body.Mode != ws.Mode:
+				writeError(w, http.StatusBadRequest, fromMode)
+				return event.Event{}, false
 			}
 			sb := true
 			e := event.Event{ID: "wc_" + id, Kind: event.WorkspaceCreated, Time: a.cfg.Now().UTC(),
-				Workspace: id, Machine: ws.Machine, Sandbox: &sb, Origin: maker}
+				Workspace: id, Machine: ws.Machine, Sandbox: &sb, Mode: ws.Mode, Origin: maker}
 			switch {
 			case now && !ws.Sandbox:
 				// A folder used as it is has no copy to record: the new
@@ -171,6 +183,8 @@ func (a *API) createForkWorkspace(w http.ResponseWriter, r *http.Request, body W
 func (a *API) checkpointNow(w http.ResponseWriter, r *http.Request, turn string) (string, bool) {
 	ask, err := a.cfg.Queue.AskCheckpoint(queue.DefaultTeam, turn)
 	switch {
+	case writeRevoked(w, err):
+		return "", false
 	case errors.Is(err, queue.ErrTurnNotRunning):
 		writeError(w, http.StatusConflict, fromNowStopped)
 		return "", false
@@ -193,6 +207,10 @@ func (a *API) checkpointNow(w http.ResponseWriter, r *http.Request, turn string)
 			a.internal(w)
 			return "", false
 		case done && why != "":
+			if a.revoked(r) {
+				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+				return "", false
+			}
 			if why == queue.ErrTurnNotRunning.Error() {
 				why = fromNowStopped
 			}
@@ -203,8 +221,19 @@ func (a *API) checkpointNow(w http.ResponseWriter, r *http.Request, turn string)
 		}
 		select {
 		case <-r.Context().Done():
+			if a.revoked(r) {
+				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			}
 			return "", false
 		case <-deadline.C:
+			if ref := callerRef(r); a.cfg.Keys != nil && ref != "" {
+				if err := a.cfg.Keys.Live(queue.DefaultTeam, ref); writeRevoked(w, err) {
+					return "", false
+				} else if err != nil {
+					a.internal(w)
+					return "", false
+				}
+			}
 			writeError(w, http.StatusGatewayTimeout, fromNowSlow)
 			return "", false
 		case <-tick.C:

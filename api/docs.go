@@ -3,7 +3,7 @@ package api
 // The API describes itself: GET /api/v0/openapi.json is its OpenAPI 3.1
 // description, generated from the route table at startup (spec.go), /docs an
 // interactive reference built from it, and /docs/llms.txt a short page for
-// coding agents. The runner protocol has its own
+// coding agents (guide.go: a hand-written opening and a table generated from the route list). The runner protocol has its own
 // description, /api/v0/runner/openapi.json, and page, /docs/runner. All of it is in the binary,
 // served without the token (none of it holds session data) and without the
 // internet. The viewer is Redoc's standalone bundle, vendored in viewer/
@@ -15,8 +15,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-
-	"github.com/staysup/agentbus/docs"
 )
 
 //go:embed viewer/redoc.standalone.js
@@ -68,7 +66,7 @@ func (a *API) public(w http.ResponseWriter, r *http.Request) bool {
 		body, ctype = []byte(fmt.Sprintf(docsPage, "agentbus runner protocol", "/api/v0/runner/openapi.json")), "text/html; charset=utf-8"
 		w.Header().Set("Content-Security-Policy", docsPolicy)
 	case "/docs/llms.txt":
-		body, ctype = docs.LLMs, "text/markdown; charset=utf-8"
+		body, ctype = guide(), "text/markdown; charset=utf-8"
 	case "/docs/redoc.standalone.js":
 		body, ctype = redocJS, "text/javascript; charset=utf-8"
 	default:

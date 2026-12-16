@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,7 @@ func piece(kind, label, text string) body.Piece {
 // TestTurnContextRoute: the turn's context size is its biggest call, the cache
 // split is summed, and made_of breaks the biggest prompt into its parts.
 func TestTurnContextRoute(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	// First call: small, no cache. Second call: bigger, with cache and pieces.
 	call(t, e, "s1", "t1", "x1", "m", event.Usage{InputTokens: 100, OutputTokens: 10})
@@ -112,6 +114,7 @@ func TestTurnContextRoute(t *testing.T) {
 // is gone still counts in the turn's call count and peak (read from replies,
 // not request/reply pairs).
 func TestTurnContextReplyWithoutRequest(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	if _, err := e.store.AppendOnce(event.Event{ID: "ts-sx-tx", Kind: event.TurnStarted, Time: now, Session: "sx", Turn: "tx"}); err != nil {
@@ -137,6 +140,7 @@ func TestTurnContextReplyWithoutRequest(t *testing.T) {
 
 // TestSessionContextRoute: the session's totals and per-turn growth over HTTP.
 func TestSessionContextRoute(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	call(t, e, "s2", "ta", "xa", "m", event.Usage{InputTokens: 50, OutputTokens: 5})
 	call(t, e, "s2", "tb", "xb", "m", event.Usage{InputTokens: 60, OutputTokens: 6, CacheReadTokens: 100})
@@ -165,4 +169,32 @@ func TestSessionContextRoute(t *testing.T) {
 	if sc.Growth[0].ContextTokens != 160 {
 		t.Errorf("tb context = %d, want 160", sc.Growth[0].ContextTokens)
 	}
+}
+
+// TestSessionContextUnknownAndWorkspaceID: GET /api/v0/sessions/{id}/context
+// answers 404 no such session for an unknown id or a workspace id, and stays
+// 200 for a known session with no turns yet.
+func TestSessionContextUnknownAndWorkspaceID(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	now := time.Now().UTC()
+	yes := true
+	const wsID = "ws_1234567890abcdef"
+	if _, _, err := e.store.Append(event.Event{ID: "wc-1", Kind: event.WorkspaceCreated,
+		Time: now, Workspace: wsID, Sandbox: &yes}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := e.store.Append(event.Event{ID: "sc-1", Kind: event.SessionCreated,
+		Time: now, Session: "s_empty", Workspace: wsID}); err != nil {
+		t.Fatal(err)
+	}
+	doc := loadSpec(t)
+	for _, id := range []string{"nobody", wsID} {
+		out := check(t, doc, e, "GET", "/api/v0/sessions/"+id+"/context", "", true, 404)
+		if !strings.Contains(string(out), "no such session") {
+			t.Errorf("%s: body = %s, want no such session", id, out)
+		}
+	}
+	check(t, doc, e, "GET", "/api/v0/sessions/nobody/context?before=0", "", true, 400)
+	check(t, doc, e, "GET", "/api/v0/sessions/s_empty/context", "", true, 200)
 }

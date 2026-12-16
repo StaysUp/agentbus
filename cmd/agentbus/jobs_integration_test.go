@@ -84,15 +84,10 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 				KeyEnv  string `json:"key_env"`
 			}
 			json.Unmarshal([]byte(raw), &ag)
-			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ag.ID, ag.Access, ag.KeyEnv
+			sp.Harness, sp.AgentID, sp.Access, sp.KeyEnv = ag.Harness, ids.AgentID(ag.ID), ag.Access, ag.KeyEnv
 			if sp.Model == "" {
 				sp.Model = ag.Model
 			}
-		}
-	}
-	if svc.folders != nil {
-		if msg := queue.ResolveFolders(&sp, svc.folders); msg != "" {
-			t.Fatal(msg)
 		}
 	}
 	// A turn runs in a session's workspace, recorded on control before the job
@@ -121,6 +116,18 @@ func queueTurn(t *testing.T, svc *service, tok string, spec map[string]any) queu
 			t.Fatalf("POST /api/v0/sessions in %s: %d", ws, code)
 		}
 		sp.Workspace, sp.Session = ids.WorkspaceID(ws), ids.SessionID(sc.Session)
+		// The job names the folder as the workspace keeps it: by reference,
+		// on the machine whose runner registered it.
+		var got struct {
+			FolderRef string `json:"folder_ref"`
+			Machine   string `json:"machine"`
+		}
+		if code := callAPI(t, svc, tok, "GET", "/api/v0/workspaces/"+ws, nil, &got); code != http.StatusOK {
+			t.Fatalf("GET /api/v0/workspaces/%s: %d", ws, code)
+		}
+		if sp.Folder != "" {
+			sp.Folder, sp.FolderRef, sp.Machine = "", got.FolderRef, got.Machine
+		}
 	}
 	j, _, err := svc.queue.Create(queue.DefaultTeam, queue.KindTurn, "", sp, queue.Links{})
 	if err != nil {
@@ -144,29 +151,27 @@ func jobOfTurn(t *testing.T, svc *service, turn string) queue.Job {
 
 func waitJob(t *testing.T, svc *service, tok, id string) queue.Job {
 	t.Helper()
-	for deadline := time.Now().Add(20 * time.Second); ; {
-		j, err := svc.queue.Get(queue.DefaultTeam, id)
+	var j queue.Job
+	waitFor(t, "job "+id+" to end", func() bool {
+		var err error
+		j, err = svc.queue.Get(queue.DefaultTeam, id)
 		if err != nil {
 			t.Fatalf("GET job: %v", err)
 		}
-		if j.Ended != nil {
-			return j
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("job %s did not end: %s", id, j.State)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return j.Ended != nil
+	})
+	return j
 }
 
 // One process, one address, one token: a job made through the API runs on
 // the built-in runner, and the turn it ran is in the record.
 func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	folder := t.TempDir()
-	t.Setenv("AGENTBUS_FAKE_MARK", filepath.Join(folder, "made.txt"))
+	ownEnv(t).Setenv("ABTEST_FAKE_MARK", filepath.Join(folder, "made.txt"))
 
 	code, j := startTurn(t, svc, tok, map[string]any{"idempotency_key": "one", "isolate": false,
 		"agent": "claude", "folder": folder, "prompt": "hello", "model": "haiku"})
@@ -216,19 +221,20 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 // job made on the server runs on the runner and ends there; its result comes
 // back to the server. The turn's events stay in the runner's record.
 func TestServerAndRunner(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AGENTBUS_FAKE_AGENT", "1")
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	look := func(string) (string, error) { return self, nil }
 	serverHome, runnerHome := t.TempDir(), t.TempDir()
-	connectFake(t, serverHome)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
-		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: 10 * time.Second})
+	loginFake(t)
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +245,7 @@ func TestServerAndRunner(t *testing.T) {
 	tok := readToken(t, serverHome)
 	folder := t.TempDir()
 	// Relative: the fake agent writes it in its own folder, the session's copy.
-	t.Setenv("AGENTBUS_FAKE_MARK", "made.txt")
+	ownEnv(t).Setenv("ABTEST_FAKE_MARK", "made.txt")
 
 	// The server has no folders of its own, and no connector is connected
 	// yet to check a path: creating the workspace is refused. The runner owns
@@ -265,13 +271,13 @@ func TestServerAndRunner(t *testing.T) {
 	if strings.Contains(fmt.Sprint(queued.Spec), folder) {
 		t.Fatalf("the server keeps the folder's path: %+v", queued.Spec)
 	}
-	time.Sleep(300 * time.Millisecond)
+	// No runner is signed in yet, so nothing can take it.
 	if j := waitState(t, server, tok, queued.ID); j.State != queue.Queued {
 		t.Fatalf("with no runner the job is %s", j.State)
 	}
 
 	signInRunner(t, "http://"+server.addr, tok, runnerHome, "far")
-	r, err := start(config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
+	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
 		server: "http://" + server.addr, runnerName: "far", folders: []string{folder}})
 	if err != nil {
@@ -286,7 +292,7 @@ func TestServerAndRunner(t *testing.T) {
 		Session string `json:"session"`
 		State   string `json:"state"`
 	}
-	if err := json.Unmarshal(j.Result, &res); err != nil || j.State != queue.Finished || res.State != "finished" ||
+	if err := json.Unmarshal(j.Result, &res); err != nil || j.State != queue.Finished || res.State != "completed" ||
 		res.Session != j.Session || len(j.Attempts) != 1 || !j.Attempts[0].TurnStarted {
 		t.Fatalf("job %s %s: %s", j.State, j.Reason, j.Result)
 	}
@@ -297,9 +303,10 @@ func TestServerAndRunner(t *testing.T) {
 		t.Fatalf("changes %+v %v, result %s", c, err, j.Result)
 	}
 	turn := j.Turn
-	if list, _ := r.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Session != j.Session {
-		t.Fatalf("the runner's record lacks turn %s", turn)
-	}
+	// The runner's own record is not read here: once control holds the
+	// whole finished turn, the runner deletes it from its store (d9a1222),
+	// so whether it is still there depends on timing. Control's record is
+	// the one that must hold it.
 	// The runner sent the turn to the server's record at its end, without
 	// the path of its copy.
 	if list, _ := server.store.Turns(store.TurnQuery{Turn: turn, Limit: 1}); len(list.Turns) != 1 || list.Turns[0].Session != j.Session ||
@@ -310,7 +317,12 @@ func TestServerAndRunner(t *testing.T) {
 	// with the turn. Its workspace is the folder by reference.
 	sess2 := newSessionOf(t, server, tok, map[string]any{"folder_ref": ref, "machine": connector, "sandbox": false})
 	code, out, raw := postRun(t, server, tok, map[string]any{"session": sess2, "agent": "claude", "prompt": "again"})
-	if code != 202 || out["turn"] == "" || out["state"] != "running" {
+	// postRun asks again with the same idempotency_key while the turn is
+	// queued. On a slow machine the fake turn can end before that second
+	// ask, which then rightly answers the same turn as completed and
+	// existing (macOS CI, 2026-12-09, run 48405126427). Either answer shows
+	// the turn ran on the runner.
+	if st := out["state"]; code != 202 || out["turn"] == "" || (st != "working" && st != "completed") {
 		t.Fatalf("POST /api/v0/turns on the server: %d %s", code, raw)
 	}
 	// The runner reported its folder by reference and its name, never its path.
@@ -322,10 +334,13 @@ func TestServerAndRunner(t *testing.T) {
 		fl.Folders[0].Name != filepath.Base(folder) || strings.Contains(raw, folder) {
 		t.Fatalf("GET /api/v0/folders: %d %s", code, raw)
 	}
-	// The runner's own service keeps no queue: it takes no turns itself.
-	rtok := readToken(t, runnerHome)
-	if code, _, raw := postAPI(t, r, rtok, "/api/v0/turns", []byte(`{"session":"s_none","agent":"claude","prompt":"x"}`)); code != 404 {
-		t.Fatalf("POST /api/v0/turns on the runner: %d %s, want 404", code, raw)
+	// The runner's own service keeps no queue and no keys: it takes no turns
+	// itself, and answers no key, not even control's, nor writes a token file.
+	if code, _, raw := postAPI(t, r, tok, "/api/v0/turns", []byte(`{"session":"s_none","agent":"claude","prompt":"x"}`)); code != 401 {
+		t.Fatalf("POST /api/v0/turns on the runner: %d %s, want 401", code, raw)
+	}
+	if _, err := os.Stat(filepath.Join(runnerHome, tokenFile)); err == nil {
+		t.Fatal("the runner wrote a token file")
 	}
 }
 

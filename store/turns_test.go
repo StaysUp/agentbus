@@ -99,18 +99,23 @@ func TestTurnsStateCostAndOrder(t *testing.T) {
 	}
 	m := byID(l)
 	a := m["t_a"]
-	if a.State != TurnFinished || a.Session != "s1" || a.Harness != "claude" || a.Folder != "/f" ||
-		a.CostUSD != 0.75 || !a.CostComplete || a.Usage == nil || a.Usage.InputTokens != 20 || a.Outcome != "finished" ||
+	if a.State != TurnCompleted || a.Session != "s1" || a.Harness != "claude" || a.Folder != "/f" ||
+		usdOf(a.CostUSD) != "0.75" || !a.CostComplete || a.Usage == nil || a.Usage.InputTokens != 20 || a.Outcome != "finished" ||
 		a.Ended == nil || a.ExitCode == nil || *a.ExitCode != 0 {
 		t.Errorf("finished run %+v", a)
 	}
 	if b := m["t_b"]; b.State != TurnFailed || b.CostComplete || b.Usage != nil || b.ExitCode == nil || *b.ExitCode != 1 {
 		t.Errorf("failed run %+v", b)
 	}
-	if c := m["t_c"]; c.State != TurnRunning || c.Ended != nil || !c.CostComplete || c.Usage != nil {
+	// #94: its one reply had no usage, so no one knows its cost: unknown
+	// (null), never $0.
+	if b := m["t_b"]; b.CostUSD != nil {
+		t.Errorf("failed run's cost %s, want unknown", usdOf(b.CostUSD))
+	}
+	if c := m["t_c"]; c.State != TurnWorking || c.Ended != nil || !c.CostComplete || c.Usage != nil {
 		t.Errorf("running run %+v", c)
 	}
-	if d := m["t_d"]; d.State != TurnFinished || d.Ended == nil || d.Harness != "" {
+	if d := m["t_d"]; d.State != TurnCompleted || d.Ended == nil || d.Harness != "" {
 		t.Errorf("hand-pointed turn %+v", d)
 	}
 	if e := m["t_e"]; e.State != TurnFailed || e.ExitCode != nil || e.Ended == nil {
@@ -554,7 +559,7 @@ func TestFailedTurnTakesItsLastCallsRefusal(t *testing.T) {
 	if b := m["t_b"]; b.State != TurnFailed || b.Error != "" {
 		t.Errorf("earlier refusal %+v", b)
 	}
-	if c := m["t_c"]; c.State != TurnFinished || c.Error != "" {
+	if c := m["t_c"]; c.State != TurnCompleted || c.Error != "" {
 		t.Errorf("finished turn %+v", c)
 	}
 	if d := m["t_d"]; d.State != TurnFailed || d.Error != "the agent could not start" {

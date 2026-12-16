@@ -94,6 +94,30 @@ func (s *Space) gitBaseArgsWT(workTree string) []string {
 	}
 }
 
+// staging is the git arguments of a call that stages a tree (update-index
+// --add, add -A): with git 2.37 or later, stageInPack before them. The
+// blobs such a call makes then go into one pack, not a file each. A Base
+// stages every file of the folder, so with loose objects a copy of 100,000
+// files wrote 100,000 object files beside the clone, and its close removed
+// them all again: a file event for each, which macOS's fseventsd holds (it
+// grew to 11.8 GB on 2026-12-01). A blob larger than core.bigFileThreshold
+// is streamed into the call's one pack (git's bulk checkin); 1 byte puts
+// every blob there but a link's and an empty or one-byte file's. The object ids, the index
+// and the trees are the same either way. It is set on the staging call only,
+// never on the repo: git also treats a blob over the threshold as binary in
+// a diff or a merge. Before 2.37, update-index closed the pack after each
+// blob, a pack and its index per file, twice the files of loose objects
+// (git's source, v2.36.0 builtin/update-index.c; review 2026-12-02), so an
+// older git keeps them loose, as before.
+func (s *Space) staging(ctx context.Context, args ...string) []string {
+	if !s.privateGitAtLeast(ctx, 2, 37) {
+		return args
+	}
+	return append(append([]string(nil), stageInPack...), args...)
+}
+
+var stageInPack = []string{"-c", "core.bigFileThreshold=1"}
+
 func (s *Space) runGit(ctx context.Context, args ...string) (stdout, stderr []byte, code int, err error) {
 	return s.runGitFull(ctx, s.Dir, "", args...)
 }
@@ -105,7 +129,7 @@ func (s *Space) runGit(ctx context.Context, args ...string) (stdout, stderr []by
 // either the person's folder (to read "theirs") or a scratch directory (the
 // trial merge), so it never disturbs the copy's own index or work tree.
 func (s *Space) runGitFull(ctx context.Context, workTree, indexFile string, args ...string) (stdout, stderr []byte, code int, err error) {
-	cmd := exec.CommandContext(ctx, "git", append(s.gitBaseArgsWT(workTree), args...)...)
+	cmd := privateGit(ctx, append(s.gitBaseArgsWT(workTree), args...)...)
 	// Run from the work tree, so a "." pathspec resolves against it, not the
 	// process's own folder. --git-dir is explicit, so git never discovers the
 	// work tree's own .git from here.
@@ -134,7 +158,7 @@ func (s *Space) runGitFull(ctx context.Context, workTree, indexFile string, args
 // It is used for `update-ref --stdin`, which applies several ref updates in one
 // transaction.
 func (s *Space) shadowGitStdin(ctx context.Context, in string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", append(s.gitBaseArgs(), args...)...)
+	cmd := privateGit(ctx, append(s.gitBaseArgs(), args...)...)
 	cmd.Dir = s.Dir
 	cmd.Env = sealedGitEnv()
 	cmd.Stdin = strings.NewReader(in)
@@ -168,7 +192,7 @@ var errGit = errors.New("isolation: private git: command failed")
 // sealedGitEnv is the environment for the private git: every inherited GIT_*
 // variable stripped (an outer GIT_DIR, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY,
 // GIT_AUTHOR_* or GIT_CONFIG_* would otherwise leak in), then the few fixed
-// ones this repo needs.
+// ones this repo needs, and its git program's own (privateGitEnv).
 func sealedGitEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
@@ -177,7 +201,7 @@ func sealedGitEnv() []string {
 		}
 		env = append(env, kv)
 	}
-	return append(env,
+	return append(append(env,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ATTR_NOSYSTEM=1",
@@ -186,7 +210,7 @@ func sealedGitEnv() []string {
 		// A real path, never a pathspec: a filename that begins with pathspec
 		// magic (":(top)x") is matched as that path, not interpreted.
 		"GIT_LITERAL_PATHSPECS=1",
-	)
+	), privateGitEnv()...)
 }
 
 // gitBuiltinIgnore are the paths the private repo always leaves out, beside
@@ -260,9 +284,9 @@ func (s *Space) shadowAdd(ctx context.Context) error {
 			return err
 		}
 		defer w.close()
-		return s.stageTree(ctx, s.Dir, "", w, s.headFiles(ctx))
+		return s.stageTree(ctx, s.Dir, "", w, s.headFiles(ctx), s.leaveIn(""))
 	}
-	_, _, code, err := s.runGit(ctx, "add", "-A", "--ignore-errors")
+	_, _, code, err := s.runGit(ctx, s.staging(ctx, "add", "-A", "--ignore-errors")...)
 	if err != nil && code != 1 {
 		return gitErr(ctx)
 	}
@@ -961,12 +985,8 @@ func (s *Space) gitDiff(ctx context.Context, from, to string) (workspace.Changes
 	return c, nil
 }
 
-// restoreShadow resets the copy's work tree to the checkpoint name: dirs made
-// read-only by a turn (a module cache, say) are made writable first, then a
-// hard reset, then a clean of files and nested repos a dropped turn added.
-// reset and clean each either complete or leave the copy as it was; the
-// chmod-first makes the clean, which a read-only dir would otherwise stop
-// after the reset, able to finish.
+// restoreShadow rolls back an update in place. Discard instead prepares
+// replacement files and metadata before changing either (discardShadow).
 func (s *Space) restoreShadow(ctx context.Context, name string) error {
 	unlock := lock(s)
 	defer unlock()
@@ -985,17 +1005,21 @@ func (s *Space) restoreShadow(ctx context.Context, name string) error {
 // resetTo resets the copy's work tree to the checkpoint name and prunes the
 // checkpoints no longer reachable from it. The caller holds lock(s) and has
 // checked name is a valid target. Dirs made read-only by a turn are made
-// writable first, then a hard reset, then a clean; each either completes or
-// leaves the copy as it was. It is the shared body of restoreShadow (a discard)
-// and an update's rollback, so an update that fails after advancing the copy
-// resets it back to its prior head the same way a discard resets it.
-func (s *Space) resetTo(ctx context.Context, name string) error {
+// writable first, then a hard reset, then a clean. Discard and update
+// rollback both use this path.
+func (s *Space) resetTo(ctx context.Context, name string) (err error) {
 	if err := makeTreeWritable(s.Dir); err != nil {
 		return err
 	}
 	if err := s.guardRepos(ctx, name); err != nil {
 		return err
 	}
+	// From here even a failed git command may have changed working files.
+	defer func() {
+		if err != nil {
+			err = errors.Join(ErrPartialRestore, err)
+		}
+	}()
 	if _, err := s.shadowGit(ctx, "reset", "-q", "--hard", shadowRef(name), "--"); err != nil {
 		return err
 	}
@@ -1034,6 +1058,8 @@ func (s *Space) pruneUnreachableRefs(ctx context.Context) error {
 	for _, oid := range strings.Fields(string(logOut)) {
 		reachable[oid] = true
 	}
+	var drop []string
+	gone := map[string]bool{}
 	for _, line := range strings.Split(strings.TrimSpace(string(refOut)), "\n") {
 		if line == "" {
 			continue
@@ -1042,6 +1068,18 @@ func (s *Space) pruneUnreachableRefs(ctx context.Context) error {
 		if !ok || reachable[oid] {
 			continue
 		}
+		drop = append(drop, ref)
+		gone[strings.TrimPrefix(ref, "refs/checkpoints/")] = true
+	}
+	// The updates these checkpoints carry go first: a failure there leaves
+	// every checkpoint in place, so a failed discard drops no turn.
+	if err := s.pruneUpdates(ctx, gone); err != nil {
+		return err
+	}
+	if err := s.pruneEnclosing(reachable); err != nil {
+		return err
+	}
+	for _, ref := range drop {
 		if _, err := s.shadowGit(ctx, "update-ref", "-d", ref); err != nil {
 			return err
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
+	"github.com/staysup/agentbus/testwait"
 )
 
 const token = "tok-THIS-MUST-NEVER-APPEAR-0123456789"
@@ -38,22 +39,51 @@ type env struct {
 	fr *folders.Registry
 	// workdir is the runner's folder for copies.
 	workdir string
+	// reporter is a runner row that reports fr's folders at once
+	// (folderRef), and gen its report's generation: control knows a
+	// machine's folders from its report only.
+	reporter string
+	gen      int64
 }
 
 // folderRef registers path in the env's folder registry and answers its
-// reference and the machine's connector, for a turn sent by folder_ref.
+// reference and the machine's connector, for a turn sent by folder_ref. The
+// machine's report then lists it, as its runner's next report would.
 func (e *env) folderRef(t *testing.T, path string) (ref, connector string) {
 	t.Helper()
 	ref, err := e.fr.Register(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if e.q != nil {
+		e.reportFolders(t)
+	}
 	return ref, e.fr.Machine()
+}
+
+// reportFolders sends a report of fr's folders from the env's reporter row.
+func (e *env) reportFolders(t *testing.T) {
+	t.Helper()
+	c := &queue.Capabilities{Connector: e.fr.Machine()}
+	for _, f := range e.fr.List(queue.MaxFolders) {
+		c.Folders = append(c.Folders, queue.FolderInfo{Ref: f.Ref, Name: f.Name})
+	}
+	if e.reporter == "" {
+		r, err := e.q.RegisterRunner(queue.DefaultTeam, "reporter", nil, queue.HashToken(queue.NewID("tok_")), c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.reporter = r.ID
+	}
+	e.gen++
+	if _, err := e.q.RunnerBeat(e.reporter, queue.Beat{Generation: e.gen, Report: c, Probed: true}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // makeWorkspace, makeSession and startFlow run the three calls a turn needs now
 // (POST /workspaces, POST /sessions, POST /turns), the shape the cockpit and
-// agentbus-api make. A test that used one-call POST /turns with a folder calls
+// call_api make. A test that used one-call POST /turns with a folder calls
 // startFlow instead.
 func (e *env) makeWorkspace(t *testing.T, ref, machine string, sandbox bool) string {
 	t.Helper()
@@ -142,7 +172,7 @@ func newEnvOrigin(t *testing.T, dbPath, allow string) *env {
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port,
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://127.0.0.1:" + port,
 		Origin: allow, Ping: 50 * time.Millisecond, BodyTimeout: 300 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
@@ -213,6 +243,7 @@ func noToken(t *testing.T, resp *http.Response, body string) {
 }
 
 func TestTokenRequiredAndNeverEchoed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, auth := range []string{"", "Bearer", "Bearer ", "Bearer wrong", "Bearer " + token + "x", token, "Basic " + token} {
 		r := e.req(t, "GET", "/api/v0/sessions", nil)
@@ -226,10 +257,10 @@ func TestTokenRequiredAndNeverEchoed(t *testing.T) {
 		}
 		noToken(t, resp, body)
 	}
-	// A token of a turn's shape that is not live ended with its turn, and
-	// the 401 says so; any other wrong token gets the plain 401.
+	// A wrong token gets the plain 401: an engine's own turn token (abt_)
+	// retired in 0.6.15, so one of its shape is no turn's that ended.
 	for auth, ended := range map[string]bool{
-		"Bearer abt_" + strings.Repeat("0a", 32): true,
+		"Bearer abt_" + strings.Repeat("0a", 32): false,
 		"Bearer abt_" + strings.Repeat("0a", 31): false,
 		"Bearer abt_" + strings.Repeat("zz", 32): false,
 		"Bearer abr_r.a.1.wrong":                 false,
@@ -263,6 +294,7 @@ func TestTokenRequiredAndNeverEchoed(t *testing.T) {
 }
 
 func TestHostChecked(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for host, want := range map[string]int{
 		"127.0.0.1:" + e.port:        200,
@@ -288,13 +320,14 @@ func TestHostChecked(t *testing.T) {
 // With AnyHost, the service is beyond loopback: any Host is served, and the
 // token is still needed on every API call.
 func TestAnyHost(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, AnyHost: true, BaseURL: "http://127.0.0.1:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, AnyHost: true, BaseURL: "http://127.0.0.1:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -320,16 +353,17 @@ func TestAnyHost(t *testing.T) {
 // Hosts adds names a loopback service answers to, each with its own port
 // only; every other name is still refused, and the token still needed.
 func TestMoreHosts(t *testing.T) {
+	t.Parallel()
 	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	if _, err := New(Config{Store: st, Token: token, Port: port, Hosts: []string{"vm.lan:1"}}); err == nil {
+	if _, err := New(Config{Store: st, Keys: keysOf(token), Port: port, Hosts: []string{"vm.lan:1"}}); err == nil {
 		t.Fatal("a host with a port was taken")
 	}
-	a, err := New(Config{Store: st, Token: token, Port: port, Hosts: []string{"host.lima.internal"}, BaseURL: "http://127.0.0.1:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, Hosts: []string{"host.lima.internal"}, BaseURL: "http://127.0.0.1:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,6 +394,7 @@ func TestMoreHosts(t *testing.T) {
 }
 
 func TestPreflightOnlyForAllowedOrigin(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	pre := func(o, path string) *http.Response {
 		r, _ := http.NewRequest("OPTIONS", e.srv.URL+path, nil)
@@ -388,6 +423,7 @@ func TestPreflightOnlyForAllowedOrigin(t *testing.T) {
 // with "*" and names Authorization, since "*" in Allow-Headers does not cover
 // it. The token is still required on the request itself.
 func TestAnyOriginWithoutConfiguredOrigin(t *testing.T) {
+	t.Parallel()
 	e := newEnvOrigin(t, filepath.Join(t.TempDir(), "events.db"), "")
 	for _, o := range []string{"http://example.test", "https://cockpit.example:9443", "null"} {
 		r, _ := http.NewRequest("OPTIONS", e.srv.URL+"/api/v0/events", nil)
@@ -427,6 +463,7 @@ func TestAnyOriginWithoutConfiguredOrigin(t *testing.T) {
 }
 
 func TestAllowOriginOnErrorsAndStreams(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	check := func(name string, r *http.Request, want int) {
 		t.Helper()
@@ -463,6 +500,7 @@ func TestAllowOriginOnErrorsAndStreams(t *testing.T) {
 // Reserved sees only plain paths: cmd/agentbus refuses dot, empty and encoded
 // segments before routing (TestOddPathsRefusedBeforeRouting there).
 func TestReserved(t *testing.T) {
+	t.Parallel()
 	for p, want := range map[string]bool{
 		"/api":                 true,
 		"/api/":                true,
@@ -514,24 +552,41 @@ func openStream(t *testing.T, e *env, query string) *sse {
 	return s
 }
 
-// ids reads "id:" lines until n are seen or the wait ends, and returns them.
-func (s *sse) ids(n int, wait time.Duration) []string {
+// ids reads "id:" lines until n are seen or the stream ends, and returns
+// them.
+func (s *sse) ids(n int) []string {
 	var out []string
-	deadline := time.After(wait)
 	for len(out) < n {
-		select {
-		case l, ok := <-s.lines:
-			if !ok {
-				return out
-			}
-			if v, ok := strings.CutPrefix(l, "id: "); ok {
-				out = append(out, v)
-			}
-		case <-deadline:
+		l, ok := <-s.lines
+		if !ok {
 			return out
+		}
+		if v, ok := strings.CutPrefix(l, "id: "); ok {
+			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// idsBefore reads "id:" lines until the one that is last, and returns the
+// ones before it: a test emits last after what it checks, so an event that
+// should not be streamed is caught without a wait. A stream that ends before
+// last fails the test.
+func (s *sse) idsBefore(t *testing.T, last string) []string {
+	t.Helper()
+	var out []string
+	for {
+		l, ok := <-s.lines
+		if !ok {
+			t.Fatalf("the stream ended before %s, after %v", last, out)
+		}
+		if v, ok := strings.CutPrefix(l, "id: "); ok {
+			if v == last {
+				return out
+			}
+			out = append(out, v)
+		}
+	}
 }
 
 func emit(t *testing.T, st *store.Store, kind event.Kind, session string) int64 {
@@ -557,6 +612,7 @@ func snapshot(t *testing.T, e *env) store.Snapshot {
 }
 
 func TestStreamFrameAndPing(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	seq := emit(t, e.store, event.ModelRequested, "a")
 	s := openStream(t, e, fmt.Sprintf("?store=%s&after=0", e.store.ID()))
@@ -569,36 +625,43 @@ func TestStreamFrameAndPing(t *testing.T) {
 	if l := <-s.lines; !strings.HasPrefix(l, `data: {"seq":1,`) {
 		t.Fatalf("data line %q", l)
 	}
-	deadline := time.After(time.Second)
-	for {
-		select {
-		case l := <-s.lines:
-			if l == ": ping" {
-				return
-			}
-		case <-deadline:
-			t.Fatal("no ping")
+	for l := range s.lines {
+		if l == ": ping" {
+			return
 		}
 	}
+	t.Fatal("the stream ended with no ping")
 }
 
 func TestStreamWithoutCursorStartsWithNew(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	emit(t, e.store, event.ModelRequested, "a")
 	s := openStream(t, e, "")
 	seq := emit(t, e.store, event.ModelRequested, "a")
-	if got := s.ids(1, time.Second); len(got) != 1 || got[0] != fmt.Sprintf("%s/%d", e.store.ID(), seq) {
+	if got := s.ids(1); len(got) != 1 || got[0] != fmt.Sprintf("%s/%d", e.store.ID(), seq) {
 		t.Fatalf("got %v", got)
 	}
 }
 
 func TestWrongStoreGets409(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/api/v0/events?store=st_other&after=5", "/api/v0/sessions/abc/events?store=st_other&after=5"} {
-		// Bounded: a stream that wrongly starts would otherwise never end.
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		resp, body := do(t, e.req(t, "GET", p, nil).WithContext(ctx))
+		// A stream that wrongly starts never ends: its status is read from
+		// its head, and its body is closed unread.
+		resp, err := http.DefaultClient.Do(e.req(t, "GET", p, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != 409 {
+			resp.Body.Close()
+			t.Errorf("%s: %d, want 409", p, resp.StatusCode)
+			continue
+		}
+		b, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		body := string(b)
 		var m map[string]string
 		_ = json.Unmarshal([]byte(body), &m)
 		if resp.StatusCode != 409 || m["store"] != e.store.ID() {
@@ -613,6 +676,7 @@ func TestWrongStoreGets409(t *testing.T) {
 }
 
 func TestSessionEventsPaged(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for i := 0; i < 5; i++ {
 		emit(t, e.store, event.ModelRequested, "a")
@@ -662,6 +726,7 @@ func seenSession(t *testing.T, e *env) string {
 }
 
 func TestUnknownAPIPathIs404(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	for _, p := range []string{"/api", "/api/", "/api/v1/events", "/s/abc/api/v0/sessions", "/api/v0/sessions/a/other", "/api/v0/sessions/a.b/events"} {
 		if resp, _ := do(t, e.req(t, "GET", p, nil)); resp.StatusCode != 404 {
@@ -671,6 +736,7 @@ func TestUnknownAPIPathIs404(t *testing.T) {
 }
 
 func TestHostIPv6Loopback(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "[::1]:0")
 	if err != nil {
 		t.Skip("no IPv6 loopback on this machine")
@@ -680,7 +746,7 @@ func TestHostIPv6Loopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(ln.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://[::1]:" + port})
+	a, err := New(Config{Store: st, Keys: keysOf(token), Port: port, BaseURL: "http://[::1]:" + port})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -738,26 +804,23 @@ func testAdmissionBound(t *testing.T, e *env, path string, bound int) {
 	open[0]()
 	open = open[1:]
 	// The server notices the closed connection a moment later.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	testwait.Until(t, "closing one to admit another", func() bool {
 		code, c := admitted(t, e, path)
 		if code == 200 {
 			open = append(open, c)
-			return
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("closing one did not admit another: %d", code)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return code == 200
+	})
 }
 
 func TestStreamsBounded(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	testAdmissionBound(t, e, "/api/v0/events", MaxStreams)
 }
 
 func TestSessionPagesStayUnderByteBudget(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	big := strings.Repeat("x", 1<<20) // 1 MiB each
 	for i := 0; i < 20; i++ {
@@ -816,6 +879,7 @@ func postEvent(t *testing.T, e *env, body string) (int, map[string]any, string) 
 }
 
 func TestCustomEventStoredAndStreamed(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	id := seenSession(t, e)
 	s := openStream(t, e, "?store="+e.store.ID()+"&after="+fmt.Sprint(e.store.Last()))
@@ -829,23 +893,15 @@ func TestCustomEventStoredAndStreamed(t *testing.T) {
 	if seq != e.store.Last() || !strings.HasPrefix(evID, "evt_") {
 		t.Fatalf("reply %s, store last %d", raw, e.store.Last())
 	}
-	var got []string
-	deadline := time.After(2 * time.Second)
-	for len(got) < 3 {
-		select {
-		case l := <-s.lines:
-			if l != "" {
-				got = append(got, l)
-			}
-		case <-deadline:
-			t.Fatalf("stream gave %q", got)
-		}
-	}
-	if got[0] != fmt.Sprintf("id: %s/%d", e.store.ID(), seq) || got[1] != "event: x.review.finding" {
-		t.Fatalf("stream frame %q", got)
+	// next skips comments: the stream opened before the event was posted, so
+	// a ping (every 50ms here) can come first on a slow machine (macOS CI,
+	// 2026-12-08, run 48148878144).
+	gotID, gotKind, data := s.next(t)
+	if gotID != fmt.Sprintf("%s/%d", e.store.ID(), seq) || gotKind != "x.review.finding" {
+		t.Fatalf("stream frame id %q event %q", gotID, gotKind)
 	}
 	var ev event.Event
-	if err := json.Unmarshal([]byte(strings.TrimPrefix(got[2], "data: ")), &ev); err != nil {
+	if err := json.Unmarshal([]byte(data), &ev); err != nil {
 		t.Fatal(err)
 	}
 	if ev.Seq != seq || ev.ID != evID || ev.Kind != "x.review.finding" || ev.Session != id || ev.Turn != "t1" ||
@@ -860,6 +916,7 @@ func TestCustomEventStoredAndStreamed(t *testing.T) {
 }
 
 func TestCustomEventSessionSeenOnlyThroughGateway(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	emit(t, e.store, event.ModelRequested, "gw1")
 	if code, _, raw := postEvent(t, e, `{"kind":"x.review.finding","session":"gw1"}`); code != http.StatusCreated {
@@ -868,6 +925,7 @@ func TestCustomEventSessionSeenOnlyThroughGateway(t *testing.T) {
 }
 
 func TestCustomEventRefusals(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	id := seenSession(t, e)
 	const (
@@ -923,5 +981,33 @@ func TestCustomEventRefusals(t *testing.T) {
 		`","text":"`+strings.Repeat("t", 60<<10)+`","data":{"a":"`+strings.Repeat("d", 60<<10)+`"}`)
 	if code, _, raw := postEvent(t, e, ok); code != http.StatusCreated {
 		t.Fatalf("an event at the bounds: %d %.200s", code, raw)
+	}
+}
+
+// Every kind POST /events stores, a program's name with a dash or a name of
+// more parts too, is one GET /sessions/{id}/events?kind= picks.
+func TestSessionEventsKindPicksProgramKinds(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	id := seenSession(t, e)
+	kinds := []string{"x.review.finding", "x.code-review.finding", "x.review.needs-fix", "x.review.a.b.c"}
+	for _, k := range kinds {
+		if code, _, raw := postEvent(t, e, `{"kind":"`+k+`","session":"`+id+`"}`); code != http.StatusCreated {
+			t.Fatalf("%s: %d %s", k, code, raw)
+		}
+	}
+	for _, k := range kinds {
+		resp, body := do(t, e.req(t, "GET", "/api/v0/sessions/"+id+"/events?kind="+k, nil))
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("kind=%s: %d %s", k, resp.StatusCode, body)
+			continue
+		}
+		var page struct{ Events []event.Event }
+		if err := json.Unmarshal([]byte(body), &page); err != nil {
+			t.Fatal(err)
+		}
+		if len(page.Events) != 1 || string(page.Events[0].Kind) != k {
+			t.Errorf("kind=%s: %s", k, body)
+		}
 	}
 }

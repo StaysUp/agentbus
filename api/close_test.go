@@ -19,6 +19,7 @@ import (
 // close now always joins the workspace lane. Even while the record says
 // closed, it must queue behind the waiting turn.
 func TestCloseQueuesWhileTheRecordSaysClosed(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	e.q.ReadAppliedWith(e.store.Applied)
 	ref, machine := e.folderRef(t, "/tmp")
@@ -27,7 +28,7 @@ func TestCloseQueuesWhileTheRecordSaysClosed(t *testing.T) {
 
 	// A runner of the folder's machine is seen, so a close can be queued for it.
 	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(
-		`{"name":"r","capacity":1,"protocol":6,"capabilities":{"connector":"`+machine+`"}}`))
+		`{"name":"r","capacity":1,"protocol":13,"capabilities":{"connector":"`+machine+`"}}`))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)

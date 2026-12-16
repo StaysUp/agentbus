@@ -21,7 +21,10 @@ package run
 //	edit = "session"  claude: --allowedTools Edit(//<folder>/**), and a deny Edit(//<file>) on each data folder file;
 //	                  codex: --sandbox workspace-write -c sandbox_workspace_write.network_access=true
 //	edit = "none"     claude: --disallowedTools Edit,Write,NotebookEdit; codex: --sandbox read-only (no network)
-//	subagents = false claude: --disallowedTools Task,Agent,Workflow; codex: --disable multi_agent --disable multi_agent_v2
+//
+// No rule turns the harness's own subagents on or off: they are off on every
+// turn, in every mode, through each harness's own deny list
+// (harness.Info.AlwaysOff). A tool:subagent rule is kept and changes nothing.
 //
 // A forbid wins over an allow and over the person's own settings. Each turn's flags are
 // in its header line in logs/runs/<session>.log.
@@ -45,8 +48,7 @@ func (e *Engine) policy() (settings.Policy, error) {
 	if err != nil {
 		return settings.Policy{}, err
 	}
-	home, _ := os.UserHomeDir()
-	return p.Resolve(home)
+	return p.Resolve(e.UserHome())
 }
 
 // settingsNow is what a turn starts under, read at one moment: the policy,
@@ -67,8 +69,7 @@ func (e *Engine) settingsFor(t turn) (settings.Snapshot, error) {
 	if err != nil {
 		return settings.Snapshot{}, err
 	}
-	home, _ := os.UserHomeDir()
-	if s.Policy, err = s.Policy.Resolve(home); err != nil {
+	if s.Policy, err = s.Policy.Resolve(e.UserHome()); err != nil {
 		return settings.Snapshot{}, err
 	}
 	return s, nil
@@ -76,14 +77,14 @@ func (e *Engine) settingsFor(t turn) (settings.Snapshot, error) {
 
 func (e *Engine) settingsNow() (settings.Snapshot, error) {
 	if e.cfg.Settings == nil {
-		return settings.Snapshot{Policy: settings.DefaultPolicy(), Instructions: settings.DefaultInstructions}, nil
+		return settings.Snapshot{Policy: settings.DefaultPolicy(), Instructions: settings.DefaultInstructions,
+			HistoryBudget: settings.DefaultHistoryBudget}, nil
 	}
 	s, err := settings.Read(e.cfg.Settings)
 	if err != nil {
 		return settings.Snapshot{}, err
 	}
-	home, _ := os.UserHomeDir()
-	if s.Policy, err = s.Policy.Resolve(home); err != nil {
+	if s.Policy, err = s.Policy.Resolve(e.UserHome()); err != nil {
 		return settings.Snapshot{}, err
 	}
 	return s, nil
@@ -130,4 +131,15 @@ func appendReal(list []string, p string) []string {
 		list = append(list, r)
 	}
 	return list
+}
+
+// UserHome is the person's home folder on this machine: Config.UserHome, or
+// the process's own when that is empty (or e is nil). "" when neither is
+// known. The API and the runner read it here, so the engine is its one owner.
+func (e *Engine) UserHome() string {
+	if e != nil && e.cfg.UserHome != "" {
+		return e.cfg.UserHome
+	}
+	h, _ := os.UserHomeDir()
+	return h
 }

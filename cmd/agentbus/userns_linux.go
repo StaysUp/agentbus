@@ -98,7 +98,7 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 	outside := func(why string) (int, bool) {
 		runtime.UnlockOSThread()
 		isolation.NoNamespace(why)
-		logf("running outside a user namespace, so a session's copy is not an overlay mount: %s", why)
+		logf("%s", outsideLine(why, apparmorHint()))
 		return 0, false
 	}
 	r, w, err := os.Pipe()
@@ -161,6 +161,17 @@ func usernsStart(logf func(string, ...any)) (int, bool) {
 	}()
 	cmd.Wait()
 	return exitCode(cmd), true
+}
+
+// outsideLine is what up and runner say at start when they run outside a
+// namespace. When AppArmor is why (issue #146: Ubuntu 24.04 with the default
+// install), it is one plain line: Copy is on the slow path, why, and the one
+// command that lifts it. The full reason stays with the session's fallback.
+func outsideLine(why, advice string) string {
+	if advice != "" && strings.HasSuffix(why, advice) {
+		return "Copy is on the slow path: each session gets a full copy of its folder, not an overlay" + advice
+	}
+	return "running outside a user namespace, so a session's copy is not an overlay mount: " + why
 }
 
 func exitCode(cmd *exec.Cmd) int {

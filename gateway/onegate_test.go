@@ -229,10 +229,14 @@ func TestUnparsedInnerScriptSuggestsNoRule(t *testing.T) {
 }
 
 // A codex exec script whose cmd is known only at run time is decided as a
-// shell line's $cmd: held when the lists name no "*", with no rule to suggest,
-// and run when "*" allows every command. Before, the guard read no command
-// from it, so the script ran whatever the lists said. The script is the one
-// codex-cli 0.171.0 wrote in a live turn, 2026-11-23.
+// shell line's $cmd: held, with no rule to suggest, even when "*" allows every
+// command, since a command whose name is not read is never allowed; refused
+// when a forbid entry exists, of any length, since it could be any command
+// line (CodeRabbit, 2026-12-04: as one word it could not be "git push", so it
+// was only held, and a person could let it run). Before,
+// the guard read no command from it, so the script ran whatever the lists
+// said. The script is the one codex-cli 0.171.0 wrote in a live turn,
+// 2026-11-23.
 func TestExecRunTimeCmdIsDecided(t *testing.T) {
 	loop := "for (const cmd of [\"uname -a\",\"date\",\"whoami\"]) {\n  const result = await tools.exec_command({cmd});\n" +
 		"  text({cmd, exit_code: result.exit_code, output: result.output});\n}\n"
@@ -241,21 +245,80 @@ func TestExecRunTimeCmdIsDecided(t *testing.T) {
 		name   string
 		rules  Rules
 		script string
-		held   bool
+		want   Decision
 	}{
-		{"loop, narrowed lists", Rules{Allow: []string{"ls"}, Unlisted: Ask}, loop, true},
-		{"loop, every command allowed", Rules{Allow: []string{"*"}, Unlisted: Ask}, loop, false},
-		{"a forbidden command in a variable", Rules{Allow: []string{"ls"}, Forbid: []string{"git push"}, Unlisted: Ask}, hidden, true},
+		{"loop, narrowed lists", Rules{Allow: []string{"ls"}, Unlisted: Ask}, loop, Ask},
+		{"loop, every command allowed", Rules{Allow: []string{"*"}, Unlisted: Ask}, loop, Ask},
+		{"a forbidden command in a variable", Rules{Allow: []string{"ls"}, Forbid: []string{"git push"}, Unlisted: Ask}, hidden, Refuse},
+		{"a forbidden command, everything allowed", Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}, hidden, Refuse},
 	} {
 		b := decider(t, openai.Adapter{}, c.rules, nil)
 		item := map[string]any{"type": "custom_tool_call", "name": "exec", "input": c.script}
 		b.decide("c1", "c1", "exec", json.RawMessage(`"x"`), item)
 		_, refused := b.refused["c1"]
-		if c.held != (len(b.asked) > 0) || c.held != refused {
-			t.Errorf("%s: held %v, want %v (asked %+v)", c.name, len(b.asked) > 0, c.held, b.asked)
+		if held := len(b.asked) > 0; held != (c.want == Ask) || !refused {
+			t.Errorf("%s: held %v, refused %v, want %v (asked %+v)", c.name, held, refused, c.want, b.asked)
 		}
 		if r := rulesHeld(b); len(r) != 0 {
 			t.Errorf("%s: suggested rules %v for a command known only at run time", c.name, r)
 		}
+	}
+}
+
+// A command held only by a wildcard ask entry gets an entry of its own on its
+// card, and the wildcard is never one of the rules an "always" writes.
+func TestWildcardAskSuggestsTheHeldCommandNotTheWildcard(t *testing.T) {
+	for _, ask := range [][]string{{"*"}, {"*", "git push"}} {
+		b := decider(t, anthropic.Adapter{}, Rules{Ask: ask, Unlisted: Allow}, nil)
+		b.decide("0", "t1", "Bash", json.RawMessage(`{}`), bashItem("git push origin main"))
+		got := rulesHeld(b)
+		if len(got) != 1 || got[0] != "git push" {
+			t.Errorf("ask %q: rules %v; want [git push]", ask, got)
+		}
+	}
+}
+
+// A named allow entry wins over a wildcard ask, so the entry an "always" adds
+// under ask * runs next time. Every other command is still asked, a forbid
+// still wins, and a wildcard allow does not beat a wildcard ask.
+func TestNamedAllowWinsOverAWildcardAsk(t *testing.T) {
+	r := Rules{Ask: []string{"*"}, Allow: []string{"git push"}, Forbid: []string{"rm -rf"}, Unlisted: Allow}
+	for _, tc := range []struct {
+		line string
+		want Decision
+	}{
+		{"git push origin main", Allow},
+		{"git status", Ask},
+		{"make deploy", Ask},
+		{"rm -rf /", Refuse},
+		{"xargs rm -rf /", Refuse},
+		{"git push origin main && git status", Ask},
+	} {
+		if dec, _ := classify(r, tc.line); dec != tc.want {
+			t.Errorf("%q decided %v, want %v", tc.line, dec, tc.want)
+		}
+	}
+	if dec, _ := classify(Rules{Ask: []string{"*"}, Allow: []string{"*"}, Unlisted: Allow}, "git status"); dec != Ask {
+		t.Errorf("allow * beat ask *: %v", dec)
+	}
+}
+
+// An exact tool:<name> allow wins over a bare-name ask, which still holds the
+// shell command; a forbid in any form still wins.
+func TestExactToolAllowWinsOverABareAsk(t *testing.T) {
+	r := Rules{Ask: []string{"ask_agent"}, Allow: []string{"*", "tool:*", "tool:ask_agent"}, Unlisted: Ask}
+	if dec, _ := DecideTool(r, "ask_agent"); dec != Allow {
+		t.Errorf("the tool decided %v, want Allow", dec)
+	}
+	if dec, _ := classify(r, "ask_agent"); dec != Ask {
+		t.Errorf("the shell command decided %v, want Ask", dec)
+	}
+	r.Forbid = []string{"ask_agent"}
+	if dec, _ := DecideTool(r, "ask_agent"); dec != Refuse {
+		t.Errorf("a bare forbid lost to tool:ask_agent: %v", dec)
+	}
+	r = Rules{Ask: []string{"tool:ask_agent"}, Allow: []string{"ask_agent"}}
+	if dec, _ := DecideTool(r, "ask_agent"); dec != Ask {
+		t.Errorf("a bare allow beat tool:ask_agent in ask: %v", dec)
 	}
 }

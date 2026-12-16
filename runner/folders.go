@@ -34,16 +34,24 @@ type FolderSide interface {
 	// written. partial: not every file could be put in place, and files are
 	// those that were. Paths are the changesets' own. checkMarkers: a merge
 	// left conflict markers in the copy (queue.Spec.CheckMarkers), so a file to
-	// write that still holds them is a conflict, never written.
-	ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (files []string, conflicts []queue.ApplyConflict, partial bool, err error)
+	// write that still holds them is a conflict, never written. left: the
+	// paths an update left as they were (queue.Spec.CheckLeft); a file to
+	// write or remove that the copy still holds so is a conflict too.
+	ApplyJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (files []string, conflicts []queue.ApplyConflict, partial bool, err error)
 	// PreviewJob is ApplyJob's dry run, by the same code: what it would
 	// write, each file's diff against the folder now, and the conflicts
 	// that would refuse it. It writes nothing in the folder.
-	PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool) (queue.PreviewResult, error)
+	PreviewJob(ctx context.Context, places []workspace.Place, from, to string, checkMarkers bool, left ...queue.LeftFile) (queue.PreviewResult, error)
 	// FolderJob checks the folder at path, a folder a person typed, and
 	// registers it: it answers the folder's reference, or why it cannot
 	// be used, in one sentence.
 	FolderJob(ctx context.Context, path string) (ref string, err error)
+	// ListJob lists the folders inside the folder at path ("~" or a path
+	// starting with ~/ is the home): names only, never a file's content.
+	ListJob(ctx context.Context, path string) (queue.FolderListing, error)
+	// MakeJob makes a new folder, name, inside the folder at parent, and
+	// answers its path. It registers nothing.
+	MakeJob(ctx context.Context, parent, name string) (made string, err error)
 }
 
 // errPartial is a partial apply's refusal.
@@ -81,20 +89,39 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 	if r.cfg.FolderSide == nil || sp.Machine != r.cfg.Folders.Machine() {
 		return refuse("this runner is not on the machine of the job's folder", nil)
 	}
+	if at.job.Kind == queue.KindFolder && sp.FolderOp != "" {
+		return r.browseWork(ctx, sp)
+	}
 	if at.job.Kind == queue.KindFolder {
-		if sp.Folder == "" {
-			// Control keeps a typed path in memory only: it restarted since.
-			return refuse("the folder's path is no longer known; send the turn again", nil)
+		paths := sp.TypedFolders
+		if len(paths) == 0 && sp.Folder != "" {
+			paths = []string{sp.Folder}
 		}
-		ref, err := r.cfg.FolderSide.FolderJob(ctx, sp.Folder)
-		if err != nil {
-			return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
-				Result: mustJSON(queue.Result{Refused: err.Error(), Status: http.StatusBadRequest})}
+		if len(paths) == 0 {
+			// Control keeps a typed path in memory only, and hands it out
+			// once: it restarted since, or an earlier attempt took it.
+			return refuse("the folder's path is no longer known; send it again", nil)
 		}
-		// Reported before the job ends, so GET /api/v0/folders lists it
-		// by the time the turn that typed it is answered.
-		r.beat(ctx)
-		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{FolderRef: ref})}
+		// One folder that cannot be used refuses the whole job. Those
+		// checked before it stay registered on this machine, as any typed
+		// folder does.
+		refs := make([]string, 0, len(paths))
+		for _, p := range paths {
+			ref, err := r.cfg.FolderSide.FolderJob(ctx, p)
+			if err != nil {
+				return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+					Result: mustJSON(queue.Result{Refused: err.Error(), Status: http.StatusBadRequest})}
+			}
+			refs = append(refs, ref)
+		}
+		// Reported before the job ends, so GET /api/v0/folders lists them
+		// by the time the job's result says they are registered.
+		r.beat(ctx, false)
+		res := queue.Result{FolderRef: refs[0]}
+		if len(refs) > 1 {
+			res.FolderRef, res.FolderRefs = "", refs
+		}
+		return queue.Finish{Status: queue.Finished, Result: mustJSON(res)}
 	}
 	places := sp.Places()
 	if len(places) == 0 {
@@ -109,14 +136,14 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 		return refuse("this apply was asked for before this build; ask for it again", nil)
 	}
 	if at.job.Kind == queue.KindPreview {
-		p, err := r.cfg.FolderSide.PreviewJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers)
+		p, err := r.cfg.FolderSide.PreviewJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
 		if err != nil {
 			return refuse(err.Error()+"; nothing was written", nil)
 		}
 		p.Fit(jobs.MaxBody - finishMargin - 1024)
 		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Preview: &p})}
 	}
-	files, conflicts, partial, err := r.cfg.FolderSide.ApplyJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers)
+	files, conflicts, partial, err := r.cfg.FolderSide.ApplyJob(ctx, places, sp.ApplyFrom, sp.ApplyTo, sp.CheckMarkers, sp.CheckLeft...)
 	switch {
 	case len(conflicts) > 0:
 		msg := fmt.Sprintf("apply refused: %d file(s) in your folder changed since the checkpoint", len(conflicts))
@@ -136,6 +163,35 @@ func (r *Runner) folderWork(ctx context.Context, at *attempt) queue.Finish {
 	}
 	at.event("workspace.applied", map[string]any{"turn": at.job.Links.AppliesTurn, "files": len(files)})
 	return applyFinish(queue.Finished, "", queue.Result{Apply: &queue.ApplyResult{Files: files}})
+}
+
+// browseWork does a folder list or make job of this machine: its folder (and
+// a make's name) came with the take (Spec.FolderArgs). It answers the
+// listing or the new folder's path, or why not in one sentence.
+func (r *Runner) browseWork(ctx context.Context, sp queue.Spec) queue.Finish {
+	refuse := func(msg string) queue.Finish {
+		return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
+			Result: mustJSON(queue.Result{Refused: msg, Status: http.StatusBadRequest})}
+	}
+	args := sp.FolderArgs
+	switch {
+	case sp.FolderOp == queue.FolderList && len(args) == 1:
+		l, err := r.cfg.FolderSide.ListJob(ctx, args[0])
+		if err != nil {
+			return refuse(err.Error())
+		}
+		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Listing: &l})}
+	case sp.FolderOp == queue.FolderMake && len(args) == 2:
+		made, err := r.cfg.FolderSide.MakeJob(ctx, args[0], args[1])
+		if err != nil {
+			return refuse(err.Error())
+		}
+		return queue.Finish{Status: queue.Finished, Result: mustJSON(queue.Result{Made: made})}
+	case len(args) == 0:
+		// Held in control's memory only, and handed out once.
+		return refuse("the folder's path is no longer known; send it again")
+	}
+	return refuse("this runner does not know that folder job; update agentbus on this machine")
 }
 
 func joinPaths(cs []queue.ApplyConflict) string {

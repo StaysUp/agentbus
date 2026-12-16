@@ -3,6 +3,7 @@ package queue
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/staysup/agentbus/ids"
@@ -47,9 +48,9 @@ func TestUpdateMovesApplyBaseline(t *testing.T) {
 	theirs, merged := hexOf('a'), hexOf('b')
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-	t2 := run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	t2 := runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	ws := ids.WorkspaceID(first.Session)
 
 	// Update from the folder. Nothing applied yet, so the merge base is the
@@ -95,7 +96,7 @@ func TestUpdateThenNewTurnExtends(t *testing.T) {
 	theirs, merged := hexOf('a'), hexOf('b')
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
 	if _, _, err := q.Update(DefaultTeam, ws, conA, nil, false); err != nil {
@@ -105,7 +106,7 @@ func TestUpdateThenNewTurnExtends(t *testing.T) {
 
 	// A new turn after the update, checkpointing from the merge.
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-	t3 := run(t, q, rn, Result{Changeset: hexOf('3'), Checkpoint: "cp3"})
+	t3 := runJob(t, q, rn, Result{Changeset: hexOf('3'), Checkpoint: "cp3"})
 
 	aj, created, err := q.Apply(DefaultTeam, t3.Turn)
 	if err != nil || !created {
@@ -123,7 +124,7 @@ func TestUpdateConflictLeavesBaseline(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
 	if _, _, err := q.Update(DefaultTeam, ws, conA, nil, false); err != nil {
@@ -157,7 +158,7 @@ func TestUpdateWaitsBehindRunningTurn(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
 	// A second turn is running (taken, not ended).
@@ -186,7 +187,7 @@ func TestSecondUpdateMergesFromPriorFolder(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
 	// Update #1: nothing applied, so the merge base is the copy's base ("").
@@ -218,7 +219,7 @@ func TestDiscardAfterAppliedMergeResetsToMerge(t *testing.T) {
 	theirs, merged := hexOf('a'), hexOf('b')
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
 	if _, _, err := q.Update(DefaultTeam, ws, conA, nil, false); err != nil {
@@ -239,7 +240,7 @@ func TestDiscardAfterAppliedMergeResetsToMerge(t *testing.T) {
 	// A new turn, then a discard: it must reset to the merge checkpoint the folder
 	// holds, not t1's pre-merge checkpoint cp1.
 	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
-	run(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
+	runJob(t, q, rn, Result{Changeset: hexOf('2'), Checkpoint: "cp2"})
 	d, created, err := q.Discard(DefaultTeam, ws, conA, nil)
 	if err != nil || !created {
 		t.Fatalf("discard: created=%v err=%v", created, err)
@@ -257,7 +258,7 @@ func TestUpdateMovesNextTurnDiffFrom(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
-	run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	ws := ids.WorkspaceID(first.Session)
 
 	if _, _, err := q.Update(DefaultTeam, ws, conA, nil, false); err != nil {
@@ -289,7 +290,7 @@ func TestMergeRefusedDuringTurn(t *testing.T) {
 	if _, _, err := q.Update(DefaultTeam, ws, conA, nil, true); !errors.Is(err, ErrTurnBusy) {
 		t.Fatalf("merge while a turn waits: %v, want ErrTurnBusy", err)
 	}
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 
 	u, _, err := q.Update(DefaultTeam, ws, conA, nil, true)
 	if err != nil || !u.Spec.Merge {
@@ -314,7 +315,7 @@ func TestCheckMarkersOnlyAfterAMerge(t *testing.T) {
 	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	ws := ids.WorkspaceID(first.Session)
-	t1 := run(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 
 	if rec, err := q.appliedState(ws); err != nil || rec.Markers {
 		t.Fatalf("before any merge: %v %v, want no check", rec.Markers, err)
@@ -335,5 +336,79 @@ func TestCheckMarkersOnlyAfterAMerge(t *testing.T) {
 	endApply(t, q, rn, Finished, "", Result{Apply: &ApplyResult{Files: []string{"a.txt"}}})
 	if rec, err := q.appliedState(ws); err != nil || rec.Markers {
 		t.Fatalf("after a finished apply: %v %v, want no check", rec.Markers, err)
+	}
+}
+
+// An update queued behind a running turn merges from the folder's baseline as
+// the record has it when the update runs, not as it was when queued (review
+// t_01925b554b2df94b P2). The turn takes the folder in itself (update_files)
+// while the update waits, which moves the baseline to the folder as that merge
+// read it. Merging from the queued base would bring the folder's earlier
+// content back as the session's own work, over a change the person made since.
+func TestUpdateReadsItsBaseWhenItRuns(t *testing.T) {
+	q, _ := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	ws := ids.WorkspaceID(first.Session)
+
+	makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	_, ta := take(t, q, rn)
+	if _, _, err := q.Start(rn.ID, ta.ID, ta.Number, lease); err != nil {
+		t.Fatal(err)
+	}
+	// Queued while the turn runs: nothing is applied, so its base is the copy's.
+	u, _, err := q.Update(DefaultTeam, ws, conA, nil, false)
+	if err != nil || u.Spec.Restore != "" {
+		t.Fatalf("the queued update: restore=%q err=%v, want the copy's base", u.Spec.Restore, err)
+	}
+	// The turn ends having taken the folder in once.
+	b, _ := json.Marshal(Result{Changeset: hexOf('2'), Checkpoint: "cp2", Updates: []UpdateResult{
+		{From: hexOf('a'), To: hexOf('b'), TheirsCheckpoint: "turn.theirs", MergedCheckpoint: "turn.merged", Folded: []string{first.Turn}}}})
+	if _, err := q.End(rn.ID, ta.ID, ta.Number, Finish{Status: Finished, Result: b}); err != nil {
+		t.Fatal(err)
+	}
+	uj, _ := take(t, q, rn)
+	if uj.ID != u.ID {
+		t.Fatalf("took %s (%s), not the update", uj.ID, uj.Kind)
+	}
+	if uj.Spec.Restore != "turn.theirs" {
+		t.Fatalf("the update merges from %q, want turn.theirs, the folder as the turn's own update read it", uj.Spec.Restore)
+	}
+	if stored, err := q.Get(DefaultTeam, u.ID); err != nil || stored.Spec.Restore != "turn.theirs" {
+		t.Fatalf("the stored job: restore=%q err=%v", stored.Spec.Restore, err)
+	}
+}
+
+// The paths a turn's own update left as they were reach the next apply: its
+// job carries them with the marker check on, the way it carries that check
+// after a merge with conflicts (review t_684236f439a9624e P1). Once an apply
+// finished they are behind it.
+func TestApplyCarriesWhatATurnsUpdateLeft(t *testing.T) {
+	q, _ := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	ws := ids.WorkspaceID(first.Session)
+	left := []LeftFile{{Path: "a.txt", Hash: "h"}, {Path: "cache"}}
+	t1 := runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1", Updates: []UpdateResult{
+		{From: hexOf('a'), To: hexOf('b'), TheirsCheckpoint: "turn.theirs", MergedCheckpoint: "turn.merged",
+			Unresolved: []string{"a.txt", "cache"}, Left: left}}})
+	aj, _, err := q.Apply(DefaultTeam, t1.Turn)
+	// Each path names the update that left it, and the apply carries what
+	// it was planned against.
+	left = []LeftFile{{Path: "a.txt", Hash: "h", Update: "turn.merged"}, {Path: "cache", Update: "turn.merged"}}
+	if a := aj.Spec.Against; a == nil || a.Update != "turn.merged" || !slices.Equal(a.Markers, []string{"turn.merged"}) || !slices.Equal(a.Left, left) {
+		t.Fatalf("the apply was planned against %+v", a)
+	}
+	if err != nil || !aj.Spec.CheckMarkers || len(aj.Spec.CheckLeft) != 2 || aj.Spec.CheckLeft[0] != left[0] || aj.Spec.CheckLeft[1] != left[1] {
+		t.Fatalf("the apply after the turn: check=%v left=%+v err=%v, want %+v", aj.Spec.CheckMarkers, aj.Spec.CheckLeft, err, left)
+	}
+	if aj.Spec.ApplyFrom != hexOf('a') {
+		t.Fatalf("the apply's baseline %q, want the folder as the turn's update read it", aj.Spec.ApplyFrom)
+	}
+	endApply(t, q, rn, Finished, "", Result{Apply: &ApplyResult{Files: []string{"a.txt"}}})
+	if rec, err := q.appliedState(ws); err != nil || rec.Markers || rec.Left != nil {
+		t.Fatalf("after a finished apply: markers %v left %+v %v", rec.Markers, rec.Left, err)
 	}
 }

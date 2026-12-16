@@ -58,14 +58,8 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 		a.internal(w)
 		return
 	}
+	// The machines' reports are the only list of folders (Folders).
 	machine := ""
-	// agentbus up's own folders are known at once; the runners report
-	// theirs within a minute.
-	if own := a.cfg.Folders; own != nil && (want == "" || want == own.Machine()) {
-		if _, ok := own.Path(ref); ok {
-			machine = own.Machine()
-		}
-	}
 	for _, f := range all {
 		if f.Ref != ref || (want != "" && f.Machine != want) || f.Machine == machine {
 			continue
@@ -98,8 +92,10 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 		writeError(w, http.StatusServiceUnavailable, homeOffline)
 		return
 	}
-	job, err := a.cfg.Queue.AskHome(queue.DefaultTeam, machine)
+	job, err := a.cfg.Queue.AskHomeBy(queue.DefaultTeam, machine, callerOf(r).actor())
 	switch {
+	case writeRevoked(w, err):
+		return
 	case errors.Is(err, queue.ErrFull):
 		writeError(w, http.StatusTooManyRequests, "too many jobs are waiting; wait for some to end and retry")
 		return
@@ -116,6 +112,9 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 	if err != nil || j.Ended == nil {
 		switch {
 		case r.Context().Err() != nil:
+			if a.revoked(r) {
+				writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			}
 		case err != nil:
 			a.internal(w)
 		default:
@@ -125,6 +124,10 @@ func (a *API) homeFiles(w http.ResponseWriter, r *http.Request, ref string) {
 	}
 	res, _ := queue.ReadResult(j.Result)
 	if j.State != queue.Finished {
+		if j.Reason == queue.ReasonRevoked {
+			writeError(w, http.StatusUnauthorized, "a valid bearer token is required")
+			return
+		}
 		msg := res.Refused
 		if msg == "" {
 			msg = homeFailed

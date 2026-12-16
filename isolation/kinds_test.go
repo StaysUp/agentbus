@@ -5,14 +5,48 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// testGitEnv is the environment a test's own git runs in. The developer's
+// git config never changes a fixture: a global commit.gpgsign signs the
+// commit and fails with no key, and init.templateDir runs that template's
+// hooks. The product's git already drops this (sealedGitEnv).
+func testGitEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if strings.HasPrefix(kv, "GIT_") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	return append(env,
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_ATTR_NOSYSTEM=1",
+		"GIT_OPTIONAL_LOCKS=0",
+		// No background maintenance: git 2.47 and later runs it detached
+		// after a commit, so a fixture repo's .git could change while a test
+		// reads it (objects/maintenance.lock, seen on macOS CI 2026-12-04).
+		"GIT_CONFIG_COUNT=2",
+		"GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false",
+		"GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
+	)
+}
+
+// gitCmd is git for a fixture, with testGitEnv.
+func gitCmd(args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	cmd.Env = testGitEnv()
+	return cmd
+}
 
 // gitDo runs git in dir, failing the test on an error.
 func gitDo(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	base := []string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgSign=false", "-c", "protocol.file.allow=always"}
-	if out, err := exec.Command("git", append(base, args...)...).CombinedOutput(); err != nil {
+	if out, err := gitCmd(append(base, args...)...).CombinedOutput(); err != nil {
 		t.Fatalf("git %v in %s: %v %s", args, dir, err, out)
 	}
 }

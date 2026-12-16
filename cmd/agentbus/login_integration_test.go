@@ -16,10 +16,10 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/runner"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // agentbus login shows a code, waits for the person to approve it, then
@@ -27,6 +27,7 @@ import (
 // one line that starts it. It sets up no service. The machine took no job
 // before.
 func TestLoginApproved(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	var out, errb syncBuf
@@ -47,13 +48,8 @@ func TestLoginApproved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case c := <-done:
-		if c != 0 {
-			t.Fatalf("exit %d: %s", c, errb.String())
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("login did not see the approval")
+	if c := testwait.Recv(t, "login to see the approval", done); c != 0 {
+		t.Fatalf("exit %d: %s", c, errb.String())
 	}
 	if !signedIn(home) {
 		t.Fatal("no identity saved")
@@ -80,6 +76,7 @@ func TestLoginApproved(t *testing.T) {
 
 // A refused sign-in saves nothing.
 func TestLoginRefused(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	var out, errb syncBuf
@@ -105,6 +102,7 @@ func TestLoginRefused(t *testing.T) {
 // file beside the new one and names the old runner. Refused, it changes
 // nothing.
 func TestLoginReplacesIdentity(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	login := func(log *tokenLog, approve bool) (int, string) {
@@ -190,6 +188,7 @@ func TestLoginReplacesIdentity(t *testing.T) {
 // asks control anything; and a relative data folder is saved, and handed
 // to the printed command, whole (review of 2026-11-12, round 1).
 func TestLoginOneAtATime(t *testing.T) {
+	// Not parallel: it changes the process's working folder (os.Chdir).
 	srv, js, q := loginControl(t)
 	dir := t.TempDir()
 	t.Chdir(dir)
@@ -201,7 +200,7 @@ func TestLoginOneAtATime(t *testing.T) {
 	code1 := waitCode(t, &out1)
 	var b bytes.Buffer
 	if c := runLogin([]string{srv.URL, "-name", "two"}, "data", &b, &b, testDeps(srv, context.Background())); c != 1 ||
-		!strings.Contains(b.String(), "another login is running here") {
+		!strings.Contains(b.String(), "another agentbus join is running here") {
 		t.Fatalf("second: %d %s", c, b.String())
 	}
 	pend, _ := q.PendingLogins(queue.DefaultTeam)
@@ -236,6 +235,7 @@ func TestLoginOneAtATime(t *testing.T) {
 // puts the old one back, so the machine is never left with none (review of
 // 0.5.1 L1, 815ce20a).
 func TestLoginPutsTheOldIdentityBack(t *testing.T) {
+	t.Parallel()
 	srv, js, q := loginControl(t)
 	home := filepath.Join(t.TempDir(), "data")
 	login := func(d loginDeps) (int, string) {
@@ -261,7 +261,7 @@ func TestLoginPutsTheOldIdentityBack(t *testing.T) {
 	failing := testDeps(srv, context.Background())
 	failing.save = func(string, queue.Runner, string, int64, int64) error { return errors.New("disk full") }
 	c, o := login(failing)
-	if c != 1 || !strings.Contains(o, "The sign-in that was there is back in place.") {
+	if c != 1 || !strings.Contains(o, "The identity that was there is back in place.") {
 		t.Fatalf("failed write: %d %s", c, o)
 	}
 	if now, err := os.ReadFile(statePath); err != nil || !bytes.Equal(now, before) {

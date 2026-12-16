@@ -1,27 +1,30 @@
 package api
 
-// Turn tokens. POST /api/v0/turns gives each turn's child its own token in
-// AGENTBUS_TOKEN, with the service's address in AGENTBUS_URL. With it the
+// Turn tokens. POST /api/v0/turns gives each turn its own token, in its agent
+// CLI's environment (harness.ToolsKeyEnv), the same for every agent: its tool
+// server client sends it, and the agent calls AgentBus through tools. With it the
 // agent does what its owner may, narrowed by three things only (O2.3, his
 // call 2026-11-25; authority.go): where it works, the owner's brakes, and
 // never changing its own brakes. Each result it asks for comes back to a
 // session as a later turn, delivered by an on row the ask path registers
 // (queue/on.go, FireOns).
 //
-// What a turn token never does is the third: change the settings, the saved
-// agents or the tools, see or make tokens (none is ever in a reply), follow a
-// sign-in, or answer an approval (run.ActAdmin).
+// What a Copy or Sandbox turn's token never does is the third: change the
+// settings, the saved agents or the tools, see or make tokens (none is ever
+// in a reply), follow a sign-in, or answer an approval (run.ActAdmin). A
+// Direct turn's token is its owner's grant and does all of these.
 //
 // One rule decides where a turn token works (inAuthority, readsWorkspace):
-// the sessions of the workspaces in its authority. A Direct session's
-// authority is its machine, since it works in the folders with no wall and can
-// read the same store on disk. A Copy session's is its own workspace and the
-// workspaces its session made. Reads, search, asks, ons, rename, archive,
-// stop, and a workspace's discard, update, close and apply all ask it.
+// the sessions of the workspaces in its authority, by the turn's policy,
+// which its job names (jobs.TurnGrant). A Direct turn's authority is the
+// person's, every workspace, since it acts as the person with no wall. A
+// Copy or Sandbox turn's is its own workspace and the workspaces its session
+// made. Reads, search, asks, ons, rename, archive, stop, and a
+// workspace's discard, update, close and apply all ask it.
 //
 // A request tree is the person's session (its root) and every session work
 // asked for from it, at any depth (queue.Chain). It bounds the caps on asked
-// work only (depth, jobs, cost); it decides no read.
+// work only (the cost cap); it decides no read.
 //
 // Every token resolves to a grant at one door (authority.go): the owner's
 // authority minus the limits the owner set for the agent it acts through. A
@@ -29,15 +32,16 @@ package api
 // ownWorkspace), what it may ask for (askChecks) and what it may make
 // (workspaceAuthority, workspaces.go).
 //
-// The engine mints and keeps the tokens (package run), in memory only, as
-// their SHA-256, and revokes each when its turn's child exits.
+// Control mints each token for one attempt of one job (jobs/tokens.go) and
+// keeps none: it works while that attempt is current and the turn's child
+// runs.
 
 import (
 	"errors"
 	"net/http"
-	"os"
 
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
@@ -46,14 +50,18 @@ import (
 
 // Refusals a turn token gets. Fixed wording: they never quote the request.
 const (
-	turnWriteRefused = "a turn token cannot call this route; it takes the main token. " +
+	turnWriteRefused = "a turn token cannot call this route; it takes an API key. " +
 		"A turn token reads the sessions and turns of the workspaces in its authority, lists agents, " +
 		"and asks for work with POST /api/v0/turns"
 	turnSessionRefused = "a turn token reads only the sessions of the workspaces in its authority: " +
-		"its machine when its own workspace works in the folder as it is, else its own workspace and the workspaces its session made"
+		"every workspace when it is a Direct agent's, else its own workspace and the workspaces its session made"
 	turnCallRefused = "a turn token reads only the calls of the sessions of the workspaces in its authority"
 	turnStopRefused = "a turn token stops only turns in the sessions it may read"
 	turnNoSession   = "a turn needs a session: create one in your workspace with POST /api/v0/sessions, then run its turn"
+	// turnBranchRefused: a turn sent to a session outside the asker's
+	// branch (inBranch).
+	turnBranchRefused = "a turn token sends work only to its own session and the sessions in its branch: those its session opened, and those below them. " +
+		"To ask another agent, open a new session with ask_agent"
 )
 
 // The refusal when [agent_api] turns a kind of call off, naming the
@@ -101,15 +109,13 @@ func (a *API) rulesOf(g run.Grant) (settings.Policy, error) {
 	if err != nil || a.cfg.Engine == nil {
 		return p, err
 	}
-	home, _ := os.UserHomeDir()
-	return p.Resolve(home)
+	return p.Resolve(a.cfg.Engine.UserHome())
 }
 
-// queueLimits are [limits] as the queue takes them. The queue checks every
-// one of them where it makes a job (queue/budget.go), whichever path asks.
+// queueLimits are [limits] as the queue takes them. The queue checks them
+// where it makes a job (queue/budget.go), whichever path asks.
 func queueLimits(p settings.Policy) queue.Limits {
-	return queue.Limits{MaxDepth: *p.Limits.MaxDepth, MaxPerTurn: *p.Limits.MaxJobsPerTurn, MaxPerTree: *p.Limits.MaxJobsPerTree,
-		MaxCostUSD: *p.Limits.MaxCostUSDPerTree}
+	return queue.Limits{MaxCostUSD: *p.Limits.MaxCostUSDPerTree}
 }
 
 // mayReadTurn is the one check of whether g may read turn id: the turn's
@@ -128,10 +134,9 @@ func (a *API) mayReadTurn(g run.Grant, id, session string) (found, ok bool, err 
 
 // How a workspace stands to a turn token (ownWorkspace).
 const (
-	notOwn       = iota // not one of the token's workspaces
-	ownSession          // the workspace of the token's own session
-	madeByCopy          // made by the token's session, which runs in a copy
-	madeByDirect        // made by the token's session, which runs in its folders
+	notOwn        = iota // not one of the token's workspaces
+	ownSession           // the workspace of the token's own session
+	madeBySession        // made by the token's session
 )
 
 // ownWorkspace says how workspace id stands to g: the workspace of g's session,
@@ -150,14 +155,7 @@ func (a *API) ownWorkspace(g run.Grant, id string) (int, error) {
 	if err != nil || maker != g.Session {
 		return notOwn, err
 	}
-	ws, found, err := a.cfg.Store.Workspace(own)
-	if err != nil || !found {
-		return notOwn, err
-	}
-	if ws.Sandbox {
-		return madeByCopy, nil
-	}
-	return madeByDirect, nil
+	return madeBySession, nil
 }
 
 // askedLinks are the links of work g's turn asks for: the request tree it is
@@ -198,47 +196,33 @@ func (a *API) inAuthority(g run.Grant, session string) (bool, error) {
 	return a.readsWorkspace(g, ws)
 }
 
-// readsWorkspace says ws is in g's authority. When g's own workspace works in
-// the folder as it is (Direct, no wall), its authority is its machine: every
-// workspace on that machine, as POST /api/v0/workspaces already treats it
-// (workspaceAuthority). When g's own workspace is a copy, its authority is that
-// workspace and the workspaces its session made (ownWorkspace), so work in a
-// narrower copy never reaches back into the wider folders' sessions.
+// readsWorkspace says ws is in g's authority, by g's policy. A Direct turn
+// holds the person's grant (run.FromPolicy, his call 2026-12-10): every
+// workspace. A Copy or Sandbox turn has its own workspace and the workspaces
+// its session made (ownWorkspace), so work in a narrower copy never reaches
+// back into the wider folders' sessions.
 func (a *API) readsWorkspace(g run.Grant, ws ids.WorkspaceID) (bool, error) {
-	ownID, found, err := a.workspaceOf(g.Session)
-	if err != nil || !found {
-		return false, err
+	if g.Direct() {
+		return true, nil
 	}
-	own, found, err := a.cfg.Store.Workspace(ownID)
-	if err != nil || !found {
-		return false, err
-	}
-	if own.Sandbox {
-		rel, err := a.ownWorkspace(g, string(ws))
-		return rel != notOwn, err
-	}
-	other, found, err := a.cfg.Store.Workspace(ws)
-	if err != nil || !found {
-		return false, err
-	}
-	return a.machineOf(other) == a.machineOf(own), nil
+	rel, err := a.ownWorkspace(g, string(ws))
+	return rel != notOwn, err
 }
 
-// machineOf is the machine a workspace's folders are on: its connector, or this
-// service's own machine when the record names none.
+// machineOf is the machine a workspace's folders are on, as its record names
+// it. Control has no machine of its own, so a workspace recorded with none
+// (one made before machines were named) is on no machine a reach holds.
 func (a *API) machineOf(ws store.Workspace) string {
-	if ws.Machine == "" && a.cfg.Folders != nil {
-		return a.cfg.Folders.Machine()
-	}
 	return ws.Machine
 }
 
-// askChecks checks a turn token's POST /api/v0/turns body: the turn runs in a
-// session in the asker's reach (inAuthority, limit 1), a new one or one that
-// already ran, its own too. The caps (limit 2: depth, jobs, cost) are the
-// queue's, checked where it makes the job (queue/budget.go). The
-// turn runs in its session's workspace, so it shares that workspace's folder
-// and sandbox wall by construction. It says why not, and has then answered.
+// askChecks checks a turn token's POST /api/v0/turns body: the turn runs in
+// a session in the asker's branch (inBranch), a new one or one that already
+// ran, its own too. A message to a session whose turn is running steers into
+// it, as the person's do; to an idle one, it is that session's next turn, in
+// the same workspace with its earlier work. The cost cap (limit 2) is
+// the queue's, checked where it makes the job (queue/budget.go).
+// It says why not, and has then answered.
 func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (queue.Links, bool) {
 	refuse := func(msg string) (queue.Links, bool) {
 		writeError(w, http.StatusForbidden, msg)
@@ -247,13 +231,48 @@ func (a *API) askChecks(w http.ResponseWriter, g run.Grant, body *TurnRequest) (
 	if body.Session == "" {
 		return refuse(turnNoSession)
 	}
-	in, err := a.inAuthority(g, body.Session)
+	in, err := a.inBranch(g, body.Session)
 	if err != nil {
 		a.internal(w)
 		return queue.Links{}, false
 	}
 	if !in {
-		return refuse(turnSessionRefused)
+		return refuse(turnBranchRefused)
 	}
 	return askedLinks(g), true
+}
+
+// inBranch is the tree rule for which sessions a turn may send work to (his
+// call, 2026-12-10): its own session, a session its session opened, or one
+// that sits below those, at any depth, and only one whose policy is within
+// the turn's (policy.Policy.Within, the one narrowing check). A sibling's
+// session, the asker's own asker, and another root's sessions are outside
+// it, whatever the turn may read.
+func (a *API) inBranch(g run.Grant, session string) (bool, error) {
+	if session == "" || g.Session == "" {
+		return false, nil
+	}
+	// Up the openers to the top, at any depth: a session seen twice is a
+	// loop no record should hold, and ends the walk outside the branch.
+	below, seen := session == g.Session, map[string]bool{session: true}
+	for s := session; !below; {
+		opener, found, err := a.cfg.Store.SessionAsker(s)
+		if err != nil || !found || opener == "" || seen[opener] {
+			return false, err
+		}
+		seen[opener] = true
+		below, s = opener == g.Session, opener
+	}
+	if !below {
+		return false, nil
+	}
+	ws, found, err := a.workspaceOf(session)
+	if err != nil || !found {
+		return false, err
+	}
+	w, _, _, found, err := a.workspaceOrPending(ws)
+	if err != nil || !found {
+		return false, err
+	}
+	return policy.Of(w.Mode).Within(g.Policy), nil
 }

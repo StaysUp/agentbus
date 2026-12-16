@@ -18,6 +18,7 @@ import (
 // back with the list, and without folder or folder_ref, so no reader takes one
 // folder for the whole workspace.
 func TestCreateWorkspaceFolders(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	dir := t.TempDir()
 	var refs []string
@@ -57,6 +58,7 @@ func TestCreateWorkspaceFolders(t *testing.T) {
 // One entry in folders is today's workspace: folder and folder_ref set, one
 // folder with no name, as its copy is the folder itself.
 func TestCreateWorkspaceOneFolderList(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(fmt.Sprintf(`{"folders":[{"folder_ref":%q}],"machine":%q}`, ref, machine))))
@@ -71,6 +73,7 @@ func TestCreateWorkspaceOneFolderList(t *testing.T) {
 
 // Two folders of one name get name and name-2, without regard to case.
 func TestCreateWorkspaceFolderNamesUnique(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	a, b := filepath.Join(t.TempDir(), "app"), filepath.Join(t.TempDir(), "App")
 	for _, p := range []string{a, b} {
@@ -94,6 +97,7 @@ func TestCreateWorkspaceFolderNamesUnique(t *testing.T) {
 // once, the same folder twice, an entry with neither field, a folder of
 // another machine, and more than the limit.
 func TestCreateWorkspaceFoldersRefused(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	ra, machine := e.folderRef(t, t.TempDir())
 	rb, _ := e.folderRef(t, t.TempDir())
@@ -119,6 +123,7 @@ func TestCreateWorkspaceFoldersRefused(t *testing.T) {
 // A folder's name is one safe path part: accents and other characters become
 // -, a long name is cut to fit with its suffix, and . or .git is no name.
 func TestFolderName(t *testing.T) {
+	t.Parallel()
 	for in, want := range map[string]string{
 		"agentbus-framework":     "agentbus-framework",
 		"caf\u00e9":              "caf-",

@@ -29,11 +29,11 @@ func (c *clock) add(d time.Duration) {
 // loginEnv is a jobs server on a queue file at path, with a clock.
 func loginEnv(t *testing.T, path string, c *clock) (*httptest.Server, *Server, *queue.Queue) {
 	t.Helper()
-	q, err := queue.Open(path, c.now)
+	q, err := queue.Open(path, c.now, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, MaxWait: 50 * time.Millisecond})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +193,7 @@ func TestLoginSurvivesRestart(t *testing.T) {
 	q.Close()
 
 	srv2, s2, _ := loginEnv(t, path, c)
-	if code := send(t, srv2, l.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1}, nil); code != 200 {
+	if code := send(t, srv2, l.Token, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 1}, nil); code != 200 {
 		t.Fatalf("heartbeat after restart: %d", code)
 	}
 	// One still waiting waits on, and can be approved after the restart.
@@ -226,7 +226,7 @@ func TestRemoveRunner(t *testing.T) {
 		t.Fatalf("removed twice: %v", err)
 	}
 	for _, tok := range []string{e.Token, l.Token} {
-		if code := send(t, srv, tok, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Capacity: 1}, nil); code != 401 {
+		if code := send(t, srv, tok, "POST", "/api/v0/runner/heartbeat", RunnerBeat{Protocol: ProtocolVersion, Capacity: 1}, nil); code != 401 {
 			t.Fatalf("heartbeat after removal: %d", code)
 		}
 	}

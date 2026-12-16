@@ -14,6 +14,7 @@ import (
 	"github.com/staysup/agentbus/adapter/anthropic"
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 type rewriteFunc func(session, turn string, body []byte) Rewrite
@@ -45,6 +46,13 @@ func (k *keepAll) KeepReply(r body.Reply) error {
 
 func rewriteGateway(t *testing.T, rw Rewriter) (*httptest.Server, *event.Memory, *keepAll, *[]string) {
 	t.Helper()
+	srv, mem, k, got, _ := rewriteGatewayOf(t, rw)
+	return srv, mem, k, got
+}
+
+// rewriteGatewayOf is rewriteGateway with the gateway too, for settled.
+func rewriteGatewayOf(t *testing.T, rw Rewriter) (*httptest.Server, *event.Memory, *keepAll, *[]string, *Gateway) {
+	t.Helper()
 	var mu sync.Mutex
 	var got []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +72,7 @@ func rewriteGateway(t *testing.T, rw Rewriter) (*httptest.Server, *event.Memory,
 	g.SetRewriter(rw)
 	srv := httptest.NewServer(g)
 	t.Cleanup(func() { srv.Close(); g.Close() })
-	return srv, mem, k, &got
+	return srv, mem, k, &got, g
 }
 
 const runBody = `{"model":"m","tools":[{"name":"Bash"}],"messages":[{"role":"user","content":"hi"}]}`
@@ -97,16 +105,11 @@ func TestRewriterChangesRunRequests(t *testing.T) {
 			t.Errorf("model.requested replayed %d, want 2", e.Replayed)
 		}
 	}
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	testwait.Until(t, "the call and its reply kept", func() bool {
 		k.mu.Lock()
-		n, r := len(k.calls), len(k.replies)
-		k.mu.Unlock()
-		if n == 1 && r == 1 || time.Now().After(deadline) {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		defer k.mu.Unlock()
+		return len(k.calls) >= 1 && len(k.replies) >= 1
+	})
 	k.mu.Lock()
 	if len(k.calls) != 1 || len(k.calls[0].Pieces) != 4 {
 		t.Errorf("kept %d calls, want the changed one with 4 pieces", len(k.calls))
@@ -132,7 +135,7 @@ func TestRewriterChangesRunRequests(t *testing.T) {
 // A refused request never reaches the vendor: the agent gets the refusal,
 // replay.failed is emitted, and the agent's own body is kept.
 func TestRewriterRefusal(t *testing.T) {
-	srv, mem, k, got := rewriteGateway(t, rewriteFunc(func(string, string, []byte) Rewrite {
+	srv, mem, k, got, g := rewriteGatewayOf(t, rewriteFunc(func(string, string, []byte) Rewrite {
 		return Rewrite{Refuse: &Refusal{Status: 400, ContentType: "application/json", Body: []byte(`{"type":"error"}`)},
 			Events: []event.Event{{Kind: event.ReplayFailed, Error: "layout"}}}
 	}))
@@ -145,11 +148,11 @@ func TestRewriterRefusal(t *testing.T) {
 	if resp.StatusCode != 400 || string(b) != `{"type":"error"}` || resp.Header.Get("Content-Type") != "application/json" {
 		t.Fatalf("%d %s", resp.StatusCode, b)
 	}
+	settled(t, g, "s1", "t_1")
 	evs := waitFor(t, mem, 1)
 	if evs[0].Kind != event.ReplayFailed || evs[0].Session != "s1" || evs[0].Turn != "t_1" || evs[0].Exchange == "" || evs[0].Error != "layout" {
 		t.Errorf("event %+v", evs[0])
 	}
-	time.Sleep(50 * time.Millisecond)
 	if len(*got) != 0 {
 		t.Errorf("upstream got %d requests, want none", len(*got))
 	}
@@ -215,8 +218,7 @@ func TestSettleWaitsForTheTurnsWrites(t *testing.T) {
 		t.Error("a turn with no calls did not settle at once")
 	}
 	done := make(chan bool)
-	go func() { done <- g.Settle("s1", "t_1", 5*time.Second) }()
-	time.Sleep(20 * time.Millisecond)
+	go func() { done <- g.Settle("s1", "t_1", time.Hour) }()
 	close(sink.release)
 	if !<-done {
 		t.Fatal("did not settle after the sink took the events")
@@ -299,7 +301,11 @@ func TestBarriersAreBounded(t *testing.T) {
 	hold := make(chan struct{})
 	eq := newQueue(sinkFunc(func(event.Event) { <-hold }), 4096, dropReport)
 	eq.push(event.Event{Kind: event.ModelRequested}) // taken by the sink, which holds it
-	time.Sleep(20 * time.Millisecond)
+	testwait.Until(t, "the sink to take the event", func() bool {
+		eq.mu.Lock()
+		defer eq.mu.Unlock()
+		return len(eq.pending) == 0
+	})
 	queued = 0
 	for i := 0; i < 10000; i++ {
 		if eq.barrier(func() {}) {
@@ -350,17 +356,15 @@ func TestBarrierWaitsForTheDropReport(t *testing.T) {
 	if !q.barrier(func() { close(fired) }) {
 		t.Fatal("barrier not queued")
 	}
+	// The one goroutine that fires barriers is held inside the sink, so a
+	// barrier that had not waited would have fired in the call itself.
 	select {
 	case <-fired:
 		t.Fatal("the barrier fired before the drop report was written")
-	case <-time.After(30 * time.Millisecond):
+	default:
 	}
 	close(hold)
-	select {
-	case <-fired:
-	case <-time.After(2 * time.Second):
-		t.Fatal("the barrier did not fire after the report")
-	}
+	testwait.Recv(t, "the barrier to fire after the report", fired)
 	q.close()
 }
 

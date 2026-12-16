@@ -7,15 +7,17 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/testwait"
 )
 
 var t0 = time.Date(2026, 11, 5, 9, 0, 0, 0, time.UTC)
 
-func open(t *testing.T, path string) *Store {
+func open(t testing.TB, path string) *Store {
 	t.Helper()
 	s, err := Open(path)
 	if err != nil {
@@ -374,8 +376,8 @@ func TestOpenCountsHoldsByID(t *testing.T) {
 		t.Fatal("every hold closed, session still open")
 	}
 	snap, _ := s.Snapshot()
-	if x := session(t, snap, "s"); x.Harness != "claude" || x.Folder != "/x" {
-		t.Fatalf("agent %q folder %q", x.Harness, x.Folder)
+	if x := session(t, snap, "s"); x.Folder != "/x" {
+		t.Fatalf("folder %q", x.Folder)
 	}
 }
 
@@ -402,9 +404,11 @@ func agentEvent(kind event.Kind, session, agent, folder string) event.Event {
 	return e
 }
 
-// Agent and folder come from the session's latest turn.started or run that
-// names them. A turn with neither (a session pointed at the gateway by hand)
-// changes nothing, and an older store's session.registered still counts.
+// The next turn's agent and folder come from the session's latest turn.started
+// or run that names them, and the row's folder with them. A turn with neither (a
+// session pointed at the gateway by hand) changes nothing, and an older
+// store's session.registered still counts. The row's agent is the session's
+// own (TestSessionRowReadsItsOwnAgent), never a turn's: none is set here.
 func TestAgentAndFolderFromTurns(t *testing.T) {
 	s := newStore(t)
 	read := func(id string) (string, string) {
@@ -418,10 +422,10 @@ func TestAgentAndFolderFromTurns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Harness != x.Harness || c.Folder != x.Folder {
+		if x.Harness != "" || c.Folder != x.Folder {
 			t.Fatalf("%s: the snapshot says %q %q, the next turn would use %q %q", id, x.Harness, x.Folder, c.Harness, c.Folder)
 		}
-		return x.Harness, x.Folder
+		return c.Harness, x.Folder
 	}
 
 	// A run's child started and has not reached a model call yet.
@@ -507,11 +511,7 @@ func TestNotifySignalsAfterWrite(t *testing.T) {
 	ch, cancel := s.Notify()
 	defer cancel()
 	mustAppend(t, s, ev(event.ModelRequested, "a"))
-	select {
-	case <-ch:
-	case <-time.After(time.Second):
-		t.Fatal("no signal")
-	}
+	testwait.Recv(t, "the signal of an append", ch)
 }
 
 func TestSecondOpenOnOneFolderFails(t *testing.T) {
@@ -650,6 +650,11 @@ func TestSnapshotCost(t *testing.T) {
 	mustAppend(t, s, costed("named", 1, true))
 	mustAppend(t, s, dropped([]string{"named"}, false))
 	mustAppend(t, s, ev(event.TurnStarted, "nocalls"))
+	// #94: a call no one has a price for. Its cost is unknown, and so is the
+	// session's: never $0.
+	unpriced := responded("unpriced", &event.Usage{InputTokens: 1})
+	unpriced.CostComplete = &f
+	mustAppend(t, s, unpriced)
 
 	snap, err := s.Snapshot()
 	if err != nil {
@@ -657,19 +662,20 @@ func TestSnapshotCost(t *testing.T) {
 	}
 	for _, c := range []struct {
 		id       string
-		usd      float64
+		usd      string
 		complete bool
 	}{
-		{"full", 0.75, true},
-		{"partial", 0.375, false},
-		{"uncosted", 0.25, false},
-		{"nousage", 1, false},
-		{"named", 1, false},
-		{"nocalls", 0, true},
+		{"full", "0.75", true},
+		{"partial", "0.375", false},
+		{"uncosted", "0.25", false},
+		{"nousage", "1", false},
+		{"named", "1", false},
+		{"nocalls", "0", true},
+		{"unpriced", "unknown", false},
 	} {
 		x := session(t, snap, c.id)
-		if x.CostUSD != c.usd || x.CostComplete != c.complete {
-			t.Errorf("%s: cost_usd %v complete %v, want %v %v", c.id, x.CostUSD, x.CostComplete, c.usd, c.complete)
+		if usdOf(x.CostUSD) != c.usd || x.CostComplete != c.complete {
+			t.Errorf("%s: cost_usd %v complete %v, want %v %v", c.id, usdOf(x.CostUSD), x.CostComplete, c.usd, c.complete)
 		}
 	}
 
@@ -854,4 +860,29 @@ func TestOneRunEndedPerHold(t *testing.T) {
 		Time: now}); err != nil || !stored {
 		t.Fatalf("another session's hold of the same name: stored %v, %v", stored, err)
 	}
+}
+
+// A closed store's lock is free even while another copy of its file is
+// open, as one is in a child forked beside it until that child execs
+// (2026-12-15: a service stopped and started again in one process read the
+// folder in use). The copy here is a dup of the same open file.
+func TestCloseFreesALockACopyStillHolds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := syscall.Dup(int(s.lock.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(child)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatalf("the lock was not freed: %v", err)
+	}
+	again.Close()
 }

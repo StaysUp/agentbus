@@ -12,8 +12,8 @@
 // No header value reaches an event, an error message or a log, with two
 // exceptions: the User-Agent's first token, and only when it has the shape
 // name/version, which names the harness; and the vendor's plan usage, read
-// from a fixed list of reply headers into numbers, times and one word
-// (plan.go). Error messages use fixed wording,
+// only from the reply header names the call's harness's registry entry lists
+// (harness.Plan) into numbers, times and one word (plan.go). Error messages use fixed wording,
 // because Go's own error text can quote the header that caused it.
 //
 // net/http also writes some messages to Go's global logger, and those can quote
@@ -38,6 +38,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -47,6 +48,7 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/staysup/agentbus/adapter"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/redact"
 )
 
 type Gateway struct {
@@ -83,6 +85,9 @@ type Gateway struct {
 	// credential, when set, is where each call gets its credential
 	// (SetCredential); nil passes the agent's own on.
 	credential Credential
+	// own, when set, is the vendor a call of a turn on its tool's own login
+	// goes to (SetOwnLogin, own.go), in place of upstream.
+	own *url.URL
 	// reads counts the credential reads made through holdThenRead, for the
 	// test that every path reads one that way.
 	reads atomic.Int64
@@ -118,12 +123,55 @@ var forwarded = []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-
 // (adapter.Call NoCredential) goes without them.
 var credentialHeaders = []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"}
 
+// secretName says a header or query parameter's name carries a credential:
+// one of credentialHeaders, or a name redact.SecretName says carries one.
+func secretName(name string) bool {
+	return slices.Contains(credentialHeaders, name) || redact.SecretName(name)
+}
+
+// rememberCredentials adds each credential h and rawQuery carry
+// (credentialValues), and each token of AgentBus inside one, to this
+// process's known values (redact.Known), in memory only, so what it records
+// has them hidden. Every credential a call carries is remembered before
+// anything of the call is kept or recorded: serve does what the agent sent
+// first, rememberSet what control's credential puts in its place as soon
+// as it is read, Rewrite what goes on to the vendor, and modifyResponse
+// what the vendor's reply headers return (such as Set-Cookie).
+// It reads the same list vendorGuard does, so a call the guard refuses never
+// has a token kept that redaction did not learn first.
+func rememberCredentials(h http.Header, rawQuery string) {
+	vals, _ := credentialValues(h, rawQuery)
+	for _, v := range vals {
+		// The credential after a scheme ("Bearer sk-..."); a value with no
+		// space is remembered whole.
+		redact.Known.RememberHeader(v)
+		redact.Known.Remember(agentBusTokens(v)...)
+	}
+}
+
+// rememberSet remembers the credential set puts on a call (control's, in the
+// agent's placeholder's place), on a copy of the call's headers, so it is
+// known before the call is kept or recorded.
+func rememberSet(r *http.Request, set func(http.Header)) {
+	if set == nil {
+		return
+	}
+	h := r.Header.Clone()
+	set(h)
+	rememberCredentials(h, "")
+}
+
 // New returns a gateway that forwards to upstream, such as https://api.anthropic.com.
 func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 	g := &Gateway{adapter: a, run: runID(), now: time.Now, open: map[turnKey]int{},
 		unconfirmed: map[turnKey]bool{}}
 	g.opened = sync.NewCond(&g.openMu)
 	g.queue = newQueue(sink, queueLimit, g.dropped)
+	// The upstream's own query is part of every call it sends: its
+	// credentials are learned now, before any call is kept (review r5).
+	if upstream != nil {
+		rememberCredentials(nil, upstream.RawQuery)
+	}
 
 	// The default transport asks for gzip when the agent did not, and then
 	// decompresses the reply, so the agent would get different bytes.
@@ -132,17 +180,24 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 
 	g.proxy = &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
-			r.SetURL(upstream)
+			// A call of a turn on its tool's own login goes to the vendor,
+			// never to the next hop the gateway was made with (own.go).
+			to := upstream
+			_, own := ownOf(r.In.Context())
+			if own {
+				to = g.own
+			}
+			r.SetURL(to)
 			rl := relayedOf(r.In.Context())
 			// ReverseProxy drops query parts it cannot parse before Rewrite,
 			// so the agent's query is put back, after the upstream's own.
 			switch {
-			case upstream.RawQuery == "":
+			case to.RawQuery == "":
 				r.Out.URL.RawQuery = r.In.URL.RawQuery
 			case r.In.URL.RawQuery == "":
-				r.Out.URL.RawQuery = upstream.RawQuery
+				r.Out.URL.RawQuery = to.RawQuery
 			default:
-				r.Out.URL.RawQuery = upstream.RawQuery + "&" + r.In.URL.RawQuery
+				r.Out.URL.RawQuery = to.RawQuery + "&" + r.In.URL.RawQuery
 			}
 			// A relayed call's hops are the runner's, not the agent's: they
 			// stay here, as control's relay always kept them.
@@ -160,9 +215,11 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 			// read. LiteLLM never forwards it to Anthropic either. A vendor that
 			// compresses anyway still goes through decode.
 			r.Out.Header.Del("Accept-Encoding")
-			// The exchange header is the gateways' own: whatever the agent
-			// sent under it goes nowhere, and a vendor never gets it.
+			// The exchange and edited headers are the gateways' own: whatever
+			// the agent sent under them goes nowhere, and a vendor never gets
+			// them.
 			r.Out.Header.Del(ExchangeHeader)
+			r.Out.Header.Del(EditedHeader)
 			ex, ok := r.In.Context().Value(exchangeKey{}).(*exchange)
 			switch {
 			case ok && ex.call.NoCredential:
@@ -171,7 +228,7 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 				// control's relay (this gateway sends the exchange to it), which
 				// needs the turn's token to know the turn and strips it before
 				// the vendor itself.
-				if !(g.sendExchange && rl == nil) {
+				if !(g.sendExchange && rl == nil && !own) {
 					for _, h := range credentialHeaders {
 						r.Out.Header.Del(h)
 					}
@@ -184,11 +241,15 @@ func New(upstream *url.URL, a adapter.Adapter, sink event.Sink) *Gateway {
 					c.header(r.Out.Header)
 				}
 			}
-			if ok && g.sendExchange && rl == nil {
+			if ok && g.sendExchange && rl == nil && !own {
 				r.Out.Header.Set(ExchangeHeader, ex.id)
+				if len(ex.edited) > 0 {
+					r.Out.Header.Set(EditedHeader, strings.Join(ex.edited, ","))
+				}
 			}
+			rememberCredentials(r.Out.Header, r.Out.URL.RawQuery)
 		},
-		Transport:      refuser{waitUp{g: g, next: transport}},
+		Transport:      refuser{waitUp{g: g, next: vendorGuard{g: g, next: transport}}},
 		FlushInterval:  -1,
 		ModifyResponse: g.modifyResponse,
 		ErrorHandler:   g.errorHandler,
@@ -220,6 +281,10 @@ type Rewrite struct {
 	Refuse *Refusal
 	// Events are emitted for the exchange, before model.requested.
 	Events []event.Event
+	// Edited names what the Rewriter changed in the agent's request, each
+	// one word of a fixed list (EditedNotes, EditedHistory). It goes on the
+	// call's model.responded, and to control's relay in EditedHeader.
+	Edited []string
 	// Replied, when set, is called once the call's fate is known: with the
 	// vendor's status when its reply begins, or 0 when no vendor answered
 	// (the vendor could not be reached, the agent closed the call, the reply
@@ -264,12 +329,18 @@ type exchange struct {
 	// probe: the adapter marked the request as the harness's own check, so
 	// every event of the exchange carries Probe.
 	probe bool
+	// side: the request is a side call (sideCall), so every event of the
+	// exchange carries Side, and its reply ends no turn.
+	side bool
 	// rules: the run turn's command lists (allow, ask, forbid) and the unlisted
 	// default, which the guard applies to every shell command in the reply
 	// (guard.go). allowOnce: command lines allowed once for this turn, from an
 	// earlier card (approvals.go).
 	rules     Rules
 	allowOnce []string
+	// edited: what AgentBus changed in the harness's request (Rewrite's
+	// Edited, or a relayed call's EditedHeader), put on model.responded.
+	edited []string
 	// relayed: control's relay took the call for a runner's turn
 	// (ServeRelayed).
 	relayed bool
@@ -284,9 +355,13 @@ type exchange struct {
 	// model is the model the call's path names (adapter.Call.Model), or
 	// "": the record's model for the call when its path names one.
 	model string
-	// signin: the subscription of control's the call carries, or zero
-	// (plan.go).
+	// signin: whose plan the call is on, or zero (plan.go).
 	signin Signin
+	// own: the call is of a turn on its tool's own login, sent to the
+	// vendor with the agent's own credential and recorded here (own.go).
+	// runTurn is the turn its path names, which its plan readings carry.
+	own     bool
+	runTurn string
 
 	// unknowns keeps each schema.unexpected shape once per exchange, and at
 	// most adapter.MaxUnexpected, across the request and the reply.
@@ -501,8 +576,52 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // serve records and forwards a call of session, and of the run turn runTurn
 // when it is set; r's path is the vendor's.
 func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn string) {
+	// Before anything of the call is read, kept or recorded.
+	rememberCredentials(r.Header, r.URL.RawQuery)
+	// A query escaped past what is read cannot be known to hold no token,
+	// nor be learned by redaction: refused before anything is kept (review
+	// r11). This reads only what the agent sent, never what goes on.
+	if _, readable := credentialValues(nil, r.URL.RawQuery); !readable {
+		g.refuseCall(w, r, session, runTurn, relayedOf(r.Context()) != nil, vendorUnreadable)
+		return
+	}
 	rl := relayedOf(r.Context())
+	own := false
 	if g.credential.Read != nil && rl == nil {
+		// One rule per call, by the turn its path names: a turn on its tool's
+		// own login sends its calls to the vendor with the agent's own
+		// credential, and this gateway records them (own.go); any other
+		// turn's call must carry that turn's stand-in, for control's relay.
+		// Held open before it is asked, so a turn whose agent ended (its
+		// own login closed, then its calls settled: runner.CloseOwnLogin)
+		// either waits for this call or never lets it through. Asked first,
+		// a call could pass the question, then the settle, and reach the
+		// vendor after the turn's record was sent.
+		release := func() {}
+		if runTurn != "" {
+			release = g.hold(session, runTurn)
+		}
+		si, ok := g.ownTurn(session, runTurn)
+		if !ok {
+			release()
+		} else {
+			own = true
+			r = r.WithContext(context.WithValue(r.Context(), ownKey{}, si))
+			// Held to the end, as a call that reads a credential is
+			// (holdThenRead): the turn's end is not stored while its body is
+			// still being read.
+			defer release()
+			// The one rule a credential of control's follows holds for the
+			// tool's own: it goes only on a call the adapter records. Any
+			// other is refused, sent nowhere and recorded (recorded.go), so
+			// no call of the turn reaches the vendor unrecorded.
+			if why := g.unrecorded(r); why != "" {
+				g.refuseCall(w, r, session, runTurn, false, ownUnrecorded)
+				return
+			}
+		}
+	}
+	if g.credential.Read != nil && rl == nil && !own {
 		// The call is the token's turn's, or it is answered here and goes
 		// nowhere: no hold, no event, no rewrite, no vendor.
 		if f := g.credential.Turn(r, session, runTurn); f != nil {
@@ -524,6 +643,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				return
 			}
 			c.header, c.signin, c.refuse = g.credential.Read(r)
+			rememberSet(r, c.header)
 		})()
 		if refused != "" {
 			g.refuseCall(w, r, session, runTurn, false, refused)
@@ -541,11 +661,15 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		return
 	}
 	call, _ := adapter.Find(g.adapter, r.Method, r.URL.Path)
-	checked := rl != nil || g.credential.Read != nil
+	// A call on the tool's own login carries no credential of control's, so
+	// it is not held to the adapter's list (recorded.go), as a gateway that
+	// passes the agent's own sign-in on never was.
+	checked := (rl != nil || g.credential.Read != nil) && !own
 	if !adapter.Watches(g.adapter, r.Method, r.URL.Path) {
 		// With a credential of control's only a call the adapter names gets
-		// here (unrecorded): a service call, recorded by its status.
-		if checked && call.Service {
+		// here (unrecorded): a service call, recorded by its status. A
+		// service call on the tool's own login is recorded the same way.
+		if (checked || own) && call.Service {
 			g.serveService(w, r, session, runTurn, call)
 			return
 		}
@@ -580,20 +704,30 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		call:    call,
 		name:    callName(r),
 		model:   call.Model(r.URL.Path),
+		runTurn: runTurn,
 	}
 	if rl != nil {
-		ex.signin = rl.Signin
-	} else if c := credOf(r.Context()); c != nil {
-		ex.signin = c.signin
+		// The runner's gateway changed the call (EditedHeader); control's
+		// record says so on its model.responded.
+		ex.edited = rl.Edited
 	}
+	g.signinOf(ex, r)
 	if runTurn != "" {
 		g.track(ex, session, runTurn)
 	}
 	// The adapter reads a decoded copy; the vendor gets the bytes the agent
 	// sent. codex-cli 0.164.0 sends its requests with Content-Encoding: zstd
 	// (2026-11-05).
+	//
+	// A request the gateway cannot read is refused here and sent nowhere: its
+	// turn's rules were never read for it, so its reply could not be guarded
+	// or its calls checked. err is decode's own fixed wording.
 	if plain, err := decode(r.Header.Get("Content-Encoding"), body, "request", false); err != nil {
-		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()}})
+		g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error()},
+			{Kind: event.ModelResponded, Error: unreadableRequest}})
+		g.flushed(ex.done)
+		writeError(w, http.StatusBadRequest, unreadableRequest)
+		return
 	} else {
 		// Read from the request now, so the reply's events, read later in the
 		// background, carry this request's turn whatever happened meanwhile.
@@ -604,12 +738,25 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 		if runTurn == "" {
 			ex.turn = turnID(session, g.adapter.TurnBasis(plain))
 		}
+		// Whether the call is a side call (sideCall) is read once, from the
+		// harness's own bytes, before anything could change or refuse them:
+		// a side call goes on exactly as the harness sent it, past the
+		// history fix and the rewriter both (whose refusal, such as a store
+		// that could not be read, is for the agent's own line only). The
+		// events are read again below whenever the body was replaced. That is
+		// decided by who replaced it, never by comparing bytes: a rewriter may
+		// edit the slice it was given in place (Codex review, 2026-12-15).
+		evs, evErr := g.adapter.RequestEvents(plain)
+		replaced := false
+		for _, e := range evs {
+			ex.side = ex.side || (evErr == nil && sideCall(e))
+		}
 		// A call the guard refused earlier goes back to the model under its
 		// real name, with the refusal as its output (guard.go). The vendor
 		// then gets the body plain, as after a rewrite.
 		// A relayed call was fixed by the runner's gateway already.
-		if fixed, ok := g.fixHistory(g.adapter.Vendor(), plain); ok && rl == nil {
-			plain = fixed
+		if fixed, ok := g.fixHistory(g.adapter.Vendor(), plain); ok && rl == nil && !ex.side {
+			plain, replaced = fixed, true
 			r.Body = io.NopCloser(bytes.NewReader(plain))
 			r.ContentLength = int64(len(plain))
 			r.Header.Del("Content-Encoding")
@@ -624,7 +771,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			ex.allowOnce = g.guard.AllowOnce(session, runTurn)
 		}
 		var replayed int
-		if g.rewrite != nil && runTurn != "" && rl == nil {
+		if g.rewrite != nil && runTurn != "" && rl == nil && !ex.side {
 			rw := g.rewrite.Rewrite(session, runTurn, plain)
 			g.emit(ex, rw.Events)
 			if rw.Refuse != nil {
@@ -638,10 +785,11 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 				return
 			}
 			ex.replied = rw.Replied
+			ex.edited = rw.Edited
 			if rw.Body != nil {
 				// What the vendor gets, sent plain: a compressed request is
 				// decoded once and not compressed again.
-				plain, replayed = rw.Body, rw.Replayed
+				plain, replayed, replaced = rw.Body, rw.Replayed, true
 				r.Body = io.NopCloser(bytes.NewReader(plain))
 				r.ContentLength = int64(len(plain))
 				r.Header.Del("Content-Encoding")
@@ -651,8 +799,11 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, session, runTurn
 			}
 		}
 		g.keepBody(ex, plain)
-		if evs, err := g.adapter.RequestEvents(plain); err != nil {
-			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: err.Error(), Replayed: replayed}})
+		if replaced {
+			evs, evErr = g.adapter.RequestEvents(plain)
+		}
+		if evErr != nil {
+			g.emit(ex, []event.Event{{Kind: event.ModelRequested, Error: evErr.Error(), Replayed: replayed}})
 		} else {
 			for i, e := range evs {
 				ex.probe = ex.probe || (e.Kind == event.ModelRequested && e.Probe)
@@ -685,6 +836,10 @@ func turnID(session string, basis []byte) string {
 }
 
 func (g *Gateway) modifyResponse(resp *http.Response) error {
+	// Every credential header the vendor returns (Set-Cookie, X-Api-Key,
+	// Authorization, etc.) is remembered before anything of the reply is
+	// read, kept or recorded — on unwatched and service paths too.
+	rememberCredentials(resp.Header, "")
 	// chatgpt.com streams codex's reply with no Content-Type. Go's server
 	// would then add one it guessed from the first bytes, "text/plain;
 	// charset=utf-8", and the runner's gateway would read the stream as one
@@ -706,8 +861,8 @@ func (g *Gateway) modifyResponse(resp *http.Response) error {
 	}
 	g.answered(ex, resp.StatusCode)
 	if ex.call.Service {
-		if ex.call.Path == "/v1internal:retrieveUserQuotaSummary" && resp.StatusCode == http.StatusOK {
-			if err := g.readAgyQuota(ex, resp); err != nil {
+		if q := quotaOf(ex); q != nil && resp.StatusCode == http.StatusOK {
+			if err := g.readQuota(ex, q, resp); err != nil {
 				return err
 			}
 		}
@@ -797,11 +952,21 @@ func upstreamFailure(err error) (msg string, status int) {
 		return AgentClosed, 0
 	}
 	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return Unreached, http.StatusBadGateway
+	}
 	if errors.As(err, &op) {
 		return "the vendor could not be reached (" + op.Op + ")", http.StatusBadGateway
 	}
 	return "the vendor's reply could not be read", http.StatusBadGateway
 }
+
+// Unreached is the error a model call's model.responded carries when no
+// connection to its vendor could be made (a failed dial: no address, the
+// connection refused, no route), so nothing of the call was sent. Control
+// reads it from the record: a turn that failed on such a call is continued
+// once the vendor is back (queue/retry.go).
+const Unreached = "the vendor could not be reached (dial)"
 
 func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error) {
 	ex, ok := r.Context().Value(exchangeKey{}).(*exchange)
@@ -815,6 +980,12 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 	}
 	msg, status := upstreamFailure(err)
 	class, reason := causeOf(err)
+	// A call vendorGuard did not send: the agent and the record get its
+	// fixed reason, 403 as for any call that gets no credential.
+	var refused *errVendorRefused
+	if errors.As(err, &refused) {
+		msg, status, reason = refused.why, http.StatusForbidden, "refused"
+	}
 	// The cause goes to the service log, so a 502 can be traced; the agent
 	// and the event get the fixed words. A call the agent closed is no
 	// failure.
@@ -836,6 +1007,10 @@ func (g *Gateway) errorHandler(w http.ResponseWriter, r *http.Request, err error
 		}
 		g.emit(ex, []event.Event{e})
 		g.flushed(ex.done)
+	}
+	if refused != nil {
+		writeError(w, http.StatusForbidden, msg)
+		return
 	}
 	if rl != nil {
 		relayFailed(w, msg, reason)
@@ -910,6 +1085,10 @@ func (g *Gateway) finish(ex *exchange, status int, header http.Header, raw []byt
 		if ex.probe && e.Kind != event.ModelResponded && e.Kind != event.SchemaUnexpected {
 			continue
 		}
+		// A side call's reply is not the agent's: its end is not the turn's.
+		if ex.side && e.Kind == event.TurnCompleted {
+			continue
+		}
 		if e.Kind == event.ModelResponded {
 			e.LatencyMS = &latency
 			if cut {
@@ -936,6 +1115,10 @@ const maxDecoded = 64 << 20
 // terminal event leaves no footer. So for a cut copy, what decoded before the
 // failure goes to the adapter, and the cut rule in finish decides from what
 // the adapter saw. A complete copy that fails to decode is an error.
+// unreadableRequest is what an agent is told, and the record says, when the
+// gateway cannot read a request's body: it is refused, never sent on.
+const unreadableRequest = "gateway: the request body could not be read, so it was not sent"
+
 func decode(encoding string, raw []byte, what string, cut bool) ([]byte, error) {
 	var r io.Reader
 	var err error
@@ -1000,11 +1183,12 @@ func (g *Gateway) dropped(n int, sessions []string) event.Event {
 
 func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 	for _, e := range evs {
-		// A relayed call's turn has its turn.started from the runner's
-		// engine, with the person's words as sent, written before its agent
-		// started. On the runner the store kept that one and dropped the
-		// gateway's; here the gateway's could arrive first, so it is not made.
-		if ex.relayed && e.Kind == event.TurnStarted {
+		// A model call never starts a turn. A turn's turn.started is its
+		// run's, written by the runner's engine with the person's words as
+		// sent, before its agent started: a turn with a run is one that
+		// ends with its child and that a stop reaches. A call that opened a
+		// turn of its own would have neither, and read running for good.
+		if e.Kind == event.TurnStarted {
 			continue
 		}
 		if e.Kind == event.SchemaUnexpected {
@@ -1025,6 +1209,9 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		case e.Kind == event.ModelResponded && e.Model == "":
 			e.Model = ex.model
 		}
+		if e.Kind == event.ModelResponded && len(ex.edited) > 0 {
+			e.Edited = ex.edited
+		}
 		e.ID = fmt.Sprintf("e-%s-%d", g.run, g.seq.Add(1))
 		e.Time = g.now()
 		e.Session = ex.session
@@ -1033,8 +1220,29 @@ func (g *Gateway) emit(ex *exchange, evs []event.Event) {
 		e.Client = ex.client
 		e.Turn = ex.turn
 		e.Probe = ex.probe
+		e.Side = ex.side
+		if ex.probe && ex.turn == "" {
+			// The probe has no turn; its run names where it was made
+			// (event.Event Run), whichever gateway records it.
+			e.Run = ex.runTurn
+		}
 		g.queue.push(e)
 	}
+}
+
+// sideCall is the one rule for a side call, the same for every API format:
+// a model request that offers the model no tools. An agent's own line always
+// offers tools (its harness's, and AgentBus's on every turn of claude, codex
+// and opencode), while what a harness asks beside it does not: Claude Code
+// 2.1.341's auto-mode check of a command (claude-sonnet-5, its own system
+// prompt, the transcript as one user message, max_tokens 64 then 8192, not
+// streamed, no tools; seen 2026-12-15 against a local listener, and 2026-12-13
+// in turn t_3ef57837010a04ee, about 22 checks each with a turn.completed),
+// OpenCode's title call, a summary. Each adapter reads its own format's tools
+// into tools_offered. A request the adapter could not read (Error) and the
+// harness's probe (Probe) are not side calls.
+func sideCall(e event.Event) bool {
+	return e.Kind == event.ModelRequested && !e.Probe && e.Error == "" && len(e.ToolsOffered) == 0
 }
 
 // admit says whether a schema.unexpected shape is new to the exchange and

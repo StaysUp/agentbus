@@ -33,6 +33,15 @@ type session struct {
 	add    func(t *testing.T, src *fakeSource, turn, x, req string, n int)
 	key    string // the request's conversation field
 	paired func(t *testing.T, msgs []json.RawMessage)
+	// ranAfter, when set, adds a turn that ran no model (t_sh, addRan)
+	// after that turn, so the next model turn continues from it.
+	ranAfter int
+	// budgetOf, when set, gives the budget share in place of run's budget
+	// tokens, as cmd/agentbus wires it: from the settings store.
+	budgetOf func() float64
+	// recorded, when set, is the budget share each turn's turn.started
+	// records, as a run's turn records it at its start (Event.HistoryBudget).
+	recorded float64
 }
 
 func turnPrompt(n int) string { return fmt.Sprintf("Turn %d: remember the number %d.", n, n*111) }
@@ -59,6 +68,9 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 	r := s.newR(src)
 	share := float64(budget) / float64(settings.ModelWindow(s.model))
 	r.SetBudget(func() float64 { return share })
+	if s.budgetOf != nil {
+		r.SetBudget(s.budgetOf)
+	}
 	out := make([]played, n+1)
 	for i := 1; i <= n; i++ {
 		id, p := fmt.Sprintf("t%d", i), turnPrompt(i)
@@ -71,6 +83,11 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 			from = plan.Turn
 		}
 		src.addTurn(id, p, from)
+		if s.recorded > 0 {
+			ft := src.turns[id]
+			ft.budget = s.recorded
+			src.turns[id] = ft
+		}
 		loop := s.loop(i, p)
 		if i > 1 {
 			rw := r.Rewrite("s", id, []byte(s.first(i, p)))
@@ -94,6 +111,9 @@ func (s session) runSrc(t *testing.T, n, budget int) ([]played, *fakeSource) {
 		}
 		s.add(t, src, id, "x-"+id, loop, i)
 		src.setEnd(id, store.TurnEnd{Closed: true, ExitCode: intp(0)})
+		if i == s.ranAfter {
+			src.addRan("t_sh", "go test ./...", longOutput)
+		}
 	}
 	return out, src
 }

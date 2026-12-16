@@ -1,19 +1,14 @@
 package run
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/http"
-	"os"
 	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/netjail"
 )
@@ -48,8 +43,9 @@ func (rs *runs) take(session string) (int, string) {
 
 // start starts cmd, the child of turn in session, with startCmd, in a slot
 // already taken, unless the engine began stopping, and starts tracking its
-// process tree.
-func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string) (int, string, *liveTurn) {
+// process tree. joined hears of each process in a session of its own the tree
+// takes in; it may be nil.
+func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string, joined func(pid int)) (int, string, *liveTurn) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	if rs.stopping {
@@ -66,7 +62,7 @@ func (rs *runs) start(cmd *exec.Cmd, startCmd func() error, session, turn string
 		rs.live = map[*exec.Cmd]*liveTurn{}
 		rs.byTurn = map[string]*liveTurn{}
 	}
-	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid), done: make(chan struct{})}
+	lt := &liveTurn{session: session, turn: turn, tree: newProcTree(cmd.Process.Pid, joined), done: make(chan struct{})}
 	rs.live[cmd] = lt
 	rs.byTurn[turn] = lt
 	rs.wg.Add(1)
@@ -124,6 +120,10 @@ type liveTurn struct {
 	exited  bool      // the child's process exited: a stop comes too late
 	stopped bool      // a stop came while it ran
 	killAt  time.Time // with stopped: when what still runs of the tree gets SIGKILL
+
+	// lingered: it ran on past its harness's end of its turn and the done
+	// grace (Engine.endLingering), which ended it.
+	lingered bool
 }
 
 // stop marks the turn stopped, unless its child has exited. first is true for
@@ -141,103 +141,53 @@ func (lt *liveTurn) stop(killAt time.Time) (running, first bool) {
 	return true, first
 }
 
-// exit marks the child's process exited, and says whether a stop came first.
-func (lt *liveTurn) exit() (stopped bool, killAt time.Time) {
+// exit marks the child's process exited, and says whether a stop came first,
+// and whether the done grace ended it.
+func (lt *liveTurn) exit() (stopped, lingered bool, killAt time.Time) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	if !lt.exited {
 		lt.exited = true
 		close(lt.done)
 	}
-	return lt.stopped, lt.killAt
+	return lt.stopped, lt.lingered, lt.killAt
 }
 
-// turnTokens are the live turns' own tokens. A turn's token reads only its
-// own session, and works from the turn's start until its child exits. Kept as
-// SHA-256, never as the token.
-type turnTokens struct {
-	mu sync.Mutex
-	m  map[[32]byte]Grant
-}
-
-// TurnTokenPrefix marks a turn's own token.
-const TurnTokenPrefix = "abt_"
-
-func (t *turnTokens) mint(g Grant) (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
+// linger marks the child as ended by the done grace, unless it exited or a
+// stop came first, and says whether it did.
+func (lt *liveTurn) linger() bool {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	if lt.exited || lt.stopped {
+		return false
 	}
-	tok := TurnTokenPrefix + hex.EncodeToString(b)
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.m == nil {
-		t.m = map[[32]byte]Grant{}
-	}
-	t.m[sha256.Sum256([]byte(tok))] = g
-	return tok, nil
+	lt.lingered = true
+	return true
 }
-
-func (t *turnTokens) revoke(tok string) {
-	if tok == "" {
-		return
-	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	delete(t.m, sha256.Sum256([]byte(tok)))
-}
-
-func (t *turnTokens) lookup(tok string) (Grant, bool) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	g, ok := t.m[sha256.Sum256([]byte(tok))]
-	return g, ok
-}
-
-func (t *turnTokens) live() int {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return len(t.m)
-}
-
-// TokenGrant says what a live turn's token may read. ok is false for any
-// other token.
-func (e *Engine) TokenGrant(tok string) (g Grant, ok bool) { return e.turnTokens.lookup(tok) }
-
-// LiveTokens is how many turn tokens work now.
-func (e *Engine) LiveTokens() int { return e.turnTokens.live() }
 
 // turnEnv is the child's environment: env, or the parent's when env is nil,
-// with the service's address and the turn's own token set, and any earlier
-// value of either removed. apiDir, when set, goes first on PATH
-// (Config.APIDir). asked, for work another turn asked for, is the asking
-// session and turn (AGENTBUS_ASKED_BY_SESSION, AGENTBUS_ASKED_BY_TURN); an
-// earlier value of either is removed whether it is set or not.
-func turnEnv(env, parent []string, base, tok, apiDir string, asked *event.Origin) []string {
+// with none of AgentBus's own variables from the runner's environment
+// (AGENTBUS_*) and no GIT_* one (gitVar). The run sets the turn's own key
+// (harness.ToolsKeyEnv) after; an earlier value in the runner's environment,
+// such as a person's exported API key, never passes. A turn gets no
+// address of the service, no PATH entry and no word of who asked in its
+// environment: an agent reaches AgentBus through tools (0.6.12). The run
+// also sets the turn's tag (proctag) after: its own turn and workspace,
+// never its runner's. A command line AgentBus runs gets no AGENTBUS_*
+// variable but its tag (commandEnv).
+func turnEnv(env, parent []string) []string {
 	if env == nil {
 		env = parent
 	}
-	set := []string{"AGENTBUS_URL=" + base, "AGENTBUS_TOKEN=" + tok}
-	if asked != nil {
-		set = append(set, "AGENTBUS_ASKED_BY_SESSION="+asked.Session, "AGENTBUS_ASKED_BY_TURN="+asked.Turn)
-	}
-	out := make([]string, 0, len(env)+len(set)+1)
-	path := false
+	out := make([]string, 0, len(env))
 	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		switch {
-		case k == "AGENTBUS_URL" || k == "AGENTBUS_TOKEN" || k == "AGENTBUS_ASKED_BY_SESSION" || k == "AGENTBUS_ASKED_BY_TURN":
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "AGENTBUS_") || gitVar(k) {
 			continue
-		case k == "PATH" && apiDir != "":
-			path = true
-			kv = "PATH=" + apiDir + string(os.PathListSeparator) + v
 		}
 		out = append(out, kv)
 	}
-	if apiDir != "" && !path {
-		out = append(out, "PATH="+apiDir)
-	}
-	return append(out, set...)
+	return out
 }
 
 type turnKey struct{ session, turn string }

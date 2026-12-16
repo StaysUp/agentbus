@@ -84,7 +84,8 @@ Only the calls that carried a history change. The others are priced as recorded.
 ## What it cannot tell
 
 - **Quality.** A shorter history may lose what the model needed. Only a live run tells, and the
-  three-arm run in agentbus-notes `plans/BUDGET_THREE_ARM_RUN.md` measures it.
+  three-arm run measures it: the same tasks run live with each history, so a lost fact shows as
+  a worse answer.
 - **Behaviour.** The arms keep the session's own calls. With a different history the model
   might have made more calls (fetching stubs back) or fewer.
 - **Latency.** Not in the record per arm.

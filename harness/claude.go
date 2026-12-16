@@ -18,16 +18,67 @@ func (claude) Info() Info {
 		Name:    "claude",
 		Label:   "Claude Code",
 		Product: "Claude Code",
+		// https://code.claude.com/docs/en/setup, "Install Claude Code",
+		// Native Install (Recommended), macOS, Linux, WSL; read 2026-12-01.
+		Install: "curl -fsSL https://claude.ai/install.sh | bash",
 		// Answers with network access denied (Claude Code 2.1.318,
 		// 2026-11-05, run under a sandbox profile that denies the network).
-		StatusArgs:         []string{"auth", "status"},
-		OwnEndpointEnv:     "ANTHROPIC_BASE_URL",
-		Access:             standardAccess("Claude subscription", []string{"sonnet", "opus", "haiku"}, "Anthropic API key"),
+		StatusArgs: []string{"auth", "status"},
+		// --settings wins over it anyway (Wire): with the variable at one
+		// local listener and --settings at another, every call went to the
+		// --settings one (claude 2.1.333, 2026-12-01).
+		OwnEndpointEnv: "ANTHROPIC_BASE_URL",
+		// The same result object ends every turn, well or not: the line
+		// ResumeID reads the session id from. After it Claude Code waited 36
+		// minutes on a make gate it had started in the background, and held
+		// the turn open (Claude Code 2.1.x, 2026-12-12, t_b0d0c6bb5cc727d3).
+		DoneEnd: DoneEnd{{"type": "result"}},
+		// --output-format json ends with one result object; an error end has
+		// is_error true and why in result, its stderr empty (an endpoint that
+		// refused it, Claude Code 2.1.333, 2026-12-07: "API Error: Connection
+		// refused ..."; an expired login: "Failed to authenticate: ... Run
+		// `claude auth login`", 0.6.12 first run). Its subtype said success.
+		ErrorEnd:           &ErrorEnd{When: map[string]any{"type": "result", "is_error": true}, Text: "result"},
+		Access:             standardAccess("Claude Code's own login", []string{"sonnet", "opus", "haiku"}, "Anthropic API key"),
 		Replay:             FormatAnthropic,
 		ReplayOnOpenRouter: true,
 		// Claude Code keeps its settings, memory, plugins, transcripts and
 		// .claude.json under CLAUDE_CONFIG_DIR when it is set.
 		ConfigEnv: "CLAUDE_CONFIG_DIR", ConfigDir: ".claude",
+		// What claude 2.1.333 writes in the real home on a turn, measured with
+		// every other home write refused (2026-12-07, srt 0.0.83, macOS 13):
+		// it finished its turn with these. Left refused on purpose, and it
+		// works without them: session-env and shell-snapshots (files there
+		// run ahead of its Bash commands), plugins (code), settings.json,
+		// ~/.claude.json and its .lock and .tmp siblings (its MCP servers),
+		// debug (srt's own convenience, refused by the wall), and projects:
+		// its transcripts, which a `claude --resume` outside the wall
+		// trusts, so a walled turn must not write them (2026-12-07); own
+		// replay continues a session without them; and cache, where
+		// org-memory-discovery.json helps choose which memory loads (found
+		// in review 2026-12-07, t_f660b85a280efe97; it finished turns in
+		// Direct, Copy and Sandbox without it, t_b77523122808e27c).
+		// CLAUDE_CONFIG_DIR moves the first folder; no variable was seen to
+		// move the other two.
+		State: []StateDir{
+			{Env: "CLAUDE_CONFIG_DIR", Default: ".claude", Paths: []string{"sessions", "todos"}},
+			{Default: ".local/state", Paths: []string{"claude"}},
+			{Default: "Library/Caches", Paths: []string{"claude-cli-nodejs"}},
+		},
+		// The writes above that the wall refuses on purpose, as the record
+		// labels them (Expected), with what the record showed it writes
+		// besides on 2.1.333 and 2.1.341 (2026-12-08 to 12-11, about 3,000
+		// wall.refused): skills (its sync of marketplaces), state, and its
+		// socket folder in the shared /tmp, cc-socks-<uid>.
+		Expected: []ExpectedDir{
+			{Env: "CLAUDE_CONFIG_DIR", Default: ".claude", Paths: []string{"plugins", "skills", "shell-snapshots", "session-env",
+				"projects", "cache", "state", "settings.json", "debug"},
+				Why: "Claude Code's own files, refused on purpose: code, config or transcripts a claude outside the wall trusts. It works without them."},
+			{Env: "CLAUDE_CONFIG_DIR", Paths: []string{".claude.json", ".claude.json.*"},
+				Why: "Claude Code's config, refused on purpose. It works without writing it."},
+			{Default: "/private/tmp", Paths: []string{"cc-socks-*"},
+				Why: "Claude Code's socket folder in the shared /tmp, refused on purpose. It works without it."},
+		},
 		ToolServer: true,
 		// With the tool server, Claude Code's own agents are hidden, so
 		// AgentBus agents are the only agents the turn sees (his call,
@@ -37,21 +88,41 @@ func (claude) Info() Info {
 		// machine and SendMessage writes to them. A turn asked "list other
 		// agents" used ListAgents and answered there were none (2026-11-10).
 		ToolsHidden: slices.Clone(claudeHidden),
-		// claude setup-token prints a long-lived OAuth token "for CI
-		// pipelines, scripts, or other environments", valid one year, which
-		// Claude Code reads from CLAUDE_CODE_OAUTH_TOKEN
-		// (code.claude.com/docs/en/authentication, read 2026-11-08). The
-		// token's shape is not yet checked against a live login: the
-		// person's first connect is that check.
-		//
-		// A wrong code (2.1.322, 2026-11-10, in a terminal) prints "OAuth
-		// error: That code wasn't accepted. ..." and "Press Enter to
-		// retry.", and waits: it does not exit.
-		Login: &Login{Args: []string{"setup-token"}, Prefix: "sk-ant-oat", Token: `sk-ant-oat[0-9]{2}-[A-Za-z0-9_-]{20,}`,
-			ValidDays: 365, Refused: `OAuth\s*error`},
+		// Its own subagents are off on every turn, in every mode (his call,
+		// 2026-12-02): AgentBus is how agents ask agents (Args).
+		AlwaysOff: []Off{{Name: "subagents", Kept: true, Note: "Claude Code's own subagents are off, in every mode."}},
+		// tool:edit allows or denies its file edit tools (Args). Claude Code
+		// has no way to hold one Edit for a person: an ask turned them off
+		// (Claude Code 2.1.325, 2026-12-10, #387).
+		ToolRules: []ToolRule{{Name: "edit", Own: claudeEditTools}},
+		// claude 2.1.333 (claude auth --help, 2026-12-03). On macOS it keeps
+		// its login in the Keychain item "Claude Code-credentials" (one item
+		// per CLAUDE_CONFIG_DIR besides, so an own-login turn sets none of
+		// ours); on Linux in .credentials.json (LoginFiles). Slice 3 of
+		// 0.6.11, 2026-12-02: a walled turn in the real home reached it.
+		LoginCommand: "claude auth login",
+		Keychain:     []string{"Claude Code-credentials"},
 		// Anthropic's API takes a key in x-api-key
 		// (docs.anthropic.com/en/api/overview, read 2026-11-13).
 		APIKey: &APIKey{Name: "anthropic", Label: "Anthropic API key", URL: "https://api.anthropic.com", Header: "X-Api-Key", Format: FormatAnthropic},
+		// Plan usage in reply headers: -7d-utilization (a fraction, 0..1),
+		// -7d-reset (Unix seconds) and -7d-status, seen on a stored token
+		// (2026-11-14, measured on live replies) and on claude 2.1.333's own
+		// login through our gateway (2026-12-02, a live check of Copy and
+		// Sandbox turns). The 5h names are read the same
+		// way; no reply has carried them yet. The account is the
+		// organisation and the email `claude auth status` prints as JSON
+		// (orgId, email; claude 2.1.333, 2026-12-03, key names only read):
+		// both, since on a team plan two people share the organisation.
+		Plan: &Plan{
+			Windows: []PlanWindow{
+				{Name: "5h", Used: "Anthropic-Ratelimit-Unified-5h-Utilization", Reset: "Anthropic-Ratelimit-Unified-5h-Reset",
+					Status: "Anthropic-Ratelimit-Unified-5h-Status", Minutes: 5 * 60, Scale: 100},
+				{Name: "7d", Used: "Anthropic-Ratelimit-Unified-7d-Utilization", Reset: "Anthropic-Ratelimit-Unified-7d-Reset",
+					Status: "Anthropic-Ratelimit-Unified-7d-Status", Minutes: 7 * 24 * 60, Scale: 100},
+			},
+			Account: []string{"orgId", "email"},
+		},
 	}
 }
 
@@ -62,30 +133,20 @@ func (claude) Info() Info {
 // gateway and escape recording and review (VERIFY_copy_level.md check 2 and agy
 // review evt_768459feb737cd6f, both live, measured 2026-11-22; Claude Code
 // 2.1.318 and 2.1.330).
+//
+// On the tool's own login (0.6.11) the key variables are blanked, in the
+// environment and in --settings, as the relayed wire before it did: with
+// ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN set, Claude Code sends that key in
+// place of its login (live on claude 2.1.330, 2026-11-22), and one set where
+// agentbus started (the Claude desktop app sets ANTHROPIC_AUTH_TOKEN for its
+// own gateway) would go to Anthropic (#208). CLAUDE_CODE_OAUTH_TOKEN stays: it
+// is one form of the tool's own login (claude setup-token).
 func (claude) Wire(baseURL string) (env, args []string) {
-	return nil, claudeSettings(map[string]string{"ANTHROPIC_BASE_URL": baseURL})
-}
-
-// WireRelay: a runner that holds no secret. The gateway, the Connect stand-in
-// (placeholder in CLAUDE_CODE_OAUTH_TOKEN, where Claude Code reads a
-// setup-token's token from, code.claude.com/docs/en/authentication, read
-// 2026-11-08), and empty ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN go through
-// --settings. So a settings.json can neither redirect the call nor let its own
-// key preempt the stand-in: a settings.json ANTHROPIC_API_KEY or
-// ANTHROPIC_AUTH_TOKEN makes Claude Code drop the OAuth token and send that key
-// instead (agy review, live on claude 2.1.330, 2026-11-22). env clears a host
-// CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN so none
-// linger in cmd.Env (/proc/self/environ) — the --settings values are what Claude
-// Code reads (measured live on claude 2.1.330, agy review 2026-11-22; the
-// stand-in path was an inference until then).
-func (claude) WireRelay(baseURL, placeholder string) (env, args []string) {
-	return []string{"CLAUDE_CODE_OAUTH_TOKEN=", "ANTHROPIC_API_KEY=", "ANTHROPIC_AUTH_TOKEN="},
-		claudeSettings(map[string]string{
-			"ANTHROPIC_BASE_URL":      baseURL,
-			"CLAUDE_CODE_OAUTH_TOKEN": placeholder,
-			"ANTHROPIC_API_KEY":       "",
-			"ANTHROPIC_AUTH_TOKEN":    "",
-		})
+	return []string{"ANTHROPIC_API_KEY=", "ANTHROPIC_AUTH_TOKEN="}, claudeSettings(map[string]string{
+		"ANTHROPIC_BASE_URL":   baseURL,
+		"ANTHROPIC_API_KEY":    "",
+		"ANTHROPIC_AUTH_TOKEN": "",
+	})
 }
 
 // WireOpenRouter: ANTHROPIC_BASE_URL at the service, every model alias set to
@@ -161,18 +222,6 @@ func (claude) Edit(folders, protect []string) ([]string, string) {
 func (claude) Refuse(Turn) string { return "" }
 
 func (claude) OwnInstructions([]string, string) string { return "" }
-
-// OwnTools says the person's own MCP servers (OwnServers) name one as the
-// tool server, so the turn gets no tool server and its instructions name
-// agentbus-api: their entry wins, as on codex. An edit turn loads their
-// servers beside the --mcp-config one, and two of one name would leave which
-// one Claude Code keeps to it.
-func (c claude) OwnTools(env []string, _ string) string {
-	if slices.Contains(c.OwnServers(env), ToolServer) {
-		return "claude_mcp_server_set"
-	}
-	return ""
-}
 
 // OwnServers are the names in the mcpServers of the .claude.json Claude Code
 // reads: $CLAUDE_CONFIG_DIR/.claude.json, which a session's home sets (Home
@@ -267,16 +316,20 @@ func (claude) Args(t Turn) []string {
 	// bypass key in --settings, which wins over the project and user settings.json
 	// alike by command-line precedence.)
 	a := []string{"-p", "--output-format", "json"}
-	// In AgentBus's wall (Turn.Walled) Claude Code's own sandbox is off, as a
+	// In AgentBus's wall (Turn.InWall) Claude Code's own sandbox is off, as a
 	// second --settings the engine folds into the gateway one
 	// (CombineSettings): one Seatbelt profile cannot hold a second. The flag
 	// outranks the person's settings.json and a cloned project's alike, so
 	// neither can turn it back on (2.1.332, 2026-11-28: re-check live).
-	// Copy has no permission rules (his call, 2026-11-28): in the wall the
-	// turn's tools ask nothing, outside the copy too, so bypassPermissions
-	// (listed in claude --help, 2.1.332, 2026-11-28: re-check live).
-	if t.Walled {
-		a = append(a, "--settings", `{"sandbox":{"enabled":false}}`, "--permission-mode", "bypassPermissions")
+	if t.InWall {
+		a = append(a, "--settings", `{"sandbox":{"enabled":false}}`)
+	}
+	// Copy has no permission rules (his call, 2026-11-28): its tools ask
+	// nothing, outside the copy too, so bypassPermissions (listed in claude
+	// --help, 2.1.332, 2026-11-28: re-check live). A Sandbox turn keeps
+	// Claude Code's checks: what --allowedTools below lets it do.
+	if t.NoChecks {
+		a = append(a, "--permission-mode", "bypassPermissions")
 	}
 	// The hint goes at the end of Claude Code's system prompt. Own replay
 	// keeps each request's system prompt as the agent sent it, and the
@@ -306,7 +359,7 @@ func (claude) Args(t Turn) []string {
 	// t_f088dacca881acf7, 2026-11-16). The person's config is never edited;
 	// this is a per-turn flag. File edit rules above are unchanged.
 	allowed = append(allowed, "Bash")
-	allowed = append(allowed, claudeTools(t.Tools)...)
+	allowed = append(allowed, claudeTools(t)...)
 	// The person's own MCP servers load (no --strict-mcp-config), and
 	// a -p turn has nobody to approve a call: mcp__<server> lets every
 	// tool of each run without asking, as for the tool server. A name
@@ -323,7 +376,7 @@ func (claude) Args(t Turn) []string {
 	}
 	// The tool server comes in by --mcp-config on every turn that has it.
 	if t.Tools != "" {
-		a = append(a, "--mcp-config", claudeMCPConfig(t.Tools))
+		a = append(a, "--mcp-config", claudeMCPConfig(t.Tools, t.ToolsName))
 	}
 	// A review is a normal turn now (read-only retired, B12): it loads the
 	// person's own servers like any turn, in a session's home from Home
@@ -343,22 +396,20 @@ func (claude) Args(t Turn) []string {
 	// the edit rule and the person's settings alike.
 	var denied []string
 	denied = append(denied, protectRules(t.Writes.Protect)...)
-	// Temporary glue: mapping tool:edit to Claude Code tools Edit, Write, NotebookEdit.
+	// Temporary glue: mapping tool:edit to Claude Code tools Edit, Write, NotebookEdit (claudeEditTools).
 	// No edit rule: a deny on every tool that edits files, so the
 	// person's own settings (an acceptEdits mode, an Edit allow
 	// rule) cannot approve one either. A deny wins over any allow.
 	if len(t.Writes.Edit) == 0 {
-		denied = append(denied, "Edit", "Write", "NotebookEdit")
+		denied = append(denied, claudeEditTools...)
 	}
-	// Temporary glue: mapping tool:subagent to Claude Code tools Task, Agent, Workflow.
-	// subagents off: a deny on each tool that starts a subagent. Task
-	// is its name in Claude Code 2.1.319 (2026-11-09, read from the tool
-	// list a haiku turn prints, and gone from it with this deny); Agent is
-	// its name in newer versions. Workflow runs scripts that start
-	// subagents.
-	if t.NoSubagents {
-		denied = append(denied, "Task", "Agent", "Workflow")
-	}
+	// Its own subagents are off on every turn, in every mode
+	// (Info.AlwaysOff): a deny on each tool that starts a subagent. A deny
+	// wins under bypassPermissions too, so a Copy turn keeps it. Task is its
+	// name in Claude Code 2.1.319 (2026-11-09, read from the tool list a
+	// haiku turn prints, and gone from it with this deny); Agent is its name
+	// in newer versions. Workflow runs scripts that start subagents.
+	denied = append(denied, claudeSubagentTools...)
 	// With the tool server, the tools AgentBus tools replace are denied
 	// (Info.ToolsHidden).
 	if t.Tools != "" {
@@ -377,17 +428,21 @@ func (claude) Args(t Turn) []string {
 	return append(a, "--", t.Prompt)
 }
 
+// claudeSubagentTools are the tools that start Claude Code's own subagents,
+// denied on every turn (Info.AlwaysOff).
+var claudeSubagentTools = []string{"Task", "Agent", "Workflow"}
+
 // claudeHidden is claude's Info.ToolsHidden.
 var claudeHidden = []string{"Task", "Agent", "ListAgents", "SendMessage"}
 
 // claudeMCPConfig is the --mcp-config value of a turn with the tool server at
-// url: inline JSON, so nothing is written. Claude Code expands
-// ${AGENTBUS_TOKEN} from its own environment when it loads the server
-// (2.1.321, 2026-11-11, checked live), so the token is in no argument.
-func claudeMCPConfig(url string) string {
-	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{ToolServer: map[string]any{
+// url, under the turn's own name for it (Turn.ToolsName). Claude Code expands ${AGENTBUS_TOKEN} (ToolsKeyEnv) from its own
+// environment when it loads the server (2.1.321, 2026-11-11, checked live),
+// so the key is in no argument.
+func claudeMCPConfig(url, name string) string {
+	b, _ := json.Marshal(map[string]any{"mcpServers": map[string]any{name: map[string]any{
 		"type": "http", "url": url,
-		"headers": map[string]string{"Authorization": "Bearer ${AGENTBUS_TOKEN}"}}}})
+		"headers": map[string]string{"Authorization": "Bearer ${" + ToolsKeyEnv + "}"}}}})
 	return string(b)
 }
 
@@ -443,7 +498,7 @@ func claudeSettings(env map[string]string) []string {
 		}
 	}
 	// apiKeyHelper (a top-level key) would otherwise run and send its key instead
-	// of the Connect stand-in, so the relay rejects the turn and the real key
+	// of control's stand-in, so the relay rejects the turn and the real key
 	// reaches the gateway. "" suppresses it.
 	b, _ := json.Marshal(map[string]any{"env": env, "apiKeyHelper": ""})
 	return []string{"--settings", string(b)}
@@ -467,10 +522,10 @@ var claudePinnedEnv = []string{
 // (localhost and both IPv4 and IPv6 loopback), matching netjail's own NO_PROXY.
 const claudeNoProxy = "localhost,127.0.0.1,::1"
 
-// LoginFiles is Claude Code's own sign-in file, hidden by a Copy turn's wall so the turn
-// uses Connect's stand-in: $CLAUDE_CONFIG_DIR/.credentials.json, or
-// $HOME/.claude/.credentials.json. (On macOS Claude Code may hold the token in
-// the Keychain instead; a live run confirms whether a file deny is enough.)
+// LoginFiles is Claude Code's own login file: $CLAUDE_CONFIG_DIR/.credentials.json,
+// or $HOME/.claude/.credentials.json. On Linux it is the login; on macOS the
+// login is in the Keychain (Info.Keychain) and a file there is stale (slice 3,
+// 2026-12-02: hiding it changed nothing).
 func (claude) LoginFiles(env []string) []string {
 	var files []string
 	add := func(dir string) {
@@ -549,12 +604,14 @@ var claudeValueFlags = map[string]bool{
 
 // claudeTools is the --allowedTools rule that lets the tool server's tools run
 // without asking: a -p turn has nobody to ask. What a call may do is the
-// turn token's to say.
-func claudeTools(url string) []string {
-	if url == "" {
+// turn token's to say. mcp__<server> names one server's tools, that server
+// being this turn's own name for the tool server (Turn.ToolsName), which no
+// server of the person's has.
+func claudeTools(t Turn) []string {
+	if t.Tools == "" {
 		return nil
 	}
-	return []string{"mcp__" + ToolServer}
+	return []string{"mcp__" + t.ToolsName}
 }
 
 // ruleSafe says p can go inside a Claude Code rule as it is: a comma or a
@@ -581,3 +638,9 @@ func protectRules(files []string) []string {
 	}
 	return rules
 }
+
+// claudeEditTools are Claude Code's tools that edit files, which tool:edit
+// turns on or off (Info.ToolRules, Args): the names its turns show (Claude
+// Code 2.1.325, 2026-12-10, #386: a rule written tool:Edit or tool:Write
+// matched none of them).
+var claudeEditTools = []string{"Edit", "Write", "NotebookEdit"}

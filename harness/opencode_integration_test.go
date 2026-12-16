@@ -30,6 +30,12 @@ func TestOpenCodeTurnNeverAttaches(t *testing.T) {
 	if err != nil {
 		t.Skip("opencode is not on PATH")
 	}
+	h, _ := Get("opencode")
+	// 1.x takes no --standalone and reads no service.json: it shows nothing
+	// about attaching, and no turn starts on it (#347).
+	if v := ProgramVersion(t.Context(), os.Environ, bin); TooOld(h.Info(), v) {
+		t.Skipf("opencode on PATH is %s, and a turn needs %s", v, h.Info().Product)
+	}
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
@@ -57,7 +63,6 @@ func TestOpenCodeTurnNeverAttaches(t *testing.T) {
 		cmd.WaitDelay = 3 * time.Second
 		_ = cmd.Run()
 	}
-	h, _ := Get("opencode")
 	args := h.Args(Turn{Prompt: "hi"})
 	if !slices.Contains(args, "--standalone") {
 		t.Fatalf("a turn's opencode starts without --standalone: %q", args)

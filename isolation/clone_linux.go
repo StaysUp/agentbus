@@ -8,7 +8,9 @@ import (
 // cloneTree copies the folder src to dst file by file, each one a reflink
 // (FICLONE) where the disk has them, such as btrfs and xfs, and a plain copy
 // where it does not, such as ext4.
-func cloneTree(ctx context.Context, src, dst string) (string, error) { return copyTree(ctx, src, dst) }
+func cloneTree(ctx context.Context, src, dst string) (string, []string, error) {
+	return copyTree(ctx, src, dst)
+}
 
 // cloneFile copies the file src to dst, which must not exist, as a reflink
 // where the disk has them.

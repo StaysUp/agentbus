@@ -6,7 +6,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -42,12 +44,24 @@ func TestMaterialiseIsTakenAfterItsFilesAreWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snap, err := materialise(context.Background(), &Snapshot{ID: taken.ID, Blobs: slowBlobs{st}, Times: taken.Times},
-		filepath.Join(t.TempDir(), "copy"), 0o755)
+	dst := filepath.Join(t.TempDir(), "copy")
+	snap, err := materialise(context.Background(), &Snapshot{ID: taken.ID, Blobs: slowBlobs{st}, Times: taken.Times}, dst, 0o755)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if late := time.Since(time.Unix(0, snap.Taken())); late > 200*time.Millisecond {
-		t.Errorf("the snapshot was taken %v before the copy was done", late)
+	// Each file's change time is before the snapshot: read off the files,
+	// not off how long the copy took.
+	for name := range files {
+		fi, err := os.Lstat(filepath.Join(dst, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok {
+			t.Skip("no change time here")
+		}
+		if c := ctimeNano(st); c > snap.Taken() {
+			t.Errorf("the snapshot was taken %v before %s was written", time.Duration(c-snap.Taken()), name)
+		}
 	}
 }

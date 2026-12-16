@@ -36,23 +36,18 @@ package machine
 type SnapshotID string
 
 // Spec is what a session's workspace is made from, in neutral terms: a folder
-// on this machine (the local fast path), or a repo at a base commit (a
-// worktree). The adapter translates it to whatever its layer needs. It is the
+// on this machine (the local fast path). The adapter translates it to whatever its layer needs. It is the
 // small, stable set the session row already names; it is not tied to any one
 // adapter's internals.
 type Spec struct {
 	// ID is the session the workspace belongs to; it names the copy and the
 	// snapshot store.
 	ID string
-	// Folder is the person's folder, copied as it is. Repo and Base, instead,
-	// make a worktree of Repo at commit Base. Ref is the folder's reference,
-	// kept with the workspace.
-	Folder     string
-	Repo, Base string
-	Ref        string
-	// Isolation is the setting that chooses how the copy is made (auto, copy,
-	// git, overlay, none); the adapter reads it only if its layer has a choice.
-	Isolation string
+	// Folder is the person's folder, copied as it is. Ref is the folder's
+	// reference, kept with the workspace. How the copy is made is the
+	// adapter's own choice.
+	Folder string
+	Ref    string
 }
 
 // Workspace is the handle the runner holds between calls: where the copy is,

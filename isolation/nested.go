@@ -42,7 +42,10 @@ import (
 // stageTree records the files of the folder workTree into the index indexFile
 // (the copy's own when empty) by the one rule above. rules is git's answer,
 // asked as the walk goes, of which files there are the work (gitwork.go).
-func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules treeRules, held map[string]bool) error {
+//
+// leave is what the walk leaves out, with all it holds: the copy's opaque
+// folders as they are found under workTree (Space.leaveIn).
+func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules treeRules, held map[string]bool, leave workspace.Leave) error {
 	// Every change goes into a copy of the index, put in place only once all
 	// are made: a stop or a failure part way leaves the index as it was, never
 	// with removals made and additions not.
@@ -89,7 +92,7 @@ func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules
 	if err != nil {
 		return err
 	}
-	listed, _, _, err := walkTree(ctx, workTree, rules, keep)
+	listed, _, _, err := walkTree(ctx, workTree, rules, keep, leave)
 	if err != nil {
 		return err
 	}
@@ -148,7 +151,7 @@ func (s *Space) stageTree(ctx context.Context, workTree, indexFile string, rules
 		}
 	}
 	if len(add) > 0 {
-		if err := s.gitStdinIn(ctx, workTree, indexFile, strings.Join(add, "\x00")+"\x00", "update-index", "--add", "--remove", "-z", "--stdin"); err != nil {
+		if err := s.gitStdinIn(ctx, workTree, indexFile, strings.Join(add, "\x00")+"\x00", s.staging(ctx, "update-index", "--add", "--remove", "-z", "--stdin")...); err != nil {
 			return err
 		}
 	}
@@ -208,7 +211,7 @@ func (s *Space) cleanTree(ctx context.Context) error {
 		return err
 	}
 	defer w.close()
-	listed, dirs, _, err := walkTree(ctx, s.Dir, w, nil)
+	listed, dirs, _, err := walkTree(ctx, s.Dir, w, nil, s.leaveIn(""))
 	if err != nil {
 		return err
 	}
@@ -245,7 +248,7 @@ func checkIgnore(ctx context.Context, base []string, workTree string, paths []st
 	if len(paths) == 0 {
 		return out, nil
 	}
-	cmd := exec.CommandContext(ctx, "git", append(base, "check-ignore", "--no-index", "-z", "--stdin")...)
+	cmd := privateGit(ctx, append(base, "check-ignore", "--no-index", "-z", "--stdin")...)
 	cmd.Dir = workTree
 	// check-ignore takes no literal pathspecs, so it gets plain ones, each
 	// behind ./ so a name that begins with pathspec magic (":(top)x") is read
@@ -287,8 +290,10 @@ func checkIgnore(ctx context.Context, base []string, workTree string, paths []st
 // folders on the way to it entered. The rules are asked once per depth, for
 // every entry of that depth at once. A folder that cannot be read fails the
 // walk: its files are not gone, so they must not be recorded as removed. Only
-// a folder that is gone by the time it is read (a turn removed it) is skipped.
-func walkTree(ctx context.Context, root string, rules treeRules, held map[string]bool) (map[string]bool, []string, []string, error) {
+// a folder that is gone by the time it is read (a turn removed it) is skipped,
+// and each path leave holds, with all it holds, is never listed (the copy's
+// opaque folders, Space.Opaque).
+func walkTree(ctx context.Context, root string, rules treeRules, held map[string]bool, leave workspace.Leave) (map[string]bool, []string, []string, error) {
 	// A folder on the way to a kept file is entered, whatever the rules say.
 	keep, keepDirs := map[string]bool{}, map[string]bool{}
 	hold := func(m map[string]bool) {
@@ -325,7 +330,7 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 				hasGit = hasGit || isDotGit(de.Name())
 			}
 			hasGit = hasGit && holdsGit(filepath.Join(root, filepath.FromSlash(d)))
-			if hasGit && d != "" {
+			if (hasGit || rules.kept(d)) && d != "" {
 				repos = append(repos, d)
 			}
 			tracked, err := rules.repo(ctx, d, hasGit)
@@ -338,6 +343,9 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 					continue
 				}
 				rel := path.Join(d, de.Name())
+				if leave[rel] {
+					continue
+				}
 				switch t := de.Type(); {
 				case t.IsDir():
 					entries = append(entries, entry{rel, true})
@@ -361,7 +369,7 @@ func walkTree(ctx context.Context, root string, rules treeRules, held map[string
 				// A folder holding its own .git is a repo: it, not a rule of
 				// the repo above, says what in it is the work (gitwork.go),
 				// so it is entered before any rule is asked about it.
-				if !ignored[e.rel+"/"] || keepDirs[e.rel] || holdsGit(filepath.Join(root, filepath.FromSlash(e.rel))) {
+				if !ignored[e.rel+"/"] || keepDirs[e.rel] || holdsGit(filepath.Join(root, filepath.FromSlash(e.rel))) || rules.kept(e.rel) {
 					dirs = append(dirs, e.rel)
 					level = append(level, e.rel)
 				}
@@ -386,7 +394,7 @@ func holdsGit(dir string) bool {
 // through such a name, whatever its case and on every disk (its verify_path),
 // so none is ever the work, and a walk never lists or removes what one holds.
 func isDotGit(name string) bool {
-	return strings.EqualFold(name, ".git")
+	return workspace.IsDotGit(name)
 }
 
 // errSpelling: the disk has a file by a name its folder does not list, and no
@@ -394,9 +402,10 @@ func isDotGit(name string) bool {
 // known; nothing is recorded rather than the file taken as gone.
 var errSpelling = errors.New("isolation: a file's name could not be matched to how its folder lists it, so nothing was recorded")
 
-// errNotRead: a folder of the copy or of the person's folder could not be
-// read, so what it holds is not known; nothing is recorded as removed.
-var errNotRead = errors.New("isolation: a folder could not be read, so its files were not recorded")
+// errNotRead: a file or a folder of the copy or of the person's folder could
+// not be read, so what it holds is not known; nothing is recorded as
+// removed.
+var errNotRead = errors.New("isolation: a file or a folder could not be read, so nothing was recorded")
 
 // spelled finds each of paths under root as the folder lists it: the name
 // its folder's listing gives the file, and that name only. A name is looked
@@ -556,7 +565,7 @@ func (s *Space) guardRepos(ctx context.Context, name string) error {
 // gitStdinIn runs git with stdin fed from in, against workTree and indexFile
 // (the copy's own index when empty), accepting only a clean exit.
 func (s *Space) gitStdinIn(ctx context.Context, workTree, indexFile, in string, args ...string) error {
-	cmd := exec.CommandContext(ctx, "git", append(s.gitBaseArgsWT(workTree), args...)...)
+	cmd := privateGit(ctx, append(s.gitBaseArgsWT(workTree), args...)...)
 	cmd.Dir = workTree
 	env := sealedGitEnv()
 	if indexFile != "" {
@@ -611,7 +620,7 @@ func commonDir(gitdir string) string {
 // git's default, $XDG_CONFIG_HOME/git/ignore or ~/.config/git/ignore. Read by
 // git from the user's own config, the only part of it the private repo reads.
 func (s *Space) globalExcludes(ctx context.Context) string {
-	cmd := exec.CommandContext(ctx, "git", append(s.gitBaseArgsWT(s.Dir), "config", "--global", "--get", "--path", "core.excludesFile")...)
+	cmd := privateGit(ctx, append(s.gitBaseArgsWT(s.Dir), "config", "--global", "--get", "--path", "core.excludesFile")...)
 	cmd.Dir = s.Dir
 	var env []string
 	for _, kv := range sealedGitEnv() {
@@ -657,4 +666,19 @@ func (s *Space) cleanCopy(ctx context.Context) error {
 	}
 	_, err := s.shadowGit(ctx, "clean", "-q", "-ffd")
 	return err
+}
+
+// leaveIn is the copy's opaque folders under its folder name, by path from
+// that folder ("" for the copy's top): what a walk there leaves out.
+func (s *Space) leaveIn(name string) workspace.Leave {
+	if name == "" {
+		return workspace.LeaveOf(s.Opaque)
+	}
+	var in []string
+	for _, o := range s.Opaque {
+		if rest, ok := strings.CutPrefix(o, name+"/"); ok {
+			in = append(in, rest)
+		}
+	}
+	return workspace.LeaveOf(in)
 }

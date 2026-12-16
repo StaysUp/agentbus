@@ -63,11 +63,15 @@ func lineOps(a, b []string) []op {
 	ma, mb := a[pre:len(a)-suf], b[pre:len(b)-suf]
 	n, m := len(ma), len(mb)
 	if (n+1)*(m+1) > maxCells {
-		for _, l := range ma {
-			ops = append(ops, op{'-', l})
-		}
-		for _, l := range mb {
-			ops = append(ops, op{'+', l})
+		if mid, ok := myersOps(ma, mb); ok {
+			ops = append(ops, mid...)
+		} else {
+			for _, l := range ma {
+				ops = append(ops, op{'-', l})
+			}
+			for _, l := range mb {
+				ops = append(ops, op{'+', l})
+			}
 		}
 	} else {
 		// lcs[i*(m+1)+j] is the longest common subsequence of ma[i:], mb[j:].
@@ -101,6 +105,106 @@ func lineOps(a, b []string) []op {
 	}
 	for _, l := range a[len(a)-suf:] {
 		ops = append(ops, op{' ', l})
+	}
+	return ops
+}
+
+// maxEdits bounds the edits myersOps searches for. Its work and memory grow
+// with the edits, so past it the caller falls back to a replacement.
+const maxEdits = 512
+
+// myersOps matches a and b by Myers' O(ND) diff, which costs little when the
+// two differ in few lines, as an edit at each end of a long file does. It
+// reports false when they need more than maxEdits edits.
+func myersOps(a, b []string) ([]op, bool) {
+	n, m := len(a), len(b)
+	off := maxEdits + 1
+	v := make([]int, 2*maxEdits+3) // v[off+k]: furthest x on diagonal k
+	var trace [][]int              // trace[d]: v before the edits of step d
+	for d := 0; d <= maxEdits; d++ {
+		trace = append(trace, append([]int(nil), v...))
+		for k := -d; k <= d; k += 2 {
+			var x int
+			if k == -d || (k != d && v[off+k-1] < v[off+k+1]) {
+				x = v[off+k+1]
+			} else {
+				x = v[off+k-1] + 1
+			}
+			y := x - k
+			for x < n && y < m && a[x] == b[y] {
+				x++
+				y++
+			}
+			v[off+k] = x
+			if x >= n && y >= m {
+				return myersBacktrack(a, b, trace, off, d), true
+			}
+		}
+	}
+	return nil, false
+}
+
+// myersBacktrack walks trace back from the end of a and b, after d edits.
+func myersBacktrack(a, b []string, trace [][]int, off, d int) []op {
+	var rev []op
+	x, y := len(a), len(b)
+	for ; d > 0; d-- {
+		v := trace[d]
+		k := x - y
+		pk := k - 1
+		if k == -d || (k != d && v[off+k-1] < v[off+k+1]) {
+			pk = k + 1
+		}
+		px := v[off+pk]
+		py := px - pk
+		// The edit leads from (px, py) to (mx, my); the kept lines after it
+		// run from there to (x, y).
+		mx, my := px+1, py
+		if pk == k+1 {
+			mx, my = px, py+1
+		}
+		for x > mx && y > my {
+			rev = append(rev, op{' ', a[x-1]})
+			x--
+			y--
+		}
+		if pk == k+1 {
+			rev = append(rev, op{'+', b[py]})
+		} else {
+			rev = append(rev, op{'-', a[px]})
+		}
+		x, y = px, py
+	}
+	for x > 0 && y > 0 {
+		rev = append(rev, op{' ', a[x-1]})
+		x--
+		y--
+	}
+	ops := make([]op, len(rev))
+	for i, o := range rev {
+		ops[len(rev)-1-i] = o
+	}
+	// As the table matcher does, a run of changes lists its removals before
+	// its additions.
+	for i := 0; i < len(ops); {
+		if ops[i].kind == ' ' {
+			i++
+			continue
+		}
+		j := i
+		for j < len(ops) && ops[j].kind != ' ' {
+			j++
+		}
+		run := make([]op, 0, j-i)
+		for _, kind := range []byte{'-', '+'} {
+			for _, o := range ops[i:j] {
+				if o.kind == kind {
+					run = append(run, o)
+				}
+			}
+		}
+		copy(ops[i:j], run)
+		i = j
 	}
 	return ops
 }

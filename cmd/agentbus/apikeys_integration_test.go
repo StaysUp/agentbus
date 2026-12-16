@@ -16,7 +16,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
@@ -24,6 +23,7 @@ import (
 )
 
 func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
+	t.Parallel()
 	keys := map[string]string{
 		"anthropic": "sk-ant-api03-fake-settings-key-0000111122223333",
 		"openai":    "sk-proj-fake-settings-key-4444555566667777",
@@ -41,7 +41,7 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 	// One agent per harness on its vendor's API key.
 	ids := map[string]string{}
 	for _, h := range []string{"claude", "codex", "agy"} {
-		code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"name": h + " on its key", "harness": h, "access": "api"})
+		code, ag := sendAPI(t, ns.server, ns.tok, "POST", "/api/v0/agents", map[string]any{"mode": "direct", "name": h + " on its key", "harness": h, "access": "api"})
 		if code != http.StatusCreated {
 			t.Fatalf("create %s: %d %v", h, code, ag)
 		}
@@ -61,7 +61,7 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 	}
 
 	// No key set: refused in words that say where to set it, before any call.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-a"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-a"}`+"\n")
 	if jj := runOne("claude"); jj.State != queue.Failed || !strings.Contains(string(jj.Result), `set your Anthropic API key in Settings`) {
 		t.Fatalf("with no key: %s %s", jj.State, jj.Result)
 	}
@@ -107,7 +107,7 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 
 	// claude: the key in x-api-key, no Authorization, at Anthropic's API.
 	// Its try of another endpoint with the key reaches nothing.
-	t.Setenv("AGENTBUS_FAKE_OTHER", "DELETE /v1/files/file_1")
+	ownEnv(t).Setenv("ABTEST_FAKE_OTHER", "DELETE /v1/files/file_1")
 	if jj := runOne("claude"); jj.State != queue.Finished {
 		t.Fatalf("claude: %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
@@ -126,10 +126,10 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 	os.Remove(ns.report)
 
 	// codex: the key as the bearer at OpenAI's API.
-	t.Setenv("AGENTBUS_FAKE_OTHER", "POST /v1/responses/compact")
-	t.Setenv("AGENTBUS_FAKE_CALL", "")
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"thread.started","thread_id":"fake-thread-k"}`+"\n")
-	t.Setenv("AGENTBUS_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_OTHER", "POST /v1/responses/compact")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"thread.started","thread_id":"fake-thread-k"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", `{"model":"gpt-5.5","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hello"}]}]}`)
 	if jj := runOne("codex"); jj.State != queue.Finished {
 		t.Fatalf("codex: %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
@@ -140,13 +140,13 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 		t.Fatalf("codex's placeholder: %q", tok)
 	}
 	os.Remove(ns.report)
-	t.Setenv("AGENTBUS_FAKE_CODEX_BODY", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_CODEX_BODY", "")
 
 	// agy: the key in x-goog-api-key, no Authorization, at the Gemini API,
 	// with the gemini provider named for the run only.
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"conversation_id":"fake-conv-k","status":"SUCCESS","response":"pong"}`+"\n")
-	t.Setenv("AGENTBUS_FAKE_AGY_BODY", `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
-	t.Setenv("AGENTBUS_FAKE_OTHER", "POST /v1beta/cachedContents")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"conversation_id":"fake-conv-k","status":"SUCCESS","response":"pong"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGY_BODY", `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_OTHER", "POST /v1beta/cachedContents")
 	if jj := runOne("agy"); jj.State != queue.Finished {
 		t.Fatalf("agy: %s %s %s", jj.State, jj.Reason, jj.Result)
 	}
@@ -161,8 +161,8 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 	if tok := env["GEMINI_API_KEY"]; !strings.HasPrefix(tok, jobs.StandInPrefix) || !strings.HasSuffix(env["GOOGLE_GEMINI_BASE_URL"], "/key/agy") {
 		t.Fatalf("agy's environment: %q %q", tok, env["GOOGLE_GEMINI_BASE_URL"])
 	}
-	t.Setenv("AGENTBUS_FAKE_AGY_BODY", "")
-	t.Setenv("AGENTBUS_FAKE_OTHER", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGY_BODY", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_OTHER", "")
 
 	// Each try of another endpoint was refused at control's relay and
 	// recorded there as call.refused.
@@ -182,9 +182,9 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 	ns.keyed["agy"].mu.Lock()
 	ns.keyed["agy"].ctype = "application/x-protobuf"
 	ns.keyed["agy"].mu.Unlock()
-	t.Setenv("AGENTBUS_FAKE_AGY_BODY", `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
+	ownEnv(t).Setenv("ABTEST_FAKE_AGY_BODY", `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`)
 	runOne("agy")
-	t.Setenv("AGENTBUS_FAKE_AGY_BODY", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGY_BODY", "")
 	bad := 0
 	for _, e := range storedEvents(t, ns.server.store) {
 		if e.Kind == "call.refused" && e.Status == http.StatusBadGateway {
@@ -208,8 +208,8 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 			t.Fatalf("remove %s: %d", name, code)
 		}
 	}
-	t.Setenv("AGENTBUS_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-b"}`+"\n")
-	t.Setenv("AGENTBUS_FAKE_CALL", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","subtype":"success","result":"done","session_id":"fake-resume-b"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
 	if jj := runOne("claude"); jj.State != queue.Failed || !strings.Contains(string(jj.Result), `set your Anthropic API key in Settings`) {
 		t.Fatalf("after remove: %s %s", jj.State, jj.Result)
 	}
@@ -237,7 +237,9 @@ func TestRunnerUsesAPIKeysSetInSettings(t *testing.T) {
 			}
 		}
 	}
-	time.Sleep(100 * time.Millisecond) // the logs' last lines
+	// The logs' last lines are written once the services have stopped.
+	ns.runner.stop()
+	ns.server.stop()
 	for _, home := range []string{ns.runnerHome, ns.serverHome, filepath.Dir(ns.report)} {
 		filepath.WalkDir(home, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {

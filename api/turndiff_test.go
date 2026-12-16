@@ -17,6 +17,7 @@ import (
 // turn.changed, and the number they name is the cap the code keeps
 // (0.5.1 F1 P3s, evt_899557aacfd814fe).
 func TestTurnFilesTruncatedSaysWhy(t *testing.T) {
+	t.Parallel()
 	doc := func(v any, field string) string {
 		f, _ := reflect.TypeOf(v).FieldByName(field)
 		return f.Tag.Get("doc")
@@ -36,6 +37,7 @@ func TestTurnFilesTruncatedSaysWhy(t *testing.T) {
 // The gateway stores a call's tool.refused before its tool.requested: the
 // diff still names the rule on that call, and its command.
 func TestTurnDiffKeepsARefusalStoredFirst(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	now := time.Now().UTC()
 	for _, ev := range []event.Event{
@@ -73,5 +75,67 @@ func TestTurnDiffKeepsARefusalStoredFirst(t *testing.T) {
 	if tp.Count != 1 || len(tp.Calls) != 1 || tp.Calls[0].RefusedRule != "git push" ||
 		len(tp.Calls[0].Commands) != 1 || tp.Calls[0].Commands[0] != "git push" || tp.NextBefore != nil {
 		t.Fatalf("tools: %s", body)
+	}
+}
+
+// A call recorded before #94 holds cost_usd 0 beside cost_complete false. The
+// calls list reads it unknown, as the turn's own sum does, while a complete $0
+// and an incomplete lower bound keep their number.
+func TestTurnCallsOldUnknownCostReadsAbsent(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	now := time.Now().UTC()
+	zero, part, yes, no := 0.0, 0.25, true, false
+	evs := []event.Event{{ID: "evt_0", Kind: event.TurnStarted, Time: now, Session: "s1", Turn: "t_1", Text: "go", Harness: "claude"}}
+	for i, c := range []struct {
+		usd      *float64
+		complete *bool
+	}{{&zero, &no}, {&zero, &yes}, {&part, &no}, {&zero, nil}} {
+		x := "x-" + strconv.Itoa(i)
+		evs = append(evs,
+			event.Event{ID: "evt_q" + x, Kind: event.ModelRequested, Time: now, Session: "s1", Turn: "t_1", Exchange: x, Model: "m"},
+			event.Event{ID: "evt_r" + x, Kind: event.ModelResponded, Time: now, Session: "s1", Turn: "t_1", Exchange: x, Status: 200,
+				CostUSD: c.usd, CostComplete: c.complete})
+	}
+	for _, ev := range evs {
+		if _, _, err := e.store.Append(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, body := do(t, e.req(t, "GET", "/api/v0/turns/t_1/calls", nil))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("%d %s", resp.StatusCode, body)
+	}
+	var p TurnCallsPage
+	if err := json.Unmarshal([]byte(body), &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Calls) != 4 {
+		t.Fatalf("calls: %s", body)
+	}
+	show := func(f *float64) string {
+		if f == nil {
+			return "absent"
+		}
+		return strconv.FormatFloat(*f, 'f', -1, 64)
+	}
+	for i, want := range []string{"absent", "0", "0.25", "absent"} {
+		if got := show(p.Calls[i].CostUSD); got != want {
+			t.Errorf("call %d: cost_usd %s, want %s", i, got, want)
+		}
+	}
+}
+
+// Null cost_usd means nothing has a known cost above $0, not that no call has
+// one: an incomplete sum of calls that each cost $0 is null too (#94 review).
+func TestCostNullDocSaysAboveZero(t *testing.T) {
+	t.Parallel()
+	f, _ := reflect.TypeOf(CallsSummary{}).FieldByName("CostUSD")
+	if d := f.Tag.Get("doc"); !strings.Contains(d, "known cost above $0") || strings.Contains(d, "none of its calls") {
+		t.Errorf("CallsSummary.cost_usd: %s", d)
+	}
+	f, _ = reflect.TypeOf(ModelCall{}).FieldByName("CostUSD")
+	if d := f.Tag.Get("doc"); !strings.Contains(d, "Absent when it is unknown") {
+		t.Errorf("ModelCall.cost_usd: %s", d)
 	}
 }

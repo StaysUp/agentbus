@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // StartArg is the first argument that makes a program the wall's starter:
@@ -60,17 +62,47 @@ func Start(args []string) {
 // the starter was not handed them: then nothing was said, and the launcher
 // says its fixed line.
 func takeOutput() error {
-	if err := dup(outFD, 1); err != nil {
+	return moveOutput(outFD, errFD, statusFD, 1, 2)
+}
+
+// errNotHanded is moveOutput's answer when a descriptor did not come through
+// the exec that started this program.
+var errNotHanded = errors.New("not handed")
+
+// moveOutput puts out and errOut on stdout and stderr, closes them, and
+// writes one byte to status. It touches nothing unless all three were
+// handed (handed). An open number alone proves nothing: Go's runtime may
+// already hold 3 and 4 when main starts. Its poller opens them on the first
+// timer, which the garbage collector can set during package init. Taking
+// those put the poller's epoll and eventfd on 1 and 2 and closed the
+// poller's own numbers. The runtime then stopped with exit 2, and its words
+// went into the eventfd (seen once on Linux CI, 2026-12-09).
+func moveOutput(out, errOut, status, stdout, stderr int) error {
+	for _, fd := range []int{out, errOut, status} {
+		if !handed(fd) {
+			return errNotHanded
+		}
+	}
+	if err := dup(out, stdout); err != nil {
 		return err
 	}
-	if err := dup(errFD, 2); err != nil {
+	if err := dup(errOut, stderr); err != nil {
 		return err
 	}
-	syscall.Close(outFD)
-	syscall.Close(errFD)
-	_, err := syscall.Write(statusFD, []byte{1})
-	syscall.Close(statusFD)
+	syscall.Close(out)
+	syscall.Close(errOut)
+	_, err := syscall.Write(status, []byte{1})
+	syscall.Close(status)
 	return err
+}
+
+// handed reports whether fd came through the exec that started this
+// program: it is open and not close-on-exec. Every descriptor Go opens
+// itself is close-on-exec, the runtime's poller among them, so none of
+// this program's own can pass for one the launcher handed.
+func handed(fd int) bool {
+	flags, err := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+	return err == nil && flags&unix.FD_CLOEXEC == 0
 }
 
 func start(args, env []string, take func() error, execve func(string, []string, []string) error) int {

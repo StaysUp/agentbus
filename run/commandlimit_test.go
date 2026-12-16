@@ -35,7 +35,7 @@ func TestCommandLimit(t *testing.T) {
 			h    string
 			t    harness.Turn
 			want string
-		}{h.Info().Name + " copy", h.Info().Name, harness.Turn{Writes: edit, Walled: true}, ""})
+		}{h.Info().Name + " copy", h.Info().Name, harness.Turn{Writes: edit, InWall: true}, ""})
 	}
 	for _, c := range cases {
 		h, ok := harness.Get(c.h)

@@ -38,6 +38,7 @@ func relayWith(t *testing.T, a adapter.Adapter, upstream string, refuse *Refusal
 	g.SetLog(logs.printf)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rl := Relayed{Session: "s1", Turn: "t_1", Exchange: r.Header.Get(ExchangeHeader), Path: strings.TrimPrefix(r.URL.Path, "/relay/anthropic"), Refuse: refuse,
+			Edited: EditedOf(r.Header.Get(EditedHeader)),
 			Header: func(h http.Header) {
 				h.Del("X-Api-Key")
 				h.Set("Authorization", "Bearer "+secret)
@@ -99,11 +100,7 @@ func TestRelayedCallStreamsAndIsRecorded(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		io.WriteString(w, first)
 		w.(http.Flusher).Flush()
-		select {
-		case <-gotFirst:
-		case <-time.After(5 * time.Second):
-			t.Error("the first piece did not reach the runner before the reply ended")
-		}
+		<-gotFirst // a relay that held the first piece back waits here
 		io.WriteString(w, rest)
 	}))
 	defer upstream.Close()
@@ -204,10 +201,7 @@ func TestRelayedCutReplyIsIncomplete(t *testing.T) {
 			"event: content_block_delta\n"+
 			`data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Let me "}}`+"\n\n")
 		w.(http.Flusher).Flush()
-		select {
-		case <-r.Context().Done():
-		case <-time.After(5 * time.Second):
-		}
+		<-r.Context().Done() // the relay lets go once the runner has gone
 	}))
 	defer upstream.Close()
 	srv, g, mem, _ := relayFor(t, upstream.URL, nil)
@@ -386,5 +380,66 @@ func TestRelayedCutRequestIsRecorded(t *testing.T) {
 	if len(evs) != 2 || evs[0].Kind != event.ModelRequested || evs[1].Kind != event.ModelResponded || evs[1].Error != RequestCut ||
 		evs[1].Exchange != "x-0123abcd-9" || evs[1].Turn != "t_1" || evs[1].Status != 0 {
 		t.Fatalf("events %+v", evs)
+	}
+}
+
+// EditedOf reads only words of its fixed list, each once, in its order.
+func TestEditedOf(t *testing.T) {
+	for in, want := range map[string]string{
+		"":                           "",
+		"notes":                      "notes",
+		"history,notes":              "notes,history",
+		" notes , history ,notes":    "notes,history",
+		"notes,Bearer abc,history=1": "notes",
+		"sk-ant-secret":              "",
+	} {
+		if got := strings.Join(EditedOf(in), ","); got != want {
+			t.Errorf("EditedOf(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// What the runner's gateway changed in a relayed call (EditedHeader) goes on
+// control's model.responded as fixed words only, and never to the vendor.
+func TestRelayedCallEditedMark(t *testing.T) {
+	var seen http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+		io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, okReply)
+	}))
+	defer upstream.Close()
+	srv, g, mem, _ := relayFor(t, upstream.URL, nil)
+	req, _ := http.NewRequest("POST", srv.URL+"/relay/anthropic/v1/messages", strings.NewReader(okRequest))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(ExchangeHeader, "x-0123abcd-8")
+	req.Header.Set(EditedHeader, "history,not-a-word,notes")
+	resp, err := rawClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if seen.Get(EditedHeader) != "" {
+		t.Fatal("the vendor got the edited header")
+	}
+	if !g.Settle("s1", "t_1", 2*time.Second) {
+		t.Fatal("the turn did not settle")
+	}
+	found := false
+	for _, e := range mem.Events() {
+		if e.Kind == event.ModelResponded {
+			found = true
+			if strings.Join(e.Edited, ",") != "notes,history" {
+				t.Errorf("model.responded edited %v, want [notes history]", e.Edited)
+			}
+		}
+		if e.Kind == event.ModelRequested && len(e.Edited) > 0 {
+			t.Errorf("model.requested carries edited %v", e.Edited)
+		}
+	}
+	if !found {
+		t.Fatal("no model.responded")
 	}
 }

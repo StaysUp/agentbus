@@ -38,6 +38,7 @@ import (
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
+	"github.com/staysup/agentbus/store"
 )
 
 // WhatIfTurn is one turn of a session, as WhatIf rebuilt it.
@@ -128,6 +129,39 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 		if !ti.found {
 			continue
 		}
+		// A turn that ran no model makes no call, so it has no row. Its
+		// history is the turn before it and what it ran (ranHistory), and the
+		// next turn goes on from that in each arm.
+		ran, err := r.src.TurnRan(session, t)
+		if err != nil {
+			return nil, err
+		}
+		if ran.NoModel {
+			prev := ""
+			if i+1 < len(newest) {
+				prev = newest[i+1]
+			}
+			var entry []json.RawMessage
+			if text := store.RanText(t, ran); text != "" {
+				entry = r.f.ran(text)
+			}
+			for _, after := range []map[string]arm{offAfter, onAfter} {
+				p, have := after[prev]
+				switch {
+				case prev == "":
+					after[t] = arm{full: &history{messages: entry}}
+				case have && p.full != nil:
+					h := *p.full
+					h.messages = append(append([]json.RawMessage{}, p.full.messages...), entry...)
+					h.src = append(append([]source{}, p.full.src...), make([]source, len(entry))...)
+					after[t] = arm{full: &h, req: p.req}
+				default:
+					after[t] = arm{}
+				}
+			}
+			realReq[t] = realReq[prev]
+			continue
+		}
 		fresh := ti.from == "" || ti.transcript
 		w := WhatIfTurn{Turn: t}
 		if !fresh {
@@ -160,7 +194,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 					wc.RequestTokens += int(float64(p.Size) / tokenBytes)
 				}
 			}
-			msgs, _, _ := r.f.read(c)
+			msgs := r.readCall(c, "").msgs
 			k := personAt(r.f, msgs, ti.prompt)
 			if k >= 0 {
 				wc.Carrier = true
@@ -242,7 +276,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 			case fresh:
 				carried = &history{}
 			case have && prev.full != nil:
-				carried, a.got.Step = a.r.fit(session, ti.from, prev.full, w.Model)
+				carried, a.got.Step = a.r.fit(session, ti.from, prev.full, w.Model, a.r.budgetShare())
 			default:
 				// The arm cannot go on: it carries what the record carried.
 				if w.Problem == "" {
@@ -270,7 +304,7 @@ func (r *Replayer) WhatIf(session string, share float64) ([]WhatIfTurn, error) {
 			if rl, ok := r.f.(relayer); ok {
 				sent, mine = rl.relay(carried.messages, own, whole)
 			}
-			next := &history{model: full.model, prior: full.prior, thread: full.thread, tools: full.tools}
+			next := &history{model: full.model, prior: full.prior, thread: full.thread, tools: full.tools, header: full.header}
 			next.messages = append(append([]json.RawMessage{}, sent...), mine...)
 			next.src = rebased(t, len(sent), ownSrc, at)
 			req := append(append([]json.RawMessage{}, sent...), mine[:nReq]...)
@@ -411,8 +445,8 @@ func (claude) relay(carried, own []json.RawMessage, whole json.RawMessage) ([]js
 	}
 	if len(mine) > 1 && role(mine[1]) == "system" {
 		prior := systemText(carried)
-		hasEnv := strings.Contains(prior, envMark[2:])
-		isWhole := strings.Contains(systemText(mine[1:2]), envMark[2:])
+		hasEnv := strings.Contains(prior, envHeader)
+		isWhole := strings.Contains(systemText(mine[1:2]), envHeader)
 		switch {
 		case hasEnv && isWhole:
 			if m, err := cutMessage(mine[1], prior); err == nil {
@@ -433,7 +467,7 @@ func (claude) relay(carried, own []json.RawMessage, whole json.RawMessage) ([]js
 }
 
 func (claude) whole(own []json.RawMessage) (json.RawMessage, bool) {
-	if len(own) > 1 && role(own[1]) == "system" && strings.Contains(systemText(own[1:2]), envMark[2:]) {
+	if len(own) > 1 && role(own[1]) == "system" && strings.Contains(systemText(own[1:2]), envHeader) {
 		return own[1], true
 	}
 	return nil, false

@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/ids"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -28,7 +30,7 @@ func openAt(t *testing.T, dir string) (*Store, *settings.DB) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	s, err := Open(db, fixed)
+	s, err := Open(db, testOwner, fixed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,15 +66,15 @@ func TestOpenListsDefaults(t *testing.T) {
 func TestCreateUpdateRemove(t *testing.T) {
 	dir := t.TempDir()
 	s, db := openAt(t, dir)
-	a, err := s.Create(Fields{Name: "  DeepSeek ", Harness: Claude, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash"})
+	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "  DeepSeek ", Harness: Claude, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(a.ID, "a_") || a.Name != "DeepSeek" || a.KeyEnv != DefaultKeyEnv || !a.Created.Equal(fixed()) {
+	if !strings.HasPrefix(string(a.ID), "a_") || a.Name != "DeepSeek" || a.KeyEnv != DefaultKeyEnv || !a.Created.Equal(fixed()) {
 		t.Fatalf("created %+v", a)
 	}
 	var bad *Invalid
-	if _, err := s.Create(Fields{Name: "deepseek", Harness: Codex, Access: Subscription}); !errors.As(err, &bad) {
+	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "deepseek", Harness: Codex, Access: Subscription}); !errors.As(err, &bad) {
 		t.Fatalf("a taken name, ignoring case: %v", err)
 	}
 	u, err := s.Update(a.ID, Fields{Name: "DeepSeek", Harness: Codex, Access: OpenRouter, Model: "deepseek/deepseek-v4.1-flash", KeyEnv: "MY_OR_KEY"})
@@ -99,10 +101,10 @@ func TestCreateUpdateRemove(t *testing.T) {
 	if err != nil || len(cs) != 3 {
 		t.Fatalf("changes %+v %v", cs, err)
 	}
-	if cs[0].Setting != settings.SettingAgents || cs[0].Keys[0] != a.ID || cs[0].Version != 1 {
+	if cs[0].Setting != settings.SettingAgents || cs[0].Keys[0] != string(a.ID) || cs[0].Version != 1 {
 		t.Errorf("create: %+v", cs[0])
 	}
-	if strings.Join(cs[1].Keys, ",") != a.ID+".harness,"+a.ID+".key_env" || cs[1].Version != 2 {
+	if strings.Join(cs[1].Keys, ",") != string(a.ID)+".harness,"+string(a.ID)+".key_env" || cs[1].Version != 2 {
 		t.Errorf("update: %+v", cs[1])
 	}
 	if b, _ := json.Marshal(cs); strings.Contains(string(b), "MY_OR_KEY") || strings.Contains(string(b), "deepseek") {
@@ -165,7 +167,7 @@ func TestResolveRemovedDefault(t *testing.T) {
 		t.Fatalf("removed default: %+v %v", a, err)
 	}
 	// It stays removed once read again from the database.
-	again, err := Open(db, fixed)
+	again, err := Open(db, testOwner, fixed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +195,7 @@ func TestStarters(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s, err := Open(db, fixed)
+	s, err := Open(db, testOwner, fixed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +205,7 @@ func TestStarters(t *testing.T) {
 	// A default the folder started without was never the person's: a
 	// turn naming its harness still runs it on its subscription.
 	for _, h := range []string{Claude, Codex, "agy"} {
-		if a, err := s.Resolve(h); err != nil || a.Harness != h || a.Access != Subscription {
+		if a, err := s.Resolve(ids.AgentID(h)); err != nil || a.Harness != h || a.Access != Subscription {
 			t.Fatalf("a turn naming %s: %+v %v", h, a, err)
 		}
 	}
@@ -239,10 +241,14 @@ func TestImportRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s, err := Open(db, fixed)
+	s, err := Open(db, testOwner, fixed)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// An agent stored before owners reads as the store's owner's.
+	changed.Owner, added.Owner = testOwner, testOwner
+	// One stored with no mode reads as DefaultMode.
+	changed, added = withMode(changed), withMode(added)
 	l := s.List()
 	if len(l) != 3 || l[0].ID != Claude || l[1] != changed || l[2] != added {
 		t.Fatalf("listed %+v", l)
@@ -256,7 +262,7 @@ func TestImportRows(t *testing.T) {
 
 func TestLookup(t *testing.T) {
 	saved := Agent{ID: "a1", Harness: Claude, Access: Subscription}
-	resolve := func(id string) (Agent, error) {
+	resolve := func(id ids.AgentID) (Agent, error) {
 		if id == saved.ID {
 			return saved, nil
 		}
@@ -292,6 +298,49 @@ func TestCheckRefusesAHarnessWithNoModel(t *testing.T) {
 		f := Fields{Name: "x", Harness: h, Access: Subscription}
 		if got := Check(&f); got != "harness must be "+harness.AgentNameList() || strings.Contains(got, "shell") {
 			t.Errorf("harness %s: %q", h, got)
+		}
+	}
+}
+
+// testOwner owns the agents of a test's store.
+var testOwner = event.Owner{Kind: event.OwnerPerson, ID: "own_0123456789abcdef"}
+
+// Every agent has an owner: one made now is the store's owner's, and one
+// stored before owners reads as the store's owner's. A description is kept
+// by an update that leaves it out, cleared by an empty one, and bounded.
+func TestOwnerAndDescription(t *testing.T) {
+	dir := t.TempDir()
+	s, db := openAt(t, dir)
+	what := "Reviews Go changes"
+	a, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &what})
+	if err != nil || a.Owner != testOwner || a.Description != what {
+		t.Fatalf("created %+v %v", a, err)
+	}
+	u, err := s.Update(a.ID, Fields{Name: "Reviewer", Harness: Codex, Access: Subscription, Model: "gpt-5"})
+	if err != nil || u.Description != what || u.Owner != testOwner {
+		t.Fatalf("an update without description: %+v %v", u, err)
+	}
+	empty := ""
+	if u, err = s.Update(a.ID, Fields{Name: "Reviewer", Harness: Codex, Access: Subscription, Description: &empty}); err != nil || u.Description != "" {
+		t.Fatalf("an empty description: %+v %v", u, err)
+	}
+	long := strings.Repeat("x", MaxDescription+1)
+	var bad *Invalid
+	if _, err := s.Create(Fields{Mode: settings.ModeCopy, Name: "Long", Harness: Codex, Access: Subscription, Description: &long}); !errors.As(err, &bad) {
+		t.Fatalf("a description over %d bytes: %v", MaxDescription, err)
+	}
+	// A row stored before owners has none: it reads as the store's owner's.
+	old, _ := json.Marshal(Agent{ID: "a_old", Name: "Old", Harness: Claude, Access: Subscription})
+	if err := db.SetAgent(settings.AgentRow{ID: "a_old", Data: old}, []string{"a_old"}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(db, testOwner, fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ag := range again.List() {
+		if ag.Owner != testOwner {
+			t.Errorf("%s owner %+v", ag.ID, ag.Owner)
 		}
 	}
 }

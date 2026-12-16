@@ -4,6 +4,7 @@ package run
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A command past its time limit is stopped and says so; one that leaves a
@@ -18,16 +21,15 @@ import (
 // kept is its end, with every byte counted.
 func TestRunCommandLimitsAndTree(t *testing.T) {
 	dir := t.TempDir()
-	began := time.Now()
-	end := RunCommand(context.Background(), Command{Line: "echo before; sleep 30", Dir: dir, Timeout: 300 * time.Millisecond,
+	// The command never ends by itself: only its limit ends it.
+	end := RunCommand(context.Background(), Command{Line: "echo before; sleep 100000", Dir: dir, Timeout: 300 * time.Millisecond,
 		Grace: time.Second, OutputMax: 1024}, nil)
-	if !end.Started || !end.TimedOut || end.Stopped || end.ExitCode != 128+int(syscall.SIGTERM) || time.Since(began) > 10*time.Second ||
-		!strings.Contains(end.Output, "before") {
-		t.Fatalf("a command past its time: %+v after %s", end, time.Since(began))
+	if !end.Started || !end.TimedOut || end.Stopped || end.ExitCode != 128+int(syscall.SIGTERM) || !strings.Contains(end.Output, "before") {
+		t.Fatalf("a command past its time: %+v", end)
 	}
 
 	pidFile := filepath.Join(dir, "pid")
-	end = RunCommand(context.Background(), Command{Line: "sleep 30 & echo $! > " + pidFile + "; echo done", Dir: dir,
+	end = RunCommand(context.Background(), Command{Line: "sleep 100000 & echo $! > " + pidFile + "; echo done", Dir: dir,
 		Grace: time.Second, OutputMax: 1024}, nil)
 	if end.ExitCode != 0 || !strings.Contains(end.Output, "done") {
 		t.Fatalf("a command with a background child: %+v", end)
@@ -37,11 +39,7 @@ func TestRunCommandLimitsAndTree(t *testing.T) {
 	if pid <= 0 {
 		t.Fatalf("no child pid: %q", b)
 	}
-	for deadline := time.Now().Add(5 * time.Second); syscall.Kill(pid, 0) == nil; time.Sleep(20 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatalf("the background child %d still runs after its command ended", pid)
-		}
-	}
+	testwait.Until(t, fmt.Sprintf("the background child %d to end with its command", pid), func() bool { return syscall.Kill(pid, 0) != nil })
 
 	end = RunCommand(context.Background(), Command{Line: "yes line | head -n 5000; echo last", Dir: dir, Grace: time.Second, OutputMax: 100}, nil)
 	if end.OutputBytes != 5000*5+5 || len(end.Output) != 100 || !strings.HasSuffix(end.Output, "last\n") {

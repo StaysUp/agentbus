@@ -4,10 +4,10 @@ package runner
 
 import (
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/testwait"
 )
 
 // A checkpoint control asks for is taken off the heartbeat loop: while one is
@@ -34,11 +34,7 @@ func TestSlowCheckpointHoldsNoHeartbeat(t *testing.T) {
 	if _, err := w.q.AskCheckpoint(queue.DefaultTeam, j.Turn); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-began:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the runner never took the checkpoint asked for")
-	}
+	testwait.Recv(t, "the runner to take the checkpoint asked for", began)
 	// The checkpoint is held; a cancel still reaches the turn.
 	if _, err := w.q.Cancel(queue.DefaultTeam, j.ID); err != nil {
 		t.Fatal(err)

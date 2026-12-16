@@ -12,14 +12,14 @@ import (
 // asks again; one already quiet when control started is not noted.
 func TestPresence(t *testing.T) {
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now })
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), func() time.Time { return now }, "own_0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	_, _ = q.RegisterRunner(queue.DefaultTeam, "old", nil, 1, "h1", nil)
+	_, _ = q.RegisterRunner(queue.DefaultTeam, "old", nil, "h1", nil)
 	now = now.Add(2 * queue.RunnerFresh)
-	rn, _ := q.RegisterRunner(queue.DefaultTeam, "r", nil, 1, "h2", nil)
+	rn, _ := q.RegisterRunner(queue.DefaultTeam, "r", nil, "h2", nil)
 	var p Presence
 	check := func(at time.Time) (gone, back []queue.Runner) {
 		t.Helper()
@@ -40,7 +40,7 @@ func TestPresence(t *testing.T) {
 		t.Fatalf("again: %v %v", g, b)
 	}
 	now = later
-	if _, err := q.RunnerBeat(rn.ID, 1, nil, nil); err != nil {
+	if _, err := q.RunnerBeat(rn.ID, queue.Beat{}); err != nil {
 		t.Fatal(err)
 	}
 	if g, b := check(now); len(g) != 0 || len(b) != 1 || b[0].ID != rn.ID {

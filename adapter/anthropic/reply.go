@@ -142,7 +142,7 @@ func buildStream(data []byte) (json.RawMessage, string, error) {
 	var content bytes.Buffer
 	content.WriteByte('[')
 	for n, i := range idx {
-		raw, err := blocks[i].done()
+		raw, err := blocks[i].done(cutStops[stop])
 		if err != nil {
 			return nil, "", err
 		}
@@ -227,22 +227,42 @@ func (b *streamBlock) set(key string, v json.RawMessage) {
 	b.fields = append(b.fields, body.Field{Key: key, Value: v})
 }
 
-func (b *streamBlock) done() (json.RawMessage, error) {
+// cutStops are the stop reasons of a reply the API cut off before the model
+// was done: its output limit, or the model's context window (Anthropic's
+// "Stop reasons and fallback", read 2026-12-06: "Treat the response as
+// truncated"). The cut can fall inside a tool's input.
+var cutStops = map[string]bool{"max_tokens": true, "model_context_window_exceeded": true}
+
+// done writes the block's grown fields. cut says the reply stopped for one of
+// cutStops, which can fall inside a tool's input: that call was never whole
+// and no harness can run it, so its input is kept as {} and the rest of the
+// reply is kept as sent. Its stop reason says it was cut, so a replay answers
+// the call as not finished. Any other input that is not JSON is an error.
+func (b *streamBlock) done(cut bool) (json.RawMessage, error) {
 	for _, k := range []string{"text", "thinking", "signature"} {
 		if g := b.grown[k]; g != nil {
 			b.set(k, jsonString(g.String()))
 		}
 	}
 	if b.json {
-		in := b.input.String()
-		if in == "" {
-			in = "{}"
+		if in := b.input.String(); in != "" {
+			var c bytes.Buffer
+			switch {
+			case json.Compact(&c, []byte(in)) == nil:
+			case cut:
+				c.Reset()
+				c.WriteString("{}")
+			default:
+				return nil, errors.New("anthropic reply: a tool input is not JSON")
+			}
+			b.set("input", c.Bytes())
+		} else if _, ok := b.get("input"); !ok {
+			// Only empty input_json_delta frames came, and content_block_start
+			// carried no input: record an empty object. When the start carried
+			// one, it stays, so the record agrees with the guard, which reads
+			// that input too.
+			b.set("input", json.RawMessage("{}"))
 		}
-		var c bytes.Buffer
-		if json.Compact(&c, []byte(in)) != nil {
-			return nil, errors.New("anthropic reply: a tool input is not JSON")
-		}
-		b.set("input", c.Bytes())
 	}
 	return body.Object(b.fields), nil
 }

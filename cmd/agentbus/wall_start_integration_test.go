@@ -18,6 +18,7 @@ import (
 // execve refuses is one fixed line, and is never run by a shell. Without
 // the descriptors it starts nothing and says nothing.
 func TestAgentbusIsTheWallsStarter(t *testing.T) {
+	t.Parallel()
 	bin := agentbusBinary(t)
 	dir := t.TempDir()
 	type result struct {
@@ -26,7 +27,7 @@ func TestAgentbusIsTheWallsStarter(t *testing.T) {
 	}
 	run := func(handed bool, argv ...string) result {
 		cmd := exec.Command(bin, append([]string{"wall-start"}, argv...)...)
-		cmd.Env = append(os.Environ(), "AGENTBUS_WALL_ENV_NODE_OPTIONS=--kept")
+		cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_WALL_ENV_NODE_OPTIONS=--kept")
 		var own bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &own, &own
 		files := map[string]string{}

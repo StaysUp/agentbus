@@ -44,6 +44,7 @@ func sessionRow(t *testing.T, e *env, id string) store.Session {
 // names the session by its latest rename, its last activity stays, and every
 // earlier name is still in the session's events.
 func TestRenameSession(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	at := time.Date(2026, 11, 9, 10, 0, 0, 0, time.UTC)
 	if _, _, err := e.store.Append(event.Event{ID: "evt_t1", Kind: event.TurnStarted, Time: at,
@@ -90,6 +91,7 @@ func TestRenameSession(t *testing.T) {
 // A session with no message has no title; its first rename has no old_title.
 // A title of exactly 120 characters is kept whole.
 func TestRenameSessionWithoutTitle(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if _, _, err := e.store.Append(event.Event{ID: "evt_o", Kind: event.RunStarted, Time: time.Now().UTC(),
 		Session: "s2", Hold: "h1"}); err != nil {
@@ -108,6 +110,7 @@ func TestRenameSessionWithoutTitle(t *testing.T) {
 // A rename is refused, and nothing stored, for a bad body or title, or an
 // unknown session.
 func TestRenameSessionRefused(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	if _, _, err := e.store.Append(event.Event{ID: "evt_t1", Kind: event.TurnStarted, Time: time.Now().UTC(),
 		Session: "s1", Turn: "t1", Text: "hello"}); err != nil {
