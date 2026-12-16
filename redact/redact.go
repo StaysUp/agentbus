@@ -152,9 +152,10 @@ var (
 	// to the last @ before the host. A / ? or # ends the part before the
 	// host, so an @ in a path, query or fragment is not taken for it.
 	inURL = regexp.MustCompile(`(://[^\s/:?#]*:)[^\s/?#]+@`)
-	// The word after Bearer or Basic: hidden unless it is an ordinary word
-	// (isWord) shorter than 16 letters, as in "Basic authentication".
-	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+([A-Za-z0-9._~+/=-]{8,})`)
+	// The word after Bearer or Basic (with optional surrounding quotes):
+	// hidden unless it is an ordinary word (isWord) shorter than 16
+	// letters, as in "Basic authentication".
+	scheme = regexp.MustCompile(`(?i)\b(bearer|basic)[ \t]+\\?["']?([A-Za-z0-9._~+/=-]{8,})`)
 )
 
 // escapeAt is the escape s starts with, one that may write a space, a tab or
