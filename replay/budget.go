@@ -742,13 +742,19 @@ func turnLog(f format, s segment, msgs []json.RawMessage) string {
 	return b.String()
 }
 
+// quotedTurn is a turn's heading quoted in a message. Indented, it does not
+// start a turn when the summary is read back (logStart), so no other agent's
+// words pass for the person's. The newline after it is left for the next one.
+var quotedTurn = regexp.MustCompile(`(?m)\n\nTurn (\S+)\. The person wrote:$`)
+
 // noteLog is a note a working turn was given, as its turn's log keeps it. A
 // message sent to the session meanwhile keeps who sent it, in the note's own
 // words, and its text, cut as the person's words are; how it was handed over
 // is left out. A note of AgentBus's own is kept as its other notes are.
 func noteLog(note string) logEntryLine {
 	if who, text, ok := event.MessageOfNote(note); ok {
-		return logEntryLine{"\nA message " + who + " came while it worked:\n" + clipLong(strings.TrimSpace(text)), toldEntry}
+		text = quotedTurn.ReplaceAllString(strings.TrimSpace(text), "\n\n Turn ${1}. The person wrote:")
+		return logEntryLine{"\nA message " + who + " came while it worked:\n" + clipLong(text), toldEntry}
 	}
 	own, ok := strings.CutPrefix(note, event.NotePrefix)
 	if !ok {
@@ -759,9 +765,10 @@ func noteLog(note string) logEntryLine {
 
 // ranLog is a store.RanText entry in a turn's log: whole up to logBytes.
 // Longer, its parts are cut apart, so neither the line nor the output can
-// push out the exit code: the opening line and the exit code stay whole,
-// the command line keeps its start (a quarter of logBytes), and the rest
-// (the output and where the whole of it is) keeps its end (half).
+// push out the exit code: the opening line and the exit code stay whole (an
+// eighth of logBytes holds any exit code), the command line keeps its start (a
+// quarter), and the rest (the output and where the whole of it is) its end
+// (half).
 func ranLog(text string) string {
 	text = strings.TrimSpace(text)
 	if len(text) <= logBytes {
@@ -777,6 +784,7 @@ func ranLog(text string) string {
 		return clip(text, logBytes/2) + cut + "\n" + tail(text, logBytes/2)
 	}
 	exit, out, _ := strings.Cut(after, "\n")
+	exit = clip(exit, logBytes/8)
 	if len(line) > logBytes/4 {
 		line = clip(line, logBytes/4) + cut
 	}
