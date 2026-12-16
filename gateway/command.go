@@ -356,7 +356,7 @@ func (w *walker) call(st *syntax.Stmt, words, env []word, depth int, probe bool,
 // command, from any word on (stdbuf -oL git push, setsid, taskset -c 0,
 // flock FILE, watch, a program never heard of), or as a shell line (su -c,
 // script -c, flock -c, ssh HOST, fish -c). So each run of its words that
-// starts with a word read exactly, each argument that parses as shell, and
+// starts with a name read exactly, each argument that parses as shell, and
 // each value set for it in its environment, are decided as probes: a forbid
 // or ask entry they could be refuses or holds the line, and nothing else
 // about them counts. A probe never allows. For git, the words from its
@@ -380,8 +380,8 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		values = append(values, word{text: v, kind: e.kind, slash: e.slash})
 	}
 	for _, v := range values {
-		if v.kind != exactWord {
-			if exact && name == "git" && !w.emit(unknownCommand, false, true) {
+		if v.kind != exactWord && exact && name == "git" {
+			if !w.emit(unknownCommand, false, true) {
 				return opaque, false
 			}
 			continue
@@ -398,7 +398,7 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 	}
 	for k := from; k < len(words); k++ {
 		x := words[k]
-		if data[k] || x.kind != exactWord {
+		if data[k] {
 			continue
 		}
 		if !w.probeText(x.text, depth, false) {
@@ -410,12 +410,12 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 			}
 			// The value runs as a word of its own would: tar -Igzip as
 			// tar -I gzip, a one-word value a command name.
-			run := append([]word{{text: v, kind: exactWord}}, words[k+1:]...)
-			if !w.call(nil, run, nil, depth+1, true, run) {
+			run := append([]word{{text: v, kind: x.kind, slash: x.slash}}, words[k+1:]...)
+			if _, named := run[0].base(); named && !w.call(nil, run, nil, depth+1, true, run) {
 				return opaque, false
 			}
 		}
-		if !w.call(nil, words[k:], nil, depth+1, true, words) {
+		if _, named := x.base(); named && !w.call(nil, words[k:], nil, depth+1, true, words) {
 			return opaque, false
 		}
 	}
@@ -426,8 +426,12 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 // hand to a shell, as probes. When singleWord is false, a plain word with no
 // shell syntax is skipped because the runs of words already cover it; setting
 // values are not in those runs, so they probe a plain word as a command name.
-// A text the parser cannot read is no shell line, so no shell would run it.
+// A part of s known only at run time is read as one plain word, _: "git push
+// $R" is probed as git push _, and a name with such a part starts no command,
+// as in scan. A text the parser cannot read is no shell line, so no shell
+// would run it.
 func (w *walker) probeText(s string, depth int, singleWord bool) bool {
+	s = strings.ReplaceAll(s, nonLiteral, "_")
 	s = strings.TrimPrefix(s, "!") // a git alias's shell line
 	if !strings.ContainsAny(s, " \t\n;&|<>(){}`'\"\\") && !strings.Contains(s, "$IFS") {
 		if singleWord && s != "" {
