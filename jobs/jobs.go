@@ -546,8 +546,8 @@ func (s *Server) whole(h func(http.ResponseWriter, *http.Request, queue.Runner))
 	return func(w http.ResponseWriter, r *http.Request, rn queue.Runner) {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(s.cfg.BodyWait))
 		b, err := io.ReadAll(r.Body)
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			fail(w, http.StatusRequestTimeout, "the call did not arrive whole in time: send it again")
+		if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, io.ErrUnexpectedEOF) {
+			fail(w, http.StatusRequestTimeout, "the call did not arrive whole: send it again")
 			return
 		}
 		if err == nil {

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/testwait"
@@ -100,31 +101,46 @@ func (d deadLink) RoundTrip(r *http.Request) (*http.Response, error) {
 
 // A large call on a dead link does not hold up a runner told to stop. From
 // then on the call has only a small one's time, here none, whether it was on
-// its way or is sent later.
+// its way or is sent later. The question which of a turn's files control lacks
+// is such a call, made through the blob store.
 func TestAStoppingRunnerDoesNotWaitOutALargeCall(t *testing.T) {
-	link := deadLink{make(chan struct{})}
-	at := attemptOver(link, time.Nanosecond)
-	ctx, stop := context.WithCancel(context.Background())
-	defer stop()
-	at.r.runCtx = ctx
-	ended := make(chan error)
-	post := func() {
-		_, err := at.post(context.Background(), "record", jobs.RecordBatch{Number: 1, Events: []json.RawMessage{text(MaxRecordBatch)}}, nil, nil)
-		ended <- err
-	}
-	go post()
-	testwait.Recv(t, "the call to be on its way", link.sending)
-	stop()
-	if err := testwait.Recv(t, "the call to end", ended); !errors.Is(err, errStopped) {
-		t.Fatalf("a call on its way at the stop ended with %v, want %v", err, errStopped)
-	}
-	// Run is what tells the runner's calls of its stop. It may make calls of
-	// its own on the way, as on a machine where a turn runs (procsweep.go).
-	at.r.runCtx = nil
-	at.r.cfg.Logf = t.Logf
-	at.r.Run(ctx)
-	go post()
-	if err := testwait.Recv(t, "the later call to end", ended); !errors.Is(err, errStopped) {
-		t.Fatalf("a call after the stop ended with %v, want %v", err, errStopped)
+	for name, c := range map[string]struct {
+		call func(*attempt) error
+		want error
+	}{
+		"a record batch": {func(at *attempt) error {
+			_, err := at.post(context.Background(), "record", jobs.RecordBatch{Number: 1, Events: []json.RawMessage{text(MaxRecordBatch)}}, nil, nil)
+			return err
+		}, errStopped},
+		"the list of a turn's files": {func(at *attempt) error {
+			_, err := at.r.cfg.BlobSink.Missing(context.Background(), []string{strings.Repeat("a", 64)})
+			return err
+		}, blobs.ErrUnreachable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			link := deadLink{make(chan struct{})}
+			at := attemptOver(link, time.Nanosecond)
+			at.r.UseBlobs(nil, blobs.Client{URL: at.r.cfg.Queue, HTTP: &http.Client{Transport: link}})
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			at.r.runCtx = ctx
+			ended := make(chan error)
+			go func() { ended <- c.call(at) }()
+			testwait.Recv(t, "the call to be on its way", link.sending)
+			stop()
+			if err := testwait.Recv(t, "the call to end", ended); !errors.Is(err, c.want) {
+				t.Fatalf("a call on its way at the stop ended with %v, want %v", err, c.want)
+			}
+			// Run is what tells the runner's calls of its stop. It may make
+			// calls of its own on the way, as on a machine where a turn runs
+			// (procsweep.go).
+			at.r.runCtx = nil
+			at.r.cfg.Logf = t.Logf
+			at.r.Run(ctx)
+			go func() { ended <- c.call(at) }()
+			if err := testwait.Recv(t, "the later call to end", ended); !errors.Is(err, c.want) {
+				t.Fatalf("a call after the stop ended with %v, want %v", err, c.want)
+			}
+		})
 	}
 }

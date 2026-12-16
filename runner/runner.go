@@ -224,7 +224,7 @@ type Runner struct {
 	// its decision (decide.go). A turn runs one attempt at a time.
 	attemptsMu sync.Mutex
 	attempts   map[string]*attempt
-	// runCtx is Run's: it ends when the runner is told to stop (post).
+	// runCtx is Run's: it ends when the runner is told to stop (pastStop).
 	runCtx context.Context
 }
 
@@ -1026,16 +1026,24 @@ func (at *attempt) post(ctx context.Context, op string, body, out, errOut any) (
 		c.Protocol = jobs.ProtocolVersion
 		body = c
 	}
-	uncut, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	uncut, cancel := at.r.pastStop(context.WithoutCancel(ctx))
 	defer cancel()
-	if limit := at.r.short.Timeout; limit > 0 && at.r.runCtx != nil {
-		defer context.AfterFunc(at.r.runCtx, func() { time.AfterFunc(limit, cancel) })()
-	}
 	status, err := callErr(uncut, at.r.short, at.path(op), at.r.token, body, out, errOut)
 	if err == nil && status == http.StatusOK && (op == "heartbeat" || op == "start") {
 		at.r.down.heard()
 	}
 	return status, err
+}
+
+// pastStop is ctx, ended a small call's time after the runner is told to stop.
+func (r *Runner) pastStop(ctx context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	limit := r.short.Timeout
+	if limit == 0 || r.runCtx == nil {
+		return ctx, cancel
+	}
+	off := context.AfterFunc(r.runCtx, func() { time.AfterFunc(limit, cancel) })
+	return ctx, func() { off(); cancel() }
 }
 
 // gone says control answered that the attempt is no longer current: control
