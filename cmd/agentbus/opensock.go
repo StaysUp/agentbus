@@ -59,6 +59,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/staysup/agentbus/cockpit"
 	"github.com/staysup/agentbus/gateway"
 )
 
@@ -97,7 +98,14 @@ type OpenCode struct {
 	// Link is the cockpit's sign-in link with the code: it works once, for
 	// api.SignInTTL.
 	Link string `json:"link"`
+	// NoCockpit says the service's build holds no cockpit: the link's
+	// page says so, and the code is for the sign-in API instead.
+	NoCockpit bool `json:"no_cockpit,omitempty"`
 }
+
+// cockpitPacked reports whether this build holds the cockpit. Tests set
+// their own.
+var cockpitPacked = cockpit.Packed
 
 // peerUID reads the uid of the process at the other end of c from the
 // kernel. A test hands its own.
@@ -252,7 +260,7 @@ func openHandler(proof string, link func() string, logf func(string, ...any)) ht
 		}
 		logf("open.socket code_made")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(OpenCode{Link: link()})
+		_ = json.NewEncoder(w).Encode(OpenCode{Link: link(), NoCockpit: !cockpitPacked()})
 	})
 }
 

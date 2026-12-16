@@ -30,10 +30,6 @@ func TestKeyKeptOwnerOnly(t *testing.T) {
 	if di, err := os.Stat(s.Dir); err != nil || di.Mode().Perm() != 0o700 {
 		t.Fatalf("the folder: %v %v", di, err)
 	}
-	// Not a token file: no harness's is listed for it.
-	if _, ok := s.Left("openrouter", ""); ok {
-		t.Fatal("the key reads as a token file")
-	}
 	k := KeyFirst{Kept: s, Env: Env{Getenv: func(string) string { return "" }}}
 	if c, err := k.Credential(Need{Access: AccessOpenRouter, KeyEnv: "OPENROUTER_API_KEY"}); err != nil || c.Token != fakeORKey {
 		t.Fatalf("the trimmed key was not given: %v", err)

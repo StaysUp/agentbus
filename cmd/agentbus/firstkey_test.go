@@ -256,7 +256,7 @@ func TestOpenSignsInWithEveryKeyRevoked(t *testing.T) {
 	signIn := func(svc *service) {
 		t.Helper()
 		rc, out, errb := runOpenTest(home, nil)
-		m := regexp.MustCompile(`/\?t=([0-9a-f]+)`).FindStringSubmatch(out)
+		m := regexp.MustCompile(`(?:/\?t=|"code":")([0-9a-f]+)`).FindStringSubmatch(out)
 		if rc != 0 || m == nil {
 			t.Fatalf("agentbus open with every key revoked: %d %q %q", rc, out, errb)
 		}

@@ -210,6 +210,68 @@ func TestQueuedApplyOfARevokedKeyNeverRuns(t *testing.T) {
 	if j := get(t, q, apply.ID); j.State != Cancelled || j.Reason != ReasonRevoked {
 		t.Errorf("the apply: %s %q, want cancelled, revoked", j.State, j.Reason)
 	}
+	// It ended with no finish, so control writes its outcome: the outcome
+	// URL its 202 named would otherwise answer 404 for good (found in
+	// review of slice 1, 2026-12-12).
+	if !outcomeDue(t, q, apply.ID) {
+		t.Error("the revoked apply's outcome is not due")
+	}
+}
+
+// A queued apply, discard, update or close that is stopped before a runner
+// takes it ends with no finish: its outcome is marked due in the same
+// transaction, so control writes it and the outcome URL its 202 named
+// answers. A queued turn has no outcome to write.
+func TestStoppedQueuedWorkspaceJobOutcomeDue(t *testing.T) {
+	q, _ := open(t)
+	r := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	a := runJob(t, q, r, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	apply, _, err := q.ApplyAs(DefaultTeam, a.Turn, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Cancel(DefaultTeam, apply.ID); err != nil {
+		t.Fatal(err)
+	}
+	if j := get(t, q, apply.ID); j.State != Cancelled {
+		t.Fatalf("the apply: %s, want cancelled", j.State)
+	}
+	if !outcomeDue(t, q, apply.ID) {
+		t.Error("the stopped apply's outcome is not due")
+	}
+	d, _, err := q.Discard(DefaultTeam, ids.WorkspaceID(a.Session), conA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.Cancel(DefaultTeam, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !outcomeDue(t, q, d.ID) {
+		t.Error("the stopped discard's outcome is not due")
+	}
+	turn := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	if _, err := q.Cancel(DefaultTeam, turn.ID); err != nil {
+		t.Fatal(err)
+	}
+	if outcomeDue(t, q, turn.ID) {
+		t.Error("a stopped turn's outcome is due")
+	}
+}
+
+// outcomeDue says job id is among the ended jobs whose outcome is due.
+func outcomeDue(t *testing.T, q *Queue, id string) bool {
+	t.Helper()
+	due, err := q.OutcomesDue(nil, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range due {
+		if j.ID == id {
+			return true
+		}
+	}
+	return false
 }
 
 // A message a revoke could not withdraw (another turn held it as a note) is

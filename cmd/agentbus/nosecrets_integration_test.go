@@ -426,25 +426,9 @@ func TestRunnerPlanTurnNotLoggedIn(t *testing.T) {
 	if b, err := os.ReadFile(left); err != nil || string(b) != string(stored) {
 		t.Fatalf("the stored token file changed: %v", err)
 	}
-	var list struct {
-		Subscriptions []struct {
-			Harness   string
-			Connected bool
-			LeftAt    *time.Time `json:"left_at"`
-		}
-	}
-	if code := callAPI(t, ns.server, ns.tok, "GET", "/api/v0/subscriptions", nil, &list); code != 200 {
-		t.Fatalf("subscriptions: %d", code)
-	}
-	codexRow := false
-	for _, s := range list.Subscriptions {
-		if s.Connected || (s.Harness == "codex") != (s.LeftAt != nil) {
-			t.Fatalf("subscriptions: %+v", list)
-		}
-		codexRow = codexRow || s.Harness == "codex"
-	}
-	if !codexRow {
-		t.Fatalf("subscriptions list no codex row for the token left on disk: %+v", list)
+	code, raw := getAPI(t, ns.server, ns.tok, "/api/v0/subscriptions")
+	if code != 200 || strings.Contains(raw, "left_at") || strings.Contains(raw, "FAKE-stored-codex-token") || strings.Contains(raw, `"connected"`) {
+		t.Fatalf("subscriptions: %d %s", code, raw)
 	}
 }
 

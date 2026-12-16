@@ -30,7 +30,7 @@ var keptFields = map[string][]string{
 	// Ids, references, hashes and checkpoints AgentBus or a vendor made.
 	"ids": {"ID", "Session", "Exchange", "Turn", "Run", "Owner", "Approval", "Runner", "Hold", "ResumeID",
 		"From.ID", "From.Turn", "To", "For.ID", "Message", "Origin.ReplyTo", "Added.Message", "Added.From.Session", "Added.From.Turn",
-		"Sessions", "Missing", "JobSession", "FolderRef", "Workspace", "Machine", "AgentID", "Changeset", "Checkpoint",
+		"Sessions", "Missing", "JobSession", "JobWorkspace", "FolderRef", "Workspace", "Machine", "AgentID", "Changeset", "Checkpoint",
 		"Folders.FolderRef", "MadeFrom.Workspace", "MadeFrom.Checkpoint", "ReplayFrom", "RecoveredFrom", "ReviewsTurn", "ReviewsWorkspace",
 		"RequestHash", "RulesVersion", "Command.ID", "Plan.Account", "Plan.Runner",
 		"Snapshot.Turns.Turn", "Snapshot.Turns.Changeset", "Snapshot.Turns.Checkpoint", "Snapshot.AppliedTurn",

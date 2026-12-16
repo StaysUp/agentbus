@@ -48,6 +48,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxPath bounds a folder's path, in bytes.
@@ -482,8 +483,14 @@ func (r *Registry) List(max int) []Folder {
 	out := make([]Folder, len(all))
 	for i, f := range all {
 		name := filepath.Base(f.e.Path)
-		if len(name) > 255 {
-			name = name[:255]
+		if len(name) > MaxName {
+			// JSON replaces a partial rune with U+FFFD, which can put
+			// the reported name over the byte limit again.
+			n := MaxName
+			for n > 0 && !utf8.RuneStart(name[n]) {
+				n--
+			}
+			name = name[:n]
 		}
 		out[i] = Folder{Ref: f.ref, Name: name, Used: f.e.Used, Missing: f.e.Missing != nil}
 	}

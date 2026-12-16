@@ -16,6 +16,8 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -29,7 +31,7 @@ import (
 // lacks, answers false.
 func (r *Runner) held(ctx context.Context, session, turn string, h store.TurnHolding) (bool, string) {
 	if h.NoID > 0 {
-		return false, "an event has no id"
+		return false, keptNoID
 	}
 	var asks []jobs.HeldAsk
 	for i := 0; i < len(h.Events); i += jobs.MaxHeld {
@@ -41,6 +43,15 @@ func (r *Runner) held(ctx context.Context, session, turn string, h store.TurnHol
 	for i := 0; i < len(h.Replies); i += jobs.MaxHeld {
 		asks = append(asks, jobs.HeldAsk{Replies: h.Replies[i:min(i+jobs.MaxHeld, len(h.Replies))]})
 	}
+	if len(asks) == 0 {
+		// A turn whose holding names nothing to check (its only events are
+		// of a kind the runner never sends, session.status_changed) is
+		// still asked of, with no names: control answers it only when the
+		// turn ran on this runner and ended there. Without the ask such a
+		// turn was passed over with no line and kept for good (12-16: 793
+		// of 810 kept turns had no line).
+		asks = []jobs.HeldAsk{{}}
+	}
 	for _, a := range asks {
 		a.Protocol, a.Session, a.Turn = jobs.ProtocolVersion, session, turn
 		// A reply is an answer only when it says it checked every name
@@ -48,57 +59,85 @@ func (r *Runner) held(ctx context.Context, session, turn string, h store.TurnHol
 		// "nothing lacking" (Fable t_7de2f8c9c8e28cc5 P1, t_03cdf0d2af69f571
 		// P2). A control from before checked never answers, so this runner
 		// keeps its turns until control is upgraded.
-		var lacking store.Lacking
-		status, err := callErr(ctx, r.short, r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &lacking, nil)
-		if err == nil && status == http.StatusOK && lacking.Checked != len(a.Events)+len(a.Calls)+len(a.Replies) {
+		// The count must be there, not only match: an ask with no names
+		// wants 0, which a reply with no count (an empty one, or a control
+		// from before checked) also reads as (CodeRabbit on this change).
+		var reply heldReply
+		status, err := callErr(ctx, r.short, r.cfg.Queue+"/api/v0/runner/record/held", r.token, a, &reply, nil)
+		if err == nil && status == http.StatusOK && (reply.Checked == nil || *reply.Checked != len(a.Events)+len(a.Calls)+len(a.Replies)) {
 			err = errReplyUnread
 		}
+		lacking := reply.Lacking
 		switch {
 		case err != nil:
 			return false, askFailed(err)
 		case status == http.StatusForbidden:
-			return false, "control has no ended job of this turn on this runner"
+			return false, keptNotEnded
 		case status != http.StatusOK:
 			return false, "control answered " + http.StatusText(status)
 		case !lacking.Empty():
-			return false, "control lacks part of it"
+			return false, keptLacks
 		}
 	}
 	return true, ""
 }
 
+// heldReply is control's answer to a held question: what it lacks, and how
+// many names it checked, read as absent when the reply has no count.
+type heldReply struct {
+	store.Lacking
+	Checked *int `json:"checked"`
+}
+
 // removeHeld removes (session, turn) from this runner's store when control
-// holds all of it, and says what it removed. It removes nothing under a
-// control that serves no history (outbox.go), nor of a turn that grew while
-// control was asked.
-func (r *Runner) removeHeld(ctx context.Context, session, turn string) (store.Removed, bool) {
+// holds all of it. It answers what it removed, or why it kept the turn, in
+// fixed words, and logs that why: every turn it keeps has one line. It
+// removes nothing under a control that serves no history (outbox.go), nor
+// of a turn that grew while control was asked.
+func (r *Runner) removeHeld(ctx context.Context, session, turn string) (store.Removed, string) {
 	st := r.cfg.Store
 	if st == nil || turn == "" || session == "" || !r.controlServesHistory() {
-		return store.Removed{}, false
+		return store.Removed{}, r.kept(session, turn, keptNoHistory)
 	}
 	h, err := st.HoldingOf(session, turn)
 	if err != nil {
-		r.cfg.Logf("history.unreadable session=%s turn=%s", session, turn)
-		return store.Removed{}, false
-	}
-	if len(h.Events) == 0 && h.NoID == 0 {
-		return store.Removed{}, false
+		return store.Removed{}, r.kept(session, turn, keptUnreadable)
 	}
 	if ok, why := r.held(ctx, session, turn, h); !ok {
-		r.cfg.Logf("history.kept session=%s turn=%s why=%q", session, turn, why)
-		return store.Removed{}, false
+		return store.Removed{}, r.kept(session, turn, why)
 	}
 	gone, err := st.RemoveTurn(session, turn, h)
 	if errors.Is(err, store.ErrTurnGrew) {
-		r.cfg.Logf("history.kept session=%s turn=%s why=%q", session, turn, "it grew while control was asked")
-		return store.Removed{}, false
+		return store.Removed{}, r.kept(session, turn, keptGrew)
 	}
 	if err != nil {
-		r.cfg.Logf("history.remove_failed session=%s turn=%s", session, turn)
-		return store.Removed{}, false
+		return store.Removed{}, r.kept(session, turn, keptRemoveFailed)
 	}
 	r.removals.Add(1)
-	return gone, true
+	return gone, ""
+}
+
+// Why a turn is kept in this runner's store, in fixed words. Each kept turn
+// logs one history.kept line with one of these (or askFailed's), and the
+// trim's summary counts its kept turns by them.
+const (
+	keptOutbox       = "an outbox entry names it: its record is still being sent"
+	keptFinish       = "a kept end names it: its end is not sent yet"
+	keptRunning      = "it runs on this runner now"
+	keptNoHistory    = "control serves no history"
+	keptUnreadable   = "the store could not read it"
+	keptNoID         = "an event has no id"
+	keptNotEnded     = "control has no ended job of this turn on this runner"
+	keptLacks        = "control lacks part of it"
+	keptGrew         = "it grew while control was asked"
+	keptRemoveFailed = "the store could not remove it"
+)
+
+// kept logs that (session, turn) stays in the store, and why, and answers
+// the why.
+func (r *Runner) kept(session, turn, why string) string {
+	r.cfg.Logf("history.kept session=%s turn=%s why=%q", session, turn, why)
+	return why
 }
 
 // trim removes every turn of this store that control holds whole, has ended
@@ -133,29 +172,37 @@ func (r *Runner) trim(ctx context.Context) {
 		return
 	}
 	var gone store.Removed
-	removed, kept := 0, 0
-	for _, t := range turns {
+	removed, kept, unchecked := 0, 0, 0
+	keptBy := map[string]int{}
+	for i, t := range turns {
 		if ctx.Err() != nil || r.retiring() {
+			unchecked = len(turns) - i
 			break
 		}
-		if waiting[t] || r.runs(t) {
-			kept++
-			continue
+		why := waiting[t]
+		if why == "" && r.runs(t) {
+			why = keptRunning
 		}
-		if g, ok := r.removeHeld(ctx, t.Session, t.Turn); ok {
-			gone.Add(g)
-			removed++
+		if why != "" {
+			r.kept(t.Session, t.Turn, why)
 		} else {
-			kept++
+			var g store.Removed
+			if g, why = r.removeHeld(ctx, t.Session, t.Turn); why == "" {
+				gone.Add(g)
+				removed++
+				continue
+			}
 		}
+		kept++
+		keptBy[why]++
 	}
 	pieces, err := r.sweep()
 	if err != nil {
 		r.cfg.Logf("history.sweep_failed")
 	}
 	after, _ := st.Count()
-	r.cfg.Logf("history.trim turns=%d removed=%d kept=%d events_before=%d events_after=%d calls_before=%d calls_after=%d replies_before=%d replies_after=%d pieces_before=%d pieces_after=%d pieces_removed=%d took=%s",
-		len(turns), removed, kept, before.Events, after.Events, before.Calls, after.Calls, before.Replies, after.Replies,
+	r.cfg.Logf("history.trim turns=%d removed=%d kept=%d unchecked=%d kept_by=%q events_before=%d events_after=%d calls_before=%d calls_after=%d replies_before=%d replies_after=%d pieces_before=%d pieces_after=%d pieces_removed=%d took=%s",
+		len(turns), removed, kept, unchecked, keptByLine(keptBy), before.Events, after.Events, before.Calls, after.Calls, before.Replies, after.Replies,
 		before.Pieces, after.Pieces, pieces, time.Since(began).Round(time.Millisecond))
 }
 
@@ -172,17 +219,17 @@ func (r *Runner) runs(t store.TurnRef) bool {
 	return false
 }
 
-// waitingTurns are the turns an outbox entry or a kept end names: the drain
-// or the end's send still has them to do.
-func (r *Runner) waitingTurns() map[store.TurnRef]bool {
-	out := map[store.TurnRef]bool{}
+// waitingTurns are the turns an outbox entry or a kept end names, with why
+// they wait: the drain or the end's send still has them to do.
+func (r *Runner) waitingTurns() map[store.TurnRef]string {
+	out := map[store.TurnRef]string{}
 	if entries, err := os.ReadDir(r.cfg.Outbox); err == nil && r.cfg.Outbox != "" {
 		for _, d := range entries {
 			if !strings.HasSuffix(d.Name(), ".json") {
 				continue
 			}
 			if e, ok := r.readEntry(d); ok {
-				out[store.TurnRef{Session: e.Session, Turn: e.Turn}] = true
+				out[store.TurnRef{Session: e.Session, Turn: e.Turn}] = keptOutbox
 			}
 		}
 	}
@@ -198,12 +245,30 @@ func (r *Runner) waitingTurns() map[store.TurnRef]bool {
 					if s == "" {
 						s = k.Job.Session
 					}
-					out[store.TurnRef{Session: s, Turn: k.Job.Turn}] = true
+					t := store.TurnRef{Session: s, Turn: k.Job.Turn}
+					if out[t] == "" {
+						out[t] = keptFinish
+					}
 				}
 			}
 		}
 	}
 	return out
+}
+
+// keptByLine is the trim's count of kept turns by why, as one line:
+// "why: n; why: n", in the order of the whys.
+func keptByLine(by map[string]int) string {
+	whys := make([]string, 0, len(by))
+	for w := range by {
+		whys = append(whys, w)
+	}
+	slices.Sort(whys)
+	parts := make([]string, len(whys))
+	for i, w := range whys {
+		parts[i] = w + ": " + strconv.Itoa(by[w])
+	}
+	return strings.Join(parts, "; ")
 }
 
 // readKept reads the kept end of attempt id.

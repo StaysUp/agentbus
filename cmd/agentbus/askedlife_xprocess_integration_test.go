@@ -209,14 +209,21 @@ func TestXProcAskedWorkspaceWithChangesStays(t *testing.T) {
 func TestXProcStoppedAskIsPutAway(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
 	x, lead, _, _, out := askedEnv(t, folder, "do the work", func(_, w, _ string) string { return w },
-		"ABTEST_FAKE_WAIT="+filepath.Join(t.TempDir(), "never"), "ABTEST_FAKE_WAIT_PROMPT=do the work")
+		"ABTEST_FAKE_WAIT="+filepath.Join(t.TempDir(), "never"), "ABTEST_FAKE_WAIT_PROMPT=do the work",
+		"ABTEST_FAKE_FILES="+ran, "ABTEST_FAKE_FILES_PROMPT=do the work")
 	fs := x.folders()
 	if code, st := x.startTurnX(map[string]any{"agent": lead, "folder_ref": fs[0].Ref, "machine": fs[0].Machine, "prompt": "ask someone", "isolate": false}); code/100 != 2 {
 		t.Fatalf("the lead's turn: %d %+v", code, st)
 	}
 	turn, _, ws := askedWork(t, out)
-	waitFor(t, "the asked turn to run", func() bool { return x.turnState(turn) == "working" })
+	// The asked turn's agent runs, so its copy was made: a turn reads working
+	// from control's start, before its copy is made, and one stopped then has
+	// no copy to put away (it ends kept, saying so). Waiting for working
+	// alone hung 1 run in 13 here before turn.ended named the job's
+	// workspace (12-16), and failed every run after it under load.
+	waitFor(t, "the asked turn's agent to run in its copy", func() bool { _, err := os.Stat(ran); return err == nil })
 	if code, raw := x.post("/api/v0/turns/"+turn+"/stop", map[string]any{}); code/100 != 2 {
 		t.Fatalf("stop: %d %s", code, raw)
 	}

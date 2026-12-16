@@ -142,10 +142,13 @@ var (
 	// A header line whose name says its value is a secret
 	// (SecretName): the value is hidden to the end of the line.
 	headerLine = regexp.MustCompile(`(?m)^[ \t]*([A-Za-z0-9][A-Za-z0-9_-]*)[ \t]*:[ \t]*([^\r\n]*)`)
-	// A flag that names a secret, and the space or line break after it: --password x,
-	// -token "x y". A flag starts a word: the -api-key of x-api-key is no
-	// flag. namedSpans hides what follows it, as it does after a name.
-	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd)\s+)\S`)
+	// A flag that names a secret (bare or prefixed, such as --github-token),
+	// and the space or line break after it: --password x, -token "x y".
+	// Boolean flags ending in a secret word (such as --skip-password) also
+	// hide what follows, a cost taken knowingly as with unexpected_token:
+	// above. A flag starts a word: the -api-key of x-api-key is no flag.
+	// namedSpans hides what follows it, as it does after a name.
+	flag = regexp.MustCompile(`(?i)(?:^|\s)(--?(?:[a-z0-9]+(?:[_-][a-z0-9]+)*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|credential)\s+)\S`)
 	// The password in a URL: scheme://user:password@host, as Go's url.Parse
 	// splits it: the user runs to the first : and may hold an @ (an e-mail,
 	// user@tenant) or be empty (redis://:password@host); the password runs

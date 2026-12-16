@@ -3,7 +3,8 @@ package queue
 // An apply whose runner was lost ends in the sweep (expire), with no
 // finish, so the finisher never writes its turn.applied. So does a discard,
 // update or close (its workspace.failed), and one whose runner was removed
-// before it took it (endRemovedTx). The sweep marks
+// before it took it (endRemovedTx). So does any of the four stopped or
+// revoked while still queued (cancelTx, revokedJob). Whatever ends it marks
 // it due in the job's own result (Result.OutcomeDue), in the same
 // transaction that ends it; control's sweep then writes the event to the
 // record and swaps the mark for the event's id (KeepOutcome): the record

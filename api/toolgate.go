@@ -300,9 +300,9 @@ func renderToolCall(name string, args map[string]any) string {
 		return name
 	}
 	const max = 2000
-	s := string(b)
-	if len(s) > max {
-		s = s[:max] + "…"
+	s, cut := capRunes(string(b), max)
+	if cut {
+		s += "…"
 	}
 	return name + " " + s
 }

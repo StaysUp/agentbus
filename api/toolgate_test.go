@@ -536,3 +536,25 @@ func toolGateEnv(t *testing.T, timeout time.Duration, max int, shape func(*setti
 	t.Cleanup(func() { srv.Close(); st.Close() })
 	return &env{srv: srv, api: a, store: st, port: port}
 }
+
+func TestRenderToolCallKeepsWholeCharacters(t *testing.T) {
+	prompt, err := os.ReadFile("testdata/ask_agent_prompt.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"agent": "a_0123456789abcdef", "prompt": string(prompt)}
+	b, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The 2,000th byte of the arguments is the first byte of 排 in 排序.
+	prefix, _, found := strings.Cut(string(b), "排序，请附上")
+	if !found || len(prefix) != 1999 {
+		t.Fatal("the review prompt no longer puts 排 across the preview limit")
+	}
+	got := renderToolCall("ask_agent", args)
+	want := "ask_agent " + prefix + "…"
+	if got != want {
+		t.Errorf("preview after the last whole character = %q, want just the ellipsis", strings.TrimPrefix(got, "ask_agent "+prefix))
+	}
+}

@@ -14,11 +14,11 @@ package runner
 //
 // A note that carries a message is claimed at control before a call takes it
 // (claimNotes, queue.ClaimNotes): one control refuses (its message was
-// cancelled, or runs as a turn) is dropped, and one control cannot be asked
-// about waits for a later call. The turn's finish names the notes of
-// control's a call carried that the vendor accepted (givenNotes), so control
-// knows of each before it frees the session's lane, however late the turn's
-// context.added reaches it (queue.Finish.Notes).
+// cancelled, runs as a turn, or waits behind a barrier of its workspace) is
+// dropped, and one control cannot be asked about waits for a later call. The
+// turn's finish names the notes of control's a call carried that the vendor
+// accepted (givenNotes), so control knows of each before it frees the session's
+// lane, however late the turn's context.added reaches it (queue.Finish.Notes).
 
 import (
 	"context"

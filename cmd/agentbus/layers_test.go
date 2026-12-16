@@ -167,21 +167,14 @@ var touchCalls = map[string][]string{
 // folder, never a person's.
 var controlAllowed = []string{
 	// The subscriptions folder: the keys set in Settings, written whole,
-	// read and removed; and the token files a Connect kept before 0.6.11,
-	// which are listed by their folder entry (Lstat), never opened or
-	// removed.
+	// read and removed. The token files a Connect kept there before 0.6.11
+	// are never opened, listed or removed.
 	"credentials/subscriptions.go Subscriptions.writeFile os.CreateTemp",
 	"credentials/subscriptions.go Subscriptions.writeFile os.MkdirAll",
 	"credentials/subscriptions.go Subscriptions.writeFile os.Remove",
 	"credentials/subscriptions.go Subscriptions.writeFile os.Rename",
 	"credentials/keys.go Subscriptions.RemoveKey os.Remove",
 	"credentials/keys.go Subscriptions.readKey os.ReadFile",
-	"credentials/subscriptions.go Subscriptions.Left os.Lstat",
-	// The person's Remove of a token file Connect left in control's
-	// subscriptions folder, and agy's home beside it.
-	"credentials/subscriptions.go Subscriptions.RemoveStoredToken os.Lstat",
-	"credentials/subscriptions.go Subscriptions.RemoveStoredToken os.Remove",
-	"credentials/subscriptions.go Subscriptions.RemoveStoredToken os.RemoveAll",
 	// The upgrade to settings.db: it copies the data folder into itself
 	// and reads its settings files once.
 	"settings/upgrade.go DB.importFiles os.ReadFile",

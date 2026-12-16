@@ -189,6 +189,37 @@ func TestQueuedTurnStoppedEnds(t *testing.T) {
 	}
 }
 
+// A turn stopped before it started (here while still queued; on a runner,
+// while its copy was being made) has no turn.started. Its turn.ended names the
+// workspace control gave its job, so the put-away its end queues for an asked
+// or forked workspace finds it (store.EventsOfKind). Before, the end named no
+// workspace, its put-away was never queued, and the asked workspace was
+// neither put away nor kept (12-16, TestXProcStoppedAskIsPutAway).
+func TestTurnStoppedBeforeItStartedNamesItsWorkspace(t *testing.T) {
+	q, st := openQS(t)
+	const ws = ids.WorkspaceID("ws_a000000000000001")
+	j, _, err := q.Create(queue.DefaultTeam, queue.KindTurn, "", queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi", Workspace: ws, Isolate: true, Asked: true}, queue.Links{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.Spec.Workspace != ws {
+		t.Fatalf("the job's workspace is %q, want %s", j.Spec.Workspace, ws)
+	}
+	if _, err := q.Cancel(queue.DefaultTeam, j.ID); err != nil {
+		t.Fatal(err)
+	}
+	if n, _, err := RecordTurnEnds(q, st, nil, time.Now().Add(time.Hour), 50); err != nil || n != 1 {
+		t.Fatalf("stored %d turn.ended, err %v; want 1", n, err)
+	}
+	evs, err := st.EventsOfKind(string(event.TurnEnded), 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Turn != j.Turn || evs[0].Workspace != string(ws) {
+		t.Fatalf("turn.ended as the put-away reads it: %+v, want turn %s in workspace %s", evs, j.Turn, ws)
+	}
+}
+
 // A turn that ended failed (its runner lost) still delivers its reply: the
 // reconciler records turn.ended, and FireOns -- reading the end from the
 // record (store.TurnEnded), not from the jobs table -- queues the delivery.

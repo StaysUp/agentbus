@@ -19,7 +19,9 @@ package queue
 // turn not yet ended is a turn job, queued as any message is, and also a
 // note that names that job (addSteer), with who sent it and the message's
 // id. A running turn is given that note only when it runs on the same agent
-// as the message (pendingNotes); the agent then decides what to do with it.
+// as the message, and no discard, update, close or put-away of the workspace
+// waits between the two (pendingNotes, givenSQL); the agent then decides what
+// to do with it.
 // One rule makes the message reach an agent once, never twice:
 //
 //   - the note waits only while its job is queued (pendingNote). A job a
@@ -33,17 +35,18 @@ package queue
 // turn's end names the notes it gave (Finish.Notes) in the write that ends it
 // and so frees the lane (End).
 //
-// The runner claims a message's note before any call carries it
-// (ClaimNotes). Control refuses the claim once the job is no longer queued
-// (a cancel, a take). The job waits in the lane behind the claiming turn,
-// which ends only by its finish (End) or a lost lease (expire). Each settles
-// the turn's claims in the write that frees the lane (settleClaims). A finish
-// makes a claim delivered when it names the note (a call that carried it got
-// a 2xx), else releases it, and the message runs as the next turn. A lost
-// turn cannot say whether a call carried the note, so its claims count as
-// delivered: the message reaches the agent at most once, never twice (Codex
-// review t_fce357b6dda49306, P1: a lost runner's lane freed while the vendor
-// had accepted the note).
+// The runner claims a message's note before any call carries it (ClaimNotes).
+// Control refuses the claim once the job is no longer queued (a cancel, a
+// take), or while a barrier of its workspace stands before it and the turn
+// holds no claim on it yet (givenSQL). The job waits in the lane behind the
+// claiming turn, which ends only by its finish (End) or a lost lease (expire).
+// Each settles the turn's claims in the write that frees the lane
+// (settleClaims). A finish makes a claim delivered when it names the note (a
+// call that carried it got a 2xx), else releases it, and the message runs as
+// the next turn. A lost turn cannot say whether a call carried the note, so its
+// claims count as delivered: the message reaches the agent at most once, never
+// twice (Codex review t_fce357b6dda49306, P1: a lost runner's lane freed while
+// the vendor had accepted the note).
 //
 // opencode does the same: a message to a busy session is a "steer" by
 // default, taken at the running turn's next step
@@ -107,7 +110,9 @@ type Note struct {
 // an idle session has none: it starts at once.
 const (
 	// SteerOffered: the note waits for the session's running turn on the
-	// same agent, at its next main-thread model call.
+	// same agent, at its next main-thread model call, unless a barrier of
+	// the workspace stands before the message (givenSQL): then it runs
+	// after the barrier, as a turn of its own.
 	SteerOffered = "offered"
 	// SteerTooLong: no note, as the message is over MaxNote bytes.
 	SteerTooLong = "too_long"
@@ -211,10 +216,28 @@ func pendingNote(n, sameAgent string) string {
 		WHERE nj.id = ` + n + `.job AND nj.team = ` + n + `.team AND nj.state = '` + Queued + `'` + sameAgent + `)))`
 }
 
-// sameAgentSQL is the test a message's job nj passes to be given to a
+// sameAgentSQL is the first test a message's job nj passes to be given to a
 // running turn: the same saved agent and harness. Its two arguments are the
 // running job's.
 const sameAgentSQL = `COALESCE(json_extract(nj.spec, '$.agent_id'), '') = ? AND COALESCE(json_extract(nj.spec, '$.agent'), '') = ?`
+
+// givenSQL is the whole test a message's job nj passes to be given to a
+// running turn: sameAgentSQL, and no barrier of its workspace's lane before
+// it (barriersBefore). A barrier still queued waits behind the running turn,
+// so a message made after it would pass it as a note: the turn before a
+// discard would act on a message sent after the discard, which then drops
+// that work. Such a message waits for the barrier, as its turn does, and
+// runs after it.
+//
+// A note of alias n that the turn already holds a claim on stays its to
+// give, whatever has come due since (a put-away made before the message):
+// the claim was made while no barrier stood before the message, and a call
+// the vendor refused may carry the note again. Refusing the turn its own
+// claim would have its runner drop a note control still counts as claimed.
+// Its three arguments are the running job's agent, harness and turn.
+func givenSQL(now int64) string {
+	return sameAgentSQL + ` AND (n.claimed = ? OR ` + barriersBefore("nj", now) + ` = 0)`
+}
 
 // noteText is text as a note keeps it, and whether it can be one.
 func noteText(text string) (string, bool) {
@@ -340,14 +363,15 @@ func (q *Queue) AddNote(team, turn, text string) (Note, error) {
 }
 
 // pendingNotes are the waiting notes (pendingNote) of a turn job's session,
-// oldest first, that the job's turn may be given: AgentBus's own, and the
-// messages for its own agent (sameAgentSQL). Any other job has none.
-func pendingNotes(tx *sql.Tx, j Job) ([]Note, error) {
+// oldest first, that the job's turn may be given now: AgentBus's own, and
+// the messages for its own agent that no barrier stands before (givenSQL).
+// Any other job has none.
+func pendingNotes(tx *sql.Tx, j Job, now int64) ([]Note, error) {
 	if j.Kind != KindTurn || j.Session == "" {
 		return nil, nil
 	}
-	return readNotes(tx, `n.team = ? AND n.session = ? AND `+pendingNote("n", sameAgentSQL),
-		j.Team, j.Session, string(j.Spec.AgentID), j.Spec.Harness)
+	return readNotes(tx, `n.team = ? AND n.session = ? AND `+pendingNote("n", givenSQL(now)),
+		j.Team, j.Session, string(j.Spec.AgentID), j.Spec.Harness, j.Turn)
 }
 
 // readNotes reads the notes where says, oldest first.
@@ -430,11 +454,12 @@ func deliverNotes(tx *sql.Tx, team, session, turn string, ids []int64, now int64
 func (q *Queue) AttemptNotes(runnerID, attemptID string, number int, messages bool) ([]Note, error) {
 	var out []Note
 	err := q.tx(func(tx *sql.Tx) error {
-		_, j, err := current(tx, q.txNow(), runnerID, attemptID, number)
+		now := q.txNow()
+		_, j, err := current(tx, now, runnerID, attemptID, number)
 		if err != nil {
 			return err
 		}
-		all, err := pendingNotes(tx, j)
+		all, err := pendingNotes(tx, j, nanos(now))
 		for _, n := range all {
 			if messages || n.Message == "" {
 				out = append(out, n)
@@ -454,12 +479,14 @@ var ErrClaimed = errors.New("queue: the message's note is being given to the wor
 // carry a message, before any call carries them, and says which it holds: a
 // note its turn may be given (pendingNotes), or one it claimed before. A
 // note of AgentBus's own needs no claim. The runner gives only the notes
-// claimed, and drops the rest: their message was cancelled, or runs as a
-// turn of its own.
+// claimed, and drops the rest: their message was cancelled, runs as a turn
+// of its own, or waits behind a barrier of its workspace (a put-away that
+// came due ends kept at the next take, and the note is offered again).
 func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) ([]int64, error) {
 	var out []int64
 	err := q.tx(func(tx *sql.Tx) error {
-		_, j, err := current(tx, q.txNow(), runnerID, attemptID, number)
+		now := q.txNow()
+		_, j, err := current(tx, now, runnerID, attemptID, number)
 		if err != nil {
 			return err
 		}
@@ -469,8 +496,8 @@ func (q *Queue) ClaimNotes(runnerID, attemptID string, number int, ids []int64) 
 		for _, id := range ids {
 			var got int64
 			err := tx.QueryRow(`UPDATE notes AS n SET claimed = ? WHERE n.id = ? AND n.team = ? AND n.session = ? AND n.job IS NOT NULL
-				AND (n.claimed IS NULL OR n.claimed = ?) AND `+pendingNote("n", sameAgentSQL)+` RETURNING id`,
-				j.Turn, id, j.Team, j.Session, j.Turn, string(j.Spec.AgentID), j.Spec.Harness).Scan(&got)
+				AND (n.claimed IS NULL OR n.claimed = ?) AND `+pendingNote("n", givenSQL(nanos(now)))+` RETURNING id`,
+				j.Turn, id, j.Team, j.Session, j.Turn, string(j.Spec.AgentID), j.Spec.Harness, j.Turn).Scan(&got)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}

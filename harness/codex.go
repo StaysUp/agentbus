@@ -73,10 +73,10 @@ func (codex) Info() Info {
 		// What codex writes in the real home on a turn, measured with every
 		// other home write refused (2026-12-07, codex-cli 0.164.0, srt
 		// 0.0.83, macOS 13): without its databases it does not start. Each
-		// database's number is its schema's, so a pattern; .tmp* are the
-		// files it renames into place beside them. Left refused, and it
-		// works without: tmp (its arg0 aliases, put on the PATH of its later
-		// shells), config.toml, AGENTS.md, rules, auth.json.
+		// database's number is its schema's, so a pattern. Left refused, and
+		// it works without: tmp (its arg0 aliases, put on the PATH of its
+		// later shells), config.toml, AGENTS.md, rules, auth.json, and .tmp*
+		// (below, in Expected).
 		// All in CODEX_HOME. Refused on purpose, seen in a live check of
 		// 0.164.0 in Copy (2026-12-07): queue_*.sqlite*, the thread queue,
 		// which a codex outside the wall reads and starts turns from;
@@ -92,12 +92,28 @@ func (codex) Info() Info {
 		// Direct, Copy and Sandbox with all of these refused (live check
 		// t_3528ceba0e936fdf, 2026-12-07).
 		State: []StateDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"logs_*.sqlite*",
-			"thread-writer-locks", ".tmp*", "installation_id"}}},
+			"thread-writer-locks", "installation_id"}}},
 		// The writes above that the wall refuses on purpose, as the record
 		// labels them (Expected), with models_cache.json, which the record
 		// showed it rewrites (2026-12-08 to 12-11).
+		//
+		// .tmp* was State until 2026-12-16, and a walled turn could replace
+		// a folder a codex outside the wall installs plugins from (reported
+		// privately 2026-12-14). Read in codex-rs at rust-v0.164.0
+		// (6aaac694803004a63c6f393d153c96d22521a6b9): $CODEX_HOME/.tmp is
+		// the staging root of its plugins (.tmp/plugins, .tmp/plugins.sha,
+		// core-plugins/src/startup_sync.rs), marketplaces
+		// (.tmp/marketplaces, installed_marketplaces.rs; .tmp/bundled-
+		// marketplaces, marketplace_policy.rs) and git checkouts
+		// (git_policy.rs). Its other .tmp names in CODEX_HOME are tempfile
+		// 3.27's NamedTempFile::new_in, ".tmp" and six letters or digits
+		// (utils/path-utils write_atomically, cloud-config/src/cache.rs),
+		// each then renamed onto config.toml or
+		// cloud-config-bundle-cache.json, which the wall refuses whatever
+		// the temp file's name: a writable .tmp* gave a walled codex
+		// nothing.
 		Expected: []ExpectedDir{{Env: "CODEX_HOME", Default: ".codex", Paths: []string{"sessions", "state_*", "memories_*", "goals_*",
-			"queue_*", "shell_snapshots", "tmp", "config.toml", "models_cache.json", "AGENTS.md", "rules", "auth.json"},
+			"queue_*", "shell_snapshots", "tmp", ".tmp*", "config.toml", "models_cache.json", "AGENTS.md", "rules", "auth.json"},
 			Why: "Codex's own files, refused on purpose: config, or files a codex outside the wall trusts. It works without them."}},
 		// codex keeps the models its ChatGPT sign-in may use in
 		// $CODEX_HOME/models_cache.json, as {"models":[{"slug", "visibility",

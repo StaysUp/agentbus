@@ -111,8 +111,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// New work wakes a waiting take and cleanup cancels it. Keep the normal
+	// long poll so idle lanes don't reopen their requests every half second.
 	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(token), EnrollToken: enrollTok, Heartbeat: 50 * time.Millisecond,
-		MaxWait: 500 * time.Millisecond, Blobs: bs, Record: st, Settings: cfgStore})
+		Blobs: bs, Record: st, Settings: cfgStore})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,7 +6,7 @@ then one test turn, on the agent under test, gets one of five plain requests.
 The tool reads the record and the folder afterwards to say whether it was
 done, and keeps the turn's tool calls, model calls and tokens.
 
-  agenttest.py up     -agentbus BIN -dir DIR [-port 8911] [-effort high] [-tools] [-show-own-agents]
+  agenttest.py up     -agentbus BIN -dir DIR [-port 8911] [-effort high] [-show-own-agents]
   agenttest.py agents -dir DIR (-without-codex | -with-codex)
   agenttest.py run    -dir DIR AGENT MODEL TASK LABEL [-no-followup]
   agenttest.py show   RESULT.json...
@@ -154,7 +154,6 @@ def up(args):
     binary, data = os.path.abspath(flag(args, "-agentbus")), os.path.abspath(flag(args, "-dir"))
     port, effort = flag(args, "-port", "8911"), flag(args, "-effort", "high")
     show_own = flag(args, "-show-own-agents", takes=False)
-    tools = flag(args, "-tools", takes=False)
     if subprocess.run(["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], capture_output=True).returncode == 0:
         sys.exit(f"port {port} is in use")
     home = os.path.join(data, "home")
@@ -175,25 +174,12 @@ def up(args):
     with open(os.path.join(home, "port"), "w") as f:
         f.write(port)
     for _ in range(60):
-        if os.path.exists(os.path.join(home, "token")) and os.path.exists(os.path.join(home, "permissions.toml")):
+        if os.path.exists(os.path.join(home, "token")):
             break
         time.sleep(0.5)
     time.sleep(1)
-    # The long turn of task 4 runs sleep; a -p turn runs only allowed commands.
-    perm = os.path.join(home, "permissions.toml")
-    with open(perm) as f:
-        text = f.read()
-    text, n = re.subn(r'(?m)^allow = \[\]', 'allow = ["sleep"]', text, count=1)
-    if n != 1:
-        sys.exit("permissions.toml has no 'allow = []' line to set")
-    if tools:  # the arm with the agentbus MCP tools
-        text, n = re.subn(r'(?m)^tools = false', 'tools = true', text, count=1)
-        if n != 1:
-            sys.exit("permissions.toml has no 'tools = false' line to set")
-    with open(perm, "w") as f:
-        f.write(text)
     c = Client(data)
-    c.call("POST", R["agents"], {"name": SEED_AGENT, "harness": "claude", "access": "subscription", "model": SEED_MODEL})
+    c.call("POST", R["agents"], {"mode": "copy", "name": SEED_AGENT, "harness": "claude", "access": "subscription", "model": SEED_MODEL})
     print(f"up: pid {p.pid}, {c.url}, data {home}")
     print(json.dumps(c.call("GET", "/api/v0/harnesses"))[:600])
 
@@ -208,7 +194,7 @@ def agents(args):
         for a in codex:
             c.call("DELETE", R["agent"].format(id=a["id"]))
     elif flag(args, "-with-codex", takes=False) and not codex:
-        c.call("POST", R["agents"], {"name": "Codex", "harness": "codex", "access": "subscription"})
+        c.call("POST", R["agents"], {"mode": "copy", "name": "Codex", "harness": "codex", "access": "subscription"})
     print([(a["id"], a["name"], a.get("harness"), a.get("model")) for a in c.get("agents")["agents"]])
 
 

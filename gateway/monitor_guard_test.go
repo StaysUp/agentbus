@@ -56,7 +56,7 @@ func guardWith(t *testing.T, reply string, rules Rules) (string, []event.Event) 
 	mem := &event.Memory{}
 	g := New(&url.URL{}, anthropic.Adapter{}, mem)
 	b := g.guardReply(context.Background(), &exchange{id: "x1", session: "s1", turn: "t_1"}, rules, nil,
-		io.NopCloser(strings.NewReader(reply)), func() {})
+		io.NopCloser(strings.NewReader(reply)), func(error) {})
 	raw, _ := io.ReadAll(b)
 	b.Close()
 	g.Close()

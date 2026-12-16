@@ -3,10 +3,14 @@ package main
 import (
 	"bytes"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/api"
 )
 
 func runOpenTest(home string, env map[string]string, args ...string) (int, string, string) {
@@ -23,6 +27,9 @@ func fakeOpen(t *testing.T) (home string, codes *int) {
 	n := new(int)
 	var log sockLog
 	self := func(net.Conn) (int, error) { return os.Getuid(), nil }
+	packed := cockpitPacked
+	cockpitPacked = func() bool { return true }
+	t.Cleanup(func() { cockpitPacked = packed })
 	s, say := listenOpenSocket(home, self, func() string { *n++; return "http://127.0.0.1:1/?t=abc" }, log.logf)
 	if say != "" {
 		t.Fatalf("no socket: %s", say)
@@ -42,6 +49,40 @@ func TestOpenAsksTheDataFoldersSocket(t *testing.T) {
 	empty := shortHome(t)
 	if code, out, errb := runOpenTest(empty, nil); code != 1 || out != "" || !strings.Contains(errb, "no AgentBus service answers on data folder") {
 		t.Fatalf("no service: %d %q %q", code, out, errb)
+	}
+}
+
+// On a build with no cockpit, open prints no link to the page that says
+// so: it prints the code for the sign-in API, which still trades it for a
+// key, the way back in with every key revoked.
+func TestOpenWithNoCockpitPrintsTheCodeForTheAPI(t *testing.T) {
+	packed := cockpitPacked
+	cockpitPacked = func() bool { return false }
+	t.Cleanup(func() { cockpitPacked = packed })
+	home := shortHome(t)
+	svc := keysService(t, home)
+	if say := svc.listenOpen(home, kernelPeerUID); say != "" {
+		t.Fatal(say)
+	}
+	code, out, errb := runOpenTest(home, nil)
+	m := regexp.MustCompile(`"code":"([0-9a-f]+)"`).FindStringSubmatch(out)
+	if code != 0 || m == nil || strings.Contains(out, "/?t=") || !strings.Contains(out, "http://"+svc.addr+api.SignInPath) || !strings.Contains(out, installCommand) {
+		t.Fatalf("open with no cockpit: %d %q %q", code, out, errb)
+	}
+	// The code reaches curl on stdin, never in its arguments, and the
+	// request goes to the service directly, past any proxy.
+	var curl string
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "curl ") {
+			curl = line
+		}
+	}
+	if strings.Contains(curl, m[1]) || !strings.Contains(curl, "--noproxy '*'") || !strings.Contains(curl, "--data-binary @- <<'EOF'") || !strings.Contains(out, "\n{\"code\":\""+m[1]+"\"}\nEOF\n") {
+		t.Fatalf("open with no cockpit, the curl command: %q", out)
+	}
+	cockpit := signInWith(t, svc, m[1])
+	if code, raw := keyCall(t, svc, cockpit, "GET", "/api/v0/sessions", ""); code != http.StatusOK {
+		t.Fatalf("the code's key: %d %s", code, raw)
 	}
 }
 

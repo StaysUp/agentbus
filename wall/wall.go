@@ -509,8 +509,9 @@ type Spec struct {
 	// as the folder it belongs in and a path below it: a folder, a file, or
 	// on macOS a last part with "*" in it (a pattern, such as Codex's
 	// state_*.sqlite*). On Linux srt drops a pattern, so a pattern is put in
-	// as the names it matches on disk when the wall is built. One with a link
-	// anywhere below its folder is left off the list (rootedPaths).
+	// as the regular files it matches on disk when the wall is built, never a
+	// folder. One with a link anywhere below its folder is left off the list
+	// (rootedPaths).
 	State []Rooted
 	// Home is the HOME the wall's own Node.js reads. srt makes two folders
 	// under it writable on its own (~/.npm/_logs, ~/.claude/debug); the wall
@@ -625,12 +626,21 @@ type Rooted struct{ Root, Rel string }
 // list whatever it points at (a ~/.claude/projects linked to a project made
 // the project writable, found in review 2026-12-07, t_7a79a9ab7008917f),
 // and a turn that may write a path may replace it with a link for the next
-// turn to follow (the Keychain lock, a Codex .tmp name). A part that is not
+// turn to follow (the Keychain lock, a Codex database). A part that is not
 // there ends the walk: what holds it is not writable, so no turn makes it.
 // A last part with "*" in it is a pattern: on macOS it goes in joined to
-// its folder; elsewhere it is the names it matches on disk now, each a plain
-// path (srt drops a pattern there), each not a link, so a name made later is
-// not writable on Linux: the gap is the CLI's, which then fails visibly.
+// its folder; elsewhere it is the regular files it matches on disk now, each
+// a plain path (srt drops a pattern there), so a name made later is not
+// writable on Linux: the gap is the CLI's, which then fails visibly.
+//
+// A pattern names files, never a folder. Bound on Linux, a folder is
+// writable whole: Codex's .tmp* matched its folder .tmp, which a codex
+// outside the wall installs plugins from (reported privately 2026-12-14).
+// So a folder, a link or anything else a pattern matches on Linux is left
+// out. On macOS srt's pattern matches the name only, never below it, but a
+// turn may still rename a matching folder aside and put its own in its
+// place: no State pattern may match a name a harness keeps as a folder,
+// and harness's TestExpectedIsNotState holds each against every Expected.
 func rootedPaths(list []Rooted) []string {
 	var out []string
 	for _, r := range list {
@@ -655,7 +665,7 @@ func rootedPaths(list []Rooted) []string {
 		}
 		found, _ := filepath.Glob(filepath.Join(root, dir, base))
 		for _, f := range found {
-			if fi, err := os.Lstat(f); err == nil && fi.Mode()&fs.ModeSymlink == 0 {
+			if fi, err := os.Lstat(f); err == nil && fi.Mode().IsRegular() {
 				out = append(out, f)
 			}
 		}

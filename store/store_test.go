@@ -55,6 +55,19 @@ func seqs(rs []Record) []int64 {
 	return out
 }
 
+func TestWriterSyncsEveryCommit(t *testing.T) {
+	s := newStore(t)
+	// synchronous is per connection. The readers can report FULL even
+	// when the writer runs at NORMAL.
+	var level int
+	if err := s.w.QueryRow(`PRAGMA synchronous`).Scan(&level); err != nil {
+		t.Fatal(err)
+	}
+	if level < 2 {
+		t.Fatalf("events.db writer synchronous = %d, want at least FULL (2)", level)
+	}
+}
+
 func TestSeqGaplessAndIDKeptAcrossReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "events.db")
 	s := open(t, path)

@@ -73,3 +73,41 @@ func TestRuleUnread(t *testing.T) {
 		}
 	}
 }
+
+// An interpreter's script is the code it runs, so an "always" on it adds the
+// interpreter with that script: never the interpreter alone, which would
+// also allow python -c or node -e with any code.
+func TestSuggestRuleKeepsInterpreterScript(t *testing.T) {
+	b := &guardBody{rules: Rules{Unlisted: Ask}}
+	for _, tc := range []struct {
+		line string
+		want []string
+	}{
+		{"python scripts/check.py", []string{"python scripts/check.py"}},
+		{"/usr/bin/python3 tools/gen.py --out x", []string{"python3 tools/gen.py"}},
+		{"python3.12 ./run.py", []string{"python3.12 ./run.py"}},
+		{"node scripts/build.js", []string{"node scripts/build.js"}},
+		{"ruby bin/setup", []string{"ruby bin/setup"}},
+		// As before: code in an option suggests nothing; a script name read
+		// as a subcommand is kept; a program that is no interpreter is alone.
+		{"perl -e 1", nil},
+		{"python3 manage.py test", []string{"python3 manage.py"}},
+		{"cat /etc/hosts", []string{"cat"}},
+	} {
+		if got := b.suggestRules(tc.line); !slices.Equal(got, tc.want) {
+			t.Errorf("suggestRules(%q) = %q, want %q", tc.line, got, tc.want)
+		}
+	}
+	for held, other := range map[string]string{
+		"python scripts/check.py": `python -c "import shutil; shutil.rmtree('/work')"`,
+		"node scripts/build.js":   `node -e "require('fs').rmSync('/work', {recursive: true})"`,
+	} {
+		r := Rules{Allow: b.suggestRules(held), Unlisted: Ask}
+		if d, _ := DecideCommand(r, held+" --fast"); d != Allow {
+			t.Errorf("after always on %q, %q = %v, want Allow", held, held+" --fast", d)
+		}
+		if d, _ := DecideCommand(r, other); d != Ask {
+			t.Errorf("after always on %q, %q = %v, want Ask", held, other, d)
+		}
+	}
+}

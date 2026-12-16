@@ -226,7 +226,9 @@ func openLocked(path string) (*Store, error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "synchronous(NORMAL)")
+	// Once a commit returns, the queue can save a reference to the event
+	// or a runner can drop its own copy. Sync the WAL on every commit.
+	q.Add("_pragma", "synchronous(FULL)")
 	w, err := sql.Open("sqlite", fileURI(path, q))
 	if err != nil {
 		return nil, fmt.Errorf("store: open: %w", err)
