@@ -1,0 +1,1 @@
+An allow entry of git and only its options, such as `git -C repo` or `git --no-pager`, no longer allows every git command (`git push --force` too). It allows nothing, and saving one is refused with a reason that asks for the subcommand.

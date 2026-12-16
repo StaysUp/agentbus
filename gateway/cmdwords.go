@@ -448,6 +448,17 @@ func ruleRest(rule []string) []string {
 	return rest
 }
 
+// gitOptionsOnly says whether the entry is git and only git's global
+// options, with no subcommand (git -C repo, git --no-pager). ruleRest skips
+// those options, so as an allow entry it would allow every git command,
+// git push --force too, though it reads as git in one folder or without a
+// pager. It allows nothing (exactMatch), and it is refused when saved
+// (RuleUnread). As a forbid or ask entry it still covers every git
+// command, the safe reading.
+func gitOptionsOnly(rule []string) bool {
+	return len(rule) > 1 && path.Base(rule[0]) == "git" && len(ruleRest(rule)) == 0
+}
+
 // exactMatch says whether the command's words start with the rule's words, every
 // compared word read exactly. Only an exact match allows. The first word of
 // each matches by its base name, so /usr/bin/git is git. For git, the global
@@ -470,7 +481,9 @@ func exactMatch(rule []string, c command) bool {
 	}
 	want := ruleRest(rule)
 	if len(want) == 0 {
-		return true
+		// git and only its options (git -C repo) names no subcommand: it
+		// allows nothing, never every git command (gitOptionsOnly).
+		return !gitOptionsOnly(rule)
 	}
 	if c.words[0].kind != exactWord && c.words[0].kind != oneWord {
 		return false // a glob may be more words than one

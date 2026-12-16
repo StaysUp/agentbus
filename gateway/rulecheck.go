@@ -24,6 +24,9 @@ func RuleUnread(rule string) string {
 	if !parsedThrough(rule) {
 		return "the shell cannot read it as a command"
 	}
+	if gitOptionsOnly(f) {
+		return "it is git with only git's options and no subcommand, so it would name every git command (git push too); add the subcommand, such as " + strconv.Quote(rule+" status") + ", or write git for every git command"
+	}
 	var read []string
 	runTime, found := false, false
 	eachCommand(rule, 0, func(c command, _ bool) bool {
