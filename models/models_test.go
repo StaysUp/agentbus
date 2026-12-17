@@ -85,6 +85,50 @@ func TestErrorsAreFixedWords(t *testing.T) {
 	}
 }
 
+// A local model endpoint's list: GET <base>/models, OpenAI's shape, with no
+// key, whatever the base's own /v1 (Ollama's URL carries it, llama.cpp's
+// often does not).
+func TestLocalListsItsOwnModels(t *testing.T) {
+	f := newFake(t, map[string]string{"/v1/models": `{"object":"list","data":[{"id":"llama3.1"},{"id":"qwen3:30b"}]}`})
+	for _, base := range []string{f.URL + "/v1", f.URL + "/v1/", f.URL} {
+		f.seen = nil
+		ms, err := Local(context.Background(), f.Client(), base)
+		if err != nil || ids(ms) != "llama3.1,qwen3:30b" {
+			t.Fatalf("%s: %s %v", base, ids(ms), err)
+		}
+		if len(f.seen) != 1 || f.seen[0] != "/v1/models? auth=" {
+			t.Fatalf("%s: %v", base, f.seen)
+		}
+	}
+	// An endpoint that is down, or answers something else, gives fixed words.
+	if _, err := Local(context.Background(), http.DefaultClient, "http://127.0.0.1:1/v1"); !errors.Is(err, ErrUnreachable) {
+		t.Fatalf("unreachable: %v", err)
+	}
+	bad := newFake(t, map[string]string{"/v1/models": "not json"})
+	if _, err := Local(context.Background(), bad.Client(), bad.URL); !errors.Is(err, ErrUnreadable) {
+		t.Fatalf("unreadable: %v", err)
+	}
+	// A local endpoint names its model as llama.cpp's server does: the .gguf
+	// file's absolute path, leading slash and all (localIDShape keeps it).
+	// A dash-leading id is no name in any list. And the local list keeps no
+	// id its own shape refuses — one an agent could not be saved on (that
+	// shape is run.LocalModelShape, written out here, not imported): @ and
+	// + are not part of it, nor is a 129th character.
+	f2 := newFake(t, map[string]string{"/v1/models": `{"data":[{"id":"/Users/jane/models/qwen2.gguf"},{"id":"--x"},{"id":"a@b"},{"id":"` +
+		strings.Repeat("x", 129) + `"}]}`})
+	ms, err := Local(context.Background(), f2.Client(), f2.URL)
+	if err != nil || ids(ms) != "/Users/jane/models/qwen2.gguf" {
+		t.Fatalf("path-shaped id: %s %v", ids(ms), err)
+	}
+	// Other listers keep the strict shape: a leading slash is not a name
+	// where the id becomes an argument.
+	or := newFake(t, map[string]string{"/api/v1/models": `{"data":[{"id":"/Users/jane/models/qwen2.gguf"}]}`})
+	ms, err = OpenRouter(context.Background(), or.Client(), or.URL+"/api", "")
+	if err != nil || len(ms) != 0 {
+		t.Fatalf("openrouter with a path-shaped id: %s %v", ids(ms), err)
+	}
+}
+
 // Only "id<TAB>label" lines are read from a harness's own listing.
 func TestLines(t *testing.T) {
 	out := "Signed in as someone@example.com\n\ngemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)\r\ngemini-4-argon-medium\tGemini 4 Argon\n" +

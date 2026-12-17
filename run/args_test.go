@@ -297,3 +297,30 @@ func TestNoGitVariablePasses(t *testing.T) {
 		t.Errorf("command: %v", got)
 	}
 }
+
+// A model name's shape is scoped to the access (ModelShapeFor): an argument
+// harness takes it as the value of --model and never a leading slash (the
+// argument parsing of some programs, Windows ones among them, reads /flag
+// as a flag), while a local model endpoint's
+// provider sends the name in the request body and may be given one, as
+// llama.cpp's server names the .gguf file it serves.
+func TestCheckModelShapeIsAccessScoped(t *testing.T) {
+	const path = "/Users/jane/models/qwen2.gguf"
+	for _, access := range []string{"", "subscription", "openrouter", "api", "xai"} {
+		if got := CheckModel(path, access); !strings.HasPrefix(got, "model must match ") {
+			t.Errorf("access %q took a leading slash: %q", access, got)
+		}
+		if got := CheckModel("qwen3:30b-q4_k_m", access); got != "" {
+			t.Errorf("access %q refused a plain name: %q", access, got)
+		}
+	}
+	if got := CheckModel(path, "local"); got != "" {
+		t.Errorf("a local provider refused an absolute path: %q", got)
+	}
+	if got := CheckModel("--tools", "local"); !strings.HasPrefix(got, "model must match ") {
+		t.Errorf("a local provider took a flag-shaped model: %q", got)
+	}
+	if ModelShapeFor("local") != LocalModelShape || ModelShapeFor("openrouter") != ModelShape {
+		t.Error("ModelShapeFor picked the wrong shape")
+	}
+}

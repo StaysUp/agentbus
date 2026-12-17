@@ -37,8 +37,6 @@ const MaxPrompt = run.MaxPrompt
 // and the workspace actions (apply, discard, update, close) never wait.
 const DefaultTurnWait = 30 * time.Second
 
-var runModel = run.ModelShape
-
 const badRun = "the body must be one JSON object with session, agent and prompt, and optionally model and idempotency_key, at most 2 MiB"
 
 // TurnRequest is the body of POST /api/v0/turns. A turn names the session it
@@ -49,7 +47,7 @@ type TurnRequest struct {
 	Session string      `json:"session" doc:"The session the turn runs in, from POST /api/v0/sessions. Its workspace is where the turn runs (the folder and the mode), and its earlier turns are the conversation this turn continues. Required."`
 	Agent   ids.AgentID `json:"agent,omitempty" doc:"A saved agent's id, from GET /api/v0/agents. A session has one agent, which answers every turn in it: the session's first turn on an agent names it (400 without it), and that agent becomes the session's (event session.agent). A later turn may leave agent out, or name the session's agent; naming another is refused with 409, which names the session's agent. Each turn runs on the session's agent as it is when the turn is asked for: its harness, access and model, so editing the agent changes every one of its sessions from the next turn. A command session (made with agent shell, as run_command makes it, or from before 0.6.15) has agent shell: a turn in it must name shell (400 without agent), and naming another agent is refused with 409. A removed agent, or a default one the person removed (claude, codex, agy), is refused with 400. A turn is held to its agent's mode: a copy or sandbox agent in a workspace that works in the folder as it is, or a sandbox agent in a copy one, is refused with 409, and a direct agent runs in any workspace, in that workspace's mode. shell, which is no saved agent, runs the prompt as a shell command line in the session's workspace (below) in any session, and gives the session no agent: a line the person typed after ! in a chat, with an API key, or run_command's with an agent's turn token. On the same harness as the latest turn the conversation continues by own replay, on a new model too; on another harness the turn gets the earlier turns as plain text (continuity transcript)."`
 	Prompt  string      `json:"prompt" doc:"From 1 byte to 256 KiB, no NUL byte. Always passed after --."`
-	Model   string      `json:"model,omitempty" doc:"Passed only as the value of --model, for this turn only. Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
+	Model   string      `json:"model,omitempty" doc:"The model for this turn only. On a subscription, openrouter, api or xai agent it is passed only as the value of --model, and must match ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$ (never a dash or a slash: every argument parser reads a leading dash as a flag, and the parser of some programs reads a leading slash as one too). On a local model endpoint's agent the name is sent in the request body instead and may start with a slash, as llama.cpp's server names the .gguf file it serves (^[A-Za-z0-9/][A-Za-z0-9._:/-]{0,127}$). Absent: the session's agent's model, as it is when the turn is asked for; an agent with none runs on its harness's own default."`
 	// IdempotencyKey makes a retry safe: a client whose request timed out
 	// sends it again with the same key and gets the same turn.
 	TimeoutMinutes int    `json:"timeout_minutes,omitempty" doc:"The most minutes the turn may run, from 1 to 240. Past it the turn is stopped (SIGTERM, then SIGKILL after 5 seconds) and ends failed with reason timeout. Absent: for a turn a turn token sends, [limits] max_minutes_per_agent_turn of the settings (180 by default, 0 is off); 30 for an agent with no model (shell); no limit for a turn an API key sends (the person's)."`
@@ -133,7 +131,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "session is required and must match "+sessionID.String())
 		return
 	}
-	if msg := run.CheckPrompt(body.Prompt, body.Model); msg != "" {
+	if msg := run.CheckPrompt(body.Prompt); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -195,7 +193,7 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	ag := named
 	if !shell {
 		var ok bool
-		if ag, ok = a.sessionTurnAgent(w, r, ids.SessionID(body.Session), body.Agent, named, body.IdempotencyKey, spec); !ok {
+		if ag, ok = a.sessionTurnAgent(w, r, ids.SessionID(body.Session), body.Agent, named, body.IdempotencyKey, body.Model, spec); !ok {
 			return
 		}
 		// A command session's agent is shell. A turn that leaves agent out
@@ -210,6 +208,16 @@ func (a *API) run(w http.ResponseWriter, r *http.Request) {
 	spec.TimeLimit = timeLimit
 	if spec.Model == "" {
 		spec.AgentModel = ag.Model
+	}
+	// The turn's model takes the shape of the agent's access: on a local
+	// model endpoint's provider it may start with a slash (its name is sent
+	// in the request body, never an argument), on every other access it may
+	// not (run.CheckModel). A session's first turn was checked before its
+	// agent was bound (sessionTurnAgent); this covers the turns of a session
+	// that already has its agent.
+	if msg := run.CheckModel(body.Model, ag.Access); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
 	}
 	// A session whose turn runs takes the next one too: its job waits in the
 	// queue behind the turns before it. A session the record shows open with no
@@ -331,9 +339,10 @@ func otherAgent(session, asked ids.AgentID) string {
 // agent than the session's is refused. An agent whose mode the session's
 // workspace (where, the turn's spec) would give more room is refused before
 // it becomes the session's, so no session is left with an agent that can
-// never run in it (queue.ModeRefusal, the one rule). false once it has
-// answered why.
-func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session ids.SessionID, asked ids.AgentID, named agents.Agent, key string, where queue.Spec) (agents.Agent, bool) {
+// never run in it (queue.ModeRefusal, the one rule). The turn's own model is
+// checked against the agent's access before it becomes the session's too,
+// so a refused turn stores no event. false once it has answered why.
+func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session ids.SessionID, asked ids.AgentID, named agents.Agent, key, model string, where queue.Spec) (agents.Agent, bool) {
 	bound, found, err := a.cfg.Store.SessionAgent(session)
 	if err != nil {
 		a.internal(w)
@@ -342,6 +351,13 @@ func (a *API) sessionTurnAgent(w http.ResponseWriter, r *http.Request, session i
 	if !found {
 		if asked == "" {
 			writeError(w, http.StatusBadRequest, noSessionAgent)
+			return agents.Agent{}, false
+		}
+		// The model takes the shape of the agent's access (run.CheckModel),
+		// checked before the agent becomes the session's: a refusal here
+		// stores no event.
+		if msg := run.CheckModel(model, named.Access); msg != "" {
+			writeError(w, http.StatusBadRequest, msg)
 			return agents.Agent{}, false
 		}
 		where.AgentID, where.AgentMode = named.ID, named.Mode

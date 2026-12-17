@@ -195,6 +195,27 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		}
 		c.openrouter = tu
 	}
+	// A local model endpoint (the local provider): an OpenAI-compatible API
+	// with no key, such as Ollama's or LM Studio's, at
+	// AGENTBUS_LOCAL_MODEL_URL, set where control runs. Unlike the test
+	// upstreams above it is not loopback-only: the endpoint is the person's
+	// own, its calls carry no credential, and none of control's secrets go
+	// to it. So the address itself carries no credential either: no user
+	// info, no query (a key in either would go on every call), no fragment
+	// (a client never sends one, so it would be dropped without a word).
+	// Unset is no endpoint, and turns on it are refused at start in fixed
+	// words (credentials.LocalNotSet); a start is never refused for it. The
+	// address is never written to a log or the record; only fixed words on
+	// a refusal name the variable.
+	if u := getenv("AGENTBUS_LOCAL_MODEL_URL"); u != "" {
+		lu, err := url.Parse(u)
+		if err != nil || (lu.Scheme != "http" && lu.Scheme != "https") || lu.Host == "" ||
+			lu.User != nil || lu.RawQuery != "" || lu.Fragment != "" {
+			own.Printf("AGENTBUS_LOCAL_MODEL_URL must be an http address with no credential, such as http://127.0.0.1:11434/v1")
+			return 1
+		}
+		c.localModel = localEndpoint(lu)
+	}
 	// Env only, like the test upstreams: a two-process test shortens the Ask
 	// hold so its timeout path does not take a real minute.
 	// Env only, like the hold: a cross-process test holds a runner's taken turn
@@ -390,7 +411,11 @@ type config struct {
 	// providers are the providers' APIs, by name; a provider not here uses
 	// its own (harness.Providers). Tests point them at fakes.
 	providers map[string]*url.URL
-	logf      func(string, ...any)
+	// localModel is a local model endpoint's OpenAI-compatible base
+	// (AGENTBUS_LOCAL_MODEL_URL), for the local provider: nil is no
+	// endpoint, and turns on it are refused at start (credentials.LocalKey).
+	localModel *url.URL
+	logf       func(string, ...any)
 
 	// self is this program's path, which up starts its built-in runner as.
 	self string
@@ -993,8 +1018,16 @@ func start(c config) (*service, error) {
 		creds := credentials.Plug{credentials.AccessOpenRouter: credentials.KeyFirst{Kept: subs, Env: credentials.Env{Getenv: c.getenvOr()}},
 			credentials.AccessAPI: credentials.APIKeys{Kept: subs, Of: apiKeys}}
 		// Each provider's Chat Completions API (harness.Providers), with its
-		// key set in Settings.
+		// key set in Settings. The local provider (a local model endpoint,
+		// Local) takes the same relay path with no key: its upstream is
+		// the endpoint (Keyless), its plug only says whether turns can
+		// start (credentials.LocalKey).
 		for _, p := range harness.Providers {
+			if p.Local {
+				relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.localModel, Access: p.Name, Keyless: true}, chatcompletions.Adapter{})
+				creds[p.Name] = credentials.LocalKey{URL: c.localModel}
+				continue
+			}
 			relay[relayProvider(p.Name)] = relayed(jobs.Upstream{URL: c.providerURL(p), Access: p.Name}, chatcompletions.Adapter{})
 			creds[p.Name] = credentials.ProviderKey{Kept: subs, Key: p.Key, Label: p.KeyLabel}
 		}
@@ -1312,10 +1345,14 @@ func start(c config) (*service, error) {
 		}
 	}
 	// An agent on a provider (harness.Providers), under /p/<name> of its
-	// base URL: to control's relay, which adds the provider's key. A
-	// provider agent runs only where there is one (runWire).
+	// base URL: to control's relay, which adds the provider's key, or, for
+	// the local one, strips the placeholder and adds none. A provider
+	// agent runs only where there is one (runWire).
 	for _, p := range harness.Providers {
 		u := c.providerURL(p)
+		if p.Local {
+			u = c.localModel // nil is no endpoint; turns on it are refused at start
+		}
 		if relayBase != "" {
 			u = mustParse(relayBase + jobs.RelayPrefix + relayProvider(p.Name))
 		}
@@ -1895,8 +1932,12 @@ func modelSources(c config, subs *credentials.Subscriptions) *api.ModelSources {
 	if or == nil {
 		or = mustParse(openrouter)
 	}
+	local := ""
+	if c.localModel != nil {
+		local = c.localModel.String()
+	}
 	return &api.ModelSources{Cache: &models.Cache{}, Client: &http.Client{Timeout: 20 * time.Second},
-		OpenRouterBase: or.String(), KeyListed: keyModelLister(c),
+		OpenRouterBase: or.String(), KeyListed: keyModelLister(c), LocalBase: local,
 		// The key an OpenRouter agent would get: set in Settings, or else
 		// the default variable's, where control runs.
 		OpenRouterKey: func() string {
@@ -1923,6 +1964,23 @@ func (c config) providerURL(p harness.Provider) *url.URL {
 		return u
 	}
 	return mustParse(p.URL)
+}
+
+// localEndpoint normalizes a parsed AGENTBUS_LOCAL_MODEL_URL: a base whose
+// path ends in /v1 — Ollama's documented shape, or an endpoint behind a
+// proxy prefix that carries its own — loses that last element, because the
+// calls the relay sends already carry /v1 in their own path and the gateway
+// joins the base's path onto them (httputil.ReverseProxy's SetURL, which
+// concatenates): a base that kept its /v1 would send every call to
+// .../v1/v1/.... The list side agrees: models.Local targets <base>/v1/models
+// whatever the base's own path.
+func localEndpoint(u *url.URL) *url.URL {
+	if p, ok := strings.CutSuffix(strings.TrimSuffix(u.Path, "/"), "/v1"); ok {
+		c := *u
+		c.Path, c.RawPath = p, ""
+		return &c
+	}
+	return u
 }
 
 // relayAPIKey is the relay's name for the vendor API of harness's access

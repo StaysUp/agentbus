@@ -20,7 +20,7 @@ import (
 // ModelList is the answer to GET /api/v0/harnesses/{id}/models.
 type ModelList struct {
 	Harness string `json:"harness" doc:"The harness."`
-	Access  string `json:"access" doc:"The access: subscription, openrouter, api or a provider (xai)."`
+	Access  string `json:"access" doc:"The access: subscription, openrouter, api or a provider (xai, local)."`
 	models.List
 }
 
@@ -39,6 +39,10 @@ type ModelSources struct {
 	APIBase map[string]string
 	// APIKey is the key of that name set in Settings, or "" when none is.
 	APIKey func(name string) string
+	// LocalBase is a local model endpoint's OpenAI-compatible base, such as
+	// http://127.0.0.1:11434/v1 (AGENTBUS_LOCAL_MODEL_URL). "" is no
+	// endpoint: the local provider's list then says so.
+	LocalBase string
 	// KeyListed runs the unmodified harness in a clean home of its own so it
 	// prints the models it takes on an API key, with a placeholder key and
 	// no call (harness.KeyModelLister), and returns what it printed, for
@@ -57,9 +61,10 @@ var modelsRoute = route{method: "GET", path: "/api/v0/harnesses/{id}/models", op
 		"access api: the vendor's list-models call, made by control with the key set in Settings; for agy, whose --model takes only the models agy knows, not the Gemini API's whole list, " +
 		"agy's own agy models instead, run unmodified on control in a clean home of its own with the Gemini provider and a placeholder key, which makes no call. " +
 		"access xai (a provider): the models AgentBus offers first for it (source fixed), with no call; any other xAI model id is accepted. " +
+		"access local (a provider with no key, a local model endpoint): the endpoint's own list-models call, made by control with no key, and any model id is accepted; with no endpoint set, none with why. " +
 		"No subscription's own endpoint is called by AgentBus. A fetched list is kept with the time it was fetched and fetched again at most once an hour, or now with refresh=true; refresh changes nothing for a runner's report or a fixed list. " +
 		"An agent may still name a model the list lacks, and one that names none uses the tool's own default.",
-	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai). Required."},
+	query: []param{{name: "access", required: true, doc: "subscription, openrouter, api or a provider (xai, local). Required."},
 		{name: "refresh", doc: "true fetches the list again now, rather than the one kept within the hour. A plan's list comes from the runners' reports or a fixed list, which refresh does not change."}},
 	replies: []reply{ok(200, ModelList{}, "The models, or none with why."), fail(400, "No access was named."), fail(404, "No such harness, or it offers no such access.")},
 	at:      atNothing,
@@ -70,7 +75,7 @@ func (a *API) listModels(w http.ResponseWriter, r *http.Request, id string) {
 	q := r.URL.Query()
 	access := q.Get("access")
 	if access == "" {
-		writeError(w, http.StatusBadRequest, "access is required: subscription, openrouter, api or a provider (xai)")
+		writeError(w, http.StatusBadRequest, "access is required: subscription, openrouter, api or a provider (xai, local)")
 		return
 	}
 	if !ok || !harness.Offers(h.Info(), access) {
@@ -113,8 +118,13 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, r
 		return a.apiKeyModels(ctx, client, h, refresh)
 	}
 	// A provider: the models it offers first (harness.Providers); any other
-	// id is accepted.
+	// id is accepted. The local provider (a local model endpoint, Local)
+	// lists its endpoint's own models instead, and a typed id is still
+	// accepted.
 	if p, ok := harness.ProviderOf(access); ok {
+		if p.Local {
+			return a.localModels(ctx, client, refresh)
+		}
 		list := make([]models.Model, len(p.Models))
 		for i, id := range p.Models {
 			list[i] = models.Model{ID: id}
@@ -134,6 +144,20 @@ func (a *API) modelList(ctx context.Context, h harness.Harness, access string, r
 		}
 	}
 	return none(models.FromFixed, "")
+}
+
+// localModels are the models of a local model endpoint (the local provider):
+// its endpoint's own list call, made by control, with no key. With no
+// endpoint set the list says so; while the endpoint is down, the newest kept
+// list and why stand (models.Cache), and a typed model id is still accepted.
+func (a *API) localModels(ctx context.Context, client *http.Client, refresh bool) models.List {
+	src := a.cfg.Models
+	if src.LocalBase == "" {
+		return models.List{Models: []models.Model{}, Source: models.FromAPI, Error: credentials.LocalNotSet}
+	}
+	return src.Cache.Get("local", models.FromAPI, refresh, func() ([]models.Model, error) {
+		return models.Local(ctx, client, src.LocalBase)
+	})
 }
 
 // reportedModels are the model names the newest report of harness's models

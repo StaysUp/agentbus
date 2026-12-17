@@ -28,6 +28,7 @@ import (
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 )
 
@@ -200,10 +201,14 @@ var constraints = map[string]func(*openapi3.Schema){
 	// may hold any of them (PolicyBody).
 	"PolicyBody": func(s *openapi3.Schema) { s.Required = nil },
 
-	"TurnRequest":         closed,
-	"TurnRequest.agent":   pattern(sessionID.String()),
-	"TurnRequest.prompt":  minLength(1),
-	"TurnRequest.model":   pattern(runModel.String()),
+	"TurnRequest":        closed,
+	"TurnRequest.agent":  pattern(sessionID.String()),
+	"TurnRequest.prompt": minLength(1),
+	// The model's shape depends on the turn's agent's access (a local
+	// model endpoint's provider may take a name starting with a slash),
+	// which a static pattern cannot say: the pattern is the union of the
+	// two shapes, and the field's doc gives the rule.
+	"TurnRequest.model":   pattern(run.LocalModelShape.String()),
 	"TurnRequest.session": pattern(sessionID.String()),
 
 	// AgentRequest (PUT) and NewAgent (POST) share the same field rules
@@ -246,7 +251,10 @@ func init() {
 		"name":    func(s *openapi3.Schema) { minLength(1)(s); maxLength(agents.MaxName)(s) },
 		"harness": func(s *openapi3.Schema) { s.Enum = harnessEnum(); nameAgentHarnesses(s) },
 		"access":  func(s *openapi3.Schema) { s.Enum = accessEnum() },
-		"model":   pattern(runModel.String()),
+		// The union of the two model shapes: an agent on a local model
+		// endpoint's provider may hold a name starting with a slash, every
+		// other agent may not (the field's doc gives the rule).
+		"model":   pattern(run.LocalModelShape.String()),
 		"key_env": pattern(agents.KeyEnvShape()),
 	}
 	for _, typ := range []string{"AgentRequest", "NewAgent"} {

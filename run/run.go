@@ -57,11 +57,32 @@ const MaxPrompt = 256 << 10
 // MaxFolder bounds a turn's folder, in bytes.
 const MaxFolder = 4096
 
-// ModelShape is the shape of a model name: it is only ever the value of
-// --model. It takes OpenRouter's names too, such as
+// ModelShape is the shape of a model name an argument harness takes: it is
+// only ever the value of --model. It takes OpenRouter's names too, such as
 // deepseek/deepseek-v4.1-flash or a name with a :free variant. It never starts
-// with a dash, so it is never read as a flag.
+// with a dash or a slash: every argument parser reads a leading dash as a
+// flag, and the parser of some programs reads a leading slash as one too
+// (many Windows programs do; which parser reads a value as a flag is the
+// program's own, not the platform's).
 var ModelShape = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
+
+// LocalModelShape is the shape of a model name a local model endpoint's
+// provider takes: there the name never becomes an argument (the wire sends it
+// in the request body, to the endpoint), so it may start with a slash, as
+// llama.cpp's server names the .gguf file it serves. Only a provider whose
+// Provider.Local is set takes this shape (ModelShapeFor); every other access
+// takes ModelShape.
+var LocalModelShape = regexp.MustCompile(`^[A-Za-z0-9/][A-Za-z0-9._:/-]{0,127}$`)
+
+// ModelShapeFor says which shape a model name must have on an access: a local
+// model endpoint's provider takes LocalModelShape, every other access takes
+// ModelShape.
+func ModelShapeFor(access string) *regexp.Regexp {
+	if p, ok := harness.ProviderOf(access); ok && p.Local {
+		return LocalModelShape
+	}
+	return ModelShape
+}
 
 // SessionShape is the shape of a session id, and of a turn id.
 var SessionShape = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
@@ -111,7 +132,7 @@ func accessKnown(access string) bool {
 }
 
 // accessWords refuses an access that is none of accessKnown's.
-const accessWords = "access must be subscription, openrouter, api or a provider (xai)"
+const accessWords = "access must be subscription, openrouter, api or a provider (xai, local)"
 
 // Refused makes a refusal a Wire can return: status and the person's words.
 func Refused(status int, msg string) error { return refuse(status, msg) }
@@ -557,13 +578,22 @@ func KnownHarness(name string) bool {
 // unknownHarness refuses a turn on a harness no turn can start.
 func unknownHarness() string { return "agent must be " + harness.NameList() }
 
-// CheckPrompt says what is wrong with a prompt and a model, or "".
-func CheckPrompt(prompt, model string) string {
+// CheckPrompt says what is wrong with a prompt, or "".
+func CheckPrompt(prompt string) string {
 	if !PromptOK(prompt) {
 		return "prompt must be from 1 byte to 256 KiB, with no NUL byte"
 	}
-	if model != "" && !ModelShape.MatchString(model) {
-		return "model must match " + ModelShape.String()
+	return ""
+}
+
+// CheckModel says what is wrong with a turn's model on an access, or "". The
+// model takes ModelShapeFor's shape: a local model endpoint's provider may be
+// given a name starting with a slash (its name is sent in the request body,
+// never an argument), every other access may not.
+func CheckModel(model, access string) string {
+	shape := ModelShapeFor(access)
+	if model != "" && !shape.MatchString(model) {
+		return "model must match " + shape.String()
 	}
 	return ""
 }
@@ -577,7 +607,10 @@ func PromptOK(prompt string) bool {
 // returns once the turn's run.started and turn.started are stored and its
 // child has started, or a *Refusal saying why nothing ran.
 func (e *Engine) Start(req Request) (*Turn, error) {
-	if msg := CheckPrompt(req.Prompt, req.Model); msg != "" {
+	if msg := CheckPrompt(req.Prompt); msg != "" {
+		return nil, refuse(http.StatusBadRequest, msg)
+	}
+	if msg := CheckModel(req.Model, req.Access); msg != "" {
 		return nil, refuse(http.StatusBadRequest, msg)
 	}
 	if req.Turn == "" {

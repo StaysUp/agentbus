@@ -125,8 +125,13 @@ func TestCheckRefuses(t *testing.T) {
 		{Fields{Name: "x", Harness: "gemini", Access: Subscription}, "harness must be"},
 		{Fields{Name: "x", Harness: "agy", Access: OpenRouter, Model: "m"}, "cannot use access openrouter"},
 		{Fields{Name: "x", Harness: Claude, Access: API, KeyEnv: "ANTHROPIC_API_KEY"}, "for openrouter agents only"},
-		{Fields{Name: "x", Harness: Claude, Access: "local"}, "access must be"},
+		{Fields{Name: "x", Harness: Claude, Access: "nonesuch"}, "access must be"},
 		{Fields{Name: "x", Harness: Claude, Access: Subscription, Model: "--tools"}, "model must match"},
+		// An argument harness never takes a leading slash: /flag is a flag
+		// in some programs' argument parsing, Windows ones among them
+		// (run.ModelShape). Only a local model
+		// endpoint's provider takes one (run.LocalModelShape).
+		{Fields{Name: "x", Harness: Claude, Access: Subscription, Model: "/Users/jane/models/qwen2.gguf"}, "model must match"},
 		{Fields{Name: "x", Harness: Claude, Access: Subscription, KeyEnv: "OPENROUTER_API_KEY"}, "for openrouter agents only"},
 		{Fields{Name: "x", Harness: Claude, Access: OpenRouter}, "needs a model"},
 		{Fields{Name: "x", Harness: Claude, Access: OpenRouter, Model: "m", KeyEnv: "HOME"}, "ending in _KEY"},
@@ -139,6 +144,16 @@ func TestCheckRefuses(t *testing.T) {
 	oc := Fields{Name: "x", Harness: "opencode", Access: OpenRouter, Model: "z-ai/glm-5.3-flash"}
 	if got := Check(&oc); got != "" {
 		t.Errorf("an opencode agent on OpenRouter refused: %q", got)
+	}
+	// A local model id keeps slashes and colons short of an absolute path
+	// (llama.cpp's "models/qwen2.gguf", a quant's "qwen3:30b-q4_k_m"), and on
+	// the local provider it may be the file's absolute path itself: the name
+	// never becomes an argument there (run.LocalModelShape).
+	for _, m := range []string{"models/qwen2.gguf", "/Users/jane/models/qwen2.gguf", "qwen3:30b-q4_k_m"} {
+		loc := Fields{Name: "x", Harness: "opencode", Access: "local", Model: m}
+		if got := Check(&loc); got != "" {
+			t.Errorf("a local agent on a path-shaped model refused: %q", got)
+		}
 	}
 	ok := Fields{Name: "x", Harness: Codex, Access: OpenRouter, Model: "qwen/qwen3-coder:free"}
 	if got := Check(&ok); got != "" || ok.KeyEnv != DefaultKeyEnv {

@@ -5,8 +5,11 @@ package jobs
 // (AttemptStarted.StandIn, tokens.go), the runner's own gateway sends them
 // here, and the relay swaps the stand-in for the real credential on the way
 // out: an API key from control's environment or set in Settings (package
-// credentials). A plan turn's calls never come here since 0.6.11: they go to
-// the vendor on the tool's own login on the runner's machine (own.go). The vendor's reply goes back as it came.
+// credentials). A local model endpoint (a provider with no key,
+// AGENTBUS_LOCAL_MODEL_URL) takes none: its relay strips the stand-in and
+// writes no credential (Upstream.Keyless). A plan turn's calls never come
+// here since 0.6.11: they go to the vendor on the tool's own login on the
+// runner's machine (own.go). The vendor's reply goes back as it came.
 //
 // Which credential, by one rule: that of the agent the stand-in's job names,
 // as control read it from its saved agents when the turn was asked for. The
@@ -52,8 +55,13 @@ const RelayPrefix = "/relay/"
 // Harness names the one harness whose subscription a call there gets.
 type Upstream struct {
 	URL     *url.URL
-	Access  string // subscription, openrouter, api or a provider's name (xai)
+	Access  string // subscription, openrouter, api or a provider's name (xai, local)
 	Harness string // for a subscription or api: the harness whose vendor this is
+	// Keyless says the vendor takes no credential: a local model endpoint
+	// (AGENTBUS_LOCAL_MODEL_URL). Every call is still bound to its turn and
+	// recorded, but the stand-in is stripped, no Authorization is written,
+	// and no credential is read (turnCredential).
+	Keyless bool
 	// Under, when set, is how every vendor path relayed here starts, such
 	// as "v1internal:" for agy's Code Assist methods. Any other path gets
 	// no credential.
@@ -154,7 +162,8 @@ func (s *Server) relay(w http.ResponseWriter, r *http.Request) {
 	}
 	session := assignedSession(j)
 	rl := gateway.Relayed{Session: session, Turn: j.Turn, Path: "/" + rest,
-		Edited: gateway.EditedOf(r.Header.Get(gateway.EditedHeader))}
+		Edited:  gateway.EditedOf(r.Header.Get(gateway.EditedHeader)),
+		Keyless: up.Keyless}
 	g := gatewayFor(up.Gateways, r.Method, rl.Path)
 	// Read once the call holds its turn open: the record and a renewal can
 	// take a while. A call that goes with no credential reads none.
@@ -193,11 +202,28 @@ const (
 // came over the relay from a runner or from a gateway of agentbus up in
 // this process (Local).
 func (s *Server) turnCredential(j queue.Job, up Upstream) (func(http.Header), gateway.Signin, *gateway.Refusal) {
+	if up.Keyless {
+		// A vendor that takes no credential (a local model endpoint):
+		// the call is bound to its turn and recorded as any other, but
+		// no key is read and none is written; the header only takes the
+		// stand-in off (stripStandIn).
+		return stripStandIn, gateway.Signin{}, nil
+	}
 	cred, status, why := s.credential(j, up)
 	if why != "" {
 		return nil, gateway.Signin{}, refusal(status, why)
 	}
 	return credentialHeader(cred), gateway.Signin{}, nil
+}
+
+// stripStandIn is the header set a keyless vendor's calls get: the agent's
+// stand-in comes off, and no credential takes its place.
+func stripStandIn(h http.Header) {
+	// The agent's stand-in is in one of these: it goes, and nothing of a
+	// key is written in its place.
+	h.Del("X-Api-Key")
+	h.Del("X-Goog-Api-Key")
+	h.Del("Authorization")
 }
 
 // credentialHeader sets cred on a request to the vendor, in place of the

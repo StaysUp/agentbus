@@ -150,7 +150,7 @@ func TestRequiredQueryParametersAtRuntime(t *testing.T) {
 		outcome = "/api/v0/workspaces/s1/outcome"
 	)
 	for _, tc := range []struct{ path, message string }{
-		{models, "access is required: subscription, openrouter, api or a provider (xai)"},
+		{models, "access is required: subscription, openrouter, api or a provider (xai, local)"},
 		{search, "q is required once: 1 to 256 bytes of UTF-8, with no NUL byte"},
 		{outcome, "event must be sent once: the event a workspace action's 202 named (evt_...)"},
 	} {

@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,29 @@ func TestReady(t *testing.T) {
 		if why := p.Ready(n); why == "" {
 			t.Fatalf("%+v: an access with no source is ready", n)
 		}
+	}
+}
+
+// A local model endpoint's plug: it gives no credential, ever, and says why
+// a turn on it cannot start while the endpoint is not set.
+func TestLocalKey(t *testing.T) {
+	if why := (Plug{}).Ready(Need{Access: "local"}); why == "" {
+		t.Fatal("an access with no source is ready")
+	}
+	p := Plug{"local": LocalKey{}}
+	if why := p.Ready(Need{Access: "local"}); why != LocalNotSet {
+		t.Fatalf("no endpoint: %q", why)
+	}
+	u, err := url.Parse("http://127.0.0.1:11434/v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p = Plug{"local": LocalKey{URL: u}}
+	if why := p.Ready(Need{Access: "local"}); why != "" {
+		t.Fatalf("an endpoint set is not ready: %q", why)
+	}
+	if _, err := p.Credential(Need{Access: "local"}); err == nil {
+		t.Fatal("a keyless source gave a credential")
 	}
 }
 

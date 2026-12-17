@@ -75,6 +75,11 @@ type Relayed struct {
 	Edited []string
 	// Path is the vendor path, decoded, such as /v1/messages.
 	Path string
+	// Keyless says the vendor takes no credential (a local model endpoint,
+	// AGENTBUS_LOCAL_MODEL_URL): the relay's Header strips the stand-in and
+	// writes no Authorization, no credential is read, and the guard demands
+	// none and refuses one the call carries (own.go).
+	Keyless bool
 	// Header edits the request that goes to the vendor: it adds the
 	// credential. It never reads a value into an event or a log.
 	Header func(http.Header)

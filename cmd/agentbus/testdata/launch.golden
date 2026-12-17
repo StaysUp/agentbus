@@ -471,7 +471,8 @@ run.ended resume_id="sid-1"
 replay_base claude
 === claude access unknown
 --- turn t_1 harness="claude" access="local" model=""
-refused 400 access must be subscription, openrouter, api or a provider (xai)
+refused 400 Claude Code cannot run on access local
+log run.refused agent=claude access=local reason=wire
 === claude api key, not relayed
 --- turn t_1 harness="claude" access="api" model=""
 refused 400 an agent on an API key runs only where control adds its key; run it on agentbus up or a runner
@@ -1542,7 +1543,8 @@ context.added instructions=381 mcp_instructions=105
 run.ended resume_id="tid-1"
 === codex access unknown
 --- turn t_1 harness="codex" access="local" model=""
-refused 400 access must be subscription, openrouter, api or a provider (xai)
+refused 400 Codex cannot run on access local
+log run.refused agent=codex access=local reason=wire
 === codex api key, not relayed
 --- turn t_1 harness="codex" access="api" model=""
 refused 400 an agent on an API key runs only where control adds its key; run it on agentbus up or a runner

@@ -119,6 +119,31 @@ func TestAPIKeyToItsOwnVendor(t *testing.T) {
 	}
 }
 
+// A keyless upstream's calls (a local model endpoint) read no credential:
+// the header only takes the agent's stand-in off, no key takes its place,
+// and no source is consulted (an empty Plug would refuse a read).
+func TestKeylessUpstreamTakesNoCredential(t *testing.T) {
+	s := &Server{cfg: Config{Credentials: credentials.Plug{}}}
+	set, sub, refused := s.turnCredential(queue.Job{Spec: queue.Spec{Harness: "opencode", Access: "local"}},
+		Upstream{Access: "local", Keyless: true})
+	if refused != nil {
+		t.Fatalf("refused: %s", refused.Body)
+	}
+	// No key is no subscription: its reply's plan usage is stored nowhere.
+	if sub != (gateway.Signin{}) {
+		t.Fatalf("a keyless call named subscription %+v", sub)
+	}
+	h := http.Header{"Authorization": {"Bearer abr_placeholder"}, "X-Api-Key": {"abr_placeholder"},
+		"X-Goog-Api-Key": {"abr_placeholder"}, "Content-Type": {"application/json"}}
+	set(h)
+	if h.Get("Authorization") != "" || h.Get("X-Api-Key") != "" || h.Get("X-Goog-Api-Key") != "" {
+		t.Fatalf("headers: %v", h)
+	}
+	if h.Get("Content-Type") != "application/json" {
+		t.Fatalf("the strip took a header it is not for: %v", h)
+	}
+}
+
 // fixedKey gives each harness its key.
 type fixedKey map[string]credentials.Cred
 

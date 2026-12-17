@@ -261,6 +261,137 @@ func TestRelayNeverSendsAnAgentBusToken(t *testing.T) {
 	}
 }
 
+// A keyless relay's call (a local model endpoint, Relayed.Keyless) takes no
+// credential: the guard asks none of it, and the call leaves with none, the
+// relay having stripped the agent's stand-in (jobs/relay.go's stripStandIn).
+func TestKeylessRelaySendsNoCredential(t *testing.T) {
+	vendor := newHop(t, "application/json", anthReply, nil)
+	u, _ := url.Parse(vendor.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.ServeRelayed(w, r, Relayed{Session: "s1", Turn: "t_1", Path: strings.TrimPrefix(r.URL.Path, "/relay"), Keyless: true,
+			Header: func(h http.Header) {
+				for _, name := range credentialHeaders {
+					h.Del(name)
+				}
+			}})
+	}))
+	req, _ := http.NewRequest("POST", srv.URL+"/relay/v1/messages", strings.NewReader(anthRequest))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Api-Key", StandInPrefix+"thestandin")
+	resp, err := rawClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	srv.Close()
+	if !g.Settle("s1", "t_1", time.Hour) {
+		t.Fatal("the turn did not settle")
+	}
+	g.Close()
+	if resp.StatusCode != 200 || len(vendor.got()) != 1 {
+		t.Fatalf("%d %s, the vendor got %d calls; want it sent", resp.StatusCode, body, len(vendor.got()))
+	}
+	for _, h := range vendor.got() {
+		vals, _ := credentialValues(h, "")
+		if len(vals) != 0 {
+			t.Errorf("the vendor got a credential: %v", h)
+		}
+	}
+}
+
+// A keyless relay's call that carries a credential anyway (the relay's strip
+// failed, or a keyed path was wired keyless) goes nowhere: 403, the record
+// says why, and the vendor is never called. The guard demands none of a
+// keyless call, and refuses one it carries (own.go).
+func TestKeylessRelayRefusesACredentialItCarries(t *testing.T) {
+	vendor := newHop(t, "application/json", anthReply, nil)
+	u, _ := url.Parse(vendor.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.ServeRelayed(w, r, Relayed{Session: "s1", Turn: "t_1", Path: strings.TrimPrefix(r.URL.Path, "/relay"), Keyless: true})
+	}))
+	// A credential that is not a token of AgentBus: it reaches the keyless
+	// rule, past the token rule.
+	req, _ := http.NewRequest("POST", srv.URL+"/relay/v1/messages", strings.NewReader(anthRequest))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Api-Key", "sk-leaked-notagentbus")
+	resp, err := rawClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	srv.Close()
+	if !g.Settle("s1", "t_1", time.Hour) {
+		t.Fatal("the turn did not settle")
+	}
+	g.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("%d %s; want 403 with the reason", resp.StatusCode, body)
+	}
+	if got := len(vendor.got()); got != 0 {
+		t.Fatalf("the vendor got %d calls; want none", got)
+	}
+	// A relayed refusal is kept on the call's model.responded, as every
+	// relayed call's outcome is.
+	for _, e := range mem.Events() {
+		if e.Kind == "model.responded" && e.Status == http.StatusForbidden {
+			if e.Error != vendorKeylessCredential {
+				t.Errorf("model.responded with %q, want %q", e.Error, vendorKeylessCredential)
+			}
+			return
+		}
+	}
+	t.Errorf("no refused model.responded in %+v", mem.Events())
+}
+
+// A local endpoint URL that carries /v1 is normalized before it wires a
+// gateway or the relay (cmd/agentbus's localEndpoint, pinned there): the
+// calls' own paths already carry /v1, and the gateway joins the base's path
+// onto them (ReverseProxy's SetURL), so a base that kept /v1 would send
+// every call to /v1/v1/... Here the base carries no path — the shape
+// localEndpoint produces — so the call's vendor path arrives as it is.
+func TestKeylessRelayBasePathNotDoubled(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, anthReply)
+	}))
+	t.Cleanup(vendor.Close)
+	u, _ := url.Parse(vendor.URL)
+	mem := &event.Memory{}
+	g := New(u, anthropic.Adapter{}, mem)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.ServeRelayed(w, r, Relayed{Session: "s1", Turn: "t_1", Path: strings.TrimPrefix(r.URL.Path, "/relay"), Keyless: true})
+	}))
+	req, _ := http.NewRequest("POST", srv.URL+"/relay/v1/messages", strings.NewReader(anthRequest))
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := rawClient().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	srv.Close()
+	if !g.Settle("s1", "t_1", time.Hour) {
+		t.Fatal("the turn did not settle")
+	}
+	g.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	if len(paths) != 1 || paths[0] != "/v1/messages" {
+		t.Fatalf("the endpoint saw %v; want one /v1/messages, never /v1/v1/...", paths)
+	}
+}
+
 // A credential in the query is read from the raw query, as it is sent and
 // as the vendor decodes it, a bad escape beside a good one too (review r2:
 // url.Query drops a part it cannot parse, which still left as sent). Only a
@@ -297,7 +428,7 @@ func TestVendorRefusedReadsCredentialsInTheQuery(t *testing.T) {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 		req.Header.Set("X-Api-Key", "sk-real")
-		if got := vendorRefused(req, true); got != c.want {
+		if got := vendorRefused(req, false, true); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
 		}
 	}
