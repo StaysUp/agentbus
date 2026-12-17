@@ -415,12 +415,14 @@ func TestMoveCopiesIn(t *testing.T) {
 	}
 }
 
-// A wall refused for a copy in the data folder says what to do, in fixed
-// words; any other refusal keeps its own.
+// A wall refusal keeps only fixed wording, even for a wrapped error.
 func TestWallErrorNamesACopyInTheDataFolder(t *testing.T) {
 	t.Parallel()
 	if got := wallError(fmt.Errorf("built: %w", wall.ErrInData)).Error(); !strings.Contains(got, "close the session and start a new one") {
 		t.Errorf("a copy in the data folder: %q", got)
+	}
+	if got := wallError(fmt.Errorf("private folder: %w", wall.ErrPattern)); got != wall.ErrPattern {
+		t.Errorf("a path srt reads as a pattern: %v", got)
 	}
 	if got := wallError(errors.New("anything")).Error(); got != "its settings could not be written" {
 		t.Errorf("another refusal: %q", got)

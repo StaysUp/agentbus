@@ -1681,7 +1681,7 @@ func (s *service) startRunner(c config, self, enrollToken string, svcLog *logfil
 		Engine:  s.eng, Store: s.store, Logf: svcLog.Printf, Labels: c.labels,
 		LookPath: c.lookPath, Environ: c.environ,
 		Wall: func(ctx context.Context) wall.Result {
-			w := probeWall(ctx, c.lookPath, c.environ())
+			w := probeWall(ctx, c.lookPath, c.environ()).ForFolders(c.home, workdir)
 			// Said once: where the person started the runner, and in its
 			// log. The shape of each turn's wall is the runner's to read off
 			// this result (runner, wallReading), never kept here.
@@ -2027,10 +2027,11 @@ func wallRefused(dir string) ([]engine.WallRefusal, bool) {
 	return out, incomplete
 }
 
-// wallError is why a wall was not built, in fixed words: a copy that
-// AgentBus 0.6.7 or earlier made in the data folder, which the wall hides
-// whole, is told apart.
+// wallError gives a fixed reason without exposing a path from a wrapped error.
 func wallError(err error) error {
+	if errors.Is(err, wall.ErrPattern) {
+		return wall.ErrPattern
+	}
 	if errors.Is(err, wall.ErrInData) {
 		return errors.New("this session's copy was made by AgentBus 0.6.7 or earlier, in the data folder a Copy turn's wall now hides whole: close the session and start a new one")
 	}

@@ -131,6 +131,40 @@ func wallLines(t *testing.T, log string) []wallLine {
 	return out
 }
 
+// The probe's own temp folder works, but every turn's wall must hide the
+// runner's data folder. Control must know that problem before the first turn.
+func TestXProcWallPatternInRunnerHome(t *testing.T) {
+	x := startServer(t)
+	home := filepath.Join(t.TempDir(), "private-[dev]")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	x.startRunnerAt(home, x.base, "box", realTemp(t))
+	waitWallReport(t, x, "box")
+	w := wallOf(t, x, "box")
+	problem, _ := w["problem"].(string)
+	if w["version"] != wall.Version || fmt.Sprint(w["levels"]) != "[]" ||
+		!strings.Contains(problem, "pattern") || strings.Contains(problem, filepath.Base(home)) {
+		t.Fatalf("wall report for a runner whose data folder is a pattern: %v", w)
+	}
+	f := x.folders()[0]
+	for _, mode := range []string{"copy", "sandbox", "direct"} {
+		code, st := x.startTurnX(map[string]any{"folder_ref": f.Ref, "machine": f.Machine,
+			"mode": mode, "isolate": mode != "direct", "agent": "shell", "prompt": "echo ok"})
+		if code/100 != 2 || st.Turn == "" {
+			t.Fatalf("%s start: %d %+v", mode, code, st)
+		}
+		if mode == "direct" {
+			x.waitTurnEnd(st.Turn, "completed")
+			continue
+		}
+		x.waitTurnEnd(st.Turn, "failed")
+		if _, why := x.turnOf(st.Turn); !strings.Contains(why, problem) {
+			t.Errorf("%s refusal %q lacks the reported problem %q", mode, why, problem)
+		}
+	}
+}
+
 // The one wall, with control and separate runner processes. Each runner
 // probes srt and control lists what it found. Every turn of a Copy workspace
 // must run in the Copy wall: a runner that cannot build it refuses the turn
