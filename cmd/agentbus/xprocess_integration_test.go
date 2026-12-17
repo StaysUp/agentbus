@@ -220,9 +220,15 @@ func (x *xproc) addRunnerVia(server, name string, folders ...string) {
 // startRunner is addRunnerVia that answers the runner's process, so a test
 // can stop it.
 func (x *xproc) startRunner(server, name string, folders ...string) *exec.Cmd {
+	x.t.Helper()
+	return x.startRunnerAt(server, name, x.t.TempDir(), folders...)
+}
+
+// startRunnerAt is startRunner with the runner's data folder home: a second
+// call on the same home is the same machine signing in again.
+func (x *xproc) startRunnerAt(server, name, home string, folders ...string) *exec.Cmd {
 	t := x.t
 	t.Helper()
-	home := t.TempDir()
 	if x.runnerHomes == nil {
 		x.runnerHomes = map[string]string{}
 	}
@@ -230,13 +236,13 @@ func (x *xproc) startRunner(server, name string, folders ...string) *exec.Cmd {
 	signInRunner(t, x.base, x.tok, home, name)
 	t.Cleanup(func() {
 		if t.Failed() {
-			b, _ := os.ReadFile(filepath.Join(home, "logs", "service.log"))
+			b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log"))
 			t.Logf("runner %s service.log:\n%s", name, b)
 		}
 	})
 	bin := fakeAgentDir(t)
 	env := append(ownEnv(t).Environ(),
-		"AGENTBUS_HOME="+home,
+		runnerFolderEnv(home),
 		"PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1",
 		// The runner's own environment must not send an agent elsewhere.

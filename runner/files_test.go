@@ -76,26 +76,12 @@ func TestWriteSessionFileQuota(t *testing.T) {
 	}
 }
 
-func TestFileWorkUsesOldWorkdirAndRefusesClosing(t *testing.T) {
+func TestFileWorkWritesInWorkdirAndRefusesClosing(t *testing.T) {
 	t.Parallel()
-	src := t.TempDir()
-	if err := os.WriteFile(filepath.Join(src, "a.txt"), []byte("hi\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	oldWD := t.TempDir()
-	newWD := t.TempDir()
-	ws := "ws_oldwd000000001"
-	b, ok := isolation.Get("copy")
-	if !ok {
-		t.Fatal("copy backend missing")
-	}
-	s, err := b.Open(isolation.Request{ID: ws, Workdir: oldWD, Folder: src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = b.Close(s) })
+	wd := t.TempDir()
+	ws := "ws_filewd0000001"
 
-	pngBytes := []byte("\x89PNG\r\n\x1a\noldwd")
+	pngBytes := []byte("\x89PNG\r\n\x1a\nfilewd")
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(pngBytes)
@@ -108,18 +94,17 @@ func TestFileWorkUsesOldWorkdirAndRefusesClosing(t *testing.T) {
 	}
 	r := &Runner{
 		cfg: Config{
-			Queue:       srv.URL,
-			Workdir:     newWD,
-			OldWorkdirs: []string{oldWD},
-			Folders:     reg,
-			Logf:        t.Logf,
+			Queue:   srv.URL,
+			Workdir: wd,
+			Folders: reg,
+			Logf:    t.Logf,
 		},
 		short: srv.Client(),
 	}
 	at := &attempt{
 		r: r,
 		job: queue.Job{
-			ID:   "job_file_old",
+			ID:   "job_file_wd",
 			Kind: queue.KindFile,
 			Spec: queue.Spec{
 				Machine:       reg.Machine(),
@@ -141,11 +126,8 @@ func TestFileWorkUsesOldWorkdirAndRefusesClosing(t *testing.T) {
 	if err != nil || res.File == nil {
 		t.Fatalf("ReadResult: err=%v res=%+v", err, res)
 	}
-	if !strings.HasPrefix(res.File.Path, oldWD+string(filepath.Separator)) {
-		t.Fatalf("expected path inside oldWD %q, got %q", oldWD, res.File.Path)
-	}
-	if _, err := os.Stat(isolation.FilesDir(newWD, ws)); !os.IsNotExist(err) {
-		t.Fatalf("file should not be written in newWD when copy lives in oldWD")
+	if !strings.HasPrefix(res.File.Path, wd+string(filepath.Separator)) {
+		t.Fatalf("expected path inside wd %q, got %q", wd, res.File.Path)
 	}
 
 	// Refuses when holdCopy marked the attempt closing.

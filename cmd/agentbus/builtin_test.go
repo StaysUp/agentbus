@@ -1,23 +1,36 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/staysup/agentbus/queue"
 )
 
-// What up says of the turns its stop leaves running: nothing for none, and a
-// line that names the count and the way to stop them.
-func TestStillRunning(t *testing.T) {
+// A stop always says one line that the service stopped, also with no turn
+// running (#482: up stopped with none said nothing). With turns left running
+// in up's built-in runner, the same line names the count and the way to stop
+// them.
+func TestStoppedLine(t *testing.T) {
 	t.Parallel()
-	for n, want := range map[int]string{
-		-1: "",
-		0:  "",
-		1:  "1 turn is still running: stopping agentbus up does not stop it. Start agentbus up again to watch or stop it",
-		3:  "3 turns are still running: stopping agentbus up does not stop them. Start agentbus up again to watch or stop them",
+	for _, c := range []struct {
+		mode string
+		n    int
+		want string
+	}{
+		{modeUp, -1, "agentbus up stopped"},
+		{modeUp, 0, "agentbus up stopped"},
+		{modeServer, 0, "agentbus server stopped"},
+		{modeRunner, 0, "agentbus runner stopped"},
+		{modeUp, 1, "agentbus up stopped. 1 turn is still running: stopping agentbus up does not stop it. Start agentbus up again to watch or stop it"},
+		{modeUp, 3, "agentbus up stopped. 3 turns are still running: stopping agentbus up does not stop them. Start agentbus up again to watch or stop them"},
 	} {
-		if got := stillRunning(n); got != want {
-			t.Errorf("stillRunning(%d) = %q, want %q", n, got, want)
+		got := stoppedLine(c.mode, c.n)
+		if got != c.want {
+			t.Errorf("stoppedLine(%q, %d) = %q, want %q", c.mode, c.n, got, c.want)
+		}
+		if strings.Contains(got, "\n") {
+			t.Errorf("stoppedLine(%q, %d) is more than one line", c.mode, c.n)
 		}
 	}
 }

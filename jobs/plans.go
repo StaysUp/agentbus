@@ -33,7 +33,7 @@ func (s *Server) recordPlans(rn queue.Runner, c *queue.Capabilities) {
 		}
 		for _, p := range row.Plan {
 			e := event.Event{ID: planEventID(rn.ID, row.Name, p), Kind: event.PlanUsage, Time: p.ReadAt.UTC(), Vendor: plan.Vendor,
-				Plan: &event.Plan{Subscription: row.Name, Account: row.Account, Runner: rn.ID, Window: p.Window,
+				Plan: &event.Plan{Subscription: row.Name, Account: row.Account, Runner: machineOf(rn, c), Window: p.Window,
 					WindowMinutes: p.WindowMinutes, UsedPercent: p.UsedPercent, ResetsAt: utc(p.ResetsAt)}}
 			if _, err := s.cfg.Record.AppendOnce(e); err != nil && s.Logf != nil {
 				s.Logf("jobs.plan_record_failed runner=%s harness=%s", rn.ID, row.Name)
@@ -55,4 +55,15 @@ func utc(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
+}
+
+// machineOf is the machine a plan reading of runner rn is named by: the one
+// its sign-in holds, which a report never changes (queue/machines.go), and
+// which the heartbeat claims (queue.NameMachine) before it records a
+// reading. The report's is a fallback for a report that names none.
+func machineOf(rn queue.Runner, c *queue.Capabilities) string {
+	if m := rn.MachineID(); m != "" {
+		return m
+	}
+	return c.MachineID()
 }

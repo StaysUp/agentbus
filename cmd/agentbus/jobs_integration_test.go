@@ -204,10 +204,10 @@ func TestUpRunsAJobOnItsOwnRunner(t *testing.T) {
 		t.Fatalf("record of the job's session: %v", kinds)
 	}
 	// The data folder holds the queue beside the record, and the runner's
-	// identity. No enrollment token is written: no other machine can join
-	// with one.
-	for _, f := range []string{"jobs.db", "runner.json"} {
-		if _, err := os.Stat(filepath.Join(home, f)); err != nil {
+	// own folder its identity. No enrollment token is written: no other
+	// machine can join with one.
+	for _, f := range []string{filepath.Join(home, "jobs.db"), filepath.Join(upRunnerState(home), "runner.json")} {
+		if _, err := os.Stat(f); err != nil {
 			t.Errorf("%s: %v", f, err)
 		}
 	}
@@ -253,7 +253,7 @@ func TestServerAndRunner(t *testing.T) {
 	if code, _, _ := postAPI(t, server, tok, "/api/v0/workspaces", []byte(`{"folder":`+jsonStr(folder)+`}`)); code != 503 {
 		t.Fatalf("POST /api/v0/workspaces with a path on the server and no connector: %d, want 503", code)
 	}
-	fr, err := folders.Open(filepath.Join(runnerHome, "folders.json"))
+	fr, err := runnerFolders(runnerHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -277,7 +277,7 @@ func TestServerAndRunner(t *testing.T) {
 	}
 
 	signInRunner(t, "http://"+server.addr, tok, runnerHome, "far")
-	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
+	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: stateOf(runnerHome), work: workOf(runnerHome), upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: look, noReplay: true,
 		server: "http://" + server.addr, runnerName: "far", folders: []string{folder}})
 	if err != nil {

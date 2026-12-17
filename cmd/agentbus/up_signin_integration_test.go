@@ -148,7 +148,7 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder, runnerHome := t.TempDir(), t.TempDir()
-	fr, err := folders.Open(filepath.Join(runnerHome, "folders.json"))
+	fr, err := runnerFolders(runnerHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestUpRecordsEveryRunnersCallsOnce(t *testing.T) {
 	signInRunner(t, "http://"+up.addr, tok, runnerHome, "far")
 	// Its plan turn goes from its own gateway to the vendor, on its own
 	// login, so its machine is pointed at the fake vendor too.
-	far, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL(vendor.URL),
+	far, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: stateOf(runnerHome), work: workOf(runnerHome), upstream: mustURL(vendor.URL),
 		chatgpt: mustURL("http://127.0.0.1:1"), openrouter: mustURL("http://127.0.0.1:1"), logf: t.Logf, noReplay: true,
 		lookPath: func(string) (string, error) { return self, nil }, getenv: ownEnv(t).Getenv,
 		server: "http://" + up.addr, runnerName: "far", folders: []string{folder}})

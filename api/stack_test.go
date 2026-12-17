@@ -147,7 +147,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	if atOnce == 0 {
 		atOnce = 8
 	}
-	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, rn.ID(), &atOnce); err != nil {
+	if _, err := q.SetTurnsAtOnce(queue.DefaultTeam, fr.Machine(), &atOnce); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan struct{}, 1)

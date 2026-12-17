@@ -89,8 +89,8 @@ func TestOwnLoginStartAndRecord(t *testing.T) {
 			if err != nil || len(evs) != 1 {
 				t.Fatalf("plan usage %d %v", len(evs), err)
 			}
-			if p := evs[0].Plan; p.Runner != a.Runner.ID || p.Connection != "" || p.Account != account || p.UsedPercent != 25 {
-				t.Errorf("stored %+v, want runner %s and no connection", p, a.Runner.ID)
+			if p := evs[0].Plan; p.Runner != testConnector || p.Connection != "" || p.Account != account || p.UsedPercent != 25 {
+				t.Errorf("stored %+v, want runner %s and no connection", p, testConnector)
 			}
 			for name, bad := range map[string]*event.Plan{
 				"no plan":         nil,

@@ -201,12 +201,12 @@ func (s *unrecordedCopy) startServer(skewMS int) {
 }
 
 func (s *unrecordedCopy) startRunner() {
-	logPath := filepath.Join(s.runnerHome, "logs", "service.log")
+	logPath := filepath.Join(stateOf(s.runnerHome), "logs", "service.log")
 	before, err := os.ReadFile(logPath)
 	if err != nil && !os.IsNotExist(err) {
 		s.t.Fatal(err)
 	}
-	env := append(os.Environ(), "AGENTBUS_HOME="+s.runnerHome,
+	env := append(os.Environ(), runnerFolderEnv(s.runnerHome),
 		"PATH="+s.fake+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+s.t.TempDir(),
 		// Full Copy has the unreadable-directory failure and supports resetting

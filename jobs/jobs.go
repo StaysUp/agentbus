@@ -761,12 +761,42 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	// which RunnerBeat then takes, is recorded: a stale one's older reading
 	// would read as the latest. Beats of one runner come one at a time
 	// (runner.beat), so the generation rn was read with still holds.
-	if b.Capabilities != nil && b.Generation > rn.Generation {
-		s.recordPlans(rn, b.Capabilities)
+	// A sign-in that holds no machine claims the one its report names first
+	// (queue.NameMachine): a refused claim records nothing, and an accepted
+	// one names the machine its readings are recorded under.
+	newer := b.Capabilities != nil && b.Generation > rn.Generation
+	var named bool
+	var err error
+	if newer && rn.MachineID() == "" && b.Capabilities.MachineID() != "" {
+		mid := b.Capabilities.MachineID()
+		named, err = s.cfg.Queue.NameMachine(rn.ID, mid)
+		if err == nil {
+			c := queue.Capabilities{}
+			if rn.Caps != nil {
+				c = *rn.Caps
+			}
+			c.Machine = mid
+			rn.Caps = &c
+		}
 	}
-	got, err := s.cfg.Queue.RunnerBeat(rn.ID, queue.Beat{Labels: b.Labels, Generation: b.Generation,
-		Report: b.Capabilities, Probed: b.Probed, ProbeEvery: s.cfg.ProbeEvery})
-	if err != nil {
+	var got queue.BeatAnswer
+	if err == nil {
+		if newer {
+			s.recordPlans(rn, b.Capabilities)
+		}
+		got, err = s.cfg.Queue.RunnerBeat(rn.ID, queue.Beat{Labels: b.Labels, Generation: b.Generation,
+			Report: b.Capabilities, Probed: b.Probed, ProbeEvery: s.cfg.ProbeEvery})
+	}
+	switch {
+	case errors.Is(err, queue.ErrNotFound):
+		// Retired since its token was read: another sign-in of its machine
+		// was let in (queue/machines.go).
+		fail(w, http.StatusUnauthorized, "this runner's sign-in was replaced: run agentbus join on this machine again")
+		return
+	case errors.Is(err, queue.ErrMachineHeld):
+		fail(w, http.StatusBadRequest, "the report names another machine than this runner signed in as; another sign-in holds it")
+		return
+	case err != nil:
 		s.internal(w)
 		return
 	}
@@ -775,8 +805,13 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 			Generation: got.Runner.Generation})
 		return
 	}
+	if named || got.Named {
+		// Its enroll or sign-in named no machine: it is a machine, and
+		// listed, from this report on.
+		s.enrolled(got.Runner)
+	}
 	if got.Changed {
-		s.reported(rn)
+		s.reported(got.Runner)
 	}
 	writeJSON(w, http.StatusOK, RunnerBeatReply{Runner: got.Runner, ControlVersion: s.cfg.Version, Protocol: ProtocolVersion, Generation: got.Runner.Generation,
 		Report: got.Ask, ProbeMS: s.cfg.ProbeEvery.Milliseconds()})
@@ -957,13 +992,15 @@ func newRunnerToken() string {
 	return runnerTokenPrefix + queue.NewID("") + queue.NewID("") + queue.NewID("") + queue.NewID("")
 }
 
-// enrolled logs and records a runner added to control.
+// enrolled logs and records a runner added to control. The record names it
+// by its machine id, so a runner whose enroll or sign-in named no machine is
+// recorded by its first report that does (RunnerBeat's Named).
 func (s *Server) enrolled(rn queue.Runner) {
 	if s.Logf != nil {
-		s.Logf("runner.enrolled id=%s name=%q", rn.ID, rn.Name)
+		s.Logf("runner.enrolled id=%s machine=%s name=%q", rn.ID, rn.MachineID(), rn.Name)
 	}
-	if s.cfg.Record != nil {
-		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.ID}); err != nil && s.Logf != nil {
+	if s.cfg.Record != nil && rn.MachineID() != "" {
+		if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerEnrolled, Time: rn.Created, Runner: rn.MachineID()}); err != nil && s.Logf != nil {
 			s.Logf("store.error what=%s", event.RunnerEnrolled)
 		}
 	}
@@ -973,10 +1010,10 @@ func (s *Server) enrolled(rn queue.Runner) {
 // its CLIs (queue.BeatAnswer.Changed): runner.reported, which a client
 // follows on the events stream to read the report again now.
 func (s *Server) reported(rn queue.Runner) {
-	if s.cfg.Record == nil {
+	if s.cfg.Record == nil || rn.MachineID() == "" {
 		return
 	}
-	if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerReported, Time: time.Now().UTC(), Runner: rn.ID}); err != nil && s.Logf != nil {
+	if _, err := s.cfg.Record.AppendOnce(event.Event{ID: queue.NewID("evt_"), Kind: event.RunnerReported, Time: time.Now().UTC(), Runner: rn.MachineID()}); err != nil && s.Logf != nil {
 		s.Logf("store.error what=%s", event.RunnerReported)
 	}
 }

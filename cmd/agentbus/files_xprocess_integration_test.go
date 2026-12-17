@@ -394,7 +394,7 @@ func TestXProcDirectWorkspaceRefusesFileUpload(t *testing.T) {
 		t.Fatalf("direct upload status = %d, want 409", resp.StatusCode)
 	}
 	// Verify no .files directory was created in the runner's workdir.
-	if _, err := os.Stat(filepath.Join(runnerHome, "worktrees", ".files")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(copiesIn(workOf(runnerHome)), ".files")); !os.IsNotExist(err) {
 		t.Fatalf("expected no .files dir for refused Direct upload, stat err=%v", err)
 	}
 }

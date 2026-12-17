@@ -39,7 +39,7 @@ func TestRemovedRunnerEndsItsSessionsWork(t *testing.T) {
 	if _, _, ok, _, err := q.Take(other.ID, lease, LaneInteractive); err != nil || ok {
 		t.Fatalf("the other runner took a job: %v %v", ok, err)
 	}
-	if err := q.RemoveRunner(DefaultTeam, r.ID); err != nil {
+	if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
 		t.Fatal(err)
 	}
 	why := RunnerRemovedWhy("studio mac")
@@ -108,7 +108,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 			t.Fatalf("take next: %v %v", ok, err)
 		}
 		c.add(2 * RunnerFresh)
-		if err := q.RemoveRunner(DefaultTeam, r.ID); err != nil {
+		if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := q.Sweep(); err != nil {
@@ -123,7 +123,7 @@ func TestRemovedRunnerEndsWorkQueuedLater(t *testing.T) {
 		}
 		next := makeJob(t, q, Spec{Session: ids.SessionID(j.Session)})
 		c.add(2 * RunnerFresh)
-		if err := q.RemoveRunner(DefaultTeam, r.ID); err != nil {
+		if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := q.End(r.ID, a.ID, 1, fin(j)); err != nil {
@@ -162,7 +162,7 @@ func TestRemovedRunnerMarksQueuedDiscardDue(t *testing.T) {
 		t.Fatalf("discard: %v", err)
 	}
 	c.add(2 * RunnerFresh)
-	if err := q.RemoveRunner(DefaultTeam, r.ID); err != nil {
+	if err := q.RemoveRunner(DefaultTeam, r.MachineID()); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := q.Get(DefaultTeam, d.ID)

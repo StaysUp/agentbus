@@ -62,17 +62,20 @@ func (c *Capabilities) folderPlaces() int {
 	return c.Inventory.FolderJobs.Total
 }
 
-// SetTurnsAtOnce sets runner id's turns at once to n, 1 to MaxTurnsAtOnce,
-// or with nil returns it to the machine's default. It answers ErrNotFound for
-// no such runner of team, ErrBadState for a value out of range.
-func (q *Queue) SetTurnsAtOnce(team, id string, n *int) (Runner, error) {
-	return q.SetTurnsAtOnceBy(team, id, n, "")
+// SetTurnsAtOnce sets machine's turns at once (its id, con_ and 16 hex
+// digits) to n, 1 to MaxTurnsAtOnce, or with nil returns it to the machine's
+// default. The value goes on the row that stands for the machine (Machine),
+// and stays with the machine when it signs in again (adoptMachineTx). It
+// answers ErrNotFound for no such machine of team (any other shape of id, a
+// runner row's own id among them), ErrBadState for a value out of range.
+func (q *Queue) SetTurnsAtOnce(team, machine string, n *int) (Runner, error) {
+	return q.SetTurnsAtOnceBy(team, machine, n, "")
 }
 
 // SetTurnsAtOnceBy is SetTurnsAtOnce asked by by, a key id (key_...) or turn
 // id: checked in the same transaction as the update, so a caller whose chain
 // was revoked first gets ErrTreeRevoked and writes nothing.
-func (q *Queue) SetTurnsAtOnceBy(team, id string, n *int, by string) (Runner, error) {
+func (q *Queue) SetTurnsAtOnceBy(team, machine string, n *int, by string) (Runner, error) {
 	if n != nil && (*n < 1 || *n > MaxTurnsAtOnce) {
 		return Runner{}, ErrBadState
 	}
@@ -84,19 +87,19 @@ func (q *Queue) SetTurnsAtOnceBy(team, id string, n *int, by string) (Runner, er
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
 		}
-		res, err := tx.Exec(`UPDATE runners SET at_once = ? WHERE id = ? AND team = ? AND removed IS NULL`, v, id, team)
+		id, err := machineRowTx(tx, team, machine)
 		if err != nil {
-			return fmt.Errorf("queue: write runner: %w", err)
+			return err
 		}
-		if k, _ := res.RowsAffected(); k == 0 {
-			return ErrNotFound
+		if _, err := tx.Exec(`UPDATE runners SET at_once = ? WHERE id = ?`, v, id); err != nil {
+			return fmt.Errorf("queue: write runner: %w", err)
 		}
 		return nil
 	}); err != nil {
 		return Runner{}, err
 	}
 	q.wake() // a raised value may let a waiting turn start
-	return q.GetRunner(team, id)
+	return q.Machine(team, machine)
 }
 
 // carriedKey marks, in the queue's meta table, that CarryTurnsAtOnce ran.

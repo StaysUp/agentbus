@@ -99,12 +99,21 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	for _, kv := range ownEnv(t).Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "PATH", "AGENTBUS_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
+		case "PATH", "AGENTBUS_HOME", runnerHomeEnv, "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
 			continue
 		}
 		env = append(env, kv)
 	}
-	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+os.Getenv("PATH"), "AGENTBUS_HOME="+home)
+	// home is control's data folder for up and server, the runner's own
+	// folder for a runner. up's runner gets one beside up's data folder.
+	folder := "AGENTBUS_HOME=" + home
+	switch args[0] {
+	case modeRunner:
+		folder = runnerFolderEnv(home)
+	case "up":
+		env = append(env, runnerFolderEnv(runnerHomeOf(t, home)))
+	}
+	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"), folder)
 	// A process group of its own, and its stacks in the log when the test
 	// fails or the run nears its -timeout (testchild).
 	testchild.Prepare(p.cmd)
@@ -568,7 +577,7 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 	if n := countFiles(t, newCopies(homeA)); n == 0 {
 		t.Errorf("no copy on machine A")
 	}
-	for _, dir := range []string{newCopies(homeB), homesOf(homeB), filepath.Join(homeB, cacheDir)} {
+	for _, dir := range []string{newCopies(homeB), sessionHomesIn(workOf(homeB)), filepath.Join(stateOf(homeB), cacheDir)} {
 		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}

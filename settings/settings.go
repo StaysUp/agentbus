@@ -215,20 +215,29 @@ const (
 	ToolsFile = "tools.json"
 )
 
-// dataFiles are the data folder's own files, which no turn may edit: a turn
-// that could would raise its own limits, or read a token, or point agentbus
-// open at a listener of its own (address). up's built-in
-// runner keeps its record and the build it runs as under runner/
-// (cmd/agentbus/builtin.go): a turn that edited them could rewrite a turn's
-// record or retire the runner.
+// dataFiles are control's data folder's own files, which no turn may edit: a
+// turn that could would raise its own limits, or read a token, or point
+// agentbus open at a listener of its own (address).
 var dataFiles = []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turn_keys", "ab.sock", "turns_token",
-	"enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "runner.json", "folders.json", "address",
-	filepath.Join("runner", "events.db"), filepath.Join("runner", "build")}
+	"enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "address"}
+
+// runnerFiles are a runner's own files in its state folder, which no turn
+// may edit: a turn that edited them could rewrite a turn's record, take the
+// runner's identity, change its folders or retire up's built-in runner
+// (build).
+var runnerFiles = []string{"runner.json", "events.db", "folders.json", "build"}
+
+// DataFiles are control's own files in its data folder dir: a runner that
+// hides that folder from its turns (up's built-in one) protects them too.
+func DataFiles(dir string) []string { return protectedOf(dir, dataFiles) }
 
 // protected is dataFiles under dir.
-func protected(dir string) []string {
-	out := make([]string, 0, len(dataFiles))
-	for _, f := range dataFiles {
+func protected(dir string) []string { return protectedOf(dir, dataFiles) }
+
+// protectedOf is each of files under dir.
+func protectedOf(dir string, files []string) []string {
+	out := make([]string, 0, len(files))
+	for _, f := range files {
 		out = append(out, filepath.Join(dir, f))
 	}
 	return out

@@ -542,7 +542,7 @@ func TestQueueWritesRefuseRevokedChain(t *testing.T) {
 		t.Fatal(err)
 	}
 	two := 2
-	if _, err := q.SetTurnsAtOnce(DefaultTeam, r.ID, &two); err != nil {
+	if _, err := q.SetTurnsAtOnce(DefaultTeam, r.MachineID(), &two); err != nil {
 		t.Fatal(err)
 	}
 	// Finish one isolated turn on wsPreview so PreviewBy reaches q.create.

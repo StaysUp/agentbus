@@ -69,11 +69,22 @@ func (e *env) reportFolders(t *testing.T) {
 		c.Folders = append(c.Folders, queue.FolderInfo{Ref: f.Ref, Name: f.Name})
 	}
 	if e.reporter == "" {
-		r, err := e.q.RegisterRunner(queue.DefaultTeam, "reporter", nil, queue.HashToken(queue.NewID("tok_")), c)
-		if err != nil {
-			t.Fatal(err)
+		// A machine has one row (queue/machines.go): where a runner of fr's
+		// machine runs, the report goes on its row, as its own next report
+		// would; a second row of the machine would take it over.
+		if r, err := e.q.Machine(queue.DefaultTeam, e.fr.Machine()); err == nil {
+			e.reporter = r.ID
+		} else {
+			r, err := e.q.RegisterRunner(queue.DefaultTeam, "reporter", nil, queue.HashToken(queue.NewID("tok_")), c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.reporter = r.ID
 		}
-		e.reporter = r.ID
+	}
+	// Newer than whatever the row holds, its runner's own reports among them.
+	if r, err := e.q.GetRunner(queue.DefaultTeam, e.reporter); err == nil {
+		e.gen = max(e.gen, r.Generation)
 	}
 	e.gen++
 	if _, err := e.q.RunnerBeat(e.reporter, queue.Beat{Generation: e.gen, Report: c, Probed: true}); err != nil {

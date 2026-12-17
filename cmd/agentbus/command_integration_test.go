@@ -74,7 +74,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 	t.Cleanup(server.stop)
 	tok := readToken(t, serverHome)
 	folder := t.TempDir()
-	fr, err := folders.Open(filepath.Join(runnerHome, "folders.json"))
+	fr, err := runnerFolders(runnerHome)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 		controlURL = px.URL
 	}
 	signInRunner(t, controlURL, tok, runnerHome, "far")
-	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: runnerHome, upstream: mustURL("http://127.0.0.1:1"),
+	r, err := startT(t, config{mode: modeRunner, listen: "127.0.0.1:0", home: stateOf(runnerHome), work: workOf(runnerHome), upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, lookPath: func(string) (string, error) { return program, nil }, noReplay: true,
 		server: controlURL, runnerName: "far", folders: []string{folder}})
 	if err != nil {
@@ -119,7 +119,7 @@ func newCommandEnvOf(t *testing.T, slow time.Duration, program string, pass func
 		if !t.Failed() {
 			return
 		}
-		for _, l := range []string{filepath.Join(runnerHome, "logs", "service.log"), filepath.Join(serverHome, "logs", "service.log")} {
+		for _, l := range []string{filepath.Join(stateOf(runnerHome), "logs", "service.log"), filepath.Join(serverHome, "logs", "service.log")} {
 			if b, err := os.ReadFile(l); err == nil {
 				t.Logf("%s:\n%s", l, b)
 			}

@@ -195,6 +195,24 @@ func personsWords(s string) string {
 	return s
 }
 
+// Line is the request's systemInstruction, in a Code Assist request or a
+// plain one.
+func (Adapter) Line(b []byte) []byte {
+	var raw struct {
+		Request *struct {
+			System json.RawMessage `json:"systemInstruction"`
+		} `json:"request"`
+		System json.RawMessage `json:"systemInstruction"`
+	}
+	if json.Unmarshal(b, &raw) != nil {
+		return nil
+	}
+	if raw.Request != nil {
+		return adapter.Canon(raw.Request.System)
+	}
+	return adapter.Canon(raw.System)
+}
+
 // TurnBasis is the conversation up to and including the content that started
 // the turn: each content's role and parts, re-encoded so key order and
 // spacing do not matter, with thoughtSignature left out, an opaque value the

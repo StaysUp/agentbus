@@ -10,7 +10,7 @@ import (
 func cpuRunner(t *testing.T, q *Queue, cpus int) Runner {
 	t.Helper()
 	r, err := q.RegisterRunner(DefaultTeam, "r", nil, HashToken(NewID("tok_")),
-		&Capabilities{Wall: testWall(), Inventory: inventoryOf(cpus)})
+		&Capabilities{Wall: testWall(), Inventory: inventoryOf(cpus), Connector: NewID("con_")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func TestTakeStopsAtTheMachinesNumber(t *testing.T) {
 	if n := delegatedTakes(t, q, r); n != 2 {
 		t.Fatalf("took %d more after raising to 5, want 2", n)
 	}
-	got, err := q.SetTurnsAtOnce(DefaultTeam, r.ID, nil)
+	got, err := q.SetTurnsAtOnce(DefaultTeam, r.MachineID(), nil)
 	if err != nil || got.Capacity != 3 || got.CapacitySet {
 		t.Fatalf("back to the default: %+v %v", got, err)
 	}
@@ -75,7 +75,7 @@ func TestTakeStopsAtTheMachinesNumber(t *testing.T) {
 		t.Fatalf("%d delegated turns wait, want 5: none is refused", waiting)
 	}
 	for _, bad := range []int{0, 65, -1} {
-		if _, err := q.SetTurnsAtOnce(DefaultTeam, r.ID, &bad); !errors.Is(err, ErrBadState) {
+		if _, err := q.SetTurnsAtOnce(DefaultTeam, r.MachineID(), &bad); !errors.Is(err, ErrBadState) {
 			t.Errorf("set %d: %v, want ErrBadState", bad, err)
 		}
 	}

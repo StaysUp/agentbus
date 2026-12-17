@@ -205,6 +205,17 @@ func (q *Queue) ApproveLoginBy(team, id, code, by string) (Runner, error) {
 		if _, err := tx.Exec(`UPDATE logins SET state = ?, runner = ?, decided = ? WHERE id = ?`, LoginApproved, rn.ID, nanos(now), id); err != nil {
 			return fmt.Errorf("queue: write sign-in: %w", err)
 		}
+		// The person approved this sign-in as its machine (the pending list
+		// names it): a machine that had a sign-in moves to this one.
+		if l.Caps != nil {
+			if err := adoptMachineTx(tx, team, rn.ID, l.Caps.MachineID(), nanos(now)); err != nil {
+				return err
+			}
+		}
+		rn, err = scanRunner(tx.QueryRow(`SELECT `+runnerCols+` FROM runners WHERE id = ?`, rn.ID))
+		if err != nil {
+			return fmt.Errorf("queue: read runner: %w", err)
+		}
 		return nil
 	})
 	return rn, err
@@ -262,36 +273,38 @@ func (q *Queue) pendingLogin(tx *sql.Tx, team, id string) (Login, string, string
 	return l, code, hash, nil
 }
 
-// RemoveRunner removes a runner of team that is offline: its token stops
+// RemoveRunner removes machine of team (its id, con_ and 16 hex digits) when
+// it is offline: every live row of it is marked removed, so its tokens stop
 // working at once and it is no longer listed. Its jobs, attempts and sessions
-// stay, but its sessions take no more work: their queued turns and reviews
-// end with why (removed.go). It answers ErrNotFound for no such runner (or
-// one removed already) and ErrRunnerOnline for one seen within RunnerFresh.
-func (q *Queue) RemoveRunner(team, id string) error {
-	return q.RemoveRunnerBy(team, id, "")
+// stay, but its sessions take no more work: their queued turns and reviews end
+// with why (removed.go). It answers ErrNotFound for no such machine (or one
+// removed already, or any other shape of id, a runner row's own id among them)
+// and ErrRunnerOnline when a row of it was seen within RunnerFresh.
+func (q *Queue) RemoveRunner(team, machine string) error {
+	return q.RemoveRunnerBy(team, machine, "")
 }
 
 // RemoveRunnerBy is RemoveRunner asked by by, a key id (key_...) or turn id:
 // checked in the same transaction as the removal, so a caller whose chain was
 // revoked first gets ErrTreeRevoked and removes nothing.
-func (q *Queue) RemoveRunnerBy(team, id, by string) error {
+func (q *Queue) RemoveRunnerBy(team, machine, by string) error {
 	return q.tx(func(tx *sql.Tx) error {
 		if err := live(tx, team, []string{by}); err != nil {
 			return err
 		}
-		var seen int64
-		err := tx.QueryRow(`SELECT seen FROM runners WHERE id = ? AND team = ? AND removed IS NULL`, id, team).Scan(&seen)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
-		if err != nil {
-			return fmt.Errorf("queue: read runner: %w", err)
+		if _, err := machineRowTx(tx, team, machine); err != nil {
+			return err
 		}
 		now := q.now()
-		if now.Sub(fromNanos(seen)) <= RunnerFresh {
+		var online int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM runners WHERE team = ? AND removed IS NULL AND `+machineCol+` = ? AND seen >= ?`,
+			team, machine, nanos(now.Add(-RunnerFresh))).Scan(&online); err != nil {
+			return fmt.Errorf("queue: read runner: %w", err)
+		}
+		if online > 0 {
 			return ErrRunnerOnline
 		}
-		if _, err := tx.Exec(`UPDATE runners SET removed = ? WHERE id = ?`, nanos(now), id); err != nil {
+		if _, err := tx.Exec(`UPDATE runners SET removed = ? WHERE team = ? AND removed IS NULL AND `+machineCol+` = ?`, nanos(now), team, machine); err != nil {
 			return fmt.Errorf("queue: remove runner: %w", err)
 		}
 		return endRemovedTx(tx, now)

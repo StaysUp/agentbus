@@ -104,9 +104,23 @@ func send(t *testing.T, srv *httptest.Server, tok, method, path string, body any
 
 func enroll(t *testing.T, srv *httptest.Server, capacity int) Enrolled {
 	t.Helper()
+	return enrollOn(t, srv, capacity, testConnector)
+}
+
+// enrollOther enrolls a runner of a machine of its own. A second enroll on
+// testConnector is that machine signing in again, which retires the first
+// (queue/machines.go).
+func enrollOther(t *testing.T, srv *httptest.Server, capacity int) Enrolled {
+	t.Helper()
+	return enrollOn(t, srv, capacity, queue.NewID("con_"))
+}
+
+// enrollOn enrolls a runner of machine.
+func enrollOn(t *testing.T, srv *httptest.Server, capacity int, machine string) Enrolled {
+	t.Helper()
 	var e Enrolled
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "r", Capacity: capacity, Protocol: ProtocolVersion,
-		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: testConnector}}, &e); code != 201 {
+		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Connector: machine}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
 	}
 	if !strings.HasPrefix(e.Token, runnerTokenPrefix) || len(e.Token) != len(runnerTokenPrefix)+64 {
@@ -119,7 +133,7 @@ func enroll(t *testing.T, srv *httptest.Server, capacity int) Enrolled {
 // attempts. The main token reaches none of the runner protocol.
 func TestTokenScopes(t *testing.T) {
 	srv, q := newServerQ(t)
-	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
+	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	j := makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
 	for _, c := range []struct {
 		tok, method, path string
@@ -244,7 +258,7 @@ func TestEnrollCapabilities(t *testing.T) {
 // heartbeat, for the runner the token names.
 func TestSessionRoutes(t *testing.T) {
 	srv := newServer(t)
-	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
+	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	if got := send(t, srv, a.Token, "POST", "/api/v0/runner/removed", RemovedReport{Session: "s_none"}, nil); got != 404 {
 		t.Fatalf("removed unknown: %d", got)
 	}
@@ -284,7 +298,7 @@ func TestRunnerSettings(t *testing.T) {
 	}
 	srv := httptest.NewServer(s)
 	t.Cleanup(func() { srv.Close(); q.Close() })
-	a, b := enroll(t, srv, 1), enroll(t, srv, 1)
+	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	path := "/api/v0/runner/settings"
 	var got settings.RunnerSettings
 	if code := send(t, srv, a.Token, "GET", path, nil, &got); code != 200 || got.Instructions != settings.DefaultInstructions || !slices.Contains(got.Permissions.Allow, "tool:*") {

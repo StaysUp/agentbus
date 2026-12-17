@@ -269,7 +269,7 @@ func TestRemovedRunnerRefusesNextTurnAndReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	later.Store(int64(2 * queue.RunnerFresh)) // the runner went offline
-	if err := e.q.RemoveRunner(queue.DefaultTeam, r.ID); err != nil {
+	if err := e.q.RemoveRunner(queue.DefaultTeam, machine); err != nil {
 		t.Fatal(err)
 	}
 	// The session exists in the store (as POST /api/v0/sessions would have left

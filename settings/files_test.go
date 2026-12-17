@@ -197,8 +197,7 @@ func TestFilesInit(t *testing.T) {
 			t.Errorf("%s: an existing file was written: %q", file, b)
 		}
 	}
-	want := []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turn_keys", "ab.sock", "turns_token", "enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "runner.json", "folders.json", "address",
-		"runner/events.db", "runner/build"}
+	want := []string{PolicyFile, InstructionsFile, AgentsFile, ToolsFile, "token", "turn_keys", "ab.sock", "turns_token", "enroll_token", "events.db", "jobs.db", DBFile, KeptRulesFile, "address"}
 	for i := range want {
 		want[i] = filepath.Join(dir, want[i])
 	}
@@ -255,7 +254,7 @@ func TestRemote(t *testing.T) {
 	if _, err := r.SetInstructions("x", Any); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("SetInstructions: %v", err)
 	}
-	if got := r.Protected(); len(got) == 0 || got[0] != filepath.Join("/data", PolicyFile) {
+	if got := r.Protected(); !slices.Equal(got, []string{"/data/runner.json", "/data/events.db", "/data/folders.json", "/data/build"}) {
 		t.Fatalf("Protected: %q", got)
 	}
 	status = 503

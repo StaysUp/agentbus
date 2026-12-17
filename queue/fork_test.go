@@ -20,7 +20,7 @@ func TestForkGoesToTheSourcesRunner(t *testing.T) {
 	if j := runJob(t, q, holder, Result{}); j.ID != src.ID {
 		t.Fatalf("ran %s, want the source's first turn", j.ID)
 	}
-	other := capsRunner(t, q, nil, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
+	other := twinRunner(t, q, &Capabilities{Connector: conA, Wall: walls("copy").Wall})
 	fork := Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true, Workspace: "ws_f000000000000001",
 		Fork: &Fork{Workspace: ids.WorkspaceID(src.Session), Checkpoint: "base"}}
 	j := makeJob(t, q, fork)

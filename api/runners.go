@@ -2,7 +2,9 @@ package api
 
 // GET /api/v0/runners: the runners control knows, one per machine, for a
 // person, and the machines waiting for the person to approve them (agentbus
-// login). Each runner is its report (runnerReports), the one source that
+// login). Each machine is named by its own id, con_ and 16 hex digits
+// (queue/machines.go); a runner row's sign-in id (run_...) never leaves
+// control. Each runner is its report (runnerReports), the one source that
 // GET /api/v0/runners/{id}, GET /api/v0/harnesses and GET /api/v0/folders
 // read too: a new fact is a new section of it, never a new route. The runner protocol, under /api/v0/runner/, is the machines' side;
 // this is the read of it a screen shows, and the person's decisions: approve
@@ -22,12 +24,11 @@ import (
 
 // RunnerInfo is one runner in GET /api/v0/runners.
 type RunnerInfo struct {
-	ID   string `json:"id" doc:"The runner's id, as GET /api/v0/harnesses names it."`
+	ID   string `json:"id" doc:"The machine's id (con_ and 16 hex digits): the id the machine makes once and keeps in its data folder, so it stays the same when the machine signs in again. Every route names the machine by it (GET /api/v0/runners/{id}, remove, turns-at-once), as do a session's machine, GET /api/v0/harnesses, GET /api/v0/folders and the runner.* events. The same as machine."`
 	Name string `json:"name" doc:"The name it enrolled with, such as its machine's."`
 	Role string `json:"role" doc:"runner: the one program of its machine, which holds its folders and runs its sessions. connector: a connector of a build before 0.5, which takes no work from this build."`
-	// Machine is the runner's machine id, which a new session names. The
-	// runner's own (sign-in) id is ID; a client addresses a machine by this.
-	Machine     string          `json:"machine,omitempty" doc:"The id of the runner's machine (con_ and 16 hex digits): a new session on this machine names it as machine, with a folder typed for that machine. A client addresses a machine by this; the runner's own sign-in id is id. Absent before its first report."`
+	// Machine is the machine's id, the same as ID: a new session names it.
+	Machine     string          `json:"machine" doc:"The machine's id, the same as id: a new session on this machine names it as machine, with a folder typed for that machine."`
 	Online      bool            `json:"online" doc:"It asked control for work in the last minute."`
 	LastSeen    time.Time       `json:"last_seen" doc:"When it last asked control for work."`
 	Enrolled    time.Time       `json:"enrolled" doc:"When it enrolled."`
@@ -63,6 +64,7 @@ type RunnerWall struct {
 // PendingMachine is a machine waiting for the person's approval.
 type PendingMachine struct {
 	ID      string    `json:"id" doc:"The sign-in's id (lgn_ and 16 hex digits): approve or refuse it by this."`
+	Machine string    `json:"machine,omitempty" doc:"The machine's id it asks to sign in as (con_ and 16 hex digits), which agentbus join reads from the machine's data folder. When a machine in runners has it, approving moves that machine to this sign-in: it keeps its row, its turns at once and its sessions, and its old sign-in's token stops working. Absent when the request named none."`
 	Name    string    `json:"name" doc:"The name the machine gave, such as its host name. Anyone who reaches control can ask; the code the machine shows is what proves it is yours."`
 	OS      string    `json:"os,omitempty" doc:"Its operating system, as it reported it."`
 	Arch    string    `json:"arch,omitempty" doc:"Its processor, as it reported it."`
@@ -123,7 +125,7 @@ type Delegated struct {
 
 // RunnerList is the answer to GET /api/v0/runners.
 type RunnerList struct {
-	Runners []RunnerInfo     `json:"runners" doc:"Newest seen first, one per machine. A runner that stopped stays listed, offline, until the person removes it. A connector of a build before 0.5 is listed only while no runner reports its machine."`
+	Runners []RunnerInfo     `json:"runners" doc:"Newest seen first, one per machine, by its machine id. A machine is listed once control knows its id: from its approval, as agentbus join sends it, or else from its runner's first report. A machine that signs in again with the same data folder keeps its one row, with its turns at once and its sessions. A runner that stopped stays listed, offline, until the person removes it. A connector of a build before 0.5 is listed only while no runner reports its machine."`
 	Pending []PendingMachine `json:"pending" doc:"Machines that ran agentbus join and wait for the person, oldest first. None of them takes work. Empty when none."`
 	// Delegated: turns agents start, in all ("5 busy, 2 waiting"). Each
 	// machine's own limit is its capacity.
@@ -181,7 +183,7 @@ func (a *API) getRunner(w http.ResponseWriter, r *http.Request, id string) {
 			return
 		}
 	}
-	writeError(w, http.StatusNotFound, "no runner by that id")
+	writeError(w, http.StatusNotFound, "no machine by that id")
 }
 
 // runnerReports is every runner control knows, each its report as the
@@ -203,7 +205,7 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 	for _, n := range count.Busy {
 		del.Busy += n
 	}
-	all, err := a.cfg.Queue.Runners(queue.DefaultTeam)
+	all, err := a.cfg.Queue.MachineRows(queue.DefaultTeam)
 	if err != nil {
 		return nil, Delegated{}, err
 	}
@@ -212,19 +214,7 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 		return nil, Delegated{}, err
 	}
 	now := a.cfg.Now()
-	// The machines a runner reports. A connector of a build before 0.5
-	// on one of them is the same machine, now its runner's: it stays in
-	// the queue, and is not listed twice.
-	held := map[string]bool{}
 	for _, rn := range all {
-		if rn.Caps != nil && rn.Caps.Role == "" && rn.Caps.MachineID() != "" {
-			held[rn.Caps.MachineID()] = true
-		}
-	}
-	for _, rn := range all {
-		if rn.Caps != nil && rn.Caps.Role == queue.RoleConnector && held[rn.Caps.MachineID()] {
-			continue
-		}
 		v := runnerInfo(rn, now)
 		v.Delegated = RunnerDelegated{AtOnce: rn.Capacity, Busy: count.Busy[rn.ID], Waiting: count.WaitingFor[rn.ID]}
 		kept := make([]queue.RunnerFolder, 0, len(v.Folders))
@@ -242,7 +232,7 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 // runnerInfo is rn as a person reads it, online when seen within
 // queue.RunnerFresh of now.
 func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
-	v := RunnerInfo{ID: rn.ID, Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
+	v := RunnerInfo{ID: rn.MachineID(), Machine: rn.MachineID(), Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
 		LastSeen: rn.Seen.UTC(), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Labels: rn.Labels, Harnesses: []RunnerProbe{},
 		Folders: rn.FolderRows(now), Generation: rn.Generation, Traits: rn.Traits(now), OlderProtocol: rn.Protocol}
 	if v.Labels == nil {
@@ -259,7 +249,7 @@ func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 	if c.Role == queue.RoleConnector {
 		v.Role = queue.RoleConnector
 	}
-	v.OS, v.Arch, v.Machine = c.OS, c.Arch, c.MachineID()
+	v.OS, v.Arch = c.OS, c.Arch
 	if c.Inventory != nil {
 		// As the runner reported it: turns is its default; capacity is
 		// what holds now, a person's value when one is set.
@@ -286,7 +276,7 @@ func pendingMachine(l queue.Login) PendingMachine {
 		p.Labels = []string{}
 	}
 	if l.Caps != nil {
-		p.OS, p.Arch = l.Caps.OS, l.Caps.Arch
+		p.OS, p.Arch, p.Machine = l.Caps.OS, l.Caps.Arch, l.Caps.MachineID()
 	}
 	return p
 }
@@ -307,7 +297,7 @@ func (a *API) approveMachine(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
-	rn, err := a.cfg.Jobs.ApproveLoginBy(id, body.Code, callerRef(r))
+	_, err := a.cfg.Jobs.ApproveLoginBy(id, body.Code, callerRef(r))
 	switch {
 	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
@@ -319,7 +309,9 @@ func (a *API) approveMachine(w http.ResponseWriter, r *http.Request, id string) 
 	case err != nil:
 		a.internal(w)
 	default:
-		writeJSON(w, http.StatusOK, runnerInfo(rn, a.cfg.Now()))
+		// The machine is listed by its machine id, which a request that
+		// named none gets only from its runner's first report.
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -359,7 +351,7 @@ func (a *API) removeRunner(w http.ResponseWriter, r *http.Request, id string) {
 	switch {
 	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
-		writeError(w, http.StatusNotFound, "no runner by that id")
+		writeError(w, http.StatusNotFound, "no machine by that id")
 	case errors.Is(err, queue.ErrRunnerOnline):
 		writeError(w, http.StatusConflict, "that runner is online: stop it on its machine first, then remove it a minute later")
 	case err != nil:
@@ -403,7 +395,7 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	switch {
 	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
-		writeError(w, http.StatusNotFound, "no runner by that id")
+		writeError(w, http.StatusNotFound, "no machine by that id")
 	case err != nil:
 		a.internal(w)
 	default:

@@ -403,7 +403,7 @@ func TestNewSessionIsolated(t *testing.T) {
 		svc := runService(t, home, nil, 0)
 		tok := readToken(t, home)
 		// A copy is named after its workspace.
-		copied := func(ws string) string { return filepath.Join(newCopies(home), ws) }
+		copied := func(ws string) string { return filepath.Join(newCopies(upRunnerRoot(home)), ws) }
 		mine := func(f string) func(string) string { return func(string) string { return f } }
 		for _, tc := range []struct {
 			name    string
@@ -469,7 +469,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	j = waitJob(t, svc, tok, j.ID)
 	// The copy is named after its workspace, not its session.
 	ws := string(j.Spec.Workspace)
-	want := filepath.Join(newCopies(home), ws)
+	want := filepath.Join(newCopies(upRunnerRoot(home)), ws)
 	// The control plane knows the copy by its space, never by a path.
 	if j.State != queue.Finished || j.Workspace == nil || j.Workspace.Kind != queue.WorkspaceCopy || j.Workspace.Space != ws ||
 		j.Workspace.Folder != "" {
@@ -504,7 +504,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
 		t.Fatalf("the copy was removed by archive: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(newCopies(home), ".isolation", ws)); err != nil {
+	if _, err := os.Stat(filepath.Join(newCopies(upRunnerRoot(home)), ".isolation", ws)); err != nil {
 		t.Fatalf("the isolation record was removed by archive: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(want, "made.txt")); err != nil {
@@ -606,7 +606,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	j = waitJob(t, svc, tok, j.ID)
 	// The copy is named after its workspace, not its session.
 	ws := string(j.Spec.Workspace)
-	want := filepath.Join(newCopies(home), ws)
+	want := filepath.Join(newCopies(upRunnerRoot(home)), ws)
 	if j.State != queue.Finished || j.Workspace == nil || j.Workspace.Space != ws || j.Workspace.Folder != "" {
 		t.Fatalf("first job %s, workspace %+v, want space %s", j.State, j.Workspace, ws)
 	}
@@ -641,7 +641,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	}
 	// Close is retired (B14): closed:true archives and removes nothing, so the
 	// copy survives.
-	if _, err := os.Stat(filepath.Join(newCopies(home), ws)); err != nil {
+	if _, err := os.Stat(filepath.Join(newCopies(upRunnerRoot(home)), ws)); err != nil {
 		t.Fatalf("the copy was removed by archive: %v", err)
 	}
 }

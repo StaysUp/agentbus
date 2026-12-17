@@ -70,7 +70,7 @@ func TestCopySettingsHideTheDataFolderWhole(t *testing.T) {
 		}
 	}
 	set, err := Spec{Level: Copy, Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".homes", "s_a")},
-		Own: []string{copies}, Data: data, Read: []string{filepath.Join(copies, ".bin")}}.Settings()
+		Own: []string{copies}, Data: []string{data}, Read: []string{filepath.Join(copies, ".bin")}}.Settings()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,6 +80,39 @@ func TestCopySettingsHideTheDataFolderWhole(t *testing.T) {
 	}
 	if allowed := fs["allowWrite"].([]string); covered(data, allowed) {
 		t.Fatalf("allowWrite %q: the data folder can be written", allowed)
+	}
+}
+
+// Every folder of Data is hidden whole and never writable: the runner's own
+// state folder and, on a laptop, control's data folder beside it. A turn
+// folder in either refuses the wall.
+func TestEveryDataFolderIsHiddenWhole(t *testing.T) {
+	root := realTemp(t)
+	state, control := filepath.Join(root, "agentbus-runner", "state"), filepath.Join(root, "agentbus")
+	copies := filepath.Join(root, "agentbus-runner", "work", "copies")
+	for _, d := range []string{state, control, filepath.Join(copies, "ws_a")} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := Spec{Level: Copy, Dir: filepath.Join(copies, "ws_a"), Own: []string{copies}, Data: []string{state, control}}
+	set, err := s.Settings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := set["filesystem"].(map[string]any)
+	for _, d := range []string{state, control} {
+		if hidden := fs["denyRead"].([]string); !slices.Contains(hidden, d) {
+			t.Errorf("denyRead %q: %s can be read", hidden, d)
+		}
+		if allowed := fs["allowWrite"].([]string); covered(d, allowed) {
+			t.Errorf("allowWrite %q: %s can be written", allowed, d)
+		}
+		in := s
+		in.Keep = []string{filepath.Join(d, "homes", "s_a")}
+		if _, err := in.Settings(); !errors.Is(err, ErrInData) {
+			t.Errorf("a home in %s: %v, want ErrInData", d, err)
+		}
 	}
 }
 
@@ -105,7 +138,7 @@ func TestHiddenCarvesAroundTheTurnsOwn(t *testing.T) {
 	login := filepath.Join(realTemp(t), ".credentials.json")
 	bin := filepath.Join(copies, ".bin")
 	s := Spec{Dir: filepath.Join(copies, "ws_a"), Keep: []string{filepath.Join(copies, ".caches/ws_a"), filepath.Join(copies, ".homes/s_a")},
-		Own: []string{copies}, Data: data, Read: []string{bin}, Hide: []string{login}}
+		Own: []string{copies}, Data: []string{data}, Read: []string{bin}, Hide: []string{login}}
 	got, err := s.Hidden()
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +185,7 @@ func TestATurnFolderInTheDataFolderRefusesTheWall(t *testing.T) {
 		"a home through a link":    {Dir: copyDir, Keep: []string{filepath.Join(link, "homes", "s_a")}},
 		"the data folder itself":   {Dir: copyDir, Keep: []string{data}},
 	} {
-		s.Level, s.Own, s.Data = Copy, []string{copies}, data
+		s.Level, s.Own, s.Data = Copy, []string{copies}, []string{data}
 		if _, err := s.Settings(); !errors.Is(err, ErrInData) {
 			t.Errorf("%s: %v, want ErrInData", name, err)
 		}

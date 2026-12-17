@@ -16,18 +16,22 @@ package runner
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"maps"
 	"net/http"
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/wall"
 )
@@ -141,7 +145,7 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		}()
 	}
 	r.every(ctx, r.kick, func() {
-		hs := harness.ProbeAll(ctx, r.cfg.LookPath, r.cfg.Environ)
+		hs := probeHarnesses(ctx, r.cfg.LookPath, r.cfg.Environ, probeGrace, r.cfg.Logf)
 		if ctx.Err() != nil {
 			return
 		}
@@ -159,6 +163,72 @@ func (r *Runner) report(ctx context.Context, wg *sync.WaitGroup) {
 		r.probeMu.Unlock()
 		r.beat(ctx, true)
 	})
+}
+
+// probeGrace is how long what a probe's commands left running has after
+// SIGTERM, before SIGKILL. A probe with its stop takes at most
+// harness.ProbeWorst and proctag.StopTakes of this, which still fits in
+// harness.ProbeEvery (TestProbeStopFitsTheInterval).
+const probeGrace = time.Second
+
+// probeHarnesses is harness.ProbeAll, and it leaves nothing running: every
+// command it starts carries a tag of this probe's own (proctag), and what
+// still carries it when the commands have ended is stopped before it
+// returns. A process keeps its tag when it leaves its parent's process group,
+// which a group kill would miss. The runner's stop waits for its probe
+// (report), so a stopped runner leaves nothing of a probe either. Found
+// 2026-12-17: agy 1.5.32's status command (agy usage --json) starts a
+// background updater in a process group of its own, which wrote to
+// ~/.gemini/antigravity-cli after a test's runner had stopped, while the
+// test's home was being removed. environ nil is the process's own
+// environment, as for ProbeAll. grace is the leftovers' time after SIGTERM
+// (probeGrace); logf says what a stop could not end.
+func probeHarnesses(ctx context.Context, lookPath func(string) (string, error), environ func() []string, grace time.Duration, logf func(string, ...any)) []harness.Report {
+	tag := probeTag()
+	defer stopProbe(tag, grace, logf)
+	return harness.ProbeAll(ctx, lookPath, func() []string {
+		base := os.Environ()
+		if environ != nil {
+			base = environ()
+		}
+		return probeEnv(base, tag)
+	})
+}
+
+// probeTag is a new probe's own tag: random, so two runners in one process
+// (a test's) or on one machine never stop each other's commands.
+func probeTag() string {
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	return "probe_" + hex.EncodeToString(b)
+}
+
+// probeEnv is base with tag as its turn tag in place of any it carried, and
+// the turn tag it carried kept as one it runs inside (proctag.Nested). A
+// workspace tag it carried stays. So a runner inside a turn has its probes'
+// leftovers stopped by that turn's end, and its copy's close, too. The
+// process sweep asks control about the tag as about a turn, which control
+// never names as ended, so the sweep leaves a probe to stop its own.
+func probeEnv(base []string, tag string) []string {
+	out := make([]string, 0, len(base)+2)
+	for _, kv := range base {
+		k, _, _ := strings.Cut(kv, "=")
+		if k != proctag.Turn && k != proctag.Within {
+			out = append(out, kv)
+		}
+	}
+	return append(append(out, proctag.Env(tag, "")...), proctag.Nested(base)...)
+}
+
+// stopProbe stops every process that carries tag, and what those start
+// while they stop (proctag.Stop). What still runs when the stop gives up
+// (stuck in the kernel, where SIGKILL waits) is said in the log, never left
+// unsaid.
+func stopProbe(tag string, grace time.Duration, logf func(string, ...any)) {
+	st := proctag.Stop(func(p proctag.Proc) bool { return p.Turn == tag }, grace)
+	if st.Left > 0 {
+		logf("runner.probe_left stopped=%d left=%d", st.Signalled, st.Left)
+	}
 }
 
 // stampPlans sets the ReadAt of each plan reading in hs, in place: the one

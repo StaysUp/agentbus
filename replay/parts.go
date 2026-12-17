@@ -66,11 +66,13 @@ type request struct {
 	person int
 }
 
-// side says the request is a side call: it offers the model no tools. It is
-// the gateway's rule for a side call (gateway sideCall, which marks its
+// side says the request is a side call that offers the model no tools: the
+// gateway's first rule for a side call (gateway sideCall, which marks its
 // events side), read from this parser's count of the request's tools. A side
 // call is never the main thread's and never fixes its identity: it goes on
-// as the harness sent it, with no history and no note.
+// as the harness sent it, with no history and no note. A request that offers
+// tools on another line (gateway offLine) still comes here, and isMain
+// judges it.
 func (q request) side() bool { return q.tools == 0 }
 
 // parse reads a request as it comes; ok is false for a body that is not

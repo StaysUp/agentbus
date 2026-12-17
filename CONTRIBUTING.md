@@ -1,5 +1,8 @@
 # Contributing to AgentBus
 
+This guide is for people who change AgentBus's code. Using it? Read `README.md`. Coding agents also
+read `AGENTS.md`.
+
 AgentBus runs the coding agents you already have and tracks every step. It sits between your
 agents and the model vendors, keeps a record of each turn and its cost, and runs each session in
 its own copy of your folder.

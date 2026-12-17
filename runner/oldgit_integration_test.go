@@ -170,24 +170,6 @@ func TestLaterTurnInAnOldCopyThatCannotBeCleanedRefused(t *testing.T) {
 	}
 }
 
-// A runner with a second workdir the folder is outside of still refuses an
-// old copy it cannot clean: one workdir's "outside" never hides another's
-// failure (loadIn).
-func TestOldCopyRefusedWithASecondWorkdir(t *testing.T) {
-	r, s, _ := oldCopyWorld(t)
-	r.cfg.OldWorkdirs = []string{t.TempDir()}
-	skipRoot(t)
-	locked := filepath.Join(s.Dir, "-locked")
-	if err := os.Mkdir(locked, 0o000); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.Chmod(locked, 0o700) })
-	at := oldAttempt(r, queue.Job{ID: "job_1"})
-	if res := r.remount(at, filepath.Join(s.Dir, ".worktrees", "x")); res == nil || res.Refused != copyOldGit {
-		t.Fatalf("a Direct turn in the old copy with a second workdir: %+v, want refused", res)
-	}
-}
-
 // skipRoot skips a test that needs a folder its process cannot read: root
 // reads one whatever its mode.
 func skipRoot(t *testing.T) {

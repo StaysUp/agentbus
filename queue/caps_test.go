@@ -19,6 +19,24 @@ func capsRunner(t *testing.T, q *Queue, labels []string, caps *Capabilities) Run
 	return r
 }
 
+// twinRunner is a second live row of caps' machine, written as data from
+// before one id per machine may hold it: an enroll now moves the machine to
+// the new sign-in (machines.go), so none makes such a row.
+func twinRunner(t *testing.T, q *Queue, caps *Capabilities) Runner {
+	t.Helper()
+	b, _ := json.Marshal(caps)
+	id, now := NewID("run_"), nanos(q.now())
+	if _, err := q.db.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,'r','[]',0,?,?,?,?)`,
+		id, DefaultTeam, HashToken(NewID("tok_")), now, now, string(b)); err != nil {
+		t.Fatal(err)
+	}
+	r, err := q.GetRunner(DefaultTeam, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 func makeJob(t *testing.T, q *Queue, sp Spec) Job {
 	t.Helper()
 	sp.Prompt = "hi"

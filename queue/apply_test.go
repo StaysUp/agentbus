@@ -209,7 +209,7 @@ func TestDiscardMakesDroppedTurnsUnappliable(t *testing.T) {
 func TestDiscardRoutesToTheCopyRunner(t *testing.T) {
 	q, _ := open(t)
 	a := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
-	b := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA}) // same machine, no copy
+	b := twinRunner(t, q, &Capabilities{Wall: testWall(), Connector: conA}) // same machine, no copy
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, a, Result{Changeset: hexOf('1'), Checkpoint: "cp1"}) // the copy lands on runner a
 	ws := ids.WorkspaceID(first.Session)
@@ -260,7 +260,7 @@ func TestDiscardReportsRemovedRunner(t *testing.T) {
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, rn, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
 	c.add(2 * RunnerFresh) // the runner goes offline, so it can be removed
-	if err := q.RemoveRunner(DefaultTeam, rn.ID); err != nil {
+	if err := q.RemoveRunner(DefaultTeam, rn.MachineID()); err != nil {
 		t.Fatal(err)
 	}
 	var removed *RunnerRemovedError

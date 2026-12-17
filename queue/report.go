@@ -326,6 +326,11 @@ type BeatAnswer struct {
 	// runner started. Control records runner.reported on it, so a client
 	// reads the report again now rather than at its next poll.
 	Changed bool
+	// Named: the beat's report named the runner's machine for the first time
+	// on its row, so the row is now listed as that machine (machines.go).
+	// Control records runner.enrolled on it for a row whose sign-in named
+	// none.
+	Named bool
 }
 
 // sameCLIs says rows a and b read the same to a client: each row's name,
@@ -355,7 +360,10 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 		var held int64
 		var caps, since, folderSince sql.NullString
 		var wasReported sql.NullInt64
-		err := tx.QueryRow(`SELECT generation, caps, since, folder_since, reported FROM runners WHERE id = ?`, runnerID).Scan(&held, &caps, &since, &folderSince, &wasReported)
+		// A retired sign-in's beat is refused, though its token was looked up
+		// before its retirement: it writes nothing (machines.go).
+		var team string
+		err := tx.QueryRow(`SELECT team, generation, caps, since, folder_since, reported FROM runners WHERE id = ? AND removed IS NULL`, runnerID).Scan(&team, &held, &caps, &since, &folderSince, &wasReported)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -387,6 +395,13 @@ func (q *Queue) RunnerBeat(runnerID string, b Beat) (BeatAnswer, error) {
 			if caps.Valid {
 				_ = json.Unmarshal([]byte(caps.String), &old)
 			}
+			// A report never moves the sign-in to another machine
+			// (machines.go): it keeps the machine it signed in as.
+			named, err := reportMachineTx(tx, team, runnerID, old.MachineID(), b.Report)
+			if err != nil {
+				return err
+			}
+			ans.Named = named
 			next := nextSince(old.CLIs, sinceOf(since), b.Report.CLIs, now)
 			sb, _ := json.Marshal(sinceNanos(next))
 			fb, _ := json.Marshal(sinceNanos(nextFolderSince(old.Folders, sinceOf(folderSince), b.Report.Folders, now)))

@@ -68,7 +68,7 @@ func TestReportPlanRecorded(t *testing.T) {
 	}
 	got := plans[0]
 	p := got.Plan
-	if got.Vendor != "gemini" || got.Session != "" || got.Turn != "" || !got.Time.Equal(t0) || p.Subscription != "agy" || p.Runner != e.Runner.ID ||
+	if got.Vendor != "gemini" || got.Session != "" || got.Turn != "" || !got.Time.Equal(t0) || p.Subscription != "agy" || p.Runner != testConnector ||
 		p.Account != "" || p.Window != "gemini-weekly" || p.WindowMinutes != 10080 || p.UsedPercent != 5 || p.ResetsAt == nil || !p.ResetsAt.Equal(reset) {
 		t.Fatalf("recorded: %+v %+v", got, p)
 	}
@@ -142,5 +142,80 @@ func TestReportPlanRecordedFirst(t *testing.T) {
 	}
 	if plans, _ := st.PlanUsage(); len(plans) != 1 || !plans[0].Time.Equal(t0) {
 		t.Fatalf("a stale report's reading was recorded: %+v", plans)
+	}
+
+	// A sign-in that named no machine, whose first report names one: its
+	// readings too are in the record before its report is readable, under
+	// the machine it names.
+	const own = "con_00000000000000ee"
+	u := enrollOn(t, srv, 1, "")
+	rec.runner = u.Runner.ID
+	row := harness.Report{Name: "agy", Installed: true, Login: harness.LoginYes,
+		Plan: []harness.PlanReading{{Window: "gemini-weekly", WindowMinutes: 10080, UsedPercent: 7, ReadAt: t0}}}
+	body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Probed: true, Generation: 1,
+		Capabilities: &queue.Capabilities{OS: "linux", Connector: own, CLIs: []harness.Report{row}}})
+	if code, _ := raw(t, srv.URL, u.Token, "/api/v0/runner/heartbeat", string(body)); code != 200 {
+		t.Fatalf("the unnamed sign-in's report: %d", code)
+	}
+	if rec.late != 0 {
+		t.Fatal("the unnamed sign-in's plan reading was recorded after its report was readable")
+	}
+	plans, err = st.PlanUsage()
+	if err != nil || len(plans) != 2 {
+		t.Fatalf("plan usage: %+v %v", plans, err)
+	}
+	var found bool
+	for _, p := range plans {
+		found = found || p.Plan.Runner == own
+	}
+	if !found {
+		t.Fatalf("no reading under %s: %+v", own, plans)
+	}
+}
+
+// A report of a sign-in that named no machine, refused for naming a machine
+// another sign-in holds, records none of its plan readings: they would read as
+// that machine's usage. Once it names a machine it may hold, its readings are
+// recorded as that machine's.
+func TestRefusedReportRecordsNoPlan(t *testing.T) {
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
+	enroll(t, srv, 1) // testConnector's own sign-in
+	unnamed := enrollOn(t, srv, 1, "")
+
+	at := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	beat := func(gen int64, machine string) int {
+		row := harness.Report{Name: "agy", Installed: true, Login: harness.LoginYes,
+			Plan: []harness.PlanReading{{Window: "gemini-weekly", WindowMinutes: 10080, UsedPercent: 99, ReadAt: at}}}
+		body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, Generation: gen,
+			Capabilities: &queue.Capabilities{OS: "linux", Connector: machine, CLIs: []harness.Report{row}}})
+		code, _ := raw(t, srv.URL, unnamed.Token, "/api/v0/runner/heartbeat", string(body))
+		return code
+	}
+	if code := beat(1, testConnector); code != 400 {
+		t.Fatalf("a report claiming another sign-in's machine: %d, want 400", code)
+	}
+	if plans, err := st.PlanUsage(); err != nil || len(plans) != 0 {
+		t.Fatalf("plan usage after a refused report: %+v %v", plans, err)
+	}
+	const own = "con_00000000000000dd"
+	if code := beat(2, own); code != 200 {
+		t.Fatalf("a report naming its own machine: %d", code)
+	}
+	plans, err := st.PlanUsage()
+	if err != nil || len(plans) != 1 || plans[0].Plan.Runner != own {
+		t.Fatalf("plan usage: %+v %v, want one reading of %s", plans, err, own)
 	}
 }

@@ -90,7 +90,7 @@ func TestTypedFolderOnServer(t *testing.T) {
 	if len(fs.Folders) != 1 || fs.Folders[0].Name != filepath.Base(folder) || !queue.ConnectorShape.MatchString(fs.Folders[0].Machine) {
 		t.Fatalf("folders after a typed path: %+v", fs.Folders)
 	}
-	if s := fileText(t, filepath.Join(connHome, "folders.json")); !strings.Contains(s, folder) || strings.Contains(s, missing) {
+	if s := fileText(t, filepath.Join(stateOf(connHome), "folders.json")); !strings.Contains(s, folder) || strings.Contains(s, missing) {
 		t.Fatalf("the runner's folders.json: %s", s)
 	}
 

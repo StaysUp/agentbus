@@ -207,22 +207,27 @@ func TestLoginSurvivesRestart(t *testing.T) {
 func TestRemoveRunner(t *testing.T) {
 	c := newClock()
 	srv, s, q := loginEnv(t, filepath.Join(t.TempDir(), "jobs.db"), c)
-	e := enroll(t, srv, 1)
+	const other = "con_00000000000000cc"
+	e := enrollOn(t, srv, 1, other)
+	// The signed-in machine is testConnector, which its request names.
 	l := startLogin(t, srv)
-	rn, err := s.ApproveLogin(l.Login, l.Code)
-	if err != nil {
+	if _, err := s.ApproveLogin(l.Login, l.Code); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RemoveRunner(e.Runner.ID); !errors.Is(err, queue.ErrRunnerOnline) {
+	if err := s.RemoveRunner(testConnector); !errors.Is(err, queue.ErrRunnerOnline) {
 		t.Fatalf("remove online: %v", err)
 	}
 	c.add(2 * queue.RunnerFresh)
-	for _, id := range []string{e.Runner.ID, rn.ID} {
+	// A runner's sign-in id names no machine.
+	if err := s.RemoveRunner(e.Runner.ID); !errors.Is(err, queue.ErrNotFound) {
+		t.Fatalf("remove by the sign-in id: %v", err)
+	}
+	for _, id := range []string{testConnector, other} {
 		if err := s.RemoveRunner(id); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.RemoveRunner(e.Runner.ID); !errors.Is(err, queue.ErrNotFound) {
+	if err := s.RemoveRunner(testConnector); !errors.Is(err, queue.ErrNotFound) {
 		t.Fatalf("removed twice: %v", err)
 	}
 	for _, tok := range []string{e.Token, l.Token} {

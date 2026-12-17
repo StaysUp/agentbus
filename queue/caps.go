@@ -319,7 +319,7 @@ func (r Runner) FolderRows(now time.Time) []RunnerFolder {
 	}
 	mid := r.Caps.MachineID()
 	for _, f := range r.Caps.Folders {
-		rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
+		rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: mid, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
 		if t, ok := r.FolderSince[f.Ref]; ok {
 			rf.Since = &t
 		}
@@ -333,7 +333,7 @@ type RunnerFolder struct {
 	Ref     string `json:"ref" doc:"The folder's reference: name it as folder_ref."`
 	Name    string `json:"name" doc:"The last part of the folder's path, for a screen. The path stays on the folder's machine."`
 	Machine string `json:"machine" doc:"The machine that holds the folder (con_ and 16 hex digits): a session in it names it as machine, and runs there."`
-	Runner  string `json:"runner" doc:"The runner that reported it: the one on that machine."`
+	Runner  string `json:"runner" doc:"The machine whose runner reported it, by its id: the same as machine, as GET /api/v0/runners names it."`
 	// Method and Fallback are the machine's own choice (FolderInfo).
 	Method   string     `json:"method,omitempty" doc:"How a new copy of the folder is made on its machine, as its runner works it out: clone (one copy-on-write clone, APFS), reflink (copy-on-write file by file, btrfs or xfs), overlay (an overlay over a snapshot, Linux) or copy (a plain copy). Absent from a runner before 0.6.11."`
 	Fallback string     `json:"fallback,omitempty" doc:"Why the method is not a faster one, in the words a copy's own fallback uses: each method that cannot be used and why, then the one that was. Absent when the fastest one is used."`

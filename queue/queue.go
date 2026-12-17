@@ -1566,10 +1566,25 @@ func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash str
 	}
 	// capacity is the column of the runners before 0.6.11, read only by the
 	// upgrade (CarryTurnsAtOnce): 0 for a row made since.
-	_, err := q.db.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
-		r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb)
+	err := q.tx(func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`INSERT INTO runners(id, team, name, labels, capacity, token_hash, created, seen, caps) VALUES(?,?,?,?,0,?,?,?,?)`,
+			r.ID, team, name, string(lb), tokenHash, nanos(now), nanos(now), cb); err != nil {
+			return fmt.Errorf("queue: register runner: %w", err)
+		}
+		// The enrollment token is control's own: an enroll that names a
+		// machine with a sign-in moves it to this one (machines.go).
+		if caps == nil || caps.Role != "" {
+			return nil // a connector of a build before 0.5 holds no machine
+		}
+		if err := adoptMachineTx(tx, team, r.ID, caps.MachineID(), nanos(now)); err != nil {
+			return err
+		}
+		var err error
+		r, err = scanRunner(tx.QueryRow(`SELECT `+runnerCols+` FROM runners WHERE id = ?`, r.ID))
+		return err
+	})
 	if err != nil {
-		return r, fmt.Errorf("queue: register runner: %w", err)
+		return Runner{}, err
 	}
 	return r, nil
 }

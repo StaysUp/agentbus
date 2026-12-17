@@ -1714,7 +1714,8 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 
 	// Seed an offline runner first, then advance clock past RunnerFresh so it
 	// can be removed while the runner registered next is online.
-	offlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "offline-box", nil, queue.HashToken("tok-offline"), nil)
+	offlineRunner, err := e.q.RegisterRunner(queue.DefaultTeam, "offline-box", nil, queue.HashToken("tok-offline"),
+		&queue.Capabilities{Connector: "con_00000000000000ee"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2004,9 +2005,9 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"DELETE /api/v0/tools/{id}":                 {path: "/api/v0/tools/seed_del_tool"},
 		"POST /api/v0/runners/pending/{id}/approve": {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
 		"POST /api/v0/runners/pending/{id}/refuse":  {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
-		"POST /api/v0/runners/{id}/remove":          {path: "/api/v0/runners/" + offlineRunner.ID + "/remove"},
+		"POST /api/v0/runners/{id}/remove":          {path: "/api/v0/runners/" + offlineRunner.MachineID() + "/remove"},
 		"PUT /api/v0/runners/{id}/turns-at-once": {
-			path: "/api/v0/runners/" + onlineRunner.ID + "/turns-at-once",
+			path: "/api/v0/runners/" + onlineRunner.MachineID() + "/turns-at-once",
 			body: `{"turns_at_once":3}`,
 			verifyLive: func(t *testing.T) {
 				t.Helper()

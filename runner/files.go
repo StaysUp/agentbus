@@ -55,11 +55,6 @@ func (r *Runner) fileWork(ctx context.Context, at *attempt) queue.Finish {
 		return refuse(http.StatusBadRequest, "this file job has an invalid workspace, session or file name")
 	}
 	workdir := r.cfg.Workdir
-	if s, err := r.loadSpace(queue.Workspace{Space: ws}); err == nil {
-		workdir = s.Workdir
-	} else if !errors.Is(err, isolation.ErrNoSpace) {
-		return refuse(http.StatusConflict, "this workspace's copy could not be read")
-	}
 	data, err := r.fetchAttemptFile(ctx, at)
 	if err != nil {
 		if ctx.Err() != nil {

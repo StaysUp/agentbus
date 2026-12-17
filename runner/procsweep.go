@@ -73,7 +73,7 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 	if len(ended) == 0 {
 		return 0
 	}
-	n := proctag.Stop(func(p proctag.Proc) bool {
+	st := proctag.Stop(func(p proctag.Proc) bool {
 		if r.runsAny(p) {
 			return false
 		}
@@ -84,10 +84,10 @@ func (r *Runner) sweepEnded(ctx context.Context) int {
 		}
 		return false
 	}, CommandGrace)
-	if n > 0 {
-		r.cfg.Logf("runner.sweep stopped=%d turns=%d", n, len(ended))
+	if st.Signalled > 0 {
+		r.cfg.Logf("runner.sweep stopped=%d turns=%d left=%d", st.Signalled, len(ended), st.Left)
 	}
-	return n
+	return st.Signalled
 }
 
 // runsAny says whether this runner runs p's turn, or a turn p runs inside, now.
@@ -107,7 +107,7 @@ func (r *Runner) sweepWorkspace(workspace string) {
 	if workspace == "" {
 		return
 	}
-	if n := proctag.Stop(func(p proctag.Proc) bool { return p.Workspace == workspace }, CommandGrace); n > 0 {
-		r.cfg.Logf("runner.sweep workspace=%s stopped=%d", workspace, n)
+	if st := proctag.Stop(func(p proctag.Proc) bool { return p.Workspace == workspace }, CommandGrace); st.Signalled > 0 {
+		r.cfg.Logf("runner.sweep workspace=%s stopped=%d left=%d", workspace, st.Signalled, st.Left)
 	}
 }
