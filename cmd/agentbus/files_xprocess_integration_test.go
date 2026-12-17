@@ -214,6 +214,52 @@ func TestXProcSessionFileUpload(t *testing.T) {
 		t.Fatalf("other workspace's session files dir %s was NOT hidden in denyRead: %v", realOtherFilesDir, wallSet.Settings.Filesystem.DenyRead)
 	}
 
+	// A third workspace created after ws's turn built its wall is never in
+	// ws's allowWrite (writes remain blocked even for entries created later,
+	// as documented on the route and wall.Spec.Hidden).
+	code, raw = x.post("/api/v0/workspaces", map[string]any{"machine": machine, "folder_ref": f.Ref, "mode": "copy"})
+	var ws3 struct {
+		Workspace string `json:"workspace"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(raw, &ws3) != nil {
+		t.Fatalf("workspace 3: %d %s", code, raw)
+	}
+	code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": ws3.Workspace})
+	var ses3 struct {
+		Session string `json:"session"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(raw, &ses3) != nil {
+		t.Fatalf("session 3: %d %s", code, raw)
+	}
+	req3, err := http.NewRequest(http.MethodPost, x.base+"/api/v0/sessions/"+ses3.Session+"/files?name=late.png", bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req3.Header.Set("Authorization", "Bearer "+x.tok)
+	req3.Header.Set("Content-Type", "image/png")
+	resp3, err := http.DefaultClient.Do(req3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp3.Body.Close()
+	if resp3.StatusCode != http.StatusCreated {
+		t.Fatalf("upload 3 status = %d, want 201", resp3.StatusCode)
+	}
+	var uploaded3 queue.SessionFile
+	if err := json.NewDecoder(resp3.Body).Decode(&uploaded3); err != nil {
+		t.Fatal(err)
+	}
+	lateFilesDir := filepath.Dir(uploaded3.Path)
+	realLateFilesDir := lateFilesDir
+	if r, err := filepath.EvalSymlinks(lateFilesDir); err == nil {
+		realLateFilesDir = r
+	}
+	for _, w := range wallSet.Settings.Filesystem.AllowWrite {
+		if w == lateFilesDir || w == realLateFilesDir || strings.HasPrefix(realLateFilesDir, w+string(filepath.Separator)) {
+			t.Fatalf("late workspace's files dir %s fell under allowWrite %s", realLateFilesDir, w)
+		}
+	}
+
 	// Discard changes (fake agent wrote made.txt) and close the workspace: uploaded files must be removed.
 	code, raw = x.post("/api/v0/workspaces/"+ws.Workspace+"/discard", nil)
 	if code/100 != 2 {
@@ -231,4 +277,63 @@ func TestXProcSessionFileUpload(t *testing.T) {
 		_, err := os.Stat(uploaded.Path)
 		return os.IsNotExist(err)
 	})
+}
+
+func TestXProcDirectSessionFileUpload(t *testing.T) {
+	t.Parallel()
+	folder := t.TempDir()
+	if err := os.WriteFile(filepath.Join(folder, "readme.txt"), []byte("hello\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	wallLog := filepath.Join(t.TempDir(), "wall.log")
+	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
+	loginFake(t)
+	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
+		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
+	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
+	machine, _ := spawnWallRunner(t, x, "far", folder, true, wallLog,
+		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"direct-files","result":"saw image"}`)
+	x.waitFolders(1)
+	f := x.folders()[0]
+
+	code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": machine, "folder_ref": f.Ref, "mode": "direct"})
+	var ws struct {
+		Workspace string `json:"workspace"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(raw, &ws) != nil {
+		t.Fatalf("direct workspace: %d %s", code, raw)
+	}
+	code, raw = x.post("/api/v0/sessions", map[string]any{"workspace": ws.Workspace})
+	var ses struct {
+		Session string `json:"session"`
+	}
+	if code != http.StatusCreated || json.Unmarshal(raw, &ses) != nil {
+		t.Fatalf("direct session: %d %s", code, raw)
+	}
+	pngBytes := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde")
+	req, err := http.NewRequest(http.MethodPost, x.base+"/api/v0/sessions/"+ses.Session+"/files?name=direct.png", bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+x.tok)
+	req.Header.Set("Content-Type", "image/png")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("direct upload status = %d, want 201", resp.StatusCode)
+	}
+	var uploaded queue.SessionFile
+	if err := json.NewDecoder(resp.Body).Decode(&uploaded); err != nil {
+		t.Fatal(err)
+	}
+	if strings.HasPrefix(uploaded.Path, folder) {
+		t.Fatalf("direct upload must stay outside person's folder: %s", uploaded.Path)
+	}
+	got, err := os.ReadFile(uploaded.Path)
+	if err != nil || !bytes.Equal(got, pngBytes) {
+		t.Fatalf("direct uploaded file read: err=%v len=%d", err, len(got))
+	}
 }

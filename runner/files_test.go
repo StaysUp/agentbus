@@ -183,9 +183,15 @@ func TestFileWorkUsesOldWorkdirAndRefusesClosing(t *testing.T) {
 	}
 
 	// Refuses when holdCopy marked the attempt closing.
-	closingAt := *at
-	closingAt.closing = true
-	finClose := r.fileWork(context.Background(), &closingAt)
+	closingAt := &attempt{
+		r:       r,
+		job:     at.job,
+		a:       at.a,
+		closing: true,
+		cancel:  make(chan struct{}),
+		stale:   make(chan struct{}),
+	}
+	finClose := r.fileWork(context.Background(), closingAt)
 	if finClose.Status != queue.Failed {
 		t.Fatalf("expected Failed when closing, got %+v", finClose)
 	}
