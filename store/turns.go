@@ -371,8 +371,10 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		return list, nil
 	}
 	// A turn whose last call is not its main thread's (a hook's after the
-	// agent's answer, a sub-agent's) takes its model and refusal from the main
-	// thread's last call (mainCall).
+	// agent's answer, a sub-agent's) takes its model from the main thread's
+	// last call (mainCall). Its refusal stays that of its newest call of any
+	// kind (last_any, above): a harness that stopped when the vendor refused
+	// a later call stopped for that reason.
 	for i := range list.Turns {
 		t := &list.Turns[i]
 		if t.ModelCalls < 2 {
@@ -385,14 +387,8 @@ func (s *Store) Turns(q TurnQuery) (TurnList, error) {
 		if !ok {
 			continue
 		}
-		var status int64
-		var replyErr string
-		if t.Model, status, replyErr, _, err = s.callReply(q, hi); err != nil {
+		if t.Model, _, _, _, err = s.callReply(q, hi); err != nil {
 			return list, err
-		}
-		delete(refused, key{t.Session, t.ID})
-		if status != 0 && status != 200 {
-			refused[key{t.Session, t.ID}] = replyErr
 		}
 	}
 

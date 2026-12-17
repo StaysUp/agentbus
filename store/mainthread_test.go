@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/staysup/agentbus/body"
+	"github.com/staysup/agentbus/event"
 )
 
 // A call of turn t1 in session s: its request is kept with a system prompt
@@ -162,4 +163,32 @@ func TestSideCallIsNotTheMainThread(t *testing.T) {
 	mustAppend(t, s, q)
 	mustAppend(t, s, modelReply("s", "t1", "x3", "yes"))
 	checkReply(t, s, "claude-sonnet-5-5", "I added multiply(a, b).")
+}
+
+// A hook answers after the main thread, then a side call is refused and the
+// harness stops: the turn's model is the main thread's, and its failure
+// reason stays the side call's refusal (CodeRabbit, #348 on 8f0c4ef).
+func TestMainThreadModelKeepsTheNewestRefusal(t *testing.T) {
+	s := newStore(t)
+	keepCalls(t, s, prompt,
+		testCall{"x1", "claude-sonnet-5-5", "claude-cli/2.1.332", agentPrompt,
+			[]string{user(prompt), system("hooks")}, "I added multiply(a, b)."},
+		testCall{"x2", "claude-opus-5-5", "Python-urllib/3.12", "Review this diff.",
+			[]string{user("diff --git a/m.py")}, `{"hasVulnerabilities":false}`})
+	q := modelCall("s", "t1", "x3", "claude-haiku-5-5")
+	q.Side = true
+	mustAppend(t, s, q)
+	r := modelReply("s", "t1", "x3", "")
+	r.Side, r.Status, r.Error = true, 429, "rate limited"
+	mustAppend(t, s, r)
+	exit := 1
+	mustAppend(t, s, event.Event{ID: "rs", Kind: event.RunStarted, Session: "s", Turn: "t1", Hold: "h1", Harness: "claude"})
+	mustAppend(t, s, event.Event{ID: "re", Kind: event.RunEnded, Session: "s", Turn: "t1", Hold: "h1", ExitCode: &exit, State: RunFailed})
+	l, err := s.Turns(TurnQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := byID(l)["t1"]; got.State != TurnFailed || got.Error != "rate limited" || got.Model != "claude-sonnet-5-5" {
+		t.Errorf("turn: state %q error %q model %q, want failed for the side call's refusal, on the main thread's model", got.State, got.Error, got.Model)
+	}
 }
