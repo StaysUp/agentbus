@@ -110,7 +110,7 @@ func (a *API) workspaceChanges(w http.ResponseWriter, r *http.Request, id string
 			a.internal(w)
 			return
 		}
-		a.writePreviewPage(w, id, e, before, limit, stale)
+		a.writePreviewPage(w, r, id, e, before, limit, stale)
 		return
 	}
 	// Fast path: reuse the session's latest preview, without taking the gate,
@@ -175,7 +175,7 @@ func (a *API) servedCurrent(w http.ResponseWriter, r *http.Request, id string, w
 	if stale {
 		return false
 	}
-	a.writePreviewPage(w, id, e, before, limit, false)
+	a.writePreviewPage(w, r, id, e, before, limit, false)
 	return true
 }
 
@@ -292,7 +292,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 				a.internal(w)
 				return
 			}
-			a.writePreviewPage(w, id, se, before, limit, stale)
+			a.writePreviewPage(w, r, id, se, before, limit, stale)
 			return
 		}
 		writeError(w, http.StatusServiceUnavailable, applyOffline)
@@ -363,7 +363,7 @@ func (a *API) runPreview(w http.ResponseWriter, r *http.Request, id string, ws i
 		a.internal(w)
 		return
 	}
-	a.writePreviewPage(w, id, e, before, limit, stale)
+	a.writePreviewPage(w, r, id, e, before, limit, stale)
 }
 
 // previewedFrom turns a preview job's result into the stored event's payload.
@@ -380,11 +380,43 @@ func previewedFrom(applies int, turn string, turns []string, p *queue.PreviewRes
 	return pv
 }
 
+// pageReadKey keys a call_api call's pageReadSlot in its inner request's
+// context.
+type pageReadKey struct{}
+
+// pageReadSlot holds the changes.read of a page served to a call_api call,
+// which records it with the part of the reply the call hands on.
+type pageReadSlot struct{ read *event.Event }
+
 // writePreviewPage pages a stored changes.previewed event's file list. key is
-// the workspace id the preview is of (the page's workspace field).
-func (a *API) writePreviewPage(w http.ResponseWriter, key string, e event.Event, before int64, limit int, stale bool) {
+// the workspace id the preview is of (the page's workspace field). A page
+// served to a turn's token is recorded first (changes.read), so a page that
+// is not recorded is not served.
+func (a *API) writePreviewPage(w http.ResponseWriter, r *http.Request, key string, e event.Event, before int64, limit int, stale bool) {
 	p := e.Previewed
 	window, next := pageBefore(p.Files, before, limit)
+	if o := callerOf(r).origin(); o != nil {
+		from := 0
+		if next != nil {
+			from = int(*next) - 1
+		}
+		read := event.Event{Kind: event.ChangesRead, Session: o.Session, Turn: o.Turn, Workspace: key,
+			PageRead: &event.PageRead{Preview: e.ID, From: from, To: from + len(window), Stale: stale}}
+		read.ID, read.Time = newEventID(), a.cfg.Now().UTC()
+		if slot, ok := r.Context().Value(pageReadKey{}).(*pageReadSlot); ok {
+			// call_api records it, once it knows which part of the reply
+			// the turn gets (runCall).
+			slot.read = &read
+		} else if err := a.withLive(r, func() error {
+			_, _, err := a.cfg.Store.Append(read)
+			return err
+		}); writeRevoked(w, err) {
+			return
+		} else if err != nil {
+			a.internal(w)
+			return
+		}
+	}
 	files := make([]PreviewFile, 0, len(window))
 	for _, f := range window {
 		files = append(files, PreviewFile{Path: f.Path, Change: f.Change, Added: f.Added, Removed: f.Removed,

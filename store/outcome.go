@@ -53,6 +53,32 @@ func (s *Store) LatestPreview(workspace string) (e event.Event, seq int64, found
 	return e, seq, true, nil
 }
 
+// TurnPageReads reads the changes.read events of turn, oldest first: each
+// page of a preview that the turn read.
+func (s *Store) TurnPageReads(turn string) ([]event.Event, error) {
+	rows, err := s.r.Query(`SELECT data FROM events WHERE turn = ? AND kind = ? ORDER BY seq`, turn, string(event.ChangesRead))
+	if err != nil {
+		return nil, fmt.Errorf("store: read page reads: %w", err)
+	}
+	defer rows.Close()
+	var out []event.Event
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, fmt.Errorf("store: read page reads: %w", err)
+		}
+		var e event.Event
+		if err := json.Unmarshal([]byte(data), &e); err != nil {
+			return nil, fmt.Errorf("store: read page reads: %w", err)
+		}
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read page reads: %w", err)
+	}
+	return out, nil
+}
+
 // PreviewByID reads a changes.previewed of workspace by its event id, for paging
 // a preview pinned by its event. A preview is keyed by its workspace (its
 // session field is empty), so it is read by the workspace, not by EventByID
