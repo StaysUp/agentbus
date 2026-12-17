@@ -225,8 +225,7 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 		if rn.Caps != nil && rn.Caps.Role == queue.RoleConnector && held[rn.Caps.MachineID()] {
 			continue
 		}
-		v := runnerInfo(rn, now)
-		v.Delegated = RunnerDelegated{AtOnce: rn.Capacity, Busy: count.Busy[rn.ID], Waiting: count.WaitingFor[rn.ID]}
+		v := runnerInfo(rn, count, now)
 		kept := make([]queue.RunnerFolder, 0, len(v.Folders))
 		for _, f := range v.Folders {
 			if reach.folder(f.Machine, f.Ref) {
@@ -240,10 +239,11 @@ func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
 }
 
 // runnerInfo is rn as a person reads it, online when seen within
-// queue.RunnerFresh of now.
-func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
+// queue.RunnerFresh of now, with its delegated turns from count.
+func runnerInfo(rn queue.Runner, count queue.DelegatedCount, now time.Time) RunnerInfo {
 	v := RunnerInfo{ID: rn.ID, Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
-		LastSeen: rn.Seen.UTC(), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Labels: rn.Labels, Harnesses: []RunnerProbe{},
+		LastSeen: rn.Seen.UTC(), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet,
+		Delegated: RunnerDelegated{AtOnce: rn.Capacity, Busy: count.Busy[rn.ID], Waiting: count.WaitingFor[rn.ID]}, Labels: rn.Labels, Harnesses: []RunnerProbe{},
 		Folders: rn.FolderRows(now), Generation: rn.Generation, Traits: rn.Traits(now), OlderProtocol: rn.Protocol}
 	if v.Labels == nil {
 		v.Labels = []string{}
@@ -319,7 +319,8 @@ func (a *API) approveMachine(w http.ResponseWriter, r *http.Request, id string) 
 	case err != nil:
 		a.internal(w)
 	default:
-		writeJSON(w, http.StatusOK, runnerInfo(rn, a.cfg.Now()))
+		// It has just enrolled, so it has taken no turn yet.
+		writeJSON(w, http.StatusOK, runnerInfo(rn, queue.DelegatedCount{}, a.cfg.Now()))
 	}
 }
 
@@ -399,6 +400,12 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
+	// Counted before the write: a count that fails then leaves nothing stored.
+	count, err := a.cfg.Queue.Delegated(queue.DefaultTeam)
+	if err != nil {
+		a.internal(w)
+		return
+	}
 	rn, err := a.cfg.Queue.SetTurnsAtOnceBy(queue.DefaultTeam, id, n, callerRef(r))
 	switch {
 	case writeRevoked(w, err):
@@ -407,7 +414,7 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 	case err != nil:
 		a.internal(w)
 	default:
-		writeJSON(w, http.StatusOK, runnerInfo(rn, a.cfg.Now()))
+		writeJSON(w, http.StatusOK, runnerInfo(rn, count, a.cfg.Now()))
 	}
 }
 
