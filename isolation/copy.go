@@ -329,7 +329,7 @@ func (copyBackend) Close(s *Space) error {
 	if s.Root != filepath.Join(s.Workdir, s.ID) {
 		return ErrOutside
 	}
-	if err := retire(s); err != nil {
+	if err := retireWithFiles(s); err != nil {
 		return err
 	}
 	// Remove any legacy shared copy this close leaves unreferenced. No new copy

@@ -13,19 +13,24 @@ func TestSessionFilesOutsideCopyAndRemovedOnClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	wd := t.TempDir()
-	b := copyBackend{}
-	s, err := b.Open(Request{ID: "ws_files0000000001", Workdir: wd, Folder: src})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Place a file in the session's files folder beside the copy.
-	dir := SessionFilesDir(wd, s.ID, "ses_1")
+	wsID := "ws_files0000000001"
+	// Place a file BEFORE Open (pre-Turn-1 / post-put-away upload): Open must preserve it.
+	dir := SessionFilesDir(wd, wsID, "ses_1")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	img := filepath.Join(dir, "shot.png")
 	if err := os.WriteFile(img, []byte("pngdata"), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	b := copyBackend{}
+	s, err := b.Open(Request{ID: wsID, Workdir: wd, Folder: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(img)
+	if err != nil || string(got) != "pngdata" {
+		t.Fatalf("Open deleted pre-uploaded session file: err=%v got=%q", err, got)
 	}
 	// Checkpoint and Diff must see zero workspace changes from session files.
 	cp, err := b.Checkpoint(s, "t1")

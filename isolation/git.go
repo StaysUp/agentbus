@@ -50,7 +50,7 @@ func closeRetiredGit(s *Space) error {
 // its path either way (measured on git 2.37.1).
 func retireWorktree(s *Space) error {
 	_, _ = git(s.Repo, "worktree", "unlock", s.Root)
-	if err := retire(s); err != nil {
+	if err := retireWithFiles(s); err != nil {
 		return err
 	}
 	_, err := git(s.Repo, "worktree", "prune")

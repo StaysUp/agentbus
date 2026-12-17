@@ -263,7 +263,7 @@ func (overlayBackend) Close(s *Space) error {
 		return err
 	}
 	// The record before any file (remove.go).
-	if err := retire(s); err != nil {
+	if err := retireWithFiles(s); err != nil {
 		return err
 	}
 	return removeOldLayers(s.Workdir)

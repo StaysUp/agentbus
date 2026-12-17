@@ -144,6 +144,11 @@ func TestXProcSessionFileUpload(t *testing.T) {
 	}
 	x.waitTurnEnd(st.Turn, "completed")
 
+	// Pre-Turn-1 uploaded file must survive Open retiring the absent copy.
+	if afterTurn1, err := os.ReadFile(uploaded.Path); err != nil || !bytes.Equal(afterTurn1, pngBytes) {
+		t.Fatalf("uploaded file missing after Turn 1 Open: err=%v len=%d", err, len(afterTurn1))
+	}
+
 	// The uploaded image must NOT appear in the turn's workspace changes.
 	code, chRaw := x.get("/api/v0/turns/" + st.Turn + "/changes")
 	if code != http.StatusOK {
@@ -320,6 +325,10 @@ func TestXProcSessionFileUpload(t *testing.T) {
 		t.Fatalf("follow-up startTurn: %d %+v", code, st2)
 	}
 	x.waitTurnEnd(st2.Turn, "completed")
+	// Post-close uploaded file must survive the follow-up turn's Open too.
+	if afterTurn2, err := os.ReadFile(uploadedAfter.Path); err != nil || !bytes.Equal(afterTurn2, pngBytes) {
+		t.Fatalf("follow-up uploaded file missing after reopen Turn 2 Open: err=%v len=%d", err, len(afterTurn2))
+	}
 	code, raw = x.post("/api/v0/workspaces/"+ws.Workspace+"/discard", nil)
 	if code/100 != 2 {
 		t.Fatalf("second discard: %d %s", code, raw)
