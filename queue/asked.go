@@ -97,7 +97,7 @@ func (q *Queue) SessionRoot(team, session string) (string, error) {
 // SessionChain is the request tree a session's own turns belong to: the root
 // and depth of its FIRST turn job, or ("", 0) when that job has no chain (a
 // session the person started, which has no tree) or the session has no job. A
-// delivered result the main token asked for joins the RECEIVING session's tree
+// delivered result an API key asked for joins the RECEIVING session's tree
 // with these; one a turn asked for joins the asking turn's tree instead
 // (deliverResult).
 //
@@ -156,10 +156,11 @@ func (q *Queue) SessionFolder(team, session string) (ref, machine string, repo b
 // too; every turn names its agent, and control names this one. name gives a saved agent's name for the
 // prompt; nil names it by id. agent nil runs it on the asking turn's agent as
 // that turn was asked. budget is the caps the on recorded from the turn that
-// made it (nil for the main token's): the delivered turn is made under them,
+// made it (nil for an API key's): the delivered turn is made under them,
 // so a tree over its cost cap gets no more turns this way either. guard is
 // createAt's: a delivery it refuses is not made, and its error is returned.
-func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
+func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, to func(session string) (DeliverTo, bool, error), name func(id string) string, agent AgentOf, budget *Limits, guard func(*sql.Tx) error) (string, string, error) {
+	askingTurn := maker.Turn
 	c, err := q.changesOf(j)
 	if err != nil {
 		return "", "", err
@@ -224,7 +225,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 			cause.Root, cause.Depth = c.Root, c.Depth
 		}
 	} else if c := j.Links.Chain; j.Kind == KindExec && c != nil && c.By != "" {
-		// A command runs no agent of its own, so an on the main token made over
+		// A command runs no agent of its own, so an on an API key made over
 		// it delivers on the agent of the turn that asked for the command
 		// (review P2, 2026-11-27). Only the agent: its tree stays the receiving
 		// session's, as for any main-token on.
@@ -277,7 +278,8 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		replyTo = j.Answering()
 	}
 	res := &ResultOf{Job: j.ID, Kind: j.Kind, Session: resultSession(j), Turn: j.Turn, Agent: agentName(j.Spec), ReplyTo: replyTo}
-	links := Links{ResultOf: res}
+	// Its maker is the on's: the delivery's link up in its chain (live.go).
+	links := Links{ResultOf: res, MadeBy: maker.Ref()}
 	// Who pays for a delivered turn is decided here, once, for every on (his
 	// rule, 2026-11-28, replacing "a delivery is free"). A delivery an on of a
 	// turn makes is a turn of the tree of the turn that registered the on, as
@@ -297,7 +299,7 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 	// is the person's root-level turn and carries no chain, as the person's
 	// turns do.
 	//
-	// An on the main token registered has no asking turn and no tree that
+	// An on an API key registered has no asking turn and no tree that
 	// caused it, so the delivery joins the receiving session's own tree, or
 	// none for a session the person started: a main-token delivery never pulls
 	// an unrelated session into the subject's tree.
@@ -325,6 +327,8 @@ func (q *Queue) deliverResult(team, onID, toSession, askingTurn string, j Job, t
 		return "", "the asking session's machine " + strconv.Quote(removed.Machine) + " was removed", nil
 	case err == nil:
 		return d.ID, "", nil
+	case errors.Is(err, ErrTreeRevoked):
+		return "", "the key this work traces back to is revoked", nil
 	case errors.Is(err, ErrFull):
 		return "", "", ErrFull
 	case errors.Is(err, ErrSessionClosed):
@@ -385,10 +389,13 @@ func ResultKey(on, id, session string) string { return "result/" + on + "/" + id
 // hashLinks is links as a job's request hash sees them: for asked work, its
 // request tree only. A retry with the same key from a later turn of the same
 // tree then gets the job the key first made; one from another tree gets
-// ErrKeyConflict.
+// ErrKeyConflict. The API key a person's turn was asked with is who asked, so
+// it is left out as well: a retry sent with another of the person's API keys,
+// or of a turn made before 0.6.15 named them, gets that job too.
 func hashLinks(l Links) Links {
-	l.ApplyBy = nil               // who asked, not what
-	l.Message, l.Answers = "", "" // control makes them, the caller never sends them
+	l.ApplyBy, l.MadeBy = nil, ""              // who asked, not what
+	l.KeyID, l.KeyName = "", ""                // which of the person's API keys asked: who, not what
+	l.Message, l.Answers, l.Steer = "", "", "" // control makes them, the caller never sends them
 	if l.Chain != nil && l.Chain.By != "" {
 		l.Chain = &Chain{Root: l.Chain.Root}
 	}
@@ -475,7 +482,10 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string
 	}
 	b.WriteString("\n")
 	state := TurnState(j.State)
-	if j.Reason != "" {
+	switch {
+	case j.Reason == ReasonTimeout:
+		state += " (" + TimedOutWhy(j.Spec.TimeLimit) + ")"
+	case j.Reason != "":
 		state += " (" + j.Reason + ")"
 	}
 	fmt.Fprintf(&b, "Turn: %s, %s\n", j.Turn, state)

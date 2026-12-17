@@ -39,6 +39,9 @@ type stack struct {
 	// settings, when set, is the settings store, in place of permissions.
 	settings settings.Store
 	homes    string
+	// userHome is run.Config.UserHome, the machine's home folder as the
+	// runner sees it; "" is the process's.
+	userHome string
 }
 
 // passWall is a stand-in for the wall that runs the harness as it is.
@@ -85,7 +88,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	// stand-in runs the harness as it is (run/wall_integration_test.go and
 	// package wall test the wall itself).
 	runCfg := run.Config{Store: st, BaseURL: base, Wire: s.wire, Settings: cfgStore,
-		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall}
+		RunGrace: s.grace, OutputGrace: s.outputGrace, Wall: passWall,
+		// Its turns' scripts print a result line first and then hold, which
+		// no harness does: the done grace would end every held turn.
+		DoneGrace: time.Hour, UserHome: s.userHome}
 	if s.homes != "" {
 		runCfg.Homes = s.homes
 	}
@@ -105,8 +111,10 @@ func stackEnv(t *testing.T, s stack) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	js, err := jobs.New(jobs.Config{Queue: q, Token: token, EnrollToken: enrollTok, Heartbeat: 50 * time.Millisecond,
-		MaxWait: 500 * time.Millisecond, Blobs: bs, Record: st, Settings: cfgStore})
+	// New work wakes a waiting take and cleanup cancels it. Keep the normal
+	// long poll so idle lanes don't reopen their requests every half second.
+	js, err := jobs.New(jobs.Config{Queue: q, TurnKeys: jobs.TurnKeysOf(token), EnrollToken: enrollTok, Heartbeat: 50 * time.Millisecond,
+		Blobs: bs, Record: st, Settings: cfgStore})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +124,7 @@ func stackEnv(t *testing.T, s stack) *env {
 	if turnWait == 0 {
 		turnWait = time.Hour
 	}
-	cfg := Config{Store: st, Token: token, Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
+	cfg := Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: base, Queue: q, Jobs: js, Engine: eng, TurnWait: turnWait,
 		Settings: cfgStore, RunnerTokens: js.TurnGrant}
 	a, err := New(cfg)
 	if err != nil {

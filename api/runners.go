@@ -2,7 +2,9 @@ package api
 
 // GET /api/v0/runners: the runners control knows, one per machine, for a
 // person, and the machines waiting for the person to approve them (agentbus
-// login). The runner protocol, under /api/v0/runner/, is the machines' side;
+// login). Each runner is its report (runnerReports), the one source that
+// GET /api/v0/runners/{id}, GET /api/v0/harnesses and GET /api/v0/folders
+// read too: a new fact is a new section of it, never a new route. The runner protocol, under /api/v0/runner/, is the machines' side;
 // this is the read of it a screen shows, and the person's decisions: approve
 // or refuse a machine, remove one. It holds no token and no sign-in code: a
 // runner's token is stored only as its hash, and that stays in the queue.
@@ -15,6 +17,7 @@ import (
 
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/store"
 )
 
 // RunnerInfo is one runner in GET /api/v0/runners.
@@ -35,11 +38,13 @@ type RunnerInfo struct {
 	OS          string          `json:"os,omitempty" doc:"Its operating system, as Go names it, such as linux or darwin. Absent before its first report."`
 	Arch        string          `json:"arch,omitempty" doc:"Its processor, as Go names it, such as amd64 or arm64. Absent before its first report."`
 	// Harnesses: the runner's last probe of each harness.
-	Harnesses []RunnerProbe       `json:"harnesses" doc:"Its last report of each CLI, in the order it reported them: one row per harness in the registry, and from 0.7.1 per custom agent. Empty for a connector, and before its first report."`
-	Copies    *queue.CopiesReport `json:"copies,omitempty" doc:"How it makes copies of folders, as its runner found: whether it can mount an overlay, and when not, why. Each folder's own method is in GET /api/v0/folders. Absent from a runner before 0.6.11."`
-	Wall      *RunnerWall         `json:"wall,omitempty" doc:"Its last probe of the wall it can put around a turn's processes. Absent before its first wall probe ends, and from a runner of a build before 0.6.9: such a runner takes no turn that must run in a wall."`
+	Harnesses []RunnerProbe        `json:"harnesses" doc:"Its last report of each CLI, in the order it reported them: one row per harness in the registry, and from 0.7.1 per custom agent. Empty for a connector, and before its first report."`
+	Folders   []queue.RunnerFolder `json:"folders" doc:"Its report's folders, each as GET /api/v0/folders lists it, which is a view of this section. For a turn token, only the folders its reach holds, as there. Empty before its first report, and when it holds none."`
+	Copies    *queue.CopiesReport  `json:"copies,omitempty" doc:"How it makes copies of folders, as its runner found: whether it can mount an overlay, and when not, why. Each folder's own method is in GET /api/v0/folders. Absent from a runner before 0.6.11."`
+	Wall      *RunnerWall          `json:"wall,omitempty" doc:"Its last probe of the wall it can put around a turn's processes. Absent before its first wall probe ends, and from a runner of a build before 0.6.9: such a runner takes no turn that must run in a wall."`
 	// The report's own facts (queue/report.go).
 	ReportedAt *time.Time       `json:"reported_at,omitempty" doc:"When control last heard that its report still stands, by control's clock: a report, or a beat naming the report's generation. The runner probes its CLIs every interval (a minute by default) and beats after each probe. Once this is 3 intervals old every row's login reads unknown with reason stale, though online may still be true: online says the machine asks for work, this says its report is fresh. Absent while its runner has not reported its CLIs since it started, as for the few seconds its first probe takes: harnesses is then empty, and a client says the machine is still checking, not that a CLI is signed out. A runner.reported event says when it lands."`
+	Generation int64            `json:"generation,omitempty" doc:"The generation of the report control holds: its runner's own counter, which grows with each report that replaces the last. A beat that confirms the report leaves it as it is. Read the runner again on a runner.reported event: the same generation is the same report. Absent before its first report."`
 	Inventory  *queue.Inventory `json:"inventory,omitempty" doc:"What it can run at once, per class, as its runner reported it: turns is the machine's own default turns at once, folder_jobs its folder jobs, cpus its CPUs. capacity is what holds now: a value set on its row, else this turns. How many are used is counted by control (delegated). Absent before its first report, and from a runner of a build before 0.6.11."`
 	Traits     []string         `json:"traits" doc:"Its yes-or-no qualities now, worked out from its report: OS_<GOOS>, ARCH_<GOARCH>, WALL_COPY and WALL_SANDBOX for the walls it can build, CLI_<NAME> for each CLI installed (NAME is the registry name in upper case) and CLI_<NAME>_LOGGED_IN for each whose login reads yes. A custom agent's row is named CUSTOM_<NAME>, and stands for CLI_<NAME>. Sorted. Empty while its report is not fresh: a trait is never read from a report too old to trust."`
 	// OlderProtocol: the refusal control keeps on the runner.
@@ -123,25 +128,22 @@ type RunnerList struct {
 	// Delegated: turns agents start, in all ("5 busy, 2 waiting"). Each
 	// machine's own limit is its capacity.
 	Delegated Delegated `json:"delegated" doc:"Delegated turns (turns agents started, and the replies delivered into sessions agents started), counted apart from the person's own turns, which are not limited and start at once."`
+	// Record: control's record, which control reports; each runner's own
+	// machine facts are in its report.
+	Record *store.RecordSize `json:"record" doc:"Control's record: its size on disk, how fast it grows, the free space on its disk, and a warning when that is low. Null when control cannot read it."`
 }
 
 func (a *API) listRunners(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	list := []RunnerInfo{}
+	list, del, err := a.runnerReports(r)
+	if err != nil {
+		a.internal(w)
+		return
+	}
 	pending := []PendingMachine{}
-	var del Delegated
 	if a.cfg.Queue != nil {
-		count, err := a.cfg.Queue.Delegated(queue.DefaultTeam)
-		if err != nil {
-			a.internal(w)
-			return
-		}
-		del = Delegated{Waiting: count.Waiting}
-		for _, n := range count.Busy {
-			del.Busy += n
-		}
 		logins, err := a.cfg.Queue.PendingLogins(queue.DefaultTeam)
 		if err != nil {
 			a.internal(w)
@@ -150,31 +152,91 @@ func (a *API) listRunners(w http.ResponseWriter, r *http.Request) {
 		for _, l := range logins {
 			pending = append(pending, pendingMachine(l))
 		}
-		all, err := a.cfg.Queue.Runners(queue.DefaultTeam)
-		if err != nil {
-			a.internal(w)
-			return
-		}
-		now := a.cfg.Now()
-		// The machines a runner reports. A connector of a build before 0.5
-		// on one of them is the same machine, now its runner's: it stays in
-		// the queue, and is not listed twice.
-		held := map[string]bool{}
-		for _, rn := range all {
-			if rn.Caps != nil && rn.Caps.Role == "" && rn.Caps.MachineID() != "" {
-				held[rn.Caps.MachineID()] = true
-			}
-		}
-		for _, rn := range all {
-			if rn.Caps != nil && rn.Caps.Role == queue.RoleConnector && held[rn.Caps.MachineID()] {
-				continue
-			}
-			v := runnerInfo(rn, now)
-			v.Delegated = RunnerDelegated{AtOnce: rn.Capacity, Busy: count.Busy[rn.ID], Waiting: count.WaitingFor[rn.ID]}
-			list = append(list, v)
+	}
+	out := RunnerList{Runners: list, Pending: pending, Delegated: del}
+	if a.cfg.Store != nil {
+		// A size control cannot read leaves record null: the list of
+		// runners still answers.
+		if size, err := a.cfg.Store.Size(a.cfg.Now()); err == nil {
+			out.Record = &size
 		}
 	}
-	writeJSON(w, http.StatusOK, RunnerList{list, pending, del})
+	writeJSON(w, http.StatusOK, out)
+}
+
+// getRunner serves GET /api/v0/runners/{id}: one runner's report, its row
+// of GET /api/v0/runners.
+func (a *API) getRunner(w http.ResponseWriter, r *http.Request, id string) {
+	if !noBody(w, r) {
+		return
+	}
+	list, _, err := a.runnerReports(r)
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	for _, v := range list {
+		if v.ID == id {
+			writeJSON(w, http.StatusOK, v)
+			return
+		}
+	}
+	writeError(w, http.StatusNotFound, "no runner by that id")
+}
+
+// runnerReports is every runner control knows, each its report as the
+// caller may read it, newest seen first, and how delegated turns stand
+// across them. It is the one source of GET /api/v0/runners, its rows at
+// GET /api/v0/runners/{id}, and the views GET /api/v0/harnesses and GET
+// /api/v0/folders. A turn token reads the folders its reach holds (O2.3):
+// its machine's in a Direct session, its own workspace's in a Copy session.
+func (a *API) runnerReports(r *http.Request) ([]RunnerInfo, Delegated, error) {
+	list := []RunnerInfo{}
+	if a.cfg.Queue == nil {
+		return list, Delegated{}, nil
+	}
+	count, err := a.cfg.Queue.Delegated(queue.DefaultTeam)
+	if err != nil {
+		return nil, Delegated{}, err
+	}
+	del := Delegated{Waiting: count.Waiting}
+	for _, n := range count.Busy {
+		del.Busy += n
+	}
+	all, err := a.cfg.Queue.Runners(queue.DefaultTeam)
+	if err != nil {
+		return nil, Delegated{}, err
+	}
+	reach, err := callerOf(r).limits.machines(a)
+	if err != nil {
+		return nil, Delegated{}, err
+	}
+	now := a.cfg.Now()
+	// The machines a runner reports. A connector of a build before 0.5
+	// on one of them is the same machine, now its runner's: it stays in
+	// the queue, and is not listed twice.
+	held := map[string]bool{}
+	for _, rn := range all {
+		if rn.Caps != nil && rn.Caps.Role == "" && rn.Caps.MachineID() != "" {
+			held[rn.Caps.MachineID()] = true
+		}
+	}
+	for _, rn := range all {
+		if rn.Caps != nil && rn.Caps.Role == queue.RoleConnector && held[rn.Caps.MachineID()] {
+			continue
+		}
+		v := runnerInfo(rn, now)
+		v.Delegated = RunnerDelegated{AtOnce: rn.Capacity, Busy: count.Busy[rn.ID], Waiting: count.WaitingFor[rn.ID]}
+		kept := make([]queue.RunnerFolder, 0, len(v.Folders))
+		for _, f := range v.Folders {
+			if reach.folder(f.Machine, f.Ref) {
+				kept = append(kept, f)
+			}
+		}
+		v.Folders = kept
+		list = append(list, v)
+	}
+	return list, del, nil
 }
 
 // runnerInfo is rn as a person reads it, online when seen within
@@ -182,7 +244,7 @@ func (a *API) listRunners(w http.ResponseWriter, r *http.Request) {
 func runnerInfo(rn queue.Runner, now time.Time) RunnerInfo {
 	v := RunnerInfo{ID: rn.ID, Name: rn.Name, Role: "runner", Online: now.Sub(rn.Seen) <= queue.RunnerFresh,
 		LastSeen: rn.Seen.UTC(), Enrolled: rn.Created.UTC(), Capacity: rn.Capacity, CapacitySet: rn.CapacitySet, Labels: rn.Labels, Harnesses: []RunnerProbe{},
-		Traits: rn.Traits(now), OlderProtocol: rn.Protocol}
+		Folders: rn.FolderRows(now), Generation: rn.Generation, Traits: rn.Traits(now), OlderProtocol: rn.Protocol}
 	if v.Labels == nil {
 		v.Labels = []string{}
 	}
@@ -245,8 +307,9 @@ func (a *API) approveMachine(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
-	rn, err := a.cfg.Jobs.ApproveLogin(id, body.Code)
+	rn, err := a.cfg.Jobs.ApproveLoginBy(id, body.Code, callerRef(r))
 	switch {
+	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no machine waits by that id")
 	case errors.Is(err, queue.ErrBadState):
@@ -269,8 +332,9 @@ func (a *API) refuseMachine(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
-	err := a.cfg.Jobs.RefuseLogin(id)
+	err := a.cfg.Jobs.RefuseLoginBy(id, callerRef(r))
 	switch {
+	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no machine waits by that id")
 	case errors.Is(err, queue.ErrBadState):
@@ -291,8 +355,9 @@ func (a *API) removeRunner(w http.ResponseWriter, r *http.Request, id string) {
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
-	err := a.cfg.Jobs.RemoveRunner(id)
+	err := a.cfg.Jobs.RemoveRunnerBy(id, callerRef(r))
 	switch {
+	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no runner by that id")
 	case errors.Is(err, queue.ErrRunnerOnline):
@@ -334,8 +399,9 @@ func (a *API) setTurnsAtOnce(w http.ResponseWriter, r *http.Request, id string) 
 		writeError(w, http.StatusNotFound, "this service keeps no job queue")
 		return
 	}
-	rn, err := a.cfg.Queue.SetTurnsAtOnce(queue.DefaultTeam, id, n)
+	rn, err := a.cfg.Queue.SetTurnsAtOnceBy(queue.DefaultTeam, id, n, callerRef(r))
 	switch {
+	case writeRevoked(w, err):
 	case errors.Is(err, queue.ErrNotFound):
 		writeError(w, http.StatusNotFound, "no runner by that id")
 	case err != nil:

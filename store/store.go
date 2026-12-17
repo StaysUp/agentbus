@@ -81,6 +81,23 @@ CREATE INDEX IF NOT EXISTS events_turn_kind ON events(session, turn, kind);
 -- Every column the session list's activity reads (foldRange), so a fold from
 -- the start reads this index, not every event's row.
 CREATE INDEX IF NOT EXISTS events_activity ON events(session, kind, time, client);
+-- Every field of a reply that the session list and the turn list add up, and
+-- the exchange that pairs a reply with its call, so both read this index and
+-- never a reply's row. A reply's row holds its whole text, and the rows lie
+-- all over the file: reading them was most of a list's time (0.7.0: 9.6 s of
+-- a 16.8 s first fold, at 50,000 replies). A query matches it only when it
+-- spells the same expressions (usageSums, turnTotalsSQL, turnsSQL). kind
+-- leads, though the index holds replies only: SQLite takes an index for
+-- covering only when it holds every column a query names outside an
+-- indexed expression, and these queries name kind.
+CREATE INDEX IF NOT EXISTS events_replies ON events(kind, session, turn, COALESCE(json_extract(data, '$.exchange'), ''),
+	json_type(data, '$.usage'),
+	json_extract(data, '$.usage.input_tokens'), json_extract(data, '$.usage.output_tokens'),
+	json_extract(data, '$.usage.cache_read_tokens'), json_extract(data, '$.usage.cache_write_tokens'),
+	json_extract(data, '$.usage.cache_write_5m_tokens'), json_extract(data, '$.usage.cache_write_1h_tokens'),
+	json_extract(data, '$.usage.cache_write_30m_tokens'), json_extract(data, '$.usage.cache_write_12h_tokens'),
+	json_extract(data, '$.usage.output_incomplete'), json_extract(data, '$.cost_usd'), json_extract(data, '$.cost_complete'))
+	WHERE kind = 'model.responded';
 -- A model call is one turn's: its first event claims its exchange here, in
 -- the same step as the event's write (appendIn), and an event of another
 -- turn naming it is never stored (ErrCallOfAnotherTurn). A schema rule, so
@@ -107,6 +124,7 @@ type Store struct {
 	r     *sql.DB  // readers
 	id    string
 	owner string // the record's one owner (Owner)
+	path  string // the store's file, for its size (size.go)
 
 	mu   sync.Mutex // serialises writes, guards last, subs and closed
 	last int64
@@ -124,10 +142,51 @@ type Store struct {
 	// record: a test's hook, to hold one fold while another list reads.
 	foldStarts func(lo, hi int64)
 
+	// sweepMu runs one piece sweep at a time, and sweepSeen, under mu, is
+	// the running sweep's journal: the pieces a write named since it began
+	// (prune.go, SweepPieces). Nil while no sweep runs.
+	sweepMu   sync.Mutex
+	sweepSeen map[string]bool
+	// lacksQuery, when set, is told of each query Lacks runs and its
+	// arguments: a test's hook, to count them and read their plans.
+	lacksQuery func(query string, args []any)
+	// sweepRead, when set, is told when a sweep has read what the calls
+	// name, before it deletes anything: a test's hook, to keep a call then.
+	sweepRead func()
+
+	// idx is the search index's feeder, once started (searchindex.go).
+	idx *indexer
+	// idxStopped: Close has stopped the feeder; none starts after.
+	idxStopped bool
+	// pieceRead, when set, is told of each piece Search reads: a test's
+	// hook, to see which pieces the search index let it skip.
+	pieceRead func(hash string)
+	// indexMatchRead, when set, is told of each match the search filter
+	// reads from the index: a test's hook, to see the reads stay in the
+	// session's span.
+	indexMatchRead func()
+	// freeDisk, when set, answers the free space beside the record in
+	// place of the disk's own: a test's hook (size.go).
+	freeDisk func(folder string) (int64, error)
+
 	// OnError, if set, hears about an event Emit could not write. Emit has no
 	// way to return the error. Set it before the first Emit.
 	OnError func(error)
+
+	// openSteps is how long each step of Open took (OpenSteps).
+	openSteps []OpenStep
 }
+
+// OpenStep is one step of a store's open and how long it took: its name is
+// one of a fixed list, never a path or a value from the record.
+type OpenStep struct {
+	Name string
+	Took time.Duration
+}
+
+// OpenSteps is how long each step of the store's open took, in order, so a
+// service can log where a slow start spent its time.
+func (s *Store) OpenSteps() []OpenStep { return s.openSteps }
 
 // ErrInUse means another process holds the store: two services writing one
 // file would each number events on their own and lose some.
@@ -160,10 +219,16 @@ func Open(path string) (*Store, error) {
 	}
 	s, err := openLocked(path)
 	if err != nil {
-		lock.Close() // closing the file releases the lock
+		unlockClose(lock)
 		return nil, err
 	}
 	s.lock = lock
+	// Absolute, so a later change of the working folder reads the same file.
+	if abs, err := filepath.Abs(path); err == nil {
+		s.path = abs
+	} else {
+		s.path = path
+	}
 	return s, nil
 }
 
@@ -192,7 +257,9 @@ func openLocked(path string) (*Store, error) {
 	q := url.Values{}
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "journal_mode(WAL)")
-	q.Add("_pragma", "synchronous(NORMAL)")
+	// Once a commit returns, the queue can save a reference to the event
+	// or a runner can drop its own copy. Sync the WAL on every commit.
+	q.Add("_pragma", "synchronous(FULL)")
 	w, err := sql.Open("sqlite", fileURI(path, q))
 	if err != nil {
 		return nil, fmt.Errorf("store: open: %w", err)
@@ -228,6 +295,12 @@ func fileURI(path string, q url.Values) string {
 }
 
 func (s *Store) init() error {
+	last := time.Now()
+	step := func(name string) {
+		now := time.Now()
+		s.openSteps = append(s.openSteps, OpenStep{name, now.Sub(last)})
+		last = now
+	}
 	tx, err := s.w.Begin()
 	if err != nil {
 		return fmt.Errorf("store: init: %w", err)
@@ -239,9 +312,16 @@ func (s *Store) init() error {
 	if _, err := tx.Exec(callsSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
+	if err := addTopPiecesColumn(tx); err != nil {
+		return fmt.Errorf("store: add calls.top_pieces: %w", err)
+	}
 	if _, err := tx.Exec(consumerSchema); err != nil {
 		return fmt.Errorf("store: create tables: %w", err)
 	}
+	if _, err := tx.Exec(planSchema); err != nil {
+		return fmt.Errorf("store: create tables: %w", err)
+	}
+	step("schema")
 	// 0.6.5 renamed the run's two child events: session.opened became
 	// run.started and session.closed became run.ended, so their names no
 	// longer read as the session closing. A store from before keeps the old
@@ -254,6 +334,7 @@ func (s *Store) init() error {
 		UPDATE events SET kind = 'run.ended', data = json_set(data, '$.kind', 'run.ended') WHERE kind = 'session.closed';`); err != nil {
 		return fmt.Errorf("store: rename run events: %w", err)
 	}
+	step("rename_runs")
 	b := make([]byte, 8)
 	if _, err := rand.Read(b); err != nil {
 		return fmt.Errorf("store: make id: %w", err)
@@ -279,26 +360,51 @@ func (s *Store) init() error {
 	if err := tx.QueryRow(`SELECT id FROM owner ORDER BY created LIMIT 1`).Scan(&s.owner); err != nil {
 		return fmt.Errorf("store: read owner: %w", err)
 	}
+	step("ids")
 	// A record from before call_turns: each call is claimed by the turn of
-	// its first event, once.
-	if _, err := tx.Exec(`INSERT INTO call_turns(exchange, session, turn)
-		SELECT json_extract(data, '$.exchange'), session, turn FROM events
-		WHERE kind IN ('model.requested', 'model.responded') AND COALESCE(json_extract(data, '$.exchange'), '') <> ''
-			AND NOT EXISTS (SELECT 1 FROM meta WHERE key = 'call_turns')
-		ORDER BY seq
-		ON CONFLICT(exchange) DO NOTHING;
-		INSERT INTO meta(key, value) VALUES('call_turns', '1') ON CONFLICT DO NOTHING;`); err != nil {
+	// its first event, once. The mark is read first: in the statement, the
+	// check came after each call's row was read, so every start read every
+	// call (0.7.0: 142 ms at 50,000 calls).
+	var claimed int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM meta WHERE key = 'call_turns'`).Scan(&claimed); err != nil {
 		return fmt.Errorf("store: claim calls: %w", err)
 	}
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(seq), 0) FROM events`).Scan(&s.last); err != nil {
+	if claimed == 0 {
+		if _, err := tx.Exec(claimCallsSQL); err != nil {
+			return fmt.Errorf("store: claim calls: %w", err)
+		}
+	}
+	step("claim_calls")
+	// A record from before plan_latest: each group's latest plan reading,
+	// once.
+	if _, err := tx.Exec(planFill); err != nil {
+		return fmt.Errorf("store: keep plan readings: %w", err)
+	}
+	step("plan_readings")
+	// The next seq follows the highest the record holds, or the floor a
+	// rewrite kept when it left out the newest events (store/compact.go,
+	// seqFloorKey), so a seq is never handed out twice.
+	if err := tx.QueryRow(`SELECT MAX(COALESCE((SELECT MAX(seq) FROM events), 0),
+		COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '` + seqFloorKey + `'), 0))`).Scan(&s.last); err != nil {
 		return fmt.Errorf("store: read last seq: %w", err)
 	}
+	step("last_seq")
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	step("commit")
 	s.committed.Store(s.last)
 	return nil
 }
+
+// claimCallsSQL claims each call of a record from before call_turns for
+// the turn of its first event, and marks it done.
+const claimCallsSQL = `INSERT INTO call_turns(exchange, session, turn)
+		SELECT json_extract(data, '$.exchange'), session, turn FROM events
+		WHERE kind IN ('model.requested', 'model.responded') AND COALESCE(json_extract(data, '$.exchange'), '') <> ''
+		ORDER BY seq
+		ON CONFLICT(exchange) DO NOTHING;
+		INSERT INTO meta(key, value) VALUES('call_turns', '1') ON CONFLICT DO NOTHING;`
 
 // ID is the store's random id, made when the file was created.
 func (s *Store) ID() string { return s.id }
@@ -600,6 +706,7 @@ func (s *Store) Notify() (ch <-chan struct{}, cancel func()) {
 
 // Close stops writes and closes the file.
 func (s *Store) Close() error {
+	s.stopIndex() // it takes the lock for each batch
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
@@ -610,7 +717,20 @@ func (s *Store) Close() error {
 	if s.lock == nil { // OpenReadOnly: one handle, no lock
 		return s.r.Close()
 	}
-	return errors.Join(s.r.Close(), s.w.Close(), s.lock.Close())
+	err := errors.Join(s.r.Close(), s.w.Close())
+	unlockClose(s.lock)
+	return err
+}
+
+// unlockClose releases the flock held on f, then closes f. Closing alone is
+// not enough: the lock belongs to the open file, and a child forked by
+// another goroutine holds a copy of every file until it execs, so the lock
+// would stay held until then and the next Open would read the store in use
+// (2026-12-15, a service stopped and started again in one process). LOCK_UN
+// releases it for every copy.
+func unlockClose(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
 }
 
 // Record is one stored event: its seq, kind and JSON, which includes the seq.
@@ -802,10 +922,10 @@ type Continuation struct {
 }
 
 // withModel passes over the events of a turn that ran no model (continuity
-// none, run.ByNone), such as a shell turn: it has no agent of its own, so
-// every reader of "the session's agent" uses it (Continuation,
-// SessionHarness, the snapshot's agent and first_agent), and the session's
-// agent stays the one its model turns ran on. Such a turn is still part of
+// none, run.ByNone), such as a shell turn. Continuation uses it, so a turn
+// continues from the session's model turns.
+// The session's agent is no longer read from turns: it is its session.agent
+// (SessionHarness, the snapshot's agent). Such a turn is still part of
 // the session's history: SessionTurns and Transcript list it, and own
 // replay shows what it ran (RanText). The folder (sessionFolder) needs none:
 // a turn's folder is its session's.
@@ -886,22 +1006,33 @@ func (s *Store) Made(session string) (bool, error) {
 	return made, nil
 }
 
-// SessionHarness returns the harness of the session's latest run turn, such as
-// claude, read from the record. It is "" when no run started the session (one
-// pointed at the gateway by hand, which only a record from before 0.6.10
-// holds). Control shows it as the agent that asked for
-// an approval, in place of the shell tool the command came from.
+// SessionHarness returns the harness of the session's own agent
+// (session.agent), such as claude, or shell for a command session: the
+// session row's agent (ownHarness). It is "" for a session with no agent.
+// Control shows it as the agent that asked for an approval, in place of the
+// shell tool the command came from.
 func (s *Store) SessionHarness(session string) (string, error) {
-	var agent sql.NullString
-	err := s.r.QueryRow(`SELECT json_extract(data, '$.agent') FROM events
-		WHERE session = ?1 AND `+agentFrom+` AND `+withModel+` ORDER BY seq DESC LIMIT 1`, session).Scan(&agent)
+	var id, h string
+	err := s.r.QueryRow(`SELECT COALESCE(json_extract(data, '$.agent_id'), ''), COALESCE(json_extract(data, '$.agent'), '')
+		FROM events WHERE session = ? AND kind = 'session.agent' ORDER BY seq LIMIT 1`, session).Scan(&id, &h)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	if err != nil {
 		return "", fmt.Errorf("store: session harness: %w", err)
 	}
-	return agent.String, nil
+	if got := ownHarness(id, h, nil); got != "" || id == "" {
+		return got, nil
+	}
+	// A saved agent of a session.agent from 0.6.14: the harness its latest
+	// turn in the session ran on.
+	var last sql.NullString
+	err = s.r.QueryRow(`SELECT json_extract(data, '$.agent') FROM events WHERE session = ? AND kind = 'turn.started'
+		AND json_extract(data, '$.agent_id') = ? ORDER BY seq DESC LIMIT 1`, session, id).Scan(&last)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("store: session harness: %w", err)
+	}
+	return last.String, nil
 }
 
 // KeyedTurn is the turn an idempotency key started.
@@ -1048,6 +1179,31 @@ func (s *Store) OpenHoldsOfTurn(turn string) ([]OpenHold, error) {
 		}
 		h.Hold = hold.String
 		out = append(out, h)
+	}
+	return out, rows.Err()
+}
+
+// runsStartedSQL lists the turns of the run.started events stored after one
+// seq and up to another: a search of events_kind, only the runs started
+// between the two (TestRunsStartedBetweenUsesItsIndex).
+const runsStartedSQL = `SELECT DISTINCT turn FROM events INDEXED BY events_kind
+	WHERE kind = 'run.started' AND seq > ? AND seq <= ? AND turn <> ''`
+
+// RunsStartedBetween lists the turns that had a run.started stored after seq
+// lo and up to seq hi.
+func (s *Store) RunsStartedBetween(lo, hi int64) ([]string, error) {
+	rows, err := s.r.Query(runsStartedSQL, lo, hi)
+	if err != nil {
+		return nil, fmt.Errorf("store: read runs: %w", err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var turn string
+		if err := rows.Scan(&turn); err != nil {
+			return nil, fmt.Errorf("store: read runs: %w", err)
+		}
+		out = append(out, turn)
 	}
 	return out, rows.Err()
 }

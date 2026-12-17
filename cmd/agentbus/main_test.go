@@ -23,7 +23,7 @@ func startService(t *testing.T, home string, upstreamURL string) *service {
 	// codex's upstream is unreachable here: no test reaches chatgpt.com.
 	// agentbus up sends every model call to its own relay, which the upstream
 	// backs (nosecrets and up_signin tests cover the credential path).
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: up, chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: up, chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,10 +55,10 @@ func fakeLoginVars(t *testing.T) []string {
 // environments itself.
 func loginFake(t *testing.T) {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
+	ownEnv(t).Setenv("HOME", t.TempDir())
 	for _, kv := range fakeLoginEnv {
 		k, v, _ := strings.Cut(kv, "=")
-		t.Setenv(k, v)
+		ownEnv(t).Setenv(k, v)
 	}
 }
 
@@ -71,13 +71,24 @@ const codexOwnArgs = `-c model_provider="openai" -c openai_base_url="BASE/backen
 // digits and capitals, as a real token does.
 const fakeSubscription = "FAKE-subscription-token-0123456789"
 
+// mainTokenOf is the first API key of a service a test started with data
+// folder home: the token file holds it until the person moves it out.
+func mainTokenOf(home string) (string, error) {
+	b, err := os.ReadFile(filepath.Join(home, tokenFile))
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(b)), nil
+}
+
+// readToken is mainTokenOf, failing t when there is none.
 func readToken(t *testing.T, home string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(home, "token"))
+	tok, err := mainTokenOf(home)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(b))
+	return tok
 }
 
 // rawGet sends the path exactly as written, so no client library cleans it.
@@ -102,6 +113,7 @@ func rawGet(t *testing.T, addr, path, auth string) int {
 }
 
 func TestAPIPathsNeverReachUpstream(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -134,6 +146,7 @@ func TestAPIPathsNeverReachUpstream(t *testing.T) {
 }
 
 func TestTokenMadeOnceWithMode0600(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "nested", "home")
 	svc := startService(t, home, "http://127.0.0.1:1")
 	info, err := os.Stat(filepath.Join(home, "token"))
@@ -160,17 +173,19 @@ func TestTokenMadeOnceWithMode0600(t *testing.T) {
 }
 
 func TestTokenReadableByOthersRefused(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	os.WriteFile(filepath.Join(home, "token"), []byte("abc\n"), 0o644)
 	os.Chmod(filepath.Join(home, "token"), 0o644)
 	up, _ := url.Parse("http://127.0.0.1:1")
-	_, err := start(config{listen: "127.0.0.1:0", home: home, upstream: up, logf: t.Logf})
+	_, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: up, logf: t.Logf})
 	if err == nil || strings.Contains(err.Error(), "abc") {
 		t.Fatalf("err %v", err)
 	}
 }
 
 func TestOriginFlag(t *testing.T) {
+	t.Parallel()
 	for o, ok := range map[string]bool{
 		"": true, "http://localhost:5173": true, "https://cockpit.example": true,
 		"http://localhost:5173/": false, "localhost:5173": false, "*": false, "http://a/b": false,
@@ -182,6 +197,7 @@ func TestOriginFlag(t *testing.T) {
 }
 
 func TestDataFolder(t *testing.T) {
+	t.Parallel()
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	cases := []struct {
 		env  map[string]string
@@ -204,6 +220,7 @@ func TestDataFolder(t *testing.T) {
 // ~/agentbus", and isolation.holds, which cannot compare a relative path,
 // passed a copied folder that held it.
 func TestDataFolderRelativeRefused(t *testing.T) {
+	t.Parallel()
 	for _, h := range []string{"~/agentbus", "~", "agentbus", "./agentbus", "../agentbus"} {
 		got, err := dataFolder(func(k string) string {
 			return map[string]string{"AGENTBUS_HOME": h, "HOME": "/h"}[k]
@@ -217,6 +234,7 @@ func TestDataFolderRelativeRefused(t *testing.T) {
 }
 
 func TestUsage(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	if run(nil, os.Getenv, &b, &b) != 2 || run([]string{"down"}, os.Getenv, &b, &b) != 2 ||
 		run([]string{"version", "x"}, os.Getenv, &b, &b) != 2 {
@@ -225,10 +243,11 @@ func TestUsage(t *testing.T) {
 }
 
 func TestSecondServiceOnOneFolderRefused(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	startService(t, home, "http://127.0.0.1:1")
 	up, _ := url.Parse("http://127.0.0.1:1")
-	if svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: up, logf: t.Logf}); err == nil {
+	if svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: up, logf: t.Logf}); err == nil {
 		svc.stop()
 		t.Fatal("a second service started on the same data folder")
 	} else if !strings.Contains(err.Error(), "another agentbus service") {
@@ -237,6 +256,7 @@ func TestSecondServiceOnOneFolderRefused(t *testing.T) {
 }
 
 func TestOddPathsRefusedBeforeRouting(t *testing.T) {
+	t.Parallel()
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -278,6 +298,7 @@ func TestOddPathsRefusedBeforeRouting(t *testing.T) {
 
 // readable by other users. Start makes it 0700.
 func TestExistingDataFolderMadePrivate(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "data")
 	if err := os.Mkdir(home, 0o755); err != nil {
 		t.Fatal(err)
@@ -299,6 +320,7 @@ func TestExistingDataFolderMadePrivate(t *testing.T) {
 // gets no turns_token, and a token in one an older build made works on no
 // route. The file is left as it is: nothing deletes it.
 func TestTurnsTokenRetired(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := startService(t, home, "http://127.0.0.1:1")
 	path := filepath.Join(home, "turns_token")
@@ -326,6 +348,7 @@ func TestTurnsTokenRetired(t *testing.T) {
 // machine's turns at once, on its row on control. "-capacity 4" starts the
 // runner and changes nothing.
 func TestMaxRunsFlag(t *testing.T) {
+	t.Parallel()
 	var b bytes.Buffer
 	if _, ok := parse([]string{"up", "-max-runs", "4"}, t.TempDir(), &b); !ok || !strings.Contains(b.String(), "-max-runs was retired in 0.6.7") ||
 		!strings.Contains(b.String(), "turns-at-once") || strings.Contains(b.String(), "max_delegated_at_once") {

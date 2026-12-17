@@ -119,7 +119,8 @@ field() {
 # with the refusal's own words. A typed folder is checked on its machine
 # first: the request answers 202 with the check, and the workspace is made
 # once the machine's runner registers the folder (GET
-# /api/v0/folder-checks/{job}: checking, then registered or refused). The
+# /api/v0/machine-actions/{id}, kind folder.check: queued, then done or
+# refused). The
 # wait follows the event stream, never a timer: the check is read again at
 # each line the stream sends, an event or its ping (every 15 s), so a
 # registration is seen as its event lands and a refusal, which writes no
@@ -146,18 +147,18 @@ new_workspace_wait() {
   case "$code" in
     201) ws=$(field workspace) ;;
     202)
-      job=$(field job)
+      job=$(field id)
       [ -n "$job" ] || { why="POST /api/v0/workspaces ($1) answered 202 with no check: $resp"; return 1; }
       until=$(($(date +%s) + 60))
       while :; do
-        api GET "/api/v0/folder-checks/$job"
-        [ "$code" = 200 ] || { why="GET /api/v0/folder-checks/$job answered $code: $resp"; return 1; }
+        api GET "/api/v0/machine-actions/$job"
+        [ "$code" = 200 ] || { why="GET /api/v0/machine-actions/$job answered $code: $resp"; return 1; }
         case "$(field state)" in
-          registered) ws=$(field workspace); break ;;
+          done) ws=$(field workspace); break ;;
           refused) why="the folder check refused the workspace ($1): $(field refused)"; return 1 ;;
         esac
-        [ "$(date +%s)" -lt "$until" ] || { why="the folder check $job was still checking after 60 s"; return 1; }
-        IFS= read -r _ <&3 || { why="the event stream ended while the folder check $job was checking"; return 1; }
+        [ "$(date +%s)" -lt "$until" ] || { why="the folder check $job was still queued after 60 s"; return 1; }
+        IFS= read -r _ <&3 || { why="the event stream ended while the folder check $job was queued"; return 1; }
       done
       ;;
     *) why="POST /api/v0/workspaces ($1) answered $code: $resp"; return 1 ;;
@@ -171,7 +172,7 @@ wait_turn() {
   while [ "$n" -lt "$2" ]; do
     api GET "/api/v0/turns/$1"
     state=$(field state)
-    case "$state" in finished | failed | stopped) return 0 ;; esac
+    case "$state" in completed | failed | canceled) return 0 ;; esac
     sleep 1
     n=$((n + 1))
   done
@@ -196,7 +197,7 @@ run_turn() {
   inflight=$turn
   wait_turn "$turn" "$turn_wait" || { why="turn $turn did not end in ${turn_wait}s (state $state)"; return 1; }
   inflight=
-  [ "$state" = finished ] || { why="turn $turn ended $state: $(field error)"; return 1; }
+  [ "$state" = completed ] || { why="turn $turn ended $state: $(field error)"; return 1; }
 }
 
 # The fake claude. It runs no model: it does what the prompt's first words
@@ -246,9 +247,11 @@ case "$prompt" in
     [ -n "$t" ] || { echo "no turn in the review prompt" >&2; exit 1; }
     # claude's --mcp-config is the config itself, inline, its header naming
     # ${AGENTBUS_TOKEN}, which Claude Code fills from its environment: the
-    # turn's key, the one AgentBus variable every agent's CLI gets.
+    # turn's key, the one AgentBus variable every agent's CLI gets. The
+    # process sweep's tag (AGENTBUS_TURN, AGENTBUS_WORKSPACE, AGENTBUS_WITHIN, proctag/) is in
+    # every process a turn starts, by design, so it is not counted.
     [ -n "$mcp" ] || { echo "no tool server in --mcp-config" >&2; exit 1; }
-    env | grep '^AGENTBUS_' | grep -qv '^AGENTBUS_TOKEN=' && { echo "an AGENTBUS_ variable besides the key reached the turn" >&2; exit 1; }
+    env | grep '^AGENTBUS_' | grep -v '^AGENTBUS_\(TOKEN\|TURN\|WORKSPACE\|WITHIN\)=' | grep -q . && { echo "an AGENTBUS_ variable besides the key and the process tag reached the turn" >&2; exit 1; }
     url=$(printf '%s' "$mcp" | sed -n 's/.*"url":"\([^"]*\)".*/\1/p')
     h=$(printf '%s' "$mcp" | sed -n 's/.*"Authorization":"\(Bearer [^"]*\)".*/Authorization: \1/p' | sed "s/\${AGENTBUS_TOKEN}/${AGENTBUS_TOKEN:-}/")
     [ -n "$url" ] && [ -n "$h" ] || { echo "no tool server address or key in --mcp-config" >&2; exit 1; }
@@ -347,12 +350,12 @@ step_agents() {
     claude_logged_in || return 1
     access=subscription
   fi
-  api POST /api/v0/agents "{\"name\":\"Launch author\",\"harness\":\"claude\",\"access\":\"$access\"}"
+  api POST /api/v0/agents "{\"mode\":\"copy\",\"name\":\"Launch author\",\"harness\":\"claude\",\"access\":\"$access\"}"
   author=$(field id)
   [ "$code" = 201 ] && [ -n "$author" ] || { why="saving the author answered $code: $resp"; return 1; }
   model=
   [ "$real" = no ] || model=',"model":"haiku"'
-  api POST /api/v0/agents "{\"name\":\"Launch reviewer\",\"harness\":\"claude\",\"access\":\"$access\"$model}"
+  api POST /api/v0/agents "{\"mode\":\"copy\",\"name\":\"Launch reviewer\",\"harness\":\"claude\",\"access\":\"$access\"$model}"
   reviewer=$(field id)
   [ "$code" = 201 ] && [ -n "$reviewer" ] || { why="saving the reviewer answered $code: $resp"; return 1; }
 }

@@ -457,15 +457,20 @@ func TestContinuedTurnKeepsItsModelOnlyOnItsHarnessAndAccess(t *testing.T) {
 // on its new harness and model, and one removed continues nothing. One
 // narrowed since to a mode its session's workspace gives more room than
 // (0.6.15: a Copy agent in a folder used as it is) continues nothing either.
+// Nor does a session whose agent is shell: the go-on prompt is no command
+// line.
 func TestUnreachedTurnContinuesOnTheSessionsAgentNow(t *testing.T) {
-	for _, c := range []struct{ removed, narrowed bool }{{false, false}, {true, false}, {false, true}} {
+	for _, c := range []struct{ removed, narrowed, shell bool }{{}, {removed: true}, {narrowed: true}, {shell: true}} {
 		removed, narrowed := c.removed, c.narrowed
 		e := newRetryEnv(t)
 		var saw ids.SessionID
 		e.q.ReadRetryAgentWith(func(session ids.SessionID, _ queue.Spec) (queue.Spec, string, error) {
 			saw = session
-			if removed {
+			if c.removed {
 				return queue.Spec{}, "the session's agent was removed", nil
+			}
+			if c.shell {
+				return queue.Spec{Harness: "shell", AgentID: "shell", Access: "none"}, "", nil
 			}
 			mode := queue.ModeDirect
 			if narrowed {
@@ -482,9 +487,9 @@ func TestUnreachedTurnContinuesOnTheSessionsAgentNow(t *testing.T) {
 			t.Fatalf("the agent was read for session %q, want %q", saw, first.Session)
 		}
 		next := e.queued(t, first.Session)
-		if removed || narrowed {
+		if removed || narrowed || c.shell {
 			if first.Reason != queue.ReasonUnreachable || len(next) != 0 {
-				t.Fatalf("removed %v, narrowed %v: ended %s with %d queued, want %s and none", removed, narrowed, first.Reason, len(next), queue.ReasonUnreachable)
+				t.Fatalf("%+v: ended %s with %d queued, want %s and none", c, first.Reason, len(next), queue.ReasonUnreachable)
 			}
 			continue
 		}

@@ -74,8 +74,9 @@ func rootedState(list []harness.StatePath) []wall.Rooted {
 	return out
 }
 
-// wallEngineEnv is wallEngine with env as its WallEnv (nil: none).
-func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]string, string, error), env func([]string) []string) (*Engine, *store.Store) {
+// wallEngineEnv is wallEngine with env as its WallEnv (nil: none), and
+// each of more applied to its Config before the engine is made.
+func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]string, string, error), env func([]string) []string, more ...func(*Config)) (*Engine, *store.Store) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), settings.PolicyFile)
 	writePerm(t, path, "")
@@ -84,7 +85,7 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, err := New(Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
+	cfg := Config{Store: st, BaseURL: "http://127.0.0.1:1", Settings: settings.NewFiles(filepath.Dir(path)),
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
@@ -93,7 +94,11 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 			runLogMu.Lock()
 			runLog.Write(b)
 			runLogMu.Unlock()
-		}})
+		}}
+	for _, m := range more {
+		m(&cfg)
+	}
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +188,15 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			if calls != 1 {
 				t.Fatalf("the wall was built %d times, want once", calls)
 			}
-			if gotArgv[0] != "/bin/sh" || !strings.HasSuffix(gotArgv[len(gotArgv)-1], "hi") {
+			// The prompt is the last argument, or on stdin for a harness
+			// that reads it there (harness.StdinPrompter), and then nowhere
+			// in the command line.
+			wantArgv := []string{"/bin/sh", "-c", `pwd > ran; printf '%s\n' "$@" > args; env > env`, "sh"}
+			if _, stdin := harness.StdinPrompt(h, harness.Turn{}); stdin {
+				if len(gotArgv) < len(wantArgv) || !slices.Equal(gotArgv[:len(wantArgv)], wantArgv) || slices.Contains(gotArgv, "hi") {
+					t.Fatalf("the wall was handed %q, want the harness's whole command line, no prompt", gotArgv)
+				}
+			} else if gotArgv[0] != "/bin/sh" || !strings.HasSuffix(gotArgv[len(gotArgv)-1], "hi") {
 				t.Fatalf("the wall was handed %q, want the harness's whole command line", gotArgv)
 			}
 			tmp := filepath.Join(temps, turn.Session)
@@ -230,9 +243,12 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 				}
 			}
 			for _, v := range []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR", "GOTMPDIR", "CLAUDE_CODE_TMPDIR"} {
-				if !slices.Contains(strings.Split(string(env), "\n"), v+"="+tmp) {
-					t.Errorf("the turn's %s is not its own temp folder %s", v, tmp)
+				if !slices.Contains(strings.Split(string(env), "\n"), v+"="+tmp+"/") {
+					t.Errorf("the turn's %s is not its own temp folder %s/", v, tmp)
 				}
+			}
+			if !slices.Contains(strings.Split(string(env), "\n"), "TMPPREFIX="+filepath.Join(tmp, "zsh")) {
+				t.Errorf("the turn's TMPPREFIX is not in its own temp folder %s", tmp)
 			}
 			if fi, err := os.Stat(tmp); err != nil || !fi.IsDir() {
 				t.Errorf("the turn's own temp folder was not made: %v", err)
@@ -674,7 +690,7 @@ func TestRealSrtTestsWireTheRunnersTemp(t *testing.T) {
 	if node != strings.TrimSpace(os.TempDir()) {
 		t.Errorf("the wall's Node.js starts with TMPDIR %q, want the runner's own %q", node, os.TempDir())
 	}
-	if want := filepath.Join(temp, turn.Session); held != want {
+	if want := filepath.Join(temp, turn.Session) + "/"; held != want {
 		t.Errorf("the turn's TMPDIR held for its command is %q, want %q", held, want)
 	}
 }

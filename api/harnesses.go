@@ -91,27 +91,38 @@ func (a *API) listHarnesses(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	runners, err := a.reportedRunners(r.Context())
+	// Wait for a runner just started, then read the rows from the runners'
+	// reports (runnerReports): this list is a view of their harnesses
+	// sections, of the runners online that have reported.
+	if _, err := a.reportedRunners(r.Context()); err != nil {
+		a.internal(w)
+		return
+	}
+	reports, _, err := a.runnerReports(r)
 	if err != nil {
 		a.internal(w)
 		return
+	}
+	var runners []RunnerInfo
+	for _, rn := range reports {
+		if rn.Online && rn.ReportedAt != nil {
+			runners = append(runners, rn)
+		}
 	}
 	list := make([]Harness, 0, len(harness.All())+len(harness.Planned()))
 	for _, h := range harness.All() {
 		info := h.Info()
 		ag := Harness{Name: info.Name, Label: info.Label, Access: accessOptions(info), Runners: []RunnerHarness{}, AlwaysOff: alwaysOff(info), Tools: info.ToolServer,
 			UsesLogin: harness.UsesLogin(info), ForAgents: !info.NoModel}
-		now := a.cfg.Now()
 		for _, rn := range runners {
-			for _, row := range rn.Caps.CLIs {
+			for _, row := range rn.Harnesses {
 				if row.Name != info.Name {
 					continue
 				}
-				rd, signedIn := loginReading(rn.ReadCLI(row.Name, now))
-				ag.Runners = append(ag.Runners, RunnerHarness{Runner: rn.ID, Name: rn.Name, Found: row.Installed,
-					Version: row.Version, SignedIn: signedIn, LoginReading: rd})
-				if row.Installed && !ag.Found {
-					ag.Found, ag.Version, ag.SignedIn, ag.Login = true, row.Version, signedIn, rd.Login
+				ag.Runners = append(ag.Runners, RunnerHarness{Runner: rn.ID, Name: rn.Name, Found: row.Found,
+					Version: row.Version, SignedIn: row.SignedIn, LoginReading: row.LoginReading})
+				if row.Found && !ag.Found {
+					ag.Found, ag.Version, ag.SignedIn, ag.Login = true, row.Version, row.SignedIn, row.Login
 				}
 			}
 		}
@@ -198,30 +209,21 @@ type FolderList struct {
 	Folders []queue.RunnerFolder `json:"folders" doc:"Each folder a runner reported, newest report first."`
 }
 
+// listFolders serves GET /api/v0/folders: the folders section of every
+// runner's report (runnerReports), each machine's folder once, from the
+// runner seen last.
 func (a *API) listFolders(w http.ResponseWriter, r *http.Request) {
 	if !noBody(w, r) {
 		return
 	}
-	list := []queue.RunnerFolder{}
-	if a.cfg.Queue != nil {
-		var err error
-		if list, err = a.cfg.Queue.Folders(queue.DefaultTeam); err != nil {
-			a.internal(w)
-			return
-		}
-	}
-	// A turn token lists the folders its reach holds (O2.3): its machine's in
-	// a Direct session, its own workspace's in a Copy session.
-	reach, err := callerOf(r).limits.machines(a)
+	reports, _, err := a.runnerReports(r)
 	if err != nil {
 		a.internal(w)
 		return
 	}
-	kept := make([]queue.RunnerFolder, 0, len(list))
-	for _, f := range list {
-		if reach.folder(f.Machine, f.Ref) {
-			kept = append(kept, f)
-		}
+	sections := make([][]queue.RunnerFolder, len(reports))
+	for i, rn := range reports {
+		sections[i] = rn.Folders
 	}
-	writeJSON(w, http.StatusOK, FolderList{kept})
+	writeJSON(w, http.StatusOK, FolderList{queue.UniqueFolders(sections)})
 }

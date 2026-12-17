@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"sort"
 	"strings"
@@ -8,6 +10,28 @@ import (
 )
 
 // Every value here is made up.
+
+// A value known by its SHA-256 sum only is hidden where it is a run of
+// exactly 64 hex digits; a longer or shorter run, or another value, is not.
+func TestPinHashHidesTheValueOnly(t *testing.T) {
+	const v = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	sum := sha256.Sum256([]byte(v))
+	var s Set
+	s.PinHash(hex.EncodeToString(sum[:]))
+	s.PinHash("not a sum")
+	for in, want := range map[string]string{
+		"key=" + v + ".":        "key=" + Marker + ".",
+		`{"k":"` + v + `"}`:     `{"k":"` + Marker + `"}`,
+		v + "0":                 v + "0",
+		v[1:]:                   v[1:],
+		strings.ToUpper(v):      strings.ToUpper(v),
+		"nothing to hide here.": "nothing to hide here.",
+	} {
+		if got := s.Hide(in); got != want {
+			t.Errorf("%q: %q, want %q", in, got, want)
+		}
+	}
+}
 
 // A known value is hidden wherever it is, whatever its shape, in plain text
 // and in JSON however it is escaped, and the JSON stays valid.
@@ -205,5 +229,84 @@ func TestKnownValuesThatOverlap(t *testing.T) {
 	}
 	if got := s.Hide("FAKEoverlap0123456789abF and FAKEfedcba9876543210zz"); got != "[hidden] and [hidden]" {
 		t.Fatalf("separate values: %q", got)
+	}
+}
+
+// Tool output and kept bodies are hidden by Hide and HideJSON, not by String.
+// An AgentBus key right after a line break or a space written as an escape
+// (\n in a string quoted twice or in a body that is not JSON, %0A in a URL)
+// is hidden there as it is in the same text unquoted, the JSON stays valid
+// and the text around the key stays as it was. Made up.
+func TestHidesAnAgentBusKeyAfterAnEscapedSpace(t *testing.T) {
+	var s Set
+	for _, key := range []string{
+		"abp_FAKEfake0123456789FAKEfake0123",
+		"abs_FAKEfake0123456789FAKEfake0123",
+	} {
+		for _, e := range []string{`\n`, `\r\n`, `\t`, `\f`, `\v`, `\u000a`, `\u0020`, `\u00a0`, `%0A`, `%20`} {
+			text := "made a key:" + e + key + " and went on"
+			want := "made a key:" + e + Marker + " and went on"
+			if got := s.Hide(text); got != want {
+				t.Errorf("Hide(%q) = %q, want %q", text, got, want)
+			}
+			// A tool's output that is itself quoted text, inside the JSON of
+			// an event or a kept body: decoded, the escape is still written.
+			doc := mustJSON(t, map[string]any{"output": text, "n": 1})
+			out, changed := s.HideJSON([]byte(doc), nil)
+			var back map[string]any
+			if err := json.Unmarshal(out, &back); err != nil {
+				t.Fatalf("HideJSON(%s) is not JSON: %v\n%s", doc, err, out)
+			}
+			if !changed || back["output"] != want {
+				t.Errorf("HideJSON(%s) = %s, want output %q", doc, out, want)
+			}
+			// A body that is not JSON whole, as a stream of events is, is
+			// matched as plain text: the JSON escape is read as written.
+			stream := "event: delta\ndata: {\"text\":\"made a key:" + e + key + "\"}\n\n"
+			out, changed = s.HideJSON([]byte(stream), nil)
+			if !changed || strings.Contains(string(out), key) {
+				t.Errorf("HideJSON(%q) = %q, want the key hidden", stream, out)
+			}
+		}
+	}
+	for _, doc := range []string{
+		`{"output":"line one\\nline two\\tabs and spaces","n":1}`,
+		`{"output":"GET /?q=a%20b%0Aabs_path failed"}`,
+		`{"output":"about\\nabs_tolerance is 1e-9"}`,
+		"event: delta\ndata: {\"text\":\"line one\\nabout abs_tol\"}\n\n",
+	} {
+		if out, changed := s.HideJSON([]byte(doc), nil); changed || string(out) != doc {
+			t.Errorf("changed:\n in  %s\n got %s", doc, out)
+		}
+	}
+}
+
+// A key known by its SHA-256 sum is a run of exactly 64 hex digits. The hex
+// digits of an escape right before it (\u000a, %20, the f of \f) made the
+// run longer, so the key stayed. It is hidden as in the same text unquoted;
+// an escape that writes no space still joins the run. Made up.
+func TestHidesAPinnedSumsKeyAfterAnEscapedSpace(t *testing.T) {
+	const v = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	sum := sha256.Sum256([]byte(v))
+	var s Set
+	s.PinHash(hex.EncodeToString(sum[:]))
+	for _, e := range []string{`\n`, `\f`, `\u000a`, `\u0020`, `%0A`, `%20`} {
+		text := "the old key:" + e + v + " was sent"
+		want := "the old key:" + e + Marker + " was sent"
+		if got := s.Hide(text); got != want {
+			t.Errorf("Hide(%q) = %q, want %q", text, got, want)
+		}
+		doc := mustJSON(t, map[string]string{"output": text})
+		if out, changed := s.HideJSON([]byte(doc), nil); !changed || strings.Contains(string(out), v) || !json.Valid(out) {
+			t.Errorf("HideJSON(%s) = %s, want the key hidden in valid JSON", doc, out)
+		}
+	}
+	for _, text := range []string{
+		"sum%3D" + v + "0",
+		`digest\u201c` + v + "0",
+	} {
+		if got := s.Hide(text); got != text {
+			t.Errorf("changed:\n in  %q\n got %q", text, got)
+		}
 	}
 }

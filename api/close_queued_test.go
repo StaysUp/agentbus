@@ -13,6 +13,7 @@ import (
 // (0.6.7). It waited up to TurnWait (30 seconds by default) for the close to
 // run, so a caller closing a dozen workspaces waited minutes.
 func TestCloseAnswersQueuedAtOnce(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	e.api.cfg.TurnWait = time.Hour // a route that waited would not answer
 	e.q.ReadAppliedWith(e.store.Applied)
@@ -21,7 +22,7 @@ func TestCloseAnswersQueuedAtOnce(t *testing.T) {
 	// A runner of the folder's machine is seen, so a close can be queued for
 	// it. Nothing takes the close.
 	r := e.req(t, "POST", "/api/v0/runner/register", strings.NewReader(
-		`{"name":"r","capacity":1,"protocol":12,"capabilities":{"connector":"`+machine+`"}}`))
+		`{"name":"r","capacity":1,"protocol":13,"capabilities":{"connector":"`+machine+`"}}`))
 	r.Header.Set("Authorization", "Bearer "+enrollTok)
 	if resp, raw := do(t, r); resp.StatusCode != http.StatusCreated {
 		t.Fatalf("register: %d %s", resp.StatusCode, raw)

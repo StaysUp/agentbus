@@ -32,9 +32,9 @@ import (
 
 // The prefixes of the tokens AgentBus mints, owned here: each place that
 // mints one names its constant, so tokenPrefixes is every one. None is ever
-// a vendor's credential, so none is ever sent to one (vendorGuard). The main
-// token has no prefix, so vendorGuard cannot tell it from a vendor's key; it
-// is never handed to a turn (a limit, SECURITY.md).
+// a vendor's credential, so none is ever sent to one (vendorGuard). A main
+// token made before 0.6.15 has no prefix, so vendorGuard cannot tell it from
+// a vendor's key; it is never handed to a turn (a limit, SECURITY.md).
 const (
 	// TokenPrefix: a turn's token for control (jobs/tokens.go) and a
 	// runner's token (jobs/jobs.go).
@@ -48,9 +48,15 @@ const (
 	TurnsTokenPrefix = "abq_"
 	// EnrollTokenPrefix: the enrollment token (cmd/agentbus).
 	EnrollTokenPrefix = "abe_"
+	// PersonTokenPrefix: the person's API keys since 0.6.15 (api/keys.go),
+	// the first one a new install makes (cmd/agentbus) included.
+	PersonTokenPrefix = "abp_"
+	// OpenProofPrefix: agentbus open's proof for the socket in the data
+	// folder (cmd/agentbus, opensock.go).
+	OpenProofPrefix = "abo_"
 )
 
-var tokenPrefixes = []string{TokenPrefix, StandInPrefix, TurnTokenPrefix, TurnsTokenPrefix, EnrollTokenPrefix}
+var tokenPrefixes = []string{TokenPrefix, StandInPrefix, TurnTokenPrefix, TurnsTokenPrefix, EnrollTokenPrefix, PersonTokenPrefix, OpenProofPrefix}
 
 // IsAgentBusToken says v is a token AgentBus minted: it starts with one of
 // tokenPrefixes.
@@ -91,8 +97,8 @@ const (
 // control's key on the relay):
 //
 //   - no credential value holds a token of AgentBus with one of
-//     tokenPrefixes, or it is sent nowhere (the main token has none, so it
-//     is not seen);
+//     tokenPrefixes, or it is sent nowhere (a main token made before
+//     0.6.15 has none, so it is not seen);
 //   - where AgentBus answers for the credential (the tool's own login, the
 //     relay, a credential of control's) and the call takes one, it carries
 //     one, or it is sent nowhere;
@@ -164,7 +170,8 @@ func vendorRefused(req *http.Request, needsCredential bool) string {
 // credentialValues is every value h and rawQuery carry as a credential: each
 // value of a header secretName marks, whole, its scheme and a cookie's name
 // too, so no token passes as either (review r4); each cookie's value besides,
-// for Cookie; and each value of a query parameter secretName marks. The query is read from its
+// for Cookie and Set-Cookie (only the cookie-pair before the first ';', never
+// Set-Cookie attributes); and each value of a query parameter secretName marks. The query is read from its
 // raw text, split at '&' and ';', name and value decoded at every valid
 // escape (unescapeLayers), so a part url.Query would drop is read too.
 func credentialValues(h http.Header, rawQuery string) (out []string, readable bool) {
@@ -183,11 +190,26 @@ func credentialValues(h http.Header, rawQuery string) (out []string, readable bo
 			for _, l := range layers {
 				out = append(out, valueForms(l)...)
 			}
-			if name == "Cookie" {
+			switch name {
+			case "Cookie":
 				// Each cookie's value, for redaction; quoted per RFC 6265.
 				for _, c := range strings.Split(v, ";") {
-					_, cv, _ := strings.Cut(c, "=")
-					out = append(out, strings.Trim(strings.TrimSpace(cv), `"`))
+					if _, cv, ok := strings.Cut(c, "="); ok {
+						if cv = strings.Trim(strings.TrimSpace(cv), `"`); cv != "" {
+							cvLayers, _ := unescapeLayers(cv)
+							out = append(out, cvLayers...)
+						}
+					}
+				}
+			case "Set-Cookie":
+				// Only the cookie-pair before the first ';': later parts are
+				// attributes (Path, Domain, Expires, SameSite), not credentials.
+				pair, _, _ := strings.Cut(v, ";")
+				if _, cv, ok := strings.Cut(pair, "="); ok {
+					if cv = strings.Trim(strings.TrimSpace(cv), `"`); cv != "" {
+						cvLayers, _ := unescapeLayers(cv)
+						out = append(out, cvLayers...)
+					}
 				}
 			}
 		}

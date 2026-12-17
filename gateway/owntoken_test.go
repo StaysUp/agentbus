@@ -347,7 +347,7 @@ func TestRefusedCallKeepsNoUnlearnedToken(t *testing.T) {
 			}
 			return r
 		}, c.name) + "0123456789abcdef" + rand.Text()
-		if redact.Known.Hide(tok) != tok {
+		if redact.Known.Knows(tok) {
 			t.Fatalf("%s: the token is known before the call", c.name)
 		}
 		relay := newHop(t, "application/json", anthReply, nil)
@@ -370,7 +370,7 @@ func TestRefusedCallKeepsNoUnlearnedToken(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden || len(vendor.got()) != 0 {
 			t.Errorf("%s: %d, the vendor got %d calls; want it refused", c.name, resp.StatusCode, len(vendor.got()))
 		}
-		if strings.Contains(redact.Known.Hide("said "+tok), tok) {
+		if !redact.Known.Knows(tok) {
 			t.Errorf("%s: redaction did not learn the token it refused", c.name)
 		}
 	}
@@ -393,11 +393,11 @@ func TestUpstreamCredentialKnownFromTheStart(t *testing.T) {
 		}},
 	} {
 		tok := TurnTokenPrefix + "upstream0123456789abcdef" + rand.Text()
-		if redact.Known.Hide(tok) != tok {
+		if redact.Known.Knows(tok) {
 			t.Fatalf("%s: the token is known before", c.name)
 		}
 		c.make(&url.URL{Scheme: "https", Host: "vendor.invalid", RawQuery: "key=" + tok})
-		if strings.Contains(redact.Known.Hide("said "+tok), tok) {
+		if !redact.Known.Knows(tok) {
 			t.Errorf("%s: its credential is not known once the gateway is made", c.name)
 		}
 	}

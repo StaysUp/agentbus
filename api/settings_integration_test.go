@@ -16,6 +16,7 @@ import (
 // A turn records the settings version it started under on its turn.started:
 // the version the last change made.
 func TestTurnRecordsSettingsVersion(t *testing.T) {
+	t.Parallel()
 	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), nil)
 	if err != nil {
 		t.Fatal(err)

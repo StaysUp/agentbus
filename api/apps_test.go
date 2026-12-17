@@ -14,6 +14,7 @@ import (
 // keeps the internal delivery/ result/ apply/ namespaces unreachable by a
 // caller (his call, 2026-11-19).
 func TestCheckIdempotencyKey(t *testing.T) {
+	t.Parallel()
 	for _, ok := range []string{"", "k", "a.b_c:d-1", strings.Repeat("x", 128)} {
 		if msg := checkIdempotencyKey(ok); msg != "" {
 			t.Errorf("checkIdempotencyKey(%q) = %q, want accepted", ok, msg)
@@ -52,6 +53,7 @@ func askApp() toolreg.Tool {
 }
 
 func TestCheckAppSpecValid(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	tool := askApp()
 	if why := toolreg.Check(&tool); why != "" {
@@ -63,6 +65,7 @@ func TestCheckAppSpecValid(t *testing.T) {
 }
 
 func TestCheckAppSpecInvalid(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	cases := []struct {
 		name string
@@ -94,6 +97,7 @@ func TestCheckAppSpecInvalid(t *testing.T) {
 // A main-token-only operation cannot be an app step: an app runs with the
 // caller's own token.
 func TestCheckAppRefusesMainOnly(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	var mainOp string
 	for op, rt := range a.byOp {
@@ -118,6 +122,7 @@ func TestCheckAppRefusesMainOnly(t *testing.T) {
 // cannot add path segments or a fragment and change which operation runs (found
 // in review 2026-11-19: "t/apply#" turned a stop into an apply).
 func TestRunStepValidatesID(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	rt := a.byOp["stopTurn"] // POST /api/v0/turns/{id}/stop
 	if rt == nil {
@@ -132,6 +137,7 @@ func TestRunStepValidatesID(t *testing.T) {
 }
 
 func TestResolveValue(t *testing.T) {
+	t.Parallel()
 	args := map[string]any{"agent": "codex", "turn": "t_1"}
 	steps := map[string]map[string]any{"start": {"turn": "t_9"}}
 	caller := "s_me"
@@ -191,6 +197,7 @@ func TestResolveValue(t *testing.T) {
 // reviewer at that turn's diff; no turn points it at the workspace's whole
 // unapplied set, named by the session step's workspace output.
 func TestReviewTurnAppPrompt(t *testing.T) {
+	t.Parallel()
 	a := &API{}
 	var start toolreg.Step
 	for _, s := range reviewTurnApp().Run.App.Steps {
@@ -231,6 +238,7 @@ func TestReviewTurnAppPrompt(t *testing.T) {
 }
 
 func TestJSONPointer(t *testing.T) {
+	t.Parallel()
 	doc := map[string]any{
 		"turn":    "t_1",
 		"changes": map[string]any{"count": 2.0},
@@ -256,6 +264,7 @@ func TestJSONPointer(t *testing.T) {
 // deriveKey is stable for the same call and differs per step; a key fits the
 // turn idempotency_key pattern (letters, digits, '-').
 func TestDeriveKey(t *testing.T) {
+	t.Parallel()
 	args := map[string]any{"agent": "codex", "prompt": "do it"}
 	// Same call id = a retry: the same key, so the write is a no-op.
 	k1 := deriveKey(nil, "ask_agent", "1", args, "start")
@@ -282,6 +291,7 @@ func TestDeriveKey(t *testing.T) {
 // resolved, one that resolves to nothing is left out, and a bad reference
 // inside an object is refused at save as one outside it is.
 func TestStepObjectValuesResolve(t *testing.T) {
+	t.Parallel()
 	a := &API{byOp: opIndex()}
 	s := toolreg.Step{StepID: "on", OperationID: "registerOn", RequestBody: map[string]any{
 		"filter": map[string]any{"session": "$steps.session.outputs.session", "gone": "$inputs.none"}}}

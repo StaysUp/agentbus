@@ -13,7 +13,7 @@ package queue
 // runner is handed no path and refuses the job.
 //
 // The request that typed the path does not wait for the runner: it answers
-// 202 with the job (api/typedfolder.go), and the job's result carries the
+// 202 with the job (api/typedfolder.go, api/machineactions.go), and the job's result carries the
 // reference, or the plain reason it was refused. A workspace asked for on a
 // typed path rides the job (Spec.MakeWorkspace), and control's finisher
 // makes it when the job succeeds (jobs.keepOutcomes).
@@ -59,6 +59,112 @@ type FolderRequest struct {
 	// Paths; control fills them in and names the workspace by the job
 	// (WorkspaceOfJob).
 	Make json.RawMessage
+	// Hash is the hash of the request that asked for Make (api's
+	// sentHash). The key's request is matched by it in place of Make,
+	// which holds what the request resolved to and can differ between a
+	// request and its retry (an agent's mode changed in between).
+	Hash string
+	// Op is FolderList or FolderMake for a job that browses the machine's
+	// folders (Spec.FolderOp); empty to check and register Paths. A list's
+	// Paths is the folder to list ("~" for the home); a make's, the folder
+	// to make it in and the new folder's name.
+	Op string
+	// By is who asked for the folder job, checked in the same transaction
+	// as the job is created (live.go).
+	By *By
+}
+
+// Folder jobs that browse a machine's folders (Spec.FolderOp).
+const (
+	FolderList = "list"
+	FolderMake = "make"
+)
+
+// FolderKeep bounds how long control holds what a folder list or make
+// answered, in memory, for GET /api/v0/machine-actions/{id} to read.
+const FolderKeep = 10 * time.Minute
+
+// FolderListing is what a folder list job answers: the folder listed, as
+// a cleaned absolute path, its parent ("" at the root), the home of the user
+// the machine's runner runs as, and the names of the folders inside it,
+// sorted. More: there were more than MaxListed, and the rest are left out.
+type FolderListing struct {
+	Path    string   `json:"path"`
+	Parent  string   `json:"parent"`
+	Home    string   `json:"home"`
+	Folders []string `json:"folders"`
+	More    bool     `json:"more,omitempty"`
+}
+
+// MaxListed and MaxListedBytes bound the folder names one listing answers:
+// at most MaxListed names, whose JSON strings take at most MaxListedBytes in
+// all, so its finish fits the runner protocol's body (2 MiB) whatever the
+// names hold.
+const (
+	MaxListed      = 5000
+	MaxListedBytes = 1 << 20
+)
+
+// shownFolder is what control holds in memory of one folder list or make,
+// or one processes job: what its runner answered, and when.
+type shownFolder struct {
+	listing   *FolderListing
+	made      string
+	processes *ProcessList
+	at        time.Time
+}
+
+// splitShown takes a folder list's or make's answer, or a processes job's,
+// out of f's result, so the path or command line it names is never
+// written, and answers it (nil when f has none). It runs before f is
+// hashed, so the runner's finish and control's later End of the same
+// finish hash alike.
+func splitShown(f *Finish) *shownFolder {
+	if len(f.Result) == 0 {
+		return nil
+	}
+	var res Result
+	if err := json.Unmarshal(f.Result, &res); err != nil || (res.Listing == nil && res.Made == "" && res.Processes == nil) {
+		return nil
+	}
+	s := &shownFolder{listing: res.Listing, made: res.Made, processes: res.Processes}
+	res.Listing, res.Made, res.Processes = nil, "", nil
+	b, err := json.Marshal(res)
+	if err != nil {
+		return nil
+	}
+	f.Result = b
+	return s
+}
+
+// keepShown holds s, what folder job id answered, for FolderKeep. Accept and
+// End call it inside the write that ends the job, before it commits, and
+// only for a job's first finish: no reader sees the job ended before its
+// answer is held, and a later finish of the attempt never replaces it. A
+// write that does not commit leaves an answer no reader reads (the job has
+// not ended), which goes after FolderKeep. It takes shownMu alone, never
+// typedMu, which RegisterFolder holds across a write.
+func (q *Queue) keepShown(id string, s *shownFolder) {
+	if s == nil || id == "" {
+		return
+	}
+	q.shownMu.Lock()
+	defer q.shownMu.Unlock()
+	if q.shown == nil {
+		q.shown = map[string]shownFolder{}
+	}
+	s.at = q.now()
+	q.shown[id] = *s
+}
+
+// FolderShown is what folder list or make job id answered: the listing, or
+// the new folder's path. ok is false once control no longer holds it
+// (FolderKeep passed, or control restarted).
+func (q *Queue) FolderShown(id string) (listing *FolderListing, made string, ok bool) {
+	q.shownMu.Lock()
+	defer q.shownMu.Unlock()
+	s, ok := q.shown[id]
+	return s.listing, s.made, ok
 }
 
 // ErrTypedCount: a folder job checks 1 to MaxTyped paths.
@@ -83,8 +189,8 @@ func (q *Queue) RegisterFolder(team string, r FolderRequest) (Job, bool, error) 
 	}
 	// The paths are in the request's hash (Typed is never stored), so a retry
 	// that types other folders under the same key is a conflict.
-	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine}
-	job, created, err := q.create(team, KindFolder, key, spec, Links{}, nil, "", nil)
+	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, MakeHash: r.Hash, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine, FolderOp: r.Op}
+	job, created, err := q.create(team, KindFolder, key, spec, Links{ApplyBy: r.By}, nil, "", nil)
 	if err != nil || !created {
 		return job, created, err
 	}
@@ -108,14 +214,22 @@ func (q *Queue) takeTyped(id string) []string {
 	return t.paths
 }
 
-// forgetTyped drops every path held longer than FolderWait: its job was
-// ended by the sweep (endFoldersTx), or taken and lost.
+// forgetTyped drops every path held longer than FolderWait (its job was
+// ended by the sweep, endFoldersTx, or taken and lost), and every listing or
+// make answer held longer than FolderKeep.
 func (q *Queue) forgetTyped(now time.Time) {
 	q.typedMu.Lock()
-	defer q.typedMu.Unlock()
 	for id, t := range q.typed {
 		if now.Sub(t.made) > FolderWait {
 			delete(q.typed, id)
+		}
+	}
+	q.typedMu.Unlock()
+	q.shownMu.Lock()
+	defer q.shownMu.Unlock()
+	for id, s := range q.shown {
+		if now.Sub(s.at) > FolderKeep {
+			delete(q.shown, id)
 		}
 	}
 }
@@ -141,13 +255,23 @@ func (q *Queue) ForgetFolder(team, id string) error {
 // which of the usual config files its home holds. The API waits for it up
 // to FolderWait, reads it, and drops it (DropHome).
 func (q *Queue) AskHome(team, machine string) (Job, error) {
+	return q.AskHomeBy(team, machine, nil)
+}
+
+// AskHomeBy is AskHome asked by by: checked in the same transaction as the
+// home job cleanup and insert, so a caller whose chain was revoked gets
+// ErrTreeRevoked and changes nothing.
+func (q *Queue) AskHomeBy(team, machine string, by *By) (Job, error) {
 	// What an earlier ask left: a job its caller gave up on (cancelled)
 	// that ended since. A job another caller is about to read was never
 	// cancelled, and stays until that caller drops it.
-	if err := q.dropJobs(team, KindHome, `cancel = ?`, 1); err != nil {
-		return Job{}, err
-	}
-	job, _, err := q.create(team, KindHome, "", Spec{Machine: machine}, Links{}, nil, "", nil)
+	links := Links{ApplyBy: by}
+	job, _, err := q.createAt(team, KindHome, "", Spec{Machine: machine}, links, nil, "", nil, nil, func(tx *sql.Tx) error {
+		if err := live(tx, team, linkParents(links)); err != nil {
+			return err
+		}
+		return dropJobsTx(tx, team, KindHome, `cancel = ?`, 1)
+	})
 	return job, err
 }
 
@@ -157,12 +281,12 @@ func (q *Queue) DropHome(team, id string) error {
 	return q.dropJobs(team, KindHome, `id = ?`, id)
 }
 
-// endFoldersTx ends every folder or home job still queued FolderWait after
-// it was made: its runner did not come for it in time, and a home job's
-// caller no longer waits.
+// endFoldersTx ends every folder, home or processes job still queued
+// FolderWait after it was made: its runner did not come for it in time, and
+// a home or processes job's caller no longer waits.
 func endFoldersTx(tx *sql.Tx, now time.Time) error {
-	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, updated = ?, ended = ? WHERE kind IN (?, ?) AND state = ? AND created <= ?`,
-		Cancelled, nanos(now), nanos(now), KindFolder, KindHome, Queued, nanos(now.Add(-FolderWait))); err != nil {
+	if _, err := tx.Exec(`UPDATE jobs SET state = ?, cancel = 1, updated = ?, ended = ? WHERE kind IN (?, ?, ?) AND state = ? AND created <= ?`,
+		Cancelled, nanos(now), nanos(now), KindFolder, KindHome, KindProcesses, Queued, nanos(now.Add(-FolderWait))); err != nil {
 		return fmt.Errorf("queue: write job: %w", err)
 	}
 	return nil

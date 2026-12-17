@@ -15,6 +15,7 @@ import (
 // the runner resolves its own once, at start, from its own environment
 // (run, dataFolder), which no turn's variable reaches.
 func TestDataFolderNeverThroughSessionState(t *testing.T) {
+	t.Parallel()
 	oc, ok := harness.Get("opencode")
 	if !ok {
 		t.Fatal("no opencode")

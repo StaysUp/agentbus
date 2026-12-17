@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"regexp"
 	"strings"
 	"sync"
@@ -42,6 +44,10 @@ type Set struct {
 	built  int // the gen r was built at
 	r      *matcher
 	hasAny bool
+	// hashes are SHA-256 sums of credentials whose value the process no
+	// longer holds (PinHash): a value of 64 hex digits whose sum is here is
+	// hidden too.
+	hashes map[[32]byte]bool
 }
 
 // plainWords is a value of small letters, digits-free, and the punctuation of
@@ -100,7 +106,7 @@ func (s *Set) add(pin bool, vals []string) {
 		}
 		s.gen++
 	}
-	s.hasAny = len(s.vals) > 0
+	s.hasAny = len(s.vals) > 0 || len(s.hashes) > 0
 }
 
 func (s *Set) unorder(v string) {
@@ -112,6 +118,31 @@ func (s *Set) unorder(v string) {
 	}
 }
 
+// PinHash pins a credential known only by its SHA-256 sum, in hex: a value
+// of 64 hex digits, a word on its own in the text, whose sum this is, is
+// hidden. Control keeps API keys as their sums; a key made before 0.6.15
+// has no prefix the shapes know it by (redact.go). Never forgotten. A sum
+// that is not 64 hex digits is ignored.
+func (s *Set) PinHash(sumHex string) {
+	b, err := hex.DecodeString(strings.TrimSpace(sumHex))
+	if err != nil || len(b) != sha256.Size {
+		return
+	}
+	var h [32]byte
+	copy(h[:], b)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.hashes[h] {
+		return
+	}
+	if s.hashes == nil {
+		s.hashes = map[[32]byte]bool{}
+	}
+	s.hashes[h] = true
+	s.gen++
+	s.hasAny = true
+}
+
 // RememberHeader adds the credential a header value carries: the value, or
 // after a scheme word (Bearer, Basic) the value after it.
 func (s *Set) RememberHeader(v string) {
@@ -120,6 +151,16 @@ func (s *Set) RememberHeader(v string) {
 		v = strings.TrimSpace(v[i:])
 	}
 	s.Remember(v)
+}
+
+// Knows says v itself is a value of the set, remembered or pinned: not
+// whether Hide would hide it, which AgentBus's own shape does for any value
+// of that look. Tests use it to see what a process learned.
+func (s *Set) Knows(v string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.vals[strings.TrimSpace(v)]
+	return ok
 }
 
 // Bytes is how many bytes of values the set holds.
@@ -135,7 +176,8 @@ func (s *Set) replacer() *matcher {
 	s.mu.Lock()
 	if !s.hasAny {
 		s.mu.Unlock()
-		return nil
+		// No value yet: AgentBus's own shape is still hidden (ownShape).
+		return shapeOnly
 	}
 	if s.r != nil && s.built == s.gen {
 		r := s.r
@@ -147,8 +189,16 @@ func (s *Set) replacer() *matcher {
 	for v := range s.vals {
 		vals = append(vals, v)
 	}
+	var hashes map[[32]byte]bool
+	if len(s.hashes) > 0 {
+		hashes = make(map[[32]byte]bool, len(s.hashes))
+		for h := range s.hashes {
+			hashes[h] = true
+		}
+	}
 	s.mu.Unlock()
 	r := newMatcher(vals)
+	r.hashes = hashes
 	s.mu.Lock()
 	if s.gen == gen {
 		s.r, s.built = r, gen
@@ -156,6 +206,9 @@ func (s *Set) replacer() *matcher {
 	s.mu.Unlock()
 	return r
 }
+
+// shapeOnly is the matcher of a set with no value: it finds ownShape.
+var shapeOnly = &matcher{}
 
 // find calls add with the place of each of the set's values in str.
 func (s *Set) find(str string, add func(i, j int)) {

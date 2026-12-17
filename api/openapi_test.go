@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -26,6 +27,7 @@ import (
 	"github.com/getkin/kin-openapi/openapi3filter"
 	"github.com/getkin/kin-openapi/routers/gorillamux"
 
+	"github.com/staysup/agentbus/agents"
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/run"
@@ -62,6 +64,7 @@ func loadDoc(t *testing.T, spec func() ([]byte, error)) *openapi3.T {
 }
 
 func TestOpenAPISpecValid(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	if !doc.IsOpenAPI31OrLater() {
 		t.Errorf("openapi = %q, want 3.1", doc.OpenAPI)
@@ -88,6 +91,7 @@ func TestOpenAPISpecValid(t *testing.T) {
 }
 
 func TestOpenAPIRequiredQueryParameters(t *testing.T) {
+	t.Parallel()
 	client, runner := loadSpec(t), loadRunnerSpec(t)
 	text := openapi3.NewStringSchema()
 	for _, tc := range []struct {
@@ -134,6 +138,7 @@ func TestOpenAPIRequiredQueryParameters(t *testing.T) {
 
 // Exercise the same reads over HTTP, with a real session and a recorded outcome.
 func TestRequiredQueryParametersAtRuntime(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	seedWorkspace(t, e.store, "s1", "/project", false)
 	if _, _, err := e.store.Append(event.Event{ID: "evt_closed", Kind: event.WorkspaceClosed, Workspace: "s1", Time: time.Now().UTC()}); err != nil {
@@ -165,6 +170,7 @@ func TestRequiredQueryParametersAtRuntime(t *testing.T) {
 // GET /api/v0/approvals reads the record through the store, so the 500 its
 // handler writes is a reply the description must list.
 func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
+	t.Parallel()
 	op := loadSpec(t).Paths.Find("/api/v0/approvals").Get
 	resp := op.Responses.Status(http.StatusInternalServerError)
 	if resp == nil || resp.Value == nil {
@@ -182,6 +188,7 @@ func TestOpenAPIApprovalsListDescribesStoreFailure(t *testing.T) {
 // The route doc for saving an agent names the planned harnesses from the
 // registry's list, so it stays right when one is added.
 func TestOpenAPICreateAgentNamesPlannedHarnesses(t *testing.T) {
+	t.Parallel()
 	op := loadSpec(t).Paths.Find("/api/v0/agents").Post
 	if harness.PlannedList() == "" {
 		if strings.Contains(op.Description, "only planned") {
@@ -194,7 +201,79 @@ func TestOpenAPICreateAgentNamesPlannedHarnesses(t *testing.T) {
 	}
 }
 
+// savedOn is what agents.Check saves an agent on, asked of Check and not of
+// the description: each access some harness offers that Check takes, and
+// each harness Check takes on at least one of them.
+func savedOn() (access, harnesses []string) {
+	for _, h := range harness.All() {
+		info := h.Info()
+		for _, a := range info.Access {
+			f := agents.Fields{Name: "n", Harness: info.Name, Access: a.Kind, Model: "vendor/model"}
+			if agents.Check(&f) != "" {
+				continue
+			}
+			if !slices.Contains(access, a.Kind) {
+				access = append(access, a.Kind)
+			}
+			if !slices.Contains(harnesses, info.Name) {
+				harnesses = append(harnesses, info.Name)
+			}
+		}
+	}
+	return access, harnesses
+}
+
+// The access values listed for saving an agent are the ones agents.Check
+// takes: none it refuses, none it takes left out (#34).
+func TestOpenAPIAgentAccessIsWhatCheckSaves(t *testing.T) {
+	t.Parallel()
+	want, _ := savedOn()
+	slices.Sort(want)
+	doc := loadSpec(t)
+	for _, typ := range []string{"AgentRequest", "NewAgent"} {
+		var got []string
+		for _, v := range doc.Components.Schemas[typ].Value.Properties["access"].Value.Enum {
+			got = append(got, v.(string))
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s.access lists %v, agents.Check saves an agent on %v", typ, got, want)
+		}
+	}
+}
+
+// A saved agent's harness, and the harness of the bodies that save one, ends
+// with the harnesses agents.Check saves an agent on, and names no harness in
+// the text before it. A list typed by hand there fell behind: "claude or
+// codex" missed agy and opencode (#34).
+func TestOpenAPIAgentHarnessNamesWhatCheckSaves(t *testing.T) {
+	t.Parallel()
+	_, want := savedOn()
+	slices.Sort(want)
+	const lead = " An agent can be saved on "
+	doc := loadSpec(t)
+	for _, typ := range []string{"SavedAgent", "AgentRequest", "NewAgent"} {
+		desc := doc.Components.Schemas[typ].Value.Properties["harness"].Value.Description
+		typed, list, ok := strings.Cut(desc, lead)
+		if !ok || !strings.HasSuffix(list, ".") {
+			t.Errorf("%s.harness does not end with %q and a list:\n%s", typ, lead, desc)
+			continue
+		}
+		got := strings.Split(strings.ReplaceAll(strings.TrimSuffix(list, "."), " or ", ", "), ", ")
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Errorf("%s.harness lists %v, agents.Check saves an agent on %v:\n%s", typ, got, want, desc)
+		}
+		for _, h := range harness.Names() {
+			if regexp.MustCompile(`\b` + regexp.QuoteMeta(h) + `\b`).MatchString(typed) {
+				t.Errorf("%s.harness names %s by hand, before the list built from the registry:\n%s", typ, h, desc)
+			}
+		}
+	}
+}
+
 func TestOpenAPIOperationsNamedAndTagged(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	var names []string
 	for _, tg := range doc.Tags {
@@ -233,10 +312,10 @@ func TestOpenAPIOperationsNamedAndTagged(t *testing.T) {
 
 // A route whose tag is not listed stops the description from being built.
 func TestOpenAPIRefusesUnlistedTag(t *testing.T) {
-	was := routes[0].tag
-	t.Cleanup(func() { routes[0].tag = was })
-	routes[0].tag = "Nowhere"
-	if _, err := describe(false); err == nil || !strings.Contains(err.Error(), "Nowhere") {
+	t.Parallel()
+	table := slices.Clone(routes)
+	table[0].tag = "Nowhere"
+	if _, err := describeRoutes(table, false); err == nil || !strings.Contains(err.Error(), "Nowhere") {
 		t.Errorf("describe() = %v, want it to refuse the tag Nowhere", err)
 	}
 }
@@ -246,7 +325,7 @@ func specOps(doc *openapi3.T) []string {
 	var ops []string
 	for p, item := range doc.Paths.Map() {
 		for m := range item.Operations() {
-			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{n}", "0").Replace(p))
+			ops = append(ops, m+" "+strings.NewReplacer("{id}", "abc", "{call}", "abc", "{message}", "abc", "{n}", "0").Replace(p))
 		}
 	}
 	sort.Strings(ops)
@@ -319,7 +398,8 @@ func served(t *testing.T, e *env, method, path string) bool {
 
 // One endpoint starts every turn: POST /api/v0/turns, with session for a
 // session's next turn. /sessions takes POST to create a session in a workspace
-// and PATCH /sessions/{id} to rename or archive it; neither starts a turn.
+// and PATCH /sessions/{id} to rename or archive it, and DELETE on a message
+// withdraws a pending one (0.6.15); none starts a turn.
 // POST /sessions/{id}/commands, the person's "!" of 0.4, is gone (a "!" is a
 // message to the agent now). Every other action is on a turn.
 // /runs, /jobs, /attempts and /calls are gone with no alias; /workspaces is
@@ -327,6 +407,7 @@ func served(t *testing.T, e *env, method, path string) bool {
 // A new data folder starts with no agents, under up as under server
 // (87f63b2): the agents list says so, not the starters it had before.
 func TestOpenAPIAgentsStartEmpty(t *testing.T) {
+	t.Parallel()
 	op := loadSpec(t).Paths.Find("/api/v0/agents").Get
 	if !strings.Contains(op.Description, "A new data folder starts with none") || strings.Contains(op.Description, "one agent for each harness") {
 		t.Errorf("GET /api/v0/agents says: %s", op.Description)
@@ -334,14 +415,16 @@ func TestOpenAPIAgentsStartEmpty(t *testing.T) {
 }
 
 func TestOneEndpointStartsEveryTurn(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	var ops []string
 	for p, item := range doc.Paths.Map() {
 		for m := range item.Operations() {
 			ops = append(ops, m+" "+p)
 			if strings.HasPrefix(p, "/api/v0/sessions") && m != http.MethodGet &&
-				m+" "+p != "PATCH /api/v0/sessions/{id}" && m+" "+p != "POST /api/v0/sessions" {
-				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, and PATCH to rename or archive", m, p)
+				m+" "+p != "PATCH /api/v0/sessions/{id}" && m+" "+p != "POST /api/v0/sessions" &&
+				m+" "+p != "DELETE /api/v0/sessions/{id}/messages/{message}" {
+				t.Errorf("%s %s: /sessions takes GET, POST to create a session in a workspace, PATCH to rename or archive, and DELETE to withdraw a pending message", m, p)
 			}
 		}
 	}
@@ -413,9 +496,25 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 	// of a token file Connect left (slice 6, design section 6): only that
 	// call removes one, and it starts no turn. 83 with POST /api/v0/folders
 	// and GET /api/v0/folder-checks/{id} (0.6.11): a typed folder is a
-	// folder job to its machine, and no turn starts.
-	if len(ops) != 83 {
-		t.Errorf("%d endpoints, want 83: %v", len(ops), ops)
+	// folder job to its machine, and no turn starts. 84 with GET
+	// /api/v0/sessions/{id}/messages/{message} (0.6.15), a read of where a
+	// message is, which starts no turn. 85 with DELETE on it (0.6.15), which
+	// withdraws a pending message and starts no turn. 88 with POST, GET and
+	// DELETE /api/v0/keys (0.6.15): API keys, which start no turn. 90 with
+	// POST /api/v0/folder-lists and POST /api/v0/folder-makes: folder jobs
+	// to a machine, which start no turn. 91 with GET
+	// /api/v0/turns/{id}/processes (0.6.16): a processes job to the turn's
+	// machine, which starts no turn. 90 without DELETE
+	// /api/v0/subscriptions/{id} again (his ruling, 2026-12-14, which
+	// replaced his 2026-12-03 call that kept it): the cockpit no longer shows
+	// the old token files, so nothing lists or removes them, and they stay on
+	// disk. 89 with POST /api/v0/machine-actions and GET
+	// /api/v0/machine-actions/{id} in place of POST /api/v0/folders, POST
+	// /api/v0/folder-lists, POST /api/v0/folder-makes and GET
+	// /api/v0/folder-checks/{id}, and with GET /api/v0/runners/{id} (0.7.0):
+	// one route asks a machine to act, and starts no turn.
+	if len(ops) != 89 {
+		t.Errorf("%d endpoints, want 89: %v", len(ops), ops)
 	}
 	for _, want := range []string{"POST /api/v0/turns", "GET /api/v0/turns", "GET /api/v0/turns/{id}", "POST /api/v0/turns/{id}/stop",
 		"GET /api/v0/turns/{id}/diff", "GET /api/v0/workspaces/{id}/changes", "POST /api/v0/workspaces/{id}/apply",
@@ -425,9 +524,11 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 		}
 	}
 	// The per-turn apply and per-session changes routes moved to the workspace;
-	// the compaction routes went (0.6.11).
+	// the compaction routes went (0.6.11); the folder routes went into the
+	// machine actions route (0.7.0).
 	for _, gone := range []string{"POST /api/v0/turns/{id}/apply", "GET /api/v0/sessions/{id}/changes",
-		"GET /api/v0/settings/compaction", "PUT /api/v0/settings/compaction"} {
+		"GET /api/v0/settings/compaction", "PUT /api/v0/settings/compaction",
+		"POST /api/v0/folders", "POST /api/v0/folder-lists", "POST /api/v0/folder-makes", "GET /api/v0/folder-checks/{id}"} {
 		if slices.Contains(ops, gone) {
 			t.Errorf("%s is still in the description", gone)
 		}
@@ -463,6 +564,7 @@ func TestOneEndpointStartsEveryTurn(t *testing.T) {
 }
 
 func TestOpenAPIRoutesMatchCode(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) { return run.Launch{}, run.ErrNotFound })
 	paths, prefixes, words := routeLiterals(t)
@@ -519,6 +621,7 @@ func jsonFields(typ reflect.Type) []string {
 // The schemas name every field the Go types send, and no field they do not.
 // A field added to event.Event is in the description with no other edit.
 func TestOpenAPISchemasMatchTypes(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	for schema, typ := range map[string]reflect.Type{
 		"EventFields":    reflect.TypeFor[event.Event](),
@@ -530,6 +633,7 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 		"AccessOption":   reflect.TypeFor[AccessOption](),
 		"SavedAgent":     reflect.TypeFor[SavedAgent](),
 		"AgentRequest":   reflect.TypeFor[AgentRequest](),
+		"NewAgent":       reflect.TypeFor[NewAgent](),
 		"Page":           reflect.TypeFor[Page](),
 		"TurnRequest":    reflect.TypeFor[TurnRequest](),
 		"TurnList":       reflect.TypeFor[TurnList](),
@@ -587,6 +691,7 @@ func TestOpenAPISchemasMatchTypes(t *testing.T) {
 }
 
 func TestOpenAPICreateSessionResponse(t *testing.T) {
+	t.Parallel()
 	const path = "/api/v0/sessions"
 	doc := loadSpec(t)
 	e := newJobsEnv(t)
@@ -606,6 +711,7 @@ func TestOpenAPICreateSessionResponse(t *testing.T) {
 }
 
 func TestOpenAPIEventSchemaCollision(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"SessionCreated", "ProgramEvent", "Event"} {
 		t.Run(name, func(t *testing.T) {
 			schema := &openapi3.SchemaRef{Value: openapi3.NewObjectSchema()}
@@ -624,6 +730,7 @@ func TestOpenAPIEventSchemaCollision(t *testing.T) {
 // its description, it is required unless omitempty, and a pointer without
 // omitempty may be null. This is the path event.Event's fields take.
 func TestOpenAPINewFieldDescribed(t *testing.T) {
+	t.Parallel()
 	type Later struct {
 		Plain    string       `json:"plain" doc:"A field added later."`
 		Optional int          `json:"optional,omitempty"`
@@ -741,6 +848,7 @@ func (s *sse) next(t *testing.T) (id, kind, data string) {
 // page show only the route's errors as samples (seen 2026-11-05 on
 // GET /api/v0/events), so every text/event-stream reply carries one.
 func TestOpenAPIStreamsHaveExamples(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	n := 0
 	for p, item := range doc.Paths.Map() {
@@ -759,5 +867,56 @@ func TestOpenAPIStreamsHaveExamples(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("no stream replies found; the test checks nothing")
+	}
+}
+
+// The policy's body takes any of its keys: a PUT gives a key left out its
+// default, a PATCH keeps what it holds. The document must say so, or a client
+// generated from it has to send all eight. Each body here is one the service
+// answers 200, and the reply still holds every key.
+func TestOpenAPIPolicyBodyRequiresNoKey(t *testing.T) {
+	t.Parallel()
+	doc := loadSpec(t)
+	e, _ := settingsEnv(t)
+	const path = "/api/v0/settings/permissions"
+	item := doc.Paths.Value(path)
+	if item == nil {
+		t.Fatal(path + " is missing")
+	}
+	reply := doc.Components.Schemas["PolicyAnswer"].Value
+	if len(reply.Required) != len(reply.Properties) {
+		t.Errorf("the reply requires %v of its %d keys, want all: every value is filled", reply.Required, len(reply.Properties))
+	}
+	for _, method := range []string{"PUT", "PATCH"} {
+		op := item.GetOperation(method)
+		if op == nil || op.RequestBody == nil {
+			t.Fatalf("%s %s has no body", method, path)
+		}
+		body := op.RequestBody.Value.Content.Get("application/json").Schema.Value
+		if len(body.Required) != 0 {
+			t.Errorf("%s body requires %v, want no key", method, body.Required)
+		}
+		if got, want := slices.Sorted(maps.Keys(body.Properties)), slices.Sorted(maps.Keys(reply.Properties)); !slices.Equal(got, want) {
+			t.Errorf("%s body has the keys %v, the reply has %v", method, got, want)
+		}
+		for _, in := range []string{`{}`, `{"ask":["git commit"],"forbid":["git push"]}`, `{"limits":{"max_cost_usd_per_tree":5}}`} {
+			var sent, got any
+			if err := json.Unmarshal([]byte(in), &sent); err != nil {
+				t.Fatal(err)
+			}
+			if err := body.VisitJSON(sent); err != nil {
+				t.Errorf("%s %s: the body does not match the spec: %v", method, in, err)
+			}
+			resp, out := send(t, e, method, path, "*", in)
+			if resp.StatusCode != 200 {
+				t.Fatalf("%s %s: %d %s, want 200", method, in, resp.StatusCode, out)
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := reply.VisitJSON(got); err != nil {
+				t.Errorf("%s %s: the reply does not match the spec: %v\n%s", method, in, err, out)
+			}
+		}
 	}
 }

@@ -19,7 +19,7 @@ func TestTurnTokenEnded(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestTurnTokenEndsWhenChildExits(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { q.Close() })
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Record: st})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Record: st})
 	if err != nil {
 		t.Fatal(err)
 	}

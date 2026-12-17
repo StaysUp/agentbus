@@ -73,6 +73,7 @@ const notMadeWords = "it was started from a terminal, not by AgentBus"
 // queued (AGENTS.md). Before, it was refused with 409 and nothing was
 // recorded.
 func TestTerminalSessionTurnQueuesAndEndsFailed(t *testing.T) {
+	t.Parallel()
 	e := notMadeEnv(t)
 	resp, body := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(`{"agent":"claude","session":"term","prompt":"next"}`)))
 	var st Started
@@ -92,6 +93,7 @@ func TestTerminalSessionTurnQueuesAndEndsFailed(t *testing.T) {
 // does. Before, it skipped the check POST /api/v0/turns made and ran with no
 // history, and nothing said so.
 func TestResultDeliveredIntoTerminalSessionEndsFailed(t *testing.T) {
+	t.Parallel()
 	e := notMadeEnv(t)
 	resp, body := do(t, e.req(t, "POST", "/api/v0/ons", strings.NewReader(
 		`{"event":"turn.completed","filter":{"session":"s1"},"session":"term"}`)))
@@ -146,6 +148,7 @@ func TestResultDeliveredIntoTerminalSessionEndsFailed(t *testing.T) {
 // engine does not end it for want of a resume id. It goes on to start the
 // agent, whose program is not found here.
 func TestMadeSessionWithNoResumeIDStillStarts(t *testing.T) {
+	t.Parallel()
 	e := notMadeEnv(t)
 	st := startTurn(t, e, `{"agent":"claude","session":"s1","prompt":"next"}`)
 	j := waitEnded(t, e, st.Turn)

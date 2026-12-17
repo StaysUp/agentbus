@@ -145,7 +145,7 @@ var ErrCycle = errors.New("queue: an on would deliver in a circle")
 // RegisterWatchOn stores an on over session filter.Session that delivers the
 // replies of its turns that end from now on to session to, as report says
 // (OnReportDone or OnReportEvery; "" is OnReportDone), run on maker's agent, the
-// delivered turn held to budget (nil for the main token's). from is the record
+// delivered turn held to budget (nil for an API key's). from is the record
 // seq it starts reading after: the record's end now.
 //
 // key makes it once, as POST /api/v0/turns: a key already used returns its on
@@ -177,6 +177,9 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 		return e.Event == event && e.Subject == "" && e.Filter == filter && e.Session == to && e.Report == report
 	}
 	err = q.tx(func(tx *sql.Tx) error {
+		if err := live(tx, team, []string{maker.Key, maker.Turn}); err != nil {
+			return err
+		}
 		if key != "" {
 			existing, err := onByKey(tx, team, key)
 			switch {
@@ -190,10 +193,10 @@ func (q *Queue) RegisterWatchOn(team, event string, filter OnFilter, to, report,
 				return err
 			}
 		}
-		var id, live string
+		var id, rep string
 		switch err := tx.QueryRow(`SELECT id, COALESCE(report, '') FROM ons WHERE team = ? AND event = ? AND subject = '' AND session = ? AND filter = ? AND off IS NULL
-			ORDER BY created, id LIMIT 1`, team, event, to, string(fl)).Scan(&id, &live); {
-		case err == nil && storedReport(live) != report:
+			ORDER BY created, id LIMIT 1`, team, event, to, string(fl)).Scan(&id, &rep); {
+		case err == nil && storedReport(rep) != report:
 			return ErrOtherReport
 		case err == nil:
 			// One live on per watched session and target: a second would
@@ -471,7 +474,7 @@ func (q *Queue) handWatched(team, event, session string, e RecordEvent, to func(
 			if err != nil {
 				return n, false, err
 			}
-			did, why, err = q.deliverResult(team, o.id, o.session, o.maker.Turn, j, to, name, agent, budget, nil)
+			did, why, err = q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, budget, nil)
 			if errors.Is(err, ErrFull) {
 				return n, true, nil // the queue is full: the position stays, try again later
 			}
@@ -644,7 +647,7 @@ func (q *Queue) releaseHeld(team string, o watchOn, to func(session string) (Del
 		}
 		return nil
 	}
-	id, why, err := q.deliverResult(team, o.id, o.session, o.maker.Turn, j, to, name, agent, budget, guard)
+	id, why, err := q.deliverResult(team, o.id, o.session, o.maker, j, to, name, agent, budget, guard)
 	switch {
 	case errors.Is(err, errNotDue):
 		return false, false, nil
@@ -731,10 +734,14 @@ func done(db reader, team, onID, session string) (busy bool, err error) {
 // (old) has no such marks, so for it only a turn not ended counts: a turn it
 // has yet to read may then reach the session after the session's result was
 // sent, one message more, never one lost. A turn job with no turn id gets no
-// turn.ended, so it counts only while it runs.
+// turn.ended, so it counts only while it runs. A message offered as a note
+// that ended without running (delivered, or withdrawn) is no turn and gets
+// no turn.ended either: the turn that was given it is read (Codex review
+// t_fce357b6dda49306, P2). One still pending counts: it may yet run.
 func unread(db reader, team, onID, session string, old bool) (bool, error) {
 	var one int
 	err := db.QueryRow(`SELECT 1 FROM jobs j WHERE j.team = ? AND j.kind = ? AND j.session = ?
+		AND NOT (j.ended IS NOT NULL AND `+hidden("j")+`)
 		AND (j.ended IS NULL OR (? = 0 AND COALESCE(j.turn, '') != ''
 			AND NOT EXISTS (SELECT 1 FROM on_fires f WHERE f.on_id = ? AND f.key = j.turn)))
 		LIMIT 1`, team, KindTurn, session, old, onID).Scan(&one)

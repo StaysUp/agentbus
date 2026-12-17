@@ -29,7 +29,7 @@ func TestSandboxTurnPinsThePersonsRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: db})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: db})
 	if err != nil {
 		t.Fatal(err)
 	}

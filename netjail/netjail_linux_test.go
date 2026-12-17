@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/staysup/agentbus/racetest"
 )
 
 // With testAgent set, the test binary is the agent: it tries every way out
@@ -29,6 +31,8 @@ func TestMain(m *testing.M) {
 		agent(v)
 		os.Exit(0)
 	}
+	// The agent child skips the race exit pause (racetest).
+	racetest.Setenv()
 	os.Exit(m.Run())
 }
 

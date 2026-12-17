@@ -17,7 +17,9 @@
 package harness
 
 import (
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -75,6 +77,10 @@ type Info struct {
 	// Program, when set, is the absolute path of the program a turn starts,
 	// in place of Name looked up on PATH.
 	Program string
+	// Oldest is the oldest major version of the program a turn runs on,
+	// such as 2 for OpenCode, and Product says it. 0 when a turn runs on
+	// any version.
+	Oldest int
 	// NoModel: the harness is no agent and makes no model call. Its turn's
 	// prompt is a shell command line, run as it is: it gets no instructions,
 	// no tool server and no turn token, and runs with the runner's own
@@ -131,17 +137,34 @@ type Info struct {
 	// reads it. A Copy or Sandbox turn's wall lets every turn write each
 	// harness's State, whatever its agent (a Claude turn may run codex
 	// exec), and nothing else of the person's (wall.Spec.State). A last
-	// part may hold "*" (Codex's state_*.sqlite*); on Linux that part
-	// matches only names there when the turn starts. Measured per version
-	// in the harness's file, with every other home write refused.
+	// part may hold "*" (Codex's logs_*.sqlite*); on Linux that part
+	// matches only regular files there when the turn starts. A pattern
+	// names files only: a turn may rename a name it matches, so it must
+	// match no folder a harness reads, and no Expected path of any harness
+	// (TestExpectedIsNotState; Codex's .tmp*, its plugins' staging folder,
+	// was one until 2026-12-16). Measured per version in the harness's
+	// file, with every other home write refused.
 	State []StateDir
+	// Expected are the paths of the person's the harness writes as it runs
+	// that a wall refuses on purpose (its config, code, or files a copy of
+	// it outside the wall trusts), and it works without them. Measured per
+	// version in the harness's file, with the State. Each folder is found as
+	// a StateDir's is; a Default that is an absolute path is that path. Why
+	// says in fixed words why it stays refused. Only the record reads it: a
+	// wall.refused that matches is marked expected and kept off the turn's
+	// count (run.recordRefused). The wall reads none of it, so a list that
+	// drifts gets a label wrong, never a write.
+	Expected []ExpectedDir
 	// WallHome says the harness runs with HOME at the session's own home in
 	// a wall, on any access: on the person's real home it rewrites what
 	// runs later outside the wall (agy's bin/agentapi), so no state list
 	// could let it work. HomeLinks are files of the person's home, relative
 	// to it, linked into that home on a turn on the tool's own login, so the
 	// tool reads its login through the link; the wall refuses a write
-	// through it, and the person's file stays the one copy.
+	// through it, and the person's file stays the one copy. Every such home
+	// on macOS also links the person's Library/Keychains, whatever the
+	// harness (run's machineHomeLinks), so a login in the Keychain is
+	// reached the way it is with the real HOME.
 	WallHome  bool
 	HomeLinks []string
 	// ToolServer says the harness takes the tool server for one run
@@ -155,6 +178,13 @@ type Info struct {
 	// cannot keep (Kept false) is said on each of its turns' turn.started
 	// (Unkept). No setting changes it. GET /api/v0/harnesses lists it.
 	AlwaysOff []Off
+	// ToolRules are the tool rules (tool:<name>) the harness's own tools
+	// follow, as data: the one place that says which such rule a harness
+	// can apply, and how. A tool rule that no harness lists here and that
+	// names no AgentBus tool is refused when it is saved (control's rule
+	// check), and one stored before is listed as not applying. A harness
+	// with none follows no tool rule of its own.
+	ToolRules []ToolRule
 	// ToolsHidden are the harness's own tools a turn with the tool server
 	// does not get, because AgentBus tools replace them (ToolsHiddenWhy).
 	// The harness's Args denies them; control names them in the turn's
@@ -178,9 +208,18 @@ type Info struct {
 	// readable, and srt's own profile allows the Keychain's Mach services.
 	// Names only: AgentBus never reads an item.
 	Keychain []string
+	// KeychainOnly says that on macOS the tool keeps its own login in the
+	// Keychain items Keychain names and nowhere else, as measured on the
+	// version noted in its file: with none of them there it is not logged
+	// in. A runner then ends a walled turn on its own login at once, with a
+	// sentence that says what to do, before the tool would wait on a sign-in
+	// prompt (run's loginMissing). It asks only whether an item exists.
+	// False for a tool with another place for its login (Claude Code's file
+	// fallback): no item then says nothing.
+	KeychainOnly bool
 	// Leftover is the folder, in control's subscriptions folder, that a
 	// Connect before 0.6.11 kept as the tool's home there (agy's): no turn
-	// edits it, and AgentBus leaves it for the person to remove. Empty: none.
+	// edits it, and AgentBus never removes it. Empty: none.
 	Leftover string
 	// APIKey is the vendor's API key its access "api" uses: set once in
 	// Settings, kept on control, and added by control's relay to the
@@ -191,12 +230,37 @@ type Info struct {
 	// is that text (ErrorEnd.Read), before any line of its stderr. Nil: it
 	// writes none, and the error comes from its stderr alone.
 	ErrorEnd *ErrorEnd
+	// DoneEnd is the line of its stdout that says the harness ended its
+	// turn, well or not (DoneEnd.Read). A run whose child has not exited
+	// a short grace after it is ended as its harness ended it (run.DoneGrace),
+	// so a child that waits on a process of its own past its turn's end does
+	// not hold the turn open. Nil: it writes none, and only the child's exit
+	// ends the run.
+	DoneEnd DoneEnd
 	// Failures are the failures of this harness whose cause is known and
 	// that its own error line does not explain (Plain).
 	Failures []Failure
 	// Plan is how its vendor says plan usage, and how its status command
 	// names the account (plan.go). Nil: no plan usage is read.
 	Plan *Plan
+}
+
+// ToolRule is one tool rule a harness applies to its own tools
+// (Info.ToolRules).
+type ToolRule struct {
+	// Name is the rule's name after tool:, such as edit.
+	Name string
+	// Own are the harness's own tools the rule turns on or off, by the
+	// names the harness shows in its turns, such as Claude Code's Edit. A
+	// rule written with one of them (tool:Edit) never matches; the save
+	// check names Name in its place. Empty when the rule maps to a mode of
+	// the harness, not to tools (codex's sandbox).
+	Own []string
+	// Hold says the harness can hold one such call for a person, so an ask
+	// rule asks. False: the harness can only turn the tools on or off, and
+	// an ask would turn them off, as forbid does, so an ask rule on Name is
+	// refused when saved.
+	Hold bool
 }
 
 // Off is one thing of a harness's own that AgentBus turns off on every turn
@@ -247,6 +311,38 @@ func (e ErrorEnd) Read(line []byte) (text string, ok bool) {
 		return "", false
 	}
 	return text, true
+}
+
+// DoneEnd is how one harness's stdout says its turn is over: a JSON object on
+// one line whose fields hold the values one of its shapes gives (a string or
+// a bool), each field named by its path, as ErrorEnd's When is.
+type DoneEnd []map[string]any
+
+// Read says whether line is one of d's lines.
+func (d DoneEnd) Read(line []byte) bool {
+	if len(d) == 0 {
+		return false
+	}
+	var v map[string]any
+	if json.Unmarshal(line, &v) != nil {
+		return false
+	}
+	for _, shape := range d {
+		if len(shape) == 0 {
+			continue
+		}
+		match := true
+		for path, want := range shape {
+			if got, found := fieldAt(v, path); !found || got != want {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 // fieldAt is the value at path in v, its keys joined with dots.
@@ -440,7 +536,7 @@ type Turn struct {
 	// Never a settings file of the person's.
 	Tools string
 	// ToolsName is the name the harness gives the tool server on this turn
-	// (NewToolsName): ToolServer and a part only this turn uses. Each
+	// (ToolsNameFor): ToolServer and a part only this session uses. Each
 	// harness names the server's tools after it (mcp__<name>__<tool> in
 	// claude, <name>_<tool> in OpenCode) and allows them by it, so no MCP
 	// server of the person's, whatever its name, is replaced by it or
@@ -483,24 +579,39 @@ type Turn struct {
 const ToolsHiddenWhy = "replaced by AgentBus tools"
 
 // ToolServer is the start of the name a harness gives the tool server on a
-// turn (Turn.ToolsName), so its tools read mcp__agentbus_<part>__call_api in
+// turn (Turn.ToolsName, ToolsNameFor), so its tools read mcp__agentbus_<part>__call_api in
 // claude, and the like elsewhere.
 const ToolServer = "agentbus"
 
-// NewToolsName is a turn's own name for the tool server (Turn.ToolsName):
-// ToolServer, an underscore and 8 random lowercase hex digits. One rule for
-// every harness: a name only this turn uses cannot be the name of an MCP
-// server of the person's, so their server is never replaced and an allow
-// rule by the name never reaches their tools, with nothing of their config
-// read (review, 2026-12-05: four rounds of reading OpenCode's configs each
-// missed a case). Random, not made from the turn's id, so a server an
-// earlier turn wrote into a folder's config cannot be named to match.
-func NewToolsName() (string, error) {
-	b := make([]byte, 4)
+// ToolsNameFor is a session's own name for the tool server
+// (Turn.ToolsName): ToolServer, an underscore and 8 lowercase hex digits of
+// an HMAC-SHA-256 of the session's id under key, a random key the runner
+// makes when it starts (NewToolsKey) and never shows. So every turn of a
+// session names the server alike and its tool names stay the same bytes from
+// one turn to the next, which the prompt cache needs: a new name each turn
+// changed the tools, the first thing in a request, so every turn wrote the
+// whole conversation to the cache again (usage report #457, 2026-12-14).
+// The name cannot be guessed from the session's or a turn's id, so no
+// server of the person's is named to match in advance; the turn's key, not
+// the name, is what changes per turn. A runner that starts again makes a new
+// key, and its sessions' next turns a new name. What changed with it: an
+// earlier turn of the same session has seen the name, so a server it wrote
+// into the folder's config under that name meets the next turn's (before,
+// each turn's name was new). Such a server runs where the agent's turns run,
+// with no more than the agent that wrote it.
+func ToolsNameFor(key []byte, session string) string {
+	m := hmac.New(sha256.New, key)
+	m.Write([]byte(session))
+	return ToolServer + "_" + hex.EncodeToString(m.Sum(nil)[:4])
+}
+
+// NewToolsKey is a runner's key for ToolsNameFor.
+func NewToolsKey() ([]byte, error) {
+	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return "", err
+		return nil, err
 	}
-	return ToolServer + "_" + hex.EncodeToString(b), nil
+	return b, nil
 }
 
 // Harness is one program that runs an agent's loop.
@@ -605,6 +716,24 @@ func TurnEnv(h Harness, t Turn, env []string) []string {
 	return nil
 }
 
+// StdinPrompter is a harness that reads a turn's prompt on its stdin, not on
+// its command line, where its own parsing would change it (opencode).
+// StdinPrompt is what the child reads there: all of it, then the end of the
+// file. Args then carries no prompt.
+type StdinPrompter interface {
+	StdinPrompt(t Turn) string
+}
+
+// StdinPrompt is what h's child reads on its stdin for t (StdinPrompter),
+// and whether it reads anything there. A harness that is not one reads an
+// empty stdin.
+func StdinPrompt(h Harness, t Turn) (string, bool) {
+	if s, ok := h.(StdinPrompter); ok {
+		return s.StdinPrompt(t), true
+	}
+	return "", false
+}
+
 // ToolsKeyEnv is the variable that holds a turn's key in every agent's CLI
 // environment, whatever the CLI: one rule for every agent (his call,
 // 2026-12-05). Each harness's client reads it there for the tool server;
@@ -696,6 +825,75 @@ type StateDir struct {
 	Session      bool
 }
 
+// ExpectedDir is one folder of paths a wall refuses a harness on purpose
+// (Info.Expected): Env, Default and Paths as a StateDir's, with Why, in
+// fixed words, why the wall refuses them. A Paths entry may hold "*" in any
+// part, and matches what is below it too.
+type ExpectedDir struct {
+	Env, Default string
+	Paths        []string
+	Why          string
+}
+
+// ExpectedPath is one path a wall refuses on purpose: Rel below Root, as
+// ExpectedDir found it in one environment, and why.
+type ExpectedPath struct{ Root, Rel, Why string }
+
+// Expected is every harness's Expected, as each environment of envs names
+// its folders (the turn's own, whose HOME may be the session's, and the
+// runner's), each once: a turn of one harness runs others (a Claude turn may
+// run codex exec), so every list counts.
+func Expected(envs ...[]string) []ExpectedPath {
+	var out []ExpectedPath
+	seen := map[ExpectedPath]bool{}
+	for _, env := range envs {
+		home := envValue(env, "HOME")
+		for _, h := range registry {
+			for _, d := range h.Info().Expected {
+				root, below := "", ""
+				switch {
+				case filepath.IsAbs(d.Default):
+					root = d.Default
+				case d.Env != "" && filepath.IsAbs(envValue(env, d.Env)):
+					root = envValue(env, d.Env)
+				case filepath.IsAbs(home):
+					root, below = home, d.Default
+				}
+				if root == "" {
+					continue
+				}
+				for _, rel := range d.Paths {
+					p := ExpectedPath{Root: root, Rel: filepath.Join(below, rel), Why: d.Why}
+					if !seen[p] {
+						seen[p] = true
+						out = append(out, p)
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Match says path is p's or below it, root as given: each part of p's Rel
+// matches its part of path by filepath.Match.
+func (p ExpectedPath) Match(root, path string) bool {
+	rest, ok := strings.CutPrefix(path, strings.TrimSuffix(root, "/")+"/")
+	if !ok {
+		return false
+	}
+	want, got := strings.Split(p.Rel, "/"), strings.Split(rest, "/")
+	if len(got) < len(want) {
+		return false
+	}
+	for i, w := range want {
+		if ok, err := filepath.Match(w, got[i]); err != nil || !ok {
+			return false
+		}
+	}
+	return true
+}
+
 // SessionStateEnv points each of info's Session state folders at a folder
 // of dir, the session's own state folder: Env set to dir joined with
 // Default, so the layout below it is the one the harness keeps under HOME.
@@ -765,6 +963,22 @@ func Names() []string {
 
 // NameList is Names for a sentence: "claude or codex".
 func NameList() string { return joinNames(Names()) }
+
+// AgentNames is the name of each harness an agent can be saved on: every one
+// of All but a harness with no model (Info.NoModel), which a turn names and
+// no agent is saved on.
+func AgentNames() []string {
+	var out []string
+	for _, h := range registry {
+		if i := h.Info(); !i.NoModel {
+			out = append(out, i.Name)
+		}
+	}
+	return out
+}
+
+// AgentNameList is AgentNames for a sentence, as NameList is Names.
+func AgentNameList() string { return joinNames(AgentNames()) }
 
 // joinNames is the join NameList makes, so its shapes can be checked without
 // changing the registry: "a", "a or b", "a, b or c".

@@ -112,7 +112,8 @@ func TestFirstTurnThatNamesAFileIsNotCompacted(t *testing.T) {
 // cache_control: the Read call's own breakpoint would take one of the
 // request's four, and put an ephemeral one in front of the 1h ones.
 func TestStandingContextFromAPersonsMessageInTwo(t *testing.T) {
-	req, ok := claude{}.parse([]byte(namedFile("which word?", `{"role":"system","content":"`+sys2+`"}`)))
+	in, ok := claude{}.split([]byte(namedFile("which word?", `{"role":"system","content":"`+sys2+`"}`)))
+	req := claude{}.parts(in, "which word?")
 	if !ok {
 		t.Fatal("the request does not parse")
 	}

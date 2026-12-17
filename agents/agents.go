@@ -59,7 +59,7 @@ type Agent struct {
 	// Owner is whose authority and subscription the agent uses. An agent
 	// stored before 0.6.14 has none stored and reads as the store's owner.
 	Owner   event.Owner `json:"owner"`
-	Harness string      `json:"harness" doc:"The program that runs the agent's loop: claude or codex."`
+	Harness string      `json:"harness" doc:"The program that runs the agent's loop."`
 	Access  string      `json:"access" doc:"How the harness reaches its model: subscription (the tool's own login on the machine that runs the turn), openrouter (the key set in Settings, or else one from an environment variable) api (the vendor's API key set in Settings), or a provider: xai (the xAI API key set in Settings)."`
 	Model   string      `json:"model,omitempty" doc:"The model, passed as --model. Absent: the harness's own default. Required for openrouter, in OpenRouter's naming, such as deepseek/deepseek-v4.1-flash."`
 	KeyEnv  string      `json:"key_env,omitempty" doc:"For openrouter: the name of the environment variable, where control runs, that holds the key while no key is set in Settings. Never the key."`
@@ -76,16 +76,22 @@ type Fields struct {
 	Name string `json:"name" doc:"1 to 100 bytes, unique among the agents, ignoring case."`
 	// Description is a pointer so an update that leaves it out keeps it.
 	Description *string `json:"description,omitempty" doc:"What the agent is for, at most 500 bytes of text. Optional. On an update, absent keeps the agent's description and an empty string clears it."`
-	Harness     string  `json:"harness" doc:"claude, codex, agy or opencode. A harness that is only planned is refused as not available yet."`
+	Harness     string  `json:"harness" doc:"The program that runs the agent's loop. A harness that is only planned is refused as not available yet."`
 	Access      string  `json:"access" doc:"subscription, openrouter or api. api uses the vendor's API key set in Settings (claude: Anthropic, codex: OpenAI, agy: Gemini). opencode runs on openrouter, or on a provider: xai (the xAI API key set in Settings)."`
 	Model       string  `json:"model,omitempty" doc:"Optional for subscription and api. Required for openrouter and a provider."`
 	KeyEnv      string  `json:"key_env,omitempty" doc:"For openrouter only: a variable name ending in _KEY, such as OPENROUTER_API_KEY, which is used when this is absent."`
-	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. On a create, absent is copy. On an update, absent keeps the agent's mode."`
+	Mode        string  `json:"mode,omitempty" doc:"direct, copy or sandbox. Required on a create: absent, or another word, is refused with 400 (mode must be direct, copy or sandbox) and nothing is saved. On an update, absent keeps the agent's mode."`
 }
 
-// DefaultMode is the mode of an agent made with none: Copy, which works in
-// its own copy, so its work reaches the folder only when it is applied.
+// DefaultMode is the mode of an agent stored with none: one saved before
+// 0.6.15 with no session (GiveModes), or a default agent with no stored row
+// (withMode). Copy works in its own copy, so its work reaches the folder only
+// when it is applied. A new agent never takes it: Create needs a mode.
 const DefaultMode = settings.ModeCopy
+
+// BadMode is why a mode is refused: absent on a create, or a word that names
+// no mode. The cockpit matches this text, so keep it fixed.
+const BadMode = "mode must be direct, copy or sandbox"
 
 // validMode says m names a mode.
 func validMode(m string) bool {
@@ -119,7 +125,7 @@ func Check(f *Fields) string {
 	f.Name = strings.TrimSpace(f.Name)
 	switch {
 	case f.Mode != "" && !validMode(f.Mode):
-		return "mode must be direct, copy or sandbox"
+		return BadMode
 	case f.Name == "" || len(f.Name) > MaxName || !utf8.ValidString(f.Name) || strings.ContainsAny(f.Name, "\x00\r\n"):
 		return "name must be 1 to 100 bytes of text on one line"
 	case planned(f.Harness):
@@ -178,6 +184,27 @@ type Store struct {
 	// removed are the ids of agents the person removed, so a turn that
 	// names one is told so (ErrRemoved).
 	removed map[ids.AgentID]bool
+}
+
+// Editor writes the saved agents as one actor: each change names it in the
+// settings database (settings.Acting), so its settings.changed event says
+// who made it. A backend that names no actor writes as Store does.
+type Editor struct {
+	s *Store
+	b Backend
+}
+
+// actingBackend is a backend that can write as an actor (settings.DB).
+type actingBackend interface {
+	As(by json.RawMessage) settings.Acting
+}
+
+// As is s written by by, the record's event.By as JSON.
+func (s *Store) As(by json.RawMessage) Editor {
+	if a, ok := s.b.(actingBackend); ok {
+		return Editor{s: s, b: a.As(by)}
+	}
+	return Editor{s: s, b: s.b}
 }
 
 // ErrRemoved is an agent the person removed: a turn that names it is
@@ -399,8 +426,17 @@ func (s *Store) Get(id ids.AgentID) (Agent, error) {
 	return Agent{}, ErrNotFound
 }
 
-// Create saves a new agent. Fields it refuses come back as *Invalid.
-func (s *Store) Create(f Fields) (Agent, error) {
+// Create saves a new agent. Fields it refuses come back as *Invalid. Its
+// mode is required: the mode is the room the agent gets, so whoever makes it
+// says which, and no default stands in for it (his call, 2026-12-10).
+func (s *Store) Create(f Fields) (Agent, error) { return Editor{s: s, b: s.b}.Create(f) }
+
+// Create is Store.Create, its change made by e's actor.
+func (e Editor) Create(f Fields) (Agent, error) {
+	s := e.s
+	if f.Mode == "" {
+		return Agent{}, &Invalid{BadMode}
+	}
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
 	}
@@ -413,9 +449,9 @@ func (s *Store) Create(f Fields) (Agent, error) {
 		return Agent{}, &Invalid{why}
 	}
 	now := s.now().UTC()
-	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Mode: DefaultMode, Created: now, Updated: now}
+	a := Agent{ID: ids.AgentID("a_" + randomHex(8)), Owner: s.owner, Created: now, Updated: now}
 	a.set(f)
-	if err := s.put(a, []string{string(a.ID)}); err != nil {
+	if err := put(e.b, a, []string{string(a.ID)}); err != nil {
 		return Agent{}, err
 	}
 	s.list = append(append([]Agent(nil), s.list...), a)
@@ -426,6 +462,12 @@ func (s *Store) Create(f Fields) (Agent, error) {
 // owner and Created stay. Every session of the agent runs its next turn on
 // the agent as updated; the record keeps what each past turn ran on.
 func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
+	return Editor{s: s, b: s.b}.Update(id, f)
+}
+
+// Update is Store.Update, its change made by e's actor.
+func (e Editor) Update(id ids.AgentID, f Fields) (Agent, error) {
+	s := e.s
 	if why := Check(&f); why != "" {
 		return Agent{}, &Invalid{why}
 	}
@@ -444,7 +486,7 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 	list[i] = withMode(list[i])
 	list[i].set(f)
 	list[i].Updated = s.now().UTC()
-	if err := s.put(list[i], changedFields(s.list[i], list[i])); err != nil {
+	if err := put(e.b, list[i], changedFields(s.list[i], list[i])); err != nil {
 		return Agent{}, err
 	}
 	s.list = list
@@ -453,14 +495,18 @@ func (s *Store) Update(id ids.AgentID, f Fields) (Agent, error) {
 
 // Remove removes an agent. Its sessions keep their record, and take no more
 // turns: a session's turns run on its agent (store.SessionAgent).
-func (s *Store) Remove(id ids.AgentID) error {
+func (s *Store) Remove(id ids.AgentID) error { return Editor{s: s, b: s.b}.Remove(id) }
+
+// Remove is Store.Remove, its change made by e's actor.
+func (e Editor) Remove(id ids.AgentID) error {
+	s := e.s
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	i := s.index(id)
 	if i < 0 {
 		return ErrNotFound
 	}
-	if err := s.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
+	if err := e.b.SetAgent(settings.AgentRow{ID: string(id), Removed: true, Data: removedByPerson}, []string{string(id)}); err != nil {
 		return fmt.Errorf("agents: the agent could not be removed: %w", err)
 	}
 	s.list = append(append([]Agent(nil), s.list[:i]...), s.list[i+1:]...)
@@ -628,13 +674,13 @@ func (s *Store) nameTaken(name string, except ids.AgentID) string {
 	return ""
 }
 
-// put stores a, naming keys as what changed.
-func (s *Store) put(a Agent, keys []string) error {
-	b, err := json.Marshal(a)
+// put stores a in b, naming keys as what changed.
+func put(b Backend, a Agent, keys []string) error {
+	data, err := json.Marshal(a)
 	if err != nil {
 		return err
 	}
-	if err := s.b.SetAgent(settings.AgentRow{ID: string(a.ID), Data: b}, keys); err != nil {
+	if err := b.SetAgent(settings.AgentRow{ID: string(a.ID), Data: data}, keys); err != nil {
 		return fmt.Errorf("agents: the agent could not be saved: %w", err)
 	}
 	return nil

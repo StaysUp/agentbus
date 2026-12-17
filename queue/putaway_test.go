@@ -2,6 +2,7 @@ package queue
 
 import (
 	"errors"
+	"math"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,13 +16,14 @@ import (
 // (the applied state and the workspace's use), one runner holding one sandbox
 // workspace's copy, and the built-in on over workspace.discarded.
 type putAwayRig struct {
-	q   *Queue
-	c   *clock
-	st  *store.Store
-	rn  Runner
-	ws  ids.WorkspaceID
-	on  On
-	off bool // putting copies away is off
+	q    *Queue
+	c    *clock
+	st   *store.Store
+	rn   Runner
+	ws   ids.WorkspaceID
+	on   On
+	off  bool          // putting copies away is off
+	wait time.Duration // the quiet time, when not quiet
 }
 
 const quiet = 30 * time.Minute
@@ -92,7 +94,11 @@ func (r *putAwayRig) fire() (int, error) {
 	where := func(ws string) (DeliverTo, bool, error) {
 		return DeliverTo{Workspace: ws, Machine: conA, Isolate: true}, ws == string(r.ws), nil
 	}
-	after := func(kind string) (time.Duration, bool) { return quiet, !r.off && kind == KindPutAway }
+	wait := quiet
+	if r.wait != 0 {
+		wait = r.wait
+	}
+	after := func(kind string) (time.Duration, bool) { return wait, !r.off && kind == KindPutAway }
 	return r.q.FireRecordOns(DefaultTeam, read, where, after)
 }
 
@@ -129,6 +135,17 @@ func TestNotBeforeHoldsAJobUntilItsTime(t *testing.T) {
 	if j, _ := take(t, r.q, r.rn); j.ID != p.ID {
 		t.Fatalf("took %s (%s), want the put-away %s", j.ID, j.Kind, p.ID)
 	}
+}
+
+// The longest wait a Duration holds puts the deadline past the year 2262, which
+// an int64 of nanoseconds cannot hold: it must stay in the future, not wrap
+// to a negative and come due at once.
+func TestTheLongestWaitIsNotDueNow(t *testing.T) {
+	r := newPutAwayRig(t, Result{})
+	r.wait = time.Duration(math.MaxInt64)
+	r.settle(t)
+	r.c.add(365 * 24 * time.Hour)
+	r.takeNone(t)
 }
 
 // A settled, quiet copy goes: when the put-away comes due the runner holding

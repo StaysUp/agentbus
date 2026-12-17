@@ -8,6 +8,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -90,6 +91,7 @@ func (r xRunner) login(cli string) (string, string) {
 // 2026-12-02). A report goes stale only after three intervals with no probe
 // ended, so a 3 s interval holds a probe of up to 9 s, twice that.
 func TestXProcRunnerReport(t *testing.T) {
+	t.Parallel()
 	const probe = 3 * time.Second
 	x := startServerEnv(t, []string{"AGENTBUS_TEST_PROBE_MS=3000"})
 	// claude's status command answers 0 (logged in); codex's answers 1;
@@ -203,6 +205,7 @@ const agyUsageJSON = `{"conversation_id":"","status":"SUCCESS","response":"","co
 // refusal on its row, and its logins read unknown (older_agentbus). The test
 // process plays the older runner: a build of protocol 8 cannot be had here.
 func TestXProcOlderRunnerRefused(t *testing.T) {
+	t.Parallel()
 	x := startServer(t)
 	post := func(path, tok, body string) (int, string) {
 		t.Helper()
@@ -225,7 +228,7 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("login of protocol 8: %d %s", code, body)
 	}
 	// A machine that joined under this release, then ran an older one.
-	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":12}`)
+	code, body = post("/api/v0/runner/login", "", `{"name":"old","capacity":1,"protocol":13}`)
 	var started jobs.LoginStarted
 	if code != 201 || json.Unmarshal([]byte(body), &started) != nil {
 		t.Fatalf("login: %d %s", code, body)
@@ -239,7 +242,7 @@ func TestXProcOlderRunnerRefused(t *testing.T) {
 		t.Fatalf("heartbeat of protocol 8: %d %s", code, body)
 	}
 	code, body = post("/api/v0/runner/take", started.Token, `{"wait_ms":0,"protocol":8,"lane":"interactive"}`)
-	if code != 400 || !strings.Contains(body, "another runner protocol than control (12): run the same agentbus release on both") {
+	if code != 400 || !strings.Contains(body, fmt.Sprintf("another runner protocol than control (%d): run the same agentbus release on both", jobs.ProtocolVersion)) {
 		t.Fatalf("take of protocol 8: %d %s", code, body)
 	}
 	// Its next heartbeat names no protocol, and leaves the refusal on.

@@ -14,6 +14,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,6 +26,8 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/proctag"
+	"github.com/staysup/agentbus/racetest"
 	engine "github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/settings"
 	"github.com/staysup/agentbus/store"
@@ -46,7 +49,8 @@ func fakeLaunch(dir string) {
 		}
 	}
 	cwd, _ := os.Getwd()
-	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd})
+	in, _ := io.ReadAll(os.Stdin)
+	b, _ := json.Marshal(fakeReport{Args: os.Args[1:], Env: os.Environ(), Cwd: cwd, Stdin: string(in)})
 	p := filepath.Join(dir, strconv.Itoa(n)+".json")
 	os.WriteFile(p+".tmp", b, 0o600)
 	os.Rename(p+".tmp", p)
@@ -76,6 +80,7 @@ type launchCase struct {
 func strp(s string) *string { return &s }
 
 func TestLaunchGolden(t *testing.T) {
+	t.Parallel()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -440,7 +445,10 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	for _, kv := range c.env {
 		envs = append(envs, strings.ReplaceAll(kv, "<home>", home))
 	}
-	environ := append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch}, envs...)
+	// The fakes skip the race exit pause (racetest): this environment is
+	// built by hand and inherits nothing. Each fake is checked for it, and
+	// it is left out of the golden.
+	environ := racetest.Env(append([]string{"PATH=/usr/bin:/bin", "HOME=" + home, launchDirEnv + "=" + launch}, envs...))
 	getenv := func(k string) string {
 		for _, kv := range environ {
 			if n, v, _ := strings.Cut(kv, "="); n == k {
@@ -463,7 +471,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	var mu sync.Mutex
 	var logs, replayAsked []string
 	lastTurn := map[string]string{}
-	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath),
+	cfg := engine.Config{Store: st, BaseURL: "http://127.0.0.1:8787", Wire: runWire(getenv, func() []string { return environ }, lookPath, func(string) string { return "2.0.0" }),
 		Settings: settings.NewFiles(data), WallFiles: filepath.Join(data, "walls"),
 		Protect: []string{permPath, instrPath, filepath.Join(data, "agents.json")},
 		// The wall's stand-in runs the command line as it is, so the golden
@@ -498,7 +506,10 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each turn id carries this run's suffix (turnSuffix), masked out below.
+	uniq := turnSuffix(t)
 	mask := func(s string) string {
+		s = strings.ReplaceAll(s, uniq, "")
 		s = tokenValue.ReplaceAllString(s, "$1=<token>")
 		s = anyToolsName.ReplaceAllString(s, "agentbus_<name>")
 		for _, r := range [][2]string{{self, "<bin>"}, {data, "<data>"}, {folder, "<folder>"}, {homes, "<homes>"}, {home, "<home>"},
@@ -536,6 +547,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 		}
 		prev = req
 		logs, replayAsked = nil, nil
+		req.Turn += uniq
 		tn, err := eng.Start(req)
 		if err != nil {
 			var r *engine.Refusal
@@ -561,10 +573,27 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 			for _, a := range rep.Args {
 				fmt.Fprintf(&b, "arg %s\n", mask(strconv.Quote(a)))
 			}
+			if rep.Stdin != "" {
+				fmt.Fprintf(&b, "stdin %s\n", mask(strconv.Quote(rep.Stdin)))
+			}
 			env := append([]string(nil), rep.Env...)
 			sort.Strings(env)
+			hasRaceEnv := false
 			for _, kv := range env {
+				// AGENTBUS_WITHIN is set only when this test itself runs
+				// inside a turn (a gate started by run_command): the outer
+				// turn's tag, which the golden must not depend on.
+				if strings.HasPrefix(kv, proctag.Within+"=") {
+					continue
+				}
+				if v, ok := strings.CutPrefix(kv, racetest.Var+"="); ok {
+					hasRaceEnv = racetest.Off(v)
+					continue
+				}
 				fmt.Fprintf(&b, "env %s\n", mask(strconv.Quote(kv)))
+			}
+			if !hasRaceEnv {
+				t.Errorf("%s: the fake agent did not get %s with atexit_sleep_ms=0", c.name, racetest.Var)
 			}
 			fmt.Fprintf(&b, "cwd %s\n", mask(rep.Cwd))
 			recs, err := st.After(0, store.Filter{}, 10000)
@@ -582,7 +611,7 @@ func runLaunchCase(t *testing.T, self string, c launchCase) string {
 				switch ev.Kind {
 				case event.TurnStarted:
 					fmt.Fprintf(&b, "turn.started agent=%q continuity=%q replay_from=%q model=%q context=%s\n",
-						ev.Harness, ev.Continuity, ev.ReplayFrom, ev.Model, strconv.Quote(ev.Context))
+						ev.Harness, ev.Continuity, mask(ev.ReplayFrom), ev.Model, strconv.Quote(ev.Context))
 					// What the agent cannot turn off of what every turn has off
 					// (harness.Info.AlwaysOff), on its own line.
 					for _, u := range ev.Unkept {

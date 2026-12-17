@@ -14,6 +14,7 @@ import (
 // launches with it, the launch names the gateway, and the child's
 // environment does not hold the service's value.
 func TestWireIgnoresServiceEndpointEnv(t *testing.T) {
+	t.Parallel()
 	const base = "http://127.0.0.1:8787/s/s1/t/t1"
 	const foreign = "https://gateway.example"
 	for _, h := range harness.All() {
@@ -36,7 +37,7 @@ func TestWireIgnoresServiceEndpointEnv(t *testing.T) {
 				return ""
 			}
 			return runWire(getenv, func() []string { return parent },
-				func(name string) (string, error) { return "/usr/bin/" + name, nil })
+				func(name string) (string, error) { return "/usr/bin/" + name, nil }, nil)
 		}
 		without, with := wireIn(plain), wireIn(append([]string{v + "=" + foreign}, plain...))
 		launched := 0
@@ -78,6 +79,7 @@ func TestWireIgnoresServiceEndpointEnv(t *testing.T) {
 }
 
 func TestWithoutEnv(t *testing.T) {
+	t.Parallel()
 	got := withoutEnv([]string{"A=1", "ANTHROPIC_BASE_URL=x", "ANTHROPIC_BASE_URL_2=y", "B=2"}, "ANTHROPIC_BASE_URL")
 	if strings.Join(got, " ") != "A=1 ANTHROPIC_BASE_URL_2=y B=2" {
 		t.Fatalf("%v", got)

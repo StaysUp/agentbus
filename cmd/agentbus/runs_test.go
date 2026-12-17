@@ -43,15 +43,15 @@ func postRun(t *testing.T, svc *service, tok string, body map[string]any) (int, 
 }
 
 // postTurn posts a turn body and answers the turn's outcome. POST
-// /api/v0/turns waits only turnWait for a runner to take the turn, then
-// answers 202 queued, with no ahead and no base_url (the Started contract).
-// Under load the built-in runner can take longer than a test service's 2s,
-// and that answer says nothing yet: not whether the turn runs, nor the
-// runner's refusal. So the body carries an idempotency_key (a fresh one
-// unless it names its own), and postTurn asks again with it, which answers
-// for the same turn and starts no second one, until the reply is anything
-// else. A turn queued behind its session's earlier turns (ahead) is an
-// answer. A test of the runner-wait answer itself posts with postAPI.
+// /api/v0/turns answers at once. A 202 whose state is queued and whose ahead
+// is absent is only the wait for a runner: under load the built-in runner
+// can take longer than a test service's 2s, and that answer says nothing
+// yet, not whether the turn runs, nor the runner's refusal. So the body
+// carries an idempotency_key (a fresh one unless it names its own), and
+// postTurn asks again with it, which answers for the same turn and starts
+// no second one, until the reply is anything else. A turn queued behind
+// jobs in its workspace's lane (ahead set) is an answer. A test of the
+// runner-wait answer itself posts with postAPI.
 func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int, map[string]any, string) {
 	t.Helper()
 	with := map[string]any{"idempotency_key": testKey(t)}
@@ -64,7 +64,10 @@ func postTurn(t *testing.T, svc *service, tok string, body map[string]any) (int,
 	var raw string
 	waitFor(t, "the turn to leave queued", func() bool {
 		code, out, raw = postAPI(t, svc, tok, "/api/v0/turns", b)
-		return code != http.StatusAccepted || out["state"] != "submitted" || out["ahead"] != nil
+		// pending: a message offered to the session's running turn as a note
+		// (steer), which waits for that turn like a submitted one.
+		waiting := out["state"] == "submitted" || out["state"] == "pending"
+		return code != http.StatusAccepted || !waiting || out["ahead"] != nil
 	})
 	return code, out, raw
 }
@@ -77,6 +80,20 @@ func testKey(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return "test-" + hex.EncodeToString(b)
+}
+
+// turnSuffix makes a test's turn ids its own: the process sweep stops every
+// process of this user that carries an ended turn's id (proctag), so two
+// tests that start real processes under one fixed id, in packages run side
+// by side or in two gates on one machine, would stop each other's. A test
+// adds it to each turn id it starts, and a golden masks it out.
+func turnSuffix(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 4)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return "-u" + hex.EncodeToString(b)
 }
 
 // firstTurnBody turns a one-call turn body (a folder, no session) into a turn
@@ -204,19 +221,20 @@ func newSessionOf(t *testing.T, svc *service, tok string, wsBody map[string]any)
 // reactor trigger, keyed on the turn and session-less, so it is not a session
 // event). Neither the reply nor the log quotes PATH.
 func TestRunMissingAgentIsRefused(t *testing.T) {
+	t.Parallel()
 	const mark = "/Users/PATH-MARK/bin"
-	t.Setenv("PATH", mark+":"+os.Getenv("PATH"))
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
 	for _, tc := range []struct{ agent, product string }{
 		{"claude", "Install Claude Code (curl -fsSL https://claude.ai/install.sh | bash) and run claude once to sign in"},
 		{"codex", "Install the Codex CLI (npm install -g @openai/codex) and run codex once to sign in"},
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
+			ownEnv(t).Setenv("PATH", mark+":"+os.Getenv("PATH"))
+			ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+			ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 			home := t.TempDir()
 			loginFake(t)
-			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
-				chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
+			svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
+				chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: ownEnv(t).Getenv,
 				lookPath: func(string) (string, error) { return "", exec.ErrNotFound }})
 			if err != nil {
 				t.Fatal(err)
@@ -250,16 +268,17 @@ func TestRunMissingAgentIsRefused(t *testing.T) {
 // closing event. run.started is written before the child starts, so it
 // must be closed, with the reason.
 func TestRunThatCannotStartIsClosed(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	bad := filepath.Join(t.TempDir(), "claude")
 	if err := os.WriteFile(bad, []byte("#!/nonexistent/interpreter\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
-		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: os.Getenv,
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL(upstream),
+		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, getenv: ownEnv(t).Getenv,
 		lookPath: func(string) (string, error) { return bad, nil }})
 	if err != nil {
 		t.Fatal(err)

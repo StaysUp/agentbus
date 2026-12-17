@@ -42,7 +42,7 @@ func TestUpdateAskHeardOnce(t *testing.T) {
 	}
 	at.localNote("answer one")
 	at.localNote("answer two")
-	got := at.takeNotes()
+	got := at.takeNotes(nil)
 	if len(got) != 2 || got[0].Note != -1 || got[1].Note != -2 {
 		t.Fatalf("local notes %+v", got)
 	}
@@ -181,7 +181,7 @@ func (w *updateWorld) updated(t *testing.T, at *attempt) string {
 	write(t, filepath.Join(w.folder, "theirs.txt"), "from the folder\n")
 	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 	at.updateIfAsked()
-	notes := at.takeNotes()
+	notes := at.takeNotes(nil)
 	if len(notes) != 1 {
 		t.Fatalf("notes after the update: %+v", notes)
 	}
@@ -252,7 +252,7 @@ func TestUpdateEndCarriesTheMarkerList(t *testing.T) {
 	write(t, filepath.Join(w.folder, "a.txt"), "FOLDER\nline2\nline3\n")
 	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 	at.updateIfAsked()
-	if notes := at.takeNotes(); len(notes) != 1 || !strings.Contains(notes[0].Text, "between conflict markers (<<<<<<< and >>>>>>>): a.txt.") {
+	if notes := at.takeNotes(nil); len(notes) != 1 || !strings.Contains(notes[0].Text, "between conflict markers (<<<<<<< and >>>>>>>): a.txt.") {
 		t.Fatalf("the agent was told %+v", notes)
 	}
 	at.finish(context.Background(), queue.Finish{Status: queue.Finished, Session: "s1", Result: []byte(`{"state":"finished"}`)})
@@ -289,7 +289,7 @@ func TestUpdateNotesNeverSayGit(t *testing.T) {
 	for i := 2; i <= 3; i++ { // the conflict, then nothing new
 		at.heardUpdate(&queue.UpdateAsk{Asks: i})
 		at.updateIfAsked()
-		for _, n := range at.takeNotes() {
+		for _, n := range at.takeNotes(nil) {
 			told += "\n" + n.Text
 		}
 	}
@@ -422,14 +422,14 @@ func TestUpdateRetryTellsWhatTheFinishedMergeDid(t *testing.T) {
 	t.Cleanup(undo)
 	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 	at.updateIfAsked()
-	notes := at.takeNotes()
+	notes := at.takeNotes(nil)
 	if len(notes) != 1 || !strings.Contains(notes[0].Text, "Call update_files again to try once more.") {
 		t.Fatalf("after the failed write the agent was told %+v", notes)
 	}
 	undo()
 	at.heardUpdate(&queue.UpdateAsk{Asks: 2})
 	at.updateIfAsked()
-	notes = at.takeNotes()
+	notes = at.takeNotes(nil)
 	if len(notes) != 1 {
 		t.Fatalf("after the retry: %+v", notes)
 	}
@@ -482,7 +482,7 @@ func TestApplyRefusesWhatATurnsUpdateLeft(t *testing.T) {
 			write(t, filepath.Join(w.folder, "cache"), "the person's file\n")
 			at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 			at.updateIfAsked()
-			notes := at.takeNotes()
+			notes := at.takeNotes(nil)
 			if len(notes) != 1 || !strings.Contains(notes[0].Text, "cache") ||
 				!strings.Contains(notes[0].Text, "The person cannot apply one of them until you have changed it.") {
 				t.Fatalf("the agent was told %+v", notes)
@@ -539,7 +539,7 @@ func TestUpdateAskedWithoutANoteIsMadeAtTheNextCall(t *testing.T) {
 	at := w.attempt(r)
 	write(t, filepath.Join(w.folder, "theirs.txt"), "from the folder\n")
 	at.updateIfAsked() // a call before any ask: nothing
-	if notes := at.takeNotes(); len(notes) != 0 {
+	if notes := at.takeNotes(nil); len(notes) != 0 {
 		t.Fatalf("before any ask: %+v", notes)
 	}
 	// The agent calls the tool: control holds the ask, and no heartbeat
@@ -548,7 +548,7 @@ func TestUpdateAskedWithoutANoteIsMadeAtTheNextCall(t *testing.T) {
 	control.asks = 1
 	control.mu.Unlock()
 	at.updateIfAsked()
-	notes := at.takeNotes()
+	notes := at.takeNotes(nil)
 	if len(notes) != 1 || !strings.Contains(notes[0].Text, "AgentBus took your folder's changes into your files: 1 file (theirs.txt).") {
 		t.Fatalf("at the next call the agent was told %+v", notes)
 	}
@@ -556,7 +556,7 @@ func TestUpdateAskedWithoutANoteIsMadeAtTheNextCall(t *testing.T) {
 		t.Fatalf("theirs.txt = %q", got)
 	}
 	at.updateIfAsked() // the same ask is not made twice
-	if notes := at.takeNotes(); len(notes) != 0 {
+	if notes := at.takeNotes(nil); len(notes) != 0 {
 		t.Fatalf("the ask was answered again: %+v", notes)
 	}
 }
@@ -626,7 +626,7 @@ func TestUpdateNeverPossibleSaysSo(t *testing.T) {
 	write(t, filepath.Join(w.folder, "theirs.txt"), "from the folder\n")
 	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
 	at.updateIfAsked()
-	notes := at.takeNotes()
+	notes := at.takeNotes(nil)
 	if len(notes) != 1 {
 		t.Fatalf("notes: %+v", notes)
 	}
@@ -635,4 +635,46 @@ func TestUpdateNeverPossibleSaysSo(t *testing.T) {
 		!strings.Contains(text, "will not change that") {
 		t.Fatalf("the agent was told %q", text)
 	}
+}
+
+// A merge that has a conflict markers cannot show takes nothing in. Its
+// answer names only those files as ones markers cannot show; the other
+// conflicting files, which markers could show, are named as held back with
+// them (gap audit 2026-12-09, N6: twelve files were all said to be ones
+// markers cannot show).
+func TestUpdateNamesOnlyTheFilesMarkersCannotShow(t *testing.T) {
+	w := newUpdateWorldWith(t, func(folder string) {
+		write(t, filepath.Join(folder, "b.txt"), "b1\nb2\n")
+	})
+	r := w.runner(t, &finishes{}, w.store)
+	at := w.attempt(r)
+	write(t, filepath.Join(w.space.Dir, "a.txt"), "OURS\nline2\nline3\n")
+	write(t, filepath.Join(w.folder, "a.txt"), "FOLDER\nline2\nline3\n")
+	write(t, filepath.Join(w.space.Dir, "b.txt"), "b1 changed\nb2\n")
+	if err := os.Remove(filepath.Join(w.folder, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	at.heardUpdate(&queue.UpdateAsk{Asks: 1})
+	at.updateIfAsked()
+	notes := at.takeNotes(nil)
+	if len(notes) != 1 {
+		t.Fatalf("notes after the update: %+v", notes)
+	}
+	told := notes[0].Text
+	for _, want := range []string{
+		"Nothing was taken in: b.txt changed both in your files and in the folder, in a way conflict markers cannot show",
+		"Other files changed on both sides were held back with it: a.txt.",
+		"Your files are as you left them.",
+	} {
+		if !strings.Contains(told, want) {
+			t.Errorf("the note lacks %q:\n%s", want, told)
+		}
+	}
+	if strings.Contains(told, "a.txt, b.txt changed") || strings.Contains(told, "a.txt changed both") {
+		t.Errorf("a.txt, which markers can show, is named as one they cannot:\n%s", told)
+	}
+	if got, _ := os.ReadFile(filepath.Join(w.space.Dir, "a.txt")); string(got) != "OURS\nline2\nline3\n" {
+		t.Fatalf("a.txt = %q, want the copy's own", got)
+	}
+	noGit(t, told, w.workdir)
 }

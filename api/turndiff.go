@@ -36,7 +36,7 @@ type TurnDiff struct {
 	Agent      string        `json:"agent" doc:"The harness that ran the turn, from its turn.started."`
 	AgentID    ids.AgentID   `json:"agent_id,omitempty" doc:"The saved agent that ran the turn, from its turn.started."`
 	Model      string        `json:"model" doc:"The model the turn's last call asked for. Empty when it made no calls."`
-	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: working, waiting-for-approval, completed, failed or canceled."`
+	State      string        `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, waiting-for-approval, completed, failed or canceled."`
 	Started    time.Time     `json:"started"`
 	Ended      *time.Time    `json:"ended,omitempty" doc:"Absent while running."`
 	DurationMS *int64        `json:"duration_ms" doc:"From started to ended. Null while running."`
@@ -153,7 +153,7 @@ type TurnRecord struct {
 	Turn    string `json:"turn"`
 	Session string `json:"session"`
 	Agent   string `json:"agent" doc:"The harness that ran the turn."`
-	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: working, waiting-for-approval, completed, failed or canceled."`
+	State   string `json:"state" doc:"The turn's state, as GET /api/v0/turns/{id} says: submitted, working, waiting-for-approval, completed, failed or canceled."`
 	// The machine half, files first.
 	Files          []FileChange     `json:"files" doc:"The files the turn changed, the changeset without per-file diffs. Empty for a turn with no checkpoint (a direct-mode turn, which records commands only), or while it runs."`
 	FilesTruncated bool             `json:"files_truncated,omitempty" doc:"The file list was cut; the whole list pages at GET /api/v0/turns/{id}/changes."`
@@ -184,10 +184,11 @@ type ApplyState struct {
 // maxToolInput: a tool call's input is left out past this, with input_left_out.
 const maxToolInput = 4 << 10
 
-// activityPageLimit is the events a page of buildActivity reads, 1000 in
-// production. A test lowers it to reach many pages with few events, since
-// buildActivity now reads every page, with no cap on their number.
-var activityPageLimit = 1000
+// activityPageLimit is the events a page of buildActivity reads, unless
+// API.activityPage names fewer: a test lowers that on its own API to reach
+// many pages with few events, since buildActivity reads every page, with no
+// cap on their number.
+const activityPageLimit = 1000
 
 // GET /api/v0/turns/<id>/diff: one turn's summary; its lists page elsewhere.
 func (a *API) turnDiff(w http.ResponseWriter, r *http.Request, id string) {
@@ -402,9 +403,13 @@ func (a *API) buildActivity(turn, session string) (*activity, error) {
 	// The gateway stores a call's tool.refused before its tool.requested,
 	// so a refusal waits here for its call.
 	refused := map[string]string{}
+	page := activityPageLimit
+	if a.activityPage > 0 {
+		page = a.activityPage
+	}
 	var after int64
 	for {
-		recs, more, err := a.cfg.Store.Page(after, f, activityPageLimit, store.PageBytes)
+		recs, more, err := a.cfg.Store.Page(after, f, page, store.PageBytes)
 		if err != nil {
 			return nil, err
 		}
@@ -534,6 +539,7 @@ const (
 	applyBusy          = "an apply of an earlier turn of this session has not ended; ask again once it has"
 	applyUpdateInTurn  = "a turn of this workspace took in your folder while it runs, so nothing can be applied until it ends; then apply the workspace, which carries that turn's changes too"
 	applyOffline       = "the folder's machine is offline, so nothing was written: start agentbus runner there, then ask again"
+	applyTurnNotEnded  = "a turn of this workspace has not ended, so its changes are not ready yet; ask again once it ends (turn.ended)"
 )
 
 // POST /api/v0/workspaces/<id>/apply: put the turn's changes into the person's
@@ -624,12 +630,12 @@ func (a *API) applyStateOf(j queue.Job) (ApplyState, error) {
 func applyHead(j queue.Job) ApplyState {
 	st := ApplyState{Turn: j.Links.AppliesTurn, Session: j.Session, Turns: j.Links.AppliesTurns, Event: jobs.OutcomeID(j)}
 	if b := j.Links.ApplyBy; b != nil {
-		st.By = &event.By{Kind: b.Kind, Session: b.Session, Turn: b.Turn, Agent: b.Agent}
+		st.By = jobs.EventBy(b)
 	}
 	return st
 }
 
 // askedBy is who sent request r, as an apply's turn.applied names it: an
 // agent (a turn's token, with its session and turn), else the person (the
-// main token). Never the token.
+// API key). Never the token.
 func askedBy(r *http.Request) *queue.By { return callerOf(r).actor() }

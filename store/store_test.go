@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -52,6 +53,19 @@ func seqs(rs []Record) []int64 {
 		out = append(out, r.Seq)
 	}
 	return out
+}
+
+func TestWriterSyncsEveryCommit(t *testing.T) {
+	s := newStore(t)
+	// synchronous is per connection. The readers can report FULL even
+	// when the writer runs at NORMAL.
+	var level int
+	if err := s.w.QueryRow(`PRAGMA synchronous`).Scan(&level); err != nil {
+		t.Fatal(err)
+	}
+	if level < 2 {
+		t.Fatalf("events.db writer synchronous = %d, want at least FULL (2)", level)
+	}
 }
 
 func TestSeqGaplessAndIDKeptAcrossReopen(t *testing.T) {
@@ -375,8 +389,8 @@ func TestOpenCountsHoldsByID(t *testing.T) {
 		t.Fatal("every hold closed, session still open")
 	}
 	snap, _ := s.Snapshot()
-	if x := session(t, snap, "s"); x.Harness != "claude" || x.Folder != "/x" {
-		t.Fatalf("agent %q folder %q", x.Harness, x.Folder)
+	if x := session(t, snap, "s"); x.Folder != "/x" {
+		t.Fatalf("folder %q", x.Folder)
 	}
 }
 
@@ -403,9 +417,11 @@ func agentEvent(kind event.Kind, session, agent, folder string) event.Event {
 	return e
 }
 
-// Agent and folder come from the session's latest turn.started or run that
-// names them. A turn with neither (a session pointed at the gateway by hand)
-// changes nothing, and an older store's session.registered still counts.
+// The next turn's agent and folder come from the session's latest turn.started
+// or run that names them, and the row's folder with them. A turn with neither (a
+// session pointed at the gateway by hand) changes nothing, and an older
+// store's session.registered still counts. The row's agent is the session's
+// own (TestSessionRowReadsItsOwnAgent), never a turn's: none is set here.
 func TestAgentAndFolderFromTurns(t *testing.T) {
 	s := newStore(t)
 	read := func(id string) (string, string) {
@@ -419,10 +435,10 @@ func TestAgentAndFolderFromTurns(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if c.Harness != x.Harness || c.Folder != x.Folder {
+		if x.Harness != "" || c.Folder != x.Folder {
 			t.Fatalf("%s: the snapshot says %q %q, the next turn would use %q %q", id, x.Harness, x.Folder, c.Harness, c.Folder)
 		}
-		return x.Harness, x.Folder
+		return c.Harness, x.Folder
 	}
 
 	// A run's child started and has not reached a model call yet.
@@ -857,4 +873,29 @@ func TestOneRunEndedPerHold(t *testing.T) {
 		Time: now}); err != nil || !stored {
 		t.Fatalf("another session's hold of the same name: stored %v, %v", stored, err)
 	}
+}
+
+// A closed store's lock is free even while another copy of its file is
+// open, as one is in a child forked beside it until that child execs
+// (2026-12-15: a service stopped and started again in one process read the
+// folder in use). The copy here is a dup of the same open file.
+func TestCloseFreesALockACopyStillHolds(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "events.db")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	child, err := syscall.Dup(int(s.lock.Fd()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Close(child)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again, err := Open(path)
+	if err != nil {
+		t.Fatalf("the lock was not freed: %v", err)
+	}
+	again.Close()
 }

@@ -48,124 +48,44 @@ func TestEnvByName(t *testing.T) {
 	}
 }
 
-// A token file a Connect left before 0.6.11 is listed by its harness and its
-// time, read from the folder: never opened, and never removed (keep data).
-// A file no one may read (mode 000) is listed all the same. A name that is
-// not a harness's is refused.
-func TestLeftTokenFileNeverOpened(t *testing.T) {
+// A token file a Connect kept before 0.6.11, and agy's home beside it, stay
+// as they are while keys are set and removed in the same folder.
+func TestTokenFileStays(t *testing.T) {
 	dir := t.TempDir()
 	s := &Subscriptions{Dir: dir}
-	if _, ok := s.Left("claude", ""); ok {
-		t.Fatal("no file, yet one is left")
-	}
-	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
-	p := filepath.Join(dir, "claude.json")
-	if err := os.WriteFile(p, []byte(`{"token":"FAKE-left-token-0123456789"}`), 0o000); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chtimes(p, at, at); err != nil {
-		t.Fatal(err)
-	}
-	l, ok := s.Left("claude", "")
-	if !ok || l.Harness != "claude" || !l.At.Equal(at) {
-		t.Fatalf("left %+v %v, want claude at %v", l, ok, at)
-	}
-	if _, ok := s.Left("../x", ""); ok {
-		t.Fatal("a path as a harness name was listed")
-	}
-	if _, ok := s.Left("claude", "../x"); ok {
-		t.Fatal("a path as a kept home was listed")
-	}
-}
-
-// RemoveStoredToken removes the token file and the home kept beside it, and only
-// them: a key beside them stays, a link is removed as a link with its target
-// kept, a folder where the token file should be is left, and nothing left is
-// not an error.
-func TestRemoveStoredToken(t *testing.T) {
-	dir := t.TempDir()
-	s := &Subscriptions{Dir: dir}
-	if err := s.RemoveStoredToken("agy", "agy-home"); err != nil {
-		t.Fatalf("nothing left: %v", err)
-	}
+	token := filepath.Join(dir, "claude.json")
 	home := filepath.Join(dir, "agy-home", ".gemini")
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	outside := t.TempDir()
-	keep := filepath.Join(outside, "keep")
-	if err := os.WriteFile(keep, []byte("x"), 0o600); err != nil {
+	if err := os.WriteFile(token, []byte(`{"token":"FAKE-left-token-0123456789"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(home, "link")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "agy.json"), []byte("{}"), 0o600); err != nil {
+	at := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(token, at, at); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SetKey("gemini", "FAKE-gemini-key-0123456789"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.Left("agy", "agy-home"); !ok {
-		t.Fatal("left not listed")
-	}
-	if err := s.RemoveStoredToken("agy", "agy-home"); err != nil {
+	if err := s.RemoveKey("gemini"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.Left("agy", "agy-home"); ok {
-		t.Fatal("still left after Remove")
+	if b, err := os.ReadFile(token); err != nil || string(b) != `{"token":"FAKE-left-token-0123456789"}` {
+		t.Fatalf("the token file changed: %v", err)
 	}
-	if _, err := os.Stat(keep); err != nil {
-		t.Fatalf("a file a link in the home pointed to went: %v", err)
+	if fi, err := os.Stat(token); err != nil || !fi.ModTime().Equal(at) {
+		t.Fatalf("the token file was written: %v", err)
 	}
-	if st, _ := s.KeyStatus("gemini"); !st.Set {
-		t.Fatal("the key beside the token went")
-	}
-	// Only a kept home was there: it is listed, by its own time, and goes.
-	if err := os.Mkdir(filepath.Join(dir, "agy-home"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := s.Left("agy", "agy-home"); !ok {
-		t.Fatal("a kept home alone was not listed")
-	}
-	if err := s.RemoveStoredToken("agy", "agy-home"); err != nil {
-		t.Fatal(err)
-	}
-	// A folder named as the token file is not a token: left in place,
-	// empty or not, and the home beside it still goes.
-	if err := os.MkdirAll(filepath.Join(dir, "claude.json", "x"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(dir, "agy.json"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(dir, "agy-home"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.RemoveStoredToken("claude", ""); err != nil {
-		t.Fatalf("a folder in the token file's place: %v", err)
-	}
-	if err := s.RemoveStoredToken("agy", "agy-home"); err != nil {
-		t.Fatalf("an empty folder in the token file's place: %v", err)
-	}
-	for _, p := range []string{filepath.Join("claude.json", "x"), "agy.json"} {
-		if fi, err := os.Lstat(filepath.Join(dir, p)); err != nil || !fi.IsDir() {
-			t.Fatalf("the folder %s in the token's place went: %v", p, err)
-		}
-	}
-	if _, err := os.Lstat(filepath.Join(dir, "agy-home")); !os.IsNotExist(err) {
-		t.Fatalf("the home beside a folder in the token's place stayed: %v", err)
-	}
-	if err := s.RemoveStoredToken("../x", ""); err == nil {
-		t.Fatal("a path as a harness name was taken")
+	if fi, err := os.Stat(home); err != nil || !fi.IsDir() {
+		t.Fatalf("agy's home went: %v", err)
 	}
 }
 
-// No code of this package removes a token file a Connect left, but
-// RemoveStoredToken, which only the person's Remove calls (api's
-// TestStoredTokenRemovedOnlyByThePerson): AgentBus keeps it for the person
-// (his call, 2026-12-03, with Connect's removal). The other removals are of a
-// key's file and a write's temp file.
+// No code of this package removes a token file a Connect left before 0.6.11:
+// AgentBus keeps it (decided 2026-12-03 with Connect's removal, and
+// 2026-12-14 with the removal of the person's Remove). The only removals are
+// of a key's file and a write's temp file.
 func TestNoTokenFileRemoved(t *testing.T) {
 	fset := token.NewFileSet()
 	names, err := filepath.Glob("*.go")
@@ -188,7 +108,7 @@ func TestNoTokenFileRemoved(t *testing.T) {
 			ast.Inspect(fn, func(n ast.Node) bool {
 				sel, ok := n.(*ast.SelectorExpr)
 				if ok && (sel.Sel.Name == "Remove" || sel.Sel.Name == "RemoveAll") {
-					if x, ok := sel.X.(*ast.Ident); ok && x.Name == "os" && fn.Name.Name != "RemoveKey" && fn.Name.Name != "writeFile" && fn.Name.Name != "RemoveStoredToken" {
+					if x, ok := sel.X.(*ast.Ident); ok && x.Name == "os" && fn.Name.Name != "RemoveKey" && fn.Name.Name != "writeFile" {
 						t.Errorf("%s: %s calls os.%s", name, fn.Name.Name, sel.Sel.Name)
 					}
 				}

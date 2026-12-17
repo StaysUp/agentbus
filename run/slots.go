@@ -120,6 +120,10 @@ type liveTurn struct {
 	exited  bool      // the child's process exited: a stop comes too late
 	stopped bool      // a stop came while it ran
 	killAt  time.Time // with stopped: when what still runs of the tree gets SIGKILL
+
+	// lingered: it ran on past its harness's end of its turn and the done
+	// grace (Engine.endLingering), which ended it.
+	lingered bool
 }
 
 // stop marks the turn stopped, unless its child has exited. first is true for
@@ -137,25 +141,40 @@ func (lt *liveTurn) stop(killAt time.Time) (running, first bool) {
 	return true, first
 }
 
-// exit marks the child's process exited, and says whether a stop came first.
-func (lt *liveTurn) exit() (stopped bool, killAt time.Time) {
+// exit marks the child's process exited, and says whether a stop came first,
+// and whether the done grace ended it.
+func (lt *liveTurn) exit() (stopped, lingered bool, killAt time.Time) {
 	lt.mu.Lock()
 	defer lt.mu.Unlock()
 	if !lt.exited {
 		lt.exited = true
 		close(lt.done)
 	}
-	return lt.stopped, lt.killAt
+	return lt.stopped, lt.lingered, lt.killAt
+}
+
+// linger marks the child as ended by the done grace, unless it exited or a
+// stop came first, and says whether it did.
+func (lt *liveTurn) linger() bool {
+	lt.mu.Lock()
+	defer lt.mu.Unlock()
+	if lt.exited || lt.stopped {
+		return false
+	}
+	lt.lingered = true
+	return true
 }
 
 // turnEnv is the child's environment: env, or the parent's when env is nil,
 // with none of AgentBus's own variables from the runner's environment
 // (AGENTBUS_*) and no GIT_* one (gitVar). The run sets the turn's own key
 // (harness.ToolsKeyEnv) after; an earlier value in the runner's environment,
-// such as a person's exported main token, never passes. A turn gets no
+// such as a person's exported API key, never passes. A turn gets no
 // address of the service, no PATH entry and no word of who asked in its
-// environment: an agent reaches AgentBus through tools (0.6.12). A command
-// line AgentBus runs gets no AGENTBUS_* variable at all (commandEnv).
+// environment: an agent reaches AgentBus through tools (0.6.12). The run
+// also sets the turn's tag (proctag) after: its own turn and workspace,
+// never its runner's. A command line AgentBus runs gets no AGENTBUS_*
+// variable but its tag (commandEnv).
 func turnEnv(env, parent []string) []string {
 	if env == nil {
 		env = parent

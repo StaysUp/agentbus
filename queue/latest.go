@@ -8,9 +8,13 @@ import (
 // latestTurnsSQL picks each named session's latest turn job: the one asked
 // for last (created, then rowid), one search of the jobs_session_latest
 // index per session, read through its rowid, never a scan of jobs
-// (TestLatestTurnsUseTheirIndex).
-const latestTurnsSQL = `SELECT ` + jobCols + ` FROM jobs WHERE rowid IN (
+// (TestLatestTurnsUseTheirIndex). A hidden job (a message offered as a note,
+// notes.go) is no turn, so it is never a session's latest: the working turn
+// it was offered to stays the latest while it waits, and after it is
+// delivered.
+var latestTurnsSQL = `SELECT ` + jobCols + ` FROM jobs WHERE rowid IN (
 	SELECT (SELECT j.rowid FROM jobs j WHERE j.team = ?1 AND j.session = s.value AND j.kind = 'turn'
+		AND NOT ` + hidden("j") + `
 		ORDER BY j.created DESC, j.rowid DESC LIMIT 1)
 	FROM json_each(?2) s)`
 

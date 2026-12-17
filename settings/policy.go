@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -38,6 +39,7 @@ home_files = []
 
 [limits]
 max_cost_usd_per_tree = 0.0  # USD one request tree may cost; 0 is off
+max_minutes_per_agent_turn = 180  # minutes a turn an agent or AgentBus started may run; 0 is off
 
 [agent_api]
 apply = false
@@ -69,6 +71,12 @@ const (
 	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
 	// before its copy is put away (his call, 2026-11-26).
 	DefaultPutAwayAfterMinutes = 30
+	// DefaultAgentTurnMinutes is the most minutes a turn an agent or
+	// AgentBus started may run (#487, 2026-12-16). Picked from what agents
+	// ran: of 743 turns in the transcripts of agents' copy sessions, the
+	// median ran 2 minutes, the 99th percentile 53 and the longest 138, so
+	// 180 stops only a stuck turn.
+	DefaultAgentTurnMinutes = 180
 )
 
 // Policy is the policy as written: folders as the person wrote them, ~ and
@@ -76,8 +84,8 @@ const (
 // Once read from a store every value is filled: a key left out holds its
 // default, and a list is empty, never null.
 type Policy struct {
-	Allow      []string   `toml:"allow" json:"allow" doc:"Commands and tools agents may run without asking, for claude and codex alike: a command or tool:<name>. Absent in a PUT: default allow rules. The agent's own subagents are off in every mode whatever the lists say: a tool:subagent rule is kept and changes nothing."`
-	Ask        []string   `toml:"ask" json:"ask" doc:"Commands and tools that wait for a person before an agent runs them, for claude and codex alike. The gateway holds a matching call and records it for a person. \"once\" lets the held call run; \"always\" also adds an allow entry for what was approved (tool:<name> for a tool) and takes the same entry out of ask, never a wildcard such as * or tool:*, and never a bare name for a tool, since it also names a shell command; a refusal records the decision. Forbid wins over ask; ask wins over allow, except that a named allow entry wins over a wildcard ask (* or tool:*), and a tool:<name> allow wins over a bare-name ask, which still holds the shell command. A guard against mistakes, not a security boundary: a program that runs other code can get past it."`
+	Allow      []string   `toml:"allow" json:"allow" doc:"Commands and tools agents may run without asking, for claude and codex alike: a command or tool:<name>. A tool rule is tool:edit (the agent's own file edit tools), tool:* (every tool) or the name of an AgentBus tool; an entry no agent applies is refused when saved. Absent in a PUT: default allow rules. The agent's own subagents are off in every mode whatever the lists say, so tool:subagent is refused when saved."`
+	Ask        []string   `toml:"ask" json:"ask" doc:"Commands and tools that wait for a person before an agent runs them, for claude and codex alike. The gateway holds a matching call and records it for a person. \"once\" lets the held call run; \"always\" also adds an allow entry for what was approved (tool:<name> for a tool) and takes the same entry out of ask, never a wildcard such as * or tool:*, and never a bare name for a tool, since it also names a shell command; only the entries the approval lists. A refusal records the decision. No agent can hold a file edit for a person, so ask tool:edit is refused when saved; tool:* in ask turns edits off. Forbid wins over ask; ask wins over allow, except that a named allow entry wins over a wildcard ask (* or tool:*), and a tool:<name> allow wins over a bare-name ask, which still holds the shell command. A guard against mistakes, not a security boundary: a program that runs other code can get past it."`
 	Forbid     []string   `toml:"forbid" json:"forbid" doc:"Commands and tools agents may never run. The gateway refuses a call it reads as one. A guard against mistakes, not a security boundary: a program that runs other code (an interpreter with inline code, a shell reading a file, an option that names a command) can get past it. The wall and Apply are the boundary."`
 	HomeFiles  []string   `toml:"home_files" json:"home_files" doc:"Files or folders under the home folder, each starting with ~/, copied into each session's own home at the same place at the start of each turn, such as ~/.aws/config."`
 	Limits     Limits     `toml:"limits" json:"limits" doc:"The limits on work agents ask for."`
@@ -93,7 +101,7 @@ type Policy struct {
 // Context says what each turn's context holds ([context]). A pointer is a key
 // left out; once read from a store each is set.
 type Context struct {
-	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice. Absent in a PUT: 0.4."`
+	HistoryBudget *float64 `toml:"history_budget" json:"history_budget,omitempty" doc:"AgentBus's own history budget: the share (above 0, at most 1) of the model's window that the history own replay builds for a turn is kept within, by shortening older turns in frozen steps (long tool results and tool inputs to stubs the agent can fetch back, then the oldest turns to AgentBus's summary). On Claude, a step also leaves out the signed thinking after the first message it changed, which Claude checks each block against. Kept well below where every harness compacts, so a harness rarely compacts. 1 turns the budget off in practice. Absent in a PUT: 0.4."`
 }
 
 // AgentAPI says what a turn token may call ([agent_api]). A pointer is a key
@@ -108,7 +116,7 @@ type AgentAPI struct {
 // ([workspaces]). A pointer is a key left out; once read from a store each is
 // set.
 type Workspaces struct {
-	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself, in Copy and Sandbox alike. A copy with work not applied is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
+	PutAwayAfterMinutes *int `toml:"put_away_after_minutes" json:"put_away_after_minutes,omitempty" doc:"Minutes a copy whose work is all applied or discarded stays quiet before AgentBus puts it away by itself, in Copy and Sandbox alike. A copy with work not applied, including work whose checkpoint or upload failed, is never touched; the next turn makes a fresh copy. 0 is off. Absent in a PUT: 30."`
 }
 
 // HistoryBudget is the share of the model's window own replay keeps a turn's
@@ -120,14 +128,32 @@ func (p Policy) HistoryBudget() float64 {
 	return DefaultHistoryBudget
 }
 
+// maxAgentTurnMinutes bounds [limits] max_minutes_per_agent_turn at a week,
+// so the seconds a job carries can never overflow.
+const maxAgentTurnMinutes = 7 * 24 * 60
+
+// AgentTurnLimit is the most seconds a turn an agent or AgentBus started may
+// run ([limits] max_minutes_per_agent_turn); 0 is no limit.
+func (p Policy) AgentTurnLimit() int64 {
+	m := DefaultAgentTurnMinutes
+	if v := p.Limits.MaxMinutesPerAgentTurn; v != nil {
+		m = *v
+	}
+	if m <= 0 {
+		return 0
+	}
+	return int64(m) * 60
+}
+
 // PutAwayAfter is how long a settled workspace stays quiet before its copy is
-// put away; false when putting copies away is off.
+// put away; false when putting copies away is off. A larger number than a
+// Duration holds (about 292 years) is that longest wait, not an overflow.
 func (p Policy) PutAwayAfter() (time.Duration, bool) {
 	m := DefaultPutAwayAfterMinutes
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil {
 		m = *v
 	}
-	return time.Duration(m) * time.Minute, m > 0
+	return time.Duration(min(int64(m), math.MaxInt64/int64(time.Minute))) * time.Minute, m > 0
 }
 
 // Limits are the caps on work agents ask for ([limits]). A pointer is a key
@@ -136,7 +162,8 @@ func (p Policy) PutAwayAfter() (time.Duration, bool) {
 // max_delegated_at_once moved to each machine's row on control
 // (upgradeSteps).
 type Limits struct {
-	MaxCostUSDPerTree *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxCostUSDPerTree      *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxMinutesPerAgentTurn *int     `toml:"max_minutes_per_agent_turn" json:"max_minutes_per_agent_turn,omitempty" doc:"Minutes a turn that an agent or AgentBus started may run before it is stopped and ends failed with reason timeout: a turn an agent's token asked for (ask_agent, start_agent, review_turn, POST /api/v0/turns) and a result an on delivers. The limit is set when the turn is queued and its time counts from its start. A person's own turns, from the cockpit, the command line or an API key, have none. A timeout_minutes the caller passes is used instead. 0 is off. Absent in a PUT: 180."`
 }
 
 // DefaultPolicy is the policy of a missing or empty file.
@@ -166,6 +193,7 @@ func (p *Policy) fill() {
 		}
 	}
 	setInt(&p.Workspaces.PutAwayAfterMinutes, DefaultPutAwayAfterMinutes)
+	setInt(&p.Limits.MaxMinutesPerAgentTurn, DefaultAgentTurnMinutes)
 	if p.Limits.MaxCostUSDPerTree == nil {
 		off := 0.0
 		p.Limits.MaxCostUSDPerTree = &off
@@ -190,8 +218,11 @@ func (p *Policy) Check() error {
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil && *v < 0 {
 		return errors.New("[workspaces] put_away_after_minutes must be 0 (off) or more")
 	}
-	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || *c != *c) {
-		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or more")
+	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || math.IsNaN(*c) || math.IsInf(*c, 1)) {
+		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or a finite positive number")
+	}
+	if v := p.Limits.MaxMinutesPerAgentTurn; v != nil && (*v < 0 || *v > maxAgentTurnMinutes) {
+		return errors.New("[limits] max_minutes_per_agent_turn must be 0 (off) or a number of minutes up to 10080 (a week)")
 	}
 	for _, f := range p.HomeFiles {
 		if err := grantShape(f); err != nil {
@@ -415,6 +446,7 @@ func FormatPolicy(p Policy) []byte {
 		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid,
 		"home_files":                        p.HomeFiles,
 		"limits.max_cost_usd_per_tree":      *p.Limits.MaxCostUSDPerTree,
+		"limits.max_minutes_per_agent_turn": *p.Limits.MaxMinutesPerAgentTurn,
 		"agent_api.apply":                   *p.AgentAPI.Apply,
 		"context.history_budget":            *p.Context.HistoryBudget,
 		"workspaces.put_away_after_minutes": *p.Workspaces.PutAwayAfterMinutes,

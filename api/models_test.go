@@ -50,7 +50,7 @@ func modelsEnv(t *testing.T) (*env, *credentials.Subscriptions, *atomic.Int32) {
 		OpenRouterKey: func() string { k, _ := subs.Key(credentials.AccessOpenRouter); return k }}
 	srv := httptest.NewUnstartedServer(nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	a, err := New(Config{Store: st, Token: token, Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q,
+	a, err := New(Config{Store: st, Keys: keysIn(q, token), Port: port, BaseURL: "http://127.0.0.1:" + port, Queue: q,
 		Subscriptions: subs, Models: src})
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +82,7 @@ func idsOf(l ModelList) string {
 }
 
 func TestModelLists(t *testing.T) {
+	t.Parallel()
 	e, subs, orCalls := modelsEnv(t)
 
 	// claude on its subscription: the aliases, fixed.
@@ -156,6 +157,7 @@ const (
 // reads; with no key set no call is made. A key replaced drops the list
 // fetched with the old one. No reply holds a key.
 func TestAPIKeyModelLists(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)

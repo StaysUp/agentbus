@@ -22,6 +22,7 @@ import (
 // The next start copies and imports nothing, and a hand edit of a file is
 // never read.
 func TestStartUpgradesSettings(t *testing.T) {
+	t.Parallel()
 	home := filepath.Join(t.TempDir(), "data")
 	if err := os.MkdirAll(filepath.Join(home, "sessions", "s1"), 0o700); err != nil {
 		t.Fatal(err)
@@ -38,7 +39,7 @@ func TestStartUpgradesSettings(t *testing.T) {
 		}
 	}
 	startServer := func() *service {
-		s, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: home, logf: t.Logf, heartbeat: 100 * time.Millisecond})
+		s, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: home, logf: t.Logf, heartbeat: 100 * time.Millisecond})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -2,6 +2,7 @@ package redact
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/binary"
 	"math/bits"
 	"sort"
@@ -22,6 +23,36 @@ import (
 // number of lengths.
 type matcher struct {
 	byHead map[uint64][]cand // hash of a value's first MinKnown bytes
+	// hashes are pinned SHA-256 sums (Set.PinHash): each run of exactly 64
+	// hex digits whose sum is one is found too (findHashed).
+	hashes map[[32]byte]bool
+}
+
+// isHex says c is a hex digit.
+func isHex(c byte) bool {
+	return '0' <= c && c <= '9' || 'a' <= c && c <= 'f' || 'A' <= c && c <= 'F'
+}
+
+// findHashed calls add with the place of each run of exactly 64 hex digits
+// in s, bounded by no other hex digit, whose SHA-256 sum is pinned.
+func (m *matcher) findHashed(s string, add func(i, j int)) {
+	if len(m.hashes) == 0 {
+		return
+	}
+	for i := 0; i < len(s); {
+		if !isHex(s[i]) {
+			i++
+			continue
+		}
+		j := i
+		for j < len(s) && isHex(s[j]) {
+			j++
+		}
+		if j-i == 2*sha256.Size && m.hashes[sha256.Sum256([]byte(s[i:j]))] {
+			add(i, j)
+		}
+		i = j
+	}
 }
 
 // cand is a value and its whole hash.
@@ -98,7 +129,19 @@ func (m *matcher) Replace(s string) string {
 // place of s, left to right. Every place is tried, so a value that starts
 // inside another is found too; the caller merges overlapping places.
 func (m *matcher) find(s string, add func(i, j int)) {
-	if len(s) < MinKnown {
+	// Every reading of s (readings): an AgentBus key right after a line
+	// break a tool's output wrote as an escape is found here too, so in a
+	// kept body and an event, not only in error text (String). A pinned
+	// sum's key is too: the hex digits of \u000a or %20 right before it
+	// make its run longer than 64.
+	texts, n := readings(s)
+	for _, text := range texts[:n] {
+		for _, loc := range ownShape.FindAllStringIndex(text, -1) {
+			add(loc[0], loc[1])
+		}
+		m.findHashed(text, add)
+	}
+	if len(s) < MinKnown || len(m.byHead) == 0 {
 		return
 	}
 	var prefix []uint64 // prefix[k] is the hash of s[:k], made at the first match of a head

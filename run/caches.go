@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -34,6 +35,10 @@ type cacheVar struct {
 	Env, Dir, Value string
 	Home            string
 	Links           []string
+	// XDGConfig, when set, is the tool's own folder below XDG_CONFIG_HOME,
+	// read in place of Home when the runner's XDG_CONFIG_HOME is an
+	// absolute path (Go's os.UserConfigDir off macOS).
+	XDGConfig string
 }
 
 // cacheEnv are the cache variables a walled turn's tools get. The XDG one
@@ -44,8 +49,15 @@ type cacheVar struct {
 // database under $GOPATH/pkg/sumdb, not GOMODCACHE, so GOPATH moves too (and
 // with it GOBIN: go install writes the session's cache, never the person's
 // ~/go/bin); cargo, pnpm, bun, yarn, Gradle, Maven and Playwright each failed
-// or wrote the home without theirs. Go's telemetry (~/Library/Application
-// Support/go/telemetry) stays refused: go carries on without it. Cargo reads
+// or wrote the home without theirs. Go's telemetry counts every run of a Go
+// tool in files under os.UserConfigDir()/go/telemetry, which no documented
+// variable moves; Go's own test hook TEST_TELEMETRY_DIR does (read in
+// cmd/internal/telemetry/telemetry.go, Go 1.27.3, and handed to
+// x/telemetry's Start as its folder). Without it one go vet made 60
+// refused writes (2026-12-11, macOS 13). The person's mode file (go
+// telemetry off) is linked in, so an "off" stays off: a folder with no mode
+// file counts, as "local". If a Go release drops the variable, go carries
+// on without its counts, as before. Cargo reads
 // its config and credentials from CARGO_HOME (doc.rust-lang.org/cargo,
 // "Configuration" and "Environment Variables", read 2026-12-07); Gradle its
 // gradle.properties and init scripts from GRADLE_USER_HOME
@@ -67,6 +79,27 @@ var cacheEnv = []cacheVar{
 	{Env: "GRADLE_USER_HOME", Dir: "gradle", Home: ".gradle", Links: []string{"gradle.properties", "init.d", "init.gradle", "init.gradle.kts"}},
 	{Env: "MAVEN_ARGS", Dir: "m2", Value: "-Dmaven.repo.local={}"},
 	{Env: "PLAYWRIGHT_BROWSERS_PATH", Dir: "ms-playwright"},
+	{Env: "TEST_TELEMETRY_DIR", Dir: "go-telemetry", Home: goTelemetryHome(runtime.GOOS), XDGConfig: goTelemetryXDG(runtime.GOOS), Links: []string{"mode"}},
+}
+
+// goTelemetryHome is Go's telemetry folder relative to HOME on goos:
+// os.UserConfigDir()/go/telemetry with XDG_CONFIG_HOME unset; only a link
+// of its mode file reads it (cacheVar.Links).
+func goTelemetryHome(goos string) string {
+	if goos == "darwin" {
+		return filepath.Join("Library", "Application Support", "go", "telemetry")
+	}
+	return filepath.Join(".config", "go", "telemetry")
+}
+
+// goTelemetryXDG is Go's telemetry folder below XDG_CONFIG_HOME on goos:
+// os.UserConfigDir reads that variable off macOS only (found in review
+// 2026-12-11: a person's "off" there was not linked in).
+func goTelemetryXDG(goos string) string {
+	if goos == "darwin" {
+		return ""
+	}
+	return filepath.Join("go", "telemetry")
 }
 
 // cacheVars are the variables that send a walled turn's tools' caches to
@@ -120,6 +153,9 @@ func linkCacheConfig(own string, hostEnv []string) error {
 			continue
 		}
 		real := envValue(hostEnv, v.Env)
+		if xdg := envValue(hostEnv, "XDG_CONFIG_HOME"); !filepath.IsAbs(real) && v.XDGConfig != "" && filepath.IsAbs(xdg) {
+			real = filepath.Join(xdg, v.XDGConfig)
+		}
 		if !filepath.IsAbs(real) {
 			home := envValue(hostEnv, "HOME")
 			if !filepath.IsAbs(home) {
@@ -148,13 +184,21 @@ var errCacheNotAFolder = errors.New("the session's cache is not a folder")
 var tempEnv = []string{"TMPDIR", "TMP", "TEMP", "TEMPDIR", "GOTMPDIR", "CLAUDE_CODE_TMPDIR"}
 
 // tempVars point every temp variable at dir, a walled turn's own temp
-// folder.
+// folder, ending in a slash as macOS's own TMPDIR does: some tools join a
+// name to it with none (macOS tar keeps extended attributes in
+// $TMPDIR + "tar.md.XXXXXX", so without the slash it wrote beside the
+// folder, which the wall refuses; seen 2026-12-10 on macOS 13, turn
+// t_69a45a245b897187). TMPPREFIX is zsh's: it writes a here-document to
+// TMPPREFIX and a random part, default /tmp/zsh, and reads no TMPDIR, so
+// in a wall every here-document failed ("can't create temp file for here
+// document", zsh 5.8.1, macOS 13).
 func tempVars(dir string) []string {
-	env := make([]string, 0, len(tempEnv))
+	slashed := strings.TrimRight(dir, "/") + "/"
+	env := make([]string, 0, len(tempEnv)+1)
 	for _, name := range tempEnv {
-		env = append(env, name+"="+dir)
+		env = append(env, name+"="+slashed)
 	}
-	return env
+	return append(env, "TMPPREFIX="+filepath.Join(dir, "zsh"))
 }
 
 // envValue is the last value of key in env, or "".

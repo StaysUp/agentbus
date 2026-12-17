@@ -19,6 +19,7 @@ import (
 // changes start from that checkpoint; apply refuses it; and once its turn ends
 // AgentBus puts its copy away, while the source keeps its own as it was.
 func TestXProcWorkspaceFromACopy(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	for rel, c := range map[string]string{"a.txt": "base\n", ".gitignore": "cache/\n"} {
 		if err := os.WriteFile(filepath.Join(folder, rel), []byte(c), 0o644); err != nil {
@@ -27,7 +28,7 @@ func TestXProcWorkspaceFromACopy(t *testing.T) {
 	}
 	x := &xproc{t: t, bin: agentbusBinary(t), serverHome: t.TempDir()}
 	loginFake(t)
-	env := append(os.Environ(), "AGENTBUS_HOME="+x.serverHome)
+	env := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome)
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"}, env, reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
 	report := filepath.Join(t.TempDir(), "files.jsonl")
@@ -36,7 +37,7 @@ func TestXProcWorkspaceFromACopy(t *testing.T) {
 	runnerHome := t.TempDir()
 	signInRunner(t, x.base, x.tok, runnerHome, "far")
 	fakeDir := fakeAgentDir(t)
-	runnerEnv := append(os.Environ(), "AGENTBUS_HOME="+runnerHome,
+	runnerEnv := append(ownEnv(t).Environ(), "AGENTBUS_HOME="+runnerHome,
 		"PATH="+fakeDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"ABTEST_FAKE_AGENT=1", "ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir(),
 		// The copy backend on every machine: the test edits the source's copy

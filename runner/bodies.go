@@ -28,6 +28,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/staysup/agentbus/body"
 	"github.com/staysup/agentbus/event"
@@ -163,12 +164,37 @@ func newWirePiece(b []byte) wirePiece {
 	return wirePiece{hash: body.Piece{JSON: b}.Hash(), bytes: b}
 }
 
-// wireCall is a call's pieces as they go to control: its top-level fields,
-// its pieces, and last its manifest naming them.
+// wireCall is a call's pieces as they go to control: its top-level fields'
+// large values (body.SplitTop), its pieces, and last its manifest naming
+// them, with the rest of the top as text between (protocol 14). A large
+// value control holds already, as the same list resent on every call, is
+// not sent again. The manifest, one per call, still holds the skeleton's
+// text and a hash per large value, beside the call's row.
+//
+// A top whose text is not valid UTF-8 goes whole, as one piece named by Top
+// (as protocol 13 sends it): a JSON string would not carry it byte for byte.
 func wireCall(c store.CallContext) []wirePiece {
-	top := newWirePiece(c.Request)
-	cm := jobs.CallManifest{Vendor: c.Vendor, Time: c.Time, Size: c.Size, Top: top.hash}
-	ps := []wirePiece{top}
+	hidden, _ := redact.Known.HideJSON(c.Request, nil)
+	skeleton, tops := body.SplitTop(hidden)
+	texts := body.TopText(skeleton, tops)
+	cm := jobs.CallManifest{Vendor: c.Vendor, Time: c.Time, Size: c.Size}
+	var ps []wirePiece
+	if !slices.ContainsFunc(texts, func(t []byte) bool { return !utf8.Valid(t) }) {
+		for i, text := range texts {
+			if len(text) > 0 {
+				cm.TopParts = append(cm.TopParts, jobs.TopPart{Text: string(text)})
+			}
+			if i < len(tops) {
+				wp := newWirePiece(tops[i].JSON)
+				cm.TopParts = append(cm.TopParts, jobs.TopPart{Hash: wp.hash})
+				ps = append(ps, wp)
+			}
+		}
+	} else {
+		top := newWirePiece(hidden)
+		cm.Top = top.hash
+		ps = append(ps, top)
+	}
 	for _, p := range c.Pieces {
 		wp := newWirePiece(p.JSON)
 		cm.Pieces = append(cm.Pieces, jobs.RecordPiece{Kind: p.Kind, Label: p.Label, Hash: wp.hash})

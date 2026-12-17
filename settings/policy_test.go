@@ -103,6 +103,9 @@ func TestReadPolicy(t *testing.T) {
 		{"rule syntax in a command", "allow = [\"go test:*\"]\n", "has a star"},
 		{"two spaces", "allow = [\"go  test\"]\n", "two spaces in a row"},
 		{"tab", "allow = [\"go\\ttest\"]\n", "control character"},
+		{"limit infinite", "[limits]\nmax_cost_usd_per_tree = inf\n", "max_cost_usd_per_tree must be 0"},
+		{"limit nan", "[limits]\nmax_cost_usd_per_tree = nan\n", "max_cost_usd_per_tree must be 0"},
+		{"limit positive infinity", "[limits]\nmax_cost_usd_per_tree = +inf\n", "max_cost_usd_per_tree must be 0"},
 		{"limit negative", "[limits]\nmax_cost_usd_per_tree = -1.0\n", "max_cost_usd_per_tree must be 0"},
 		{"limit not a number", "[limits]\nmax_cost_usd_per_tree = \"10\"\n", "wrong type"},
 		{"history budget out of range", "[context]\nhistory_budget = 2.0\n", "history_budget must be above 0"},
@@ -446,5 +449,36 @@ func TestB16TOMLFalseSubagents(t *testing.T) {
 	}
 	if slices.Contains(p.Allow, "tool:subagent") {
 		t.Errorf("subagents=false did not remove tool:subagent from Allow; allow=%v", p.Allow)
+	}
+}
+
+// [limits] max_minutes_per_agent_turn: 180 minutes when left out, written
+// out in the policy, the person's own value read, 0 off, and a value out of
+// range refused with words that name the key (#487).
+func TestAgentTurnLimitPolicy(t *testing.T) {
+	def := DefaultPolicy()
+	if def.Limits.MaxMinutesPerAgentTurn == nil || *def.Limits.MaxMinutesPerAgentTurn != 180 || def.AgentTurnLimit() != 180*60 {
+		t.Fatalf("default: %v, limit %d", def.Limits.MaxMinutesPerAgentTurn, def.AgentTurnLimit())
+	}
+	if !strings.Contains(string(FormatPolicy(def)), "\nmax_minutes_per_agent_turn = 180 ") {
+		t.Fatalf("the policy does not show the default:\n%s", FormatPolicy(def))
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	path := filepath.Join(dir, PolicyFile)
+	for _, tc := range []struct {
+		value string
+		want  int64
+	}{{"45", 45 * 60}, {"0", 0}} {
+		writePerm(t, path, "[limits]\nmax_minutes_per_agent_turn = "+tc.value+"\n")
+		if p, err := load(path, home); err != nil || p.AgentTurnLimit() != tc.want {
+			t.Fatalf("max_minutes_per_agent_turn = %s: %d %v, want %d", tc.value, p.AgentTurnLimit(), err, tc.want)
+		}
+	}
+	for _, bad := range []int{-1, 7*24*60 + 1} {
+		p := DefaultPolicy()
+		p.Limits.MaxMinutesPerAgentTurn = &bad
+		if err := p.Check(); err == nil || !strings.Contains(err.Error(), "max_minutes_per_agent_turn") {
+			t.Fatalf("max_minutes_per_agent_turn = %d: %v, want refused", bad, err)
+		}
 	}
 }

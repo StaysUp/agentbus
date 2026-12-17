@@ -270,3 +270,34 @@ func TestChatCompletionsHeaderUnchanged(t *testing.T) {
 		t.Fatalf("headers rewritten: %v", h)
 	}
 }
+
+// A call with no 2xx is never a history base, the turn's newest included
+// (Codex review, 2026-12-14): the vendor refused x2, whose request holds a
+// tool result. The history is x1, the last call the vendor accepted, with
+// its reply and a result saying the tool may have run in part, then the
+// note naming the refusal; nothing of x2's request.
+func TestChatCompletionsRefusedNewestCallIsNoBase(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", chatP1, "")
+	src.addChatCall(t, "t1", "x1", chatReq("glm", chatSysMsg(chatSys), chatUser(chatP1)), chatTools, chatCall)
+	refused := chatReq("glm", chatSysMsg(chatSys), chatUser(chatP1), chatCall, `{"role":"tool","tool_call_id":"call_1","content":"secret result x2 carried"}`)
+	src.addChatCall(t, "t1", "x2", refused, store.Call{Responded: true, Status: 400}, "")
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(1)})
+	r := NewChatCompletions(src)
+	plan, err := r.Base("s")
+	if err != nil || plan.Turn != "t1" || !strings.Contains(plan.Failed, "failed with status 400") {
+		t.Fatalf("plan %+v %v", plan, err)
+	}
+	src.addTurn("t2", chatP2, "t1")
+	rw := r.Rewrite("s", "t2", []byte(chatReq("glm", chatSysMsg(chatSys), chatUser(chatP2))))
+	if rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	if b := string(rw.Body); strings.Contains(b, "secret result x2 carried") || !strings.Contains(b, "failed with status 400") {
+		t.Fatalf("x2's refused request is the base, or the note is missing: %s", b)
+	}
+	got := messagesOf(t, rw.Body)
+	n := len(got)
+	want := []string{chatCall, `{"role":"tool","tool_call_id":"call_1","content":` + jsonQuote(notFinished) + `}`}
+	eqItems(t, "reply and results", got[n-2-len(want):n-2], want)
+}

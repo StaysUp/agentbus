@@ -28,11 +28,11 @@ func TestTurnStartNamesItsAgent(t *testing.T) {
 		t.Fatal(err)
 	}
 	desc := "Reviews Go changes."
-	ag, err := saved.Create(agents.Fields{Name: "Reviewer", Description: &desc, Harness: "claude", Access: agents.Subscription})
+	ag, err := saved.Create(agents.Fields{Mode: settings.ModeCopy, Name: "Reviewer", Description: &desc, Harness: "claude", Access: agents.Subscription})
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := New(Config{Queue: q, Token: mainTok, EnrollToken: enrollTok, Settings: db, Agents: saved})
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, Settings: db, Agents: saved})
 	if err != nil {
 		t.Fatal(err)
 	}

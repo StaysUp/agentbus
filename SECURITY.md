@@ -42,7 +42,8 @@ value names a command. Claude Code's own docs say the same of its Bash rules
   or write made through Docker is not: see below.
 - **A change that reaches your folder without Apply.** The agent's writes in Copy and Sandbox
   must reach your folder only through review and Apply.
-- **The API token.** The token that guards the API, and anything that lets a caller skip it.
+- **API keys.** The keys that guard the API, and anything that lets a caller skip one, use a
+  revoked one, or read a key's value back from AgentBus.
 - **The gateway.** It sits between the agents and the model vendors and carries your sign-in.
   This includes a request it forwards without applying the turn's rules.
 - **Approvals that grant more than you approved.** For example, an "always" on one call that
@@ -54,6 +55,57 @@ value names a command. Claude Code's own docs say the same of its Bash rules
 A Codex Sandbox turn whose rules forbid edits is refused at its start. The own subagents of
 Claude Code, Codex and OpenCode are off in every mode. Antigravity cannot turn its own off, and
 each of its turns says so.
+
+## API keys
+
+Every API key has a name and a policy. A key is made with its maker's policy or a narrower one,
+and in this release every key is Direct: your authority. Each key records who made it: another
+key, or a Direct agent's turn, which acts as you. The first key is only the first. A key made
+before 0.6.16 is yours, made by no one, and stays Direct. AgentBus shows a key once and keeps only its hash. `GET /api/v0/keys` lists names,
+never a value. Every call a key makes is recorded under its name. Agents never get a key: each
+turn acts with its own job key.
+
+Any key can be revoked with `DELETE /api/v0/keys/{id}`, the first and the last too. So a leaked
+key can always be shut off. A revoke stops the key's whole tree: every key made below it, by it,
+by a Direct turn it started, or by a key such a turn made, and the cockpit sign-ins made from its
+codes; and the running turns those keys started, with every turn those turns asked. What stays:
+the machines it approved, the triggers it registered, and what its turns already did. After a
+leak, look for what the key did: the record names it on the turns it started and the keys it
+made, and the service log names it on every call it made.
+
+**The way back in is `agentbus open` on the machine.** It prints a one-time sign-in link for the
+cockpit, and it needs no key. It works with every key revoked. `open` asks the running service
+through a socket in the data folder (`ab.sock`). The folder and the socket belong to your OS user
+and are closed to everyone else, and on macOS and Linux the service also checks that the process
+connecting is your user. The call must also carry a proof: a random value `up` writes at each start
+to `open_proof` (0600) in the data folder, which `open` reads. The socket does one thing: it makes
+a one-time sign-in link. Each sign-in gives the cockpit a key of its own, named after the browser
+and the day, such as `cockpit, Chrome, Dec 9`. It is in your list of keys and can be revoked like
+any other. Past ten of them, the one used longest ago is revoked.
+
+**A limit.** A Direct agent runs as your OS user, so it could use the socket too: Direct is you.
+A Direct agent holds your authority on the API too: it can change your rules, your saved agents
+and your keys, and answer its own approvals. Choose Direct only for an agent you trust as you.
+Copy and Sandbox agents act only on their own work, and make no keys.
+This is a guard, not a boundary. Copy and Sandbox agents also run as your OS user, and on macOS
+their wall cannot shut one socket path, so they can connect to `ab.sock`. They cannot read the data
+folder, so they never have the proof and get no link. `agentbus open` refuses to run inside a turn. Windows has no socket yet: use the link `up` prints.
+
+**Where the first key is shown.** The first `agentbus up` prints it once on the terminal. It never
+goes to the service log. It is also in the data folder's `token` file (mode 0600) until you
+remove it. On the upgrade from an install before 0.6.15, your old token becomes your first key,
+and stays in that file.
+
+Where you keep a key is yours to choose: a password manager, the Keychain, an environment
+variable, or a file only you can read. AgentBus never reads it from there. To move the first key
+out of the `token` file:
+
+1. Copy the file's one line into the place you keep secrets, such as
+   `security add-generic-password -s agentbus -a "$USER" -w` on macOS, which asks for it.
+2. Check it works: `curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8787/api/v0/sessions`.
+3. Remove the file: `rm ~/.local/share/agentbus/token`. AgentBus keeps working; it never
+   writes the file again.
+
 
 ## Out of scope, and welcome as public issues and PRs
 
@@ -85,8 +137,8 @@ each of its turns says so.
   (a token there counts as a whole `user:password` field). A query escaped more deeply is refused.
   A query in the vendor address you set (`ANTHROPIC_BASE_URL` and the like) is read too, but a
   token in it escaped more deeply is not hidden in the record. A token is one AgentBus makes with
-  a prefix (`abe_` `abq_` `abr_` `abs_` `abt_`); the main token has none, so it is not seen if it
-  is set as a vendor key. A call that carries a token there is refused before it leaves, and so is
+  a prefix (`abe_` `abp_` `abq_` `abr_` `abs_` `abt_`); a key that was an older install's main
+  token has none, so it is not seen if it is set as a vendor key. A call that carries a token there is refused before it leaves, and so is
   a call on your tool's own login or through control's relay that needs a credential and carries
   none. A call to a vendor carries no trailers. The check is of the call AgentBus sends: a proxy
   credential your environment sets (`HTTPS_PROXY` with a password) is added after it, and is not
@@ -116,7 +168,8 @@ each one wherever it appears in what that process records:
   call is kept.
 - **In a turn's or a command's environment:** the value of each variable whose name ends in one of
   those words, as above.
-- **Tokens AgentBus makes or accepts:** its main token and enroll token; each
+- **Tokens AgentBus makes or accepts:** each API key it makes, and the first key when a start
+  reads it from the token file; its enroll token; each
   sign-in's token; and each turn's token and stand-in and every runner token, both when
   control makes one and when it accepts one, so a token made before a restart is learned at its
   next use.
@@ -140,7 +193,9 @@ There, also hidden:
   GitHub's `ghp_` `gho_` `ghs_` `ghu_` `ghr_` and `github_pat_`, AWS's `AKIA` and `ASIA`, a JWT, and
   AgentBus's `abe_` `abq_` `abr_` `abs_` `abt_` `abm_`, GitLab's `glpat-` `gldt-` `glrt-` `glptt-`,
   Hugging Face's `hf_`, npm's `npm_`, Slack's `xox?-`, Stripe's `sk_live_` `sk_test_` `rk_live_`
-  `rk_test_`, and a PEM private key from its `BEGIN` line through its `END` line.
+  `rk_test_`, PyPI's `pypi-`, Docker Hub's `dckr_pat_`, DigitalOcean's `dop_v1_` `doo_v1_`
+  `dor_v1_`, SendGrid's `SG.<22 chars>.<43 chars>`, and a PEM private key from its `BEGIN` line
+  through its `END` line.
 - **A value after a label** and `:` or `=`: `api_key`, `access_key`, `secret_key` and
   `private_key` (with `_`, `-` or nothing between the words), `secret`, `password`, `cookie` and
   `credential` (each also plural), and `token`, `passwd` and `authorization`. The label may be
@@ -148,8 +203,9 @@ There, also hidden:
   `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or `signature` counts
   too. Everything after it to the end of the text is hidden, whatever its shape.
 - **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
-  `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two. As after a label,
-  the rest of the text is hidden.
+  `--private-key`, `--token`, `--password`, `--passwd`, `--credential`, with one dash or two
+  (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As after a
+  label, the rest of the text is hidden.
 - **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
 - **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
   user to the last `@` before the host, as Go's `url.Parse` splits it.
@@ -187,8 +243,11 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
   and caches. A command an agent hands to AgentBus (`run_command`) runs in a copy made from the
   session's, inside the same kind of wall.
 - **A refused write is recorded on a Mac, as best effort.** Each one is a `wall.refused` event of
-  its turn, a few per turn. srt reads them from macOS's log and can miss one when two arrive
-  together. On Linux none is recorded yet.
+  its turn, up to 20 per turn. Names that differ only in a random part (`xcrun_db-XXXXXX`) are one
+  event with a count. A write refused on purpose (the list below, kept in each agent's registry
+  entry) is marked `expected`, one event per listed path, and does not count toward the 20. The
+  list only labels the record: the wall does not read it. srt reads refusals from macOS's log and
+  can miss one when two arrive together. On Linux none is recorded yet.
 - On Linux, a refused write in Copy is not recorded while Copy's Unix sockets are open; the write
   is still refused.
 - **Some writes the agents try in Copy are refused on purpose.** Each agent still works without
@@ -222,8 +281,11 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
 - **A relative path in your global Cargo config does not resolve in Copy or Sandbox.** Cargo reads
   that config through a link in the session's cache, so a path such as `directory = "vendor"`
   resolves there. Use an absolute path.
-- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reads its login from
-  your home through a link it cannot write.
+- **Antigravity runs in a home of the session's own in Copy and Sandbox.** It reaches its login
+  where it keeps it, as in Direct. On a Mac that home links your `Library/Keychains` folder, so
+  Antigravity finds its Keychain item; on Linux it links Antigravity's login file. The wall refuses
+  a file write through either link. When the Keychain has no Antigravity login, the turn ends at
+  its start with a sentence that says how to log in. AgentBus checks only that the item exists.
 - **On Linux, a state file an agent makes for the first time is refused.** The wall there allows
   the files that are there when the turn starts.
 - **Docker in Copy and Sandbox can write your folder.** Docker and ssh-agent are open in Copy by

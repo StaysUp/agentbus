@@ -28,7 +28,7 @@ func (a *API) commandsRetired(w http.ResponseWriter, _ *http.Request) {
 // retired is the reply of each retired command route.
 var commandsRetiredReplies = []reply{fail(http.StatusGone, "Removed: a command runs as a turn of the agent shell (the run_command tool). error says what to call instead.")}
 
-const commandsRetiredDoc = "Removed. It answers 410, whatever is sent, to the main token and to a turn token alike, with one line saying what to use instead. " +
+const commandsRetiredDoc = "Removed. It answers 410, whatever is sent, to an API key and to a turn token alike, with one line saying what to use instead. " +
 	"A command now runs as a turn of the agent shell: from a turn, call the run_command tool, whose answer names that turn (t_...). " +
 	"GET /api/v0/turns/{id} reads it and POST /api/v0/turns/{id}/stop stops it. A command queued before the upgrade still runs and its result is still delivered."
 

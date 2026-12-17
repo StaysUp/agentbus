@@ -16,6 +16,7 @@ import (
 // reports is gone from control at the next report. It leaves the list, a
 // workspace cannot name it, and its machine's home is not asked through it.
 func TestDroppedFolderLeavesControl(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	keep, machine := e.folderRef(t, t.TempDir())
 	gone, _ := e.folderRef(t, t.TempDir())
@@ -52,6 +53,7 @@ func TestDroppedFolderLeavesControl(t *testing.T) {
 // reference, or the refusal in its own words. A retry under the same key
 // answers the same check.
 func TestRegisterFolderAnswersAtOnce(t *testing.T) {
+	t.Parallel()
 	// The queue's clock stands still, so no sweep ends the check
 	// (queue.FolderWait never passes), and the test ends it only after the
 	// answer: a route that waited for the check to end never answers, and
@@ -59,34 +61,26 @@ func TestRegisterFolderAnswersAtOnce(t *testing.T) {
 	at := time.Now()
 	e := newJobsEnvAt(t, func() time.Time { return at })
 	_, machine := e.folderRef(t, t.TempDir()) // the machine's runner is online
-	post := func(body string) (int, FolderCheck, string) {
+	post := func(body string) (int, MachineAction, string) {
 		t.Helper()
-		resp, raw := do(t, e.req(t, "POST", "/api/v0/folders", strings.NewReader(body)))
-		var c FolderCheck
-		_ = json.Unmarshal([]byte(raw), &c)
-		return resp.StatusCode, c, raw
+		return postAction(t, e, body)
 	}
 	// Nothing takes the check, and the answer says it is still checking.
-	code, c, raw := post(`{"folder":"~/code","idempotency_key":"f1"}`)
-	if code != http.StatusAccepted || c.State != CheckChecking || c.Machine != machine || !strings.HasPrefix(c.Job, "job_") || c.FolderRef != "" {
-		t.Fatalf("POST /api/v0/folders: %d %s", code, raw)
+	code, c, raw := post(`{"kind":"folder.check","input":{"folder":"~/code"},"idempotency_key":"f1"}`)
+	if code != http.StatusAccepted || c.State != ActionQueued || c.Kind != "folder.check" || c.Machine != machine || !strings.HasPrefix(c.ID, "job_") || c.Result != nil {
+		t.Fatalf("POST /api/v0/machine-actions: %d %s", code, raw)
 	}
-	if code, again, _ := post(`{"folder":"~/code","idempotency_key":"f1"}`); code != http.StatusAccepted || again.Job != c.Job {
-		t.Fatalf("a retry: %d %+v, want check %s", code, again, c.Job)
+	if code, again, _ := post(`{"kind":"folder.check","input":{"folder":"~/code"},"idempotency_key":"f1"}`); code != http.StatusAccepted || again.ID != c.ID {
+		t.Fatalf("a retry: %d %+v, want check %s", code, again, c.ID)
 	}
-	if code, _, raw := post(`{"folder":"~/other","idempotency_key":"f1"}`); code != http.StatusConflict {
+	if code, _, raw := post(`{"kind":"folder.check","input":{"folder":"~/other"},"idempotency_key":"f1"}`); code != http.StatusConflict {
 		t.Fatalf("the key with another folder: %d %s", code, raw)
 	}
-	read := func(id string) FolderCheck {
+	read := func(id string) MachineAction {
 		t.Helper()
-		resp, raw := do(t, e.req(t, "GET", "/api/v0/folder-checks/"+id, nil))
-		var c FolderCheck
-		if resp.StatusCode != 200 || json.Unmarshal([]byte(raw), &c) != nil {
-			t.Fatalf("GET /api/v0/folder-checks/%s: %d %s", id, resp.StatusCode, raw)
-		}
-		return c
+		return readAction(t, e, id)
 	}
-	if got := read(c.Job); got.State != CheckChecking {
+	if got := read(c.ID); got.State != ActionQueued {
 		t.Fatalf("before the runner: %+v", got)
 	}
 	// The machine's runner takes it, with the path, and registers it.
@@ -107,14 +101,14 @@ func TestRegisterFolderAnswersAtOnce(t *testing.T) {
 		}
 	}
 	end(`{"folder_ref":"fld_0123456789abcdef"}`)
-	if got := read(c.Job); got.State != CheckRegistered || got.FolderRef != "fld_0123456789abcdef" || got.Refused != "" {
+	if got := read(c.ID); got.State != ActionDone || actionResult[FolderCheckResult](t, got).FolderRef != "fld_0123456789abcdef" || got.Refused != "" {
 		t.Fatalf("after the runner: %+v", got)
 	}
 
 	// A folder its machine refuses: the check says why.
-	_, c, _ = post(`{"folder":"/no/such"}`)
+	_, c, _ = post(`{"kind":"folder.check","input":{"folder":"/no/such"}}`)
 	e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
-	j, err := e.q.Get(queue.DefaultTeam, c.Job)
+	j, err := e.q.Get(queue.DefaultTeam, c.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,15 +116,15 @@ func TestRegisterFolderAnswersAtOnce(t *testing.T) {
 		Result: json.RawMessage(`{"refused":"the folder does not exist on the chosen machine","status":400}`)}); err != nil {
 		t.Fatal(err)
 	}
-	if got := read(c.Job); got.State != CheckRefused || got.Refused != "the folder does not exist on the chosen machine" {
+	if got := read(c.ID); got.State != ActionRefused || got.Refused != "the folder does not exist on the chosen machine" || got.Result != nil {
 		t.Fatalf("a refused folder: %+v", got)
 	}
 	// No such check, or a job that is no folder check.
-	if resp, _ := do(t, e.req(t, "GET", "/api/v0/folder-checks/job_ffffffffffffffff", nil)); resp.StatusCode != http.StatusNotFound {
+	if resp, _ := do(t, e.req(t, "GET", "/api/v0/machine-actions/job_ffffffffffffffff", nil)); resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("no such check: %d", resp.StatusCode)
 	}
 	// A machine not online is said at once, before any job.
-	if code, _, raw := post(`{"folder":"/x","machine":"con_ffffffffffffffff"}`); code != http.StatusServiceUnavailable {
+	if code, _, raw := post(`{"kind":"folder.check","machine":"con_ffffffffffffffff","input":{"folder":"/x"}}`); code != http.StatusServiceUnavailable {
 		t.Fatalf("an offline machine: %d %s", code, raw)
 	}
 }

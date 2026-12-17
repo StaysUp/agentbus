@@ -90,7 +90,13 @@ func decideCommand(r Rules, c command, soft bool) (Decision, string) {
 	if rule, ok := firstMatch(r.Forbid, c, couldMatch); ok {
 		return Refuse, rule
 	}
-	if rule, ok := firstMatch(named(r.Ask), c, couldMatch); ok {
+	ask := pinned(r.Ask)
+	if c.probe {
+		// A probe is held by every named ask entry, git --no-pager too: no
+		// later step holds it.
+		ask = named(r.Ask)
+	}
+	if rule, ok := firstMatch(ask, c, couldMatch); ok {
 		return Ask, rule
 	}
 	if c.probe {
@@ -1071,12 +1077,78 @@ func hexN(s string) (rune, bool) {
 	return r, true
 }
 
-// suggestWords is an allow entry proposed for one simple command a person chose
-// to always allow that no ask entry matched: the program, and when its next word
-// reads like a subcommand (git fetch, npm run), that word too. It is empty when
-// nothing clean can be formed (a run-time command). The entry passes the
-// permissions shape (settings.checkCommand): no comma, parenthesis, star, double
-// space or control character, and no leading -.
+// suggestRule is the allow entry an "always" on c adds, when c is held only
+// because no entry names it: its program and, when its next word reads like a
+// subcommand (git fetch, npm run), that word too. It is never wider than what
+// the guard reads of c (#467, 2026-12-14): git's global options are skipped
+// as the matcher skips them (readGitOptions), so git -C repo status suggests
+// git status; and where the subcommand cannot be read, nothing is suggested,
+// never the program alone. So an option or a word known only at run time
+// before any subcommand (npm --prefix web test, kubectl -n prod delete, git
+// -c x=y status) suggests nothing, and its card has no rule: "allow once"
+// still runs it. An interpreter keeps the script it runs (runsCode): python
+// scripts/check.py suggests python scripts/check.py, since python alone would
+// also allow python -c. The entry passes the permissions shape (ruleShape),
+// and it matches c exactly, so the next such call runs.
+func suggestRule(c command) string {
+	if c.opaque || len(c.words) == 0 {
+		return ""
+	}
+	prog, ok := c.words[0].base()
+	if !ok {
+		return ""
+	}
+	rest := c.words[1:]
+	git := prog == "git"
+	if git {
+		var known bool
+		rest, known = readGitOptions(rest, nil)
+		if !known || (len(rest) == 0 && len(c.words) > 1) {
+			return "" // an option git's table lacks, or options and no subcommand
+		}
+	}
+	words := []string{prog}
+	if len(rest) > 0 {
+		next := rest[0]
+		switch {
+		case next.kind == exactWord && isSubcommand(next.text):
+			words = append(words, next.text)
+		case git, next.kind != exactWord, strings.HasPrefix(next.text, "-"):
+			// git's subcommand not read exactly, or an option or a run-time
+			// word where a subcommand could be: what it does is not known.
+			return ""
+		case runsCode(prog):
+			// An interpreter's next word is the code it runs: python
+			// scripts/check.py runs that script, and python alone would also
+			// allow python -c with any code. The entry keeps the script, or
+			// there is none (ruleShape).
+			words = append(words, next.text)
+		}
+	}
+	r := suggestWords(words)
+	if r == "" || !exactMatch(strings.Fields(r), c) {
+		return ""
+	}
+	return r
+}
+
+// runsCode says whether prog is an interpreter whose first argument is the
+// code it runs, and that also runs code given in an option (python -c, node
+// -e, ruby -e, perl -e, php -r): an entry naming it alone would allow any
+// code. A versioned name counts as its family (python3.12).
+func runsCode(prog string) bool {
+	switch strings.TrimRight(prog, "0123456789.") {
+	case "python", "pypy", "node", "nodejs", "bun", "ruby", "perl", "php", "lua", "luajit", "Rscript", "tsx", "ts-node":
+		return true
+	}
+	return false
+}
+
+// suggestWords is words as an allow entry: the program's base name and the
+// subcommand when given, or "" when that is no entry's shape (it never falls
+// back to the program alone, which would allow more than was seen). The entry
+// passes the permissions shape (settings.checkCommand): no comma,
+// parenthesis, star, double space or control character, and no leading -.
 func suggestWords(words []string) string {
 	if len(words) == 0 || words[0] == "" {
 		return ""
@@ -1086,14 +1158,11 @@ func suggestWords(words []string) string {
 		return ""
 	}
 	rule := prog
-	if len(words) > 1 && isSubcommand(words[1]) {
+	if len(words) > 1 {
 		rule = prog + " " + words[1]
 	}
 	if ruleShape(rule) {
 		return rule
-	}
-	if ruleShape(prog) {
-		return prog
 	}
 	return ""
 }

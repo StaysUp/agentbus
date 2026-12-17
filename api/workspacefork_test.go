@@ -13,6 +13,7 @@ import (
 // copy: the source's folder and machine, a copy, and where it comes from. Its
 // changes are never applied: apply, update and the preview refuse it.
 func TestCreateWorkspaceFrom(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	post := func(body string) (int, string) {
 		t.Helper()

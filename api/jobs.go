@@ -11,6 +11,7 @@ import (
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/settings"
+	"github.com/staysup/agentbus/store"
 )
 
 // jobsRoute hands a request to Config.Jobs.
@@ -44,9 +45,9 @@ var runnerRoutes = []route{
 		tag:     "Runners",
 		summary: "Register a runner",
 		doc: "Add the built-in runner of agentbus up, with the enrollment token that agentbus up makes at each start, keeps in memory and never writes. Every other machine joins by agentbus join (POST /api/v0/runner/login). " +
-			"The body is the runner's name, labels, capacity, protocol (a runner of another version gets 400) and capabilities: its machine's id (connector or machine; con_ and 16 hex digits, kept in folders.json in its data folder) and its folders, by reference. " +
+			"The body is the runner's name, labels, capacity, protocol (control takes 13 to 15; a runner of another gets 400) and capabilities: its machine's id (connector or machine; con_ and 16 hex digits, kept in folders.json in its data folder) and its folders, by reference. " +
 			"A capabilities.role is refused (400): agentbus connector was retired in 0.5. Control reads the machine id through either key, machine or connector, and sends a job's spec under both, so a runner of a build before 0.6 still reads it. " +
-			"The reply holds the runner's own token, this once, and control's release, so a runner newer than control refuses to start.",
+			"The reply holds the runner's own token, this once, control's release, so a runner newer than control refuses to start, and the runner protocol control speaks (protocol), so a runner of 15 knows whether control serves its sessions' history.",
 		body:    jobs.EnrollRequest{},
 		replies: []reply{ok(201, jobs.Enrolled{}, "The runner and its token."), badRequest, storeFailed},
 		self:    true, serve: jobsRoute},
@@ -113,11 +114,21 @@ var runnerRoutes = []route{
 		body:    jobs.RemovedReport{},
 		replies: []reply{{status: 204, doc: "Recorded.", empty: true}, badRequest, noAttempt, storeFailed},
 		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/ended", op: "runnerEnded",
+		tag:     "Runners",
+		summary: "Ask which turns ended",
+		doc: "The process sweep. A runner tags every turn and command it starts with AGENTBUS_TURN (the turn's id, or the command's c_ id) and AGENTBUS_WORKSPACE in its environment. A runner that itself runs inside a turn (a scratch agentbus up) also sets AGENTBUS_WITHIN: that outer turn, after any it was within. " +
+			"At start and then every minute, it reads the tags of its machine's running processes and asks here about those turns, the turns in AGENTBUS_WITHIN too. " +
+			"The reply names each one this runner ran and holds no live attempt of: every attempt it made of the job has ended. The runner then stops every process that still carries that turn's tag, in AGENTBUS_TURN or AGENTBUS_WITHIN, SIGTERM and then SIGKILL after its grace. " +
+			"A turn this runner never ran, or one no job names, is never in the reply, so a runner stops only its own. This covers a runner restart and a runner that stopped answering: what its turns left running ends once the record says so.",
+		body:    jobs.EndedAsk{Turns: []string{"t_0123456789abcdef"}},
+		replies: []reply{ok(200, jobs.EndedReply{}, "The turns that ended on this runner."), badRequest, noAttempt, storeFailed},
+		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/start", op: "startAttempt",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
 		tag:     "Attempts",
 		summary: "Start an attempt",
-		doc: "Taken to running. cancel in the reply says the job was asked to stop. " +
+		doc: "Taken to running, with a 30-second lease. A start sent again for the same attempt answers the same and renews the lease, as a heartbeat does. cancel in the reply says the job was asked to stop. " +
 			"token is the attempt's turn token, minted by control: its agent's API token and nothing else. " +
 			"stand_in is the agent's model credential in place of its sign-in or key: a runner that holds no secret gives its agent this, and the relay swaps it for the real credential; it is good nowhere else, and not the turn token. Both work while the attempt is current, until the turn's child exits. " +
 			"attempt.own_login true says the turn runs on its tool's own login on the runner's machine: control sends no stand_in, the runner's gateway sends the agent's calls to the vendor and records them, and the runner sends them with the turn's record. Such an attempt gets signin only when the runner's report says the tool is not logged in there, and the runner then refuses the turn with it. " +
@@ -131,9 +142,18 @@ var runnerRoutes = []route{
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
 		tag:     "Attempts",
 		summary: "Renew a lease",
-		doc:     "Renew the attempt's 30-second lease. Send it every 2 seconds. cancel in the reply says the job was asked to stop.",
+		doc:     "Renew the attempt's 30-second lease. Send it every 2 seconds. cancel in the reply says the job was asked to stop. When control restarts, a running attempt gets a fresh lease, and a taken attempt not yet started is queued again, so its heartbeat is answered stale. After a sleep of control's machine or a stall, a gap of more than half a lease does not count against the lease; a shorter one does.",
 		body:    jobs.AttemptCall{},
 		replies: []reply{ok(200, jobs.AttemptBeat{}, "Renewed."), badRequest, noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/attempts/{id}/notes/claim", op: "claimAttemptNotes",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Claim notes",
+		doc: "Claim, for the attempt's turn, the notes that carry a message (a note with message), before a model call carries them. The reply names the notes the turn holds: give only those, and drop the rest (their message was cancelled, or runs as a turn of its own). " +
+			"The finish settles each claim: delivered when it names the note in notes (a call that carried it got a 2xx), else released, and the message runs next. A turn that ends with no finish counts its claims as delivered.",
+		body:    jobs.NoteClaim{},
+		replies: []reply{ok(200, jobs.NoteClaim{}, "The notes the turn holds."), badRequest, noAttempt, staleReply, storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/attempts/{id}/events", op: "addAttemptEvents",
 		idDoc:   "The attempt id, from take. Another shape gets 404.",
@@ -152,7 +172,7 @@ var runnerRoutes = []route{
 			"its session, prompt, model calls and how it ended. Each event keeps its id, and one already held is not stored again. " +
 			"An event's folder (the copy's path on the runner) is dropped; folder_ref stays. " +
 			"Only the kinds a runner writes for a turn are taken: turn.started, model.*, tool.requested, tool.completed, tool.refused, turn.completed, " +
-			"run.started, run.ended, context.added, network.refused, schema.unexpected, replay.failed, call.refused and vendor.called; " +
+			"run.started, run.ended, context.added, history.missing, network.refused, schema.unexpected, replay.failed, call.refused and vendor.called; " +
 			"and plan.usage, only for an attempt on its tool's own login (attempt.own_login from start), with plan.account absent or 64 hex digits: control sets plan.runner to the sending runner and drops plan.connection. " +
 			"A batch with any other kind (control's own, such as tools.listed or session.renamed, a plan.usage of any other attempt, or a program's x.*) is refused whole with 400; so are turn.changed and turn.applied, which control writes from a finish. " +
 			"Each event names the job's turn as turn, or, only on a probe (the harness's own check, such as Claude Code's quota call), no turn and the job's turn as run. " +
@@ -181,6 +201,32 @@ var runnerRoutes = []route{
 			{name: "number", required: true, integer: true, min: 1, doc: "The current attempt's number, from take."},
 			{name: "approval", required: true, doc: "The id of the held approval."}},
 		replies: []reply{ok(200, jobs.AttemptDecision{}, "The approval's state."), badRequest, noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/attempts/{id}/read", op: "readAttemptHistory",
+		idDoc:   "The attempt id, from take. Another shape gets 404.",
+		tag:     "Attempts",
+		summary: "Read the session's history",
+		doc: "Protocol 15: one read of the history of the session of the runner's own current attempt, from control's record, the one source of truth. " +
+			"A runner reads its sessions' earlier turns here: own replay's reads (turn_start, turn_budget, session_turns, turn_calls, turn_incomplete, turn_closed, turn_notes, turn_end, turn_ran, call_context, reply) " +
+			"and a turn start's (continuation, used_replay, transcript). It reads the turn it runs now from its own store, which records it first. " +
+			"A read of another session, or of a call (exchange) of another session, gets 403; an attempt that is no longer current gets 409. " +
+			"Each answer holds the field of its op; a call's request and its pieces, and a reply's message, go base64, byte for byte as control keeps them. " +
+			"Control's record keeps no folder of another machine: a continuation's folder is the runner's, from the job it placed the turn in.",
+		body:    jobs.HistoryRead{},
+		replies: []reply{ok(200, jobs.HistoryAnswer{}, "The read."), badRequest, fail(403, "Another session than the attempt's."), noAttempt, staleReply, storeFailed},
+		self:    true, serve: jobsRoute},
+	{method: "POST", path: "/api/v0/runner/record/held", op: "heldOfTurn",
+		tag:     "Attempts",
+		summary: "Ask what control lacks of a turn",
+		doc: "Protocol 15: what control does not hold of one turn the runner ran and that has ended there, of the events, calls and replies named, at most 2000 of each. " +
+			"An event is held by its id, in the turn or as a probe naming it as its run; a model call's event the runner's gateway made is held too when control holds as many events of the same kind and call in the turn as the runner does, since control's relay recorded the call under ids of its own. " +
+			"Each event of a call names that count for the whole turn (of), so a turn sent in several asks is checked against all of it. " +
+			"A call or a reply is held when control keeps that exchange's request or reply. " +
+			"The runner removes a turn from its own store only when control lacks nothing of it. A turn this runner did not run, or one it still runs, gets 403. " +
+			"The reply names how many of the ask's names were checked (checked); the runner takes it as an answer only when that is every name it asked, so a reply that is empty, or not this one, never reads as nothing lacking. " +
+			"The check stops when the runner closes the request, and answers 503.",
+		body:    jobs.HeldAsk{},
+		replies: []reply{ok(200, store.Lacking{}, "What control lacks; nothing when it holds all of it."), badRequest, fail(403, "Not an ended turn of this runner."), noRunnerToken, fail(http.StatusServiceUnavailable, "The runner closed the request: the check stopped."), storeFailed},
 		self:    true, serve: jobsRoute},
 	{method: "POST", path: "/api/v0/runner/blobs", op: "missingBlobs",
 		tag:     "Blobs",

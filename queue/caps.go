@@ -220,7 +220,7 @@ const machineTake = `COALESCE(json_extract(j.spec, '$.machine'), json_extract(j.
 // folderKinds are the jobs a runner does to its machine's folders, not in a
 // session's copy: they take a runner's folder places (Take), not its turn
 // places, so an apply never waits behind running turns.
-const folderKinds = `('apply','preview','folder','home')`
+const folderKinds = `('apply','preview','folder','home','processes')`
 
 // FolderCapacity is how many folder jobs (folderKinds) a runner of this
 // build runs at once, besides its turns, and reports as its
@@ -269,56 +269,64 @@ const labelsTake = `NOT EXISTS (SELECT 1 FROM json_each(j.spec, '$.labels') l
 // folder (its machine and reference) reported by two runners is listed once,
 // from the one seen last. Equal paths on two machines have one reference,
 // and are two folders. A report that does not hold now (Runner.ReportState)
-// lists its folders with the reason, as its CLIs read unknown.
+// lists its folders with the reason, as its CLIs read unknown. Each row is
+// the runner's own (Runner.FolderRows).
 func (q *Queue) Folders(team string) ([]RunnerFolder, error) {
-	rows, err := q.db.Query(`SELECT `+runnerCols+`, folder_since FROM runners WHERE team = ? AND caps IS NOT NULL AND removed IS NULL ORDER BY seen DESC, id`, team)
+	all, err := q.Runners(team)
 	if err != nil {
-		return nil, fmt.Errorf("queue: read runners: %w", err)
+		return nil, err
 	}
-	defer rows.Close()
 	now := q.now()
+	sections := make([][]RunnerFolder, len(all))
+	for i, r := range all {
+		sections[i] = r.FolderRows(now)
+	}
+	return UniqueFolders(sections), nil
+}
+
+// UniqueFolders is the folders of runners' reports, each its folders
+// section, in their order, each machine's folder once: from the first
+// report that holds it.
+func UniqueFolders(sections [][]RunnerFolder) []RunnerFolder {
 	out := []RunnerFolder{}
 	seen := map[string]bool{}
-	for rows.Next() {
-		var fs sql.NullString
-		r, err := scanRunner(rowsWith{rows, &fs})
-		if err != nil {
-			return nil, fmt.Errorf("queue: read runners: %w", err)
-		}
-		if r.Caps == nil {
-			continue
-		}
-		since := sinceOf(fs)
-		reason, _ := r.ReportState(now)
-		var reported *time.Time
-		if !r.Reported.IsZero() {
-			t := r.Reported
-			reported = &t
-		}
-		mid := r.Caps.MachineID()
-		for _, f := range r.Caps.Folders {
-			key := mid + "/" + f.Ref
+	for _, fs := range sections {
+		for _, f := range fs {
+			key := f.Machine + "/" + f.Ref
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
-			rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
-			if t, ok := since[f.Ref]; ok {
-				rf.Since = &t
-			}
-			out = append(out, rf)
+			out = append(out, f)
 		}
 	}
-	return out, rows.Err()
+	return out
 }
 
-// rowsWith scans a runner row and then the extra columns after it.
-type rowsWith struct {
-	rows  *sql.Rows
-	extra *sql.NullString
+// FolderRows is the folders section of r's report as control reads it at
+// now: one row per folder it reports, with when it first appeared, the
+// report's age and, when the report does not hold now, why.
+func (r Runner) FolderRows(now time.Time) []RunnerFolder {
+	out := []RunnerFolder{}
+	if r.Caps == nil {
+		return out
+	}
+	reason, _ := r.ReportState(now)
+	var reported *time.Time
+	if !r.Reported.IsZero() {
+		t := r.Reported
+		reported = &t
+	}
+	mid := r.Caps.MachineID()
+	for _, f := range r.Caps.Folders {
+		rf := RunnerFolder{Ref: f.Ref, Name: f.Name, Machine: mid, Runner: r.ID, Method: f.Method, Fallback: f.Fallback, Used: f.Used, Missing: f.Missing, ReportedAt: reported, Reason: reason}
+		if t, ok := r.FolderSince[f.Ref]; ok {
+			rf.Since = &t
+		}
+		out = append(out, rf)
+	}
+	return out
 }
-
-func (r rowsWith) Scan(dest ...any) error { return r.rows.Scan(append(dest, r.extra)...) }
 
 // RunnerFolder is one folder in Folders: a row of its machine's report.
 type RunnerFolder struct {
@@ -417,6 +425,17 @@ func addColumns(db *sql.DB) error {
 		// 0.6.15: the owner whose authority the job acts with (Job.Owner).
 		// The jobs made before it are given the queue's owner (giveOwner).
 		{"jobs", "owner", "TEXT NOT NULL DEFAULT ''"},
+		// 0.6.15: a steer's note names its job, its message and who sent
+		// it (notes.go).
+		{"notes", "job", "TEXT"},
+		{"notes", "message", "TEXT"},
+		{"notes", "sender", "TEXT"},
+		{"notes", "claimed", "TEXT"},
+		// 0.6.16: a key's stored policy and who made it (keys.go). A key
+		// made before is the person's own: direct, made by no one, so an
+		// upgrade changes nothing it may do.
+		{"api_keys", "policy", "TEXT NOT NULL DEFAULT 'direct'"},
+		{"api_keys", "made_by", "TEXT"},
 	} {
 		var n int
 		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
@@ -482,6 +501,27 @@ func addColumns(db *sql.DB) error {
 	// (NeverStarted), never every job the queue ever held (2026-12-08).
 	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_ended_created ON jobs(team, created) WHERE ended IS NOT NULL`); err != nil {
 		return fmt.Errorf("queue: index ended jobs: %w", err)
+	}
+	// Whether a job was ever taken (Job.Taken, hidden): one search per job.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS attempts_job ON attempts(job)`); err != nil {
+		return fmt.Errorf("queue: index attempts by job: %w", err)
+	}
+	// A key's tree (treeCTE, keys.go) is read down its maker links: each
+	// step is a search of these indexes, never a scan of every job's JSON.
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS api_keys_made_by ON api_keys(team, made_by) WHERE made_by IS NOT NULL`); err != nil {
+		return fmt.Errorf("queue: index keys by maker: %w", err)
+	}
+	for _, m := range []struct{ name, path string }{
+		{"key", "$.key_id"}, {"made_by", "$.made_by"}, {"chain", "$.chain.by"},
+		{"result", "$.result_of.turn"}, {"retry", "$.retry.of"},
+	} {
+		if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_maker_` + m.name + ` ON jobs(json_extract(links, '` + m.path + `')) WHERE turn IS NOT NULL`); err != nil {
+			return fmt.Errorf("queue: index jobs by maker: %w", err)
+		}
+	}
+	// GET /api/v0/sessions/{id}/messages/{message} finds a message's job by its id (JobByMessage).
+	if _, err := db.Exec(`CREATE INDEX IF NOT EXISTS jobs_message ON jobs(team, kind, json_extract(links, '$.message'))`); err != nil {
+		return fmt.Errorf("queue: index jobs by message: %w", err)
 	}
 	// One on per idempotency key (B15): added after the column exists, since a
 	// fresh queue has it from the schema and an older one gets it from the ALTER

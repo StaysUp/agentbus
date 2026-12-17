@@ -33,6 +33,9 @@ func (agy) Info() Info {
 		// invoke_subagent did not stop one. Its turns run, and each says so
 		// on its turn.started (his call, 2026-11-13; Unkept).
 		AlwaysOff: []Off{{Name: "subagents", Kept: false, Note: AgySubagentsUnkept}},
+		// tool:edit gives or withholds its edit rules (Edit, Args); agy
+		// asks no person, so an ask leaves edits off, as forbid does.
+		ToolRules: []ToolRule{{Name: "edit"}},
 		// Where agy sends its Code Assist calls (Wire sets it). On a Gemini
 		// key agy called GOOGLE_GEMINI_BASE_URL only, never CLOUD_CODE_URL
 		// (agy 1.5.21, 2026-12-01, both at local listeners).
@@ -67,18 +70,35 @@ func (agy) Info() Info {
 		// real home can never be let to it. With HOME at a home holding a
 		// link to the person's login file it works, and that file is never
 		// rewritten: a second run reads it still (agy 1.5.25, 2026-12-07,
-		// srt 0.0.83, macOS 13; HOME moves agy's whole folder).
+		// srt 0.0.83, macOS 13; HOME moves agy's whole folder). On macOS
+		// since agy 1.5.29 the login is in the Keychain, reached through the
+		// home's Keychains link (agyLoginFile).
 		WallHome:  true,
 		HomeLinks: []string{agyLoginFile},
+		// What the record showed agy try in the person's home on 1.5.x
+		// (2026-12-08 to 12-11), refused on purpose (Expected): its
+		// self-update check, a file in ~/.local/bin, a folder on PATH; and
+		// its own folder, when agy runs outside its session's home (from
+		// another turn's shell).
+		Expected: []ExpectedDir{
+			{Default: ".local/bin", Paths: []string{".update_test*"},
+				Why: "agy checking whether it can update itself, refused on purpose: no folder on PATH is writable in the wall. It works without it."},
+			{Default: ".gemini", Paths: []string{"antigravity-cli"},
+				Why: "agy's own folder in the person's home, refused on purpose: a walled agy keeps its files in the session's own home."},
+		},
 		// agy has no login command: run agy and it asks for a Google
 		// sign-in. On macOS it keeps the login in the Keychain item
 		// "gemini"; on Linux in a file under ~/.gemini (slice 3 of 0.6.11,
 		// 2026-12-02: the unmodified agy passed Google's eligibility check
-		// on its own login, walled in Copy and Sandbox).
-		Keychain: []string{"gemini"},
+		// on its own login, walled in Copy and Sandbox). From agy 1.5.29
+		// (self-updated 2026-12-11, macOS 13) the Keychain item is the only
+		// place: no login file is left under ~/.gemini, so with no item agy
+		// is not logged in (KeychainOnly).
+		Keychain:     []string{"gemini"},
+		KeychainOnly: true,
 		// A Connect before 0.6.11 kept agy's home in control's
-		// subscriptions folder under this name. Nothing reads it; it goes
-		// when the person removes agy's stored token.
+		// subscriptions folder under this name. Nothing reads or removes
+		// it, and no turn edits it.
 		Leftover: "agy-home",
 		// Plan usage is the body of its startup call
 		// retrieveUserQuotaSummary, buckets of a fraction left (agy 1.5.21,
@@ -115,7 +135,12 @@ func (agy) ToolsFiles(t Turn, key string) map[string][]byte {
 }
 
 // agyLoginFile is agy's own login, relative to the home (agy 1.5.25,
-// 2026-12-07).
+// 2026-12-07). On macOS agy 1.5.29 keeps no such file: its login moved to
+// the Keychain item "gemini" (seen 2026-12-11), which a walled agy reaches
+// through the Keychains link every such home gets (run's machineHomeLinks).
+// The link stays for Linux, where agy with no Secret Service keeps its login
+// in this file (research 2026-11-11), and a person who has no file gets no
+// link.
 const agyLoginFile = ".gemini/antigravity-cli/antigravity-oauth-token"
 
 // agyToolsConfig is where in a workspace root agy reads MCP servers.
