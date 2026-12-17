@@ -14,6 +14,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/harness"
+	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/store"
 	"github.com/staysup/agentbus/toolreg"
@@ -35,8 +36,9 @@ type route struct {
 	// doc is the description. Its first sentence says what the route does.
 	doc     string
 	query   []param
-	body    any  // a zero value of the request body's type; nil for none
-	bodyOpt bool // the body is optional (an empty request is valid)
+	body    any      // a zero value of the request body's type; nil for none
+	bodyOpt bool     // the body is optional (an empty request is valid)
+	rawBody []string // binary request body media types, when body is nil
 	replies []reply
 	// public routes need no token. The router skips them: public answers
 	// them before the token check.
@@ -691,6 +693,27 @@ var routes = slices.Concat([]route{
 		at:        atSession,
 		wrappable: true,
 		serve:     (*API).sessionContext},
+	{method: "POST", path: "/api/v0/sessions/{id}/files", op: "uploadSessionFile", action: run.ActRun,
+		tag:     "Sessions",
+		summary: "Upload a session image",
+		doc: "Put one PNG, JPEG, GIF or WebP image (up to 10 MiB) into the session's own folder on its machine and return its path on that machine, so a client can give the agent that path in a turn's prompt. " +
+			"Control holds the uploaded bytes and the returned path in memory only, never on disk, and serves no download route. " +
+			"In Copy and Sandbox workspaces the folder sits beside the copy, read-only inside the turn's wall, so uploaded images never enter a diff or an apply and are removed when the workspace closes.",
+		query:   []param{{name: "name", doc: "Optional file name (such as screenshot.png). Sanitized and prefixed with a short unique id; its extension matches the detected image type."}},
+		rawBody: []string{"image/png", "image/jpeg", "image/gif", "image/webp", "application/octet-stream"},
+		replies: []reply{
+			ok(http.StatusCreated, queue.SessionFile{}, "The file's path and metadata in the session's own folder on its machine."),
+			badRequest,
+			fail(http.StatusNotFound, "No such session, or this service keeps no job queue."),
+			fail(http.StatusConflict, "The session is closed, its workspace is still being created or has no machine, or its runner refused the file."),
+			fail(http.StatusRequestEntityTooLarge, "The image exceeds 10 MiB."),
+			fail(http.StatusTooManyRequests, "Too many file uploads are in flight."),
+			fail(http.StatusServiceUnavailable, "The session's machine is offline."),
+			fail(http.StatusGatewayTimeout, "The session's machine did not answer within 15 seconds."),
+			storeFailed,
+		},
+		at:    atSession,
+		serve: (*API).uploadSessionFile},
 
 	{method: "GET", path: "/api/v0/agents", op: "listAgents", action: run.ActRead,
 		tag:     "Agents",

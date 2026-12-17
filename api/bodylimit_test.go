@@ -6,6 +6,7 @@ import (
 
 	"github.com/staysup/agentbus/blobs"
 	"github.com/staysup/agentbus/jobs"
+	"github.com/staysup/agentbus/queue"
 )
 
 // Each runner protocol route takes the body it needs: a fetch of 1,000 hashes
@@ -25,6 +26,8 @@ func TestBlobBodyLimits(t *testing.T) {
 		{"POST", "/api/v0/runner/attempts/t_1/finish", jobs.MaxBody},
 		{"POST", "/api/v0/runner/attempts/t_1/record", jobs.MaxBody},
 		{"POST", "/api/v0/turns", MaxRunBody},
+		{"POST", "/api/v0/sessions/s1/files", queue.MaxSessionFileBytes},
+		{"GET", "/api/v0/sessions/s1/files", MaxBody},
 		{"PATCH", "/api/v0/sessions/s1", MaxBody},
 	} {
 		if got := bodyLimit(httptest.NewRequest(c.method, c.path, nil)); got != c.want {
