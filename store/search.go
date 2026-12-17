@@ -23,8 +23,9 @@ package store
 //
 // Inside a piece only the string values are read, decoded from JSON, so an
 // escaped quote or é matches as the character it is. Ids, types, roles,
-// signatures, encrypted reasoning and base64 data are skipped. A match ignores
-// case, rune by rune (Unicode simple folding).
+// signatures, encrypted reasoning and base64 data are skipped; a tool's input
+// arguments are read whatever their keys, so {"id":"ENG-4821"} is found. A
+// match ignores case, rune by rune (Unicode simple folding).
 //
 // A call with no model.requested event stored for it (the event queue fell
 // behind) has no seq and no turn, so it is not searched.
@@ -534,7 +535,7 @@ func (m *matcher) find(data []byte, c *candidate) (SearchHit, bool) {
 		return hit, ok
 	}
 	found := false
-	walk(v, "", func(text, block string) bool {
+	walk(v, "", false, func(text, block string) bool {
 		if snip, ok := m.snippet(text); ok {
 			hit.Snippet, hit.Block, found = snip, block, true
 			return true
@@ -544,32 +545,36 @@ func (m *matcher) find(data []byte, c *candidate) (SearchHit, bool) {
 	return hit, found
 }
 
-// walk calls f on every string value of v outside skipKeys, with the type of
-// the object nearest around it, until f returns true.
-func walk(v any, block string, f func(text, block string) bool) bool {
+// walk calls f on every string value of v, with the type of the object
+// nearest around it, until f returns true. A key in skipKeys names a block's
+// own field, so its value is left out at the block level; inside a tool's
+// input it names an argument the tool set, and is searched like any other
+// value ({"type":"tool_use","input":{"id":"ENG-4821"}}).
+func walk(v any, block string, input bool, f func(text, block string) bool) bool {
 	switch x := v.(type) {
 	case string:
 		return f(x, block)
 	case []any:
 		for _, e := range x {
-			if walk(e, block, f) {
+			if walk(e, block, input, f) {
 				return true
 			}
 		}
 	case map[string]any:
-		if t, ok := x["type"].(string); ok {
+		if t, ok := x["type"].(string); ok && !input {
 			block = t
 		}
 		// In a fixed order, so the same piece always gives the same hit.
 		keys := make([]string, 0, len(x))
 		for k := range x {
-			if !skipKeys[k] {
-				keys = append(keys, k)
+			if !input && skipKeys[k] {
+				continue
 			}
+			keys = append(keys, k)
 		}
 		sort.Strings(keys)
 		for _, k := range keys {
-			if walk(x[k], block, f) {
+			if walk(x[k], block, input || k == "input" || k == "arguments", f) {
 				return true
 			}
 		}

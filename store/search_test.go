@@ -462,3 +462,36 @@ func TestSearchCodexReplyItemsOnce(t *testing.T) {
 		t.Errorf("stored reply changed: %v %v %s", ok, err, r.Message)
 	}
 }
+
+// A tool's input holds the tool's own arguments, keys that a block skips
+// (id, data, status) among them: searching for one finds the call, while a
+// block's own id and base64 data stay out.
+func TestSearchFindsToolInputArguments(t *testing.T) {
+	s := open(t, filepath.Join(t.TempDir(), "events.db"))
+	now := time.Unix(1793858039, 0).UTC()
+	user := body.Piece{Kind: body.Message, Label: "user", JSON: json.RawMessage(`{"role":"user","content":"fetch the issue"}`)}
+	call := body.Piece{Kind: body.Message, Label: "assistant", JSON: json.RawMessage(`{"role":"assistant","content":[{"type":"tool_use","id":"toolu_zed","name":"tracker","input":{"id":"ENG-4821","data":"filedata42","status":"openstate"}},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QUJDRA=="}}]}`)}
+	if err := s.KeepCall(body.Call{Exchange: "x-1", Session: "s1", Vendor: "anthropic", Time: now,
+		Request: body.Request{Top: json.RawMessage(`{"model":"m"}`), Pieces: []body.Piece{user, call}}}); err != nil {
+		t.Fatal(err)
+	}
+	e := event.Event{Kind: event.ModelRequested, Session: "s1", Turn: "t_1", Exchange: "x-1", ID: "evt_x-1requested", Time: now}
+	if _, _, err := s.Append(e); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"ENG-4821", "filedata42", "openstate"} {
+		res := search(t, s, SearchQuery{Q: q})
+		if len(res.Hits) != 1 {
+			t.Errorf("%s: hits %+v, want the tool call", q, res.Hits)
+			continue
+		}
+		if h := res.Hits[0]; h.Block != "tool_use" || !strings.Contains(h.Snippet, q) {
+			t.Errorf("%s: hit %+v, want a tool_use hit carrying the argument", q, h)
+		}
+	}
+	for _, q := range []string{"toolu_zed", "QUJDRA"} {
+		if res := search(t, s, SearchQuery{Q: q}); len(res.Hits) != 0 {
+			t.Errorf("%s was searched: %+v", q, res.Hits)
+		}
+	}
+}

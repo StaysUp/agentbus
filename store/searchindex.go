@@ -56,7 +56,8 @@ import (
 // searchIndexVersion is the index's shape: a change to what it holds,
 // indexText or canon raises it, and the feeder fills the index again.
 // Version 2 (2026-12-14): searched pieces only, detail=none.
-const searchIndexVersion = 2
+// Version 3: a tool's input arguments are read, so they are indexed too.
+const searchIndexVersion = 3
 
 // searchIndexBatch bounds one feeder transaction: so many calls and so many
 // replies, or so many bytes of new pieces.
@@ -554,7 +555,7 @@ func (f *pieceFilter) skips(hash string) bool {
 }
 
 // indexText is the text Search reads in a piece (matcher.find): every string
-// value outside skipKeys when the piece is JSON, else its bytes, folded
+// value walk reads when the piece is JSON, else its bytes, folded
 // (foldText), the values apart by a separator. It holds every string the
 // matcher may match, so a piece whose text lacks a query's folded form
 // cannot match it.
@@ -564,7 +565,7 @@ func indexText(data []byte) string {
 		return foldText(string(data))
 	}
 	var b strings.Builder
-	walk(v, "", func(text, _ string) bool {
+	walk(v, "", false, func(text, _ string) bool {
 		foldInto(&b, text)
 		b.WriteRune(indexSep)
 		return false
