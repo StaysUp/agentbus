@@ -63,7 +63,9 @@ func (claude) Info() Info {
 		// in this folder: refused, every call got a 401 "OAuth access token
 		// has expired" while `claude auth status` said logged in (claude
 		// 2.1.331, srt 0.0.83, macOS, 2026-12-17, #545). Lock files only: no
-		// config, login, code or transcript.
+		// config, login, code or transcript. On Linux srt binds only a write
+		// path already on disk (#325), so a lock made in the turn stays refused
+		// there.
 		// CLAUDE_CONFIG_DIR moves the first folder; no variable was seen to
 		// move the other two.
 		State: []StateDir{

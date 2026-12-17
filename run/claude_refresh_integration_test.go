@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/staysup/agentbus/wall"
@@ -28,8 +29,13 @@ const claudeRefreshScript = `c="$HOME/.claude"; ` +
 // it takes before it renews an expired access token, in a real srt wall,
 // while its settings.json stays refused. Refused, the renewal failed and
 // every call got a 401 "OAuth access token has expired" while the login was
-// good (claude 2.1.331, srt 0.0.83, macOS, 2026-12-17, #545).
+// good (claude 2.1.331, srt 0.0.83, macOS, 2026-12-17, #545). macOS only:
+// srt on Linux binds only a write path already on disk ("Skipping
+// non-existent write path", #325), and a lock is there only while it is held.
 func TestWalledClaudeMakesItsRefreshLocksRealSrt(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("srt on Linux binds only write paths already on disk; a lock is made and removed in the turn (#325)")
+	}
 	if !walltest.Beside(t) {
 		return
 	}
