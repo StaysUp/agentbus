@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -183,8 +186,46 @@ func TestFetchTooLarge(t *testing.T) {
 
 func TestUnreadableFile(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "none.json")
-	if code, _, errOut := check(t, "-file", missing); code != 2 || errOut == "" {
-		t.Errorf("code %d, stderr %q; want 2 and an error", code, errOut)
+	want := "pricecheck: cannot read " + missing + "\n"
+	if code, _, errOut := check(t, "-file", missing); code != 2 || errOut != want {
+		t.Errorf("code %d, stderr %q; want 2 and %q", code, errOut, want)
+	}
+}
+
+// Error text is fixed wording: Go's own messages, and what a server sends,
+// are never passed on.
+func TestErrorsUseFixedWording(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "prices.json")
+	if err := os.WriteFile(bad, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := check(t, "-file", bad); code != 2 || errOut != "pricecheck: "+bad+" is not a JSON price file\n" {
+		t.Errorf("bad JSON: code %d, stderr %q; want 2 and fixed wording", code, errOut)
+	}
+
+	// A server that answers with a reason phrase of its own.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer c.Close()
+		bufio.NewReader(c).ReadString('\n')
+		io.WriteString(c, "HTTP/1.1 503 Authorization: Bearer secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	}()
+	url := "http://" + ln.Addr().String() + "/prices.json"
+	if code, _, errOut := check(t, "-url", url); code != 2 || errOut != "pricecheck: fetch price file: HTTP status 503\n" {
+		t.Errorf("503: code %d, stderr %q; want 2 and only the status code", code, errOut)
+	}
+
+	// Once the listener is closed nothing answers, and Go's dial error stays out.
+	ln.Close()
+	if code, _, errOut := check(t, "-url", url); code != 2 || errOut != "pricecheck: fetch price file: the request failed or timed out\n" {
+		t.Errorf("refused: code %d, stderr %q; want 2 and fixed wording", code, errOut)
 	}
 }
 

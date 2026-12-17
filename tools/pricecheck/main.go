@@ -57,7 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if path == "" {
 		dir, err := os.MkdirTemp("", "pricecheck")
 		if err != nil {
-			fmt.Fprintln(stderr, "pricecheck:", err)
+			fmt.Fprintln(stderr, "pricecheck: cannot create a temporary directory for the price file")
 			return 2
 		}
 		defer os.RemoveAll(dir)
@@ -69,7 +69,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	theirs, err := cost.LoadLiteLLM(path)
 	if err != nil {
-		fmt.Fprintln(stderr, "pricecheck:", err)
+		if errors.As(err, new(*os.PathError)) {
+			fmt.Fprintf(stderr, "pricecheck: cannot read %s\n", path)
+		} else {
+			fmt.Fprintf(stderr, "pricecheck: %s is not a JSON price file\n", path)
+		}
 		return 2
 	}
 	// Valid JSON in another shape, such as {} or an error object, loads as an
@@ -105,28 +109,37 @@ func num(f float64) string {
 	return strconv.FormatFloat(f, 'g', 10, 64)
 }
 
+// fetch downloads the price file to path. Its errors are fixed wording, with
+// at most the numeric HTTP status: Go's own error text, and the reason phrase
+// a server sends, are never passed on.
 func fetch(url, path string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return err
+		return errors.New("fetch price file: -url is not a valid URL")
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("fetch price file: %w", err)
+		return errors.New("fetch price file: the request failed or timed out")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("fetch price file: %s from %s", resp.Status, url)
+		return fmt.Errorf("fetch price file: HTTP status %d", resp.StatusCode)
 	}
 	f, err := os.Create(path)
 	if err != nil {
-		return err
+		return errors.New("fetch price file: cannot write the temporary file")
 	}
 	n, err := io.Copy(f, io.LimitReader(resp.Body, maxPriceFile+1))
-	if err == nil && n > maxPriceFile {
-		err = fmt.Errorf("fetch price file: larger than %d bytes", maxPriceFile)
+	if cerr := f.Close(); err == nil && cerr != nil {
+		return errors.New("fetch price file: cannot write the temporary file")
 	}
-	return errors.Join(err, f.Close())
+	if err != nil {
+		return errors.New("fetch price file: the download was cut off")
+	}
+	if n > maxPriceFile {
+		return fmt.Errorf("fetch price file: larger than %d bytes", maxPriceFile)
+	}
+	return nil
 }
