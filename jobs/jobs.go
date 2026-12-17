@@ -327,6 +327,11 @@ func New(cfg Config) (*Server, error) {
 			_, reply, _, err := rec.TurnText(session, turn)
 			return reply, err
 		})
+		// What a turn did not read of the changes it read pages of is the
+		// record's (changes.read): a delivered result says so.
+		if pr, ok := rec.(PageReader); ok {
+			cfg.Queue.ReadGapsWith(ReadGapReader(pr))
+		}
 		// What is applied and what is appliable is the record's: the queue
 		// reads it there, never from its own job rows.
 		cfg.Queue.ReadAppliedWith(rec.Applied)

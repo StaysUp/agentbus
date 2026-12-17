@@ -1143,6 +1143,9 @@ type Queue struct {
 	// turnLimit reads the time limit of a turn no person started
 	// (ReadTurnLimitWith, timelimit.go).
 	turnLimit TurnLimitReader
+	// gaps reads what a turn did not read of the changes it read pages of
+	// (ReadGapsWith), for a delivered result.
+	gaps ReadGapReader
 }
 
 // By says who asked for a job, by the kind of token it came with (the

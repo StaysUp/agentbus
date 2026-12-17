@@ -169,6 +169,10 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 	if err != nil {
 		return "", "", err
 	}
+	gap, err := q.gapOf(j)
+	if err != nil {
+		return "", "", err
+	}
 	// The delivery is a turn in toSession, so it runs in toSession's workspace,
 	// with the same folder, machine and mode as any of its turns -- resolved
 	// from the record (to), or, for a queue-only caller or an unknown session,
@@ -202,7 +206,7 @@ func (q *Queue) deliverResult(team, onID, toSession string, maker Maker, j Job, 
 		}
 	}
 	spec := Spec{Session: ids.SessionID(toSession), Workspace: ids.WorkspaceID(dt.Workspace), FolderRef: dt.FolderRef, Folders: dt.Folders, Machine: dt.Machine,
-		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, name)}
+		Isolate: dt.Isolate, Mode: dt.Mode, Fork: dt.Fork, Prompt: ResultPrompt(j, c, reply, gap, name)}
 	// The reply runs on the asking turn's agent. An on registered by the main
 	// token names no asking turn (askingTurn ""); then it runs on the agent
 	// that did the work (the subject's own), so the delivery still has one.
@@ -437,8 +441,9 @@ const MaxResultPrompt = 32 << 10
 // ResultPrompt is the prompt of the turn that delivers job j's result: who
 // did the work, how it ended, where, what it changed (c), and its final reply,
 // or a review's verdict and findings. It says that AgentBus wrote it, not the
-// person. name gives a saved agent's name; nil names it by id.
-func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string) string) string {
+// person. gap is what the turn did not read of the changes it read pages of;
+// nil says nothing. name gives a saved agent's name; nil names it by id.
+func ResultPrompt(j Job, c *workspace.Changes, reply string, gap *ReadGap, name func(id string) string) string {
 	if j.Kind == KindExec {
 		return CommandPrompt(j)
 	}
@@ -504,6 +509,7 @@ func ResultPrompt(j Job, c *workspace.Changes, reply string, name func(id string
 			b.WriteString("- (more; the list stops here)\n")
 		}
 	}
+	b.WriteString(gapLines(gap))
 	if reply != "" {
 		b.WriteString("\nIts final reply:\n\n")
 		if len(reply) > MaxResultReply {
@@ -592,4 +598,81 @@ func commandPrompt(j Job, line, path string) string {
 		b.WriteString("\nIt wrote no output.\n")
 	}
 	return strings.ReplaceAll(b.String(), "\x00", "")
+}
+
+// ReadGap is what a turn did not read of a workspace's changes, from the
+// record: the turn read pages of a preview (changes.read), and these files
+// of it were in no page it read whole, or had no diff. Control fills it
+// (ReadGapsWith); the queue only words it in a delivered result. A gap says
+// nothing of what the turn's reply says: core parses no reply.
+type ReadGap struct {
+	Workspace string
+	// Unread are the files of the preview that were in no page the turn
+	// read whole.
+	Unread []string
+	// NoDiff are the files it read whose diff the preview left out.
+	NoDiff []string
+	// Truncated: the preview lists fewer files than it counts, so some
+	// files are in no page at all.
+	Truncated bool
+	// Stale: a page the turn read was out of date, so the workspace changed
+	// after the preview and those changes are in no page.
+	Stale bool
+}
+
+// Empty says the turn read every file of the preview, each with its diff.
+func (g *ReadGap) Empty() bool {
+	return g == nil || len(g.Unread) == 0 && len(g.NoDiff) == 0 && !g.Truncated && !g.Stale
+}
+
+// ReadGapReader reads what the turn did not read of the changes it read
+// pages of, by its session and turn. nil when it read none, or all.
+type ReadGapReader func(session, turn string) (*ReadGap, error)
+
+// ReadGapsWith sets how the queue reads a turn's read gap from the record,
+// for a delivered result. Set it before the queue is used.
+func (q *Queue) ReadGapsWith(r ReadGapReader) { q.gaps = r }
+
+// gapOf is job j's turn's read gap, or nil when no reader is set.
+func (q *Queue) gapOf(j Job) (*ReadGap, error) {
+	if q.gaps == nil || j.Kind != KindTurn || j.Turn == "" {
+		return nil, nil
+	}
+	session := resultSession(j)
+	if session == "" {
+		return nil, nil
+	}
+	return q.gaps(session, j.Turn)
+}
+
+// gapLines words a read gap for a delivered result, in fixed wording, each
+// list bounded as the changed files are. "" for an empty gap.
+func gapLines(g *ReadGap) string {
+	if g.Empty() {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Changes it did not read in full (workspace %s): its reply covers only part of them.\n", short(g.Workspace))
+	list := func(what string, paths []string) {
+		if len(paths) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, "%s: %d\n", what, len(paths))
+		for i, p := range paths {
+			if i == MaxResultFiles {
+				b.WriteString("- (more; the list stops here)\n")
+				break
+			}
+			fmt.Fprintf(&b, "- %s\n", short(p))
+		}
+	}
+	list("Files it did not read", g.Unread)
+	list("Files it read with no diff", g.NoDiff)
+	if g.Truncated {
+		b.WriteString("The preview lists fewer files than it counts, so it could not read them all.\n")
+	}
+	if g.Stale {
+		b.WriteString("The preview it read was out of date: the workspace changed after it, and those changes are in no page it read.\n")
+	}
+	return b.String()
 }
