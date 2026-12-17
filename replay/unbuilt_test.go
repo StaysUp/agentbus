@@ -85,3 +85,28 @@ func TestReplyNotStoredStillPending(t *testing.T) {
 		t.Fatalf("err %v, want ErrPending", err)
 	}
 }
+
+// Codex compacted its context, then the main thread's last reply could not
+// be rebuilt: the turn still continues, the marker stays out of the history,
+// and the compaction's note says that reply was left out (CodeRabbit, #350
+// on 5a868c3: the note said only that the last call did not finish).
+func TestUnbuiltReplyAfterACompaction(t *testing.T) {
+	src := newSource()
+	src.addTurn("t1", p1, "")
+	call := `{"type":"function_call","id":"fc_1","call_id":"call_1","name":"shell","arguments":"{\"command\":\"ls\"}"}`
+	r := NewCodex(src)
+	src.through(t, r, "t1", "x0", t1Req(), func(b string) { src.addCodexCall(t, "t1", "x0", b, completedCall, items(call)) })
+	compacted := codexReq(thread1, append(context("a", "read-only"), prompt("a", p1),
+		`{"type":"compaction","encrypted_content":"Q09NUA=="}`)...)
+	src.through(t, r, "t1", "x1", compacted, func(b string) { src.addCodexCall(t, "t1", "x1", b, completedCall, string(body.Unbuilt)) })
+	src.setEnd("t1", store.TurnEnd{Closed: true, ExitCode: intp(0)})
+	src.addTurn("t2", p2, "t1")
+	rw := r.Rewrite("s", "t2", []byte(codexReq(thread2, append(context("b", "read-only"), prompt("b", p2))...)))
+	if rw.Body == nil {
+		t.Fatalf("not spliced: %+v", rw.Events)
+	}
+	in := strings.Join(inputOf(t, rw.Body), "\n")
+	if !strings.Contains(in, "compacted its context") || !strings.Contains(in, unbuiltWhy) {
+		t.Errorf("the compaction's note does not say the reply was left out:\n%s", in)
+	}
+}

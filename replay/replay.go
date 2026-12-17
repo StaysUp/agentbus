@@ -811,11 +811,15 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 	for newest < len(mains)-1 && !accepted(mains[newest].a) {
 		newest++
 	}
-	last, finished := "", false
+	last, finished, unbuilt := "", false, false
 	if n := mains[newest]; n.a.Responded && n.a.Status == 200 && n.a.Error == "" && r.f.replyKept(n.a.Stop) {
 		if got, ok, err := r.src.Reply(n.a.Exchange); err != nil {
 			return nil, err
-		} else if ok && !got.Unbuilt() {
+		} else if ok && got.Unbuilt() {
+			// The gateway could not rebuild that reply (body.Unbuilt): it
+			// stays out of the history, and the note says so.
+			unbuilt = true
+		} else if ok {
 			if items, e, err := r.f.reply(got, n.a.Stop, compactedResult); err == nil && e.finished {
 				finished = true
 				for _, it := range items {
@@ -838,6 +842,8 @@ func (r *Replayer) compactedHistory(session, turn string, ti turnInfo, mains []c
 		how = stoppedWords
 	case end.ExitCode != nil && *end.ExitCode != 0:
 		how = exitWords(*end.ExitCode)
+	case unbuilt && newest == 0:
+		how = "its last reply could not be read back, so that reply is left out"
 	case !finished && newest == 0:
 		how = "its last model call did not finish the turn"
 	}
