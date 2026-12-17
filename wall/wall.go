@@ -99,6 +99,19 @@ type Result struct {
 	NoSockets bool
 }
 
+// ForFolders checks the paths every turn's wall needs, which the probe in
+// its own temp folder never sees. Use the same resolved names and rule as
+// the settings. Paths specific to a turn are still checked by Wall.Command.
+func (r Result) ForFolders(data, copies string) Result {
+	if len(r.Levels) == 0 {
+		return r
+	}
+	if plain(resolved(data)) == ErrPattern || plain(resolved(copies)) == ErrPattern {
+		return Result{Version: r.Version, Problem: "srt reads the runner's data or copies folder as a pattern. Use a path without * ? [ ]"}
+	}
+	return r
+}
+
 // The problems a probe reports.
 const (
 	install       = "install it with install.sh, or: npm install -g " + Package + "@" + Version + " (Node.js " + Node + " or later)"

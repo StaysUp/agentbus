@@ -14,6 +14,32 @@ import (
 	"testing"
 )
 
+func TestProbeForFolders(t *testing.T) {
+	root := t.TempDir()
+	data, copies := filepath.Join(root, "测试 dev"), filepath.Join(root, "copies")
+	ok := Result{Version: Version, Levels: Levels, NoSockets: true}
+	if got := ok.ForFolders(data, copies); !slices.Equal(got.Levels, Levels) || !got.NoSockets || got.Problem != "" {
+		t.Fatalf("ordinary paths changed a successful probe: %+v", got)
+	}
+	bad := filepath.Join(root, "private-[dev]")
+	if err := os.Mkdir(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(bad, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []Result{ok.ForFolders(bad, copies), ok.ForFolders(data, filepath.Join(link, "copies"))} {
+		if len(got.Levels) != 0 || got.NoSockets || got.Version != Version ||
+			!strings.Contains(got.Problem, "pattern") || strings.Contains(got.Problem, "private") {
+			t.Errorf("a resolved path srt reads as a pattern: %+v", got)
+		}
+	}
+	if got := (Result{Problem: NotInstalled}).ForFolders(bad, copies); got.Problem != NotInstalled {
+		t.Errorf("lost the original probe failure: %+v", got)
+	}
+}
+
 // This build builds the Copy and Sandbox walls and no other.
 func TestBuildsCopyOnly(t *testing.T) {
 	if !Builds(Copy) || !Builds(Sandbox) {
