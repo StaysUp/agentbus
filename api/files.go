@@ -110,6 +110,24 @@ func (a *API) uploadSessionFile(w http.ResponseWriter, r *http.Request, id strin
 		writeError(w, http.StatusServiceUnavailable, fileOffline)
 		return
 	}
+	if r.ContentLength > queue.MaxSessionFileBytes {
+		writeError(w, http.StatusRequestEntityTooLarge, fileTooLarge)
+		return
+	}
+	reserve := int64(queue.MaxSessionFileBytes)
+	if r.ContentLength > 0 {
+		reserve = r.ContentLength
+	}
+	slot, err := a.cfg.Queue.ReserveFile(reserve)
+	if errors.Is(err, queue.ErrTooManyFileBytes) {
+		writeError(w, http.StatusTooManyRequests, fileBusy)
+		return
+	}
+	if err != nil {
+		a.internal(w)
+		return
+	}
+	defer slot.Release()
 	data, err := io.ReadAll(r.Body)
 	var maxErr *http.MaxBytesError
 	if errors.As(err, &maxErr) {
@@ -138,7 +156,7 @@ func (a *API) uploadSessionFile(w http.ResponseWriter, r *http.Request, id strin
 		return
 	}
 	storedName := sessionFileName(rawName, mediaType)
-	job, err := a.cfg.Queue.AskFileBy(queue.DefaultTeam, wsp.Machine, ids.WorkspaceID(wsp.ID), id, storedName, mediaType, data, callerOf(r).actor())
+	job, err := a.cfg.Queue.AskFileWithSlot(slot, queue.DefaultTeam, wsp.Machine, ids.WorkspaceID(wsp.ID), id, storedName, mediaType, data, callerOf(r).actor())
 	switch {
 	case writeRevoked(w, err):
 		return
@@ -154,7 +172,7 @@ func (a *API) uploadSessionFile(w http.ResponseWriter, r *http.Request, id strin
 	}
 	defer func() {
 		_, _ = a.cfg.Queue.Cancel(queue.DefaultTeam, job.ID)
-		_ = a.cfg.Queue.DropFile(queue.DefaultTeam, job.ID)
+		_ = a.cfg.Queue.DropFile(queue.DefaultTeam, job.ID, job.Spec.FileKey)
 	}()
 	done, err := a.awaitHome(r, job)
 	if err != nil || done.Ended == nil {

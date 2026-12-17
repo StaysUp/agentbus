@@ -44,16 +44,98 @@ type pendingFile struct {
 	made      time.Time
 }
 
+// FileSlot is a byte reservation against MaxPendingFileBytes held while an
+// upload body is being read and its job is queued. Callers defer Release and
+// pass the slot to AskFileWithSlot.
+type FileSlot struct {
+	q        *Queue
+	reserved int64
+	done     bool
+}
+
+// ReserveFile reserves n bytes against MaxPendingFileBytes before reading an
+// upload body, reaping expired in-flight uploads first.
+func (q *Queue) ReserveFile(n int64) (*FileSlot, error) {
+	if n < 0 {
+		n = 0
+	}
+	q.fileMu.Lock()
+	defer q.fileMu.Unlock()
+	q.forgetFilesLocked(q.now())
+	if q.fileBytes+n > MaxPendingFileBytes {
+		return nil, ErrTooManyFileBytes
+	}
+	q.fileBytes += n
+	return &FileSlot{q: q, reserved: n}, nil
+}
+
+// Release returns any uncommitted bytes reserved by s back to the pool.
+func (s *FileSlot) Release() {
+	if s == nil {
+		return
+	}
+	s.q.fileMu.Lock()
+	defer s.q.fileMu.Unlock()
+	if s.done {
+		return
+	}
+	s.q.fileBytes -= s.reserved
+	s.reserved = 0
+	s.done = true
+}
+
+func (s *FileSlot) commit(key string, data []byte, mediaType string, now time.Time) error {
+	s.q.fileMu.Lock()
+	defer s.q.fileMu.Unlock()
+	if s.done {
+		return ErrTooManyFileBytes
+	}
+	actual := int64(len(data))
+	if actual > s.reserved {
+		s.q.forgetFilesLocked(now)
+		if s.q.fileBytes+(actual-s.reserved) > MaxPendingFileBytes {
+			return ErrTooManyFileBytes
+		}
+	}
+	if s.q.files == nil {
+		s.q.files = map[string]pendingFile{}
+	}
+	s.q.files[key] = pendingFile{data: data, mediaType: mediaType, made: now}
+	s.q.fileBytes += actual - s.reserved
+	s.reserved = 0
+	s.done = true
+	return nil
+}
+
 // AskFileBy makes a file job (KindFile): the runner of machine fetches the
 // file bytes held in memory for this job, writes them into the session's own
 // folder, and answers the stored path. Held in memory only and removed once
 // read (DropFile).
 func (q *Queue) AskFileBy(team, machine string, workspace ids.WorkspaceID, session, name, mediaType string, data []byte, by *By) (Job, error) {
-	q.fileMu.Lock()
-	defer q.fileMu.Unlock()
-	q.forgetFilesLocked(q.now())
-	if q.fileBytes+int64(len(data)) > MaxPendingFileBytes {
-		return Job{}, ErrTooManyFileBytes
+	slot, err := q.ReserveFile(int64(len(data)))
+	if err != nil {
+		return Job{}, err
+	}
+	defer slot.Release()
+	return q.AskFileWithSlot(slot, team, machine, workspace, session, name, mediaType, data, by)
+}
+
+// AskFileWithSlot is AskFileBy using a FileSlot reserved before reading the
+// request body. The payload is placed in memory under a fresh ephemeral key
+// before the SQLite transaction starts, so fileMu is never held across DB I/O
+// and a runner that takes the job immediately always finds the bytes.
+func (q *Queue) AskFileWithSlot(slot *FileSlot, team, machine string, workspace ids.WorkspaceID, session, name, mediaType string, data []byte, by *By) (Job, error) {
+	if slot == nil {
+		var err error
+		slot, err = q.ReserveFile(int64(len(data)))
+		if err != nil {
+			return Job{}, err
+		}
+		defer slot.Release()
+	}
+	key := NewID("fil_")
+	if err := slot.commit(key, data, mediaType, q.now()); err != nil {
+		return Job{}, err
 	}
 	spec := Spec{
 		Machine:       machine,
@@ -61,6 +143,7 @@ func (q *Queue) AskFileBy(team, machine string, workspace ids.WorkspaceID, sessi
 		FileSession:   session,
 		FileName:      name,
 		FileMediaType: mediaType,
+		FileKey:       key,
 	}
 	links := Links{ApplyBy: by}
 	job, _, err := q.createAt(team, KindFile, "", spec, links, nil, "", nil, nil, func(tx *sql.Tx) error {
@@ -80,22 +163,18 @@ func (q *Queue) AskFileBy(team, machine string, workspace ids.WorkspaceID, sessi
 		return dropJobsTx(tx, team, KindFile, `cancel = ?`, 1)
 	})
 	if err != nil {
+		q.dropFilePayload(key)
 		return Job{}, err
 	}
-	if q.files == nil {
-		q.files = map[string]pendingFile{}
-	}
-	q.files[job.ID] = pendingFile{data: data, mediaType: mediaType, made: q.now()}
-	q.fileBytes += int64(len(data))
 	return job, nil
 }
 
 // PendingFile is the uploaded bytes and media type held in memory for file
-// job id, or false once dropped or expired.
-func (q *Queue) PendingFile(id string) ([]byte, string, bool) {
+// key, or false once dropped or expired.
+func (q *Queue) PendingFile(key string) ([]byte, string, bool) {
 	q.fileMu.Lock()
 	defer q.fileMu.Unlock()
-	f, ok := q.files[id]
+	f, ok := q.files[key]
 	if !ok {
 		return nil, "", false
 	}
@@ -112,19 +191,27 @@ func (q *Queue) FileShown(id string) (*SessionFile, bool) {
 	return s.file, ok && s.file != nil
 }
 
-// DropFile removes the file job id once ended, its in-memory payload, and
-// what control holds of its answer: it is read once, and kept nowhere.
-func (q *Queue) DropFile(team, id string) error {
-	q.fileMu.Lock()
-	if f, ok := q.files[id]; ok {
-		q.fileBytes -= int64(len(f.data))
-		delete(q.files, id)
-	}
-	q.fileMu.Unlock()
+// DropFile removes the file job id once ended, its in-memory payload keyed by
+// fileKey, and what control holds of its answer: it is read once, and kept
+// nowhere.
+func (q *Queue) DropFile(team, id, fileKey string) error {
+	q.dropFilePayload(fileKey)
 	q.shownMu.Lock()
 	delete(q.shown, id)
 	q.shownMu.Unlock()
 	return q.dropJobs(team, KindFile, `id = ?`, id)
+}
+
+func (q *Queue) dropFilePayload(key string) {
+	if key == "" {
+		return
+	}
+	q.fileMu.Lock()
+	if f, ok := q.files[key]; ok {
+		q.fileBytes -= int64(len(f.data))
+		delete(q.files, key)
+	}
+	q.fileMu.Unlock()
 }
 
 func (q *Queue) forgetFiles(now time.Time) {

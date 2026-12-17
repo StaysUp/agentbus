@@ -12,6 +12,7 @@ import (
 
 	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
+	"github.com/staysup/agentbus/policy"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
 	"github.com/staysup/agentbus/testwait"
@@ -77,19 +78,31 @@ func TestUploadSessionFileValidationAndAuth(t *testing.T) {
 		t.Fatalf("oversized image: %d, want 413", code)
 	}
 
-	// Turn token authority: another workspace's Copy turn token gets 403.
+	// Turn token authority: another Copy workspace's turn token gets 403.
 	otherWS := e.makeWorkspace(t, ref, machine, true)
 	otherSess := e.makeSession(t, otherWS)
 	grants := map[string]run.Grant{
-		"tok_other": {Session: otherSess, Turn: "t_other", Root: otherSess},
+		"tok_other": {Session: otherSess, Turn: "t_other", Root: otherSess, Policy: policy.Of(policy.Copy)},
 	}
 	e.api.cfg.RunnerTokens = fakeTurns(e.store, grants)
 	req := e.req(t, "POST", "/api/v0/sessions/"+sess+"/files", bytes.NewReader(samplePNG))
 	req.Header.Set("Authorization", "Bearer tok_other")
 	req.Header.Set("Content-Type", "image/png")
 	if resp, _ := do(t, req); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("foreign turn token: %d, want 403", resp.StatusCode)
+		t.Fatalf("foreign Copy turn token: %d, want 403", resp.StatusCode)
 	}
+
+	// Pre-read memory reservation: when MaxPendingFileBytes is full, the
+	// handler answers 429 before reading the upload body.
+	fullSlot, err := e.q.ReserveFile(queue.MaxPendingFileBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := upload(sess, "", "image/png", samplePNG); code != http.StatusTooManyRequests {
+		fullSlot.Release()
+		t.Fatalf("pool full: %d, want 429", code)
+	}
+	fullSlot.Release()
 
 	// Closed workspace -> 409.
 	if _, _, err := e.store.Append(event.Event{
@@ -147,7 +160,7 @@ func TestUploadSessionFileAllImageTypesAndCleanup(t *testing.T) {
 				if _, _, err := e.q.Start(e.reporter, att.ID, att.Number, time.Minute); err != nil {
 					return
 				}
-				gotBytes, _, held := e.q.PendingFile(j.ID)
+				gotBytes, _, held := e.q.PendingFile(j.Spec.FileKey)
 				if !held || !bytes.Equal(gotBytes, tc.data) {
 					_, _ = e.q.End(e.reporter, att.ID, att.Number, queue.Finish{
 						Status: queue.Failed, Reason: queue.ReasonSetup,

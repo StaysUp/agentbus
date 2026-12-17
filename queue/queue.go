@@ -518,13 +518,15 @@ type Spec struct {
 	// ProcessesOf, for a processes job: the turn whose processes the
 	// machine's runner lists (t_ and 16 hex digits).
 	ProcessesOf string `json:"processes_of,omitempty"`
-	// FileWorkspace, FileSession, FileName and FileMediaType, for a file job
-	// (KindFile): where the runner writes the uploaded image in the session's
-	// own folder.
+	// FileWorkspace, FileSession, FileName, FileMediaType and FileKey, for a
+	// file job (KindFile): where the runner writes the uploaded image in the
+	// session's own folder, and the ephemeral key under which control holds
+	// the payload in memory until the runner fetches it.
 	FileWorkspace ids.WorkspaceID `json:"file_workspace,omitempty"`
 	FileSession   string          `json:"file_session,omitempty"`
 	FileName      string          `json:"file_name,omitempty"`
 	FileMediaType string          `json:"file_media_type,omitempty"`
+	FileKey       string          `json:"file_key,omitempty"`
 	// MakeWorkspace, on a folder job: the workspace.created a request asked
 	// for on the typed folders, which control's finisher writes once the
 	// job succeeds, with each typed folder's reference filled in

@@ -25,7 +25,7 @@ func TestFileJobEphemeralMemoryAndDrop(t *testing.T) {
 	if job.Kind != KindFile || job.Spec.FileSession != "ses_1" || job.Spec.FileName != "f_01020304-shot.png" {
 		t.Fatalf("unexpected job: %+v", job)
 	}
-	gotBytes, gotMT, ok := q.PendingFile(job.ID)
+	gotBytes, gotMT, ok := q.PendingFile(job.Spec.FileKey)
 	if !ok || !bytes.Equal(gotBytes, payload) || gotMT != "image/png" {
 		t.Fatalf("PendingFile: ok=%v mt=%q len=%d", ok, gotMT, len(gotBytes))
 	}
@@ -67,10 +67,10 @@ func TestFileJobEphemeralMemoryAndDrop(t *testing.T) {
 	if !ok || shown.Path != hostPath || shown.Size != int64(len(payload)) {
 		t.Fatalf("FileShown: ok=%v got=%+v", ok, shown)
 	}
-	if err := q.DropFile(DefaultTeam, job.ID); err != nil {
+	if err := q.DropFile(DefaultTeam, job.ID, job.Spec.FileKey); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, ok := q.PendingFile(job.ID); ok {
+	if _, _, ok := q.PendingFile(job.Spec.FileKey); ok {
 		t.Fatal("PendingFile still held after DropFile")
 	}
 	if _, ok := q.FileShown(job.ID); ok {
@@ -86,14 +86,14 @@ func TestFileJobMemoryCapAndExpiry(t *testing.T) {
 	q, clk := open(t)
 
 	chunk := make([]byte, MaxSessionFileBytes)
-	var idsList []string
+	var keys []string
 	// 6 x 10 MiB = 60 MiB <= 64 MiB succeeds; 7th fails with ErrTooManyFileBytes.
 	for i := 0; i < 6; i++ {
 		j, err := q.AskFileBy(DefaultTeam, conA, ids.WorkspaceID("ws_1"), "ses_1", "f.png", "image/png", chunk, nil)
 		if err != nil {
 			t.Fatalf("upload %d failed: %v", i, err)
 		}
-		idsList = append(idsList, j.ID)
+		keys = append(keys, j.Spec.FileKey)
 	}
 	if _, err := q.AskFileBy(DefaultTeam, conA, ids.WorkspaceID("ws_1"), "ses_1", "f.png", "image/png", chunk, nil); !errors.Is(err, ErrTooManyFileBytes) {
 		t.Fatalf("7th upload err = %v, want ErrTooManyFileBytes", err)
@@ -103,9 +103,9 @@ func TestFileJobMemoryCapAndExpiry(t *testing.T) {
 	if _, err := q.Sweep(); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range idsList {
-		if _, _, ok := q.PendingFile(id); ok {
-			t.Fatalf("expired upload %s still in memory", id)
+	for _, key := range keys {
+		if _, _, ok := q.PendingFile(key); ok {
+			t.Fatalf("expired upload %s still in memory", key)
 		}
 	}
 	// After expiry, a new upload succeeds immediately.
@@ -113,5 +113,51 @@ func TestFileJobMemoryCapAndExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upload after expiry failed: %v", err)
 	}
-	_ = q.DropFile(DefaultTeam, j.ID)
+	_ = q.DropFile(DefaultTeam, j.ID, j.Spec.FileKey)
+}
+
+func TestFileSlotReservationAndRollback(t *testing.T) {
+	t.Parallel()
+	q, _ := open(t)
+	// Reserve the entire 64 MiB pool before reading any body: another reservation fails.
+	slot, err := q.ReserveFile(MaxPendingFileBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.ReserveFile(1); !errors.Is(err, ErrTooManyFileBytes) {
+		t.Fatalf("expected ErrTooManyFileBytes when pool reserved, got %v", err)
+	}
+	// Commit a small 4-byte payload using that slot: the unused bytes return to the pool.
+	j, err := q.AskFileWithSlot(slot, DefaultTeam, conA, ids.WorkspaceID("ws_slot"), "ses_1", "f.png", "image/png", []byte("tiny"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot.Release() // idempotent after commit
+	slot2, err := q.ReserveFile(MaxPendingFileBytes - 4)
+	if err != nil {
+		t.Fatalf("unused reserved bytes were not released on commit: %v", err)
+	}
+	slot2.Release()
+	if err := q.DropFile(DefaultTeam, j.ID, j.Spec.FileKey); err != nil {
+		t.Fatal(err)
+	}
+	// A failed DB transaction rolls back the committed payload and frees its bytes.
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	if _, err := q.db.Exec(`INSERT INTO copies(id, team, runner, kind, folder, created, closed) VALUES('ws_closed', ?, ?, 'copy', 'ws_closed', 0, 1)`, DefaultTeam, rn.ID); err != nil {
+		t.Fatal(err)
+	}
+	slot3, err := q.ReserveFile(MaxPendingFileBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slot3.Release()
+	if _, err := q.AskFileWithSlot(slot3, DefaultTeam, conA, ids.WorkspaceID("ws_closed"), "ses_1", "f.png", "image/png", make([]byte, MaxSessionFileBytes), nil); !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("expected ErrSessionClosed, got %v", err)
+	}
+	// Entire pool must be free again after rollback.
+	slot4, err := q.ReserveFile(MaxPendingFileBytes)
+	if err != nil {
+		t.Fatalf("bytes leaked after failed AskFileWithSlot: %v", err)
+	}
+	slot4.Release()
 }

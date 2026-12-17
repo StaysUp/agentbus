@@ -25,7 +25,7 @@ func (s *Server) attemptFile(w http.ResponseWriter, r *http.Request, rn queue.Ru
 		fail(w, http.StatusNotFound, "this attempt carries no file")
 		return
 	}
-	data, _, ok := s.cfg.Queue.PendingFile(job.ID)
+	data, _, ok := s.cfg.Queue.PendingFile(job.Spec.FileKey)
 	if !ok {
 		fail(w, http.StatusNotFound, "this file is no longer held")
 		return
