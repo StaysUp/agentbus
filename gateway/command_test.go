@@ -295,3 +295,30 @@ func TestForbiddenSeesAnOptionsValueInItsWord(t *testing.T) {
 		t.Errorf("tar --use-compress-program=xz: %v, want allowed", d)
 	}
 }
+
+// ssh -o takes its option as a word of its own, NAME=VALUE, and runs a
+// ProxyCommand or LocalCommand value as a shell line. As a line, that word
+// reads as the assignment ProxyCommand=git before the command push origin, so
+// git push was never seen. The value of such a word is probed as -oNAME=VALUE's.
+func TestForbiddenSeesANameValueArgument(t *testing.T) {
+	r := Rules{Allow: []string{"*"}, Forbid: []string{"git push"}, Unlisted: Ask}
+	for _, line := range []string{
+		`ssh -o "ProxyCommand=git push origin" host`,
+		`ssh -o ProxyCommand="git push origin" host`,
+		`ssh -o "LocalCommand=git push" -o PermitLocalCommand=yes host`,
+	} {
+		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
+			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
+		}
+	}
+	for _, line := range []string{
+		`ssh -o "StrictHostKeyChecking=no" host`,
+		"git -c user.name=x commit -m y",
+		`curl "https://x/?a=b"`,
+		"make CC=gcc",
+	} {
+		if d, _ := DecideCommand(r, line); d != Allow {
+			t.Errorf("%s: %v, want allowed", line, d)
+		}
+	}
+}

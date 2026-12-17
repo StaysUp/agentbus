@@ -404,7 +404,11 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		if !w.probeText(x.text, depth, false) {
 			return opaque, false
 		}
-		for _, v := range optionValues(x.text) {
+		values := optionValues(x.text)
+		if v, ok := nameValue(x.text); ok {
+			values = append(values, v)
+		}
+		for _, v := range values {
 			if !w.probeText(v, depth, false) {
 				return opaque, false
 			}
@@ -461,6 +465,26 @@ func optionValues(s string) []string {
 		out = append(out, v)
 	}
 	return out
+}
+
+// nameValue is the value of a word written NAME=VALUE that does not start
+// with a dash: ssh -o "ProxyCommand=git push origin" gives the option as a
+// word of its own, and ssh runs its value as a shell line. As a line, that
+// word reads as an assignment before a command, so the value is probed as
+// optionValues' are. NAME is letters, digits, underscore, dash and dot, the
+// shape of an option or a setting; a word with another character before the
+// first = (a URL such as https://x/?a=b, a path) is no such word.
+func nameValue(s string) (string, bool) {
+	name, v, ok := strings.Cut(s, "=")
+	if !ok || name == "" || v == "" || name[0] == '-' {
+		return "", false
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
+			return "", false
+		}
+	}
+	return v, true
 }
 
 // isTail says whether words are the end of covered, the same words.
