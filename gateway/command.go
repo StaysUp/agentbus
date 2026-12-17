@@ -893,7 +893,7 @@ func execCommands(script string) []string {
 					key = false
 				}
 				open = append(open, '$')
-				prev, prevWord = '{', ""
+				prev, prevWord = '(', ""
 				continue
 			}
 			prev, prevWord = '`', ""
@@ -917,7 +917,7 @@ func execCommands(script string) []string {
 			key = false
 			if hasExpr {
 				open = append(open, '$')
-				prev, prevWord = '{', ""
+				prev, prevWord = '(', ""
 			} else {
 				prev, prevWord = '`', ""
 			}
@@ -927,11 +927,15 @@ func execCommands(script string) []string {
 				k++
 			}
 			// The shorthand {cmd} or {…, cmd}: the value of a variable.
-			if script[i:k] == "cmd" && len(open) > 0 && open[len(open)-1] == '{' &&
+			if script[i:k] == "cmd" && len(open) > 0 && (open[len(open)-1] == '{' || open[len(open)-1] == 'o') &&
 				(prev == '{' || prev == ',') && (nextIs(script, k, ',') || nextIs(script, k, '}')) {
 				out = append(out, runTimeCommand)
 			}
-			prev, prevWord = c, script[i:k]
+			word := script[i:k]
+			if prev == '.' {
+				word = "." // a property name (stats.in), never a keyword
+			}
+			prev, prevWord = c, word
 			key = script[i:k] == "cmd" && nextIs(script, k, ':')
 			i = k
 			if key {
@@ -939,15 +943,39 @@ func execCommands(script string) []string {
 				prev = ':'
 			}
 		default:
+			if (c == '+' || c == '-') && i+1 < len(script) && script[i+1] == c {
+				prev, prevWord, key = ')', "", false
+				i += 2
+				continue
+			}
+			if c == '=' && i+1 < len(script) && script[i+1] == '>' {
+				prev, prevWord, key = '=', "=>", false
+				i += 2
+				continue
+			}
+			nextPrev := c
 			switch c {
-			case '{', '[', '(':
+			case '{':
+				if isObjectBrace(prev, prevWord) {
+					open = append(open, 'o')
+				} else {
+					open = append(open, '{')
+				}
+			case '[', '(':
 				open = append(open, c)
-			case '}', ']', ')':
+			case '}':
+				if len(open) > 0 {
+					if open[len(open)-1] == 'o' {
+						nextPrev = ')'
+					}
+					open = open[:len(open)-1]
+				}
+			case ']', ')':
 				if len(open) > 0 {
 					open = open[:len(open)-1]
 				}
 			}
-			prev, prevWord, key = c, "", false
+			prev, prevWord, key = nextPrev, "", false
 			i++
 		}
 	}
@@ -968,13 +996,25 @@ func isJSSpace(c byte) bool {
 // regular expression rather than a division.
 func regexAllowed(prev byte, prevWord string) bool {
 	switch prevWord {
-	case "return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "await":
+	case "return", "typeof", "case", "do", "else", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "await", "=>":
 		return true
 	case "":
 	default:
 		return false
 	}
 	return prev == 0 || strings.IndexByte("(,=:[!&|?{};+-*%<>~^", prev) >= 0
+}
+
+// isObjectBrace says whether a { after prev (and prevWord) starts an object
+// literal expression rather than a statement or function body block.
+func isObjectBrace(prev byte, prevWord string) bool {
+	switch prevWord {
+	case "return", "typeof", "case", "in", "of", "new", "delete", "void", "throw", "instanceof", "yield", "await":
+		return true
+	case "":
+		return prev != 0 && strings.IndexByte("(,=:[!&|?+-*%<>~^", prev) >= 0
+	}
+	return false
 }
 
 // regexEnd is the index after the regular expression literal at s[i],
@@ -1126,10 +1166,20 @@ func jsEscape(s string, k int, octal bool) (r rune, has bool, next int) {
 		return 'x', true, k + 2
 	case 'u':
 		if k+2 < len(s) && s[k+2] == '{' {
-			if end := strings.IndexByte(s[k+3:], '}'); end > 0 {
-				if v, ok := hexN(s[k+3 : k+3+end]); ok {
-					return v, true, k + 4 + end
+			var v rune
+			end := k + 3
+			for end < len(s) && s[end] != '}' {
+				d, ok := hexDigit(s[end])
+				if !ok {
+					break
 				}
+				if v <= utf8.MaxRune {
+					v = v*16 + d
+				}
+				end++
+			}
+			if end > k+3 && end < len(s) && s[end] == '}' && v <= utf8.MaxRune {
+				return v, true, end + 1
 			}
 			return 'u', true, k + 2
 		}
@@ -1163,23 +1213,30 @@ func jsEscape(s string, k int, octal bool) (r rune, has bool, next int) {
 	return ch, true, k + 1 + w
 }
 
+func hexDigit(c byte) (rune, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return rune(c - '0'), true
+	case c >= 'a' && c <= 'f':
+		return rune(c - 'a' + 10), true
+	case c >= 'A' && c <= 'F':
+		return rune(c - 'A' + 10), true
+	default:
+		return 0, false
+	}
+}
+
 func hexN(s string) (rune, bool) {
 	if len(s) == 0 {
 		return 0, false
 	}
 	var r rune
 	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c >= '0' && c <= '9':
-			r = r*16 + rune(c-'0')
-		case c >= 'a' && c <= 'f':
-			r = r*16 + rune(c-'a'+10)
-		case c >= 'A' && c <= 'F':
-			r = r*16 + rune(c-'A'+10)
-		default:
+		d, ok := hexDigit(s[i])
+		if !ok {
 			return 0, false
 		}
+		r = r*16 + d
 		if r > utf8.MaxRune {
 			return 0, false
 		}

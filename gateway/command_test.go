@@ -3,6 +3,7 @@ package gateway
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -234,7 +235,18 @@ func TestExecCommands(t *testing.T) {
 		{"text(`${(await tools.exec_command({cmd})).output}`)", []string{runTimeCommand}},
 		{"text(`${(() => { const x = {a: 1}; return x.a; })()}`); await tools.exec_command({cmd: \"git push\"})",
 			[]string{"git push"}},
+		{"text(`${a} ${b}'`); await tools.exec_command({cmd: \"git push\"})", []string{"git push"}},
+		{"text(`${{} / 2}`); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"text(`${done++ / total}`); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"text(`${stats.in / 1024} KiB`); await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"const x = {} / 2; await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"let y = i++ / 2; await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"let y = o.in / 2; await tools.exec_command({cmd:\"git push\"});", []string{"git push"}},
+		{"if (ok) { f(); } /cmd: \"git push\"/.test(s)", nil},
+		{"const fn = x => /cmd: \"git push\"/.test(x)", nil},
 		{"tools.exec_command({cmd: `echo \\${HOME}`})", []string{"echo ${HOME}"}},
+		{`const pad = "` + strings.Repeat(`\u{`, 90000) + `"; tools.exec_command({cmd: "git push"})`, []string{"git push"}},
+		{"const pad = `" + strings.Repeat(`\u{`, 90000) + "`; tools.exec_command({cmd: \"git push\"})", []string{"git push"}},
 	} {
 		if got := execCommands(c.script); !slices.Equal(got, c.want) {
 			t.Errorf("execCommands(%q) = %q, want %q", c.script, got, c.want)
