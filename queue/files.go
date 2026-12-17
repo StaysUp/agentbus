@@ -151,6 +151,7 @@ func (q *Queue) AskFileWithSlot(slot *FileSlot, team, machine string, workspace 
 			return err
 		}
 		if workspace != "" {
+			// Legacy CloseSession records (B14) still mark copies.closed.
 			var closed sql.NullInt64
 			err := tx.QueryRow(`SELECT closed FROM copies WHERE id = ? AND team = ?`, string(workspace), team).Scan(&closed)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -197,6 +198,7 @@ func (q *Queue) FileClosedSince(team string, ws ids.WorkspaceID, since time.Time
 	if ws == "" {
 		return false, nil
 	}
+	// Legacy CloseSession records (B14) still mark copies.closed.
 	var one int
 	err := q.rd.QueryRow(`SELECT 1 FROM copies WHERE id = ? AND team = ? AND closed IS NOT NULL`, string(ws), team).Scan(&one)
 	if err == nil {

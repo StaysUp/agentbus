@@ -273,8 +273,67 @@ func TestXProcSessionFileUpload(t *testing.T) {
 	if code/100 != 2 {
 		t.Fatalf("close: %d %s", code, raw)
 	}
-	waitFor(t, "session files removed on workspace close", func() bool {
-		_, err := os.Stat(uploaded.Path)
+	waitFor(t, "session files removed and workspace closed recorded", func() bool {
+		if _, err := os.Stat(uploaded.Path); !os.IsNotExist(err) {
+			return false
+		}
+		c, b := x.get("/api/v0/workspaces/" + ws.Workspace)
+		if c != http.StatusOK {
+			return false
+		}
+		var view struct {
+			Closed *string `json:"closed"`
+		}
+		return json.Unmarshal(b, &view) == nil && view.Closed != nil
+	})
+
+	// After close (or put-away), uploading a new image before the next turn
+	// succeeds (201), the next turn rebuilds the copy with the new image
+	// exposed, and closing again removes it.
+	reqReopen, err := http.NewRequest(http.MethodPost, x.base+"/api/v0/sessions/"+ses.Session+"/files?name=after-close.png", bytes.NewReader(pngBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqReopen.Header.Set("Authorization", "Bearer "+x.tok)
+	reqReopen.Header.Set("Content-Type", "image/png")
+	respReopen, err := http.DefaultClient.Do(reqReopen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer respReopen.Body.Close()
+	if respReopen.StatusCode != http.StatusCreated {
+		t.Fatalf("upload after close status = %d, want 201", respReopen.StatusCode)
+	}
+	var uploadedAfter queue.SessionFile
+	if err := json.NewDecoder(respReopen.Body).Decode(&uploadedAfter); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(uploadedAfter.Path); err != nil || !bytes.Equal(got, pngBytes) {
+		t.Fatalf("uploaded file after close unreadable: err=%v len=%d", err, len(got))
+	}
+	code, st2 := x.startTurnX(map[string]any{
+		"session": ses.Session,
+		"agent":   "claude",
+		"prompt":  "Inspect the follow-up screenshot at " + uploadedAfter.Path,
+	})
+	if code/100 != 2 {
+		t.Fatalf("follow-up startTurn: %d %+v", code, st2)
+	}
+	x.waitTurnEnd(st2.Turn, "completed")
+	code, raw = x.post("/api/v0/workspaces/"+ws.Workspace+"/discard", nil)
+	if code/100 != 2 {
+		t.Fatalf("second discard: %d %s", code, raw)
+	}
+	waitFor(t, "second discard recorded", func() bool {
+		c, b := x.get("/api/v0/workspaces/" + ws.Workspace + "/changes")
+		return c == 200 && !strings.Contains(string(b), "made.txt")
+	})
+	code, raw = x.post("/api/v0/workspaces/"+ws.Workspace+"/close", nil)
+	if code/100 != 2 {
+		t.Fatalf("second close: %d %s", code, raw)
+	}
+	waitFor(t, "follow-up session file removed on second close", func() bool {
+		_, err := os.Stat(uploadedAfter.Path)
 		return os.IsNotExist(err)
 	})
 }

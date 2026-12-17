@@ -111,14 +111,61 @@ func TestUploadSessionFileValidationAndAuth(t *testing.T) {
 		t.Fatalf("direct workspace: %d %s, want 409", code, raw)
 	}
 
-	// Closed workspace -> 409.
+	// A put-away or closed Copy workspace still accepts uploads so a user
+	// returning after idle put-away can attach an image before the next turn
+	// rebuilds the copy.
 	if _, _, err := e.store.Append(event.Event{
 		ID: "evt_close_file_test", Kind: event.WorkspaceClosed, Workspace: ws, Time: time.Now().UTC(),
 	}); err != nil {
 		t.Fatal(err)
 	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		var j queue.Job
+		var att queue.Attempt
+		found := false
+		testwait.Until(t, "put-away file job queued or stopped", func() bool {
+			select {
+			case <-stop:
+				return true
+			default:
+			}
+			gotJ, gotAtt, ok, _, err := e.q.Take(e.reporter, time.Minute, queue.LaneFolders)
+			if err != nil || !ok {
+				return false
+			}
+			j, att, found = gotJ, gotAtt, true
+			return true
+		})
+		if !found || j.Kind != queue.KindFile {
+			return
+		}
+		if _, _, err := e.q.Start(e.reporter, att.ID, att.Number, time.Minute); err != nil {
+			return
+		}
+		res, _ := json.Marshal(queue.Result{File: &queue.SessionFile{
+			Path:      filepath.Join("/runner/workdir/.files", string(j.Spec.FileWorkspace), j.Spec.FileSession, j.Spec.FileName),
+			Name:      j.Spec.FileName,
+			Size:      int64(len(samplePNG)),
+			MediaType: j.Spec.FileMediaType,
+		}})
+		_, _ = e.q.End(e.reporter, att.ID, att.Number, queue.Finish{Status: queue.Finished, Result: res})
+	}()
+	code, raw := upload(sess, "name=after-putaway.png", "image/png", samplePNG)
+	close(stop)
+	<-done
+	if code != http.StatusCreated {
+		t.Fatalf("put-away workspace upload: %d %s, want 201", code, raw)
+	}
+
+	// While a close job is actively queued for the workspace, uploads are refused (409).
+	if _, _, err := e.q.Create(queue.DefaultTeam, queue.KindClose, "", queue.Spec{Workspace: ids.WorkspaceID(ws), Machine: machine}, queue.Links{}); err != nil {
+		t.Fatal(err)
+	}
 	if code, _ := upload(sess, "", "image/png", samplePNG); code != http.StatusConflict {
-		t.Fatalf("closed workspace: %d, want 409", code)
+		t.Fatalf("closing workspace: %d, want 409", code)
 	}
 }
 
