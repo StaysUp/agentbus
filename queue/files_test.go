@@ -219,4 +219,47 @@ func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob2.Created); err != nil || closed {
 		t.Fatalf("for upload after earlier close: closed=%v err=%v, want false", closed, err)
 	}
+
+	// A future-scheduled queued put-away does NOT block new uploads or trigger FileClosedSince,
+	// nor does a put-away finished with Kept (no copy removed).
+	clk.add(time.Second)
+	future := clk.now().Add(30 * time.Minute)
+	pa, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: ws, Machine: conA}, Links{Because: &Because{On: "on_1", Event: "evt_1", Seq: 1}}, nil, "", nil, &future, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob2.Created); err != nil || closed {
+		t.Fatalf("during queued put-away: closed=%v err=%v, want false", closed, err)
+	}
+	fJob3, err := q.AskFileBy(DefaultTeam, conA, ws, "ses_1", "f_4.png", "image/png", []byte("png"), nil)
+	if err != nil {
+		t.Fatalf("upload during queued future put-away should succeed: %v", err)
+	}
+	defer q.DropFile(DefaultTeam, fJob3.ID, fJob3.Spec.FileKey)
+
+	// Mark that put-away finished as KeptUnapplied: still NOT a close.
+	clk.add(time.Second)
+	keptRes, _ := json.Marshal(Result{Kept: KeptUnapplied, OutcomeDue: true})
+	if _, err := q.db.Exec(`UPDATE jobs SET state = ?, result = ?, updated = ?, ended = ? WHERE id = ?`,
+		Finished, string(keptRes), nanos(clk.now()), nanos(clk.now()), pa.ID); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob3.Created); err != nil || closed {
+		t.Fatalf("after kept put-away: closed=%v err=%v, want false", closed, err)
+	}
+
+	// Once a put-away is actually taken/running, it DOES block uploads and trigger FileClosedSince.
+	paRun, _, err := q.create(DefaultTeam, KindPutAway, "", Spec{Workspace: ws, Machine: conA}, Links{Because: &Because{On: "on_2", Event: "evt_2", Seq: 2}}, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := takes(t, q, rn); got != paRun.ID {
+		t.Fatalf("expected runner to take put-away %s, got %s", paRun.ID, got)
+	}
+	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob3.Created); err != nil || !closed {
+		t.Fatalf("during taken put-away: closed=%v err=%v, want true", closed, err)
+	}
+	if _, err := q.AskFileBy(DefaultTeam, conA, ws, "ses_1", "f_5.png", "image/png", []byte("png"), nil); !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("upload during taken put-away: err=%v, want ErrSessionClosed", err)
+	}
 }

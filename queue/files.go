@@ -162,8 +162,9 @@ func (q *Queue) AskFileWithSlot(slot *FileSlot, team, machine string, workspace 
 			}
 			var closing int
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs
-				WHERE team = ? AND kind IN ('close','put_away')
-				  AND state IN ('queued','taken','running')
+				WHERE team = ?
+				  AND ((kind = 'close' AND state IN ('queued','taken','running'))
+				    OR (kind = 'put_away' AND state IN ('taken','running')))
 				  AND `+jobWorkspace+` = ?`, team, string(workspace)).Scan(&closing); err != nil {
 				return err
 			}
@@ -208,10 +209,11 @@ func (q *Queue) FileClosedSince(team string, ws ids.WorkspaceID, since time.Time
 		return false, err
 	}
 	err = q.rd.QueryRow(`SELECT 1 FROM jobs
-		WHERE team = ? AND kind IN ('close','put_away')
-		  AND state IN ('queued','taken','running','finished')
+		WHERE team = ?
 		  AND `+jobWorkspace+` = ?
-		  AND (state != 'finished' OR ended >= ?)
+		  AND ((kind = 'close' AND state IN ('queued','taken','running'))
+		    OR (kind = 'put_away' AND state IN ('taken','running'))
+		    OR (kind IN ('close','put_away') AND state = 'finished' AND ended >= ? AND COALESCE(json_extract(result, '$.kept'), '') = ''))
 		LIMIT 1`, team, string(ws), nanos(since)).Scan(&one)
 	if err == nil {
 		return true, nil
