@@ -165,4 +165,54 @@ func TestFileWorkUsesOldWorkdirAndRefusesClosing(t *testing.T) {
 	if resClose.Status != http.StatusConflict {
 		t.Fatalf("expected 409 when closing, got %+v", resClose)
 	}
+
+	// Cancelled while waiting for fileMu: writes nothing and returns Cancelled.
+	wdCancel := t.TempDir()
+	rCancel := &Runner{
+		cfg:   Config{Queue: srv.URL, Workdir: wdCancel, Folders: reg, Logf: t.Logf},
+		short: srv.Client(),
+	}
+	cancelCh := make(chan struct{})
+	cancelAt := &attempt{
+		r: rCancel,
+		job: queue.Job{
+			ID:   "job_file_cancel",
+			Kind: queue.KindFile,
+			Spec: queue.Spec{
+				Machine:       reg.Machine(),
+				FileWorkspace: ids.WorkspaceID("ws_cancel00000001"),
+				FileSession:   "ses_cancel",
+				FileName:      "f_00001111-shot.png",
+				FileMediaType: "image/png",
+			},
+		},
+		a:      queue.Attempt{ID: "att_2", Number: 1},
+		cancel: cancelCh,
+		stale:  make(chan struct{}),
+	}
+	rCancel.fileMu.Lock()
+	doneCh := make(chan queue.Finish, 1)
+	fetched := make(chan struct{})
+	srvCancel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(pngBytes)
+		close(fetched)
+	}))
+	t.Cleanup(srvCancel.Close)
+	rCancel.cfg.Queue = srvCancel.URL
+	rCancel.short = srvCancel.Client()
+	cancelCtx, cancelWork := context.WithCancel(context.Background())
+	go func() {
+		doneCh <- rCancel.fileWork(cancelCtx, cancelAt)
+	}()
+	<-fetched
+	cancelWork()
+	rCancel.fileMu.Unlock()
+	finCancel := <-doneCh
+	if finCancel.Status != queue.Cancelled {
+		t.Fatalf("expected Cancelled when cancelled before fileMu write, got %+v", finCancel)
+	}
+	if _, err := os.Stat(isolation.FilesDir(wdCancel, "ws_cancel00000001")); !os.IsNotExist(err) {
+		t.Fatalf("cancelled upload should leave no files on disk, stat err=%v", err)
+	}
 }

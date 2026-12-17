@@ -62,10 +62,22 @@ func (r *Runner) fileWork(ctx context.Context, at *attempt) queue.Finish {
 	}
 	data, err := r.fetchAttemptFile(ctx, at)
 	if err != nil {
+		if ctx.Err() != nil {
+			return queue.Finish{Status: queue.Cancelled}
+		}
 		return refuse(http.StatusConflict, err.Error())
 	}
 	r.fileMu.Lock()
+	if ctx.Err() != nil {
+		r.fileMu.Unlock()
+		return queue.Finish{Status: queue.Cancelled}
+	}
 	path, err := writeSessionFile(workdir, ws, sp.FileSession, sp.FileName, data)
+	if err == nil && ctx.Err() != nil {
+		_ = os.Remove(path)
+		r.fileMu.Unlock()
+		return queue.Finish{Status: queue.Cancelled}
+	}
 	r.fileMu.Unlock()
 	if errors.Is(err, errSessionFilesFull) {
 		return refuse(http.StatusConflict, errSessionFilesFull.Error())
