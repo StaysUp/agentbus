@@ -25,6 +25,15 @@ func (s *Server) attemptFile(w http.ResponseWriter, r *http.Request, rn queue.Ru
 		fail(w, http.StatusNotFound, "this attempt carries no file")
 		return
 	}
+	closed, err := s.cfg.Queue.FileClosedSince(job.Team, job.Spec.FileWorkspace, job.Created)
+	if err != nil {
+		fail(w, http.StatusInternalServerError, "the workspace state could not be checked")
+		return
+	}
+	if closed {
+		fail(w, http.StatusConflict, "this workspace is closing or was closed")
+		return
+	}
 	data, _, ok := s.cfg.Queue.PendingFile(job.Spec.FileKey)
 	if !ok {
 		fail(w, http.StatusNotFound, "this file is no longer held")

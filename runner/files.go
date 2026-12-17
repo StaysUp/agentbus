@@ -96,6 +96,9 @@ func (r *Runner) fetchAttemptFile(ctx context.Context, at *attempt) ([]byte, err
 		return nil, errFileFetch
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusConflict {
+		return nil, errFileClosing
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, errFileFetch
 	}
@@ -112,6 +115,7 @@ func (e fixedErr) Error() string { return string(e) }
 
 const (
 	errFileFetch        fixedErr = "the uploaded file could not be fetched from control; send it again"
+	errFileClosing      fixedErr = "this workspace is closing or was closed; try again"
 	errSessionFilesFull fixedErr = "this session's files folder is full; maximum is 50 files or 100 MiB"
 )
 

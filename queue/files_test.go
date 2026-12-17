@@ -161,3 +161,62 @@ func TestFileSlotReservationAndRollback(t *testing.T) {
 	}
 	slot4.Release()
 }
+
+func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
+	t.Parallel()
+	q, clk := open(t)
+	rn := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})
+	ws := ids.WorkspaceID("ws_close_race_01")
+
+	// Upload queued before any close starts.
+	fJob, err := q.AskFileBy(DefaultTeam, conA, ws, "ses_1", "f_1.png", "image/png", []byte("png"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer q.DropFile(DefaultTeam, fJob.ID, fJob.Spec.FileKey)
+	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob.Created); err != nil || closed {
+		t.Fatalf("before close: closed=%v err=%v, want false", closed, err)
+	}
+
+	// Queue a close for the same workspace: FileClosedSince is true and a new
+	// upload is refused while the close is in flight.
+	clk.add(time.Second)
+	cl, _, err := q.create(DefaultTeam, KindClose, "", Spec{Workspace: ws, Machine: conA}, Links{}, nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob.Created); err != nil || !closed {
+		t.Fatalf("during queued close: closed=%v err=%v, want true", closed, err)
+	}
+	if _, err := q.AskFileBy(DefaultTeam, conA, ws, "ses_1", "f_2.png", "image/png", []byte("png"), nil); !errors.Is(err, ErrSessionClosed) {
+		t.Fatalf("upload during queued close: err=%v, want ErrSessionClosed", err)
+	}
+
+	// Finish the close after fJob.Created: FileClosedSince stays true for fJob.
+	if got := takes(t, q, rn); got != cl.ID {
+		t.Fatalf("expected runner to take close %s, got %s", cl.ID, got)
+	}
+	att := mustAttempt(t, q, cl.ID)
+	if _, _, err := q.Start(rn.ID, att, 1, lease); err != nil {
+		t.Fatal(err)
+	}
+	clk.add(time.Second)
+	if _, err := q.End(rn.ID, att, 1, Finish{Status: Finished}); err != nil {
+		t.Fatal(err)
+	}
+	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob.Created); err != nil || !closed {
+		t.Fatalf("after close finished >= fJob.Created: closed=%v err=%v, want true", closed, err)
+	}
+
+	// A new upload created strictly after the close finished is NOT blocked by
+	// that earlier close.
+	clk.add(time.Second)
+	fJob2, err := q.AskFileBy(DefaultTeam, conA, ws, "ses_1", "f_3.png", "image/png", []byte("png"), nil)
+	if err != nil {
+		t.Fatalf("upload after close finished failed: %v", err)
+	}
+	defer q.DropFile(DefaultTeam, fJob2.ID, fJob2.Spec.FileKey)
+	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob2.Created); err != nil || closed {
+		t.Fatalf("for upload after earlier close: closed=%v err=%v, want false", closed, err)
+	}
+}

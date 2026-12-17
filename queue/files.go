@@ -159,6 +159,16 @@ func (q *Queue) AskFileWithSlot(slot *FileSlot, team, machine string, workspace 
 			if closed.Valid {
 				return ErrSessionClosed
 			}
+			var closing int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs
+				WHERE team = ? AND kind IN ('close','put_away')
+				  AND state IN ('queued','taken','running')
+				  AND `+jobWorkspace+` = ?`, team, string(workspace)).Scan(&closing); err != nil {
+				return err
+			}
+			if closing > 0 {
+				return ErrSessionClosed
+			}
 		}
 		return dropJobsTx(tx, team, KindFile, `cancel = ?`, 1)
 	})
@@ -179,6 +189,35 @@ func (q *Queue) PendingFile(key string) ([]byte, string, bool) {
 		return nil, "", false
 	}
 	return f.data, f.mediaType, true
+}
+
+// FileClosedSince reports whether workspace ws has an in-flight close or
+// put-away job, had one finish at or after since, or has copies.closed set.
+func (q *Queue) FileClosedSince(team string, ws ids.WorkspaceID, since time.Time) (bool, error) {
+	if ws == "" {
+		return false, nil
+	}
+	var one int
+	err := q.rd.QueryRow(`SELECT 1 FROM copies WHERE id = ? AND team = ? AND closed IS NOT NULL`, string(ws), team).Scan(&one)
+	if err == nil {
+		return true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	err = q.rd.QueryRow(`SELECT 1 FROM jobs
+		WHERE team = ? AND kind IN ('close','put_away')
+		  AND state IN ('queued','taken','running','finished')
+		  AND `+jobWorkspace+` = ?
+		  AND (state != 'finished' OR ended >= ?)
+		LIMIT 1`, team, string(ws), nanos(since)).Scan(&one)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return false, err
 }
 
 // FileShown is what file job id answered. ok is false once control no longer
