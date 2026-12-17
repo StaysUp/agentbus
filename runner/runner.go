@@ -837,6 +837,7 @@ type attempt struct {
 	agentOn bool // counted in Agents (agentStarted), under mu
 
 	refusedSends int  // control refused the turn's changes (addChanges)
+	cutFinishes  int  // the finish was cut off on its way (sendFinish)
 	spaceLost    bool // a kept end's copy is gone (sendOne)
 
 	// token is the attempt's turn token, minted by control (jobs.AttemptStarted),
@@ -1159,20 +1160,29 @@ func (at *attempt) deliver(run context.Context, f queue.Finish) bool {
 		return false
 	}
 	f.LastSeq = at.lastSeq()
-	return wait(func() bool {
-		var j queue.Job
-		status, err := at.post(ctx, "finish", jobs.Finishing(at.a.Number, f), &j, nil)
-		switch {
-		case err == nil && status == http.StatusOK:
-			at.r.down.heard()
-			at.r.cfg.Logf("job %s attempt %d %s %s", at.job.ID, at.a.Number, f.Status, f.Reason)
-		case err == nil && status < 500:
-			at.r.cfg.Logf("job %s finish refused: %d", at.job.ID, status)
-		default:
-			return false
-		}
-		return true
-	})
+	return wait(func() bool { return at.sendFinish(ctx, f) })
+}
+
+// sendFinish sends the finish once, and says whether that settles it: control
+// took it or refused it. One cut off on its way (408) maxRefusedSends times is
+// given up as refused: it meets a limit the link cannot, such as a proxy's, and
+// the turn would never end.
+func (at *attempt) sendFinish(ctx context.Context, f queue.Finish) bool {
+	var j queue.Job
+	status, err := at.post(ctx, "finish", jobs.Finishing(at.a.Number, f), &j, nil)
+	if status == http.StatusRequestTimeout {
+		at.cutFinishes++
+	}
+	switch {
+	case err == nil && status == http.StatusOK:
+		at.r.down.heard()
+		at.r.cfg.Logf("job %s attempt %d %s %s", at.job.ID, at.a.Number, f.Status, f.Reason)
+	case err == nil && status < 500, at.cutFinishes >= maxRefusedSends:
+		at.r.cfg.Logf("job %s finish refused: %d", at.job.ID, status)
+	default:
+		return false
+	}
+	return true
 }
 
 // MaxRecordBatch bounds the event bytes of one record batch, under the

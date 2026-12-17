@@ -59,8 +59,7 @@ func (c Client) do(ctx context.Context, method, path string, body io.Reader, siz
 	if err != nil {
 		return nil, ErrUnreachable
 	}
-	// 408: the request was cut off on its way (package jobs, whole).
-	if resp.StatusCode >= 500 || resp.StatusCode == http.StatusRequestTimeout {
+	if resp.StatusCode >= 500 {
 		resp.Body.Close()
 		return nil, fmt.Errorf("%w: answered %d", ErrUnreachable, resp.StatusCode)
 	}

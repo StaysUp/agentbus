@@ -255,20 +255,23 @@ func (w *outboxWorld) stopped(t *testing.T) {
 // A batch control answers with a 5xx is tried again on later passes, and
 // given up after recordTries of them in a row, counted on disk, so a runner
 // that starts next goes on from the count (Codex t_fe74a2e9e4eb62cb: the
-// outbox retried a 5xx every pass for ever).
+// outbox retried a 5xx every pass for ever). So is one answered 408, as a
+// proxy whose limit the link cannot meet answers it.
 func TestOutboxGivesUpAfterRepeated5xx(t *testing.T) {
-	w := newOutboxWorld(t)
-	w.stopped(t)
-	failing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusInternalServerError) })
-	for pass := 1; pass <= recordTries; pass++ {
-		// A runner of its own each pass: the count is the entry's, on disk.
-		w.runner(t, failing, nil).drainOutbox(context.Background())
-		want := 1
-		if pass == recordTries {
-			want = 0
-		}
-		if n := w.entries(t); n != want {
-			t.Fatalf("after %d passes with a 5xx: %d attempts in the outbox, want %d", pass, n, want)
+	for _, status := range []int{http.StatusInternalServerError, http.StatusRequestTimeout} {
+		w := newOutboxWorld(t)
+		w.stopped(t)
+		failing := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(status) })
+		for pass := 1; pass <= recordTries; pass++ {
+			// A runner of its own each pass: the count is the entry's, on disk.
+			w.runner(t, failing, nil).drainOutbox(context.Background())
+			want := 1
+			if pass == recordTries {
+				want = 0
+			}
+			if n := w.entries(t); n != want {
+				t.Fatalf("after %d passes with a %d: %d attempts in the outbox, want %d", pass, status, n, want)
+			}
 		}
 	}
 }

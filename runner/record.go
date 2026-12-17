@@ -220,8 +220,9 @@ func hasExchange(data []byte) bool {
 // record is given up, the finish goes, and control closes the run whose end
 // it did not get (jobs.closeOpenRuns). That is Buildkite's rule for a job's
 // log chunks (agent/run_job.go: failed chunks are counted, the finish is not
-// held for them). Only no answer at all (control away, as in a restart) is
-// waited out like the finish.
+// held for them). A 408 counts as one: a proxy whose limit this link cannot
+// meet answers it every time. Only no answer at all (control away, as in a
+// restart) is waited out like the finish.
 // recordTries is how many 5xx answers a final record batch takes before it
 // is given up (send).
 const recordTries = 3
@@ -232,7 +233,7 @@ func (at *attempt) send(ctx context.Context, op string, body, out any, final boo
 		status, err := at.post(ctx, op, body, out, nil)
 		took = err == nil && status == http.StatusOK
 		answered = err == nil && status < 500
-		fived = err == nil && status >= 500
+		fived = err == nil && status >= 500 || status == http.StatusRequestTimeout
 		if fived {
 			if fives++; fives >= recordTries {
 				answered = true
