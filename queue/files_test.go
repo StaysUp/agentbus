@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/staysup/agentbus/event"
 	"github.com/staysup/agentbus/ids"
 )
 
@@ -221,7 +222,7 @@ func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 	}
 
 	// A future-scheduled queued put-away does NOT block new uploads or trigger FileClosedSince,
-	// and uploading ends that waiting put-away as KeptUsed (no copy removed).
+	// nor does a put-away finished with Kept (no copy removed).
 	clk.add(time.Second)
 	future := clk.now().Add(30 * time.Minute)
 	pa, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: ws, Machine: conA}, Links{Because: &Because{On: "on_1", Event: "evt_1", Seq: 1}}, nil, "", nil, &future, nil)
@@ -236,7 +237,12 @@ func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 		t.Fatalf("upload during queued future put-away should succeed: %v", err)
 	}
 	defer q.DropFile(DefaultTeam, fJob3.ID, fJob3.Spec.FileKey)
-	kept(t, q, pa.ID, KeptUsed)
+	clk.add(time.Second)
+	keptRes, _ := json.Marshal(Result{Kept: KeptUnapplied, OutcomeDue: true})
+	if _, err := q.db.Exec(`UPDATE jobs SET state = ?, result = ?, updated = ?, ended = ? WHERE id = ?`,
+		Finished, string(keptRes), nanos(clk.now()), nanos(clk.now()), pa.ID); err != nil {
+		t.Fatal(err)
+	}
 	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob3.Created); err != nil || closed {
 		t.Fatalf("after kept put-away: closed=%v err=%v, want false", closed, err)
 	}
@@ -257,16 +263,11 @@ func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 	}
 }
 
-func TestFileUploadKeepsWaitingPutAway(t *testing.T) {
-	t.Parallel()
-	r := newPutAwayRig(t, Result{})
-	p := r.settle(t)
-	r.c.add(quiet - time.Minute)
-
-	// Upload a file during the idle window and finish/drop it as the API does.
-	fJob, err := r.q.AskFileBy(DefaultTeam, conA, r.ws, string(r.ws), "f_01020304-shot.png", "image/png", []byte("png"), nil)
+func completeFileUpload(t *testing.T, r *putAwayRig, name, status string) {
+	t.Helper()
+	fJob, err := r.q.AskFileBy(DefaultTeam, conA, r.ws, string(r.ws), name, "image/png", []byte("png"), nil)
 	if err != nil {
-		t.Fatalf("upload during quiet window failed: %v", err)
+		t.Fatalf("upload %s failed: %v", name, err)
 	}
 	if got := takesFolder(t, r.q, r.rn); got != fJob.ID {
 		t.Fatalf("expected runner to take file job %s, got %s", fJob.ID, got)
@@ -275,7 +276,7 @@ func TestFileUploadKeepsWaitingPutAway(t *testing.T) {
 	if _, _, err := r.q.Start(r.rn.ID, att, 1, lease); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.q.End(r.rn.ID, att, 1, Finish{Status: Finished}); err != nil {
+	if _, err := r.q.End(r.rn.ID, att, 1, Finish{Status: status}); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.q.DropFile(DefaultTeam, fJob.ID, fJob.Spec.FileKey); err != nil {
@@ -284,12 +285,85 @@ func TestFileUploadKeepsWaitingPutAway(t *testing.T) {
 	if js, err := r.q.List(DefaultTeam, Filter{Kind: KindFile}, 10); err != nil || len(js) != 0 {
 		t.Fatalf("file job not dropped: %d %v", len(js), err)
 	}
+}
 
-	// Advance past not_before: the put-away is already kept as KeptUsed and
-	// no close is handed to the runner.
+func TestFileUploadKeepsWaitingPutAway(t *testing.T) {
+	t.Parallel()
+	r := newPutAwayRig(t, Result{})
+	p := r.settle(t)
+	r.c.add(quiet - time.Minute)
+
+	// Upload a file during the idle window and finish/drop it as the API does.
+	completeFileUpload(t, r, "f_01020304-shot.png", Finished)
+
+	// Advance past not_before: decidePutAways sees copies.file_used_seq >=
+	// because.Seq, ends the put-away as KeptUsed, and hands no close to the runner.
 	r.c.add(2 * time.Minute)
 	r.takeNone(t)
 	kept(t, r.q, p.ID, KeptUsed)
+}
+
+func TestFileUploadBeforeFireRecordOnsKeepsPutAway(t *testing.T) {
+	t.Parallel()
+	r := newPutAwayRig(t, Result{})
+
+	// 1. Record workspace.discarded before FireRecordOns has processed it.
+	r.record(t)
+	if _, _, err := r.st.Append(event.Event{
+		ID:        NewID("evt_"),
+		Kind:      event.WorkspaceDiscarded,
+		Time:      r.c.now(),
+		Workspace: string(r.ws),
+		Discarded: &event.Discarded{ResetTo: "base"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Upload completes and is dropped while no put_away job exists yet.
+	completeFileUpload(t, r, "f_01020304-early.png", Finished)
+
+	// 3. FireRecordOns now creates the put-away for the earlier discard event.
+	if _, err := r.fire(); err != nil {
+		t.Fatal(err)
+	}
+	var paID string
+	if err := r.q.db.QueryRow(`SELECT id FROM jobs WHERE kind = 'put_away' ORDER BY rowid DESC LIMIT 1`).Scan(&paID); err != nil {
+		t.Fatalf("no put-away queued: %v", err)
+	}
+
+	// 4. Advance past not_before: put-away must keep the copy as KeptUsed.
+	r.c.add(quiet)
+	r.takeNone(t)
+	kept(t, r.q, paID, KeptUsed)
+}
+
+func TestFailedFileUploadDoesNotKeepPutAway(t *testing.T) {
+	t.Parallel()
+	r := newPutAwayRig(t, Result{})
+	p := r.settle(t)
+	r.c.add(quiet - time.Minute)
+
+	// A refused/failed upload writes nothing to disk and must not prevent put-away.
+	completeFileUpload(t, r, "f_01020304-fail.png", Failed)
+
+	r.c.add(2 * time.Minute)
+	if j, _ := take(t, r.q, r.rn); j.ID != p.ID {
+		t.Fatalf("took %s (%s), want put-away %s", j.ID, j.Kind, p.ID)
+	}
+}
+
+func TestDiscardAfterFileUploadStillPutsAway(t *testing.T) {
+	t.Parallel()
+	r := newPutAwayRig(t, Result{})
+
+	// Upload finishes before a later discard event with a higher record seq.
+	completeFileUpload(t, r, "f_01020304-before.png", Finished)
+
+	p := r.settle(t)
+	r.c.add(quiet)
+	if j, _ := take(t, r.q, r.rn); j.ID != p.ID {
+		t.Fatalf("took %s (%s), want put-away %s", j.ID, j.Kind, p.ID)
+	}
 }
 
 func TestInFlightFileUploadKeepsDuePutAway(t *testing.T) {

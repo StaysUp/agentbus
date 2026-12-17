@@ -336,6 +336,7 @@ func New(cfg Config) (*Server, error) {
 		// Whether a workspace was used since the event that queued its
 		// put-away is the record's too (queue/putaway.go).
 		cfg.Queue.ReadActivityWith(rec.WorkspaceUsedAfter)
+		cfg.Queue.ReadRecordSeqWith(rec.Last)
 		// Whether AgentBus made a session is in control's record alone: the
 		// queue reads it there for every turn job it makes in a session.
 		cfg.Queue.ReadMadeWith(rec.Made)

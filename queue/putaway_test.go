@@ -43,6 +43,7 @@ func newPutAwayRig(t *testing.T, res Result) *putAwayRig {
 	// (jobs.New); the rig writes the jobs' outcomes into it first (record).
 	q.ReadAppliedWith(st.Applied)
 	q.ReadActivityWith(st.WorkspaceUsedAfter)
+	q.ReadRecordSeqWith(st.Last)
 	r := &putAwayRig{q: q, c: c, st: st}
 	q.ReadPutAwayWith(func() bool { return !r.off })
 	r.rn = capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Connector: conA})

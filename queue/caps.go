@@ -392,6 +392,7 @@ func addColumns(db *sql.DB) error {
 		{"runners", "caps", "TEXT"},
 		{"runners", "removed", "INTEGER"},
 		{"copies", "snapshot", "TEXT NOT NULL DEFAULT ''"},
+		{"copies", "file_used_seq", "INTEGER NOT NULL DEFAULT 0"},
 		{"jobs", "turn", "TEXT"},
 		{"ons", "idem_key", "TEXT NOT NULL DEFAULT ''"},
 		{"ons", "chain", "TEXT"},

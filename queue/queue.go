@@ -250,10 +250,11 @@ CREATE TABLE IF NOT EXISTS copies (
 	folder  TEXT NOT NULL,
 	repo    TEXT NOT NULL DEFAULT '',
 	base    TEXT NOT NULL DEFAULT '',
-	created INTEGER NOT NULL,
-	closed  INTEGER,
-	removed INTEGER,
-	removal_error TEXT NOT NULL DEFAULT ''
+	created       INTEGER NOT NULL,
+	closed        INTEGER,
+	removed       INTEGER,
+	removal_error TEXT NOT NULL DEFAULT '',
+	file_used_seq INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS copies_runner ON copies(runner, closed, removed);
 CREATE TABLE IF NOT EXISTS attempts (
@@ -1131,8 +1132,9 @@ type Queue struct {
 	// owner (ReadAppliedWith). The queue keeps no copy of it.
 	applied AppliedReader
 	// activity reads whether a workspace was used after a record seq, for a
-	// put-away (putaway.go).
-	activity ActivityReader
+	// put-away (putaway.go). recordSeq reads the record's latest committed seq.
+	activity  ActivityReader
+	recordSeq RecordSeqReader
 	// putAwayOn reads whether putting copies away is on now (putaway.go).
 	putAwayOn PutAwaySetting
 	// refused records a delivery an on refused (ReportRefusedWith).
@@ -3349,6 +3351,17 @@ func (q *Queue) End(runnerID, attemptID string, number int, f Finish) (Job, erro
 			if _, err := tx.Exec(`INSERT INTO copies(id, team, runner, kind, folder, repo, base, snapshot, created) VALUES(?,?,?,?,?,?,?,?,?)
 				ON CONFLICT DO NOTHING`, string(id), j.Team, runnerID, w.Kind, w.where(), w.Repo, w.Base, w.Snapshot, nanos(now)); err != nil {
 				return fmt.Errorf("queue: write workspace: %w", err)
+			}
+		}
+		// A finished session file upload marks the copy as used at the record's
+		// current sequence number so any put-away for an earlier or same-seq
+		// event keeps the copy and its uploaded files (putaway.go).
+		if j.Kind == KindFile && f.Status == Finished && j.Spec.FileWorkspace != "" && q.recordSeq != nil {
+			if seq := q.recordSeq(); seq > 0 {
+				if _, err := tx.Exec(`UPDATE copies SET file_used_seq = MAX(file_used_seq, ?) WHERE id = ? AND team = ?`,
+					seq, string(j.Spec.FileWorkspace), j.Team); err != nil {
+					return fmt.Errorf("queue: write file use: %w", err)
+				}
 			}
 		}
 		return nil
