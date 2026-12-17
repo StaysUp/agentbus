@@ -180,7 +180,7 @@ type Runner struct {
 	lease           time.Duration
 	cleanMu         sync.Mutex      // one workspace removal at a time
 	cleaned         map[string]bool // sessions this process already cleaned, under cleanMu
-	fileMu          sync.Mutex      // serializes session file writes/quota checks with session file cleanup
+	fileMu          sync.Mutex      // serializes per-session file writes and quota checks
 	// openMu holds one *sync.Mutex per workspace id, so two first turns of one
 	// workspace (two sessions a caller started at once) do not open the same
 	// copy on disk concurrently: the first makes it, the rest load it.
@@ -705,20 +705,9 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 		}
 	}
 	// The session's own home goes with it (run.Config.Homes).
-	if r.cfg.Engine != nil {
-		if err := r.cfg.Engine.RemoveHome(w.Session); err != nil && msg == "" {
-			msg = "the session's home could not be removed"
-		}
+	if err := r.cfg.Engine.RemoveHome(w.Session); err != nil && msg == "" {
+		msg = "the session's home could not be removed"
 	}
-	// Uploaded session files go with the session too, for Direct workspaces
-	// as well as Copy and Worktree ones.
-	r.fileMu.Lock()
-	for _, wd := range r.workdirs() {
-		if err := isolation.RemoveSessionFiles(wd, w.Session); err != nil && msg == "" {
-			msg = "the session's files could not be removed"
-		}
-	}
-	r.fileMu.Unlock()
 	status, err := call(context.WithoutCancel(ctx), r.short, r.cfg.Queue+"/api/v0/runner/removed", r.token,
 		jobs.RemovedReport{Session: w.Session, Error: msg}, nil)
 	r.cfg.Logf("session %s closed: workspace %s %s (control plane %d, %v)", w.Session, w.Kind, w.Space+w.Folder, status, err)

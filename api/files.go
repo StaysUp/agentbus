@@ -28,6 +28,7 @@ const (
 	fileNoQueue   = "this service keeps no job queue"
 	fileNoWS      = "this session has no workspace to place files in"
 	filePendingWS = "this session's workspace is still being created; try again once it is ready"
+	fileDirect    = "this session works directly in your folder; only Copy and Sandbox workspaces have a session files folder"
 	fileClosed    = "this session is closed; it takes no more files"
 	fileNoMachine = "this session has no machine to place files on"
 	fileOffline   = "the session's machine is offline; start agentbus runner there, and try again"
@@ -93,6 +94,9 @@ func (a *API) uploadSessionFile(w http.ResponseWriter, r *http.Request, id strin
 		return
 	case awaits != "":
 		writeError(w, http.StatusConflict, filePendingWS)
+		return
+	case !wsp.Sandbox:
+		writeError(w, http.StatusConflict, fileDirect)
 		return
 	case wsp.Closed != nil:
 		writeError(w, http.StatusConflict, fileClosed)

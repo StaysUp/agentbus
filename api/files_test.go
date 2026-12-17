@@ -104,6 +104,13 @@ func TestUploadSessionFileValidationAndAuth(t *testing.T) {
 	}
 	fullSlot.Release()
 
+	// Direct workspace -> 409 (only Copy and Sandbox workspaces have a session files folder).
+	directWS := e.makeWorkspace(t, ref, machine, false)
+	directSess := e.makeSession(t, directWS)
+	if code, raw := upload(directSess, "", "image/png", samplePNG); code != http.StatusConflict || !strings.Contains(raw, "Direct") && !strings.Contains(raw, "directly") {
+		t.Fatalf("direct workspace: %d %s, want 409", code, raw)
+	}
+
 	// Closed workspace -> 409.
 	if _, _, err := e.store.Append(event.Event{
 		ID: "evt_close_file_test", Kind: event.WorkspaceClosed, Workspace: ws, Time: time.Now().UTC(),

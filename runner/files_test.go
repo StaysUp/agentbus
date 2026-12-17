@@ -76,40 +76,6 @@ func TestWriteSessionFileQuota(t *testing.T) {
 	}
 }
 
-func TestDirectWorkspaceCleanRemovesSessionFiles(t *testing.T) {
-	t.Parallel()
-	wd := t.TempDir()
-	oldWD := t.TempDir()
-	ws := "ws_direct00000001"
-	p1, err := writeSessionFile(wd, ws, "ses_1", "f_11111111-shot.png", []byte("png1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	p2, err := writeSessionFile(oldWD, ws, "ses_1", "f_22222222-shot.png", []byte("png2"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v0/runner/removed" {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.WriteHeader(http.StatusNotFound)
-	}))
-	t.Cleanup(srv.Close)
-	r := &Runner{
-		cfg:   Config{Queue: srv.URL, Workdir: wd, OldWorkdirs: []string{oldWD}, Logf: t.Logf},
-		short: srv.Client(),
-	}
-	r.clean(context.Background(), queue.Workspace{Kind: queue.WorkspaceFolder, Session: ws})
-	if _, err := os.Stat(p1); !os.IsNotExist(err) {
-		t.Fatalf("expected file in Workdir removed on Direct clean, stat err=%v", err)
-	}
-	if _, err := os.Stat(p2); !os.IsNotExist(err) {
-		t.Fatalf("expected file in OldWorkdirs removed on Direct clean, stat err=%v", err)
-	}
-}
-
 func TestFileWorkUsesOldWorkdirAndRefusesClosing(t *testing.T) {
 	t.Parallel()
 	src := t.TempDir()

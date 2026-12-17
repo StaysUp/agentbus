@@ -279,7 +279,7 @@ func TestXProcSessionFileUpload(t *testing.T) {
 	})
 }
 
-func TestXProcDirectSessionFileUpload(t *testing.T) {
+func TestXProcDirectWorkspaceRefusesFileUpload(t *testing.T) {
 	t.Parallel()
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "readme.txt"), []byte("hello\n"), 0o644); err != nil {
@@ -291,7 +291,7 @@ func TestXProcDirectSessionFileUpload(t *testing.T) {
 	addr := x.spawn(t, "server", []string{"server", "-listen", "127.0.0.1:0", "-replay=false"},
 		append(ownEnv(t).Environ(), "AGENTBUS_HOME="+x.serverHome), reListening)
 	x.base, x.tok = "http://"+addr, readToken(t, x.serverHome)
-	machine, _ := spawnWallRunner(t, x, "far", folder, true, wallLog,
+	machine, runnerHome := spawnWallRunner(t, x, "far", folder, true, wallLog,
 		`ABTEST_FAKE_STDOUT={"type":"result","session_id":"direct-files","result":"saw image"}`)
 	x.waitFolders(1)
 	f := x.folders()[0]
@@ -322,18 +322,11 @@ func TestXProcDirectSessionFileUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated {
-		t.Fatalf("direct upload status = %d, want 201", resp.StatusCode)
+	if resp.StatusCode != http.StatusConflict {
+		t.Fatalf("direct upload status = %d, want 409", resp.StatusCode)
 	}
-	var uploaded queue.SessionFile
-	if err := json.NewDecoder(resp.Body).Decode(&uploaded); err != nil {
-		t.Fatal(err)
-	}
-	if strings.HasPrefix(uploaded.Path, folder) {
-		t.Fatalf("direct upload must stay outside person's folder: %s", uploaded.Path)
-	}
-	got, err := os.ReadFile(uploaded.Path)
-	if err != nil || !bytes.Equal(got, pngBytes) {
-		t.Fatalf("direct uploaded file read: err=%v len=%d", err, len(got))
+	// Verify no .files directory was created in the runner's workdir.
+	if _, err := os.Stat(filepath.Join(runnerHome, "worktrees", ".files")); !os.IsNotExist(err) {
+		t.Fatalf("expected no .files dir for refused Direct upload, stat err=%v", err)
 	}
 }
