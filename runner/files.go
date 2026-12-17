@@ -72,13 +72,11 @@ func (r *Runner) fileWork(ctx context.Context, at *attempt) queue.Finish {
 		r.fileMu.Unlock()
 		return queue.Finish{Status: queue.Cancelled}
 	}
-	path, err := writeSessionFile(workdir, ws, sp.FileSession, sp.FileName, data)
-	if err == nil && ctx.Err() != nil {
-		_ = os.Remove(path)
-		r.fileMu.Unlock()
+	path, err := writeSessionFile(ctx, workdir, ws, sp.FileSession, sp.FileName, data)
+	r.fileMu.Unlock()
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return queue.Finish{Status: queue.Cancelled}
 	}
-	r.fileMu.Unlock()
 	if errors.Is(err, errSessionFilesFull) {
 		return refuse(http.StatusConflict, errSessionFilesFull.Error())
 	}
@@ -134,11 +132,13 @@ const (
 // writeSessionFile writes data into <workdir>/.files/<workspace>/<session>/<name>
 // through an os.Root anchored at workdir, refusing any symlink along the path,
 // refusing to overwrite an existing file, and enforcing the per-session quota.
-func writeSessionFile(workdir, workspace, session, name string, data []byte) (string, error) {
-	return writeSessionFileWithQuota(workdir, workspace, session, name, data, maxSessionFiles, maxSessionFileTotalBytes)
+// If ctx is cancelled before returning, the written file is removed through
+// the same os.Root handle.
+func writeSessionFile(ctx context.Context, workdir, workspace, session, name string, data []byte) (string, error) {
+	return writeSessionFileWithQuota(ctx, workdir, workspace, session, name, data, maxSessionFiles, maxSessionFileTotalBytes)
 }
 
-func writeSessionFileWithQuota(workdir, workspace, session, name string, data []byte, maxCount int, maxBytes int64) (string, error) {
+func writeSessionFileWithQuota(ctx context.Context, workdir, workspace, session, name string, data []byte, maxCount int, maxBytes int64) (string, error) {
 	if err := os.MkdirAll(workdir, 0o700); err != nil {
 		return "", err
 	}
@@ -188,6 +188,10 @@ func writeSessionFileWithQuota(workdir, workspace, session, name string, data []
 	if err := f.Close(); err != nil {
 		_ = sub.Remove(name)
 		return "", err
+	}
+	if ctx != nil && ctx.Err() != nil {
+		_ = sub.Remove(name)
+		return "", ctx.Err()
 	}
 	return filepath.Join(isolation.SessionFilesDir(workdir, workspace, session), name), nil
 }

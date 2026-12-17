@@ -21,7 +21,7 @@ func TestWriteSessionFilePermissionsAndContainment(t *testing.T) {
 	t.Parallel()
 	wd := t.TempDir()
 	data := []byte("\x89PNG\r\n\x1a\nhello")
-	p, err := writeSessionFile(wd, "ws_1", "ses_1", "f_12345678-shot.png", data)
+	p, err := writeSessionFile(context.Background(), wd, "ws_1", "ses_1", "f_12345678-shot.png", data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestWriteSessionFilePermissionsAndContainment(t *testing.T) {
 		t.Fatalf("mode = %o, want 0600", fi.Mode().Perm())
 	}
 	// Refuses to overwrite an existing file (O_EXCL).
-	if _, err := writeSessionFile(wd, "ws_1", "ses_1", "f_12345678-shot.png", data); err == nil {
+	if _, err := writeSessionFile(context.Background(), wd, "ws_1", "ses_1", "f_12345678-shot.png", data); err == nil {
 		t.Fatal("expected O_EXCL error overwriting existing session file")
 	}
 	// Refuses symlink escape inside Workdir via os.Root.
@@ -49,7 +49,7 @@ func TestWriteSessionFilePermissionsAndContainment(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(wd2, ".files")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeSessionFile(wd2, "ws_1", "ses_1", "f_12345678-shot.png", data); err == nil {
+	if _, err := writeSessionFile(context.Background(), wd2, "ws_1", "ses_1", "f_12345678-shot.png", data); err == nil {
 		t.Fatal("expected error writing through symlinked .files dir")
 	}
 }
@@ -58,20 +58,20 @@ func TestWriteSessionFileQuota(t *testing.T) {
 	t.Parallel()
 	wd := t.TempDir()
 	// Count cap.
-	if _, err := writeSessionFileWithQuota(wd, "ws_q", "ses_c", "f_1.png", []byte("aaaa"), 2, 1024); err != nil {
+	if _, err := writeSessionFileWithQuota(context.Background(), wd, "ws_q", "ses_c", "f_1.png", []byte("aaaa"), 2, 1024); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeSessionFileWithQuota(wd, "ws_q", "ses_c", "f_2.png", []byte("bbbb"), 2, 1024); err != nil {
+	if _, err := writeSessionFileWithQuota(context.Background(), wd, "ws_q", "ses_c", "f_2.png", []byte("bbbb"), 2, 1024); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeSessionFileWithQuota(wd, "ws_q", "ses_c", "f_3.png", []byte("cccc"), 2, 1024); !errors.Is(err, errSessionFilesFull) {
+	if _, err := writeSessionFileWithQuota(context.Background(), wd, "ws_q", "ses_c", "f_3.png", []byte("cccc"), 2, 1024); !errors.Is(err, errSessionFilesFull) {
 		t.Fatalf("count cap: got %v, want errSessionFilesFull", err)
 	}
 	// Byte cap.
-	if _, err := writeSessionFileWithQuota(wd, "ws_q", "ses_b", "f_1.png", []byte("123456"), 10, 10); err != nil {
+	if _, err := writeSessionFileWithQuota(context.Background(), wd, "ws_q", "ses_b", "f_1.png", []byte("123456"), 10, 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := writeSessionFileWithQuota(wd, "ws_q", "ses_b", "f_2.png", []byte("12345"), 10, 10); !errors.Is(err, errSessionFilesFull) {
+	if _, err := writeSessionFileWithQuota(context.Background(), wd, "ws_q", "ses_b", "f_2.png", []byte("12345"), 10, 10); !errors.Is(err, errSessionFilesFull) {
 		t.Fatalf("byte cap: got %v, want errSessionFilesFull", err)
 	}
 }
