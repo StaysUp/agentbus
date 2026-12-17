@@ -37,6 +37,7 @@ SEED_MODEL = "haiku"
 R = {
     "agents": "/api/v0/agents",
     "agent": "/api/v0/agents/{id}",
+    "sessions": "/api/v0/sessions",
     "turns": "/api/v0/turns",
     "all_turns": "/api/v0/turns?limit=1000",
     "session_turns": "/api/v0/turns?session={session}",
@@ -86,6 +87,19 @@ class Client:
 
     def post(self, key, body=None, **kw):
         return self.call("POST", R[key].format(**kw), body if body is not None else {})
+
+    def new_session(self, agent, folder, limit=120):
+        """A new session on agent in folder. POST /api/v0/sessions answers 202
+        with the folder check until the runner has registered the folder; the
+        same request, key and all, sent again then makes the session."""
+        body = {"agent": agent, "folder": folder, "idempotency_key": "agenttest." + os.urandom(8).hex()}
+        t0 = time.time()
+        while time.time() - t0 < limit:
+            r = self.call("POST", R["sessions"], body)
+            if r and r.get("session"):
+                return r["session"]
+            time.sleep(1)
+        raise RuntimeError(f"POST {R['sessions']}: the folder check of {folder} did not end in {limit}s")
 
     def ask(self, prompt, **kw):
         return self.call("POST", R["turns"], dict(prompt=prompt, **{k: v for k, v in kw.items() if v}))
@@ -225,7 +239,11 @@ def seed_agent(c):
 
 
 def seed(c, prompt, hid, session=None, folder=None):
-    r = c.ask(prompt, agent=hid, model=SEED_MODEL, session=session, folder=folder)
+    # A turn names its session, never a folder: the first seed makes the
+    # session, on the seed agent, in the run's folder.
+    if session is None:
+        session = c.new_session(hid, folder)
+    r = c.ask(prompt, agent=hid, model=SEED_MODEL, session=session)
     t = c.wait_turn(r["turn"], 600)
     if not t or t.get("state") != "completed":
         raise RuntimeError(f"seed turn {r['turn']} did not finish: {t and t.get('state')}")
