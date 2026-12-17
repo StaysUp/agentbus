@@ -76,7 +76,7 @@ func retire(s *Space) error {
 	if err := s.recoverDiscard(); err != nil {
 		return err
 	}
-	if !exists(s.state()) && !exists(s.Root) && !exists(CacheDir(s)) && !exists(TempDir(s)) {
+	if !exists(s.state()) && !exists(s.Root) && !exists(CacheDir(s)) && !exists(TempDir(s)) && !exists(FilesDir(s.Workdir, s.ID)) {
 		return nil
 	}
 	aside, err := newAside(s)
@@ -117,6 +117,11 @@ func retire(s *Space) error {
 	}
 	// And its temp folders, the same way (TempDir).
 	if err := moveAside(TempDir(s), aside, "temp"); err != nil {
+		doneAside(s.Workdir, aside)
+		return err
+	}
+	// And its uploaded session files (FilesDir).
+	if err := moveAside(FilesDir(s.Workdir, s.ID), aside, "files"); err != nil {
 		doneAside(s.Workdir, aside)
 		return err
 	}
