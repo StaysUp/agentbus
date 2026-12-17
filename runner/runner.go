@@ -937,7 +937,7 @@ func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 // of its own (a folder's, a home's) holds nothing.
 func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok bool) {
 	switch at.job.Kind {
-	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses:
+	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses, queue.KindFile:
 		return func() {}, true
 	}
 	key := queue.CopyKey(at.job.Spec.Workspace, at.job.Session)
@@ -1468,6 +1468,9 @@ func (r *Runner) work(ctx context.Context, job queue.Job, a queue.Attempt) {
 	case job.Kind == queue.KindProcesses:
 		at.finish(ctx, r.processesWork(at))
 		return
+	case job.Kind == queue.KindFile:
+		at.finish(ctx, r.fileWork(ctx, at))
+		return
 	case job.Kind == queue.KindExec:
 		if f, ok := r.execWork(ctx, at); ok {
 			at.finish(ctx, f)
@@ -1675,6 +1678,7 @@ func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 		if at.space != nil {
 			req.Cache = isolation.CacheDir(at.space)
 			req.Temp = isolation.TempDir(at.space)
+			req.Files = isolation.FilesDir(at.space.Workdir, at.space.ID)
 		}
 	}
 	// The agent's token for the API is control's, always: the engine makes

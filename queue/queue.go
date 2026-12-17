@@ -156,6 +156,10 @@ const (
 	// held in control's memory only, and it is removed once read. A runner
 	// of a build before it refuses it, as any kind it does not run.
 	KindProcesses = "processes"
+	// KindFile places one uploaded image into a session's own folder on its
+	// machine's runner (files.go). Its bytes and the returned path stay in
+	// control's memory only, and the job is removed once read.
+	KindFile = "file"
 	// A "command" job (the person's "!" in 0.4) is retired: a "!" is now a
 	// message to the session's agent. One stored before is read as it is,
 	// and a runner refuses to run it.
@@ -514,6 +518,13 @@ type Spec struct {
 	// ProcessesOf, for a processes job: the turn whose processes the
 	// machine's runner lists (t_ and 16 hex digits).
 	ProcessesOf string `json:"processes_of,omitempty"`
+	// FileWorkspace, FileSession, FileName and FileMediaType, for a file job
+	// (KindFile): where the runner writes the uploaded image in the session's
+	// own folder.
+	FileWorkspace ids.WorkspaceID `json:"file_workspace,omitempty"`
+	FileSession   string          `json:"file_session,omitempty"`
+	FileName      string          `json:"file_name,omitempty"`
+	FileMediaType string          `json:"file_media_type,omitempty"`
 	// MakeWorkspace, on a folder job: the workspace.created a request asked
 	// for on the typed folders, which control's finisher writes once the
 	// job succeeds, with each typed folder's reference filled in
@@ -1104,6 +1115,11 @@ type Queue struct {
 	// memory only, never in the file, for FolderKeep (folder.go).
 	shownMu sync.Mutex
 	shown   map[string]shownFolder
+	// files holds uploaded session file bytes in memory only until the
+	// session's runner fetches them or FolderWait passes (files.go).
+	fileMu    sync.Mutex
+	files     map[string]pendingFile
+	fileBytes int64
 	// changes reads a job's changes from the record (ReadChangesWith).
 	changes ChangesReader
 	// reply reads a turn's whole reply from the record (ReadReplyWith), in
