@@ -180,6 +180,7 @@ type Runner struct {
 	lease           time.Duration
 	cleanMu         sync.Mutex      // one workspace removal at a time
 	cleaned         map[string]bool // sessions this process already cleaned, under cleanMu
+	fileMu          sync.Mutex      // serializes session file writes/quota checks with session file cleanup
 	// openMu holds one *sync.Mutex per workspace id, so two first turns of one
 	// workspace (two sessions a caller started at once) do not open the same
 	// copy on disk concurrently: the first makes it, the rest load it.
@@ -704,9 +705,20 @@ func (r *Runner) clean(ctx context.Context, w queue.Workspace) {
 		}
 	}
 	// The session's own home goes with it (run.Config.Homes).
-	if err := r.cfg.Engine.RemoveHome(w.Session); err != nil && msg == "" {
-		msg = "the session's home could not be removed"
+	if r.cfg.Engine != nil {
+		if err := r.cfg.Engine.RemoveHome(w.Session); err != nil && msg == "" {
+			msg = "the session's home could not be removed"
+		}
 	}
+	// Uploaded session files go with the session too, for Direct workspaces
+	// as well as Copy and Worktree ones.
+	r.fileMu.Lock()
+	for _, wd := range r.workdirs() {
+		if err := isolation.RemoveSessionFiles(wd, w.Session); err != nil && msg == "" {
+			msg = "the session's files could not be removed"
+		}
+	}
+	r.fileMu.Unlock()
 	status, err := call(context.WithoutCancel(ctx), r.short, r.cfg.Queue+"/api/v0/runner/removed", r.token,
 		jobs.RemovedReport{Session: w.Session, Error: msg}, nil)
 	r.cfg.Logf("session %s closed: workspace %s %s (control plane %d, %v)", w.Session, w.Kind, w.Space+w.Folder, status, err)
@@ -779,6 +791,10 @@ type attempt struct {
 	// wallNoSockets is the shape of the turn's wall, from the one reading
 	// of the probe that allowed the turn (wallReading).
 	wallNoSockets bool
+	// closing says holdCopy saw a close or put-away already in flight for this
+	// file job's workspace, so fileWork refuses rather than writing into a
+	// workspace being retired.
+	closing bool
 
 	cancel, stale chan struct{} // closed when a heartbeat hears it
 	// signin is control's word that the turn's agent can get no
@@ -916,15 +932,23 @@ type copyHolder struct {
 
 // waitsFor is the one rule of who goes ahead of whom in a copy. Every attempt
 // waits for every earlier attempt in its copy, a turn or command control
-// declared lost whose process has not stopped yet among them. There is one
-// exception, and only one: a turn (the person's or delegated) passes an
-// earlier command (run_command), as control lets a turn run beside one
-// (queue: a command stands in the workspace's lane as delegated work). A
-// command, a discard, an update, a close, a put-away, and any kind added
-// later wait for everything earlier.
+// declared lost whose process has not stopped yet among them. There are two
+// exceptions: a turn (the person's or delegated) passes an earlier command
+// (run_command), as control lets a turn run beside one (queue: a command stands
+// in the workspace's lane as delegated work); and a session file upload
+// (KindFile) only serializes with close and put-away, so it never blocks or
+// waits behind turns or commands while still preventing a write from racing
+// workspace retirement. A command, a discard, an update, a close, a put-away,
+// and any kind added later wait for everything earlier.
 func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 	if h.kind == queue.KindTurn && earlier.kind == queue.KindExec {
 		return false
+	}
+	if h.kind == queue.KindFile {
+		return earlier.kind == queue.KindClose || earlier.kind == queue.KindPutAway
+	}
+	if earlier.kind == queue.KindFile {
+		return h.kind == queue.KindClose || h.kind == queue.KindPutAway
 	}
 	return true
 }
@@ -937,10 +961,13 @@ func (h *copyHolder) waitsFor(earlier *copyHolder) bool {
 // of its own (a folder's, a home's) holds nothing.
 func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok bool) {
 	switch at.job.Kind {
-	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses, queue.KindFile:
+	case queue.KindApply, queue.KindPreview, queue.KindFolder, queue.KindHome, queue.KindProcesses:
 		return func() {}, true
 	}
 	key := queue.CopyKey(at.job.Spec.Workspace, at.job.Session)
+	if at.job.Kind == queue.KindFile {
+		key = at.job.Spec.FileWorkspace
+	}
 	if key == "" {
 		return func() {}, true
 	}
@@ -954,6 +981,13 @@ func (r *Runner) holdCopy(ctx context.Context, at *attempt) (release func(), ok 
 		if me.waitsFor(h) {
 			ahead = append(ahead, h)
 		}
+	}
+	if at.job.Kind == queue.KindFile && len(ahead) > 0 {
+		// A close or put-away is already in flight for this workspace: refuse
+		// the upload rather than recreating .files/<ws> after retire moves it.
+		r.copiesMu.Unlock()
+		at.closing = true
+		return func() {}, true
 	}
 	r.copies[key] = append(r.copies[key], me)
 	r.copiesMu.Unlock()

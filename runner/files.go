@@ -8,6 +8,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -18,6 +19,12 @@ import (
 	"github.com/staysup/agentbus/isolation"
 	"github.com/staysup/agentbus/queue"
 	"github.com/staysup/agentbus/run"
+)
+
+// Per-session disk quota for uploaded files on the runner.
+const (
+	maxSessionFiles          = 50
+	maxSessionFileTotalBytes = 100 << 20 // 100 MiB
 )
 
 // fileNameShape is the strict shape of a stored session file name: plain
@@ -33,6 +40,9 @@ func (r *Runner) fileWork(ctx context.Context, at *attempt) queue.Finish {
 		return queue.Finish{Status: queue.Failed, Reason: queue.ReasonSetup,
 			Result: mustJSON(queue.Result{Refused: msg, Status: status})}
 	}
+	if at.closing {
+		return refuse(http.StatusConflict, "this workspace is closing; try again")
+	}
 	sp := at.job.Spec
 	if r.cfg.Folders == nil || sp.Machine != r.cfg.Folders.Machine() {
 		return refuse(http.StatusConflict, "this runner is not on the machine the job names")
@@ -44,11 +54,22 @@ func (r *Runner) fileWork(ctx context.Context, at *attempt) queue.Finish {
 	if !run.SessionShape.MatchString(ws) || !run.SessionShape.MatchString(sp.FileSession) || !fileNameShape.MatchString(sp.FileName) {
 		return refuse(http.StatusBadRequest, "this file job has an invalid workspace, session or file name")
 	}
+	workdir := r.cfg.Workdir
+	if s, err := r.loadSpace(queue.Workspace{Space: ws}); err == nil {
+		workdir = s.Workdir
+	} else if !errors.Is(err, isolation.ErrNoSpace) {
+		return refuse(http.StatusConflict, "this workspace's copy could not be read")
+	}
 	data, err := r.fetchAttemptFile(ctx, at)
 	if err != nil {
 		return refuse(http.StatusConflict, err.Error())
 	}
-	path, err := writeSessionFile(r.cfg.Workdir, ws, sp.FileSession, sp.FileName, data)
+	r.fileMu.Lock()
+	path, err := writeSessionFile(workdir, ws, sp.FileSession, sp.FileName, data)
+	r.fileMu.Unlock()
+	if errors.Is(err, errSessionFilesFull) {
+		return refuse(http.StatusConflict, errSessionFilesFull.Error())
+	}
 	if err != nil {
 		return refuse(http.StatusInternalServerError, "the session file could not be written on this machine")
 	}
@@ -89,12 +110,19 @@ type fixedErr string
 
 func (e fixedErr) Error() string { return string(e) }
 
-const errFileFetch fixedErr = "the uploaded file could not be fetched from control; send it again"
+const (
+	errFileFetch        fixedErr = "the uploaded file could not be fetched from control; send it again"
+	errSessionFilesFull fixedErr = "this session's files folder is full; maximum is 50 files or 100 MiB"
+)
 
 // writeSessionFile writes data into <workdir>/.files/<workspace>/<session>/<name>
-// through an os.Root anchored at workdir, refusing any symlink along the path
-// and refusing to overwrite an existing file.
+// through an os.Root anchored at workdir, refusing any symlink along the path,
+// refusing to overwrite an existing file, and enforcing the per-session quota.
 func writeSessionFile(workdir, workspace, session, name string, data []byte) (string, error) {
+	return writeSessionFileWithQuota(workdir, workspace, session, name, data, maxSessionFiles, maxSessionFileTotalBytes)
+}
+
+func writeSessionFileWithQuota(workdir, workspace, session, name string, data []byte, maxCount int, maxBytes int64) (string, error) {
 	if err := os.MkdirAll(workdir, 0o700); err != nil {
 		return "", err
 	}
@@ -112,6 +140,26 @@ func writeSessionFile(workdir, workspace, session, name string, data []byte) (st
 		return "", err
 	}
 	defer sub.Close()
+	d, err := sub.Open(".")
+	if err != nil {
+		return "", err
+	}
+	entries, err := d.ReadDir(-1)
+	_ = d.Close()
+	if err != nil {
+		return "", err
+	}
+	var count int
+	var total int64
+	for _, e := range entries {
+		count++
+		if fi, err := sub.Lstat(e.Name()); err == nil {
+			total += fi.Size()
+		}
+	}
+	if count >= maxCount || total+int64(len(data)) > maxBytes {
+		return "", errSessionFilesFull
+	}
 	f, err := sub.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return "", err
