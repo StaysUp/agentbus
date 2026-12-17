@@ -10,6 +10,7 @@ package queue
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -171,6 +172,16 @@ func (q *Queue) AskFileWithSlot(slot *FileSlot, team, machine string, workspace 
 			if closing > 0 {
 				return ErrSessionClosed
 			}
+			// End any waiting automatic put-away of this workspace as kept so
+			// it cannot come due and delete the uploaded file before the next
+			// turn reads it.
+			res, _ := json.Marshal(Result{Kept: KeptUsed, OutcomeDue: true})
+			now := nanos(q.now())
+			if _, err := tx.Exec(`UPDATE jobs SET state = ?, result = ?, updated = ?, ended = ?
+				WHERE team = ? AND kind = 'put_away' AND state = 'queued' AND `+jobWorkspace+` = ?`,
+				Finished, string(res), now, now, team, string(workspace)); err != nil {
+				return err
+			}
 		}
 		return dropJobsTx(tx, team, KindFile, `cancel = ?`, 1)
 	})
@@ -208,6 +219,8 @@ func (q *Queue) FileClosedSince(team string, ws ids.WorkspaceID, since time.Time
 	if !errors.Is(err, sql.ErrNoRows) {
 		return false, err
 	}
+	// decidePutAways and AskFileWithSlot write Result.Kept directly into the
+	// result column when a put-away keeps its copy without removing files.
 	err = q.rd.QueryRow(`SELECT 1 FROM jobs
 		WHERE team = ?
 		  AND `+jobWorkspace+` = ?

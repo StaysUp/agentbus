@@ -221,7 +221,7 @@ func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 	}
 
 	// A future-scheduled queued put-away does NOT block new uploads or trigger FileClosedSince,
-	// nor does a put-away finished with Kept (no copy removed).
+	// and uploading ends that waiting put-away as KeptUsed (no copy removed).
 	clk.add(time.Second)
 	future := clk.now().Add(30 * time.Minute)
 	pa, _, err := q.createAt(DefaultTeam, KindPutAway, "", Spec{Workspace: ws, Machine: conA}, Links{Because: &Because{On: "on_1", Event: "evt_1", Seq: 1}}, nil, "", nil, &future, nil)
@@ -236,14 +236,7 @@ func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 		t.Fatalf("upload during queued future put-away should succeed: %v", err)
 	}
 	defer q.DropFile(DefaultTeam, fJob3.ID, fJob3.Spec.FileKey)
-
-	// Mark that put-away finished as KeptUnapplied: still NOT a close.
-	clk.add(time.Second)
-	keptRes, _ := json.Marshal(Result{Kept: KeptUnapplied, OutcomeDue: true})
-	if _, err := q.db.Exec(`UPDATE jobs SET state = ?, result = ?, updated = ?, ended = ? WHERE id = ?`,
-		Finished, string(keptRes), nanos(clk.now()), nanos(clk.now()), pa.ID); err != nil {
-		t.Fatal(err)
-	}
+	kept(t, q, pa.ID, KeptUsed)
 	if closed, err := q.FileClosedSince(DefaultTeam, ws, fJob3.Created); err != nil || closed {
 		t.Fatalf("after kept put-away: closed=%v err=%v, want false", closed, err)
 	}
@@ -262,4 +255,58 @@ func TestFileClosedSinceAndInFlightCloseRefusal(t *testing.T) {
 	if _, err := q.AskFileBy(DefaultTeam, conA, ws, "ses_1", "f_5.png", "image/png", []byte("png"), nil); !errors.Is(err, ErrSessionClosed) {
 		t.Fatalf("upload during taken put-away: err=%v, want ErrSessionClosed", err)
 	}
+}
+
+func TestFileUploadKeepsWaitingPutAway(t *testing.T) {
+	t.Parallel()
+	r := newPutAwayRig(t, Result{})
+	p := r.settle(t)
+	r.c.add(quiet - time.Minute)
+
+	// Upload a file during the idle window and finish/drop it as the API does.
+	fJob, err := r.q.AskFileBy(DefaultTeam, conA, r.ws, string(r.ws), "f_01020304-shot.png", "image/png", []byte("png"), nil)
+	if err != nil {
+		t.Fatalf("upload during quiet window failed: %v", err)
+	}
+	if got := takesFolder(t, r.q, r.rn); got != fJob.ID {
+		t.Fatalf("expected runner to take file job %s, got %s", fJob.ID, got)
+	}
+	att := mustAttempt(t, r.q, fJob.ID)
+	if _, _, err := r.q.Start(r.rn.ID, att, 1, lease); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.q.End(r.rn.ID, att, 1, Finish{Status: Finished}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.q.DropFile(DefaultTeam, fJob.ID, fJob.Spec.FileKey); err != nil {
+		t.Fatal(err)
+	}
+	if js, err := r.q.List(DefaultTeam, Filter{Kind: KindFile}, 10); err != nil || len(js) != 0 {
+		t.Fatalf("file job not dropped: %d %v", len(js), err)
+	}
+
+	// Advance past not_before: the put-away is already kept as KeptUsed and
+	// no close is handed to the runner.
+	r.c.add(2 * time.Minute)
+	r.takeNone(t)
+	kept(t, r.q, p.ID, KeptUsed)
+}
+
+func TestInFlightFileUploadKeepsDuePutAway(t *testing.T) {
+	t.Parallel()
+	r := newPutAwayRig(t, Result{})
+	r.wait = 5 * time.Second
+
+	// Start an upload that is still in flight when a put-away is queued and
+	// comes due before FolderWait expires the upload.
+	fJob, err := r.q.AskFileBy(DefaultTeam, conA, r.ws, string(r.ws), "f_01020304-live.png", "image/png", []byte("png"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.q.DropFile(DefaultTeam, fJob.ID, fJob.Spec.FileKey)
+
+	p := r.settle(t)
+	r.c.add(r.wait)
+	r.takeNone(t)
+	kept(t, r.q, p.ID, KeptBusy)
 }

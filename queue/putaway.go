@@ -163,6 +163,14 @@ func (q *Queue) putAwayWhy(tx *sql.Tx, team, id string, ws ids.WorkspaceID, fork
 	if busy > 0 {
 		return KeptBusy, nil
 	}
+	// An in-flight session file upload for this workspace keeps the copy too.
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM jobs WHERE team = ? AND state IN ('queued','taken','running') AND kind = 'file'
+		AND json_extract(spec, '$.file_workspace') = ?`, team, string(ws)).Scan(&busy); err != nil {
+		return "", fmt.Errorf("queue: read put-away lane: %w", err)
+	}
+	if busy > 0 {
+		return KeptBusy, nil
+	}
 	// A turn of a workspace made from this one's copy, not yet ended, may
 	// still need this copy to make its own (forkTake): keep it until it has.
 	// A fork whose copy was made and put away since makes it again from its
