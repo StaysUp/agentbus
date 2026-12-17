@@ -86,6 +86,18 @@ func TestACallCutOffIsNoAnswer(t *testing.T) {
 	}
 }
 
+// A finish that is cut off every time, as by a proxy whose limit the link
+// cannot meet, is given up after maxRefusedSends, so its turn ends.
+func TestAFinishCutOffEveryTimeIsGivenUp(t *testing.T) {
+	at := attemptOver(&answer{status: http.StatusRequestTimeout}, 0)
+	at.r.cfg.Logf = t.Logf
+	for try := 1; try <= maxRefusedSends; try++ {
+		if settled := at.sendFinish(context.Background(), queue.Finish{Status: queue.Finished}); settled != (try == maxRefusedSends) {
+			t.Fatalf("settled after %d tries cut off: %v, want it after %d", try, settled, maxRefusedSends)
+		}
+	}
+}
+
 // deadLink carries no call, and says when one is on its way to a test that
 // listens.
 type deadLink struct{ sending chan struct{} }
