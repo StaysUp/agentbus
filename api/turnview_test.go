@@ -286,9 +286,11 @@ func TestRunnerProtocolDescribedApart(t *testing.T) {
 	// before a call carries it). 21 with ended in 0.6.16 (the process sweep
 	// asks which turns ended on its runner). 23 with attempts/{id}/read and
 	// record/held in protocol 15 (a runner reads its sessions' history from
-	// control, and asks what control lacks of a turn before removing it).
-	if n != 23 {
-		t.Errorf("the runner protocol has %d operations, want 23", n)
+	// control, and asks what control lacks of a turn before removing it). 24
+	// with attempts/{id}/file (a runner fetches uploaded session file bytes
+	// held in control's memory).
+	if n != 24 {
+		t.Errorf("the runner protocol has %d operations, want 24", n)
 	}
 	e := newEnv(t)
 	for p, want := range map[string]string{

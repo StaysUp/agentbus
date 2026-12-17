@@ -1932,6 +1932,7 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		retired    bool // 410 Gone route (no mutation)
 		mcp        bool // JSON-RPC envelope (200 with isError:true + HTTP 401)
 		turnToken  bool // route requires a turn token (askUpdate)
+		beforeLive func(*testing.T) func()
 		verifyLive func(*testing.T)
 	}
 
@@ -1947,15 +1948,63 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 		"POST /api/v0/workspaces/{id}/apply":              {path: "/api/v0/workspaces/" + wsApply + "/apply"},
 		"POST /api/v0/sessions":                           {path: "/api/v0/sessions", body: `{"workspace":"` + wsBase + `","agent":"` + string(agRun.ID) + `"}`},
 		"DELETE /api/v0/sessions/{id}/messages/{message}": {path: "/api/v0/sessions/" + sMsg + "/messages/" + string(msgPending.Links.Message)},
-		"PATCH /api/v0/sessions/{id}":                     {path: "/api/v0/sessions/" + sMain, body: `{"title":"renamed"}`},
-		"POST /api/v0/agents":                             {path: "/api/v0/agents", body: `{"name":"Created Agent","harness":"claude","access":"subscription","mode":"copy"}`},
-		"PUT /api/v0/agents/{id}":                         {path: "/api/v0/agents/" + string(agEdit.ID), body: `{"name":"Edited Agent","harness":"claude","access":"subscription","mode":"copy"}`},
-		"DELETE /api/v0/agents/{id}":                      {path: "/api/v0/agents/" + string(agDel.ID)},
-		"POST /api/v0/tools":                              {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
-		"DELETE /api/v0/tools/{id}":                       {path: "/api/v0/tools/seed_del_tool"},
-		"POST /api/v0/runners/pending/{id}/approve":       {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
-		"POST /api/v0/runners/pending/{id}/refuse":        {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
-		"POST /api/v0/runners/{id}/remove":                {path: "/api/v0/runners/" + offlineRunner.ID + "/remove"},
+		"POST /api/v0/sessions/{id}/files": {
+			path: "/api/v0/sessions/" + sMain + "/files?name=shot.png",
+			body: string(samplePNG),
+			hdrs: map[string]string{"Content-Type": "image/png"},
+			beforeLive: func(t *testing.T) func() {
+				stop := make(chan struct{})
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					var j queue.Job
+					var att queue.Attempt
+					found := false
+					testwait.Until(t, "file job queued", func() bool {
+						select {
+						case <-stop:
+							return true
+						default:
+						}
+						gotJ, gotAtt, ok, _, err := e.q.Take(onlineRunner.ID, time.Minute, queue.LaneFolders)
+						if err != nil || !ok {
+							return false
+						}
+						if gotJ.Kind != queue.KindFile {
+							return false
+						}
+						j, att, found = gotJ, gotAtt, true
+						return true
+					})
+					if !found {
+						return
+					}
+					if _, _, err := e.q.Start(onlineRunner.ID, att.ID, att.Number, time.Minute); err != nil {
+						return
+					}
+					res, _ := json.Marshal(queue.Result{File: &queue.SessionFile{
+						Path:      "/runner/.files/" + string(j.Spec.FileWorkspace) + "/" + j.Spec.FileSession + "/" + j.Spec.FileName,
+						Name:      j.Spec.FileName,
+						Size:      int64(len(samplePNG)),
+						MediaType: j.Spec.FileMediaType,
+					}})
+					_, _ = e.q.End(onlineRunner.ID, att.ID, att.Number, queue.Finish{Status: queue.Finished, Result: res})
+				}()
+				return func() {
+					close(stop)
+					<-done
+				}
+			},
+		},
+		"PATCH /api/v0/sessions/{id}":               {path: "/api/v0/sessions/" + sMain, body: `{"title":"renamed"}`},
+		"POST /api/v0/agents":                       {path: "/api/v0/agents", body: `{"name":"Created Agent","harness":"claude","access":"subscription","mode":"copy"}`},
+		"PUT /api/v0/agents/{id}":                   {path: "/api/v0/agents/" + string(agEdit.ID), body: `{"name":"Edited Agent","harness":"claude","access":"subscription","mode":"copy"}`},
+		"DELETE /api/v0/agents/{id}":                {path: "/api/v0/agents/" + string(agDel.ID)},
+		"POST /api/v0/tools":                        {path: "/api/v0/tools", body: `{"name":"all_routes_tool","description":"list turns","inputs":{"type":"object","properties":{}},"where":"control","run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`},
+		"DELETE /api/v0/tools/{id}":                 {path: "/api/v0/tools/seed_del_tool"},
+		"POST /api/v0/runners/pending/{id}/approve": {path: "/api/v0/runners/pending/" + loginApprove.ID + "/approve", body: `{"code":"BCDF-GHJK"}`},
+		"POST /api/v0/runners/pending/{id}/refuse":  {path: "/api/v0/runners/pending/" + loginRefuse.ID + "/refuse"},
+		"POST /api/v0/runners/{id}/remove":          {path: "/api/v0/runners/" + offlineRunner.ID + "/remove"},
 		"PUT /api/v0/runners/{id}/turns-at-once": {
 			path: "/api/v0/runners/" + onlineRunner.ID + "/turns-at-once",
 			body: `{"turns_at_once":3}`,
@@ -2095,8 +2144,15 @@ func TestEveryWriteRouteRefusesRevokedKeyAtHandlerEntry(t *testing.T) {
 			for k, v := range tc.hdrs {
 				req.Header.Set(k, v)
 			}
+			var finishLive func()
+			if tc.beforeLive != nil {
+				finishLive = tc.beforeLive(t)
+			}
 			liveRec := httptest.NewRecorder()
 			e.api.ServeHTTP(liveRec, req)
+			if finishLive != nil {
+				finishLive()
+			}
 			if liveRec.Code < 200 || liveRec.Code >= 300 {
 				t.Fatalf("%s (live control request): %d %s, want 2xx", key, liveRec.Code, liveRec.Body.String())
 			}
