@@ -1,8 +1,10 @@
 package runner
 
 import (
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // The wait doubles up to MaxRetry, a failure inside a wait does not make it
@@ -34,10 +36,38 @@ func TestRetry(t *testing.T) {
 	if wait, _ := b.failed(now); wait != time.Second {
 		t.Fatalf("after an answer: %v", wait)
 	}
-	if got := retryLine("http://10.0.0.2:8787", 0, 4*time.Second); got != "control at http://10.0.0.2:8787 is not reachable; retrying in 4s" {
+	if got := retryLine("http://10.0.0.2:8787", 0, 4*time.Second, ""); got != "control at http://10.0.0.2:8787 is not reachable; retrying in 4s" {
 		t.Fatal(got)
 	}
-	if got := retryLine("http://x", 503, 30*time.Second); got != "control at http://x answered 503 to a take; retrying in 30s" {
+	if got := retryLine("http://x", 503, 30*time.Second, ""); got != "control at http://x answered 503 to a take; retrying in 30s" {
 		t.Fatal(got)
+	}
+	const why = "this runner speaks another runner protocol than control (7): run the same agentbus release on both"
+	if got, want := retryLine("http://x", 400, 30*time.Second, why), "control at http://x answered 400 to a take: "+why+"; retrying in 30s"; got != want {
+		t.Fatalf("%q, want %q", got, want)
 	}
 }
+
+// Control's reason for a refusal is one short line: trimmed, and cut at a
+// character's own edge when it is long.
+func TestRefusalLine(t *testing.T) {
+	if got := refusalLine("  \n this runner speaks another runner protocol than control (7): run the same agentbus release on both \n"); got != "this runner speaks another runner protocol than control (7): run the same agentbus release on both" {
+		t.Fatalf("%q", got)
+	}
+	if got := refusalLine(""); got != "" {
+		t.Fatalf("%q", got)
+	}
+	// A reason of exactly refusalMax bytes is kept whole.
+	if long := strings.Repeat("a", refusalMax); refusalLine(long) != long {
+		t.Fatalf("a reason of %d bytes was cut", refusalMax)
+	}
+	// A longer one is cut to refusalMax and one ellipsis, and no character
+	// is left half written: this one's last whole character would end two
+	// bytes past the bound.
+	got := refusalLine(strings.Repeat("a", refusalMax-1) + "\u00e9" + strings.Repeat("b", 50))
+	if want := strings.Repeat("a", refusalMax-1) + "\u2026"; got != want {
+		t.Fatalf("cut reason %q, want %q", got, want)
+	}
+	if !utf8.ValidString(got) {
+		t.Fatalf("cut reason is not valid UTF-8: %q", got)
+	}
