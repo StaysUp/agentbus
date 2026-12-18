@@ -71,6 +71,8 @@ type PendingMachine struct {
 	Labels  []string  `json:"labels" doc:"The labels it asked for. Empty when none."`
 	Asked   time.Time `json:"asked" doc:"When it asked."`
 	Expires time.Time `json:"expires" doc:"When it stops waiting: then agentbus join must be run again."`
+	// MachineOnline: approving it moves a machine that runs now.
+	MachineOnline bool `json:"machine_online" doc:"True when a runner of the machine it names was seen in the last minute: that machine is running now, and approving this sign-in moves it here and stops its runner's sign-in. Approve it only if you ran agentbus join on that machine yourself."`
 }
 
 // RunnerProbe is one harness as one runner last probed it.
@@ -151,8 +153,19 @@ func (a *API) listRunners(w http.ResponseWriter, r *http.Request) {
 			a.internal(w)
 			return
 		}
+		online, err := a.cfg.Queue.Machines(queue.DefaultTeam)
+		if err != nil {
+			a.internal(w)
+			return
+		}
 		for _, l := range logins {
-			pending = append(pending, pendingMachine(l))
+			p := pendingMachine(l)
+			for _, m := range online {
+				if p.Machine != "" && m.ID == p.Machine {
+					p.MachineOnline = true
+				}
+			}
+			pending = append(pending, p)
 		}
 	}
 	out := RunnerList{Runners: list, Pending: pending, Delegated: del}

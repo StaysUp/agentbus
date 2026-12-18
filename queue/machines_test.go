@@ -6,6 +6,7 @@ package queue
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/staysup/agentbus/ids"
 )
@@ -59,7 +60,7 @@ func TestRetiredSignInBeatsNothing(t *testing.T) {
 	old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
 	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
 	runJob(t, q, old, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
-	again := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	again := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA})
 	if _, err := q.RunnerBeat(old.ID, Beat{Generation: 5, Report: &Capabilities{Wall: testWall(), Machine: conA}, Probed: true}); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("the retired sign-in's beat: %v, want ErrNotFound", err)
 	}
@@ -86,7 +87,7 @@ func TestAttemptsMoveWithTheMachine(t *testing.T) {
 	if _, _, err := q.Start(old.ID, a.ID, a.Number, lease); err != nil {
 		t.Fatal(err)
 	}
-	again := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA})
+	again := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA})
 	if _, _, err := q.Heartbeat(again.ID, a.ID, a.Number, lease); err != nil {
 		t.Fatalf("the new sign-in's heartbeat of the old one's attempt: %v", err)
 	}
@@ -103,7 +104,7 @@ func TestTurnsAtOnceMovesOnceWithTheMachine(t *testing.T) {
 	q, _ := open(t)
 	old := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA, Inventory: inventoryOf(6)})
 	setAtOnce(t, q, old, 5)
-	again := capsRunner(t, q, nil, &Capabilities{Wall: testWall(), Machine: conA, Inventory: inventoryOf(6)})
+	again := approvedSignIn(t, q, &Capabilities{Wall: testWall(), Machine: conA, Inventory: inventoryOf(6)})
 	if again.Capacity != 5 || !again.CapacitySet {
 		t.Fatalf("the new sign-in: capacity %d set %v, want the machine's 5", again.Capacity, again.CapacitySet)
 	}
@@ -115,5 +116,56 @@ func TestTurnsAtOnceMovesOnceWithTheMachine(t *testing.T) {
 	}
 	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.Capacity != 3 || m.CapacitySet {
 		t.Fatalf("after its report: %+v %v, want the default 3", m, err)
+	}
+}
+
+// approvedSignIn is a new sign-in of caps' machine that the person approved
+// (agentbus join): the one step that moves a machine whose runner is live.
+func approvedSignIn(t *testing.T, q *Queue, caps *Capabilities) Runner {
+	t.Helper()
+	l, err := q.StartLogin(DefaultTeam, "again", nil, HashToken(NewID("tok_")), "BCDFGHJK", caps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rn, err := q.ApproveLogin(DefaultTeam, l.ID, "BCDFGHJK")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rn
+}
+
+// An enroll with control's enrollment token does not take a machine whose
+// runner is live: it is refused, and the machine keeps its sign-in, its
+// token and its sessions. Once that runner has not been seen for
+// RunnerFresh, an enroll takes the machine as before.
+func TestEnrollDoesNotTakeALiveMachine(t *testing.T) {
+	q, c := open(t)
+	tok := HashToken(NewID("tok_"))
+	owner, err := q.RegisterRunner(DefaultTeam, "a", nil, tok, &Capabilities{Wall: testWall(), Machine: conA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := makeJob(t, q, Spec{Harness: "claude", FolderRef: refX, Machine: conA, Isolate: true})
+	runJob(t, q, owner, Result{Changeset: hexOf('1'), Checkpoint: "cp1"})
+	if _, err := q.RegisterRunner(DefaultTeam, "b", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: conA}); !errors.Is(err, ErrMachineHeld) {
+		t.Fatalf("an enroll naming a live machine: %v, want ErrMachineHeld", err)
+	}
+	if rn, err := q.RunnerByToken(tok); err != nil || rn.ID != owner.ID {
+		t.Fatalf("the machine's own token: %+v %v", rn, err)
+	}
+	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != owner.ID {
+		t.Fatalf("the machine's row: %+v %v", m, err)
+	}
+	next := makeJob(t, q, Spec{Session: ids.SessionID(first.Session)})
+	if got := takes(t, q, owner); got != next.ID {
+		t.Fatalf("the machine took %q, want its session's next turn %s", got, next.ID)
+	}
+	c.add(RunnerFresh + time.Second)
+	again, err := q.RegisterRunner(DefaultTeam, "c", nil, HashToken(NewID("tok_")), &Capabilities{Wall: testWall(), Machine: conA})
+	if err != nil {
+		t.Fatalf("an enroll naming a machine whose runner is gone: %v", err)
+	}
+	if m, err := q.Machine(DefaultTeam, conA); err != nil || m.ID != again.ID {
+		t.Fatalf("the machine's row after: %+v %v, want %s", m, err, again.ID)
 	}
 }

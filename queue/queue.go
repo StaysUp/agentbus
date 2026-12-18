@@ -1515,9 +1515,14 @@ func (q *Queue) RegisterRunner(team, name string, labels []string, tokenHash str
 			return fmt.Errorf("queue: register runner: %w", err)
 		}
 		// The enrollment token is control's own: an enroll that names a
-		// machine with a sign-in moves it to this one (machines.go).
+		// machine with a sign-in moves it to this one (machines.go), but
+		// never from a runner seen within RunnerFresh. Only the person's
+		// approval of a sign-in takes a live machine (ApproveLoginBy).
 		if caps == nil || caps.Role != "" {
 			return nil // a connector of a build before 0.5 holds no machine
+		}
+		if err := liveMachineTx(tx, team, r.ID, caps.Machine, now); err != nil {
+			return err
 		}
 		if err := adoptMachineTx(tx, team, r.ID, caps.Machine, nanos(now)); err != nil {
 			return err

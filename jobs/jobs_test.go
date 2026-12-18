@@ -53,6 +53,17 @@ func newServerQWait(t *testing.T, maxWait time.Duration) (*httptest.Server, *que
 	return srv, q
 }
 
+// rearm makes srv's enrollment token enrollTok again, not spent, as agentbus
+// up does for each start of its runner: the token adds one runner only.
+func rearm(t *testing.T, srv *httptest.Server) {
+	t.Helper()
+	s, ok := srv.Config.Handler.(*Server)
+	if !ok {
+		t.Fatal("the test server's handler is not the jobs server")
+	}
+	s.NewEnrollToken(enrollTok)
+}
+
 // makeJob makes a turn job of spec, its folder kept by its reference.
 func makeJob(t *testing.T, q *queue.Queue, spec queue.Spec) queue.Job {
 	t.Helper()
@@ -119,6 +130,7 @@ func enrollOther(t *testing.T, srv *httptest.Server, capacity int) Enrolled {
 func enrollOn(t *testing.T, srv *httptest.Server, capacity int, machine string) Enrolled {
 	t.Helper()
 	var e Enrolled
+	rearm(t, srv)
 	if code := send(t, srv, enrollTok, "POST", "/api/v0/runner/register", EnrollRequest{Name: "r", Capacity: capacity, Protocol: ProtocolVersion,
 		Capabilities: &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: machine}}, &e); code != 201 {
 		t.Fatalf("enroll: %d", code)
@@ -135,6 +147,9 @@ func TestTokenScopes(t *testing.T) {
 	srv, q := newServerQ(t)
 	a, b := enroll(t, srv, 1), enrollOther(t, srv, 1)
 	j := makeJob(t, q, queue.Spec{Harness: "claude", Folder: "/x", Prompt: "hi"})
+	// A's enroll spent the token; the bad bodies below are refused on
+	// their body, with a token not spent.
+	rearm(t, srv)
 	for _, c := range []struct {
 		tok, method, path string
 		body              any

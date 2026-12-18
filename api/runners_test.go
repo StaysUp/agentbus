@@ -42,6 +42,9 @@ func TestListRunners(t *testing.T) {
 	if resp, raw := do(t, r0); resp.StatusCode != http.StatusOK {
 		t.Fatalf("report: %d %s", resp.StatusCode, raw)
 	}
+	// The token added one runner; a new one is not spent, and the role is
+	// refused on its body.
+	e.api.cfg.Jobs.NewEnrollToken(enrollTok)
 	if code, raw := register(`{"name":"mac","capacity":1,"protocol":13,"capabilities":{"role":"connector","machine":"` + machine + `"}}`); code != http.StatusBadRequest ||
 		!strings.Contains(raw, "agentbus connector was retired") {
 		t.Fatalf("a connector registered: %d %s", code, raw)
@@ -139,6 +142,7 @@ func TestPendingMachines(t *testing.T) {
 		r := e.req(t, "POST", "/api/v0/runner/login", strings.NewReader(`{"name":"vm","capacity":2,"protocol":13,"capabilities":{"os":"linux","arch":"arm64",`+
 			`"sandbox":{"can":false,"why":"AppArmor refuses user namespaces"}}}`))
 		r.Header.Del("Authorization")
+		r.Header.Set("Content-Type", "application/json") // as agentbus join sends it
 		resp, raw := do(t, r)
 		var l jobs.LoginStarted
 		if resp.StatusCode != http.StatusCreated || json.Unmarshal([]byte(raw), &l) != nil {

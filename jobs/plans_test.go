@@ -219,3 +219,33 @@ func TestRefusedReportRecordsNoPlan(t *testing.T) {
 		t.Fatalf("plan usage: %+v %v, want one reading of %s", plans, err, own)
 	}
 }
+
+// A runner signed in as one machine whose report names another is refused,
+// and its plan readings are not recorded under the machine it signed in as.
+func TestNamedSignInReportingAnotherMachineRecordsNoPlan(t *testing.T) {
+	q, err := queue.Open(filepath.Join(t.TempDir(), "jobs.db"), nil, "own_0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(filepath.Join(t.TempDir(), "events.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Queue: q, TurnKeys: TurnKeysOf(mainTok), EnrollToken: enrollTok, MaxWait: 200 * time.Millisecond, Record: st})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(s)
+	t.Cleanup(func() { srv.Close(); q.Close(); st.Close() })
+	named := enroll(t, srv, 1) // signed in as testConnector
+	row := harness.Report{Name: "agy", Installed: true, Login: harness.LoginYes,
+		Plan: []harness.PlanReading{{Window: "gemini-weekly", WindowMinutes: 10080, UsedPercent: 99, ReadAt: time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)}}}
+	body, _ := json.Marshal(RunnerBeat{Protocol: ProtocolVersion, Capacity: 1, Probed: true, Generation: 1,
+		Capabilities: &queue.Capabilities{OS: "linux", Machine: "con_00000000000000ee", CLIs: []harness.Report{row}}})
+	if code, _ := raw(t, srv.URL, named.Token, "/api/v0/runner/heartbeat", string(body)); code != 400 {
+		t.Fatalf("a report naming another machine than its sign-in's: %d, want 400", code)
+	}
+	if plans, err := st.PlanUsage(); err != nil || len(plans) != 0 {
+		t.Fatalf("plan usage after a refused report: %+v %v", plans, err)
+	}
+}

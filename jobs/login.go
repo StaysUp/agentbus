@@ -14,7 +14,7 @@ package jobs
 //
 // Nothing of a waiting sign-in is a runner: it is not listed with the
 // runners, takes no job, and reports no folder. The enrollment token
-// (POST /api/v0/runner/register) still adds a runner at once, as before.
+// (POST /api/v0/runner/register) adds one runner at once, and only once.
 
 import (
 	"crypto/rand"

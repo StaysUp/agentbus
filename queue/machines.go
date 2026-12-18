@@ -10,7 +10,8 @@ package queue
 // step moves a machine to a new sign-in. agentbus join sends the machine's id
 // with its request, and the person's approval of it is the decision
 // (ApproveLoginBy); an enroll with control's enrollment token is control's
-// own (RegisterRunner). Then the machine's copies and attempts move to the new
+// own (RegisterRunner), and takes no machine whose runner was seen within
+// RunnerFresh. Then the machine's copies and attempts move to the new
 // sign-in, it keeps the machine's turns at once, and the older sign-ins are
 // retired, their tokens refused (adoptMachineTx). A runner's report never
 // moves a machine: a report that names another machine than its sign-in's is
@@ -24,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // machineCol is a runner row's machine id in SQL, as MachineID reads it:
@@ -152,6 +154,24 @@ func reportMachineTx(tx *sql.Tx, team, id, was string, rep *Capabilities) (bool,
 		return false, ErrMachineHeld
 	}
 	return true, nil
+}
+
+// liveMachineTx is ErrMachineHeld when a runner row of machine in team other
+// than id is not removed and was seen within RunnerFresh of now: an enroll
+// does not take a machine whose runner is still there.
+func liveMachineTx(tx *sql.Tx, team, id, machine string, now time.Time) error {
+	if machine == "" {
+		return nil
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM runners WHERE team = ? AND id != ? AND removed IS NULL
+		AND `+roleCol+` = '' AND `+machineCol+` = ? AND seen >= ?`, team, id, machine, nanos(now.Add(-RunnerFresh))).Scan(&n); err != nil {
+		return fmt.Errorf("queue: read runners: %w", err)
+	}
+	if n > 0 {
+		return ErrMachineHeld
+	}
+	return nil
 }
 
 // adoptMachineTx makes runner row id, a sign-in just let in, the one row of

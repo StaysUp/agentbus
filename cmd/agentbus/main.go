@@ -190,7 +190,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	c.home, c.logf, c.self = home, own.Printf, self()
 	c.spawn = c.mode == modeUp
 	if c.mode == modeRunner {
-		c.builtin = readBuiltinEnv(getenv)
+		c.builtin = readBuiltin(getenv, os.Stdin)
 	}
 	c.upstream, _ = url.Parse(upstream)
 	c.chatgpt, _ = url.Parse(chatgpt)

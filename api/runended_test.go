@@ -99,11 +99,7 @@ func TestTurnReadsHowItsJobEnded(t *testing.T) {
 func checkFailedTurn(t *testing.T, reason, why string, result queue.Result) {
 	e := newJobsEnv(t)
 	sess := e.newSession(t, t.TempDir(), true)
-	r, err := e.q.RegisterRunner(queue.DefaultTeam, "studio mac", nil, queue.HashToken(queue.NewID("tok_")),
-		&queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: e.fr.Machine()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := e.signIn(t, &queue.Capabilities{Wall: &queue.WallReport{Engine: "srt", Levels: []string{queue.WallCopy}}, Machine: e.fr.Machine()})
 	body := `{"session":"` + sess + `","agent":"claude","prompt":"add a test","timeout_minutes":1,"idempotency_key":"k-lost"}`
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/turns", strings.NewReader(body)))
 	var first Started

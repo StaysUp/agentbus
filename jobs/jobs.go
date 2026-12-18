@@ -3,9 +3,10 @@
 // api) makes and reads the jobs; this package never answers a client.
 //
 // Two tokens:
-//   - the enrollment token (Config.EnrollToken): POST /api/v0/runner/register only.
-//     agentbus up makes it at each start for its built-in runner and never
-//     writes it; every other machine joins by agentbus login (login.go).
+//   - the enrollment token (Config.EnrollToken): POST /api/v0/runner/register only,
+//     and once: the first enroll that adds a runner spends it. agentbus up
+//     makes it at each start for its built-in runner and never writes it;
+//     every other machine joins by agentbus login (login.go).
 //   - a runner token, made when a runner registers or signs in and returned
 //     once: every other call, for its own runner and the attempts it holds,
 //     and only once its runner exists (a sign-in the person approved) and is
@@ -100,6 +101,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
@@ -229,7 +231,7 @@ func speaks(p int) bool { return p >= MinProtocol && p <= ProtocolVersion }
 type Config struct {
 	Queue       *queue.Queue
 	TurnKeys    TurnKeys // sign runners' turn tokens and seal their stand-ins (tokens.go)
-	EnrollToken string   // adds a runner
+	EnrollToken string   // adds one runner, once (enroll)
 	// Version is control's release, such as 0.6.0. It is told to a runner when
 	// it enrolls, so a runner newer than control refuses to start (upgrade
 	// control first). Empty is not told, and the runner skips the check.
@@ -270,8 +272,13 @@ type Config struct {
 
 // Server is the http.Handler.
 type Server struct {
-	cfg      Config
+	cfg Config
+	// enrol is the enrollment token's hash. It adds one runner: the
+	// first enroll that adds a runner spends it (spent), and every later
+	// one is refused, whoever holds the token.
+	enrolMu  sync.Mutex
 	enrol    [32]byte
+	spent    bool
 	tokenKey [32]byte    // signs runners' turn tokens (tokens.go)
 	sealer   cipher.AEAD // seals their stand-in credentials (tokens.go)
 	mux      *http.ServeMux
@@ -761,11 +768,15 @@ func (s *Server) runnerBeat(w http.ResponseWriter, r *http.Request, rn queue.Run
 	// (runner.beat), so the generation rn was read with still holds.
 	// A sign-in that holds no machine claims the one its report names first
 	// (queue.NameMachine): a refused claim records nothing, and an accepted
-	// one names the machine its readings are recorded under.
+	// one names the machine its readings are recorded under. A sign-in that
+	// holds a machine and reports another is refused here, before its
+	// readings are recorded, as RunnerBeat would refuse it.
 	newer := b.Capabilities != nil && b.Generation > rn.Generation
 	var named bool
 	var err error
-	if newer && rn.MachineID() == "" && b.Capabilities.Machine != "" {
+	if b.Capabilities != nil && rn.MachineID() != "" && b.Capabilities.Machine != "" && b.Capabilities.Machine != rn.MachineID() {
+		err = queue.ErrMachineHeld
+	} else if newer && rn.MachineID() == "" && b.Capabilities.Machine != "" {
 		mid := b.Capabilities.Machine
 		named, err = s.cfg.Queue.NameMachine(rn.ID, mid)
 		if err == nil {
@@ -942,8 +953,8 @@ const runnerTokenPrefix = gateway.TokenPrefix
 
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	tok, ok := bearer(r)
-	if !ok || !same(tok, s.enrol) {
-		fail(w, http.StatusUnauthorized, "the enrollment token is required")
+	if !ok || !s.enrolOpen(tok) {
+		fail(w, http.StatusUnauthorized, enrolRefused)
 		return
 	}
 	var b EnrollRequest
@@ -955,9 +966,22 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, msg)
 		return
 	}
+	// The token is spent before the runner is added, so two enrolls with it
+	// at once add one runner. An enroll that adds none gives it back.
+	if !s.spendEnrol(tok) {
+		fail(w, http.StatusUnauthorized, enrolRefused)
+		return
+	}
+	spent := sha256.Sum256([]byte(tok))
 	rt := newRunnerToken()
 	rn, err := s.cfg.Queue.RegisterRunner(queue.DefaultTeam, b.Name, b.Labels, queue.HashToken(rt), b.Capabilities)
+	if errors.Is(err, queue.ErrMachineHeld) {
+		s.unspendEnrol(spent)
+		fail(w, http.StatusConflict, "the machine this runner names has a runner now; a machine moves to a new runner only by agentbus join, which the person approves")
+		return
+	}
 	if err != nil {
+		s.unspendEnrol(spent)
 		s.internal(w)
 		return
 	}
@@ -965,6 +989,49 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	s.enrolled(rn)
 	writeJSON(w, http.StatusCreated, Enrolled{Runner: rn, Token: rt, Heartbeat: s.cfg.Heartbeat.Milliseconds(),
 		Lease: s.cfg.Lease.Milliseconds(), ProbeMS: s.cfg.ProbeEvery.Milliseconds(), ControlVersion: s.cfg.Version, Protocol: ProtocolVersion})
+}
+
+// enrolRefused is the reply to an enroll without the enrollment token, or
+// with one already spent.
+const enrolRefused = "the enrollment token is required, and adds one runner only"
+
+// enrolOpen says tok is the enrollment token and no runner has enrolled with
+// it yet.
+func (s *Server) enrolOpen(tok string) bool {
+	s.enrolMu.Lock()
+	defer s.enrolMu.Unlock()
+	return !s.spent && same(tok, s.enrol)
+}
+
+// spendEnrol spends the enrollment token if tok is it and it is not spent:
+// it says whether this call spent it.
+func (s *Server) spendEnrol(tok string) bool {
+	s.enrolMu.Lock()
+	defer s.enrolMu.Unlock()
+	if s.spent || !same(tok, s.enrol) {
+		return false
+	}
+	s.spent = true
+	return true
+}
+
+// NewEnrollToken replaces the enrollment token with tok, not spent: the one
+// before it adds no runner from now on. agentbus up makes one for each start
+// of its built-in runner.
+func (s *Server) NewEnrollToken(tok string) {
+	s.enrolMu.Lock()
+	s.enrol, s.spent = sha256.Sum256([]byte(tok)), false
+	s.enrolMu.Unlock()
+}
+
+// unspendEnrol gives the token whose hash is sum back after an enroll that
+// added no runner, unless it was replaced meanwhile (NewEnrollToken).
+func (s *Server) unspendEnrol(sum [32]byte) {
+	s.enrolMu.Lock()
+	if s.enrol == sum {
+		s.spent = false
+	}
+	s.enrolMu.Unlock()
 }
 
 // checkEnroll says what is wrong with an enroll or a sign-in's body, or "".

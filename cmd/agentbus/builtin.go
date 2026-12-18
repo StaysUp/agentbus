@@ -42,13 +42,23 @@ import (
 	"github.com/staysup/agentbus/gateway"
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
+	"github.com/staysup/agentbus/redact"
 	"github.com/staysup/agentbus/runner"
 )
 
-// builtinEnv carries "<enrollment token> <build>" from up to the runner it
-// starts. The runner takes it out of its environment at once, so no agent
-// inherits it.
+// builtinEnv marks the runner up starts as its built-in one. It carries no
+// secret: up writes "<enrollment token> <build>" on the runner's standard
+// input, which the runner reads once as it starts (readBuiltin). A process's
+// environment and arguments are no place for a credential, as other
+// processes of the same user can read them. The runner takes the mark out of
+// its environment at once, so no agent inherits it.
 const builtinEnv = "AGENTBUS_BUILTIN_RUNNER"
+
+// builtinMark is builtinEnv's value.
+const builtinMark = "stdin"
+
+// builtinMax bounds what the runner reads of its standard input.
+const builtinMax = 4096
 
 // buildFile names, in the runner's state folder, the build of the up now
 // running: a runner of another build retires.
@@ -130,14 +140,17 @@ func buildOf(path string) string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
-// readBuiltinEnv takes builtinEnv out of the environment and answers it.
-func readBuiltinEnv(getenv func(string) string) *builtinRunner {
-	v := getenv(builtinEnv)
-	if v == "" {
+// readBuiltin answers up's built-in runner when builtinEnv marks this runner
+// as one: it takes the mark out of the environment and reads its enrollment
+// token and build from in, its standard input, to the end. Nil for any other
+// runner, whose input it never reads.
+func readBuiltin(getenv func(string) string, in io.Reader) *builtinRunner {
+	if getenv(builtinEnv) == "" {
 		return nil
 	}
 	os.Unsetenv(builtinEnv)
-	enroll, build, _ := strings.Cut(v, " ")
+	b, _ := io.ReadAll(io.LimitReader(in, builtinMax))
+	enroll, build, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
 	return &builtinRunner{enroll: enroll, build: build, process: true}
 }
 
@@ -321,7 +334,22 @@ func (s *service) spawnRunner(rc config) error {
 	// The runner works its folder out by the rule (runnerFolder), from the
 	// environment up has, and never reads AGENTBUS_HOME: it is not passed on.
 	env := slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "AGENTBUS_HOME=") })
-	cmd.Env = append(env, builtinEnv+"="+rc.builtin.enroll+" "+rc.builtin.build)
+	cmd.Env = append(env, builtinEnv+"="+builtinMark)
+	// Each start gets an enrollment token of its own, on its standard input
+	// only: the one before it adds no runner from now on, and this one adds
+	// one (jobs.Server.NewEnrollToken). A runner that keeps its identity
+	// from an earlier start never uses it.
+	enroll := rc.builtin.enroll
+	if s.jobsSrv != nil {
+		tok, err := newToken(enrollTokenPrefix)
+		if err != nil {
+			return err
+		}
+		redact.Known.Pin(tok)
+		s.jobsSrv.NewEnrollToken(tok)
+		enroll = tok
+	}
+	cmd.Stdin = strings.NewReader(enroll + " " + rc.builtin.build + "\n")
 	out, err := os.OpenFile(filepath.Join(rc.builtin.upHome, "logs", "runner.out"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if err != nil {
 		return err
