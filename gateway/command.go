@@ -453,8 +453,10 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		// ? just before it, and whose value is read exactly, is probed as
 		// nameValue's are.
 		if i := strings.Index(x.text, "="); !data[k] && x.kind == globWord && i > 0 && x.text[i-1:i] == nonLiteral {
-			if v, ok := nameValue(x.text[:i-1] + "?" + x.text[i:]); ok && !strings.Contains(v, nonLiteral) && !w.probeText(v, depth, true) {
-				return opaque, false
+			for _, v := range nameValue(x.text[:i-1] + "?" + x.text[i:]) {
+				if !strings.Contains(v, nonLiteral) && !w.probeText(v, depth, true) {
+					return opaque, false
+				}
 			}
 		}
 		if data[k] {
@@ -466,8 +468,10 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		// A NAME=VALUE value is probed on its own, never joined to the words
 		// after it: in docker run -e SHELL=bash "$IMG" the next word names an
 		// image, not a script for bash (review, #542).
-		if v, ok := nameValue(x.text); ok && !w.probeText(v, depth, true) {
-			return opaque, false
+		for _, v := range nameValue(x.text) {
+			if !w.probeText(v, depth, true) {
+				return opaque, false
+			}
 		}
 		for _, v := range optionValues(x.text) {
 			if !w.probeText(v, depth, false) {
@@ -551,32 +555,36 @@ func optionValues(s string) []string {
 // another character before the first = (a URL such as https://x/?a=b, a
 // path) is no such word. make's other assignments count too, as make runs
 // each: NAME:=, NAME::=, NAME:::=, NAME?=, NAME+= and NAME!= (whose value
-// make runs as a shell line itself). As in optionValues, the value starts
-// after the last of its leading ='s, since ssh and make keep the extra = in
-// the value it runs.
-func nameValue(s string) (string, bool) {
+// make runs as a shell line itself). As in optionValues, the value is given
+// as written, and again from after the last of its leading ='s, since ssh and
+// make keep the extra = in the value they run.
+func nameValue(s string) []string {
 	name, v, ok := strings.Cut(s, "=")
 	if !ok || name == "" || name[0] == '-' {
-		return "", false
+		return nil
 	}
 	switch {
 	case strings.HasSuffix(name, ":"):
 		name = strings.TrimRight(name, ":")
 		if len(s)-len(v)-len(name)-1 > 3 { // more than make's :::=
-			return "", false
+			return nil
 		}
 	case strings.HasSuffix(name, "?"), strings.HasSuffix(name, "+"), strings.HasSuffix(name, "!"):
 		name = name[:len(name)-1]
 	}
-	if v = strings.TrimLeft(v, "="); name == "" || v == "" {
-		return "", false
+	t := strings.TrimLeft(v, "=")
+	if name == "" || t == "" {
+		return nil
 	}
 	for _, c := range name {
 		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
-			return "", false
+			return nil
 		}
 	}
-	return v, true
+	if t != v {
+		return []string{v, t}
+	}
+	return []string{v}
 }
 
 // isTail says whether words are the end of covered, the same words.

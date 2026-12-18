@@ -330,6 +330,9 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 		// "$IMG" names an image, not a script for bash (review, #542).
 		`docker run -e SHELL=bash "$IMG"`,
 		"make SUDO=sudo -j4 install",
+		// NAME is the shape of an option or a setting: a URL's query is no
+		// NAME=VALUE word (review, #542).
+		`curl "https://x/?q=git push"`,
 	} {
 		if d, _ := DecideCommand(r, line); d != Allow {
 			t.Errorf("%s: %v, want allowed", line, d)
@@ -338,8 +341,15 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 	// The value as written is probed too, not only with its leading ='s
 	// dropped: tar runs =gzip as a program's name.
 	r.Forbid = []string{"=gzip"}
-	if line := "tar --use-compress-program==gzip -cf a.tar x"; func() Decision { d, _ := DecideCommand(r, line); return d }() != Refuse {
-		t.Errorf("%s: want refused by =gzip", line)
+	for _, line := range []string{"tar --use-compress-program==gzip -cf a.tar x", "make CMD==gzip"} {
+		if d, _ := DecideCommand(r, line); d != Refuse {
+			t.Errorf("%s: want refused by =gzip", line)
+		}
+	}
+	// A one-word value is probed as a command name (review, #542).
+	r.Forbid = []string{"gzip"}
+	if line := "ssh -o ProxyCommand=gzip host"; func() Decision { d, _ := DecideCommand(r, line); return d }() != Refuse {
+		t.Errorf("%s: want refused by gzip", line)
 	}
 	r.Forbid = []string{"docker push"}
 	if line := "make CONTAINER_TOOL=docker push"; func() Decision { d, _ := DecideCommand(r, line); return d }() != Allow {
