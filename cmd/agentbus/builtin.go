@@ -26,6 +26,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -168,6 +169,9 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.checkRunnerFolder(root); err != nil {
+		return err
+	}
 	if err := s.seedRunnerRecord(stateOf(root)); err != nil {
 		return err
 	}
@@ -192,6 +196,32 @@ func (s *service) startBuiltin(c config, server, enroll string) error {
 	s.stopSupervise = func() { close(stop) }
 	go s.superviseRunner(rc, stop)
 	return nil
+}
+
+// checkRunnerFolder refuses the runner folder at root when the runner
+// identity in it is one this control never enrolled: the folder is another
+// control's. A runner folder serves one control. Two installs kept apart by
+// AGENTBUS_HOME alone share the default one: the second up wrote its build
+// there, so the first one's runner retired for a new build, and the second
+// one's runner took the folder, the record and the copies in it, and replaced
+// its identity. The first control then read its machine as offline, its
+// turns waited as submitted, and its up started a runner every second
+// (2026-12-17, macOS, 1045631). Whether a runner runs there does not matter:
+// with the first install stopped, the second took the folder the same way.
+// A folder with no identity is taken, as a new one is. Fixed wording.
+func (s *service) checkRunnerFolder(root string) error {
+	id, err := runner.StateRunner(filepath.Join(stateOf(root), runnerState))
+	if err != nil {
+		return nil
+	}
+	_, err = s.queue.GetRunner(queue.DefaultTeam, id)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, queue.ErrNotFound) {
+		return errors.New("the runners this control enrolled could not be read")
+	}
+	return fmt.Errorf("the runner folder %s belongs to another agentbus: this one never enrolled the runner in it. Set AGENTBUS_RUNNER_HOME to an absolute path to give this one a runner folder of its own", root)
 }
 
 // superviseRunner starts the built-in runner whenever none runs, until stop
