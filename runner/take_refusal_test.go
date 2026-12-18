@@ -84,3 +84,4 @@ func TestTakeRefusalWithNoReason(t *testing.T) {
 	if want := "control at " + srv.URL + " answered 400 to a take; retrying in 1s"; lines[0] != want {
 		t.Fatalf("logged %q, want %q", lines[0], want)
 	}
+}
