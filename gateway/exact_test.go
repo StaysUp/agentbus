@@ -478,6 +478,7 @@ func TestWorkIsBounded(t *testing.T) {
 		{"eval of eval", ask, strings.Repeat("eval ", 300) + "y", Ask},
 		{"eval of comments", forbid, strings.Repeat(`eval \\# `, 500), Refuse},
 		{"xargs of xargs", forbid, "a" + strings.Repeat(" xargs b", 22), Refuse},
+		{"a long argument after xargs of xargs", ask, "a" + strings.Repeat(" xargs b", 14) + " '" + strings.Repeat("c", 15000) + ";'", Ask},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var dec Decision
