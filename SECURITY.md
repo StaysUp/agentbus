@@ -203,8 +203,9 @@ There, also hidden:
   `secret`, `password`, `passwd`, `authorization`, `credential`, `cookie` or `signature` counts
   too. Everything after it to the end of the text is hidden, whatever its shape.
 - **A value after a flag:** `--api-key`, `--access-key`, `--secret`, `--secret-key`,
-  `--private-key`, `--token`, `--password`, `--passwd`, with one dash or two. As after a label,
-  the rest of the text is hidden.
+  `--private-key`, `--token`, `--password`, `--passwd`, `--credential`, with one dash or two
+  (and any prefix joined by `-` or `_`, such as `--github-token` or `--db-password`). As after a
+  label, the rest of the text is hidden.
 - **The word after `Bearer` or `Basic`**, unless it is an ordinary word under 16 letters.
 - **The password in a URL**, as in `scheme://user:password@host`: from the first `:` after the
   user to the last `@` before the host, as Go's `url.Parse` splits it.
@@ -307,10 +308,13 @@ vulnerability. Sandbox's wall is the same as Copy's throughout.
   in the cockpit; the wall does not need the list.
 - **A home whose path holds `*`, `?`, `[` or `]` stops Copy turns on that machine.** srt reads such
   a path as a pattern, so the wall refuses to start.
-- **A copy made by AgentBus 0.6.7 or earlier takes no more Copy turns.** Copies, session homes and
-  the API client live beside the data folder (`~/.local/share/agentbus-copies`), so the wall hides
-  the data folder whole. An older copy is inside it, so its next turn is refused: close
-  that session and start a new one.
+- **The runner's own files are hidden from every walled turn.** Since 0.7.1 the runner keeps
+  everything in a folder of its own (`~/.local/share/agentbus-runner`, or
+  `$AGENTBUS_RUNNER_HOME`). Its `state/` half (its record, its sign-in, its folder list, the
+  walls' files) is hidden whole. Its `work/` half holds the copies and homes, and a turn sees only
+  its own there. `agentbus up` also hides its data folder from its runner's turns. A runner you
+  start by hand beside `agentbus server` hides it with `-hide <control's data folder>`. Keep the
+  runner's folder outside the data folder: a turn whose folders are inside a hidden one is refused.
 - **A copy holds no `.git` of yours.** Below the top, no folder keeps a `.git`, on any backend: a
   nested repository, a submodule and a worktree made inside your folder keep their files but have
   no repository in the copy, and no `.git` a turn makes there reaches a changeset or Apply. A copy

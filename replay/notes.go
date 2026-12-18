@@ -55,6 +55,11 @@ type Notes interface {
 	ReturnNotes(session, turn string, notes []event.Added)
 	// GaveNotes says a call that carried these notes was accepted (a 2xx).
 	GaveNotes(session, turn string, notes []event.Added)
+	// Refused says the turn's agent read a refusal of the system
+	// (refusals.go), before the call takes its notes. It answers whether a
+	// note now waits for the turn because of it: the turn's wall's note,
+	// each kind of refusal at most once a turn.
+	Refused(session, turn string) bool
 }
 
 // SetNotes sets where the turns' notes come from. Call it before serving.
@@ -84,26 +89,35 @@ func (r *Replayer) withNotes(session, turn string, data []byte) noteCall {
 	if err != nil || !ti.found {
 		return nc
 	}
-	req, ok := r.f.parse(data)
-	if !ok {
+	req, ok := r.parse(data, ti.prompt)
+	if !ok || req.side() {
 		return nc
 	}
-	fresh := r.f.fresh(req, ti.prompt)
+	fresh := req.fresh
 	main, known, err := r.mainIdentity(session, ti, req.id, fresh)
-	if err != nil || !isMain(req.id, main, known) {
+	if err != nil || !isMain(req, main, known) {
 		return nc
 	}
 	// A request neither fresh nor compacted is in a layout the gateway does
 	// not know: it takes no waiting note, whose place in it is not known.
 	// The notes the turn was given still go in, after its first message as
 	// in a compacted one, so a history built from it keeps them.
-	placeable := fresh || r.f.summarised(req, ti.prompt)
+	placeable := fresh || req.summarised
 	given, err := r.given(session, turn)
 	if err != nil {
 		return nc
 	}
 	if placeable {
+		// A refusal the agent read since it last spoke brings its wall's
+		// hint on this call (refusals.go); so does one in a note this call
+		// takes, a command's result sent while the turn ran.
+		if readRefusal(r.f, req.msgs) {
+			r.notes.Refused(session, turn)
+		}
 		nc.taken = r.notes.TakeNotes(session, turn)
+		if notesRefusal(nc.taken) && r.notes.Refused(session, turn) {
+			nc.taken = append(nc.taken, r.notes.TakeNotes(session, turn)...)
+		}
 	}
 	if len(given) == 0 && len(nc.taken) == 0 {
 		return nc

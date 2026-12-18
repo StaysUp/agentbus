@@ -214,51 +214,6 @@ func TestStarters(t *testing.T) {
 	}
 }
 
-// An agents.json of 0.4 is read as rows: a default as it was is left out,
-// a changed default and an added agent are kept whole, a default the file
-// lacks is removed. A file that cannot be used is refused.
-func TestImportRows(t *testing.T) {
-	added := Agent{ID: "a_1", Name: "DeepSeek", Harness: Claude, Access: OpenRouter, Model: "m", KeyEnv: DefaultKeyEnv, Created: fixed(), Updated: fixed()}
-	changed := Agent{ID: Codex, Name: "Codex · fast", Harness: Codex, Access: Subscription, Model: "gpt-5", Created: fixed(), Updated: fixed()}
-	asIs := Agent{ID: Claude, Name: "Claude Code", Harness: Claude, Access: Subscription, Created: fixed(), Updated: fixed()}
-	b, _ := json.Marshal(file{Agents: []Agent{asIs, changed, added}})
-	rows, err := ImportRows(b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 3 || rows[0].ID != Codex || rows[1].ID != "a_1" || rows[2].ID != "agy" || !rows[2].Removed {
-		t.Fatalf("rows %+v", rows)
-	}
-	// Stored and opened, they list as the file did.
-	db, err := settings.OpenDB(filepath.Join(t.TempDir(), settings.DBFile), fixed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	for _, r := range rows {
-		if err := db.SetAgent(r, []string{r.ID}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	s, err := Open(db, testOwner, fixed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// An agent stored before owners reads as the store's owner's.
-	changed.Owner, added.Owner = testOwner, testOwner
-	// One stored with no mode reads as DefaultMode.
-	changed, added = withMode(changed), withMode(added)
-	l := s.List()
-	if len(l) != 3 || l[0].ID != Claude || l[1] != changed || l[2] != added {
-		t.Fatalf("listed %+v", l)
-	}
-	for _, bad := range []string{"{", `{"agents":[{"id":"../x"}]}`, `{"agents":[{"id":"a_1"},{"id":"a_1"}]}`} {
-		if _, err := ImportRows([]byte(bad)); err == nil {
-			t.Errorf("%s was read", bad)
-		}
-	}
-}
-
 func TestLookup(t *testing.T) {
 	saved := Agent{ID: "a1", Harness: Claude, Access: Subscription}
 	resolve := func(id ids.AgentID) (Agent, error) {

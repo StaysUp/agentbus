@@ -448,6 +448,17 @@ func ruleRest(rule []string) []string {
 	return rest
 }
 
+// gitOptionsOnly says whether the entry is git and only git's global
+// options, with no subcommand (git -C repo, git --no-pager). ruleRest skips
+// those options, so as an allow entry it would allow every git command,
+// git push --force too, though it reads as git in one folder or without a
+// pager. It allows nothing (exactMatch), and it is refused when saved to
+// allow (RuleUnreadIn). As a forbid or ask entry it still covers every git
+// command, the safe reading; an ask entry is treated as a wildcard (pinned).
+func gitOptionsOnly(rule []string) bool {
+	return len(rule) > 1 && path.Base(rule[0]) == "git" && len(ruleRest(rule)) == 0
+}
+
 // exactMatch says whether the command's words start with the rule's words, every
 // compared word read exactly. Only an exact match allows. The first word of
 // each matches by its base name, so /usr/bin/git is git. For git, the global
@@ -470,7 +481,9 @@ func exactMatch(rule []string, c command) bool {
 	}
 	want := ruleRest(rule)
 	if len(want) == 0 {
-		return true
+		// git and only its options (git -C repo) names no subcommand: it
+		// allows nothing, never every git command (gitOptionsOnly).
+		return !gitOptionsOnly(rule)
 	}
 	if c.words[0].kind != exactWord && c.words[0].kind != oneWord {
 		return false // a glob may be more words than one
@@ -914,14 +927,15 @@ type gitRead struct {
 	values []word       // setting values git may run as a shell line
 }
 
-// readGit reads a git command's configuration: -c, --config-env, and the
-// environment set for it. A setting the guard does not know to be data
+// readGit reads a git command's configuration: -c, --config-env, --exec-path,
+// and the environment set for it. A setting the guard does not know to be data
 // (gitDataKey, gitDataEnv) may run a program: an alias names one for a
-// subcommand, core.fsmonitor, core.pager, core.sshCommand, credential.helper
-// and a diff or merge driver run one, GIT_CONFIG_* and HOME point git at more
-// of them. Then git is opaque, never matched exactly by a rule naming git,
-// and could be any git command; the setting's value is probed as a shell
-// line. A key missing from the data list costs only that.
+// subcommand, --exec-path picks where git finds its subcommands and helpers,
+// core.fsmonitor, core.pager, core.sshCommand, credential.helper and a diff or
+// merge driver run one, and GIT_CONFIG_* and HOME point git at more of them.
+// Then git is opaque, never matched exactly by a rule naming git, and could be
+// any git command; the setting's value is probed as a shell line. A key missing
+// from the data list costs only that.
 func readGit(words, env []word) gitRead {
 	g := gitRead{from: 1, data: map[int]bool{}}
 	setting := func(key string, v word) {
@@ -940,6 +954,11 @@ func readGit(words, env []word) gitRead {
 	}
 	args := words[1:]
 	rest, known := readGitOptions(args, func(name string, v word) {
+		if name == "--exec-path" {
+			g.opaque = true
+			g.values = append(g.values, v)
+			return
+		}
 		if name != "-c" && name != "--config-env" {
 			return
 		}
@@ -960,21 +979,61 @@ func readGit(words, env []word) gitRead {
 	}
 	if len(rest) > 0 {
 		g.from = len(words) - len(rest) + 1
-	}
-	for i := g.from; i+1 < len(words); i++ {
-		if gitMessageOptions[words[i].text] && words[i].kind == exactWord {
-			g.data[i+1] = true
+		if rest[0].kind == exactWord {
+			if opts := gitDataOptions[rest[0].text]; opts != nil {
+				for i := g.from; i+1 < len(words); i++ {
+					if words[i].kind != exactWord {
+						continue
+					}
+					if words[i].text == "--" {
+						break
+					}
+					if opts[words[i].text] {
+						g.data[i+1] = true
+						i++
+					}
+				}
+			}
 		}
 	}
 	return g
 }
 
-// gitMessageOptions take a text git never runs: a message, a pattern, a
-// name, a format.
-var gitMessageOptions = map[string]bool{
-	"-m": true, "--message": true, "--grep": true, "--author": true, "--committer": true,
-	"-S": true, "-G": true, "--format": true, "--pretty": true, "-e": true,
-}
+var (
+	gitLogDataOptions = map[string]bool{
+		"--grep": true, "--author": true, "--committer": true,
+		"-S": true, "-G": true, "--format": true, "--pretty": true,
+	}
+	gitMessageDataOptions = map[string]bool{
+		"-m": true, "--message": true,
+	}
+	gitFormatDataOptions = map[string]bool{
+		"--format": true,
+	}
+	// gitDataOptions lists, per git subcommand, the options that always take a
+	// separate next word of data git never runs (a message, pattern, name, or
+	// format). Keeping this per-subcommand prevents a flag on another
+	// subcommand (such as rebase -m or -S, or commit -e or -S) from masking
+	// the word after it.
+	gitDataOptions = map[string]map[string]bool{
+		"commit":       {"-m": true, "--message": true, "--author": true, "--trailer": true},
+		"tag":          {"-m": true, "--message": true, "--format": true},
+		"merge":        gitMessageDataOptions,
+		"notes":        gitMessageDataOptions,
+		"stash":        gitMessageDataOptions,
+		"log":          gitLogDataOptions,
+		"shortlog":     gitLogDataOptions,
+		"rev-list":     gitLogDataOptions,
+		"show":         gitLogDataOptions,
+		"whatchanged":  gitLogDataOptions,
+		"diff":         {"-S": true, "-G": true},
+		"clean":        {"-e": true},
+		"grep":         {"-e": true},
+		"branch":       gitFormatDataOptions,
+		"for-each-ref": gitFormatDataOptions,
+		"ls-tree":      gitFormatDataOptions,
+	}
+)
 
 // gitDataKey says a git setting is data: git never runs its value.
 // Section and key are matched without case, as git reads them.

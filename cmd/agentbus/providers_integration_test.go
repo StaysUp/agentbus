@@ -59,6 +59,7 @@ func (v *chatVendor) seen() []string {
 }
 
 func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
+	t.Parallel()
 	const xaiKey = "xai-fake-up-key-0000111122223333444455556666"
 	cases := []struct {
 		provider, model string
@@ -81,9 +82,9 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("ABTEST_FAKE_AGENT", "1")
-			t.Setenv("OPENCODE_CONFIG_CONTENT", "")
-			svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+			ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+			ownEnv(t).Setenv("OPENCODE_CONFIG_CONTENT", "")
+			svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 				chatgpt: mustURL("http://127.0.0.1:1"), providers: map[string]*url.URL{tc.provider: mustURL(vendor.URL)}, logf: t.Logf,
 				lookPath: func(string) (string, error) { return self, nil }, noReplay: true,
 				heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
@@ -103,9 +104,9 @@ func TestUpProviderKeyOnRecordedCalls(t *testing.T) {
 				t.Fatalf("agent: %d %v", code, ag)
 			}
 			report, release := filepath.Join(t.TempDir(), "report"), filepath.Join(t.TempDir(), "release")
-			t.Setenv("ABTEST_FAKE_OUT", report)
-			t.Setenv("ABTEST_FAKE_WAIT", release)
-			t.Setenv("ABTEST_FAKE_EXIT", "0")
+			ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+			ownEnv(t).Setenv("ABTEST_FAKE_WAIT", release)
+			ownEnv(t).Setenv("ABTEST_FAKE_EXIT", "0")
 			code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 			if tc.refused != "" {
 				if code != http.StatusBadRequest || !strings.Contains(raw, tc.refused) {

@@ -293,12 +293,15 @@ func startService(bin, dir string, port int) (*service, error) {
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "PATH", "AGENTBUS_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
+		case "PATH", "AGENTBUS_HOME", "AGENTBUS_RUNNER_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
 			continue
 		}
 		env = append(env, kv)
 	}
-	s.cmd.Env = append(env, "PATH="+s.bin+string(os.PathListSeparator)+os.Getenv("PATH"), "AGENTBUS_HOME="+s.home)
+	// The runner of up keeps its own folder beside the bench's data folder,
+	// never the person's.
+	s.cmd.Env = append(env, "PATH="+s.bin+string(os.PathListSeparator)+os.Getenv("PATH"), "AGENTBUS_HOME="+s.home,
+		"AGENTBUS_RUNNER_HOME="+filepath.Clean(s.home)+"-runner")
 	if err := s.cmd.Start(); err != nil {
 		logf.Close()
 		return nil, err

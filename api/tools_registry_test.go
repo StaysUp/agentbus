@@ -41,6 +41,7 @@ func callText(t *testing.T, e *env, tok, name, args string) (bool, string) {
 // lists nor runs them. It is hidden from the list and refused on a call, so the
 // main token cannot drive an app that would need a turn's folder and session.
 func TestMainTokenCannotRunApp(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	if slices.Contains(toolNames(t, e, token), "ask_agent") {
 		t.Errorf("the main token lists ask_agent; apps are agents-only")
@@ -95,6 +96,7 @@ func getToolDef(t *testing.T, e *env, name string) toolreg.Tool {
 // same way createTool rejects a new one. Without this an upgraded install
 // would keep serving read_file.
 func TestPersistedFolderToolNotServed(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	// Inject it straight into the registry, as a stored overlay would, past the
 	// createTool check that now refuses it.
@@ -121,6 +123,7 @@ func TestPersistedFolderToolNotServed(t *testing.T) {
 }
 
 func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	// The built-in tools are the five apps, ask_agent, start_agent,
 	// review_turn, run_command and update_files, and call_api.
@@ -171,6 +174,7 @@ func TestDefaultRemovedAndReaddedBehavesTheSame(t *testing.T) {
 // from GET /api/v0/tools/{id}, which a turn token cannot reach and 404s on a
 // name not served.
 func TestToolListFactsOnly(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	resp, body := do(t, e.req(t, "GET", "/api/v0/tools", nil))
 	if resp.StatusCode != 200 {
@@ -222,6 +226,7 @@ func TestToolListFactsOnly(t *testing.T) {
 // not a tool; remove refuses a name that is not served; and a turn token
 // cannot reach the management routes at all.
 func TestToolsRoutesGuardrails(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	post := func(body string) (int, string) {
 		resp, b := do(t, e.req(t, "POST", "/api/v0/tools", bytes.NewReader([]byte(body))))
@@ -276,6 +281,7 @@ func TestToolsRoutesGuardrails(t *testing.T) {
 }
 
 func TestAddAppRejectsStreamingSteps(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	post := func(steps string) (int, string) {
 		body := `{"name":"watch_events","description":"Watch events","where":"control","inputs":{"type":"object","properties":{}},"run":{"kind":"app","app":{"steps":[` + steps + `]}}}`
@@ -303,6 +309,7 @@ func TestAddAppRejectsStreamingSteps(t *testing.T) {
 // claim it makes (decision 9: nothing about a tool is trusted). The same name
 // on a GET route is read-only and on a POST route is not.
 func TestToolHintsFollowTheRoute(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	// A custom tool on a GET route (the turns list): read-only.
 	read := `{"name":"my_tool","description":"reads turns","inputs":{"type":"object","properties":{}},"run":{"kind":"api","method":"GET","path":"/api/v0/turns"}}`
@@ -329,6 +336,7 @@ func TestToolHintsFollowTheRoute(t *testing.T) {
 // off, a missing id is refused, not filled from the caller's session, so the
 // tool cannot act on the caller's session by leaving the id out.
 func TestCustomToolNoSilentOwnSession(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	// A tool on the search route (a kept built-in's route) with own_session off
 	// and a schema that does not require the id.
@@ -347,6 +355,7 @@ func TestCustomToolNoSilentOwnSession(t *testing.T) {
 // Many tool changes at once all land in the served set: no rebuild overwrites
 // a newer one with a stale snapshot. Run under -race.
 func TestConcurrentToolChangesAllLand(t *testing.T) {
+	t.Parallel()
 	e := mcpEnv(t)
 	letters := []string{"a", "b", "c", "d", "e", "f", "g", "h"}
 	var wg sync.WaitGroup
@@ -374,6 +383,7 @@ func TestConcurrentToolChangesAllLand(t *testing.T) {
 // t_b45feab93536ff97, findings 1 to 3), and a process that still holds a
 // file open keeps writing to the old file (review t_7b7c2e9633cc2ce5 P1).
 func TestUpdateFilesStatesItsLimits(t *testing.T) {
+	t.Parallel()
 	d := updateFilesApp().Description
 	if strings.Contains(d, "several folders get no note") {
 		t.Errorf("update_files' description still says several folders get no note:\n%s", d)
@@ -393,6 +403,7 @@ func TestUpdateFilesStatesItsLimits(t *testing.T) {
 // reads of update_files, its description, its answer and its route's text,
 // never says the word.
 func TestUpdateFilesNeverSaysGit(t *testing.T) {
+	t.Parallel()
 	texts := map[string]string{"description": updateFilesApp().Description, "answer": updateAskedText,
 		"refusals": updateOnlyTurns + updateNoTurn + updateNoCopy + updateNoBase}
 	for _, r := range updateRoutes {

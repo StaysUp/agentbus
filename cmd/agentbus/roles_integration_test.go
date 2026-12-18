@@ -24,10 +24,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/staysup/agentbus/testchild"
 )
 
 // pinStandIn is claude for these tests. A turn appends its prompt to a.txt,
@@ -92,24 +95,45 @@ func startProc(t *testing.T, bin, home, standInDir string, args ...string) *proc
 	}
 	p.cmd = exec.Command(bin, args...)
 	p.cmd.Stdout, p.cmd.Stderr = logf, logf
-	p.cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var env []string
-	for _, kv := range os.Environ() {
+	for _, kv := range ownEnv(t).Environ() {
 		k, _, _ := strings.Cut(kv, "=")
 		switch k {
-		case "PATH", "AGENTBUS_HOME", "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
+		case "PATH", "AGENTBUS_HOME", runnerHomeEnv, "ANTHROPIC_BASE_URL", "OPENAI_BASE_URL":
 			continue
 		}
 		env = append(env, kv)
 	}
-	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+os.Getenv("PATH"), "AGENTBUS_HOME="+home)
+	// home is control's data folder for up and server, the runner's own
+	// folder for a runner. up's runner gets one beside up's data folder.
+	folder := "AGENTBUS_HOME=" + home
+	switch args[0] {
+	case modeRunner:
+		folder = runnerFolderEnv(home)
+	case "up":
+		env = append(env, runnerFolderEnv(runnerHomeOf(t, home)))
+	}
+	p.cmd.Env = append(env, "PATH="+standInDir+string(os.PathListSeparator)+ownEnv(t).Getenv("PATH"), folder)
+	// A process group of its own, and its stacks in the log when the test
+	// fails or the run nears its -timeout (testchild).
+	testchild.Prepare(p.cmd)
 	if err := p.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	go func() { p.cmd.Wait(); logf.Close(); close(p.done) }()
+	child := testchild.Add(strings.Join(args, " "), p.cmd.Process.Pid, p.done, p.log)
 	t.Cleanup(func() {
-		_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		defer child.Remove()
+		if t.Failed() {
+			// Where it was when the test gave up: its goroutine stacks.
+			child.Quit()
+		} else {
+			_ = p.cmd.Process.Signal(syscall.SIGTERM)
+		}
 		<-p.done // a service that does not stop on SIGTERM waits here
+		if args[0] == "up" {
+			stopBuiltinRunners(t, p.log, home)
+		}
 		if t.Failed() {
 			b, _ := os.ReadFile(p.log)
 			t.Logf("%s:\n%s", strings.Join(args, " "), b)
@@ -178,15 +202,15 @@ type started struct {
 }
 
 // newWorkspaceSession creates a workspace from body's folder/folder_ref/machine
-// and sandbox mode (isolate), and a session in it, returning the session id:
+// and mode (isolate: copy or direct), and a session in it, returning the session id:
 // the first two of the three calls a turn now needs.
 func (c *client) newWorkspaceSession(body map[string]any) string {
 	c.t.Helper()
-	wsBody := map[string]any{"sandbox": true}
+	wsBody := map[string]any{"mode": "copy"}
 	if v, ok := body["isolate"].(bool); ok {
-		wsBody["sandbox"] = v
+		wsBody["mode"] = modeWord(v)
 	}
-	for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine", "connector": "machine"} {
+	for from, to := range map[string]string{"folder": "folder", "folder_ref": "folder_ref", "machine": "machine"} {
 		if v, ok := body[from]; ok {
 			wsBody[to] = v
 		}
@@ -486,6 +510,7 @@ func standInDir(t *testing.T) string {
 }
 
 func TestOneMachineFilesPinned(t *testing.T) {
+	t.Parallel()
 	bin, bins := built(t), standInDir(t)
 	home, addr := t.TempDir(), freeAddr(t)
 	p := startProc(t, bin, home, bins, "up", "-listen", addr, "-replay=false")
@@ -503,6 +528,7 @@ func TestOneMachineFilesPinned(t *testing.T) {
 // folder, its turns run there, and its changes are applied there. B takes
 // none of its work, and no snapshot is taken.
 func TestSessionRunsOnItsFolderMachine(t *testing.T) {
+	t.Parallel()
 	bin, bins := built(t), standInDir(t)
 	serverHome, addr := t.TempDir(), freeAddr(t)
 	sp := startProc(t, bin, serverHome, bins, "server", "-listen", addr, "-replay=false")
@@ -540,18 +566,18 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 			t.Fatalf("runners: %+v, want one row per machine, a on %s", rl.Runners, machineA)
 		}
 	}
-	filesFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
+	filesFlow(t, c, folder, map[string]any{"folder_ref": ref, "machine": machineA, "isolate": true})
 	// The same folder again, now as filesFlow left it.
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("one\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "connector": machineA, "isolate": true})
+	restoreFlow(t, c, folder, map[string]any{"folder_ref": ref, "machine": machineA, "isolate": true})
 	// The copies were made on A, from the folder; B made none and holds no
 	// session's home.
 	if n := countFiles(t, newCopies(homeA)); n == 0 {
 		t.Errorf("no copy on machine A")
 	}
-	for _, dir := range []string{newCopies(homeB), homesOf(homeB), filepath.Join(homeB, cacheDir)} {
+	for _, dir := range []string{newCopies(homeB), sessionHomesIn(workOf(homeB)), filepath.Join(stateOf(homeB), cacheDir)} {
 		if n := countFiles(t, dir); n != 0 {
 			t.Errorf("machine B holds %d files in %s", n, dir)
 		}
@@ -593,10 +619,11 @@ func TestSessionRunsOnItsFolderMachine(t *testing.T) {
 // agentbus connector is retired: it says what to run instead, with its own
 // flags, changes nothing and exits 2.
 func TestConnectorRetired(t *testing.T) {
+	t.Parallel()
 	bin := built(t)
 	home := t.TempDir()
 	cmd := exec.Command(bin, "connector", "-server", "http://127.0.0.1:1", "-folder", "/my folder", "-name", "box")
-	cmd.Env = append(os.Environ(), "AGENTBUS_HOME="+home)
+	cmd.Env = append(ownEnv(t).Environ(), "AGENTBUS_HOME="+home)
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 2 {
@@ -619,4 +646,24 @@ func countFiles(t *testing.T, dir string) int {
 		return nil
 	})
 	return n
+}
+
+// stopBuiltinRunners stops the runners an up started, each in its own
+// session (builtin.go), and waits until none holds its record's lock. Stopping
+// up leaves its runner running by design (#426), so without this the runner,
+// and what it starts (a harness's sign-in check writes under HOME), can still
+// write into the test's folders while the test removes them.
+func stopBuiltinRunners(t *testing.T, log, home string) {
+	t.Helper()
+	b, _ := os.ReadFile(log)
+	for _, line := range strings.Split(string(b), "\n") {
+		_, rest, ok := strings.Cut(line, "runner.spawned pid=")
+		if !ok {
+			continue
+		}
+		if pid, err := strconv.Atoi(strings.Fields(rest + " ")[0]); err == nil && pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGTERM)
+		}
+	}
+	waitFor(t, "up's runner to stop", func() bool { return !held(runnerLock(home)) })
 }

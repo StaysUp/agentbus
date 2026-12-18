@@ -78,6 +78,7 @@ func workspacesMade(t *testing.T, e *env) int {
 // workspace of the same folder, its own, so its turn runs while the asker's
 // is still running (no shared lane), and the asker hears back exactly once.
 func TestStartAgentFromADirectTurnReportsOnce(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, _, _ := startAgentEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
 	tok := tokenOf(t, dir, "root")
@@ -117,6 +118,7 @@ func TestStartAgentFromADirectTurnReportsOnce(t *testing.T) {
 // agent's mode narrowed to the asker's), of the person's folder its own copy
 // came from, never a fork of its copy.
 func TestStartAgentFromACopyTurnStartsACopy(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, worker, _ := startAgentEnv(t)
 	root := e.firstTurn(t, gitRepo(t), string(worker.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -160,6 +162,7 @@ func TestStartAgentFromACopyTurnStartsACopy(t *testing.T) {
 // nothing is made: no workspace, no session, no turn. A mode wider than the
 // agent's own is refused the same way.
 func TestStartAgentRefusesAModeWiderThanTheAsker(t *testing.T) {
+	t.Parallel()
 	e, dir, lead, worker, careful := startAgentEnv(t)
 	root := e.firstTurn(t, gitRepo(t), string(worker.ID), "root", true)
 	tok := tokenOf(t, dir, "root")
@@ -187,14 +190,15 @@ func TestStartAgentRefusesAModeWiderThanTheAsker(t *testing.T) {
 	}
 }
 
-// A key that a folder check holds, made by POST /api/v0/folders, made no
+// A key that a folder check holds, made by a folder.check machine action, made no
 // workspace. A workspace asked under it, with a mode wider than its agent's,
 // is refused as a request of other fields, and nothing is made.
 func TestAFolderCheckKeyDoesNotSkipTheModeCheck(t *testing.T) {
+	t.Parallel()
 	e, _, lead, _, careful := startAgentEnv(t)
 	root := e.firstTurn(t, t.TempDir(), string(lead.ID), "root", false)
 	home := workspaceOf(t, e, root.Session)
-	resp, raw := do(t, e.req(t, "POST", "/api/v0/folders", strings.NewReader(fmt.Sprintf(`{"folder":%q,"idempotency_key":"k1"}`, t.TempDir()))))
+	resp, raw := do(t, e.req(t, "POST", "/api/v0/machine-actions", strings.NewReader(fmt.Sprintf(`{"kind":"folder.check","input":{"folder":%q},"idempotency_key":"k1"}`, t.TempDir()))))
 	if resp.StatusCode/100 != 2 {
 		t.Fatalf("register a folder: %d %s", resp.StatusCode, raw)
 	}

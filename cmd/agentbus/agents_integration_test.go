@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -39,12 +38,12 @@ func openRouterServiceOpt(t *testing.T, home, upstream string, noReplay bool) *s
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ABTEST_FAKE_AGENT", "1")
-	t.Setenv("CODEX_HOME", t.TempDir())
-	t.Setenv("ANTHROPIC_BASE_URL", "")
-	t.Setenv("OPENAI_BASE_URL", "")
+	ownEnv(t).Setenv("ABTEST_FAKE_AGENT", "1")
+	ownEnv(t).Setenv("CODEX_HOME", t.TempDir())
+	ownEnv(t).Setenv("ANTHROPIC_BASE_URL", "")
+	ownEnv(t).Setenv("OPENAI_BASE_URL", "")
 	loginFake(t)
-	svc, err := start(config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
+	svc, err := startT(t, config{listen: "127.0.0.1:0", home: home, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), openrouter: mustURL(upstream), logf: t.Logf,
 		lookPath: func(string) (string, error) { return self, nil }, noReplay: noReplay,
 		heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
@@ -80,8 +79,9 @@ func sendAPI(t *testing.T, svc *service, tok, method, path string, body any) (in
 // from the named variable of control's environment (up's relay adds it, as
 // for a runner's), and neither the child nor the record holds the key.
 func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
+	t.Parallel()
 	const keyValue = "test-key-value-0d1f"
-	t.Setenv("AB_TEST_OR_KEY", keyValue)
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", keyValue)
 	var mu sync.Mutex
 	var gotPath, gotAuth, gotBody string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,8 +105,8 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 	id := ag["id"].(string)
 
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_CALL", "1")
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_CALL", "1")
 	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": id, "folder": t.TempDir(), "prompt": "hi"})
 	session, base := out["session"].(string), out["base_url"].(string)
 	waitClosed(t, svc.store, session)
@@ -187,8 +187,9 @@ func TestOpenRouterAgentTurnGoesThroughTheGateway(t *testing.T) {
 // holding only the placeholder, and it is recorded by the Chat Completions
 // adapter: the request, the reply, its usage and the turn's end.
 func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
+	t.Parallel()
 	const keyValue = "test-key-value-7c2e"
-	t.Setenv("AB_TEST_OR_KEY", keyValue)
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", keyValue)
 	var mu sync.Mutex
 	var gotPath, gotAuth, gotBody string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -217,8 +218,8 @@ func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
 		t.Fatalf("create: %d %v", code, ag)
 	}
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
-	t.Setenv("ABTEST_FAKE_OPENCODE_BODY", `{"model":"z-ai/glm-5.3-flash","messages":[{"role":"system","content":"You are opencode."},`+
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OPENCODE_BODY", `{"model":"z-ai/glm-5.3-flash","messages":[{"role":"system","content":"You are opencode."},`+
 		`{"role":"user","content":"what is 6 times 7?"}],"tools":[{"type":"function","function":{"name":"bash","parameters":{"type":"object"}}}],`+
 		`"stream":true,"stream_options":{"include_usage":true}}`)
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "what is 6 times 7?"})
@@ -292,7 +293,8 @@ func TestOpenRouterOpencodeTurnIsRecorded(t *testing.T) {
 // codex on OpenRouter gets a provider of its own through -c flags, reading
 // the key from the named variable itself, and no ChatGPT base URL.
 func TestOpenRouterCodexArgs(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "x")
+	t.Parallel()
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "x")
 	home := t.TempDir()
 	svc := openRouterService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
@@ -302,7 +304,7 @@ func TestOpenRouterCodexArgs(t *testing.T) {
 		t.Fatalf("create: %d %v", code, ag)
 	}
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	out, _ := postRunRunning(t, svc, tok, map[string]any{"agent": ag["id"], "folder": t.TempDir(), "prompt": "hi"})
 	waitClosed(t, svc.store, out["session"].(string))
 	args := strings.Join(readReport(t, report).Args, " ")
@@ -320,7 +322,8 @@ func TestOpenRouterCodexArgs(t *testing.T) {
 // An OpenRouter agent with no key set in Settings and its key variable not
 // set is refused before anything is stored, saying where to set either.
 func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "")
+	t.Parallel()
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "")
 	home := t.TempDir()
 	svc := openRouterService(t, home, "http://127.0.0.1:1")
 	tok := readToken(t, home)
@@ -356,29 +359,17 @@ func TestOpenRouterAgentWithoutKeyRefused(t *testing.T) {
 func gitRun(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+	cmd.Env = append(ownEnv(t).Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 }
 
-// isolationSetting writes the isolation key, retired in 0.6.12, into home's
-// permissions file, before the service starts, as an older version left it.
-func isolationSetting(t *testing.T, home, value string) {
-	t.Helper()
-	if err := os.MkdirAll(home, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, "permissions.toml"), []byte("isolation = \""+value+"\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A new session runs in its own copy of its folder, exactly as the folder is
 // now, uncommitted edits included, in a repo or not; isolate false runs in the
-// folder itself. A permissions file an older version left with the retired
-// isolation key ("git" and "none" among its values) changes none of it.
+// folder itself.
 func TestNewSessionIsolated(t *testing.T) {
+	t.Parallel()
 	repo := t.TempDir()
 	gitRun(t, repo, "init", "-q")
 	os.MkdirAll(filepath.Join(repo, "sub"), 0o700)
@@ -390,15 +381,12 @@ func TestNewSessionIsolated(t *testing.T) {
 	os.WriteFile(filepath.Join(plain, "a.txt"), []byte("uncommitted"), 0o600)
 	real := func(p string) string { r, _ := filepath.EvalSymlinks(p); return r }
 
-	for _, setting := range []string{"", "git", "none"} {
+	{
 		home := t.TempDir()
-		if setting != "" {
-			isolationSetting(t, home, setting)
-		}
 		svc := runService(t, home, nil, 0)
 		tok := readToken(t, home)
 		// A copy is named after its workspace.
-		copied := func(ws string) string { return filepath.Join(newCopies(home), ws) }
+		copied := func(ws string) string { return filepath.Join(newCopies(upRunnerRoot(home)), ws) }
 		mine := func(f string) func(string) string { return func(string) string { return f } }
 		for _, tc := range []struct {
 			name    string
@@ -410,9 +398,9 @@ func TestNewSessionIsolated(t *testing.T) {
 			{"isolate false", filepath.Join(repo, "sub"), false, mine(filepath.Join(repo, "sub"))},
 			{"not a repo", plain, nil, copied},
 		} {
-			name := "setting " + strconv.Quote(setting) + ", " + tc.name
+			name := tc.name
 			report := filepath.Join(t.TempDir(), "report")
-			t.Setenv("ABTEST_FAKE_OUT", report)
+			ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 			body := map[string]any{"agent": "claude", "folder": tc.folder, "prompt": "hi"}
 			if tc.isolate != nil {
 				body["isolate"] = tc.isolate
@@ -450,12 +438,13 @@ func TestNewSessionIsolated(t *testing.T) {
 // and its unapplied change survive -- and the person's folder is never
 // changed.
 func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
 	folder := t.TempDir()
 	os.WriteFile(filepath.Join(folder, "a.txt"), []byte("v1"), 0o600)
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
 	code, j := startTurn(t, svc, tok, map[string]any{"agent": "claude", "folder": folder, "isolate": true, "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("start: %d", code)
@@ -463,7 +452,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	j = waitJob(t, svc, tok, j.ID)
 	// The copy is named after its workspace, not its session.
 	ws := string(j.Spec.Workspace)
-	want := filepath.Join(newCopies(home), ws)
+	want := filepath.Join(newCopies(upRunnerRoot(home)), ws)
 	// The control plane knows the copy by its space, never by a path.
 	if j.State != queue.Finished || j.Workspace == nil || j.Workspace.Kind != queue.WorkspaceCopy || j.Workspace.Space != ws ||
 		j.Workspace.Folder != "" {
@@ -473,7 +462,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 		t.Fatalf("no copy at %s: %v", want, err)
 	}
 	// The second turn writes a file in the copy, through the fake agent.
-	t.Setenv("ABTEST_FAKE_MARK", filepath.Join(want, "made.txt"))
+	ownEnv(t).Setenv("ABTEST_FAKE_MARK", filepath.Join(want, "made.txt"))
 	code, next := startTurn(t, svc, tok, map[string]any{"session": j.Session, "agent": j.Spec.Harness, "prompt": "two"})
 	if code != http.StatusAccepted {
 		t.Fatalf("next turn: %d", code)
@@ -498,7 +487,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 	if fi, err := os.Stat(want); err != nil || !fi.IsDir() {
 		t.Fatalf("the copy was removed by archive: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(newCopies(home), ".isolation", ws)); err != nil {
+	if _, err := os.Stat(filepath.Join(newCopies(upRunnerRoot(home)), ".isolation", ws)); err != nil {
 		t.Fatalf("the isolation record was removed by archive: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(want, "made.txt")); err != nil {
@@ -528,6 +517,7 @@ func TestCopiedSessionKeptAcrossTurnsAndArchive(t *testing.T) {
 // agents; the saved agents outlast a restart, and a default the person
 // removed is refused.
 func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	keepDefaults(t, home)
 	svc := runService(t, home, nil, 0)
@@ -555,7 +545,7 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 		t.Fatalf("after restart: %v", list)
 	}
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	code, out, raw := postRun(t, svc, tok, map[string]any{"agent": made["id"], "folder": t.TempDir(), "prompt": "hi"})
 	if code != http.StatusAccepted {
 		t.Fatalf("turn: %d %s", code, raw)
@@ -576,6 +566,7 @@ func TestSavedAgentsKeptAndDefaultsSeeded(t *testing.T) {
 // its next turn runs there, its job's workspace names it, and archiving the
 // session removes nothing.
 func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)
@@ -588,9 +579,9 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	real := func(p string) string { r, _ := filepath.EvalSymlinks(p); return r }
 
 	report := filepath.Join(t.TempDir(), "report")
-	t.Setenv("ABTEST_FAKE_OUT", report)
+	ownEnv(t).Setenv("ABTEST_FAKE_OUT", report)
 	// A resume id, so the session's next turn can continue (replay is off).
-	t.Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
+	ownEnv(t).Setenv("ABTEST_FAKE_STDOUT", `{"type":"result","session_id":"sess-1"}`+"\n")
 	code, j := startTurn(t, svc, tok, map[string]any{"agent": "claude", "folder": filepath.Join(repo, "sub"), "isolate": true, "prompt": "one"})
 	if code != http.StatusAccepted {
 		t.Fatalf("start: %d", code)
@@ -598,7 +589,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	j = waitJob(t, svc, tok, j.ID)
 	// The copy is named after its workspace, not its session.
 	ws := string(j.Spec.Workspace)
-	want := filepath.Join(newCopies(home), ws)
+	want := filepath.Join(newCopies(upRunnerRoot(home)), ws)
 	if j.State != queue.Finished || j.Workspace == nil || j.Workspace.Space != ws || j.Workspace.Folder != "" {
 		t.Fatalf("first job %s, workspace %+v, want space %s", j.State, j.Workspace, ws)
 	}
@@ -633,7 +624,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 	}
 	// Close is retired (B14): closed:true archives and removes nothing, so the
 	// copy survives.
-	if _, err := os.Stat(filepath.Join(newCopies(home), ws)); err != nil {
+	if _, err := os.Stat(filepath.Join(newCopies(upRunnerRoot(home)), ws)); err != nil {
 		t.Fatalf("the copy was removed by archive: %v", err)
 	}
 }
@@ -642,6 +633,7 @@ func TestIsolatedSubfolderKeptAcrossTurnsAndReview(t *testing.T) {
 // saved agent was edited: the request is what was asked, not what the agent
 // says now.
 func TestRetryAfterAgentEditGetsTheSameTurn(t *testing.T) {
+	t.Parallel()
 	home := t.TempDir()
 	svc := runService(t, home, nil, 0)
 	tok := readToken(t, home)

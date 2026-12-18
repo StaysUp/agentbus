@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -21,6 +22,14 @@ func TestPutAwayAfter(t *testing.T) {
 	}
 	if _, err := ParsePolicy([]byte("[workspaces]\nput_away_after_minutes = -1\n")); err == nil {
 		t.Fatal("below 0 is refused")
+	}
+	// A number past what a Duration holds waits as long as one can, not a
+	// negative or short wait (153722868 minutes overflowed to negative).
+	for _, m := range []string{"153722867", "153722868", "99999999999"} {
+		p, err := ParsePolicy([]byte("[workspaces]\nput_away_after_minutes = " + m + "\n"))
+		if d, on := p.PutAwayAfter(); err != nil || !on || d != math.MaxInt64/time.Minute*time.Minute {
+			t.Fatalf("%s minutes: %v %v %v", m, d, on, err)
+		}
 	}
 	if !strings.Contains(PolicyStarter, "put_away_after_minutes = 30") {
 		t.Fatal("the starter file holds the key")

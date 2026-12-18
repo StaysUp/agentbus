@@ -1,3 +1,5 @@
+This guide is for agents inside a turn. Writing a script? Start with the API description at /api/v0/openapi.json; it explains signing in.
+
 # AgentBus: the API for agents
 
 > AgentBus runs coding agents (Claude Code, codex, Antigravity, OpenCode) for a person and records every step.

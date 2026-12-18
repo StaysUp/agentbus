@@ -11,7 +11,7 @@ import (
 
 // countingReader counts the queries a check makes.
 type countingReader struct {
-	db *sql.DB
+	db reader
 	n  int
 }
 

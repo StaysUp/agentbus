@@ -21,10 +21,11 @@ import (
 // with that reason before it starts. Before, a source build learned it only
 // from its first failed turn (#451).
 func TestXProcUpSaysTheWallProblem(t *testing.T) {
+	t.Parallel()
 	bin := agentbusBinary(t)
 	home := t.TempDir()
 	folder := t.TempDir()
-	env := append(os.Environ(),
+	env := append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+home,
 		// The fake agents and the system's own folders: no srt.
 		"PATH="+fakeAgentOnlyDir(t, "claude")+string(os.PathListSeparator)+"/usr/bin:/bin",

@@ -90,12 +90,14 @@ const SettleWait = 5 * time.Second
 func (s *Server) Settle(session, turn string) bool { return s.settle(session, turn) }
 
 // settle waits until every call of (session, turn) the relay carried is
-// recorded, at most SettleWait; false when it could not confirm that.
+// recorded, at most SettleWait; false when it could not confirm that. The
+// run has ended, so each gateway lets the turn's line go (EndTurn).
 func (s *Server) settle(session, turn string) bool {
 	ok := true
 	for _, up := range s.cfg.Relay {
 		for _, g := range up.Gateways {
 			ok = g.Settle(session, turn, SettleWait) && ok
+			g.EndTurn(session, turn)
 		}
 	}
 	return ok

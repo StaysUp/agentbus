@@ -14,6 +14,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/staysup/agentbus/testwait"
 	"time"
 )
 
@@ -567,84 +569,277 @@ func TestLauncherNeverRunsAToolFromTheCopy(t *testing.T) {
 	}
 }
 
-// refusingLib is a stand-in for srt's library with a violation store: the
-// command it wraps "is refused" a write to /private/tmp/plant twice and a
-// read once, and each canary the launcher writes is seen a moment later, as
-// srt's log monitor sees one. It records whether the monitor was asked for.
+// refusingLib is a stand-in for srt's library whose walls' deny lines go to
+// the file STUB_LOG, which fakeLog streams as \`log stream\` does: each deny
+// line, then the log tag ending in srt's session suffix on a line of its
+// own. The command it wraps "is refused" a write to /private/tmp/plant twice
+// and a read once, all three said in one write, so they reach the launcher
+// in one chunk (srt 0.0.83's monitor kept only the first deny line of a
+// chunk). Each canary the launcher writes is said too, and nothing more:
+// a real wall refuses the canary's write, so nothing is created, and a late
+// write into the wall's folder left it not empty when the test's temp folder
+// was removed (gate 2026-12-13, t_7b2653dd17d8fdb5). It records whether
+// srt's own monitor was asked for.
 const refusingLib = `import { writeFileSync } from 'node:fs'
-const listeners = [], list = []
-let total = 0
-const push = line => { list.push({ line }); total++; for (const l of listeners) l(list.slice(-100)) }
+const q = s => "'" + s.replaceAll("'", "'\\''") + "'"
+const tag = 'CMD64_OmJ5ZQ==_END__stub42_SBX'
+const say = lines => 'printf %s ' + q(lines.map(l => 'kernel: Sandbox: ' + l + '\n' + tag + '\n').join('')) + ' >> "$STUB_LOG"'
 export const SandboxManager = {
   async initialize(c, ask, monitor) { writeFileSync(process.env.STUB_SEEN, String(monitor)) },
   async wrapWithSandbox(line) {
     const m = line.match(/^: > '(.*)'$/)
-    if (m) {
-      // A real wall refuses the canary's write, so nothing is created. The
-      // stub's line must not write it either: the launcher does not wait
-      // for the canary's shell, and a late write into the wall's folder
-      // left it not empty when the test's temp folder was removed (gate
-      // 2026-12-13, t_7b2653dd17d8fdb5).
-      setTimeout(() => push('sh(9) deny(1) file-write-create ' + m[1]), 5)
-      return 'true'
-    } else {
-      push('bash(12) deny(1) file-write-create /private/tmp/plant')
-      push('bash(12) deny(1) file-write-create /private/tmp/plant')
-      push('node(13) deny(1) file-read-data /private/x')
-    }
-    return line
+    if (m) return ': ' + q(tag) + '; ' + say(['sh(9) deny(1) file-write-create ' + m[1]])
+    const many = Number(process.env.STUB_MANY || 0)
+    if (many) return say(Array.from({ length: many }, (_, i) => 'bash(12) deny(1) file-write-create /private/tmp/plant-' + i)) + '; ' + line
+    return say([
+      'bash(12) deny(1) file-write-create /private/tmp/plant',
+      'bash(12) deny(1) file-write-create /private/tmp/plant',
+      'node(13) deny(1) file-read-data /private/x',
+    ]) + '; ' + line
   },
   cleanupAfterCommand() {},
-  getSandboxViolationStore() {
-    return { subscribe(fn) { listeners.push(fn); fn(list.slice(-100)); return () => {} }, getTotalCount() { return total } }
-  },
 }
 `
 
-// On macOS the launcher asks srt for its log monitor and keeps each refused
-// write in the wall's own folder, where Refusals reads it: each once, writes
-// only, none of the launcher's own canaries. Elsewhere it asks for no
-// monitor and keeps nothing.
-func TestLauncherKeepsTheRefusedWrites(t *testing.T) {
+// fakeLog stands in for macOS's log program, put in the launcher's place of
+// /usr/bin/log in the test's own copy of it: it notes its arguments in
+// STUB_LOG_ARGS and streams STUB_LOG from its start, as \`log stream\` streams
+// the system log. endingLog ends at once, as a log stream that cannot run;
+// silentLog runs and shows nothing, as a log that never shows the wall's
+// lines.
+const (
+	logArgsLine = "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$STUB_LOG_ARGS\"\n"
+	fakeLog     = logArgsLine + "exec tail -n +1 -f \"$STUB_LOG\"\n"
+	endingLog   = logArgsLine + "exit 0\n"
+	silentLog   = logArgsLine + "exec tail -f /dev/null\n"
+)
+
+// launched is what one run of the launcher with refusingLib left: the
+// refusals Refusals reads, its mark, the refused file as written, the
+// arguments the log was run with, and whether the command ran.
+type launched struct {
+	list                []Refusal
+	incomplete, ran     bool
+	raw, streamed, seen string
+}
+
+// launchRefusing runs the launcher with refusingLib and logScript in the
+// place of /usr/bin/log, a command that writes "ran" into its copy, and
+// canaries paced by pace milliseconds (AGENTBUS_TEST_CANARY_MS), the test's
+// own clock, and extra variables in env. A
+// "log" on PATH, as a turn could leave in its copy, is never run: the
+// launcher names /usr/bin/log (found in review 2026-12-16,
+// t_ca7f9386a06e134f).
+func launchRefusing(t *testing.T, logScript, pace string, env ...string) launched {
+	t.Helper()
 	n := node(t)
 	dir := realTemp(t)
 	lib := filepath.Join(dir, "index.js")
 	if err := os.WriteFile(lib, []byte(refusingLib), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	bin := filepath.Join(dir, "bin")
 	copyDir, wallDir := filepath.Join(dir, "copy"), filepath.Join(dir, "wall")
+	for _, d := range []string{copyDir, bin} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := filepath.Join(bin, "log")
+	if err := os.WriteFile(fake, []byte(logScript), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planted := filepath.Join(dir, "planted-ran")
+	if err := os.WriteFile(filepath.Join(copyDir, "log"), []byte("#!/bin/sh\n: > '"+planted+"'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stubLog, logArgs := filepath.Join(dir, "syslog"), filepath.Join(dir, "log-args")
+	if err := os.WriteFile(stubLog, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args, _, err := Wall{Node: n, Lib: lib}.Command(wallDir, Spec{Level: Copy, Dir: copyDir}, []string{"/bin/sh", "-c", "echo ran > ran"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := filepath.Join(wallDir, "launch.mjs")
+	src, err := os.ReadFile(launch)
+	if err != nil || strings.Count(string(src), "'/usr/bin/log'") != 1 {
+		t.Fatalf("the launcher does not name /usr/bin/log once: %v", err)
+	}
+	if err := os.WriteFile(launch, []byte(strings.Replace(string(src), "'/usr/bin/log'", "'"+fake+"'", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	seen := filepath.Join(dir, "seen")
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir, cmd.Env = copyDir, append(os.Environ(), "STUB_SEEN="+seen, "STUB_LOG="+stubLog, "STUB_LOG_ARGS="+logArgs,
+		"AGENTBUS_TEST_CANARY_MS="+pace, "PATH=."+string(os.PathListSeparator)+os.Getenv("PATH"))
+	cmd.Env = append(cmd.Env, env...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the launcher: %v %s", err, out)
+	}
+	if _, err := os.Stat(planted); !errors.Is(err, os.ErrNotExist) {
+		t.Error("the launcher ran the log the turn left in its copy")
+	}
+	var l launched
+	l.list, l.incomplete = Refusals(wallDir)
+	raw, _ := os.ReadFile(filepath.Join(wallDir, refusedFile))
+	streamed, _ := os.ReadFile(logArgs)
+	monitor, _ := os.ReadFile(seen)
+	ran, _ := os.ReadFile(filepath.Join(copyDir, "ran"))
+	l.raw, l.streamed, l.seen, l.ran = string(raw), string(streamed), string(monitor), string(ran) == "ran\n"
+	if !l.ran {
+		t.Error("the command did not run")
+	}
+	return l
+}
+
+// On macOS the launcher reads its walls' deny lines from the system log by
+// srt's own session suffix, every line of a chunk, and keeps each refused
+// write in the wall's own folder, where Refusals reads it: each once, writes
+// only, none of the launcher's own canaries, and no mark of incomplete when
+// the log showed both canaries. srt's own monitor is not asked for.
+// Elsewhere it reads no log and keeps nothing.
+func TestLauncherKeepsTheRefusedWrites(t *testing.T) {
+	l := launchRefusing(t, fakeLog, "60000")
+	if l.seen != "false" {
+		t.Errorf("srt's own log monitor was asked for: %s", l.seen)
+	}
+	if runtime.GOOS != "darwin" {
+		if l.streamed != "" || len(l.list) != 0 || l.incomplete {
+			t.Fatalf("off macOS: log %q, refusals %v, incomplete %v", l.streamed, l.list, l.incomplete)
+		}
+		return
+	}
+	if want := "stream\n--predicate\n(eventMessage ENDSWITH \"_stub42_SBX\")\n--style\ncompact\n"; l.streamed != want {
+		t.Fatalf("log was run with %q, want %q", l.streamed, want)
+	}
+	want := []Refusal{{Path: "/private/tmp/plant", Operation: "file-write-create", Process: "bash", Count: 1}}
+	if !slices.Equal(l.list, want) || l.incomplete {
+		t.Fatalf("refusals %v, incomplete %v, want %v and complete: %s", l.list, l.incomplete, want, l.raw)
+	}
+	// Every deny line of a chunk is read: both of the command's writes are
+	// kept, though Refusals reads them as one.
+	if got := strings.Count(l.raw, "/private/tmp/plant"); got != 2 {
+		t.Errorf("the launcher kept %d of the command's 2 refused writes: %s", got, l.raw)
+	}
+	// Only write denials are kept, so a turn's reads never use up the
+	// launcher's limit before its first refused write (found in review
+	// 2026-12-07).
+	if strings.Contains(l.raw, "file-read") {
+		t.Errorf("the launcher kept a read denial: %s", l.raw)
+	}
+	if strings.Contains(l.raw, "canary") {
+		t.Errorf("the launcher kept its own canary: %s", l.raw)
+	}
+}
+
+// A log stream that ends, or one that never shows the launcher's canaries,
+// never holds the command or the launcher: the command runs and its exit is
+// passed on, and the refused file says it may be incomplete, which Refusals
+// reads, so the record says so (found in review 2026-12-16,
+// t_ca7f9386a06e134f: an ended stream was taken for a complete one, and a
+// silent one was waited for without end).
+func TestLauncherMarksAnIncompleteLog(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the launcher reads the system log on macOS only")
+	}
+	cases := []struct {
+		name, script, pace string
+		// streamed: the fake log noted its arguments before the launcher
+		// ended. An ended log noted them before it ended; a silent one may
+		// be stopped before it does.
+		streamed bool
+	}{
+		// Paced at a minute a canary, so only the stream's end, never the
+		// tries' bound, lets the launcher finish before the test binary's
+		// -timeout.
+		{"ended", endingLog, "60000", true},
+		// Paced at a millisecond, so the tries' bound comes at once.
+		{"silent", silentLog, "1", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			l := launchRefusing(t, c.script, c.pace)
+			if c.streamed && !strings.Contains(l.streamed, "_stub42_SBX") {
+				t.Fatalf("the log was not run: %q", l.streamed)
+			}
+			if !l.incomplete {
+				t.Fatalf("no mark of incomplete: refusals %v, file %q", l.list, l.raw)
+			}
+			if strings.Contains(l.raw, "canary") {
+				t.Errorf("the launcher kept its own canary: %s", l.raw)
+			}
+		})
+	}
+}
+
+// More refused writes than the launcher keeps (1,000) say the report is
+// incomplete: a write denial past the limit is a refusal the record does not
+// hold (found in review 2026-12-16, t_8e411715ead6b590).
+func TestLauncherMarksRefusalsPastItsLimit(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the launcher reads the system log on macOS only")
+	}
+	l := launchRefusing(t, fakeLog, "60000", "STUB_MANY=1001")
+	if got := strings.Count(l.raw, "/private/tmp/plant-"); got != 1000 {
+		t.Errorf("kept %d refused writes, want the limit, 1000", got)
+	}
+	if !l.incomplete {
+		t.Error("1,001 refused writes, 1,000 kept, and no mark of incomplete")
+	}
+}
+
+// A launcher stopped by SIGKILL, which runs none of its own code, leaves its
+// report marked incomplete: the mark is its file's first line, and only a
+// launcher that saw the log whole adds the line that says complete (found in
+// review 2026-12-16, t_8e411715ead6b590).
+func TestLauncherKilledLeavesItsReportIncomplete(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the launcher reads the system log on macOS only")
+	}
+	n := node(t)
+	dir := realTemp(t)
+	lib := filepath.Join(dir, "index.js")
+	if err := os.WriteFile(lib, []byte(refusingLib), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	copyDir, wallDir, fake := filepath.Join(dir, "copy"), filepath.Join(dir, "wall"), filepath.Join(dir, "log")
 	if err := os.Mkdir(copyDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fake, []byte(silentLog), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	args, _, err := Wall{Node: n, Lib: lib}.Command(wallDir, Spec{Level: Copy, Dir: copyDir}, []string{"/bin/sh", "-c", "exit 0"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := filepath.Join(dir, "seen")
+	launch := filepath.Join(wallDir, "launch.mjs")
+	src, err := os.ReadFile(launch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launch, []byte(strings.Replace(string(src), "'/usr/bin/log'", "'"+fake+"'", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cmd := exec.Command(args[0], args[1:]...)
-	cmd.Dir, cmd.Env = copyDir, append(os.Environ(), "STUB_SEEN="+seen)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("the launcher: %v %s", err, out)
+	// A silent log and a minute a canary: the launcher waits on its start
+	// canary until it is stopped.
+	cmd.Dir, cmd.Env = copyDir, append(os.Environ(), "STUB_SEEN="+filepath.Join(dir, "seen"), "STUB_LOG="+filepath.Join(dir, "syslog"),
+		"STUB_LOG_ARGS="+filepath.Join(dir, "log-args"), "AGENTBUS_TEST_CANARY_MS=60000")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	monitor, _ := os.ReadFile(seen)
-	list := Refusals(wallDir)
-	if runtime.GOOS != "darwin" {
-		if string(monitor) != "false" || len(list) != 0 {
-			t.Fatalf("off macOS: monitor %s, refusals %v", monitor, list)
-		}
-		return
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	testwait.Until(t, "the launcher's log stream", func() bool {
+		_, err := os.Stat(filepath.Join(dir, "log-args"))
+		return err == nil
+	})
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
 	}
-	if string(monitor) != "true" {
-		t.Fatalf("the log monitor was not asked for: %s", monitor)
-	}
-	want := []Refusal{{Path: "/private/tmp/plant", Operation: "file-write-create", Process: "bash", Count: 1}}
-	if !slices.Equal(list, want) {
-		t.Fatalf("refusals %v, want %v", list, want)
-	}
-	// Only write denials are kept, so a turn's reads never use up the
-	// launcher's limit before its first refused write (found in review
-	// 2026-12-07).
-	if raw, _ := os.ReadFile(filepath.Join(wallDir, refusedFile)); strings.Contains(string(raw), "file-read") {
-		t.Errorf("the launcher kept a read denial: %s", raw)
+	cmd.Wait()
+	if _, incomplete := Refusals(wallDir); !incomplete {
+		t.Error("a launcher stopped by SIGKILL left its report complete")
 	}
 }

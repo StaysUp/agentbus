@@ -94,6 +94,7 @@ func (x *xproc) runTurns(folderRef, machine string, prompts ...string) string {
 }
 
 func TestXProcHistoryBudget(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")
@@ -145,6 +146,7 @@ func TestXProcHistoryBudget(t *testing.T) {
 }
 
 func TestXProcCompactionMidTurn(t *testing.T) {
+	t.Parallel()
 	folder := t.TempDir()
 	v := newXVendor(t)
 	x := startServerUpstream(t, v.srv.URL, "claude")

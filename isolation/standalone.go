@@ -3,8 +3,6 @@ package isolation
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io/fs"
 	"os"
@@ -97,71 +95,6 @@ func standaloneGit(ctx context.Context, src, dst, tmp string) error {
 		return nil
 	}
 	return buildInto(ctx, src, gitDirOf(src), false, out, tmp)
-}
-
-// rebuildOwnTop replaces, in place, the .git folder at the top of a copy
-// made before 0.6.11 (a clone of the person's) with a repo of the copy's own
-// built from it (leaveOutOldGit), the copy's commits and branches kept. The
-// old .git holds a turn's work, so it is never lost: its objects are cloned,
-// not moved; it stays whole until the new repo is built; and the swap is two
-// renames through a kept path under tmp, so a crash at any point leaves
-// either repo whole, and the next call finishes or undoes the swap. The old
-// repo is then kept at archive, out of the work: its reflogs and stashes
-// are not carried into the new one. A repo
-// that cannot be built (a link out, alternates, one git cannot read) is an
-// error, and the old one stays: the copy is refused (ErrOldGit), never
-// emptied. A .git file or link there goes.
-func rebuildOwnTop(ctx context.Context, top, tmp, archive string) error {
-	out := filepath.Join(top, ".git")
-	if err := os.MkdirAll(tmp, 0o700); err != nil {
-		return err
-	}
-	sum := sha256.Sum256([]byte(top))
-	kept := filepath.Join(tmp, "kept-"+hex.EncodeToString(sum[:8]))
-	if exists(kept) {
-		if !exists(out) {
-			// Stopped between the two renames: the old repo goes back.
-			if err := os.Rename(kept, out); err != nil {
-				return err
-			}
-		} else {
-			// Stopped after both: the new repo is in place, and the old one
-			// is kept. Nothing more to do.
-			return keepAside(ctx, kept, archive)
-		}
-	}
-	fi, err := os.Lstat(out)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return err
-	case !fi.IsDir():
-		return os.Remove(out)
-	}
-	common := commonDir(out)
-	if hasAlternates(filepath.Join(common, "objects")) {
-		return errStandalone
-	}
-	scratch, err := os.MkdirTemp(tmp, "newgit-")
-	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(scratch)
-	built := filepath.Join(scratch, ".git")
-	if err := buildStandalone(ctx, top, out, common, built, false); err != nil {
-		return gitOr(ctx, errStandalone)
-	}
-	if err := os.Rename(out, kept); err != nil {
-		return err
-	}
-	if err := os.Rename(built, out); err != nil {
-		if rerr := os.Rename(kept, out); rerr != nil {
-			return rerr // kept stays, and the next call puts it back
-		}
-		return err
-	}
-	return keepAside(ctx, kept, archive)
 }
 
 // buildInto builds the repo at out from the git folder gitDir, of the work

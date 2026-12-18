@@ -14,6 +14,7 @@ import (
 // workspace reads back with its mode, a session in it lists with it, and a
 // workspace made from a Sandbox one is a Sandbox one.
 func TestWorkspaceMode(t *testing.T) {
+	t.Parallel()
 	e := newEnv(t)
 	make := func(body string) (int, store.Workspace, string) {
 		t.Helper()
@@ -28,13 +29,9 @@ func TestWorkspaceMode(t *testing.T) {
 		sandbox bool
 	}{
 		{`{"folder_ref":"fld_0000000000000001"}`, store.ModeCopy, true},
-		{`{"folder_ref":"fld_0000000000000002","sandbox":true}`, store.ModeCopy, true},
 		{`{"folder_ref":"fld_0000000000000003","mode":"copy"}`, store.ModeCopy, true},
-		{`{"folder_ref":"fld_0000000000000004","sandbox":false}`, store.ModeDirect, false},
 		{`{"folder_ref":"fld_0000000000000005","mode":"direct"}`, store.ModeDirect, false},
-		{`{"folder_ref":"fld_0000000000000006","mode":"direct","sandbox":false}`, store.ModeDirect, false},
 		{`{"folder_ref":"fld_0000000000000007","mode":"sandbox"}`, store.ModeSandbox, true},
-		{`{"folder_ref":"fld_0000000000000008","mode":"sandbox","sandbox":true}`, store.ModeSandbox, true},
 	} {
 		code, ws, raw := make(c.body)
 		if code != http.StatusCreated || ws.Mode != c.mode || ws.Sandbox != c.sandbox {
@@ -51,13 +48,16 @@ func TestWorkspaceMode(t *testing.T) {
 			t.Errorf("GET of %s: %d %s", c.body, resp.StatusCode, raw)
 		}
 	}
+	if code, _, raw := make(`{"folder_ref":"fld_0000000000000009","mode":"locked"}`); code != http.StatusBadRequest || !strings.Contains(raw, "mode must be direct, copy or sandbox") {
+		t.Errorf("mode locked: %d %s, want 400", code, raw)
+	}
+	// sandbox, the switch from before mode, is gone: a body that sends it is
+	// refused as any unknown field is.
 	for _, body := range []string{
-		`{"folder_ref":"fld_0000000000000009","mode":"locked"}`,
-		`{"folder_ref":"fld_0000000000000009","mode":"sandbox","sandbox":false}`,
-		`{"folder_ref":"fld_0000000000000009","mode":"copy","sandbox":false}`,
-		`{"folder_ref":"fld_0000000000000009","mode":"direct","sandbox":true}`,
+		`{"folder_ref":"fld_0000000000000009","sandbox":true}`,
+		`{"folder_ref":"fld_0000000000000009","mode":"direct","sandbox":false}`,
 	} {
-		if code, _, raw := make(body); code != http.StatusBadRequest || !strings.Contains(raw, "mode must be direct, copy or sandbox") {
+		if code, _, raw := make(body); code != http.StatusBadRequest || !strings.Contains(raw, badWorkspace) {
 			t.Errorf("%s: %d %s, want 400", body, code, raw)
 		}
 	}
@@ -132,6 +132,7 @@ func TestWorkspaceMode(t *testing.T) {
 
 // ModeOf is the only way a job learns its workspace is a Sandbox one.
 func TestModeOf(t *testing.T) {
+	t.Parallel()
 	for mode, want := range map[string]string{store.ModeSandbox: "sandbox", store.ModeCopy: "", store.ModeDirect: "", "": ""} {
 		if got := ModeOf(store.Workspace{Mode: mode}); got != want {
 			t.Errorf("ModeOf(%q) = %q, want %q", mode, got, want)

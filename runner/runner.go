@@ -15,13 +15,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/blobs"
@@ -63,12 +64,6 @@ type Config struct {
 	// Workdir holds the isolated copies this runner makes, one per session,
 	// each named after its session (package isolation).
 	Workdir string
-	// OldWorkdirs are where earlier builds made their copies: before 0.4 in
-	// <data>/worktrees, each named after a job, and before 0.6.9 in
-	// <data>/sessions. A copy there is still found, used and removed where
-	// it is, and never moved (a move would touch a running session); new
-	// ones go to Workdir.
-	OldWorkdirs []string
 	// Settings are the policy a turn runs under. Nil: the defaults.
 	Settings settings.Store
 	// StateFile keeps the runner's id and token across restarts, so a
@@ -146,8 +141,12 @@ type Config struct {
 	// StopWait bounds how long a runner waits for a stopped turn to end
 	// before it lets go of the job. Zero means one minute.
 	StopWait time.Duration
-	HTTP     *http.Client
-	Logf     func(format string, args ...any)
+	// LimitAfter times a turn's time limit (queue.Spec.TimeLimit): the
+	// channel it returns fires when the limit of d has run out. nil is the
+	// machine's clock. A test hands its own clock.
+	LimitAfter func(d time.Duration) <-chan time.Time
+	HTTP       *http.Client
+	Logf       func(format string, args ...any)
 }
 
 // ReasonRunnerStopped: the runner was shut down while the job ran, and
@@ -564,22 +563,19 @@ func (r *Runner) unmount(when string) {
 	}
 }
 
-// workdirs are the folders this runner's copies may be in: Workdir, then
-// OldWorkdirs.
+// workdirs are the folders this runner's copies may be in: Workdir, in the
+// runner's own folder. Copies earlier builds made elsewhere are not read.
 func (r *Runner) workdirs() []string {
-	var out []string
-	for _, wd := range append([]string{r.cfg.Workdir}, r.cfg.OldWorkdirs...) {
-		if wd != "" {
-			out = append(out, wd)
-		}
+	if r.cfg.Workdir == "" {
+		return nil
 	}
-	return out
+	return []string{r.cfg.Workdir}
 }
 
 // loadIn loads the space load finds in the first of the runner's workdirs
 // that holds it. When none does, it is ErrNoSpace only if no workdir holds
 // it at all: a record found in any of them that cannot be read, or a copy
-// that cannot be cleaned (isolation.ErrOldGit), is that error, never "no
+// made before 0.6.11 (isolation.ErrOldGit), is that error, never "no
 // copy". A path outside one workdir says nothing of the others, so it never
 // hides such an error.
 func (r *Runner) loadIn(load func(workdir string) (*isolation.Space, error)) (*isolation.Space, error) {
@@ -733,13 +729,7 @@ func (r *Runner) remove(w queue.Workspace) error {
 		r.logUnread(w.Space, "the close")
 		return err
 	case w.Kind == queue.WorkspaceWorktree:
-		wd := r.cfg.Workdir
-		for _, old := range r.cfg.OldWorkdirs {
-			if old != "" && strings.HasPrefix(w.Folder, old+string(filepath.Separator)) {
-				wd = old
-			}
-		}
-		return isolation.RemoveWorktree(wd, w.Repo, w.Folder)
+		return isolation.RemoveWorktree(r.cfg.Workdir, w.Repo, w.Folder)
 	case w.Space != "":
 		// A copy with no record: an Open stopped part way, or a close that
 		// stopped after the record went. What is in its place goes now, so the
@@ -1653,7 +1643,10 @@ func wallLevel(at *attempt) string {
 func (r *Runner) request(ctx context.Context, at *attempt) run.Request {
 	sp := at.job.Spec
 	req := run.Request{Turn: at.job.Turn, Prompt: sp.Prompt, Model: sp.Model, Workspace: string(sp.Workspace),
-		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce}
+		IdempotencyKey: at.job.IdempotencyKey, AllowOnce: sp.AllowOnce,
+		// Who asked goes to the turn as a note of the runner's own, after
+		// the history (run.Request.Note).
+		Note: at.localNote}
 	if r.copyTurn(at) {
 		req.Copy = true
 		req.WallNoSockets = at.wallNoSockets
@@ -2423,10 +2416,10 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 	return nil
 }
 
-// copyOldGit: the copy was made before 0.6.11, and loading it could not
-// clean it of a .git below its top that may lead to the person's repo
-// (isolation.ErrOldGit).
-const copyOldGit = "this workspace's copy was made by an older AgentBus and could not be brought up to date; close the session and start a new one"
+// copyOldGit: the copy was made before 0.6.11, and may hold a .git below its
+// top that leads to the person's repo (isolation.ErrOldGit). It is refused,
+// never repaired.
+const copyOldGit = "this workspace's copy was made by an AgentBus older than 0.6.11; close the session and start a new one"
 
 // checkpointStart names the checkpoint the turn's diff starts from: the
 // end of the session's latest turn whose changes control holds
@@ -2509,7 +2502,9 @@ func (r *Runner) follow(ctx context.Context, at *attempt, turn *run.Turn) {
 	cancelled, shutdown, timedOut := false, false, false
 	began := time.Now()
 	var limit <-chan time.Time // the turn's time limit, when it has one
-	if s := at.job.Spec.TimeLimit; s > 0 {
+	if s := at.job.Spec.TimeLimit; s > 0 && r.cfg.LimitAfter != nil {
+		limit = r.cfg.LimitAfter(time.Duration(s) * time.Second)
+	} else if s > 0 {
 		t := time.NewTimer(time.Duration(s) * time.Second)
 		defer t.Stop()
 		limit = t.C
@@ -2696,23 +2691,82 @@ func callLimit(ctx context.Context, c *http.Client, u, token string, body, out, 
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return 0, errors.New("runner: the request could not be sent")
+		return 0, unsent(err)
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	if err != nil {
-		return resp.StatusCode, errors.New("runner: the reply could not be read")
+		if timedOut(err) {
+			return resp.StatusCode, errReplyTimedOut
+		}
+		return resp.StatusCode, errReplyUnread
 	}
 	if resp.StatusCode/100 == 2 {
 		if out != nil && len(b) > 0 {
 			if err := json.Unmarshal(b, out); err != nil {
-				return resp.StatusCode, errors.New("runner: the reply is not the expected JSON")
+				return resp.StatusCode, errReplyNotJSON
 			}
 		}
 	} else if errOut != nil {
 		_ = json.Unmarshal(b, errOut)
 	}
 	return resp.StatusCode, nil
+}
+
+// What a call to control (callLimit) answers when it gets no reply it can
+// use. Each is fixed wording, never Go's own error text, which can quote a
+// header; a caller tells them apart with errors.Is.
+var (
+	errUnsent        = errors.New("runner: the request could not be sent")
+	errTimedOut      = errors.New("runner: the request could not be sent: control did not answer in time")
+	errRefused       = errors.New("runner: the request could not be sent: control refused the connection")
+	errStopped       = errors.New("runner: the request could not be sent: the runner stopped waiting")
+	errReplyTimedOut = errors.New("runner: the reply could not be read: control did not finish it in time")
+	errReplyUnread   = errors.New("runner: the reply could not be read")
+	errReplyNotJSON  = errors.New("runner: the reply is not the expected JSON")
+)
+
+// unsent names why a request got no reply, as one of callLimit's errors.
+func unsent(err error) error {
+	var op *net.OpError
+	switch {
+	case errors.As(err, &op) && op.Op == "dial" && !errors.Is(err, syscall.ECONNREFUSED):
+		// No connection was made: control is away, or a firewall drops
+		// the packets, not slow to answer.
+		return errUnsent
+	case timedOut(err):
+		return errTimedOut
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return errRefused
+	case errors.Is(err, context.Canceled):
+		return errStopped
+	}
+	return errUnsent
+}
+
+// timedOut says err is a deadline passing: the client's timeout, or its
+// context's deadline.
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+}
+
+// askFailed is a fixed line, for a log, of why a call to control got no
+// reply it could use (callLimit's error err).
+func askFailed(err error) string {
+	switch {
+	case errors.Is(err, errTimedOut), errors.Is(err, errReplyTimedOut):
+		return "control did not answer in time"
+	case errors.Is(err, errRefused):
+		return "control refused the connection"
+	case errors.Is(err, errStopped):
+		return "the runner stopped waiting for control"
+	case errors.Is(err, errReplyUnread), errors.Is(err, errReplyNotJSON):
+		return "control's reply could not be read"
+	case errors.Is(err, errUnsent):
+		return "control could not be reached"
+	}
+	return "control could not be asked"
 }
 
 // freeze is isolation.Freeze, which a test may hold up to see that a slow

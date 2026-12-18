@@ -6,6 +6,7 @@ import (
 )
 
 func TestOpenAPIEventIdentityIsOptional(t *testing.T) {
+	t.Parallel()
 	doc := loadSpec(t)
 	fields := doc.Components.Schemas["EventFields"].Value
 	for _, name := range []string{"from", "to", "for"} {

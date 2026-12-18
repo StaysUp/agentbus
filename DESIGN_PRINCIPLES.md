@@ -74,7 +74,10 @@ One line each, with a short reason where it helps.
 24. **If a design can't be said in a few lines, it isn't understood yet.**
     Simplify it before building. A design that needs long explanations is
     usually mixing two things that want an edge between them.
-25. **The README is for the user, and easy to read.** It says what AgentBus does
-    for them and how to start, in the fewest words that are true. Details live
-    in `docs/` and the API reference, one link away. One header level, one
-    command per copy block, and no section that only says "see elsewhere".
+25. **Each document has one reader.** The README is for the person: what
+    AgentBus does for them and how to start, in the fewest true words.
+    `llms.txt` is for an agent inside a turn. The API description
+    (`/api/v0/openapi.json`) is for scripts and clients. `AGENTS.md` and
+    `CONTRIBUTING.md` are for those who change the code. Each says who it is
+    for in its first line and points the others to theirs; none repeats
+    another's content.

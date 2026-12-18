@@ -258,8 +258,8 @@ type Space struct {
 	// made before records such a repo by its commit only, as it always has.
 	Nested bool `json:"nested,omitempty"`
 	// NoGitBelow: the copy holds no .git below its top (nestedgit.go), as
-	// every copy made since 0.6.11 does. A copy made before is cleaned once,
-	// the first time it is loaded (Load, leaveOutOldGit).
+	// every copy made since 0.6.11 does. A copy made before is refused when
+	// it is loaded (Load, ErrOldGit).
 	NoGitBelow bool `json:"no_git_below,omitempty"`
 	// Folders, for a copy of several folders: each folder, in order, by the
 	// name of the folder under the copy's top that holds it, and its
@@ -364,8 +364,9 @@ var (
 	ErrTruncated    = errors.New("isolation: the folder has more files than a checkpoint holds, so it cannot be applied")
 	ErrOutside      = errors.New("isolation: the folder is not under this runner's workdir")
 	// ErrOldGit: a copy made before 0.6.11 may hold a .git below its top that
-	// leads to the person's repo, and it could not be cleaned (nestedgit.go).
-	ErrOldGit = errors.New("isolation: the copy was made by an older version and could not be brought up to date")
+	// leads to the person's repo (nestedgit.go). It is refused, never
+	// repaired: its session is closed and a new one started.
+	ErrOldGit = errors.New("isolation: the copy was made by a version older than 0.6.11")
 )
 
 var registry = map[string]Backend{Copy: copyBackend{}, Overlay: overlayBackend{}}
@@ -502,8 +503,8 @@ func TempDir(s *Space) string { return filepath.Join(s.Workdir, tempsFolder, s.I
 //
 // Every space is loaded here, so this is where the one rule for git below a
 // copy's top holds for a copy made before 0.6.11 (nestedgit.go): a copy not
-// marked clean (NoGitBelow) is cleaned first, or the load fails with
-// ErrOldGit and nothing runs in it.
+// marked clean (NoGitBelow) fails the load with ErrOldGit, and nothing runs
+// in it.
 func Load(workdir, dir string) (*Space, error) {
 	id, err := spaceID(workdir, dir)
 	if err != nil {
@@ -517,16 +518,10 @@ func Load(workdir, dir string) (*Space, error) {
 		return nil, err
 	}
 	s, err := loadRecord(workdir, id)
-	if err != nil || !s.oldGit() {
+	if err != nil {
 		return s, err
 	}
-	cleanMu.Lock()
-	defer cleanMu.Unlock()
-	// Read again under the lock: another load may have cleaned it.
-	if s, err = loadRecord(workdir, id); err != nil || !s.oldGit() {
-		return s, err
-	}
-	if err := s.leaveOutOldGit(context.Background()); err != nil {
+	if s.oldGit() {
 		return nil, ErrOldGit
 	}
 	return s, nil

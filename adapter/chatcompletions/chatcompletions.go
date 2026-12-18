@@ -215,6 +215,28 @@ func (Adapter) RequestEvents(body []byte) ([]event.Event, error) {
 	return append(evs, u.Events()...), nil
 }
 
+// Line is the request's system and developer messages, wherever they sit,
+// as own replay names the main thread (replay chatCompletions parts), so the
+// two never disagree on which call is the agent's own.
+func (Adapter) Line(body []byte) []byte {
+	var req struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	if json.Unmarshal(body, &req) != nil {
+		return nil
+	}
+	var sys []json.RawMessage
+	for _, raw := range req.Messages {
+		var m struct {
+			Role string `json:"role"`
+		}
+		if json.Unmarshal(raw, &m) == nil && (m.Role == "system" || m.Role == "developer") {
+			sys = append(sys, raw)
+		}
+	}
+	return adapter.Canon(sys...)
+}
+
 // TurnBasis is the messages up to and including the user message that
 // started the turn, each re-encoded with sorted keys and no spacing. In the
 // captures the request that sent the tool result repeated the turn's first

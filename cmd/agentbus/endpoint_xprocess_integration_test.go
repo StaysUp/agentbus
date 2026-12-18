@@ -33,7 +33,7 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 	scratch := t.TempDir()
 	callOut := filepath.Join(scratch, "call")
 	report := filepath.Join(scratch, "report")
-	env := append(os.Environ(),
+	env := append(ownEnv(t).Environ(),
 		"AGENTBUS_HOME="+home,
 		"ABTEST_FAKE_AUTH_EXIT=0", "CLAUDE_CODE_OAUTH_TOKEN="+fakeSubscription,
 		"PATH="+fakeAgentDir(t, "claude")+string(os.PathListSeparator)+os.Getenv("PATH"),
@@ -55,7 +55,7 @@ func TestUpWithAnthropicBaseURLRunsClaude(t *testing.T) {
 	t.Cleanup(func() {
 		if t.Failed() {
 			for _, f := range []string{"service.log", "runner.log", "runner.out"} {
-				b, _ := os.ReadFile(filepath.Join(home, "logs", f))
+				b, _ := os.ReadFile(logOf(home, f))
 				t.Logf("%s:\n%s", f, b)
 			}
 		}

@@ -24,7 +24,8 @@ import (
 // An agent's turn token gets none of this: asked for in another session, its
 // shell turn is refused.
 func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-bang")
+	t.Parallel()
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-bang")
 	folder, other := t.TempDir(), t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -72,7 +73,7 @@ func TestXProcPersonsLineRunsInTheSessionsCopy(t *testing.T) {
 				f = c
 			}
 		}
-		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "sandbox": true})
+		code, raw := x.post("/api/v0/workspaces", map[string]any{"machine": f.Machine, "folder_ref": f.Ref, "mode": "copy"})
 		var w struct {
 			Workspace string `json:"workspace"`
 		}

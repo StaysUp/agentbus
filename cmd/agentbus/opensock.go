@@ -97,6 +97,9 @@ type OpenCode struct {
 	// Link is the cockpit's sign-in link with the code: it works once, for
 	// api.SignInTTL.
 	Link string `json:"link"`
+	// NoCockpit says the service's build holds no cockpit: the link's
+	// page says so, and the code is for the sign-in API instead.
+	NoCockpit bool `json:"no_cockpit,omitempty"`
 }
 
 // peerUID reads the uid of the process at the other end of c from the
@@ -153,9 +156,11 @@ func readOpenProof(path string) (string, error) {
 }
 
 // listenOpenSocket makes the socket in home and serves it: link makes a new
-// one-time sign-in link. say is why there is none, in fixed wording, when
-// there is none; the service runs on without it.
-func listenOpenSocket(home string, peer peerUID, link func() string, logf func(string, ...any)) (s *openSocket, say string) {
+// one-time sign-in link, and packed says whether the build holds the
+// cockpit (cockpit.Packed; a test hands its own). say is why there is no
+// socket, in fixed wording, when there is none; the service runs on
+// without it.
+func listenOpenSocket(home string, peer peerUID, packed bool, link func() string, logf func(string, ...any)) (s *openSocket, say string) {
 	if peer == nil {
 		return nil, openSocketNoOSHere
 	}
@@ -201,7 +206,7 @@ func listenOpenSocket(home string, peer peerUID, link func() string, logf func(s
 	}
 	s = &openSocket{path: path, info: info, proofPath: proofPath, proof: proof,
 		ln: &ownerOnly{Listener: ln, peer: peer, uid: os.Getuid(), logf: logf}}
-	s.srv = &http.Server{Handler: openHandler(proof, link, logf), ReadHeaderTimeout: 5 * time.Second,
+	s.srv = &http.Server{Handler: openHandler(proof, packed, link, logf), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
 	go func() { _ = s.srv.Serve(s.ln) }()
 	return s, ""
@@ -230,8 +235,8 @@ func (s *openSocket) close() {
 }
 
 // openHandler answers POST /code that carries proof, and refuses everything
-// else.
-func openHandler(proof string, link func() string, logf func(string, ...any)) http.Handler {
+// else. packed is whether the build holds the cockpit.
+func openHandler(proof string, packed bool, link func() string, logf func(string, ...any)) http.Handler {
 	refuse := func(w http.ResponseWriter, why string) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusForbidden)
@@ -252,7 +257,7 @@ func openHandler(proof string, link func() string, logf func(string, ...any)) ht
 		}
 		logf("open.socket code_made")
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(OpenCode{Link: link()})
+		_ = json.NewEncoder(w).Encode(OpenCode{Link: link(), NoCockpit: !packed})
 	})
 }
 
@@ -316,9 +321,10 @@ func askOpenSocket(home string) (OpenCode, error) {
 var errNoSocket = errors.New("no socket")
 
 // listenOpen serves agentbus open's socket in home for s: each POST /code is
-// a new one-time sign-in link to s's cockpit. say is why there is none.
-func (s *service) listenOpen(home string, peer peerUID) (say string) {
-	s.openSock, say = listenOpenSocket(home, peer, func() string {
+// a new one-time sign-in link to s's cockpit; packed says whether the
+// build holds one. say is why there is none.
+func (s *service) listenOpen(home string, peer peerUID, packed bool) (say string) {
+	s.openSock, say = listenOpenSocket(home, peer, packed, func() string {
 		return signInLink(s.addr, s.api.NewRecordedSignInCode())
 	}, s.log.Printf)
 	return say

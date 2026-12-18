@@ -32,7 +32,7 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	}
 	// Direct works in the person's folders as they are, with no copy and no
 	// wall, so several folders add nothing there (his call, 2026-11-23).
-	if body.Sandbox != nil && !*body.Sandbox {
+	if body.mode() == store.ModeDirect {
 		writeError(w, http.StatusBadRequest, "a workspace with several folders needs mode copy or sandbox; a direct workspace has one folder")
 		return
 	}
@@ -69,11 +69,11 @@ func (a *API) createMultiWorkspace(w http.ResponseWriter, r *http.Request, body 
 	sb := true
 	made := event.Event{Machine: conn, Sandbox: &sb, Mode: body.eventMode(), Folders: folders, Origin: maker}
 	if len(typed) > 0 {
-		a.typedWorkspace(w, conn, typed, body.IdempotencyKey, hash, body.sentHash, made)
+		a.typedWorkspace(w, r, conn, typed, body.IdempotencyKey, hash, body.sentHash, made)
 		return
 	}
 	id := queue.NewID("ws_")
-	a.idempotentCreate(w, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
+	a.idempotentCreate(w, r, event.WorkspaceCreated, "$.workspace", body.IdempotencyKey, hash, workspaceConflict, id,
 		func() (event.Event, bool) {
 			made.ID, made.Kind, made.Time, made.Workspace = "wc_"+id, event.WorkspaceCreated, a.cfg.Now().UTC(), id
 			return made, true

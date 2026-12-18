@@ -37,6 +37,7 @@ func toolServedOf(t *testing.T, e *env, session string) []event.Event {
 // refused before it was sent (an error, no status). Only the tool's name: never the input or
 // the output.
 func TestToolServedRecordsEachCall(t *testing.T) {
+	t.Parallel()
 	e := toolGateEnv(t, 50*time.Millisecond, 0, nil)
 	callAPI(t, e, mcpWriteTok, "GET", "/api/v0/turns", "")
 	callAPI(t, e, mcpWriteTok, "GET", "/api/v0/subscriptions", "")

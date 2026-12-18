@@ -19,6 +19,7 @@ import (
 // with no mode is a Sandbox one, a turn it starts there is a Sandbox job too,
 // and a Copy or Direct one is refused. A Copy agent may still make either.
 func TestSandboxAgentMakesOnlySandbox(t *testing.T) {
+	t.Parallel()
 	perm := filepath.Join(t.TempDir(), "permissions.toml")
 	os.WriteFile(perm, nil, 0o600)
 	e, dir := askEnvWith(t, perm)
@@ -84,7 +85,7 @@ func TestSandboxAgentMakesOnlySandbox(t *testing.T) {
 	for body, want := range map[string]string{
 		`{"folder_ref":"` + ref + `","mode":"copy"}`:                                            agentCopyRefused,
 		`{"folder_ref":"` + ref + `","mode":"direct"}`:                                          agentDirectRefused,
-		`{"folder_ref":"` + ref + `","sandbox":false}`:                                          agentDirectRefused,
+		`{"folder_ref":"` + ref + `","mode":"direct"}`:                                          agentDirectRefused,
 		`{"folders":[{"folder_ref":"` + ref + `"},{"folder_ref":"` + ref + `"}],"mode":"copy"}`: agentCopyRefused,
 	} {
 		if code, _, out := makeWS(btok, body); code != 403 || !strings.Contains(out, want) {

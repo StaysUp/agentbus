@@ -27,6 +27,7 @@ import (
 //   - a session AgentBus made takes the turn, and its turn.started says no
 //     continuity, never transcript with no text (it said transcript before).
 func TestNextTurnWithNoResumeIDAndNoText(t *testing.T) {
+	t.Parallel()
 	u := turnSuffix(t)
 	self, err := os.Executable()
 	if err != nil {

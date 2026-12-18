@@ -22,6 +22,7 @@ import (
 // run.started is now written first: a failed write answers 500 and starts
 // nothing.
 func TestRunRefusedWhenStoreCannotWrite(t *testing.T) {
+	t.Parallel()
 	mark := filepath.Join(t.TempDir(), "ran")
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", `touch "$0"`, mark}}, nil
@@ -46,6 +47,7 @@ func TestRunRefusedWhenStoreCannotWrite(t *testing.T) {
 // now reads them from the store's run.started, so the API keeps nothing,
 // and a turn.started that arrives after its child exited is still named.
 func TestTurnSinkNamesTurnsAfterChildExits(t *testing.T) {
+	t.Parallel()
 	e := resumableEnv(t, func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: "/bin/sh", Args: []string{"-c", "exit 0"}}, nil
 	})

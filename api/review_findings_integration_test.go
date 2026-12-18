@@ -37,6 +37,7 @@ import (
 // folder as it is with no changeset. (Review round 3 P1: deliverResult built a
 // spec with no Workspace.)
 func TestDeliveredResultRunsInTheAskersWorkspace(t *testing.T) {
+	t.Parallel()
 	e, dir := askEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -67,6 +68,7 @@ func TestDeliveredResultRunsInTheAskersWorkspace(t *testing.T) {
 // writes workspace.applied). (Review round 3 P1: applied_turn matched
 // turn.applied by session, never the ws_ id.)
 func TestWorkspaceAppliedTurnResolvesByWorkspace(t *testing.T) {
+	t.Parallel()
 	e, _ := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -87,6 +89,7 @@ func TestWorkspaceAppliedTurnResolvesByWorkspace(t *testing.T) {
 // folder registry's machine, not an empty one, so apply and changes can route
 // later. (Review round 3 P1: an empty machine broke apply/changes.)
 func TestWorkspaceFromFolderRefGetsItsMachine(t *testing.T) {
+	t.Parallel()
 	e, _ := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	resp, raw := do(t, e.req(t, "POST", "/api/v0/workspaces", strings.NewReader(`{"folder_ref":"`+ref+`"}`)))
@@ -100,6 +103,7 @@ func TestWorkspaceFromFolderRefGetsItsMachine(t *testing.T) {
 // share the one copy -- the runner opens it once and the other loads it, rather
 // than racing in the copy backend. (Review round 4 P1: no per-workspace lock.)
 func TestConcurrentFirstTurnsShareOneCopy(t *testing.T) {
+	t.Parallel()
 	e, dir := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -128,6 +132,7 @@ func TestConcurrentFirstTurnsShareOneCopy(t *testing.T) {
 // changes, even before it has run a turn of its own. (Review round 4 P2:
 // workspaceID looked only in jobs, so a turnless session resolved to itself.)
 func TestSecondSessionSeesWorkspaceChanges(t *testing.T) {
+	t.Parallel()
 	e, _ := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -156,6 +161,7 @@ func TestSecondSessionSeesWorkspaceChanges(t *testing.T) {
 // concurrent or later turn of the workspace keeps it. (Round 5 P1: the
 // failed-start teardown deleted a copy another turn was using.)
 func TestFailedFirstTurnLeavesTheCopy(t *testing.T) {
+	t.Parallel()
 	e := stackEnv(t, stack{wire: func(agent, baseURL string, _ run.Access) (run.Launch, error) {
 		return run.Launch{Path: filepath.Join(t.TempDir(), "missing-binary")}, nil
 	}})
@@ -183,6 +189,7 @@ func TestFailedFirstTurnLeavesTheCopy(t *testing.T) {
 // with a folder error because the session has no prior turn to read a folder
 // from. (Round 5 P1: prepare read the folder from the session continuation.)
 func TestNewSessionInDirectWorkspaceRuns(t *testing.T) {
+	t.Parallel()
 	e, _ := reviewEnv(t)
 	folder := t.TempDir()
 	const wsID, sess = "ws_d2d2d2d2d2d2d2d2", "d1d1d1d1d1d1d1d1"
@@ -235,6 +242,7 @@ func reviewEnv(t *testing.T) (*env, string) {
 // the load path set at.ws/at.space, so the start-failed cleanup closed the shared
 // copy, discarding the asker's edits.)
 func TestFailedAskedTurnKeepsTheAskersCopy(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	// The first turn (the asker) runs a shell that writes a marker and holds;
 	// every later turn (the asked one) gets a missing binary and fails to start.
@@ -289,6 +297,7 @@ func TestFailedAskedTurnKeepsTheAskersCopy(t *testing.T) {
 // token now continues a session in its reach as its owner may: a second turn
 // to the session it asked in queues behind the first.
 func TestAskTokenContinuesTheAskedSession(t *testing.T) {
+	t.Parallel()
 	e, dir := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -317,6 +326,7 @@ func TestAskTokenContinuesTheAskedSession(t *testing.T) {
 // what IT changed, diffed from the workspace's latest checkpoint, not base --
 // the asker's earlier file changes are not re-attributed to it. (Review P1.3.)
 func TestAskedTurnDiffsFromTheWorkspaceHead(t *testing.T) {
+	t.Parallel()
 	e, dir := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -349,6 +359,7 @@ func TestAskedTurnDiffsFromTheWorkspaceHead(t *testing.T) {
 // resolved by the workspace id now that turn.started carries it. (Review P1.4:
 // it was always empty for a workspace created via POST /api/v0/workspaces.)
 func TestWorkspaceHeadTurnResolvesByWorkspace(t *testing.T) {
+	t.Parallel()
 	e, _ := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -365,6 +376,7 @@ func TestWorkspaceHeadTurnResolvesByWorkspace(t *testing.T) {
 // workspace's sandbox, so they answer isolated with nothing unapplied, not
 // "works in your folder as it is". (Review P1.5.)
 func TestChangesBeforeFirstTurnReadSandbox(t *testing.T) {
+	t.Parallel()
 	e, _ := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	sandbox := e.makeSession(t, e.makeWorkspace(t, ref, machine, true))
@@ -383,6 +395,7 @@ func TestChangesBeforeFirstTurnReadSandbox(t *testing.T) {
 // workspace's life; archive is a view, recorded as session.archived, and touches
 // no copy.)
 func TestArchivingAnAskedSessionKeepsTheAskersCopy(t *testing.T) {
+	t.Parallel()
 	e, dir := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)
@@ -416,6 +429,7 @@ func TestArchivingAnAskedSessionKeepsTheAskersCopy(t *testing.T) {
 // R6: an asked session opened via POST /api/v0/sessions names its asker (origin
 // kind asked) in GET /api/v0/sessions before any turn starts. (Review P2.6.)
 func TestAskedSessionShowsOriginBeforeTurn(t *testing.T) {
+	t.Parallel()
 	e, dir := reviewEnv(t)
 	ref, machine := e.folderRef(t, t.TempDir())
 	ws := e.makeWorkspace(t, ref, machine, true)

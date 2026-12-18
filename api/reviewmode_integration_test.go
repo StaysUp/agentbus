@@ -55,6 +55,7 @@ func waitFinished(t *testing.T, e *env, turn string) {
 // copy. A review of the whole unapplied set reads the coordinator's
 // workspace's changes only.
 func TestDirectCoordinatorReviewsWithACopyReviewer(t *testing.T) {
+	t.Parallel()
 	e, dir := reviewModeEnv(t)
 	withAgents(t, e)
 	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)
@@ -121,6 +122,7 @@ func TestDirectCoordinatorReviewsWithACopyReviewer(t *testing.T) {
 // reason, before anything is made: a copy turn cannot have its reviewer read a
 // direct session's turn.
 func TestReviewOfATurnTheAskerMayNotReadIsRefused(t *testing.T) {
+	t.Parallel()
 	e, dir := reviewModeEnv(t)
 	withAgents(t, e)
 	lead := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Lead","harness":"claude","access":"subscription","mode":"direct"}`)

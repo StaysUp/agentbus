@@ -24,7 +24,8 @@ import (
 // sandbox, which a command AgentBus runs would leave, so run_command refuses
 // them there today.
 func TestXProcRunCommandSeesTheCopyAtTheCall(t *testing.T) {
-	t.Setenv("AB_TEST_OR_KEY", "test-key-value-run-command")
+	t.Parallel()
+	ownEnv(t).Setenv("AB_TEST_OR_KEY", "test-key-value-run-command")
 	folder := t.TempDir()
 	if err := os.WriteFile(filepath.Join(folder, "a.txt"), []byte("base\n"), 0o644); err != nil {
 		t.Fatal(err)

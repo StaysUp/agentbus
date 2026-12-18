@@ -10,7 +10,15 @@ import (
 
 func ptrBool(b bool) *bool { return &b }
 
-// started appends a turn.started with a real folder and reference, the way an
+// wsCreated appends a session's workspace.created, the session's own id as
+// the workspace's, in a copy (sandbox) or direct.
+func wsCreated(t *testing.T, s *Store, session, folder, ref string, sandbox bool) {
+	t.Helper()
+	mustAppend(t, s, event.Event{ID: "wc_" + session, Kind: event.WorkspaceCreated, Workspace: session,
+		Folder: folder, FolderRef: ref, Sandbox: &sandbox, Mode: modeOf(sandbox, "")})
+}
+
+// wsStarted appends a turn.started with a real folder and reference, the way an
 // existing (pre-workspace) session's events look.
 func wsStarted(t *testing.T, s *Store, session, turn, folder, ref string, at time.Time) {
 	t.Helper()
@@ -30,79 +38,6 @@ func sessionIn(t *testing.T, s *Store, id string) *Session {
 		}
 	}
 	return nil
-}
-
-// MigrateWorkspaces writes one workspace.created per existing session, with the
-// session's own id as its workspace id, the sandbox mode from the queue (a copy
-// or worktree is a sandbox, a folder is direct, no queue row is direct), and
-// the folder from the session's own events. It is idempotent.
-func TestMigrateWorkspacesModeFolderAndIdempotent(t *testing.T) {
-	s := newStore(t)
-	base := time.Date(2026, 11, 21, 10, 0, 0, 0, time.UTC)
-	wsStarted(t, s, "s_copy", "t_copy", "/src/app", "fld_1111111111111111", base)
-	wsStarted(t, s, "s_folder", "t_folder", "/src/lib", "fld_2222222222222222", base.Add(time.Minute))
-	wsStarted(t, s, "s_hook", "t_hook", "/src/web", "fld_3333333333333333", base.Add(2*time.Minute))
-
-	// s_copy has a copy (sandbox), s_folder a direct folder, s_hook no queue
-	// row at all (hook or gateway traffic).
-	n, err := s.MigrateWorkspaces([]WorkspaceSeed{
-		{Session: "s_copy", Sandbox: true},
-		{Session: "s_folder", Sandbox: false},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 3 {
-		t.Fatalf("migrated %d, want 3 (every session, seeded or not)", n)
-	}
-
-	want := []struct {
-		id      string
-		sandbox bool
-		folder  string
-		ref     string
-	}{
-		{"s_copy", true, "/src/app", "fld_1111111111111111"},
-		{"s_folder", false, "/src/lib", "fld_2222222222222222"},
-		{"s_hook", false, "/src/web", "fld_3333333333333333"},
-	}
-	for _, w := range want {
-		got, found, err := s.Workspace(ids.WorkspaceID(w.id))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !found {
-			t.Fatalf("%s: no workspace after migration", w.id)
-		}
-		if got.ID != w.id {
-			t.Fatalf("%s: workspace id %q, want the session's own id", w.id, got.ID)
-		}
-		if got.Sandbox != w.sandbox {
-			t.Fatalf("%s: sandbox %v, want %v", w.id, got.Sandbox, w.sandbox)
-		}
-		if got.Folder != w.folder || got.FolderRef != w.ref {
-			t.Fatalf("%s: folder %q ref %q, want %q %q", w.id, got.Folder, got.FolderRef, w.folder, w.ref)
-		}
-	}
-
-	// A re-run on the next start changes nothing.
-	n, err = s.MigrateWorkspaces([]WorkspaceSeed{
-		{Session: "s_copy", Sandbox: true},
-		{Session: "s_folder", Sandbox: false},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
-		t.Fatalf("re-run migrated %d, want 0 (idempotent)", n)
-	}
-	ws, err := s.Workspaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ws) != 3 {
-		t.Fatalf("Workspaces() returned %d, want 3", len(ws))
-	}
 }
 
 // EnsureDirectWorkspace creates a session's direct workspace carrying the
@@ -159,9 +94,7 @@ func TestWorkspaceReaderState(t *testing.T) {
 	s := newStore(t)
 	base := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	wsStarted(t, s, "s1", "t1", "/src/app", "fld_aaaaaaaaaaaaaaaa", base)
-	if _, err := s.MigrateWorkspaces([]WorkspaceSeed{{Session: "s1", Sandbox: true}}); err != nil {
-		t.Fatal(err)
-	}
+	wsCreated(t, s, "s1", "/src/app", "fld_aaaaaaaaaaaaaaaa", true)
 
 	if _, found, err := s.Workspace("ws_nope"); err != nil || found {
 		t.Fatalf("unknown workspace: found=%v err=%v", found, err)
@@ -219,9 +152,8 @@ func TestSnapshotFoldsWorkspaceAndSandbox(t *testing.T) {
 	base := time.Date(2026, 11, 21, 14, 0, 0, 0, time.UTC)
 	wsStarted(t, s, "s_sb", "t_sb", "/src/app", "fld_1111111111111111", base)
 	wsStarted(t, s, "s_dir", "t_dir", "/src/lib", "fld_2222222222222222", base.Add(time.Minute))
-	if _, err := s.MigrateWorkspaces([]WorkspaceSeed{{Session: "s_sb", Sandbox: true}, {Session: "s_dir", Sandbox: false}}); err != nil {
-		t.Fatal(err)
-	}
+	wsCreated(t, s, "s_sb", "/src/app", "fld_1111111111111111", true)
+	wsCreated(t, s, "s_dir", "/src/lib", "fld_2222222222222222", false)
 
 	if x := sessionIn(t, s, "s_sb"); x == nil || x.Workspace != "s_sb" || !x.Sandbox {
 		t.Fatalf("sandbox session: %+v", x)
@@ -243,43 +175,6 @@ func TestSnapshotFoldsWorkspaceAndSandbox(t *testing.T) {
 		Workspace: "ws_explicit", Time: base.Add(3 * time.Minute)})
 	if x := sessionIn(t, s, "s_new"); x == nil || x.Workspace != "ws_explicit" || !x.Sandbox {
 		t.Fatalf("explicit-workspace session while running: %+v", x)
-	}
-}
-
-// A session that already names a workspace of its own (an explicitly created
-// one, whose workspace.created is keyed on its ws_ id, not wc_<session>) is not
-// migrated: the migration must not write a second, phantom workspace.created
-// keyed on the session's id, which the append-only log would then keep forever.
-func TestMigrateSkipsSessionWithExplicitWorkspace(t *testing.T) {
-	s := newStore(t)
-	base := time.Date(2026, 11, 21, 16, 0, 0, 0, time.UTC)
-	// A W2-shape session: workspace.created under its own id, then a turn.
-	ok, err := s.AppendOnce(event.Event{ID: "wc_ws_exp", Kind: event.WorkspaceCreated, Workspace: "ws_exp",
-		Folder: "/src/app", FolderRef: "fld_5555555555555555", Sandbox: ptrBool(true), Time: base})
-	if err != nil || !ok {
-		t.Fatalf("workspace.created: ok=%v err=%v", ok, err)
-	}
-	mustAppend(t, s, event.Event{ID: "t_exp", Kind: event.TurnStarted, Session: "s_exp", Turn: "t_exp",
-		Text: "hi", Harness: "claude", Folder: "/src/app", FolderRef: "fld_5555555555555555",
-		Workspace: "ws_exp", Time: base.Add(time.Minute)})
-
-	// The migration runs with a (stale) queue seed for the session too.
-	n, err := s.MigrateWorkspaces([]WorkspaceSeed{{Session: "s_exp", Sandbox: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if n != 0 {
-		t.Fatalf("migrated %d, want 0 (the session already has a workspace)", n)
-	}
-	if _, found, _ := s.Workspace("s_exp"); found {
-		t.Fatal("a phantom workspace keyed on the session id was created")
-	}
-	ws, err := s.Workspaces()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(ws) != 1 || ws[0].ID != "ws_exp" {
-		t.Fatalf("workspaces %+v, want just ws_exp", ws)
 	}
 }
 
@@ -315,31 +210,6 @@ func TestWorkspaceOf(t *testing.T) {
 	}
 }
 
-// A session created by POST /api/v0/sessions (a session.created naming a
-// workspace) is left alone by the migration even before its first turn, so a
-// restart writes no phantom workspace keyed on the session's id.
-func TestMigrateSkipsSessionCreatedBeforeFirstTurn(t *testing.T) {
-	s := newStore(t)
-	base := time.Date(2026, 11, 21, 18, 30, 0, 0, time.UTC)
-	ok, err := s.AppendOnce(event.Event{ID: "wc_ws_exp2", Kind: event.WorkspaceCreated, Workspace: "ws_exp2",
-		FolderRef: "fld_7777777777777777", Sandbox: ptrBool(true), Time: base})
-	if err != nil || !ok {
-		t.Fatalf("workspace.created: %v %v", ok, err)
-	}
-	// A session created in it, with no turn yet.
-	ok, err = s.AppendOnce(event.Event{ID: "sc_s_exp2", Kind: event.SessionCreated, Session: "s_exp2",
-		Workspace: "ws_exp2", Title: "Fix it", Time: base.Add(time.Minute)})
-	if err != nil || !ok {
-		t.Fatalf("session.created: %v %v", ok, err)
-	}
-	if n, err := s.MigrateWorkspaces(nil); err != nil || n != 0 {
-		t.Fatalf("migrate: n=%d err=%v, want 0 (the session already has a workspace)", n, err)
-	}
-	if _, found, _ := s.Workspace("s_exp2"); found {
-		t.Fatal("a phantom workspace keyed on the session id was created")
-	}
-}
-
 // Renaming a session that was created with a title records that title as the
 // old one, not an empty string or the first message.
 func TestRenameKeepsCreatedTitleAsOld(t *testing.T) {
@@ -355,36 +225,6 @@ func TestRenameKeepsCreatedTitleAsOld(t *testing.T) {
 	}
 	if out.OldTitle != "First name" {
 		t.Fatalf("old_title %q, want the session.created title", out.OldTitle)
-	}
-}
-
-// The migration records the authoritative folder, reference and machine from
-// the seed (the queue and the folder registry), never the session's event
-// folder -- which for an isolated session is the runner's scratch copy path,
-// not the person's folder.
-func TestMigratePopulatesMachineAndRealFolder(t *testing.T) {
-	s := newStore(t)
-	base := time.Date(2026, 11, 21, 17, 0, 0, 0, time.UTC)
-	// An isolated session: its event folder is the runner's scratch copy.
-	wsStarted(t, s, "s_iso", "t_iso", "/home/.agentbus/sessions/s_iso", "fld_6666666666666666", base)
-	if _, err := s.MigrateWorkspaces([]WorkspaceSeed{{
-		Session: "s_iso", Sandbox: true, Machine: "con_6666666666666666",
-		FolderRef: "fld_6666666666666666", Folder: "/Users/alice/src/app",
-	}}); err != nil {
-		t.Fatal(err)
-	}
-	w, found, err := s.Workspace("s_iso")
-	if err != nil || !found {
-		t.Fatalf("workspace: found=%v err=%v", found, err)
-	}
-	if w.Folder != "/Users/alice/src/app" {
-		t.Fatalf("folder %q, want the person's folder, not the scratch copy path", w.Folder)
-	}
-	if w.Machine != "con_6666666666666666" {
-		t.Fatalf("machine %q, want the seed's connector", w.Machine)
-	}
-	if w.FolderRef != "fld_6666666666666666" {
-		t.Fatalf("folder_ref %q", w.FolderRef)
 	}
 }
 
@@ -409,9 +249,7 @@ func TestAppliedCountsFilesFromAWholeList(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			s := newStore(t)
 			wsStarted(t, s, "s1", "t1", "/src/app", "fld_aaaaaaaaaaaaaaaa", base)
-			if _, err := s.MigrateWorkspaces([]WorkspaceSeed{{Session: "s1", Sandbox: true}}); err != nil {
-				t.Fatal(err)
-			}
+			wsCreated(t, s, "s1", "/src/app", "fld_aaaaaaaaaaaaaaaa", true)
 			ch := c.ch
 			mustAppend(t, s, event.Event{ID: "c1", Kind: event.TurnChanged, Session: "s1", Turn: "t1",
 				Changes: &ch, Changeset: "cs_t1", Time: base.Add(time.Minute)})

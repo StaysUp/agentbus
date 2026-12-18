@@ -56,7 +56,8 @@ import (
 // searchIndexVersion is the index's shape: a change to what it holds,
 // indexText or canon raises it, and the feeder fills the index again.
 // Version 2 (2026-12-14): searched pieces only, detail=none.
-const searchIndexVersion = 2
+// Version 3: a tool call's input is read whole, whatever its keys are named.
+const searchIndexVersion = 3
 
 // searchIndexBatch bounds one feeder transaction: so many calls and so many
 // replies, or so many bytes of new pieces.
@@ -564,7 +565,7 @@ func indexText(data []byte) string {
 		return foldText(string(data))
 	}
 	var b strings.Builder
-	walk(v, "", func(text, _ string) bool {
+	walk(v, "", false, func(text, _ string) bool {
 		foldInto(&b, text)
 		b.WriteRune(indexSep)
 		return false

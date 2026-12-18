@@ -34,26 +34,6 @@ import (
 
 type codex struct{}
 
-// read: the input items, the thread id as identity, and the tools: the
-// request's tools list and codex's additional_tools item.
-func (codex) read(c store.CallContext) ([]json.RawMessage, string, int) {
-	var items []json.RawMessage
-	tools := 0
-	for _, p := range c.Pieces {
-		switch p.Kind {
-		case body.InputItem:
-			items = append(items, p.JSON)
-			if p.Label == "additional_tools" {
-				tools++
-			}
-		case body.Tool:
-			tools++
-		}
-	}
-	top, _ := body.Fields(c.Request)
-	return items, threadOf(top), tools
-}
-
 // threadOf is a request's main-thread identity: its thread id. A codex
 // subagent runs in a thread of its own.
 func threadOf(top []body.Field) string {
@@ -69,33 +49,6 @@ func threadOf(top []body.Field) string {
 // session's thread id in place of the one the agent sent, so they cannot say
 // which of the agent's requests is the main thread's.
 func (codex) recoverable() bool { return false }
-
-// mainLayout: a request that carries the turn's prompt and no compaction.
-func (c codex) mainLayout(items []json.RawMessage, prompt string) bool {
-	if !c.hasPrompt(items, prompt) {
-		return false
-	}
-	for _, it := range items {
-		if openai.IsCompaction(it) {
-			return false
-		}
-	}
-	return true
-}
-
-func (codex) hasPrompt(items []json.RawMessage, prompt string) bool {
-	if strings.TrimSpace(prompt) == "" {
-		return false
-	}
-	for _, it := range items {
-		if openai.IsPrompt(it) {
-			if s, ok := openai.PromptText(it); ok && samePrompt(s, prompt) {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 // replyKept: only a completed response is kept (openai.Adapter.Build).
 func (codex) replyKept(stop string) bool { return stop == "completed" }
@@ -171,68 +124,6 @@ func (codex) refusal(msg string) *gateway.Refusal {
 	return &gateway.Refusal{Status: 400, ContentType: "application/json", Body: b}
 }
 
-func (codex) parse(data []byte) (request, bool) {
-	fields, err := body.Fields(data)
-	if err != nil {
-		return request{}, false
-	}
-	var input json.RawMessage
-	tools := 0
-	for _, f := range fields {
-		switch f.Key {
-		case "input":
-			input = f.Value
-		case "tools":
-			els, _ := body.Elements(f.Value)
-			tools += len(els)
-		}
-	}
-	items, ok := body.Elements(input)
-	if !ok {
-		return request{}, false
-	}
-	for _, it := range items {
-		if body.Label(it, "type") == "additional_tools" {
-			tools++
-		}
-	}
-	return request{fields: fields, msgs: items, tools: tools, id: threadOf(fields)}, true
-}
-
-// promptAt is the index of the request's first prompt item, or -1.
-func promptAt(items []json.RawMessage) int {
-	for i, it := range items {
-		if openai.IsPrompt(it) {
-			return i
-		}
-	}
-	return -1
-}
-
-// fresh: context items only, then the turn's prompt as the first user.text
-// item, and no compaction anywhere. Cut by item kinds, never by text: the
-// text is only compared with the turn's prompt.
-func (c codex) fresh(req request, prompt string) bool {
-	p := promptAt(req.msgs)
-	if p < 0 {
-		return false
-	}
-	for _, it := range req.msgs[:p] {
-		if _, _, ok := openai.ContextKey(it); !ok {
-			return false
-		}
-	}
-	if s, ok := openai.PromptText(req.msgs[p]); !ok || !samePrompt(s, prompt) {
-		return false
-	}
-	for _, it := range req.msgs {
-		if openai.IsCompaction(it) {
-			return false
-		}
-	}
-	return true
-}
-
 func (codex) freshRule() string {
 	return "(its thread) does not carry codex's context items, then the turn's prompt as its first user.text item, with no compaction"
 }
@@ -249,7 +140,7 @@ func (codex) freshRule() string {
 // Then the fresh thread id becomes the history's, everywhere but the input
 // and in every header, so the vendor reads the history from cache.
 func (codex) build(req request, h *history, _ string) ([]byte, func(http.Header), error) {
-	p := promptAt(req.msgs)
+	p := req.at.at
 	ctx, tail := req.msgs[:p], req.msgs[p:]
 	newest := map[string]json.RawMessage{}
 	for _, it := range h.messages {

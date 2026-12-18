@@ -16,8 +16,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-
-	"github.com/BurntSushi/toml"
 )
 
 // Files keeps the settings as files in a data folder.
@@ -162,32 +160,6 @@ func (f *Files) Policy() (Policy, Version, error) {
 	}
 	p.where, p.fix = policyWhere, policyFix
 	return p, v, nil
-}
-
-// policyOver reads permissions.toml as Policy does, with each key the file
-// leaves out taking base's value (the defaults the import runs under).
-func (f *Files) policyOver(base Policy) (Policy, error) {
-	b, _, err := readFile(filepath.Join(f.dir, PolicyFile))
-	if err != nil {
-		return Policy{}, err
-	}
-	p, err := parsePolicy(b)
-	if err != nil {
-		return Policy{}, err
-	}
-	res, err := p.over(base)
-	if err != nil {
-		return Policy{}, err
-	}
-	var ignored map[string]any
-	md, err := toml.Decode(string(b), &ignored)
-	if err != nil {
-		return Policy{}, err
-	}
-	if err := movedOver(&res, b, md); err != nil {
-		return Policy{}, err
-	}
-	return res, nil
 }
 
 // SetPolicy writes p as permissions.toml (FormatPolicy).

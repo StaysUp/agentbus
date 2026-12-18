@@ -36,7 +36,15 @@ jobs:
   # ran 6.5 minutes on a Mac where the whole package ran 21, so about 12 on
   # the slowest runner seen (40). Ubuntu runs the
   # parts as parallel jobs, and the job named CI (ubuntu-latest) passes only
-  # when all of them passed. macOS runs them one after another in one job.
+  # when all of them passed. macOS runs two jobs, so it asks for two macOS
+  # machines and no more: gate-rest, and every group one after another
+  # (gate-groups). The job named CI (macos-latest) passes only when both
+  # passed; it runs on Ubuntu, so it waits for no macOS machine.
+  #
+  # The real-wall tests (wall's and run's TestRealSrt* and the others that
+  # read AGENTBUS_WALL_REQUIRED) skip where srt is missing. So they run with
+  # srt installed and AGENTBUS_WALL_REQUIRED=1: on Linux in ubuntu-wall, a
+  # part of CI (ubuntu-latest); on macOS inside macos-rest.
   ubuntu-rest:
     name: CI (ubuntu-latest) rest
     runs-on: ubuntu-latest
@@ -78,9 +86,78 @@ jobs:
       - name: make gate-group
         run: make gate-group G=${{ matrix.group }}
 
+  # The real wall on Linux: srt with bwrap, socat and ripgrep, the tests of
+  # wall and run with AGENTBUS_WALL_REQUIRED=1, so a missing srt or a wall
+  # that does not start fails them instead of skipping (gate-rest above has
+  # no srt, and skips them). Ubuntu 24.04 lets a program make the user
+  # namespace bwrap needs only under an AppArmor profile, so, as in the
+  # apparmor job below, each package's test binary runs from a path only
+  # root can change, with the profile install.sh writes for agentbus. The
+  # profile names one path, so the two binaries take turns at it. Its own
+  # job, in parallel with the others: about 3 minutes, beside ubuntu-rest's
+  # 20 or more, so CI takes no longer.
+  ubuntu-wall:
+    name: CI (ubuntu-24.04) wall
+    runs-on: ubuntu-24.04
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # actions/setup-go v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The Node.js the tools bundle ships, and srt as packaging/srt locks
+      # it, checked against wall.Version (tools/ci-srt.sh).
+      - name: The wall's Node.js version
+        id: wallnode
+        run: echo "version=$(sh tools/ci-srt.sh node)" >> "$GITHUB_OUTPUT"
+
+      # actions/setup-node v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ steps.wallnode.outputs.version }}
+          package-manager-cache: false
+
+      - name: srt
+        run: sh tools/ci-srt.sh install "$RUNNER_TEMP/srt" >> "$GITHUB_PATH"
+
+      # install.sh's list for the wall on Linux (linux_wall_tools).
+      - name: bwrap, socat and ripgrep
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap socat ripgrep
+          command -v bwrap socat rg && bwrap --version
+
+      - name: The test binaries, from a path only root can change
+        run: |
+          go test -c -race -tags integration -o "$RUNNER_TEMP/wall.test" ./wall
+          go test -c -race -tags integration -o "$RUNNER_TEMP/run.test" ./run
+          sudo install -d -o root -g root -m 755 /agentbus-ci
+          sudo install -o root -g root -m 755 "$RUNNER_TEMP/wall.test" /agentbus-ci/walled.test
+          sudo sh install.sh apparmor /agentbus-ci/walled.test
+
+      - name: wall's tests through the real wall
+        env:
+          AGENTBUS_WALL_REQUIRED: "1"
+        run: cd wall && /agentbus-ci/walled.test -test.v -test.count=1 -test.timeout=20m
+
+      # Also after wall's tests failed: one run shows both.
+      - name: run's tests through the real wall
+        if: ${{ !cancelled() }}
+        env:
+          AGENTBUS_WALL_REQUIRED: "1"
+        run: |
+          sudo install -o root -g root -m 755 "$RUNNER_TEMP/run.test" /agentbus-ci/walled.test
+          cd run && /agentbus-ci/walled.test -test.v -test.count=1 -test.timeout=20m
+
   test:
     name: CI (ubuntu-latest)
-    needs: [ubuntu-rest, ubuntu-group]
+    needs: [ubuntu-rest, ubuntu-group, ubuntu-wall]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -89,12 +166,17 @@ jobs:
           REST: ${{ needs.ubuntu-rest.result }}
           # Not GROUPS: bash keeps that name for its own list of group ids.
           GROUP_RESULT: ${{ needs.ubuntu-group.result }}
+          WALL: ${{ needs.ubuntu-wall.result }}
         run: |
-          echo "gate-rest: $REST, groups: $GROUP_RESULT"
-          test "$REST" = success && test "$GROUP_RESULT" = success
+          echo "gate-rest: $REST, groups: $GROUP_RESULT, wall: $WALL"
+          test "$REST" = success && test "$GROUP_RESULT" = success && test "$WALL" = success
 
-  test-macos:
-    name: CI (macos-latest)
+  # gate-rest on macOS runs the real-wall tests of wall and run too: srt is
+  # installed and AGENTBUS_WALL_REQUIRED=1 makes a missing or broken srt
+  # fail them, not skip. In this job, not one of its own, so macOS still
+  # asks for two machines (see above).
+  macos-rest:
+    name: CI (macos-latest) rest
     if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
     runs-on: macos-latest
     steps:
@@ -109,13 +191,60 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # The Node.js the tools bundle ships, and srt as packaging/srt locks
+      # it, checked against wall.Version (tools/ci-srt.sh).
+      - name: The wall's Node.js version
+        id: wallnode
+        run: echo "version=$(sh tools/ci-srt.sh node)" >> "$GITHUB_OUTPUT"
+
+      # actions/setup-node v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ steps.wallnode.outputs.version }}
+          package-manager-cache: false
+
+      - name: srt
+        run: sh tools/ci-srt.sh install "$RUNNER_TEMP/srt" >> "$GITHUB_PATH"
+
       - name: make gate-rest
+        env:
+          AGENTBUS_WALL_REQUIRED: "1"
         run: make gate-rest
 
-      # Runs when gate-rest failed too, so one run shows every failure.
+  macos-groups:
+    name: CI (macos-latest) groups
+    if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos')
+    runs-on: macos-latest
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      # actions/setup-go v7.1.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: true
+
       - name: make gate-groups
-        if: ${{ !cancelled() }}
         run: make gate-groups
+
+  # The name the branch rule requires. Skipped, so passed, when the two
+  # above are (a pull request without ci-macos).
+  test-macos:
+    name: CI (macos-latest)
+    needs: [macos-rest, macos-groups]
+    if: always() && (github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'ci-macos'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every part of the gate passed
+        env:
+          REST: ${{ needs.macos-rest.result }}
+          GROUP_RESULT: ${{ needs.macos-groups.result }}
+        run: |
+          echo "gate-rest: $REST, groups: $GROUP_RESULT"
+          test "$REST" = success && test "$GROUP_RESULT" = success
 
   # Ubuntu 24.04 refuses user namespaces with capabilities to a program
   # without an AppArmor profile, so the gate above skips the network-jail

@@ -406,7 +406,7 @@ type guardBody struct {
 	allowOnce []string // command lines allowed once for this turn
 	src       io.ReadCloser
 	br        *bufio.Reader
-	end       func()
+	end       func(error)
 	ended     sync.Once
 
 	sniffed bool
@@ -416,6 +416,12 @@ type guardBody struct {
 	held    [][]byte
 	open    map[string]*openCall // by Anthropic block index or OpenAI item id
 	refused map[string]string    // the same keys, refused: the matched rule
+
+	// retained is what held and open together hold now: the bytes of the
+	// frames waiting to pass and the tool input built from their deltas. It
+	// is bounded by maxRetained, so a block that opens and never closes
+	// fails its one call instead of growing for the stream's whole life.
+	retained int
 
 	// asked are the ask-matched calls of the reply, collected as it streams.
 	// On a streamed reply with a decider the gateway HOLDS them (H1, hold.go):
@@ -471,8 +477,10 @@ type openCall struct {
 }
 
 // guardReply wraps src. end runs once, when the guard has read the whole
-// reply or the reply is closed: every tool.refused is emitted by then.
-func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce []string, src io.ReadCloser, end func()) io.ReadCloser {
+// reply or the reply is closed: every tool.refused is emitted by then. It is
+// handed the guard's terminal error: io.EOF for a reply delivered whole,
+// errTooLarge when the guard stopped it for its size, or the read error.
+func (g *Gateway) guardReply(ctx context.Context, ex *exchange, rules Rules, allowOnce []string, src io.ReadCloser, end func(error)) io.ReadCloser {
 	return &guardBody{g: g, ex: ex, vendor: g.adapter.Vendor(), rules: rules, allowOnce: allowOnce, src: src, end: end,
 		br: bufio.NewReaderSize(src, 64<<10), open: map[string]*openCall{}, refused: map[string]string{}, ctx: ctx}
 }
@@ -493,9 +501,14 @@ func (b *guardBody) Close() error {
 	return err
 }
 
+// finished reports the guard's terminal error to its caller once: io.EOF for
+// a reply it delivered whole, errTooLarge when it stopped the reply for its
+// size (a frame past maxFrame, or retained data past maxRetained), or the
+// read error that ended it. The outcome travels with the callback so the
+// recorder does not take a reply the guard aborted for one the agent got.
 func (b *guardBody) finished() {
 	if b.end != nil {
-		b.ended.Do(b.end)
+		b.ended.Do(func() { b.end(b.err) })
 	}
 }
 
@@ -527,7 +540,15 @@ func (b *guardBody) step() {
 		// Byte by byte: a stream may send a short first frame and then
 		// wait, so Peek never asks for more than the next byte.
 		if b.firstByte() == '{' {
-			all, err := io.ReadAll(b.br)
+			all, err := readBounded(b.br, maxDecoded)
+			if err == errTooLarge {
+				// A body cut at the bound is not a reply. Parsing the partial
+				// JSON could rename half a call, and handing the bytes to the
+				// agent would give it a truncated reply it cannot use, so end
+				// the call here with the size error like a cut frame.
+				b.err = err
+				return
+			}
 			// Decide and rename every call (forbid and ask refuse alike), then,
 			// only if the whole reply was read cleanly, record its ask commands
 			// as one approval.
@@ -546,8 +567,22 @@ func (b *guardBody) step() {
 		b.streamed = true
 	}
 	frame, err := readFrame(b.br)
+	if err == errTooLarge {
+		// A frame cut at the bound is not a reply: it is neither forwarded nor
+		// parsed, so a terminal event the cut happened to include cannot start
+		// an approval for a reply the agent never gets whole. The call ends
+		// here with the size error instead.
+		b.err = err
+		return
+	}
 	if len(frame) > 0 {
 		b.frame(frame)
+		if b.err != nil {
+			// The frame ended the call for its size. A read error or EOF that
+			// came with it must not turn that into a clean end, and no
+			// approval is recorded for a reply the agent never gets whole.
+			return
+		}
 	}
 	if err != nil {
 		// A hold just began on this frame (the terminal frame and EOF arrived
@@ -640,18 +675,43 @@ func (b *guardBody) firstByte() byte {
 	}
 }
 
-// readFrame reads one SSE frame, up to and including its blank line.
+// maxFrame bounds one SSE frame, at the same 64 MiB the adapters' stream
+// scanners allow a line: a vendor line that never ends is cut at the bound
+// instead of growing in memory for as long as the stream lasts (443).
+const maxFrame = maxDecoded
+
+// maxRetained bounds what the guard keeps of one reply: the frames it holds
+// while a tool call is open, and the tool input it builds from their deltas.
+// Each frame is bounded by maxFrame, but a block that opens and never closes
+// would hold every frame after it, and grow with the stream's whole life
+// (443). Past the bound the call fails and the held data is dropped.
+const maxRetained = maxDecoded
+
+// readFrame reads one SSE frame, up to and including its blank line. A frame
+// past maxFrame is cut at the bound and returns errTooLarge.
 func readFrame(br *bufio.Reader) ([]byte, error) {
 	var f []byte
+	start := 0 // where the current physical line begins in f
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := br.ReadSlice('\n')
 		f = append(f, line...)
+		if len(f) > maxFrame {
+			return f[:maxFrame], errTooLarge
+		}
+		if err == bufio.ErrBufferFull {
+			// The line is longer than the buffer and has no newline yet.
+			continue
+		}
 		if err != nil {
 			return f, err
 		}
-		if len(bytes.TrimRight(line, "\r\n")) == 0 {
+		// Blankness is a property of the whole physical line, not of the last
+		// chunk: a line whose content fills the buffer exactly ends in a chunk
+		// that holds only its line feed.
+		if len(bytes.TrimRight(f[start:], "\r\n")) == 0 {
 			return f, nil
 		}
+		start = len(f)
 	}
 }
 
@@ -700,10 +760,14 @@ func (b *guardBody) frame(f []byte) {
 			if c := b.open[idx]; c != nil {
 				dl, _ := d["delta"].(map[string]any)
 				s, _ := dl["partial_json"].(string)
+				if !b.retain(len(s)) {
+					return
+				}
 				c.input.WriteString(s)
 			}
 		case "content_block_stop":
 			if c := b.open[idx]; c != nil {
+				b.retained -= c.input.Len()
 				delete(b.open, idx)
 				b.decideCandidates(idx, c.id, c.name, b.anthropicCandidates(c.name, c))
 			}
@@ -727,6 +791,9 @@ func (b *guardBody) frame(f []byte) {
 		}
 	}
 	if len(b.open) > 0 || len(b.held) > 0 || b.hold.state() == holdPending {
+		if !b.retain(len(f)) {
+			return
+		}
 		b.held = append(b.held, f)
 		if len(b.open) == 0 {
 			switch {
@@ -744,6 +811,22 @@ func (b *guardBody) frame(f []byte) {
 		return
 	}
 	b.pass(f)
+}
+
+// retain counts n more bytes of the reply the guard is holding, and answers
+// false when they pass maxRetained: the call ends with errTooLarge and every
+// held frame and open tool input is dropped, so a block that never closes
+// fails one call instead of growing until the gateway dies (443).
+func (b *guardBody) retain(n int) bool {
+	b.retained += n
+	if b.retained <= maxRetained {
+		return true
+	}
+	b.held = nil
+	b.open = map[string]*openCall{}
+	b.retained = 0
+	b.err = errTooLarge
+	return false
 }
 
 // inputOf is an OpenAI call item's input, as JSON, for the event.
@@ -919,7 +1002,7 @@ func (b *guardBody) suggestRules(line string) []string {
 		if _, ok := firstMatch(b.rules.Allow, c, exactMatch); ok {
 			return true
 		}
-		if _, ok := firstMatch(named(b.rules.Ask), c, couldMatch); ok {
+		if _, ok := firstMatch(pinned(b.rules.Ask), c, couldMatch); ok {
 			return true // an ask entry, collected by matchedAsk
 		}
 		if r := suggestRule(c); r != "" && !containsRule(out, r) {
@@ -953,13 +1036,29 @@ func (b *guardBody) decideLine(line string) (Decision, string) {
 func (b *guardBody) matchedAsk(line string) []string {
 	var out []string
 	eachCommand(line, 0, func(c command, _ bool) bool {
-		for _, r := range named(b.rules.Ask) {
+		for _, r := range pinned(b.rules.Ask) {
 			if exactMatch(strings.Fields(r), c) && !containsRule(out, r) {
 				out = append(out, r)
 			}
 		}
 		return true
 	})
+	return out
+}
+
+// pinned is a rules list without its wildcards and without its entries of
+// git and only git's options (git --no-pager, gitOptionsOnly). Such an ask
+// entry covers every git command, as a wildcard covers every command, so it
+// is treated as one: an "always" on a command it holds adds that command's
+// own entry (git push), which wins over it, and the entry stays in ask.
+// Moving it to allow would allow nothing.
+func pinned(list []string) []string {
+	var out []string
+	for _, r := range named(list) {
+		if !gitOptionsOnly(strings.Fields(r)) {
+			out = append(out, r)
+		}
+	}
 	return out
 }
 
@@ -1003,6 +1102,7 @@ func (b *guardBody) refuse(key, callID, name string, input json.RawMessage, rule
 // flush hands on every held frame, renamed where refused.
 func (b *guardBody) flush() {
 	for _, f := range b.held {
+		b.retained -= len(f)
 		b.pass(f)
 	}
 	b.held = nil

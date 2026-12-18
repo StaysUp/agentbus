@@ -13,9 +13,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,11 +24,11 @@ import (
 )
 
 // PolicyStarter is the layout FormatPolicy writes a policy in: every key at
-// its default. A permissions.toml is read once, by the upgrade into
-// settings.db (upgrade.go); nothing writes one for a person since. The
-// comments say only what holds for every build that reads it.
+// its default. Only the store of files (Files) reads a permissions.toml; the
+// service keeps its settings in settings.db. The comments say only what
+// holds for every build that reads it.
 const PolicyStarter = `# What AgentBus turns may do. A key left out reads as its default.
-# Read once, by the upgrade into the settings database.
+# Read by a store of files (settings.Files), never by the service.
 
 allow = ["*", "tool:*"]
 ask = []
@@ -38,6 +38,7 @@ home_files = []
 
 [limits]
 max_cost_usd_per_tree = 0.0  # USD one request tree may cost; 0 is off
+max_minutes_per_agent_turn = 180  # minutes a turn an agent or AgentBus started may run; 0 is off
 
 [agent_api]
 apply = false
@@ -69,6 +70,12 @@ const (
 	// DefaultPutAwayAfterMinutes is how long a settled workspace stays quiet
 	// before its copy is put away (his call, 2026-11-26).
 	DefaultPutAwayAfterMinutes = 30
+	// DefaultAgentTurnMinutes is the most minutes a turn an agent or
+	// AgentBus started may run (#487, 2026-12-16). Picked from what agents
+	// ran: of 743 turns in the transcripts of agents' copy sessions, the
+	// median ran 2 minutes, the 99th percentile 53 and the longest 138, so
+	// 180 stops only a stuck turn.
+	DefaultAgentTurnMinutes = 180
 )
 
 // Policy is the policy as written: folders as the person wrote them, ~ and
@@ -99,7 +106,7 @@ type Context struct {
 // AgentAPI says what a turn token may call ([agent_api]). A pointer is a key
 // left out; once read from a store each is set. Within its authority a turn
 // token may always read, list agents, start, review, stop and rename (0.5.2
-// retired the switches for those: upgradeSteps).
+// retired the switches for those).
 type AgentAPI struct {
 	Apply *bool `toml:"apply" json:"apply" doc:"Lets a Direct turn's token apply a workspace in its reach that its session did not make. A Direct turn applies a workspace its session made with it off too; a Copy or Sandbox turn never applies, whatever it says. Off by default. Absent in a PUT: false."`
 }
@@ -120,23 +127,41 @@ func (p Policy) HistoryBudget() float64 {
 	return DefaultHistoryBudget
 }
 
+// maxAgentTurnMinutes bounds [limits] max_minutes_per_agent_turn at a week,
+// so the seconds a job carries can never overflow.
+const maxAgentTurnMinutes = 7 * 24 * 60
+
+// AgentTurnLimit is the most seconds a turn an agent or AgentBus started may
+// run ([limits] max_minutes_per_agent_turn); 0 is no limit.
+func (p Policy) AgentTurnLimit() int64 {
+	m := DefaultAgentTurnMinutes
+	if v := p.Limits.MaxMinutesPerAgentTurn; v != nil {
+		m = *v
+	}
+	if m <= 0 {
+		return 0
+	}
+	return int64(m) * 60
+}
+
 // PutAwayAfter is how long a settled workspace stays quiet before its copy is
-// put away; false when putting copies away is off.
+// put away; false when putting copies away is off. A larger number than a
+// Duration holds (about 292 years) is that longest wait, not an overflow.
 func (p Policy) PutAwayAfter() (time.Duration, bool) {
 	m := DefaultPutAwayAfterMinutes
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil {
 		m = *v
 	}
-	return time.Duration(m) * time.Minute, m > 0
+	return time.Duration(min(int64(m), math.MaxInt64/int64(time.Minute))) * time.Minute, m > 0
 }
 
 // Limits are the caps on work agents ask for ([limits]). A pointer is a key
 // left out; once read from a store each is set. The three count limits
 // (max_depth, max_jobs_per_turn, max_jobs_per_tree) retired in 0.6.11, and
-// max_delegated_at_once moved to each machine's row on control
-// (upgradeSteps).
+// max_delegated_at_once moved to each machine's row on control.
 type Limits struct {
-	MaxCostUSDPerTree *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxCostUSDPerTree      *float64 `toml:"max_cost_usd_per_tree" json:"max_cost_usd_per_tree,omitempty" doc:"USD the turns of one request tree may cost in all before it gets no more turns: no asked work, and no reply an on delivers. Only the tree's own turns count, wherever they ran. 0 is off. Absent in a PUT: 0."`
+	MaxMinutesPerAgentTurn *int     `toml:"max_minutes_per_agent_turn" json:"max_minutes_per_agent_turn,omitempty" doc:"Minutes a turn that an agent or AgentBus started may run before it is stopped and ends failed with reason timeout: a turn an agent's token asked for (ask_agent, start_agent, review_turn, POST /api/v0/turns) and a result an on delivers. The limit is set when the turn is queued and its time counts from its start. A person's own turns, from the cockpit, the command line or an API key, have none. A timeout_minutes the caller passes is used instead. 0 is off. Absent in a PUT: 180."`
 }
 
 // DefaultPolicy is the policy of a missing or empty file.
@@ -166,6 +191,7 @@ func (p *Policy) fill() {
 		}
 	}
 	setInt(&p.Workspaces.PutAwayAfterMinutes, DefaultPutAwayAfterMinutes)
+	setInt(&p.Limits.MaxMinutesPerAgentTurn, DefaultAgentTurnMinutes)
 	if p.Limits.MaxCostUSDPerTree == nil {
 		off := 0.0
 		p.Limits.MaxCostUSDPerTree = &off
@@ -190,8 +216,11 @@ func (p *Policy) Check() error {
 	if v := p.Workspaces.PutAwayAfterMinutes; v != nil && *v < 0 {
 		return errors.New("[workspaces] put_away_after_minutes must be 0 (off) or more")
 	}
-	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || *c != *c) {
-		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or more")
+	if c := p.Limits.MaxCostUSDPerTree; c != nil && (*c < 0 || math.IsNaN(*c) || math.IsInf(*c, 1)) {
+		return errors.New("[limits] max_cost_usd_per_tree must be 0 (off) or a finite positive number")
+	}
+	if v := p.Limits.MaxMinutesPerAgentTurn; v != nil && (*v < 0 || *v > maxAgentTurnMinutes) {
+		return errors.New("[limits] max_minutes_per_agent_turn must be 0 (off) or a number of minutes up to 10080 (a week)")
 	}
 	for _, f := range p.HomeFiles {
 		if err := grantShape(f); err != nil {
@@ -239,23 +268,7 @@ func parsePolicy(b []byte) (Policy, error) {
 		// where a list belongs.
 		return Policy{}, errors.New(wrongTypeTOML)
 	}
-	if err := movedOver(&p, b, md); err != nil {
-		return Policy{}, err
-	}
-	extra := slices.DeleteFunc(md.Undecoded(), func(k toml.Key) bool {
-		if slices.Contains(retiredKeys, strings.Join(k, ".")) {
-			return true
-		}
-		if len(k) == 1 {
-			for _, rk := range retiredKeys {
-				if t, _, ok := strings.Cut(rk, "."); ok && t == k[0] {
-					return true
-				}
-			}
-		}
-		return false
-	})
-	if len(extra) > 0 {
+	if extra := md.Undecoded(); len(extra) > 0 {
 		return Policy{}, fmt.Errorf("unknown key %s; the keys are allow, ask, forbid, home_files, [limits], [agent_api], [context] and [workspaces]", strconv.Quote(extra[0].String()))
 	}
 	if err := p.Check(); err != nil {
@@ -307,47 +320,6 @@ func (p Policy) setKeys() (flat, error) {
 	return set, nil
 }
 
-// withoutRetired is the JSON object b with its retiredKeys left out, or b
-// itself when it holds none or is not an object (the decoder then says
-// what is wrong).
-func withoutRetired(b []byte) []byte {
-	var top map[string]json.RawMessage
-	if json.Unmarshal(b, &top) != nil {
-		return b
-	}
-	changed := false
-	for _, k := range retiredKeys {
-		// A key in a table, such as agent_api.continue, is left out of it.
-		if t, sub, ok := strings.Cut(k, "."); ok {
-			var inner map[string]json.RawMessage
-			if raw, found := top[t]; found && json.Unmarshal(raw, &inner) == nil {
-				if _, found := inner[sub]; found {
-					delete(inner, sub)
-					if len(inner) == 0 {
-						delete(top, t)
-						changed = true
-					} else if out, err := json.Marshal(inner); err == nil {
-						top[t], changed = out, true
-					}
-				}
-			}
-			continue
-		}
-		if _, found := top[k]; found {
-			delete(top, k)
-			changed = true
-		}
-	}
-	if !changed {
-		return b
-	}
-	out, err := json.Marshal(top)
-	if err != nil {
-		return b
-	}
-	return out
-}
-
 // DecodePolicy reads a policy sent as JSON, as PUT
 // /api/v0/settings/permissions takes it. A key left out holds its default.
 // The error names the key.
@@ -369,13 +341,6 @@ func DecodePolicyChange(b []byte) (Policy, error) {
 	if t := bytes.TrimLeft(b, " \t\r\n"); len(t) == 0 || t[0] != '{' {
 		return Policy{}, errors.New("the body must be one JSON object: the policy")
 	}
-	// A retired key, the old switches agent_api.tools, subagents and edit
-	// among them, is left out: it changes no other key (A15).
-	moved, err := withMoved(b)
-	if err != nil {
-		return Policy{}, err
-	}
-	b = withoutRetired(moved)
 	d := json.NewDecoder(bytes.NewReader(b))
 	d.DisallowUnknownFields()
 	if err := d.Decode(&p); err != nil {
@@ -415,6 +380,7 @@ func FormatPolicy(p Policy) []byte {
 		"allow": p.Allow, "ask": p.Ask, "forbid": p.Forbid,
 		"home_files":                        p.HomeFiles,
 		"limits.max_cost_usd_per_tree":      *p.Limits.MaxCostUSDPerTree,
+		"limits.max_minutes_per_agent_turn": *p.Limits.MaxMinutesPerAgentTurn,
 		"agent_api.apply":                   *p.AgentAPI.Apply,
 		"context.history_budget":            *p.Context.HistoryBudget,
 		"workspaces.put_away_after_minutes": *p.Workspaces.PutAwayAfterMinutes,

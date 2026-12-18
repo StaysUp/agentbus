@@ -89,7 +89,7 @@ func wallEngineEnv(t *testing.T, script string, build func(Wall, []string) ([]st
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
-		Wall: build, WallEnv: env, WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(data, "walls"),
+		Wall: build, WallEnv: env, WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
 		RunLog: func(_ string, b []byte) {
 			runLogMu.Lock()
 			runLog.Write(b)
@@ -219,7 +219,7 @@ func TestCopyTurnRunsInWall(t *testing.T) {
 			if got.Home != want {
 				t.Fatalf("the wall's HOME %s, want %s", got.Home, want)
 			}
-			if !strings.HasPrefix(got.Dir, e.cfg.WallFiles+"/") || got.Data == "" || !strings.HasPrefix(e.cfg.WallFiles, got.Data+"/") {
+			if !strings.HasPrefix(got.Dir, e.cfg.WallFiles+"/") || len(got.Data) != 1 || !strings.HasPrefix(e.cfg.WallFiles, got.Data[0]+"/") {
 				t.Errorf("the wall's own folder %s is not in the data folder's walls %s (data %q)", got.Dir, e.cfg.WallFiles, got.Data)
 			}
 			if _, err := os.Stat(got.Dir); !errors.Is(err, os.ErrNotExist) {
@@ -341,7 +341,7 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		Wire: func(string, string, Access) (Launch, error) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", "true"}}, nil
 		},
-		WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(data, "walls"),
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(data, "walls"),
 		Wall: func(w Wall, argv []string) ([]string, string, error) {
 			got = w
 			return argv, "s", os.Mkdir(w.Dir, 0o700)
@@ -355,7 +355,7 @@ func TestCopyWallHidesTheDataFolder(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	<-turn.Done()
-	if got.Data != data || len(got.Read) != 0 || !slices.Equal(got.Own, []string{copies}) {
+	if !slices.Equal(got.Data, []string{data}) || len(got.Read) != 0 || !slices.Equal(got.Own, []string{copies}) {
 		t.Fatalf("wall data %q read %q own %q, want data %s hidden and nothing more read in %s", got.Data, got.Read, got.Own, data, copies)
 	}
 }
@@ -547,7 +547,7 @@ func TestWalledTurnStartsWithTheWallsEnvironment(t *testing.T) {
 				return argv, strings.Repeat("0", 64), os.Mkdir(w.Dir, 0o700)
 			},
 			WallEnv:     wall.Environ,
-			WallFolders: func() ([]string, string) { return []string{realDir(t)}, data }, WallFiles: filepath.Join(data, "walls")})
+			WallFolders: func() ([]string, []string) { return []string{realDir(t)}, []string{data} }, WallFiles: filepath.Join(data, "walls")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -618,7 +618,7 @@ func TestOwnLoginWallRealSrt(t *testing.T) {
 			return Launch{Path: "/bin/sh", Args: []string{"-c", script, "sh"}}, nil
 		},
 		Wall: build, WallEnv: wallEnv,
-		WallFolders: func() ([]string, string) { return []string{copies}, data }, WallFiles: filepath.Join(copies, "walls")})
+		WallFolders: func() ([]string, []string) { return []string{copies}, []string{data} }, WallFiles: filepath.Join(copies, "walls")})
 	if err != nil {
 		t.Fatal(err)
 	}

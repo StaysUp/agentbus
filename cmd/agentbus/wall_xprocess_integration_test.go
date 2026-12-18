@@ -29,7 +29,7 @@ func spawnWallRunner(t *testing.T, x *xproc, name, folder string, walled bool, l
 	signInRunner(t, x.base, x.tok, home, name)
 	t.Cleanup(func() {
 		if t.Failed() {
-			b, _ := os.ReadFile(filepath.Join(home, "logs", "service.log"))
+			b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log"))
 			t.Logf("runner %s service.log:\n%s", name, b)
 		}
 	})
@@ -37,11 +37,11 @@ func spawnWallRunner(t *testing.T, x *xproc, name, folder string, walled bool, l
 	if walled {
 		dir = fakeAgentDir(t)
 	}
-	env := append(os.Environ(), "AGENTBUS_HOME="+home, "PATH="+dir+string(os.PathListSeparator)+"/usr/bin:/bin", "ABTEST_FAKE_AGENT=1",
+	env := append(ownEnv(t).Environ(), runnerFolderEnv(home), "PATH="+dir+string(os.PathListSeparator)+"/usr/bin:/bin", "ABTEST_FAKE_AGENT=1",
 		"ANTHROPIC_BASE_URL=", "OPENAI_BASE_URL=", "CODEX_HOME="+t.TempDir(), "ABTEST_FAKE_MARK=made.txt", "ABTEST_FAKE_WALL_LOG="+log)
 	env = append(env, extra...)
 	x.spawn(t, "runner:"+name, []string{"runner", "-server", x.base, "-name", name, "-folder", folder, "-replay=false"}, env, reRunnerReady)
-	fr, err := folders.Open(filepath.Join(home, "folders.json"))
+	fr, err := runnerFolders(home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,9 +140,10 @@ func wallLines(t *testing.T, log string) []wallLine {
 // person's folder and the runner's data folder denied (the copy carved out),
 // and no network filter. A Direct turn runs with no wall, as before.
 func TestXProcWallReportAndRefusal(t *testing.T) {
+	t.Parallel()
 	serverHome := t.TempDir()
 	loginFake(t)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +169,7 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 	}
 
 	// No srt: the Copy turn is refused before it starts, and says why.
-	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(bare), "connector": bareMachine,
+	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(bare), "machine": bareMachine,
 		"isolate": true, "agent": "claude", "prompt": "hi"})
 	j = waitJob(t, server, tok, j.ID)
 	var res queue.Result
@@ -187,7 +188,7 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 	// A wall: each harness's Copy turn runs inside it.
 	for _, h := range []string{"claude", "codex"} {
 		before := len(wallLines(t, log))
-		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "connector": walledMachine,
+		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "machine": walledMachine,
 			"isolate": true, "agent": h, "prompt": "hi"})
 		if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
 			t.Fatalf("%s's Copy turn: %s %s", h, j.State, j.Result)
@@ -208,7 +209,7 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 			t.Errorf("%s's own sandbox is not off: %s", h, args)
 		}
 		if !strings.HasPrefix(w.Dir, walledHome) || w.Dir == walled {
-			t.Errorf("%s ran in %s, want its copy in the runner's data folder", h, w.Dir)
+			t.Errorf("%s ran in %s, want its copy in the runner's folder", h, w.Dir)
 		}
 		// The turn ran in its copy: its changes, as control records them,
 		// hold the file the fake agent writes there. Read through the API,
@@ -223,24 +224,25 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 			t.Errorf("the Copy wall filters the network: %v", w.Settings.Network)
 		}
 		// Writes are an allow-list: the turn's copy, and nothing that is or
-		// holds the person's folder. In the runner's copies folder only this
-		// workspace's own copy, temp folder and caches; nothing else of the
-		// runner's data folder. The data folder is hidden whole.
+		// holds the person's folder. In the runner's work folder only this
+		// workspace's own copy, temp folder and caches; nothing of the
+		// runner's state folder, which is hidden whole.
 		fs := w.Settings.Filesystem
 		if !slices.Contains(fs.AllowWrite, w.Dir) {
 			t.Errorf("the Copy wall does not let %s write its copy %s: %q", h, w.Dir, fs.AllowWrite)
 		}
-		copies := walledHome + copiesSuffix
+		state, work := stateOf(walledHome), workOf(walledHome)
+		copies := copiesIn(work)
 		ws := filepath.Base(w.Dir)
 		own := []string{w.Dir, filepath.Join(copies, ".temps", ws), filepath.Join(copies, ".caches", ws)}
 		for _, a := range fs.AllowWrite {
 			if a == "/" || a == walled || strings.HasPrefix(walled, strings.TrimSuffix(a, "/")+"/") || strings.HasPrefix(a, walled+"/") {
 				t.Errorf("the Copy wall lets %s write the person's folder %s: %s", h, walled, a)
 			}
-			if a == walledHome || strings.HasPrefix(a, walledHome+"/") {
-				t.Errorf("the Copy wall lets %s write the runner's data folder: %s", h, a)
+			if a == walledHome || a == state || strings.HasPrefix(a, state+"/") {
+				t.Errorf("the Copy wall lets %s write the runner's state folder: %s", h, a)
 			}
-			if a == copies || strings.HasPrefix(a, copies+"/") {
+			if a == work || strings.HasPrefix(a, work+"/") {
 				mine := false
 				for _, o := range own {
 					mine = mine || a == o || strings.HasPrefix(a, o+"/")
@@ -250,8 +252,8 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 				}
 			}
 		}
-		if !slices.Contains(fs.DenyRead, walledHome) {
-			t.Errorf("the runner's data folder %s is not hidden whole: read %q", walledHome, fs.DenyRead)
+		if !slices.Contains(fs.DenyRead, state) {
+			t.Errorf("the runner's state folder %s is not hidden whole: read %q", state, fs.DenyRead)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(walled, "made.txt")); !os.IsNotExist(err) {
@@ -261,7 +263,7 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 	// A Direct turn runs with no wall, on either runner.
 	before := len(wallLines(t, log))
 	for folder, machine := range map[string]string{bare: bareMachine, walled: walledMachine} {
-		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "connector": machine,
+		j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "machine": machine,
 			"agent": "claude", "prompt": "hi"})
 		if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished || j.Spec.Wall != "" {
 			t.Fatalf("a Direct turn: wall %q, %s %s", j.Spec.Wall, j.State, j.Result)
@@ -279,12 +281,13 @@ func TestXProcWallReportAndRefusal(t *testing.T) {
 // probe, with the stand-in for srt. Linux only: the probe tries a user
 // namespace nowhere else.
 func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "linux" {
 		t.Skip("the probe tries a user namespace on Linux only")
 	}
 	serverHome := t.TempDir()
 	loginFake(t)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -299,10 +302,10 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 	if w := wallOf(t, x, "closed"); w["no_sockets"] != true || w["problem"] != nil || fmt.Sprint(w["levels"]) != "[copy sandbox]" {
 		t.Fatalf("the runner reports %v, want the Copy and Sandbox levels with no_sockets", w)
 	}
-	if b, _ := os.ReadFile(filepath.Join(home, "logs", "service.log")); !strings.Contains(string(b), "runner.wall sockets=closed") {
+	if b, _ := os.ReadFile(filepath.Join(stateOf(home), "logs", "service.log")); !strings.Contains(string(b), "runner.wall sockets=closed") {
 		t.Errorf("the runner did not say its walls close Unix sockets:\n%s", b)
 	}
-	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "connector": machine,
+	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(folder), "machine": machine,
 		"isolate": true, "agent": "claude", "prompt": "hi"})
 	if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
 		t.Fatalf("the Copy turn: %s %s", j.State, j.Result)
@@ -322,9 +325,10 @@ func TestXProcWallClosesSocketsWhereANamespaceCanBeMade(t *testing.T) {
 // refused the batch, run.ended with it (found in review 2026-12-07,
 // t_be441d7bc08a9c3d). A /tmp path's message names $TMPDIR.
 func TestXProcWallRefusedReachesControl(t *testing.T) {
+	t.Parallel()
 	serverHome := t.TempDir()
 	loginFake(t)
-	server, err := start(config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
+	server, err := startT(t, config{mode: modeServer, listen: "127.0.0.1:0", home: serverHome, upstream: mustURL("http://127.0.0.1:1"),
 		chatgpt: mustURL("http://127.0.0.1:1"), logf: t.Logf, heartbeat: 100 * time.Millisecond, turnWait: time.Hour})
 	if err != nil {
 		t.Fatal(err)
@@ -337,7 +341,7 @@ func TestXProcWallRefusedReachesControl(t *testing.T) {
 	refused := "/tmp/agentbus-test-refused"
 	machine, _ := spawnWallRunner(t, x, "walled", walled, true, log, "ABTEST_FAKE_WALL_REFUSE="+refused)
 	waitFor(t, "the wall report", func() bool { return wallOf(t, x, "walled") != nil })
-	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "connector": machine,
+	j := queueTurn(t, server, tok, map[string]any{"folder_ref": folders.Ref(walled), "machine": machine,
 		"isolate": true, "agent": "claude", "prompt": "hi"})
 	if j = waitJob(t, server, tok, j.ID); j.State != queue.Finished {
 		t.Fatalf("the Copy turn: %s %s", j.State, j.Result)

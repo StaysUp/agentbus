@@ -17,12 +17,23 @@ import (
 // lists one saved before as not applying. A tool: entry and "*" are not
 // command entries: "" for them.
 func RuleUnread(rule string) string {
+	return RuleUnreadIn("", rule)
+}
+
+// RuleUnreadIn is RuleUnread for an entry of the list named list (allow, ask
+// or forbid). An allow entry of git and only its options (git -C repo)
+// allows nothing (gitOptionsOnly), so it is refused there; in ask or forbid
+// it covers every git command, as written, and is kept.
+func RuleUnreadIn(list, rule string) string {
 	f := strings.Fields(rule)
 	if len(f) == 0 || rule == "*" || !commandRule(f) {
 		return ""
 	}
 	if !parsedThrough(rule) {
 		return "the shell cannot read it as a command"
+	}
+	if list == "allow" && gitOptionsOnly(f) {
+		return "it is git with only git's options and no subcommand, so it allows no command; add the subcommand, such as " + strconv.Quote(rule+" status") + ", or write git to allow every git command"
 	}
 	var read []string
 	runTime, found := false, false

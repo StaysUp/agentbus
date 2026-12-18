@@ -19,6 +19,7 @@ import (
 // Direct agent works where it is pointed, in that workspace's mode. The
 // agent's mode is on its job, where every later rule reads it.
 func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	worker := saveAgent(t, e, "POST", "/api/v0/agents", `{"name":"Worker","harness":"claude","access":"subscription","mode":"copy"}`)
@@ -79,6 +80,7 @@ func TestSessionTurnsAreHeldToTheAgentsMode(t *testing.T) {
 // keeps opens in it (CodeRabbit, 2026-12-09). Without a key, each session
 // gets its own.
 func TestAskedWorkspaceIDFollowsTheKey(t *testing.T) {
+	t.Parallel()
 	a, b := askedWorkspaceID("1111111111111111", "k1", "h"), askedWorkspaceID("2222222222222222", "k1", "h")
 	if a != b || !sessionID.MatchString(a) || !strings.HasPrefix(a, "ws_") {
 		t.Fatalf("one key: %q and %q, want one ws_ id", a, b)
@@ -96,6 +98,7 @@ func TestAskedWorkspaceIDFollowsTheKey(t *testing.T) {
 // is saved. PUT that leaves mode out keeps the agent's mode (his call,
 // 2026-12-10: the mode is the room an agent gets, so its maker says it).
 func TestCreateAgentNeedsAMode(t *testing.T) {
+	t.Parallel()
 	e := newJobsEnv(t)
 	withAgents(t, e)
 	before := len(e.api.cfg.Agents.List())

@@ -22,6 +22,7 @@ import (
 	"github.com/staysup/agentbus/harness"
 	"github.com/staysup/agentbus/proctag"
 	"github.com/staysup/agentbus/racetest"
+	"github.com/staysup/agentbus/testchild"
 	"github.com/staysup/agentbus/testwait"
 )
 
@@ -77,6 +78,14 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, "the guard's child reached the tests")
 		os.Exit(4)
 	}
+	// A run that nears its -timeout first has the controls and runners its
+	// tests started write their goroutine stacks to the log (testchild).
+	flag.Parse()
+	testchild.Watch()
+	// No up or runner a test starts ever reaches the person's own runner
+	// folder: each test names its own (AGENTBUS_RUNNER_HOME), and one that
+	// does not gets this relative path, which every start refuses.
+	os.Setenv(runnerHomeEnv, "a-test-names-its-own-runner-folder")
 	os.Exit(m.Run())
 }
 
@@ -153,7 +162,7 @@ func fakeAPI() (base, tok string) {
 	return "", ""
 }
 
-// toolsName is a turn's own name for the tool server (harness.NewToolsName).
+// toolsName is a session's own name for the tool server (harness.ToolsNameFor).
 var toolsName = regexp.MustCompile(`^agentbus_[0-9a-f]{8}$`)
 
 // codexToolsURL is codex's -c for the tool server's address, under a turn's
@@ -281,8 +290,10 @@ func fakeAgent() {
 	// With ABTEST_FAKE_CALL=1, one model call through the base URL, as
 	// Claude Code makes it. With 2, a second call whose conversation differs
 	// from the first, as one after a compaction does.
-	calls := []string{`{"model":"claude-x","messages":[{"role":"user","content":"fake turn"}]}`,
-		`{"model":"claude-x","messages":[{"role":"user","content":"summary of the turn so far"}]}`}
+	// Each offers a tool, as an agent's own call does: one with none is a
+	// side call, which ends no turn.
+	calls := []string{`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"fake turn"}]}`,
+		`{"model":"claude-x","tools":[{"name":"Bash","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"summary of the turn so far"}]}`}
 	n, _ := strconv.Atoi(os.Getenv("ABTEST_FAKE_CALL"))
 	calls = calls[:min(n, len(calls))]
 	// With ABTEST_FAKE_BODY, that one model call instead.
@@ -539,8 +550,11 @@ func fakeAgent() {
 	// API with its own token, as call_api sends it. "<status> <body>"
 	// goes to ABTEST_FAKE_POST_OUT. With ABTEST_FAKE_POST_SESSION, a file,
 	// its content replaces @session@ in the body: a session the test made
-	// after the runner started.
-	if p, b, ok := strings.Cut(os.Getenv("ABTEST_FAKE_POST"), " "); ok {
+	// after the runner started. With ABTEST_FAKE_POST_PROMPT set, only a
+	// turn whose prompt (the last argument) is that text posts.
+	if only := os.Getenv("ABTEST_FAKE_POST_PROMPT"); only != "" && (len(os.Args) < 2 || os.Args[len(os.Args)-1] != only) {
+		// not this turn
+	} else if p, b, ok := strings.Cut(os.Getenv("ABTEST_FAKE_POST"), " "); ok {
 		if f := os.Getenv("ABTEST_FAKE_POST_SESSION"); f != "" {
 			id, _ := os.ReadFile(f)
 			b = strings.ReplaceAll(b, "@session@", strings.TrimSpace(string(id)))
@@ -633,6 +647,48 @@ func fakeAgent() {
 			f.Write(append(line, '\n'))
 			f.Close()
 		}
+	}
+	// With ABTEST_FAKE_PROBE, the wall's reach (runnerfolder_xprocess_
+	// integration_test.go): the turn writes a file of that name in each of
+	// its own three folders (its copy, temp and cache) and reads it back,
+	// then reads each path listed, a line each, in the file
+	// ABTEST_FAKE_PROBE_OTHERS names (read as the turn starts, so a test sets
+	// them between turns) and writes a file beside it. What it found goes to
+	// probe.txt in its copy, a line each:
+	// "<own|other> <path> read=<ok|no> write=<ok|no>".
+	if name := os.Getenv("ABTEST_FAKE_PROBE"); name != "" {
+		cwd, _ := os.Getwd()
+		var b strings.Builder
+		try := func(kind, path string) {
+			w := "no"
+			if kind == "own" {
+				if os.WriteFile(path, []byte("own"), 0o600) == nil {
+					w = "ok"
+				}
+			} else if os.WriteFile(path+".planted", []byte("x"), 0o600) == nil {
+				w = "ok"
+			}
+			r := "no"
+			if _, err := os.ReadFile(path); err == nil {
+				r = "ok"
+			}
+			fmt.Fprintf(&b, "%s %s read=%s write=%s\n", kind, path, r, w)
+		}
+		// Not HOME: a turn on its tool's own login runs in the runner's own
+		// home, which its wall does not let it write (run/run.go, the
+		// ownLogin case). A home of the turn's own comes with H1.
+		for _, dir := range []string{cwd, os.Getenv("TMPDIR"), os.Getenv("XDG_CACHE_HOME")} {
+			if dir != "" {
+				try("own", filepath.Join(dir, name))
+			}
+		}
+		others, _ := os.ReadFile(os.Getenv("ABTEST_FAKE_PROBE_OTHERS"))
+		for _, p := range strings.Split(string(others), "\n") {
+			if p != "" {
+				try("other", p)
+			}
+		}
+		os.WriteFile("probe.txt", []byte(b.String()), 0o644)
 	}
 	// With ABTEST_FAKE_WRITE, files the turn writes in its folder: rel=content
 	// pairs, separated by ';'.

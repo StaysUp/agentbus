@@ -13,7 +13,7 @@ package queue
 // runner is handed no path and refuses the job.
 //
 // The request that typed the path does not wait for the runner: it answers
-// 202 with the job (api/typedfolder.go), and the job's result carries the
+// 202 with the job (api/typedfolder.go, api/machineactions.go), and the job's result carries the
 // reference, or the plain reason it was refused. A workspace asked for on a
 // typed path rides the job (Spec.MakeWorkspace), and control's finisher
 // makes it when the job succeeds (jobs.keepOutcomes).
@@ -69,6 +69,9 @@ type FolderRequest struct {
 	// Paths is the folder to list ("~" for the home); a make's, the folder
 	// to make it in and the new folder's name.
 	Op string
+	// By is who asked for the folder job, checked in the same transaction
+	// as the job is created (live.go).
+	By *By
 }
 
 // Folder jobs that browse a machine's folders (Spec.FolderOp).
@@ -78,7 +81,7 @@ const (
 )
 
 // FolderKeep bounds how long control holds what a folder list or make
-// answered, in memory, for GET /api/v0/folder-checks/{id} to read.
+// answered, in memory, for GET /api/v0/machine-actions/{id} to read.
 const FolderKeep = 10 * time.Minute
 
 // FolderListing is what a folder list job answers: the folder listed, as
@@ -187,7 +190,7 @@ func (q *Queue) RegisterFolder(team string, r FolderRequest) (Job, bool, error) 
 	// The paths are in the request's hash (Typed is never stored), so a retry
 	// that types other folders under the same key is a conflict.
 	spec := Spec{Machine: r.Machine, MakeWorkspace: r.Make, MakeHash: r.Hash, Typed: strings.Join(r.Paths, "\x00"), TypedMachine: r.Machine, FolderOp: r.Op}
-	job, created, err := q.create(team, KindFolder, key, spec, Links{}, nil, "", nil)
+	job, created, err := q.create(team, KindFolder, key, spec, Links{ApplyBy: r.By}, nil, "", nil)
 	if err != nil || !created {
 		return job, created, err
 	}
@@ -252,13 +255,23 @@ func (q *Queue) ForgetFolder(team, id string) error {
 // which of the usual config files its home holds. The API waits for it up
 // to FolderWait, reads it, and drops it (DropHome).
 func (q *Queue) AskHome(team, machine string) (Job, error) {
+	return q.AskHomeBy(team, machine, nil)
+}
+
+// AskHomeBy is AskHome asked by by: checked in the same transaction as the
+// home job cleanup and insert, so a caller whose chain was revoked gets
+// ErrTreeRevoked and changes nothing.
+func (q *Queue) AskHomeBy(team, machine string, by *By) (Job, error) {
 	// What an earlier ask left: a job its caller gave up on (cancelled)
 	// that ended since. A job another caller is about to read was never
 	// cancelled, and stays until that caller drops it.
-	if err := q.dropJobs(team, KindHome, `cancel = ?`, 1); err != nil {
-		return Job{}, err
-	}
-	job, _, err := q.create(team, KindHome, "", Spec{Machine: machine}, Links{}, nil, "", nil)
+	links := Links{ApplyBy: by}
+	job, _, err := q.createAt(team, KindHome, "", Spec{Machine: machine}, links, nil, "", nil, nil, func(tx *sql.Tx) error {
+		if err := live(tx, team, linkParents(links)); err != nil {
+			return err
+		}
+		return dropJobsTx(tx, team, KindHome, `cancel = ?`, 1)
+	})
 	return job, err
 }
 
@@ -282,10 +295,8 @@ func endFoldersTx(tx *sql.Tx, now time.Time) error {
 // Machines is every machine of the team whose runner was seen within
 // RunnerFresh, sorted by id.
 func (q *Queue) Machines(team string) ([]OnlineMachine, error) {
-	// compat 0.6: drop connector. A runner of a build before 0.6 reports the
-	// id under the old key, so read machine then connector.
-	rows, err := q.db.Query(`SELECT COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector')) AS m, MIN(name) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
-		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), json_extract(caps, '$.connector'), '') != '' GROUP BY m ORDER BY m`,
+	rows, err := q.db.Query(`SELECT json_extract(caps, '$.machine') AS m, MIN(name) FROM runners WHERE team = ? AND seen >= ? AND removed IS NULL
+		AND COALESCE(json_extract(caps, '$.role'), '') = '' AND COALESCE(json_extract(caps, '$.machine'), '') != '' GROUP BY m ORDER BY m`,
 		team, nanos(q.now().Add(-RunnerFresh)))
 	if err != nil {
 		return nil, fmt.Errorf("queue: read runners: %w", err)

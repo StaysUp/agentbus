@@ -50,7 +50,7 @@ func TestRunnerReadsOnlyItsOwnBlobs(t *testing.T) {
 	}
 	sides := map[string]*side{"a": {}, "b": {}}
 	for name, sd := range sides {
-		sd.tok = enroll(t, srv, 1).Token
+		sd.tok = enrollOther(t, srv, 1).Token
 		sd.file = put([]byte("changed by " + name))
 		sd.inTree = put([]byte("in the tree of " + name))
 		sd.tree = put(workspace.EncodeTree([]workspace.TreeEntry{{Name: "x.txt", Hash: sd.inTree, Mode: 0o644, Size: 1}}))

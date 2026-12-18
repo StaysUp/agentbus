@@ -20,12 +20,13 @@ import (
 
 // wallRefusals reads a turn's wall's refused writes as the runner does
 // (cmd/agentbus wallRefused).
-func wallRefusals(dir string) []WallRefusal {
+func wallRefusals(dir string) ([]WallRefusal, bool) {
 	var out []WallRefusal
-	for _, r := range wall.Refusals(dir) {
+	list, incomplete := wall.Refusals(dir)
+	for _, r := range list {
 		out = append(out, WallRefusal{Path: r.Path, Operation: r.Operation, Process: r.Process, Count: r.Count})
 	}
-	return out
+	return out, incomplete
 }
 
 // refusedOf is every wall.refused of the turn, in order.
