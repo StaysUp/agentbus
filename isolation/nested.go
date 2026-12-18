@@ -573,11 +573,13 @@ func (s *Space) gitStdinIn(ctx context.Context, workTree, indexFile, in string, 
 	}
 	cmd.Env = env
 	cmd.Stdin = strings.NewReader(in)
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errGit
+		return gitFailed(errb.Bytes())
 	}
 	return nil
 }

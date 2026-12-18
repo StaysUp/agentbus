@@ -870,6 +870,19 @@ func notKept(f *queue.Finish, why string) {
 // wording, as the checkpoint's own error can name a path.
 const endNotRead = "The turn's changes could not be recorded: a file or a folder in its copy could not be read at the end of the turn. They are still in the copy, so do not close it; make what the turn locked readable, then send a turn again."
 
+// endDiskFull is endNotRead's reason when the disk with the copies had no
+// room for the checkpoint: nothing is unreadable, and space is what helps.
+const endDiskFull = "The turn's changes could not be recorded: the disk that holds the runner's copies was full at the end of the turn. They are still in the copy, so do not close it; free some space on that disk, then send a turn again."
+
+// What a turn's changes say when its end checkpoint failed
+// (workspace.Changes.Error). It is kept with the turn's end, so a runner
+// that starts again still says which it was. A turn that had already failed
+// keeps its own error, so there only this says what to do about a full disk.
+const (
+	changesNotRead  = "the workspace could not be read at the end"
+	changesDiskFull = "the disk that holds the runner's copies was full at the end; the changes are still in the copy, so do not close it: free some space on that disk, then send a turn again"
+)
+
 // failNotKept makes a finish that would say finished say failed, as changes
 // not kept, with message as its error.
 func failNotKept(f *queue.Finish, message string) {
@@ -1164,7 +1177,11 @@ func (at *attempt) addChanges(ctx context.Context, f *queue.Finish) (answered bo
 		// The copy could not be recorded at the end: the turn's work is in
 		// it but in no checkpoint, so the record says so, never an empty
 		// diff a person might take as nothing done.
-		failNotKept(f, endNotRead)
+		why := endNotRead
+		if c.Error == changesDiskFull {
+			why = endDiskFull
+		}
+		failNotKept(f, why)
 	}
 	res, _ := queue.ReadResult(f.Result)
 	// What the copy holds now goes to the control plane's store, so an
@@ -1223,11 +1240,14 @@ func (at *attempt) localChanges() {
 	if at.space == nil || at.endChanges != nil {
 		return
 	}
-	c, ok := at.changes()
-	if !ok {
-		c = workspace.Changes{Kind: workspace.KindSnapshot, Files: []workspace.Change{}, Error: "the workspace could not be read at the end"}
+	c, err := at.changes()
+	if err != nil {
+		c = workspace.Changes{Kind: workspace.KindSnapshot, Files: []workspace.Change{}, Error: changesNotRead}
+		if isolation.DiskFull(err) {
+			c.Error = changesDiskFull
+		}
 	}
-	at.endChanges, at.endOK = &c, ok
+	at.endChanges, at.endOK = &c, err == nil
 }
 
 // claim names, for a turn that started, its session and the workspace it ran
@@ -1241,11 +1261,11 @@ func (at *attempt) claim(f *queue.Finish) {
 // changes is what the job changed: from the turn's start checkpoint to a
 // checkpoint taken now, named by the turn, in the session's copy. It is the
 // same diff GET /turns/{id}/diff shows.
-func (at *attempt) changes() (workspace.Changes, bool) {
+func (at *attempt) changes() (workspace.Changes, error) {
 	s := at.space
 	b, ok := isolation.Get(s.Backend)
 	if !ok {
-		return workspace.Changes{}, false
+		return workspace.Changes{}, errors.New("the copy's backend is not known")
 	}
 	// The agent has ended: an update it asked for and has not had is made
 	// now, and one whose write stopped part way is finished, so the end
@@ -1253,16 +1273,15 @@ func (at *attempt) changes() (workspace.Changes, bool) {
 	at.updateAtEnd()
 	if _, err := isolation.FinishUpdates(s); err != nil {
 		at.r.cfg.Logf("job %s: an update left part way could not be finished: %s", at.job.ID, err)
-		return workspace.Changes{}, false
+		return workspace.Changes{}, err
 	}
 	end, err := b.Checkpoint(s, at.job.Turn)
 	if err != nil {
 		at.r.cfg.Logf("job %s: the end checkpoint failed: %s", at.job.ID, err)
-		return workspace.Changes{}, false
+		return workspace.Changes{}, err
 	}
 	// Without the merges its agent asked for (turnupdate.go).
-	c, err := at.ownChanges(b, end.Name)
-	return c, err == nil
+	return at.ownChanges(b, end.Name)
 }
 
 // heartbeats tells control the attempt runs, every heartbeat interval until
@@ -2374,6 +2393,9 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 		// The backend's own words go to the service log only: they can name
 		// paths on this runner.
 		r.cfg.Logf("the %s for job %s could not be made: %s", b.Name(), at.job.ID, err)
+		if isolation.DiskFull(err) {
+			return &queue.Result{Refused: copyDiskFull}
+		}
 		return &queue.Result{Refused: "the copy of the folder could not be made"}
 	}
 	if s.Fallback != "" {
@@ -2415,6 +2437,10 @@ func (r *Runner) isolate(ctx context.Context, at *attempt, b isolation.Backend, 
 	at.event("workspace.ready", ready)
 	return nil
 }
+
+// copyDiskFull: there was no room to make the turn's copy. What was written
+// of it is removed, so nothing is left to clean up.
+const copyDiskFull = "the copy of the folder could not be made: the disk that holds the runner's copies is full; free some space on that disk, then send the turn again"
 
 // copyOldGit: the copy was made before 0.6.11, and loading it could not
 // clean it of a .git below its top that may lead to the person's repo

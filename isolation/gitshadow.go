@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -14,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/staysup/agentbus/workspace"
@@ -162,11 +164,13 @@ func (s *Space) shadowGitStdin(ctx context.Context, in string, args ...string) e
 	cmd.Dir = s.Dir
 	cmd.Env = sealedGitEnv()
 	cmd.Stdin = strings.NewReader(in)
+	var errb bytes.Buffer
+	cmd.Stderr = &errb
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return errGit
+		return gitFailed(errb.Bytes())
 	}
 	return nil
 }
@@ -175,12 +179,12 @@ func (s *Space) shadowGitStdin(ctx context.Context, in string, args ...string) e
 // name paths, is kept out of the error. A cancelled context is reported as
 // such, so a stopped job does not read as a git failure.
 func (s *Space) shadowGit(ctx context.Context, args ...string) ([]byte, error) {
-	out, _, _, err := s.runGit(ctx, args...)
+	out, stderr, _, err := s.runGit(ctx, args...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		return out, errGit
+		return out, gitFailed(stderr)
 	}
 	return out, nil
 }
@@ -188,6 +192,27 @@ func (s *Space) shadowGit(ctx context.Context, args ...string) ([]byte, error) {
 // errGit reports that the private git failed. Git's own words are left out of
 // it: they can name a path, and this package's errors never do.
 var errGit = errors.New("isolation: private git: command failed")
+
+// gitFailed is errGit and, when stderr says git's write found no room, the
+// error a write of our own gets then, so DiskFull knows both. Git's exit code
+// is the same for every failure, so only its words tell; sealedGitEnv has it
+// say them in English.
+func gitFailed(stderr []byte) error {
+	switch {
+	case bytes.Contains(stderr, []byte("No space left on device")),
+		bytes.Contains(stderr, []byte("Out of diskspace")): // its pack writer's (2.43.0)
+		return fmt.Errorf("%w: %w", errGit, syscall.ENOSPC)
+	case bytes.Contains(stderr, []byte("Disk quota exceeded")):
+		return fmt.Errorf("%w: %w", errGit, syscall.EDQUOT)
+	}
+	return errGit
+}
+
+// DiskFull says whether err is a write that found no room on its disk, or
+// in the user's quota there: the person frees space, and it works again.
+func DiskFull(err error) bool {
+	return errors.Is(err, syscall.ENOSPC) || errors.Is(err, syscall.EDQUOT)
+}
 
 // sealedGitEnv is the environment for the private git: every inherited GIT_*
 // variable stripped (an outer GIT_DIR, GIT_INDEX_FILE, GIT_OBJECT_DIRECTORY,
@@ -207,6 +232,7 @@ func sealedGitEnv() []string {
 		"GIT_ATTR_NOSYSTEM=1",
 		"GIT_TERMINAL_PROMPT=0",
 		"GIT_OPTIONAL_LOCKS=0",
+		"LC_ALL=C", // gitFailed reads its words
 		// A real path, never a pathspec: a filename that begins with pathspec
 		// magic (":(top)x") is matched as that path, not interpreted.
 		"GIT_LITERAL_PATHSPECS=1",

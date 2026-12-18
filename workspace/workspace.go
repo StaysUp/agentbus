@@ -459,7 +459,7 @@ type Changes struct {
 	// Partial: taken while the turn may still run, so it may miss changes
 	// made after it.
 	Partial bool `json:"partial,omitempty"`
-	// Error: the end of the job's workspace could not be read.
+	// Error: why the end of the job's workspace could not be recorded.
 	Error string `json:"error,omitempty"`
 	// ContentLeftOut: some small text files have no content here, to keep
 	// the result small.

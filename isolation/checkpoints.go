@@ -311,7 +311,7 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 		return Checkpoint{}, err
 	}
 	var saved []string
-	unread := false
+	var unsaved error // the disk full, before a file not read
 	save := func(_, p string, _ fs.FileInfo) (string, error) {
 		if err := s.stopCtx().Err(); err != nil {
 			return "", err
@@ -320,16 +320,22 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 		if workspace.Stopped(err) {
 			return "", err
 		}
+		if DiskFull(err) {
+			unsaved = err // the file was read, and its saved copy had no room
+			return "", err
+		}
 		if err != nil {
-			unread = true
+			if unsaved == nil {
+				unsaved = errNotRead
+			}
 			return "", errNotRead
 		}
 		saved = append(saved, h)
 		return h, nil
 	}
 	cur, files, err := k.take(s, t, prev, save)
-	if err == nil && unread && prev != nil {
-		err = errNotRead
+	if unsaved != nil && prev != nil && (err == nil || errors.Is(err, errNotRead)) {
+		err = unsaved
 	}
 	if err != nil {
 		return Checkpoint{}, err
@@ -408,8 +414,9 @@ func checkpoint(s *Space, name string, k keeper) (Checkpoint, error) {
 // folder. Two checks hold it, here rather than in each take:
 //
 //   - every file a take passes to save is read here. One that cannot be
-//     read (save's error is errNotRead) fails the checkpoint, whatever the
-//     backend made of the error;
+//     read (save's error is errNotRead), or saved as the disk is full
+//     (DiskFull), fails the checkpoint, whatever the backend made of the
+//     error;
 //   - a take may not visit a file at all, such as one in a folder it could
 //     not list. What the Base could not list is opaque (Space.Opaque):
 //     left out of the Base and every later checkpoint, whatever is put

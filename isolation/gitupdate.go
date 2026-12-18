@@ -790,12 +790,12 @@ func (s *Space) runGitIn(ctx context.Context, workTree, indexFile string, args .
 // shadowGitIn runs git with a named work tree and index and accepts only a
 // clean exit, as shadowGit does for the default work tree.
 func (s *Space) shadowGitIn(ctx context.Context, workTree, indexFile string, args ...string) ([]byte, error) {
-	out, _, _, err := s.runGitFull(ctx, workTree, indexFile, args...)
+	out, stderr, _, err := s.runGitFull(ctx, workTree, indexFile, args...)
 	if err != nil {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
-		return out, errGit
+		return out, gitFailed(stderr)
 	}
 	return out, nil
 }

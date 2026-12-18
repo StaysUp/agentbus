@@ -845,7 +845,7 @@ type TurnChanges struct {
 	DiffsCut       bool          `json:"diffs_cut,omitempty" doc:"Some text files have no diff here: all the turn's diffs together passed 1 MiB, and the later ones were left out (each marked diff_left_out)."`
 	DiffsWhy       string        `json:"diffs_why,omitempty" doc:"Why no file has a diff here, when the runner could make none: its git, from AgentBus's tools bundle, is missing (a build without the bundle, and no git on PATH). Fixed wording."`
 	ContentLeftOut bool          `json:"content_left_out,omitempty" doc:"Some small text files have no content here, to keep the event small."`
-	Error          string        `json:"error,omitempty" doc:"The workspace could not be read at the end of the turn."`
+	Error          string        `json:"error,omitempty" doc:"Why the turn's changes could not be recorded at its end: the workspace could not be read, or the disk with the runner's copies was full. Fixed wording."`
 	Files          []ChangedFile `json:"files" doc:"Each changed file, sorted by path."`
 }
 
