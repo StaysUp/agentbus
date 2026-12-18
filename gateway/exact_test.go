@@ -559,6 +559,8 @@ func TestUnreadBracesAreProbed(t *testing.T) {
 		{forbid, spent + "mytool --exec={rm,x}", Refuse},
 		{forbid, spent + "git log {--exec=rm,x}", Refuse},
 		{forbid, spent + "git -c {core.pager=rm,x} log", Refuse},
+		{forbid, spent + "git log --grep {a,--exec=rm}", Refuse},
+		{forbid, spent + "git commit -m {a,'rm -rf /'}", Refuse},
 		{forbid, spent + "ls {'rm -rf /',x}", Allow}, // ls runs none of its arguments
 		{forbid, "ssh host $X", Allow},
 	} {

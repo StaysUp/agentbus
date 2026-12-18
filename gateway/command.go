@@ -440,7 +440,9 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 	}
 	for k := from; k < len(words); k++ {
 		x := words[k]
-		if !data[k] && x.unread {
+		// An unread word may be many words, so the place readGit gave it
+		// (a value of --grep, a message) says nothing about what it holds.
+		if x.unread {
 			if !w.emit(unknownCommand, false, true) {
 				return opaque, false
 			}
