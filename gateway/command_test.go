@@ -316,6 +316,8 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 		`make "CMD!=git push"`,
 		// Unquoted, the ? makes the word a glob; make still gets CMD?=.
 		`make CMD?="git push"`,
+		`make CMD?="git push $R"`,
+		`make CMD?="git push "$R`,
 	} {
 		if d, rule := DecideCommand(r, line); d != Refuse || rule != "git push" {
 			t.Errorf("%s: %v %q, want refused by git push", line, d, rule)
@@ -345,6 +347,11 @@ func TestForbiddenSeesANameValueArgument(t *testing.T) {
 		if d, _ := DecideCommand(r, line); d != Refuse {
 			t.Errorf("%s: want refused by =gzip", line)
 		}
+	}
+	// A value of only ='s is still a value (review, #542).
+	r.Forbid = []string{"="}
+	if line := "make CMD=="; func() Decision { d, _ := DecideCommand(r, line); return d }() != Refuse {
+		t.Errorf("%s: want refused by =", line)
 	}
 	// A one-word value is probed as a command name (review, #542).
 	r.Forbid = []string{"gzip"}

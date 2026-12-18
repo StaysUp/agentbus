@@ -450,11 +450,12 @@ func (w *walker) scan(words, env []word, depth int, covered []word) (opaque, ok 
 		}
 		// An unquoted ? makes make CMD?="git push" a glob word, but make
 		// still gets CMD?= and runs the value: a glob word whose = has the
-		// ? just before it, and whose value is read exactly, is probed as
-		// nameValue's are.
-		if i := strings.Index(x.text, "="); !data[k] && x.kind == globWord && i > 0 && x.text[i-1:i] == nonLiteral {
+		// ? just before it has its value probed as nameValue's are, a part
+		// known only at run time included (probeText reads it as _). An
+		// unquoted $R in the word makes it anyWords; it still starts CMD?=.
+		if i := strings.Index(x.text, "="); !data[k] && x.kind >= globWord && i > 0 && x.text[i-1:i] == nonLiteral {
 			for _, v := range nameValue(x.text[:i-1] + "?" + x.text[i:]) {
-				if !strings.Contains(v, nonLiteral) && !w.probeText(v, depth, true) {
+				if !w.probeText(v, depth, true) {
 					return opaque, false
 				}
 			}
@@ -572,8 +573,7 @@ func nameValue(s string) []string {
 	case strings.HasSuffix(name, "?"), strings.HasSuffix(name, "+"), strings.HasSuffix(name, "!"):
 		name = name[:len(name)-1]
 	}
-	t := strings.TrimLeft(v, "=")
-	if name == "" || t == "" {
+	if name == "" || v == "" {
 		return nil
 	}
 	for _, c := range name {
@@ -581,7 +581,7 @@ func nameValue(s string) []string {
 			return nil
 		}
 	}
-	if t != v {
+	if t := strings.TrimLeft(v, "="); t != "" && t != v {
 		return []string{v, t}
 	}
 	return []string{v}
