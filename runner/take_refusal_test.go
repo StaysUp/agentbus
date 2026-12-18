@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/staysup/agentbus/jobs"
 	"github.com/staysup/agentbus/queue"
@@ -34,13 +33,16 @@ func TestTakeRefusalReasonIsLogged(t *testing.T) {
 
 	var mu sync.Mutex
 	var lines []string
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	r := &Runner{cfg: Config{Queue: srv.URL, HTTP: srv.Client(), Logf: func(f string, a ...any) {
 		mu.Lock()
-		defer mu.Unlock()
 		lines = append(lines, fmt.Sprintf(f, a...))
+		mu.Unlock()
+		// The refused take logged is the one the test reads: the loop's
+		// next take is not made.
+		stop()
 	}}, token: "a runner's token"}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
 	r.loop(ctx, queue.LaneInteractive, func(queue.Job, queue.Attempt) {
 		t.Error("a refused take handed out a job")
 	})
@@ -65,13 +67,16 @@ func TestTakeRefusalWithNoReason(t *testing.T) {
 
 	var mu sync.Mutex
 	var lines []string
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
 	r := &Runner{cfg: Config{Queue: srv.URL, HTTP: srv.Client(), Logf: func(f string, a ...any) {
 		mu.Lock()
-		defer mu.Unlock()
 		lines = append(lines, fmt.Sprintf(f, a...))
+		mu.Unlock()
+		// The refused take logged is the one the test reads: the loop's
+		// next take is not made.
+		stop()
 	}}, token: "a runner's token"}
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel()
 	r.loop(ctx, queue.LaneInteractive, func(queue.Job, queue.Attempt) {
 		t.Error("a refused take handed out a job")
 	})
