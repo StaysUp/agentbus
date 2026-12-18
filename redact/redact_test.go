@@ -71,6 +71,16 @@ func TestHidesEachShape(t *testing.T) {
 		{"prefixed password flag", "psql --db-password FAKEdbpass0123456789", "FAKEdbpass0123456789", "--db-password "},
 		{"prefixed secret flag", "oauth --client-secret FAKEsecret0123456789", "FAKEsecret0123456789", "--client-secret "},
 		{"credential flag", "failed with --credential top-secret-val", "top-secret-val", "failed with --credential "},
+		// #564: a passphrase is hidden as a password is, in each shape
+		// ssh-keygen, gpg or a signing step can quote it in.
+		{"passphrase named", "ssh-keygen: incorrect passphrase supplied; passphrase=FAKEhorse0123456789", "FAKEhorse0123456789", "ssh-keygen: incorrect passphrase supplied; passphrase="},
+		{"passphrase flag", "gpg --batch --passphrase FAKEhorse0123456789 --decrypt f.gpg: failed", "FAKEhorse0123456789", "gpg --batch --passphrase "},
+		{"prefixed passphrase flag", "sign --key-passphrase FAKEhorse0123456789 failed", "FAKEhorse0123456789", "sign --key-passphrase "},
+		{"passphrase in JSON", `{"passphrase": "FAKEhorse0123456789"}`, "FAKEhorse0123456789", `{"passphrase": `},
+		{"passphrases in JSON", `{"passphrases": "FAKEhorse0123456789"}`, "FAKEhorse0123456789", `{"passphrases": `},
+		{"passphrase environment variable", "SSH_PASSPHRASE=FAKEhorse0123456789", "FAKEhorse0123456789", "SSH_PASSPHRASE="},
+		{"passphrase header", "X-Passphrase: FAKEhorse0123456789", "FAKEhorse0123456789", "X-Passphrase: "},
+		{"passphrase header mid-text", "proxy refused X-Key-Passphrase: FAKEhorse0123456789 here", "FAKEhorse0123456789", "proxy refused X-Key-Passphrase: "},
 		{"underscore-prefixed flag", "failed with --client_secret top-secret-val", "top-secret-val", "failed with --client_secret "},
 		{"single-dash prefixed flag", "failed with -github-token FAKEghflag0123456789", "FAKEghflag0123456789", "-github-token "},
 		{"PyPI", "upload failed with pypi-AgEIcHlwaS5vcmcCJGQ1ZTIzNDU2LTc4OWEtNGJjZC1lZjAxLTIzNDU2Nzg5MGFiYwACJXsicGVybWlzc2lvbnMiOiAidXNlciIsICJ2ZXJzaW9uIjogMX0AAAYgFAKE1234567890abcdefghijklmnop",
@@ -360,6 +370,8 @@ func TestSecretName(t *testing.T) {
 		"KEYMAP": false, "XKB_DEFAULT_LAYOUT": false, "": false,
 		// Codex round 4, #7: a path to a file of credentials.
 		"GOOGLE_APPLICATION_CREDENTIALS": false, "AWS_SHARED_CREDENTIALS_FILE": false,
+		// #564: a passphrase is a secret as a password is; a file of one is not.
+		"SSH_PASSPHRASE": true, "X-Passphrase": true, "GPG_PASSPHRASE_FILE": false,
 	} {
 		if got := SecretName(name); got != want {
 			t.Errorf("SecretName(%q) = %v, want %v", name, got, want)
